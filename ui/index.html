@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>term.hut</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #1e1e2e; }
+      #titlebar { height: 28px; -webkit-app-region: drag; }
+      #terminal { position: absolute; inset: 28px 0 0 0; padding: 4px 6px; }
+      .xterm { height: 100%; }
+    </style>
+  </head>
+  <body>
+    <div id="titlebar" data-tauri-drag-region></div>
+    <div id="terminal"></div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

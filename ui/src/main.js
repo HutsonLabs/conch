@@ -1,0 +1,55 @@
+import { Terminal } from "@xterm/xterm";
+import { FitAddon } from "@xterm/addon-fit";
+import { WebglAddon } from "@xterm/addon-webgl";
+import { WebLinksAddon } from "@xterm/addon-web-links";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import "@xterm/xterm/css/xterm.css";
+
+const term = new Terminal({
+  fontFamily: "SF Mono, Menlo, monospace",
+  fontSize: 13,
+  cursorBlink: true,
+  macOptionIsMeta: true,
+  scrollback: 10000,
+  theme: { background: "#1e1e2e" },
+});
+
+const fit = new FitAddon();
+term.loadAddon(fit);
+term.loadAddon(new WebLinksAddon());
+term.open(document.getElementById("terminal"));
+try {
+  term.loadAddon(new WebglAddon());
+} catch {
+  // WebGL unavailable; xterm falls back to the DOM renderer.
+}
+fit.fit();
+
+// --- Agent-awareness hook: OSC 133 shell-integration markers ---
+// A=prompt start, B=prompt end (input starts), C=command executed, D=done.
+// Wire your agent/telemetry into these callbacks.
+term.parser.registerOscHandler(133, (data) => {
+  const [kind, ...rest] = data.split(";");
+  window.dispatchEvent(new CustomEvent("shell-integration", { detail: { kind, rest } }));
+  return true; // consume the sequence
+});
+
+async function start() {
+  await listen("pty://output", (e) => {
+    term.write(new Uint8Array(e.payload));
+  });
+  await listen("pty://exit", () => {
+    term.write("\r\n[process exited]\r\n");
+  });
+
+  await invoke("pty_spawn", { cols: term.cols, rows: term.rows });
+
+  term.onData((data) => invoke("pty_write", { data }));
+  term.onResize(({ cols, rows }) => invoke("pty_resize", { cols, rows }));
+
+  new ResizeObserver(() => fit.fit()).observe(document.getElementById("terminal"));
+  term.focus();
+}
+
+start();
