@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod claude;
+mod ide;
 
 use std::io::{Read, Write};
 use std::sync::Mutex;
@@ -35,6 +36,13 @@ fn pty_spawn(app: tauri::AppHandle, state: State<'_, AppState>, cols: u16, rows:
     let mut cmd = CommandBuilder::new(shell);
     cmd.args(["-l"]);
     cmd.env("TERM", "xterm-256color");
+    cmd.env("TERM_PROGRAM", "term.hut");
+    // Let `claude` launched inside this terminal auto-connect to our IDE
+    // server (same env contract the VS Code extension uses).
+    if let Some(ide) = app.try_state::<ide::IdeServer>() {
+        cmd.env("ENABLE_IDE_INTEGRATION", "true");
+        cmd.env("CLAUDE_CODE_SSE_PORT", ide.port.to_string());
+    }
     if let Some(home) = std::env::var_os("HOME") {
         cmd.cwd(home);
     }
@@ -126,11 +134,110 @@ fn pty_resize(state: State<'_, AppState>, cols: u16, rows: u16) -> Result<(), St
     }
 }
 
+/// List a directory for the file tree. Dirs first, then files, capped.
+#[tauri::command]
+fn fs_list(path: String) -> Result<Vec<serde_json::Value>, String> {
+    let mut entries: Vec<(bool, String)> = std::fs::read_dir(&path)
+        .map_err(|e| e.to_string())?
+        .filter_map(|e| e.ok())
+        .map(|e| (e.path().is_dir(), e.file_name().to_string_lossy().into_owned()))
+        .collect();
+    entries.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.to_lowercase().cmp(&b.1.to_lowercase())));
+    entries.truncate(500);
+    Ok(entries
+        .into_iter()
+        .map(|(is_dir, name)| serde_json::json!({"name": name, "isDir": is_dir}))
+        .collect())
+}
+
+/// Recent Claude Code sessions from ~/.claude/projects/*/*.jsonl.
+#[tauri::command]
+fn sessions_list() -> Result<Vec<serde_json::Value>, String> {
+    use std::io::BufRead;
+    let home = std::env::var("HOME").map_err(|e| e.to_string())?;
+    let root = std::path::PathBuf::from(home).join(".claude/projects");
+    let mut sessions = vec![];
+    for proj in std::fs::read_dir(&root).map_err(|e| e.to_string())?.flatten() {
+        let Ok(files) = std::fs::read_dir(proj.path()) else { continue };
+        for f in files.flatten() {
+            let p = f.path();
+            if p.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+                continue;
+            }
+            let Ok(meta) = f.metadata() else { continue };
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            // First user prompt = title; cwd from any early record.
+            let (mut title, mut cwd) = (None::<String>, None::<String>);
+            if let Ok(file) = std::fs::File::open(&p) {
+                for line in std::io::BufReader::new(file).lines().take(40).flatten() {
+                    let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+                    if cwd.is_none() {
+                        cwd = v.get("cwd").and_then(|c| c.as_str()).map(String::from);
+                    }
+                    if title.is_none() && v.get("type").and_then(|t| t.as_str()) == Some("user") {
+                        if let Some(text) = v.pointer("/message/content").and_then(|c| c.as_str()) {
+                            title = Some(text.chars().take(90).collect());
+                        }
+                    }
+                    if title.is_some() && cwd.is_some() {
+                        break;
+                    }
+                }
+            }
+            let Some(title) = title else { continue };
+            sessions.push(serde_json::json!({
+                "id": p.file_stem().map(|s| s.to_string_lossy().into_owned()),
+                "title": title,
+                "cwd": cwd,
+                "mtime": mtime,
+            }));
+        }
+    }
+    sessions.sort_by_key(|s| std::cmp::Reverse(s["mtime"].as_u64().unwrap_or(0)));
+    sessions.truncate(40);
+    Ok(sessions)
+}
+
+/// Other running `claude` processes (background/external sessions).
+#[tauri::command]
+fn claude_processes() -> Result<Vec<serde_json::Value>, String> {
+    let out = std::process::Command::new("ps")
+        .args(["-axo", "pid=,command="])
+        .output()
+        .map_err(|e| e.to_string())?;
+    let mine = std::process::id();
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| {
+            let l = l.trim();
+            let (pid, cmd) = l.split_once(' ')?;
+            let exe = cmd.split_whitespace().next()?;
+            let is_claude = exe == "claude" || exe.ends_with("/claude");
+            let pid: u32 = pid.trim().parse().ok()?;
+            (is_claude && pid != mine).then(|| {
+                serde_json::json!({"pid": pid, "command": cmd.chars().take(120).collect::<String>()})
+            })
+        })
+        .collect())
+}
+
 fn main() {
     tauri::Builder::default()
         .setup(|app| {
             app.manage(AppState::default());
             app.manage(claude::ClaudeState::default());
+            app.manage(ide::IdePending::default());
+            match ide::start(app.handle().clone()) {
+                Ok(server) => {
+                    app.manage(server);
+                }
+                Err(e) => eprintln!("ide server failed to start: {e}"),
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -138,10 +245,21 @@ fn main() {
             pty_write,
             pty_resize,
             session_info,
+            fs_list,
+            sessions_list,
+            claude_processes,
             claude::claude_start,
             claude::claude_send,
-            claude::claude_stop
+            claude::claude_stop,
+            ide::ide_tool_result
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running term.hut");
+        .build(tauri::generate_context!())
+        .expect("error while building term.hut")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                if let Some(ide) = app.try_state::<ide::IdeServer>() {
+                    let _ = std::fs::remove_file(&ide.lock_path);
+                }
+            }
+        });
 }

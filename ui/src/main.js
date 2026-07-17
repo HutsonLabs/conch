@@ -6,6 +6,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import "@xterm/xterm/css/xterm.css";
 import { initClaudePanel } from "./claude.js";
+import { initTree } from "./tree.js";
+import { initIde } from "./ide.js";
 
 const term = new Terminal({
   fontFamily: "SF Mono, Menlo, monospace",
@@ -93,4 +95,6 @@ function initSessionStatus() {
 initViewToggle();
 initClaudePanel();
 initSessionStatus();
+initTree();
+initIde(term);
 start();

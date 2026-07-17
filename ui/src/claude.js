@@ -213,6 +213,67 @@ async function ensureSession() {
   setStatus("starting…");
 }
 
+async function resumeSession(id, cwd) {
+  await invoke("claude_stop").catch(() => {});
+  log.textContent = "";
+  liveMsg = null;
+  liveBlocks = {};
+  append(div("sys-line", `resuming ${id.slice(0, 8)}…`));
+  await invoke("claude_start", {
+    cwd: cwd ?? null,
+    permissionMode: permMode.value,
+    resume: id,
+  });
+  started = true;
+  setBusy(false);
+  setStatus("resumed", "ok");
+}
+
+// --- Sessions drawer: recent sessions from ~/.claude/projects + other
+// running claude processes ---
+const drawer = document.getElementById("sessions-drawer");
+
+function age(mtime) {
+  const s = Date.now() / 1000 - mtime;
+  if (s < 3600) return `${Math.max(1, Math.round(s / 60))}m ago`;
+  if (s < 86400) return `${Math.round(s / 3600)}h ago`;
+  return `${Math.round(s / 86400)}d ago`;
+}
+
+async function openDrawer() {
+  drawer.textContent = "loading…";
+  drawer.classList.add("open");
+  const [sessions, procs] = await Promise.all([
+    invoke("sessions_list").catch(() => []),
+    invoke("claude_processes").catch(() => []),
+  ]);
+  drawer.textContent = "";
+  if (procs.length) {
+    drawer.appendChild(div("drawer-section", "running claude processes"));
+    for (const p of procs) {
+      drawer.appendChild(div("proc-item", `${p.pid}  ${p.command}`));
+    }
+  }
+  drawer.appendChild(div("drawer-section", "recent sessions — click to resume"));
+  if (!sessions.length) drawer.appendChild(div("proc-item", "none found"));
+  for (const s of sessions) {
+    const item = div("session-item");
+    item.appendChild(div("stitle", s.title));
+    item.appendChild(
+      div("smeta", `${(s.cwd ?? "").replace(/^\/Users\/[^/]+/, "~")} · ${age(s.mtime)}`)
+    );
+    item.addEventListener("click", async () => {
+      drawer.classList.remove("open");
+      try {
+        await resumeSession(s.id, s.cwd);
+      } catch (err) {
+        append(div("err-line", String(err)));
+      }
+    });
+    drawer.appendChild(item);
+  }
+}
+
 async function send() {
   const text = input.value.trim();
   if (!text || busy) return;
@@ -252,7 +313,12 @@ export function initClaudePanel() {
     input.style.height = "auto";
     input.style.height = Math.min(input.scrollHeight, 140) + "px";
   });
+  document.getElementById("sessions-btn").addEventListener("click", () => {
+    if (drawer.classList.contains("open")) drawer.classList.remove("open");
+    else openDrawer();
+  });
   newBtn.addEventListener("click", async () => {
+    drawer.classList.remove("open");
     await invoke("claude_stop").catch(() => {});
     started = false;
     sessionId = null;
