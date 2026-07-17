@@ -3,6 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <title>term.hut</title>
+    <link rel="stylesheet" href="vendor/xterm/xterm.css" />
     <style>
       :root {
         --bg: #1e1e2e;
@@ -243,6 +244,12 @@
         </div>
       </div>
     </div>
-    <script type="module" src="/src/main.js"></script>
+    <!-- Vendored xterm.js (UMD) — registers window.Terminal / FitAddon / etc.
+         These classic scripts run before the deferred module below. -->
+    <script src="vendor/xterm/xterm.js"></script>
+    <script src="vendor/xterm/addon-fit.js"></script>
+    <script src="vendor/xterm/addon-webgl.js"></script>
+    <script src="vendor/xterm/addon-web-links.js"></script>
+    <script type="module" src="src/main.js"></script>
   </body>
 </html>

@@ -1,10 +1,10 @@
-import { Terminal } from "@xterm/xterm";
-import { FitAddon } from "@xterm/addon-fit";
-import { WebglAddon } from "@xterm/addon-webgl";
-import { WebLinksAddon } from "@xterm/addon-web-links";
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
-import "@xterm/xterm/css/xterm.css";
+// xterm + addons are vendored (ui/vendor/xterm) and loaded as UMD <script> tags
+// in index.html, which register these globals. The CSS is linked there too.
+const { Terminal } = window;
+const { FitAddon } = window.FitAddon;
+const { WebglAddon } = window.WebglAddon;
+const { WebLinksAddon } = window.WebLinksAddon;
+import { invoke, listen } from "./tauri.js";
 import { initClaudePanel } from "./claude.js";
 import { initTree } from "./tree.js";
 import { initIde } from "./ide.js";

@@ -1,8 +1,7 @@
 // Answers IDE MCP tool calls forwarded from the Rust WebSocket server
 // (ide://tool_call). A `claude` running in the terminal pane sees these as
 // mcp__ide__* tools.
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { invoke, listen } from "./tauri.js";
 import { revealFile } from "./tree.js";
 
 function terminalContents(term, lines) {

@@ -1,7 +1,7 @@
 // File tree sidebar. Lazy-loads directories via the Rust fs_list command.
 // Clicking a file inserts an @-mention into the chat input; the IDE server
 // can also ask us to reveal a file (openFile tool).
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./tauri.js";
 
 const sidebar = document.getElementById("sidebar");
 const rootEl = document.getElementById("tree-root");

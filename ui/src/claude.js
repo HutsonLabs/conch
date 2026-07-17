@@ -1,8 +1,7 @@
 // Claude Code chat panel. Renders the CLI's stream-json NDJSON events.
 // Protocol reference: `claude -p --input-format stream-json --output-format
 // stream-json --include-partial-messages --verbose`.
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { invoke, listen } from "./tauri.js";
 
 const log = document.getElementById("chat-log");
 const input = document.getElementById("chat-input");
