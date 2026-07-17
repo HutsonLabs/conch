@@ -77,8 +77,12 @@ pub fn claude_start(
     ]);
     cmd.args([
         "--permission-mode",
-        permission_mode.as_deref().unwrap_or("acceptEdits"),
+        permission_mode.as_deref().unwrap_or("default"),
     ]);
+    // `stdio` routes tool-permission checks over the stdin/stdout control channel
+    // as can_use_tool control_requests, which the chat panel answers inline.
+    // Without this flag the CLI resolves permissions locally and never asks us.
+    cmd.args(["--permission-prompt-tool", "stdio"]);
     if let Some(id) = resume.as_deref().filter(|s| !s.is_empty()) {
         cmd.args(["--resume", id]);
         if fork == Some(true) {
@@ -136,6 +140,20 @@ pub fn claude_send(state: State<'_, ClaudeState>, text: String) -> Result<(), St
         "message": { "role": "user", "content": text },
         "parent_tool_use_id": null
     });
+    let line = format!("{}\n", msg);
+    s.stdin
+        .write_all(line.as_bytes())
+        .and_then(|_| s.stdin.flush())
+        .map_err(|e| e.to_string())
+}
+
+/// Write a raw control message (interrupt, permission response, set_permission_mode,
+/// initialize, …) to the CLI's stdin as one NDJSON line. The frontend owns the
+/// wire shape of the stream-json control protocol; this just delivers it.
+#[tauri::command]
+pub fn claude_control(state: State<'_, ClaudeState>, msg: serde_json::Value) -> Result<(), String> {
+    let mut guard = state.session.lock().unwrap();
+    let s = guard.as_mut().ok_or("no claude session")?;
     let line = format!("{}\n", msg);
     s.stdin
         .write_all(line.as_bytes())

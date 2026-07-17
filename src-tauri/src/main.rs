@@ -150,6 +150,68 @@ fn fs_list(path: String) -> Result<Vec<serde_json::Value>, String> {
         .collect())
 }
 
+/// Fuzzy file search under `root` for the @-mention typeahead. Bounded walk
+/// (skips heavy/hidden dirs, caps the number visited) so it stays snappy on
+/// large trees. Returns repo-relative paths whose basename subsequence-matches
+/// `query`, best matches first.
+#[tauri::command]
+fn fs_search(root: String, query: String) -> Result<Vec<String>, String> {
+    let root_path = std::path::PathBuf::from(&root);
+    let q = query.to_lowercase();
+    let mut out: Vec<(i64, String)> = Vec::new();
+    let mut stack = vec![root_path.clone()];
+    let mut visited = 0usize;
+    const SKIP: [&str; 6] = [".git", "node_modules", "target", "dist", ".DS_Store", ".claude"];
+    while let Some(dir) = stack.pop() {
+        if visited > 20000 || out.len() > 400 {
+            break;
+        }
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for entry in rd.flatten() {
+            visited += 1;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') || SKIP.contains(&name.as_str()) {
+                continue;
+            }
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if let Some(score) = subseq_score(&name.to_lowercase(), &q) {
+                if let Ok(rel) = path.strip_prefix(&root_path) {
+                    out.push((score, rel.to_string_lossy().into_owned()));
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.len().cmp(&b.1.len())));
+    out.truncate(30);
+    Ok(out.into_iter().map(|(_, p)| p).collect())
+}
+
+/// Subsequence match with a small bonus for a contiguous/prefix hit. None if no
+/// match; an empty query matches everything with score 0.
+fn subseq_score(hay: &str, needle: &str) -> Option<i64> {
+    if needle.is_empty() {
+        return Some(0);
+    }
+    if let Some(pos) = hay.find(needle) {
+        return Some(1000 - pos as i64); // contiguous hit ranks highest
+    }
+    let mut ni = needle.chars();
+    let mut want = ni.next();
+    let mut hits = 0i64;
+    for c in hay.chars() {
+        if Some(c) == want {
+            hits += 1;
+            want = ni.next();
+            if want.is_none() {
+                return Some(hits);
+            }
+        }
+    }
+    None
+}
+
 /// Recent Claude Code sessions from ~/.claude/projects/*/*.jsonl.
 #[tauri::command]
 fn sessions_list() -> Result<Vec<serde_json::Value>, String> {
@@ -246,10 +308,12 @@ fn main() {
             pty_resize,
             session_info,
             fs_list,
+            fs_search,
             sessions_list,
             claude_processes,
             claude::claude_start,
             claude::claude_send,
+            claude::claude_control,
             claude::claude_stop,
             ide::ide_tool_result
         ])

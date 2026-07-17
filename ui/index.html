@@ -169,6 +169,90 @@
         color: var(--bg); font-weight: 600; border-radius: 7px; padding: 3px 12px;
         cursor: pointer; font-size: 12px; }
       #chat-send:disabled { opacity: 0.4; cursor: default; }
+      #chat-send.stop { background: var(--red); color: var(--bg); }
+
+      /* Context header */
+      #chat-model { background: var(--surface); color: var(--text); border-radius: 5px;
+        padding: 1px 7px; font-size: 11px; }
+      #chat-cwd { color: var(--subtext); font-size: 11px; overflow: hidden;
+        text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left;
+        flex: 1; min-width: 0; }
+
+      /* Activity indicator */
+      #chat-status.working { color: var(--yellow); display: inline-flex;
+        align-items: center; gap: 6px; }
+      .spinner { width: 10px; height: 10px; border-radius: 50%;
+        border: 2px solid var(--border); border-top-color: var(--accent);
+        animation: spin 0.7s linear infinite; flex: none; }
+      @keyframes spin { to { transform: rotate(360deg); } }
+      #chat-status .hint { color: var(--subtext); font-size: 10px; }
+
+      /* Welcome / empty state */
+      #welcome { color: var(--subtext); padding: 20px 4px; }
+      #welcome h2 { font-size: 15px; color: var(--text); margin: 0 0 4px;
+        font-weight: 600; }
+      #welcome .wpath { font-family: "Maple Mono NF", "SF Mono", Menlo, monospace;
+        font-size: 11px; margin-bottom: 16px; word-break: break-all; }
+      .suggestion { display: block; width: 100%; text-align: left;
+        border: 1px solid var(--border); background: var(--bg-alt); color: var(--text);
+        border-radius: 8px; padding: 8px 10px; margin-bottom: 6px; cursor: pointer;
+        font-size: 12px; font-family: inherit; }
+      .suggestion:hover { border-color: var(--accent); }
+
+      /* Thinking (collapsible) */
+      .thinking-run { margin: 6px 0; }
+      .thinking-head { display: inline-flex; align-items: center; gap: 5px;
+        cursor: pointer; color: var(--subtext); font-size: 11px; font-style: italic; }
+      .thinking-head .caret { font-style: normal; font-size: 9px; }
+      .thinking-body { display: none; margin: 4px 0 0 4px; padding-left: 8px;
+        border-left: 2px solid var(--border); color: var(--subtext); font-style: italic;
+        white-space: pre-wrap; font-size: 12px; }
+      .thinking-run.expanded .thinking-body { display: block; }
+
+      /* Diff rendering for Edit/Write */
+      .diff { font-family: "Maple Mono NF", "SF Mono", Menlo, monospace; font-size: 11px;
+        border-radius: 6px; overflow: hidden; margin: 4px 0; border: 1px solid var(--border); }
+      .diff .dfile { color: var(--subtext); padding: 3px 8px; background: var(--bg);
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .diff .dl { display: block; padding: 0 8px; white-space: pre-wrap;
+        word-break: break-word; }
+      .diff .dl.add { background: rgba(166, 227, 161, 0.13); color: var(--green); }
+      .diff .dl.del { background: rgba(243, 139, 168, 0.13); color: var(--red); }
+      .diff .dl.ctx { color: var(--subtext); }
+      .diff .dmore { color: var(--subtext); padding: 2px 8px; font-style: italic; }
+
+      /* Permission request card */
+      .perm-card { border: 1px solid var(--accent); border-radius: 10px;
+        padding: 10px 12px; margin: 8px 0; background: var(--bg-alt); }
+      .perm-card .ptitle { font-size: 12px; color: var(--text); margin-bottom: 6px; }
+      .perm-card .ptool { color: var(--yellow);
+        font-family: "Maple Mono NF", "SF Mono", Menlo, monospace; }
+      .perm-card .pdetail { font-family: "Maple Mono NF", "SF Mono", Menlo, monospace;
+        font-size: 11px; color: var(--subtext); white-space: pre-wrap;
+        word-break: break-word; max-height: 160px; overflow-y: auto;
+        margin: 0 0 8px; padding: 6px 8px; background: var(--bg); border-radius: 6px; }
+      .perm-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+      .perm-actions button { border: 0; border-radius: 6px; padding: 4px 12px;
+        font-size: 12px; cursor: pointer; font-family: inherit; }
+      .pallow { background: var(--green); color: var(--bg); font-weight: 600; }
+      .palways { background: var(--surface); color: var(--text); }
+      .pdeny { background: var(--red); color: var(--bg); font-weight: 600; }
+      .perm-card.resolved .perm-actions { display: none; }
+      .perm-verdict { font-size: 11px; margin-top: 6px; color: var(--subtext); }
+
+      /* Composer autocomplete popup (@ files, / commands) */
+      #chat-input-box { position: relative; }
+      #composer-pop { position: absolute; left: 0; right: 0; bottom: calc(100% + 6px);
+        background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+        max-height: 220px; overflow-y: auto; display: none; z-index: 10; padding: 4px; }
+      #composer-pop.open { display: block; }
+      .pop-item { padding: 4px 8px; border-radius: 5px; font-size: 12px; cursor: pointer;
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--subtext);
+        font-family: "Maple Mono NF", "SF Mono", Menlo, monospace;
+        display: flex; gap: 8px; align-items: baseline; }
+      .pop-item.sel, .pop-item:hover { background: var(--bg-alt); color: var(--text); }
+      .pop-item .pdesc { color: var(--subtext);
+        font-family: "Avenir Next", -apple-system, sans-serif; font-size: 11px; }
     </style>
   </head>
   <body data-view="terminal">
@@ -220,7 +304,8 @@
       <div id="terminal-pane"><div id="terminal" style="height:100%"></div></div>
       <div id="claude-pane">
         <div id="chat-header">
-          <span>claude</span>
+          <span id="chat-model" title="Model">claude</span>
+          <span id="chat-cwd" title="Working directory"></span>
           <button id="chat-new" title="New session">new</button>
           <button id="sessions-btn" title="Sessions">sessions</button>
           <span id="chat-status">idle</span>
@@ -229,12 +314,13 @@
         <div id="chat-log"></div>
         <div id="chat-input-row">
           <div id="chat-input-box">
+            <div id="composer-pop"></div>
             <textarea id="chat-input" rows="1"
-              placeholder="Ask Claude… (Enter to send, Shift+Enter for newline)"></textarea>
+              placeholder="Ask Claude… (@ for files, / for commands, Enter to send)"></textarea>
             <div id="chat-input-footer">
               <select id="perm-mode" title="Permission mode (applies to next session)">
-                <option value="acceptEdits" selected>accept edits</option>
-                <option value="default">default</option>
+                <option value="default" selected>ask (default)</option>
+                <option value="acceptEdits">accept edits</option>
                 <option value="plan">plan</option>
                 <option value="bypassPermissions">bypass permissions</option>
               </select>
