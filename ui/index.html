@@ -17,7 +17,8 @@
         --yellow: #f9e2af;
       }
       html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden;
-        font-family: -apple-system, BlinkMacSystemFont, sans-serif; color: var(--text); }
+        font-family: "Avenir Next", -apple-system, BlinkMacSystemFont, sans-serif;
+        color: var(--text); }
 
       #titlebar { height: 34px; -webkit-app-region: drag; display: flex;
         align-items: center; gap: 6px; padding: 0 12px 0 86px; }
@@ -71,7 +72,7 @@
         overflow: hidden; text-overflow: ellipsis; }
       .session-item .smeta { font-size: 10px; color: var(--subtext); white-space: nowrap;
         overflow: hidden; text-overflow: ellipsis; }
-      .proc-item { font-family: "SF Mono", Menlo, monospace; font-size: 11px;
+      .proc-item { font-family: "Maple Mono NF", "SF Mono", Menlo, monospace; font-size: 11px;
         color: var(--subtext); padding: 3px 8px; white-space: nowrap; overflow: hidden;
         text-overflow: ellipsis; }
       #view-toggle button.active { background: var(--surface); color: var(--text); }
@@ -97,14 +98,29 @@
       #chat-status.err { color: var(--red); }
       #chat-log { flex: 1; overflow-y: auto; padding: 10px 12px; font-size: 13px;
         line-height: 1.5; }
-      .msg { margin-bottom: 12px; white-space: pre-wrap; word-break: break-word; }
+      .msg { margin-bottom: 12px; word-break: break-word; }
       .msg.user { background: var(--surface); border: 1px solid var(--border);
-        border-radius: 8px; padding: 8px 12px; color: var(--subtext); }
-      .msg code, .msg pre { font-family: "SF Mono", Menlo, monospace; font-size: 12px;
+        border-radius: 8px; padding: 8px 12px; color: var(--subtext);
+        white-space: pre-wrap; }
+      /* Rendered markdown blocks */
+      .msg p { margin: 0 0 8px; white-space: pre-wrap; }
+      .msg h1, .msg h2, .msg h3, .msg h4, .msg h5, .msg h6 {
+        margin: 12px 0 6px; line-height: 1.3; }
+      .msg h1 { font-size: 16px; } .msg h2 { font-size: 15px; }
+      .msg h3 { font-size: 14px; } .msg h4, .msg h5, .msg h6 { font-size: 13px; }
+      .msg ul, .msg ol { margin: 0 0 8px; padding-left: 22px; }
+      .msg li { margin: 2px 0; }
+      .msg blockquote { margin: 0 0 8px; padding: 2px 10px;
+        border-left: 2px solid var(--border); color: var(--subtext); }
+      .msg hr { border: 0; border-top: 1px solid var(--border); margin: 10px 0; }
+      .msg a { color: var(--accent); }
+      .msg > :last-child { margin-bottom: 0; }
+      .msg code, .msg pre { font-family: "Maple Mono NF", "SF Mono", Menlo, monospace; font-size: 12px;
         background: var(--bg); border-radius: 4px; }
-      .msg pre { padding: 8px 10px; overflow-x: auto; white-space: pre; }
+      .msg pre { margin: 0 0 8px; padding: 8px 10px; overflow-x: auto;
+        white-space: pre; }
       .msg code { padding: 1px 4px; }
-      .tool-chip { display: block; font-family: "SF Mono", Menlo, monospace;
+      .tool-chip { display: block; font-family: "Maple Mono NF", "SF Mono", Menlo, monospace;
         font-size: 11px; color: var(--subtext); background: var(--bg);
         border-radius: 6px; padding: 4px 8px;
         margin: 4px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -119,15 +135,16 @@
       .tool-run.error .dot { background: var(--red); }
       .tool-run .tname { font-weight: 600; }
       .tool-run .tsummary { color: var(--subtext);
-        font-family: "SF Mono", Menlo, monospace; font-size: 11px;
+        font-family: "Maple Mono NF", "SF Mono", Menlo, monospace; font-size: 11px;
         overflow: hidden; text-overflow: ellipsis; }
       .tool-run .tresult { display: none; margin: 4px 0 0 14px; padding: 6px 9px;
         border-left: 2px solid var(--border); color: var(--subtext);
-        font-family: "SF Mono", Menlo, monospace; font-size: 11px;
+        font-family: "Maple Mono NF", "SF Mono", Menlo, monospace; font-size: 11px;
         white-space: pre-wrap; word-break: break-word; max-height: 240px;
         overflow-y: auto; }
       .tool-run.expanded .tresult { display: block; }
-      .thinking { color: var(--subtext); font-style: italic; }
+      .thinking { color: var(--subtext); font-style: italic;
+        white-space: pre-wrap; }
       .result-line { font-size: 11px; color: var(--subtext);
         padding-top: 4px; margin-bottom: 14px; }
       .sys-line { font-size: 11px; color: var(--subtext); margin-bottom: 10px; }
@@ -140,7 +157,8 @@
       #chat-input-box:focus-within { border-color: var(--accent); }
       #chat-input { width: 100%; box-sizing: border-box; resize: none;
         background: transparent; color: var(--text); border: 0; padding: 0;
-        font: 13px -apple-system, BlinkMacSystemFont, sans-serif; outline: none;
+        font: 13px "Avenir Next", -apple-system, BlinkMacSystemFont, sans-serif;
+        outline: none;
         max-height: 140px; }
       #chat-input-footer { display: flex; align-items: center; gap: 8px;
         margin-top: 6px; }

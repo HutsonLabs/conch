@@ -83,28 +83,125 @@ function div(cls, text) {
   return d;
 }
 
-// Minimal, safe markdown: fenced code blocks + inline code. Everything is
-// inserted via textContent, so no HTML injection.
+// Safe markdown renderer. All text lands in the DOM via textContent /
+// createTextNode, so no HTML injection. Supports fenced code blocks,
+// headings, lists, blockquotes, hr, paragraphs, and inline code / bold /
+// italic / strikethrough / links.
+const INLINE_RE =
+  /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(__[^_\n]+__)|(\*[^*\n]+\*)|(_[^_\n]+_)|(~~[^~\n]+~~)|(\[[^\]\n]+\]\((?:https?:\/\/|#)[^)\s]*\))/g;
+
+function renderInline(parent, text) {
+  // Local regex instance: renderInline recurses for nested emphasis, and a
+  // shared global regex's lastIndex would be clobbered by the inner call.
+  const re = new RegExp(INLINE_RE.source, "g");
+  let last = 0;
+  let m;
+  while ((m = re.exec(text))) {
+    if (m.index > last) {
+      parent.appendChild(document.createTextNode(text.slice(last, m.index)));
+    }
+    const tok = m[0];
+    let el;
+    if (m[1]) {
+      el = document.createElement("code");
+      el.textContent = tok.slice(1, -1);
+    } else if (m[2] || m[3]) {
+      el = document.createElement("strong");
+      renderInline(el, tok.slice(2, -2));
+    } else if (m[4] || m[5]) {
+      el = document.createElement("em");
+      renderInline(el, tok.slice(1, -1));
+    } else if (m[6]) {
+      el = document.createElement("del");
+      renderInline(el, tok.slice(2, -2));
+    } else {
+      el = document.createElement("a");
+      const split = tok.lastIndexOf("](");
+      el.textContent = tok.slice(1, split);
+      el.href = tok.slice(split + 2, -1);
+      el.target = "_blank";
+      el.rel = "noopener noreferrer";
+    }
+    parent.appendChild(el);
+    last = re.lastIndex;
+  }
+  if (last < text.length) {
+    parent.appendChild(document.createTextNode(text.slice(last)));
+  }
+}
+
+function renderProse(container, prose) {
+  const lines = prose.split("\n");
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (!line.trim()) { i++; continue; }
+    let m;
+    if ((m = line.match(/^(#{1,6})\s+(.*)$/))) {
+      const h = document.createElement("h" + m[1].length);
+      renderInline(h, m[2]);
+      container.appendChild(h);
+      i++;
+    } else if (/^\s*([-*_])\s*\1\s*\1[\s\-*_]*$/.test(line)) {
+      container.appendChild(document.createElement("hr"));
+      i++;
+    } else if (/^\s*(?:[-*+]|\d+[.)])\s+/.test(line)) {
+      const ordered = /^\s*\d+[.)]\s+/.test(line);
+      const list = document.createElement(ordered ? "ol" : "ul");
+      while (i < lines.length && /^\s*(?:[-*+]|\d+[.)])\s+/.test(lines[i])) {
+        const li = document.createElement("li");
+        let item = lines[i].replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "");
+        // Continuation lines (indented, not a new bullet) belong to this item.
+        while (
+          i + 1 < lines.length &&
+          /^\s+\S/.test(lines[i + 1]) &&
+          !/^\s*(?:[-*+]|\d+[.)])\s+/.test(lines[i + 1])
+        ) {
+          item += " " + lines[++i].trim();
+        }
+        renderInline(li, item);
+        list.appendChild(li);
+        i++;
+      }
+      container.appendChild(list);
+    } else if (/^\s*>\s?/.test(line)) {
+      const bq = document.createElement("blockquote");
+      const quoted = [];
+      while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+        quoted.push(lines[i].replace(/^\s*>\s?/, ""));
+        i++;
+      }
+      renderProse(bq, quoted.join("\n"));
+      container.appendChild(bq);
+    } else {
+      const p = document.createElement("p");
+      const para = [line];
+      while (
+        i + 1 < lines.length &&
+        lines[i + 1].trim() &&
+        !/^(#{1,6}\s|\s*(?:[-*+]|\d+[.)])\s+|\s*>)/.test(lines[i + 1])
+      ) {
+        para.push(lines[++i]);
+      }
+      renderInline(p, para.join("\n"));
+      container.appendChild(p);
+      i++;
+    }
+  }
+}
+
 function renderMarkdown(container, text) {
   container.textContent = "";
   const parts = text.split(/```(\w*)\n?/);
-  // parts alternates: prose, lang, code, prose, lang, code, ...
-  for (let i = 0; i < parts.length; i++) {
-    if (i % 3 === 2) {
+  // Every fence (open or close) produces one lang capture at odd indices, so
+  // even indices alternate prose, code, prose, code, ...
+  for (let i = 0; i < parts.length; i += 2) {
+    if ((i / 2) % 2 === 1) {
       const pre = document.createElement("pre");
       pre.textContent = parts[i].replace(/\n$/, "");
       container.appendChild(pre);
-    } else if (i % 3 === 0) {
-      const segs = parts[i].split(/`([^`\n]+)`/);
-      for (let j = 0; j < segs.length; j++) {
-        if (j % 2 === 1) {
-          const c = document.createElement("code");
-          c.textContent = segs[j];
-          container.appendChild(c);
-        } else if (segs[j]) {
-          container.appendChild(document.createTextNode(segs[j]));
-        }
-      }
+    } else if (parts[i]) {
+      renderProse(container, parts[i]);
     }
   }
 }

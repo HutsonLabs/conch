@@ -10,7 +10,7 @@ import { initTree } from "./tree.js";
 import { initIde } from "./ide.js";
 
 const term = new Terminal({
-  fontFamily: "SF Mono, Menlo, monospace",
+  fontFamily: "Maple Mono NF, SF Mono, Menlo, monospace",
   fontSize: 13,
   cursorBlink: true,
   macOptionIsMeta: true,
