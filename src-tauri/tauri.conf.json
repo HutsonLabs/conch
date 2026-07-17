@@ -12,7 +12,8 @@
   "app": {
     "windows": [
       {
-        "title": "term.hut",
+        "title": "",
+        "hiddenTitle": true,
         "width": 1024,
         "height": 700,
         "titleBarStyle": "Overlay"

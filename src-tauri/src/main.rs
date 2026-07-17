@@ -11,6 +11,7 @@ use tauri::{Emitter, Manager, State};
 struct PtySession {
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
+    shell_pid: Option<u32>,
 }
 
 #[derive(Default)]
@@ -39,6 +40,7 @@ fn pty_spawn(app: tauri::AppHandle, state: State<'_, AppState>, cols: u16, rows:
     }
 
     let mut child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
+    let shell_pid = child.process_id();
     drop(pair.slave);
 
     let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
@@ -65,8 +67,42 @@ fn pty_spawn(app: tauri::AppHandle, state: State<'_, AppState>, cols: u16, rows:
         let _ = child.wait();
     });
 
-    *guard = Some(PtySession { master: pair.master, writer });
+    *guard = Some(PtySession { master: pair.master, writer, shell_pid });
     Ok(())
+}
+
+/// Current shell cwd (via lsof on the shell pid) and git branch, for the
+/// titlebar status. Returns (cwd, branch); branch is None outside a repo.
+#[tauri::command]
+fn session_info(state: State<'_, AppState>) -> Result<(Option<String>, Option<String>), String> {
+    let pid = {
+        let guard = state.session.lock().unwrap();
+        guard.as_ref().and_then(|s| s.shell_pid)
+    };
+    let Some(pid) = pid else { return Ok((None, None)) };
+
+    let out = std::process::Command::new("/usr/sbin/lsof")
+        .args(["-a", "-p", &pid.to_string(), "-d", "cwd", "-Fn"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    let cwd = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find_map(|l| l.strip_prefix('n').map(str::to_string));
+
+    let branch = cwd.as_deref().and_then(|dir| {
+        let out = std::process::Command::new("git")
+            .args(["-C", dir, "rev-parse", "--abbrev-ref", "HEAD"])
+            .output()
+            .ok()?;
+        if out.status.success() {
+            let b = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            (!b.is_empty()).then_some(b)
+        } else {
+            None
+        }
+    });
+
+    Ok((cwd, branch))
 }
 
 #[tauri::command]
@@ -101,6 +137,7 @@ fn main() {
             pty_spawn,
             pty_write,
             pty_resize,
+            session_info,
             claude::claude_start,
             claude::claude_send,
             claude::claude_stop

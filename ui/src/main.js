@@ -71,6 +71,26 @@ function initViewToggle() {
   });
 }
 
+// Titlebar status: shell cwd + git branch, polled from the Rust backend.
+function initSessionStatus() {
+  const pathEl = document.getElementById("status-path");
+  const gitEl = document.getElementById("status-git");
+  const branchEl = document.getElementById("status-branch");
+  async function refresh() {
+    try {
+      const [cwd, branch] = await invoke("session_info");
+      pathEl.textContent = cwd ? cwd.replace(/^\/Users\/[^/]+/, "~") : "";
+      branchEl.textContent = branch ?? "";
+      gitEl.style.display = branch ? "flex" : "none";
+    } catch {
+      // Backend not ready yet; try again next tick.
+    }
+  }
+  refresh();
+  setInterval(refresh, 3000);
+}
+
 initViewToggle();
 initClaudePanel();
+initSessionStatus();
 start();
