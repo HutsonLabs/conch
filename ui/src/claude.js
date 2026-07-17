@@ -213,20 +213,26 @@ async function ensureSession() {
   setStatus("starting…");
 }
 
-async function resumeSession(id, cwd) {
+// The last resume attempt, so we can auto-retry with --fork-session when the
+// CLI refuses to attach to a session that's still running (background agent).
+let lastResume = null;
+
+async function resumeSession(id, cwd, fork = false) {
   await invoke("claude_stop").catch(() => {});
   log.textContent = "";
   liveMsg = null;
   liveBlocks = {};
-  append(div("sys-line", `resuming ${id.slice(0, 8)}…`));
+  lastResume = fork ? null : { id, cwd };
+  append(div("sys-line", fork ? `forking ${id.slice(0, 8)}…` : `resuming ${id.slice(0, 8)}…`));
   await invoke("claude_start", {
     cwd: cwd ?? null,
     permissionMode: permMode.value,
     resume: id,
+    fork,
   });
   started = true;
   setBusy(false);
-  setStatus("resumed", "ok");
+  setStatus(fork ? "forked" : "resumed", "ok");
 }
 
 // --- Sessions drawer: recent sessions from ~/.claude/projects + other
@@ -293,8 +299,18 @@ async function send() {
 export function initClaudePanel() {
   listen("claude://message", (e) => handleMessage(e.payload));
   listen("claude://stderr", (e) => {
+    const text = String(e.payload);
+    // A session that's still live (e.g. a background agent) can't be
+    // attached twice — branch a copy instead, as the CLI suggests.
+    if (text.includes("currently running as a background agent") && lastResume) {
+      const { id, cwd } = lastResume;
+      lastResume = null;
+      append(div("sys-line", "session is live elsewhere — branching a copy"));
+      resumeSession(id, cwd, true).catch((err) => append(div("err-line", String(err))));
+      return;
+    }
     // Surface CLI errors (e.g. not logged in) but skip noisy debug lines.
-    if (String(e.payload).trim()) append(div("err-line", e.payload));
+    if (text.trim()) append(div("err-line", text));
   });
   listen("claude://exit", () => {
     started = false;

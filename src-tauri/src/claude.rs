@@ -55,6 +55,7 @@ pub fn claude_start(
     cwd: Option<String>,
     permission_mode: Option<String>,
     resume: Option<String>,
+    fork: Option<bool>,
 ) -> Result<(), String> {
     let mut guard = state.session.lock().unwrap();
     if let Some(mut old) = guard.take() {
@@ -80,6 +81,9 @@ pub fn claude_start(
     ]);
     if let Some(id) = resume.as_deref().filter(|s| !s.is_empty()) {
         cmd.args(["--resume", id]);
+        if fork == Some(true) {
+            cmd.arg("--fork-session");
+        }
     }
     if let Some(dir) = cwd.as_deref().filter(|s| !s.is_empty()) {
         cmd.current_dir(dir);
