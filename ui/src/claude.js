@@ -1,0 +1,265 @@
+// Claude Code chat panel. Renders the CLI's stream-json NDJSON events.
+// Protocol reference: `claude -p --input-format stream-json --output-format
+// stream-json --include-partial-messages --verbose`.
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+
+const log = document.getElementById("chat-log");
+const input = document.getElementById("chat-input");
+const sendBtn = document.getElementById("chat-send");
+const statusEl = document.getElementById("chat-status");
+const permMode = document.getElementById("perm-mode");
+const newBtn = document.getElementById("chat-new");
+
+let started = false;
+let busy = false;
+let sessionId = null;
+// Streaming state for the in-flight assistant message.
+let liveMsg = null; // container div for the current assistant turn
+let liveBlocks = {}; // content_block index -> {el, kind, text}
+
+function setStatus(text, cls = "") {
+  statusEl.textContent = text;
+  statusEl.className = cls;
+}
+
+function setBusy(b) {
+  busy = b;
+  sendBtn.disabled = b;
+  setStatus(b ? "working…" : "ready", b ? "" : "ok");
+}
+
+function scrolledToBottom() {
+  return log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+}
+
+function append(el) {
+  const stick = scrolledToBottom();
+  log.appendChild(el);
+  if (stick) log.scrollTop = log.scrollHeight;
+}
+
+function div(cls, text) {
+  const d = document.createElement("div");
+  d.className = cls;
+  if (text != null) d.textContent = text;
+  return d;
+}
+
+// Minimal, safe markdown: fenced code blocks + inline code. Everything is
+// inserted via textContent, so no HTML injection.
+function renderMarkdown(container, text) {
+  container.textContent = "";
+  const parts = text.split(/```(\w*)\n?/);
+  // parts alternates: prose, lang, code, prose, lang, code, ...
+  for (let i = 0; i < parts.length; i++) {
+    if (i % 3 === 2) {
+      const pre = document.createElement("pre");
+      pre.textContent = parts[i].replace(/\n$/, "");
+      container.appendChild(pre);
+    } else if (i % 3 === 0) {
+      const segs = parts[i].split(/`([^`\n]+)`/);
+      for (let j = 0; j < segs.length; j++) {
+        if (j % 2 === 1) {
+          const c = document.createElement("code");
+          c.textContent = segs[j];
+          container.appendChild(c);
+        } else if (segs[j]) {
+          container.appendChild(document.createTextNode(segs[j]));
+        }
+      }
+    }
+  }
+}
+
+function toolSummary(name, inp) {
+  if (!inp) return name;
+  const hint =
+    inp.command ?? inp.file_path ?? inp.path ?? inp.pattern ?? inp.url ??
+    inp.description ?? "";
+  return String(hint).slice(0, 120);
+}
+
+function ensureLiveMsg() {
+  if (!liveMsg) {
+    liveMsg = div("msg assistant");
+    append(liveMsg);
+  }
+  return liveMsg;
+}
+
+function handleStreamEvent(ev) {
+  // Only main-session token stream (subagent deltas aren't forwarded anyway).
+  const e = ev.event;
+  if (!e) return;
+  if (e.type === "content_block_start") {
+    const cb = e.content_block ?? {};
+    const parent = ensureLiveMsg();
+    if (cb.type === "text") {
+      const el = div("text-block");
+      parent.appendChild(el);
+      liveBlocks[e.index] = { el, kind: "text", text: "" };
+    } else if (cb.type === "thinking") {
+      const el = div("thinking");
+      parent.appendChild(el);
+      liveBlocks[e.index] = { el, kind: "thinking", text: "" };
+    } else if (cb.type === "tool_use") {
+      const el = div("tool-chip");
+      const n = document.createElement("span");
+      n.className = "tname";
+      n.textContent = cb.name ?? "tool";
+      el.appendChild(n);
+      el.appendChild(document.createTextNode(" …"));
+      parent.appendChild(el);
+      liveBlocks[e.index] = { el, kind: "tool_use", name: cb.name, json: "" };
+    }
+  } else if (e.type === "content_block_delta") {
+    const b = liveBlocks[e.index];
+    if (!b) return;
+    const stick = scrolledToBottom();
+    if (e.delta?.type === "text_delta" && (b.kind === "text" || b.kind === "thinking")) {
+      b.text += e.delta.text;
+      if (b.kind === "text") renderMarkdown(b.el, b.text);
+      else b.el.textContent = b.text;
+    } else if (e.delta?.type === "thinking_delta" && b.kind === "thinking") {
+      b.text += e.delta.thinking ?? "";
+      b.el.textContent = b.text;
+    } else if (e.delta?.type === "input_json_delta" && b.kind === "tool_use") {
+      b.json += e.delta.partial_json ?? "";
+      try {
+        const inp = JSON.parse(b.json);
+        b.el.textContent = "";
+        const n = document.createElement("span");
+        n.className = "tname";
+        n.textContent = b.name ?? "tool";
+        b.el.appendChild(n);
+        b.el.appendChild(document.createTextNode(" " + toolSummary(b.name, inp)));
+      } catch {
+        // JSON still partial; keep placeholder.
+      }
+    }
+    if (stick) log.scrollTop = log.scrollHeight;
+  } else if (e.type === "message_stop") {
+    liveMsg = null;
+    liveBlocks = {};
+  }
+}
+
+// Fallback renderer for complete messages (subagent turns, or if partial
+// streaming missed something). Main-session turns are already rendered from
+// stream_events, so only render assistant messages from subagents here.
+function handleAssistant(m) {
+  if (m.parent_tool_use_id == null) return; // main session: streamed live
+  for (const block of m.message?.content ?? []) {
+    if (block.type === "tool_use") {
+      const el = div("tool-chip");
+      const n = document.createElement("span");
+      n.className = "tname";
+      n.textContent = "↳ " + block.name;
+      el.appendChild(n);
+      el.appendChild(document.createTextNode(" " + toolSummary(block.name, block.input)));
+      append(el);
+    }
+  }
+}
+
+function handleMessage(raw) {
+  let m;
+  try {
+    m = JSON.parse(raw);
+  } catch {
+    return;
+  }
+  switch (m.type) {
+    case "system":
+      if (m.subtype === "init") {
+        sessionId = m.session_id;
+        append(div("sys-line",
+          `session ${m.session_id?.slice(0, 8)} · ${m.model} · ${m.cwd} · ${m.permissionMode}`));
+        setBusy(busy); // refresh status text
+      } else if (m.subtype === "compact_boundary") {
+        append(div("sys-line", "— history compacted —"));
+      }
+      break;
+    case "stream_event":
+      handleStreamEvent(m);
+      break;
+    case "assistant":
+      handleAssistant(m);
+      break;
+    case "result": {
+      liveMsg = null;
+      liveBlocks = {};
+      setBusy(false);
+      const cost = m.total_cost_usd != null ? ` · $${m.total_cost_usd.toFixed(4)}` : "";
+      const secs = (m.duration_ms / 1000).toFixed(1);
+      if (m.is_error) {
+        append(div("err-line", m.result || m.subtype || "error"));
+      }
+      append(div("result-line", `${m.subtype} · ${secs}s · ${m.num_turns} turns${cost}`));
+      break;
+    }
+  }
+}
+
+async function ensureSession() {
+  if (started) return;
+  await invoke("claude_start", {
+    cwd: null,
+    permissionMode: permMode.value,
+    resume: null,
+  });
+  started = true;
+  setStatus("starting…");
+}
+
+async function send() {
+  const text = input.value.trim();
+  if (!text || busy) return;
+  input.value = "";
+  input.style.height = "auto";
+  try {
+    await ensureSession();
+    append(div("msg user", text));
+    setBusy(true);
+    await invoke("claude_send", { text });
+  } catch (err) {
+    append(div("err-line", String(err)));
+    setStatus("error", "err");
+  }
+}
+
+export function initClaudePanel() {
+  listen("claude://message", (e) => handleMessage(e.payload));
+  listen("claude://stderr", (e) => {
+    // Surface CLI errors (e.g. not logged in) but skip noisy debug lines.
+    if (String(e.payload).trim()) append(div("err-line", e.payload));
+  });
+  listen("claude://exit", () => {
+    started = false;
+    setBusy(false);
+    setStatus("exited", "err");
+  });
+
+  sendBtn.addEventListener("click", send);
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      send();
+    }
+  });
+  input.addEventListener("input", () => {
+    input.style.height = "auto";
+    input.style.height = Math.min(input.scrollHeight, 140) + "px";
+  });
+  newBtn.addEventListener("click", async () => {
+    await invoke("claude_stop").catch(() => {});
+    started = false;
+    sessionId = null;
+    liveMsg = null;
+    liveBlocks = {};
+    log.textContent = "";
+    setBusy(false);
+    setStatus("idle");
+  });
+}

@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod claude;
+
 use std::io::{Read, Write};
 use std::sync::Mutex;
 
@@ -92,9 +94,17 @@ fn main() {
     tauri::Builder::default()
         .setup(|app| {
             app.manage(AppState::default());
+            app.manage(claude::ClaudeState::default());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![pty_spawn, pty_write, pty_resize])
+        .invoke_handler(tauri::generate_handler![
+            pty_spawn,
+            pty_write,
+            pty_resize,
+            claude::claude_start,
+            claude::claude_send,
+            claude::claude_stop
+        ])
         .run(tauri::generate_context!())
         .expect("error while running term.hut");
 }

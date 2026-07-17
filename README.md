@@ -1,7 +1,34 @@
 # term.hut
 
 A local, agent-aware terminal for macOS. Tauri v2 shell, Rust PTY backend
-(`portable-pty`), xterm.js frontend.
+(`portable-pty`), xterm.js frontend — plus a built-in Claude Code chat panel.
+
+## Claude chat panel
+
+Toggle in the titlebar: **Terminal / Split / Claude**. The terminal session
+stays alive in every view.
+
+The panel drives the user's installed `claude` CLI over its public headless
+protocol — the same mechanism the official VS Code extension uses:
+
+```
+claude -p --input-format stream-json --output-format stream-json \
+       --include-partial-messages --verbose --permission-mode <mode>
+```
+
+- Rust (`src-tauri/src/claude.rs`) spawns the CLI, keeps stdin open for
+  multi-turn NDJSON, and relays each stdout line to the webview
+  (`claude://message` / `claude://stderr` / `claude://exit`).
+- The panel (`ui/src/claude.js`, vanilla JS) renders token-level streaming
+  (`stream_event` text/thinking/tool_use deltas), tool-call chips, subagent
+  activity, and per-turn cost/duration from `result` messages.
+- **Auth is inherited**: the spawned CLI reads its own keychain /
+  `~/.claude` credentials, so term.hut has zero Anthropic auth code.
+- Permission mode is selectable per session (accept edits / default / plan /
+  bypass). Interactive per-tool approval uses the CLI's control protocol,
+  which is officially undocumented — deliberately not hand-rolled here;
+  use permission modes + `~/.claude/settings.json` allow/deny rules or
+  `PreToolUse` hooks for finer gating.
 
 ## Why xterm.js (not libghostty)
 

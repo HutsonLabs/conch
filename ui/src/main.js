@@ -5,6 +5,7 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import "@xterm/xterm/css/xterm.css";
+import { initClaudePanel } from "./claude.js";
 
 const term = new Terminal({
   fontFamily: "SF Mono, Menlo, monospace",
@@ -52,4 +53,24 @@ async function start() {
   term.focus();
 }
 
+// View toggle: Terminal / Split / Claude. The terminal session stays alive
+// in every view; only visibility changes.
+function initViewToggle() {
+  const buttons = document.querySelectorAll("#view-toggle button");
+  buttons.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.body.dataset.view = btn.dataset.view;
+      buttons.forEach((b) => b.classList.toggle("active", b === btn));
+      if (btn.dataset.view !== "claude") {
+        fit.fit();
+        term.focus();
+      } else {
+        document.getElementById("chat-input").focus();
+      }
+    });
+  });
+}
+
+initViewToggle();
+initClaudePanel();
 start();
