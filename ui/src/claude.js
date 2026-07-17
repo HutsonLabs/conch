@@ -17,6 +17,43 @@ let sessionId = null;
 // Streaming state for the in-flight assistant message.
 let liveMsg = null; // container div for the current assistant turn
 let liveBlocks = {}; // content_block index -> {el, kind, text}
+const toolRuns = new Map(); // tool_use_id -> run element (for result wiring)
+
+function makeToolRun(toolUseId, name) {
+  const run = div("tool-run");
+  const row = div("trow");
+  row.appendChild(div("dot"));
+  const tname = document.createElement("span");
+  tname.className = "tname";
+  tname.textContent = name ?? "tool";
+  row.appendChild(tname);
+  const summary = document.createElement("span");
+  summary.className = "tsummary";
+  row.appendChild(summary);
+  const result = div("tresult");
+  run.appendChild(row);
+  run.appendChild(result);
+  row.addEventListener("click", () => {
+    if (result.textContent) run.classList.toggle("expanded");
+  });
+  if (toolUseId) toolRuns.set(toolUseId, run);
+  return { run, summary, result };
+}
+
+function attachToolResult(toolUseId, content, isError) {
+  const run = toolRuns.get(toolUseId);
+  if (!run) return;
+  run.classList.add(isError ? "error" : "done");
+  let text = "";
+  if (typeof content === "string") text = content;
+  else if (Array.isArray(content)) {
+    text = content
+      .filter((b) => b.type === "text")
+      .map((b) => b.text)
+      .join("\n");
+  }
+  run.querySelector(".tresult").textContent = text.slice(0, 4000);
+}
 
 function setStatus(text, cls = "") {
   statusEl.textContent = text;
@@ -104,14 +141,9 @@ function handleStreamEvent(ev) {
       parent.appendChild(el);
       liveBlocks[e.index] = { el, kind: "thinking", text: "" };
     } else if (cb.type === "tool_use") {
-      const el = div("tool-chip");
-      const n = document.createElement("span");
-      n.className = "tname";
-      n.textContent = cb.name ?? "tool";
-      el.appendChild(n);
-      el.appendChild(document.createTextNode(" …"));
-      parent.appendChild(el);
-      liveBlocks[e.index] = { el, kind: "tool_use", name: cb.name, json: "" };
+      const { run, summary } = makeToolRun(cb.id, cb.name);
+      parent.appendChild(run);
+      liveBlocks[e.index] = { el: summary, kind: "tool_use", name: cb.name, json: "" };
     }
   } else if (e.type === "content_block_delta") {
     const b = liveBlocks[e.index];
@@ -127,13 +159,7 @@ function handleStreamEvent(ev) {
     } else if (e.delta?.type === "input_json_delta" && b.kind === "tool_use") {
       b.json += e.delta.partial_json ?? "";
       try {
-        const inp = JSON.parse(b.json);
-        b.el.textContent = "";
-        const n = document.createElement("span");
-        n.className = "tname";
-        n.textContent = b.name ?? "tool";
-        b.el.appendChild(n);
-        b.el.appendChild(document.createTextNode(" " + toolSummary(b.name, inp)));
+        b.el.textContent = toolSummary(b.name, JSON.parse(b.json));
       } catch {
         // JSON still partial; keep placeholder.
       }
@@ -186,6 +212,14 @@ function handleMessage(raw) {
       break;
     case "assistant":
       handleAssistant(m);
+      break;
+    case "user":
+      // Tool results come back as user messages; wire them to their runs.
+      for (const block of m.message?.content ?? []) {
+        if (block?.type === "tool_result") {
+          attachToolResult(block.tool_use_id, block.content, block.is_error === true);
+        }
+      }
       break;
     case "result": {
       liveMsg = null;
