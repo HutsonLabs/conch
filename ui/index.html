@@ -31,14 +31,14 @@
       #terminal-pane { flex: 1; min-width: 0; padding: 2px 6px; }
       .xterm { height: 100%; }
       #claude-pane { flex: 1; min-width: 0; display: none; flex-direction: column;
-        background: var(--bg-alt); border-left: 1px solid var(--border); }
+        background: var(--bg-alt); }
       body[data-view="claude"] #terminal-pane { display: none; }
-      body[data-view="claude"] #claude-pane { display: flex; border-left: 0; }
+      body[data-view="claude"] #claude-pane { display: flex; }
       body[data-view="split"] #claude-pane { display: flex; }
 
       /* Chat panel */
       #chat-header { display: flex; align-items: center; gap: 8px; padding: 6px 10px;
-        border-bottom: 1px solid var(--border); font-size: 11px; color: var(--subtext); }
+        font-size: 11px; color: var(--subtext); }
       #chat-header select { background: var(--surface); color: var(--text); border: 0;
         border-radius: 5px; font-size: 11px; padding: 2px 4px; }
       #chat-new { border: 0; background: var(--surface); color: var(--subtext);
@@ -57,20 +57,19 @@
       .msg code { padding: 1px 4px; }
       .tool-chip { display: block; font-family: "SF Mono", Menlo, monospace;
         font-size: 11px; color: var(--subtext); background: var(--bg);
-        border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px;
+        border-radius: 6px; padding: 4px 8px;
         margin: 4px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .tool-chip .tname { color: var(--yellow); }
       .thinking { color: var(--subtext); font-style: italic; }
       .result-line { font-size: 11px; color: var(--subtext);
-        border-top: 1px solid var(--border); padding-top: 4px; margin-bottom: 14px; }
+        padding-top: 4px; margin-bottom: 14px; }
       .sys-line { font-size: 11px; color: var(--subtext); margin-bottom: 10px; }
       .err-line { font-size: 12px; color: var(--red); margin-bottom: 10px;
         white-space: pre-wrap; }
 
-      #chat-input-row { display: flex; gap: 6px; padding: 8px 10px;
-        border-top: 1px solid var(--border); }
+      #chat-input-row { display: flex; gap: 6px; padding: 8px 10px; }
       #chat-input { flex: 1; resize: none; background: var(--surface); color: var(--text);
-        border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+        border: 1px solid transparent; border-radius: 8px; padding: 8px 10px;
         font: 13px -apple-system, BlinkMacSystemFont, sans-serif; outline: none;
         max-height: 140px; }
       #chat-input:focus { border-color: var(--accent); }
