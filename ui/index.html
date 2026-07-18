@@ -6,16 +6,18 @@
     <link rel="stylesheet" href="vendor/xterm/xterm.css" />
     <style>
       :root {
-        --bg: #1e1e2e;
-        --bg-alt: #181825;
-        --surface: #313244;
-        --border: #45475a;
-        --text: #cdd6f4;
-        --subtext: #a6adc8;
-        --accent: #cba6f7;
-        --green: #a6e3a1;
-        --red: #f38ba8;
-        --yellow: #f9e2af;
+        --bg: hsl(240, 21%, 15%);
+        --bg-alt: hsl(240, 21%, 12%);
+        --bg-alt-2: hsl(240, 21%, 6%);
+        --surface: hsl(237, 16%, 23%);
+        --border: hsl(234, 13%, 31%);
+        --text: hsl(0, 0%, 100%);
+        --text-alt: hsl(240, 21%, 70%);
+        --subtext: hsl(240, 21%, 50%);
+        --accent: hsl(267, 84%, 81%);
+        --green: hsl(115, 54%, 76%);
+        --red: hsl(343, 81%, 75%);
+        --yellow: hsl(41, 86%, 83%);
       }
       html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden;
         font-family: "Avenir Next", -apple-system, BlinkMacSystemFont, sans-serif;
@@ -24,24 +26,24 @@
       #titlebar { height: 34px; -webkit-app-region: drag; display: flex;
         align-items: center; gap: 6px; padding: 0 12px 0 86px; }
       #session-status { display: flex; align-items: center; gap: 10px; min-width: 0;
-        font-size: 11px; color: var(--subtext); flex: 1; }
+        font-size: 11px; color: var(--text-alt); flex: 1; }
       #status-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
         direction: rtl; text-align: left; }
       #status-git { display: none; align-items: center; gap: 3px; font-size: 11px;
         white-space: nowrap; }
       #status-git svg { font-size: 14px; }
       #titlebar-spacer { flex: 1; }
-      #view-toggle { -webkit-app-region: no-drag; display: flex; gap: 2px;
-        background: var(--bg-alt); border-radius: 7px; padding: 2px; }
+      #view-toggle { -webkit-app-region: no-drag; display: flex; gap: 6px;
+        background: transparent; border-radius: 7px; padding: 2px; }
       #view-toggle button { border: 0; background: transparent; color: var(--subtext);
-        font-size: 15px; padding: 3px 12px; border-radius: 5px; cursor: pointer;
+        font-size: 15px; padding: 3px; cursor: pointer;
         display: flex; align-items: center; }
       #view-toggle button svg { display: block; }
       #view-toggle button[data-view="split"] { font-size: 22px; }
       #files-toggle { -webkit-app-region: no-drag; border: 0; background: transparent;
         color: var(--subtext); font-size: 15px; padding: 3px 8px; border-radius: 5px;
         cursor: pointer; display: flex; align-items: center; }
-      #files-toggle.active { background: var(--surface); color: var(--text); }
+      #files-toggle.active { background: var(--bg-alt-2); color: var(--text); }
 
       /* File tree sidebar */
       #sidebar { width: 220px; flex: none; display: none; flex-direction: column;
@@ -77,19 +79,19 @@
       .proc-item { font-family: "Maple Mono NF", "SF Mono", Menlo, monospace; font-size: 11px;
         color: var(--subtext); padding: 3px 8px; white-space: nowrap; overflow: hidden;
         text-overflow: ellipsis; }
-      #view-toggle button.active { background: var(--surface); color: var(--text); }
+      #view-toggle button.active { color: var(--text); }
 
       #main { position: absolute; inset: 34px 0 0 0; display: flex; }
       #terminal-pane { flex: 1; min-width: 0; padding: 2px 6px; }
       .xterm { height: 100%; }
       #claude-pane { flex: 1; min-width: 0; display: none; flex-direction: column;
-        background: var(--bg-alt); margin: 0 8px 8px 8px; border-radius: 8px; }
+        background: var(--bg-alt); padding: 8px 0 0 0; margin: 8px; border-radius: 16px; }
       body[data-view="claude"] #terminal-pane { display: none; }
       body[data-view="claude"] #claude-pane { display: flex; }
       body[data-view="split"] #claude-pane { display: flex; }
 
       /* Chat panel */
-      #chat-header { display: flex; align-items: center; gap: 8px; padding: 6px 10px;
+      #chat-header { display: flex; align-items: center; gap: 8px; padding: 6px 16px;
         font-size: 11px; color: var(--subtext); }
       #chat-header select { background: var(--surface); color: var(--text); border: 0;
         border-radius: 5px; font-size: 11px; padding: 2px 4px; }
@@ -298,7 +300,6 @@
           </svg>
         </button>
       </div>
-      <div id="titlebar-spacer" data-tauri-drag-region></div>
     </div>
     <div id="main">
       <div id="sidebar"><div id="tree-root"></div></div>
