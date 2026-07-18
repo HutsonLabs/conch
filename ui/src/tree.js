@@ -1,7 +1,11 @@
 // File tree sidebar. Lazy-loads directories via the Rust fs_list command.
 // Clicking a file inserts an @-mention into the chat input; the IDE server
 // can also ask us to reveal a file (openFile tool).
+//
+// The root is the active anchor (anchors.js), not the shell's cwd — the tree
+// follows explicit anchor selection, never `cd`.
 import { invoke } from "./tauri.js";
+import { activePath, onAnchorChange } from "./anchors.js";
 
 const sidebar = document.getElementById("sidebar");
 const rootEl = document.getElementById("tree-root");
@@ -59,21 +63,22 @@ async function renderDir(container, path) {
   }
 }
 
-export async function refreshTree() {
-  try {
-    const [cwd] = await invoke("session_info");
-    if (!cwd || cwd === rootPath) return;
-    rootPath = cwd;
-    rootEl.textContent = "";
-    const header = document.createElement("div");
-    header.className = "tree-item dir";
-    header.textContent = shortName(cwd);
-    header.style.fontWeight = "600";
-    rootEl.appendChild(header);
-    await renderDir(rootEl, cwd);
-  } catch {
-    // backend not ready
-  }
+/// Render the tree rooted at `path` (the active anchor). Null path = empty
+/// state: the switcher's "+ Add folder" is the only thing shown.
+export async function setTreeRoot(path) {
+  rootPath = path ?? null;
+  rootEl.textContent = "";
+  if (!rootPath) return;
+  const header = document.createElement("div");
+  header.className = "tree-item dir";
+  header.textContent = shortName(rootPath);
+  header.style.fontWeight = "600";
+  rootEl.appendChild(header);
+  await renderDir(rootEl, rootPath);
+}
+
+export function refreshTree() {
+  return setTreeRoot(activePath());
 }
 
 /// Reveal + highlight a path (used by the IDE openFile tool). Returns true
@@ -98,8 +103,14 @@ export function initTree() {
     if (!on) refreshTree();
     window.dispatchEvent(new Event("resize"));
   });
-  // Follow the shell as it changes directories while the sidebar is open.
-  setInterval(() => {
-    if (document.body.dataset.files === "on") refreshTree();
-  }, 5000);
+  // Re-root whenever the active anchor changes. Rebuild only while the sidebar
+  // is open; otherwise drop the cache so the next open rebuilds fresh.
+  onAnchorChange((anchor) => {
+    if (document.body.dataset.files === "on") {
+      setTreeRoot(anchor?.path ?? null);
+    } else {
+      rootPath = null;
+      rootEl.textContent = "";
+    }
+  });
 }

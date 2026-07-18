@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod anchors;
 mod claude;
 mod ide;
 
@@ -290,6 +291,7 @@ fn claude_processes() -> Result<Vec<serde_json::Value>, String> {
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             app.manage(AppState::default());
             app.manage(claude::ClaudeState::default());
@@ -311,6 +313,8 @@ fn main() {
             fs_search,
             sessions_list,
             claude_processes,
+            anchors::anchors_load,
+            anchors::anchors_save,
             claude::claude_start,
             claude::claude_send,
             claude::claude_control,

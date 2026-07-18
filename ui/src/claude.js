@@ -3,6 +3,7 @@
 // stream-json --include-partial-messages --verbose`.
 import { invoke, listen } from "./tauri.js";
 import { renderDiff, isEditTool } from "./diff.js";
+import { activePath } from "./anchors.js";
 
 const log = document.getElementById("chat-log");
 const input = document.getElementById("chat-input");
@@ -733,8 +734,11 @@ async function updatePop() {
     const q = atM[1];
     const atStart = before.lastIndexOf("@");
     let files = [];
-    if (projectCwd) {
-      files = await invoke("fs_search", { root: projectCwd, query: q }).catch(() => []);
+    // @-mentions resolve against the active anchor, falling back to the
+    // session cwd when no anchor is set.
+    const searchRoot = activePath() ?? projectCwd;
+    if (searchRoot) {
+      files = await invoke("fs_search", { root: searchRoot, query: q }).catch(() => []);
     }
     popItems = files.map((f) => ({
       label: f,

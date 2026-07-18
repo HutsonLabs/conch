@@ -7,6 +7,7 @@ const { WebLinksAddon } = window.WebLinksAddon;
 import { invoke, listen } from "./tauri.js";
 import { initClaudePanel } from "./claude.js";
 import { initTree } from "./tree.js";
+import { initAnchors } from "./anchors.js";
 import { initIde } from "./ide.js";
 
 const term = new Terminal({
@@ -96,5 +97,8 @@ initViewToggle();
 initClaudePanel();
 initSessionStatus();
 initTree();
+// initAnchors loads persisted anchors and emits the first change, so the tree
+// (and @-mention scope) must have registered their listeners first.
+initAnchors();
 initIde(term);
 start();
