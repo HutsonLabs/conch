@@ -47,15 +47,25 @@ Revisit libghostty if this ever moves to a fully native (non-webview) shell.
 
 - `src-tauri/` — Rust app: PTY spawn/read/write/resize, events to the webview
   (`pty://output` as raw bytes, `pty://exit`).
-- `ui/` — Vite + xterm.js frontend. OSC 133 shell-integration markers are
-  parsed and re-emitted as `shell-integration` DOM events (the agent hook).
+- `ui/` — no-build static frontend: `index.html` + `src/*.js` + `vendor/xterm/`
+  (xterm.js 5.5.0 UMD bundles: fit 0.10.0, webgl 0.18.0, web-links 0.11.0).
+  No package manager, no bundler, no node_modules — Tauri's API comes in via
+  `withGlobalTauri` (`window.__TAURI__`). To upgrade xterm, replace the files
+  in `ui/vendor/xterm/` with the `lib/*.js` + `css/xterm.css` from the new
+  packages. OSC 133 shell-integration markers are parsed and re-emitted as
+  `shell-integration` DOM events (the agent hook).
+
+## Why not a Rust (WASM) frontend
+
+The frontend *is* xterm.js — a Leptos/Dioxus shell would still wrap it through
+JS interop while adding trunk + wasm-bindgen to the toolchain. Strictly more
+dependencies, zero fewer. The lean move is no toolchain at all (above).
 
 ## Run
 
 ```sh
-cd ui && bun install
 cargo install tauri-cli --locked   # once
-cd ../src-tauri && cargo tauri dev
+cd src-tauri && cargo tauri dev
 ```
 
 ## Build a .app / .dmg
