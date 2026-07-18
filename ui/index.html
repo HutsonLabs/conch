@@ -22,11 +22,18 @@
         font-family: "Avenir Next", -apple-system, BlinkMacSystemFont, sans-serif;
         color: var(--text); }
 
-      /* Transparent overlay so the sidebar/chat backgrounds run top-to-bottom
-         behind it; still a drag region (minus the no-drag buttons). */
+      /* Frosted overlay: the sidebar/chat backgrounds still run top-to-bottom
+         behind it (blurred through), so the window controls sit on a distinct
+         translucent band rather than raw panel color. Still a drag region
+         (minus the no-drag buttons). Degrades to the flat translucent
+         background if backdrop-filter is unavailable. */
       #titlebar { position: absolute; top: 0; left: 0; right: 0; z-index: 10;
+        box-sizing: border-box;
         height: var(--titlebar-h); -webkit-app-region: drag; display: flex;
-        align-items: center; gap: 6px; padding: 0 12px 0 86px; }
+        align-items: center; gap: 6px; padding: 0 12px 0 86px;
+        background: rgba(30, 30, 46, 0.72);
+        -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px);
+        border-bottom: 1px solid rgba(255, 255, 255, 0.05); }
       #session-status { display: flex; align-items: center; gap: 10px; min-width: 0;
         font-size: 11px; color: var(--subtext); flex: 1; }
       #status-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
