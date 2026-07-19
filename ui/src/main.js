@@ -18,7 +18,7 @@ const term = new Terminal({
   cursorBlink: true,
   macOptionIsMeta: true,
   scrollback: 10000,
-  theme: { background: "#1e1e2e" },
+  theme: { background: "#181825" }, // Mocha mantle — matches the pane card (--bg-alt)
 });
 
 const fit = new FitAddon();
