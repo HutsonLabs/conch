@@ -27,40 +27,11 @@ struct AppState {
     gen: AtomicU64,
 }
 
-/// The bundled zmx sidecar, which lands next to the app binary in a bundle.
-/// None under `cargo tauri dev` (the sidecar is only staged at bundle time) —
-/// callers then fall back to a plain login shell.
-fn zmx_bin() -> Option<std::path::PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let p = exe.parent()?.join("zmx");
-    p.exists().then_some(p)
-}
-
-/// Deterministic per-anchor zmx session name, so reattach survives app
-/// restarts. FNV-1a over the anchor path, first 32 bits.
-fn zmx_session_name(path: &str) -> String {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in path.as_bytes() {
-        h ^= *b as u64;
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    format!("hut-{:08x}", h & 0xffff_ffff)
-}
-
-/// Stable socket dir for zmx daemons (defaults to $TMPDIR otherwise, which is
-/// less predictable across sessions).
-fn zmx_dir(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
-    let dir = app.path().app_config_dir().ok()?.join("zmx");
-    std::fs::create_dir_all(&dir).ok()?;
-    Some(dir)
-}
-
-/// Spawn (or reattach) the terminal for an anchor. Only one terminal is live at
-/// a time — the visible xterm — so switching anchors replaces it: the old zmx
-/// client exits on EOF (detaching; its daemon keeps the shell + jobs alive) and
-/// a fresh `zmx attach hut-<hash>` rehydrates the target anchor's shell. With no
-/// anchor (or no zmx, in dev) it falls back to a plain login shell. Returns the
-/// spawn generation so the frontend can filter the replaced terminal's exit.
+/// Spawn the terminal for an anchor. Only one terminal is live at a time — the
+/// visible xterm — so switching anchors replaces it: dropping the master closes
+/// the PTY, the old login shell receives EOF and exits, and a fresh login shell
+/// starts in the target anchor's cwd. Returns the spawn generation so the
+/// frontend can filter the replaced terminal's exit.
 #[tauri::command]
 fn pty_spawn(
     app: tauri::AppHandle,
@@ -72,13 +43,12 @@ fn pty_spawn(
     force: Option<bool>,
 ) -> Result<u64, String> {
     let mut guard = state.session.lock().unwrap();
-    // Same anchor already attached → keep it, unless a fresh reattach is forced
-    // (e.g. after killing the anchor's zmx session).
+    // Same anchor already attached → keep it, unless a fresh shell is forced.
     if !force.unwrap_or(false) && guard.as_ref().is_some_and(|s| s.anchor_id == anchor_id) {
         return Ok(state.gen.load(Ordering::SeqCst));
     }
     // Replace any existing terminal. Dropping the master closes the PTY, so the
-    // old client (zmx attach, or the fallback shell) receives EOF and exits.
+    // old login shell receives EOF and exits.
     let _ = guard.take();
 
     let pty_system = native_pty_system();
@@ -86,25 +56,9 @@ fn pty_spawn(
         .openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
         .map_err(|e| e.to_string())?;
 
-    // Prefer a persistent zmx session per anchor; fall back to a plain login
-    // shell (no anchor, or zmx unavailable in dev).
-    let mut cmd = match (anchor_id.as_deref(), cwd.as_deref(), zmx_bin()) {
-        (Some(_), Some(dir), Some(zmx)) if !dir.is_empty() => {
-            let name = zmx_session_name(dir);
-            let mut c = CommandBuilder::new(zmx);
-            c.args(["attach", &name]);
-            if let Some(zdir) = zmx_dir(&app) {
-                c.env("ZMX_DIR", zdir);
-            }
-            c
-        }
-        _ => {
-            let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-            let mut c = CommandBuilder::new(shell);
-            c.args(["-l"]);
-            c
-        }
-    };
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+    let mut cmd = CommandBuilder::new(shell);
+    cmd.args(["-l"]);
     cmd.env("TERM", "xterm-256color");
     cmd.env("TERM_PROGRAM", "term.hut");
     // Let `claude` launched inside this terminal auto-connect to our IDE
@@ -206,57 +160,6 @@ fn pty_resize(state: State<'_, AppState>, cols: u16, rows: u16) -> Result<(), St
             .resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
             .map_err(|e| e.to_string()),
         None => Err("no pty session".into()),
-    }
-}
-
-/// Whether a persistent zmx session backs the given workspace. `persistent` is
-/// true when `zmx list` shows a still-running session (no exit_code) whose name
-/// matches the anchor's deterministic name. `available` is false in dev, where
-/// the sidecar isn't staged and the terminal falls back to a plain login shell.
-#[tauri::command]
-fn zmx_status(app: tauri::AppHandle, cwd: String) -> Result<serde_json::Value, String> {
-    let Some(bin) = zmx_bin() else {
-        return Ok(serde_json::json!({ "available": false, "persistent": false, "name": null }));
-    };
-    if cwd.is_empty() {
-        return Ok(serde_json::json!({ "available": true, "persistent": false, "name": null }));
-    }
-    let name = zmx_session_name(&cwd);
-    let mut cmd = std::process::Command::new(bin);
-    cmd.arg("list");
-    if let Some(zdir) = zmx_dir(&app) {
-        cmd.env("ZMX_DIR", zdir);
-    }
-    // A live session line has `name=<name>` and no `exit_code=` field (ended
-    // sessions linger in the list with an exit code until reaped).
-    let persistent = cmd.output().is_ok_and(|o| {
-        String::from_utf8_lossy(&o.stdout).lines().any(|l| {
-            !l.contains("exit_code=")
-                && l.split_whitespace().any(|f| f == format!("name={name}"))
-        })
-    });
-    Ok(serde_json::json!({ "available": true, "persistent": persistent, "name": name }))
-}
-
-/// Kill the workspace's persistent zmx session (and its running jobs). The
-/// caller is expected to force a fresh reattach afterwards.
-#[tauri::command]
-fn zmx_kill(app: tauri::AppHandle, cwd: String) -> Result<(), String> {
-    let bin = zmx_bin().ok_or("zmx unavailable")?;
-    if cwd.is_empty() {
-        return Err("no workspace".into());
-    }
-    let name = zmx_session_name(&cwd);
-    let mut cmd = std::process::Command::new(bin);
-    cmd.args(["kill", &name, "--force"]);
-    if let Some(zdir) = zmx_dir(&app) {
-        cmd.env("ZMX_DIR", zdir);
-    }
-    let out = cmd.output().map_err(|e| e.to_string())?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
     }
 }
 
@@ -465,8 +368,6 @@ fn main() {
             pty_spawn,
             pty_write,
             pty_resize,
-            zmx_status,
-            zmx_kill,
             session_info,
             fs_list,
             fs_read_text,

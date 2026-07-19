@@ -7,7 +7,7 @@ const { WebLinksAddon } = window.WebLinksAddon;
 import { invoke, listen } from "./tauri.js";
 import { initClaudePanel } from "./claude.js";
 import { initTree } from "./tree.js";
-import { initAnchors, onAnchorChange, activeAnchor } from "./anchors.js";
+import { initAnchors, onAnchorChange } from "./anchors.js";
 import { initIde } from "./ide.js";
 import { initEditor, focusEditor, restoreEditor } from "./editor.js";
 import { getUiState, saveUiState } from "./uistate.js";
@@ -45,9 +45,9 @@ term.parser.registerOscHandler(133, (data) => {
 // the PTY; the replaced one emits an exit we ignore (its gen is stale).
 let activeGen = 0;
 
-// Attach the terminal to an anchor's persistent (zmx) shell. Only one terminal
-// feeds the single xterm, so we clear it and let zmx rehydrate the target
-// anchor's scrollback + running jobs.
+// Attach the terminal to an anchor's login shell. Only one terminal feeds the
+// single xterm, so we clear it and spawn a fresh shell in the target anchor's
+// cwd.
 async function attachTerminal(anchor, force = false) {
   term.reset();
   try {
@@ -80,12 +80,9 @@ async function wireTerminal() {
   term.onResize(({ cols, rows }) => invoke("pty_resize", { cols, rows }));
   new ResizeObserver(() => fit.fit()).observe(document.getElementById("terminal"));
 
-  // Re-attach on anchor switch, then refresh the zmx indicator for the target.
-  // A short re-check covers the gap before `zmx attach` registers the session.
+  // Re-attach on anchor switch.
   onAnchorChange(async (anchor) => {
     await attachTerminal(anchor);
-    refreshZmx(anchor);
-    setTimeout(() => refreshZmx(anchor), 700);
   });
 }
 
@@ -157,48 +154,6 @@ function restoreLayout() {
   document.getElementById("files-toggle").classList.add("active");
 }
 
-// --- zmx persistent-session indicator + kill switch ---
-async function refreshZmx(anchor) {
-  const el = document.getElementById("zmx-indicator");
-  if (!el) return;
-  const cwd = anchor?.path ?? null;
-  if (!cwd) { el.hidden = true; return; }
-  try {
-    const st = await invoke("zmx_status", { cwd });
-    el.hidden = false;
-    el.classList.toggle("persistent", !!st.persistent);
-    el.querySelector(".zlabel").textContent =
-      st.persistent ? "session" : st.available ? "no session" : "shell";
-    el.title = st.persistent
-      ? "Persistent terminal session — click to kill jobs + scrollback and restart the shell"
-      : st.available
-      ? "No persistent session yet for this workspace"
-      : "Plain shell (zmx unavailable in dev)";
-  } catch {
-    el.hidden = true;
-  }
-}
-
-function initZmxIndicator() {
-  const el = document.getElementById("zmx-indicator");
-  el?.addEventListener("click", async () => {
-    if (!el.classList.contains("persistent")) return; // only a kill switch when live
-    const anchor = activeAnchor();
-    if (!anchor?.path) return;
-    const ok = window.confirm(
-      "Kill this workspace's terminal session? Running jobs and scrollback will be lost."
-    );
-    if (!ok) return;
-    try {
-      await invoke("zmx_kill", { cwd: anchor.path });
-    } catch (e) {
-      console.error("zmx_kill failed", e);
-    }
-    await attachTerminal(anchor, true); // force a fresh session, replacing the killed one
-    refreshZmx(anchor);
-  });
-}
-
 // Titlebar status: shell cwd + git branch, polled from the Rust backend.
 function initSessionStatus() {
   const pathEl = document.getElementById("status-path");
@@ -226,7 +181,6 @@ function initSessionStatus() {
 async function bootstrap() {
   restoreLayout(); // apply the saved panel layout before anything paints
   initViewToggle();
-  initZmxIndicator();
   initClaudePanel(); // registers its onAnchorChange listener synchronously
   initSessionStatus();
   initTree(); // registers its onAnchorChange listener synchronously

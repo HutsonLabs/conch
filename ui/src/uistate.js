@@ -3,8 +3,8 @@
 //
 // Deliberately NOT persisted here: the file-explorer sidebar (it always starts
 // open — a product decision) and the window's size/position (handled natively
-// by the Rust tauri-plugin-window-state). Terminal/Claude session continuity is
-// owned by zmx and the anchors store, respectively.
+// by the Rust tauri-plugin-window-state). Claude session continuity is owned by
+// the anchors store.
 const KEY = "termhut.ui.v1";
 
 function read() {
