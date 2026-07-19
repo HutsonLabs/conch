@@ -18,6 +18,26 @@
         --green: hsl(115, 54%, 76%);
         --red: hsl(343, 81%, 75%);
         --yellow: hsl(41, 86%, 83%);
+
+        /* Catppuccin Mocha palette for the vendored file-type icons.
+           The SVGs stroke/fill with these; changing the flavor = changing
+           these values. See ui/vendor/catppuccin-icons/. */
+        --vscode-ctp-rosewater: #f5e0dc;
+        --vscode-ctp-flamingo: #f2cdcd;
+        --vscode-ctp-pink: #f5c2e7;
+        --vscode-ctp-mauve: #cba6f7;
+        --vscode-ctp-red: #f38ba8;
+        --vscode-ctp-maroon: #eba0ac;
+        --vscode-ctp-peach: #fab387;
+        --vscode-ctp-yellow: #f9e2af;
+        --vscode-ctp-green: #a6e3a1;
+        --vscode-ctp-teal: #94e2d5;
+        --vscode-ctp-sky: #89dceb;
+        --vscode-ctp-sapphire: #74c7ec;
+        --vscode-ctp-blue: #89b4fa;
+        --vscode-ctp-lavender: #b4befe;
+        --vscode-ctp-text: #cdd6f4;
+        --vscode-ctp-overlay1: #7f849c;
       }
       html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden;
         font-family: "Avenir Next", -apple-system, BlinkMacSystemFont, sans-serif;
@@ -86,6 +106,9 @@
       .tree-item:hover { background: var(--surface); color: var(--text); }
       .tree-item.dir { color: var(--text); }
       .tree-item .twisty { width: 10px; flex: none; font-size: 9px; color: var(--subtext); }
+      .tree-item .ficon { width: 16px; height: 16px; flex: none; display: inline-flex;
+        align-items: center; justify-content: center; }
+      .tree-item .ficon svg { width: 16px; height: 16px; display: block; }
       .tree-item.highlight { background: var(--surface); color: var(--accent); }
       .tree-children { margin-left: 12px; }
 
