@@ -59,16 +59,28 @@
         font-size: 15px; padding: 3px; cursor: pointer;
         display: flex; align-items: center; }
       #view-toggle button svg { display: block; }
-      #view-toggle button[data-view="split"] { font-size: 22px; }
       #files-toggle { -webkit-app-region: no-drag; border: 0; background: transparent;
         color: var(--subtext); font-size: 15px; padding: 3px 8px; border-radius: 5px;
-        cursor: pointer; display: flex; align-items: center; }
+        cursor: pointer; display: flex; align-items: center; margin-right: 4px; }
       #files-toggle.active { background: var(--bg-alt-2); color: var(--text); }
 
-      /* File tree sidebar */
+      /* zmx persistent-session indicator + kill switch */
+      #zmx-indicator { -webkit-app-region: no-drag; display: flex; align-items: center;
+        gap: 5px; border: 0; background: transparent; color: var(--subtext);
+        font-size: 11px; padding: 3px 8px; border-radius: 5px; font-family: inherit;
+        cursor: default; white-space: nowrap; }
+      #zmx-indicator[hidden] { display: none; }
+      #zmx-indicator .zdot { width: 7px; height: 7px; border-radius: 50%; flex: none;
+        background: var(--subtext); }
+      #zmx-indicator.persistent { cursor: pointer; }
+      #zmx-indicator.persistent .zdot { background: var(--green); }
+      #zmx-indicator.persistent:hover { background: var(--bg-alt-2); color: var(--text); }
+      #zmx-indicator.persistent:hover .zlabel::after { content: " · kill"; color: var(--red); }
+
+      /* File tree sidebar — fixed width; other panels share the rest of the row */
       #sidebar { width: 220px; flex: none; display: none; flex-direction: column;
         background: var(--bg-alt); overflow-y: auto; padding: 6px 4px; font-size: 12px;
-        margin: 0 0 8px 8px; border-radius: 8px; }
+        border-radius: 16px; }
       body[data-files="on"] #sidebar { display: flex; }
 
       /* Anchor switcher (workspace chips) — sits above the file tree */
@@ -134,22 +146,23 @@
         text-overflow: ellipsis; }
       #view-toggle button.active { color: var(--text); }
 
-      #main { position: absolute; inset: 34px 0 0 0; display: flex; }
-      #terminal-pane { flex: 1; min-width: 0; padding: 2px 6px; }
+      /* Sidebar keeps its fixed width; every activated panel (terminal, editor,
+         claude) flexes to share whatever horizontal space is left. Panels are
+         independent toggles — any combination can be open at once. */
+      #main { position: absolute; inset: 34px 0 0 0; display: flex; gap: 8px;
+        padding: 0 8px 8px 8px; box-sizing: border-box; }
+      #terminal-pane { flex: 1; min-width: 0; display: none; background: var(--bg-alt);
+        border-radius: 16px; padding: 8px 10px; box-sizing: border-box; overflow: hidden; }
+      body[data-terminal="on"] #terminal-pane { display: block; }
       .xterm { height: 100%; }
       #claude-pane { flex: 1; min-width: 0; display: none; flex-direction: column;
-        background: var(--bg-alt); padding: 8px 0 0 0; margin: 0 8px 8px 8px; border-radius: 16px; }
-      body[data-view="claude"] #terminal-pane { display: none; }
-      body[data-view="claude"] #claude-pane { display: flex; }
-      body[data-view="split"] #claude-pane { display: flex; }
+        background: var(--bg-alt); padding: 8px 0 0 0; border-radius: 16px; }
+      body[data-claude="on"] #claude-pane { display: flex; }
 
-      /* Editor pane (4th view) */
+      /* Editor pane */
       #editor-pane { flex: 1; min-width: 0; display: none; flex-direction: column;
-        background: var(--bg-alt); margin: 0 8px 8px 8px; border-radius: 16px;
-        overflow: hidden; }
-      body[data-view="editor"] #terminal-pane { display: none; }
-      body[data-view="editor"] #claude-pane { display: none; }
-      body[data-view="editor"] #editor-pane { display: flex; }
+        background: var(--bg-alt); border-radius: 16px; overflow: hidden; }
+      body[data-editor="on"] #editor-pane { display: flex; }
       #editor-header { display: flex; align-items: center; gap: 8px; padding: 8px 16px;
         font-size: 11px; color: var(--subtext); flex: none; }
       #editor-path { color: var(--text-alt); white-space: nowrap; overflow: hidden;
@@ -334,8 +347,15 @@
         font-family: "Avenir Next", -apple-system, sans-serif; font-size: 11px; }
     </style>
   </head>
-  <body data-view="terminal">
+  <body data-terminal="on">
     <div id="titlebar" data-tauri-drag-region>
+      <button id="files-toggle" title="File tree" aria-label="File tree">
+        <svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24">
+          <path d="M0 0h24v24H0z" fill="none" />
+          <path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"
+            d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+        </svg>
+      </button>
       <div id="session-status" data-tauri-drag-region>
         <span id="status-path"></span>
         <span id="status-git">
@@ -346,12 +366,8 @@
           <span id="status-branch"></span>
         </span>
       </div>
-      <button id="files-toggle" title="File tree" aria-label="File tree">
-        <svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24">
-          <path d="M0 0h24v24H0z" fill="none" />
-          <path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"
-            d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-        </svg>
+      <button id="zmx-indicator" hidden title="Persistent terminal session">
+        <span class="zdot"></span><span class="zlabel">session</span>
       </button>
       <div id="view-toggle">
         <button data-view="terminal" class="active" title="Terminal" aria-label="Terminal">
@@ -361,12 +377,6 @@
               <path d="m8 9l3 3l-3 3m5 0h3" />
               <path d="M3 9.4c0-2.24 0-3.36.436-4.216a4 4 0 0 1 1.748-1.748C6.04 3 7.16 3 9.4 3h5.2c2.24 0 3.36 0 4.216.436a4 4 0 0 1 1.748 1.748C21 6.04 21 7.16 21 9.4v5.2c0 2.24 0 3.36-.436 4.216a4 4 0 0 1-1.748 1.748C17.96 21 16.84 21 14.6 21H9.4c-2.24 0-3.36 0-4.216-.436a4 4 0 0 1-1.748-1.748C3 17.96 3 16.84 3 14.6z" />
             </g>
-          </svg>
-        </button>
-        <button data-view="split" title="Split" aria-label="Split">
-          <svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24">
-            <path d="M0 0h24v24H0z" fill="none" />
-            <path fill="currentColor" d="M16.75 16.5v-9a.25.25 0 0 0-.25-.25H14a.75.75 0 0 1 0-1.5h2.5c.966 0 1.75.784 1.75 1.75v9a1.75 1.75 0 0 1-1.75 1.75H14a.75.75 0 0 1 0-1.5h2.5a.25.25 0 0 0 .25-.25m-12 0v-9c0-.966.784-1.75 1.75-1.75H9a.75.75 0 0 1 0 1.5H6.5a.25.25 0 0 0-.25.25v9c0 .138.112.25.25.25H9a.75.75 0 0 1 0 1.5H6.5a1.75 1.75 0 0 1-1.75-1.75m6 3v-15a.75.75 0 0 1 1.5 0v15a.75.75 0 0 1-1.5 0" />
           </svg>
         </button>
         <button data-view="claude" title="Claude" aria-label="Claude">

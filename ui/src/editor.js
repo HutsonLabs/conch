@@ -6,6 +6,7 @@
 // so the whole graph shares one @codemirror/state instance — see that file's
 // README for how it's built.
 import { invoke } from "./tauri.js";
+import { saveUiState, getUiState } from "./uistate.js";
 import {
   EditorState, EditorView, Compartment,
   keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter,
@@ -81,6 +82,7 @@ const langCompartment = new Compartment();
 let view = null;          // the EditorView, created lazily on first open
 let currentPath = null;   // path of the file currently in the buffer
 let saveTimer = null;
+let cursorTimer = null;   // debounce for persisting the cursor offset
 let lastSavedDoc = "";     // doc text as last persisted (to skip no-op writes)
 
 let pathEl, langEl, statusEl;
@@ -109,6 +111,15 @@ function scheduleSave() {
   if (saveTimer) clearTimeout(saveTimer);
   setStatus("editing…", "");
   saveTimer = setTimeout(() => { saveTimer = null; save(); }, AUTOSAVE_MS);
+}
+
+// Persist the caret offset (debounced) so the file reopens where it was left.
+function scheduleCursorPersist() {
+  if (cursorTimer) clearTimeout(cursorTimer);
+  cursorTimer = setTimeout(() => {
+    cursorTimer = null;
+    if (view && currentPath) saveUiState({ editorCursor: view.state.selection.main.head });
+  }, 400);
 }
 
 function baseExtensions() {
@@ -143,7 +154,10 @@ function baseExtensions() {
       indentWithTab,
     ]),
     theme,
-    EditorView.updateListener.of((u) => { if (u.docChanged) scheduleSave(); }),
+    EditorView.updateListener.of((u) => {
+      if (u.docChanged) scheduleSave();
+      if (u.docChanged || u.selectionSet) scheduleCursorPersist();
+    }),
   ];
 }
 
@@ -162,7 +176,8 @@ function shortPath(p) {
 
 // Open `path` in the editor pane, replacing whatever was open. Flushes a
 // pending autosave of the previous file first so no edits are lost on switch.
-export async function openInEditor(path) {
+// `cursor` (optional) restores a caret offset — used when reopening on launch.
+export async function openInEditor(path, cursor) {
   if (!path) return;
   if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; await save(); }
 
@@ -184,13 +199,15 @@ export async function openInEditor(path) {
 
   currentPath = path;
   lastSavedDoc = text;
+  saveUiState({ editorFile: path });
   const lang = languageForFilename(path);
   langEl.textContent = lang ? "" : "text";
 
+  const caret = Math.min(Math.max(0, cursor | 0), text.length);
   view.dispatch({
     changes: { from: 0, to: view.state.doc.length, insert: text },
     effects: langCompartment.reconfigure(lang ? [lang] : []),
-    selection: { anchor: 0 },
+    selection: { anchor: caret },
     scrollIntoView: true,
   });
   // Label the language from the resolved extension name when highlighted.
@@ -204,6 +221,13 @@ export async function openInEditor(path) {
 // Focus the editor (called by the view toggle when Editor becomes active).
 export function focusEditor() {
   if (view) view.focus();
+}
+
+// Re-open the last-edited file (with its caret) on launch. The editor pane may
+// be hidden; the buffer loads regardless so it's ready when the pane is shown.
+export function restoreEditor() {
+  const { editorFile, editorCursor } = getUiState();
+  if (editorFile) openInEditor(editorFile, editorCursor);
 }
 
 export function initEditor() {
