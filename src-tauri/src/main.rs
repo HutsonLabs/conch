@@ -5,6 +5,7 @@ mod claude;
 mod ide;
 
 use std::io::{Read, Write};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
@@ -14,28 +15,93 @@ struct PtySession {
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
     shell_pid: Option<u32>,
+    anchor_id: Option<String>,
 }
 
 #[derive(Default)]
 struct AppState {
     session: Mutex<Option<PtySession>>,
+    // Bumped on each spawn so the frontend can ignore the exit event from a
+    // terminal we intentionally replaced on an anchor switch.
+    gen: AtomicU64,
 }
 
-#[tauri::command]
-fn pty_spawn(app: tauri::AppHandle, state: State<'_, AppState>, cols: u16, rows: u16) -> Result<(), String> {
-    let mut guard = state.session.lock().unwrap();
-    if guard.is_some() {
-        return Ok(());
+/// The bundled zmx sidecar, which lands next to the app binary in a bundle.
+/// None under `cargo tauri dev` (the sidecar is only staged at bundle time) —
+/// callers then fall back to a plain login shell.
+fn zmx_bin() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let p = exe.parent()?.join("zmx");
+    p.exists().then_some(p)
+}
+
+/// Deterministic per-anchor zmx session name, so reattach survives app
+/// restarts. FNV-1a over the anchor path, first 32 bits.
+fn zmx_session_name(path: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in path.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
     }
+    format!("hut-{:08x}", h & 0xffff_ffff)
+}
+
+/// Stable socket dir for zmx daemons (defaults to $TMPDIR otherwise, which is
+/// less predictable across sessions).
+fn zmx_dir(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
+    let dir = app.path().app_config_dir().ok()?.join("zmx");
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
+}
+
+/// Spawn (or reattach) the terminal for an anchor. Only one terminal is live at
+/// a time — the visible xterm — so switching anchors replaces it: the old zmx
+/// client exits on EOF (detaching; its daemon keeps the shell + jobs alive) and
+/// a fresh `zmx attach hut-<hash>` rehydrates the target anchor's shell. With no
+/// anchor (or no zmx, in dev) it falls back to a plain login shell. Returns the
+/// spawn generation so the frontend can filter the replaced terminal's exit.
+#[tauri::command]
+fn pty_spawn(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    anchor_id: Option<String>,
+    cwd: Option<String>,
+    cols: u16,
+    rows: u16,
+) -> Result<u64, String> {
+    let mut guard = state.session.lock().unwrap();
+    // Same anchor already attached → keep it.
+    if guard.as_ref().is_some_and(|s| s.anchor_id == anchor_id) {
+        return Ok(state.gen.load(Ordering::SeqCst));
+    }
+    // Replace any existing terminal. Dropping the master closes the PTY, so the
+    // old client (zmx attach, or the fallback shell) receives EOF and exits.
+    let _ = guard.take();
 
     let pty_system = native_pty_system();
     let pair = pty_system
         .openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
         .map_err(|e| e.to_string())?;
 
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-    let mut cmd = CommandBuilder::new(shell);
-    cmd.args(["-l"]);
+    // Prefer a persistent zmx session per anchor; fall back to a plain login
+    // shell (no anchor, or zmx unavailable in dev).
+    let mut cmd = match (anchor_id.as_deref(), cwd.as_deref(), zmx_bin()) {
+        (Some(_), Some(dir), Some(zmx)) if !dir.is_empty() => {
+            let name = zmx_session_name(dir);
+            let mut c = CommandBuilder::new(zmx);
+            c.args(["attach", &name]);
+            if let Some(zdir) = zmx_dir(&app) {
+                c.env("ZMX_DIR", zdir);
+            }
+            c
+        }
+        _ => {
+            let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+            let mut c = CommandBuilder::new(shell);
+            c.args(["-l"]);
+            c
+        }
+    };
     cmd.env("TERM", "xterm-256color");
     cmd.env("TERM_PROGRAM", "term.hut");
     // Let `claude` launched inside this terminal auto-connect to our IDE
@@ -44,7 +110,10 @@ fn pty_spawn(app: tauri::AppHandle, state: State<'_, AppState>, cols: u16, rows:
         cmd.env("ENABLE_IDE_INTEGRATION", "true");
         cmd.env("CLAUDE_CODE_SSE_PORT", ide.port.to_string());
     }
-    if let Some(home) = std::env::var_os("HOME") {
+    // Working directory: the anchor path, else HOME.
+    if let Some(dir) = cwd.as_deref().filter(|s| !s.is_empty()) {
+        cmd.cwd(dir);
+    } else if let Some(home) = std::env::var_os("HOME") {
         cmd.cwd(home);
     }
 
@@ -54,6 +123,8 @@ fn pty_spawn(app: tauri::AppHandle, state: State<'_, AppState>, cols: u16, rows:
 
     let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
     let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+
+    let my_gen = state.gen.fetch_add(1, Ordering::SeqCst) + 1;
 
     // Reader loop: forward raw PTY bytes to the webview. Sending bytes (not a
     // lossy String) keeps multi-byte UTF-8 sequences intact across chunk splits.
@@ -68,7 +139,7 @@ fn pty_spawn(app: tauri::AppHandle, state: State<'_, AppState>, cols: u16, rows:
                 }
             }
         }
-        let _ = app_reader.emit("pty://exit", ());
+        let _ = app_reader.emit("pty://exit", serde_json::json!({ "gen": my_gen }));
     });
 
     // Reap the child so it doesn't linger as a zombie.
@@ -76,8 +147,8 @@ fn pty_spawn(app: tauri::AppHandle, state: State<'_, AppState>, cols: u16, rows:
         let _ = child.wait();
     });
 
-    *guard = Some(PtySession { master: pair.master, writer, shell_pid });
-    Ok(())
+    *guard = Some(PtySession { master: pair.master, writer, shell_pid, anchor_id });
+    Ok(my_gen)
 }
 
 /// Current shell cwd (via lsof on the shell pid) and git branch, for the

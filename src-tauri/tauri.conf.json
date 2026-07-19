@@ -25,6 +25,7 @@
     "active": true,
     "icon": ["icons/icon.png"],
     "targets": ["app", "dmg"],
+    "externalBin": ["binaries/zmx"],
     "macOS": {
       "minimumSystemVersion": "12.0"
     }

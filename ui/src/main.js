@@ -7,7 +7,7 @@ const { WebLinksAddon } = window.WebLinksAddon;
 import { invoke, listen } from "./tauri.js";
 import { initClaudePanel } from "./claude.js";
 import { initTree } from "./tree.js";
-import { initAnchors } from "./anchors.js";
+import { initAnchors, activeAnchor, onAnchorChange } from "./anchors.js";
 import { initIde } from "./ide.js";
 
 const term = new Terminal({
@@ -39,21 +39,44 @@ term.parser.registerOscHandler(133, (data) => {
   return true; // consume the sequence
 });
 
+// The generation of the terminal currently feeding the xterm. A switch replaces
+// the PTY; the replaced one emits an exit we ignore (its gen is stale).
+let activeGen = 0;
+
+// Attach the terminal to an anchor's persistent (zmx) shell. Only one terminal
+// feeds the single xterm, so we clear it and let zmx rehydrate the target
+// anchor's scrollback + running jobs.
+async function attachTerminal(anchor) {
+  term.reset();
+  try {
+    activeGen = await invoke("pty_spawn", {
+      anchorId: anchor?.id ?? null,
+      cwd: anchor?.path ?? null,
+      cols: term.cols,
+      rows: term.rows,
+    });
+  } catch (e) {
+    term.write(`\r\n[terminal error: ${e}]\r\n`);
+  }
+  term.focus();
+}
+
 async function start() {
   await listen("pty://output", (e) => {
     term.write(new Uint8Array(e.payload));
   });
-  await listen("pty://exit", () => {
-    term.write("\r\n[process exited]\r\n");
+  await listen("pty://exit", (e) => {
+    // Ignore the exit from a terminal we deliberately replaced on a switch.
+    if (e.payload?.gen === activeGen) term.write("\r\n[process exited]\r\n");
   });
-
-  await invoke("pty_spawn", { cols: term.cols, rows: term.rows });
 
   term.onData((data) => invoke("pty_write", { data }));
   term.onResize(({ cols, rows }) => invoke("pty_resize", { cols, rows }));
-
   new ResizeObserver(() => fit.fit()).observe(document.getElementById("terminal"));
-  term.focus();
+
+  // Initial attach for the loaded active anchor, then follow switches.
+  await attachTerminal(activeAnchor());
+  onAnchorChange(attachTerminal);
 }
 
 // View toggle: Terminal / Split / Claude. The terminal session stays alive
