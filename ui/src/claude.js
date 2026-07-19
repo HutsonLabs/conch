@@ -34,6 +34,7 @@ function makeConv(key, anchorId, cwd) {
     logEl: div("chat-conv"),
     started: false,
     busy: false,
+    gen: null, // spawn generation, to ignore a replaced session's stale exit
     sessionId: null,
     projectCwd: cwd ?? null, // for @-file search + welcome/header
     model: null,
@@ -533,7 +534,7 @@ async function sendInitialize(conv) {
 
 async function ensureSession(conv) {
   if (conv.started) return;
-  await invoke("claude_start", {
+  conv.gen = await invoke("claude_start", {
     anchorId: conv.key,
     cwd: conv.projectCwd ?? null,
     permissionMode: permMode.value,
@@ -553,7 +554,7 @@ async function resumeSession(conv, id, cwd, fork = false) {
   conv.liveBlocks = {};
   conv.lastResume = fork ? null : { id, cwd };
   append(conv, div("sys-line", fork ? `forking ${id.slice(0, 8)}…` : `resuming ${id.slice(0, 8)}…`));
-  await invoke("claude_start", {
+  conv.gen = await invoke("claude_start", {
     anchorId: conv.key,
     cwd: cwd ?? conv.projectCwd ?? null,
     permissionMode: permMode.value,
@@ -984,6 +985,8 @@ export function initClaudePanel() {
   listen("claude://exit", (e) => {
     const conv = convs.get(e.payload.anchorId);
     if (!conv) return;
+    // Ignore the exit from a session we already replaced (resume/restart).
+    if (conv.gen != null && e.payload.gen !== conv.gen) return;
     conv.started = false;
     setBusy(conv, false);
     setStatus(conv, "exited", "err");

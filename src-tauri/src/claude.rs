@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use tauri::{Emitter, State};
@@ -24,6 +25,9 @@ pub struct ClaudeSession {
 pub struct ClaudeState {
     // anchor id -> live session
     sessions: Mutex<HashMap<String, ClaudeSession>>,
+    // Bumped per spawn so the frontend can ignore the exit event from a session
+    // we intentionally replaced (resume / restart) for the same anchor.
+    gen: AtomicU64,
 }
 
 fn find_claude() -> Option<std::path::PathBuf> {
@@ -65,12 +69,13 @@ pub fn claude_start(
     permission_mode: Option<String>,
     resume: Option<String>,
     fork: Option<bool>,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     let mut guard = state.sessions.lock().unwrap();
     if let Some(mut old) = guard.remove(&anchor_id) {
         let _ = old.child.kill();
         let _ = old.child.wait();
     }
+    let my_gen = state.gen.fetch_add(1, Ordering::SeqCst) + 1;
 
     let bin = find_claude().ok_or("claude CLI not found — install Claude Code first")?;
 
@@ -131,7 +136,10 @@ pub fn claude_start(
                 Err(_) => break,
             }
         }
-        let _ = app_out.emit("claude://exit", serde_json::json!({ "anchorId": id_out }));
+        let _ = app_out.emit(
+            "claude://exit",
+            serde_json::json!({ "anchorId": id_out, "gen": my_gen }),
+        );
     });
 
     let app_err = app.clone();
@@ -146,7 +154,7 @@ pub fn claude_start(
     });
 
     guard.insert(anchor_id, ClaudeSession { child, stdin });
-    Ok(())
+    Ok(my_gen)
 }
 
 /// Send one user turn to an anchor's session.

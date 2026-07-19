@@ -7,7 +7,7 @@ const { WebLinksAddon } = window.WebLinksAddon;
 import { invoke, listen } from "./tauri.js";
 import { initClaudePanel } from "./claude.js";
 import { initTree } from "./tree.js";
-import { initAnchors, activeAnchor, onAnchorChange } from "./anchors.js";
+import { initAnchors, onAnchorChange } from "./anchors.js";
 import { initIde } from "./ide.js";
 
 const term = new Terminal({
@@ -61,7 +61,10 @@ async function attachTerminal(anchor) {
   term.focus();
 }
 
-async function start() {
+// Wire the terminal's PTY event plumbing and register it to follow the active
+// anchor. The initial attach is driven by initAnchors' first emit (below), so
+// the pty listeners must be in place before that runs.
+async function wireTerminal() {
   await listen("pty://output", (e) => {
     term.write(new Uint8Array(e.payload));
   });
@@ -74,8 +77,6 @@ async function start() {
   term.onResize(({ cols, rows }) => invoke("pty_resize", { cols, rows }));
   new ResizeObserver(() => fit.fit()).observe(document.getElementById("terminal"));
 
-  // Initial attach for the loaded active anchor, then follow switches.
-  await attachTerminal(activeAnchor());
   onAnchorChange(attachTerminal);
 }
 
@@ -116,12 +117,17 @@ function initSessionStatus() {
   setInterval(refresh, 3000);
 }
 
-initViewToggle();
-initClaudePanel();
-initSessionStatus();
-initTree();
-// initAnchors loads persisted anchors and emits the first change, so the tree
-// (and @-mention scope) must have registered their listeners first.
-initAnchors();
-initIde(term);
-start();
+async function bootstrap() {
+  initViewToggle();
+  initClaudePanel(); // registers its onAnchorChange listener synchronously
+  initSessionStatus();
+  initTree(); // registers its onAnchorChange listener synchronously
+  initIde(term);
+  // Terminal PTY listeners + its onAnchorChange listener must be in place
+  // before initAnchors emits, so the first emit drives the initial attach with
+  // the loaded active anchor (no race, no double attach).
+  await wireTerminal();
+  await initAnchors();
+}
+
+bootstrap();
