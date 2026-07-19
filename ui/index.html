@@ -196,6 +196,14 @@
       .msg blockquote { margin: 0 0 8px; padding: 2px 10px;
         border-left: 2px solid var(--border); color: var(--subtext); }
       .msg hr { border: 0; border-top: 1px solid var(--border); margin: 10px 0; }
+      /* Tables scroll horizontally inside the narrow panel rather than
+         overflowing it. */
+      .msg table { display: block; overflow-x: auto; width: 100%;
+        border-collapse: collapse; margin: 0 0 8px; font-size: 12px; }
+      .msg th, .msg td { border: 1px solid var(--border); padding: 4px 9px;
+        text-align: left; vertical-align: top; white-space: normal; }
+      .msg th { background: var(--surface); font-weight: 600; }
+      .msg tbody tr:nth-child(even) { background: var(--bg-alt-2); }
       .msg a { color: var(--accent); }
       .msg > :last-child { margin-bottom: 0; }
       .msg code, .msg pre { font-family: "Maple Mono NF", "SF Mono", Menlo, monospace; font-size: 12px;

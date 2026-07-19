@@ -291,6 +291,37 @@ function renderInline(parent, text) {
   }
 }
 
+// Split one GFM table row into trimmed cells, honoring escaped \| and dropping
+// the empty cells produced by surrounding pipes.
+function splitTableRow(line) {
+  const cells = [];
+  let cur = "";
+  for (let k = 0; k < line.length; k++) {
+    const c = line[k];
+    if (c === "\\" && line[k + 1] === "|") {
+      cur += "|";
+      k++;
+    } else if (c === "|") {
+      cells.push(cur);
+      cur = "";
+    } else {
+      cur += c;
+    }
+  }
+  cells.push(cur);
+  if (cells.length && cells[0].trim() === "") cells.shift();
+  if (cells.length && cells[cells.length - 1].trim() === "") cells.pop();
+  return cells.map((c) => c.trim());
+}
+
+// A GFM delimiter row: every cell is dashes with optional leading/trailing colon
+// (e.g. `|---|:--:|`). This is what distinguishes a table from a stray `|` line.
+function isTableDelimiter(line) {
+  if (!line || !line.includes("|")) return false;
+  const cells = splitTableRow(line.trim());
+  return cells.length > 0 && cells.every((c) => /^:?-+:?$/.test(c));
+}
+
 function renderProse(container, prose) {
   const lines = prose.split("\n");
   let i = 0;
@@ -298,7 +329,46 @@ function renderProse(container, prose) {
     const line = lines[i];
     if (!line.trim()) { i++; continue; }
     let m;
-    if ((m = line.match(/^(#{1,6})\s+(.*)$/))) {
+    if (
+      line.includes("|") &&
+      i + 1 < lines.length &&
+      isTableDelimiter(lines[i + 1])
+    ) {
+      const header = splitTableRow(line.trim());
+      const aligns = splitTableRow(lines[i + 1].trim()).map((c) => {
+        const l = c.startsWith(":");
+        const r = c.endsWith(":");
+        return l && r ? "center" : r ? "right" : l ? "left" : "";
+      });
+      i += 2;
+      const table = document.createElement("table");
+      const thead = document.createElement("thead");
+      const htr = document.createElement("tr");
+      header.forEach((cell, ci) => {
+        const th = document.createElement("th");
+        if (aligns[ci]) th.style.textAlign = aligns[ci];
+        renderInline(th, cell);
+        htr.appendChild(th);
+      });
+      thead.appendChild(htr);
+      table.appendChild(thead);
+      const tbody = document.createElement("tbody");
+      // Body rows run until a blank line or a line with no pipe.
+      while (i < lines.length && lines[i].trim() && lines[i].includes("|")) {
+        const cells = splitTableRow(lines[i].trim());
+        const tr = document.createElement("tr");
+        for (let ci = 0; ci < header.length; ci++) {
+          const td = document.createElement("td");
+          if (aligns[ci]) td.style.textAlign = aligns[ci];
+          renderInline(td, cells[ci] ?? "");
+          tr.appendChild(td);
+        }
+        tbody.appendChild(tr);
+        i++;
+      }
+      table.appendChild(tbody);
+      container.appendChild(table);
+    } else if ((m = line.match(/^(#{1,6})\s+(.*)$/))) {
       const h = document.createElement("h" + m[1].length);
       renderInline(h, m[2]);
       container.appendChild(h);
