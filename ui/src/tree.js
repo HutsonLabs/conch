@@ -7,6 +7,16 @@
 import { invoke } from "./tauri.js";
 import { activePath, onAnchorChange } from "./anchors.js";
 import { openInEditor } from "./editor.js";
+import { fileIcon, folderIcon } from "./icons.js";
+
+// Inline the (unflavored) SVG so its --vscode-ctp-* CSS vars resolve against
+// the document. An <img src> would render but stay uncolored.
+function iconSpan(markup) {
+  const span = document.createElement("span");
+  span.className = "ficon";
+  span.innerHTML = markup;
+  return span;
+}
 
 const sidebar = document.getElementById("sidebar");
 const rootEl = document.getElementById("tree-root");
@@ -35,6 +45,8 @@ async function renderDir(container, path) {
     twisty.className = "twisty";
     twisty.textContent = isDir ? "▸" : "";
     item.appendChild(twisty);
+    const icon = iconSpan(isDir ? folderIcon(name, false) : fileIcon(name));
+    item.appendChild(icon);
     item.appendChild(document.createTextNode(name));
     container.appendChild(item);
 
@@ -47,6 +59,7 @@ async function renderDir(container, path) {
         const open = children.style.display !== "none";
         children.style.display = open ? "none" : "";
         twisty.textContent = open ? "▸" : "▾";
+        icon.innerHTML = folderIcon(name, !open);
         if (!open && !children.childElementCount) {
           await renderDir(children, item.dataset.path);
         }
@@ -85,8 +98,10 @@ export async function setTreeRoot(path) {
   if (!rootPath) return;
   const header = document.createElement("div");
   header.className = "tree-item dir";
-  header.textContent = shortName(rootPath);
   header.style.fontWeight = "600";
+  const base = rootPath.split("/").filter(Boolean).pop() || rootPath;
+  header.appendChild(iconSpan(folderIcon(base, true)));
+  header.appendChild(document.createTextNode(shortName(rootPath)));
   rootEl.appendChild(header);
   await renderDir(rootEl, rootPath);
 }
