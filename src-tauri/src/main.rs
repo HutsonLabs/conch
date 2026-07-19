@@ -3,6 +3,7 @@
 mod anchors;
 mod claude;
 mod ide;
+mod worktrees;
 
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -367,6 +368,7 @@ fn main() {
         .setup(|app| {
             app.manage(AppState::default());
             app.manage(claude::ClaudeState::default());
+            app.manage(worktrees::WatchState::default());
             app.manage(ide::IdePending::default());
             match ide::start(app.handle().clone()) {
                 Ok(server) => {
@@ -387,6 +389,10 @@ fn main() {
             claude_processes,
             anchors::anchors_load,
             anchors::anchors_save,
+            worktrees::list_worktrees,
+            worktrees::git_status,
+            worktrees::watch_worktrees,
+            worktrees::unwatch_worktrees,
             claude::claude_start,
             claude::claude_send,
             claude::claude_control,

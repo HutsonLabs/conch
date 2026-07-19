@@ -7,7 +7,7 @@
 // State is persisted verbatim through the Rust anchors_load / anchors_save
 // commands (a JSON blob in the app config dir). Anchors are 100% manual: the
 // shell's cwd is never auto-anchored.
-import { invoke } from "./tauri.js";
+import { invoke, listen } from "./tauri.js";
 
 // Anchor { id, path, lastSessionId, permMode, parentId?, runningAtQuit }
 let state = { anchors: [], activeAnchorId: null };
@@ -16,6 +16,8 @@ const changeListeners = [];
 // error), kept out of persisted state. Driven by claude.js from the event
 // stream and shown as a dot on the chip.
 const badges = new Map();
+// Transient per-anchor git readout: id -> { branch, dirty }.
+const gitInfo = new Map();
 
 const container = () => document.getElementById("anchor-switcher");
 
@@ -52,6 +54,66 @@ function paintBadge(chip, id) {
   if (!dot) return;
   const b = badges.get(id);
   dot.className = "abadge" + (b ? " abadge-" + b : "");
+}
+
+// --- Git branch/dirty readout + Claude worktree following (Phase 5) ---
+
+async function refreshGit(anchor) {
+  if (!anchor?.path) return;
+  try {
+    const g = await invoke("git_status", { path: anchor.path });
+    gitInfo.set(anchor.id, g);
+    const chip = container()?.querySelector(`.anchor-chip[data-id="${anchor.id}"]`);
+    if (chip) paintGit(chip, anchor.id);
+  } catch {
+    // not a repo / git unavailable
+  }
+}
+
+function paintGit(chip, id) {
+  const el = chip.querySelector(".abranch");
+  if (!el) return;
+  const g = gitInfo.get(id);
+  el.textContent = g?.branch ? g.branch + (g.dirty ? " ●" : "") : "";
+}
+
+// Surface each worktree Claude created under a repo as a nested child anchor.
+// Add-only: we follow Claude, never prune its worktrees out from under it.
+function reconcileWorktrees(anchorId, worktreeList) {
+  const parent = state.anchors.find((a) => a.id === anchorId);
+  if (!parent) return;
+  let added = false;
+  for (const wt of worktreeList || []) {
+    if (state.anchors.some((a) => a.path === wt.path)) continue;
+    state.anchors.push({
+      id: genId(),
+      path: wt.path,
+      lastSessionId: null,
+      permMode: parent.permMode ?? "default",
+      parentId: anchorId,
+      runningAtQuit: false,
+    });
+    added = true;
+  }
+  if (added) {
+    render();
+    persist();
+    for (const child of state.anchors.filter((a) => a.parentId === anchorId)) {
+      refreshGit(child);
+    }
+  }
+}
+
+// Only top-level repos are watched; children are the worktrees themselves.
+async function registerWorktreeWatch(anchor) {
+  if (!anchor?.path || anchor.parentId) return;
+  try {
+    const existing = await invoke("list_worktrees", { repoPath: anchor.path });
+    reconcileWorktrees(anchor.id, existing);
+    await invoke("watch_worktrees", { anchorId: anchor.id, repoPath: anchor.path });
+  } catch {
+    // not a repo / watch unavailable
+  }
 }
 
 function emitChange() {
@@ -115,6 +177,8 @@ async function addFolder() {
   render();
   emitChange();
   await persist();
+  refreshGit(anchor);
+  registerWorktreeWatch(anchor);
 }
 
 /// Patch an anchor in place (e.g. lastSessionId, permMode) and persist. Does
@@ -132,6 +196,7 @@ function setActive(id) {
   render();
   emitChange();
   persist();
+  refreshGit(activeAnchor()); // dirty state may have changed since last look
 }
 
 async function removeAnchor(id) {
@@ -146,6 +211,9 @@ async function removeAnchor(id) {
   render();
   emitChange(); // switches away first, so the current view is already the survivor
   for (const rid of removed) {
+    badges.delete(rid);
+    gitInfo.delete(rid);
+    invoke("unwatch_worktrees", { anchorId: rid }).catch(() => {});
     window.dispatchEvent(new CustomEvent("anchor-removed", { detail: rid }));
   }
   await persist();
@@ -169,6 +237,12 @@ function renderChip(a, depth) {
   name.textContent = baseName(a.path);
   name.title = a.path;
   chip.appendChild(name);
+
+  const branch = document.createElement("span");
+  branch.className = "abranch";
+  const g = gitInfo.get(a.id);
+  if (g?.branch) branch.textContent = g.branch + (g.dirty ? " ●" : "");
+  chip.appendChild(branch);
 
   const del = document.createElement("button");
   del.className = "anchor-del";
@@ -215,4 +289,9 @@ export async function initAnchors() {
   }
   render();
   emitChange();
+
+  // Follow Claude's worktrees + fetch git readouts for every anchor.
+  listen("worktree://changed", (e) => reconcileWorktrees(e.payload.anchorId, e.payload.worktrees));
+  for (const a of state.anchors) refreshGit(a);
+  for (const a of state.anchors.filter((x) => !x.parentId)) registerWorktreeWatch(a);
 }
