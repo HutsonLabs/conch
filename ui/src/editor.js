@@ -1,0 +1,215 @@
+// CodeMirror 6 editor pane (the "Editor" view). Reads/writes files through the
+// Rust fs_read_text / fs_write_text commands. One file open at a time; edits
+// autosave to disk on an ~800ms idle debounce.
+//
+// CodeMirror is a single vendored bundle (ui/vendor/codemirror/codemirror.js)
+// so the whole graph shares one @codemirror/state instance — see that file's
+// README for how it's built.
+import { invoke } from "./tauri.js";
+import {
+  EditorState, EditorView, Compartment,
+  keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter,
+  drawSelection, dropCursor, rectangularSelection, crosshairCursor, highlightSpecialChars,
+  defaultKeymap, history, historyKeymap, indentWithTab,
+  syntaxHighlighting, HighlightStyle, indentOnInput, bracketMatching,
+  foldGutter, foldKeymap, indentUnit,
+  searchKeymap, highlightSelectionMatches,
+  autocompletion, closeBrackets, completionKeymap, closeBracketsKeymap,
+  tags as t, languageForFilename,
+} from "../vendor/codemirror/codemirror.js";
+
+const AUTOSAVE_MS = 800;
+
+// Catppuccin Mocha — matches the app's CSS custom properties in index.html.
+const C = {
+  bg: "hsl(240, 21%, 15%)", surface: "hsl(237, 16%, 23%)", border: "hsl(234, 13%, 31%)",
+  text: "#cdd6f4", subtext: "#a6adc8", gutter: "#585b70", accent: "#cba6f7",
+  cursor: "#f5e0dc", sel: "hsla(267, 84%, 81%, 0.25)",
+};
+
+const theme = EditorView.theme({
+  "&": { color: C.text, backgroundColor: "transparent", height: "100%" },
+  ".cm-content": { caretColor: C.cursor, padding: "8px 0" },
+  ".cm-cursor, .cm-dropCursor": { borderLeftColor: C.cursor },
+  "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection":
+    { backgroundColor: C.sel },
+  ".cm-activeLine": { backgroundColor: "hsla(240, 21%, 50%, 0.08)" },
+  ".cm-gutters": { backgroundColor: "transparent", color: C.gutter, border: "none" },
+  ".cm-activeLineGutter": { backgroundColor: "transparent", color: C.subtext },
+  ".cm-lineNumbers .cm-gutterElement": { padding: "0 8px 0 12px" },
+  ".cm-foldPlaceholder": { backgroundColor: C.surface, border: "none", color: C.subtext },
+  ".cm-matchingBracket, &.cm-focused .cm-matchingBracket":
+    { backgroundColor: "hsla(267, 84%, 81%, 0.2)", outline: `1px solid ${C.border}` },
+  ".cm-selectionMatch": { backgroundColor: "hsla(115, 54%, 76%, 0.15)" },
+  ".cm-tooltip": { backgroundColor: C.surface, border: `1px solid ${C.border}`, color: C.text },
+  ".cm-tooltip-autocomplete ul li[aria-selected]": { backgroundColor: C.accent, color: C.bg },
+  ".cm-panels": { backgroundColor: C.surface, color: C.text },
+  ".cm-searchMatch": { backgroundColor: "hsla(41, 86%, 83%, 0.3)" },
+  ".cm-searchMatch.cm-searchMatch-selected": { backgroundColor: "hsla(41, 86%, 83%, 0.5)" },
+}, { dark: true });
+
+const highlight = HighlightStyle.define([
+  { tag: [t.keyword, t.moduleKeyword, t.modifier, t.controlKeyword, t.operatorKeyword], color: "#cba6f7" },
+  { tag: [t.name, t.deleted, t.character, t.macroName], color: "#cdd6f4" },
+  { tag: [t.propertyName], color: "#89b4fa" },
+  { tag: [t.variableName], color: "#cdd6f4" },
+  { tag: [t.function(t.variableName), t.function(t.propertyName), t.labelName], color: "#89b4fa" },
+  { tag: [t.definition(t.variableName), t.definition(t.propertyName)], color: "#cdd6f4" },
+  { tag: [t.color, t.constant(t.name), t.standard(t.name)], color: "#fab387" },
+  { tag: [t.typeName, t.namespace, t.className, t.definition(t.typeName)], color: "#f9e2af" },
+  { tag: [t.number, t.integer, t.float, t.bool, t.atom], color: "#fab387" },
+  { tag: [t.string, t.special(t.string), t.regexp], color: "#a6e3a1" },
+  { tag: [t.escape], color: "#f5c2e7" },
+  { tag: [t.comment, t.blockComment, t.lineComment, t.docComment], color: "#6c7086", fontStyle: "italic" },
+  { tag: [t.meta, t.documentMeta], color: "#9399b2" },
+  { tag: [t.operator, t.derefOperator, t.arithmeticOperator, t.logicOperator], color: "#89dceb" },
+  { tag: [t.punctuation, t.separator, t.bracket, t.paren, t.brace, t.squareBracket], color: "#9399b2" },
+  { tag: [t.tagName], color: "#f38ba8" },
+  { tag: [t.attributeName], color: "#f9e2af" },
+  { tag: [t.attributeValue], color: "#a6e3a1" },
+  { tag: [t.heading], color: "#f38ba8", fontWeight: "bold" },
+  { tag: [t.strong], fontWeight: "bold" },
+  { tag: [t.emphasis], fontStyle: "italic" },
+  { tag: [t.strikethrough], textDecoration: "line-through" },
+  { tag: [t.link, t.url], color: "#89b4fa", textDecoration: "underline" },
+  { tag: [t.invalid], color: "#f38ba8" },
+]);
+
+// Per-file reconfigurable extensions.
+const langCompartment = new Compartment();
+
+let view = null;          // the EditorView, created lazily on first open
+let currentPath = null;   // path of the file currently in the buffer
+let saveTimer = null;
+let lastSavedDoc = "";     // doc text as last persisted (to skip no-op writes)
+
+let pathEl, langEl, statusEl;
+
+function setStatus(text, cls) {
+  if (!statusEl) return;
+  statusEl.textContent = text;
+  statusEl.className = cls || "";
+}
+
+async function save() {
+  if (!view || !currentPath) return;
+  const contents = view.state.doc.toString();
+  if (contents === lastSavedDoc) return;
+  setStatus("saving…", "saving");
+  try {
+    await invoke("fs_write_text", { path: currentPath, contents });
+    lastSavedDoc = contents;
+    setStatus("saved", "saved");
+  } catch (e) {
+    setStatus(`save failed: ${e}`, "err");
+  }
+}
+
+function scheduleSave() {
+  if (saveTimer) clearTimeout(saveTimer);
+  setStatus("editing…", "");
+  saveTimer = setTimeout(() => { saveTimer = null; save(); }, AUTOSAVE_MS);
+}
+
+function baseExtensions() {
+  return [
+    lineNumbers(),
+    highlightActiveLineGutter(),
+    highlightSpecialChars(),
+    history(),
+    foldGutter(),
+    drawSelection(),
+    dropCursor(),
+    EditorState.allowMultipleSelections.of(true),
+    indentOnInput(),
+    indentUnit.of("  "),
+    syntaxHighlighting(highlight),
+    bracketMatching(),
+    closeBrackets(),
+    autocompletion(),
+    rectangularSelection(),
+    crosshairCursor(),
+    highlightActiveLine(),
+    highlightSelectionMatches(),
+    langCompartment.of([]),
+    keymap.of([
+      { key: "Mod-s", run: () => { save(); return true; } },
+      ...closeBracketsKeymap,
+      ...defaultKeymap,
+      ...searchKeymap,
+      ...historyKeymap,
+      ...foldKeymap,
+      ...completionKeymap,
+      indentWithTab,
+    ]),
+    theme,
+    EditorView.updateListener.of((u) => { if (u.docChanged) scheduleSave(); }),
+  ];
+}
+
+function ensureView() {
+  if (view) return view;
+  view = new EditorView({
+    parent: document.getElementById("editor-host"),
+    state: EditorState.create({ doc: "", extensions: baseExtensions() }),
+  });
+  return view;
+}
+
+function shortPath(p) {
+  return p.replace(/^\/Users\/[^/]+/, "~");
+}
+
+// Open `path` in the editor pane, replacing whatever was open. Flushes a
+// pending autosave of the previous file first so no edits are lost on switch.
+export async function openInEditor(path) {
+  if (!path) return;
+  if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; await save(); }
+
+  ensureView();
+  pathEl.textContent = shortPath(path);
+  pathEl.title = path;
+  setStatus("opening…", "");
+
+  let text;
+  try {
+    text = await invoke("fs_read_text", { path });
+  } catch (e) {
+    currentPath = null;
+    langEl.textContent = "";
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "" } });
+    setStatus(String(e), "err");
+    return;
+  }
+
+  currentPath = path;
+  lastSavedDoc = text;
+  const lang = languageForFilename(path);
+  langEl.textContent = lang ? "" : "text";
+
+  view.dispatch({
+    changes: { from: 0, to: view.state.doc.length, insert: text },
+    effects: langCompartment.reconfigure(lang ? [lang] : []),
+    selection: { anchor: 0 },
+    scrollIntoView: true,
+  });
+  // Label the language from the resolved extension name when highlighted.
+  if (lang) {
+    const dot = path.lastIndexOf(".");
+    langEl.textContent = dot >= 0 ? path.slice(dot + 1).toLowerCase() : "";
+  }
+  setStatus("saved", "saved");
+}
+
+// Focus the editor (called by the view toggle when Editor becomes active).
+export function focusEditor() {
+  if (view) view.focus();
+}
+
+export function initEditor() {
+  pathEl = document.getElementById("editor-path");
+  langEl = document.getElementById("editor-lang");
+  statusEl = document.getElementById("editor-status");
+  // Flush a pending save if the window is closing.
+  window.addEventListener("beforeunload", () => { if (saveTimer) save(); });
+}

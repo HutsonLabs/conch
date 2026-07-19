@@ -223,6 +223,34 @@ fn fs_list(path: String) -> Result<Vec<serde_json::Value>, String> {
         .collect())
 }
 
+/// Read a text file for the editor pane. Caps size and rejects non-UTF-8
+/// (binary) files so the webview never tries to load a huge/garbage buffer.
+#[tauri::command]
+fn fs_read_text(path: String) -> Result<String, String> {
+    const MAX: u64 = 12 * 1024 * 1024; // 12 MB
+    let meta = std::fs::metadata(&path).map_err(|e| e.to_string())?;
+    if meta.is_dir() {
+        return Err("path is a directory".into());
+    }
+    if meta.len() > MAX {
+        return Err(format!("file too large ({} bytes)", meta.len()));
+    }
+    let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+    String::from_utf8(bytes).map_err(|_| "not a UTF-8 text file".into())
+}
+
+/// Write the editor buffer back to disk (autosave). Refuses to create a new
+/// file or clobber a directory — the path must already be a regular file.
+#[tauri::command]
+fn fs_write_text(path: String, contents: String) -> Result<(), String> {
+    match std::fs::metadata(&path) {
+        Ok(m) if m.is_dir() => return Err("path is a directory".into()),
+        Ok(_) => {}
+        Err(e) => return Err(e.to_string()),
+    }
+    std::fs::write(&path, contents).map_err(|e| e.to_string())
+}
+
 /// Fuzzy file search under `root` for the @-mention typeahead. Bounded walk
 /// (skips heavy/hidden dirs, caps the number visited) so it stays snappy on
 /// large trees. Returns repo-relative paths whose basename subsequence-matches
@@ -384,6 +412,8 @@ fn main() {
             pty_resize,
             session_info,
             fs_list,
+            fs_read_text,
+            fs_write_text,
             fs_search,
             sessions_list,
             claude_processes,

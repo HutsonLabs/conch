@@ -6,6 +6,7 @@
 // follows explicit anchor selection, never `cd`.
 import { invoke } from "./tauri.js";
 import { activePath, onAnchorChange } from "./anchors.js";
+import { openInEditor } from "./editor.js";
 
 const sidebar = document.getElementById("sidebar");
 const rootEl = document.getElementById("tree-root");
@@ -51,13 +52,26 @@ async function renderDir(container, path) {
         }
       });
     } else {
+      // Single click inserts an @-mention; double click opens the file in the
+      // editor. Delay the single-click action so a following dblclick can
+      // cancel it (otherwise dblclick would also insert two mentions).
+      let clickTimer = null;
       item.addEventListener("click", () => {
-        const input = document.getElementById("chat-input");
-        const rel = rootPath && item.dataset.path.startsWith(rootPath + "/")
-          ? item.dataset.path.slice(rootPath.length + 1)
-          : item.dataset.path;
-        input.value = (input.value ? input.value + " " : "") + "@" + rel + " ";
-        input.focus();
+        if (clickTimer) return; // second click of a dblclick; ignore here
+        clickTimer = setTimeout(() => {
+          clickTimer = null;
+          const input = document.getElementById("chat-input");
+          const rel = rootPath && item.dataset.path.startsWith(rootPath + "/")
+            ? item.dataset.path.slice(rootPath.length + 1)
+            : item.dataset.path;
+          input.value = (input.value ? input.value + " " : "") + "@" + rel + " ";
+          input.focus();
+        }, 220);
+      });
+      item.addEventListener("dblclick", () => {
+        if (clickTimer) { clearTimeout(clickTimer); clickTimer = null; }
+        openInEditor(item.dataset.path);
+        document.querySelector('#view-toggle button[data-view="editor"]')?.click();
       });
     }
   }

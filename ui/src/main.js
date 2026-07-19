@@ -9,6 +9,7 @@ import { initClaudePanel } from "./claude.js";
 import { initTree } from "./tree.js";
 import { initAnchors, onAnchorChange } from "./anchors.js";
 import { initIde } from "./ide.js";
+import { initEditor, focusEditor } from "./editor.js";
 
 const term = new Terminal({
   fontFamily: "Maple Mono NF, SF Mono, Menlo, monospace",
@@ -88,11 +89,13 @@ function initViewToggle() {
     btn.addEventListener("click", () => {
       document.body.dataset.view = btn.dataset.view;
       buttons.forEach((b) => b.classList.toggle("active", b === btn));
-      if (btn.dataset.view !== "claude") {
+      if (btn.dataset.view === "claude") {
+        document.getElementById("chat-input").focus();
+      } else if (btn.dataset.view === "editor") {
+        focusEditor();
+      } else {
         fit.fit();
         term.focus();
-      } else {
-        document.getElementById("chat-input").focus();
       }
     });
   });
@@ -127,6 +130,7 @@ async function bootstrap() {
   initClaudePanel(); // registers its onAnchorChange listener synchronously
   initSessionStatus();
   initTree(); // registers its onAnchorChange listener synchronously
+  initEditor();
   initIde(term);
   // Terminal PTY listeners + its onAnchorChange listener must be in place
   // before initAnchors emits, so the first emit drives the initial attach with
