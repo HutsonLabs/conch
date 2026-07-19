@@ -4,8 +4,8 @@ Design spec for turning the file-explorer sidebar into a workspace switcher that
 ties each anchored directory to its own Claude Code session, terminal, and git
 branch/worktree.
 
-Status: **design approved, unimplemented.** This document is the reference; code
-lands in phases (see [Phasing](#phasing)).
+Status: **implemented** (all five phases). This document is the reference; the
+code landed in the phases below, one commit each (see [Phasing](#phasing)).
 
 ## Motivation
 
@@ -181,17 +181,26 @@ The existing fork-on-conflict logic (`"currently running as a background agent"`
 
 ## Phasing
 
-Each phase is independently shippable and does not prejudge the next.
+Each phase is independently shippable and does not prejudge the next. All five
+have landed (one commit each).
 
-1. **Anchors foundation** — native picker + disk persistence + tree re-root +
+1. ✅ **Anchors foundation** — native picker + disk persistence + tree re-root +
    @-mentions. Chat/terminal stay global. Self-contained; ships value alone.
-2. **Bind chat to anchor** — `ClaudeState` → map, tagged events, per-anchor
+2. ✅ **Bind chat to anchor** — `ClaudeState` → map, tagged events, per-anchor
    conversation swap, lazy resume.
-3. **Per-anchor zmx terminals** — bundle zmx, attach/detach per anchor.
-4. **Alerts** — per-anchor badges + OS notifications + background permission
+3. ✅ **Per-anchor zmx terminals** — bundle zmx, attach/detach per anchor.
+4. ✅ **Alerts** — per-anchor badges + OS notifications + background permission
    queue.
-5. **Worktree awareness** — branch/dirty readout, `.claude/worktrees/` watcher,
+5. ✅ **Worktree awareness** — branch/dirty readout, `.claude/worktrees/` watcher,
    nested display.
+
+**Known limitation (Phase 5):** the worktree watcher attaches to
+`.claude/worktrees/` when it exists at anchor time, else to `.claude/`. A repo
+anchored before it has any `.claude/worktrees/` dir is re-scanned on the next
+switch/restart rather than live — the common case (the dir already exists) is
+fully live. **Not runtime-verified in a GUI:** zmx reattach, the folder picker,
+and OS notifications were validated by compile + logic review only; the zmx CLI
+surface and all plugin wiring were confirmed against upstream docs/binaries.
 
 ## References
 
