@@ -69,10 +69,12 @@ fn pty_spawn(
     cwd: Option<String>,
     cols: u16,
     rows: u16,
+    force: Option<bool>,
 ) -> Result<u64, String> {
     let mut guard = state.session.lock().unwrap();
-    // Same anchor already attached → keep it.
-    if guard.as_ref().is_some_and(|s| s.anchor_id == anchor_id) {
+    // Same anchor already attached → keep it, unless a fresh reattach is forced
+    // (e.g. after killing the anchor's zmx session).
+    if !force.unwrap_or(false) && guard.as_ref().is_some_and(|s| s.anchor_id == anchor_id) {
         return Ok(state.gen.load(Ordering::SeqCst));
     }
     // Replace any existing terminal. Dropping the master closes the PTY, so the
@@ -204,6 +206,57 @@ fn pty_resize(state: State<'_, AppState>, cols: u16, rows: u16) -> Result<(), St
             .resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
             .map_err(|e| e.to_string()),
         None => Err("no pty session".into()),
+    }
+}
+
+/// Whether a persistent zmx session backs the given workspace. `persistent` is
+/// true when `zmx list` shows a still-running session (no exit_code) whose name
+/// matches the anchor's deterministic name. `available` is false in dev, where
+/// the sidecar isn't staged and the terminal falls back to a plain login shell.
+#[tauri::command]
+fn zmx_status(app: tauri::AppHandle, cwd: String) -> Result<serde_json::Value, String> {
+    let Some(bin) = zmx_bin() else {
+        return Ok(serde_json::json!({ "available": false, "persistent": false, "name": null }));
+    };
+    if cwd.is_empty() {
+        return Ok(serde_json::json!({ "available": true, "persistent": false, "name": null }));
+    }
+    let name = zmx_session_name(&cwd);
+    let mut cmd = std::process::Command::new(bin);
+    cmd.arg("list");
+    if let Some(zdir) = zmx_dir(&app) {
+        cmd.env("ZMX_DIR", zdir);
+    }
+    // A live session line has `name=<name>` and no `exit_code=` field (ended
+    // sessions linger in the list with an exit code until reaped).
+    let persistent = cmd.output().is_ok_and(|o| {
+        String::from_utf8_lossy(&o.stdout).lines().any(|l| {
+            !l.contains("exit_code=")
+                && l.split_whitespace().any(|f| f == format!("name={name}"))
+        })
+    });
+    Ok(serde_json::json!({ "available": true, "persistent": persistent, "name": name }))
+}
+
+/// Kill the workspace's persistent zmx session (and its running jobs). The
+/// caller is expected to force a fresh reattach afterwards.
+#[tauri::command]
+fn zmx_kill(app: tauri::AppHandle, cwd: String) -> Result<(), String> {
+    let bin = zmx_bin().ok_or("zmx unavailable")?;
+    if cwd.is_empty() {
+        return Err("no workspace".into());
+    }
+    let name = zmx_session_name(&cwd);
+    let mut cmd = std::process::Command::new(bin);
+    cmd.args(["kill", &name, "--force"]);
+    if let Some(zdir) = zmx_dir(&app) {
+        cmd.env("ZMX_DIR", zdir);
+    }
+    let out = cmd.output().map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
     }
 }
 
@@ -393,6 +446,8 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
+        // Persist + restore the window's size and position across restarts.
+        .plugin(tauri_plugin_window_state::Builder::default().build())
         .setup(|app| {
             app.manage(AppState::default());
             app.manage(claude::ClaudeState::default());
@@ -410,6 +465,8 @@ fn main() {
             pty_spawn,
             pty_write,
             pty_resize,
+            zmx_status,
+            zmx_kill,
             session_info,
             fs_list,
             fs_read_text,

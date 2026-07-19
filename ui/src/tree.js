@@ -84,7 +84,8 @@ async function renderDir(container, path) {
       item.addEventListener("dblclick", () => {
         if (clickTimer) { clearTimeout(clickTimer); clickTimer = null; }
         openInEditor(item.dataset.path);
-        document.querySelector('#view-toggle button[data-view="editor"]')?.click();
+        // Ensure the editor pane is open (idempotent) — main.js owns panels.
+        window.dispatchEvent(new CustomEvent("show-panel", { detail: "editor" }));
       });
     }
   }
