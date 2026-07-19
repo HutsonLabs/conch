@@ -12,6 +12,10 @@ import { invoke } from "./tauri.js";
 // Anchor { id, path, lastSessionId, permMode, parentId?, runningAtQuit }
 let state = { anchors: [], activeAnchorId: null };
 const changeListeners = [];
+// Transient per-anchor alert badge (idle | working | needs-input | done |
+// error), kept out of persisted state. Driven by claude.js from the event
+// stream and shown as a dot on the chip.
+const badges = new Map();
 
 const container = () => document.getElementById("anchor-switcher");
 
@@ -27,6 +31,27 @@ export function activePath() {
 /// load's emit, then on every switch / add / remove.
 export function onAnchorChange(fn) {
   changeListeners.push(fn);
+}
+
+/// Basename label for an anchor (for notifications / titles).
+export function anchorName(id) {
+  const a = state.anchors.find((x) => x.id === id);
+  return a ? baseName(a.path) : "workspace";
+}
+
+/// Set an anchor's alert badge. "idle" clears it. Only re-renders the dot.
+export function setAnchorBadge(id, badge) {
+  if (!badge || badge === "idle") badges.delete(id);
+  else badges.set(id, badge);
+  const chip = container()?.querySelector(`.anchor-chip[data-id="${id}"]`);
+  if (chip) paintBadge(chip, id);
+}
+
+function paintBadge(chip, id) {
+  const dot = chip.querySelector(".abadge");
+  if (!dot) return;
+  const b = badges.get(id);
+  dot.className = "abadge" + (b ? " abadge-" + b : "");
 }
 
 function emitChange() {
@@ -133,6 +158,11 @@ function renderChip(a, depth) {
   chip.className = "anchor-chip" + (a.id === state.activeAnchorId ? " active" : "");
   chip.style.paddingLeft = 8 + depth * 14 + "px";
   chip.dataset.id = a.id;
+
+  const dot = document.createElement("span");
+  const b = badges.get(a.id);
+  dot.className = "abadge" + (b ? " abadge-" + b : "");
+  chip.appendChild(dot);
 
   const name = document.createElement("span");
   name.className = "aname";

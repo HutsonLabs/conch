@@ -9,7 +9,7 @@
 // accumulate off-screen. Sessions without an anchor use the "__global__" key.
 import { invoke, listen } from "./tauri.js";
 import { renderDiff, isEditTool } from "./diff.js";
-import { activePath, onAnchorChange, updateAnchor } from "./anchors.js";
+import { activePath, onAnchorChange, updateAnchor, setAnchorBadge, anchorName } from "./anchors.js";
 
 const log = document.getElementById("chat-log");
 const input = document.getElementById("chat-input");
@@ -53,6 +53,37 @@ function makeConv(key, anchorId, cwd) {
 }
 
 const nextReqId = (conv) => `req_${++conv.reqCounter}_${conv.sessionId ?? conv.key}`;
+
+// --- Per-anchor alert badges + OS notifications ---
+// Badge states are surfaced on the anchor chip; needs-input / done / error also
+// fire an OS notification, but only while the anchor is in the background (the
+// user isn't looking at it). Anchorless (__global__) conversations have no chip.
+
+let notifyGranted = false;
+
+async function initNotifications() {
+  const n = window.__TAURI__?.notification;
+  if (!n) return;
+  try {
+    notifyGranted = await n.isPermissionGranted();
+    if (!notifyGranted) notifyGranted = (await n.requestPermission()) === "granted";
+  } catch {
+    // notifications unavailable; badges still work
+  }
+}
+
+function osNotify(title, body) {
+  if (!notifyGranted) return;
+  try {
+    window.__TAURI__.notification.sendNotification({ title, body });
+  } catch {
+    // best-effort
+  }
+}
+
+function badge(conv, state) {
+  if (conv.anchorId) setAnchorBadge(conv.anchorId, state);
+}
 
 // --- Small DOM helpers (stateless) ---
 
@@ -156,6 +187,7 @@ function setBusy(conv, b) {
   if (b) {
     conv.busyStart = Date.now();
     conv.status = { working: true };
+    badge(conv, "working");
   } else {
     conv.currentAction = "";
     conv.status = { text: "ready", cls: "ok" };
@@ -436,6 +468,12 @@ function handleMessage(key, raw) {
       break;
     case "control_request":
       handleControlRequest(conv, m);
+      // A tool-permission prompt on a background anchor: queue it (the card is
+      // already in that conversation's log), badge, and notify. Never auto-answer.
+      if (m.request?.subtype === "can_use_tool" && conv !== current) {
+        badge(conv, "needs-input");
+        osNotify(`${anchorName(conv.anchorId)} needs input`, m.request?.tool_name ?? "tool permission");
+      }
       break;
     case "stream_event":
       handleStreamEvent(conv, m);
@@ -460,6 +498,16 @@ function handleMessage(key, raw) {
         append(conv, div("err-line", m.result || m.subtype || "error"));
       }
       append(conv, div("result-line", `${m.subtype} · ${secs}s · ${m.num_turns} turns${cost}`));
+      // Turn finished on a background anchor → done badge + notification.
+      if (conv === current) {
+        badge(conv, "idle");
+      } else if (m.is_error) {
+        badge(conv, "error");
+        osNotify(`${anchorName(conv.anchorId)} errored`, m.result || m.subtype || "error");
+      } else {
+        badge(conv, "done");
+        osNotify(`${anchorName(conv.anchorId)} finished`, `${m.num_turns} turns · ${secs}s`);
+      }
       break;
     }
   }
@@ -891,6 +939,8 @@ function switchTo(anchor) {
   renderHeader(conv);
   applyStatusBar();
   refreshSendButton();
+  // Looking at an anchor clears its pending alert (done / needs-input / error).
+  badge(conv, conv.busy ? "working" : "idle");
 
   if (fresh) {
     showWelcome(conv);
@@ -937,7 +987,13 @@ export function initClaudePanel() {
     conv.started = false;
     setBusy(conv, false);
     setStatus(conv, "exited", "err");
+    if (conv !== current) {
+      badge(conv, "error");
+      osNotify(`${anchorName(conv.anchorId)} exited`, "session ended");
+    }
   });
+
+  initNotifications();
 
   // Follow the active anchor; swap conversations on switch.
   onAnchorChange(switchTo);

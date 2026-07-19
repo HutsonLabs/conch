@@ -363,6 +363,7 @@ fn claude_processes() -> Result<Vec<serde_json::Value>, String> {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             app.manage(AppState::default());
             app.manage(claude::ClaudeState::default());

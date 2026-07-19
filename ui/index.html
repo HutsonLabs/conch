@@ -58,6 +58,13 @@
         border-radius: 6px; cursor: pointer; color: var(--text-alt); overflow: hidden; }
       .anchor-chip:hover { background: var(--surface); color: var(--text); }
       .anchor-chip.active { background: var(--surface); color: var(--text); }
+      .anchor-chip .abadge { width: 7px; height: 7px; border-radius: 50%; flex: none;
+        background: transparent; }
+      .anchor-chip .abadge-working { background: var(--yellow); }
+      .anchor-chip .abadge-needs-input { background: var(--accent);
+        box-shadow: 0 0 0 3px hsla(267, 84%, 81%, 0.25); }
+      .anchor-chip .abadge-done { background: var(--green); }
+      .anchor-chip .abadge-error { background: var(--red); }
       .anchor-chip .aname { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden;
         text-overflow: ellipsis; font-size: 12px; font-weight: 600; }
       .anchor-chip.active .aname { color: var(--accent); }
