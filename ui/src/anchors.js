@@ -92,6 +92,15 @@ async function addFolder() {
   await persist();
 }
 
+/// Patch an anchor in place (e.g. lastSessionId, permMode) and persist. Does
+/// not emit a change / re-render — the label and identity are unaffected.
+export function updateAnchor(id, patch) {
+  const a = state.anchors.find((x) => x.id === id);
+  if (!a) return;
+  Object.assign(a, patch);
+  persist();
+}
+
 function setActive(id) {
   if (state.activeAnchorId === id) return;
   state.activeAnchorId = id;
@@ -102,12 +111,18 @@ function setActive(id) {
 
 async function removeAnchor(id) {
   // Drop the anchor and any children nested under it (Claude worktrees).
+  const removed = state.anchors
+    .filter((a) => a.id === id || a.parentId === id)
+    .map((a) => a.id);
   state.anchors = state.anchors.filter((a) => a.id !== id && a.parentId !== id);
   if (!state.anchors.some((a) => a.id === state.activeAnchorId)) {
     state.activeAnchorId = state.anchors[0]?.id ?? null;
   }
   render();
-  emitChange();
+  emitChange(); // switches away first, so the current view is already the survivor
+  for (const rid of removed) {
+    window.dispatchEvent(new CustomEvent("anchor-removed", { detail: rid }));
+  }
   await persist();
 }
 

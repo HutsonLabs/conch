@@ -1,9 +1,15 @@
 // Claude Code chat panel. Renders the CLI's stream-json NDJSON events.
 // Protocol reference: `claude -p --input-format stream-json --output-format
 // stream-json --include-partial-messages --verbose`.
+//
+// The panel is bound to the active anchor: each anchored workspace has its own
+// conversation (session, log DOM, busy/streaming state), kept alive when you
+// switch away. Backend events are tagged with an anchor id and routed to the
+// matching conversation; the active one is mounted in the visible log, the rest
+// accumulate off-screen. Sessions without an anchor use the "__global__" key.
 import { invoke, listen } from "./tauri.js";
 import { renderDiff, isEditTool } from "./diff.js";
-import { activePath } from "./anchors.js";
+import { activePath, onAnchorChange, updateAnchor } from "./anchors.js";
 
 const log = document.getElementById("chat-log");
 const input = document.getElementById("chat-input");
@@ -14,23 +20,60 @@ const newBtn = document.getElementById("chat-new");
 const modelEl = document.getElementById("chat-model");
 const cwdEl = document.getElementById("chat-cwd");
 
-let started = false;
-let busy = false;
-let sessionId = null;
-let projectCwd = null; // for @-file search + welcome/header
-// Streaming state for the in-flight assistant message.
-let liveMsg = null; // container div for the current assistant turn
-let liveBlocks = {}; // content_block index -> {el, kind, text}
-const toolRuns = new Map(); // tool_use_id -> run element (for result wiring)
+const GLOBAL_KEY = "__global__";
 
-// Activity indicator + interrupt plumbing.
-let busyStart = 0;
-let busyTimer = null;
-let currentAction = "";
-let reqCounter = 0;
-const nextReqId = () => `req_${++reqCounter}_${sessionId ?? "x"}`;
+// One conversation per anchor. `current` is the one bound to the active anchor
+// and mounted in #chat-log.
+const convs = new Map(); // key -> conv
+let current = null;
 
-function makeToolRun(toolUseId, name) {
+function makeConv(key, anchorId, cwd) {
+  return {
+    key,
+    anchorId, // null for the global (anchorless) conversation
+    logEl: div("chat-conv"),
+    started: false,
+    busy: false,
+    sessionId: null,
+    projectCwd: cwd ?? null, // for @-file search + welcome/header
+    model: null,
+    permModeVal: "default",
+    liveMsg: null, // container div for the in-flight assistant turn
+    liveBlocks: {}, // content_block index -> {el, kind, text}
+    toolRuns: new Map(), // tool_use_id -> run element
+    permCards: new Map(), // request_id -> card element
+    lastResume: null, // last resume attempt (for fork-on-conflict retry)
+    reqCounter: 0,
+    busyStart: 0,
+    currentAction: "",
+    resumeAttempted: false,
+    scrollTop: 0,
+    status: { text: "idle", cls: "" },
+  };
+}
+
+const nextReqId = (conv) => `req_${++conv.reqCounter}_${conv.sessionId ?? conv.key}`;
+
+// --- Small DOM helpers (stateless) ---
+
+function div(cls, text) {
+  const d = document.createElement("div");
+  d.className = cls;
+  if (text != null) d.textContent = text;
+  return d;
+}
+
+function scrolledToBottom() {
+  return log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+}
+
+function append(conv, el) {
+  const stick = conv === current && scrolledToBottom();
+  conv.logEl.appendChild(el);
+  if (stick) log.scrollTop = log.scrollHeight;
+}
+
+function makeToolRun(conv, toolUseId, name) {
   const run = div("tool-run");
   const row = div("trow");
   row.appendChild(div("dot"));
@@ -47,12 +90,12 @@ function makeToolRun(toolUseId, name) {
   row.addEventListener("click", () => {
     if (result.textContent || result.childElementCount) run.classList.toggle("expanded");
   });
-  if (toolUseId) toolRuns.set(toolUseId, run);
+  if (toolUseId) conv.toolRuns.set(toolUseId, run);
   return { run, summary, result };
 }
 
-function attachToolResult(toolUseId, content, isError) {
-  const run = toolRuns.get(toolUseId);
+function attachToolResult(conv, toolUseId, content, isError) {
+  const run = conv.toolRuns.get(toolUseId);
   if (!run) return;
   run.classList.add(isError ? "error" : "done");
   // Keep the rendered diff for successful edit tools; only overwrite on error.
@@ -68,88 +111,87 @@ function attachToolResult(toolUseId, content, isError) {
   run.querySelector(".tresult").textContent = text.slice(0, 4000);
 }
 
-function setStatus(text, cls = "") {
-  statusEl.textContent = text;
-  statusEl.className = cls;
+// --- Status bar + activity indicator (reflects `current` only) ---
+
+function applyStatusBar() {
+  const st = current?.status;
+  if (!st) {
+    statusEl.className = "";
+    statusEl.textContent = "idle";
+    return;
+  }
+  if (st.working) {
+    const secs = Math.max(0, Math.round((Date.now() - current.busyStart) / 1000));
+    statusEl.className = "working";
+    statusEl.textContent = "";
+    statusEl.appendChild(div("spinner"));
+    statusEl.appendChild(
+      document.createTextNode(`${current.currentAction || "working"} · ${secs}s`)
+    );
+    statusEl.appendChild(div("hint", "esc to stop"));
+  } else {
+    statusEl.className = st.cls || "";
+    statusEl.textContent = st.text ?? "";
+  }
 }
 
-// Live "working" indicator: spinner + current action + elapsed seconds + hint.
-function renderWorking() {
-  const secs = Math.max(0, Math.round((Date.now() - busyStart) / 1000));
-  statusEl.className = "working";
-  statusEl.textContent = "";
-  statusEl.appendChild(div("spinner"));
-  statusEl.appendChild(
-    document.createTextNode(`${currentAction || "working"} · ${secs}s`)
-  );
-  statusEl.appendChild(div("hint", "esc to stop"));
+function setStatus(conv, text, cls = "") {
+  conv.status = { text, cls, working: false };
+  if (conv === current) applyStatusBar();
 }
 
-function setBusy(b) {
-  busy = b;
-  if (b) {
-    busyStart = Date.now();
-    renderWorking();
-    if (!busyTimer) busyTimer = setInterval(renderWorking, 1000);
-    // While busy the primary button interrupts the turn instead of sending.
+function refreshSendButton() {
+  if (current?.busy) {
     sendBtn.textContent = "Stop";
     sendBtn.classList.add("stop");
-    sendBtn.disabled = false;
   } else {
-    clearInterval(busyTimer);
-    busyTimer = null;
-    currentAction = "";
     sendBtn.textContent = "Send";
     sendBtn.classList.remove("stop");
-    sendBtn.disabled = false;
-    setStatus("ready", "ok");
+  }
+  sendBtn.disabled = false;
+}
+
+function setBusy(conv, b) {
+  conv.busy = b;
+  if (b) {
+    conv.busyStart = Date.now();
+    conv.status = { working: true };
+  } else {
+    conv.currentAction = "";
+    conv.status = { text: "ready", cls: "ok" };
+  }
+  if (conv === current) {
+    applyStatusBar();
+    refreshSendButton();
   }
 }
 
 // Interrupt the in-flight turn via the stream-json control protocol.
-async function interrupt() {
-  if (!started) return;
-  setStatus("interrupting…");
+async function interrupt(conv) {
+  if (!conv.started) return;
+  setStatus(conv, "interrupting…");
   try {
     await invoke("claude_control", {
+      anchorId: conv.key,
       msg: {
         type: "control_request",
-        request_id: nextReqId(),
+        request_id: nextReqId(conv),
         request: { subtype: "interrupt" },
       },
     });
   } catch (err) {
-    append(div("err-line", String(err)));
+    append(conv, div("err-line", String(err)));
   }
 }
 
-function scrolledToBottom() {
-  return log.scrollHeight - log.scrollTop - log.clientHeight < 40;
-}
-
-function append(el) {
-  const stick = scrolledToBottom();
-  log.appendChild(el);
-  if (stick) log.scrollTop = log.scrollHeight;
-}
-
-function div(cls, text) {
-  const d = document.createElement("div");
-  d.className = cls;
-  if (text != null) d.textContent = text;
-  return d;
-}
-
-// Safe markdown renderer. All text lands in the DOM via textContent /
-// createTextNode, so no HTML injection. Supports fenced code blocks,
-// headings, lists, blockquotes, hr, paragraphs, and inline code / bold /
-// italic / strikethrough / links.
+// --- Safe markdown renderer (stateless) ---
+// All text lands in the DOM via textContent / createTextNode, so no HTML
+// injection. Supports fenced code blocks, headings, lists, blockquotes, hr,
+// paragraphs, and inline code / bold / italic / strikethrough / links.
 const INLINE_RE =
   /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(__[^_\n]+__)|(\*[^*\n]+\*)|(_[^_\n]+_)|(~~[^~\n]+~~)|(\[[^\]\n]+\]\((?:https?:\/\/|#)[^)\s]*\))/g;
 
 function renderInline(parent, text) {
-  // Local regex instance: renderInline recurses for nested emphasis, and a
-  // shared global regex's lastIndex would be clobbered by the inner call.
   const re = new RegExp(INLINE_RE.source, "g");
   let last = 0;
   let m;
@@ -208,7 +250,6 @@ function renderProse(container, prose) {
       while (i < lines.length && /^\s*(?:[-*+]|\d+[.)])\s+/.test(lines[i])) {
         const li = document.createElement("li");
         let item = lines[i].replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "");
-        // Continuation lines (indented, not a new bullet) belong to this item.
         while (
           i + 1 < lines.length &&
           /^\s+\S/.test(lines[i + 1]) &&
@@ -250,8 +291,6 @@ function renderProse(container, prose) {
 function renderMarkdown(container, text) {
   container.textContent = "";
   const parts = text.split(/```(\w*)\n?/);
-  // Every fence (open or close) produces one lang capture at odd indices, so
-  // even indices alternate prose, code, prose, code, ...
   for (let i = 0; i < parts.length; i += 2) {
     if ((i / 2) % 2 === 1) {
       const pre = document.createElement("pre");
@@ -271,27 +310,25 @@ function toolSummary(name, inp) {
   return String(hint).slice(0, 120);
 }
 
-function ensureLiveMsg() {
-  if (!liveMsg) {
-    liveMsg = div("msg assistant");
-    append(liveMsg);
+function ensureLiveMsg(conv) {
+  if (!conv.liveMsg) {
+    conv.liveMsg = div("msg assistant");
+    append(conv, conv.liveMsg);
   }
-  return liveMsg;
+  return conv.liveMsg;
 }
 
-function handleStreamEvent(ev) {
-  // Only main-session token stream (subagent deltas aren't forwarded anyway).
+function handleStreamEvent(conv, ev) {
   const e = ev.event;
   if (!e) return;
   if (e.type === "content_block_start") {
     const cb = e.content_block ?? {};
-    const parent = ensureLiveMsg();
+    const parent = ensureLiveMsg(conv);
     if (cb.type === "text") {
       const el = div("text-block");
       parent.appendChild(el);
-      liveBlocks[e.index] = { el, kind: "text", text: "" };
+      conv.liveBlocks[e.index] = { el, kind: "text", text: "" };
     } else if (cb.type === "thinking") {
-      // Collapsible thinking block, collapsed by default.
       const run = div("thinking-run");
       const head = div("thinking-head");
       const caret = div("caret", "▸");
@@ -305,13 +342,13 @@ function handleStreamEvent(ev) {
         caret.textContent = run.classList.contains("expanded") ? "▾" : "▸";
       });
       parent.appendChild(run);
-      liveBlocks[e.index] = { el: body, kind: "thinking", text: "" };
+      conv.liveBlocks[e.index] = { el: body, kind: "thinking", text: "" };
     } else if (cb.type === "tool_use") {
-      const { run, summary, result } = makeToolRun(cb.id, cb.name);
+      const { run, summary, result } = makeToolRun(conv, cb.id, cb.name);
       parent.appendChild(run);
-      currentAction = cb.name;
-      if (busy) renderWorking();
-      liveBlocks[e.index] = {
+      conv.currentAction = cb.name;
+      if (conv.busy && conv === current) applyStatusBar();
+      conv.liveBlocks[e.index] = {
         el: summary,
         kind: "tool_use",
         name: cb.name,
@@ -322,9 +359,9 @@ function handleStreamEvent(ev) {
       };
     }
   } else if (e.type === "content_block_delta") {
-    const b = liveBlocks[e.index];
+    const b = conv.liveBlocks[e.index];
     if (!b) return;
-    const stick = scrolledToBottom();
+    const stick = conv === current && scrolledToBottom();
     if (e.delta?.type === "text_delta" && (b.kind === "text" || b.kind === "thinking")) {
       b.text += e.delta.text;
       if (b.kind === "text") renderMarkdown(b.el, b.text);
@@ -337,7 +374,6 @@ function handleStreamEvent(ev) {
       try {
         const parsed = JSON.parse(b.json);
         b.el.textContent = toolSummary(b.name, parsed);
-        // Render a diff for edit tools and auto-expand it (once complete).
         if (!b.diffed && isEditTool(b.name) && b.result) {
           renderDiff(b.result, b.name, parsed);
           b.run.classList.add("expanded");
@@ -350,15 +386,14 @@ function handleStreamEvent(ev) {
     }
     if (stick) log.scrollTop = log.scrollHeight;
   } else if (e.type === "message_stop") {
-    liveMsg = null;
-    liveBlocks = {};
+    conv.liveMsg = null;
+    conv.liveBlocks = {};
   }
 }
 
-// Fallback renderer for complete messages (subagent turns, or if partial
-// streaming missed something). Main-session turns are already rendered from
-// stream_events, so only render assistant messages from subagents here.
-function handleAssistant(m) {
+// Fallback renderer for complete messages (subagent turns). Main-session turns
+// are already rendered from stream_events.
+function handleAssistant(conv, m) {
   if (m.parent_tool_use_id == null) return; // main session: streamed live
   for (const block of m.message?.content ?? []) {
     if (block.type === "tool_use") {
@@ -368,12 +403,14 @@ function handleAssistant(m) {
       n.textContent = "↳ " + block.name;
       el.appendChild(n);
       el.appendChild(document.createTextNode(" " + toolSummary(block.name, block.input)));
-      append(el);
+      append(conv, el);
     }
   }
 }
 
-function handleMessage(raw) {
+function handleMessage(key, raw) {
+  const conv = convs.get(key);
+  if (!conv) return; // event for a stopped/unknown session
   let m;
   try {
     m = JSON.parse(raw);
@@ -383,42 +420,46 @@ function handleMessage(raw) {
   switch (m.type) {
     case "system":
       if (m.subtype === "init") {
-        sessionId = m.session_id;
-        projectCwd = m.cwd ?? projectCwd;
-        setHeader(m.model, m.cwd);
-        append(div("sys-line",
+        conv.sessionId = m.session_id;
+        conv.projectCwd = m.cwd ?? conv.projectCwd;
+        conv.model = m.model ?? conv.model;
+        // Remember the live session id on the anchor for lazy resume.
+        if (conv.anchorId && m.session_id) {
+          updateAnchor(conv.anchorId, { lastSessionId: m.session_id });
+        }
+        if (conv === current) renderHeader(conv);
+        append(conv, div("sys-line",
           `session ${m.session_id?.slice(0, 8)} · ${m.model} · ${m.cwd} · ${m.permissionMode}`));
       } else if (m.subtype === "compact_boundary") {
-        append(div("sys-line", "— history compacted —"));
+        append(conv, div("sys-line", "— history compacted —"));
       }
       break;
     case "control_request":
-      handleControlRequest(m);
+      handleControlRequest(conv, m);
       break;
     case "stream_event":
-      handleStreamEvent(m);
+      handleStreamEvent(conv, m);
       break;
     case "assistant":
-      handleAssistant(m);
+      handleAssistant(conv, m);
       break;
     case "user":
-      // Tool results come back as user messages; wire them to their runs.
       for (const block of m.message?.content ?? []) {
         if (block?.type === "tool_result") {
-          attachToolResult(block.tool_use_id, block.content, block.is_error === true);
+          attachToolResult(conv, block.tool_use_id, block.content, block.is_error === true);
         }
       }
       break;
     case "result": {
-      liveMsg = null;
-      liveBlocks = {};
-      setBusy(false);
+      conv.liveMsg = null;
+      conv.liveBlocks = {};
+      setBusy(conv, false);
       const cost = m.total_cost_usd != null ? ` · $${m.total_cost_usd.toFixed(4)}` : "";
       const secs = (m.duration_ms / 1000).toFixed(1);
       if (m.is_error) {
-        append(div("err-line", m.result || m.subtype || "error"));
+        append(conv, div("err-line", m.result || m.subtype || "error"));
       }
-      append(div("result-line", `${m.subtype} · ${secs}s · ${m.num_turns} turns${cost}`));
+      append(conv, div("result-line", `${m.subtype} · ${secs}s · ${m.num_turns} turns${cost}`));
       break;
     }
   }
@@ -427,12 +468,13 @@ function handleMessage(raw) {
 // The stream-json control handshake. The CLI routes tool-permission prompts
 // (can_use_tool) over the control channel only once the client has initialized,
 // so we send this immediately after every spawn, before the first user turn.
-async function sendInitialize() {
+async function sendInitialize(conv) {
   try {
     await invoke("claude_control", {
+      anchorId: conv.key,
       msg: {
         type: "control_request",
-        request_id: nextReqId(),
+        request_id: nextReqId(conv),
         request: { subtype: "initialize" },
       },
     });
@@ -441,39 +483,39 @@ async function sendInitialize() {
   }
 }
 
-async function ensureSession() {
-  if (started) return;
+async function ensureSession(conv) {
+  if (conv.started) return;
   await invoke("claude_start", {
-    cwd: null,
+    anchorId: conv.key,
+    cwd: conv.projectCwd ?? null,
     permissionMode: permMode.value,
     resume: null,
   });
-  started = true;
-  await sendInitialize();
-  setStatus("starting…");
+  conv.started = true;
+  conv.permModeVal = permMode.value;
+  if (conv.anchorId) updateAnchor(conv.anchorId, { permMode: permMode.value });
+  await sendInitialize(conv);
+  setStatus(conv, "starting…");
 }
 
-// The last resume attempt, so we can auto-retry with --fork-session when the
-// CLI refuses to attach to a session that's still running (background agent).
-let lastResume = null;
-
-async function resumeSession(id, cwd, fork = false) {
-  await invoke("claude_stop").catch(() => {});
-  log.textContent = "";
-  liveMsg = null;
-  liveBlocks = {};
-  lastResume = fork ? null : { id, cwd };
-  append(div("sys-line", fork ? `forking ${id.slice(0, 8)}…` : `resuming ${id.slice(0, 8)}…`));
+async function resumeSession(conv, id, cwd, fork = false) {
+  await invoke("claude_stop", { anchorId: conv.key }).catch(() => {});
+  conv.logEl.textContent = "";
+  conv.liveMsg = null;
+  conv.liveBlocks = {};
+  conv.lastResume = fork ? null : { id, cwd };
+  append(conv, div("sys-line", fork ? `forking ${id.slice(0, 8)}…` : `resuming ${id.slice(0, 8)}…`));
   await invoke("claude_start", {
-    cwd: cwd ?? null,
+    anchorId: conv.key,
+    cwd: cwd ?? conv.projectCwd ?? null,
     permissionMode: permMode.value,
     resume: id,
     fork,
   });
-  started = true;
-  await sendInitialize();
-  setBusy(false);
-  setStatus(fork ? "forked" : "resumed", "ok");
+  conv.started = true;
+  await sendInitialize(conv);
+  setBusy(conv, false);
+  setStatus(conv, fork ? "forked" : "resumed", "ok");
 }
 
 // --- Sessions drawer: recent sessions from ~/.claude/projects + other
@@ -511,28 +553,27 @@ async function openDrawer() {
     );
     item.addEventListener("click", async () => {
       drawer.classList.remove("open");
+      const conv = current;
       try {
-        await resumeSession(s.id, s.cwd);
+        await resumeSession(conv, s.id, s.cwd);
+        if (conv.anchorId) updateAnchor(conv.anchorId, { lastSessionId: s.id });
       } catch (err) {
-        append(div("err-line", String(err)));
+        append(conv, div("err-line", String(err)));
       }
     });
     drawer.appendChild(item);
   }
 }
 
-// --- Context header + welcome/empty state (#6) ---
+// --- Context header + welcome/empty state ---
 
 function shortCwd(p) {
   return p ? p.replace(/^\/Users\/[^/]+/, "~") : "";
 }
 
-function setHeader(model, cwd) {
-  if (model) modelEl.textContent = model;
-  if (cwd) {
-    projectCwd = cwd;
-    cwdEl.textContent = shortCwd(cwd);
-  }
+function renderHeader(conv) {
+  modelEl.textContent = conv.model ?? "claude";
+  cwdEl.textContent = shortCwd(conv.projectCwd ?? activePath());
 }
 
 const SUGGESTIONS = [
@@ -542,23 +583,14 @@ const SUGGESTIONS = [
   "Add tests for the file I'm working on",
 ];
 
-async function showWelcome() {
-  if (log.childElementCount) return;
-  if (!projectCwd) {
-    try {
-      const [cwd] = await invoke("session_info");
-      projectCwd = cwd;
-      setHeader(null, cwd);
-    } catch {
-      // backend not ready
-    }
-  }
+function showWelcome(conv) {
+  if (conv.logEl.childElementCount) return;
   const w = div("");
   w.id = "welcome";
   const h = document.createElement("h2");
   h.textContent = "Claude Code";
   w.appendChild(h);
-  w.appendChild(div("wpath", shortCwd(projectCwd)));
+  w.appendChild(div("wpath", shortCwd(conv.projectCwd ?? activePath())));
   for (const s of SUGGESTIONS) {
     const b = document.createElement("button");
     b.className = "suggestion";
@@ -570,11 +602,11 @@ async function showWelcome() {
     });
     w.appendChild(b);
   }
-  log.appendChild(w);
+  conv.logEl.appendChild(w);
 }
 
-function clearWelcome() {
-  document.getElementById("welcome")?.remove();
+function clearWelcome(conv) {
+  conv.logEl.querySelector("#welcome")?.remove();
 }
 
 function sizeInput() {
@@ -582,17 +614,14 @@ function sizeInput() {
   input.style.height = Math.min(input.scrollHeight, 140) + "px";
 }
 
-// --- Tool-permission approval (#2) ---
+// --- Tool-permission approval ---
 // The CLI sends a can_use_tool control_request; we render Allow / Allow-always /
 // Reject and answer with a control_response (doubly-nested payload, echoing the
 // request_id and tool_use_id).
 
-const permCards = new Map(); // request_id -> card element
-
-function handleControlRequest(m) {
+function handleControlRequest(conv, m) {
   const req = m.request ?? {};
-  if (req.subtype === "can_use_tool") renderPermCard(m.request_id, req);
-  // Other subtypes (mcp_message, hook callbacks) aren't used by this client.
+  if (req.subtype === "can_use_tool") renderPermCard(conv, m.request_id, req);
 }
 
 function permDetail(req) {
@@ -610,7 +639,7 @@ function mkBtn(label, cls, onClick) {
   return b;
 }
 
-function renderPermCard(requestId, req) {
+function renderPermCard(conv, requestId, req) {
   const card = div("perm-card");
   const title = div("ptitle");
   title.appendChild(document.createTextNode("Allow "));
@@ -628,22 +657,21 @@ function renderPermCard(requestId, req) {
   }
   const actions = div("perm-actions");
   actions.append(
-    mkBtn("Allow", "pallow", () => respondPermission(requestId, req, "allow")),
-    mkBtn("Allow always", "palways", () => respondPermission(requestId, req, "always")),
-    mkBtn("Reject", "pdeny", () => respondPermission(requestId, req, "deny"))
+    mkBtn("Allow", "pallow", () => respondPermission(conv, requestId, req, "allow")),
+    mkBtn("Allow always", "palways", () => respondPermission(conv, requestId, req, "always")),
+    mkBtn("Reject", "pdeny", () => respondPermission(conv, requestId, req, "deny"))
   );
   card.appendChild(actions);
-  permCards.set(requestId, card);
-  append(card);
+  conv.permCards.set(requestId, card);
+  append(conv, card);
 }
 
-async function respondPermission(requestId, req, decision) {
+async function respondPermission(conv, requestId, req, decision) {
   let payload;
   if (decision === "deny") {
     payload = { behavior: "deny", message: "User rejected this tool call." };
   } else {
     payload = { behavior: "allow", updatedInput: req.input ?? {} };
-    // "Allow always" echoes the CLI's own suggested rules so it stops asking.
     if (decision === "always" && Array.isArray(req.permission_suggestions)) {
       payload.updatedPermissions = req.permission_suggestions;
     }
@@ -651,26 +679,27 @@ async function respondPermission(requestId, req, decision) {
   payload.toolUseID = req.tool_use_id;
   try {
     await invoke("claude_control", {
+      anchorId: conv.key,
       msg: {
         type: "control_response",
         response: { subtype: "success", request_id: requestId, response: payload },
       },
     });
   } catch (err) {
-    append(div("err-line", String(err)));
+    append(conv, div("err-line", String(err)));
     return;
   }
-  const card = permCards.get(requestId);
+  const card = conv.permCards.get(requestId);
   if (card) {
     card.classList.add("resolved");
     const verdict =
       decision === "deny" ? "rejected" : decision === "always" ? "allowed (always)" : "allowed";
     card.appendChild(div("perm-verdict", `— ${verdict}`));
-    permCards.delete(requestId);
+    conv.permCards.delete(requestId);
   }
 }
 
-// --- Composer autocomplete: @-file typeahead (#5) + slash commands (#6) ---
+// --- Composer autocomplete: @-file typeahead + slash commands ---
 
 const pop = document.getElementById("composer-pop");
 let popItems = [];
@@ -736,7 +765,7 @@ async function updatePop() {
     let files = [];
     // @-mentions resolve against the active anchor, falling back to the
     // session cwd when no anchor is set.
-    const searchRoot = activePath() ?? projectCwd;
+    const searchRoot = activePath() ?? current?.projectCwd;
     if (searchRoot) {
       files = await invoke("fs_search", { root: searchRoot, query: q }).catch(() => []);
     }
@@ -764,15 +793,20 @@ function insertAt(start, end, text) {
 
 async function setPermMode(mode) {
   permMode.value = mode;
-  append(div("sys-line", `permission mode → ${mode}`));
-  if (started) {
+  const conv = current;
+  if (!conv) return;
+  conv.permModeVal = mode;
+  if (conv.anchorId) updateAnchor(conv.anchorId, { permMode: mode });
+  append(conv, div("sys-line", `permission mode → ${mode}`));
+  if (conv.started) {
     await invoke("claude_control", {
+      anchorId: conv.key,
       msg: {
         type: "control_request",
-        request_id: nextReqId(),
+        request_id: nextReqId(conv),
         request: { subtype: "set_permission_mode", mode },
       },
-    }).catch((err) => append(div("err-line", String(err))));
+    }).catch((err) => append(conv, div("err-line", String(err))));
   }
 }
 
@@ -792,65 +826,132 @@ function runSlash(cmd) {
   if (mode) setPermMode(mode);
 }
 
+// Reset the *current* conversation to a fresh session.
 async function resetSession() {
   drawer.classList.remove("open");
-  await invoke("claude_stop").catch(() => {});
-  started = false;
-  sessionId = null;
-  liveMsg = null;
-  liveBlocks = {};
-  permCards.clear();
-  log.textContent = "";
-  setBusy(false);
-  setStatus("idle");
-  showWelcome();
+  const conv = current;
+  if (!conv) return;
+  await invoke("claude_stop", { anchorId: conv.key }).catch(() => {});
+  conv.started = false;
+  conv.sessionId = null;
+  conv.liveMsg = null;
+  conv.liveBlocks = {};
+  conv.permCards.clear();
+  conv.toolRuns.clear();
+  conv.resumeAttempted = true; // don't auto-resume the old session again
+  conv.logEl.textContent = "";
+  if (conv.anchorId) updateAnchor(conv.anchorId, { lastSessionId: null });
+  setBusy(conv, false);
+  setStatus(conv, "idle");
+  showWelcome(conv);
 }
 
 async function send() {
   const text = input.value.trim();
-  if (!text || busy) return;
+  const conv = current;
+  if (!text || !conv || conv.busy) return;
   input.value = "";
   sizeInput();
   closePop();
   try {
-    await ensureSession();
-    clearWelcome();
-    append(div("msg user", text));
-    setBusy(true);
-    await invoke("claude_send", { text });
+    await ensureSession(conv);
+    clearWelcome(conv);
+    append(conv, div("msg user", text));
+    setBusy(conv, true);
+    await invoke("claude_send", { anchorId: conv.key, text });
   } catch (err) {
-    append(div("err-line", String(err)));
-    setStatus("error", "err");
+    append(conv, div("err-line", String(err)));
+    setStatus(conv, "error", "err");
   }
 }
 
+// --- Anchor binding: swap the whole conversation on switch ---
+
+function mountConv(conv) {
+  log.textContent = "";
+  log.appendChild(conv.logEl);
+  log.scrollTop = conv.scrollTop || log.scrollHeight;
+}
+
+function switchTo(anchor) {
+  const key = anchor?.id ?? GLOBAL_KEY;
+  if (current && current.key === key) return;
+  if (current) current.scrollTop = log.scrollTop;
+
+  let conv = convs.get(key);
+  const fresh = !conv;
+  if (!conv) {
+    conv = makeConv(key, anchor?.id ?? null, anchor?.path ?? null);
+    conv.permModeVal = anchor?.permMode ?? "default";
+    convs.set(key, conv);
+  }
+  current = conv;
+  mountConv(conv);
+  permMode.value = conv.permModeVal ?? "default";
+  renderHeader(conv);
+  applyStatusBar();
+  refreshSendButton();
+
+  if (fresh) {
+    showWelcome(conv);
+    // Lazy resume: first time we land on an anchor with a stored session,
+    // reattach it (concurrent-per-anchor agents).
+    if (anchor?.lastSessionId && !conv.resumeAttempted) {
+      conv.resumeAttempted = true;
+      resumeSession(conv, anchor.lastSessionId, anchor.path, false).catch((err) =>
+        append(conv, div("err-line", String(err)))
+      );
+    }
+  }
+}
+
+// Stop and drop a conversation when its anchor is removed.
+function stopConv(key) {
+  const conv = convs.get(key);
+  if (!conv) return;
+  invoke("claude_stop", { anchorId: key }).catch(() => {});
+  convs.delete(key);
+}
+
 export function initClaudePanel() {
-  listen("claude://message", (e) => handleMessage(e.payload));
+  listen("claude://message", (e) => handleMessage(e.payload.anchorId, e.payload.data));
   listen("claude://stderr", (e) => {
-    const text = String(e.payload);
-    // A session that's still live (e.g. a background agent) can't be
-    // attached twice — branch a copy instead, as the CLI suggests.
-    if (text.includes("currently running as a background agent") && lastResume) {
-      const { id, cwd } = lastResume;
-      lastResume = null;
-      append(div("sys-line", "session is live elsewhere — branching a copy"));
-      resumeSession(id, cwd, true).catch((err) => append(div("err-line", String(err))));
+    const key = e.payload.anchorId;
+    const conv = convs.get(key);
+    if (!conv) return;
+    const text = String(e.payload.data);
+    // A session that's still live (e.g. a background agent) can't be attached
+    // twice — branch a copy instead, as the CLI suggests.
+    if (text.includes("currently running as a background agent") && conv.lastResume) {
+      const { id, cwd } = conv.lastResume;
+      conv.lastResume = null;
+      append(conv, div("sys-line", "session is live elsewhere — branching a copy"));
+      resumeSession(conv, id, cwd, true).catch((err) => append(conv, div("err-line", String(err))));
       return;
     }
-    // Surface CLI errors (e.g. not logged in) but skip noisy debug lines.
-    if (text.trim()) append(div("err-line", text));
+    if (text.trim()) append(conv, div("err-line", text));
   });
-  listen("claude://exit", () => {
-    started = false;
-    setBusy(false);
-    setStatus("exited", "err");
+  listen("claude://exit", (e) => {
+    const conv = convs.get(e.payload.anchorId);
+    if (!conv) return;
+    conv.started = false;
+    setBusy(conv, false);
+    setStatus(conv, "exited", "err");
   });
 
-  // Primary button doubles as Stop while a turn is in flight (#1).
-  sendBtn.addEventListener("click", () => (busy ? interrupt() : send()));
+  // Follow the active anchor; swap conversations on switch.
+  onAnchorChange(switchTo);
+  window.addEventListener("anchor-removed", (e) => stopConv(e.detail));
+
+  // Single ticker keeps the visible "working" elapsed counter live.
+  setInterval(() => {
+    if (current?.busy) applyStatusBar();
+  }, 1000);
+
+  // Primary button doubles as Stop while a turn is in flight.
+  sendBtn.addEventListener("click", () => (current?.busy ? interrupt(current) : send()));
 
   input.addEventListener("keydown", (e) => {
-    // When the autocomplete popup is open it captures navigation keys (#5/#6).
     if (pop.classList.contains("open") && popItems.length) {
       if (e.key === "ArrowDown") {
         e.preventDefault();
@@ -875,10 +976,9 @@ export function initClaudePanel() {
         return;
       }
     }
-    // Esc interrupts the running turn (#1).
-    if (e.key === "Escape" && busy) {
+    if (e.key === "Escape" && current?.busy) {
       e.preventDefault();
-      interrupt();
+      interrupt(current);
       return;
     }
     if (e.key === "Enter" && !e.shiftKey) {
@@ -897,6 +997,4 @@ export function initClaudePanel() {
     else openDrawer();
   });
   newBtn.addEventListener("click", resetSession);
-
-  showWelcome();
 }

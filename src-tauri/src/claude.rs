@@ -2,7 +2,13 @@
 // headless bidirectional stream-json mode and relays NDJSON lines to the
 // webview. Auth is inherited from the CLI's own credential store, so this
 // app never touches Anthropic credentials.
+//
+// Sessions are keyed by anchor id: one concurrent `claude` child per anchored
+// workspace, each kept alive when you switch away. Every emitted event carries
+// its anchor id so the frontend can route inactive anchors' streams to badges
+// instead of the visible conversation.
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::Mutex;
@@ -16,7 +22,8 @@ pub struct ClaudeSession {
 
 #[derive(Default)]
 pub struct ClaudeState {
-    session: Mutex<Option<ClaudeSession>>,
+    // anchor id -> live session
+    sessions: Mutex<HashMap<String, ClaudeSession>>,
 }
 
 fn find_claude() -> Option<std::path::PathBuf> {
@@ -47,18 +54,20 @@ fn find_claude() -> Option<std::path::PathBuf> {
     None
 }
 
-/// Start (or restart) a Claude session. `resume` is a prior session_id.
+/// Start (or restart) an anchor's Claude session. `resume` is a prior
+/// session_id. Any existing session for this anchor is replaced.
 #[tauri::command]
 pub fn claude_start(
     app: tauri::AppHandle,
     state: State<'_, ClaudeState>,
+    anchor_id: String,
     cwd: Option<String>,
     permission_mode: Option<String>,
     resume: Option<String>,
     fork: Option<bool>,
 ) -> Result<(), String> {
-    let mut guard = state.session.lock().unwrap();
-    if let Some(mut old) = guard.take() {
+    let mut guard = state.sessions.lock().unwrap();
+    if let Some(mut old) = guard.remove(&anchor_id) {
         let _ = old.child.kill();
         let _ = old.child.wait();
     }
@@ -105,36 +114,50 @@ pub fn claude_start(
     let stdout = child.stdout.take().ok_or("no stdout")?;
     let stderr = child.stderr.take().ok_or("no stderr")?;
 
+    // Each event is tagged with the anchor id so the UI routes background
+    // anchors' streams to badges rather than the active conversation.
     let app_out = app.clone();
+    let id_out = anchor_id.clone();
     std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines() {
             match line {
                 Ok(l) if !l.trim().is_empty() => {
-                    let _ = app_out.emit("claude://message", l);
+                    let _ = app_out.emit(
+                        "claude://message",
+                        serde_json::json!({ "anchorId": id_out, "data": l }),
+                    );
                 }
                 Ok(_) => {}
                 Err(_) => break,
             }
         }
-        let _ = app_out.emit("claude://exit", ());
+        let _ = app_out.emit("claude://exit", serde_json::json!({ "anchorId": id_out }));
     });
 
     let app_err = app.clone();
+    let id_err = anchor_id.clone();
     std::thread::spawn(move || {
         for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-            let _ = app_err.emit("claude://stderr", line);
+            let _ = app_err.emit(
+                "claude://stderr",
+                serde_json::json!({ "anchorId": id_err, "data": line }),
+            );
         }
     });
 
-    *guard = Some(ClaudeSession { child, stdin });
+    guard.insert(anchor_id, ClaudeSession { child, stdin });
     Ok(())
 }
 
-/// Send one user turn.
+/// Send one user turn to an anchor's session.
 #[tauri::command]
-pub fn claude_send(state: State<'_, ClaudeState>, text: String) -> Result<(), String> {
-    let mut guard = state.session.lock().unwrap();
-    let s = guard.as_mut().ok_or("no claude session")?;
+pub fn claude_send(
+    state: State<'_, ClaudeState>,
+    anchor_id: String,
+    text: String,
+) -> Result<(), String> {
+    let mut guard = state.sessions.lock().unwrap();
+    let s = guard.get_mut(&anchor_id).ok_or("no claude session")?;
     let msg = serde_json::json!({
         "type": "user",
         "message": { "role": "user", "content": text },
@@ -148,12 +171,16 @@ pub fn claude_send(state: State<'_, ClaudeState>, text: String) -> Result<(), St
 }
 
 /// Write a raw control message (interrupt, permission response, set_permission_mode,
-/// initialize, …) to the CLI's stdin as one NDJSON line. The frontend owns the
-/// wire shape of the stream-json control protocol; this just delivers it.
+/// initialize, …) to an anchor's session stdin as one NDJSON line. The frontend
+/// owns the wire shape of the stream-json control protocol; this just delivers it.
 #[tauri::command]
-pub fn claude_control(state: State<'_, ClaudeState>, msg: serde_json::Value) -> Result<(), String> {
-    let mut guard = state.session.lock().unwrap();
-    let s = guard.as_mut().ok_or("no claude session")?;
+pub fn claude_control(
+    state: State<'_, ClaudeState>,
+    anchor_id: String,
+    msg: serde_json::Value,
+) -> Result<(), String> {
+    let mut guard = state.sessions.lock().unwrap();
+    let s = guard.get_mut(&anchor_id).ok_or("no claude session")?;
     let line = format!("{}\n", msg);
     s.stdin
         .write_all(line.as_bytes())
@@ -161,10 +188,11 @@ pub fn claude_control(state: State<'_, ClaudeState>, msg: serde_json::Value) -> 
         .map_err(|e| e.to_string())
 }
 
+/// Stop and drop an anchor's session.
 #[tauri::command]
-pub fn claude_stop(state: State<'_, ClaudeState>) -> Result<(), String> {
-    let mut guard = state.session.lock().unwrap();
-    if let Some(mut s) = guard.take() {
+pub fn claude_stop(state: State<'_, ClaudeState>, anchor_id: String) -> Result<(), String> {
+    let mut guard = state.sessions.lock().unwrap();
+    if let Some(mut s) = guard.remove(&anchor_id) {
         let _ = s.child.kill();
         let _ = s.child.wait();
     }
