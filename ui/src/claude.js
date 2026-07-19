@@ -622,7 +622,13 @@ function shortCwd(p) {
 
 function renderHeader(conv) {
   modelEl.textContent = conv.model ?? "claude";
-  cwdEl.textContent = shortCwd(conv.projectCwd ?? activePath());
+  const short = shortCwd(conv.projectCwd ?? activePath());
+  cwdEl.textContent = "";
+  if (short) {
+    const b = document.createElement("bdi");
+    b.textContent = short;
+    cwdEl.appendChild(b);
+  }
 }
 
 const SUGGESTIONS = [

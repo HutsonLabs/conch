@@ -106,7 +106,12 @@ function initSessionStatus() {
   async function refresh() {
     try {
       const [cwd, branch] = await invoke("session_info");
-      pathEl.textContent = cwd ? cwd.replace(/^\/Users\/[^/]+/, "~") : "";
+      pathEl.textContent = "";
+      if (cwd) {
+        const b = document.createElement("bdi");
+        b.textContent = cwd.replace(/^\/Users\/[^/]+/, "~");
+        pathEl.appendChild(b);
+      }
       branchEl.textContent = branch ?? "";
       gitEl.style.display = branch ? "flex" : "none";
     } catch {
