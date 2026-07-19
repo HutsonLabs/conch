@@ -89,6 +89,9 @@
       .anchor-chip.active .aname { color: var(--accent); }
       .anchor-chip .abranch { flex: none; font-size: 10px; color: var(--subtext);
         max-width: 90px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .anchor-chip .aactivity:not(:empty) { flex: none; font-size: 10px; color: var(--yellow);
+        max-width: 96px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        font-variant-numeric: tabular-nums; }
       .anchor-chip .anchor-del { border: 0; background: transparent; color: var(--subtext);
         font-size: 14px; line-height: 1; padding: 0 2px; cursor: pointer; opacity: 0;
         flex: none; }
@@ -244,7 +247,12 @@
         margin-top: 6px; }
       #chat-input-footer select { background: transparent; color: var(--subtext);
         border: 0; font-size: 11px; padding: 0; }
-      #chat-send { margin-left: auto; border: 0; background: var(--accent);
+      #chat-bg { margin-left: auto; border: 1px solid var(--surface-2, var(--surface));
+        background: transparent; color: var(--subtext); font-weight: 600;
+        border-radius: 7px; padding: 3px 10px; cursor: pointer; font-size: 12px; }
+      #chat-bg:hover { color: var(--text); border-color: var(--accent); }
+      #chat-bg:disabled { opacity: 0.4; cursor: default; }
+      #chat-send { border: 0; background: var(--accent);
         color: var(--bg); font-weight: 600; border-radius: 7px; padding: 3px 12px;
         cursor: pointer; font-size: 12px; }
       #chat-send:disabled { opacity: 0.4; cursor: default; }
@@ -417,6 +425,7 @@
                 <option value="plan">plan</option>
                 <option value="bypassPermissions">bypass permissions</option>
               </select>
+              <button id="chat-bg" title="Run this prompt as an autonomous background agent in a fresh git worktree">bg</button>
               <button id="chat-send">Send</button>
             </div>
           </div>

@@ -16,6 +16,9 @@ const changeListeners = [];
 // error), kept out of persisted state. Driven by claude.js from the event
 // stream and shown as a dot on the chip.
 const badges = new Map();
+// Transient per-anchor live-activity label (e.g. the running tool name), shown
+// on the chip so a background agent's current action is visible at a glance.
+const activity = new Map();
 // Transient per-anchor git readout: id -> { branch, dirty }.
 const gitInfo = new Map();
 
@@ -27,6 +30,38 @@ export function activeAnchor() {
 
 export function activePath() {
   return activeAnchor()?.path ?? null;
+}
+
+/// The top-level repo anchor for the active anchor (walking up out of any nested
+/// worktree child). Null if nothing is anchored. Used when spawning a fresh
+/// worktree, which must branch off the real repo, not another worktree.
+export function activeRepoAnchor() {
+  let a = activeAnchor();
+  while (a?.parentId) a = state.anchors.find((x) => x.id === a.parentId) ?? null;
+  return a;
+}
+
+/// Eagerly register a worktree we just created as a child anchor under `parentId`
+/// and return its id, so a background session can be keyed to it immediately.
+/// De-dupes by path (the worktree watcher would otherwise add it too).
+export function addChildAnchor(parentId, path, opts = {}) {
+  const parent = state.anchors.find((a) => a.id === parentId);
+  if (!parent) return null;
+  const existing = state.anchors.find((a) => a.path === path);
+  if (existing) return existing.id;
+  const id = genId();
+  state.anchors.push({
+    id,
+    path,
+    lastSessionId: null,
+    permMode: opts.permMode ?? parent.permMode ?? "default",
+    parentId,
+    runningAtQuit: false,
+  });
+  render();
+  persist();
+  refreshGit({ id, path });
+  return id;
 }
 
 /// Subscribe to active-anchor changes. Called immediately-ish via the initial
@@ -54,6 +89,25 @@ function paintBadge(chip, id) {
   if (!dot) return;
   const b = badges.get(id);
   dot.className = "abadge" + (b ? " abadge-" + b : "");
+}
+
+/// Set an anchor's live-activity label (the running tool/action). Falsy clears
+/// it. Shown dimmed on the chip so background agents' work is legible.
+export function setAnchorActivity(id, text) {
+  if (!text) activity.delete(id);
+  else activity.set(id, text);
+  const chip = container()?.querySelector(`.anchor-chip[data-id="${id}"]`);
+  if (chip) paintActivity(chip, id);
+}
+
+function paintActivity(chip, id) {
+  const el = chip.querySelector(".aactivity");
+  if (!el) return;
+  const a = activity.get(id);
+  el.textContent = a ?? "";
+  // The activity label crowds out the git branch while it's present.
+  const branch = chip.querySelector(".abranch");
+  if (branch) branch.style.display = a ? "none" : "";
 }
 
 // --- Git branch/dirty readout + Claude worktree following (Phase 5) ---
@@ -212,6 +266,7 @@ async function removeAnchor(id) {
   emitChange(); // switches away first, so the current view is already the survivor
   for (const rid of removed) {
     badges.delete(rid);
+    activity.delete(rid);
     gitInfo.delete(rid);
     invoke("unwatch_worktrees", { anchorId: rid }).catch(() => {});
     window.dispatchEvent(new CustomEvent("anchor-removed", { detail: rid }));
@@ -238,11 +293,18 @@ function renderChip(a, depth) {
   name.title = a.path;
   chip.appendChild(name);
 
+  const act = document.createElement("span");
+  act.className = "aactivity";
+  chip.appendChild(act);
+
   const branch = document.createElement("span");
   branch.className = "abranch";
   const g = gitInfo.get(a.id);
   if (g?.branch) branch.textContent = g.branch + (g.dirty ? " ●" : "");
   chip.appendChild(branch);
+
+  // Re-apply any live activity label (survives a re-render mid-task).
+  paintActivity(chip, a.id);
 
   const del = document.createElement("button");
   del.className = "anchor-del";

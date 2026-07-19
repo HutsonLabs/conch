@@ -40,6 +40,80 @@ pub fn list_worktrees(repo_path: String) -> Vec<serde_json::Value> {
     scan_worktrees(&repo_path)
 }
 
+/// Lowercase alnum slug (non-alnum runs collapse to a single dash), capped so a
+/// long task prompt still yields a tidy worktree/branch name.
+fn slugify(s: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for c in s.chars() {
+        if c.is_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+        if out.len() >= 40 {
+            break;
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
+/// Create a git worktree under `<repo>/.claude/worktrees/<slug>` on a fresh
+/// `hut/<slug>` branch off HEAD, for an autonomous background agent to work in
+/// isolation. Returns { path, name, branch }. This is the one place the app
+/// *creates* a worktree (elsewhere it only follows Claude's); the caller
+/// registers it eagerly as a child anchor so it can key a session to it, and the
+/// existing watcher de-dupes by path.
+#[tauri::command]
+pub fn create_worktree(repo_path: String, name: String) -> Result<serde_json::Value, String> {
+    let base = {
+        let s = slugify(&name);
+        if s.is_empty() { "task".to_string() } else { s }
+    };
+    let wt_root = std::path::Path::new(&repo_path).join(".claude/worktrees");
+    std::fs::create_dir_all(&wt_root).map_err(|e| e.to_string())?;
+
+    // Find a slug whose worktree dir AND branch are both free.
+    let (slug, dir, branch) = {
+        let mut n = 0;
+        loop {
+            let slug = if n == 0 { base.clone() } else { format!("{base}-{n}") };
+            let dir = wt_root.join(&slug);
+            let branch = format!("hut/{slug}");
+            let branch_taken = std::process::Command::new("git")
+                .args(["-C", &repo_path, "rev-parse", "--verify", "--quiet"])
+                .arg(format!("refs/heads/{branch}"))
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false);
+            if !dir.exists() && !branch_taken {
+                break (slug, dir, branch);
+            }
+            n += 1;
+            if n > 99 {
+                return Err("too many worktrees with this name".into());
+            }
+        }
+    };
+
+    let out = std::process::Command::new("git")
+        .args(["-C", &repo_path, "worktree", "add", "-b", &branch])
+        .arg(&dir)
+        .arg("HEAD")
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    Ok(serde_json::json!({
+        "path": dir.to_string_lossy().into_owned(),
+        "name": slug,
+        "branch": branch,
+    }))
+}
+
 /// Git branch + dirty flag for a directory, for the anchor's status readout.
 #[tauri::command]
 pub fn git_status(path: String) -> Result<serde_json::Value, String> {

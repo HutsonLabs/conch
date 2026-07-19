@@ -322,6 +322,59 @@ fn sessions_list() -> Result<Vec<serde_json::Value>, String> {
     Ok(sessions)
 }
 
+/// Prior transcript for a session id, so resume can show where we left off.
+/// (`claude --resume` restores context server-side but never re-emits the
+/// history to stdout, so we read it from disk.) Scans
+/// ~/.claude/projects/*/<id>.jsonl and returns the ordered user/assistant turns
+/// as { role, content } (content is the raw message content — string or block
+/// array). Non-conversation records (queue-operation, attachment,
+/// file-history-*, ai-title, system, …) and sidechain/subagent turns are
+/// dropped; the payload is capped to the most recent turns.
+#[tauri::command]
+fn session_transcript(id: String) -> Result<Vec<serde_json::Value>, String> {
+    use std::io::BufRead;
+    let home = std::env::var("HOME").map_err(|e| e.to_string())?;
+    let root = std::path::PathBuf::from(home).join(".claude/projects");
+    // The file is <id>.jsonl under one of the project dirs.
+    let mut path = None;
+    for proj in std::fs::read_dir(&root).map_err(|e| e.to_string())?.flatten() {
+        let cand = proj.path().join(format!("{id}.jsonl"));
+        if cand.is_file() {
+            path = Some(cand);
+            break;
+        }
+    }
+    let Some(path) = path else { return Err("session transcript not found".into()) };
+
+    let file = std::fs::File::open(&path).map_err(|e| e.to_string())?;
+    let mut turns: Vec<serde_json::Value> = Vec::new();
+    for line in std::io::BufReader::new(file).lines().map_while(Result::ok) {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+        let t = v.get("type").and_then(|t| t.as_str());
+        if t != Some("user") && t != Some("assistant") {
+            continue;
+        }
+        // Keep the main thread only — drop subagent/sidechain turns.
+        if v.get("isSidechain").and_then(|b| b.as_bool()) == Some(true) {
+            continue;
+        }
+        let role = v
+            .pointer("/message/role")
+            .and_then(|r| r.as_str())
+            .unwrap_or(t.unwrap());
+        let Some(content) = v.pointer("/message/content") else { continue };
+        turns.push(serde_json::json!({ "role": role, "content": content }));
+    }
+    const MAX: usize = 400;
+    if turns.len() > MAX {
+        turns.drain(0..turns.len() - MAX);
+    }
+    Ok(turns)
+}
+
 /// Other running `claude` processes (background/external sessions).
 #[tauri::command]
 fn claude_processes() -> Result<Vec<serde_json::Value>, String> {
@@ -374,10 +427,12 @@ fn main() {
             fs_write_text,
             fs_search,
             sessions_list,
+            session_transcript,
             claude_processes,
             anchors::anchors_load,
             anchors::anchors_save,
             worktrees::list_worktrees,
+            worktrees::create_worktree,
             worktrees::git_status,
             worktrees::watch_worktrees,
             worktrees::unwatch_worktrees,

@@ -9,7 +9,16 @@
 // accumulate off-screen. Sessions without an anchor use the "__global__" key.
 import { invoke, listen } from "./tauri.js";
 import { renderDiff, isEditTool } from "./diff.js";
-import { activePath, onAnchorChange, updateAnchor, setAnchorBadge, anchorName } from "./anchors.js";
+import {
+  activePath,
+  onAnchorChange,
+  updateAnchor,
+  setAnchorBadge,
+  setAnchorActivity,
+  anchorName,
+  activeRepoAnchor,
+  addChildAnchor,
+} from "./anchors.js";
 
 const log = document.getElementById("chat-log");
 const input = document.getElementById("chat-input");
@@ -17,6 +26,7 @@ const sendBtn = document.getElementById("chat-send");
 const statusEl = document.getElementById("chat-status");
 const permMode = document.getElementById("perm-mode");
 const newBtn = document.getElementById("chat-new");
+const bgBtn = document.getElementById("chat-bg");
 const modelEl = document.getElementById("chat-model");
 const cwdEl = document.getElementById("chat-cwd");
 
@@ -57,10 +67,21 @@ const nextReqId = (conv) => `req_${++conv.reqCounter}_${conv.sessionId ?? conv.k
 
 // --- Per-anchor alert badges + OS notifications ---
 // Badge states are surfaced on the anchor chip; needs-input / done / error also
-// fire an OS notification, but only while the anchor is in the background (the
-// user isn't looking at it). Anchorless (__global__) conversations have no chip.
+// fire an OS notification whenever the user isn't actually looking at that
+// conversation — either it's a background anchor, or it's the active one but the
+// app window is unfocused (they alt-tabbed away). Anchorless (__global__)
+// conversations have no chip.
 
 let notifyGranted = false;
+// Whether the app window currently has focus. When it doesn't, even the active
+// conversation's completions are "background" for notification purposes.
+let appFocused = typeof document !== "undefined" ? document.hasFocus() : true;
+
+// True when the user isn't watching this conversation right now, so its
+// completion / permission prompt warrants an OS notification.
+function isBackground(conv) {
+  return conv !== current || !appFocused;
+}
 
 async function initNotifications() {
   const n = window.__TAURI__?.notification;
@@ -84,6 +105,12 @@ function osNotify(title, body) {
 
 function badge(conv, state) {
   if (conv.anchorId) setAnchorBadge(conv.anchorId, state);
+}
+
+// Live-activity label on the anchor chip (the running tool/action), so a
+// background agent's current step is visible without switching to it.
+function activityLabel(conv, text) {
+  if (conv.anchorId) setAnchorActivity(conv.anchorId, text);
 }
 
 // --- Small DOM helpers (stateless) ---
@@ -189,9 +216,11 @@ function setBusy(conv, b) {
     conv.busyStart = Date.now();
     conv.status = { working: true };
     badge(conv, "working");
+    activityLabel(conv, conv.currentAction || "working");
   } else {
     conv.currentAction = "";
     conv.status = { text: "ready", cls: "ok" };
+    activityLabel(conv, null);
   }
   if (conv === current) {
     applyStatusBar();
@@ -351,6 +380,24 @@ function ensureLiveMsg(conv) {
   return conv.liveMsg;
 }
 
+// A collapsible "thinking" block. Returns { run, body }; the caller fills `body`
+// (live via deltas, or all-at-once from a transcript).
+function makeThinkingRun() {
+  const run = div("thinking-run");
+  const head = div("thinking-head");
+  const caret = div("caret", "▸");
+  head.appendChild(caret);
+  head.appendChild(document.createTextNode("thinking"));
+  const body = div("thinking-body");
+  run.appendChild(head);
+  run.appendChild(body);
+  head.addEventListener("click", () => {
+    run.classList.toggle("expanded");
+    caret.textContent = run.classList.contains("expanded") ? "▾" : "▸";
+  });
+  return { run, body };
+}
+
 function handleStreamEvent(conv, ev) {
   const e = ev.event;
   if (!e) return;
@@ -362,24 +409,14 @@ function handleStreamEvent(conv, ev) {
       parent.appendChild(el);
       conv.liveBlocks[e.index] = { el, kind: "text", text: "" };
     } else if (cb.type === "thinking") {
-      const run = div("thinking-run");
-      const head = div("thinking-head");
-      const caret = div("caret", "▸");
-      head.appendChild(caret);
-      head.appendChild(document.createTextNode("thinking"));
-      const body = div("thinking-body");
-      run.appendChild(head);
-      run.appendChild(body);
-      head.addEventListener("click", () => {
-        run.classList.toggle("expanded");
-        caret.textContent = run.classList.contains("expanded") ? "▾" : "▸";
-      });
+      const { run, body } = makeThinkingRun();
       parent.appendChild(run);
       conv.liveBlocks[e.index] = { el: body, kind: "thinking", text: "" };
     } else if (cb.type === "tool_use") {
       const { run, summary, result } = makeToolRun(conv, cb.id, cb.name);
       parent.appendChild(run);
       conv.currentAction = cb.name;
+      activityLabel(conv, cb.name);
       if (conv.busy && conv === current) applyStatusBar();
       conv.liveBlocks[e.index] = {
         el: summary,
@@ -441,6 +478,65 @@ function handleAssistant(conv, m) {
   }
 }
 
+// --- Transcript replay (resume) ---
+// Render a prior session's turns (from session_transcript) into a conversation's
+// log, so resume shows where we left off. "Light" fidelity: user prompts,
+// assistant text + thinking, and tool calls as collapsed one-line chips — no
+// tool output (that's scrollback noise on a long session).
+
+function userText(content) {
+  if (typeof content === "string") return content.trim();
+  if (Array.isArray(content)) {
+    return content
+      .filter((b) => b && b.type === "text" && typeof b.text === "string")
+      .map((b) => b.text)
+      .join("\n")
+      .trim();
+  }
+  return "";
+}
+
+function renderAssistantHistory(conv, content) {
+  if (!Array.isArray(content)) return;
+  const msg = div("msg assistant");
+  let has = false;
+  for (const b of content) {
+    if (!b || typeof b !== "object") continue;
+    if (b.type === "text" && b.text) {
+      const el = div("text-block");
+      renderMarkdown(el, b.text);
+      msg.appendChild(el);
+      has = true;
+    } else if (b.type === "thinking" && b.thinking) {
+      const { run, body } = makeThinkingRun();
+      body.textContent = b.thinking;
+      msg.appendChild(run);
+      has = true;
+    } else if (b.type === "tool_use") {
+      const chip = div("tool-chip");
+      const n = document.createElement("span");
+      n.className = "tname";
+      n.textContent = "↳ " + b.name;
+      chip.appendChild(n);
+      chip.appendChild(document.createTextNode(" " + toolSummary(b.name, b.input)));
+      msg.appendChild(chip);
+      has = true;
+    }
+  }
+  if (has) append(conv, msg);
+}
+
+function renderHistory(conv, records) {
+  for (const rec of records) {
+    if (rec.role === "user") {
+      const text = userText(rec.content);
+      if (text) append(conv, div("msg user", text));
+    } else if (rec.role === "assistant") {
+      renderAssistantHistory(conv, rec.content);
+    }
+  }
+}
+
 function handleMessage(key, raw) {
   const conv = convs.get(key);
   if (!conv) return; // event for a stopped/unknown session
@@ -469,9 +565,9 @@ function handleMessage(key, raw) {
       break;
     case "control_request":
       handleControlRequest(conv, m);
-      // A tool-permission prompt on a background anchor: queue it (the card is
+      // A tool-permission prompt the user isn't watching: queue it (the card is
       // already in that conversation's log), badge, and notify. Never auto-answer.
-      if (m.request?.subtype === "can_use_tool" && conv !== current) {
+      if (m.request?.subtype === "can_use_tool" && isBackground(conv)) {
         badge(conv, "needs-input");
         osNotify(`${anchorName(conv.anchorId)} needs input`, m.request?.tool_name ?? "tool permission");
       }
@@ -499,8 +595,10 @@ function handleMessage(key, raw) {
         append(conv, div("err-line", m.result || m.subtype || "error"));
       }
       append(conv, div("result-line", `${m.subtype} · ${secs}s · ${m.num_turns} turns${cost}`));
-      // Turn finished on a background anchor → done badge + notification.
-      if (conv === current) {
+      // Turn finished while the user wasn't watching → alert badge + notification
+      // (covers background anchors *and* the active one when the window is
+      // unfocused). Watching it live just clears the badge.
+      if (!isBackground(conv)) {
         badge(conv, "idle");
       } else if (m.is_error) {
         badge(conv, "error");
@@ -553,7 +651,28 @@ async function resumeSession(conv, id, cwd, fork = false) {
   conv.liveMsg = null;
   conv.liveBlocks = {};
   conv.lastResume = fork ? null : { id, cwd };
-  append(conv, div("sys-line", fork ? `forking ${id.slice(0, 8)}…` : `resuming ${id.slice(0, 8)}…`));
+  // Replay the prior transcript so resume/fork shows the conversation so far.
+  // (The CLI restores context server-side but never re-emits it to stdout.)
+  let rendered = 0;
+  try {
+    const history = await invoke("session_transcript", { id });
+    if (history?.length) {
+      renderHistory(conv, history);
+      rendered = history.length;
+    }
+  } catch {
+    // Transcript unavailable (e.g. never flushed yet) — proceed without it.
+  }
+  append(
+    conv,
+    div(
+      "sys-line",
+      rendered
+        ? `— ${fork ? "forked" : "resumed"} ${id.slice(0, 8)} · ${rendered} messages —`
+        : `${fork ? "forking" : "resuming"} ${id.slice(0, 8)}…`
+    )
+  );
+  if (conv === current) log.scrollTop = log.scrollHeight;
   conv.gen = await invoke("claude_start", {
     anchorId: conv.key,
     cwd: cwd ?? conv.projectCwd ?? null,
@@ -920,6 +1039,65 @@ async function send() {
   }
 }
 
+// --- Autonomous background agent (fresh worktree) ---
+// Spin the composer's text off as a self-driving task: create an isolated git
+// worktree, register it as a child anchor, and start a session there in
+// accept-edits mode *without switching to it*. It runs in the background,
+// surfacing progress on its chip and notifying on completion — exactly the
+// background-anchor machinery, just app-initiated.
+
+// Start a session on a not-currently-visible conversation and hand it a task.
+// Mirrors ensureSession + send, but for an off-screen anchor with an explicit
+// permission mode.
+async function startBackgroundConv(anchorId, cwd, task, permissionMode) {
+  let conv = convs.get(anchorId);
+  if (!conv) {
+    conv = makeConv(anchorId, anchorId, cwd);
+    convs.set(anchorId, conv);
+  }
+  conv.permModeVal = permissionMode;
+  conv.gen = await invoke("claude_start", {
+    anchorId,
+    cwd,
+    permissionMode,
+    resume: null,
+  });
+  conv.started = true;
+  updateAnchor(anchorId, { permMode: permissionMode });
+  await sendInitialize(conv);
+  clearWelcome(conv);
+  append(conv, div("msg user", task));
+  setBusy(conv, true);
+  await invoke("claude_send", { anchorId, text: task });
+}
+
+async function runInBackground() {
+  const text = input.value.trim();
+  if (!text) return;
+  const repo = activeRepoAnchor();
+  if (!repo?.path) {
+    if (current) append(current, div("err-line", "Anchor a folder first to run a background agent."));
+    return;
+  }
+  input.value = "";
+  sizeInput();
+  closePop();
+  bgBtn.disabled = true;
+  try {
+    const wt = await invoke("create_worktree", { repoPath: repo.path, name: text });
+    const childId = addChildAnchor(repo.id, wt.path, { permMode: "acceptEdits" });
+    if (!childId) throw new Error("could not register worktree anchor");
+    if (current) {
+      append(current, div("sys-line", `↗ background agent started in worktree ${wt.name} (${wt.branch})`));
+    }
+    await startBackgroundConv(childId, wt.path, text, "acceptEdits");
+  } catch (err) {
+    if (current) append(current, div("err-line", `background agent failed: ${err}`));
+  } finally {
+    bgBtn.disabled = false;
+  }
+}
+
 // --- Anchor binding: swap the whole conversation on switch ---
 
 function mountConv(conv) {
@@ -996,13 +1174,26 @@ export function initClaudePanel() {
     conv.started = false;
     setBusy(conv, false);
     setStatus(conv, "exited", "err");
-    if (conv !== current) {
+    if (isBackground(conv)) {
       badge(conv, "error");
       osNotify(`${anchorName(conv.anchorId)} exited`, "session ended");
     }
   });
 
   initNotifications();
+
+  // Track window focus so completions while the user is away still notify. On
+  // regaining focus, clear the active conversation's stale alert badge (they're
+  // looking at it now).
+  window.addEventListener("focus", () => {
+    appFocused = true;
+    if (current && !current.busy) badge(current, "idle");
+  });
+  window.addEventListener("blur", () => {
+    appFocused = false;
+  });
+
+  bgBtn?.addEventListener("click", runInBackground);
 
   // Follow the active anchor; swap conversations on switch.
   onAnchorChange(switchTo);

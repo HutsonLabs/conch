@@ -7,6 +7,14 @@ branch/worktree.
 Status: **implemented** (all five phases). This document is the reference; the
 code landed in the phases below, one commit each (see [Phasing](#phasing)).
 
+> **Update (2026-07):** two decisions below have since changed. Terminal
+> persistence via bundled **zmx has been removed** — each anchor now runs a plain
+> login shell (scrollback/jobs no longer survive an anchor switch). And the app
+> now **does create worktrees** for app-initiated autonomous background agents
+> (`create_worktree` → `hut/<slug>` branch), in addition to following the ones
+> Claude makes. Superseded passages are marked **~~struck through~~** with the
+> current behavior noted inline.
+
 ## Motivation
 
 Today the sidebar derives a single root from the shell's `cwd` (via
@@ -30,7 +38,8 @@ Selecting an anchor swaps the entire context at once:
 
 - the **file tree** (re-rooted to the anchor)
 - the **chat conversation** (the anchor's Claude session)
-- the **terminal** (the anchor's persistent shell)
+- the **terminal** (the anchor's login shell — a fresh shell per switch since zmx
+  was removed)
 - the **branch / status** readout
 
 The switcher lives at the top of the sidebar, above the tree.
@@ -75,17 +84,21 @@ the reasoning survives.
 | **Terminal `cd`** | **Ignored entirely.** Anchors are 100% manual. | Auto-anchor cwd / live cwd anchor — conflicts with explicit anchor selection. |
 | **Persistence (anchors)** | **Yes, to disk.** | Session-only. |
 | **@-mentions** | **Relative to the active anchor.** | Relative to session cwd / absolute. |
-| **Terminal persistence** | **Require zmx**, bundled (~2 MB). Per-anchor persistent shells. | tmux (pane machinery is dead weight — the app is the window manager); Zellij (full UI chrome fights our own). |
-| **Persistence split** | **Agent via Claude `--resume`; shell via zmx.** Never run stream-json under zmx. | Persist everything ourselves — a VT layer would corrupt the NDJSON and buys nothing; Claude already persists sessions. |
+| **Terminal persistence** | ~~**Require zmx**, bundled (~2 MB). Per-anchor persistent shells.~~ **Removed — plain login shell per anchor** (dropped as bloat; scrollback/jobs no longer survive a switch). | tmux (pane machinery is dead weight — the app is the window manager); Zellij (full UI chrome fights our own). |
+| **Persistence split** | ~~**Agent via Claude `--resume`; shell via zmx.**~~ **Agent via Claude `--resume`; shell is ephemeral** (no terminal persistence layer). | Persist everything ourselves — a VT layer would corrupt the NDJSON and buys nothing; Claude already persists sessions. |
 | **Startup** | **Lazy — active anchor only** resumes on launch; others resume on first switch. | Eager resume-all (N processes at once); remember-per-anchor (bookkeeping). |
 | **Background permission prompt** | **Queue + badge "needs input"** + OS notification. Never auto-escalate. | Require autonomous mode (cedes per-tool approval); per-anchor policy (more UI). |
 | **Alerts** | **OS notifications + in-app badges** (`tauri-plugin-notification`). | Badges only (must have app visible); needs-input-only notifications. |
-| **Worktree ownership** | **App follows Claude — detects, never creates.** Watches `.claude/worktrees/`. | App creates worktrees — two systems making worktrees, nested/competing/confusing. |
+| **Worktree ownership** | ~~**App follows Claude — detects, never creates.**~~ **App follows Claude *and* creates worktrees** for app-initiated autonomous background agents (`create_worktree`). Both surface as child anchors; the follow-watcher de-dupes by path. | (Original) App creates worktrees — feared two competing creators; in practice the app only creates on explicit "run in background," so they don't compete. |
 | **Worktree display** | **Nested under the parent repo anchor.** | Flat auto-add (list grows long); flat ask-first (more clicks). |
-| **zmx shipping** | **Bundle the binary** by absolute path. | Preflight + guided/auto install — friction, PATH lookup, at 2 MB not worth it. |
+| ~~**zmx shipping**~~ | ~~**Bundle the binary** by absolute path.~~ **Removed.** | Preflight + guided/auto install — friction, PATH lookup, at 2 MB not worth it. |
 | **Empty state** | Last anchor may be removed → sidebar shows just "+ Add folder". | Always keep one — less resettable. |
 
-## Why zmx (not tmux)
+## Why zmx (not tmux) — *historical, zmx since removed*
+
+> This section documents the original terminal-persistence rationale. zmx was
+> removed as bloat; the terminal is now a plain per-anchor login shell with no
+> persistence layer. Kept for context on the tradeoff that was given up.
 
 [zmx](https://github.com/neurosnap/zmx) does **only attach/detach + terminal
 state restore** — no windows, panes, or tabs; it "defers window management to
@@ -107,24 +120,31 @@ linked, no runtime or shared libs. Bundling adds ~2 MB (one arch) / ~4 MB
 (universal) — negligible next to the webview, and it sidesteps the PATH-lookup
 dance `find_claude` already fights.
 
-**Boundary:** zmx persists the *interactive shell* + its jobs only. The Claude
-agent stays spawned directly so we keep its structured stdio for stream-json;
-agent continuity comes from Claude's own `--resume`.
+**Boundary (historical):** zmx persisted the *interactive shell* + its jobs only.
+The Claude agent stays spawned directly so we keep its structured stdio for
+stream-json; agent continuity comes from Claude's own `--resume`. With zmx gone,
+the shell no longer persists at all.
 
-## Why "follow" Claude's worktrees (not create them)
+## Worktrees: follow Claude, and create for background agents
 
 Claude Code already manages worktrees — the `EnterWorktree` tool, the
 `.claude/worktrees/<name>` layout, and background-job isolation guidance. This
-very app runs from `.claude/worktrees/claude-panel`. If the app *also* created
-worktrees per anchor, two systems would be making worktrees — nested, competing,
-confusing.
+very app runs from `.claude/worktrees/claude-panel`. The original design had the
+app **only follow** Claude's worktrees, out of fear that two creators would
+nest/compete/confuse.
 
-So the app **follows**: anchor the repo root, fs-watch `.claude/worktrees/` under
-it, and auto-surface each worktree Claude spins up as its own switchable context
-(own tree, own branch, own session), **nested under the parent repo anchor**.
-The app is a *switcher over Claude's worktrees*, never a second creator. This
-also makes concurrent-per-anchor agents collision-free for free — every Claude
-worktree is already an isolated directory.
+The app still **follows**: anchor the repo root, fs-watch `.claude/worktrees/`
+under it, and auto-surface each worktree Claude spins up as its own switchable
+context (own tree, own branch, own session), **nested under the parent repo
+anchor**.
+
+It now **also creates** worktrees — but only on an explicit *"run in background"*
+action, which spins the composer prompt off as an autonomous agent in a fresh
+`hut/<slug>` worktree (`create_worktree`, accept-edits mode, off-screen). Because
+creation is explicit and app-initiated (never per-anchor-automatic), the two
+paths don't compete; the follow-watcher de-dupes by path so an app-created
+worktree isn't added twice. Either way, every worktree is an isolated directory,
+so concurrent-per-anchor agents stay collision-free.
 
 ## Alert states (per-anchor badge)
 
@@ -148,15 +168,16 @@ The existing fork-on-conflict logic (`"currently running as a background agent"`
 - **`ClaudeState`: `Mutex<Option<session>>` → `Mutex<Map<anchorId, session>>`.**
   Every emitted event (`claude://message`, `claude://stderr`, `claude://exit`)
   gains an **anchor-id tag** so the UI routes inactive anchors' streams to badges.
-- **PTY → per-anchor, backed by bundled zmx.** Each anchor's terminal runs the
-  bundled `zmx attach hut-<hash>` (absolute path). Detach on switch, reattach on
-  return/restart. Fall through to today's ephemeral PTY only if a zmx failure is
-  detected (defense in depth; zmx is a hard requirement).
+- **PTY → per-anchor, plain login shell.** ~~Backed by bundled zmx (`zmx attach
+  hut-<hash>`).~~ zmx removed; `pty_spawn` starts a login shell in the anchor's
+  cwd and replaces it on switch (no reattach, no persistence).
 - **New commands:** `anchors_load` / `anchors_save`; native folder dialog
   (`tauri-plugin-dialog`, capability `dialog:default`); git branch + dirty
-  readout; OS notifications (`tauri-plugin-notification`).
+  readout; OS notifications (`tauri-plugin-notification`); `create_worktree`
+  (app-initiated background-agent worktrees).
 - **Worktree watcher:** fs-watch `.claude/worktrees/` under each anchored repo;
-  new entries → child anchors nested under the parent.
+  new entries → child anchors nested under the parent (de-duped by path against
+  app-created worktrees).
 - `session_info` stays for the shell; it is simply no longer wired to the sidebar.
 
 ### Frontend (JS)
@@ -176,8 +197,9 @@ The existing fork-on-conflict logic (`"currently running as a background agent"`
 - `withGlobalTauri: true` already exposes plugin JS on `window.__TAURI__`, so
   `tauri.js` adds `export const dialog = T.dialog` / `export const notification =
   T.notification` — no npm packages.
-- Bundle zmx as a resource; resolve its path at runtime and invoke by absolute
-  path.
+- ~~Bundle zmx as a resource; resolve its path at runtime and invoke by absolute
+  path.~~ Removed — no sidecar; the `externalBin` entry is gone from
+  `tauri.conf.json`.
 
 ## Phasing
 
@@ -188,7 +210,8 @@ have landed (one commit each).
    @-mentions. Chat/terminal stay global. Self-contained; ships value alone.
 2. ✅ **Bind chat to anchor** — `ClaudeState` → map, tagged events, per-anchor
    conversation swap, lazy resume.
-3. ✅ **Per-anchor zmx terminals** — bundle zmx, attach/detach per anchor.
+3. ✅ **Per-anchor terminals** — ~~bundle zmx, attach/detach per anchor~~ *(zmx
+   later removed; now a plain login shell per anchor).*
 4. ✅ **Alerts** — per-anchor badges + OS notifications + background permission
    queue.
 5. ✅ **Worktree awareness** — branch/dirty readout, `.claude/worktrees/` watcher,
@@ -198,13 +221,13 @@ have landed (one commit each).
 `.claude/worktrees/` when it exists at anchor time, else to `.claude/`. A repo
 anchored before it has any `.claude/worktrees/` dir is re-scanned on the next
 switch/restart rather than live — the common case (the dir already exists) is
-fully live. **Not runtime-verified in a GUI:** zmx reattach, the folder picker,
-and OS notifications were validated by compile + logic review only; the zmx CLI
-surface and all plugin wiring were confirmed against upstream docs/binaries.
+fully live. **Not runtime-verified in a GUI:** ~~zmx reattach,~~ the folder picker
+and OS notifications were validated by compile + logic review only; all plugin
+wiring was confirmed against upstream docs/binaries.
 
 ## References
 
-- zmx — <https://github.com/neurosnap/zmx>, <https://zmx.sh/>
-- zmx release sizes — GitHub releases API, tag `v0.6.0`
+- ~~zmx — <https://github.com/neurosnap/zmx>, <https://zmx.sh/> (removed)~~
+- ~~zmx release sizes — GitHub releases API, tag `v0.6.0`~~
 - Zellij session resurrection (considered, rejected) —
   <https://zellij.dev/documentation/session-resurrection.html>
