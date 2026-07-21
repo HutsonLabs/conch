@@ -47,7 +47,13 @@ you handle the commit, tag, and push after the build succeeds.
    whatever uncommitted work is being swept in. Keep them short.
 
 5. **Tag and push.** `git tag v<version>`, then `git push origin main --tags`.
-   The remote is Gitea (git.hutson.cloud), not GitHub — do not use `gh`.
+   The remote is Forgejo (git.hutson.cloud), not GitHub — do not use `gh`.
 
-6. **Report.** Tell the user the version, the dmg path in `releases/`, and the
-   commit/tag that were pushed.
+6. **Publish.** Run `scripts/publish-release.sh <version>`. It creates the
+   Forgejo release for tag `v<version>` (if needed) and uploads the notarized
+   dmg from `releases/` as an asset. Auth comes from `FORGEJO_TOKEN` or the
+   git.hutson.cloud keychain entry. It's idempotent — safe to rerun if the
+   upload fails partway.
+
+7. **Report.** Tell the user the version, the dmg path in `releases/`, the
+   commit/tag that were pushed, and the Forgejo release URL.

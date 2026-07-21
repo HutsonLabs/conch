@@ -281,6 +281,23 @@ fn fs_trash(path: String) -> Result<(), String> {
     }
 }
 
+/// Reveal an entry in Finder, selected in its enclosing folder.
+#[tauri::command]
+fn fs_reveal(path: String) -> Result<(), String> {
+    if !std::path::Path::new(&path).exists() {
+        return Err("path no longer exists".into());
+    }
+    let out = std::process::Command::new("open")
+        .args(["-R", &path])
+        .output()
+        .map_err(|e| format!("open failed: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
 /// Fuzzy file search under `root` for the @-mention typeahead. Bounded walk
 /// (skips heavy/hidden dirs, caps the number visited) so it stays snappy on
 /// large trees. Returns repo-relative paths whose basename subsequence-matches
@@ -502,6 +519,7 @@ fn main() {
             fs_create,
             fs_rename,
             fs_trash,
+            fs_reveal,
             fs_search,
             usage::usage_fetch,
             sessions_list,

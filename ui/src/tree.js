@@ -288,6 +288,7 @@ function menuForItem(ev, item) {
     { label: "New folder", run: () => startCreate(dir, true) },
     "-",
     { label: "Rename…", run: () => startRename(item) },
+    { label: "Show in Finder", run: () => invoke("fs_reveal", { path: item.dataset.path }).catch(() => {}) },
     { label: "Delete", danger: true, run: () => deleteEntry(item) },
   ]);
 }
