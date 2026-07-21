@@ -21,6 +21,7 @@ import {
   addChildAnchor,
 } from "./anchors.js";
 import { notifyBell } from "./titlebar.js";
+import { showMenu } from "./menu.js";
 
 const log = document.getElementById("chat-log");
 const input = document.getElementById("chat-input");
@@ -28,12 +29,43 @@ const attachEl = document.getElementById("chat-attachments");
 const sendBtn = document.getElementById("chat-send");
 const statusEl = document.getElementById("chat-status");
 const permMode = document.getElementById("perm-mode");
-const modelPick = document.getElementById("model-pick");
+const inputBox = document.getElementById("chat-input-box");
+
+// The composer border tints to match the selected permission mode
+// (see the #chat-input-box[data-perm] rules in index.html).
+function syncPermTint() {
+  inputBox.dataset.perm = permMode.value;
+}
+permMode.addEventListener("change", syncPermTint);
+syncPermTint();
 const effortPick = document.getElementById("effort-pick");
 const newBtn = document.getElementById("chat-new");
 const bgBtn = document.getElementById("chat-bg");
 const modelEl = document.getElementById("chat-model");
 const cwdEl = document.getElementById("chat-cwd");
+
+// Model picker lives on the #chat-model chip (the footer dropdown is gone).
+// "" = let the CLI decide, mirrored per conversation via conv.modelVal.
+const MODELS = ["", "opus", "sonnet", "haiku", "fable"];
+let modelVal = "";
+
+function pickModel(v) {
+  modelVal = v;
+  if (current) {
+    current.modelVal = v;
+    renderHeader(current);
+  }
+}
+
+modelEl.addEventListener("click", (ev) => {
+  // Don't let this click bubble to the window listener that closes menus.
+  ev.stopPropagation();
+  const r = modelEl.getBoundingClientRect();
+  showMenu(r.left, r.bottom + 4, MODELS.map((m) => ({
+    label: (m === modelVal ? "✓ " : "  ") + (m || "default"),
+    run: () => pickModel(m),
+  })));
+});
 
 const GLOBAL_KEY = "__global__";
 
@@ -810,13 +842,13 @@ async function ensureSession(conv) {
     anchorId: conv.key,
     cwd: conv.projectCwd ?? null,
     permissionMode: permMode.value,
-    model: modelPick.value || null,
+    model: modelVal || null,
     effort: effortPick.value || null,
     resume: null,
   });
   conv.started = true;
   conv.permModeVal = permMode.value;
-  conv.modelVal = modelPick.value;
+  conv.modelVal = modelVal;
   conv.effortVal = effortPick.value;
   if (conv.anchorId) {
     updateAnchor(conv.anchorId, {
@@ -863,12 +895,12 @@ async function resumeSession(conv, id, cwd, fork = false) {
     anchorId: conv.key,
     cwd: cwd ?? conv.projectCwd ?? null,
     permissionMode: permMode.value,
-    model: modelPick.value || null,
+    model: modelVal || null,
     effort: effortPick.value || null,
     resume: id,
     fork,
   });
-  conv.modelVal = modelPick.value;
+  conv.modelVal = modelVal;
   conv.effortVal = effortPick.value;
   conv.started = true;
   await sendInitialize(conv);
@@ -930,7 +962,7 @@ function shortCwd(p) {
 }
 
 function renderHeader(conv) {
-  modelEl.textContent = conv.model ?? "claude";
+  modelEl.textContent = conv.model ?? (conv.modelVal || "default");
   const short = shortCwd(conv.projectCwd ?? activePath());
   cwdEl.textContent = "";
   if (short) {
@@ -1333,6 +1365,7 @@ function insertAt(start, end, text) {
 
 async function setPermMode(mode) {
   permMode.value = mode;
+  syncPermTint();
   const conv = current;
   if (!conv) return;
   conv.permModeVal = mode;
@@ -1528,7 +1561,7 @@ async function startBackgroundConv(anchorId, cwd, task, permissionMode) {
   conv.permModeVal = permissionMode;
   // A background agent inherits whatever the composer is set to — the user
   // picked those knobs for the prompt they just typed.
-  conv.modelVal = modelPick.value;
+  conv.modelVal = modelVal;
   conv.effortVal = effortPick.value;
   conv.gen = await invoke("claude_start", {
     anchorId,
@@ -1603,7 +1636,8 @@ function switchTo(anchor) {
   current = conv;
   mountConv(conv);
   permMode.value = conv.permModeVal ?? "default";
-  modelPick.value = conv.modelVal ?? "";
+  syncPermTint();
+  modelVal = conv.modelVal ?? "";
   effortPick.value = conv.effortVal ?? "";
   setSessionUsage(conv.contextPct);
   renderHeader(conv);

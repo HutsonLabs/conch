@@ -13,11 +13,12 @@
         --border: hsl(234, 13%, 31%);
         --text: hsl(0, 0%, 100%);
         --text-alt: hsl(240, 21%, 70%);
-        --subtext: hsl(240, 21%, 50%);
+        --subtext: hsl(240, 21%, 60%);
         --accent: hsl(267, 84%, 81%);
         --green: hsl(115, 54%, 76%);
         --red: hsl(343, 81%, 75%);
         --yellow: hsl(41, 86%, 83%);
+        --blue: hsl(217, 92%, 76%);
 
         /* Catppuccin Mocha palette for the vendored file-type icons.
            The SVGs stroke/fill with these; changing the flavor = changing
@@ -392,6 +393,18 @@
       #chat-input-box { background: var(--surface); border: 1px solid var(--border);
         border-radius: 10px; padding: 8px 10px 6px; margin-top: -12px; }
       #chat-input-box:focus-within { border-color: var(--accent); }
+      /* Non-default permission modes tint the composer border so the mode
+         is visible at a glance (same scheme as the Claude Code VS Code
+         extension: plan = blue, accept edits = foreground, bypass = red). */
+      #chat-input-box[data-perm="acceptEdits"] {
+        border-color: color-mix(in srgb, var(--text) 45%, var(--border)); }
+      #chat-input-box[data-perm="acceptEdits"]:focus-within { border-color: var(--text); }
+      #chat-input-box[data-perm="plan"] {
+        border-color: color-mix(in srgb, var(--blue) 55%, var(--border)); }
+      #chat-input-box[data-perm="plan"]:focus-within { border-color: var(--blue); }
+      #chat-input-box[data-perm="bypassPermissions"] {
+        border-color: color-mix(in srgb, var(--red) 55%, var(--border)); }
+      #chat-input-box[data-perm="bypassPermissions"]:focus-within { border-color: var(--red); }
       #chat-input { width: 100%; box-sizing: border-box; resize: none;
         background: transparent; color: var(--text); border: 0; padding: 0;
         font: 13px "Avenir Next", -apple-system, BlinkMacSystemFont, sans-serif;
@@ -401,12 +414,12 @@
         margin-top: 6px; }
       #chat-input-footer select { background: transparent; color: var(--subtext);
         border: 0; font-size: 11px; padding: 0; }
-      #chat-bg { margin-left: auto; border: 1px solid var(--surface-2, var(--surface));
+      #chat-bg { font: 13px "Avenir Next", -apple-system, BlinkMacSystemFont, sans-serif; margin-left: auto; border: 1px solid var(--surface-2, var(--surface));
         background: transparent; color: var(--subtext); font-weight: 600;
         border-radius: 7px; padding: 3px 10px; cursor: pointer; font-size: 12px; }
       #chat-bg:hover { color: var(--text); border-color: var(--accent); }
       #chat-bg:disabled { opacity: 0.4; cursor: default; }
-      #chat-send { border: 0; background: var(--accent);
+      #chat-send { font: 13px "Avenir Next", -apple-system, BlinkMacSystemFont, sans-serif; border: 0; background: var(--accent);
         color: var(--bg); font-weight: 600; border-radius: 7px; padding: 3px 12px;
         cursor: pointer; font-size: 12px; }
       #chat-send:disabled { opacity: 0.4; cursor: default; }
@@ -415,15 +428,16 @@
          so bg/Send never get pushed out of view. Sized against
          #chat-input-row (container-type: inline-size). */
       @container (max-width: 480px) {
-        #model-pick, #effort-pick { display: none; }
+        #effort-pick { display: none; }
       }
       @container (max-width: 370px) {
         #perm-mode { display: none; }
       }
 
-      /* Context row: model chip + cwd */
+      /* Context row: model chip (click to pick) + cwd */
       #chat-model { background: var(--surface); color: var(--text); border-radius: 5px;
-        padding: 1px 7px; font-size: 11px; }
+        padding: 1px 7px; font-size: 11px; cursor: pointer; }
+      #chat-model:hover { color: var(--accent); }
       #chat-cwd { color: var(--subtext); font-size: 11px; overflow: hidden;
         text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left;
         flex: 1; min-width: 0; }
@@ -667,7 +681,7 @@
         <div id="chat-log"></div>
         <div id="chat-input-row">
           <div id="chat-context-row">
-            <span id="chat-model" title="Model">claude</span>
+            <span id="chat-model" title="Model (applies to next session)">claude</span>
             <span id="chat-cwd" title="Working directory"></span>
             <div id="usage-rings" hidden>
               <span class="uring" data-ring="session" title="Context used by this conversation">
@@ -704,13 +718,6 @@
                 <option value="acceptEdits">accept edits</option>
                 <option value="plan">plan</option>
                 <option value="bypassPermissions">bypass permissions</option>
-              </select>
-              <select id="model-pick" title="Model (applies to next session)">
-                <option value="" selected>model: default</option>
-                <option value="opus">opus</option>
-                <option value="sonnet">sonnet</option>
-                <option value="haiku">haiku</option>
-                <option value="fable">fable</option>
               </select>
               <select id="effort-pick" title="Reasoning effort (applies to next session)">
                 <option value="" selected>effort: default</option>
