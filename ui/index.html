@@ -213,7 +213,9 @@
 
       /* Sessions drawer */
       #sessions-btn { border: 0; background: var(--surface); color: var(--subtext);
-        border-radius: 5px; font-size: 11px; padding: 2px 8px; cursor: pointer; }
+        border-radius: 5px; padding: 2px 5px; cursor: pointer;
+        display: inline-flex; align-items: center; }
+      #sessions-btn svg { width: 14px; height: 14px; }
       #sessions-drawer { position: absolute; inset: 0; display: none;
         flex-direction: column; background: var(--bg-alt); z-index: 5;
         overflow-y: auto; padding: 8px 10px; border-radius: 16px; }
@@ -283,7 +285,9 @@
         border: 1px solid var(--border); border-radius: 10px;
         padding: 6px 10px 18px; }
       #chat-new { border: 0; background: var(--surface); color: var(--subtext);
-        border-radius: 5px; font-size: 11px; padding: 2px 8px; cursor: pointer; }
+        border-radius: 5px; padding: 2px 5px; cursor: pointer;
+        display: inline-flex; align-items: center; }
+      #chat-new svg { width: 14px; height: 14px; }
       /* Usage rings — session context, 5-hour window, weekly window.
          The arc starts at 12 o'clock (rotate -90) and fills clockwise. */
       #usage-rings { display: flex; align-items: center; gap: 7px; flex: none;
@@ -414,6 +418,16 @@
         margin-top: 6px; }
       #chat-input-footer select { background: transparent; color: var(--subtext);
         border: 0; font-size: 11px; padding: 0; }
+      /* Icon button opens the permission-mode menu; tinted to match the
+         composer border so the active mode reads at a glance. */
+      #perm-btn { border: 0; background: transparent; color: var(--subtext);
+        padding: 2px; cursor: pointer; display: inline-flex; align-items: center;
+        border-radius: 5px; }
+      #perm-btn:hover { color: var(--text); }
+      #perm-btn svg { width: 16px; height: 16px; }
+      #chat-input-box[data-perm="acceptEdits"] #perm-btn { color: var(--text); }
+      #chat-input-box[data-perm="plan"] #perm-btn { color: var(--blue); }
+      #chat-input-box[data-perm="bypassPermissions"] #perm-btn { color: var(--red); }
       #chat-bg { font: 13px "Avenir Next", -apple-system, BlinkMacSystemFont, sans-serif; margin-left: auto; border: 1px solid var(--surface-2, var(--surface));
         background: transparent; color: var(--subtext); font-weight: 600;
         border-radius: 7px; padding: 3px 10px; cursor: pointer; font-size: 12px; }
@@ -431,7 +445,7 @@
         #effort-pick { display: none; }
       }
       @container (max-width: 370px) {
-        #perm-mode { display: none; }
+        #perm-btn { display: none; }
       }
 
       /* Context row: model chip (click to pick) + cwd */
@@ -703,8 +717,25 @@
                 </svg><span class="upct">–</span>
               </span>
             </div>
-            <button id="chat-new" title="New session">new</button>
-            <button id="sessions-btn" title="Sessions">sessions</button>
+            <button id="chat-new" title="New session" aria-label="New session">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+                stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                stroke-linejoin="round" aria-hidden="true">
+                <path d="M8 9h8" />
+                <path d="M8 13h6" />
+                <path d="M12.01 18.594l-4.01 2.406v-3h-2a3 3 0 0 1 -3 -3v-8a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v5.5" />
+                <path d="M16 19h6" />
+                <path d="M19 16v6" />
+              </svg>
+            </button>
+            <button id="sessions-btn" title="Sessions" aria-label="Sessions">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+                stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 8l0 4l2 2" />
+                <path d="M3.05 11a9 9 0 1 1 .5 4m-.5 5v-5h5" />
+              </svg>
+            </button>
             <span id="chat-status">idle</span>
           </div>
           <div id="chat-input-box">
@@ -713,7 +744,22 @@
             <textarea id="chat-input" rows="1"
               placeholder="Ask Claude… (@ for files, / for commands, Enter to send)"></textarea>
             <div id="chat-input-footer">
-              <select id="perm-mode" title="Permission mode (applies to next session)">
+              <button id="perm-btn" title="Permission mode (applies to next session)"
+                aria-label="Permission mode">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+                  stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                  stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 21a12 12 0 0 1 -8.5 -15a12 12 0 0 0 8.5 -3a12 12 0 0 0 8.5 3c.568 1.933 .635 3.957 .223 5.89" />
+                  <path d="M17.001 19a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" />
+                  <path d="M19.001 15.5v1.5" />
+                  <path d="M19.001 21v1.5" />
+                  <path d="M22.032 17.25l-1.299 .75" />
+                  <path d="M17.27 20l-1.3 .75" />
+                  <path d="M15.97 17.25l1.3 .75" />
+                  <path d="M20.733 20l1.3 .75" />
+                </svg>
+              </button>
+              <select id="perm-mode" hidden>
                 <option value="default" selected>ask (default)</option>
                 <option value="acceptEdits">accept edits</option>
                 <option value="plan">plan</option>

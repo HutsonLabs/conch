@@ -38,6 +38,21 @@ function syncPermTint() {
 }
 permMode.addEventListener("change", syncPermTint);
 syncPermTint();
+
+// The permission select is hidden; this icon button opens its options as a
+// popup menu (same pattern as the model chip).
+const permBtn = document.getElementById("perm-btn");
+permBtn.addEventListener("click", (ev) => {
+  ev.stopPropagation();
+  const r = permBtn.getBoundingClientRect();
+  showMenu(r.left, r.bottom + 4, [...permMode.options].map((o) => ({
+    label: (o.value === permMode.value ? "✓ " : "  ") + o.textContent,
+    run: () => {
+      permMode.value = o.value;
+      syncPermTint();
+    },
+  })));
+});
 const effortPick = document.getElementById("effort-pick");
 const newBtn = document.getElementById("chat-new");
 const bgBtn = document.getElementById("chat-bg");
