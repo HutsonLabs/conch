@@ -138,10 +138,6 @@ function renderGitView() {
 const parentOf = (p) => p.slice(0, p.lastIndexOf("/")) || "/";
 const baseOf = (p) => p.slice(p.lastIndexOf("/") + 1);
 
-function shortName(p) {
-  return p.replace(/^\/Users\/[^/]+/, "~");
-}
-
 // --- Inline name entry ---------------------------------------------------
 // One row containing an icon and a text field, used for both "new entry" and
 // "rename". `commit` receives the typed name and may throw; its message is
@@ -235,9 +231,7 @@ async function startCreate(dirPath, isDir) {
   if (!container) return;
   inlineEdit({
     container,
-    // Append at the bottom of the target's entries. Inserting at the top would
-    // land above the root header (which is `container`'s first child), so the
-    // field looked like it belonged to the parent rather than to this folder.
+    // Append at the bottom of the target's entries, below existing children.
     before: null,
     icon: isDir ? folderIcon("", false) : fileIcon(""),
     commit: async (name) => {
@@ -410,13 +404,6 @@ export async function setTreeRoot(path) {
   gitFingerprint = ""; // force a re-fetch against the (possibly new) root
   if (!rootPath) return refreshGitStatus();
   dirContainers.set(rootPath, rootEl);
-  const header = document.createElement("div");
-  header.className = "tree-item dir";
-  header.style.fontWeight = "600";
-  const base = rootPath.split("/").filter(Boolean).pop() || rootPath;
-  header.appendChild(iconSpan(folderIcon(base, true)));
-  header.appendChild(document.createTextNode(shortName(rootPath)));
-  rootEl.appendChild(header);
   await refreshGitStatus();
   await renderDir(rootEl, rootPath);
 }
