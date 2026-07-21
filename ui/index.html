@@ -123,6 +123,7 @@
       #tree-toolbar button { border: 0; background: transparent; color: var(--subtext);
         border-radius: 4px; padding: 1px 5px; cursor: pointer; font-size: 10px;
         font-family: inherit; }
+      #tree-toolbar button svg { display: block; width: 14px; height: 14px; }
       #tree-toolbar button:hover { background: var(--surface); color: var(--text); }
       .tree-menu { position: fixed; z-index: 20; background: var(--surface);
         border: 1px solid var(--border); border-radius: 8px; padding: 4px;
@@ -442,6 +443,21 @@
       .perm-card.resolved .q-nav, .perm-card.resolved .q-footer { display: none; }
       .perm-card.resolved .q-option { cursor: default; pointer-events: none; }
 
+      /* Pasted-image attachments (composer) */
+      #chat-attachments { display: none; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+      #chat-attachments.has-items { display: flex; }
+      .attach-chip { position: relative; width: 44px; height: 44px; border-radius: 6px;
+        overflow: hidden; border: 1px solid var(--border); background: var(--bg); }
+      .attach-chip img { width: 100%; height: 100%; object-fit: cover; display: block; }
+      .attach-chip .attach-del { position: absolute; top: 1px; right: 1px; border: 0;
+        width: 15px; height: 15px; border-radius: 50%; background: rgba(0, 0, 0, 0.6);
+        color: var(--text); font-size: 10px; line-height: 1; padding: 0; cursor: pointer;
+        display: flex; align-items: center; justify-content: center; }
+      .attach-chip .attach-del:hover { background: var(--red); color: var(--bg); }
+      /* Thumbnail of a sent image inside the user message bubble */
+      .msg.user img.sent-image { display: block; max-width: 200px; max-height: 140px;
+        border-radius: 6px; border: 1px solid var(--border); margin: 4px 0; }
+
       /* Composer autocomplete popup (@ files, / commands) */
       #chat-input-box { position: relative; }
       #composer-pop { position: absolute; left: 0; right: 0; bottom: calc(100% + 6px);
@@ -509,8 +525,8 @@
         <div id="anchor-switcher"></div>
         <div id="tree-toolbar">
           <span id="tree-toolbar-label">files</span>
-          <button data-tree-new="file" title="New file">+file</button>
-          <button data-tree-new="dir" title="New folder">+dir</button>
+          <button data-tree-new="file" title="New file"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-file-plus"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M14 3v4a1 1 0 0 0 1 1h4" /><path d="M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2" /><path d="M12 11l0 6" /><path d="M9 14l6 0" /></svg></button>
+          <button data-tree-new="dir" title="New folder"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-folder-plus"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M12 19h-7a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2h4l3 3h7a2 2 0 0 1 2 2v3.5" /><path d="M16 19h6" /><path d="M19 16v6" /></svg></button>
         </div>
         <div id="tree-root"></div>
       </div>
@@ -556,6 +572,7 @@
         <div id="chat-input-row">
           <div id="chat-input-box">
             <div id="composer-pop"></div>
+            <div id="chat-attachments"></div>
             <textarea id="chat-input" rows="1"
               placeholder="Ask Claude… (@ for files, / for commands, Enter to send)"></textarea>
             <div id="chat-input-footer">

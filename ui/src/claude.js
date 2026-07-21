@@ -23,6 +23,7 @@ import {
 
 const log = document.getElementById("chat-log");
 const input = document.getElementById("chat-input");
+const attachEl = document.getElementById("chat-attachments");
 const sendBtn = document.getElementById("chat-send");
 const statusEl = document.getElementById("chat-status");
 const permMode = document.getElementById("perm-mode");
@@ -1379,19 +1380,121 @@ async function resetSession() {
   showWelcome(conv);
 }
 
+// --- Pasted-image attachments ---
+// Images pasted into the composer wait here as base64 until the next send,
+// shown as removable thumbnails above the textarea. On send they become
+// `{type:"image", source:{type:"base64", …}}` content blocks ahead of the
+// text, which is how the CLI's stream-json input format accepts images.
+const IMAGE_MEDIA_TYPES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+]);
+
+let pendingImages = []; // {mediaType, data (raw base64), url (data URL, for thumbs)}
+
+function renderAttachments() {
+  attachEl.textContent = "";
+  pendingImages.forEach((im, i) => {
+    const chip = div("attach-chip");
+    const img = document.createElement("img");
+    img.src = im.url;
+    img.alt = "pasted image";
+    chip.appendChild(img);
+    const del = mkBtn("×", "attach-del", () => {
+      pendingImages.splice(i, 1);
+      renderAttachments();
+    });
+    del.title = "Remove image";
+    chip.appendChild(del);
+    attachEl.appendChild(chip);
+  });
+  attachEl.classList.toggle("has-items", pendingImages.length > 0);
+}
+
+function pushImage(url, mediaType) {
+  pendingImages.push({ mediaType, data: url.slice(url.indexOf(",") + 1), url });
+  renderAttachments();
+}
+
+// Read a pasted image file into a data URL; anything outside the API's
+// supported media types (e.g. TIFF off the macOS clipboard) is re-encoded
+// to PNG through a canvas.
+function addImageFile(file) {
+  const reader = new FileReader();
+  reader.onload = () => {
+    const url = reader.result;
+    const type = file.type || "image/png";
+    if (IMAGE_MEDIA_TYPES.has(type)) {
+      pushImage(url, type);
+      return;
+    }
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement("canvas");
+      canvas.width = img.naturalWidth;
+      canvas.height = img.naturalHeight;
+      canvas.getContext("2d").drawImage(img, 0, 0);
+      pushImage(canvas.toDataURL("image/png"), "image/png");
+    };
+    img.src = url;
+  };
+  reader.readAsDataURL(file);
+}
+
+function handlePaste(e) {
+  const items = e.clipboardData?.items;
+  if (!items) return;
+  let grabbed = false;
+  for (const it of items) {
+    if (it.kind === "file" && it.type.startsWith("image/")) {
+      const f = it.getAsFile();
+      if (f) {
+        addImageFile(f);
+        grabbed = true;
+      }
+    }
+  }
+  // Swallow the paste when we captured an image, so a text/html fallback on
+  // the same clipboard (copy-image-from-browser) doesn't also dump a URL
+  // into the textarea.
+  if (grabbed) e.preventDefault();
+}
+
 async function send() {
   const text = input.value.trim();
+  const images = pendingImages;
   const conv = current;
-  if (!text || !conv || conv.busy) return;
+  if ((!text && !images.length) || !conv || conv.busy) return;
   input.value = "";
+  pendingImages = [];
+  renderAttachments();
   sizeInput();
   closePop();
   try {
     await ensureSession(conv);
     clearWelcome(conv);
-    append(conv, div("msg user", text));
+    const bubble = div("msg user");
+    for (const im of images) {
+      const thumb = document.createElement("img");
+      thumb.className = "sent-image";
+      thumb.src = im.url;
+      bubble.appendChild(thumb);
+    }
+    if (text) bubble.appendChild(document.createTextNode(text));
+    append(conv, bubble);
     setBusy(conv, true);
-    await invoke("claude_send", { anchorId: conv.key, text });
+    const content = images.length
+      ? [
+          ...images.map((im) => ({
+            type: "image",
+            source: { type: "base64", media_type: im.mediaType, data: im.data },
+          })),
+          ...(text ? [{ type: "text", text }] : []),
+        ]
+      : null;
+    await invoke("claude_send", { anchorId: conv.key, text, content });
   } catch (err) {
     append(conv, div("err-line", String(err)));
     setStatus(conv, "error", "err");
@@ -1616,6 +1719,7 @@ export function initClaudePanel() {
       send();
     }
   });
+  input.addEventListener("paste", handlePaste);
   input.addEventListener("input", () => {
     sizeInput();
     updatePop();

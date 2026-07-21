@@ -167,18 +167,22 @@ pub fn claude_start(
     Ok(my_gen)
 }
 
-/// Send one user turn to an anchor's session.
+/// Send one user turn to an anchor's session. `content`, when present, is a
+/// pre-built content-block array (e.g. pasted images + text) and takes
+/// precedence over the plain `text` form.
 #[tauri::command]
 pub fn claude_send(
     state: State<'_, ClaudeState>,
     anchor_id: String,
     text: String,
+    content: Option<serde_json::Value>,
 ) -> Result<(), String> {
     let mut guard = state.sessions.lock().unwrap();
     let s = guard.get_mut(&anchor_id).ok_or("no claude session")?;
+    let content = content.unwrap_or(serde_json::Value::String(text));
     let msg = serde_json::json!({
         "type": "user",
-        "message": { "role": "user", "content": text },
+        "message": { "role": "user", "content": content },
         "parent_tool_use_id": null
     });
     let line = format!("{}\n", msg);
