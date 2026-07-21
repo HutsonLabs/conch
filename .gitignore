@@ -4,3 +4,4 @@ src-tauri/gen/
 .env
 *.p8
 releases/
+docs/anthropic.claude-code-2.1.216-darwin-arm64.vsix
