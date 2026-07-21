@@ -163,28 +163,61 @@ function ago(time) {
 
 /// Bell menu: pending Claude notifications. Clicking one jumps to that chat
 /// session (activates the anchor + brings the Claude panel forward) and marks
-/// it read.
-function openBellMenu() {
+/// it read. Each row has a dismiss ×, and a "clear all" sits above the list;
+/// both repaint the open menu in place.
+function renderBellMenu() {
   const menu = bellMenu();
-  if (menu.classList.contains("open")) {
-    closeMenus();
+  menu.textContent = "";
+  if (!notifs.length) {
+    menu.appendChild(div("title-menu-empty", "no notifications"));
     return;
   }
-  menu.textContent = "";
-  if (!notifs.length) menu.appendChild(div("title-menu-empty", "no notifications"));
+  const clear = document.createElement("button");
+  clear.className = "bell-clear";
+  clear.textContent = "clear all";
+  clear.addEventListener("click", (e) => {
+    e.stopPropagation();
+    notifs = [];
+    paintBell();
+    renderBellMenu();
+  });
+  menu.appendChild(clear);
   for (const n of notifs) {
     const item = div("bell-item");
-    item.appendChild(div("btitle", n.title));
-    item.appendChild(div("bmeta", `${n.body ?? ""} · ${ago(n.time)}`));
+    const text = div("btext");
+    text.appendChild(div("btitle", n.title));
+    text.appendChild(div("bmeta", `${n.body ?? ""} · ${ago(n.time)}`));
+    item.appendChild(text);
+    const x = document.createElement("button");
+    x.className = "bell-dismiss";
+    x.title = "Dismiss";
+    x.setAttribute("aria-label", "Dismiss notification");
+    x.textContent = "×";
+    x.addEventListener("click", (e) => {
+      e.stopPropagation();
+      notifs = notifs.filter((v) => v !== n);
+      paintBell();
+      renderBellMenu();
+    });
+    item.appendChild(x);
     item.addEventListener("click", () => {
       closeMenus();
-      notifs = notifs.filter((x) => x !== n);
+      notifs = notifs.filter((v) => v !== n);
       paintBell();
       if (n.anchorId) setActiveAnchor(n.anchorId);
       window.dispatchEvent(new CustomEvent("show-panel", { detail: "claude" }));
     });
     menu.appendChild(item);
   }
+}
+
+function openBellMenu() {
+  const menu = bellMenu();
+  if (menu.classList.contains("open")) {
+    closeMenus();
+    return;
+  }
+  renderBellMenu();
   toggleMenu(bellBtn(), menu, "right");
 }
 

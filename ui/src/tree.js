@@ -1,6 +1,7 @@
 // File tree sidebar. Lazy-loads directories via the Rust fs_list command.
-// Clicking a file inserts an @-mention into the chat input; the IDE server
-// can also ask us to reveal a file (openFile tool).
+// Clicking a file opens it in the editor; double-clicking inserts an
+// @-mention into the chat input. The IDE server can also ask us to reveal a
+// file (openFile tool).
 //
 // The root is the active anchor (anchors.js), not the shell's cwd — the tree
 // follows explicit anchor selection, never `cd`.
@@ -13,6 +14,7 @@ import { invoke } from "./tauri.js";
 import { activePath, onAnchorChange } from "./anchors.js";
 import { openInEditor } from "./editor.js";
 import { fileIcon, folderIcon } from "./icons.js";
+import { showMenu } from "./menu.js";
 
 // Inline the (unflavored) SVG so its --vscode-ctp-* CSS vars resolve against
 // the document. An <img src> would render but stay uncolored.
@@ -276,38 +278,6 @@ async function deleteEntry(item) {
 
 // --- Context menu --------------------------------------------------------
 
-let openMenuEl = null;
-
-function closeMenu() {
-  openMenuEl?.remove();
-  openMenuEl = null;
-}
-
-function showMenu(x, y, entries) {
-  closeMenu();
-  const menu = document.createElement("div");
-  menu.className = "tree-menu";
-  for (const entry of entries) {
-    if (entry === "-") {
-      menu.appendChild(document.createElement("hr"));
-      continue;
-    }
-    const b = document.createElement("button");
-    b.textContent = entry.label;
-    if (entry.danger) b.className = "danger";
-    b.addEventListener("click", () => { closeMenu(); entry.run(); });
-    menu.appendChild(b);
-  }
-  menu.style.visibility = "hidden";
-  document.body.appendChild(menu);
-  // Keep the menu on screen when opened near the bottom/right edge.
-  const r = menu.getBoundingClientRect();
-  menu.style.left = `${Math.min(x, window.innerWidth - r.width - 6)}px`;
-  menu.style.top = `${Math.min(y, window.innerHeight - r.height - 6)}px`;
-  menu.style.visibility = "";
-  openMenuEl = menu;
-}
-
 function menuForItem(ev, item) {
   ev.preventDefault();
   ev.stopPropagation();
@@ -368,27 +338,28 @@ async function renderDir(container, path) {
       item.addEventListener("click", () => setOpen(children.style.display === "none"));
       dirOpeners.set(item.dataset.path, () => setOpen(true));
     } else {
-      // Single click inserts an @-mention; double click opens the file in the
-      // editor. Delay the single-click action so a following dblclick can
-      // cancel it (otherwise dblclick would also insert two mentions).
+      // Single click opens the file in the editor; double click inserts an
+      // @-mention into the chat composer. Delay the single-click action so a
+      // following dblclick can cancel it (otherwise dblclick would also open
+      // the editor).
       let clickTimer = null;
       item.addEventListener("click", () => {
         if (clickTimer) return; // second click of a dblclick; ignore here
         clickTimer = setTimeout(() => {
           clickTimer = null;
-          const input = document.getElementById("chat-input");
-          const rel = rootPath && item.dataset.path.startsWith(rootPath + "/")
-            ? item.dataset.path.slice(rootPath.length + 1)
-            : item.dataset.path;
-          input.value = (input.value ? input.value + " " : "") + "@" + rel + " ";
-          input.focus();
+          openInEditor(item.dataset.path);
+          // Ensure the editor pane is open (idempotent) — main.js owns panels.
+          window.dispatchEvent(new CustomEvent("show-panel", { detail: "editor" }));
         }, 220);
       });
       item.addEventListener("dblclick", () => {
         if (clickTimer) { clearTimeout(clickTimer); clickTimer = null; }
-        openInEditor(item.dataset.path);
-        // Ensure the editor pane is open (idempotent) — main.js owns panels.
-        window.dispatchEvent(new CustomEvent("show-panel", { detail: "editor" }));
+        const input = document.getElementById("chat-input");
+        const rel = rootPath && item.dataset.path.startsWith(rootPath + "/")
+          ? item.dataset.path.slice(rootPath.length + 1)
+          : item.dataset.path;
+        input.value = (input.value ? input.value + " " : "") + "@" + rel + " ";
+        input.focus();
       });
     }
   }
@@ -469,9 +440,6 @@ export function initTree() {
       { label: "New folder", run: () => startCreate(rootPath, true) },
     ]);
   });
-  window.addEventListener("click", closeMenu);
-  window.addEventListener("blur", closeMenu);
-  window.addEventListener("keydown", (ev) => { if (ev.key === "Escape") closeMenu(); });
 
   // Re-root whenever the active anchor changes. Rebuild only while the sidebar
   // is open; otherwise drop the cache so the next open rebuilds fresh.

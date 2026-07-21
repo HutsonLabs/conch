@@ -89,8 +89,19 @@
       .title-menu-empty { color: var(--subtext); font-size: 11px; padding: 4px 8px; }
       .title-menu-error { color: var(--red); font-size: 11px; padding: 4px 8px;
         white-space: normal; word-break: break-word; }
-      .bell-item { padding: 6px 8px; border-radius: 7px; cursor: pointer; }
+      .bell-item { display: flex; align-items: center; gap: 6px; padding: 6px 8px;
+        border-radius: 7px; cursor: pointer; }
       .bell-item:hover { background: var(--bg-alt); }
+      .bell-item .btext { flex: 1; min-width: 0; }
+      .bell-dismiss { flex: none; border: 0; background: transparent;
+        color: var(--subtext); font: 13px/1 inherit; padding: 2px 5px;
+        border-radius: 4px; cursor: pointer; visibility: hidden; }
+      .bell-item:hover .bell-dismiss { visibility: visible; }
+      .bell-dismiss:hover { background: var(--surface); color: var(--text); }
+      .bell-clear { display: block; width: 100%; text-align: right; border: 0;
+        background: transparent; color: var(--subtext); font-size: 10px;
+        font-family: inherit; padding: 2px 8px 4px; cursor: pointer; }
+      .bell-clear:hover { color: var(--text); }
       .bell-item .btitle { font-size: 12px; color: var(--text); white-space: nowrap;
         overflow: hidden; text-overflow: ellipsis; }
       .bell-item .bmeta { font-size: 10px; color: var(--subtext); white-space: nowrap;
@@ -104,7 +115,7 @@
       #files-toggle { -webkit-app-region: no-drag; border: 0; background: transparent;
         color: var(--subtext); font-size: 15px; padding: 3px 8px; border-radius: 5px;
         cursor: pointer; display: flex; align-items: center; margin-right: 4px; }
-      #files-toggle.active { background: var(--bg-alt-2); color: var(--text); }
+      #files-toggle.active { color: var(--text); }
 
       /* File tree sidebar — fixed width; other panels share the rest of the row */
       #sidebar { width: 220px; flex: none; display: none; flex-direction: column;
@@ -241,13 +252,20 @@
       #editor-header { display: flex; align-items: center; gap: 8px; padding: 8px 16px;
         font-size: 11px; color: var(--subtext); flex: none; }
       #editor-path { color: var(--text-alt); white-space: nowrap; overflow: hidden;
-        text-overflow: ellipsis; direction: rtl; text-align: left; }
+        text-overflow: ellipsis; }
       #editor-lang { flex: none; text-transform: uppercase; letter-spacing: 0.5px;
         color: var(--subtext); }
-      #editor-status { margin-left: auto; flex: none; }
+      #editor-status { flex: none; }
+      #editor-wrap { margin-left: auto; }
       #editor-status.saving { color: var(--yellow); }
       #editor-status.saved { color: var(--green); }
       #editor-status.err { color: var(--red); }
+      .editor-btn { flex: none; display: flex; align-items: center; border: 0;
+        background: transparent; color: var(--subtext); padding: 2px;
+        border-radius: 5px; cursor: pointer; }
+      .editor-btn svg { width: 15px; height: 15px; display: block; }
+      .editor-btn:hover { background: var(--surface); }
+      #editor-wrap.on { color: var(--text); }
       #editor-host { flex: 1; min-height: 0; overflow: hidden; }
       #editor-host .cm-editor { height: 100%; }
       #editor-host .cm-scroller { font-family: "Maple Mono NF", "SF Mono", Menlo, monospace;
@@ -623,8 +641,23 @@
       <div id="terminal-pane"><div id="terminal" style="height:100%"></div></div>
       <div id="editor-pane">
         <div id="editor-header">
-          <span id="editor-path" title="Open file"></span>
+          <span id="editor-path"></span>
           <span id="editor-lang"></span>
+          <button id="editor-wrap" class="editor-btn" title="Word wrap">
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+              <path d="M4 6l16 0" />
+              <path d="M4 18l5 0" />
+              <path d="M4 12h13a3 3 0 0 1 0 6h-4l2 -2m0 4l-2 -2" />
+            </svg>
+          </button>
+          <button id="editor-chat" class="editor-btn" title="Mention file in chat">
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+              <path d="M21 14l-3 -3h-7a1 1 0 0 1 -1 -1v-6a1 1 0 0 1 1 -1h9a1 1 0 0 1 1 1v10" />
+              <path d="M14 15v2a1 1 0 0 1 -1 1h-7l-3 3v-10a1 1 0 0 1 1 -1h2" />
+            </svg>
+          </button>
           <span id="editor-status">no file open</span>
         </div>
         <div id="editor-host"></div>

@@ -7,6 +7,8 @@
 // README for how it's built.
 import { invoke } from "./tauri.js";
 import { saveUiState, getUiState } from "./uistate.js";
+import { activePath } from "./anchors.js";
+import { showMenu } from "./menu.js";
 import {
   EditorState, EditorView, Compartment,
   keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter,
@@ -78,6 +80,11 @@ const highlight = HighlightStyle.define([
 
 // Per-file reconfigurable extensions.
 const langCompartment = new Compartment();
+const wrapCompartment = new Compartment();
+
+function wrapEnabled() {
+  return getUiState().editorWrap !== false; // on by default
+}
 
 let view = null;          // the EditorView, created lazily on first open
 let currentPath = null;   // path of the file currently in the buffer
@@ -143,6 +150,7 @@ function baseExtensions() {
     highlightActiveLine(),
     highlightSelectionMatches(),
     langCompartment.of([]),
+    wrapCompartment.of(wrapEnabled() ? EditorView.lineWrapping : []),
     keymap.of([
       { key: "Mod-s", run: () => { save(); return true; } },
       ...closeBracketsKeymap,
@@ -174,6 +182,12 @@ function shortPath(p) {
   return p.replace(/^\/Users\/[^/]+/, "~");
 }
 
+// Path relative to the active anchor, or null when the file lives outside it.
+function relPath(p) {
+  const root = activePath();
+  return root && p.startsWith(root + "/") ? p.slice(root.length + 1) : null;
+}
+
 // Open `path` in the editor pane, replacing whatever was open. Flushes a
 // pending autosave of the previous file first so no edits are lost on switch.
 // `cursor` (optional) restores a caret offset — used when reopening on launch.
@@ -182,8 +196,8 @@ export async function openInEditor(path, cursor) {
   if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; await save(); }
 
   ensureView();
-  pathEl.textContent = shortPath(path);
-  pathEl.title = path;
+  pathEl.textContent = path.slice(path.lastIndexOf("/") + 1);
+  pathEl.title = relPath(path) ?? shortPath(path);
   setStatus("opening…", "");
 
   let text;
@@ -236,4 +250,39 @@ export function initEditor() {
   statusEl = document.getElementById("editor-status");
   // Flush a pending save if the window is closing.
   window.addEventListener("beforeunload", () => { if (saveTimer) save(); });
+
+  // Right-clicking the file name copies its path.
+  pathEl.addEventListener("contextmenu", (ev) => {
+    if (!currentPath) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    showMenu(ev.clientX, ev.clientY, [
+      { label: "Copy relative path", run: () => copyText(relPath(currentPath) ?? currentPath) },
+      { label: "Copy full path", run: () => copyText(currentPath) },
+    ]);
+  });
+
+  // Word wrap toggle — persisted, on by default.
+  const wrapBtn = document.getElementById("editor-wrap");
+  wrapBtn.classList.toggle("on", wrapEnabled());
+  wrapBtn.addEventListener("click", () => {
+    const on = !wrapEnabled();
+    saveUiState({ editorWrap: on });
+    wrapBtn.classList.toggle("on", on);
+    if (view) view.dispatch({ effects: wrapCompartment.reconfigure(on ? EditorView.lineWrapping : []) });
+  });
+
+  // Mention the open file in the chat composer (same @-mention the tree inserts).
+  document.getElementById("editor-chat").addEventListener("click", () => {
+    if (!currentPath) return;
+    const input = document.getElementById("chat-input");
+    const mention = relPath(currentPath) ?? currentPath;
+    input.value = (input.value ? input.value + " " : "") + "@" + mention + " ";
+    window.dispatchEvent(new CustomEvent("show-panel", { detail: "claude" }));
+    input.focus();
+  });
+}
+
+function copyText(text) {
+  navigator.clipboard?.writeText(text).catch(() => {});
 }
