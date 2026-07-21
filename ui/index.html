@@ -45,14 +45,56 @@
 
       #titlebar { height: 34px; -webkit-app-region: drag; display: flex;
         align-items: center; gap: 6px; padding: 0 12px 0 86px; }
-      #session-status { display: flex; align-items: center; gap: 10px; min-width: 0;
+      #session-status { display: flex; align-items: center; gap: 6px; min-width: 0;
         font-size: 11px; color: var(--text-alt); flex: 1; }
-      #status-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-        direction: rtl; text-align: left; }
-      #status-git { display: none; align-items: center; gap: 3px; font-size: 11px;
+      #status-path { -webkit-app-region: no-drag; display: flex; align-items: center;
+        gap: 4px; min-width: 0; border: 0; background: transparent;
+        color: var(--text-alt); font: 11px inherit; padding: 2px 6px;
+        border-radius: 5px; cursor: pointer; }
+      #status-path:hover { background: var(--surface); color: var(--text); }
+      #status-path-text { overflow: hidden; text-overflow: ellipsis;
+        white-space: nowrap; direction: rtl; text-align: left; }
+      #status-git { -webkit-app-region: no-drag; display: none; align-items: center;
+        gap: 3px; border: 0; background: transparent; color: var(--text-alt);
+        font: 11px inherit; padding: 2px 6px; border-radius: 5px; cursor: pointer;
         white-space: nowrap; }
+      #status-git:hover { background: var(--surface); color: var(--text); }
       #status-git svg { font-size: 14px; }
+      .tcaret { flex: none; font-size: 8px; color: var(--subtext); }
       #titlebar-spacer { flex: 1; }
+
+      /* Notification bell — muted when quiet, app text color when ringing */
+      #bell-btn { -webkit-app-region: no-drag; border: 0; background: transparent;
+        color: var(--subtext); padding: 3px; cursor: pointer; display: flex;
+        align-items: center; }
+      #bell-btn.ringing { color: var(--text); }
+      #bell-btn svg { width: 15px; height: 15px; display: block; }
+
+      /* Titlebar dropdowns (workspace path / branch / bell), positioned under
+         their buttons by titlebar.js */
+      .title-menu { display: none; position: fixed; z-index: 30;
+        background: var(--surface); border: 1px solid var(--border);
+        border-radius: 8px; padding: 4px; min-width: 200px; max-width: 380px;
+        max-height: 60vh; overflow-y: auto;
+        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4); }
+      .title-menu.open { display: block; }
+      #path-menu.open { display: flex; flex-direction: column; gap: 2px; }
+      #branch-menu button { display: block; width: 100%; text-align: left;
+        border: 0; background: transparent; color: var(--text-alt);
+        border-radius: 5px; padding: 4px 8px; font-size: 12px;
+        font-family: inherit; cursor: pointer; white-space: nowrap;
+        overflow: hidden; text-overflow: ellipsis; }
+      #branch-menu button:hover { background: var(--bg-alt); color: var(--text); }
+      #branch-menu button.current { color: var(--accent); }
+      .title-menu-empty { color: var(--subtext); font-size: 11px; padding: 4px 8px; }
+      .title-menu-error { color: var(--red); font-size: 11px; padding: 4px 8px;
+        white-space: normal; word-break: break-word; }
+      .bell-item { padding: 6px 8px; border-radius: 7px; cursor: pointer; }
+      .bell-item:hover { background: var(--bg-alt); }
+      .bell-item .btitle { font-size: 12px; color: var(--text); white-space: nowrap;
+        overflow: hidden; text-overflow: ellipsis; }
+      .bell-item .bmeta { font-size: 10px; color: var(--subtext); white-space: nowrap;
+        overflow: hidden; text-overflow: ellipsis; }
       #view-toggle { -webkit-app-region: no-drag; display: flex; gap: 6px;
         background: transparent; border-radius: 7px; padding: 2px; }
       #view-toggle button { border: 0; background: transparent; color: var(--subtext);
@@ -70,13 +112,12 @@
         border-radius: 16px; }
       body[data-files="on"] #sidebar { display: flex; }
 
-      /* Anchor switcher (workspace chips) — sits above the file tree */
-      #anchor-switcher { display: flex; flex-direction: column; gap: 2px;
-        padding: 2px 2px 6px; margin-bottom: 4px; border-bottom: 1px solid var(--border); }
+      /* Anchor switcher (workspace chips) — rendered by anchors.js into the
+         titlebar's workspace path dropdown (#path-menu) */
       .anchor-chip { display: flex; align-items: center; gap: 6px; padding: 4px 6px;
         border-radius: 6px; cursor: pointer; color: var(--text-alt); overflow: hidden; }
-      .anchor-chip:hover { background: var(--surface); color: var(--text); }
-      .anchor-chip.active { background: var(--surface); color: var(--text); }
+      .anchor-chip:hover { background: var(--bg-alt); color: var(--text); }
+      .anchor-chip.active { background: var(--bg-alt); color: var(--text); }
       .anchor-chip .abadge { width: 7px; height: 7px; border-radius: 50%; flex: none;
         background: transparent; }
       .anchor-chip .abadge-working { background: var(--yellow); }
@@ -125,6 +166,24 @@
         font-family: inherit; }
       #tree-toolbar button svg { display: block; width: 14px; height: 14px; }
       #tree-toolbar button:hover { background: var(--surface); color: var(--text); }
+      #git-toggle.active { background: var(--bg-alt-2); color: var(--text); }
+
+      /* Git view — swaps with the file tree (never stacks). Status letters
+         follow editor conventions: M yellow, A/U green, D red, R teal. */
+      #git-root { display: none; }
+      #sidebar[data-view="git"] #git-root { display: block; }
+      #sidebar[data-view="git"] #tree-root,
+      #sidebar[data-view="git"] [data-tree-new] { display: none; }
+      .gstat { flex: none; margin-left: auto; padding-left: 6px; font-size: 10px;
+        font-weight: 700; font-family: "Maple Mono NF", "SF Mono", Menlo, monospace; }
+      .gstat.m { color: var(--yellow); }
+      .gstat.a, .gstat.u { color: var(--green); }
+      .gstat.d { color: var(--red); }
+      .gstat.r { color: var(--teal, var(--green)); }
+      .tree-item.gdel { text-decoration: line-through; opacity: 0.6; }
+      .git-empty { color: var(--subtext); padding: 4px 8px; font-size: 11px; }
+      .gdot { flex: none; margin-left: auto; width: 5px; height: 5px;
+        border-radius: 50%; background: var(--yellow); opacity: 0.8; }
       .tree-menu { position: fixed; z-index: 20; background: var(--surface);
         border: 1px solid var(--border); border-radius: 8px; padding: 4px;
         min-width: 132px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4); }
@@ -143,9 +202,9 @@
       /* Sessions drawer */
       #sessions-btn { border: 0; background: var(--surface); color: var(--subtext);
         border-radius: 5px; font-size: 11px; padding: 2px 8px; cursor: pointer; }
-      #sessions-drawer { position: absolute; inset: 30px 0 0 0; display: none;
+      #sessions-drawer { position: absolute; inset: 0; display: none;
         flex-direction: column; background: var(--bg-alt); z-index: 5;
-        overflow-y: auto; padding: 8px 10px; }
+        overflow-y: auto; padding: 8px 10px; border-radius: 16px; }
       #claude-pane { position: relative; }
       #sessions-drawer.open { display: flex; }
       .drawer-section { font-size: 10px; text-transform: uppercase; letter-spacing: 0.5px;
@@ -195,11 +254,10 @@
         font-size: 13px; }
       #editor-host .cm-editor.cm-focused { outline: none; }
 
-      /* Chat panel */
-      #chat-header { display: flex; align-items: center; gap: 8px; padding: 6px 16px;
-        font-size: 11px; color: var(--subtext); }
-      #chat-header select { background: var(--surface); color: var(--text); border: 0;
-        border-radius: 5px; font-size: 11px; padding: 2px 4px; }
+      /* Chat panel — session context lives in a single row at the top of the
+         composer (the old chat header) so the message list gets the space. */
+      #chat-context-row { display: flex; align-items: center; gap: 8px;
+        font-size: 11px; color: var(--subtext); margin-bottom: 6px; }
       #chat-new { border: 0; background: var(--surface); color: var(--subtext);
         border-radius: 5px; font-size: 11px; padding: 2px 8px; cursor: pointer; }
       /* Usage rings — session context, 5-hour window, weekly window.
@@ -300,7 +358,10 @@
       .err-line { font-size: 12px; color: var(--red); margin-bottom: 10px;
         white-space: pre-wrap; }
 
-      #chat-input-row { padding: 8px 10px 10px; }
+      /* Sits above the sessions drawer (z-index 5) so the context-row buttons
+         stay clickable while the drawer is open. */
+      #chat-input-row { padding: 8px 10px 10px; position: relative; z-index: 6;
+        background: var(--bg-alt); border-radius: 0 0 16px 16px; }
       #chat-input-box { background: var(--surface); border: 1px solid var(--border);
         border-radius: 10px; padding: 8px 10px 6px; }
       #chat-input-box:focus-within { border-color: var(--accent); }
@@ -324,7 +385,7 @@
       #chat-send:disabled { opacity: 0.4; cursor: default; }
       #chat-send.stop { background: var(--red); color: var(--bg); }
 
-      /* Context header */
+      /* Context row: model chip + cwd */
       #chat-model { background: var(--surface); color: var(--text); border-radius: 5px;
         padding: 1px 7px; font-size: 11px; }
       #chat-cwd { color: var(--subtext); font-size: 11px; overflow: hidden;
@@ -484,14 +545,18 @@
         </svg>
       </button>
       <div id="session-status" data-tauri-drag-region>
-        <span id="status-path"></span>
-        <span id="status-git">
+        <button id="status-path" title="Workspace folder">
+          <span id="status-path-text"></span>
+          <span class="tcaret">▾</span>
+        </button>
+        <button id="status-git" title="Switch branch">
           <svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24">
             <path d="M0 0h24v24H0z" fill="none" />
             <path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M17 7a2 2 0 1 0 0-4a2 2 0 0 0 0 4M7 7a2 2 0 1 0 0-4a2 2 0 0 0 0 4m0 14a2 2 0 1 0 0-4a2 2 0 0 0 0 4M7 7v10M17 7v1c0 2.5-2 3-2 3l-6 2s-2 .5-2 3v1" />
           </svg>
           <span id="status-branch"></span>
-        </span>
+          <span class="tcaret">▾</span>
+        </button>
       </div>
       <div id="view-toggle">
         <button data-view="terminal" class="active" title="Terminal" aria-label="Terminal">
@@ -503,8 +568,7 @@
             </g>
           </svg>
         </button>
-        </button>
-          <button data-view="editor" title="Editor" aria-label="Editor">
+        <button data-view="editor" title="Editor" aria-label="Editor">
           <svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24">
             <path d="M0 0h24v24H0z" fill="none" />
             <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5">
@@ -512,6 +576,7 @@
               <path d="M13.5 6.5l4 4" />
             </g>
           </svg>
+        </button>
         <button data-view="claude" title="Claude" aria-label="Claude">
           <svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24">
             <path d="M0 0h24v24H0z" fill="none" />
@@ -519,16 +584,23 @@
           </svg>
         </button>
       </div>
+      <button id="bell-btn" title="Notifications" aria-label="Notifications"></button>
     </div>
+    <!-- Titlebar dropdowns; #path-menu is filled by anchors.js, the others by
+         titlebar.js when opened. -->
+    <div id="path-menu" class="title-menu"></div>
+    <div id="branch-menu" class="title-menu"></div>
+    <div id="bell-menu" class="title-menu"></div>
     <div id="main">
       <div id="sidebar">
-        <div id="anchor-switcher"></div>
         <div id="tree-toolbar">
           <span id="tree-toolbar-label">files</span>
+          <button id="git-toggle" title="Git changes"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-git-branch"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M7 18m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M7 6m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M17 6m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M7 8l0 8" /><path d="M9 18h6a2 2 0 0 0 2 -2v-5" /><path d="M14 14l3 -3l3 3" /></svg></button>
           <button data-tree-new="file" title="New file"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-file-plus"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M14 3v4a1 1 0 0 0 1 1h4" /><path d="M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2" /><path d="M12 11l0 6" /><path d="M9 14l6 0" /></svg></button>
           <button data-tree-new="dir" title="New folder"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-folder-plus"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M12 19h-7a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2h4l3 3h7a2 2 0 0 1 2 2v3.5" /><path d="M16 19h6" /><path d="M19 16v6" /></svg></button>
         </div>
         <div id="tree-root"></div>
+        <div id="git-root"></div>
       </div>
       <div id="terminal-pane"><div id="terminal" style="height:100%"></div></div>
       <div id="editor-pane">
@@ -540,38 +612,38 @@
         <div id="editor-host"></div>
       </div>
       <div id="claude-pane">
-        <div id="chat-header">
-          <span id="chat-model" title="Model">claude</span>
-          <span id="chat-cwd" title="Working directory"></span>
-          <div id="usage-rings" hidden>
-            <span class="uring" data-ring="session" title="Context used by this conversation">
-              <svg viewBox="0 0 16 16" aria-hidden="true">
-                <circle class="utrack" cx="8" cy="8" r="6" />
-                <circle class="ufill" cx="8" cy="8" r="6" />
-              </svg><span class="upct">–</span>
-            </span>
-            <span class="uring" data-ring="fiveHour" title="5-hour limit">
-              <svg viewBox="0 0 16 16" aria-hidden="true">
-                <circle class="utrack" cx="8" cy="8" r="6" />
-                <circle class="ufill" cx="8" cy="8" r="6" />
-              </svg><span class="upct">–</span>
-            </span>
-            <span class="uring" data-ring="week" title="Weekly limit">
-              <svg viewBox="0 0 16 16" aria-hidden="true">
-                <circle class="utrack" cx="8" cy="8" r="6" />
-                <circle class="ufill" cx="8" cy="8" r="6" />
-              </svg><span class="upct">–</span>
-            </span>
-          </div>
-          <button id="chat-new" title="New session">new</button>
-          <button id="sessions-btn" title="Sessions">sessions</button>
-          <span id="chat-status">idle</span>
-        </div>
         <div id="sessions-drawer"></div>
         <div id="chat-log"></div>
         <div id="chat-input-row">
           <div id="chat-input-box">
             <div id="composer-pop"></div>
+            <div id="chat-context-row">
+              <span id="chat-model" title="Model">claude</span>
+              <span id="chat-cwd" title="Working directory"></span>
+              <div id="usage-rings" hidden>
+                <span class="uring" data-ring="session" title="Context used by this conversation">
+                  <svg viewBox="0 0 16 16" aria-hidden="true">
+                    <circle class="utrack" cx="8" cy="8" r="6" />
+                    <circle class="ufill" cx="8" cy="8" r="6" />
+                  </svg><span class="upct">–</span>
+                </span>
+                <span class="uring" data-ring="fiveHour" title="5-hour limit">
+                  <svg viewBox="0 0 16 16" aria-hidden="true">
+                    <circle class="utrack" cx="8" cy="8" r="6" />
+                    <circle class="ufill" cx="8" cy="8" r="6" />
+                  </svg><span class="upct">–</span>
+                </span>
+                <span class="uring" data-ring="week" title="Weekly limit">
+                  <svg viewBox="0 0 16 16" aria-hidden="true">
+                    <circle class="utrack" cx="8" cy="8" r="6" />
+                    <circle class="ufill" cx="8" cy="8" r="6" />
+                  </svg><span class="upct">–</span>
+                </span>
+              </div>
+              <button id="chat-new" title="New session">new</button>
+              <button id="sessions-btn" title="Sessions">sessions</button>
+              <span id="chat-status">idle</span>
+            </div>
             <div id="chat-attachments"></div>
             <textarea id="chat-input" rows="1"
               placeholder="Ask Claude… (@ for files, / for commands, Enter to send)"></textarea>

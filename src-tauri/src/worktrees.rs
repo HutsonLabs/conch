@@ -133,6 +133,71 @@ pub fn git_status(path: String) -> Result<serde_json::Value, String> {
     Ok(serde_json::json!({ "branch": branch, "dirty": dirty }))
 }
 
+/// Changed files for the sidebar git view: porcelain status entries as
+/// { path, status } with status one of M/A/D/R/U (untracked = U). Renamed
+/// entries report the new path.
+#[tauri::command]
+pub fn git_changed_files(path: String) -> Result<Vec<serde_json::Value>, String> {
+    let out = std::process::Command::new("git")
+        .args(["-C", &path, "status", "--porcelain"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    let mut files = vec![];
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        if line.len() < 4 {
+            continue;
+        }
+        let (xy, rest) = line.split_at(2);
+        // "R  old -> new" reports the new path.
+        let p = rest[1..].rsplit(" -> ").next().unwrap_or(&rest[1..]);
+        let status = match xy.trim() {
+            "??" => "U",
+            s if s.contains('D') => "D",
+            s if s.contains('R') => "R",
+            s if s.contains('A') => "A",
+            _ => "M",
+        };
+        files.push(serde_json::json!({ "path": p, "status": status }));
+    }
+    Ok(files)
+}
+
+/// Local branch names for the titlebar branch selector.
+#[tauri::command]
+pub fn git_branches(path: String) -> Result<Vec<String>, String> {
+    let out = std::process::Command::new("git")
+        .args(["-C", &path, "branch", "--list", "--format=%(refname:short)"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(String::from)
+        .collect())
+}
+
+/// Switch a repo to a local branch (titlebar branch selector). Errors (dirty
+/// conflicts, branch checked out in another worktree, …) surface verbatim.
+#[tauri::command]
+pub fn git_checkout(path: String, branch: String) -> Result<(), String> {
+    let out = std::process::Command::new("git")
+        .args(["-C", &path, "checkout", &branch])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
 /// Watch `<repo>/.claude/worktrees` for Claude-created worktrees. On any change
 /// we re-scan and emit the full list, so the frontend reconciles nested anchors
 /// (robust against FSEvents coalescing / empty event paths). Replaces any

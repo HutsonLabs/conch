@@ -7,12 +7,13 @@
 // State is persisted verbatim through the Rust anchors_load / anchors_save
 // commands (a JSON blob in the app config dir). Anchors are 100% manual: the
 // shell's cwd is never auto-anchored.
+//
+// The switcher renders into the titlebar's workspace path dropdown
+// (#path-menu); titlebar.js owns opening/closing that menu.
 import { invoke, listen } from "./tauri.js";
 
 // Anchor { id, path, lastSessionId, permMode, parentId?, runningAtQuit }
 let state = { anchors: [], activeAnchorId: null };
-// Whether the workspace drop menu (top-level anchors + "Add folder") is open.
-let menuOpen = false;
 const changeListeners = [];
 // Transient per-anchor alert badge (idle | working | needs-input | done |
 // error), kept out of persisted state. Driven by claude.js from the event
@@ -24,7 +25,7 @@ const activity = new Map();
 // Transient per-anchor git readout: id -> { branch, dirty }.
 const gitInfo = new Map();
 
-const container = () => document.getElementById("anchor-switcher");
+const container = () => document.getElementById("path-menu");
 
 export function activeAnchor() {
   return state.anchors.find((a) => a.id === state.activeAnchorId) ?? null;
@@ -133,6 +134,12 @@ function paintGit(chip, id) {
   el.textContent = g?.branch ? g.branch + (g.dirty ? " ●" : "") : "";
 }
 
+/// Re-read the active anchor's git readout (e.g. after the titlebar branch
+/// selector checks out a different branch).
+export function refreshActiveGit() {
+  refreshGit(activeAnchor());
+}
+
 // Surface each worktree Claude created under a repo as a nested child anchor.
 // Add-only: we follow Claude, never prune its worktrees out from under it.
 function reconcileWorktrees(anchorId, worktreeList) {
@@ -217,7 +224,7 @@ async function addFolder() {
 
   const existing = state.anchors.find((a) => a.path === picked);
   if (existing) {
-    setActive(existing.id);
+    setActiveAnchor(existing.id);
     return;
   }
   const anchor = {
@@ -246,7 +253,8 @@ export function updateAnchor(id, patch) {
   persist();
 }
 
-function setActive(id) {
+/// Switch the active anchor (chip click, or the bell jumping to a session).
+export function setActiveAnchor(id) {
   if (state.activeAnchorId === id) return;
   state.activeAnchorId = id;
   render();
@@ -318,7 +326,7 @@ function renderChip(a, depth) {
   });
   chip.appendChild(del);
 
-  chip.addEventListener("click", () => setActive(a.id));
+  chip.addEventListener("click", () => setActiveAnchor(a.id));
   return chip;
 }
 

@@ -9,6 +9,7 @@ import { initClaudePanel } from "./claude.js";
 import { initTree } from "./tree.js";
 import { initUsage } from "./usage.js";
 import { initAnchors, onAnchorChange } from "./anchors.js";
+import { initTitlebar } from "./titlebar.js";
 import { initIde } from "./ide.js";
 import { initEditor, focusEditor, restoreEditor } from "./editor.js";
 import { getUiState, saveUiState } from "./uistate.js";
@@ -155,35 +156,11 @@ function restoreLayout() {
   document.getElementById("files-toggle").classList.add("active");
 }
 
-// Titlebar status: shell cwd + git branch, polled from the Rust backend.
-function initSessionStatus() {
-  const pathEl = document.getElementById("status-path");
-  const gitEl = document.getElementById("status-git");
-  const branchEl = document.getElementById("status-branch");
-  async function refresh() {
-    try {
-      const [cwd, branch] = await invoke("session_info");
-      pathEl.textContent = "";
-      if (cwd) {
-        const b = document.createElement("bdi");
-        b.textContent = cwd.replace(/^\/Users\/[^/]+/, "~");
-        pathEl.appendChild(b);
-      }
-      branchEl.textContent = branch ?? "";
-      gitEl.style.display = branch ? "flex" : "none";
-    } catch {
-      // Backend not ready yet; try again next tick.
-    }
-  }
-  refresh();
-  setInterval(refresh, 3000);
-}
-
 async function bootstrap() {
   restoreLayout(); // apply the saved panel layout before anything paints
   initViewToggle();
   initClaudePanel(); // registers its onAnchorChange listener synchronously
-  initSessionStatus();
+  initTitlebar(); // path/branch/bell dropdowns; registers its listener too
   initUsage(); // usage rings; polls the plan limits on its own timer
   initTree(); // registers its onAnchorChange listener synchronously
   initEditor();

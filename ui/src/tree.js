@@ -36,6 +36,105 @@ const dirContainers = new Map();
 // the click handler uses, instead of racing a second listing against it.
 const dirOpeners = new Map();
 
+// --- Git status ----------------------------------------------------------
+// Repo-relative path -> status letter (M/A/D/R/U), plus every directory that
+// contains a change. Feeds the tree's diff indicators and the git view; kept
+// fresh by a modest poll while the sidebar is open (see initTree). Untracked
+// directories arrive from porcelain with a trailing slash.
+
+const gitRootEl = document.getElementById("git-root");
+let gitFiles = new Map();
+let gitDirs = new Set();
+let gitFingerprint = ""; // skip DOM work when status output is unchanged
+
+async function refreshGitStatus() {
+  if (!rootPath) {
+    gitFiles = new Map();
+    gitDirs = new Set();
+    gitFingerprint = "";
+    gitRootEl.textContent = "";
+    return;
+  }
+  let entries = [];
+  try {
+    entries = await invoke("git_changed_files", { path: rootPath });
+  } catch {
+    // Not a git repo — leave both views unmarked.
+  }
+  const fp = JSON.stringify(entries);
+  if (fp === gitFingerprint) return;
+  gitFingerprint = fp;
+  gitFiles = new Map(entries.map((e) => [e.path, e.status]));
+  gitDirs = new Set();
+  for (const rel of gitFiles.keys()) {
+    if (rel.endsWith("/")) gitDirs.add(rel.slice(0, -1));
+    let i = rel.lastIndexOf("/", rel.length - 2);
+    while (i > 0) {
+      gitDirs.add(rel.slice(0, i));
+      i = rel.lastIndexOf("/", i - 1);
+    }
+  }
+  for (const item of rootEl.querySelectorAll(".tree-item")) decorateItem(item);
+  if (sidebar.dataset.view === "git") renderGitView();
+}
+
+/// Add (or clear) the git indicator on one tree row: a status letter on
+/// files, a subtle dot on directories that contain a change.
+function decorateItem(item) {
+  const path = item.dataset.path;
+  if (!path || !rootPath || !path.startsWith(rootPath + "/")) return;
+  const rel = path.slice(rootPath.length + 1);
+  item.querySelector(".gstat, .gdot")?.remove();
+  if (item.classList.contains("dir")) {
+    if (gitDirs.has(rel) || gitFiles.has(rel + "/")) {
+      item.appendChild(Object.assign(document.createElement("span"), { className: "gdot" }));
+    }
+  } else {
+    const st = gitFiles.get(rel);
+    if (st) {
+      const b = document.createElement("span");
+      b.className = "gstat " + st.toLowerCase();
+      b.textContent = st;
+      item.appendChild(b);
+    }
+  }
+}
+
+/// Flat changed-files list, swapped in for the tree (#git-root vs #tree-root
+/// via the sidebar's data-view). Clicking a row opens the file in the editor;
+/// deleted entries have nothing to open and render struck through.
+function renderGitView() {
+  gitRootEl.textContent = "";
+  if (!rootPath) return;
+  if (gitFiles.size === 0) {
+    gitRootEl.appendChild(Object.assign(document.createElement("div"), {
+      className: "git-empty", textContent: "no changes",
+    }));
+    return;
+  }
+  for (const [rel, status] of [...gitFiles].sort((a, b) => a[0].localeCompare(b[0]))) {
+    const isDir = rel.endsWith("/");
+    const name = isDir ? rel.slice(0, -1) : rel;
+    const item = document.createElement("div");
+    item.className = "tree-item" + (status === "D" ? " gdel" : "");
+    item.dataset.path = `${rootPath}/${name}`;
+    item.title = name;
+    item.appendChild(iconSpan(isDir ? folderIcon(baseOf(name), false) : fileIcon(baseOf(name))));
+    item.appendChild(document.createTextNode(name));
+    const b = document.createElement("span");
+    b.className = "gstat " + status.toLowerCase();
+    b.textContent = status;
+    item.appendChild(b);
+    if (!isDir && status !== "D") {
+      item.addEventListener("click", () => {
+        openInEditor(item.dataset.path);
+        window.dispatchEvent(new CustomEvent("show-panel", { detail: "editor" }));
+      });
+    }
+    gitRootEl.appendChild(item);
+  }
+}
+
 const parentOf = (p) => p.slice(0, p.lastIndexOf("/")) || "/";
 const baseOf = (p) => p.slice(p.lastIndexOf("/") + 1);
 
@@ -255,6 +354,7 @@ async function renderDir(container, path) {
     item.appendChild(document.createTextNode(name));
     item.addEventListener("contextmenu", (ev) => menuForItem(ev, item));
     container.appendChild(item);
+    decorateItem(item);
 
     if (isDir) {
       const children = document.createElement("div");
@@ -307,7 +407,8 @@ export async function setTreeRoot(path) {
   rootEl.textContent = "";
   dirContainers.clear();
   dirOpeners.clear();
-  if (!rootPath) return;
+  gitFingerprint = ""; // force a re-fetch against the (possibly new) root
+  if (!rootPath) return refreshGitStatus();
   dirContainers.set(rootPath, rootEl);
   const header = document.createElement("div");
   header.className = "tree-item dir";
@@ -316,6 +417,7 @@ export async function setTreeRoot(path) {
   header.appendChild(iconSpan(folderIcon(base, true)));
   header.appendChild(document.createTextNode(shortName(rootPath)));
   rootEl.appendChild(header);
+  await refreshGitStatus();
   await renderDir(rootEl, rootPath);
 }
 
@@ -345,6 +447,26 @@ export function initTree() {
     if (!on) refreshTree();
     window.dispatchEvent(new Event("resize"));
   });
+
+  // Git toggle swaps the sidebar between the file tree and the changed-files
+  // view (data-view on #sidebar; CSS shows one root and hides the other).
+  const gitToggle = document.getElementById("git-toggle");
+  gitToggle.addEventListener("click", () => {
+    const on = sidebar.dataset.view === "git";
+    sidebar.dataset.view = on ? "files" : "git";
+    gitToggle.classList.toggle("active", !on);
+    document.getElementById("tree-toolbar-label").textContent = on ? "files" : "changes";
+    if (!on) {
+      renderGitView(); // show current data now; the refresh repaints if stale
+      gitFingerprint = "";
+      refreshGitStatus();
+    }
+  });
+  // Modest poll keeps indicators and the git view fresh while the sidebar is
+  // open; the fingerprint check makes unchanged polls DOM-free.
+  setInterval(() => {
+    if (document.body.dataset.files === "on" && rootPath) refreshGitStatus();
+  }, 4000);
 
   // Toolbar creates at the tree root.
   document.getElementById("tree-toolbar")?.addEventListener("click", (ev) => {

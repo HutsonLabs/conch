@@ -20,6 +20,7 @@ import {
   activeRepoAnchor,
   addChildAnchor,
 } from "./anchors.js";
+import { notifyBell } from "./titlebar.js";
 
 const log = document.getElementById("chat-log");
 const input = document.getElementById("chat-input");
@@ -109,6 +110,13 @@ function osNotify(title, body) {
   } catch {
     // best-effort
   }
+}
+
+// Every OS notification also lands on the titlebar bell, where it stays until
+// the user clicks it (or views that anchor's conversation).
+function notify(conv, title, body) {
+  osNotify(title, body);
+  notifyBell(conv.anchorId, title, body);
 }
 
 function badge(conv, state) {
@@ -729,7 +737,7 @@ function handleMessage(key, raw) {
       // already in that conversation's log), badge, and notify. Never auto-answer.
       if (m.request?.subtype === "can_use_tool" && isBackground(conv)) {
         badge(conv, "needs-input");
-        osNotify(`${anchorName(conv.anchorId)} needs input`, m.request?.tool_name ?? "tool permission");
+        notify(conv, `${anchorName(conv.anchorId)} needs input`, m.request?.tool_name ?? "tool permission");
       }
       break;
     case "stream_event":
@@ -768,10 +776,10 @@ function handleMessage(key, raw) {
         badge(conv, "idle");
       } else if (m.is_error) {
         badge(conv, "error");
-        osNotify(`${anchorName(conv.anchorId)} errored`, m.result || m.subtype || "error");
+        notify(conv, `${anchorName(conv.anchorId)} errored`, m.result || m.subtype || "error");
       } else {
         badge(conv, "done");
-        osNotify(`${anchorName(conv.anchorId)} finished`, `${m.num_turns} turns · ${secs}s`);
+        notify(conv, `${anchorName(conv.anchorId)} finished`, `${m.num_turns} turns · ${secs}s`);
       }
       break;
     }
@@ -1653,7 +1661,7 @@ export function initClaudePanel() {
     setStatus(conv, "exited", "err");
     if (isBackground(conv)) {
       badge(conv, "error");
-      osNotify(`${anchorName(conv.anchorId)} exited`, "session ended");
+      notify(conv, `${anchorName(conv.anchorId)} exited`, "session ended");
     }
   });
 
