@@ -112,7 +112,32 @@
         align-items: center; justify-content: center; }
       .tree-item .ficon svg { width: 16px; height: 16px; display: block; }
       .tree-item.highlight { background: var(--surface); color: var(--accent); }
+      .tree-item.cut { opacity: 0.5; }
       .tree-children { margin-left: 12px; }
+
+      /* Tree CRUD: toolbar, right-click menu, inline rename/create field */
+      #tree-toolbar { display: flex; align-items: center; gap: 4px; padding: 2px 4px 4px;
+        color: var(--subtext); font-size: 10px; text-transform: uppercase;
+        letter-spacing: 0.5px; }
+      #tree-toolbar-label { flex: 1; }
+      #tree-toolbar button { border: 0; background: transparent; color: var(--subtext);
+        border-radius: 4px; padding: 1px 5px; cursor: pointer; font-size: 10px;
+        font-family: inherit; }
+      #tree-toolbar button:hover { background: var(--surface); color: var(--text); }
+      .tree-menu { position: fixed; z-index: 20; background: var(--surface);
+        border: 1px solid var(--border); border-radius: 8px; padding: 4px;
+        min-width: 132px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4); }
+      .tree-menu button { display: block; width: 100%; text-align: left; border: 0;
+        background: transparent; color: var(--text-alt); border-radius: 5px;
+        padding: 4px 8px; font-size: 12px; font-family: inherit; cursor: pointer; }
+      .tree-menu button:hover { background: var(--bg-alt); color: var(--text); }
+      .tree-menu button.danger:hover { color: var(--red); }
+      .tree-menu hr { border: 0; border-top: 1px solid var(--border); margin: 4px 2px; }
+      .tree-edit { flex: 1; min-width: 0; background: var(--bg); color: var(--text);
+        border: 1px solid var(--accent); border-radius: 4px; padding: 0 4px;
+        font: 12px inherit; outline: none; }
+      .tree-error { color: var(--red); font-size: 10px; padding: 2px 8px;
+        white-space: normal; }
 
       /* Sessions drawer */
       #sessions-btn { border: 0; background: var(--surface); color: var(--subtext);
@@ -176,6 +201,24 @@
         border-radius: 5px; font-size: 11px; padding: 2px 4px; }
       #chat-new { border: 0; background: var(--surface); color: var(--subtext);
         border-radius: 5px; font-size: 11px; padding: 2px 8px; cursor: pointer; }
+      /* Usage rings — session context, 5-hour window, weekly window.
+         The arc starts at 12 o'clock (rotate -90) and fills clockwise. */
+      #usage-rings { display: flex; align-items: center; gap: 7px; flex: none;
+        margin-left: 2px; }
+      #usage-rings[hidden] { display: none; }
+      .uring { display: inline-flex; align-items: center; gap: 3px;
+        color: var(--subtext); font-size: 10px; font-variant-numeric: tabular-nums; }
+      .uring svg { width: 13px; height: 13px; transform: rotate(-90deg);
+        flex: none; overflow: visible; }
+      .uring circle { fill: none; stroke-width: 2.5; }
+      .uring .utrack { stroke: var(--surface); }
+      .uring .ufill { stroke: var(--green); stroke-linecap: round;
+        stroke-dasharray: 37.699; stroke-dashoffset: 37.699;
+        transition: stroke-dashoffset 0.4s ease, stroke 0.4s ease; }
+      .uring.warn .ufill, .uring.warn .upct { stroke: var(--yellow); color: var(--yellow); }
+      .uring.crit .ufill, .uring.crit .upct { stroke: var(--red); color: var(--red); }
+      .uring.unknown { opacity: 0.4; }
+
       #chat-status { margin-left: auto; }
       #chat-status.ok { color: var(--green); }
       #chat-status.err { color: var(--red); }
@@ -196,14 +239,28 @@
       .msg blockquote { margin: 0 0 8px; padding: 2px 10px;
         border-left: 2px solid var(--border); color: var(--subtext); }
       .msg hr { border: 0; border-top: 1px solid var(--border); margin: 10px 0; }
-      /* Tables scroll horizontally inside the narrow panel rather than
-         overflowing it. */
-      .msg table { display: block; overflow-x: auto; width: 100%;
-        border-collapse: collapse; margin: 0 0 8px; font-size: 12px; }
-      .msg th, .msg td { border: 1px solid var(--border); padding: 4px 9px;
-        text-align: left; vertical-align: top; white-space: normal; }
-      .msg th { background: var(--surface); font-weight: 600; }
-      .msg tbody tr:nth-child(even) { background: var(--bg-alt-2); }
+      /* Tables. The wrapper owns the rounded border and the horizontal scroll,
+         so the table itself can be a normal `table` element — `display: block`
+         (the old approach) breaks column sizing, which is exactly what makes
+         tables unreadable in a narrow panel. `table-layout: auto` + wrapping
+         cells lets columns size to content and fit without scrolling in the
+         common case; wide tables still scroll rather than overflow. */
+      .table-wrap { margin: 0 0 8px; overflow-x: auto; border-radius: 8px;
+        border: 1px solid var(--border); background: var(--bg-alt-2); }
+      .msg table { border-collapse: collapse; width: 100%; font-size: 12px;
+        table-layout: auto; }
+      .msg th, .msg td { padding: 5px 10px; text-align: left; vertical-align: top;
+        white-space: normal; overflow-wrap: anywhere;
+        border-bottom: 1px solid var(--border); }
+      /* Column rules only between columns — the wrapper draws the outer edge. */
+      .msg th + th, .msg td + td { border-left: 1px solid var(--border); }
+      .msg tbody tr:last-child th, .msg tbody tr:last-child td { border-bottom: 0; }
+      .msg thead th { background: var(--surface); color: var(--text);
+        font-weight: 600; position: sticky; top: 0; z-index: 1;
+        border-bottom: 1px solid var(--border); }
+      .msg tbody tr:nth-child(even) { background: rgba(255, 255, 255, 0.022); }
+      .msg tbody tr:hover { background: var(--surface); }
+      .msg td code { white-space: pre-wrap; }
       .msg a { color: var(--accent); }
       .msg > :last-child { margin-bottom: 0; }
       .msg code, .msg pre { font-family: "Maple Mono NF", "SF Mono", Menlo, monospace; font-size: 12px;
@@ -335,6 +392,56 @@
       .perm-card.resolved .perm-actions { display: none; }
       .perm-verdict { font-size: 11px; margin-top: 6px; color: var(--subtext); }
 
+      /* AskUserQuestion picker. A richer permission card: one tab per question,
+         radio/checkbox options with descriptions, and an "Other" free-text
+         escape hatch. Layout mirrors the VS Code extension, recolored to the
+         panel palette. */
+      .q-nav { display: flex; align-items: center; gap: 10px; min-width: 0;
+        margin-bottom: 10px; flex-wrap: wrap; }
+      .q-tab { color: var(--text-alt); cursor: pointer; background: none; border: 0;
+        border-bottom: 2px solid transparent; padding: 3px 2px; font: 500 12px inherit;
+        max-width: 130px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .q-tab:hover { opacity: 0.8; }
+      .q-tab.active { border-bottom-color: var(--accent); color: var(--text); }
+      .q-tab.answered { color: var(--subtext); font-weight: 400; }
+      .q-tab.answered::after { content: " ✓"; color: var(--green); }
+      .q-container { max-height: 44vh; overflow-y: auto; margin: 0 -4px;
+        padding: 2px 4px; }
+      .q-text { color: var(--text); font-size: 13px; font-weight: 500;
+        margin-bottom: 8px; }
+      .q-options { display: flex; flex-direction: column; gap: 2px; }
+      .q-option { display: flex; align-items: flex-start; gap: 10px; padding: 6px;
+        border-radius: 6px; cursor: pointer; }
+      .q-option:hover, .q-option:focus { outline: none; background: var(--surface); }
+      .q-option.confirming { animation: qConfirm 0.3s ease-out; }
+      @keyframes qConfirm { 0% { background: var(--accent); } 100% { background: transparent; } }
+      .q-mark { flex: none; align-self: center; width: 16px; height: 16px;
+        display: flex; align-items: center; justify-content: center;
+        border: 1.5px solid var(--border); box-sizing: border-box; }
+      .q-mark.checkbox { border-radius: 3px; }
+      .q-mark.radio { border-radius: 50%; }
+      .q-option.sel .q-mark.checkbox { background: var(--accent); border-color: var(--accent);
+        color: var(--bg); }
+      .q-option.sel .q-mark.radio { border-color: var(--accent); }
+      .q-mark.radio .dot { width: 8px; height: 8px; border-radius: 50%;
+        background: var(--accent); }
+      .q-mark svg { display: block; }
+      .q-body { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+      .q-label { color: var(--text); font-size: 12px; font-weight: 500; }
+      .q-desc { color: var(--subtext); font-size: 11px; line-height: 1.4; }
+      .q-other-input { width: 100%; box-sizing: border-box; margin-top: 6px;
+        padding: 6px 8px; border: 1px solid var(--border); border-radius: 4px;
+        background: var(--bg); color: var(--text); font: 12px inherit; outline: none; }
+      .q-other-input:focus { border-color: var(--accent); }
+      .q-footer { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+      .q-hint { color: var(--subtext); font-size: 10px; margin-right: auto; }
+      .q-submit { border: 0; background: var(--accent); color: var(--bg); font-weight: 600;
+        border-radius: 6px; padding: 4px 14px; font-size: 12px; cursor: pointer;
+        font-family: inherit; }
+      .q-submit:disabled { opacity: 0.4; cursor: default; }
+      .perm-card.resolved .q-nav, .perm-card.resolved .q-footer { display: none; }
+      .perm-card.resolved .q-option { cursor: default; pointer-events: none; }
+
       /* Composer autocomplete popup (@ files, / commands) */
       #chat-input-box { position: relative; }
       #composer-pop { position: absolute; left: 0; right: 0; bottom: calc(100% + 6px);
@@ -400,6 +507,11 @@
     <div id="main">
       <div id="sidebar">
         <div id="anchor-switcher"></div>
+        <div id="tree-toolbar">
+          <span id="tree-toolbar-label">files</span>
+          <button data-tree-new="file" title="New file">+file</button>
+          <button data-tree-new="dir" title="New folder">+dir</button>
+        </div>
         <div id="tree-root"></div>
       </div>
       <div id="terminal-pane"><div id="terminal" style="height:100%"></div></div>
@@ -415,6 +527,26 @@
         <div id="chat-header">
           <span id="chat-model" title="Model">claude</span>
           <span id="chat-cwd" title="Working directory"></span>
+          <div id="usage-rings" hidden>
+            <span class="uring" data-ring="session" title="Context used by this conversation">
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <circle class="utrack" cx="8" cy="8" r="6" />
+                <circle class="ufill" cx="8" cy="8" r="6" />
+              </svg><span class="upct">–</span>
+            </span>
+            <span class="uring" data-ring="fiveHour" title="5-hour limit">
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <circle class="utrack" cx="8" cy="8" r="6" />
+                <circle class="ufill" cx="8" cy="8" r="6" />
+              </svg><span class="upct">–</span>
+            </span>
+            <span class="uring" data-ring="week" title="Weekly limit">
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <circle class="utrack" cx="8" cy="8" r="6" />
+                <circle class="ufill" cx="8" cy="8" r="6" />
+              </svg><span class="upct">–</span>
+            </span>
+          </div>
           <button id="chat-new" title="New session">new</button>
           <button id="sessions-btn" title="Sessions">sessions</button>
           <span id="chat-status">idle</span>
@@ -432,6 +564,19 @@
                 <option value="acceptEdits">accept edits</option>
                 <option value="plan">plan</option>
                 <option value="bypassPermissions">bypass permissions</option>
+              </select>
+              <select id="model-pick" title="Model (applies to next session)">
+                <option value="" selected>model: default</option>
+                <option value="opus">opus</option>
+                <option value="sonnet">sonnet</option>
+                <option value="haiku">haiku</option>
+                <option value="fable">fable</option>
+              </select>
+              <select id="effort-pick" title="Reasoning effort (applies to next session)">
+                <option value="" selected>effort: default</option>
+                <option value="low">low</option>
+                <option value="medium">medium</option>
+                <option value="high">high</option>
               </select>
               <button id="chat-bg" title="Run this prompt as an autonomous background agent in a fresh git worktree">bg</button>
               <button id="chat-send">Send</button>

@@ -3,6 +3,7 @@
 mod anchors;
 mod claude;
 mod ide;
+mod usage;
 mod worktrees;
 
 use std::io::{Read, Write};
@@ -205,6 +206,79 @@ fn fs_write_text(path: String, contents: String) -> Result<(), String> {
         Err(e) => return Err(e.to_string()),
     }
     std::fs::write(&path, contents).map_err(|e| e.to_string())
+}
+
+/// Reject paths the sidebar should never act on: a missing/odd final component,
+/// or a parent that doesn't exist. Callers pass a full path whose basename is
+/// the user-typed name, so this is where typos like `foo/bar` get caught.
+fn check_new_path(path: &str) -> Result<std::path::PathBuf, String> {
+    let p = std::path::PathBuf::from(path);
+    let name = p
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("invalid name")?;
+    if name.is_empty() || name == "." || name == ".." || name.contains('/') {
+        return Err("invalid name".into());
+    }
+    let parent = p.parent().ok_or("invalid path")?;
+    if !parent.is_dir() {
+        return Err("parent directory does not exist".into());
+    }
+    if p.exists() {
+        return Err(format!("\"{name}\" already exists"));
+    }
+    Ok(p)
+}
+
+/// Create an empty file or a directory for the sidebar's new-file/new-folder
+/// actions. Never clobbers: an existing path is an error, not an overwrite.
+#[tauri::command]
+fn fs_create(path: String, is_dir: bool) -> Result<(), String> {
+    let p = check_new_path(&path)?;
+    if is_dir {
+        std::fs::create_dir(&p).map_err(|e| e.to_string())
+    } else {
+        std::fs::File::create(&p).map(|_| ()).map_err(|e| e.to_string())
+    }
+}
+
+/// Rename/move a tree entry. `to` must not already exist, so a rename can't
+/// silently destroy a sibling.
+#[tauri::command]
+fn fs_rename(from: String, to: String) -> Result<(), String> {
+    if !std::path::Path::new(&from).exists() {
+        return Err("source no longer exists".into());
+    }
+    let dest = check_new_path(&to)?;
+    std::fs::rename(&from, &dest).map_err(|e| e.to_string())
+}
+
+/// Delete via Finder so the entry lands in the Trash and stays recoverable.
+/// A hard `remove_dir_all` from a sidebar click is far too easy to misfire.
+#[tauri::command]
+fn fs_trash(path: String) -> Result<(), String> {
+    let p = std::path::Path::new(&path);
+    if !p.exists() {
+        return Err("path no longer exists".into());
+    }
+    if p.parent().is_none() || p.components().count() <= 2 {
+        return Err("refusing to delete a root-level path".into());
+    }
+    // Finder's `delete` is the Trash-preserving deletion; POSIX file coercion
+    // needs an absolute path, which the tree always supplies.
+    let script = format!(
+        "tell application \"Finder\" to delete POSIX file \"{}\"",
+        path.replace('\\', "\\\\").replace('"', "\\\"")
+    );
+    let out = std::process::Command::new("osascript")
+        .args(["-e", &script])
+        .output()
+        .map_err(|e| format!("osascript failed: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
 }
 
 /// Fuzzy file search under `root` for the @-mention typeahead. Bounded walk
@@ -425,7 +499,11 @@ fn main() {
             fs_list,
             fs_read_text,
             fs_write_text,
+            fs_create,
+            fs_rename,
+            fs_trash,
             fs_search,
+            usage::usage_fetch,
             sessions_list,
             session_transcript,
             claude_processes,

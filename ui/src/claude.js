@@ -9,6 +9,7 @@
 // accumulate off-screen. Sessions without an anchor use the "__global__" key.
 import { invoke, listen } from "./tauri.js";
 import { renderDiff, isEditTool } from "./diff.js";
+import { setSessionUsage } from "./usage.js";
 import {
   activePath,
   onAnchorChange,
@@ -25,6 +26,8 @@ const input = document.getElementById("chat-input");
 const sendBtn = document.getElementById("chat-send");
 const statusEl = document.getElementById("chat-status");
 const permMode = document.getElementById("perm-mode");
+const modelPick = document.getElementById("model-pick");
+const effortPick = document.getElementById("effort-pick");
 const newBtn = document.getElementById("chat-new");
 const bgBtn = document.getElementById("chat-bg");
 const modelEl = document.getElementById("chat-model");
@@ -49,6 +52,10 @@ function makeConv(key, anchorId, cwd) {
     projectCwd: cwd ?? null, // for @-file search + welcome/header
     model: null,
     permModeVal: "default",
+    // Picker selections, remembered per conversation. "" = let the CLI decide.
+    modelVal: "",
+    effortVal: "",
+    contextPct: null, // context-window fill, from the last assistant usage report
     liveMsg: null, // container div for the in-flight assistant turn
     liveBlocks: {}, // content_block index -> {el, kind, text}
     toolRuns: new Map(), // tool_use_id -> run element
@@ -341,33 +348,45 @@ function renderProse(container, prose) {
         return l && r ? "center" : r ? "right" : l ? "left" : "";
       });
       i += 2;
+      // Collect the body first so the column count can account for ragged rows
+      // (GFM truncates to the header width; a row that's *wider* than the header
+      // would silently lose cells, so widen the table instead and pad the header).
+      const rows = [];
+      // Body rows run until a blank line or a line with no pipe.
+      while (i < lines.length && lines[i].trim() && lines[i].includes("|")) {
+        rows.push(splitTableRow(lines[i].trim()));
+        i++;
+      }
+      const cols = Math.max(header.length, ...rows.map((r) => r.length));
+
       const table = document.createElement("table");
       const thead = document.createElement("thead");
       const htr = document.createElement("tr");
-      header.forEach((cell, ci) => {
+      for (let ci = 0; ci < cols; ci++) {
         const th = document.createElement("th");
         if (aligns[ci]) th.style.textAlign = aligns[ci];
-        renderInline(th, cell);
+        renderInline(th, header[ci] ?? "");
         htr.appendChild(th);
-      });
+      }
       thead.appendChild(htr);
       table.appendChild(thead);
       const tbody = document.createElement("tbody");
-      // Body rows run until a blank line or a line with no pipe.
-      while (i < lines.length && lines[i].trim() && lines[i].includes("|")) {
-        const cells = splitTableRow(lines[i].trim());
+      for (const cells of rows) {
         const tr = document.createElement("tr");
-        for (let ci = 0; ci < header.length; ci++) {
+        for (let ci = 0; ci < cols; ci++) {
           const td = document.createElement("td");
           if (aligns[ci]) td.style.textAlign = aligns[ci];
           renderInline(td, cells[ci] ?? "");
           tr.appendChild(td);
         }
         tbody.appendChild(tr);
-        i++;
       }
       table.appendChild(tbody);
-      container.appendChild(table);
+      // The wrapper owns the border/scroll so the table can size its own columns.
+      const wrap = document.createElement("div");
+      wrap.className = "table-wrap";
+      wrap.appendChild(table);
+      container.appendChild(wrap);
     } else if ((m = line.match(/^(#{1,6})\s+(.*)$/))) {
       const h = document.createElement("h" + m[1].length);
       renderInline(h, m[2]);
@@ -420,8 +439,45 @@ function renderProse(container, prose) {
   }
 }
 
-function renderMarkdown(container, text) {
+// A streaming message re-renders from scratch on every delta, so a table
+// arriving line by line first parses as a paragraph (header row alone), then
+// flips to a table once the delimiter row lands — a visible shape change
+// mid-stream, and a half-drawn table while rows trickle in. Hold back the
+// trailing pipe-lines until they're confirmed as a table, and drop the
+// in-flight partial line. Only used while streaming; the final render sees
+// the whole text.
+// Distinguishes a table row from a sentence that merely contains a pipe. Only
+// leading-pipe or multi-pipe lines count, so ordinary prose ("use A | B") is
+// never withheld mid-stream.
+function looksLikeTableRow(line) {
+  const t = line.trim();
+  if (!t) return false;
+  return t.startsWith("|") || (t.match(/\|/g) ?? []).length >= 2;
+}
+
+function trimStreamingTail(text) {
+  const lines = text.split("\n");
+  let cut = lines.length;
+  if (text.endsWith("\n")) {
+    // split() leaves an empty element past the terminating newline; it would
+    // otherwise stop the walk-back below before it reaches the table.
+    cut--;
+  } else if (looksLikeTableRow(lines[cut - 1])) {
+    // An unterminated final line would render as a half-formed row.
+    cut--;
+  }
+  // Walk back over the trailing run of table-ish lines.
+  let start = cut;
+  while (start > 0 && looksLikeTableRow(lines[start - 1])) start--;
+  // No delimiter row in that run yet → it isn't a table (yet). Withhold it
+  // rather than flashing it as prose.
+  if (start < cut && !lines.slice(start, cut).some(isTableDelimiter)) cut = start;
+  return lines.slice(0, cut).join("\n");
+}
+
+function renderMarkdown(container, text, streaming = false) {
   container.textContent = "";
+  if (streaming) text = trimStreamingTail(text);
   const parts = text.split(/```(\w*)\n?/);
   for (let i = 0; i < parts.length; i += 2) {
     if ((i / 2) % 2 === 1) {
@@ -504,7 +560,7 @@ function handleStreamEvent(conv, ev) {
     const stick = conv === current && scrolledToBottom();
     if (e.delta?.type === "text_delta" && (b.kind === "text" || b.kind === "thinking")) {
       b.text += e.delta.text;
-      if (b.kind === "text") renderMarkdown(b.el, b.text);
+      if (b.kind === "text") renderMarkdown(b.el, b.text, true);
       else b.el.textContent = b.text;
     } else if (e.delta?.type === "thinking_delta" && b.kind === "thinking") {
       b.text += e.delta.thinking ?? "";
@@ -525,7 +581,16 @@ function handleStreamEvent(conv, ev) {
       }
     }
     if (stick) log.scrollTop = log.scrollHeight;
+  } else if (e.type === "content_block_stop") {
+    // Final pass without the streaming holdback, so anything withheld above
+    // (a trailing table, a partial last line) lands in the finished message.
+    const b = conv.liveBlocks[e.index];
+    if (b?.kind === "text") renderMarkdown(b.el, b.text);
   } else if (e.type === "message_stop") {
+    // Belt and braces: a stream cut short never emits content_block_stop.
+    for (const b of Object.values(conv.liveBlocks)) {
+      if (b?.kind === "text") renderMarkdown(b.el, b.text);
+    }
     conv.liveMsg = null;
     conv.liveBlocks = {};
   }
@@ -533,6 +598,27 @@ function handleStreamEvent(conv, ev) {
 
 // Fallback renderer for complete messages (subagent turns). Main-session turns
 // are already rendered from stream_events.
+// --- Context-window tracking (the "session" usage ring) ---
+// Every assistant message reports the tokens that went into it. Their sum is
+// how full the context window was for that turn — cached tokens included, since
+// they still occupy the window. The CLI doesn't tell us the window size, so
+// infer it: the 1M-context variants tag themselves in the model id.
+function contextLimit(conv) {
+  return /\[1m\]|-1m\b/i.test(conv.model ?? "") ? 1_000_000 : 200_000;
+}
+
+function trackContextUsage(conv, usage) {
+  if (!usage) return;
+  const used =
+    (usage.input_tokens ?? 0) +
+    (usage.cache_read_input_tokens ?? 0) +
+    (usage.cache_creation_input_tokens ?? 0) +
+    (usage.output_tokens ?? 0);
+  if (!used) return;
+  conv.contextPct = Math.min(100, (used / contextLimit(conv)) * 100);
+  if (conv === current) setSessionUsage(conv.contextPct);
+}
+
 function handleAssistant(conv, m) {
   if (m.parent_tool_use_id == null) return; // main session: streamed live
   for (const block of m.message?.content ?? []) {
@@ -631,6 +717,9 @@ function handleMessage(key, raw) {
           `session ${m.session_id?.slice(0, 8)} · ${m.model} · ${m.cwd} · ${m.permissionMode}`));
       } else if (m.subtype === "compact_boundary") {
         append(conv, div("sys-line", "— history compacted —"));
+        // The window just shrank; the next assistant turn reports the new fill.
+        conv.contextPct = null;
+        if (conv === current) setSessionUsage(null);
       }
       break;
     case "control_request":
@@ -646,6 +735,7 @@ function handleMessage(key, raw) {
       handleStreamEvent(conv, m);
       break;
     case "assistant":
+      trackContextUsage(conv, m.message?.usage);
       handleAssistant(conv, m);
       break;
     case "user":
@@ -656,6 +746,11 @@ function handleMessage(key, raw) {
       }
       break;
     case "result": {
+      // Same finalize as message_stop — a turn that ends without one (error,
+      // interrupt) would otherwise keep the streaming holdback forever.
+      for (const b of Object.values(conv.liveBlocks)) {
+        if (b?.kind === "text") renderMarkdown(b.el, b.text);
+      }
       conv.liveMsg = null;
       conv.liveBlocks = {};
       setBusy(conv, false);
@@ -706,11 +801,21 @@ async function ensureSession(conv) {
     anchorId: conv.key,
     cwd: conv.projectCwd ?? null,
     permissionMode: permMode.value,
+    model: modelPick.value || null,
+    effort: effortPick.value || null,
     resume: null,
   });
   conv.started = true;
   conv.permModeVal = permMode.value;
-  if (conv.anchorId) updateAnchor(conv.anchorId, { permMode: permMode.value });
+  conv.modelVal = modelPick.value;
+  conv.effortVal = effortPick.value;
+  if (conv.anchorId) {
+    updateAnchor(conv.anchorId, {
+      permMode: permMode.value,
+      model: conv.modelVal,
+      effort: conv.effortVal,
+    });
+  }
   await sendInitialize(conv);
   setStatus(conv, "starting…");
 }
@@ -721,6 +826,8 @@ async function resumeSession(conv, id, cwd, fork = false) {
   conv.liveMsg = null;
   conv.liveBlocks = {};
   conv.lastResume = fork ? null : { id, cwd };
+  conv.contextPct = null;
+  if (conv === current) setSessionUsage(null);
   // Replay the prior transcript so resume/fork shows the conversation so far.
   // (The CLI restores context server-side but never re-emits it to stdout.)
   let rendered = 0;
@@ -747,9 +854,13 @@ async function resumeSession(conv, id, cwd, fork = false) {
     anchorId: conv.key,
     cwd: cwd ?? conv.projectCwd ?? null,
     permissionMode: permMode.value,
+    model: modelPick.value || null,
+    effort: effortPick.value || null,
     resume: id,
     fork,
   });
+  conv.modelVal = modelPick.value;
+  conv.effortVal = effortPick.value;
   conv.started = true;
   await sendInitialize(conv);
   setBusy(conv, false);
@@ -865,7 +976,17 @@ function sizeInput() {
 
 function handleControlRequest(conv, m) {
   const req = m.request ?? {};
-  if (req.subtype === "can_use_tool") renderPermCard(conv, m.request_id, req);
+  if (req.subtype !== "can_use_tool") return;
+  // AskUserQuestion is a tool like any other on the wire, but answering it means
+  // *filling in* its input, not just allowing it — render the interactive
+  // picker instead of the yes/no card. Falls back to the generic card if the
+  // payload isn't the shape we expect.
+  if (req.tool_name === "AskUserQuestion" && Array.isArray(req.input?.questions)
+      && req.input.questions.length) {
+    renderQuestionCard(conv, m.request_id, req);
+  } else {
+    renderPermCard(conv, m.request_id, req);
+  }
 }
 
 function permDetail(req) {
@@ -910,12 +1031,178 @@ function renderPermCard(conv, requestId, req) {
   append(conv, card);
 }
 
-async function respondPermission(conv, requestId, req, decision) {
+// --- AskUserQuestion picker ---
+// One card, one tab per question; single-select uses radios and auto-advances,
+// multi-select uses checkboxes. "Other" reveals a free-text field. Submitting
+// answers the tool by allowing it with an `answers` map added to its input —
+// `answers[questionText] = "Label1, Label2"`, with "Other" swapped for the
+// typed text. Mirrors the CLI/VS Code contract.
+const CHECK_SVG =
+  '<svg width="12" height="12" viewBox="0 0 12 12" fill="none">' +
+  '<path d="M2 6L5 9L10 3" stroke="currentColor" stroke-width="2" ' +
+  'stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+function renderQuestionCard(conv, requestId, req) {
+  const questions = req.input.questions;
+  // Per-question selection state. Preserve any answers already on the input
+  // (e.g. a re-render), splitting the stored "a, b" form back into a set.
+  const selected = questions.map((q) => {
+    const prior = req.input.answers?.[q.question];
+    return new Set(prior ? prior.split(", ") : []);
+  });
+  const otherText = questions.map(() => "");
+  let active = 0;
+
+  const card = div("perm-card q-card");
+  const nav = div("q-nav");
+  const container = div("q-container");
+  const footer = div("q-footer");
+  const hint = div("q-hint", "↑↓ choose · ←→ questions · enter to pick");
+  const submit = mkBtn("Submit", "q-submit", () => finish());
+  footer.append(hint, submit);
+
+  const answeredCount = () => selected.filter((s) => s.size > 0).length;
+  const refreshSubmit = () => {
+    submit.disabled = answeredCount() === 0;
+    submit.textContent =
+      answeredCount() >= questions.length ? "Submit" : `Submit (${answeredCount()}/${questions.length})`;
+  };
+
+  function renderNav() {
+    nav.textContent = "";
+    questions.forEach((q, i) => {
+      const tab = mkBtn(q.header || `Q${i + 1}`, "q-tab", () => { active = i; render(); });
+      tab.classList.toggle("active", i === active);
+      tab.classList.toggle("answered", selected[i].size > 0);
+      nav.appendChild(tab);
+    });
+  }
+
+  // Toggle a label for the active question. Radios clear siblings and, when this
+  // completes an unanswered question, auto-advance to the next one.
+  function pick(optEl, label) {
+    const q = questions[active];
+    const set = selected[active];
+    const wasEmpty = set.size === 0;
+    if (q.multiSelect) {
+      set.has(label) ? set.delete(label) : set.add(label);
+    } else {
+      set.clear();
+      set.add(label);
+    }
+    if (label === "Other" && set.has("Other")) {
+      setTimeout(() => card.querySelector(".q-other-input")?.focus(), 0);
+    }
+    renderNav();
+    refreshSubmit();
+    if (!q.multiSelect && wasEmpty && active < questions.length - 1 && label !== "Other") {
+      optEl.classList.add("confirming");
+      setTimeout(() => { active += 1; render(); }, 300);
+    } else {
+      render();
+    }
+  }
+
+  function option(q, label, desc) {
+    const isSel = selected[active].has(label);
+    const opt = div("q-option" + (isSel ? " sel" : ""));
+    opt.tabIndex = 0;
+    opt.setAttribute("role", q.multiSelect ? "checkbox" : "radio");
+    opt.setAttribute("aria-checked", String(isSel));
+    const mark = div("q-mark " + (q.multiSelect ? "checkbox" : "radio"));
+    if (isSel) mark.innerHTML = q.multiSelect ? CHECK_SVG : '<span class="dot"></span>';
+    const body = div("q-body");
+    body.appendChild(div("q-label", label));
+    if (desc) body.appendChild(div("q-desc", desc));
+    opt.append(mark, body);
+    const act = () => pick(opt, label);
+    opt.addEventListener("click", act);
+    opt.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); act(); }
+    });
+    return opt;
+  }
+
+  function render() {
+    renderNav();
+    container.textContent = "";
+    const q = questions[active];
+    container.appendChild(div("q-text", q.question));
+    const opts = div("q-options");
+    for (const o of q.options ?? []) opts.appendChild(option(q, o.label, o.description));
+    // The always-available "Other" free-text choice.
+    const otherOpt = option(q, "Other", "Provide a different answer");
+    opts.appendChild(otherOpt);
+    if (selected[active].has("Other")) {
+      const field = document.createElement("input");
+      field.className = "q-other-input";
+      field.placeholder = "Type your answer…";
+      field.value = otherText[active];
+      field.addEventListener("input", () => { otherText[active] = field.value; });
+      field.addEventListener("keydown", (ev) => ev.stopPropagation());
+      otherOpt.appendChild(field);
+    }
+    container.appendChild(opts);
+    // Focus the first option so keyboard nav works without a mouse hop.
+    setTimeout(() => opts.querySelector('[role="radio"],[role="checkbox"]')?.focus(), 0);
+  }
+
+  // Arrow keys move between options (up/down) and questions (left/right).
+  card.addEventListener("keydown", (ev) => {
+    if (card.classList.contains("resolved")) return;
+    if (ev.key === "ArrowLeft" && active > 0) { active -= 1; render(); ev.stopPropagation(); }
+    else if (ev.key === "ArrowRight" && active < questions.length - 1) { active += 1; render(); ev.stopPropagation(); }
+    else if (ev.key === "ArrowUp" || ev.key === "ArrowDown") {
+      const opts = [...card.querySelectorAll('.q-option')];
+      if (!opts.length) return;
+      const cur = opts.indexOf(document.activeElement);
+      const next = ev.key === "ArrowUp"
+        ? (cur <= 0 ? opts.length - 1 : cur - 1)
+        : (cur >= opts.length - 1 ? 0 : cur + 1);
+      opts[next]?.focus();
+      ev.preventDefault();
+      ev.stopPropagation();
+    }
+  });
+
+  function answers() {
+    const out = {};
+    questions.forEach((q, i) => {
+      if (!selected[i].size) return;
+      const labels = [...selected[i]].map((l) =>
+        l === "Other" ? (otherText[i].trim() || "Other") : l);
+      out[q.question] = labels.join(", ");
+    });
+    return out;
+  }
+
+  async function finish() {
+    const built = answers();
+    // Own the resolved-state UI ourselves (summary line, not a bare "allowed"),
+    // so drop the card from the map before responding to no-op its generic tail.
+    conv.permCards.delete(requestId);
+    await respondPermission(conv, requestId, req, "allow", { ...req.input, answers: built });
+    card.classList.add("resolved");
+    const summary = questions
+      .map((q) => built[q.question])
+      .filter(Boolean)
+      .join(" · ");
+    card.appendChild(div("perm-verdict", summary ? `— ${summary}` : "— submitted"));
+  }
+
+  card.append(nav, container, footer);
+  render();
+  refreshSubmit();
+  conv.permCards.set(requestId, card);
+  append(conv, card);
+}
+
+async function respondPermission(conv, requestId, req, decision, updatedInput) {
   let payload;
   if (decision === "deny") {
     payload = { behavior: "deny", message: "User rejected this tool call." };
   } else {
-    payload = { behavior: "allow", updatedInput: req.input ?? {} };
+    payload = { behavior: "allow", updatedInput: updatedInput ?? req.input ?? {} };
     if (decision === "always" && Array.isArray(req.permission_suggestions)) {
       payload.updatedPermissions = req.permission_suggestions;
     }
@@ -1084,6 +1371,8 @@ async function resetSession() {
   conv.toolRuns.clear();
   conv.resumeAttempted = true; // don't auto-resume the old session again
   conv.logEl.textContent = "";
+  conv.contextPct = null;
+  setSessionUsage(null);
   if (conv.anchorId) updateAnchor(conv.anchorId, { lastSessionId: null });
   setBusy(conv, false);
   setStatus(conv, "idle");
@@ -1126,14 +1415,24 @@ async function startBackgroundConv(anchorId, cwd, task, permissionMode) {
     convs.set(anchorId, conv);
   }
   conv.permModeVal = permissionMode;
+  // A background agent inherits whatever the composer is set to — the user
+  // picked those knobs for the prompt they just typed.
+  conv.modelVal = modelPick.value;
+  conv.effortVal = effortPick.value;
   conv.gen = await invoke("claude_start", {
     anchorId,
     cwd,
     permissionMode,
+    model: conv.modelVal || null,
+    effort: conv.effortVal || null,
     resume: null,
   });
   conv.started = true;
-  updateAnchor(anchorId, { permMode: permissionMode });
+  updateAnchor(anchorId, {
+    permMode: permissionMode,
+    model: conv.modelVal,
+    effort: conv.effortVal,
+  });
   await sendInitialize(conv);
   clearWelcome(conv);
   append(conv, div("msg user", task));
@@ -1186,11 +1485,16 @@ function switchTo(anchor) {
   if (!conv) {
     conv = makeConv(key, anchor?.id ?? null, anchor?.path ?? null);
     conv.permModeVal = anchor?.permMode ?? "default";
+    conv.modelVal = anchor?.model ?? "";
+    conv.effortVal = anchor?.effort ?? "";
     convs.set(key, conv);
   }
   current = conv;
   mountConv(conv);
   permMode.value = conv.permModeVal ?? "default";
+  modelPick.value = conv.modelVal ?? "";
+  effortPick.value = conv.effortVal ?? "";
+  setSessionUsage(conv.contextPct);
   renderHeader(conv);
   applyStatusBar();
   refreshSendButton();

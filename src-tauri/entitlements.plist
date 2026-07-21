@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Terminal emulator: shell integrations and user tooling inject dylibs
+	     into processes launched under the app. Hardened Runtime blocks that
+	     without this. -->
+	<key>com.apple.security.cs.disable-library-validation</key>
+	<true/>
+	<!-- Users expect their shell to see their own environment. -->
+	<key>com.apple.security.cs.allow-dyld-environment-variables</key>
+	<true/>
+</dict>
+</plist>

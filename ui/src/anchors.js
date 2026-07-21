@@ -11,6 +11,8 @@ import { invoke, listen } from "./tauri.js";
 
 // Anchor { id, path, lastSessionId, permMode, parentId?, runningAtQuit }
 let state = { anchors: [], activeAnchorId: null };
+// Whether the workspace drop menu (top-level anchors + "Add folder") is open.
+let menuOpen = false;
 const changeListeners = [];
 // Transient per-anchor alert badge (idle | working | needs-input | done |
 // error), kept out of persisted state. Driven by claude.js from the event

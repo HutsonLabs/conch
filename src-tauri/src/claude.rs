@@ -67,6 +67,8 @@ pub fn claude_start(
     anchor_id: String,
     cwd: Option<String>,
     permission_mode: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
     resume: Option<String>,
     fork: Option<bool>,
 ) -> Result<u64, String> {
@@ -93,6 +95,14 @@ pub fn claude_start(
         "--permission-mode",
         permission_mode.as_deref().unwrap_or("default"),
     ]);
+    // Empty string = "whatever the CLI would pick on its own", so the picker's
+    // default option stays a true passthrough rather than pinning a model.
+    if let Some(m) = model.as_deref().filter(|s| !s.is_empty()) {
+        cmd.args(["--model", m]);
+    }
+    if let Some(e) = effort.as_deref().filter(|s| !s.is_empty()) {
+        cmd.args(["--effort", e]);
+    }
     // `stdio` routes tool-permission checks over the stdin/stdout control channel
     // as can_use_tool control_requests, which the chat panel answers inline.
     // Without this flag the CLI resolves permissions locally and never asks us.

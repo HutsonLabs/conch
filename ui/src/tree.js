@@ -4,6 +4,11 @@
 //
 // The root is the active anchor (anchors.js), not the shell's cwd — the tree
 // follows explicit anchor selection, never `cd`.
+//
+// Entries can be created, renamed and deleted in place: the toolbar creates at
+// the root, right-click acts on one entry. Names are typed into an inline row
+// rather than a modal, and deletes go to the Trash (see fs_trash) so a misclick
+// is recoverable.
 import { invoke } from "./tauri.js";
 import { activePath, onAnchorChange } from "./anchors.js";
 import { openInEditor } from "./editor.js";
@@ -22,9 +27,209 @@ const sidebar = document.getElementById("sidebar");
 const rootEl = document.getElementById("tree-root");
 let rootPath = null;
 
+// Directory path -> the element its entries are rendered into. Lets a single
+// directory be reloaded after a change without rebuilding the whole tree (and
+// losing every expanded folder).
+const dirContainers = new Map();
+// Directory path -> a function that expands it (and resolves once its children
+// are listed). Lets a create-inside-a-collapsed-folder reuse the same lazy-load
+// the click handler uses, instead of racing a second listing against it.
+const dirOpeners = new Map();
+
+const parentOf = (p) => p.slice(0, p.lastIndexOf("/")) || "/";
+const baseOf = (p) => p.slice(p.lastIndexOf("/") + 1);
+
 function shortName(p) {
   return p.replace(/^\/Users\/[^/]+/, "~");
 }
+
+// --- Inline name entry ---------------------------------------------------
+// One row containing an icon and a text field, used for both "new entry" and
+// "rename". `commit` receives the typed name and may throw; its message is
+// shown under the field and the field stays open so the name can be fixed.
+
+function inlineEdit({ container, before, icon, initial, selectBase, commit, onDone }) {
+  const row = document.createElement("div");
+  row.className = "tree-item";
+  row.appendChild(Object.assign(document.createElement("span"), { className: "twisty" }));
+  row.appendChild(iconSpan(icon));
+  const field = document.createElement("input");
+  field.className = "tree-edit";
+  field.value = initial ?? "";
+  field.spellcheck = false;
+  row.appendChild(field);
+  const err = document.createElement("div");
+  err.className = "tree-error";
+  err.hidden = true;
+
+  container.insertBefore(row, before ?? null);
+  container.insertBefore(err, row.nextSibling);
+  field.focus();
+  if (initial) {
+    // Preselect the stem so a rename edits the name, not the extension.
+    const dot = selectBase ? initial.lastIndexOf(".") : -1;
+    field.setSelectionRange(0, dot > 0 ? dot : initial.length);
+  }
+
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    row.remove();
+    err.remove();
+    onDone?.();
+  };
+
+  const submit = async () => {
+    const name = field.value.trim();
+    if (!name) return close();
+    field.disabled = true;
+    try {
+      await commit(name);
+      close();
+    } catch (e) {
+      field.disabled = false;
+      err.hidden = false;
+      err.textContent = String(e);
+      field.focus();
+      field.select();
+    }
+  };
+
+  field.addEventListener("keydown", (ev) => {
+    ev.stopPropagation();
+    if (ev.key === "Enter") { ev.preventDefault(); submit(); }
+    else if (ev.key === "Escape") { ev.preventDefault(); close(); }
+  });
+  // Clicking away cancels — but not while the commit is in flight.
+  field.addEventListener("blur", () => { if (!field.disabled) close(); });
+}
+
+// --- Mutations -----------------------------------------------------------
+
+/// Re-list one directory in place. Falls back to a full rebuild if we've lost
+/// track of its container (e.g. it was never expanded).
+async function reloadDir(path) {
+  const container = dirContainers.get(path);
+  if (!container) return refreshTree();
+  // Drop the stale child registrations under this path before re-rendering.
+  for (const key of [...dirContainers.keys()]) {
+    if (key !== path && key.startsWith(path + "/")) {
+      dirContainers.delete(key);
+      dirOpeners.delete(key);
+    }
+  }
+  container.textContent = "";
+  container.loading = renderDir(container, path);
+  await container.loading;
+}
+
+/// Make sure a directory's children are visible and listed, so a newly created
+/// entry inside a collapsed folder is actually seen.
+async function expandDir(path) {
+  await dirOpeners.get(path)?.();
+}
+
+async function startCreate(dirPath, isDir) {
+  await expandDir(dirPath);
+  const container = dirContainers.get(dirPath);
+  if (!container) return;
+  inlineEdit({
+    container,
+    // Append at the bottom of the target's entries. Inserting at the top would
+    // land above the root header (which is `container`'s first child), so the
+    // field looked like it belonged to the parent rather than to this folder.
+    before: null,
+    icon: isDir ? folderIcon("", false) : fileIcon(""),
+    commit: async (name) => {
+      await invoke("fs_create", { path: `${dirPath}/${name}`, isDir });
+      await reloadDir(dirPath);
+    },
+  });
+}
+
+function startRename(item) {
+  const path = item.dataset.path;
+  const dir = parentOf(path);
+  const isDir = item.classList.contains("dir");
+  item.hidden = true;
+  inlineEdit({
+    container: item.parentElement,
+    before: item,
+    icon: isDir ? folderIcon(baseOf(path), false) : fileIcon(baseOf(path)),
+    initial: baseOf(path),
+    selectBase: !isDir,
+    commit: async (name) => {
+      if (name !== baseOf(path)) {
+        await invoke("fs_rename", { from: path, to: `${dir}/${name}` });
+        await reloadDir(dir);
+      }
+    },
+    onDone: () => { item.hidden = false; },
+  });
+}
+
+async function deleteEntry(item) {
+  const path = item.dataset.path;
+  const what = item.classList.contains("dir") ? "folder" : "file";
+  if (!window.confirm(`Move ${what} "${baseOf(path)}" to the Trash?`)) return;
+  try {
+    await invoke("fs_trash", { path });
+    await reloadDir(parentOf(path));
+  } catch (e) {
+    window.alert(`Could not delete: ${e}`);
+  }
+}
+
+// --- Context menu --------------------------------------------------------
+
+let openMenuEl = null;
+
+function closeMenu() {
+  openMenuEl?.remove();
+  openMenuEl = null;
+}
+
+function showMenu(x, y, entries) {
+  closeMenu();
+  const menu = document.createElement("div");
+  menu.className = "tree-menu";
+  for (const entry of entries) {
+    if (entry === "-") {
+      menu.appendChild(document.createElement("hr"));
+      continue;
+    }
+    const b = document.createElement("button");
+    b.textContent = entry.label;
+    if (entry.danger) b.className = "danger";
+    b.addEventListener("click", () => { closeMenu(); entry.run(); });
+    menu.appendChild(b);
+  }
+  menu.style.visibility = "hidden";
+  document.body.appendChild(menu);
+  // Keep the menu on screen when opened near the bottom/right edge.
+  const r = menu.getBoundingClientRect();
+  menu.style.left = `${Math.min(x, window.innerWidth - r.width - 6)}px`;
+  menu.style.top = `${Math.min(y, window.innerHeight - r.height - 6)}px`;
+  menu.style.visibility = "";
+  openMenuEl = menu;
+}
+
+function menuForItem(ev, item) {
+  ev.preventDefault();
+  ev.stopPropagation();
+  const isDir = item.classList.contains("dir");
+  const dir = isDir ? item.dataset.path : parentOf(item.dataset.path);
+  showMenu(ev.clientX, ev.clientY, [
+    { label: "New file", run: () => startCreate(dir, false) },
+    { label: "New folder", run: () => startCreate(dir, true) },
+    "-",
+    { label: "Rename…", run: () => startRename(item) },
+    { label: "Delete", danger: true, run: () => deleteEntry(item) },
+  ]);
+}
+
+// --- Rendering -----------------------------------------------------------
 
 async function renderDir(container, path) {
   let entries;
@@ -48,6 +253,7 @@ async function renderDir(container, path) {
     const icon = iconSpan(isDir ? folderIcon(name, false) : fileIcon(name));
     item.appendChild(icon);
     item.appendChild(document.createTextNode(name));
+    item.addEventListener("contextmenu", (ev) => menuForItem(ev, item));
     container.appendChild(item);
 
     if (isDir) {
@@ -55,15 +261,18 @@ async function renderDir(container, path) {
       children.className = "tree-children";
       children.style.display = "none";
       container.appendChild(children);
-      item.addEventListener("click", async () => {
-        const open = children.style.display !== "none";
-        children.style.display = open ? "none" : "";
-        twisty.textContent = open ? "▸" : "▾";
-        icon.innerHTML = folderIcon(name, !open);
-        if (!open && !children.childElementCount) {
-          await renderDir(children, item.dataset.path);
-        }
-      });
+      dirContainers.set(item.dataset.path, children);
+      // List once, and hand the same promise to every later caller — expanding
+      // and creating-inside can both ask for the listing concurrently.
+      const load = () => (children.loading ??= renderDir(children, item.dataset.path));
+      const setOpen = (open) => {
+        children.style.display = open ? "" : "none";
+        twisty.textContent = open ? "▾" : "▸";
+        icon.innerHTML = folderIcon(name, open);
+        return open ? load() : Promise.resolve();
+      };
+      item.addEventListener("click", () => setOpen(children.style.display === "none"));
+      dirOpeners.set(item.dataset.path, () => setOpen(true));
     } else {
       // Single click inserts an @-mention; double click opens the file in the
       // editor. Delay the single-click action so a following dblclick can
@@ -96,7 +305,10 @@ async function renderDir(container, path) {
 export async function setTreeRoot(path) {
   rootPath = path ?? null;
   rootEl.textContent = "";
+  dirContainers.clear();
+  dirOpeners.clear();
   if (!rootPath) return;
+  dirContainers.set(rootPath, rootEl);
   const header = document.createElement("div");
   header.className = "tree-item dir";
   header.style.fontWeight = "600";
@@ -133,6 +345,25 @@ export function initTree() {
     if (!on) refreshTree();
     window.dispatchEvent(new Event("resize"));
   });
+
+  // Toolbar creates at the tree root.
+  document.getElementById("tree-toolbar")?.addEventListener("click", (ev) => {
+    const kind = ev.target.closest("[data-tree-new]")?.dataset.treeNew;
+    if (kind && rootPath) startCreate(rootPath, kind === "dir");
+  });
+  // Right-clicking the blank area below the tree targets the root.
+  rootEl.addEventListener("contextmenu", (ev) => {
+    if (ev.target !== rootEl || !rootPath) return;
+    ev.preventDefault();
+    showMenu(ev.clientX, ev.clientY, [
+      { label: "New file", run: () => startCreate(rootPath, false) },
+      { label: "New folder", run: () => startCreate(rootPath, true) },
+    ]);
+  });
+  window.addEventListener("click", closeMenu);
+  window.addEventListener("blur", closeMenu);
+  window.addEventListener("keydown", (ev) => { if (ev.key === "Escape") closeMenu(); });
+
   // Re-root whenever the active anchor changes. Rebuild only while the sidebar
   // is open; otherwise drop the cache so the next open rebuilds fresh.
   onAnchorChange((anchor) => {
@@ -141,6 +372,8 @@ export function initTree() {
     } else {
       rootPath = null;
       rootEl.textContent = "";
+      dirContainers.clear();
+      dirOpeners.clear();
     }
   });
 }

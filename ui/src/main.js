@@ -7,6 +7,7 @@ const { WebLinksAddon } = window.WebLinksAddon;
 import { invoke, listen } from "./tauri.js";
 import { initClaudePanel } from "./claude.js";
 import { initTree } from "./tree.js";
+import { initUsage } from "./usage.js";
 import { initAnchors, onAnchorChange } from "./anchors.js";
 import { initIde } from "./ide.js";
 import { initEditor, focusEditor, restoreEditor } from "./editor.js";
@@ -183,6 +184,7 @@ async function bootstrap() {
   initViewToggle();
   initClaudePanel(); // registers its onAnchorChange listener synchronously
   initSessionStatus();
+  initUsage(); // usage rings; polls the plan limits on its own timer
   initTree(); // registers its onAnchorChange listener synchronously
   initEditor();
   restoreEditor(); // re-open the last file (into the editor pane if it's open)
