@@ -131,6 +131,7 @@ function makeConv(key, anchorId, cwd) {
     toolRuns: new Map(), // tool_use_id -> run element
     permCards: new Map(), // request_id -> card element
     lastResume: null, // last resume attempt (for fork-on-conflict retry)
+    queue: [], // messages typed while busy: {text, images, row, tag}
     reqCounter: 0,
     busyStart: 0,
     currentAction: "",
@@ -217,7 +218,7 @@ function append(conv, el) {
 }
 
 function makeToolRun(conv, toolUseId, name) {
-  const run = div("tool-run");
+  const run = div("tool-run running");
   const row = div("trow");
   row.appendChild(div("dot"));
   const tname = document.createElement("span");
@@ -227,6 +228,7 @@ function makeToolRun(conv, toolUseId, name) {
   const summary = document.createElement("span");
   summary.className = "tsummary";
   row.appendChild(summary);
+  row.appendChild(div("tcaret", "▸"));
   const result = div("tresult");
   run.appendChild(row);
   run.appendChild(result);
@@ -240,9 +242,11 @@ function makeToolRun(conv, toolUseId, name) {
 function attachToolResult(conv, toolUseId, content, isError) {
   const run = conv.toolRuns.get(toolUseId);
   if (!run) return;
+  run.classList.remove("running");
   run.classList.add(isError ? "error" : "done");
-  // Keep the rendered diff for successful edit tools; only overwrite on error.
-  if (run.dataset.diff && !isError) return;
+  // Keep rich renderings (diffs, todo checklists) on success; only overwrite
+  // them with the raw result text on error.
+  if ((run.dataset.diff || run.dataset.rich) && !isError) return;
   let text = "";
   if (typeof content === "string") text = content;
   else if (Array.isArray(content)) {
@@ -567,6 +571,24 @@ function renderMarkdown(container, text, streaming = false) {
   }
 }
 
+// TodoWrite renders as a live checklist (the VS Code extension's todo card),
+// re-drawn from the full todos array on every parseable input delta.
+function renderTodos(container, todos) {
+  container.textContent = "";
+  const list = div("todo-list");
+  for (const t of todos) {
+    const item = div("todo-item " + (t.status ?? "pending"));
+    const mark = div("todo-mark");
+    if (t.status === "completed") mark.innerHTML = CHECK_SVG;
+    item.appendChild(mark);
+    item.appendChild(
+      div("todo-text", t.status === "in_progress" ? t.activeForm || t.content : t.content)
+    );
+    list.appendChild(item);
+  }
+  container.appendChild(list);
+}
+
 function toolSummary(name, inp) {
   if (!inp) return name;
   const hint =
@@ -647,6 +669,13 @@ function handleStreamEvent(conv, ev) {
       try {
         const parsed = JSON.parse(b.json);
         b.el.textContent = toolSummary(b.name, parsed);
+        if (b.name === "TodoWrite" && Array.isArray(parsed.todos) && b.result) {
+          renderTodos(b.result, parsed.todos);
+          const done = parsed.todos.filter((t) => t.status === "completed").length;
+          b.el.textContent = `${done}/${parsed.todos.length} done`;
+          b.run.classList.add("expanded");
+          b.run.dataset.rich = "1";
+        }
         if (!b.diffed && isEditTool(b.name) && b.result) {
           renderDiff(b.result, b.name, parsed);
           b.run.classList.add("expanded");
@@ -671,6 +700,117 @@ function handleStreamEvent(conv, ev) {
     conv.liveMsg = null;
     conv.liveBlocks = {};
   }
+}
+
+// --- Slash-command wire tags ---
+// The CLI executes slash commands server-side and reflects them back inside
+// user messages as pseudo-XML: the invocation as <command-name>/<command-args>,
+// the output as <local-command-stdout>/<local-command-stderr>. Same contract
+// (and regexes) as the VS Code extension's webview.
+
+function parseCommandEcho(text) {
+  const name = text.match(/<command-name>([\s\S]*?)<\/command-name>/);
+  if (!name) return null;
+  const args = text.match(/<command-args>([\s\S]*?)<\/command-args>/);
+  return `${name[1].trim()} ${args ? args[1].trim() : ""}`.trim();
+}
+
+function parseLocalOutput(text) {
+  const err = text.match(/<local-command-stderr>([\s\S]*?)<\/local-command-stderr>/);
+  if (err) return { result: err[1].trim(), isError: true };
+  const out = text.match(/<local-command-stdout>([\s\S]*?)<\/local-command-stdout>/);
+  if (out) return { result: out[1].trim(), isError: false };
+  return null;
+}
+
+function slashResultCard(result, isError) {
+  if (!isError) {
+    const ctx = parseContextOutput(result);
+    if (ctx) return renderContextCard(ctx);
+  }
+  const card = div("slash-result" + (isError ? " error" : ""));
+  card.textContent = result.slice(0, 8000);
+  return card;
+}
+
+// --- /context breakdown card ---
+// The CLI prints /context as a block-glyph grid plus a legend of
+// "⛁ Category: 3.0k tokens (1.5%)" lines. Parse the legend (and the
+// "model · used/limit tokens (pct%)" header) and render it the way the
+// VS Code extension does: a stacked fill bar and a swatch table. The glyph
+// grid itself is dropped — the bar carries the same information.
+
+const ANSI_RE = /\x1b\[[0-9;]*m/g;
+
+function parseContextOutput(text) {
+  const clean = text.replace(ANSI_RE, "");
+  if (!/free space/i.test(clean)) return null;
+  let head = null;
+  const cats = [];
+  // The legend sits to the RIGHT of the block-glyph grid, so lines look like
+  // "⛁ ⛁ ⛀ ⛶   ⛁ System prompt: 3.0k tokens (1.5%)". Match line tails, not
+  // line starts, and let the glyph columns fall away on their own.
+  for (const raw of clean.split("\n")) {
+    const line = raw.trim();
+    let m = line.match(
+      /(\S+)\s*[·•]\s*([\d.,]+k?)\s*\/\s*([\d.,]+k?)\s*tokens\s*\((\d+(?:\.\d+)?)%\)\s*$/i
+    );
+    if (m && !head) {
+      head = { model: m[1], used: m[2], limit: m[3], pct: parseFloat(m[4]) };
+      continue;
+    }
+    // "⛁ System prompt: 3.0k tokens (1.5%)" / "⛶ Free space: 182.7k (91.4%)"
+    m = line.match(
+      /([A-Za-z][\w /()-]*?):\s*([\d.,]+k?)\s*(?:tokens\s*)?\((\d+(?:\.\d+)?)%\)\s*$/
+    );
+    if (m) cats.push({ name: m[1].trim(), tokens: m[2], pct: parseFloat(m[3]) });
+  }
+  return cats.length ? { head, cats } : null;
+}
+
+const CTX_COLORS = [
+  "var(--accent)",
+  "var(--blue)",
+  "var(--yellow)",
+  "var(--green)",
+  "var(--red)",
+];
+
+function renderContextCard(parsed) {
+  const card = div("ctx-card");
+  if (parsed.head) {
+    const h = div("ctx-head");
+    h.appendChild(div("ctx-model", parsed.head.model));
+    h.appendChild(
+      div("ctx-usage", `${parsed.head.used} / ${parsed.head.limit} tokens (${parsed.head.pct}%)`)
+    );
+    card.appendChild(h);
+  }
+  const bar = div("ctx-bar");
+  const rows = div("ctx-rows");
+  let ci = 0;
+  for (const c of parsed.cats) {
+    const free = /^free space/i.test(c.name);
+    const color = free ? null : CTX_COLORS[ci++ % CTX_COLORS.length];
+    if (color && c.pct > 0) {
+      const seg = div("ctx-seg");
+      seg.style.width = c.pct + "%";
+      seg.style.background = color;
+      seg.title = `${c.name} · ${c.pct}%`;
+      bar.appendChild(seg);
+    }
+    const row = div("ctx-row" + (free ? " free" : ""));
+    const sw = div("ctx-swatch");
+    if (color) sw.style.background = color;
+    row.appendChild(sw);
+    row.appendChild(div("ctx-name", c.name));
+    row.appendChild(div("ctx-tok", c.tokens));
+    row.appendChild(div("ctx-pct", c.pct + "%"));
+    rows.appendChild(row);
+  }
+  card.appendChild(bar);
+  card.appendChild(rows);
+  return card;
 }
 
 // Fallback renderer for complete messages (subagent turns). Main-session turns
@@ -763,7 +903,12 @@ function renderHistory(conv, records) {
   for (const rec of records) {
     if (rec.role === "user") {
       const text = userText(rec.content);
-      if (text) append(conv, div("msg user", text));
+      if (!text) continue;
+      const cmd = parseCommandEcho(text);
+      const out = cmd ? null : parseLocalOutput(text);
+      if (cmd) append(conv, div("msg user cmd", cmd));
+      else if (out) { if (out.result) append(conv, slashResultCard(out.result, out.isError)); }
+      else append(conv, div("msg user", text));
     } else if (rec.role === "assistant") {
       renderAssistantHistory(conv, rec.content);
     }
@@ -790,10 +935,14 @@ function handleMessage(key, raw) {
           updateAnchor(conv.anchorId, { lastSessionId: m.session_id });
         }
         if (conv === current) renderHeader(conv);
-        append(conv, div("sys-line",
-          `session ${m.session_id?.slice(0, 8)} · ${m.model} · ${m.cwd} · ${m.permissionMode}`));
+        const line = div("session-line");
+        line.appendChild(div("spill sid", `session ${m.session_id?.slice(0, 8) ?? "?"}`));
+        if (m.model) line.appendChild(div("spill", m.model));
+        if (m.permissionMode) line.appendChild(div("spill", m.permissionMode));
+        if (m.cwd) line.appendChild(div("scwd", shortCwd(m.cwd)));
+        append(conv, line);
       } else if (m.subtype === "compact_boundary") {
-        append(conv, div("sys-line", "— history compacted —"));
+        append(conv, div("compact-divider", "context compacted"));
         // The window just shrank; the next assistant turn reports the new fill.
         conv.contextPct = null;
         if (conv === current) setSessionUsage(null);
@@ -815,13 +964,23 @@ function handleMessage(key, raw) {
       trackContextUsage(conv, m.message?.usage);
       handleAssistant(conv, m);
       break;
-    case "user":
+    case "user": {
       for (const block of m.message?.content ?? []) {
         if (block?.type === "tool_result") {
           attachToolResult(conv, block.tool_use_id, block.content, block.is_error === true);
         }
       }
+      // Slash-command output comes back as a user message wrapping the text in
+      // <local-command-stdout>/<local-command-stderr>. Render it as a card.
+      // (Command echoes and plain text echoes are skipped — the composer
+      // already rendered the user's bubble on send.)
+      if (m.parent_tool_use_id == null) {
+        const txt = userText(m.message?.content);
+        const out = txt && parseLocalOutput(txt);
+        if (out?.result) append(conv, slashResultCard(out.result, out.isError));
+      }
       break;
+    }
     case "result": {
       // Same finalize as message_stop — a turn that ends without one (error,
       // interrupt) would otherwise keep the streaming holdback forever.
@@ -849,6 +1008,7 @@ function handleMessage(key, raw) {
         badge(conv, "done");
         notify(conv, `${anchorName(conv.anchorId)} finished`, `${m.num_turns} turns · ${secs}s`);
       }
+      flushQueue(conv);
       break;
     }
   }
@@ -902,6 +1062,7 @@ async function resumeSession(conv, id, cwd, fork = false) {
   conv.logEl.textContent = "";
   conv.liveMsg = null;
   conv.liveBlocks = {};
+  conv.queue = []; // rows just left the DOM with the log
   conv.lastResume = fork ? null : { id, cwd };
   conv.contextPct = null;
   if (conv === current) setSessionUsage(null);
@@ -1313,6 +1474,8 @@ const pop = document.getElementById("composer-pop");
 let popItems = [];
 let popSel = 0;
 
+// Local commands act on the panel; `send: true` entries pass through to the
+// CLI, which executes them and reflects the output as <local-command-stdout>.
 const SLASH = [
   { cmd: "/new", desc: "Start a new session" },
   { cmd: "/clear", desc: "Clear the conversation" },
@@ -1320,6 +1483,10 @@ const SLASH = [
   { cmd: "/plan", desc: "Plan mode (read-only)" },
   { cmd: "/accept", desc: "Accept-edits mode" },
   { cmd: "/bypass", desc: "Bypass permissions" },
+  { cmd: "/compact", desc: "Compact conversation history", send: true },
+  { cmd: "/context", desc: "Show context-window breakdown", send: true },
+  { cmd: "/cost", desc: "Show session cost", send: true },
+  { cmd: "/status", desc: "Show session status", send: true },
 ];
 
 function closePop() {
@@ -1362,7 +1529,12 @@ async function updatePop() {
       desc: s.desc,
       apply: () => {
         closePop();
-        runSlash(s.cmd);
+        if (s.send) {
+          input.value = s.cmd;
+          send();
+        } else {
+          runSlash(s.cmd);
+        }
       },
     }));
     renderPop();
@@ -1447,6 +1619,7 @@ async function resetSession() {
   conv.liveBlocks = {};
   conv.permCards.clear();
   conv.toolRuns.clear();
+  conv.queue = [];
   conv.resumeAttempted = true; // don't auto-resume the old session again
   conv.logEl.textContent = "";
   conv.contextPct = null;
@@ -1539,39 +1712,104 @@ function handlePaste(e) {
   if (grabbed) e.preventDefault();
 }
 
+// Build the stream-json content blocks for a message with pasted images
+// (null for plain text — claude_send takes the bare string then).
+function buildContent(text, images) {
+  if (!images.length) return null;
+  return [
+    ...images.map((im) => ({
+      type: "image",
+      source: { type: "base64", media_type: im.mediaType, data: im.data },
+    })),
+    ...(text ? [{ type: "text", text }] : []),
+  ];
+}
+
+// The user bubble for a sent (or queued) message.
+function userBubble(text, images) {
+  // A typed slash command reads as a command pill, not a prose bubble.
+  const bubble = div("msg user" + (text.startsWith("/") ? " cmd" : ""));
+  for (const im of images) {
+    const thumb = document.createElement("img");
+    thumb.className = "sent-image";
+    thumb.src = im.url;
+    bubble.appendChild(thumb);
+  }
+  if (text) bubble.appendChild(document.createTextNode(text));
+  return bubble;
+}
+
+// --- Message queue: typing while a turn is in flight ---
+// A message sent while busy lands in the log immediately as a dashed "queued"
+// row (with a cancel ×) and is dispatched when the current turn's result
+// arrives. Rows dispatch in order, one per completed turn.
+
+function enqueueMessage(conv, text, images) {
+  const row = userBubble(text, images);
+  row.classList.add("queued");
+  const tag = div("queue-tag");
+  tag.appendChild(document.createTextNode("queued"));
+  const item = { text, images, row, tag };
+  const cancel = mkBtn("×", "queue-cancel", () => {
+    const i = conv.queue.indexOf(item);
+    if (i >= 0) conv.queue.splice(i, 1);
+    row.remove();
+  });
+  cancel.title = "Cancel queued message";
+  tag.appendChild(cancel);
+  row.appendChild(tag);
+  conv.queue.push(item);
+  append(conv, row);
+}
+
+async function flushQueue(conv) {
+  if (conv.busy || !conv.started || !conv.queue.length) return;
+  const item = conv.queue.shift();
+  item.row.classList.remove("queued");
+  item.tag.remove();
+  setBusy(conv, true);
+  try {
+    await invoke("claude_send", {
+      anchorId: conv.key,
+      text: item.text,
+      content: buildContent(item.text, item.images),
+    });
+  } catch (err) {
+    append(conv, div("err-line", String(err)));
+    setBusy(conv, false);
+  }
+}
+
+// A session that died (or was reset) can't receive its queued messages; mark
+// the rows unsent rather than dropping them silently.
+function abandonQueue(conv, reason) {
+  for (const it of conv.queue) {
+    it.tag.textContent = reason;
+    it.tag.classList.add("unsent");
+  }
+  conv.queue = [];
+}
+
 async function send() {
   const text = input.value.trim();
   const images = pendingImages;
   const conv = current;
-  if ((!text && !images.length) || !conv || conv.busy) return;
+  if ((!text && !images.length) || !conv) return;
   input.value = "";
   pendingImages = [];
   renderAttachments();
   sizeInput();
   closePop();
+  if (conv.busy) {
+    enqueueMessage(conv, text, images);
+    return;
+  }
   try {
     await ensureSession(conv);
     clearWelcome(conv);
-    const bubble = div("msg user");
-    for (const im of images) {
-      const thumb = document.createElement("img");
-      thumb.className = "sent-image";
-      thumb.src = im.url;
-      bubble.appendChild(thumb);
-    }
-    if (text) bubble.appendChild(document.createTextNode(text));
-    append(conv, bubble);
+    append(conv, userBubble(text, images));
     setBusy(conv, true);
-    const content = images.length
-      ? [
-          ...images.map((im) => ({
-            type: "image",
-            source: { type: "base64", media_type: im.mediaType, data: im.data },
-          })),
-          ...(text ? [{ type: "text", text }] : []),
-        ]
-      : null;
-    await invoke("claude_send", { anchorId: conv.key, text, content });
+    await invoke("claude_send", { anchorId: conv.key, text, content: buildContent(text, images) });
   } catch (err) {
     append(conv, div("err-line", String(err)));
     setStatus(conv, "error", "err");
@@ -1729,6 +1967,7 @@ export function initClaudePanel() {
     if (conv.gen != null && e.payload.gen !== conv.gen) return;
     conv.started = false;
     setBusy(conv, false);
+    abandonQueue(conv, "not sent — session exited");
     setStatus(conv, "exited", "err");
     if (isBackground(conv)) {
       badge(conv, "error");

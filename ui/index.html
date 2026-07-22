@@ -369,9 +369,17 @@
       .tool-run.done .dot { background: var(--green); }
       .tool-run.error .dot { background: var(--red); }
       .tool-run .tname { font-weight: 600; }
-      .tool-run .tsummary { color: var(--subtext);
+      .tool-run .tsummary { color: var(--subtext); flex: 1; min-width: 0;
         font-family: "Maple Mono NF", "SF Mono", Menlo, monospace; font-size: 11px;
         overflow: hidden; text-overflow: ellipsis; }
+      /* Chevron appears once there's a result to expand; rotates when open. */
+      .tool-run .tcaret { flex: none; font-size: 9px; color: var(--subtext);
+        align-self: center; visibility: hidden;
+        transition: transform 0.15s ease; }
+      .tool-run.done .tcaret, .tool-run.error .tcaret { visibility: visible; }
+      .tool-run.expanded .tcaret { transform: rotate(90deg); }
+      .tool-run.running .dot { animation: toolPulse 1.2s ease-in-out infinite; }
+      @keyframes toolPulse { 50% { opacity: 0.3; } }
       .tool-run .tresult { display: none; margin: 4px 0 0 14px; padding: 6px 9px;
         border-left: 2px solid var(--border); color: var(--subtext);
         font-family: "Maple Mono NF", "SF Mono", Menlo, monospace; font-size: 11px;
@@ -383,6 +391,82 @@
       .result-line { font-size: 11px; color: var(--subtext);
         padding-top: 4px; margin-bottom: 14px; }
       .sys-line { font-size: 11px; color: var(--subtext); margin-bottom: 10px; }
+
+      /* Rich chat cards adapted from the Claude Code VS Code webview,
+         recolored to the panel palette. */
+      /* Typed slash command → command pill, not a prose bubble */
+      .msg.user.cmd { display: inline-block;
+        font-family: "Maple Mono NF", "SF Mono", Menlo, monospace; font-size: 12px;
+        color: var(--accent); background: var(--bg); padding: 4px 10px; }
+      /* Slash-command output (<local-command-stdout>/<local-command-stderr>) */
+      .slash-result { font-family: "Maple Mono NF", "SF Mono", Menlo, monospace;
+        font-size: 11px; color: var(--text-alt); background: var(--bg-alt-2);
+        border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+        margin: 0 0 12px; white-space: pre-wrap; word-break: break-word;
+        max-height: 260px; overflow-y: auto; }
+      .slash-result.error {
+        border-color: color-mix(in srgb, var(--red) 45%, var(--border));
+        color: var(--red); }
+      /* /context breakdown: stacked fill bar + swatch table (VSIX-style) */
+      .ctx-card { background: var(--bg-alt-2); border: 1px solid var(--border);
+        border-radius: 8px; padding: 10px 12px; margin: 0 0 12px;
+        font-family: "Maple Mono NF", "SF Mono", Menlo, monospace;
+        font-size: 11px; }
+      .ctx-head { display: flex; justify-content: space-between; gap: 8px;
+        flex-wrap: wrap; margin-bottom: 8px; color: var(--text-alt); }
+      .ctx-head .ctx-model { font-weight: 600; color: var(--text); }
+      .ctx-bar { display: flex; height: 8px; border-radius: 4px;
+        overflow: hidden; background: var(--bg); margin-bottom: 10px; }
+      .ctx-seg { height: 100%; min-width: 2px; }
+      .ctx-rows { display: flex; flex-direction: column; gap: 4px; }
+      .ctx-row { display: grid; grid-template-columns: 10px 1fr auto 52px;
+        gap: 8px; align-items: center; color: var(--text-alt); }
+      .ctx-row.free { color: var(--subtext); }
+      .ctx-swatch { width: 10px; height: 10px; border-radius: 3px;
+        border: 1px solid var(--border); box-sizing: border-box; }
+      .ctx-tok, .ctx-pct { text-align: right; color: var(--subtext); }
+      /* Message typed while a turn is in flight → dashed "queued" row */
+      .msg.user.queued { border-style: dashed; opacity: 0.75; }
+      .queue-tag { display: flex; align-items: center; gap: 6px; margin-top: 4px;
+        font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em;
+        color: var(--yellow); }
+      .queue-tag.unsent { color: var(--red); }
+      .queue-cancel { background: none; border: 0; padding: 0 2px;
+        color: var(--subtext); cursor: pointer; font-size: 12px; line-height: 1; }
+      .queue-cancel:hover { color: var(--red); }
+      /* TodoWrite checklist */
+      .todo-list { display: flex; flex-direction: column; gap: 5px; padding: 2px 0;
+        font-family: "Avenir Next", -apple-system, BlinkMacSystemFont, sans-serif;
+        white-space: normal; }
+      .todo-item { display: flex; align-items: flex-start; gap: 8px;
+        font-size: 12px; color: var(--text-alt); }
+      .todo-item .todo-mark { flex: none; width: 13px; height: 13px;
+        border-radius: 4px; border: 1.5px solid var(--subtext);
+        box-sizing: border-box; margin-top: 1.5px; display: flex;
+        align-items: center; justify-content: center; color: var(--bg); }
+      .todo-item .todo-mark svg { display: block; width: 9px; height: 9px; }
+      .todo-item.completed .todo-mark { background: var(--green);
+        border-color: var(--green); }
+      .todo-item.completed .todo-text { color: var(--subtext);
+        text-decoration: line-through; }
+      .todo-item.in_progress { color: var(--text); }
+      .todo-item.in_progress .todo-mark { border-color: var(--accent); }
+      .todo-item.in_progress .todo-mark::after { content: ""; width: 5px;
+        height: 5px; border-radius: 2px; background: var(--accent); }
+      /* Session-init chip row */
+      .session-line { display: flex; align-items: center; gap: 6px;
+        flex-wrap: wrap; margin-bottom: 10px; }
+      .session-line .spill { background: var(--surface); border-radius: 4px;
+        padding: 1px 7px; font-size: 10px; color: var(--text-alt);
+        font-family: "Maple Mono NF", "SF Mono", Menlo, monospace; }
+      .session-line .scwd { font-size: 10px; color: var(--subtext); min-width: 0;
+        overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      /* Compaction boundary → centered labeled divider */
+      .compact-divider { display: flex; align-items: center; gap: 8px;
+        color: var(--subtext); font-size: 10px; text-transform: uppercase;
+        letter-spacing: 0.5px; margin: 12px 0; }
+      .compact-divider::before, .compact-divider::after { content: "";
+        flex: 1; border-top: 1px solid var(--border); }
       .err-line { font-size: 12px; color: var(--red); margin-bottom: 10px;
         white-space: pre-wrap; }
 
