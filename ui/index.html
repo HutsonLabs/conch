@@ -398,14 +398,20 @@
         border-radius: 10px; padding: 8px 10px 6px; margin-top: -12px; }
       #chat-input-box:focus-within { border-color: var(--accent); }
       /* Non-default permission modes tint the composer border so the mode
-         is visible at a glance (same scheme as the Claude Code VS Code
-         extension: plan = blue, accept edits = foreground, bypass = red). */
+         is visible at a glance (plan = blue, accept edits = foreground,
+         auto = green, don't ask = yellow, bypass = red). */
       #chat-input-box[data-perm="acceptEdits"] {
         border-color: color-mix(in srgb, var(--text) 45%, var(--border)); }
       #chat-input-box[data-perm="acceptEdits"]:focus-within { border-color: var(--text); }
       #chat-input-box[data-perm="plan"] {
         border-color: color-mix(in srgb, var(--blue) 55%, var(--border)); }
       #chat-input-box[data-perm="plan"]:focus-within { border-color: var(--blue); }
+      #chat-input-box[data-perm="auto"] {
+        border-color: color-mix(in srgb, var(--green) 55%, var(--border)); }
+      #chat-input-box[data-perm="auto"]:focus-within { border-color: var(--green); }
+      #chat-input-box[data-perm="dontAsk"] {
+        border-color: color-mix(in srgb, var(--yellow) 55%, var(--border)); }
+      #chat-input-box[data-perm="dontAsk"]:focus-within { border-color: var(--yellow); }
       #chat-input-box[data-perm="bypassPermissions"] {
         border-color: color-mix(in srgb, var(--red) 55%, var(--border)); }
       #chat-input-box[data-perm="bypassPermissions"]:focus-within { border-color: var(--red); }
@@ -418,19 +424,45 @@
         margin-top: 6px; }
       #chat-input-footer select { background: transparent; color: var(--subtext);
         border: 0; font-size: 11px; padding: 0; }
-      /* Icon button opens the permission-mode menu; tinted to match the
-         composer border so the active mode reads at a glance. */
+      /* Icon button opens the permission-mode menu; the icon swaps per mode
+         and is tinted to match the composer border so the active mode reads
+         at a glance. */
       #perm-btn { border: 0; background: transparent; color: var(--subtext);
         padding: 2px; cursor: pointer; display: inline-flex; align-items: center;
         border-radius: 5px; }
       #perm-btn:hover { color: var(--text); }
-      #perm-btn svg { width: 16px; height: 16px; }
+      #perm-btn svg { display: none; width: 16px; height: 16px; }
+      #chat-input-box[data-perm="default"] #perm-btn .p-default { display: block; }
+      #chat-input-box[data-perm="acceptEdits"] #perm-btn .p-acceptEdits { display: block; }
+      #chat-input-box[data-perm="plan"] #perm-btn .p-plan { display: block; }
+      #chat-input-box[data-perm="auto"] #perm-btn .p-auto { display: block; }
+      #chat-input-box[data-perm="dontAsk"] #perm-btn .p-dontAsk { display: block; }
+      #chat-input-box[data-perm="bypassPermissions"] #perm-btn .p-bypass { display: block; }
       #chat-input-box[data-perm="acceptEdits"] #perm-btn { color: var(--text); }
       #chat-input-box[data-perm="plan"] #perm-btn { color: var(--blue); }
+      #chat-input-box[data-perm="auto"] #perm-btn { color: var(--green); }
+      #chat-input-box[data-perm="dontAsk"] #perm-btn { color: var(--yellow); }
       #chat-input-box[data-perm="bypassPermissions"] #perm-btn { color: var(--red); }
-      #chat-bg { font: 13px "Avenir Next", -apple-system, BlinkMacSystemFont, sans-serif; margin-left: auto; border: 1px solid var(--surface-2, var(--surface));
-        background: transparent; color: var(--subtext); font-weight: 600;
-        border-radius: 7px; padding: 3px 10px; cursor: pointer; font-size: 12px; }
+      /* Effort icon button: antenna bars mirror the selected level. */
+      #effort-btn { border: 0; background: transparent; color: var(--subtext);
+        padding: 2px; cursor: pointer; display: inline-flex; align-items: center;
+        border-radius: 5px; }
+      #effort-btn:hover { color: var(--text); }
+      #effort-btn svg { display: none; width: 16px; height: 16px; }
+      #effort-btn[data-effort="low"] .e-1 { display: block; }
+      #effort-btn[data-effort="medium"] .e-2 { display: block; }
+      #effort-btn[data-effort="high"] .e-3 { display: block; }
+      #effort-btn[data-effort="xhigh"] .e-4 { display: block; }
+      #effort-btn[data-effort="max"] .e-5 { display: block; }
+      #chat-input-box[data-perm="acceptEdits"] #effort-btn { color: var(--text); }
+      #chat-input-box[data-perm="plan"] #effort-btn { color: var(--blue); }
+      #chat-input-box[data-perm="auto"] #effort-btn { color: var(--green); }
+      #chat-input-box[data-perm="dontAsk"] #effort-btn { color: var(--yellow); }
+      #chat-input-box[data-perm="bypassPermissions"] #effort-btn { color: var(--red); }
+      #chat-bg { margin-left: auto; border: 1px solid var(--surface-2, var(--surface));
+        background: transparent; color: var(--subtext); border-radius: 7px;
+        padding: 3px 6px; cursor: pointer; display: inline-flex; align-items: center; }
+      #chat-bg svg { width: 15px; height: 15px; }
       #chat-bg:hover { color: var(--text); border-color: var(--accent); }
       #chat-bg:disabled { opacity: 0.4; cursor: default; }
       #chat-send { font: 13px "Avenir Next", -apple-system, BlinkMacSystemFont, sans-serif; border: 0; background: var(--accent);
@@ -442,7 +474,7 @@
          so bg/Send never get pushed out of view. Sized against
          #chat-input-row (container-type: inline-size). */
       @container (max-width: 480px) {
-        #effort-pick { display: none; }
+        #effort-btn { display: none; }
       }
       @container (max-width: 370px) {
         #perm-btn { display: none; }
@@ -746,32 +778,117 @@
             <div id="chat-input-footer">
               <button id="perm-btn" title="Permission mode (applies to next session)"
                 aria-label="Permission mode">
-                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
-                  stroke="currentColor" stroke-width="2" stroke-linecap="round"
-                  stroke-linejoin="round" aria-hidden="true">
-                  <path d="M12 21a12 12 0 0 1 -8.5 -15a12 12 0 0 0 8.5 -3a12 12 0 0 0 8.5 3c.568 1.933 .635 3.957 .223 5.89" />
-                  <path d="M17.001 19a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" />
-                  <path d="M19.001 15.5v1.5" />
-                  <path d="M19.001 21v1.5" />
-                  <path d="M22.032 17.25l-1.299 .75" />
-                  <path d="M17.27 20l-1.3 .75" />
-                  <path d="M15.97 17.25l1.3 .75" />
-                  <path d="M20.733 20l1.3 .75" />
+                <svg class="p-default" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
+                  <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5">
+                    <path d="M12 20.5c7.133 0 10-4.03 10-9s-1.867-9-10-9c-7.867 0-10 4.03-10 9c0 2.071.37 3.98 1.372 5.5c1.26 2 .62 3.833-.372 4.5c1.615 0 2.702-.514 3.392-1.023c.49-.362 1.115-.54 1.706-.396c1.109.272 2.401.419 3.902.419" />
+                    <path d="M10 9a2 2 0 1 1 3.363 1.463C12.757 11.028 12 11.672 12 12.5m.125 3.25H12m.25 0a.25.25 0 1 1-.5 0a.25.25 0 0 1 .5 0" />
+                  </g>
+                </svg>
+                <svg class="p-acceptEdits" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
+                  <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.5">
+                    <path d="M15 2.458A10 10 0 0 0 12 2C6.477 2 2 6.477 2 12s4.477 10 10 10s10-4.477 10-10a10 10 0 0 0-.458-3" />
+                    <path stroke-linejoin="round" d="M8.5 9.5L12 13l9-10" />
+                  </g>
+                </svg>
+                <svg class="p-plan" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
+                  <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5">
+                    <path d="M10.55 3c-3.852.007-5.87.102-7.159 1.39C2 5.783 2 8.022 2 12.5s0 6.717 1.391 8.109C4.783 22 7.021 22 11.501 22c4.478 0 6.717 0 8.108-1.391c1.29-1.29 1.384-3.307 1.391-7.16" />
+                    <path d="M11.056 13C10.332 3.866 16.802 1.276 21.98 2.164c.209 3.027-1.273 4.16-4.093 4.684c.545.57 1.507 1.286 1.403 2.18c-.074.638-.506.95-1.372 1.576c-1.896 1.37-4.093 2.234-6.863 2.396" />
+                    <path d="M9 17c2-5.5 3.96-7.364 6-9" />
+                  </g>
+                </svg>
+                <svg class="p-auto" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
+                  <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.5">
+                    <path stroke-linejoin="round" d="M15.398 4.41A3.601 3.601 0 0 1 21 7.405A3.6 3.6 0 0 1 17.625 11H17m-1.602-6.59a3.602 3.602 0 0 0-6.796 0m6.796 0a3.6 3.6 0 0 1 .089 2.093m-5.769-.9A3.6 3.6 0 0 0 8.602 4.41m0 0A3.601 3.601 0 0 0 3 7.405A3.6 3.6 0 0 0 6.375 11H7" />
+                    <path d="M17 14v-4M7 14v-4m11 4.5c-1.599-.622-3.7-1-6-1s-4.4.378-6 1M17 17a5 5 0 0 1-10 0" />
+                  </g>
+                </svg>
+                <svg class="p-dontAsk" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
+                  <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5">
+                    <circle cx="12" cy="12" r="9" />
+                    <path d="M21 3L3 21" />
+                  </g>
+                </svg>
+                <svg class="p-bypass" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
+                  <g fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="1.5">
+                    <path stroke-linecap="round" d="M10.5 2v2m3-2v2M8 6.5H6m2 3H6m12-3h-2m2 3h-2M13.333 4h-2.666C9.41 4 8.78 4 8.39 4.39C8 4.782 8 5.41 8 6.668v2.666c0 1.257 0 1.886.39 2.277c.391.39 1.02.39 2.277.39h2.666c1.257 0 1.886 0 2.277-.39c.39-.391.39-1.02.39-2.277V6.667c0-1.257 0-1.886-.39-2.276C15.219 4 14.59 4 13.333 4" />
+                    <path d="M3.617 21.924c.184.076.417.076.883.076s.699 0 .883-.076a1 1 0 0 0 .54-.541C6 21.199 6 20.966 6 20.5s0-.699-.076-.883a1 1 0 0 0-.541-.54C5.199 19 4.966 19 4.5 19s-.699 0-.883.076a1 1 0 0 0-.54.541C3 19.801 3 20.034 3 20.5s0 .699.076.883a1 1 0 0 0 .541.54Zm7.5 0c.184.076.417.076.883.076s.699 0 .883-.076a1 1 0 0 0 .54-.541c.077-.184.077-.417.077-.883s0-.699-.076-.883a1 1 0 0 0-.541-.54C12.699 19 12.466 19 12 19s-.699 0-.883.076a1 1 0 0 0-.54.541c-.077.184-.077.417-.077.883s0 .699.076.883a1 1 0 0 0 .541.54Z" />
+                    <path stroke-linecap="round" d="M12 19v-7m-7.5 7c0-1.404 0-2.107.337-2.611a2 2 0 0 1 .552-.552C5.893 15.5 6.596 15.5 8 15.5h8c1.404 0 2.107 0 2.611.337c.218.146.406.334.552.552c.337.504.337 1.207.337 2.611" />
+                    <path d="M18.617 21.924c.184.076.417.076.883.076s.699 0 .883-.076a1 1 0 0 0 .54-.541c.077-.184.077-.417.077-.883s0-.699-.076-.883a1 1 0 0 0-.541-.54C20.199 19 19.966 19 19.5 19s-.699 0-.883.076a1 1 0 0 0-.54.541c-.077.184-.077.417-.077.883s0 .699.076.883a1 1 0 0 0 .541.54Z" />
+                  </g>
                 </svg>
               </button>
               <select id="perm-mode" hidden>
-                <option value="default" selected>ask (default)</option>
+                <option value="default" selected>ask</option>
                 <option value="acceptEdits">accept edits</option>
                 <option value="plan">plan</option>
+                <option value="auto">auto</option>
+                <option value="dontAsk">don't ask</option>
                 <option value="bypassPermissions">bypass permissions</option>
               </select>
-              <select id="effort-pick" title="Reasoning effort (applies to next session)">
-                <option value="" selected>effort: default</option>
+              <button id="effort-btn" title="Reasoning effort (applies to next session)"
+                aria-label="Reasoning effort">
+                <svg class="e-1" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+                  stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                  stroke-linejoin="round" aria-hidden="true">
+                  <path d="M6 18l0 .01" />
+                  <path d="M10 18l0 .01" />
+                  <path d="M14 18l0 .01" />
+                  <path d="M18 18l0 .01" />
+                </svg>
+                <svg class="e-2" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+                  stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                  stroke-linejoin="round" aria-hidden="true">
+                  <path d="M6 18l0 -3" />
+                  <path d="M10 18l0 .01" />
+                  <path d="M14 18l0 .01" />
+                  <path d="M18 18l0 .01" />
+                </svg>
+                <svg class="e-3" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+                  stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                  stroke-linejoin="round" aria-hidden="true">
+                  <path d="M6 18l0 -3" />
+                  <path d="M10 18l0 -6" />
+                  <path d="M14 18l0 .01" />
+                  <path d="M18 18l0 .01" />
+                </svg>
+                <svg class="e-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+                  stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                  stroke-linejoin="round" aria-hidden="true">
+                  <path d="M6 18l0 -3" />
+                  <path d="M10 18l0 -6" />
+                  <path d="M14 18l0 -9" />
+                  <path d="M18 18l0 .01" />
+                </svg>
+                <svg class="e-5" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+                  stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                  stroke-linejoin="round" aria-hidden="true">
+                  <path d="M6 18l0 -3" />
+                  <path d="M10 18l0 -6" />
+                  <path d="M14 18l0 -9" />
+                  <path d="M18 18l0 -12" />
+                </svg>
+              </button>
+              <select id="effort-pick" hidden>
                 <option value="low">low</option>
-                <option value="medium">medium</option>
+                <option value="medium" selected>medium</option>
                 <option value="high">high</option>
+                <option value="xhigh">xhigh</option>
+                <option value="max">max</option>
               </select>
-              <button id="chat-bg" title="Run this prompt as an autonomous background agent in a fresh git worktree">bg</button>
+              <button id="chat-bg" title="Run this prompt as an autonomous background agent in a fresh git worktree"
+                aria-label="Run in background">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+                  stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                  stroke-linejoin="round" aria-hidden="true">
+                  <path d="M7.07 20l-4.84 -4.617a.79 .79 0 0 1 -.065 -1.041l2.835 -3.342" />
+                  <path d="M9 20h-5" />
+                  <path d="M6.398 8.063l-1.302 -.896a.95 .95 0 0 0 -1.318 .245l-.611 .889a.95 .95 0 0 0 .245 1.318l1.302 .896c1.041 .716 .635 3.505 2.735 4.949l4.551 -6.62c-2.067 -1.42 -4.559 -.065 -5.602 -.781" />
+                  <path d="M9 4h10a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-7" />
+                  <path d="M13 20h4" />
+                  <path d="M15 16v4" />
+                </svg>
+              </button>
               <button id="chat-send">Send</button>
             </div>
           </div>

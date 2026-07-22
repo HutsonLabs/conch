@@ -54,6 +54,26 @@ permBtn.addEventListener("click", (ev) => {
   })));
 });
 const effortPick = document.getElementById("effort-pick");
+
+// The effort select is hidden; this icon button (antenna bars) opens its
+// options as a popup menu and mirrors the selected level.
+const effortBtn = document.getElementById("effort-btn");
+function syncEffortIcon() {
+  effortBtn.dataset.effort = effortPick.value;
+  effortBtn.title = `Reasoning effort: ${effortPick.value} (applies to next session)`;
+}
+syncEffortIcon();
+effortBtn.addEventListener("click", (ev) => {
+  ev.stopPropagation();
+  const r = effortBtn.getBoundingClientRect();
+  showMenu(r.left, r.bottom + 4, [...effortPick.options].map((o) => ({
+    label: (o.value === effortPick.value ? "✓ " : "  ") + o.textContent,
+    run: () => {
+      effortPick.value = o.value;
+      syncEffortIcon();
+    },
+  })));
+});
 const newBtn = document.getElementById("chat-new");
 const bgBtn = document.getElementById("chat-bg");
 const modelEl = document.getElementById("chat-model");
@@ -101,9 +121,10 @@ function makeConv(key, anchorId, cwd) {
     projectCwd: cwd ?? null, // for @-file search + welcome/header
     model: null,
     permModeVal: "default",
-    // Picker selections, remembered per conversation. "" = let the CLI decide.
+    // Picker selections, remembered per conversation. "" = let the CLI decide
+    // (effort defaults to medium rather than unset).
     modelVal: "",
-    effortVal: "",
+    effortVal: "medium",
     contextPct: null, // context-window fill, from the last assistant usage report
     liveMsg: null, // container div for the in-flight assistant turn
     liveBlocks: {}, // content_block index -> {el, kind, text}
@@ -1653,7 +1674,8 @@ function switchTo(anchor) {
   permMode.value = conv.permModeVal ?? "default";
   syncPermTint();
   modelVal = conv.modelVal ?? "";
-  effortPick.value = conv.effortVal ?? "";
+  effortPick.value = conv.effortVal ?? "medium";
+  syncEffortIcon();
   setSessionUsage(conv.contextPct);
   renderHeader(conv);
   applyStatusBar();
