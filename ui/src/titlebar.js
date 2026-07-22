@@ -143,14 +143,23 @@ export function notifyBell(anchorId, title, body) {
   paintBell();
 }
 
+// Sessions currently blocked on user input (from the agent strip's broadcast).
+// This — not the raw notification count — is what earns a visible number: it's
+// the "you need to act" signal. Mirrored onto the dock badge.
+let blockedCount = 0;
+
 function paintBell() {
   const btn = bellBtn();
   if (!btn) return;
-  btn.classList.toggle("ringing", notifs.length > 0);
-  btn.innerHTML = notifs.length ? BELL_RINGING_SVG : BELL_SVG;
-  btn.title = notifs.length
-    ? `${notifs.length} notification${notifs.length === 1 ? "" : "s"}`
-    : "No notifications";
+  const loud = notifs.length > 0 || blockedCount > 0;
+  btn.classList.toggle("ringing", loud);
+  btn.innerHTML = loud ? BELL_RINGING_SVG : BELL_SVG;
+  if (blockedCount > 0) btn.appendChild(div("bell-count", String(blockedCount)));
+  btn.title = blockedCount
+    ? `${blockedCount} session${blockedCount === 1 ? "" : "s"} need${blockedCount === 1 ? "s" : ""} your input`
+    : notifs.length
+      ? `${notifs.length} notification${notifs.length === 1 ? "" : "s"}`
+      : "No notifications";
 }
 
 function ago(time) {
@@ -252,6 +261,14 @@ export function initTitlebar() {
       paintBell();
     }
     refresh();
+  });
+  // Blocked-session count from anchors.js: number the bell and the dock icon.
+  window.addEventListener("agents-blocked", (e) => {
+    const n = Number(e.detail) || 0;
+    if (n === blockedCount) return;
+    blockedCount = n;
+    paintBell();
+    invoke("set_dock_badge", { count: n }).catch(() => {});
   });
   paintBell();
   refresh();

@@ -3852,7 +3852,7 @@ dependencies = [
 
 [[package]]
 name = "term-hut"
-version = "26.7.8"
+version = "26.7.9"
 dependencies = [
  "futures-util",
  "notify",

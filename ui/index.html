@@ -64,12 +64,41 @@
       .tcaret { flex: none; font-size: 8px; color: var(--subtext); }
       #titlebar-spacer { flex: 1; }
 
+      /* Agent strip — always-visible pill per anchor with a live/alerting
+         conversation, so background sessions are legible without opening any
+         menu. Click jumps to that anchor's chat. Rendered by anchors.js. */
+      #agent-strip { -webkit-app-region: no-drag; display: flex; align-items: center;
+        gap: 4px; max-width: 40vw; overflow: hidden; }
+      .agent-pill { display: flex; align-items: center; gap: 5px; border: 0;
+        background: var(--surface); color: var(--text-alt); font: 11px inherit;
+        border-radius: 999px; padding: 2px 9px 2px 7px; cursor: pointer;
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .agent-pill:hover { color: var(--text); }
+      .agent-pill .abadge { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+      .agent-pill .abadge-working { background: var(--yellow); }
+      .agent-pill .abadge-needs-input { background: var(--accent);
+        animation: pill-pulse 1.2s ease-in-out infinite; }
+      .agent-pill .abadge-done { background: var(--green); }
+      .agent-pill .abadge-error { background: var(--red); }
+      /* Blocked-on-you is the loud state: the whole pill tints and pulses. */
+      .agent-pill.needs-input { background: hsla(267, 84%, 81%, 0.18);
+        color: var(--text); }
+      @keyframes pill-pulse {
+        0%, 100% { box-shadow: 0 0 0 0 hsla(267, 84%, 81%, 0.55); }
+        70% { box-shadow: 0 0 0 5px hsla(267, 84%, 81%, 0); }
+      }
+
       /* Notification bell — muted when quiet, app text color when ringing */
       #bell-btn { -webkit-app-region: no-drag; border: 0; background: transparent;
         color: var(--subtext); padding: 3px; cursor: pointer; display: flex;
-        align-items: center; }
+        align-items: center; position: relative; }
       #bell-btn.ringing { color: var(--text); }
       #bell-btn svg { width: 15px; height: 15px; display: block; }
+      /* Count of sessions blocked on user input */
+      .bell-count { position: absolute; top: -3px; right: -4px;
+        background: var(--accent); color: var(--bg); font-size: 9px;
+        font-weight: 600; line-height: 1; min-width: 13px; padding: 2px 3px;
+        border-radius: 999px; text-align: center; pointer-events: none; }
 
       /* Titlebar dropdowns (workspace path / branch / bell), positioned under
          their buttons by titlebar.js */
@@ -204,6 +233,13 @@
         padding: 4px 8px; font-size: 12px; font-family: inherit; cursor: pointer; }
       .tree-menu button:hover { background: var(--bg-alt); color: var(--text); }
       .tree-menu button.danger:hover { color: var(--red); }
+      .tree-menu button.selected { background: var(--bg-alt); color: var(--text); }
+      .tree-menu button.has-check { display: flex; align-items: center;
+        justify-content: space-between; gap: 14px; }
+      .tree-menu .menu-check { opacity: 0; color: var(--text-alt); }
+      .tree-menu button.has-check:hover .menu-check:not(.on) { opacity: 0.45; }
+      .tree-menu button.has-check .menu-check:hover { opacity: 1; color: var(--text); }
+      .tree-menu .menu-check.on { opacity: 1; color: var(--accent); }
       .tree-menu hr { border: 0; border-top: 1px solid var(--border); margin: 4px 2px; }
       .tree-edit { flex: 1; min-width: 0; background: var(--bg); color: var(--text);
         border: 1px solid var(--accent); border-radius: 4px; padding: 0 4px;
@@ -269,6 +305,7 @@
       .editor-btn svg { width: 15px; height: 15px; display: block; }
       .editor-btn:hover { background: var(--surface); }
       #editor-wrap.on { color: var(--text); }
+      #editor-follow.on { color: var(--accent); }
       #editor-host { flex: 1; min-height: 0; overflow: hidden; }
       #editor-host .cm-editor { height: 100%; }
       #editor-host .cm-scroller { font-family: "Maple Mono NF", "SF Mono", Menlo, monospace;
@@ -564,7 +601,7 @@
       /* Narrow panel: drop the selector menus (least essential controls)
          so bg/Send never get pushed out of view. Sized against
          #chat-input-row (container-type: inline-size). */
-      @container (max-width: 480px) {
+      @container (max-width: 400px) {
         #effort-btn { display: none; }
       }
       @container (max-width: 370px) {
@@ -775,6 +812,7 @@
           </svg>
         </button>
       </div>
+      <div id="agent-strip"></div>
       <button id="bell-btn" title="Notifications" aria-label="Notifications"></button>
     </div>
     <!-- Titlebar dropdowns; #path-menu is filled by anchors.js, the others by
@@ -804,6 +842,16 @@
               <path d="M4 6l16 0" />
               <path d="M4 18l5 0" />
               <path d="M4 12h13a3 3 0 0 1 0 6h-4l2 -2m0 4l-2 -2" />
+            </svg>
+          </button>
+          <button id="editor-follow" class="editor-btn" title="Follow Claude's edits">
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+              <path d="M12 12m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" />
+              <path d="M12 3v2" />
+              <path d="M12 19v2" />
+              <path d="M3 12h2" />
+              <path d="M19 12h2" />
             </svg>
           </button>
           <button id="editor-chat" class="editor-btn" title="Mention file in chat">

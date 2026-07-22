@@ -109,6 +109,13 @@ fn pty_spawn(
     Ok(my_gen)
 }
 
+/// Mirror the number of sessions blocked on user input onto the dock icon
+/// (macOS badge). 0 clears it.
+#[tauri::command]
+fn set_dock_badge(window: tauri::Window, count: i64) {
+    let _ = window.set_badge_count(if count > 0 { Some(count) } else { None });
+}
+
 /// Current shell cwd (via lsof on the shell pid) and git branch, for the
 /// titlebar status. Returns (cwd, branch); branch is None outside a repo.
 #[tauri::command]
@@ -513,6 +520,7 @@ fn main() {
             pty_write,
             pty_resize,
             session_info,
+            set_dock_badge,
             fs_list,
             fs_read_text,
             fs_write_text,

@@ -9,6 +9,7 @@
 // accumulate off-screen. Sessions without an anchor use the "__global__" key.
 import { invoke, listen } from "./tauri.js";
 import { renderDiff, isEditTool } from "./diff.js";
+import { claudeEdited } from "./editor.js";
 import { setSessionUsage } from "./usage.js";
 import {
   activePath,
@@ -22,6 +23,7 @@ import {
 } from "./anchors.js";
 import { notifyBell } from "./titlebar.js";
 import { showMenu } from "./menu.js";
+import { getUiState, saveUiState } from "./uistate.js";
 
 const log = document.getElementById("chat-log");
 const input = document.getElementById("chat-input");
@@ -37,16 +39,31 @@ function syncPermTint() {
   inputBox.dataset.perm = permMode.value;
 }
 permMode.addEventListener("change", syncPermTint);
+
+// The user's default permission mode for new conversations, set via the ✓
+// button in the permission menu. Note "default" is itself a mode name (ask).
+function permDefault() {
+  const v = getUiState().permDefault;
+  return [...permMode.options].some((o) => o.value === v) ? v : "default";
+}
+permMode.value = permDefault();
 syncPermTint();
 
 // The permission select is hidden; this icon button opens its options as a
-// popup menu (same pattern as the model chip).
+// popup menu (same pattern as the model chip). The selected mode is the
+// highlighted row; the ✓ on the right marks (and sets) the default.
 const permBtn = document.getElementById("perm-btn");
 permBtn.addEventListener("click", (ev) => {
   ev.stopPropagation();
   const r = permBtn.getBoundingClientRect();
   showMenu(r.left, r.bottom + 4, [...permMode.options].map((o) => ({
-    label: (o.value === permMode.value ? "✓ " : "  ") + o.textContent,
+    label: o.textContent,
+    selected: o.value === permMode.value,
+    check: {
+      on: o.value === permDefault(),
+      title: "Set as default for new conversations",
+      run: () => saveUiState({ permDefault: o.value }),
+    },
     run: () => {
       permMode.value = o.value;
       syncPermTint();
@@ -59,6 +76,9 @@ const effortPick = document.getElementById("effort-pick");
 // options as a popup menu and mirrors the selected level.
 const effortBtn = document.getElementById("effort-btn");
 function syncEffortIcon() {
+  // An unknown/empty value would match no option (and no icon rule), leaving
+  // the button invisible — snap back to the default level instead.
+  if (!effortPick.value) effortPick.value = "medium";
   effortBtn.dataset.effort = effortPick.value;
   effortBtn.title = `Reasoning effort: ${effortPick.value} (applies to next session)`;
 }
@@ -155,7 +175,7 @@ function makeConv(key, anchorId, cwd) {
     sessionId: null,
     projectCwd: cwd ?? null, // for @-file search + welcome/header
     model: null,
-    permModeVal: "default",
+    permModeVal: permDefault(),
     // Picker selections, remembered per conversation. "" = let the CLI decide
     // (effort defaults to medium rather than unset).
     modelVal: "",
@@ -167,6 +187,9 @@ function makeConv(key, anchorId, cwd) {
     permCards: new Map(), // request_id -> card element
     lastResume: null, // last resume attempt (for fork-on-conflict retry)
     queue: [], // messages typed while busy: {text, images, row, tag}
+    history: [], // prompts sent (plus replayed transcript prompts), oldest first
+    histIdx: -1, // -1 = not browsing history; otherwise index into history
+    draft: "", // composer text stashed when history browsing starts
     reqCounter: 0,
     busyStart: 0,
     currentAction: "",
@@ -274,11 +297,29 @@ function makeToolRun(conv, toolUseId, name) {
   return { run, summary, result };
 }
 
+// First non-empty line of the text an edit tool wrote — enough for the editor
+// to locate the changed region after it reloads the file.
+function editHint(name, inp) {
+  const s =
+    name === "Write" ? inp.content
+    : name === "NotebookEdit" ? inp.new_source
+    : name === "MultiEdit" ? inp.edits?.[0]?.new_string
+    : inp.new_string;
+  const line = String(s ?? "").split("\n").find((l) => l.trim());
+  return line ? line.slice(0, 200) : "";
+}
+
 function attachToolResult(conv, toolUseId, content, isError) {
   const run = conv.toolRuns.get(toolUseId);
   if (!run) return;
   run.classList.remove("running");
   run.classList.add(isError ? "error" : "done");
+  // The edit is on disk now — refresh/follow it in the editor pane. Only the
+  // watched conversation may switch the open file; others just refresh.
+  if (!isError && run.dataset.path) {
+    claudeEdited(run.dataset.path, run.dataset.hint || null, conv === current)
+      .catch(() => {});
+  }
   // Keep rich renderings (diffs, todo checklists) on success; only overwrite
   // them with the raw result text on error.
   if ((run.dataset.diff || run.dataset.rich) && !isError) return;
@@ -717,6 +758,12 @@ function handleStreamEvent(conv, ev) {
           b.run.dataset.diff = "1";
           b.diffed = true;
         }
+        // Remember what's being edited so the editor can follow once the
+        // tool result confirms the change landed on disk.
+        if (b.diffed && parsed.file_path) {
+          b.run.dataset.path = parsed.file_path;
+          b.run.dataset.hint = editHint(b.name, parsed);
+        }
       } catch {
         // JSON still partial; keep placeholder.
       }
@@ -968,7 +1015,10 @@ function renderHistory(conv, records) {
       const out = cmd ? null : parseLocalOutput(text);
       if (cmd) append(conv, div("msg user cmd", cmd));
       else if (out) { if (out.result) append(conv, slashResultCard(out.result, out.isError)); }
-      else append(conv, div("msg user", text));
+      else {
+        append(conv, div("msg user", text));
+        pushHistory(conv, text); // resumed prompts are reachable via ↑ too
+      }
     } else if (rec.role === "assistant") {
       renderAssistantHistory(conv, rec.content);
     }
@@ -1889,11 +1939,66 @@ function abandonQueue(conv, reason) {
   conv.queue = [];
 }
 
+// --- Composer prompt history (↑/↓) ---
+// Per-conversation: ↑ on the first line recalls the previous prompt, further ↑
+// walks back, ↓ walks forward and finally restores the in-progress draft.
+
+function pushHistory(conv, text) {
+  if (!text) return;
+  if (conv.history[conv.history.length - 1] !== text) conv.history.push(text);
+  conv.histIdx = -1;
+  conv.draft = "";
+}
+
+function setComposer(text) {
+  input.value = text;
+  input.setSelectionRange(text.length, text.length);
+  sizeInput();
+  closePop(); // recalled "/foo" must not pop the command list mid-browse
+}
+
+// Returns true when the keydown was consumed as history navigation.
+function historyNav(e) {
+  const conv = current;
+  if (!conv) return false;
+  if (e.key === "ArrowUp") {
+    // Only from the first line, so ↑ still moves the caret in multi-line text.
+    if (input.value.slice(0, input.selectionStart ?? 0).includes("\n")) return false;
+    if (!conv.history.length) return false;
+    if (conv.histIdx === -1) {
+      conv.draft = input.value;
+      conv.histIdx = conv.history.length - 1;
+    } else if (conv.histIdx > 0) {
+      conv.histIdx--;
+    } else {
+      return true; // already at the oldest; swallow the key
+    }
+    setComposer(conv.history[conv.histIdx]);
+    return true;
+  }
+  if (e.key === "ArrowDown") {
+    if (conv.histIdx === -1) return false;
+    // Only from the last line (mirror of the ↑ guard).
+    if (input.value.slice(input.selectionEnd ?? input.value.length).includes("\n")) return false;
+    if (conv.histIdx < conv.history.length - 1) {
+      conv.histIdx++;
+      setComposer(conv.history[conv.histIdx]);
+    } else {
+      conv.histIdx = -1;
+      setComposer(conv.draft);
+      conv.draft = "";
+    }
+    return true;
+  }
+  return false;
+}
+
 async function send() {
   const text = input.value.trim();
   const images = pendingImages;
   const conv = current;
   if ((!text && !images.length) || !conv) return;
+  pushHistory(conv, text);
   input.value = "";
   pendingImages = [];
   renderAttachments();
@@ -2001,17 +2106,19 @@ function switchTo(anchor) {
   const fresh = !conv;
   if (!conv) {
     conv = makeConv(key, anchor?.id ?? null, anchor?.path ?? null);
-    conv.permModeVal = anchor?.permMode ?? "default";
+    conv.permModeVal = anchor?.permMode ?? permDefault();
     conv.modelVal = anchor?.model ?? "";
-    conv.effortVal = anchor?.effort ?? "";
+    // "" would leave the effort select (and its icon) valueless — see
+    // syncEffortIcon; anchors that never stored an effort mean "medium".
+    conv.effortVal = anchor?.effort || "medium";
     convs.set(key, conv);
   }
   current = conv;
   mountConv(conv);
-  permMode.value = conv.permModeVal ?? "default";
+  permMode.value = conv.permModeVal ?? permDefault();
   syncPermTint();
   modelVal = conv.modelVal ?? "";
-  effortPick.value = conv.effortVal ?? "medium";
+  effortPick.value = conv.effortVal || "medium";
   syncEffortIcon();
   setSessionUsage(conv.contextPct);
   renderHeader(conv);
@@ -2126,6 +2233,10 @@ export function initClaudePanel() {
         return;
       }
     }
+    if (historyNav(e)) {
+      e.preventDefault();
+      return;
+    }
     if (e.key === "Escape" && current?.busy) {
       e.preventDefault();
       interrupt(current);
@@ -2138,6 +2249,9 @@ export function initClaudePanel() {
   });
   input.addEventListener("paste", handlePaste);
   input.addEventListener("input", () => {
+    // Editing a recalled prompt exits browse mode; the edited text is the new
+    // draft (↑ from here stashes it and walks back again).
+    if (current) current.histIdx = -1;
     sizeInput();
     updatePop();
   });

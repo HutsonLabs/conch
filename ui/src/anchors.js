@@ -85,6 +85,7 @@ export function setAnchorBadge(id, badge) {
   else badges.set(id, badge);
   const chip = container()?.querySelector(`.anchor-chip[data-id="${id}"]`);
   if (chip) paintBadge(chip, id);
+  renderStrip();
 }
 
 function paintBadge(chip, id) {
@@ -101,6 +102,42 @@ export function setAnchorActivity(id, text) {
   else activity.set(id, text);
   const chip = container()?.querySelector(`.anchor-chip[data-id="${id}"]`);
   if (chip) paintActivity(chip, id);
+  renderStrip();
+}
+
+// --- Titlebar agent strip ---
+// One pill per anchor with a live/alerting conversation, always visible next
+// to the bell. needs-input is the loud state (the agent is blocked on the
+// user); working/done/error stay quiet. Clicking a pill jumps to that
+// anchor's chat. Also broadcasts the blocked count for the bell/dock badges.
+
+function renderStrip() {
+  const strip = document.getElementById("agent-strip");
+  if (!strip) return;
+  strip.textContent = "";
+  for (const a of state.anchors) {
+    const b = badges.get(a.id);
+    const act = activity.get(a.id);
+    if (!b && !act) continue; // nothing happening here — keep the strip quiet
+    const pill = document.createElement("button");
+    pill.className = "agent-pill" + (b === "needs-input" ? " needs-input" : "");
+    const dot = document.createElement("span");
+    dot.className = "abadge" + (b ? " abadge-" + b : "");
+    pill.appendChild(dot);
+    const label = document.createElement("span");
+    label.textContent = baseName(a.path);
+    pill.appendChild(label);
+    pill.title =
+      (b === "needs-input" ? "Needs your input — " : "") +
+      (act ? `${act} — ${a.path}` : a.path);
+    pill.addEventListener("click", () => {
+      setActiveAnchor(a.id);
+      window.dispatchEvent(new CustomEvent("show-panel", { detail: "claude" }));
+    });
+    strip.appendChild(pill);
+  }
+  const blocked = [...badges.values()].filter((b) => b === "needs-input").length;
+  window.dispatchEvent(new CustomEvent("agents-blocked", { detail: blocked }));
 }
 
 function paintActivity(chip, id) {
@@ -281,6 +318,7 @@ async function removeAnchor(id) {
     invoke("unwatch_worktrees", { anchorId: rid }).catch(() => {});
     window.dispatchEvent(new CustomEvent("anchor-removed", { detail: rid }));
   }
+  renderStrip(); // badges for the removed anchors are gone
   await persist();
 }
 

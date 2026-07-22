@@ -18,8 +18,27 @@ export function showMenu(x, y, entries) {
       continue;
     }
     const b = document.createElement("button");
-    b.textContent = entry.label;
-    if (entry.danger) b.className = "danger";
+    if (entry.danger) b.classList.add("danger");
+    if (entry.selected) b.classList.add("selected");
+    if (entry.check) {
+      // Row with a right-side ✓ affordance: always shown when `check.on`,
+      // revealed on hover otherwise. Clicking it runs check.run instead of
+      // entry.run (a span, since buttons can't nest).
+      b.classList.add("has-check");
+      b.appendChild(document.createTextNode(entry.label));
+      const chk = document.createElement("span");
+      chk.className = "menu-check" + (entry.check.on ? " on" : "");
+      chk.textContent = "✓";
+      if (entry.check.title) chk.title = entry.check.title;
+      chk.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        closeMenu();
+        entry.check.run();
+      });
+      b.appendChild(chk);
+    } else {
+      b.textContent = entry.label;
+    }
     b.addEventListener("click", () => { closeMenu(); entry.run(); });
     menu.appendChild(b);
   }

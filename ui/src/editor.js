@@ -191,7 +191,9 @@ function relPath(p) {
 // Open `path` in the editor pane, replacing whatever was open. Flushes a
 // pending autosave of the previous file first so no edits are lost on switch.
 // `cursor` (optional) restores a caret offset — used when reopening on launch.
-export async function openInEditor(path, cursor) {
+// `locate` (optional) places the caret at the first occurrence of that text
+// instead — used by follow-mode to land on the region Claude just changed.
+export async function openInEditor(path, cursor, locate) {
   if (!path) return;
   if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; await save(); }
 
@@ -217,7 +219,11 @@ export async function openInEditor(path, cursor) {
   const lang = languageForFilename(path);
   langEl.textContent = lang ? "" : "text";
 
-  const caret = Math.min(Math.max(0, cursor | 0), text.length);
+  let caret = Math.min(Math.max(0, cursor | 0), text.length);
+  if (locate) {
+    const at = text.indexOf(locate);
+    if (at >= 0) caret = at;
+  }
   view.dispatch({
     changes: { from: 0, to: view.state.doc.length, insert: text },
     effects: langCompartment.reconfigure(lang ? [lang] : []),
@@ -230,6 +236,59 @@ export async function openInEditor(path, cursor) {
     langEl.textContent = dot >= 0 ? path.slice(dot + 1).toLowerCase() : "";
   }
   setStatus("saved", "saved");
+}
+
+// --- Claude edit tracking ---
+// claude.js calls claudeEdited() when an Edit/Write tool result lands on disk.
+// The open buffer always refreshes (it would otherwise be stale, and the next
+// autosave would silently overwrite Claude's change); with follow-mode on and
+// the edit coming from the conversation the user is watching, the editor also
+// jumps to the edited file, caret on the changed region.
+
+export function followEnabled() {
+  return getUiState().editorFollow !== false; // on by default
+}
+
+// Reload the current buffer from disk, keeping the caret near where it was
+// (or on `locate` when given). Refuses to clobber unsaved local edits.
+async function reloadFromDisk(locate) {
+  if (!view || !currentPath) return;
+  if (view.state.doc.toString() !== lastSavedDoc) {
+    // Rare (autosave is 800ms) but real: the user typed since the last save
+    // and Claude changed the same file. Keep the user's buffer, but flag it —
+    // their next autosave will overwrite Claude's version of the file.
+    setStatus("changed on disk — your unsaved edits will win", "err");
+    return;
+  }
+  let text;
+  try {
+    text = await invoke("fs_read_text", { path: currentPath });
+  } catch {
+    return; // file gone/unreadable; keep the buffer as-is
+  }
+  if (text === lastSavedDoc) return; // nothing actually changed
+  let caret = Math.min(view.state.selection.main.head, text.length);
+  if (locate) {
+    const at = text.indexOf(locate);
+    if (at >= 0) caret = at;
+  }
+  lastSavedDoc = text;
+  view.dispatch({
+    changes: { from: 0, to: view.state.doc.length, insert: text },
+    selection: { anchor: caret },
+    scrollIntoView: true,
+  });
+  setStatus("reloaded — changed on disk", "saved");
+}
+
+// `follow` is whether this edit came from the conversation the user is
+// watching; background agents refresh the buffer but never steal the pane.
+export async function claudeEdited(path, locate, follow) {
+  if (path === currentPath) {
+    await reloadFromDisk(follow ? locate : null);
+  } else if (follow && followEnabled()) {
+    await openInEditor(path, 0, locate);
+  }
 }
 
 // Focus the editor (called by the view toggle when Editor becomes active).
@@ -270,6 +329,16 @@ export function initEditor() {
     saveUiState({ editorWrap: on });
     wrapBtn.classList.toggle("on", on);
     if (view) view.dispatch({ effects: wrapCompartment.reconfigure(on ? EditorView.lineWrapping : []) });
+  });
+
+  // Follow-mode toggle — persisted, on by default. When on, the editor opens
+  // whatever file Claude just edited in the active conversation.
+  const followBtn = document.getElementById("editor-follow");
+  followBtn.classList.toggle("on", followEnabled());
+  followBtn.addEventListener("click", () => {
+    const on = !followEnabled();
+    saveUiState({ editorFollow: on });
+    followBtn.classList.toggle("on", on);
   });
 
   // Mention the open file in the chat composer (same @-mention the tree inserts).
