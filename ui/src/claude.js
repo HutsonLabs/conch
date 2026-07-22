@@ -819,9 +819,10 @@ function renderContextCard(parsed) {
 // Every assistant message reports the tokens that went into it. Their sum is
 // how full the context window was for that turn — cached tokens included, since
 // they still occupy the window. The CLI doesn't tell us the window size, so
-// infer it: the 1M-context variants tag themselves in the model id.
+// infer it: the 1M-context variants tag themselves in the model id, and the
+// Fable/Mythos models have a 1M window natively.
 function contextLimit(conv) {
-  return /\[1m\]|-1m\b/i.test(conv.model ?? "") ? 1_000_000 : 200_000;
+  return /\[1m\]|-1m\b|fable|mythos/i.test(conv.model ?? "") ? 1_000_000 : 200_000;
 }
 
 function trackContextUsage(conv, usage) {
