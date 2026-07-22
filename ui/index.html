@@ -508,6 +508,13 @@
         margin-top: 6px; }
       #chat-input-footer select { background: transparent; color: var(--subtext);
         border: 0; font-size: 11px; padding: 0; }
+      /* Composer left-side buttons: + (add content) and / (commands),
+         mirroring the VS Code extension's composer. */
+      #chat-plus, #chat-slash { border: 0; background: transparent;
+        color: var(--subtext); padding: 2px; cursor: pointer;
+        display: inline-flex; align-items: center; border-radius: 5px; }
+      #chat-plus:hover, #chat-slash:hover { color: var(--text); }
+      #chat-plus svg, #chat-slash svg { width: 16px; height: 16px; }
       /* Icon button opens the permission-mode menu; the icon swaps per mode
          and is tinted to match the composer border so the active mode reads
          at a glance. */
@@ -703,8 +710,12 @@
       #chat-input-box { position: relative; }
       #composer-pop { position: absolute; left: 0; right: 0; bottom: calc(100% + 6px);
         background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
-        max-height: 220px; overflow-y: auto; display: none; z-index: 10; padding: 4px; }
+        max-height: 300px; overflow-y: auto; display: none; z-index: 10; padding: 4px; }
       #composer-pop.open { display: block; }
+      .pop-group { padding: 6px 8px 3px; font-size: 11px; color: var(--subtext);
+        font-family: "Avenir Next", -apple-system, sans-serif; }
+      .pop-group:not(:first-child) { border-top: 1px solid var(--border);
+        margin-top: 4px; }
       .pop-item { padding: 4px 8px; border-radius: 5px; font-size: 12px; cursor: pointer;
         white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--subtext);
         font-family: "Maple Mono NF", "SF Mono", Menlo, monospace;
@@ -860,6 +871,22 @@
             <textarea id="chat-input" rows="1"
               placeholder="Ask Claude… (@ for files, / for commands, Enter to send)"></textarea>
             <div id="chat-input-footer">
+              <button id="chat-plus" title="Add content" aria-label="Add content">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+                  stroke="currentColor" stroke-width="1.5" stroke-linecap="round"
+                  stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 5v14M5 12h14" />
+                </svg>
+              </button>
+              <button id="chat-slash" title="Commands" aria-label="Commands">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+                  stroke="currentColor" stroke-width="1.5" stroke-linecap="round"
+                  stroke-linejoin="round" aria-hidden="true">
+                  <rect x="4" y="4" width="16" height="16" rx="4" />
+                  <path d="M14 8l-4 8" />
+                </svg>
+              </button>
+              <input type="file" id="chat-file-input" accept="image/*" multiple hidden>
               <button id="perm-btn" title="Permission mode (applies to next session)"
                 aria-label="Permission mode">
                 <svg class="p-default" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">

@@ -74,6 +74,41 @@ effortBtn.addEventListener("click", (ev) => {
     },
   })));
 });
+// "+" opens the add-content menu (upload / file context); "/" pops the full
+// command list — the same pair of composer buttons as the VS extension. (The
+// extension's "Browse the web" entry needs its Chrome MCP bridge, so it's
+// omitted here.)
+const plusBtn = document.getElementById("chat-plus");
+const slashBtn = document.getElementById("chat-slash");
+const fileInput = document.getElementById("chat-file-input");
+fileInput.addEventListener("change", () => {
+  for (const f of fileInput.files) addImageFile(f);
+  fileInput.value = "";
+  input.focus();
+});
+plusBtn.addEventListener("click", (ev) => {
+  ev.stopPropagation();
+  const r = plusBtn.getBoundingClientRect();
+  showMenu(r.left, r.bottom + 4, [
+    { label: "Upload from computer…", run: () => fileInput.click() },
+    {
+      label: "Add file context (@)",
+      run: () => {
+        const at = input.selectionStart ?? input.value.length;
+        insertAt(at, at, (input.value && !/\s$|^$/.test(input.value.slice(0, at)) ? " @" : "@"));
+        updatePop();
+      },
+    },
+  ]);
+});
+slashBtn.addEventListener("click", (ev) => {
+  ev.stopPropagation();
+  input.value = "/";
+  input.focus();
+  input.setSelectionRange(1, 1);
+  sizeInput();
+  updatePop();
+});
 const newBtn = document.getElementById("chat-new");
 const bgBtn = document.getElementById("chat-bg");
 const modelEl = document.getElementById("chat-model");
@@ -729,7 +764,9 @@ function slashResultCard(result, isError) {
     if (ctx) return renderContextCard(ctx);
   }
   const card = div("slash-result" + (isError ? " error" : ""));
-  card.textContent = result.slice(0, 8000);
+  const clean = result.replace(ANSI_RE, "").slice(0, 8000);
+  if (isError) card.textContent = clean;
+  else renderMarkdown(card, clean);
   return card;
 }
 
@@ -750,18 +787,32 @@ function parseContextOutput(text) {
   // The legend sits to the RIGHT of the block-glyph grid, so lines look like
   // "⛁ ⛁ ⛀ ⛶   ⛁ System prompt: 3.0k tokens (1.5%)". Match line tails, not
   // line starts, and let the glyph columns fall away on their own.
+  // Newer CLIs emit /context as markdown: a "**Model:** X" / "**Tokens:** a / b (p%)"
+  // header plus a "| Category | Tokens | Percentage |" table.
+  let model = null;
   for (const raw of clean.split("\n")) {
     const line = raw.trim();
     let m = line.match(
-      /(\S+)\s*[·•]\s*([\d.,]+k?)\s*\/\s*([\d.,]+k?)\s*tokens\s*\((\d+(?:\.\d+)?)%\)\s*$/i
+      /(\S+)\s*[·•]\s*([\d.,]+[km]?)\s*\/\s*([\d.,]+[km]?)\s*tokens\s*\((\d+(?:\.\d+)?)%\)\s*$/i
     );
     if (m && !head) {
       head = { model: m[1], used: m[2], limit: m[3], pct: parseFloat(m[4]) };
       continue;
     }
+    m = line.match(/^\*\*Model:\*\*\s*(\S+)/);
+    if (m) { model = m[1]; continue; }
+    m = line.match(/^\*\*Tokens:\*\*\s*([\d.,]+[km]?)\s*\/\s*([\d.,]+[km]?)\s*\((\d+(?:\.\d+)?)%\)/i);
+    if (m && !head) {
+      head = { model: model ?? "", used: m[1], limit: m[2], pct: parseFloat(m[3]) };
+      continue;
+    }
+    // "| System prompt | 2.5k | 0.2% |" — other tables (MCP tools, skills)
+    // have no %-column, so they fall through.
+    m = line.match(/^\|\s*([A-Za-z][\w /()-]*?)\s*\|\s*([\d.,]+[km]?)\s*\|\s*(\d+(?:\.\d+)?)%\s*\|$/);
+    if (m) { cats.push({ name: m[1].trim(), tokens: m[2], pct: parseFloat(m[3]) }); continue; }
     // "⛁ System prompt: 3.0k tokens (1.5%)" / "⛶ Free space: 182.7k (91.4%)"
     m = line.match(
-      /([A-Za-z][\w /()-]*?):\s*([\d.,]+k?)\s*(?:tokens\s*)?\((\d+(?:\.\d+)?)%\)\s*$/
+      /([A-Za-z][\w /()-]*?):\s*([\d.,]+[km]?)\s*(?:tokens\s*)?\((\d+(?:\.\d+)?)%\)\s*$/
     );
     if (m) cats.push({ name: m[1].trim(), tokens: m[2], pct: parseFloat(m[3]) });
   }
@@ -838,7 +889,15 @@ function trackContextUsage(conv, usage) {
 }
 
 function handleAssistant(conv, m) {
-  if (m.parent_tool_use_id == null) return; // main session: streamed live
+  if (m.parent_tool_use_id == null) {
+    // Slash-command output (/context, /usage, …) arrives as a synthetic
+    // assistant message with no stream events; real turns stream live.
+    if (m.message?.model === "<synthetic>") {
+      const txt = userText(m.message?.content);
+      if (txt) append(conv, slashResultCard(txt, false));
+    }
+    return;
+  }
   for (const block of m.message?.content ?? []) {
     if (block.type === "tool_use") {
       const el = div("tool-chip");
@@ -931,6 +990,9 @@ function handleMessage(key, raw) {
         conv.sessionId = m.session_id;
         conv.projectCwd = m.cwd ?? conv.projectCwd;
         conv.model = m.model ?? conv.model;
+        // The CLI reports every slash command it supports here; the composer's
+        // "/" popup lists them alongside the panel-local commands.
+        if (Array.isArray(m.slash_commands)) conv.slashCommands = m.slash_commands;
         // Remember the live session id on the anchor for lazy resume.
         if (conv.anchorId && m.session_id) {
           updateAnchor(conv.anchorId, { lastSessionId: m.session_id });
@@ -1159,8 +1221,14 @@ function shortCwd(p) {
   return p ? p.replace(/^\/Users\/[^/]+/, "~") : "";
 }
 
+// Full ids like "claude-fable-5" or "claude-opus-4-8[1m]" → one-word family name.
+function shortModelName(m) {
+  const match = /(opus|sonnet|haiku|fable|mythos)/i.exec(m);
+  return match ? match[1].toLowerCase() : m;
+}
+
 function renderHeader(conv) {
-  modelEl.textContent = conv.model ?? (conv.modelVal || "default");
+  modelEl.textContent = conv.model ? shortModelName(conv.model) : (conv.modelVal || "default");
   const short = shortCwd(conv.projectCwd ?? activePath());
   cwdEl.textContent = "";
   if (short) {
@@ -1484,11 +1552,34 @@ const SLASH = [
   { cmd: "/plan", desc: "Plan mode (read-only)" },
   { cmd: "/accept", desc: "Accept-edits mode" },
   { cmd: "/bypass", desc: "Bypass permissions" },
-  { cmd: "/compact", desc: "Compact conversation history", send: true },
-  { cmd: "/context", desc: "Show context-window breakdown", send: true },
-  { cmd: "/cost", desc: "Show session cost", send: true },
-  { cmd: "/status", desc: "Show session status", send: true },
 ];
+
+// Descriptions for CLI commands the init message lists by name only.
+const CLI_DESC = {
+  compact: "Compact conversation history",
+  context: "Show context-window breakdown",
+  cost: "Show session cost",
+  status: "Show session status",
+  usage: "Show plan usage limits",
+  todos: "List current todo items",
+  review: "Review a pull request",
+  "security-review": "Security review of pending changes",
+  init: "Create a CLAUDE.md for this repo",
+  "pr-comments": "Show PR comments",
+  "release-notes": "Show release notes",
+};
+
+// The full "/" command list: panel commands, then everything the CLI
+// advertised at session init (deduped, sent through to the CLI to execute).
+function slashList() {
+  const cli = (current?.slashCommands ?? ["compact", "context", "cost", "status", "usage", "todos"])
+    .map((name) => ({ cmd: "/" + name, desc: CLI_DESC[name] ?? "", send: true, group: "Slash Commands" }));
+  const seen = new Set(SLASH.map((s) => s.cmd));
+  return [
+    ...SLASH.map((s) => ({ ...s, group: "Panel" })),
+    ...cli.filter((s) => !seen.has(s.cmd)),
+  ];
+}
 
 function closePop() {
   pop.classList.remove("open");
@@ -1498,7 +1589,12 @@ function closePop() {
 
 function renderPop() {
   pop.textContent = "";
+  let lastGroup = null;
   popItems.forEach((it, i) => {
+    if (it.group && it.group !== lastGroup) {
+      pop.appendChild(div("pop-group", it.group));
+      lastGroup = it.group;
+    }
     const el = div("pop-item" + (i === popSel ? " sel" : ""));
     el.textContent = it.label;
     if (it.desc) {
@@ -1512,6 +1608,7 @@ function renderPop() {
       it.apply();
     });
     pop.appendChild(el);
+    if (i === popSel) el.scrollIntoView({ block: "nearest" });
   });
   pop.classList.toggle("open", popItems.length > 0);
 }
@@ -1520,14 +1617,15 @@ async function updatePop() {
   const val = input.value;
   const caret = input.selectionStart ?? val.length;
   const before = val.slice(0, caret);
-  const slashM = /^\/(\w*)$/.exec(val.trim());
+  const slashM = /^\/([\w:-]*)$/.exec(val.trim());
   const atM = /(?:^|\s)@([^\s@]*)$/.exec(before);
   if (slashM) {
     popSel = 0;
     const q = slashM[1].toLowerCase();
-    popItems = SLASH.filter((s) => s.cmd.slice(1).startsWith(q)).map((s) => ({
+    popItems = slashList().filter((s) => s.cmd.slice(1).startsWith(q)).map((s) => ({
       label: s.cmd,
       desc: s.desc,
+      group: s.group,
       apply: () => {
         closePop();
         if (s.send) {
@@ -2043,7 +2141,11 @@ export function initClaudePanel() {
     sizeInput();
     updatePop();
   });
-  input.addEventListener("blur", () => setTimeout(closePop, 120));
+  // Deferred so a click on a pop item lands first; skipped when focus came
+  // straight back (e.g. the "/" button refocuses the input as it opens the pop).
+  input.addEventListener("blur", () => setTimeout(() => {
+    if (document.activeElement !== input) closePop();
+  }, 120));
 
   document.getElementById("sessions-btn").addEventListener("click", () => {
     if (drawer.classList.contains("open")) drawer.classList.remove("open");
