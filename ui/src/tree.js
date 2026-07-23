@@ -12,7 +12,7 @@
 // is recoverable.
 import { invoke } from "./tauri.js";
 import { activePath, onAnchorChange } from "./anchors.js";
-import { openInEditor } from "./editor.js";
+import { openInEditor, openDiffInEditor } from "./editor.js";
 import { fileIcon, folderIcon } from "./icons.js";
 import { showMenu } from "./menu.js";
 import { el, mentionInComposer } from "./dom.js";
@@ -58,14 +58,17 @@ const dirOpeners = new Map();
 const gitRootEl = document.getElementById("git-root");
 let gitFiles = new Map();
 let gitDirs = new Set();
+let gitEntries = []; // full porcelain entries incl. index/work split
 let gitFingerprint = ""; // skip DOM work when status output is unchanged
 
 async function refreshGitStatus() {
   if (!rootPath) {
     gitFiles = new Map();
     gitDirs = new Set();
+    gitEntries = [];
     gitFingerprint = "";
     gitRootEl.textContent = "";
+    updateCommitBox();
     return;
   }
   let entries = [];
@@ -77,6 +80,7 @@ async function refreshGitStatus() {
   const fp = JSON.stringify(entries);
   if (fp === gitFingerprint) return;
   gitFingerprint = fp;
+  gitEntries = entries;
   gitFiles = new Map(entries.map((e) => [e.path, e.status]));
   gitDirs = new Set();
   for (const rel of gitFiles.keys()) {
@@ -108,30 +112,158 @@ function decorateItem(item) {
   }
 }
 
-/// Flat changed-files list, swapped in for the tree (#git-root vs #tree-root
-/// via the sidebar's data-view). Clicking a row opens the file in the editor;
-/// deleted entries have nothing to open and render struck through.
+/// Run a stage/unstage-style git command against one repo-relative path, then
+/// force a status refresh so both sections repaint.
+async function gitAction(cmd, file) {
+  try {
+    await invoke(cmd, { path: rootPath, file });
+  } catch (e) {
+    window.alert(String(e));
+  }
+  gitFingerprint = "";
+  await refreshGitStatus();
+}
+
+/// Discard one unstaged entry. Tracked files restore from the index; untracked
+/// ones go to the Trash (same recoverability as tree deletes).
+async function discardEntry(rel, status) {
+  const name = rel.endsWith("/") ? rel.slice(0, -1) : rel;
+  if (status === "U") {
+    if (!window.confirm(`Move "${name}" to the Trash?`)) return;
+    try {
+      await invoke("fs_trash", { path: `${rootPath}/${name}` });
+    } catch (e) {
+      window.alert(String(e));
+    }
+    gitFingerprint = "";
+    await refreshGitStatus();
+  } else {
+    if (!window.confirm(`Discard changes to "${name}"?`)) return;
+    await gitAction("git_discard", rel);
+  }
+}
+
+/// Show one entry's diff in the editor pane (staged rows diff the index
+/// against HEAD, unstaged rows the worktree against the index).
+async function showFileDiff(rel, staged) {
+  try {
+    const text = await invoke("git_file_diff", { path: rootPath, file: rel, staged });
+    await openDiffInEditor(`${baseOf(rel)} — ${staged ? "staged" : "unstaged"}`, text);
+    window.dispatchEvent(new CustomEvent("show-panel", { detail: "editor" }));
+  } catch (e) {
+    window.alert(String(e));
+  }
+}
+
+/// One row of the git view: basename + dimmed directory, hover actions
+/// (stage / unstage / discard), status letter. Clicking shows the diff;
+/// deleted entries render struck through, directories are untracked trees.
+function gitRow(rel, badge, staged) {
+  const isDir = rel.endsWith("/");
+  const name = isDir ? rel.slice(0, -1) : rel;
+  const item = el("div", "tree-item gitem" + (badge === "D" ? " gdel" : ""));
+  item.dataset.path = `${rootPath}/${name}`;
+  item.title = name;
+  item.appendChild(iconSpan(isDir ? folderIcon(baseOf(name), false) : fileIcon(baseOf(name))));
+  item.appendChild(el("span", "gname", baseOf(name)));
+  const dir = name.includes("/") ? name.slice(0, name.lastIndexOf("/")) : "";
+  if (dir) item.appendChild(el("span", "gpath", dir));
+  const act = (label, title, cls, run) => {
+    const b = el("button", "git-act" + cls, label);
+    b.title = title;
+    b.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      run();
+    });
+    item.appendChild(b);
+  };
+  if (staged) {
+    act("−", "Unstage", "", () => gitAction("git_unstage", rel));
+  } else {
+    act("+", "Stage", "", () => gitAction("git_stage", rel));
+    act("↺", "Discard changes", " danger", () => discardEntry(rel, badge));
+  }
+  item.appendChild(gstatBadge(badge));
+  if (!isDir && badge !== "D") {
+    item.addEventListener("click", () => showFileDiff(rel, staged));
+  }
+  return item;
+}
+
+/// Changed-files view, swapped in for the tree (#git-root vs #tree-root via
+/// the sidebar's data-view): a "staged" section and a "changes" section, with
+/// a partially staged file appearing in both.
 function renderGitView() {
   gitRootEl.textContent = "";
+  updateCommitBox();
   if (!rootPath) return;
-  if (gitFiles.size === 0) {
+  const bySort = (a, b) => a.path.localeCompare(b.path);
+  const staged = gitEntries.filter((e) => e.index).sort(bySort);
+  const changes = gitEntries.filter((e) => e.work).sort(bySort);
+  if (!staged.length && !changes.length) {
     gitRootEl.appendChild(el("div", "git-empty", "no changes"));
     return;
   }
-  for (const [rel, status] of [...gitFiles].sort((a, b) => a[0].localeCompare(b[0]))) {
-    const isDir = rel.endsWith("/");
-    const name = isDir ? rel.slice(0, -1) : rel;
-    const item = el("div", "tree-item" + (status === "D" ? " gdel" : ""));
-    item.dataset.path = `${rootPath}/${name}`;
-    item.title = name;
-    item.appendChild(iconSpan(isDir ? folderIcon(baseOf(name), false) : fileIcon(baseOf(name))));
-    item.appendChild(document.createTextNode(name));
-    item.appendChild(gstatBadge(status));
-    if (!isDir && status !== "D") {
-      item.addEventListener("click", () => openFileInEditor(item.dataset.path));
-    }
-    gitRootEl.appendChild(item);
+  if (staged.length) {
+    gitRootEl.appendChild(el("div", "git-section", `staged · ${staged.length}`));
+    for (const e of staged) gitRootEl.appendChild(gitRow(e.path, e.index, true));
   }
+  if (changes.length) {
+    gitRootEl.appendChild(el("div", "git-section", `changes · ${changes.length}`));
+    for (const e of changes) gitRootEl.appendChild(gitRow(e.path, e.work, false));
+  }
+}
+
+// --- Commit box -----------------------------------------------------------
+// Message + commit button under the git view; ✨ asks a one-shot headless
+// claude (git_commit_message) to draft the message from the staged diff.
+
+const commitMsgEl = document.getElementById("git-commit-msg");
+const commitBtn = document.getElementById("git-commit-btn");
+const commitDraftBtn = document.getElementById("git-draft");
+const commitErrEl = document.getElementById("git-commit-err");
+
+function updateCommitBox() {
+  commitBtn.disabled = !gitEntries.some((e) => e.index) || !commitMsgEl.value.trim();
+}
+
+function commitError(e) {
+  commitErrEl.hidden = false;
+  commitErrEl.textContent = String(e);
+}
+
+function initCommitBox() {
+  commitMsgEl.addEventListener("input", updateCommitBox);
+  commitMsgEl.addEventListener("keydown", (ev) => {
+    ev.stopPropagation();
+    if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey) && !commitBtn.disabled) {
+      ev.preventDefault();
+      commitBtn.click();
+    }
+  });
+  commitBtn.addEventListener("click", async () => {
+    commitErrEl.hidden = true;
+    commitBtn.disabled = true;
+    try {
+      await invoke("git_commit", { path: rootPath, message: commitMsgEl.value.trim() });
+      commitMsgEl.value = "";
+    } catch (e) {
+      commitError(e);
+    }
+    gitFingerprint = "";
+    await refreshGitStatus();
+  });
+  commitDraftBtn.addEventListener("click", async () => {
+    commitErrEl.hidden = true;
+    commitDraftBtn.classList.add("busy");
+    try {
+      commitMsgEl.value = await invoke("git_commit_message", { path: rootPath });
+      updateCommitBox();
+    } catch (e) {
+      commitError(e);
+    }
+    commitDraftBtn.classList.remove("busy");
+  });
 }
 
 const parentOf = (p) => p.slice(0, p.lastIndexOf("/")) || "/";
@@ -406,6 +538,7 @@ export function initTree() {
   };
   filesView.addEventListener("click", () => setView("files"));
   gitToggle.addEventListener("click", () => setView("git"));
+  initCommitBox();
   // Modest poll keeps indicators and the git view fresh while the sidebar is
   // open; the fingerprint check makes unchanged polls DOM-free.
   setInterval(() => {

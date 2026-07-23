@@ -133,20 +133,42 @@ pub fn git_status(path: String) -> Result<serde_json::Value, String> {
     Ok(serde_json::json!({ "branch": branch, "dirty": dirty }))
 }
 
-/// Changed files for the sidebar git view: porcelain status entries as
-/// { path, status } with status one of M/A/D/R/U (untracked = U). Renamed
-/// entries report the new path.
-#[tauri::command]
-pub fn git_changed_files(path: String) -> Result<Vec<serde_json::Value>, String> {
+/// Run git in `path` and return trimmed-stderr errors, raw stdout on success.
+fn git_out(path: &str, args: &[&str]) -> Result<String, String> {
     let out = std::process::Command::new("git")
-        .args(["-C", &path, "status", "--porcelain"])
+        .arg("-C")
+        .arg(path)
+        .args(args)
         .output()
         .map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
     }
+}
+
+/// Porcelain status byte -> the single letter the sidebar shows.
+fn status_letter(c: u8) -> &'static str {
+    match c {
+        b'M' | b'T' | b'U' => "M",
+        b'A' | b'C' => "A",
+        b'D' => "D",
+        b'R' => "R",
+        _ => "",
+    }
+}
+
+/// Changed files for the sidebar git view: porcelain status entries as
+/// { path, status, index, work }. `status` is the combined letter the tree
+/// decorations use (M/A/D/R/U, untracked = U); `index`/`work` split it into
+/// staged and unstaged letters ("" = no change on that side) so the git view
+/// can render separate sections. Renamed entries report the new path.
+#[tauri::command]
+pub fn git_changed_files(path: String) -> Result<Vec<serde_json::Value>, String> {
+    let stdout = git_out(&path, &["status", "--porcelain"])?;
     let mut files = vec![];
-    for line in String::from_utf8_lossy(&out.stdout).lines() {
+    for line in stdout.lines() {
         if line.len() < 4 {
             continue;
         }
@@ -160,9 +182,111 @@ pub fn git_changed_files(path: String) -> Result<Vec<serde_json::Value>, String>
             s if s.contains('A') => "A",
             _ => "M",
         };
-        files.push(serde_json::json!({ "path": p, "status": status }));
+        let (x, y) = (xy.as_bytes()[0], xy.as_bytes()[1]);
+        let (index, work) = if xy == "??" {
+            ("", "U")
+        } else {
+            (status_letter(x), status_letter(y))
+        };
+        files.push(serde_json::json!({
+            "path": p, "status": status, "index": index, "work": work,
+        }));
     }
     Ok(files)
+}
+
+/// Unified diff for one changed file: the index vs HEAD when `staged`, the
+/// worktree vs index otherwise. Untracked files (no diff against the index)
+/// synthesize an all-additions diff via --no-index, which exits 1 whenever it
+/// produces output — so its stdout is taken regardless of status.
+#[tauri::command]
+pub fn git_file_diff(path: String, file: String, staged: bool) -> Result<String, String> {
+    let text = if staged {
+        git_out(&path, &["diff", "--cached", "--", &file])?
+    } else {
+        git_out(&path, &["diff", "--", &file])?
+    };
+    if !text.is_empty() || staged {
+        return Ok(text);
+    }
+    let out = std::process::Command::new("git")
+        .args(["-C", &path, "diff", "--no-index", "--", "/dev/null", &file])
+        .output()
+        .map_err(|e| e.to_string())?;
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Stage one path (file, or directory for untracked trees).
+#[tauri::command]
+pub fn git_stage(path: String, file: String) -> Result<(), String> {
+    git_out(&path, &["add", "--", &file]).map(|_| ())
+}
+
+/// Unstage one path. `restore --staged` needs a HEAD to restore from; in a
+/// repo with no commits yet fall back to dropping the path from the index.
+#[tauri::command]
+pub fn git_unstage(path: String, file: String) -> Result<(), String> {
+    git_out(&path, &["restore", "--staged", "--", &file])
+        .or_else(|_| git_out(&path, &["rm", "-r", "--cached", "-q", "--", &file]))
+        .map(|_| ())
+}
+
+/// Throw away unstaged worktree changes to one tracked path. Untracked files
+/// are discarded by the frontend via fs_trash instead, so they stay
+/// recoverable.
+#[tauri::command]
+pub fn git_discard(path: String, file: String) -> Result<(), String> {
+    git_out(&path, &["restore", "--", &file]).map(|_| ())
+}
+
+/// Commit the index with `message`.
+#[tauri::command]
+pub fn git_commit(path: String, message: String) -> Result<String, String> {
+    git_out(&path, &["commit", "-m", &message]).map(|s| s.trim().to_string())
+}
+
+/// Draft a commit message for the staged diff with a one-shot headless
+/// `claude -p` call (haiku — this is a subject line, not a code task). The
+/// prompt carries recent subjects so the draft matches the repo's style; big
+/// diffs degrade to --stat so the call stays fast.
+#[tauri::command]
+pub fn git_commit_message(path: String) -> Result<String, String> {
+    use std::io::Write;
+    let mut diff = git_out(&path, &["diff", "--cached"])?;
+    if diff.trim().is_empty() {
+        return Err("nothing staged".into());
+    }
+    if diff.len() > 60_000 {
+        let stat = git_out(&path, &["diff", "--cached", "--stat"]).unwrap_or_default();
+        diff = format!("(diff too large — per-file summary instead)\n{stat}");
+    }
+    let log = git_out(&path, &["log", "--oneline", "-15"]).unwrap_or_default();
+    let prompt = format!(
+        "Write a git commit message for the staged diff below. Match the style of the \
+         recent commit subjects (short imperative summary; body only if genuinely needed). \
+         Reply with the commit message only — no quotes, no code fences, no commentary.\n\n\
+         Recent commits:\n{log}\nStaged diff:\n{diff}"
+    );
+    let bin = crate::claude::find_claude().ok_or("claude CLI not found")?;
+    let mut child = std::process::Command::new(bin)
+        .args(["-p", "--model", "haiku"])
+        .current_dir(&path)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("failed to spawn claude: {e}"))?;
+    child
+        .stdin
+        .take()
+        .ok_or("no stdin")?
+        .write_all(prompt.as_bytes())
+        .map_err(|e| e.to_string())?;
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 /// Local branch names for the titlebar branch selector.

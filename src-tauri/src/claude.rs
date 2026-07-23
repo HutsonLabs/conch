@@ -30,7 +30,7 @@ pub struct ClaudeState {
     gen: AtomicU64,
 }
 
-fn find_claude() -> Option<std::path::PathBuf> {
+pub(crate) fn find_claude() -> Option<std::path::PathBuf> {
     // GUI apps on macOS don't inherit the shell PATH; ask a login shell,
     // then fall back to common install locations.
     if let Ok(out) = Command::new("/bin/zsh")

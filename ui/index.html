@@ -230,6 +230,41 @@
       .gstat.r { color: var(--teal, var(--green)); }
       .tree-item.gdel { text-decoration: line-through; opacity: 0.6; }
       .git-empty { color: var(--subtext); padding: 4px 8px; font-size: 11px; }
+      /* Staged / changes section headers and per-row hover actions */
+      .git-section { color: var(--subtext); font-size: 10px; text-transform: uppercase;
+        letter-spacing: 0.5px; padding: 6px 6px 2px; }
+      .gitem .gname { flex: none; white-space: nowrap; }
+      .gitem .gpath { flex-shrink: 1; min-width: 0; overflow: hidden;
+        text-overflow: ellipsis; color: var(--subtext); opacity: 0.7; font-size: 10px; }
+      .git-act { flex: none; border: 0; background: transparent; color: var(--subtext);
+        border-radius: 4px; padding: 0 3px; cursor: pointer; font-size: 12px;
+        line-height: 1.3; display: none; font-family: inherit; }
+      .gitem:hover .git-act { display: inline-block; }
+      .gitem .git-act:first-of-type { margin-left: auto; }
+      .gitem:hover .gstat { margin-left: 0; }
+      .git-act:hover { background: var(--bg); color: var(--text); }
+      .git-act.danger:hover { color: var(--red); }
+      /* Commit box — pinned below the changes list while the git view is up */
+      #git-commit { display: none; flex-direction: column; gap: 4px;
+        margin-top: auto; padding: 8px 4px 2px; border-top: 1px solid var(--surface); }
+      #sidebar[data-view="git"] #git-commit { display: flex; }
+      #git-commit-msg { resize: none; background: var(--bg); color: var(--text);
+        border: 1px solid var(--surface); border-radius: 6px; padding: 5px 6px;
+        font-family: inherit; font-size: 11px; }
+      #git-commit-msg:focus { outline: none; border-color: var(--accent); }
+      #git-commit-row { display: flex; gap: 4px; }
+      #git-draft { flex: none; border: 0; background: var(--surface); color: var(--subtext);
+        border-radius: 5px; padding: 3px 7px; cursor: pointer;
+        display: flex; align-items: center; }
+      #git-draft svg { width: 13px; height: 13px; display: block; }
+      #git-draft:hover { color: var(--text); }
+      #git-draft.busy { opacity: 0.5; pointer-events: none; }
+      #git-commit-btn { flex: 1; border: 0; background: var(--surface); color: var(--text);
+        border-radius: 5px; padding: 3px 8px; cursor: pointer; font-family: inherit;
+        font-size: 11px; font-weight: 600; }
+      #git-commit-btn:hover:not(:disabled) { background: var(--accent); color: var(--bg); }
+      #git-commit-btn:disabled { opacity: 0.4; cursor: default; }
+      #git-commit-err { color: var(--red); font-size: 10px; white-space: pre-wrap; }
       .gdot { flex: none; margin-left: auto; width: 5px; height: 5px;
         border-radius: 50%; background: var(--yellow); opacity: 0.8; }
       .tree-menu { position: fixed; z-index: 20; background: var(--surface);
@@ -314,6 +349,9 @@
       #editor-wrap.on { color: var(--text); }
       #editor-follow.on { color: var(--accent); }
       #editor-host { flex: 1; min-height: 0; overflow: hidden; }
+      /* Read-only git diff viewer — swaps in for #editor-host (editor.js) */
+      #diff-host { flex: 1; min-height: 0; overflow: auto; padding: 4px 0; }
+      #diff-host .diff { font-size: 12px; }
       #editor-host .cm-editor { height: 100%; }
       #editor-host .cm-scroller { font-family: "Maple Mono NF", "SF Mono", Menlo, monospace;
         font-size: 13px; }
@@ -839,6 +877,14 @@
         </div>
         <div id="tree-root"></div>
         <div id="git-root"></div>
+        <div id="git-commit">
+          <textarea id="git-commit-msg" placeholder="Commit message" rows="3" spellcheck="false"></textarea>
+          <div id="git-commit-row">
+            <button id="git-draft" title="Draft message with Claude"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-sparkles"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M16 18a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2zm0 -12a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2zm-7 12a6 6 0 0 1 6 -6a6 6 0 0 1 -6 -6a6 6 0 0 1 -6 6a6 6 0 0 1 6 6z" /></svg></button>
+            <button id="git-commit-btn" disabled>Commit</button>
+          </div>
+          <div id="git-commit-err" hidden></div>
+        </div>
       </div>
       <div id="terminal-pane"><div id="terminal" style="height:100%"></div></div>
       <div id="editor-pane">
@@ -873,6 +919,7 @@
           <span id="editor-status">no file open</span>
         </div>
         <div id="editor-host"></div>
+        <div id="diff-host" hidden></div>
       </div>
       <div id="claude-pane">
         <div id="sessions-drawer"></div>

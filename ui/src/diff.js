@@ -65,6 +65,32 @@ function opsFor(name, input) {
   return lcsDiff(lines(input.old_string), lines(input.new_string));
 }
 
+// File-level metadata lines in `git diff` output — dropped when rendering,
+// since the pane header already names the file.
+const DIFF_NOISE = [
+  "diff --git", "index ", "--- ", "+++ ", "new file", "deleted file",
+  "old mode", "new mode", "similarity", "rename ", "copy ", "\\ No newline",
+];
+
+// Render raw unified `git diff` text into `container` (replacing its
+// contents), reusing the same .diff classes as tool-call diffs. No row cap —
+// this feeds the editor pane, which scrolls.
+export function renderUnifiedDiff(container, text) {
+  container.textContent = "";
+  const wrap = div("diff");
+  for (const line of String(text ?? "").split("\n")) {
+    if (DIFF_NOISE.some((p) => line.startsWith(p))) continue;
+    if (line.startsWith("@@")) {
+      wrap.appendChild(div("dmore", line));
+      continue;
+    }
+    const kind = line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : "ctx";
+    const prefix = kind === "add" ? "+ " : kind === "del" ? "- " : "  ";
+    wrap.appendChild(div("dl " + kind, prefix + line.slice(1)));
+  }
+  container.appendChild(wrap);
+}
+
 // Render a diff for `input` into `container` (replacing its contents).
 export function renderDiff(container, name, input) {
   container.textContent = "";

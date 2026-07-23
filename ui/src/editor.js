@@ -10,6 +10,7 @@ import { saveUiState, getUiState } from "./uistate.js";
 import { activePath } from "./anchors.js";
 import { showMenu } from "./menu.js";
 import { tildify, mentionInComposer } from "./dom.js";
+import { renderUnifiedDiff } from "./diff.js";
 import {
   EditorState, EditorView, Compartment,
   keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter,
@@ -94,6 +95,7 @@ let cursorTimer = null;   // debounce for persisting the cursor offset
 let lastSavedDoc = "";     // doc text as last persisted (to skip no-op writes)
 
 let pathEl, langEl, statusEl;
+let hostEl, diffEl; // #editor-host (CodeMirror) vs #diff-host (git diffs)
 
 function setStatus(text, cls) {
   if (!statusEl) return;
@@ -205,6 +207,7 @@ export async function openInEditor(path, cursor, locate) {
   if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; await save(); }
 
   ensureView();
+  showDiffMode(false);
   pathEl.textContent = path.slice(path.lastIndexOf("/") + 1);
   pathEl.title = relPath(path) ?? tildify(path);
   setStatus("opening…", "");
@@ -238,6 +241,29 @@ export async function openInEditor(path, cursor, locate) {
     langEl.textContent = dot >= 0 ? path.slice(dot + 1).toLowerCase() : "";
   }
   setStatus("saved", "saved");
+}
+
+// --- Git diff mode ---
+// The pane doubles as a read-only diff viewer for the sidebar's git view:
+// #diff-host swaps in for the CodeMirror host, and the next openInEditor
+// swaps back. currentPath goes null so autosave/reload logic stays inert.
+
+function showDiffMode(on) {
+  if (hostEl) hostEl.style.display = on ? "none" : "";
+  if (diffEl) diffEl.hidden = !on;
+}
+
+/// Show a rendered `git diff` in the editor pane. Flushes any pending
+/// autosave of the open file first so switching away loses nothing.
+export async function openDiffInEditor(title, text) {
+  if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; await save(); }
+  currentPath = null;
+  pathEl.textContent = title;
+  pathEl.title = title;
+  langEl.textContent = "diff";
+  setStatus(text.trim() ? "read-only" : "no changes", "");
+  showDiffMode(true);
+  renderUnifiedDiff(diffEl, text);
 }
 
 // --- Claude edit tracking ---
@@ -304,6 +330,8 @@ export function initEditor() {
   pathEl = document.getElementById("editor-path");
   langEl = document.getElementById("editor-lang");
   statusEl = document.getElementById("editor-status");
+  hostEl = document.getElementById("editor-host");
+  diffEl = document.getElementById("diff-host");
   // Flush a pending save if the window is closing.
   window.addEventListener("beforeunload", () => { if (saveTimer) save(); });
 
