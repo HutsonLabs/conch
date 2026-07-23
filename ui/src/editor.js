@@ -41,7 +41,9 @@ const theme = EditorView.theme({
   "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection":
     { backgroundColor: C.sel },
   ".cm-activeLine": { backgroundColor: "hsla(240, 21%, 50%, 0.08)" },
-  ".cm-gutters": { backgroundColor: "transparent", color: C.gutter, border: "none" },
+  // Opaque, matching the pane: with wrap off, code scrolls horizontally
+  // beneath the gutter and must not show through the line numbers.
+  ".cm-gutters": { backgroundColor: "var(--bg-alt)", color: C.gutter, border: "none" },
   ".cm-activeLineGutter": { backgroundColor: "transparent", color: C.subtext },
   ".cm-lineNumbers .cm-gutterElement": { padding: "0 8px 0 12px" },
   ".cm-foldPlaceholder": { backgroundColor: C.surface, border: "none", color: C.subtext },
