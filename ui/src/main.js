@@ -11,6 +11,7 @@ import { initUsage } from "./usage.js";
 import { initAnchors, onAnchorChange } from "./anchors.js";
 import { initTitlebar } from "./titlebar.js";
 import { initIde } from "./ide.js";
+import { initLayout, applyLayout } from "./layout.js";
 import { initEditor, focusEditor, restoreEditor } from "./editor.js";
 import { getUiState, saveUiState } from "./uistate.js";
 import { FONT_MONO, TERM_FONT_SIZE, terminalTheme } from "./theme.js";
@@ -105,8 +106,8 @@ async function wireTerminal() {
 
 // --- Panels ---
 // Terminal / Editor / Claude are independent toggles: any combination can be
-// open at once, and every open panel flexes to share the row beside the
-// fixed-width file explorer. All three sessions stay alive regardless of
+// open at once; layout.js arranges the open ones (order, sizes, stacking)
+// beside the file explorer. All three sessions stay alive regardless of
 // visibility. At least one panel is always kept open.
 const PANELS = ["terminal", "editor", "claude"];
 
@@ -136,6 +137,7 @@ function setPanel(name, on) {
   // Never close the last remaining panel — something must stay visible.
   if (!on && panelOn(name) && openPanels().length === 1) return;
   paintPanel(name, on);
+  applyLayout();
   if (panelOn("terminal")) fit.fit();
   window.dispatchEvent(new Event("resize"));
   persistPanels();
@@ -172,7 +174,8 @@ function restoreLayout() {
 }
 
 async function bootstrap() {
-  restoreLayout(); // apply the saved panel layout before anything paints
+  restoreLayout(); // apply the saved panel on/off flags before anything paints
+  initLayout(); // then arrange them: order, sizes, stacking preset (layout.js)
   initViewToggle();
   initClaudePanel(); // registers its onAnchorChange listener synchronously
   initTitlebar(); // path/branch/bell dropdowns; registers its listener too

@@ -1,10 +1,12 @@
-// Persists lightweight layout state — which panels are open, and the editor's
-// open file + cursor — to localStorage, so the app reopens the way you left it.
+// Persists lightweight layout state — which panels are open, their arrangement
+// (order / sizes / stacking, under the "layout" key, owned by layout.js), and
+// the editor's open file + cursor — to localStorage, so the app reopens the
+// way you left it.
 //
-// Deliberately NOT persisted here: the file-explorer sidebar (it always starts
-// open — a product decision) and the window's size/position (handled natively
-// by the Rust tauri-plugin-window-state). Claude session continuity is owned by
-// the anchors store.
+// Deliberately NOT persisted here: the file-explorer sidebar's open state (it
+// always starts open — a product decision) and the window's size/position
+// (handled natively by the Rust tauri-plugin-window-state). Claude session
+// continuity is owned by the anchors store.
 const KEY = "termhut.ui.v1";
 
 function read() {
