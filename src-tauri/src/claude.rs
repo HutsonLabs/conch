@@ -58,6 +58,27 @@ pub(crate) fn find_claude() -> Option<std::path::PathBuf> {
     None
 }
 
+/// Version of the installed Claude Code CLI, e.g. "2.1.215". Shown in the
+/// chat context row; cached by the frontend so this runs once per launch.
+#[tauri::command]
+pub fn claude_version() -> Result<String, String> {
+    let bin = find_claude().ok_or("claude CLI not found")?;
+    let out = Command::new(bin)
+        .arg("--version")
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err("claude --version failed".into());
+    }
+    // Output looks like "2.1.215 (Claude Code)"; keep just the number.
+    let text = String::from_utf8_lossy(&out.stdout);
+    let ver = text.split_whitespace().next().unwrap_or("").to_string();
+    if ver.is_empty() {
+        return Err("could not parse claude version".into());
+    }
+    Ok(ver)
+}
+
 /// Start (or restart) an anchor's Claude session. `resume` is a prior
 /// session_id. Any existing session for this anchor is replaced.
 #[tauri::command]

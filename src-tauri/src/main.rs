@@ -638,6 +638,7 @@ fn main() {
             worktrees::git_commit_message,
             worktrees::watch_worktrees,
             worktrees::unwatch_worktrees,
+            claude::claude_version,
             claude::claude_start,
             claude::claude_send,
             claude::claude_control,

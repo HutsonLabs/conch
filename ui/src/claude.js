@@ -414,15 +414,19 @@ function shortModelName(m) {
   return match ? match[1].toLowerCase() : m;
 }
 
+// Claude Code CLI version for the context row, fetched once per launch.
+let cliVersion = null;
+invoke("claude_version")
+  .then((v) => {
+    cliVersion = v;
+    const current = getCurrent();
+    if (current) renderHeader(current);
+  })
+  .catch(() => {});
+
 function renderHeader(conv) {
   modelEl.textContent = conv.model ? shortModelName(conv.model) : (conv.modelVal || "default");
-  const short = tildify(conv.projectCwd ?? activePath());
-  cwdEl.textContent = "";
-  if (short) {
-    const b = document.createElement("bdi");
-    b.textContent = short;
-    cwdEl.appendChild(b);
-  }
+  cwdEl.textContent = cliVersion ? `Claude Code v${cliVersion}` : "";
 }
 
 const SUGGESTIONS = [
