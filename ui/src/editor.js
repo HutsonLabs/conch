@@ -11,7 +11,7 @@ import { activePath } from "./anchors.js";
 import { showMenu } from "./menu.js";
 import { tildify, mentionInComposer } from "./dom.js";
 import { renderUnifiedDiff } from "./diff.js";
-import { updateLspHint, hideLspHint } from "./lsp.js";
+import { updateLspHint, hideLspHint, lspDefinition } from "./lsp.js";
 import {
   EditorState, EditorView, Compartment,
   keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter,
@@ -221,10 +221,12 @@ function resolveCaret(text, at, locate) {
 }
 
 // --- Go to definition (cmd+click) ---
-// Heuristic tier: the Rust find_definition command text-searches the anchor
-// (or the file's directory when the file lives outside it) for
-// definition-shaped lines. One hit jumps straight there; several open a
-// picker menu at the click point.
+// Two tiers. Semantic first: lspDefinition() runs the user's language server
+// (lsp.js resolves how to launch it) and returns real cross-file locations.
+// When no server can run — or it finds nothing — the Rust find_definition
+// command text-searches the anchor (or the file's directory when the file
+// lives outside it) for definition-shaped lines. One hit jumps straight
+// there; several open a picker menu at the click point.
 
 async function jumpToDefinition(v, pos, ev) {
   if (!currentPath) return;
@@ -241,6 +243,23 @@ async function jumpToDefinition(v, pos, ev) {
   const ext = dot >= 0 ? currentPath.slice(dot + 1).toLowerCase() : "";
 
   setStatus(`finding ${symbol}…`, "");
+
+  const lineObj = v.state.doc.lineAt(pos);
+  const lspHits = await lspDefinition({
+    root, path: currentPath, ext,
+    line: lineObj.number - 1, character: pos - lineObj.from,
+    text: v.state.doc.toString(),
+  });
+  if (lspHits) {
+    if (lspHits.length === 1) return openAt(lspHits[0]);
+    showMenu(ev.clientX, ev.clientY, lspHits.map((h) => ({
+      label: `${relPath(h.path) ?? tildify(h.path)}:${h.line + 1}`,
+      run: () => openAt(h),
+    })));
+    setStatus("saved", "saved");
+    return;
+  }
+
   let hits;
   try {
     hits = await invoke("find_definition", { root, symbol, ext });
@@ -260,6 +279,24 @@ async function jumpToDefinition(v, pos, ev) {
     label: `${relPath(h.path) ?? tildify(h.path)}:${h.line} — ${h.preview}`,
     run: () => openHit(h),
   })));
+  setStatus("saved", "saved");
+}
+
+// Open an LSP hit: { path, line, character }, 0-based UTF-16 — CodeMirror
+// document positions are UTF-16 code units too, so `line.from + character`
+// lands exactly.
+async function openAt(h) {
+  if (h.path !== currentPath) {
+    await openInEditor(h.path, 0);
+    if (h.path !== currentPath) return; // open failed (deleted, binary, …)
+  }
+  const doc = view.state.doc;
+  const l = doc.line(Math.min(h.line + 1, doc.lines));
+  view.dispatch({
+    selection: { anchor: Math.min(l.from + h.character, l.to) },
+    scrollIntoView: true,
+  });
+  view.focus();
   setStatus("saved", "saved");
 }
 

@@ -16,8 +16,11 @@ import { getUiState, saveUiState } from "./uistate.js";
 const BREW_INSTALL =
   '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"';
 
-// bin: what to probe for (xcrun: prefix = Xcode toolchain lookup).
-// jdtls also needs a JDK, hence the two-package brew formula.
+// bin: what to probe for (xcrun: prefix = Xcode toolchain lookup); args: how
+// to launch it in stdio mode. bunLaunch: fallback launch through an installed
+// bun for npm-packaged servers whose binary name equals the package name
+// (that's what `bun x` can resolve). jdtls also needs a JDK, hence the
+// two-package brew formula.
 const SERVERS = [
   { id: "rust", exts: ["rs"], name: "rust-analyzer", bin: "rust-analyzer",
     brew: "brew install rust-analyzer" },
@@ -30,21 +33,40 @@ const SERVERS = [
   { id: "lua", exts: ["lua"], name: "lua-language-server", bin: "lua-language-server",
     brew: "brew install lua-language-server" },
   { id: "python", exts: ["py", "pyi"], name: "pyright", bin: "pyright-langserver",
-    brew: "brew install pyright", bunx: true },
+    args: ["--stdio"], brew: "brew install pyright", bunx: true },
   { id: "ts", exts: ["ts", "tsx", "js", "jsx", "mjs", "cjs"],
     name: "typescript-language-server", bin: "typescript-language-server",
+    args: ["--stdio"], bunLaunch: ["bun", "x", "typescript-language-server", "--stdio"],
     brew: "brew install typescript-language-server", bunx: true },
   { id: "yaml", exts: ["yaml", "yml"], name: "yaml-language-server", bin: "yaml-language-server",
+    args: ["--stdio"], bunLaunch: ["bun", "x", "yaml-language-server", "--stdio"],
     brew: "brew install yaml-language-server", bunx: true },
   { id: "bash", exts: ["sh", "bash", "zsh"], name: "bash-language-server", bin: "bash-language-server",
+    args: ["start"], bunLaunch: ["bun", "x", "bash-language-server", "start"],
     brew: "brew install bash-language-server", bunx: true },
   // npm-only (vscode-langservers-extracted) — bun is the whole story here.
+  // One package, one binary per filetype; probing the html one stands for all.
   { id: "web", exts: ["html", "css", "json"], name: "vscode-langservers",
-    bin: "vscode-html-language-server", bunx: true },
+    bin: "vscode-html-language-server", args: ["--stdio"], bunx: true,
+    launchBins: { html: "vscode-html-language-server", css: "vscode-css-language-server",
+      json: "vscode-json-language-server" } },
   { id: "cpp", exts: ["c", "h", "cc", "cpp", "cxx", "hpp", "m", "mm"],
     name: "clangd", bin: "xcrun:clangd", xcode: true },
   { id: "swift", exts: ["swift"], name: "sourcekit-lsp", bin: "xcrun:sourcekit-lsp", xcode: true },
 ];
+
+// LSP textDocument languageId per extension.
+const LANG_ID = {
+  rs: "rust", go: "go", java: "java", zig: "zig", lua: "lua",
+  py: "python", pyi: "python",
+  ts: "typescript", tsx: "typescriptreact", js: "javascript", jsx: "javascriptreact",
+  mjs: "javascript", cjs: "javascript",
+  yaml: "yaml", yml: "yaml",
+  sh: "shellscript", bash: "shellscript", zsh: "shellscript",
+  html: "html", css: "css", json: "json",
+  c: "c", h: "c", cc: "cpp", cpp: "cpp", cxx: "cpp", hpp: "cpp",
+  m: "objective-c", mm: "objective-c", swift: "swift",
+};
 
 const probeCache = new Map(); // probe name -> bool, per app run
 async function probe(names) {
@@ -54,6 +76,36 @@ async function probe(names) {
     missing.forEach((n, i) => probeCache.set(n, !!got[i]));
   }
   return names.map((n) => probeCache.get(n));
+}
+
+/// Semantic go-to-definition through the user's language server, or null when
+/// no server can run / it errors / it finds nothing — the caller then falls
+/// back to the text-search tier. `line`/`character` are 0-based UTF-16 (LSP's
+/// default); returned hits are { path, line, character } in the same units.
+const FAIL_COOLDOWN_MS = 5 * 60 * 1000;
+const failedAt = new Map(); // launch key -> last failure time, to avoid a respawn per click
+
+export async function lspDefinition({ root, path, ext, line, character, text }) {
+  const s = SERVERS.find((x) => x.exts.includes(ext));
+  const langId = LANG_ID[ext];
+  if (!s || !langId) return null;
+  const [haveBin, haveBun] = await probe([s.bin, "bun"]);
+  const bin = s.launchBins?.[ext] ?? s.bin;
+  const cmd = haveBin ? [bin, ...(s.args ?? [])]
+    : s.bunLaunch && haveBun ? s.bunLaunch
+    : null;
+  if (!cmd) return null;
+  const key = `${cmd.join(" ")}@${root}`;
+  if (Date.now() - (failedAt.get(key) ?? 0) < FAIL_COOLDOWN_MS) return null;
+  try {
+    const hits = await invoke("lsp_definition", { root, path, langId, cmd, line, character, text });
+    return hits.length ? hits : null;
+  } catch {
+    // Dead/missing/broken server (e.g. ts-ls in a workspace without
+    // typescript) — remember and stay on the text tier for a while.
+    failedAt.set(key, Date.now());
+    return null;
+  }
 }
 
 /// The install snippets to offer for a missing server, in display order.

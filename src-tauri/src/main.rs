@@ -3,6 +3,7 @@
 mod anchors;
 mod claude;
 mod ide;
+mod lsp;
 mod nav;
 mod usage;
 mod worktrees;
@@ -588,6 +589,7 @@ fn main() {
             app.manage(claude::ClaudeState::default());
             app.manage(worktrees::WatchState::default());
             app.manage(ide::IdePending::default());
+            app.manage(lsp::LspState::default());
             match ide::start(app.handle().clone()) {
                 Ok(server) => {
                     app.manage(server);
@@ -614,6 +616,7 @@ fn main() {
             fs_search,
             nav::nav_probe,
             nav::find_definition,
+            lsp::lsp_definition,
             usage::usage_fetch,
             sessions_list,
             session_transcript,
@@ -647,6 +650,10 @@ fn main() {
             if let tauri::RunEvent::Exit = event {
                 if let Some(ide) = app.try_state::<ide::IdeServer>() {
                     let _ = std::fs::remove_file(&ide.lock_path);
+                }
+                // Language servers are our children — don't leave orphans.
+                if let Some(state) = app.try_state::<lsp::LspState>() {
+                    lsp::shutdown(&state);
                 }
             }
         });

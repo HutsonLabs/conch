@@ -26,6 +26,13 @@ fn probe_one(name: &str) -> bool {
             .output()
             .is_ok_and(|o| o.status.success());
     }
+    resolve_bin(name).is_some()
+}
+
+/// The dirs we search binaries in: PATH plus the places a GUI app's launchd
+/// PATH misses. Also used to widen PATH for spawned language servers (lsp.rs),
+/// whose own helpers (java, node-less bun) live in the same places.
+pub fn search_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).collect())
         .unwrap_or_default();
@@ -34,7 +41,15 @@ fn probe_one(name: &str) -> bool {
     if let Some(home) = std::env::var_os("HOME") {
         dirs.push(Path::new(&home).join(".bun/bin"));
     }
-    dirs.iter().any(|d| d.join(name).is_file())
+    dirs
+}
+
+/// Absolute path of `name` if it exists in any search dir.
+pub fn resolve_bin(name: &str) -> Option<PathBuf> {
+    search_dirs()
+        .into_iter()
+        .map(|d| d.join(name))
+        .find(|p| p.is_file())
 }
 
 fn is_ident(b: u8) -> bool {
