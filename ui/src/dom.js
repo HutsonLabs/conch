@@ -23,6 +23,19 @@ export const CHECK_SVG =
   '<path d="M2 6L5 9L10 3" stroke="currentColor" stroke-width="2" ' +
   'stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
+/// Shorten a home-rooted path for display ("/Users/x/repos/y" → "~/repos/y").
+export function tildify(p) {
+  return p ? p.replace(/^\/Users\/[^/]+/, "~") : "";
+}
+
+/// Append an @-mention to the chat composer and focus it (used by the file
+/// tree's dblclick and the editor's "mention" button).
+export function mentionInComposer(rel) {
+  const input = document.getElementById("chat-input");
+  input.value = (input.value ? input.value + " " : "") + "@" + rel + " ";
+  input.focus();
+}
+
 /// Coarse relative-time label ("now", "5m ago", "2h ago", "3d ago") from an
 /// age in seconds.
 export function timeAgo(seconds) {

@@ -24,7 +24,7 @@ import {
 import { notifyBell } from "./titlebar.js";
 import { showMenuBelow } from "./menu.js";
 import { getUiState, saveUiState } from "./uistate.js";
-import { div, el, mkBtn, timeAgo, CHECK_SVG } from "./dom.js";
+import { div, el, mkBtn, timeAgo, tildify, CHECK_SVG } from "./dom.js";
 import { renderMarkdown } from "./markdown.js";
 import { ANSI_RE, parseContextOutput, renderContextCard } from "./contextCard.js";
 import { renderQuestionCard } from "./questionCard.js";
@@ -421,12 +421,15 @@ function toolChip(name, input) {
   return chip;
 }
 
+// The most descriptive single field of a tool's input, for one-line summaries.
+function toolHint(inp) {
+  return inp.command ?? inp.file_path ?? inp.path ?? inp.pattern ?? inp.url ??
+    inp.description;
+}
+
 function toolSummary(name, inp) {
   if (!inp) return name;
-  const hint =
-    inp.command ?? inp.file_path ?? inp.path ?? inp.pattern ?? inp.url ??
-    inp.description ?? "";
-  return String(hint).slice(0, 120);
+  return String(toolHint(inp) ?? "").slice(0, 120);
 }
 
 // Final render pass over the in-flight assistant turn, without the streaming
@@ -707,7 +710,7 @@ function handleMessage(key, raw) {
         line.appendChild(div("spill sid", `session ${m.session_id?.slice(0, 8) ?? "?"}`));
         if (m.model) line.appendChild(div("spill", m.model));
         if (m.permissionMode) line.appendChild(div("spill", m.permissionMode));
-        if (m.cwd) line.appendChild(div("scwd", shortCwd(m.cwd)));
+        if (m.cwd) line.appendChild(div("scwd", tildify(m.cwd)));
         append(conv, line);
       } else if (m.subtype === "compact_boundary") {
         append(conv, div("compact-divider", "context compacted"));
@@ -891,7 +894,7 @@ async function openDrawer() {
     const item = div("session-item");
     item.appendChild(div("stitle", s.title));
     item.appendChild(
-      div("smeta", `${(s.cwd ?? "").replace(/^\/Users\/[^/]+/, "~")} · ${timeAgo(Date.now() / 1000 - s.mtime)}`)
+      div("smeta", `${tildify(s.cwd)} · ${timeAgo(Date.now() / 1000 - s.mtime)}`)
     );
     item.addEventListener("click", async () => {
       drawer.classList.remove("open");
@@ -909,10 +912,6 @@ async function openDrawer() {
 
 // --- Context header + welcome/empty state ---
 
-function shortCwd(p) {
-  return p ? p.replace(/^\/Users\/[^/]+/, "~") : "";
-}
-
 // Full ids like "claude-fable-5" or "claude-opus-4-8[1m]" → one-word family name.
 function shortModelName(m) {
   const match = /(opus|sonnet|haiku|fable|mythos)/i.exec(m);
@@ -921,7 +920,7 @@ function shortModelName(m) {
 
 function renderHeader(conv) {
   modelEl.textContent = conv.model ? shortModelName(conv.model) : (conv.modelVal || "default");
-  const short = shortCwd(conv.projectCwd ?? activePath());
+  const short = tildify(conv.projectCwd ?? activePath());
   cwdEl.textContent = "";
   if (short) {
     const b = document.createElement("bdi");
@@ -944,7 +943,7 @@ function showWelcome(conv) {
   const h = document.createElement("h2");
   h.textContent = "Claude Code";
   w.appendChild(h);
-  w.appendChild(div("wpath", shortCwd(conv.projectCwd ?? activePath())));
+  w.appendChild(div("wpath", tildify(conv.projectCwd ?? activePath())));
   for (const s of SUGGESTIONS) {
     const b = document.createElement("button");
     b.className = "suggestion";
@@ -995,7 +994,7 @@ function handleControlRequest(conv, m) {
 
 function permDetail(req) {
   const inp = req.input ?? {};
-  const hint = inp.command ?? inp.file_path ?? inp.path ?? inp.url ?? inp.pattern;
+  const hint = toolHint(inp);
   if (hint != null) return String(hint);
   return Object.keys(inp).length ? JSON.stringify(inp, null, 2) : "";
 }

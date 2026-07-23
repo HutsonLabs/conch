@@ -7,7 +7,7 @@
 // the old status readout.
 import { invoke } from "./tauri.js";
 import { activePath, onAnchorChange, setActiveAnchor, refreshActiveGit } from "./anchors.js";
-import { div, timeAgo } from "./dom.js";
+import { div, mkBtn, timeAgo, tildify } from "./dom.js";
 
 const pathBtn = () => document.getElementById("status-path");
 const pathText = () => document.getElementById("status-path-text");
@@ -64,7 +64,7 @@ async function refresh() {
   t.textContent = "";
   if (cwd) {
     const b = document.createElement("bdi");
-    b.textContent = cwd.replace(/^\/Users\/[^/]+/, "~");
+    b.textContent = tildify(cwd);
     t.appendChild(b);
   } else {
     t.textContent = "choose folder";
@@ -92,10 +92,7 @@ async function openBranchMenu() {
   menu.textContent = "";
   if (!branches.length) menu.appendChild(div("title-menu-empty", "no local branches"));
   for (const b of branches) {
-    const btn = document.createElement("button");
-    btn.textContent = b;
-    if (b === lastBranch) btn.classList.add("current");
-    btn.addEventListener("click", async () => {
+    const btn = mkBtn(b, b === lastBranch ? "current" : "", async () => {
       closeMenus();
       if (b === lastBranch) return;
       try {
@@ -167,33 +164,26 @@ function renderBellMenu() {
     menu.appendChild(div("title-menu-empty", "no notifications"));
     return;
   }
-  const clear = document.createElement("button");
-  clear.className = "bell-clear";
-  clear.textContent = "clear all";
-  clear.addEventListener("click", (e) => {
+  menu.appendChild(mkBtn("clear all", "bell-clear", (e) => {
     e.stopPropagation();
     notifs = [];
     paintBell();
     renderBellMenu();
-  });
-  menu.appendChild(clear);
+  }));
   for (const n of notifs) {
     const item = div("bell-item");
     const text = div("btext");
     text.appendChild(div("btitle", n.title));
     text.appendChild(div("bmeta", `${n.body ?? ""} · ${timeAgo((Date.now() - n.time) / 1000)}`));
     item.appendChild(text);
-    const x = document.createElement("button");
-    x.className = "bell-dismiss";
-    x.title = "Dismiss";
-    x.setAttribute("aria-label", "Dismiss notification");
-    x.textContent = "×";
-    x.addEventListener("click", (e) => {
+    const x = mkBtn("×", "bell-dismiss", (e) => {
       e.stopPropagation();
       notifs = notifs.filter((v) => v !== n);
       paintBell();
       renderBellMenu();
     });
+    x.title = "Dismiss";
+    x.setAttribute("aria-label", "Dismiss notification");
     item.appendChild(x);
     item.addEventListener("click", () => {
       closeMenus();

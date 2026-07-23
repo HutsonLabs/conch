@@ -1,5 +1,6 @@
 // Line-level diff rendering for Edit / MultiEdit / Write tool calls, so the
 // chat shows *what changed* (red/green) instead of a raw JSON blob.
+import { div } from "./dom.js";
 
 const EDIT_TOOLS = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
 export const isEditTool = (name) => EDIT_TOOLS.has(name);
@@ -67,36 +68,21 @@ function opsFor(name, input) {
 // Render a diff for `input` into `container` (replacing its contents).
 export function renderDiff(container, name, input) {
   container.textContent = "";
-  const wrap = document.createElement("div");
-  wrap.className = "diff";
-  if (input.file_path) {
-    const f = document.createElement("div");
-    f.className = "dfile";
-    f.textContent = input.file_path;
-    wrap.appendChild(f);
-  }
+  const wrap = div("diff");
+  if (input.file_path) wrap.appendChild(div("dfile", input.file_path));
   const ops = opsFor(name, input);
   let shown = 0;
   for (const [kind, text] of ops) {
     if (shown >= MAX_ROWS) {
-      const more = document.createElement("div");
-      more.className = "dmore";
-      more.textContent = `… ${ops.length - shown} more lines`;
-      wrap.appendChild(more);
+      wrap.appendChild(div("dmore", `… ${ops.length - shown} more lines`));
       break;
     }
     if (kind === "gap") {
-      const g = document.createElement("div");
-      g.className = "dmore";
-      g.textContent = "⋯";
-      wrap.appendChild(g);
+      wrap.appendChild(div("dmore", "⋯"));
       continue;
     }
-    const row = document.createElement("div");
-    row.className = "dl " + kind;
     const prefix = kind === "add" ? "+ " : kind === "del" ? "- " : "  ";
-    row.textContent = prefix + text;
-    wrap.appendChild(row);
+    wrap.appendChild(div("dl " + kind, prefix + text));
     shown++;
   }
   container.appendChild(wrap);

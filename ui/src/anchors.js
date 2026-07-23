@@ -27,6 +27,19 @@ const activity = new Map();
 const gitInfo = new Map();
 
 const container = () => document.getElementById("path-menu");
+const chipFor = (id) => container()?.querySelector(`.anchor-chip[data-id="${id}"]`);
+
+/// The one place the anchor shape is built (see the field list above).
+function makeAnchor(path, { permMode = "default", parentId = null } = {}) {
+  return {
+    id: genId(),
+    path,
+    lastSessionId: null,
+    permMode,
+    parentId,
+    runningAtQuit: false,
+  };
+}
 
 export function activeAnchor() {
   return state.anchors.find((a) => a.id === state.activeAnchorId) ?? null;
@@ -53,19 +66,15 @@ export function addChildAnchor(parentId, path, opts = {}) {
   if (!parent) return null;
   const existing = state.anchors.find((a) => a.path === path);
   if (existing) return existing.id;
-  const id = genId();
-  state.anchors.push({
-    id,
-    path,
-    lastSessionId: null,
+  const anchor = makeAnchor(path, {
     permMode: opts.permMode ?? parent.permMode ?? "default",
     parentId,
-    runningAtQuit: false,
   });
+  state.anchors.push(anchor);
   render();
   persist();
-  refreshGit({ id, path });
-  return id;
+  refreshGit(anchor);
+  return anchor.id;
 }
 
 /// Subscribe to active-anchor changes. Called immediately-ish via the initial
@@ -84,7 +93,7 @@ export function anchorName(id) {
 export function setAnchorBadge(id, badge) {
   if (!badge || badge === "idle") badges.delete(id);
   else badges.set(id, badge);
-  const chip = container()?.querySelector(`.anchor-chip[data-id="${id}"]`);
+  const chip = chipFor(id);
   if (chip) paintBadge(chip, id);
   renderStrip();
 }
@@ -101,7 +110,7 @@ function paintBadge(chip, id) {
 export function setAnchorActivity(id, text) {
   if (!text) activity.delete(id);
   else activity.set(id, text);
-  const chip = container()?.querySelector(`.anchor-chip[data-id="${id}"]`);
+  const chip = chipFor(id);
   if (chip) paintActivity(chip, id);
   renderStrip();
 }
@@ -153,7 +162,7 @@ async function refreshGit(anchor) {
   try {
     const g = await invoke("git_status", { path: anchor.path });
     gitInfo.set(anchor.id, g);
-    const chip = container()?.querySelector(`.anchor-chip[data-id="${anchor.id}"]`);
+    const chip = chipFor(anchor.id);
     if (chip) paintGit(chip, anchor.id);
   } catch {
     // not a repo / git unavailable
@@ -181,14 +190,10 @@ function reconcileWorktrees(anchorId, worktreeList) {
   let added = false;
   for (const wt of worktreeList || []) {
     if (state.anchors.some((a) => a.path === wt.path)) continue;
-    state.anchors.push({
-      id: genId(),
-      path: wt.path,
-      lastSessionId: null,
+    state.anchors.push(makeAnchor(wt.path, {
       permMode: parent.permMode ?? "default",
       parentId: anchorId,
-      runningAtQuit: false,
-    });
+    }));
     added = true;
   }
   if (added) {
@@ -260,14 +265,7 @@ async function addFolder() {
     setActiveAnchor(existing.id);
     return;
   }
-  const anchor = {
-    id: genId(),
-    path: picked,
-    lastSessionId: null,
-    permMode: "default",
-    parentId: null,
-    runningAtQuit: false,
-  };
+  const anchor = makeAnchor(picked);
   state.anchors.push(anchor);
   state.activeAnchorId = anchor.id;
   render();
@@ -334,12 +332,11 @@ function renderChip(a, depth) {
 
   chip.appendChild(el("span", "aactivity"));
 
-  const branch = el("span", "abranch");
-  const g = gitInfo.get(a.id);
-  if (g?.branch) branch.textContent = g.branch + (g.dirty ? " ●" : "");
-  chip.appendChild(branch);
+  chip.appendChild(el("span", "abranch"));
 
-  // Re-apply any live activity label (survives a re-render mid-task).
+  // Re-apply the git readout + any live activity label (survives a re-render
+  // mid-task).
+  paintGit(chip, a.id);
   paintActivity(chip, a.id);
 
   const del = mkBtn("×", "anchor-del", (e) => {

@@ -15,7 +15,7 @@ import { activePath, onAnchorChange } from "./anchors.js";
 import { openInEditor } from "./editor.js";
 import { fileIcon, folderIcon } from "./icons.js";
 import { showMenu } from "./menu.js";
-import { el } from "./dom.js";
+import { el, mentionInComposer } from "./dom.js";
 
 /// Status-letter badge for one changed file (M/A/D/R/U).
 const gstatBadge = (st) => el("span", "gstat " + st.toLowerCase(), st);
@@ -344,12 +344,9 @@ async function renderDir(container, path) {
       });
       item.addEventListener("dblclick", () => {
         if (clickTimer) { clearTimeout(clickTimer); clickTimer = null; }
-        const input = document.getElementById("chat-input");
-        const rel = rootPath && item.dataset.path.startsWith(rootPath + "/")
+        mentionInComposer(rootPath && item.dataset.path.startsWith(rootPath + "/")
           ? item.dataset.path.slice(rootPath.length + 1)
-          : item.dataset.path;
-        input.value = (input.value ? input.value + " " : "") + "@" + rel + " ";
-        input.focus();
+          : item.dataset.path);
       });
     }
   }

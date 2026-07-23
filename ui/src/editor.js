@@ -9,6 +9,7 @@ import { invoke } from "./tauri.js";
 import { saveUiState, getUiState } from "./uistate.js";
 import { activePath } from "./anchors.js";
 import { showMenu } from "./menu.js";
+import { tildify, mentionInComposer } from "./dom.js";
 import {
   EditorState, EditorView, Compartment,
   keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter,
@@ -178,14 +179,20 @@ function ensureView() {
   return view;
 }
 
-function shortPath(p) {
-  return p.replace(/^\/Users\/[^/]+/, "~");
-}
-
 // Path relative to the active anchor, or null when the file lives outside it.
 function relPath(p) {
   const root = activePath();
   return root && p.startsWith(root + "/") ? p.slice(root.length + 1) : null;
+}
+
+// Caret offset for freshly loaded text: the first occurrence of `locate` when
+// given (and found), otherwise `at` clamped to the text.
+function resolveCaret(text, at, locate) {
+  if (locate) {
+    const i = text.indexOf(locate);
+    if (i >= 0) return i;
+  }
+  return Math.min(Math.max(0, at), text.length);
 }
 
 // Open `path` in the editor pane, replacing whatever was open. Flushes a
@@ -199,7 +206,7 @@ export async function openInEditor(path, cursor, locate) {
 
   ensureView();
   pathEl.textContent = path.slice(path.lastIndexOf("/") + 1);
-  pathEl.title = relPath(path) ?? shortPath(path);
+  pathEl.title = relPath(path) ?? tildify(path);
   setStatus("opening…", "");
 
   let text;
@@ -219,15 +226,10 @@ export async function openInEditor(path, cursor, locate) {
   const lang = languageForFilename(path);
   langEl.textContent = lang ? "" : "text";
 
-  let caret = Math.min(Math.max(0, cursor | 0), text.length);
-  if (locate) {
-    const at = text.indexOf(locate);
-    if (at >= 0) caret = at;
-  }
   view.dispatch({
     changes: { from: 0, to: view.state.doc.length, insert: text },
     effects: langCompartment.reconfigure(lang ? [lang] : []),
-    selection: { anchor: caret },
+    selection: { anchor: resolveCaret(text, cursor | 0, locate) },
     scrollIntoView: true,
   });
   // Label the language from the resolved extension name when highlighted.
@@ -267,15 +269,10 @@ async function reloadFromDisk(locate) {
     return; // file gone/unreadable; keep the buffer as-is
   }
   if (text === lastSavedDoc) return; // nothing actually changed
-  let caret = Math.min(view.state.selection.main.head, text.length);
-  if (locate) {
-    const at = text.indexOf(locate);
-    if (at >= 0) caret = at;
-  }
   lastSavedDoc = text;
   view.dispatch({
     changes: { from: 0, to: view.state.doc.length, insert: text },
-    selection: { anchor: caret },
+    selection: { anchor: resolveCaret(text, view.state.selection.main.head, locate) },
     scrollIntoView: true,
   });
   setStatus("reloaded — changed on disk", "saved");
@@ -344,11 +341,8 @@ export function initEditor() {
   // Mention the open file in the chat composer (same @-mention the tree inserts).
   document.getElementById("editor-chat").addEventListener("click", () => {
     if (!currentPath) return;
-    const input = document.getElementById("chat-input");
-    const mention = relPath(currentPath) ?? currentPath;
-    input.value = (input.value ? input.value + " " : "") + "@" + mention + " ";
     window.dispatchEvent(new CustomEvent("show-panel", { detail: "claude" }));
-    input.focus();
+    mentionInComposer(relPath(currentPath) ?? currentPath);
   });
 }
 
