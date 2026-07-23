@@ -7,33 +7,41 @@
 // switch away. Backend events are tagged with an anchor id and routed to the
 // matching conversation; the active one is mounted in the visible log, the rest
 // accumulate off-screen. Sessions without an anchor use the "__global__" key.
+//
+// This module is the orchestrator: pickers, composer, session lifecycle, and
+// event routing. The pieces live in their own modules — convs.js (registry),
+// stream.js (event rendering), permCard.js (approvals), chatStatus.js (status
+// bar / busy), notify.js (badges + OS notifications), attachments.js (images).
 import { invoke, listen } from "./tauri.js";
-import { renderDiff, isEditTool } from "./diff.js";
-import { claudeEdited } from "./editor.js";
 import { setSessionUsage } from "./usage.js";
 import {
   activePath,
   onAnchorChange,
   updateAnchor,
-  setAnchorBadge,
-  setAnchorActivity,
   anchorName,
   activeRepoAnchor,
   addChildAnchor,
 } from "./anchors.js";
-import { notifyBell } from "./titlebar.js";
 import { showMenuBelow } from "./menu.js";
 import { getUiState, saveUiState } from "./uistate.js";
-import { div, el, mkBtn, timeAgo, tildify, CHECK_SVG } from "./dom.js";
-import { renderMarkdown } from "./markdown.js";
-import { ANSI_RE, parseContextOutput, renderContextCard } from "./contextCard.js";
-import { renderQuestionCard } from "./questionCard.js";
+import { div, el, mkBtn, timeAgo, tildify } from "./dom.js";
+import {
+  GLOBAL_KEY, convs, getCurrent, setCurrent, log, append, makeConv,
+  nextReqId, pushHistory,
+} from "./convs.js";
+import { initNotifications, isBackground, notify, badge } from "./notify.js";
+import { applyStatusBar, setStatus, refreshSendButton, setBusy } from "./chatStatus.js";
+import {
+  handleStreamEvent, handleAssistant, trackContextUsage, attachToolResult,
+  finalizeLive, userText, parseLocalOutput, slashResultCard, renderHistory,
+} from "./stream.js";
+import { handleControlRequest } from "./permCard.js";
+import {
+  addImageFile, handlePaste, buildContent, getPendingImages, clearPendingImages,
+} from "./attachments.js";
 
-const log = document.getElementById("chat-log");
 const input = document.getElementById("chat-input");
-const attachEl = document.getElementById("chat-attachments");
 const sendBtn = document.getElementById("chat-send");
-const statusEl = document.getElementById("chat-status");
 const permMode = document.getElementById("perm-mode");
 const inputBox = document.getElementById("chat-input-box");
 
@@ -139,6 +147,7 @@ let modelVal = "";
 
 function pickModel(v) {
   modelVal = v;
+  const current = getCurrent();
   if (current) {
     current.modelVal = v;
     renderHeader(current);
@@ -147,234 +156,10 @@ function pickModel(v) {
 
 modelEl.addEventListener("click", (ev) => {
   showMenuBelow(ev, modelEl, MODELS.map((m) => ({
-    label: (m === modelVal ? "✓ " : "  ") + (m || "default"),
+    label: (m === modelVal ? "✓ " : "  ") + (m || "default"),
     run: () => pickModel(m),
   })));
 });
-
-const GLOBAL_KEY = "__global__";
-
-// One conversation per anchor. `current` is the one bound to the active anchor
-// and mounted in #chat-log.
-const convs = new Map(); // key -> conv
-let current = null;
-
-function makeConv(key, anchorId, cwd) {
-  return {
-    key,
-    anchorId, // null for the global (anchorless) conversation
-    logEl: div("chat-conv"),
-    started: false,
-    busy: false,
-    gen: null, // spawn generation, to ignore a replaced session's stale exit
-    sessionId: null,
-    projectCwd: cwd ?? null, // for @-file search + welcome/header
-    model: null,
-    permModeVal: permDefault(),
-    // Picker selections, remembered per conversation. "" = let the CLI decide
-    // (effort defaults to medium rather than unset).
-    modelVal: "",
-    effortVal: "medium",
-    contextPct: null, // context-window fill, from the last assistant usage report
-    liveMsg: null, // container div for the in-flight assistant turn
-    liveBlocks: {}, // content_block index -> {el, kind, text}
-    toolRuns: new Map(), // tool_use_id -> run element
-    permCards: new Map(), // request_id -> card element
-    lastResume: null, // last resume attempt (for fork-on-conflict retry)
-    queue: [], // messages typed while busy: {text, images, row, tag}
-    history: [], // prompts sent (plus replayed transcript prompts), oldest first
-    histIdx: -1, // -1 = not browsing history; otherwise index into history
-    draft: "", // composer text stashed when history browsing starts
-    reqCounter: 0,
-    busyStart: 0,
-    currentAction: "",
-    resumeAttempted: false,
-    scrollTop: 0,
-    status: { text: "idle", cls: "" },
-  };
-}
-
-const nextReqId = (conv) => `req_${++conv.reqCounter}_${conv.sessionId ?? conv.key}`;
-
-// --- Per-anchor alert badges + OS notifications ---
-// Badge states are surfaced on the anchor chip; needs-input / done / error also
-// fire an OS notification whenever the user isn't actually looking at that
-// conversation — either it's a background anchor, or it's the active one but the
-// app window is unfocused (they alt-tabbed away). Anchorless (__global__)
-// conversations have no chip.
-
-let notifyGranted = false;
-// Whether the app window currently has focus. When it doesn't, even the active
-// conversation's completions are "background" for notification purposes.
-let appFocused = typeof document !== "undefined" ? document.hasFocus() : true;
-
-// True when the user isn't watching this conversation right now, so its
-// completion / permission prompt warrants an OS notification.
-function isBackground(conv) {
-  return conv !== current || !appFocused;
-}
-
-async function initNotifications() {
-  const n = window.__TAURI__?.notification;
-  if (!n) return;
-  try {
-    notifyGranted = await n.isPermissionGranted();
-    if (!notifyGranted) notifyGranted = (await n.requestPermission()) === "granted";
-  } catch {
-    // notifications unavailable; badges still work
-  }
-}
-
-function osNotify(title, body) {
-  if (!notifyGranted) return;
-  try {
-    window.__TAURI__.notification.sendNotification({ title, body });
-  } catch {
-    // best-effort
-  }
-}
-
-// Every OS notification also lands on the titlebar bell, where it stays until
-// the user clicks it (or views that anchor's conversation).
-function notify(conv, title, body) {
-  osNotify(title, body);
-  notifyBell(conv.anchorId, title, body);
-}
-
-function badge(conv, state) {
-  if (conv.anchorId) setAnchorBadge(conv.anchorId, state);
-}
-
-// Live-activity label on the anchor chip (the running tool/action), so a
-// background agent's current step is visible without switching to it.
-function activityLabel(conv, text) {
-  if (conv.anchorId) setAnchorActivity(conv.anchorId, text);
-}
-
-// --- Small DOM helpers (stateless) ---
-
-function scrolledToBottom() {
-  return log.scrollHeight - log.scrollTop - log.clientHeight < 40;
-}
-
-function append(conv, el) {
-  const stick = conv === current && scrolledToBottom();
-  conv.logEl.appendChild(el);
-  if (stick) log.scrollTop = log.scrollHeight;
-}
-
-function makeToolRun(conv, toolUseId, name) {
-  const run = div("tool-run running");
-  const row = div("trow");
-  row.appendChild(div("dot"));
-  row.appendChild(el("span", "tname", name ?? "tool"));
-  const summary = el("span", "tsummary");
-  row.appendChild(summary);
-  row.appendChild(div("tcaret", "▸"));
-  const result = div("tresult");
-  run.appendChild(row);
-  run.appendChild(result);
-  row.addEventListener("click", () => {
-    if (result.textContent || result.childElementCount) run.classList.toggle("expanded");
-  });
-  if (toolUseId) conv.toolRuns.set(toolUseId, run);
-  return { run, summary, result };
-}
-
-// First non-empty line of the text an edit tool wrote — enough for the editor
-// to locate the changed region after it reloads the file.
-function editHint(name, inp) {
-  const s =
-    name === "Write" ? inp.content
-    : name === "NotebookEdit" ? inp.new_source
-    : name === "MultiEdit" ? inp.edits?.[0]?.new_string
-    : inp.new_string;
-  const line = String(s ?? "").split("\n").find((l) => l.trim());
-  return line ? line.slice(0, 200) : "";
-}
-
-function attachToolResult(conv, toolUseId, content, isError) {
-  const run = conv.toolRuns.get(toolUseId);
-  if (!run) return;
-  run.classList.remove("running");
-  run.classList.add(isError ? "error" : "done");
-  // The edit is on disk now — refresh/follow it in the editor pane. Only the
-  // watched conversation may switch the open file; others just refresh.
-  if (!isError && run.dataset.path) {
-    claudeEdited(run.dataset.path, run.dataset.hint || null, conv === current)
-      .catch(() => {});
-  }
-  // Keep rich renderings (diffs, todo checklists) on success; only overwrite
-  // them with the raw result text on error.
-  if ((run.dataset.diff || run.dataset.rich) && !isError) return;
-  let text = "";
-  if (typeof content === "string") text = content;
-  else if (Array.isArray(content)) {
-    text = content
-      .filter((b) => b.type === "text")
-      .map((b) => b.text)
-      .join("\n");
-  }
-  run.querySelector(".tresult").textContent = text.slice(0, 4000);
-}
-
-// --- Status bar + activity indicator (reflects `current` only) ---
-
-function applyStatusBar() {
-  const st = current?.status;
-  if (!st) {
-    statusEl.className = "";
-    statusEl.textContent = "idle";
-    return;
-  }
-  if (st.working) {
-    const secs = Math.max(0, Math.round((Date.now() - current.busyStart) / 1000));
-    statusEl.className = "working";
-    statusEl.textContent = "";
-    statusEl.appendChild(div("spinner"));
-    statusEl.appendChild(
-      document.createTextNode(`${current.currentAction || "working"} · ${secs}s`)
-    );
-    statusEl.appendChild(div("hint", "esc to stop"));
-  } else {
-    statusEl.className = st.cls || "";
-    statusEl.textContent = st.text ?? "";
-  }
-}
-
-function setStatus(conv, text, cls = "") {
-  conv.status = { text, cls, working: false };
-  if (conv === current) applyStatusBar();
-}
-
-function refreshSendButton() {
-  if (current?.busy) {
-    sendBtn.textContent = "Stop";
-    sendBtn.classList.add("stop");
-  } else {
-    sendBtn.textContent = "Send";
-    sendBtn.classList.remove("stop");
-  }
-  sendBtn.disabled = false;
-}
-
-function setBusy(conv, b) {
-  conv.busy = b;
-  if (b) {
-    conv.busyStart = Date.now();
-    conv.status = { working: true };
-    badge(conv, "working");
-    activityLabel(conv, conv.currentAction || "working");
-  } else {
-    conv.currentAction = "";
-    conv.status = { text: "ready", cls: "ok" };
-    activityLabel(conv, null);
-  }
-  if (conv === current) {
-    applyStatusBar();
-    refreshSendButton();
-  }
-}
 
 // Interrupt the in-flight turn via the stream-json control protocol.
 async function interrupt(conv) {
@@ -391,295 +176,6 @@ async function interrupt(conv) {
     });
   } catch (err) {
     append(conv, div("err-line", String(err)));
-  }
-}
-
-// TodoWrite renders as a live checklist (the VS Code extension's todo card),
-// re-drawn from the full todos array on every parseable input delta.
-function renderTodos(container, todos) {
-  container.textContent = "";
-  const list = div("todo-list");
-  for (const t of todos) {
-    const item = div("todo-item " + (t.status ?? "pending"));
-    const mark = div("todo-mark");
-    if (t.status === "completed") mark.innerHTML = CHECK_SVG;
-    item.appendChild(mark);
-    item.appendChild(
-      div("todo-text", t.status === "in_progress" ? t.activeForm || t.content : t.content)
-    );
-    list.appendChild(item);
-  }
-  container.appendChild(list);
-}
-
-// One-line "↳ ToolName <summary>" chip, used for subagent turns and transcript
-// replay (where tool runs render collapsed, without output).
-function toolChip(name, input) {
-  const chip = div("tool-chip");
-  chip.appendChild(el("span", "tname", "↳ " + name));
-  chip.appendChild(document.createTextNode(" " + toolSummary(name, input)));
-  return chip;
-}
-
-// The most descriptive single field of a tool's input, for one-line summaries.
-function toolHint(inp) {
-  return inp.command ?? inp.file_path ?? inp.path ?? inp.pattern ?? inp.url ??
-    inp.description;
-}
-
-function toolSummary(name, inp) {
-  if (!inp) return name;
-  return String(toolHint(inp) ?? "").slice(0, 120);
-}
-
-// Final render pass over the in-flight assistant turn, without the streaming
-// holdback — anything withheld (a trailing table, a partial last line) lands.
-// Needed wherever a turn can end: message_stop, and result (error/interrupt).
-function finalizeLive(conv) {
-  for (const b of Object.values(conv.liveBlocks)) {
-    if (b?.kind === "text") renderMarkdown(b.el, b.text);
-  }
-  conv.liveMsg = null;
-  conv.liveBlocks = {};
-}
-
-function ensureLiveMsg(conv) {
-  if (!conv.liveMsg) {
-    conv.liveMsg = div("msg assistant");
-    append(conv, conv.liveMsg);
-  }
-  return conv.liveMsg;
-}
-
-// A collapsible "thinking" block. Returns { run, body }; the caller fills `body`
-// (live via deltas, or all-at-once from a transcript).
-function makeThinkingRun() {
-  const run = div("thinking-run");
-  const head = div("thinking-head");
-  const caret = div("caret", "▸");
-  head.appendChild(caret);
-  head.appendChild(document.createTextNode("thinking"));
-  const body = div("thinking-body");
-  run.appendChild(head);
-  run.appendChild(body);
-  head.addEventListener("click", () => {
-    run.classList.toggle("expanded");
-    caret.textContent = run.classList.contains("expanded") ? "▾" : "▸";
-  });
-  return { run, body };
-}
-
-function handleStreamEvent(conv, ev) {
-  const e = ev.event;
-  if (!e) return;
-  if (e.type === "content_block_start") {
-    const cb = e.content_block ?? {};
-    const parent = ensureLiveMsg(conv);
-    if (cb.type === "text") {
-      const el = div("text-block");
-      parent.appendChild(el);
-      conv.liveBlocks[e.index] = { el, kind: "text", text: "" };
-    } else if (cb.type === "thinking") {
-      const { run, body } = makeThinkingRun();
-      parent.appendChild(run);
-      conv.liveBlocks[e.index] = { el: body, kind: "thinking", text: "" };
-    } else if (cb.type === "tool_use") {
-      const { run, summary, result } = makeToolRun(conv, cb.id, cb.name);
-      parent.appendChild(run);
-      conv.currentAction = cb.name;
-      activityLabel(conv, cb.name);
-      if (conv.busy && conv === current) applyStatusBar();
-      conv.liveBlocks[e.index] = {
-        el: summary,
-        kind: "tool_use",
-        name: cb.name,
-        json: "",
-        run,
-        result,
-        diffed: false,
-      };
-    }
-  } else if (e.type === "content_block_delta") {
-    const b = conv.liveBlocks[e.index];
-    if (!b) return;
-    const stick = conv === current && scrolledToBottom();
-    if (e.delta?.type === "text_delta" && (b.kind === "text" || b.kind === "thinking")) {
-      b.text += e.delta.text;
-      if (b.kind === "text") renderMarkdown(b.el, b.text, true);
-      else b.el.textContent = b.text;
-    } else if (e.delta?.type === "thinking_delta" && b.kind === "thinking") {
-      b.text += e.delta.thinking ?? "";
-      b.el.textContent = b.text;
-    } else if (e.delta?.type === "input_json_delta" && b.kind === "tool_use") {
-      b.json += e.delta.partial_json ?? "";
-      try {
-        const parsed = JSON.parse(b.json);
-        b.el.textContent = toolSummary(b.name, parsed);
-        if (b.name === "TodoWrite" && Array.isArray(parsed.todos) && b.result) {
-          renderTodos(b.result, parsed.todos);
-          const done = parsed.todos.filter((t) => t.status === "completed").length;
-          b.el.textContent = `${done}/${parsed.todos.length} done`;
-          b.run.classList.add("expanded");
-          b.run.dataset.rich = "1";
-        }
-        if (!b.diffed && isEditTool(b.name) && b.result) {
-          renderDiff(b.result, b.name, parsed);
-          b.run.classList.add("expanded");
-          b.run.dataset.diff = "1";
-          b.diffed = true;
-        }
-        // Remember what's being edited so the editor can follow once the
-        // tool result confirms the change landed on disk.
-        if (b.diffed && parsed.file_path) {
-          b.run.dataset.path = parsed.file_path;
-          b.run.dataset.hint = editHint(b.name, parsed);
-        }
-      } catch {
-        // JSON still partial; keep placeholder.
-      }
-    }
-    if (stick) log.scrollTop = log.scrollHeight;
-  } else if (e.type === "content_block_stop") {
-    // Final pass without the streaming holdback, so anything withheld above
-    // (a trailing table, a partial last line) lands in the finished message.
-    const b = conv.liveBlocks[e.index];
-    if (b?.kind === "text") renderMarkdown(b.el, b.text);
-  } else if (e.type === "message_stop") {
-    // Belt and braces: a stream cut short never emits content_block_stop.
-    finalizeLive(conv);
-  }
-}
-
-// --- Slash-command wire tags ---
-// The CLI executes slash commands server-side and reflects them back inside
-// user messages as pseudo-XML: the invocation as <command-name>/<command-args>,
-// the output as <local-command-stdout>/<local-command-stderr>. Same contract
-// (and regexes) as the VS Code extension's webview.
-
-function parseCommandEcho(text) {
-  const name = text.match(/<command-name>([\s\S]*?)<\/command-name>/);
-  if (!name) return null;
-  const args = text.match(/<command-args>([\s\S]*?)<\/command-args>/);
-  return `${name[1].trim()} ${args ? args[1].trim() : ""}`.trim();
-}
-
-function parseLocalOutput(text) {
-  const err = text.match(/<local-command-stderr>([\s\S]*?)<\/local-command-stderr>/);
-  if (err) return { result: err[1].trim(), isError: true };
-  const out = text.match(/<local-command-stdout>([\s\S]*?)<\/local-command-stdout>/);
-  if (out) return { result: out[1].trim(), isError: false };
-  return null;
-}
-
-function slashResultCard(result, isError) {
-  if (!isError) {
-    const ctx = parseContextOutput(result);
-    if (ctx) return renderContextCard(ctx);
-  }
-  const card = div("slash-result" + (isError ? " error" : ""));
-  const clean = result.replace(ANSI_RE, "").slice(0, 8000);
-  if (isError) card.textContent = clean;
-  else renderMarkdown(card, clean);
-  return card;
-}
-
-// Fallback renderer for complete messages (subagent turns). Main-session turns
-// are already rendered from stream_events.
-// --- Context-window tracking (the "session" usage ring) ---
-// Every assistant message reports the tokens that went into it. Their sum is
-// how full the context window was for that turn — cached tokens included, since
-// they still occupy the window. The CLI doesn't tell us the window size, so
-// infer it: the 1M-context variants tag themselves in the model id, and the
-// Fable/Mythos models have a 1M window natively.
-function contextLimit(conv) {
-  return /\[1m\]|-1m\b|fable|mythos/i.test(conv.model ?? "") ? 1_000_000 : 200_000;
-}
-
-function trackContextUsage(conv, usage) {
-  if (!usage) return;
-  const used =
-    (usage.input_tokens ?? 0) +
-    (usage.cache_read_input_tokens ?? 0) +
-    (usage.cache_creation_input_tokens ?? 0) +
-    (usage.output_tokens ?? 0);
-  if (!used) return;
-  conv.contextPct = Math.min(100, (used / contextLimit(conv)) * 100);
-  if (conv === current) setSessionUsage(conv.contextPct);
-}
-
-function handleAssistant(conv, m) {
-  if (m.parent_tool_use_id == null) {
-    // Slash-command output (/context, /usage, …) arrives as a synthetic
-    // assistant message with no stream events; real turns stream live.
-    if (m.message?.model === "<synthetic>") {
-      const txt = userText(m.message?.content);
-      if (txt) append(conv, slashResultCard(txt, false));
-    }
-    return;
-  }
-  for (const block of m.message?.content ?? []) {
-    if (block.type === "tool_use") append(conv, toolChip(block.name, block.input));
-  }
-}
-
-// --- Transcript replay (resume) ---
-// Render a prior session's turns (from session_transcript) into a conversation's
-// log, so resume shows where we left off. "Light" fidelity: user prompts,
-// assistant text + thinking, and tool calls as collapsed one-line chips — no
-// tool output (that's scrollback noise on a long session).
-
-function userText(content) {
-  if (typeof content === "string") return content.trim();
-  if (Array.isArray(content)) {
-    return content
-      .filter((b) => b && b.type === "text" && typeof b.text === "string")
-      .map((b) => b.text)
-      .join("\n")
-      .trim();
-  }
-  return "";
-}
-
-function renderAssistantHistory(conv, content) {
-  if (!Array.isArray(content)) return;
-  const msg = div("msg assistant");
-  let has = false;
-  for (const b of content) {
-    if (!b || typeof b !== "object") continue;
-    if (b.type === "text" && b.text) {
-      const el = div("text-block");
-      renderMarkdown(el, b.text);
-      msg.appendChild(el);
-      has = true;
-    } else if (b.type === "thinking" && b.thinking) {
-      const { run, body } = makeThinkingRun();
-      body.textContent = b.thinking;
-      msg.appendChild(run);
-      has = true;
-    } else if (b.type === "tool_use") {
-      msg.appendChild(toolChip(b.name, b.input));
-      has = true;
-    }
-  }
-  if (has) append(conv, msg);
-}
-
-function renderHistory(conv, records) {
-  for (const rec of records) {
-    if (rec.role === "user") {
-      const text = userText(rec.content);
-      if (!text) continue;
-      const cmd = parseCommandEcho(text);
-      const out = cmd ? null : parseLocalOutput(text);
-      if (cmd) append(conv, div("msg user cmd", cmd));
-      else if (out) { if (out.result) append(conv, slashResultCard(out.result, out.isError)); }
-      else {
-        append(conv, div("msg user", text));
-        pushHistory(conv, text); // resumed prompts are reachable via ↑ too
-      }
-    } else if (rec.role === "assistant") {
-      renderAssistantHistory(conv, rec.content);
-    }
   }
 }
 
@@ -705,7 +201,7 @@ function handleMessage(key, raw) {
         if (conv.anchorId && m.session_id) {
           updateAnchor(conv.anchorId, { lastSessionId: m.session_id });
         }
-        if (conv === current) renderHeader(conv);
+        if (conv === getCurrent()) renderHeader(conv);
         const line = div("session-line");
         line.appendChild(div("spill sid", `session ${m.session_id?.slice(0, 8) ?? "?"}`));
         if (m.model) line.appendChild(div("spill", m.model));
@@ -716,7 +212,7 @@ function handleMessage(key, raw) {
         append(conv, div("compact-divider", "context compacted"));
         // The window just shrank; the next assistant turn reports the new fill.
         conv.contextPct = null;
-        if (conv === current) setSessionUsage(null);
+        if (conv === getCurrent()) setSessionUsage(null);
       }
       break;
     case "control_request":
@@ -840,7 +336,7 @@ async function resumeSession(conv, id, cwd, fork = false) {
   conv.queue = []; // rows just left the DOM with the log
   conv.lastResume = fork ? null : { id, cwd };
   conv.contextPct = null;
-  if (conv === current) setSessionUsage(null);
+  if (conv === getCurrent()) setSessionUsage(null);
   // Replay the prior transcript so resume/fork shows the conversation so far.
   // (The CLI restores context server-side but never re-emits it to stdout.)
   let rendered = 0;
@@ -862,7 +358,7 @@ async function resumeSession(conv, id, cwd, fork = false) {
         : `${fork ? "forking" : "resuming"} ${id.slice(0, 8)}…`
     )
   );
-  if (conv === current) log.scrollTop = log.scrollHeight;
+  if (conv === getCurrent()) log.scrollTop = log.scrollHeight;
   conv.modelVal = modelVal;
   conv.effortVal = effortPick.value;
   await startSession(conv, { cwd, resume: id, fork });
@@ -898,7 +394,7 @@ async function openDrawer() {
     );
     item.addEventListener("click", async () => {
       drawer.classList.remove("open");
-      const conv = current;
+      const conv = getCurrent();
       try {
         await resumeSession(conv, s.id, s.cwd);
         if (conv.anchorId) updateAnchor(conv.anchorId, { lastSessionId: s.id });
@@ -967,95 +463,6 @@ function sizeInput() {
   input.style.height = Math.min(input.scrollHeight, 140) + "px";
 }
 
-// --- Tool-permission approval ---
-// The CLI sends a can_use_tool control_request; we render Allow / Allow-always /
-// Reject and answer with a control_response (doubly-nested payload, echoing the
-// request_id and tool_use_id).
-
-function handleControlRequest(conv, m) {
-  const req = m.request ?? {};
-  if (req.subtype !== "can_use_tool") return;
-  // AskUserQuestion is a tool like any other on the wire, but answering it means
-  // *filling in* its input, not just allowing it — render the interactive
-  // picker instead of the yes/no card. Falls back to the generic card if the
-  // payload isn't the shape we expect.
-  if (req.tool_name === "AskUserQuestion" && Array.isArray(req.input?.questions)
-      && req.input.questions.length) {
-    renderQuestionCard(m.request_id, req, {
-      append: (card) => append(conv, card),
-      permCards: conv.permCards,
-      respond: (updatedInput) =>
-        respondPermission(conv, m.request_id, req, "allow", updatedInput),
-    });
-  } else {
-    renderPermCard(conv, m.request_id, req);
-  }
-}
-
-function permDetail(req) {
-  const inp = req.input ?? {};
-  const hint = toolHint(inp);
-  if (hint != null) return String(hint);
-  return Object.keys(inp).length ? JSON.stringify(inp, null, 2) : "";
-}
-
-function renderPermCard(conv, requestId, req) {
-  const card = div("perm-card");
-  const title = div("ptitle");
-  title.appendChild(document.createTextNode("Allow "));
-  title.appendChild(el("span", "ptool", req.tool_name ?? "tool"));
-  title.appendChild(document.createTextNode("?"));
-  card.appendChild(title);
-  const detail = permDetail(req);
-  if (detail) {
-    const d = div("pdetail");
-    d.textContent = detail.slice(0, 2000);
-    card.appendChild(d);
-  }
-  const actions = div("perm-actions");
-  actions.append(
-    mkBtn("Allow", "pallow", () => respondPermission(conv, requestId, req, "allow")),
-    mkBtn("Allow always", "palways", () => respondPermission(conv, requestId, req, "always")),
-    mkBtn("Reject", "pdeny", () => respondPermission(conv, requestId, req, "deny"))
-  );
-  card.appendChild(actions);
-  conv.permCards.set(requestId, card);
-  append(conv, card);
-}
-
-async function respondPermission(conv, requestId, req, decision, updatedInput) {
-  let payload;
-  if (decision === "deny") {
-    payload = { behavior: "deny", message: "User rejected this tool call." };
-  } else {
-    payload = { behavior: "allow", updatedInput: updatedInput ?? req.input ?? {} };
-    if (decision === "always" && Array.isArray(req.permission_suggestions)) {
-      payload.updatedPermissions = req.permission_suggestions;
-    }
-  }
-  payload.toolUseID = req.tool_use_id;
-  try {
-    await invoke("claude_control", {
-      anchorId: conv.key,
-      msg: {
-        type: "control_response",
-        response: { subtype: "success", request_id: requestId, response: payload },
-      },
-    });
-  } catch (err) {
-    append(conv, div("err-line", String(err)));
-    return;
-  }
-  const card = conv.permCards.get(requestId);
-  if (card) {
-    card.classList.add("resolved");
-    const verdict =
-      decision === "deny" ? "rejected" : decision === "always" ? "allowed (always)" : "allowed";
-    card.appendChild(div("perm-verdict", `— ${verdict}`));
-    conv.permCards.delete(requestId);
-  }
-}
-
 // --- Composer autocomplete: @-file typeahead + slash commands ---
 
 const pop = document.getElementById("composer-pop");
@@ -1091,7 +498,7 @@ const CLI_DESC = {
 // The full "/" command list: panel commands, then everything the CLI
 // advertised at session init (deduped, sent through to the CLI to execute).
 function slashList() {
-  const cli = (current?.slashCommands ?? ["compact", "context", "cost", "status", "usage", "todos"])
+  const cli = (getCurrent()?.slashCommands ?? ["compact", "context", "cost", "status", "usage", "todos"])
     .map((name) => ({ cmd: "/" + name, desc: CLI_DESC[name] ?? "", send: true, group: "Slash Commands" }));
   const seen = new Set(SLASH.map((s) => s.cmd));
   return [
@@ -1157,7 +564,7 @@ async function updatePop() {
     let files = [];
     // @-mentions resolve against the active anchor, falling back to the
     // session cwd when no anchor is set.
-    const searchRoot = activePath() ?? current?.projectCwd;
+    const searchRoot = activePath() ?? getCurrent()?.projectCwd;
     if (searchRoot) {
       files = await invoke("fs_search", { root: searchRoot, query: q }).catch(() => []);
     }
@@ -1186,7 +593,7 @@ function insertAt(start, end, text) {
 async function setPermMode(mode) {
   permMode.value = mode;
   syncPermTint();
-  const conv = current;
+  const conv = getCurrent();
   if (!conv) return;
   conv.permModeVal = mode;
   if (conv.anchorId) updateAnchor(conv.anchorId, { permMode: mode });
@@ -1222,7 +629,7 @@ function runSlash(cmd) {
 // Reset the *current* conversation to a fresh session.
 async function resetSession() {
   drawer.classList.remove("open");
-  const conv = current;
+  const conv = getCurrent();
   if (!conv) return;
   await invoke("claude_stop", { anchorId: conv.key }).catch(() => {});
   conv.started = false;
@@ -1240,101 +647,6 @@ async function resetSession() {
   setBusy(conv, false);
   setStatus(conv, "idle");
   showWelcome(conv);
-}
-
-// --- Pasted-image attachments ---
-// Images pasted into the composer wait here as base64 until the next send,
-// shown as removable thumbnails above the textarea. On send they become
-// `{type:"image", source:{type:"base64", …}}` content blocks ahead of the
-// text, which is how the CLI's stream-json input format accepts images.
-const IMAGE_MEDIA_TYPES = new Set([
-  "image/png",
-  "image/jpeg",
-  "image/gif",
-  "image/webp",
-]);
-
-let pendingImages = []; // {mediaType, data (raw base64), url (data URL, for thumbs)}
-
-function renderAttachments() {
-  attachEl.textContent = "";
-  pendingImages.forEach((im, i) => {
-    const chip = div("attach-chip");
-    const img = document.createElement("img");
-    img.src = im.url;
-    img.alt = "pasted image";
-    chip.appendChild(img);
-    const del = mkBtn("×", "attach-del", () => {
-      pendingImages.splice(i, 1);
-      renderAttachments();
-    });
-    del.title = "Remove image";
-    chip.appendChild(del);
-    attachEl.appendChild(chip);
-  });
-  attachEl.classList.toggle("has-items", pendingImages.length > 0);
-}
-
-function pushImage(url, mediaType) {
-  pendingImages.push({ mediaType, data: url.slice(url.indexOf(",") + 1), url });
-  renderAttachments();
-}
-
-// Read a pasted image file into a data URL; anything outside the API's
-// supported media types (e.g. TIFF off the macOS clipboard) is re-encoded
-// to PNG through a canvas.
-function addImageFile(file) {
-  const reader = new FileReader();
-  reader.onload = () => {
-    const url = reader.result;
-    const type = file.type || "image/png";
-    if (IMAGE_MEDIA_TYPES.has(type)) {
-      pushImage(url, type);
-      return;
-    }
-    const img = new Image();
-    img.onload = () => {
-      const canvas = document.createElement("canvas");
-      canvas.width = img.naturalWidth;
-      canvas.height = img.naturalHeight;
-      canvas.getContext("2d").drawImage(img, 0, 0);
-      pushImage(canvas.toDataURL("image/png"), "image/png");
-    };
-    img.src = url;
-  };
-  reader.readAsDataURL(file);
-}
-
-function handlePaste(e) {
-  const items = e.clipboardData?.items;
-  if (!items) return;
-  let grabbed = false;
-  for (const it of items) {
-    if (it.kind === "file" && it.type.startsWith("image/")) {
-      const f = it.getAsFile();
-      if (f) {
-        addImageFile(f);
-        grabbed = true;
-      }
-    }
-  }
-  // Swallow the paste when we captured an image, so a text/html fallback on
-  // the same clipboard (copy-image-from-browser) doesn't also dump a URL
-  // into the textarea.
-  if (grabbed) e.preventDefault();
-}
-
-// Build the stream-json content blocks for a message with pasted images
-// (null for plain text — claude_send takes the bare string then).
-function buildContent(text, images) {
-  if (!images.length) return null;
-  return [
-    ...images.map((im) => ({
-      type: "image",
-      source: { type: "base64", media_type: im.mediaType, data: im.data },
-    })),
-    ...(text ? [{ type: "text", text }] : []),
-  ];
 }
 
 // The user bubble for a sent (or queued) message.
@@ -1406,13 +718,6 @@ function abandonQueue(conv, reason) {
 // Per-conversation: ↑ on the first line recalls the previous prompt, further ↑
 // walks back, ↓ walks forward and finally restores the in-progress draft.
 
-function pushHistory(conv, text) {
-  if (!text) return;
-  if (conv.history[conv.history.length - 1] !== text) conv.history.push(text);
-  conv.histIdx = -1;
-  conv.draft = "";
-}
-
 function setComposer(text) {
   input.value = text;
   input.setSelectionRange(text.length, text.length);
@@ -1422,7 +727,7 @@ function setComposer(text) {
 
 // Returns true when the keydown was consumed as history navigation.
 function historyNav(e) {
-  const conv = current;
+  const conv = getCurrent();
   if (!conv) return false;
   if (e.key === "ArrowUp") {
     // Only from the first line, so ↑ still moves the caret in multi-line text.
@@ -1458,13 +763,12 @@ function historyNav(e) {
 
 async function send() {
   const text = input.value.trim();
-  const images = pendingImages;
-  const conv = current;
+  const images = getPendingImages();
+  const conv = getCurrent();
   if ((!text && !images.length) || !conv) return;
   pushHistory(conv, text);
   input.value = "";
-  pendingImages = [];
-  renderAttachments();
+  clearPendingImages();
   sizeInput();
   closePop();
   if (conv.busy) {
@@ -1513,6 +817,7 @@ async function startBackgroundConv(anchorId, cwd, task, permissionMode) {
 async function runInBackground() {
   const text = input.value.trim();
   if (!text) return;
+  const current = getCurrent();
   const repo = activeRepoAnchor();
   if (!repo?.path) {
     if (current) append(current, div("err-line", "Anchor a folder first to run a background agent."));
@@ -1547,8 +852,9 @@ function mountConv(conv) {
 
 function switchTo(anchor) {
   const key = anchor?.id ?? GLOBAL_KEY;
-  if (current && current.key === key) return;
-  if (current) current.scrollTop = log.scrollTop;
+  const prev = getCurrent();
+  if (prev && prev.key === key) return;
+  if (prev) prev.scrollTop = log.scrollTop;
 
   let conv = convs.get(key);
   const fresh = !conv;
@@ -1561,7 +867,7 @@ function switchTo(anchor) {
     conv.effortVal = anchor?.effort || "medium";
     convs.set(key, conv);
   }
-  current = conv;
+  setCurrent(conv);
   mountConv(conv);
   permMode.value = conv.permModeVal ?? permDefault();
   syncPermTint();
@@ -1631,17 +937,6 @@ export function initClaudePanel() {
 
   initNotifications();
 
-  // Track window focus so completions while the user is away still notify. On
-  // regaining focus, clear the active conversation's stale alert badge (they're
-  // looking at it now).
-  window.addEventListener("focus", () => {
-    appFocused = true;
-    if (current && !current.busy) badge(current, "idle");
-  });
-  window.addEventListener("blur", () => {
-    appFocused = false;
-  });
-
   bgBtn?.addEventListener("click", runInBackground);
 
   // Follow the active anchor; swap conversations on switch.
@@ -1650,11 +945,14 @@ export function initClaudePanel() {
 
   // Single ticker keeps the visible "working" elapsed counter live.
   setInterval(() => {
-    if (current?.busy) applyStatusBar();
+    if (getCurrent()?.busy) applyStatusBar();
   }, 1000);
 
   // Primary button doubles as Stop while a turn is in flight.
-  sendBtn.addEventListener("click", () => (current?.busy ? interrupt(current) : send()));
+  sendBtn.addEventListener("click", () => {
+    const conv = getCurrent();
+    conv?.busy ? interrupt(conv) : send();
+  });
 
   input.addEventListener("keydown", (e) => {
     if (pop.classList.contains("open") && popItems.length) {
@@ -1685,9 +983,9 @@ export function initClaudePanel() {
       e.preventDefault();
       return;
     }
-    if (e.key === "Escape" && current?.busy) {
+    if (e.key === "Escape" && getCurrent()?.busy) {
       e.preventDefault();
-      interrupt(current);
+      interrupt(getCurrent());
       return;
     }
     if (e.key === "Enter" && !e.shiftKey) {
@@ -1699,7 +997,8 @@ export function initClaudePanel() {
   input.addEventListener("input", () => {
     // Editing a recalled prompt exits browse mode; the edited text is the new
     // draft (↑ from here stashes it and walks back again).
-    if (current) current.histIdx = -1;
+    const conv = getCurrent();
+    if (conv) conv.histIdx = -1;
     sizeInput();
     updatePop();
   });

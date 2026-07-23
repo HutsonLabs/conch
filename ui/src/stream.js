@@ -1,0 +1,358 @@
+// Rendering for the CLI's stream-json events: live assistant turns (text /
+// thinking / tool_use blocks), tool results, slash-command output cards,
+// context-window tracking, and "light" transcript replay on resume. claude.js
+// routes each NDJSON message here; everything renders into the owning
+// conversation via convs.append.
+import { renderDiff, isEditTool } from "./diff.js";
+import { claudeEdited } from "./editor.js";
+import { setSessionUsage } from "./usage.js";
+import { div, el, CHECK_SVG } from "./dom.js";
+import { renderMarkdown } from "./markdown.js";
+import { ANSI_RE, parseContextOutput, renderContextCard } from "./contextCard.js";
+import { getCurrent, log, append, scrolledToBottom, pushHistory } from "./convs.js";
+import { applyStatusBar } from "./chatStatus.js";
+import { activityLabel } from "./notify.js";
+
+function makeToolRun(conv, toolUseId, name) {
+  const run = div("tool-run running");
+  const row = div("trow");
+  row.appendChild(div("dot"));
+  row.appendChild(el("span", "tname", name ?? "tool"));
+  const summary = el("span", "tsummary");
+  row.appendChild(summary);
+  row.appendChild(div("tcaret", "▸"));
+  const result = div("tresult");
+  run.appendChild(row);
+  run.appendChild(result);
+  row.addEventListener("click", () => {
+    if (result.textContent || result.childElementCount) run.classList.toggle("expanded");
+  });
+  if (toolUseId) conv.toolRuns.set(toolUseId, run);
+  return { run, summary, result };
+}
+
+// First non-empty line of the text an edit tool wrote — enough for the editor
+// to locate the changed region after it reloads the file.
+function editHint(name, inp) {
+  const s =
+    name === "Write" ? inp.content
+    : name === "NotebookEdit" ? inp.new_source
+    : name === "MultiEdit" ? inp.edits?.[0]?.new_string
+    : inp.new_string;
+  const line = String(s ?? "").split("\n").find((l) => l.trim());
+  return line ? line.slice(0, 200) : "";
+}
+
+export function attachToolResult(conv, toolUseId, content, isError) {
+  const run = conv.toolRuns.get(toolUseId);
+  if (!run) return;
+  run.classList.remove("running");
+  run.classList.add(isError ? "error" : "done");
+  // The edit is on disk now — refresh/follow it in the editor pane. Only the
+  // watched conversation may switch the open file; others just refresh.
+  if (!isError && run.dataset.path) {
+    claudeEdited(run.dataset.path, run.dataset.hint || null, conv === getCurrent())
+      .catch(() => {});
+  }
+  // Keep rich renderings (diffs, todo checklists) on success; only overwrite
+  // them with the raw result text on error.
+  if ((run.dataset.diff || run.dataset.rich) && !isError) return;
+  let text = "";
+  if (typeof content === "string") text = content;
+  else if (Array.isArray(content)) {
+    text = content
+      .filter((b) => b.type === "text")
+      .map((b) => b.text)
+      .join("\n");
+  }
+  run.querySelector(".tresult").textContent = text.slice(0, 4000);
+}
+
+// TodoWrite renders as a live checklist (the VS Code extension's todo card),
+// re-drawn from the full todos array on every parseable input delta.
+function renderTodos(container, todos) {
+  container.textContent = "";
+  const list = div("todo-list");
+  for (const t of todos) {
+    const item = div("todo-item " + (t.status ?? "pending"));
+    const mark = div("todo-mark");
+    if (t.status === "completed") mark.innerHTML = CHECK_SVG;
+    item.appendChild(mark);
+    item.appendChild(
+      div("todo-text", t.status === "in_progress" ? t.activeForm || t.content : t.content)
+    );
+    list.appendChild(item);
+  }
+  container.appendChild(list);
+}
+
+// One-line "↳ ToolName <summary>" chip, used for subagent turns and transcript
+// replay (where tool runs render collapsed, without output).
+function toolChip(name, input) {
+  const chip = div("tool-chip");
+  chip.appendChild(el("span", "tname", "↳ " + name));
+  chip.appendChild(document.createTextNode(" " + toolSummary(name, input)));
+  return chip;
+}
+
+// The most descriptive single field of a tool's input, for one-line summaries.
+export function toolHint(inp) {
+  return inp.command ?? inp.file_path ?? inp.path ?? inp.pattern ?? inp.url ??
+    inp.description;
+}
+
+function toolSummary(name, inp) {
+  if (!inp) return name;
+  return String(toolHint(inp) ?? "").slice(0, 120);
+}
+
+// Final render pass over the in-flight assistant turn, without the streaming
+// holdback — anything withheld (a trailing table, a partial last line) lands.
+// Needed wherever a turn can end: message_stop, and result (error/interrupt).
+export function finalizeLive(conv) {
+  for (const b of Object.values(conv.liveBlocks)) {
+    if (b?.kind === "text") renderMarkdown(b.el, b.text);
+  }
+  conv.liveMsg = null;
+  conv.liveBlocks = {};
+}
+
+function ensureLiveMsg(conv) {
+  if (!conv.liveMsg) {
+    conv.liveMsg = div("msg assistant");
+    append(conv, conv.liveMsg);
+  }
+  return conv.liveMsg;
+}
+
+// A collapsible "thinking" block. Returns { run, body }; the caller fills `body`
+// (live via deltas, or all-at-once from a transcript).
+function makeThinkingRun() {
+  const run = div("thinking-run");
+  const head = div("thinking-head");
+  const caret = div("caret", "▸");
+  head.appendChild(caret);
+  head.appendChild(document.createTextNode("thinking"));
+  const body = div("thinking-body");
+  run.appendChild(head);
+  run.appendChild(body);
+  head.addEventListener("click", () => {
+    run.classList.toggle("expanded");
+    caret.textContent = run.classList.contains("expanded") ? "▾" : "▸";
+  });
+  return { run, body };
+}
+
+export function handleStreamEvent(conv, ev) {
+  const e = ev.event;
+  if (!e) return;
+  if (e.type === "content_block_start") {
+    const cb = e.content_block ?? {};
+    const parent = ensureLiveMsg(conv);
+    if (cb.type === "text") {
+      const el = div("text-block");
+      parent.appendChild(el);
+      conv.liveBlocks[e.index] = { el, kind: "text", text: "" };
+    } else if (cb.type === "thinking") {
+      const { run, body } = makeThinkingRun();
+      parent.appendChild(run);
+      conv.liveBlocks[e.index] = { el: body, kind: "thinking", text: "" };
+    } else if (cb.type === "tool_use") {
+      const { run, summary, result } = makeToolRun(conv, cb.id, cb.name);
+      parent.appendChild(run);
+      conv.currentAction = cb.name;
+      activityLabel(conv, cb.name);
+      if (conv.busy && conv === getCurrent()) applyStatusBar();
+      conv.liveBlocks[e.index] = {
+        el: summary,
+        kind: "tool_use",
+        name: cb.name,
+        json: "",
+        run,
+        result,
+        diffed: false,
+      };
+    }
+  } else if (e.type === "content_block_delta") {
+    const b = conv.liveBlocks[e.index];
+    if (!b) return;
+    const stick = conv === getCurrent() && scrolledToBottom();
+    if (e.delta?.type === "text_delta" && (b.kind === "text" || b.kind === "thinking")) {
+      b.text += e.delta.text;
+      if (b.kind === "text") renderMarkdown(b.el, b.text, true);
+      else b.el.textContent = b.text;
+    } else if (e.delta?.type === "thinking_delta" && b.kind === "thinking") {
+      b.text += e.delta.thinking ?? "";
+      b.el.textContent = b.text;
+    } else if (e.delta?.type === "input_json_delta" && b.kind === "tool_use") {
+      b.json += e.delta.partial_json ?? "";
+      try {
+        const parsed = JSON.parse(b.json);
+        b.el.textContent = toolSummary(b.name, parsed);
+        if (b.name === "TodoWrite" && Array.isArray(parsed.todos) && b.result) {
+          renderTodos(b.result, parsed.todos);
+          const done = parsed.todos.filter((t) => t.status === "completed").length;
+          b.el.textContent = `${done}/${parsed.todos.length} done`;
+          b.run.classList.add("expanded");
+          b.run.dataset.rich = "1";
+        }
+        if (!b.diffed && isEditTool(b.name) && b.result) {
+          renderDiff(b.result, b.name, parsed);
+          b.run.classList.add("expanded");
+          b.run.dataset.diff = "1";
+          b.diffed = true;
+        }
+        // Remember what's being edited so the editor can follow once the
+        // tool result confirms the change landed on disk.
+        if (b.diffed && parsed.file_path) {
+          b.run.dataset.path = parsed.file_path;
+          b.run.dataset.hint = editHint(b.name, parsed);
+        }
+      } catch {
+        // JSON still partial; keep placeholder.
+      }
+    }
+    if (stick) log.scrollTop = log.scrollHeight;
+  } else if (e.type === "content_block_stop") {
+    // Final pass without the streaming holdback, so anything withheld above
+    // (a trailing table, a partial last line) lands in the finished message.
+    const b = conv.liveBlocks[e.index];
+    if (b?.kind === "text") renderMarkdown(b.el, b.text);
+  } else if (e.type === "message_stop") {
+    // Belt and braces: a stream cut short never emits content_block_stop.
+    finalizeLive(conv);
+  }
+}
+
+// --- Slash-command wire tags ---
+// The CLI executes slash commands server-side and reflects them back inside
+// user messages as pseudo-XML: the invocation as <command-name>/<command-args>,
+// the output as <local-command-stdout>/<local-command-stderr>. Same contract
+// (and regexes) as the VS Code extension's webview.
+
+function parseCommandEcho(text) {
+  const name = text.match(/<command-name>([\s\S]*?)<\/command-name>/);
+  if (!name) return null;
+  const args = text.match(/<command-args>([\s\S]*?)<\/command-args>/);
+  return `${name[1].trim()} ${args ? args[1].trim() : ""}`.trim();
+}
+
+export function parseLocalOutput(text) {
+  const err = text.match(/<local-command-stderr>([\s\S]*?)<\/local-command-stderr>/);
+  if (err) return { result: err[1].trim(), isError: true };
+  const out = text.match(/<local-command-stdout>([\s\S]*?)<\/local-command-stdout>/);
+  if (out) return { result: out[1].trim(), isError: false };
+  return null;
+}
+
+export function slashResultCard(result, isError) {
+  if (!isError) {
+    const ctx = parseContextOutput(result);
+    if (ctx) return renderContextCard(ctx);
+  }
+  const card = div("slash-result" + (isError ? " error" : ""));
+  const clean = result.replace(ANSI_RE, "").slice(0, 8000);
+  if (isError) card.textContent = clean;
+  else renderMarkdown(card, clean);
+  return card;
+}
+
+// --- Context-window tracking (the "session" usage ring) ---
+// Every assistant message reports the tokens that went into it. Their sum is
+// how full the context window was for that turn — cached tokens included, since
+// they still occupy the window. The CLI doesn't tell us the window size, so
+// infer it: the 1M-context variants tag themselves in the model id, and the
+// Fable/Mythos models have a 1M window natively.
+function contextLimit(conv) {
+  return /\[1m\]|-1m\b|fable|mythos/i.test(conv.model ?? "") ? 1_000_000 : 200_000;
+}
+
+export function trackContextUsage(conv, usage) {
+  if (!usage) return;
+  const used =
+    (usage.input_tokens ?? 0) +
+    (usage.cache_read_input_tokens ?? 0) +
+    (usage.cache_creation_input_tokens ?? 0) +
+    (usage.output_tokens ?? 0);
+  if (!used) return;
+  conv.contextPct = Math.min(100, (used / contextLimit(conv)) * 100);
+  if (conv === getCurrent()) setSessionUsage(conv.contextPct);
+}
+
+// Fallback renderer for complete messages (subagent turns). Main-session turns
+// are already rendered from stream_events.
+export function handleAssistant(conv, m) {
+  if (m.parent_tool_use_id == null) {
+    // Slash-command output (/context, /usage, …) arrives as a synthetic
+    // assistant message with no stream events; real turns stream live.
+    if (m.message?.model === "<synthetic>") {
+      const txt = userText(m.message?.content);
+      if (txt) append(conv, slashResultCard(txt, false));
+    }
+    return;
+  }
+  for (const block of m.message?.content ?? []) {
+    if (block.type === "tool_use") append(conv, toolChip(block.name, block.input));
+  }
+}
+
+// --- Transcript replay (resume) ---
+// Render a prior session's turns (from session_transcript) into a conversation's
+// log, so resume shows where we left off. "Light" fidelity: user prompts,
+// assistant text + thinking, and tool calls as collapsed one-line chips — no
+// tool output (that's scrollback noise on a long session).
+
+export function userText(content) {
+  if (typeof content === "string") return content.trim();
+  if (Array.isArray(content)) {
+    return content
+      .filter((b) => b && b.type === "text" && typeof b.text === "string")
+      .map((b) => b.text)
+      .join("\n")
+      .trim();
+  }
+  return "";
+}
+
+function renderAssistantHistory(conv, content) {
+  if (!Array.isArray(content)) return;
+  const msg = div("msg assistant");
+  let has = false;
+  for (const b of content) {
+    if (!b || typeof b !== "object") continue;
+    if (b.type === "text" && b.text) {
+      const el = div("text-block");
+      renderMarkdown(el, b.text);
+      msg.appendChild(el);
+      has = true;
+    } else if (b.type === "thinking" && b.thinking) {
+      const { run, body } = makeThinkingRun();
+      body.textContent = b.thinking;
+      msg.appendChild(run);
+      has = true;
+    } else if (b.type === "tool_use") {
+      msg.appendChild(toolChip(b.name, b.input));
+      has = true;
+    }
+  }
+  if (has) append(conv, msg);
+}
+
+export function renderHistory(conv, records) {
+  for (const rec of records) {
+    if (rec.role === "user") {
+      const text = userText(rec.content);
+      if (!text) continue;
+      const cmd = parseCommandEcho(text);
+      const out = cmd ? null : parseLocalOutput(text);
+      if (cmd) append(conv, div("msg user cmd", cmd));
+      else if (out) { if (out.result) append(conv, slashResultCard(out.result, out.isError)); }
+      else {
+        append(conv, div("msg user", text));
+        pushHistory(conv, text); // resumed prompts are reachable via ↑ too
+      }
+    } else if (rec.role === "assistant") {
+      renderAssistantHistory(conv, rec.content);
+    }
+  }
+}

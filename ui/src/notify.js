@@ -1,0 +1,69 @@
+// Per-anchor alert badges + OS notifications for the chat panel.
+// Badge states are surfaced on the anchor chip; needs-input / done / error also
+// fire an OS notification whenever the user isn't actually looking at that
+// conversation — either it's a background anchor, or it's the active one but the
+// app window is unfocused (they alt-tabbed away). Anchorless (__global__)
+// conversations have no chip.
+import { setAnchorBadge, setAnchorActivity } from "./anchors.js";
+import { notifyBell } from "./titlebar.js";
+import { getCurrent } from "./convs.js";
+
+let notifyGranted = false;
+// Whether the app window currently has focus. When it doesn't, even the active
+// conversation's completions are "background" for notification purposes.
+let appFocused = typeof document !== "undefined" ? document.hasFocus() : true;
+
+// True when the user isn't watching this conversation right now, so its
+// completion / permission prompt warrants an OS notification.
+export function isBackground(conv) {
+  return conv !== getCurrent() || !appFocused;
+}
+
+export async function initNotifications() {
+  // Track window focus so completions while the user is away still notify. On
+  // regaining focus, clear the active conversation's stale alert badge (they're
+  // looking at it now).
+  window.addEventListener("focus", () => {
+    appFocused = true;
+    const cur = getCurrent();
+    if (cur && !cur.busy) badge(cur, "idle");
+  });
+  window.addEventListener("blur", () => {
+    appFocused = false;
+  });
+
+  const n = window.__TAURI__?.notification;
+  if (!n) return;
+  try {
+    notifyGranted = await n.isPermissionGranted();
+    if (!notifyGranted) notifyGranted = (await n.requestPermission()) === "granted";
+  } catch {
+    // notifications unavailable; badges still work
+  }
+}
+
+function osNotify(title, body) {
+  if (!notifyGranted) return;
+  try {
+    window.__TAURI__.notification.sendNotification({ title, body });
+  } catch {
+    // best-effort
+  }
+}
+
+// Every OS notification also lands on the titlebar bell, where it stays until
+// the user clicks it (or views that anchor's conversation).
+export function notify(conv, title, body) {
+  osNotify(title, body);
+  notifyBell(conv.anchorId, title, body);
+}
+
+export function badge(conv, state) {
+  if (conv.anchorId) setAnchorBadge(conv.anchorId, state);
+}
+
+// Live-activity label on the anchor chip (the running tool/action), so a
+// background agent's current step is visible without switching to it.
+export function activityLabel(conv, text) {
+  if (conv.anchorId) setAnchorActivity(conv.anchorId, text);
+}
