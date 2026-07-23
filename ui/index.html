@@ -336,18 +336,27 @@
         font-family: inherit; font-size: 11px; }
       #git-commit-msg:focus { outline: none; border-color: var(--accent); }
       #git-commit-row { display: flex; gap: 4px; }
-      #git-draft { flex: none; border: 0; background: var(--surface); color: var(--subtext);
-        border-radius: 5px; padding: 3px 7px; cursor: pointer;
+      #git-draft, #git-push-btn { flex: none; border: 0; background: var(--surface);
+        color: var(--subtext); border-radius: 5px; padding: 3px 7px; cursor: pointer;
         display: flex; align-items: center; }
-      #git-draft svg { width: 13px; height: 13px; display: block; }
-      #git-draft:hover { color: var(--text); }
-      #git-draft.busy { opacity: 0.5; pointer-events: none; }
+      #git-draft svg, #git-push-btn svg { width: 13px; height: 13px; display: block; }
+      #git-draft:hover, #git-push-btn:hover { color: var(--text); }
+      #git-draft.busy, #git-push-btn.busy { opacity: 0.5; pointer-events: none; }
       #git-commit-btn { flex: 1; border: 0; background: var(--surface); color: var(--text);
         border-radius: 5px; padding: 3px 8px; cursor: pointer; font-family: inherit;
         font-size: 11px; font-weight: 600; }
       #git-commit-btn:hover:not(:disabled) { background: var(--accent); color: var(--bg); }
       #git-commit-btn:disabled { opacity: 0.4; cursor: default; }
       #git-commit-err { color: var(--red); font-size: 10px; white-space: pre-wrap; }
+      /* Commit/push feedback toast above the message field, and the clockwise
+         spinner that replaces a button's content while its git call runs. */
+      #git-toast { font-size: 10px; border-radius: 4px; padding: 3px 6px;
+        background: var(--bg); white-space: pre-wrap; }
+      #git-toast.ok { color: var(--green); }
+      #git-toast.err { color: var(--red); }
+      .git-spin { display: block; margin: 0 auto;
+        animation: git-spin 0.8s linear infinite; }
+      @keyframes git-spin { to { transform: rotate(360deg); } }
       .gdot { flex: none; margin-left: auto; width: 5px; height: 5px;
         border-radius: 50%; background: var(--yellow); opacity: 0.8; }
       .tree-menu { position: fixed; z-index: 20; background: var(--surface);
@@ -1003,10 +1012,12 @@
         <div id="tree-root"></div>
         <div id="git-root"></div>
         <div id="git-commit">
+          <div id="git-toast" hidden></div>
           <textarea id="git-commit-msg" placeholder="Commit message" rows="3" spellcheck="false"></textarea>
           <div id="git-commit-row">
             <button id="git-draft" title="Draft message with Claude"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-sparkles"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M16 18a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2zm0 -12a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2zm-7 12a6 6 0 0 1 6 -6a6 6 0 0 1 -6 -6a6 6 0 0 1 -6 6a6 6 0 0 1 6 6z" /></svg></button>
             <button id="git-commit-btn" disabled>Commit</button>
+            <button id="git-push-btn" title="Push to origin"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-cloud-up"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M12 18.004h-5.343c-2.572 -.004 -4.657 -2.011 -4.657 -4.487c0 -2.475 2.085 -4.482 4.657 -4.482c.393 -1.762 1.794 -3.2 3.675 -3.773c1.88 -.572 3.956 -.193 5.444 1c1.488 1.19 2.162 3.007 1.77 4.769h.99c1.38 0 2.57 .811 3.128 1.986" /><path d="M19 22v-6" /><path d="M22 19l-3 -3l-3 3" /></svg></button>
           </div>
           <div id="git-commit-err" hidden></div>
         </div>

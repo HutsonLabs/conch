@@ -221,7 +221,9 @@ function renderGitView() {
 const commitMsgEl = document.getElementById("git-commit-msg");
 const commitBtn = document.getElementById("git-commit-btn");
 const commitDraftBtn = document.getElementById("git-draft");
+const commitPushBtn = document.getElementById("git-push-btn");
 const commitErrEl = document.getElementById("git-commit-err");
+const commitToastEl = document.getElementById("git-toast");
 
 function updateCommitBox() {
   commitBtn.disabled = !gitEntries.some((e) => e.index) || !commitMsgEl.value.trim();
@@ -230,6 +232,36 @@ function updateCommitBox() {
 function commitError(e) {
   commitErrEl.hidden = false;
   commitErrEl.textContent = String(e);
+}
+
+/// Success/error toast above the message field. Successes clear themselves;
+/// errors stay up longer (and any new operation replaces the toast).
+let toastTimer = null;
+function commitToast(msg, ok) {
+  commitToastEl.hidden = false;
+  commitToastEl.textContent = msg;
+  commitToastEl.classList.toggle("ok", ok);
+  commitToastEl.classList.toggle("err", !ok);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { commitToastEl.hidden = true; }, ok ? 2500 : 8000);
+}
+
+/// Swap a button's content for the clockwise spinner while `fn` runs. The
+/// spinner stays up at least 500ms so fast git calls still read as activity.
+const SPIN_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" class="git-spin"><path d="M0 0h24v24H0z" fill="none" /><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20 11A8.1 8.1 0 0 0 4.5 9M4 5v4h4m-4 4a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4" /></svg>`;
+async function withSpinner(btn, fn) {
+  const prev = btn.innerHTML;
+  btn.innerHTML = SPIN_SVG;
+  btn.classList.add("busy");
+  const t0 = Date.now();
+  try {
+    await fn();
+  } finally {
+    const left = 500 - (Date.now() - t0);
+    if (left > 0) await new Promise((r) => setTimeout(r, left));
+    btn.innerHTML = prev;
+    btn.classList.remove("busy");
+  }
 }
 
 function initCommitBox() {
@@ -243,15 +275,22 @@ function initCommitBox() {
   });
   commitBtn.addEventListener("click", async () => {
     commitErrEl.hidden = true;
+    commitToastEl.hidden = true;
     commitBtn.disabled = true;
-    try {
-      await invoke("git_commit", { path: rootPath, message: commitMsgEl.value.trim() });
-      commitMsgEl.value = "";
-    } catch (e) {
-      commitError(e);
-    }
+    await withSpinner(commitBtn, async () => {
+      try {
+        const out = await invoke("git_commit", {
+          path: rootPath,
+          message: commitMsgEl.value.trim(),
+        });
+        commitMsgEl.value = "";
+        commitToast(out.split("\n")[0] || "Committed", true);
+      } catch (e) {
+        commitToast(String(e), false);
+      }
+    });
     gitFingerprint = "";
-    await refreshGitStatus();
+    await refreshGitStatus(); // repaints sections and re-enables via updateCommitBox
   });
   commitDraftBtn.addEventListener("click", async () => {
     commitErrEl.hidden = true;
@@ -264,6 +303,16 @@ function initCommitBox() {
     }
     commitDraftBtn.classList.remove("busy");
   });
+  commitPushBtn.addEventListener("click", () =>
+    withSpinner(commitPushBtn, async () => {
+      commitToastEl.hidden = true;
+      try {
+        await invoke("git_push", { path: rootPath });
+        commitToast("Pushed to origin", true);
+      } catch (e) {
+        commitToast(String(e), false);
+      }
+    }));
 }
 
 const parentOf = (p) => p.slice(0, p.lastIndexOf("/")) || "/";

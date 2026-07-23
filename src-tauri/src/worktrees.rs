@@ -245,6 +245,19 @@ pub fn git_commit(path: String, message: String) -> Result<String, String> {
     git_out(&path, &["commit", "-m", &message]).map(|s| s.trim().to_string())
 }
 
+/// Push the current branch. When it has no upstream yet, retry with
+/// `-u origin <branch>` so first pushes work without a terminal round-trip.
+#[tauri::command]
+pub fn git_push(path: String) -> Result<(), String> {
+    git_out(&path, &["push"]).map(|_| ()).or_else(|first_err| {
+        if !first_err.contains("no upstream") {
+            return Err(first_err);
+        }
+        let branch = git_out(&path, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+        git_out(&path, &["push", "-u", "origin", branch.trim()]).map(|_| ())
+    })
+}
+
 /// Draft a commit message for the staged diff with a one-shot headless
 /// `claude -p` call (haiku — this is a subject line, not a code task). The
 /// prompt carries recent subjects so the draft matches the repo's style; big
