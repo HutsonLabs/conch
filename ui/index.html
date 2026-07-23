@@ -105,13 +105,22 @@
          menu. Click jumps to that anchor's chat. Rendered by anchors.js. */
       #agent-strip { -webkit-app-region: no-drag; display: flex; align-items: center;
         gap: 4px; max-width: 40vw; overflow: hidden; }
-      .agent-pill { display: flex; align-items: center; gap: 5px; border: 0;
+      .agent-pill { display: flex; align-items: center; border: 0;
         background: var(--surface); color: var(--text-alt); font: 11px inherit;
-        border-radius: 999px; padding: 2px 9px 2px 7px; cursor: pointer;
+        border-radius: 999px; padding: 2px 7px; cursor: pointer;
         white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .agent-pill:hover { color: var(--text); }
+      /* The text label stays tucked away and slides out on hover/focus, so the
+         resting strip is just the status dots. */
+      .agent-pill .alabel { max-width: 0; opacity: 0; overflow: hidden;
+        white-space: nowrap; margin-left: 0;
+        transition: max-width 0.25s ease, opacity 0.2s ease, margin-left 0.25s ease; }
+      .agent-pill:hover .alabel, .agent-pill:focus-visible .alabel {
+        max-width: 160px; opacity: 1; margin-left: 5px; }
       .agent-pill .abadge { width: 7px; height: 7px; border-radius: 50%; flex: none; }
-      .agent-pill .abadge-working { background: var(--yellow); }
+      /* Working = green breathing dot: something is actively running. */
+      .agent-pill .abadge-working { background: var(--green);
+        animation: badge-breathe 1.6s ease-in-out infinite; }
       .agent-pill .abadge-needs-input { background: var(--accent);
         animation: pill-pulse 1.2s ease-in-out infinite; }
       .agent-pill .abadge-done { background: var(--green); }
@@ -122,6 +131,10 @@
       @keyframes pill-pulse {
         0%, 100% { box-shadow: 0 0 0 0 hsla(267, 84%, 81%, 0.55); }
         70% { box-shadow: 0 0 0 5px hsla(267, 84%, 81%, 0); }
+      }
+      @keyframes badge-breathe {
+        0%, 100% { opacity: 1; }
+        50% { opacity: 0.35; }
       }
 
       /* Notification bell — muted when quiet, app text color when ringing */
@@ -197,7 +210,8 @@
       .anchor-chip.active { background: var(--bg-alt); color: var(--text); }
       .anchor-chip .abadge { width: 7px; height: 7px; border-radius: 50%; flex: none;
         background: transparent; }
-      .anchor-chip .abadge-working { background: var(--yellow); }
+      .anchor-chip .abadge-working { background: var(--green);
+        animation: badge-breathe 1.6s ease-in-out infinite; }
       .anchor-chip .abadge-needs-input { background: var(--accent);
         box-shadow: 0 0 0 3px hsla(267, 84%, 81%, 0.25); }
       .anchor-chip .abadge-done { background: var(--green); }
@@ -207,7 +221,7 @@
       .anchor-chip.active .aname { color: var(--accent); }
       .anchor-chip .abranch { flex: none; font-size: 10px; color: var(--subtext);
         max-width: 90px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .anchor-chip .aactivity:not(:empty) { flex: none; font-size: 10px; color: var(--yellow);
+      .anchor-chip .aactivity:not(:empty) { flex: none; font-size: 10px; color: var(--green);
         max-width: 96px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
         font-variant-numeric: tabular-nums; }
       .anchor-chip .anchor-del { border: 0; background: transparent; color: var(--subtext);
@@ -867,6 +881,7 @@
           <span class="tcaret">▾</span>
         </button>
       </div>
+      <div id="agent-strip"></div>
       <div id="view-toggle">
         <button data-view="terminal" class="active" title="Terminal" aria-label="Terminal">
           <svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24">
@@ -893,7 +908,6 @@
           </svg>
         </button>
       </div>
-      <div id="agent-strip"></div>
       <button id="bell-btn" title="Notifications" aria-label="Notifications"></button>
     </div>
     <!-- Titlebar dropdowns; #path-menu is filled by anchors.js, the others by

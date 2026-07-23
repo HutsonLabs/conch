@@ -131,7 +131,7 @@ function renderStrip() {
     if (!b && !act) continue; // nothing happening here — keep the strip quiet
     const pill = el("button", "agent-pill" + (b === "needs-input" ? " needs-input" : ""));
     pill.appendChild(el("span", "abadge" + (b ? " abadge-" + b : "")));
-    pill.appendChild(el("span", null, baseName(a.path)));
+    pill.appendChild(el("span", "alabel", baseName(a.path)));
     pill.title =
       (b === "needs-input" ? "Needs your input — " : "") +
       (act ? `${act} — ${a.path}` : a.path);
