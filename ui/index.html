@@ -5,6 +5,34 @@
     <title>term.hut</title>
     <link rel="stylesheet" href="vendor/xterm/xterm.css" />
     <style>
+      /* Maple Mono NF is vendored (ui/vendor/maple-mono) because WKWebView's
+         sandboxed WebContent process can't see per-user fonts installed in
+         ~/Library/Fonts — a system install alone never reaches the terminal. */
+      @font-face {
+        font-family: "Maple Mono NF";
+        src: url("vendor/maple-mono/MapleMono-NF-Regular.ttf") format("truetype");
+        font-weight: normal;
+        font-style: normal;
+      }
+      @font-face {
+        font-family: "Maple Mono NF";
+        src: url("vendor/maple-mono/MapleMono-NF-Bold.ttf") format("truetype");
+        font-weight: bold;
+        font-style: normal;
+      }
+      @font-face {
+        font-family: "Maple Mono NF";
+        src: url("vendor/maple-mono/MapleMono-NF-Italic.ttf") format("truetype");
+        font-weight: normal;
+        font-style: italic;
+      }
+      @font-face {
+        font-family: "Maple Mono NF";
+        src: url("vendor/maple-mono/MapleMono-NF-BoldItalic.ttf") format("truetype");
+        font-weight: bold;
+        font-style: italic;
+      }
+
       :root {
         /* Catppuccin Mocha — the single authored palette. Everything else
            aliases into it: the app chrome tokens below, CodeMirror's theme

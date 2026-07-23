@@ -15,6 +15,20 @@ import { initEditor, focusEditor, restoreEditor } from "./editor.js";
 import { getUiState, saveUiState } from "./uistate.js";
 import { FONT_MONO, TERM_FONT_SIZE, terminalTheme } from "./theme.js";
 
+// The vendored @font-face Maple Mono NF loads lazily, and canvas text (the
+// WebGL glyph atlas) silently falls back to the next family instead of
+// triggering a load — so every face must be resolved before the terminal
+// measures its cell grid.
+try {
+  await Promise.all(
+    ["", "bold ", "italic ", "bold italic "].map((face) =>
+      document.fonts.load(`${face}${TERM_FONT_SIZE}px "Maple Mono NF"`),
+    ),
+  );
+} catch {
+  // Font failed to load; xterm falls back to the rest of the stack.
+}
+
 const term = new Terminal({
   fontFamily: FONT_MONO,
   fontSize: TERM_FONT_SIZE,
