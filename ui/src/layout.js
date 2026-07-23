@@ -108,7 +108,11 @@ export function applyLayout() {
   const eff = effectivePreset(open.length);
   if (eff === "row" || eff === "column") {
     const isRow = eff === "row";
-    const tracks = open.map((p) => `${weights[p]}fr`).join(` ${GUTTER}px `);
+    // Normalize the open panes' weights to average 1: fr factors summing
+    // below 1 only fill that fraction of the free space (CSS grid spec), so
+    // e.g. a lone pane whose weight was dragged to 0.6 would sit at 60% width.
+    const sum = open.reduce((s, p) => s + weights[p], 0);
+    const tracks = open.map((p) => `${(weights[p] / sum) * open.length}fr`).join(` ${GUTTER}px `);
     host.style.gridTemplateColumns = isRow ? tracks : "1fr";
     host.style.gridTemplateRows = isRow ? "1fr" : tracks;
     open.forEach((p, i) => {
