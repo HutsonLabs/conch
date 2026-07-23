@@ -113,19 +113,18 @@
       #session-status { display: flex; align-items: center; gap: 6px; min-width: 0;
         font-size: 11px; color: var(--text-alt); flex: 1; }
       #status-path { -webkit-app-region: no-drag; display: flex; align-items: center;
-        gap: 4px; min-width: 0; border: 0; background: transparent;
-        color: var(--text-alt); font: 11px inherit; padding: 2px 6px;
+        gap: 4px; min-width: 0; border: 0; background: var(--bg-alt);
+        color: var(--text-alt); font: 11px inherit; padding: 6px 12px;
         border-radius: 5px; cursor: pointer; }
-      #status-path:hover { background: var(--surface); color: var(--text); }
+      #status-path:hover { background: var(--bg-alt-2); color: var(--text); }
       #status-path-text { overflow: hidden; text-overflow: ellipsis;
         white-space: nowrap; direction: rtl; text-align: left; }
       #status-git { -webkit-app-region: no-drag; display: none; align-items: center;
-        gap: 3px; border: 0; background: transparent; color: var(--text-alt);
-        font: 11px inherit; padding: 2px 6px; border-radius: 5px; cursor: pointer;
+        gap: 3px; border: 0; background: var(--bg-alt); color: var(--text-alt);
+        font: 11px inherit; padding: 6px 12px; border-radius: 5px; cursor: pointer;
         white-space: nowrap; }
-      #status-git:hover { background: var(--surface); color: var(--text); }
+      #status-git:hover { background: var(--bg-alt-2); color: var(--text); }
       #status-git svg { font-size: 14px; }
-      .tcaret { flex: none; font-size: 8px; color: var(--subtext); }
       #titlebar-spacer { flex: 1; }
 
       /* Agent strip — always-visible pill per anchor with a live/alerting
@@ -264,9 +263,12 @@
 
       .tree-item { display: flex; align-items: center; gap: 5px; padding: 2px 6px;
         border-radius: 5px; cursor: pointer; white-space: nowrap; overflow: hidden;
-        text-overflow: ellipsis; color: var(--subtext); }
+        text-overflow: ellipsis; color: var(--text); }
       .tree-item:hover { background: var(--surface); color: var(--text); }
-      .tree-item.dir { color: var(--text); }
+      /* Name color tracks gitignore status (fs_list's `ignored`), not
+         file-vs-directory: ignored entries dim, everything else reads full. */
+      .tree-item.ignored { color: var(--subtext); }
+      .tree-item.ignored .ficon { opacity: 0.6; }
       .tree-item .ficon { width: 16px; height: 16px; flex: none; display: inline-flex;
         align-items: center; justify-content: center; }
       .tree-item .ficon svg { width: 16px; height: 16px; display: block; }
@@ -941,7 +943,6 @@
       <div id="session-status" data-tauri-drag-region>
         <button id="status-path" title="Workspace folder">
           <span id="status-path-text"></span>
-          <span class="tcaret">▾</span>
         </button>
         <button id="status-git" title="Switch branch">
           <svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24">
@@ -949,7 +950,6 @@
             <path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M17 7a2 2 0 1 0 0-4a2 2 0 0 0 0 4M7 7a2 2 0 1 0 0-4a2 2 0 0 0 0 4m0 14a2 2 0 1 0 0-4a2 2 0 0 0 0 4M7 7v10M17 7v1c0 2.5-2 3-2 3l-6 2s-2 .5-2 3v1" />
           </svg>
           <span id="status-branch"></span>
-          <span class="tcaret">▾</span>
         </button>
       </div>
       <div id="agent-strip"></div>

@@ -172,6 +172,8 @@ fn pty_resize(state: State<'_, AppState>, cols: u16, rows: u16) -> Result<(), St
 }
 
 /// List a directory for the file tree. Dirs first, then files, capped.
+/// Each entry carries `ignored` — whether git ignores it at this path — so the
+/// tree can dim gitignored names. All-false outside a repo.
 #[tauri::command]
 fn fs_list(path: String) -> Result<Vec<serde_json::Value>, String> {
     let mut entries: Vec<(bool, String)> = std::fs::read_dir(&path)
@@ -181,10 +183,87 @@ fn fs_list(path: String) -> Result<Vec<serde_json::Value>, String> {
         .collect();
     entries.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.to_lowercase().cmp(&b.1.to_lowercase())));
     entries.truncate(500);
+    let ignored = git_ignored(&path, &entries);
     Ok(entries
         .into_iter()
-        .map(|(is_dir, name)| serde_json::json!({"name": name, "isDir": is_dir}))
+        .map(|(is_dir, name)| {
+            let ig = ignored.contains(&name);
+            serde_json::json!({"name": name, "isDir": is_dir, "ignored": ig})
+        })
         .collect())
+}
+
+/// The subset of `entries` that git ignores in `dir`, from one batched
+/// `check-ignore --stdin -z` call. check-ignore prints nothing outside a repo
+/// (exit 128) or when nothing matches (exit 1), so both read as "none ignored".
+fn git_ignored(dir: &str, entries: &[(bool, String)]) -> std::collections::HashSet<String> {
+    let run = || -> std::io::Result<Vec<u8>> {
+        let mut child = std::process::Command::new("git")
+            .args(["-C", dir, "check-ignore", "--stdin", "-z"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()?;
+        let mut stdin = child.stdin.take().expect("piped stdin");
+        for (_, name) in entries {
+            stdin.write_all(name.as_bytes())?;
+            stdin.write_all(b"\0")?;
+        }
+        drop(stdin);
+        Ok(child.wait_with_output()?.stdout)
+    };
+    let out = run().unwrap_or_default();
+    String::from_utf8_lossy(&out)
+        .split('\0')
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+#[derive(Default)]
+struct TreeWatch {
+    // The active tree root's recursive watcher (dropping it stops watching).
+    watcher: Mutex<Option<notify::RecommendedWatcher>>,
+}
+
+/// Watch the tree root recursively and emit the parent directories of changed
+/// paths on fs://changed, so the sidebar can re-list just those. `.git` and
+/// node_modules are filtered here — index churn would otherwise fire on every
+/// git command. Replaces any previous watcher (one tree root at a time).
+#[tauri::command]
+fn fs_watch(app: tauri::AppHandle, state: State<'_, TreeWatch>, path: String) -> Result<(), String> {
+    use notify::Watcher;
+    let root = path.clone();
+    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+        let Ok(ev) = res else { return };
+        let mut dirs: Vec<String> = ev
+            .paths
+            .iter()
+            .filter(|p| !p.components().any(|c| {
+                let s = c.as_os_str();
+                s == ".git" || s == "node_modules"
+            }))
+            .filter_map(|p| p.parent())
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        dirs.dedup();
+        if !dirs.is_empty() {
+            let _ = app.emit("fs://changed", serde_json::json!({ "root": root, "dirs": dirs }));
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    watcher
+        .watch(std::path::Path::new(&path), notify::RecursiveMode::Recursive)
+        .map_err(|e| e.to_string())?;
+    *state.watcher.lock().unwrap() = Some(watcher);
+    Ok(())
+}
+
+/// Stop watching the tree root (sidebar closed or anchor cleared).
+#[tauri::command]
+fn fs_unwatch(state: State<'_, TreeWatch>) -> Result<(), String> {
+    *state.watcher.lock().unwrap() = None;
+    Ok(())
 }
 
 /// Read a text file for the editor pane. Caps size and rejects non-UTF-8
@@ -504,6 +583,7 @@ fn main() {
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .setup(|app| {
             app.manage(AppState::default());
+            app.manage(TreeWatch::default());
             app.manage(claude::ClaudeState::default());
             app.manage(worktrees::WatchState::default());
             app.manage(ide::IdePending::default());
@@ -522,6 +602,8 @@ fn main() {
             session_info,
             set_dock_badge,
             fs_list,
+            fs_watch,
+            fs_unwatch,
             fs_read_text,
             fs_write_text,
             fs_create,

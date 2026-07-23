@@ -10,7 +10,7 @@
 // the root, right-click acts on one entry. Names are typed into an inline row
 // rather than a modal, and deletes go to the Trash (see fs_trash) so a misclick
 // is recoverable.
-import { invoke } from "./tauri.js";
+import { invoke, listen } from "./tauri.js";
 import { activePath, onAnchorChange } from "./anchors.js";
 import { openInEditor, openDiffInEditor } from "./editor.js";
 import { fileIcon, folderIcon } from "./icons.js";
@@ -430,9 +430,9 @@ async function renderDir(container, path) {
     container.appendChild(el("div", "tree-item", String(e)));
     return;
   }
-  for (const { name, isDir } of entries) {
+  for (const { name, isDir, ignored } of entries) {
     if (name === ".git" || name === "node_modules" || name === ".DS_Store") continue;
-    const item = el("div", "tree-item" + (isDir ? " dir" : ""));
+    const item = el("div", "tree-item" + (isDir ? " dir" : "") + (ignored ? " ignored" : ""));
     item.dataset.path = `${path}/${name}`;
     const icon = iconSpan(isDir ? folderIcon(name, false) : fileIcon(name));
     item.appendChild(icon);
@@ -488,10 +488,14 @@ export async function setTreeRoot(path) {
   dirContainers.clear();
   dirOpeners.clear();
   gitFingerprint = ""; // force a re-fetch against the (possibly new) root
-  if (!rootPath) return refreshGitStatus();
+  if (!rootPath) {
+    invoke("fs_unwatch").catch(() => {});
+    return refreshGitStatus();
+  }
   dirContainers.set(rootPath, rootEl);
+  invoke("fs_watch", { path: rootPath }).catch(() => {});
   await refreshGitStatus();
-  await renderDir(rootEl, rootPath);
+  await (rootEl.loading = renderDir(rootEl, rootPath));
 }
 
 export function refreshTree() {
@@ -545,6 +549,31 @@ export function initTree() {
     if (document.body.dataset.files === "on" && rootPath) refreshGitStatus();
   }, 4000);
 
+  // Filesystem watcher (fs_watch): re-list just the touched directories, and
+  // refresh git badges. Debounced — saves and git operations arrive in bursts.
+  // Directories that were never listed have no loaded container to go stale;
+  // they list fresh when expanded.
+  let pendingDirs = new Set();
+  let flushTimer = null;
+  listen("fs://changed", (e) => {
+    if (!rootPath || e.payload.root !== rootPath) return;
+    for (const d of e.payload.dirs) pendingDirs.add(d);
+    flushTimer ??= setTimeout(() => {
+      flushTimer = null;
+      const dirs = pendingDirs;
+      pendingDirs = new Set();
+      if (document.body.dataset.files !== "on" || !rootPath) return;
+      for (const dir of dirs) {
+        const container = dirContainers.get(dir);
+        // Skip never-listed dirs, and any with an inline create/rename open —
+        // re-rendering mid-typing would eat the field (its own commit reloads).
+        if (!container?.loading || container.querySelector(".tree-edit")) continue;
+        reloadDir(dir);
+      }
+      refreshGitStatus();
+    }, 250);
+  });
+
   // Toolbar creates at the tree root.
   document.getElementById("tree-toolbar")?.addEventListener("click", (ev) => {
     const kind = ev.target.closest("[data-tree-new]")?.dataset.treeNew;
@@ -570,6 +599,7 @@ export function initTree() {
       rootEl.textContent = "";
       dirContainers.clear();
       dirOpeners.clear();
+      invoke("fs_unwatch").catch(() => {});
     }
   });
 }
