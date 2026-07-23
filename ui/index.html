@@ -219,20 +219,6 @@
         font-size: 15px; padding: 3px; cursor: pointer;
         display: flex; align-items: center; }
       #view-toggle button svg { display: block; }
-      #view-toggle button.drag-src { opacity: 0.35; }
-      #layout-btn { -webkit-app-region: no-drag; border: 0; background: transparent;
-        color: var(--subtext); font-size: 15px; padding: 3px; margin-left: 2px;
-        cursor: pointer; display: flex; align-items: center; }
-      #layout-btn:hover { color: var(--text); }
-      #layout-btn svg { display: block; }
-      #layout-menu { min-width: 176px; }
-      #layout-menu button { display: flex; align-items: center; gap: 8px; width: 100%;
-        text-align: left; border: 0; background: transparent; color: var(--text-alt);
-        border-radius: 5px; padding: 5px 8px; font-size: 12px; font-family: inherit;
-        cursor: pointer; }
-      #layout-menu button:hover { background: var(--bg-alt); color: var(--text); }
-      #layout-menu button.current { color: var(--accent); }
-      #layout-menu button svg { display: block; flex: none; width: 15px; height: 15px; }
       #files-toggle { -webkit-app-region: no-drag; border: 0; background: transparent;
         color: var(--subtext); font-size: 15px; padding: 3px 8px; border-radius: 5px;
         cursor: pointer; display: flex; align-items: center; margin-right: 4px; }
@@ -414,17 +400,20 @@
       #main { position: absolute; inset: 34px 0 0 0; display: flex;
         padding: 0 8px 8px 8px; box-sizing: border-box; }
       #panes { flex: 1; min-width: 0; display: grid; }
-      #terminal-pane { min-width: 0; min-height: 0; display: none; background: var(--bg-alt);
-        border-radius: 16px; padding: 8px 10px; box-sizing: border-box; overflow: hidden; }
+      #terminal-pane { min-width: 0; min-height: 0; position: relative; display: none;
+        background: var(--bg-alt); border-radius: 16px; padding: 8px 10px;
+        box-sizing: border-box; overflow: hidden; }
       body[data-terminal="on"] #terminal-pane { display: block; }
       .xterm { height: 100%; }
-      #claude-pane { min-width: 0; min-height: 0; display: none; flex-direction: column;
-        background: var(--bg-alt); padding: 8px 0 0 0; border-radius: 16px; }
+      #claude-pane { min-width: 0; min-height: 0; position: relative; display: none;
+        flex-direction: column; background: var(--bg-alt); padding: 8px 0 0 0;
+        border-radius: 16px; }
       body[data-claude="on"] #claude-pane { display: flex; }
 
       /* Editor pane */
-      #editor-pane { min-width: 0; min-height: 0; display: none; flex-direction: column;
-        background: var(--bg-alt); border-radius: 16px; overflow: hidden; }
+      #editor-pane { min-width: 0; min-height: 0; position: relative; display: none;
+        flex-direction: column; background: var(--bg-alt); border-radius: 16px;
+        overflow: hidden; }
       body[data-editor="on"] #editor-pane { display: flex; }
 
       /* Resize gutters — the 8px tracks between panes (and after the sidebar).
@@ -443,6 +432,25 @@
       #sidebar-gutter.dragging::after, .pane-gutter.dragging::after { background: var(--accent); }
       body.pane-resize-x, body.pane-resize-x * { cursor: col-resize !important; user-select: none; }
       body.pane-resize-y, body.pane-resize-y * { cursor: row-resize !important; user-select: none; }
+
+      /* Move grips + snap zones. Each pane gets a grip pill at its top-center
+         (visible on pane hover); dragging it shows #snap-overlay over the
+         region the pane will occupy, and dropping rearranges the layout. */
+      .pane-grip { position: absolute; top: 3px; left: 50%; transform: translateX(-50%);
+        z-index: 10; display: flex; align-items: center; justify-content: center;
+        padding: 2px 8px; border-radius: 7px; cursor: grab; color: var(--subtext);
+        opacity: 0; transition: opacity 0.15s ease, background 0.15s ease; }
+      #terminal-pane:hover .pane-grip, #editor-pane:hover .pane-grip,
+      #claude-pane:hover .pane-grip { opacity: 0.6; }
+      .pane-grip:hover { opacity: 1 !important; background: var(--surface); }
+      .pane-grip svg { display: block; width: 14px; height: 14px; }
+      #panes[data-count="1"] .pane-grip { display: none; }
+      .pane-moving-src { opacity: 0.55; }
+      body.pane-moving, body.pane-moving * { cursor: grabbing !important; user-select: none; }
+      #snap-overlay { position: fixed; z-index: 40; display: none; pointer-events: none;
+        border: 1.5px solid var(--accent); border-radius: 12px;
+        background: hsla(267, 84%, 81%, 0.14); box-sizing: border-box;
+        transition: top 0.1s ease, left 0.1s ease, width 0.1s ease, height 0.1s ease; }
       #editor-header { display: flex; align-items: center; gap: 8px; padding: 8px 16px;
         font-size: 11px; color: var(--subtext); flex: none; }
       #editor-path { color: var(--text-alt); white-space: nowrap; overflow: hidden;
@@ -971,16 +979,6 @@
           </svg>
         </button>
       </div>
-      <button id="layout-btn" title="Pane layout" aria-label="Pane layout">
-        <svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24"
-          fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-          <path stroke="none" d="M0 0h24v24H0z" fill="none" />
-          <path d="M4 4m0 2a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2v4a2 2 0 0 1 -2 2h-2a2 2 0 0 1 -2 -2z" />
-          <path d="M4 16m0 2a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2v0a2 2 0 0 1 -2 2h-2a2 2 0 0 1 -2 -2z" />
-          <path d="M14 4m0 2a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2v0a2 2 0 0 1 -2 2h-2a2 2 0 0 1 -2 -2z" />
-          <path d="M14 12m0 2a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2v4a2 2 0 0 1 -2 2h-2a2 2 0 0 1 -2 -2z" />
-        </svg>
-      </button>
       <button id="bell-btn" title="Notifications" aria-label="Notifications"></button>
     </div>
     <!-- Titlebar dropdowns; #path-menu is filled by anchors.js, the others by
@@ -988,7 +986,6 @@
     <div id="path-menu" class="title-menu"></div>
     <div id="branch-menu" class="title-menu"></div>
     <div id="bell-menu" class="title-menu"></div>
-    <div id="layout-menu" class="title-menu"></div>
     <div id="main">
       <div id="sidebar">
         <div id="tree-toolbar">

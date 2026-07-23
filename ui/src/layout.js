@@ -1,14 +1,18 @@
 // Pane layout engine. The three panels (terminal / editor / claude) are grid
 // items in #panes; this module computes the grid tracks from three pieces of
 // persisted state — pane order, a stacking preset, and drag-adjusted sizes —
-// and owns the interactions that change them: gutter drags (resize), dragging
-// the titlebar view-toggle pills (reorder), and the layout picker menu
-// (preset). Panes are placed with grid-area, never reparented, so the xterm
+// and owns the interactions that change them: gutter drags (resize) and the
+// grip pill at each pane's top-center (drag to a snap zone to reorder or
+// stack). Panes are placed with grid-area, never reparented, so the xterm
 // WebGL canvas and the CodeMirror view are undisturbed by layout changes.
 //
 // Presets: "row" (side by side), "column" (stacked), and with three panes
 // open, "main-left" / "main-right" (first pane in the order runs full height
-// on that side, the other two stack beside it).
+// on that side, the other two stack beside it). Presets are never picked from
+// a menu — they fall out of where a grip drag is dropped: another pane's
+// left/right edge inserts beside it, its top/bottom edge stacks with it, its
+// center swaps, and the container's own edges make the dragged pane the
+// full-height main (or the full-width top/bottom in a column).
 import { getUiState, saveUiState } from "./uistate.js";
 
 const PANELS = ["terminal", "editor", "claude"];
@@ -96,6 +100,7 @@ function placeGutter(i, orient, gridArea, spec) {
 export function applyLayout() {
   const host = panesEl();
   const open = openPanels();
+  host.dataset.count = open.length; // CSS hides the move grips at count 1
   for (const g of gutters) g.style.display = "none";
   for (const p of PANELS) paneEl(p).style.gridArea = "auto";
   if (!open.length) return;
@@ -241,143 +246,162 @@ function initSidebarGutter() {
   });
 }
 
-// --- Reorder: drag the titlebar view-toggle pills ---
-// Pointer-based (not HTML5 drag-and-drop, which the Tauri webview's file-drop
-// handling can swallow). A drag past a small threshold live-reorders the
-// buttons; the pane order follows the button order. The click that would
-// otherwise toggle the panel after a drag is swallowed.
+// --- Move grips + snap zones ---
+// Dragging a pane's grip shows #snap-overlay over the region it would land
+// in. Zones, checked in order: the container's own edges (left/right → the
+// dragged pane becomes the full-height main; top/bottom → full-width in a
+// column), then the pane under the pointer (left/right edge → insert beside
+// it in a row; top/bottom edge → stack with it; center → swap places).
 
-function initReorder() {
-  const wrap = document.getElementById("view-toggle");
-  const buttons = () => [...wrap.querySelectorAll("button[data-view]")];
-  // Restore the saved order onto the buttons themselves.
-  for (const p of order) {
-    const b = wrap.querySelector(`button[data-view="${p}"]`);
-    if (b) wrap.appendChild(b);
-  }
-  for (const btn of buttons()) {
-    let startX = 0;
-    let dragging = false;
-    btn.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0) return;
-      startX = e.clientX;
-      dragging = false;
-      btn.setPointerCapture(e.pointerId);
-    });
-    btn.addEventListener("pointermove", (e) => {
-      if (!btn.hasPointerCapture(e.pointerId)) return;
-      if (!dragging && Math.abs(e.clientX - startX) < 6) return;
-      dragging = true;
-      btn.classList.add("drag-src");
-      for (const sib of buttons()) {
-        if (sib === btn) continue;
-        const r = sib.getBoundingClientRect();
-        if (e.clientX > r.left && e.clientX < r.right) {
-          wrap.insertBefore(btn, e.clientX < r.left + r.width / 2 ? sib : sib.nextSibling);
-          break;
-        }
-      }
-    });
-    btn.addEventListener("pointerup", () => {
-      if (!dragging) return;
-      dragging = false;
-      btn.classList.remove("drag-src");
-      // Swallow the click this drag's pointerup is about to fire.
-      btn.addEventListener(
-        "click",
-        (ce) => {
-          ce.stopImmediatePropagation();
-          ce.preventDefault();
-        },
-        { capture: true, once: true },
-      );
-      order = buttons().map((b) => b.dataset.view);
-      applyLayout();
-      save();
-    });
+const GRIP_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor">' +
+  '<circle cx="5" cy="9" r="1.5" /><circle cx="12" cy="9" r="1.5" /><circle cx="19" cy="9" r="1.5" />' +
+  '<circle cx="5" cy="15" r="1.5" /><circle cx="12" cy="15" r="1.5" /><circle cx="19" cy="15" r="1.5" /></svg>';
+
+let snapOverlay = null;
+
+function makeGrips() {
+  snapOverlay = document.createElement("div");
+  snapOverlay.id = "snap-overlay";
+  document.body.appendChild(snapOverlay);
+  for (const p of PANELS) {
+    const grip = document.createElement("div");
+    grip.className = "pane-grip";
+    grip.title = "Drag to move panel";
+    grip.innerHTML = GRIP_SVG;
+    grip.addEventListener("pointerdown", (e) => startPaneMove(e, grip, p));
+    paneEl(p).appendChild(grip);
   }
 }
 
-// --- Layout picker menu ---
+/// A slice of a rect for the overlay preview.
+function slice(r, side) {
+  if (side === "left") return { left: r.left, top: r.top, width: r.width / 2, height: r.height };
+  if (side === "right")
+    return { left: r.left + r.width / 2, top: r.top, width: r.width / 2, height: r.height };
+  if (side === "top") return { left: r.left, top: r.top, width: r.width, height: r.height / 2 };
+  if (side === "bottom")
+    return { left: r.left, top: r.top + r.height / 2, width: r.width, height: r.height / 2 };
+  return { left: r.left, top: r.top, width: r.width, height: r.height };
+}
 
-const ICONS = {
-  row:
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">' +
-    '<rect x="3" y="4" width="8" height="16" rx="2" /><rect x="13" y="4" width="8" height="16" rx="2" /></svg>',
-  column:
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">' +
-    '<rect x="3" y="3" width="18" height="8" rx="2" /><rect x="3" y="13" width="18" height="8" rx="2" /></svg>',
-  "main-left":
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">' +
-    '<rect x="3" y="4" width="9" height="16" rx="2" /><rect x="14" y="4" width="7" height="7" rx="2" /><rect x="14" y="13" width="7" height="7" rx="2" /></svg>',
-  "main-right":
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">' +
-    '<rect x="12" y="4" width="9" height="16" rx="2" /><rect x="3" y="4" width="7" height="7" rx="2" /><rect x="3" y="13" width="7" height="7" rx="2" /></svg>',
-};
+/// What dropping `drag` on `target`'s `side` does. `rest` is the persisted
+/// order minus the dragged pane (closed panes keep their slots).
+function dropOn(drag, target, side, rect) {
+  const rest = order.filter((p) => p !== drag);
+  const open = openPanels();
+  const idx = rest.indexOf(target);
+  if (side === "center") {
+    const o = [...order];
+    const i = o.indexOf(drag);
+    const j = o.indexOf(target);
+    o[i] = target;
+    o[j] = drag;
+    return { order: o, preset: null, rect: slice(rect, side) };
+  }
+  if (side === "left" || side === "right") {
+    const o = [...rest];
+    o.splice(side === "left" ? idx : idx + 1, 0, drag);
+    return { order: o, preset: "row", rect: slice(rect, side) };
+  }
+  // top / bottom: stack drag with the target pane.
+  if (open.length === 2) {
+    const o = [...rest];
+    o.splice(side === "top" ? idx : idx + 1, 0, drag);
+    return { order: o, preset: "column", rect: slice(rect, side) };
+  }
+  // Three open: the remaining pane becomes the main, on whichever side it
+  // already leans toward.
+  const main = open.find((p) => p !== drag && p !== target);
+  const mrect = paneEl(main).getBoundingClientRect();
+  const mainLeft = mrect.left + mrect.width / 2 <= rect.left + rect.width / 2;
+  const pair = side === "top" ? [drag, target] : [target, drag];
+  return { order: [main, ...pair], preset: mainLeft ? "main-left" : "main-right", rect: slice(rect, side) };
+}
 
-const PRESET_DEFS = [
-  { id: "row", label: "Side by side", min: 2 },
-  { id: "column", label: "Stacked", min: 2 },
-  { id: "main-left", label: "Main left + stack", min: 3 },
-  { id: "main-right", label: "Main right + stack", min: 3 },
-];
+/// Map a pointer position to a drop action, or null when over nothing useful.
+function computeDrop(drag, x, y) {
+  const host = panesEl().getBoundingClientRect();
+  if (x < host.left || x > host.right || y < host.top || y > host.bottom) return null;
+  const open = openPanels();
+  const rest = order.filter((p) => p !== drag);
+  const three = open.length === 3;
 
-function initLayoutMenu() {
-  const btn = document.getElementById("layout-btn");
-  const menu = document.getElementById("layout-menu");
+  // Container edge strips.
+  const ex = Math.min(56, host.width * 0.08);
+  const ey = Math.min(56, host.height * 0.08);
+  if (x < host.left + ex)
+    return { order: [drag, ...rest], preset: three ? "main-left" : "row", rect: slice(host, "left") };
+  if (x > host.right - ex)
+    return three
+      ? { order: [drag, ...rest], preset: "main-right", rect: slice(host, "right") }
+      : { order: [...rest, drag], preset: "row", rect: slice(host, "right") };
+  if (y < host.top + ey)
+    return { order: [drag, ...rest], preset: "column", rect: slice(host, "top") };
+  if (y > host.bottom - ey)
+    return { order: [...rest, drag], preset: "column", rect: slice(host, "bottom") };
 
-  const render = () => {
-    const count = openPanels().length;
-    const eff = effectivePreset(count);
-    menu.textContent = "";
-    if (count < 2) {
-      const empty = document.createElement("div");
-      empty.className = "title-menu-empty";
-      empty.textContent = "open another panel to arrange the layout";
-      menu.appendChild(empty);
-      return;
+  // Zones over the other open panes.
+  for (const t of open) {
+    if (t === drag) continue;
+    const r = paneEl(t).getBoundingClientRect();
+    if (x < r.left || x > r.right || y < r.top || y > r.bottom) continue;
+    const u = (x - r.left) / r.width;
+    const v = (y - r.top) / r.height;
+    const du = Math.min(u, 1 - u);
+    const dv = Math.min(v, 1 - v);
+    let side = "center";
+    if (du < 0.28 || dv < 0.28)
+      side = du < dv ? (u < 0.5 ? "left" : "right") : (v < 0.5 ? "top" : "bottom");
+    return dropOn(drag, t, side, r);
+  }
+  return null;
+}
+
+function startPaneMove(e, grip, name) {
+  if (e.button !== 0 || openPanels().length < 2) return;
+  e.preventDefault();
+  grip.setPointerCapture(e.pointerId);
+  const startX = e.clientX;
+  const startY = e.clientY;
+  let active = false;
+  let drop = null;
+
+  const onMove = (ev) => {
+    if (!active) {
+      if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 5) return;
+      active = true;
+      document.body.classList.add("pane-moving");
+      paneEl(name).classList.add("pane-moving-src");
     }
-    for (const def of PRESET_DEFS) {
-      if (count < def.min) continue;
-      const item = document.createElement("button");
-      item.type = "button";
-      item.innerHTML = ICONS[def.id];
-      item.appendChild(document.createTextNode(def.label));
-      if (def.id === eff) item.classList.add("current");
-      item.addEventListener("click", () => {
-        preset = def.id;
-        menu.classList.remove("open");
-        applyLayout();
-        save();
-        window.dispatchEvent(new Event("resize"));
-      });
-      menu.appendChild(item);
+    drop = computeDrop(name, ev.clientX, ev.clientY);
+    if (drop) {
+      const r = drop.rect;
+      snapOverlay.style.display = "block";
+      snapOverlay.style.left = r.left + "px";
+      snapOverlay.style.top = r.top + "px";
+      snapOverlay.style.width = r.width + "px";
+      snapOverlay.style.height = r.height + "px";
+    } else {
+      snapOverlay.style.display = "none";
     }
   };
-
-  // No stopPropagation here: letting the click bubble lets titlebar.js's
-  // window listener close ITS menus when this one opens.
-  btn.addEventListener("click", () => {
-    const wasOpen = menu.classList.contains("open");
-    menu.classList.remove("open");
-    if (wasOpen) return;
-    render();
-    menu.classList.add("open");
-    const r = btn.getBoundingClientRect();
-    const mr = menu.getBoundingClientRect();
-    const left = Math.max(6, Math.min(r.right - mr.width, window.innerWidth - mr.width - 6));
-    menu.style.left = left + "px";
-    menu.style.top = r.bottom + 6 + "px";
-  });
-  // Capture phase, so titlebar buttons that stopPropagation on their own
-  // clicks (bell / path / branch) still close this menu.
-  window.addEventListener(
-    "click",
-    (e) => {
-      if (!e.target.closest("#layout-menu, #layout-btn")) menu.classList.remove("open");
-    },
-    true,
-  );
+  const onUp = (ev) => {
+    grip.removeEventListener("pointermove", onMove);
+    grip.removeEventListener("pointerup", onUp);
+    grip.releasePointerCapture(ev.pointerId);
+    snapOverlay.style.display = "none";
+    document.body.classList.remove("pane-moving");
+    paneEl(name).classList.remove("pane-moving-src");
+    if (!active || !drop) return;
+    order = drop.order;
+    if (drop.preset) preset = drop.preset;
+    applyLayout();
+    save();
+    window.dispatchEvent(new Event("resize"));
+  };
+  grip.addEventListener("pointermove", onMove);
+  grip.addEventListener("pointerup", onUp);
 }
 
 /// Wire everything and apply the persisted layout. Call after the persisted
@@ -386,8 +410,7 @@ function initLayoutMenu() {
 export function initLayout() {
   load();
   makeGutters();
+  makeGrips();
   initSidebarGutter();
-  initReorder();
-  initLayoutMenu();
   applyLayout();
 }
