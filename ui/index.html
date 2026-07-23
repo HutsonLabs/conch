@@ -483,6 +483,21 @@
       .editor-btn:hover { background: var(--surface); }
       #editor-wrap.on { color: var(--text); }
       #editor-follow.on { color: var(--accent); }
+      /* Language-server install hint (lsp.js) — slim bar under the header */
+      #editor-hint { display: flex; align-items: center; gap: 8px; flex: none;
+        margin: 0 16px 6px; padding: 4px 10px; font-size: 11px;
+        color: var(--subtext); background: var(--surface);
+        border: 1px solid var(--border); border-radius: 8px; }
+      #editor-hint[hidden] { display: none; }
+      #editor-hint .hint-text { white-space: nowrap; overflow: hidden;
+        text-overflow: ellipsis; }
+      #editor-hint .hint-cmd { flex: none; border: 0; cursor: pointer;
+        font-family: var(--font-mono); font-size: 11px; padding: 2px 8px;
+        border-radius: 5px; background: var(--bg-alt); color: var(--text-alt);
+        max-width: 340px; white-space: nowrap; overflow: hidden;
+        text-overflow: ellipsis; }
+      #editor-hint .hint-cmd:hover { color: var(--accent); }
+      #editor-hint .hint-close { margin-left: auto; font-size: 11px; }
       #editor-host { flex: 1; min-height: 0; overflow: hidden; }
       /* Read-only git diff viewer — swaps in for #editor-host (editor.js) */
       #diff-host { flex: 1; min-height: 0; overflow: auto; padding: 4px 0; }
@@ -1056,6 +1071,7 @@
           </button>
           <span id="editor-status">no file open</span>
         </div>
+        <div id="editor-hint" hidden></div>
         <div id="editor-host"></div>
         <div id="diff-host" hidden></div>
       </div>

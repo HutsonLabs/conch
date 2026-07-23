@@ -11,6 +11,7 @@ import { activePath } from "./anchors.js";
 import { showMenu } from "./menu.js";
 import { tildify, mentionInComposer } from "./dom.js";
 import { renderUnifiedDiff } from "./diff.js";
+import { updateLspHint, hideLspHint } from "./lsp.js";
 import {
   EditorState, EditorView, Compartment,
   keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter,
@@ -169,6 +170,24 @@ function baseExtensions() {
       indentWithTab,
     ]),
     theme,
+    // Cmd+click a symbol → jump to its definition (text-search based; see
+    // find_definition in nav.rs). Returning true stops CodeMirror's own
+    // mousedown handling so the click doesn't also move the selection.
+    EditorView.domEventHandlers({
+      mousedown(ev, v) {
+        if (!ev.metaKey || ev.button !== 0) return false;
+        const pos = v.posAtCoords({ x: ev.clientX, y: ev.clientY });
+        if (pos == null) return false;
+        ev.preventDefault();
+        // The click that follows this mousedown would hit menu.js's
+        // window-level closeMenu and instantly dismiss the hit picker if the
+        // search returns fast — swallow that one click.
+        window.addEventListener("click", (e) => e.stopImmediatePropagation(),
+          { capture: true, once: true });
+        jumpToDefinition(v, pos, ev);
+        return true;
+      },
+    }),
     EditorView.updateListener.of((u) => {
       if (u.docChanged) scheduleSave();
       if (u.docChanged || u.selectionSet) scheduleCursorPersist();
@@ -201,6 +220,62 @@ function resolveCaret(text, at, locate) {
   return Math.min(Math.max(0, at), text.length);
 }
 
+// --- Go to definition (cmd+click) ---
+// Heuristic tier: the Rust find_definition command text-searches the anchor
+// (or the file's directory when the file lives outside it) for
+// definition-shaped lines. One hit jumps straight there; several open a
+// picker menu at the click point.
+
+async function jumpToDefinition(v, pos, ev) {
+  if (!currentPath) return;
+  const word = v.state.wordAt(pos);
+  if (!word) return;
+  const symbol = v.state.sliceDoc(word.from, word.to);
+  if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(symbol)) return;
+
+  const anchor = activePath();
+  const root = anchor && currentPath.startsWith(anchor + "/")
+    ? anchor
+    : currentPath.slice(0, currentPath.lastIndexOf("/"));
+  const dot = currentPath.lastIndexOf(".");
+  const ext = dot >= 0 ? currentPath.slice(dot + 1).toLowerCase() : "";
+
+  setStatus(`finding ${symbol}…`, "");
+  let hits;
+  try {
+    hits = await invoke("find_definition", { root, symbol, ext });
+  } catch (e) {
+    setStatus(String(e), "err");
+    return;
+  }
+  // Drop the line that was clicked — jumping to yourself isn't a definition.
+  const hereLine = v.state.doc.lineAt(pos).number;
+  hits = hits.filter((h) => !(h.path === currentPath && h.line === hereLine));
+  if (!hits.length) {
+    setStatus(`no definition found for “${symbol}”`, "err");
+    return;
+  }
+  if (hits.length === 1) return openHit(hits[0]);
+  showMenu(ev.clientX, ev.clientY, hits.map((h) => ({
+    label: `${relPath(h.path) ?? tildify(h.path)}:${h.line} — ${h.preview}`,
+    run: () => openHit(h),
+  })));
+  setStatus("saved", "saved");
+}
+
+function openHit(h) {
+  if (h.path === currentPath) {
+    view.dispatch({
+      selection: { anchor: Math.min(h.offset, view.state.doc.length) },
+      scrollIntoView: true,
+    });
+    view.focus();
+    setStatus("saved", "saved");
+  } else {
+    openInEditor(h.path, h.offset);
+  }
+}
+
 // Open `path` in the editor pane, replacing whatever was open. Flushes a
 // pending autosave of the previous file first so no edits are lost on switch.
 // `cursor` (optional) restores a caret offset — used when reopening on launch.
@@ -230,6 +305,7 @@ export async function openInEditor(path, cursor, locate) {
   currentPath = path;
   lastSavedDoc = text;
   saveUiState({ editorFile: path });
+  updateLspHint(path); // fire-and-forget; probes are cached
   const lang = languageForFilename(path);
   langEl.textContent = lang ? "" : "text";
 
@@ -266,6 +342,7 @@ export async function openDiffInEditor(title, text) {
   pathEl.title = title;
   langEl.textContent = "diff";
   setStatus(text.trim() ? "read-only" : "no changes", "");
+  hideLspHint();
   showDiffMode(true);
   renderUnifiedDiff(diffEl, text);
 }

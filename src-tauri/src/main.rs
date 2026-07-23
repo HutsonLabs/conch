@@ -3,6 +3,7 @@
 mod anchors;
 mod claude;
 mod ide;
+mod nav;
 mod usage;
 mod worktrees;
 
@@ -611,6 +612,8 @@ fn main() {
             fs_trash,
             fs_reveal,
             fs_search,
+            nav::nav_probe,
+            nav::find_definition,
             usage::usage_fetch,
             sessions_list,
             session_transcript,

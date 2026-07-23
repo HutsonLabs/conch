@@ -1,0 +1,139 @@
+// Language-server install hints for the editor pane (#editor-hint).
+//
+// Policy: brew is the primary install route; when a server is also an npm
+// package runnable through bunx, the bun route is shown alongside. npm/npx is
+// never suggested. If bun is already installed and the server is bunx-runnable
+// there is nothing to install, so no hint at all. When the prerequisite itself
+// is missing, that is what gets hinted (Homebrew first, `brew install bun` for
+// bun-only servers). clangd/sourcekit-lsp ship with the Xcode toolchain, so
+// their fix is `xcode-select --install`, never `brew install llvm`.
+//
+// Snippet buttons paste the command into the terminal (no newline — the user
+// presses Enter). Dismissals persist per server in ui state.
+import { invoke } from "./tauri.js";
+import { getUiState, saveUiState } from "./uistate.js";
+
+const BREW_INSTALL =
+  '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"';
+
+// bin: what to probe for (xcrun: prefix = Xcode toolchain lookup).
+// jdtls also needs a JDK, hence the two-package brew formula.
+const SERVERS = [
+  { id: "rust", exts: ["rs"], name: "rust-analyzer", bin: "rust-analyzer",
+    brew: "brew install rust-analyzer" },
+  { id: "go", exts: ["go"], name: "gopls", bin: "gopls",
+    brew: "brew install gopls" },
+  { id: "java", exts: ["java"], name: "jdtls", bin: "jdtls",
+    brew: "brew install openjdk jdtls" },
+  { id: "zig", exts: ["zig"], name: "zls", bin: "zls",
+    brew: "brew install zls" },
+  { id: "lua", exts: ["lua"], name: "lua-language-server", bin: "lua-language-server",
+    brew: "brew install lua-language-server" },
+  { id: "python", exts: ["py", "pyi"], name: "pyright", bin: "pyright-langserver",
+    brew: "brew install pyright", bunx: true },
+  { id: "ts", exts: ["ts", "tsx", "js", "jsx", "mjs", "cjs"],
+    name: "typescript-language-server", bin: "typescript-language-server",
+    brew: "brew install typescript-language-server", bunx: true },
+  { id: "yaml", exts: ["yaml", "yml"], name: "yaml-language-server", bin: "yaml-language-server",
+    brew: "brew install yaml-language-server", bunx: true },
+  { id: "bash", exts: ["sh", "bash", "zsh"], name: "bash-language-server", bin: "bash-language-server",
+    brew: "brew install bash-language-server", bunx: true },
+  // npm-only (vscode-langservers-extracted) — bun is the whole story here.
+  { id: "web", exts: ["html", "css", "json"], name: "vscode-langservers",
+    bin: "vscode-html-language-server", bunx: true },
+  { id: "cpp", exts: ["c", "h", "cc", "cpp", "cxx", "hpp", "m", "mm"],
+    name: "clangd", bin: "xcrun:clangd", xcode: true },
+  { id: "swift", exts: ["swift"], name: "sourcekit-lsp", bin: "xcrun:sourcekit-lsp", xcode: true },
+];
+
+const probeCache = new Map(); // probe name -> bool, per app run
+async function probe(names) {
+  const missing = names.filter((n) => !probeCache.has(n));
+  if (missing.length) {
+    const got = await invoke("nav_probe", { names: missing });
+    missing.forEach((n, i) => probeCache.set(n, !!got[i]));
+  }
+  return names.map((n) => probeCache.get(n));
+}
+
+/// The install snippets to offer for a missing server, in display order.
+function snippetsFor(s, haveBrew, haveBun) {
+  if (s.xcode) return [{ cmd: "xcode-select --install" }];
+  const out = [];
+  if (s.brew) {
+    out.push(haveBrew ? { cmd: s.brew } : { cmd: BREW_INSTALL, label: "install Homebrew first" });
+  }
+  if (s.bunx && !haveBun) {
+    // One bun covers every npm-packaged server via bunx, no per-server step.
+    if (haveBrew) out.push({ cmd: "brew install bun", label: "brew install bun (runs it via bunx)" });
+    else if (!s.brew) out.push({ cmd: BREW_INSTALL, label: "install Homebrew first" });
+  }
+  return out;
+}
+
+let barEl = null;
+function bar() {
+  return (barEl ??= document.getElementById("editor-hint"));
+}
+
+export function hideLspHint() {
+  if (bar()) bar().hidden = true;
+}
+
+/// Called on every file open: show (or hide) the install hint for this file's
+/// language. Fire-and-forget; probes are cached so repeat opens cost nothing.
+export async function updateLspHint(path) {
+  const el = bar();
+  if (!el) return;
+  const ext = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
+  const s = SERVERS.find((x) => x.exts.includes(ext));
+  const dismissed = getUiState().lspHintDismissed || {};
+  if (!s || dismissed[s.id]) return hideLspHint();
+
+  const [have, haveBrew, haveBun] = await probe([s.bin, "brew", "bun"]);
+  if (have) return hideLspHint();
+  if (s.bunx && haveBun) return hideLspHint(); // bunx runs it on demand
+  const snippets = snippetsFor(s, haveBrew, haveBun);
+  if (!snippets.length) return hideLspHint();
+
+  // The file may have changed while probing; only paint if still relevant.
+  if (!s.exts.includes(path.slice(path.lastIndexOf(".") + 1).toLowerCase())) return;
+
+  el.replaceChildren();
+  const text = document.createElement("span");
+  text.className = "hint-text";
+  text.textContent = `${s.name} not installed — cmd-click falls back to text search`;
+  el.appendChild(text);
+  for (const snip of snippets) {
+    const b = document.createElement("button");
+    b.className = "hint-cmd";
+    b.textContent = snip.label ?? snip.cmd;
+    b.title = "Paste into the terminal";
+    b.addEventListener("click", () => pasteToTerminal(b, snip.cmd));
+    el.appendChild(b);
+  }
+  const close = document.createElement("button");
+  close.className = "editor-btn hint-close";
+  close.textContent = "✕";
+  close.title = "Don't suggest again";
+  close.addEventListener("click", () => {
+    saveUiState({ lspHintDismissed: { ...(getUiState().lspHintDismissed || {}), [s.id]: true } });
+    hideLspHint();
+  });
+  el.appendChild(close);
+  el.hidden = false;
+}
+
+async function pasteToTerminal(btn, cmd) {
+  try {
+    await invoke("pty_write", { data: cmd });
+    window.dispatchEvent(new CustomEvent("show-panel", { detail: "terminal" }));
+    const old = btn.textContent;
+    btn.textContent = "pasted — press Enter";
+    setTimeout(() => { btn.textContent = old; }, 3000);
+  } catch {
+    // no pty session — leave the snippet visible for manual copy
+    navigator.clipboard?.writeText(cmd).catch(() => {});
+    btn.textContent = "copied to clipboard";
+  }
+}
