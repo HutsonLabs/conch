@@ -15,6 +15,17 @@ import { activePath, onAnchorChange } from "./anchors.js";
 import { openInEditor } from "./editor.js";
 import { fileIcon, folderIcon } from "./icons.js";
 import { showMenu } from "./menu.js";
+import { el } from "./dom.js";
+
+/// Status-letter badge for one changed file (M/A/D/R/U).
+const gstatBadge = (st) => el("span", "gstat " + st.toLowerCase(), st);
+
+/// Open a file in the editor pane and make sure that pane is visible
+/// (idempotent — main.js owns panels).
+function openFileInEditor(path) {
+  openInEditor(path);
+  window.dispatchEvent(new CustomEvent("show-panel", { detail: "editor" }));
+}
 
 // Inline the (unflavored) SVG so its --vscode-ctp-* CSS vars resolve against
 // the document. An <img src> would render but stay uncolored.
@@ -89,16 +100,11 @@ function decorateItem(item) {
   item.querySelector(".gstat, .gdot")?.remove();
   if (item.classList.contains("dir")) {
     if (gitDirs.has(rel) || gitFiles.has(rel + "/")) {
-      item.appendChild(Object.assign(document.createElement("span"), { className: "gdot" }));
+      item.appendChild(el("span", "gdot"));
     }
   } else {
     const st = gitFiles.get(rel);
-    if (st) {
-      const b = document.createElement("span");
-      b.className = "gstat " + st.toLowerCase();
-      b.textContent = st;
-      item.appendChild(b);
-    }
+    if (st) item.appendChild(gstatBadge(st));
   }
 }
 
@@ -109,29 +115,20 @@ function renderGitView() {
   gitRootEl.textContent = "";
   if (!rootPath) return;
   if (gitFiles.size === 0) {
-    gitRootEl.appendChild(Object.assign(document.createElement("div"), {
-      className: "git-empty", textContent: "no changes",
-    }));
+    gitRootEl.appendChild(el("div", "git-empty", "no changes"));
     return;
   }
   for (const [rel, status] of [...gitFiles].sort((a, b) => a[0].localeCompare(b[0]))) {
     const isDir = rel.endsWith("/");
     const name = isDir ? rel.slice(0, -1) : rel;
-    const item = document.createElement("div");
-    item.className = "tree-item" + (status === "D" ? " gdel" : "");
+    const item = el("div", "tree-item" + (status === "D" ? " gdel" : ""));
     item.dataset.path = `${rootPath}/${name}`;
     item.title = name;
     item.appendChild(iconSpan(isDir ? folderIcon(baseOf(name), false) : fileIcon(baseOf(name))));
     item.appendChild(document.createTextNode(name));
-    const b = document.createElement("span");
-    b.className = "gstat " + status.toLowerCase();
-    b.textContent = status;
-    item.appendChild(b);
+    item.appendChild(gstatBadge(status));
     if (!isDir && status !== "D") {
-      item.addEventListener("click", () => {
-        openInEditor(item.dataset.path);
-        window.dispatchEvent(new CustomEvent("show-panel", { detail: "editor" }));
-      });
+      item.addEventListener("click", () => openFileInEditor(item.dataset.path));
     }
     gitRootEl.appendChild(item);
   }
@@ -146,9 +143,8 @@ const baseOf = (p) => p.slice(p.lastIndexOf("/") + 1);
 // shown under the field and the field stays open so the name can be fixed.
 
 function inlineEdit({ container, before, icon, initial, selectBase, commit, onDone }) {
-  const row = document.createElement("div");
-  row.className = "tree-item";
-  row.appendChild(Object.assign(document.createElement("span"), { className: "twisty" }));
+  const row = el("div", "tree-item");
+  row.appendChild(el("span", "twisty"));
   row.appendChild(iconSpan(icon));
   const field = document.createElement("input");
   field.className = "tree-edit";
@@ -300,19 +296,14 @@ async function renderDir(container, path) {
   try {
     entries = await invoke("fs_list", { path });
   } catch (e) {
-    container.appendChild(Object.assign(document.createElement("div"), {
-      className: "tree-item", textContent: String(e),
-    }));
+    container.appendChild(el("div", "tree-item", String(e)));
     return;
   }
   for (const { name, isDir } of entries) {
     if (name === ".git" || name === "node_modules" || name === ".DS_Store") continue;
-    const item = document.createElement("div");
-    item.className = "tree-item" + (isDir ? " dir" : "");
+    const item = el("div", "tree-item" + (isDir ? " dir" : ""));
     item.dataset.path = `${path}/${name}`;
-    const twisty = document.createElement("span");
-    twisty.className = "twisty";
-    twisty.textContent = isDir ? "▸" : "";
+    const twisty = el("span", "twisty", isDir ? "▸" : "");
     item.appendChild(twisty);
     const icon = iconSpan(isDir ? folderIcon(name, false) : fileIcon(name));
     item.appendChild(icon);
@@ -348,9 +339,7 @@ async function renderDir(container, path) {
         if (clickTimer) return; // second click of a dblclick; ignore here
         clickTimer = setTimeout(() => {
           clickTimer = null;
-          openInEditor(item.dataset.path);
-          // Ensure the editor pane is open (idempotent) — main.js owns panels.
-          window.dispatchEvent(new CustomEvent("show-panel", { detail: "editor" }));
+          openFileInEditor(item.dataset.path);
         }, 220);
       });
       item.addEventListener("dblclick", () => {

@@ -7,6 +7,7 @@
 // the old status readout.
 import { invoke } from "./tauri.js";
 import { activePath, onAnchorChange, setActiveAnchor, refreshActiveGit } from "./anchors.js";
+import { div, timeAgo } from "./dom.js";
 
 const pathBtn = () => document.getElementById("status-path");
 const pathText = () => document.getElementById("status-path-text");
@@ -23,13 +24,6 @@ let lastBranch = null;
 
 // Bell notifications: newest first, capped. {anchorId, title, body, time}
 let notifs = [];
-
-function div(cls, text) {
-  const d = document.createElement("div");
-  d.className = cls;
-  if (text != null) d.textContent = text;
-  return d;
-}
 
 function closeMenus() {
   for (const m of [pathMenu(), branchMenu(), bellMenu()]) m?.classList.remove("open");
@@ -162,14 +156,6 @@ function paintBell() {
       : "No notifications";
 }
 
-function ago(time) {
-  const s = (Date.now() - time) / 1000;
-  if (s < 60) return "now";
-  if (s < 3600) return `${Math.round(s / 60)}m ago`;
-  if (s < 86400) return `${Math.round(s / 3600)}h ago`;
-  return `${Math.round(s / 86400)}d ago`;
-}
-
 /// Bell menu: pending Claude notifications. Clicking one jumps to that chat
 /// session (activates the anchor + brings the Claude panel forward) and marks
 /// it read. Each row has a dismiss ×, and a "clear all" sits above the list;
@@ -195,7 +181,7 @@ function renderBellMenu() {
     const item = div("bell-item");
     const text = div("btext");
     text.appendChild(div("btitle", n.title));
-    text.appendChild(div("bmeta", `${n.body ?? ""} · ${ago(n.time)}`));
+    text.appendChild(div("bmeta", `${n.body ?? ""} · ${timeAgo((Date.now() - n.time) / 1000)}`));
     item.appendChild(text);
     const x = document.createElement("button");
     x.className = "bell-dismiss";

@@ -22,8 +22,12 @@ import {
   addChildAnchor,
 } from "./anchors.js";
 import { notifyBell } from "./titlebar.js";
-import { showMenu } from "./menu.js";
+import { showMenuBelow } from "./menu.js";
 import { getUiState, saveUiState } from "./uistate.js";
+import { div, el, mkBtn, timeAgo, CHECK_SVG } from "./dom.js";
+import { renderMarkdown } from "./markdown.js";
+import { ANSI_RE, parseContextOutput, renderContextCard } from "./contextCard.js";
+import { renderQuestionCard } from "./questionCard.js";
 
 const log = document.getElementById("chat-log");
 const input = document.getElementById("chat-input");
@@ -54,9 +58,7 @@ syncPermTint();
 // highlighted row; the ✓ on the right marks (and sets) the default.
 const permBtn = document.getElementById("perm-btn");
 permBtn.addEventListener("click", (ev) => {
-  ev.stopPropagation();
-  const r = permBtn.getBoundingClientRect();
-  showMenu(r.left, r.bottom + 4, [...permMode.options].map((o) => ({
+  showMenuBelow(ev, permBtn, [...permMode.options].map((o) => ({
     label: o.textContent,
     selected: o.value === permMode.value,
     check: {
@@ -84,9 +86,7 @@ function syncEffortIcon() {
 }
 syncEffortIcon();
 effortBtn.addEventListener("click", (ev) => {
-  ev.stopPropagation();
-  const r = effortBtn.getBoundingClientRect();
-  showMenu(r.left, r.bottom + 4, [...effortPick.options].map((o) => ({
+  showMenuBelow(ev, effortBtn, [...effortPick.options].map((o) => ({
     label: (o.value === effortPick.value ? "✓ " : "  ") + o.textContent,
     run: () => {
       effortPick.value = o.value;
@@ -107,9 +107,7 @@ fileInput.addEventListener("change", () => {
   input.focus();
 });
 plusBtn.addEventListener("click", (ev) => {
-  ev.stopPropagation();
-  const r = plusBtn.getBoundingClientRect();
-  showMenu(r.left, r.bottom + 4, [
+  showMenuBelow(ev, plusBtn, [
     { label: "Upload from computer…", run: () => fileInput.click() },
     {
       label: "Add file context (@)",
@@ -148,10 +146,7 @@ function pickModel(v) {
 }
 
 modelEl.addEventListener("click", (ev) => {
-  // Don't let this click bubble to the window listener that closes menus.
-  ev.stopPropagation();
-  const r = modelEl.getBoundingClientRect();
-  showMenu(r.left, r.bottom + 4, MODELS.map((m) => ({
+  showMenuBelow(ev, modelEl, MODELS.map((m) => ({
     label: (m === modelVal ? "✓ " : "  ") + (m || "default"),
     run: () => pickModel(m),
   })));
@@ -258,13 +253,6 @@ function activityLabel(conv, text) {
 
 // --- Small DOM helpers (stateless) ---
 
-function div(cls, text) {
-  const d = document.createElement("div");
-  d.className = cls;
-  if (text != null) d.textContent = text;
-  return d;
-}
-
 function scrolledToBottom() {
   return log.scrollHeight - log.scrollTop - log.clientHeight < 40;
 }
@@ -279,12 +267,8 @@ function makeToolRun(conv, toolUseId, name) {
   const run = div("tool-run running");
   const row = div("trow");
   row.appendChild(div("dot"));
-  const tname = document.createElement("span");
-  tname.className = "tname";
-  tname.textContent = name ?? "tool";
-  row.appendChild(tname);
-  const summary = document.createElement("span");
-  summary.className = "tsummary";
+  row.appendChild(el("span", "tname", name ?? "tool"));
+  const summary = el("span", "tsummary");
   row.appendChild(summary);
   row.appendChild(div("tcaret", "▸"));
   const result = div("tresult");
@@ -410,243 +394,6 @@ async function interrupt(conv) {
   }
 }
 
-// --- Safe markdown renderer (stateless) ---
-// All text lands in the DOM via textContent / createTextNode, so no HTML
-// injection. Supports fenced code blocks, headings, lists, blockquotes, hr,
-// paragraphs, and inline code / bold / italic / strikethrough / links.
-const INLINE_RE =
-  /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(__[^_\n]+__)|(\*[^*\n]+\*)|(_[^_\n]+_)|(~~[^~\n]+~~)|(\[[^\]\n]+\]\((?:https?:\/\/|#)[^)\s]*\))/g;
-
-function renderInline(parent, text) {
-  const re = new RegExp(INLINE_RE.source, "g");
-  let last = 0;
-  let m;
-  while ((m = re.exec(text))) {
-    if (m.index > last) {
-      parent.appendChild(document.createTextNode(text.slice(last, m.index)));
-    }
-    const tok = m[0];
-    let el;
-    if (m[1]) {
-      el = document.createElement("code");
-      el.textContent = tok.slice(1, -1);
-    } else if (m[2] || m[3]) {
-      el = document.createElement("strong");
-      renderInline(el, tok.slice(2, -2));
-    } else if (m[4] || m[5]) {
-      el = document.createElement("em");
-      renderInline(el, tok.slice(1, -1));
-    } else if (m[6]) {
-      el = document.createElement("del");
-      renderInline(el, tok.slice(2, -2));
-    } else {
-      el = document.createElement("a");
-      const split = tok.lastIndexOf("](");
-      el.textContent = tok.slice(1, split);
-      el.href = tok.slice(split + 2, -1);
-      el.target = "_blank";
-      el.rel = "noopener noreferrer";
-    }
-    parent.appendChild(el);
-    last = re.lastIndex;
-  }
-  if (last < text.length) {
-    parent.appendChild(document.createTextNode(text.slice(last)));
-  }
-}
-
-// Split one GFM table row into trimmed cells, honoring escaped \| and dropping
-// the empty cells produced by surrounding pipes.
-function splitTableRow(line) {
-  const cells = [];
-  let cur = "";
-  for (let k = 0; k < line.length; k++) {
-    const c = line[k];
-    if (c === "\\" && line[k + 1] === "|") {
-      cur += "|";
-      k++;
-    } else if (c === "|") {
-      cells.push(cur);
-      cur = "";
-    } else {
-      cur += c;
-    }
-  }
-  cells.push(cur);
-  if (cells.length && cells[0].trim() === "") cells.shift();
-  if (cells.length && cells[cells.length - 1].trim() === "") cells.pop();
-  return cells.map((c) => c.trim());
-}
-
-// A GFM delimiter row: every cell is dashes with optional leading/trailing colon
-// (e.g. `|---|:--:|`). This is what distinguishes a table from a stray `|` line.
-function isTableDelimiter(line) {
-  if (!line || !line.includes("|")) return false;
-  const cells = splitTableRow(line.trim());
-  return cells.length > 0 && cells.every((c) => /^:?-+:?$/.test(c));
-}
-
-function renderProse(container, prose) {
-  const lines = prose.split("\n");
-  let i = 0;
-  while (i < lines.length) {
-    const line = lines[i];
-    if (!line.trim()) { i++; continue; }
-    let m;
-    if (
-      line.includes("|") &&
-      i + 1 < lines.length &&
-      isTableDelimiter(lines[i + 1])
-    ) {
-      const header = splitTableRow(line.trim());
-      const aligns = splitTableRow(lines[i + 1].trim()).map((c) => {
-        const l = c.startsWith(":");
-        const r = c.endsWith(":");
-        return l && r ? "center" : r ? "right" : l ? "left" : "";
-      });
-      i += 2;
-      // Collect the body first so the column count can account for ragged rows
-      // (GFM truncates to the header width; a row that's *wider* than the header
-      // would silently lose cells, so widen the table instead and pad the header).
-      const rows = [];
-      // Body rows run until a blank line or a line with no pipe.
-      while (i < lines.length && lines[i].trim() && lines[i].includes("|")) {
-        rows.push(splitTableRow(lines[i].trim()));
-        i++;
-      }
-      const cols = Math.max(header.length, ...rows.map((r) => r.length));
-
-      const table = document.createElement("table");
-      const thead = document.createElement("thead");
-      const htr = document.createElement("tr");
-      for (let ci = 0; ci < cols; ci++) {
-        const th = document.createElement("th");
-        if (aligns[ci]) th.style.textAlign = aligns[ci];
-        renderInline(th, header[ci] ?? "");
-        htr.appendChild(th);
-      }
-      thead.appendChild(htr);
-      table.appendChild(thead);
-      const tbody = document.createElement("tbody");
-      for (const cells of rows) {
-        const tr = document.createElement("tr");
-        for (let ci = 0; ci < cols; ci++) {
-          const td = document.createElement("td");
-          if (aligns[ci]) td.style.textAlign = aligns[ci];
-          renderInline(td, cells[ci] ?? "");
-          tr.appendChild(td);
-        }
-        tbody.appendChild(tr);
-      }
-      table.appendChild(tbody);
-      // The wrapper owns the border/scroll so the table can size its own columns.
-      const wrap = document.createElement("div");
-      wrap.className = "table-wrap";
-      wrap.appendChild(table);
-      container.appendChild(wrap);
-    } else if ((m = line.match(/^(#{1,6})\s+(.*)$/))) {
-      const h = document.createElement("h" + m[1].length);
-      renderInline(h, m[2]);
-      container.appendChild(h);
-      i++;
-    } else if (/^\s*([-*_])\s*\1\s*\1[\s\-*_]*$/.test(line)) {
-      container.appendChild(document.createElement("hr"));
-      i++;
-    } else if (/^\s*(?:[-*+]|\d+[.)])\s+/.test(line)) {
-      const ordered = /^\s*\d+[.)]\s+/.test(line);
-      const list = document.createElement(ordered ? "ol" : "ul");
-      while (i < lines.length && /^\s*(?:[-*+]|\d+[.)])\s+/.test(lines[i])) {
-        const li = document.createElement("li");
-        let item = lines[i].replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "");
-        while (
-          i + 1 < lines.length &&
-          /^\s+\S/.test(lines[i + 1]) &&
-          !/^\s*(?:[-*+]|\d+[.)])\s+/.test(lines[i + 1])
-        ) {
-          item += " " + lines[++i].trim();
-        }
-        renderInline(li, item);
-        list.appendChild(li);
-        i++;
-      }
-      container.appendChild(list);
-    } else if (/^\s*>\s?/.test(line)) {
-      const bq = document.createElement("blockquote");
-      const quoted = [];
-      while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
-        quoted.push(lines[i].replace(/^\s*>\s?/, ""));
-        i++;
-      }
-      renderProse(bq, quoted.join("\n"));
-      container.appendChild(bq);
-    } else {
-      const p = document.createElement("p");
-      const para = [line];
-      while (
-        i + 1 < lines.length &&
-        lines[i + 1].trim() &&
-        !/^(#{1,6}\s|\s*(?:[-*+]|\d+[.)])\s+|\s*>)/.test(lines[i + 1])
-      ) {
-        para.push(lines[++i]);
-      }
-      renderInline(p, para.join("\n"));
-      container.appendChild(p);
-      i++;
-    }
-  }
-}
-
-// A streaming message re-renders from scratch on every delta, so a table
-// arriving line by line first parses as a paragraph (header row alone), then
-// flips to a table once the delimiter row lands — a visible shape change
-// mid-stream, and a half-drawn table while rows trickle in. Hold back the
-// trailing pipe-lines until they're confirmed as a table, and drop the
-// in-flight partial line. Only used while streaming; the final render sees
-// the whole text.
-// Distinguishes a table row from a sentence that merely contains a pipe. Only
-// leading-pipe or multi-pipe lines count, so ordinary prose ("use A | B") is
-// never withheld mid-stream.
-function looksLikeTableRow(line) {
-  const t = line.trim();
-  if (!t) return false;
-  return t.startsWith("|") || (t.match(/\|/g) ?? []).length >= 2;
-}
-
-function trimStreamingTail(text) {
-  const lines = text.split("\n");
-  let cut = lines.length;
-  if (text.endsWith("\n")) {
-    // split() leaves an empty element past the terminating newline; it would
-    // otherwise stop the walk-back below before it reaches the table.
-    cut--;
-  } else if (looksLikeTableRow(lines[cut - 1])) {
-    // An unterminated final line would render as a half-formed row.
-    cut--;
-  }
-  // Walk back over the trailing run of table-ish lines.
-  let start = cut;
-  while (start > 0 && looksLikeTableRow(lines[start - 1])) start--;
-  // No delimiter row in that run yet → it isn't a table (yet). Withhold it
-  // rather than flashing it as prose.
-  if (start < cut && !lines.slice(start, cut).some(isTableDelimiter)) cut = start;
-  return lines.slice(0, cut).join("\n");
-}
-
-function renderMarkdown(container, text, streaming = false) {
-  container.textContent = "";
-  if (streaming) text = trimStreamingTail(text);
-  const parts = text.split(/```(\w*)\n?/);
-  for (let i = 0; i < parts.length; i += 2) {
-    if ((i / 2) % 2 === 1) {
-      const pre = document.createElement("pre");
-      pre.textContent = parts[i].replace(/\n$/, "");
-      container.appendChild(pre);
-    } else if (parts[i]) {
-      renderProse(container, parts[i]);
-    }
-  }
-}
-
 // TodoWrite renders as a live checklist (the VS Code extension's todo card),
 // re-drawn from the full todos array on every parseable input delta.
 function renderTodos(container, todos) {
@@ -665,12 +412,32 @@ function renderTodos(container, todos) {
   container.appendChild(list);
 }
 
+// One-line "↳ ToolName <summary>" chip, used for subagent turns and transcript
+// replay (where tool runs render collapsed, without output).
+function toolChip(name, input) {
+  const chip = div("tool-chip");
+  chip.appendChild(el("span", "tname", "↳ " + name));
+  chip.appendChild(document.createTextNode(" " + toolSummary(name, input)));
+  return chip;
+}
+
 function toolSummary(name, inp) {
   if (!inp) return name;
   const hint =
     inp.command ?? inp.file_path ?? inp.path ?? inp.pattern ?? inp.url ??
     inp.description ?? "";
   return String(hint).slice(0, 120);
+}
+
+// Final render pass over the in-flight assistant turn, without the streaming
+// holdback — anything withheld (a trailing table, a partial last line) lands.
+// Needed wherever a turn can end: message_stop, and result (error/interrupt).
+function finalizeLive(conv) {
+  for (const b of Object.values(conv.liveBlocks)) {
+    if (b?.kind === "text") renderMarkdown(b.el, b.text);
+  }
+  conv.liveMsg = null;
+  conv.liveBlocks = {};
 }
 
 function ensureLiveMsg(conv) {
@@ -776,11 +543,7 @@ function handleStreamEvent(conv, ev) {
     if (b?.kind === "text") renderMarkdown(b.el, b.text);
   } else if (e.type === "message_stop") {
     // Belt and braces: a stream cut short never emits content_block_stop.
-    for (const b of Object.values(conv.liveBlocks)) {
-      if (b?.kind === "text") renderMarkdown(b.el, b.text);
-    }
-    conv.liveMsg = null;
-    conv.liveBlocks = {};
+    finalizeLive(conv);
   }
 }
 
@@ -814,100 +577,6 @@ function slashResultCard(result, isError) {
   const clean = result.replace(ANSI_RE, "").slice(0, 8000);
   if (isError) card.textContent = clean;
   else renderMarkdown(card, clean);
-  return card;
-}
-
-// --- /context breakdown card ---
-// The CLI prints /context as a block-glyph grid plus a legend of
-// "⛁ Category: 3.0k tokens (1.5%)" lines. Parse the legend (and the
-// "model · used/limit tokens (pct%)" header) and render it the way the
-// VS Code extension does: a stacked fill bar and a swatch table. The glyph
-// grid itself is dropped — the bar carries the same information.
-
-const ANSI_RE = /\x1b\[[0-9;]*m/g;
-
-function parseContextOutput(text) {
-  const clean = text.replace(ANSI_RE, "");
-  if (!/free space/i.test(clean)) return null;
-  let head = null;
-  const cats = [];
-  // The legend sits to the RIGHT of the block-glyph grid, so lines look like
-  // "⛁ ⛁ ⛀ ⛶   ⛁ System prompt: 3.0k tokens (1.5%)". Match line tails, not
-  // line starts, and let the glyph columns fall away on their own.
-  // Newer CLIs emit /context as markdown: a "**Model:** X" / "**Tokens:** a / b (p%)"
-  // header plus a "| Category | Tokens | Percentage |" table.
-  let model = null;
-  for (const raw of clean.split("\n")) {
-    const line = raw.trim();
-    let m = line.match(
-      /(\S+)\s*[·•]\s*([\d.,]+[km]?)\s*\/\s*([\d.,]+[km]?)\s*tokens\s*\((\d+(?:\.\d+)?)%\)\s*$/i
-    );
-    if (m && !head) {
-      head = { model: m[1], used: m[2], limit: m[3], pct: parseFloat(m[4]) };
-      continue;
-    }
-    m = line.match(/^\*\*Model:\*\*\s*(\S+)/);
-    if (m) { model = m[1]; continue; }
-    m = line.match(/^\*\*Tokens:\*\*\s*([\d.,]+[km]?)\s*\/\s*([\d.,]+[km]?)\s*\((\d+(?:\.\d+)?)%\)/i);
-    if (m && !head) {
-      head = { model: model ?? "", used: m[1], limit: m[2], pct: parseFloat(m[3]) };
-      continue;
-    }
-    // "| System prompt | 2.5k | 0.2% |" — other tables (MCP tools, skills)
-    // have no %-column, so they fall through.
-    m = line.match(/^\|\s*([A-Za-z][\w /()-]*?)\s*\|\s*([\d.,]+[km]?)\s*\|\s*(\d+(?:\.\d+)?)%\s*\|$/);
-    if (m) { cats.push({ name: m[1].trim(), tokens: m[2], pct: parseFloat(m[3]) }); continue; }
-    // "⛁ System prompt: 3.0k tokens (1.5%)" / "⛶ Free space: 182.7k (91.4%)"
-    m = line.match(
-      /([A-Za-z][\w /()-]*?):\s*([\d.,]+[km]?)\s*(?:tokens\s*)?\((\d+(?:\.\d+)?)%\)\s*$/
-    );
-    if (m) cats.push({ name: m[1].trim(), tokens: m[2], pct: parseFloat(m[3]) });
-  }
-  return cats.length ? { head, cats } : null;
-}
-
-const CTX_COLORS = [
-  "var(--accent)",
-  "var(--blue)",
-  "var(--yellow)",
-  "var(--green)",
-  "var(--red)",
-];
-
-function renderContextCard(parsed) {
-  const card = div("ctx-card");
-  if (parsed.head) {
-    const h = div("ctx-head");
-    h.appendChild(div("ctx-model", parsed.head.model));
-    h.appendChild(
-      div("ctx-usage", `${parsed.head.used} / ${parsed.head.limit} tokens (${parsed.head.pct}%)`)
-    );
-    card.appendChild(h);
-  }
-  const bar = div("ctx-bar");
-  const rows = div("ctx-rows");
-  let ci = 0;
-  for (const c of parsed.cats) {
-    const free = /^free space/i.test(c.name);
-    const color = free ? null : CTX_COLORS[ci++ % CTX_COLORS.length];
-    if (color && c.pct > 0) {
-      const seg = div("ctx-seg");
-      seg.style.width = c.pct + "%";
-      seg.style.background = color;
-      seg.title = `${c.name} · ${c.pct}%`;
-      bar.appendChild(seg);
-    }
-    const row = div("ctx-row" + (free ? " free" : ""));
-    const sw = div("ctx-swatch");
-    if (color) sw.style.background = color;
-    row.appendChild(sw);
-    row.appendChild(div("ctx-name", c.name));
-    row.appendChild(div("ctx-tok", c.tokens));
-    row.appendChild(div("ctx-pct", c.pct + "%"));
-    rows.appendChild(row);
-  }
-  card.appendChild(bar);
-  card.appendChild(rows);
   return card;
 }
 
@@ -946,15 +615,7 @@ function handleAssistant(conv, m) {
     return;
   }
   for (const block of m.message?.content ?? []) {
-    if (block.type === "tool_use") {
-      const el = div("tool-chip");
-      const n = document.createElement("span");
-      n.className = "tname";
-      n.textContent = "↳ " + block.name;
-      el.appendChild(n);
-      el.appendChild(document.createTextNode(" " + toolSummary(block.name, block.input)));
-      append(conv, el);
-    }
+    if (block.type === "tool_use") append(conv, toolChip(block.name, block.input));
   }
 }
 
@@ -993,13 +654,7 @@ function renderAssistantHistory(conv, content) {
       msg.appendChild(run);
       has = true;
     } else if (b.type === "tool_use") {
-      const chip = div("tool-chip");
-      const n = document.createElement("span");
-      n.className = "tname";
-      n.textContent = "↳ " + b.name;
-      chip.appendChild(n);
-      chip.appendChild(document.createTextNode(" " + toolSummary(b.name, b.input)));
-      msg.appendChild(chip);
+      msg.appendChild(toolChip(b.name, b.input));
       has = true;
     }
   }
@@ -1095,13 +750,9 @@ function handleMessage(key, raw) {
       break;
     }
     case "result": {
-      // Same finalize as message_stop — a turn that ends without one (error,
-      // interrupt) would otherwise keep the streaming holdback forever.
-      for (const b of Object.values(conv.liveBlocks)) {
-        if (b?.kind === "text") renderMarkdown(b.el, b.text);
-      }
-      conv.liveMsg = null;
-      conv.liveBlocks = {};
+      // A turn that ends without a message_stop (error, interrupt) would
+      // otherwise keep the streaming holdback forever.
+      finalizeLive(conv);
       setBusy(conv, false);
       const cost = m.total_cost_usd != null ? ` · $${m.total_cost_usd.toFixed(4)}` : "";
       const secs = (m.duration_ms / 1000).toFixed(1);
@@ -1145,28 +796,36 @@ async function sendInitialize(conv) {
   }
 }
 
-async function ensureSession(conv) {
-  if (conv.started) return;
+// Spawn the CLI for a conversation and do the shared post-start bookkeeping:
+// remember the knobs on the conv, persist them on its anchor, and run the
+// control handshake. conv.modelVal / conv.effortVal must be set beforehand.
+async function startSession(conv, { cwd = null, permissionMode = permMode.value, resume = null, fork = false } = {}) {
   conv.gen = await invoke("claude_start", {
     anchorId: conv.key,
-    cwd: conv.projectCwd ?? null,
-    permissionMode: permMode.value,
-    model: modelVal || null,
-    effort: effortPick.value || null,
-    resume: null,
+    cwd: cwd ?? conv.projectCwd ?? null,
+    permissionMode,
+    model: conv.modelVal || null,
+    effort: conv.effortVal || null,
+    resume,
+    fork,
   });
   conv.started = true;
-  conv.permModeVal = permMode.value;
-  conv.modelVal = modelVal;
-  conv.effortVal = effortPick.value;
+  conv.permModeVal = permissionMode;
   if (conv.anchorId) {
     updateAnchor(conv.anchorId, {
-      permMode: permMode.value,
+      permMode: permissionMode,
       model: conv.modelVal,
       effort: conv.effortVal,
     });
   }
   await sendInitialize(conv);
+}
+
+async function ensureSession(conv) {
+  if (conv.started) return;
+  conv.modelVal = modelVal;
+  conv.effortVal = effortPick.value;
+  await startSession(conv);
   setStatus(conv, "starting…");
 }
 
@@ -1201,19 +860,9 @@ async function resumeSession(conv, id, cwd, fork = false) {
     )
   );
   if (conv === current) log.scrollTop = log.scrollHeight;
-  conv.gen = await invoke("claude_start", {
-    anchorId: conv.key,
-    cwd: cwd ?? conv.projectCwd ?? null,
-    permissionMode: permMode.value,
-    model: modelVal || null,
-    effort: effortPick.value || null,
-    resume: id,
-    fork,
-  });
   conv.modelVal = modelVal;
   conv.effortVal = effortPick.value;
-  conv.started = true;
-  await sendInitialize(conv);
+  await startSession(conv, { cwd, resume: id, fork });
   setBusy(conv, false);
   setStatus(conv, fork ? "forked" : "resumed", "ok");
 }
@@ -1221,13 +870,6 @@ async function resumeSession(conv, id, cwd, fork = false) {
 // --- Sessions drawer: recent sessions from ~/.claude/projects + other
 // running claude processes ---
 const drawer = document.getElementById("sessions-drawer");
-
-function age(mtime) {
-  const s = Date.now() / 1000 - mtime;
-  if (s < 3600) return `${Math.max(1, Math.round(s / 60))}m ago`;
-  if (s < 86400) return `${Math.round(s / 3600)}h ago`;
-  return `${Math.round(s / 86400)}d ago`;
-}
 
 async function openDrawer() {
   drawer.textContent = "loading…";
@@ -1249,7 +891,7 @@ async function openDrawer() {
     const item = div("session-item");
     item.appendChild(div("stitle", s.title));
     item.appendChild(
-      div("smeta", `${(s.cwd ?? "").replace(/^\/Users\/[^/]+/, "~")} · ${age(s.mtime)}`)
+      div("smeta", `${(s.cwd ?? "").replace(/^\/Users\/[^/]+/, "~")} · ${timeAgo(Date.now() / 1000 - s.mtime)}`)
     );
     item.addEventListener("click", async () => {
       drawer.classList.remove("open");
@@ -1340,7 +982,12 @@ function handleControlRequest(conv, m) {
   // payload isn't the shape we expect.
   if (req.tool_name === "AskUserQuestion" && Array.isArray(req.input?.questions)
       && req.input.questions.length) {
-    renderQuestionCard(conv, m.request_id, req);
+    renderQuestionCard(m.request_id, req, {
+      append: (card) => append(conv, card),
+      permCards: conv.permCards,
+      respond: (updatedInput) =>
+        respondPermission(conv, m.request_id, req, "allow", updatedInput),
+    });
   } else {
     renderPermCard(conv, m.request_id, req);
   }
@@ -1353,22 +1000,11 @@ function permDetail(req) {
   return Object.keys(inp).length ? JSON.stringify(inp, null, 2) : "";
 }
 
-function mkBtn(label, cls, onClick) {
-  const b = document.createElement("button");
-  b.className = cls;
-  b.textContent = label;
-  b.addEventListener("click", onClick);
-  return b;
-}
-
 function renderPermCard(conv, requestId, req) {
   const card = div("perm-card");
   const title = div("ptitle");
   title.appendChild(document.createTextNode("Allow "));
-  const t = document.createElement("span");
-  t.className = "ptool";
-  t.textContent = req.tool_name ?? "tool";
-  title.appendChild(t);
+  title.appendChild(el("span", "ptool", req.tool_name ?? "tool"));
   title.appendChild(document.createTextNode("?"));
   card.appendChild(title);
   const detail = permDetail(req);
@@ -1384,172 +1020,6 @@ function renderPermCard(conv, requestId, req) {
     mkBtn("Reject", "pdeny", () => respondPermission(conv, requestId, req, "deny"))
   );
   card.appendChild(actions);
-  conv.permCards.set(requestId, card);
-  append(conv, card);
-}
-
-// --- AskUserQuestion picker ---
-// One card, one tab per question; single-select uses radios and auto-advances,
-// multi-select uses checkboxes. "Other" reveals a free-text field. Submitting
-// answers the tool by allowing it with an `answers` map added to its input —
-// `answers[questionText] = "Label1, Label2"`, with "Other" swapped for the
-// typed text. Mirrors the CLI/VS Code contract.
-const CHECK_SVG =
-  '<svg width="12" height="12" viewBox="0 0 12 12" fill="none">' +
-  '<path d="M2 6L5 9L10 3" stroke="currentColor" stroke-width="2" ' +
-  'stroke-linecap="round" stroke-linejoin="round"/></svg>';
-
-function renderQuestionCard(conv, requestId, req) {
-  const questions = req.input.questions;
-  // Per-question selection state. Preserve any answers already on the input
-  // (e.g. a re-render), splitting the stored "a, b" form back into a set.
-  const selected = questions.map((q) => {
-    const prior = req.input.answers?.[q.question];
-    return new Set(prior ? prior.split(", ") : []);
-  });
-  const otherText = questions.map(() => "");
-  let active = 0;
-
-  const card = div("perm-card q-card");
-  const nav = div("q-nav");
-  const container = div("q-container");
-  const footer = div("q-footer");
-  const hint = div("q-hint", "↑↓ choose · ←→ questions · enter to pick");
-  const submit = mkBtn("Submit", "q-submit", () => finish());
-  footer.append(hint, submit);
-
-  const answeredCount = () => selected.filter((s) => s.size > 0).length;
-  const refreshSubmit = () => {
-    submit.disabled = answeredCount() === 0;
-    submit.textContent =
-      answeredCount() >= questions.length ? "Submit" : `Submit (${answeredCount()}/${questions.length})`;
-  };
-
-  function renderNav() {
-    nav.textContent = "";
-    questions.forEach((q, i) => {
-      const tab = mkBtn(q.header || `Q${i + 1}`, "q-tab", () => { active = i; render(); });
-      tab.classList.toggle("active", i === active);
-      tab.classList.toggle("answered", selected[i].size > 0);
-      nav.appendChild(tab);
-    });
-  }
-
-  // Toggle a label for the active question. Radios clear siblings and, when this
-  // completes an unanswered question, auto-advance to the next one.
-  function pick(optEl, label) {
-    const q = questions[active];
-    const set = selected[active];
-    const wasEmpty = set.size === 0;
-    if (q.multiSelect) {
-      set.has(label) ? set.delete(label) : set.add(label);
-    } else {
-      set.clear();
-      set.add(label);
-    }
-    if (label === "Other" && set.has("Other")) {
-      setTimeout(() => card.querySelector(".q-other-input")?.focus(), 0);
-    }
-    renderNav();
-    refreshSubmit();
-    if (!q.multiSelect && wasEmpty && active < questions.length - 1 && label !== "Other") {
-      optEl.classList.add("confirming");
-      setTimeout(() => { active += 1; render(); }, 300);
-    } else {
-      render();
-    }
-  }
-
-  function option(q, label, desc) {
-    const isSel = selected[active].has(label);
-    const opt = div("q-option" + (isSel ? " sel" : ""));
-    opt.tabIndex = 0;
-    opt.setAttribute("role", q.multiSelect ? "checkbox" : "radio");
-    opt.setAttribute("aria-checked", String(isSel));
-    const mark = div("q-mark " + (q.multiSelect ? "checkbox" : "radio"));
-    if (isSel) mark.innerHTML = q.multiSelect ? CHECK_SVG : '<span class="dot"></span>';
-    const body = div("q-body");
-    body.appendChild(div("q-label", label));
-    if (desc) body.appendChild(div("q-desc", desc));
-    opt.append(mark, body);
-    const act = () => pick(opt, label);
-    opt.addEventListener("click", act);
-    opt.addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); act(); }
-    });
-    return opt;
-  }
-
-  function render() {
-    renderNav();
-    container.textContent = "";
-    const q = questions[active];
-    container.appendChild(div("q-text", q.question));
-    const opts = div("q-options");
-    for (const o of q.options ?? []) opts.appendChild(option(q, o.label, o.description));
-    // The always-available "Other" free-text choice.
-    const otherOpt = option(q, "Other", "Provide a different answer");
-    opts.appendChild(otherOpt);
-    if (selected[active].has("Other")) {
-      const field = document.createElement("input");
-      field.className = "q-other-input";
-      field.placeholder = "Type your answer…";
-      field.value = otherText[active];
-      field.addEventListener("input", () => { otherText[active] = field.value; });
-      field.addEventListener("keydown", (ev) => ev.stopPropagation());
-      otherOpt.appendChild(field);
-    }
-    container.appendChild(opts);
-    // Focus the first option so keyboard nav works without a mouse hop.
-    setTimeout(() => opts.querySelector('[role="radio"],[role="checkbox"]')?.focus(), 0);
-  }
-
-  // Arrow keys move between options (up/down) and questions (left/right).
-  card.addEventListener("keydown", (ev) => {
-    if (card.classList.contains("resolved")) return;
-    if (ev.key === "ArrowLeft" && active > 0) { active -= 1; render(); ev.stopPropagation(); }
-    else if (ev.key === "ArrowRight" && active < questions.length - 1) { active += 1; render(); ev.stopPropagation(); }
-    else if (ev.key === "ArrowUp" || ev.key === "ArrowDown") {
-      const opts = [...card.querySelectorAll('.q-option')];
-      if (!opts.length) return;
-      const cur = opts.indexOf(document.activeElement);
-      const next = ev.key === "ArrowUp"
-        ? (cur <= 0 ? opts.length - 1 : cur - 1)
-        : (cur >= opts.length - 1 ? 0 : cur + 1);
-      opts[next]?.focus();
-      ev.preventDefault();
-      ev.stopPropagation();
-    }
-  });
-
-  function answers() {
-    const out = {};
-    questions.forEach((q, i) => {
-      if (!selected[i].size) return;
-      const labels = [...selected[i]].map((l) =>
-        l === "Other" ? (otherText[i].trim() || "Other") : l);
-      out[q.question] = labels.join(", ");
-    });
-    return out;
-  }
-
-  async function finish() {
-    const built = answers();
-    // Own the resolved-state UI ourselves (summary line, not a bare "allowed"),
-    // so drop the card from the map before responding to no-op its generic tail.
-    conv.permCards.delete(requestId);
-    await respondPermission(conv, requestId, req, "allow", { ...req.input, answers: built });
-    card.classList.add("resolved");
-    const summary = questions
-      .map((q) => built[q.question])
-      .filter(Boolean)
-      .join(" · ");
-    card.appendChild(div("perm-verdict", summary ? `— ${summary}` : "— submitted"));
-  }
-
-  card.append(nav, container, footer);
-  render();
-  refreshSubmit();
   conv.permCards.set(requestId, card);
   append(conv, card);
 }
@@ -1645,20 +1115,14 @@ function renderPop() {
       pop.appendChild(div("pop-group", it.group));
       lastGroup = it.group;
     }
-    const el = div("pop-item" + (i === popSel ? " sel" : ""));
-    el.textContent = it.label;
-    if (it.desc) {
-      const d = document.createElement("span");
-      d.className = "pdesc";
-      d.textContent = it.desc;
-      el.appendChild(d);
-    }
-    el.addEventListener("mousedown", (ev) => {
+    const item = div("pop-item" + (i === popSel ? " sel" : ""), it.label);
+    if (it.desc) item.appendChild(el("span", "pdesc", it.desc));
+    item.addEventListener("mousedown", (ev) => {
       ev.preventDefault();
       it.apply();
     });
-    pop.appendChild(el);
-    if (i === popSel) el.scrollIntoView({ block: "nearest" });
+    pop.appendChild(item);
+    if (i === popSel) item.scrollIntoView({ block: "nearest" });
   });
   pop.classList.toggle("open", popItems.length > 0);
 }
@@ -2036,26 +1500,11 @@ async function startBackgroundConv(anchorId, cwd, task, permissionMode) {
     conv = makeConv(anchorId, anchorId, cwd);
     convs.set(anchorId, conv);
   }
-  conv.permModeVal = permissionMode;
   // A background agent inherits whatever the composer is set to — the user
   // picked those knobs for the prompt they just typed.
   conv.modelVal = modelVal;
   conv.effortVal = effortPick.value;
-  conv.gen = await invoke("claude_start", {
-    anchorId,
-    cwd,
-    permissionMode,
-    model: conv.modelVal || null,
-    effort: conv.effortVal || null,
-    resume: null,
-  });
-  conv.started = true;
-  updateAnchor(anchorId, {
-    permMode: permissionMode,
-    model: conv.modelVal,
-    effort: conv.effortVal,
-  });
-  await sendInitialize(conv);
+  await startSession(conv, { cwd, permissionMode });
   clearWelcome(conv);
   append(conv, div("msg user", task));
   setBusy(conv, true);

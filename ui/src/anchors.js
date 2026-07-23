@@ -11,6 +11,7 @@
 // The switcher renders into the titlebar's workspace path dropdown
 // (#path-menu); titlebar.js owns opening/closing that menu.
 import { invoke, listen } from "./tauri.js";
+import { el, mkBtn } from "./dom.js";
 
 // Anchor { id, path, lastSessionId, permMode, parentId?, runningAtQuit }
 let state = { anchors: [], activeAnchorId: null };
@@ -119,14 +120,9 @@ function renderStrip() {
     const b = badges.get(a.id);
     const act = activity.get(a.id);
     if (!b && !act) continue; // nothing happening here — keep the strip quiet
-    const pill = document.createElement("button");
-    pill.className = "agent-pill" + (b === "needs-input" ? " needs-input" : "");
-    const dot = document.createElement("span");
-    dot.className = "abadge" + (b ? " abadge-" + b : "");
-    pill.appendChild(dot);
-    const label = document.createElement("span");
-    label.textContent = baseName(a.path);
-    pill.appendChild(label);
+    const pill = el("button", "agent-pill" + (b === "needs-input" ? " needs-input" : ""));
+    pill.appendChild(el("span", "abadge" + (b ? " abadge-" + b : "")));
+    pill.appendChild(el("span", null, baseName(a.path)));
     pill.title =
       (b === "needs-input" ? "Needs your input — " : "") +
       (act ? `${act} — ${a.path}` : a.path);
@@ -325,28 +321,20 @@ async function removeAnchor(id) {
 // --- Rendering ---
 
 function renderChip(a, depth) {
-  const chip = document.createElement("div");
-  chip.className = "anchor-chip" + (a.id === state.activeAnchorId ? " active" : "");
+  const chip = el("div", "anchor-chip" + (a.id === state.activeAnchorId ? " active" : ""));
   chip.style.paddingLeft = 8 + depth * 14 + "px";
   chip.dataset.id = a.id;
 
-  const dot = document.createElement("span");
   const b = badges.get(a.id);
-  dot.className = "abadge" + (b ? " abadge-" + b : "");
-  chip.appendChild(dot);
+  chip.appendChild(el("span", "abadge" + (b ? " abadge-" + b : "")));
 
-  const name = document.createElement("span");
-  name.className = "aname";
-  name.textContent = baseName(a.path);
+  const name = el("span", "aname", baseName(a.path));
   name.title = a.path;
   chip.appendChild(name);
 
-  const act = document.createElement("span");
-  act.className = "aactivity";
-  chip.appendChild(act);
+  chip.appendChild(el("span", "aactivity"));
 
-  const branch = document.createElement("span");
-  branch.className = "abranch";
+  const branch = el("span", "abranch");
   const g = gitInfo.get(a.id);
   if (g?.branch) branch.textContent = g.branch + (g.dirty ? " ●" : "");
   chip.appendChild(branch);
@@ -354,14 +342,11 @@ function renderChip(a, depth) {
   // Re-apply any live activity label (survives a re-render mid-task).
   paintActivity(chip, a.id);
 
-  const del = document.createElement("button");
-  del.className = "anchor-del";
-  del.textContent = "×";
-  del.title = "Remove anchor";
-  del.addEventListener("click", (e) => {
+  const del = mkBtn("×", "anchor-del", (e) => {
     e.stopPropagation();
     removeAnchor(a.id);
   });
+  del.title = "Remove anchor";
   chip.appendChild(del);
 
   chip.addEventListener("click", () => setActiveAnchor(a.id));
@@ -369,21 +354,17 @@ function renderChip(a, depth) {
 }
 
 function render() {
-  const el = container();
-  if (!el) return;
-  el.textContent = "";
+  const root = container();
+  if (!root) return;
+  root.textContent = "";
   // Top-level anchors, each followed by its nested children (worktrees).
   for (const a of state.anchors.filter((x) => !x.parentId)) {
-    el.appendChild(renderChip(a, 0));
+    root.appendChild(renderChip(a, 0));
     for (const child of state.anchors.filter((c) => c.parentId === a.id)) {
-      el.appendChild(renderChip(child, 1));
+      root.appendChild(renderChip(child, 1));
     }
   }
-  const add = document.createElement("button");
-  add.className = "anchor-add";
-  add.textContent = "+ Add folder";
-  add.addEventListener("click", addFolder);
-  el.appendChild(add);
+  root.appendChild(mkBtn("+ Add folder", "anchor-add", addFolder));
 }
 
 export async function initAnchors() {

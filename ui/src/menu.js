@@ -52,6 +52,14 @@ export function showMenu(x, y, entries) {
   openMenuEl = menu;
 }
 
+/// Open a menu just under a trigger button, from that button's click event.
+/// Stops the event so the window click listener doesn't immediately close it.
+export function showMenuBelow(ev, btn, entries) {
+  ev.stopPropagation();
+  const r = btn.getBoundingClientRect();
+  showMenu(r.left, r.bottom + 4, entries);
+}
+
 window.addEventListener("click", closeMenu);
 window.addEventListener("blur", closeMenu);
 window.addEventListener("keydown", (ev) => { if (ev.key === "Escape") closeMenu(); });
