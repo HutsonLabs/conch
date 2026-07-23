@@ -1,7 +1,7 @@
 // Persists lightweight layout state — which panels are open, their arrangement
 // (order / sizes / stacking, under the "layout" key, owned by layout.js), and
-// the editor's open file + cursor — to localStorage, so the app reopens the
-// way you left it.
+// the editor's open file + cursor per workspace (editorFiles, keyed by anchor
+// path) — to localStorage, so the app reopens the way you left it.
 //
 // Deliberately NOT persisted here: the file-explorer sidebar's open state (it
 // always starts open — a product decision) and the window's size/position

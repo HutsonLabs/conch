@@ -12,7 +12,7 @@ import { initAnchors, onAnchorChange } from "./anchors.js";
 import { initTitlebar } from "./titlebar.js";
 import { initIde } from "./ide.js";
 import { initLayout, applyLayout } from "./layout.js";
-import { initEditor, focusEditor, restoreEditor } from "./editor.js";
+import { initEditor, focusEditor } from "./editor.js";
 import { getUiState, saveUiState } from "./uistate.js";
 import { FONT_MONO, TERM_FONT_SIZE, terminalTheme } from "./theme.js";
 
@@ -181,8 +181,7 @@ async function bootstrap() {
   initTitlebar(); // path/branch/bell dropdowns; registers its listener too
   initUsage(); // usage rings; polls the plan limits on its own timer
   initTree(); // registers its onAnchorChange listener synchronously
-  initEditor();
-  restoreEditor(); // re-open the last file (into the editor pane if it's open)
+  initEditor(); // registers its onAnchorChange listener; the first emit re-opens the workspace's last file
   initIde(term);
   // Terminal PTY listeners + its onAnchorChange listener must be in place
   // before initAnchors emits, so the first emit drives the initial attach with

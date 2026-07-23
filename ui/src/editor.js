@@ -7,7 +7,7 @@
 // README for how it's built.
 import { invoke } from "./tauri.js";
 import { saveUiState, getUiState } from "./uistate.js";
-import { activePath } from "./anchors.js";
+import { activePath, onAnchorChange } from "./anchors.js";
 import { showMenu } from "./menu.js";
 import { tildify, mentionInComposer } from "./dom.js";
 import { renderUnifiedDiff } from "./diff.js";
@@ -95,6 +95,7 @@ function wrapEnabled() {
 
 let view = null;          // the EditorView, created lazily on first open
 let currentPath = null;   // path of the file currently in the buffer
+let bufferRoot = "";      // workspace key the buffer was opened under (anchor path, "" = none)
 let saveTimer = null;
 let cursorTimer = null;   // debounce for persisting the cursor offset
 let lastSavedDoc = "";     // doc text as last persisted (to skip no-op writes)
@@ -128,12 +129,36 @@ function scheduleSave() {
   saveTimer = setTimeout(() => { saveTimer = null; save(); }, AUTOSAVE_MS);
 }
 
+// --- Per-workspace open-file memory ---
+// Each anchor (workspace) remembers its own open file + caret, under
+// editorFiles: { [anchorPath]: { file, cursor } } ("" = no anchor active).
+// Switching anchors swaps the buffer to that workspace's file.
+
+function rememberedFor(key) {
+  const map = getUiState().editorFiles;
+  if (map) return map[key] ?? null;
+  // Pre-workspace state persisted one global file — adopt it into this
+  // workspace once; writing the map here consumes the legacy entry.
+  const { editorFile, editorCursor } = getUiState();
+  if (!editorFile) return null;
+  const entry = { file: editorFile, cursor: editorCursor | 0 };
+  saveUiState({ editorFiles: { [key]: entry } });
+  return entry;
+}
+
+function remember(cursor) {
+  if (!currentPath) return;
+  const map = { ...(getUiState().editorFiles || {}) };
+  map[bufferRoot] = { file: currentPath, cursor };
+  saveUiState({ editorFiles: map });
+}
+
 // Persist the caret offset (debounced) so the file reopens where it was left.
 function scheduleCursorPersist() {
   if (cursorTimer) clearTimeout(cursorTimer);
   cursorTimer = setTimeout(() => {
     cursorTimer = null;
-    if (view && currentPath) saveUiState({ editorCursor: view.state.selection.main.head });
+    if (view && currentPath) remember(view.state.selection.main.head);
   }, 400);
 }
 
@@ -340,8 +365,9 @@ export async function openInEditor(path, cursor, locate) {
   }
 
   currentPath = path;
+  bufferRoot = activePath() ?? "";
   lastSavedDoc = text;
-  saveUiState({ editorFile: path });
+  remember(cursor | 0);
   updateLspHint(path); // fire-and-forget; probes are cached
   const lang = languageForFilename(path);
   langEl.textContent = lang ? "" : "text";
@@ -437,11 +463,36 @@ export function focusEditor() {
   if (view) view.focus();
 }
 
-// Re-open the last-edited file (with its caret) on launch. The editor pane may
-// be hidden; the buffer loads regardless so it's ready when the pane is shown.
-export function restoreEditor() {
-  const { editorFile, editorCursor } = getUiState();
-  if (editorFile) openInEditor(editorFile, editorCursor);
+// Empty the pane: no file belongs to the current workspace. Buffer, header,
+// and status all reset so nothing from the previous workspace lingers.
+function clearEditor() {
+  currentPath = null;
+  lastSavedDoc = "";
+  hideLspHint();
+  if (!view) return; // nothing was ever opened
+  showDiffMode(false);
+  pathEl.textContent = "";
+  pathEl.title = "";
+  langEl.textContent = "";
+  setStatus("", "");
+  view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "" } });
+}
+
+// Follow the active workspace: each anchor remembers its own open file, so a
+// switch flushes any pending save, then swaps in that workspace's file (or an
+// empty pane). The initial emit from initAnchors doubles as launch restore —
+// the pane may be hidden; the buffer loads regardless so it's ready when shown.
+let activeRoot; // undefined until the first emit, so launch always restores
+
+async function followWorkspace(anchor) {
+  const key = anchor?.path ?? "";
+  if (key === activeRoot) return; // re-render (add/remove), not a switch
+  activeRoot = key;
+  if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; await save(); }
+  if (key !== activeRoot) return; // switched again while the save flushed
+  const remembered = rememberedFor(key);
+  if (remembered?.file) await openInEditor(remembered.file, remembered.cursor);
+  else clearEditor();
 }
 
 export function initEditor() {
@@ -450,6 +501,8 @@ export function initEditor() {
   statusEl = document.getElementById("editor-status");
   hostEl = document.getElementById("editor-host");
   diffEl = document.getElementById("diff-host");
+  // Swap buffers with the active workspace; the first emit restores on launch.
+  onAnchorChange(followWorkspace);
   // Flush a pending save if the window is closing.
   window.addEventListener("beforeunload", () => { if (saveTimer) save(); });
 
