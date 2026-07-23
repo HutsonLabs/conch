@@ -542,6 +542,10 @@ export function initTree() {
   };
   filesView.addEventListener("click", () => setView("files"));
   gitToggle.addEventListener("click", () => setView("git"));
+  // Stage everything at once — `git add -- .` via the per-path stage command.
+  document.getElementById("git-stage-all")?.addEventListener("click", () => {
+    if (rootPath) gitAction("git_stage", ".");
+  });
   initCommitBox();
   // Modest poll keeps indicators and the git view fresh while the sidebar is
   // open; the fingerprint check makes unchanged polls DOM-free.
