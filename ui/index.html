@@ -189,7 +189,6 @@
         text-overflow: ellipsis; color: var(--subtext); }
       .tree-item:hover { background: var(--surface); color: var(--text); }
       .tree-item.dir { color: var(--text); }
-      .tree-item .twisty { width: 10px; flex: none; font-size: 9px; color: var(--subtext); }
       .tree-item .ficon { width: 16px; height: 16px; flex: none; display: inline-flex;
         align-items: center; justify-content: center; }
       .tree-item .ficon svg { width: 16px; height: 16px; display: block; }
@@ -201,13 +200,14 @@
       #tree-toolbar { display: flex; align-items: center; gap: 4px; padding: 2px 4px 4px;
         color: var(--subtext); font-size: 10px; text-transform: uppercase;
         letter-spacing: 0.5px; }
-      #tree-toolbar-label { flex: 1; }
       #tree-toolbar button { border: 0; background: transparent; color: var(--subtext);
         border-radius: 4px; padding: 1px 5px; cursor: pointer; font-size: 10px;
         font-family: inherit; }
       #tree-toolbar button svg { display: block; width: 14px; height: 14px; }
       #tree-toolbar button:hover { background: var(--surface); color: var(--text); }
-      #git-toggle.active { background: var(--bg-alt-2); color: var(--text); }
+      #git-toggle { margin-right: auto; }
+      #files-view.active, #git-toggle.active { background: var(--bg-alt-2);
+        color: var(--text); }
 
       /* Git view — swaps with the file tree (never stacks). Status letters
          follow editor conventions: M yellow, A/U green, D red, R teal. */
@@ -823,7 +823,7 @@
     <div id="main">
       <div id="sidebar">
         <div id="tree-toolbar">
-          <span id="tree-toolbar-label">files</span>
+          <button id="files-view" class="active" title="File tree"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" d="M4.5 4.5H12c.83 0 1.5.67 1.5 1.5v6c0 .83-.67 1.5-1.5 1.5H2A1.5 1.5 0 01.5 12V3.5a1 1 0 011-1h5a1 1 0 011 1v1" /></svg></button>
           <button id="git-toggle" title="Git changes"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-git-branch"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M7 18m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M7 6m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M17 6m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M7 8l0 8" /><path d="M9 18h6a2 2 0 0 0 2 -2v-5" /><path d="M14 14l3 -3l3 3" /></svg></button>
           <button data-tree-new="file" title="New file"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-file-plus"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M14 3v4a1 1 0 0 0 1 1h4" /><path d="M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2" /><path d="M12 11l0 6" /><path d="M9 14l6 0" /></svg></button>
           <button data-tree-new="dir" title="New folder"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-folder-plus"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M12 19h-7a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2h4l3 3h7a2 2 0 0 1 2 2v3.5" /><path d="M16 19h6" /><path d="M19 16v6" /></svg></button>

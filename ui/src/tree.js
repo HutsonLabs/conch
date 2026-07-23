@@ -144,7 +144,6 @@ const baseOf = (p) => p.slice(p.lastIndexOf("/") + 1);
 
 function inlineEdit({ container, before, icon, initial, selectBase, commit, onDone }) {
   const row = el("div", "tree-item");
-  row.appendChild(el("span", "twisty"));
   row.appendChild(iconSpan(icon));
   const field = document.createElement("input");
   field.className = "tree-edit";
@@ -303,8 +302,6 @@ async function renderDir(container, path) {
     if (name === ".git" || name === "node_modules" || name === ".DS_Store") continue;
     const item = el("div", "tree-item" + (isDir ? " dir" : ""));
     item.dataset.path = `${path}/${name}`;
-    const twisty = el("span", "twisty", isDir ? "▸" : "");
-    item.appendChild(twisty);
     const icon = iconSpan(isDir ? folderIcon(name, false) : fileIcon(name));
     item.appendChild(icon);
     item.appendChild(document.createTextNode(name));
@@ -323,7 +320,6 @@ async function renderDir(container, path) {
       const load = () => (children.loading ??= renderDir(children, item.dataset.path));
       const setOpen = (open) => {
         children.style.display = open ? "" : "none";
-        twisty.textContent = open ? "▾" : "▸";
         icon.innerHTML = folderIcon(name, open);
         return open ? load() : Promise.resolve();
       };
@@ -393,20 +389,23 @@ export function initTree() {
     window.dispatchEvent(new Event("resize"));
   });
 
-  // Git toggle swaps the sidebar between the file tree and the changed-files
-  // view (data-view on #sidebar; CSS shows one root and hides the other).
+  // Two toolbar tabs swap the sidebar between the file tree and the
+  // changed-files view (data-view on #sidebar; CSS shows one root and hides
+  // the other). Both buttons stay visible whichever view is active.
+  const filesView = document.getElementById("files-view");
   const gitToggle = document.getElementById("git-toggle");
-  gitToggle.addEventListener("click", () => {
-    const on = sidebar.dataset.view === "git";
-    sidebar.dataset.view = on ? "files" : "git";
-    gitToggle.classList.toggle("active", !on);
-    document.getElementById("tree-toolbar-label").textContent = on ? "files" : "changes";
-    if (!on) {
+  const setView = (view) => {
+    sidebar.dataset.view = view;
+    filesView.classList.toggle("active", view !== "git");
+    gitToggle.classList.toggle("active", view === "git");
+    if (view === "git") {
       renderGitView(); // show current data now; the refresh repaints if stale
       gitFingerprint = "";
       refreshGitStatus();
     }
-  });
+  };
+  filesView.addEventListener("click", () => setView("files"));
+  gitToggle.addEventListener("click", () => setView("git"));
   // Modest poll keeps indicators and the git view fresh while the sidebar is
   // open; the fingerprint check makes unchanged polls DOM-free.
   setInterval(() => {
