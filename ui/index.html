@@ -6,39 +6,75 @@
     <link rel="stylesheet" href="vendor/xterm/xterm.css" />
     <style>
       :root {
-        --bg: hsl(240, 21%, 15%);
-        --bg-alt: hsl(240, 21%, 12%);
+        /* Catppuccin Mocha — the single authored palette. Everything else
+           aliases into it: the app chrome tokens below, CodeMirror's theme
+           (editor.js, via var()), and xterm (src/theme.js reads the computed
+           values, since xterm needs concrete colors). Changing the flavor =
+           changing this block. */
+        --ctp-rosewater: hsl(10, 56%, 91%);
+        --ctp-flamingo: hsl(0, 59%, 88%);
+        --ctp-pink: hsl(316, 72%, 86%);
+        --ctp-mauve: hsl(267, 84%, 81%);
+        --ctp-red: hsl(343, 81%, 75%);
+        --ctp-maroon: hsl(350, 65%, 77%);
+        --ctp-peach: hsl(23, 92%, 75%);
+        --ctp-yellow: hsl(41, 86%, 83%);
+        --ctp-green: hsl(115, 54%, 76%);
+        --ctp-teal: hsl(170, 57%, 73%);
+        --ctp-sky: hsl(189, 71%, 73%);
+        --ctp-sapphire: hsl(199, 76%, 69%);
+        --ctp-blue: hsl(217, 92%, 76%);
+        --ctp-lavender: hsl(232, 97%, 85%);
+        --ctp-text: hsl(226, 64%, 88%);
+        --ctp-subtext1: hsl(227, 35%, 80%);
+        --ctp-subtext0: hsl(228, 24%, 72%);
+        --ctp-overlay2: hsl(228, 17%, 64%);
+        --ctp-overlay1: hsl(230, 13%, 55%);
+        --ctp-overlay0: hsl(231, 11%, 47%);
+        --ctp-surface2: hsl(233, 12%, 39%);
+        --ctp-surface1: hsl(234, 13%, 31%);
+        --ctp-surface0: hsl(237, 16%, 23%);
+        --ctp-base: hsl(240, 21%, 15%);
+        --ctp-mantle: hsl(240, 21%, 12%);
+        --ctp-crust: hsl(240, 23%, 9%);
+
+        /* App chrome tokens */
+        --bg: var(--ctp-base);
+        --bg-alt: var(--ctp-mantle);
         --bg-alt-2: hsl(240, 21%, 6%);
-        --surface: hsl(237, 16%, 23%);
-        --border: hsl(234, 13%, 31%);
+        --surface: var(--ctp-surface0);
+        --border: var(--ctp-surface1);
         --text: hsl(0, 0%, 100%);
         --text-alt: hsl(240, 21%, 70%);
         --subtext: hsl(240, 21%, 60%);
-        --accent: hsl(267, 84%, 81%);
-        --green: hsl(115, 54%, 76%);
-        --red: hsl(343, 81%, 75%);
-        --yellow: hsl(41, 86%, 83%);
-        --blue: hsl(217, 92%, 76%);
+        --accent: var(--ctp-mauve);
+        --accent-sel: hsla(267, 84%, 81%, 0.25); /* mauve @ 25% — selection tint shared by editor + terminal */
+        --green: var(--ctp-green);
+        --red: var(--ctp-red);
+        --yellow: var(--ctp-yellow);
+        --blue: var(--ctp-blue);
 
-        /* Catppuccin Mocha palette for the vendored file-type icons.
-           The SVGs stroke/fill with these; changing the flavor = changing
-           these values. See ui/vendor/catppuccin-icons/. */
-        --vscode-ctp-rosewater: #f5e0dc;
-        --vscode-ctp-flamingo: #f2cdcd;
-        --vscode-ctp-pink: #f5c2e7;
-        --vscode-ctp-mauve: #cba6f7;
-        --vscode-ctp-red: #f38ba8;
-        --vscode-ctp-maroon: #eba0ac;
-        --vscode-ctp-peach: #fab387;
-        --vscode-ctp-yellow: #f9e2af;
-        --vscode-ctp-green: #a6e3a1;
-        --vscode-ctp-teal: #94e2d5;
-        --vscode-ctp-sky: #89dceb;
-        --vscode-ctp-sapphire: #74c7ec;
-        --vscode-ctp-blue: #89b4fa;
-        --vscode-ctp-lavender: #b4befe;
-        --vscode-ctp-text: #cdd6f4;
-        --vscode-ctp-overlay1: #7f849c;
+        /* Shared mono stack: terminal, editor, diffs, code chips */
+        --font-mono: "Maple Mono NF", "SF Mono", Menlo, monospace;
+
+        /* Names the vendored file-type icons stroke/fill with.
+           See ui/vendor/catppuccin-icons/. */
+        --vscode-ctp-rosewater: var(--ctp-rosewater);
+        --vscode-ctp-flamingo: var(--ctp-flamingo);
+        --vscode-ctp-pink: var(--ctp-pink);
+        --vscode-ctp-mauve: var(--ctp-mauve);
+        --vscode-ctp-red: var(--ctp-red);
+        --vscode-ctp-maroon: var(--ctp-maroon);
+        --vscode-ctp-peach: var(--ctp-peach);
+        --vscode-ctp-yellow: var(--ctp-yellow);
+        --vscode-ctp-green: var(--ctp-green);
+        --vscode-ctp-teal: var(--ctp-teal);
+        --vscode-ctp-sky: var(--ctp-sky);
+        --vscode-ctp-sapphire: var(--ctp-sapphire);
+        --vscode-ctp-blue: var(--ctp-blue);
+        --vscode-ctp-lavender: var(--ctp-lavender);
+        --vscode-ctp-text: var(--ctp-text);
+        --vscode-ctp-overlay1: var(--ctp-overlay1);
       }
       html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden;
         font-family: "Avenir Next", -apple-system, BlinkMacSystemFont, sans-serif;
@@ -223,7 +259,7 @@
       #sidebar[data-view="git"] #tree-root,
       #sidebar[data-view="git"] [data-tree-new] { display: none; }
       .gstat { flex: none; margin-left: auto; padding-left: 6px; font-size: 10px;
-        font-weight: 700; font-family: "Maple Mono NF", "SF Mono", Menlo, monospace; }
+        font-weight: 700; font-family: var(--font-mono); }
       .gstat.m { color: var(--yellow); }
       .gstat.a, .gstat.u { color: var(--green); }
       .gstat.d { color: var(--red); }
@@ -308,7 +344,7 @@
         overflow: hidden; text-overflow: ellipsis; }
       .session-item .smeta { font-size: 10px; color: var(--subtext); white-space: nowrap;
         overflow: hidden; text-overflow: ellipsis; }
-      .proc-item { font-family: "Maple Mono NF", "SF Mono", Menlo, monospace; font-size: 11px;
+      .proc-item { font-family: var(--font-mono); font-size: 11px;
         color: var(--subtext); padding: 3px 8px; white-space: nowrap; overflow: hidden;
         text-overflow: ellipsis; }
       #view-toggle button.active { color: var(--text); }
@@ -353,7 +389,7 @@
       #diff-host { flex: 1; min-height: 0; overflow: auto; padding: 4px 0; }
       #diff-host .diff { font-size: 12px; }
       #editor-host .cm-editor { height: 100%; }
-      #editor-host .cm-scroller { font-family: "Maple Mono NF", "SF Mono", Menlo, monospace;
+      #editor-host .cm-scroller { font-family: var(--font-mono);
         font-size: 13px; }
       #editor-host .cm-editor.cm-focused { outline: none; }
 
@@ -432,12 +468,12 @@
       .msg td code { white-space: pre-wrap; }
       .msg a { color: var(--accent); }
       .msg > :last-child { margin-bottom: 0; }
-      .msg code, .msg pre { font-family: "Maple Mono NF", "SF Mono", Menlo, monospace; font-size: 12px;
+      .msg code, .msg pre { font-family: var(--font-mono); font-size: 12px;
         background: var(--bg); border-radius: 4px; }
       .msg pre { margin: 0 0 8px; padding: 8px 10px; overflow-x: auto;
         white-space: pre; }
       .msg code { padding: 1px 4px; }
-      .tool-chip { display: block; font-family: "Maple Mono NF", "SF Mono", Menlo, monospace;
+      .tool-chip { display: block; font-family: var(--font-mono);
         font-size: 11px; color: var(--subtext); background: var(--bg);
         border-radius: 6px; padding: 4px 8px;
         margin: 4px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -452,7 +488,7 @@
       .tool-run.error .dot { background: var(--red); }
       .tool-run .tname { font-weight: 600; }
       .tool-run .tsummary { color: var(--subtext); flex: 1; min-width: 0;
-        font-family: "Maple Mono NF", "SF Mono", Menlo, monospace; font-size: 11px;
+        font-family: var(--font-mono); font-size: 11px;
         overflow: hidden; text-overflow: ellipsis; }
       /* Chevron appears once there's a result to expand; rotates when open. */
       .tool-run .tcaret { flex: none; font-size: 9px; color: var(--subtext);
@@ -464,7 +500,7 @@
       @keyframes toolPulse { 50% { opacity: 0.3; } }
       .tool-run .tresult { display: none; margin: 4px 0 0 14px; padding: 6px 9px;
         border-left: 2px solid var(--border); color: var(--subtext);
-        font-family: "Maple Mono NF", "SF Mono", Menlo, monospace; font-size: 11px;
+        font-family: var(--font-mono); font-size: 11px;
         white-space: pre-wrap; word-break: break-word; max-height: 240px;
         overflow-y: auto; }
       .tool-run.expanded .tresult { display: block; }
@@ -478,10 +514,10 @@
          recolored to the panel palette. */
       /* Typed slash command → command pill, not a prose bubble */
       .msg.user.cmd { display: inline-block;
-        font-family: "Maple Mono NF", "SF Mono", Menlo, monospace; font-size: 12px;
+        font-family: var(--font-mono); font-size: 12px;
         color: var(--accent); background: var(--bg); padding: 4px 10px; }
       /* Slash-command output (<local-command-stdout>/<local-command-stderr>) */
-      .slash-result { font-family: "Maple Mono NF", "SF Mono", Menlo, monospace;
+      .slash-result { font-family: var(--font-mono);
         font-size: 11px; color: var(--text-alt); background: var(--bg-alt-2);
         border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
         margin: 0 0 12px; white-space: pre-wrap; word-break: break-word;
@@ -492,7 +528,7 @@
       /* /context breakdown: stacked fill bar + swatch table (VSIX-style) */
       .ctx-card { background: var(--bg-alt-2); border: 1px solid var(--border);
         border-radius: 8px; padding: 10px 12px; margin: 0 0 12px;
-        font-family: "Maple Mono NF", "SF Mono", Menlo, monospace;
+        font-family: var(--font-mono);
         font-size: 11px; }
       .ctx-head { display: flex; justify-content: space-between; gap: 8px;
         flex-wrap: wrap; margin-bottom: 8px; color: var(--text-alt); }
@@ -540,7 +576,7 @@
         flex-wrap: wrap; margin-bottom: 10px; }
       .session-line .spill { background: var(--surface); border-radius: 4px;
         padding: 1px 7px; font-size: 10px; color: var(--text-alt);
-        font-family: "Maple Mono NF", "SF Mono", Menlo, monospace; }
+        font-family: var(--font-mono); }
       .session-line .scwd { font-size: 10px; color: var(--subtext); min-width: 0;
         overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       /* Compaction boundary → centered labeled divider */
@@ -674,7 +710,7 @@
       #welcome { color: var(--subtext); padding: 20px 4px; }
       #welcome h2 { font-size: 15px; color: var(--text); margin: 0 0 4px;
         font-weight: 600; }
-      #welcome .wpath { font-family: "Maple Mono NF", "SF Mono", Menlo, monospace;
+      #welcome .wpath { font-family: var(--font-mono);
         font-size: 11px; margin-bottom: 16px; word-break: break-all; }
       .suggestion { display: block; width: 100%; text-align: left;
         border: 1px solid var(--border); background: var(--bg-alt); color: var(--text);
@@ -693,7 +729,7 @@
       .thinking-run.expanded .thinking-body { display: block; }
 
       /* Diff rendering for Edit/Write */
-      .diff { font-family: "Maple Mono NF", "SF Mono", Menlo, monospace; font-size: 11px;
+      .diff { font-family: var(--font-mono); font-size: 11px;
         border-radius: 6px; overflow: hidden; margin: 4px 0; border: 1px solid var(--border); }
       .diff .dfile { color: var(--subtext); padding: 3px 8px; background: var(--bg);
         white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -709,8 +745,8 @@
         padding: 10px 12px; margin: 8px 0; background: var(--bg-alt); }
       .perm-card .ptitle { font-size: 12px; color: var(--text); margin-bottom: 6px; }
       .perm-card .ptool { color: var(--yellow);
-        font-family: "Maple Mono NF", "SF Mono", Menlo, monospace; }
-      .perm-card .pdetail { font-family: "Maple Mono NF", "SF Mono", Menlo, monospace;
+        font-family: var(--font-mono); }
+      .perm-card .pdetail { font-family: var(--font-mono);
         font-size: 11px; color: var(--subtext); white-space: pre-wrap;
         word-break: break-word; max-height: 160px; overflow-y: auto;
         margin: 0 0 8px; padding: 6px 8px; background: var(--bg); border-radius: 6px; }
@@ -800,7 +836,7 @@
         margin-top: 4px; }
       .pop-item { padding: 4px 8px; border-radius: 5px; font-size: 12px; cursor: pointer;
         white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--subtext);
-        font-family: "Maple Mono NF", "SF Mono", Menlo, monospace;
+        font-family: var(--font-mono);
         display: flex; gap: 8px; align-items: baseline; }
       .pop-item.sel, .pop-item:hover { background: var(--bg-alt); color: var(--text); }
       .pop-item .pdesc { color: var(--subtext);

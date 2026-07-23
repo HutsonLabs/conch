@@ -25,11 +25,13 @@ import {
 
 const AUTOSAVE_MS = 800;
 
-// Catppuccin Mocha — matches the app's CSS custom properties in index.html.
+// Catppuccin Mocha, via the --ctp-* custom properties authored in
+// index.html's :root. CodeMirror themes are CSS-in-JS, so var() references
+// resolve like any other stylesheet.
 const C = {
-  bg: "hsl(240, 21%, 15%)", surface: "hsl(237, 16%, 23%)", border: "hsl(234, 13%, 31%)",
-  text: "#cdd6f4", subtext: "#a6adc8", gutter: "#585b70", accent: "#cba6f7",
-  cursor: "#f5e0dc", sel: "hsla(267, 84%, 81%, 0.25)",
+  bg: "var(--ctp-base)", surface: "var(--ctp-surface0)", border: "var(--ctp-surface1)",
+  text: "var(--ctp-text)", subtext: "var(--ctp-subtext0)", gutter: "var(--ctp-surface2)",
+  accent: "var(--ctp-mauve)", cursor: "var(--ctp-rosewater)", sel: "var(--accent-sel)",
 };
 
 const theme = EditorView.theme({
@@ -54,30 +56,30 @@ const theme = EditorView.theme({
 }, { dark: true });
 
 const highlight = HighlightStyle.define([
-  { tag: [t.keyword, t.moduleKeyword, t.modifier, t.controlKeyword, t.operatorKeyword], color: "#cba6f7" },
-  { tag: [t.name, t.deleted, t.character, t.macroName], color: "#cdd6f4" },
-  { tag: [t.propertyName], color: "#89b4fa" },
-  { tag: [t.variableName], color: "#cdd6f4" },
-  { tag: [t.function(t.variableName), t.function(t.propertyName), t.labelName], color: "#89b4fa" },
-  { tag: [t.definition(t.variableName), t.definition(t.propertyName)], color: "#cdd6f4" },
-  { tag: [t.color, t.constant(t.name), t.standard(t.name)], color: "#fab387" },
-  { tag: [t.typeName, t.namespace, t.className, t.definition(t.typeName)], color: "#f9e2af" },
-  { tag: [t.number, t.integer, t.float, t.bool, t.atom], color: "#fab387" },
-  { tag: [t.string, t.special(t.string), t.regexp], color: "#a6e3a1" },
-  { tag: [t.escape], color: "#f5c2e7" },
-  { tag: [t.comment, t.blockComment, t.lineComment, t.docComment], color: "#6c7086", fontStyle: "italic" },
-  { tag: [t.meta, t.documentMeta], color: "#9399b2" },
-  { tag: [t.operator, t.derefOperator, t.arithmeticOperator, t.logicOperator], color: "#89dceb" },
-  { tag: [t.punctuation, t.separator, t.bracket, t.paren, t.brace, t.squareBracket], color: "#9399b2" },
-  { tag: [t.tagName], color: "#f38ba8" },
-  { tag: [t.attributeName], color: "#f9e2af" },
-  { tag: [t.attributeValue], color: "#a6e3a1" },
-  { tag: [t.heading], color: "#f38ba8", fontWeight: "bold" },
+  { tag: [t.keyword, t.moduleKeyword, t.modifier, t.controlKeyword, t.operatorKeyword], color: "var(--ctp-mauve)" },
+  { tag: [t.name, t.deleted, t.character, t.macroName], color: "var(--ctp-text)" },
+  { tag: [t.propertyName], color: "var(--ctp-blue)" },
+  { tag: [t.variableName], color: "var(--ctp-text)" },
+  { tag: [t.function(t.variableName), t.function(t.propertyName), t.labelName], color: "var(--ctp-blue)" },
+  { tag: [t.definition(t.variableName), t.definition(t.propertyName)], color: "var(--ctp-text)" },
+  { tag: [t.color, t.constant(t.name), t.standard(t.name)], color: "var(--ctp-peach)" },
+  { tag: [t.typeName, t.namespace, t.className, t.definition(t.typeName)], color: "var(--ctp-yellow)" },
+  { tag: [t.number, t.integer, t.float, t.bool, t.atom], color: "var(--ctp-peach)" },
+  { tag: [t.string, t.special(t.string), t.regexp], color: "var(--ctp-green)" },
+  { tag: [t.escape], color: "var(--ctp-pink)" },
+  { tag: [t.comment, t.blockComment, t.lineComment, t.docComment], color: "var(--ctp-overlay0)", fontStyle: "italic" },
+  { tag: [t.meta, t.documentMeta], color: "var(--ctp-overlay2)" },
+  { tag: [t.operator, t.derefOperator, t.arithmeticOperator, t.logicOperator], color: "var(--ctp-sky)" },
+  { tag: [t.punctuation, t.separator, t.bracket, t.paren, t.brace, t.squareBracket], color: "var(--ctp-overlay2)" },
+  { tag: [t.tagName], color: "var(--ctp-red)" },
+  { tag: [t.attributeName], color: "var(--ctp-yellow)" },
+  { tag: [t.attributeValue], color: "var(--ctp-green)" },
+  { tag: [t.heading], color: "var(--ctp-red)", fontWeight: "bold" },
   { tag: [t.strong], fontWeight: "bold" },
   { tag: [t.emphasis], fontStyle: "italic" },
   { tag: [t.strikethrough], textDecoration: "line-through" },
-  { tag: [t.link, t.url], color: "#89b4fa", textDecoration: "underline" },
-  { tag: [t.invalid], color: "#f38ba8" },
+  { tag: [t.link, t.url], color: "var(--ctp-blue)", textDecoration: "underline" },
+  { tag: [t.invalid], color: "var(--ctp-red)" },
 ]);
 
 // Per-file reconfigurable extensions.

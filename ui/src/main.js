@@ -13,14 +13,15 @@ import { initTitlebar } from "./titlebar.js";
 import { initIde } from "./ide.js";
 import { initEditor, focusEditor, restoreEditor } from "./editor.js";
 import { getUiState, saveUiState } from "./uistate.js";
+import { FONT_MONO, TERM_FONT_SIZE, terminalTheme } from "./theme.js";
 
 const term = new Terminal({
-  fontFamily: "Maple Mono NF, SF Mono, Menlo, monospace",
-  fontSize: 13,
+  fontFamily: FONT_MONO,
+  fontSize: TERM_FONT_SIZE,
   cursorBlink: true,
   macOptionIsMeta: true,
   scrollback: 10000,
-  theme: { background: "#181825" }, // Mocha mantle — matches the pane card (--bg-alt)
+  theme: terminalTheme(),
 });
 
 const fit = new FitAddon();
