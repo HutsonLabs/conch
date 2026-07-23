@@ -197,7 +197,7 @@
       .tree-children { margin-left: 12px; }
 
       /* Tree CRUD: toolbar, right-click menu, inline rename/create field */
-      #tree-toolbar { display: flex; align-items: center; gap: 4px; padding: 2px 4px 4px;
+      #tree-toolbar { display: flex; align-items: center; gap: 4px; padding: 2px 2px 8px;
         color: var(--subtext); font-size: 10px; text-transform: uppercase;
         letter-spacing: 0.5px; }
       #tree-toolbar button { border: 0; background: transparent; color: var(--subtext);
@@ -205,7 +205,14 @@
         font-family: inherit; }
       #tree-toolbar button svg { display: block; width: 14px; height: 14px; }
       #tree-toolbar button:hover { background: var(--surface); color: var(--text); }
-      #git-toggle { margin-right: auto; }
+      /* Files/git view switcher — one bordered pill with two segments, so it
+         reads as a mutually-exclusive tab pair rather than loose buttons. */
+      #tree-tabs { display: flex; margin-right: auto;
+        border: 1px solid var(--bg);
+        border-radius: 5px; overflow: hidden; }
+      #tree-tabs button { border-radius: 0; padding: 2px 6px; }
+      #tree-tabs button + button {
+        border-left: 1px solid var(--bg); }
       #files-view.active, #git-toggle.active { background: var(--bg-alt-2);
         color: var(--text); }
 
@@ -823,8 +830,10 @@
     <div id="main">
       <div id="sidebar">
         <div id="tree-toolbar">
-          <button id="files-view" class="active" title="File tree"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" d="M4.5 4.5H12c.83 0 1.5.67 1.5 1.5v6c0 .83-.67 1.5-1.5 1.5H2A1.5 1.5 0 01.5 12V3.5a1 1 0 011-1h5a1 1 0 011 1v1" /></svg></button>
+          <div id="tree-tabs">
+          <button id="files-view" class="active" title="File tree"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-list-tree"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M9 6h11" /><path d="M12 12h8" /><path d="M15 18h5" /><path d="M5 6v.01" /><path d="M8 12v.01" /><path d="M11 18v.01" /></svg></button>
           <button id="git-toggle" title="Git changes"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-git-branch"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M7 18m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M7 6m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M17 6m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M7 8l0 8" /><path d="M9 18h6a2 2 0 0 0 2 -2v-5" /><path d="M14 14l3 -3l3 3" /></svg></button>
+          </div>
           <button data-tree-new="file" title="New file"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-file-plus"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M14 3v4a1 1 0 0 0 1 1h4" /><path d="M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2" /><path d="M12 11l0 6" /><path d="M9 14l6 0" /></svg></button>
           <button data-tree-new="dir" title="New folder"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-folder-plus"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M12 19h-7a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2h4l3 3h7a2 2 0 0 1 2 2v3.5" /><path d="M16 19h6" /><path d="M19 16v6" /></svg></button>
         </div>
