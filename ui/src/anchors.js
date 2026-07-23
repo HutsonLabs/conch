@@ -182,21 +182,39 @@ export function refreshActiveGit() {
   refreshGit(activeAnchor());
 }
 
-// Surface each worktree Claude created under a repo as a nested child anchor.
-// Add-only: we follow Claude, never prune its worktrees out from under it.
+// Surface each worktree Claude created under a repo as a nested child anchor,
+// and prune child anchors whose worktree dir is gone (purged out of band —
+// possibly while the app wasn't running). Pruning is scoped to paths under the
+// repo's `.claude/worktrees/` root, so nothing the user anchored by hand is
+// ever touched.
 function reconcileWorktrees(anchorId, worktreeList) {
   const parent = state.anchors.find((a) => a.id === anchorId);
   if (!parent) return;
-  let added = false;
+  let changed = false;
+  const live = new Set((worktreeList || []).map((wt) => wt.path));
+  const wtRoot = parent.path.replace(/\/+$/, "") + "/.claude/worktrees/";
+  const stale = state.anchors.filter(
+    (a) => a.parentId === anchorId && a.path.startsWith(wtRoot) && !live.has(a.path)
+  );
+  if (stale.length) {
+    state.anchors = state.anchors.filter((a) => !stale.includes(a));
+    for (const s of stale) dropAnchorState(s.id);
+    if (stale.some((s) => s.id === state.activeAnchorId)) {
+      state.activeAnchorId = anchorId;
+      emitChange();
+    }
+    renderStrip();
+    changed = true;
+  }
   for (const wt of worktreeList || []) {
     if (state.anchors.some((a) => a.path === wt.path)) continue;
     state.anchors.push(makeAnchor(wt.path, {
       permMode: parent.permMode ?? "default",
       parentId: anchorId,
     }));
-    added = true;
+    changed = true;
   }
-  if (added) {
+  if (changed) {
     render();
     persist();
     for (const child of state.anchors.filter((a) => a.parentId === anchorId)) {
@@ -294,6 +312,16 @@ export function setActiveAnchor(id) {
   refreshGit(activeAnchor()); // dirty state may have changed since last look
 }
 
+/// Per-anchor teardown once it's out of `state.anchors`: transient maps,
+/// watcher, and the anchor-removed broadcast (chat/terminal cleanup).
+function dropAnchorState(id) {
+  badges.delete(id);
+  activity.delete(id);
+  gitInfo.delete(id);
+  invoke("unwatch_worktrees", { anchorId: id }).catch(() => {});
+  window.dispatchEvent(new CustomEvent("anchor-removed", { detail: id }));
+}
+
 async function removeAnchor(id) {
   // Drop the anchor and any children nested under it (Claude worktrees).
   const removed = state.anchors
@@ -305,13 +333,7 @@ async function removeAnchor(id) {
   }
   render();
   emitChange(); // switches away first, so the current view is already the survivor
-  for (const rid of removed) {
-    badges.delete(rid);
-    activity.delete(rid);
-    gitInfo.delete(rid);
-    invoke("unwatch_worktrees", { anchorId: rid }).catch(() => {});
-    window.dispatchEvent(new CustomEvent("anchor-removed", { detail: rid }));
-  }
+  for (const rid of removed) dropAnchorState(rid);
   renderStrip(); // badges for the removed anchors are gone
   await persist();
 }
