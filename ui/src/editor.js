@@ -18,7 +18,8 @@ import {
   drawSelection, dropCursor, rectangularSelection, crosshairCursor, highlightSpecialChars,
   defaultKeymap, history, historyKeymap, indentWithTab,
   syntaxHighlighting, HighlightStyle, indentOnInput, bracketMatching,
-  foldGutter, foldKeymap, indentUnit,
+  foldGutter, foldKeymap, indentUnit, syntaxTree,
+  Decoration, WidgetType, StateField,
   searchKeymap, highlightSelectionMatches,
   autocompletion, closeBrackets, completionKeymap, closeBracketsKeymap,
   tags as t, languageForFilename,
@@ -56,6 +57,22 @@ const theme = EditorView.theme({
   ".cm-panels": { backgroundColor: C.surface, color: C.text },
   ".cm-searchMatch": { backgroundColor: "hsla(41, 86%, 83%, 0.3)" },
   ".cm-searchMatch.cm-searchMatch-selected": { backgroundColor: "hsla(41, 86%, 83%, 0.5)" },
+  ".cm-md-table-wrap": { padding: "2px 0" },
+  ".cm-md-table": { borderCollapse: "collapse" },
+  ".cm-md-table th, .cm-md-table td":
+    { border: `1px solid ${C.border}`, padding: "3px 10px", cursor: "text" },
+  ".cm-md-table th": { backgroundColor: C.surface, fontWeight: "600", textAlign: "left" },
+  ".cm-md-table tbody tr:nth-child(even)": { backgroundColor: "hsla(240, 21%, 50%, 0.05)" },
+  ".cm-md-table code":
+    { color: "var(--ctp-yellow)", backgroundColor: "hsl(25, 45%, 14%)", padding: "0 3px", borderRadius: "3px" },
+  ".cm-line.cm-md-codeblock": { backgroundColor: C.surface },
+  ".cm-line.cm-md-codeblock-first": { borderRadius: "6px 6px 0 0" },
+  ".cm-line.cm-md-codeblock-last": { borderRadius: "0 0 6px 6px" },
+  ".cm-line.cm-md-codeblock-first.cm-md-codeblock-last": { borderRadius: "6px" },
+  // Inside the panel, suppress the inline-code chip that t.monospace puts on
+  // CodeText in language-less fences — the block background already covers it.
+  ".cm-line.cm-md-codeblock span": { backgroundColor: "transparent" },
+  ".cm-md-inlinecode": { backgroundColor: "hsl(25, 45%, 14%)", borderRadius: "3px" },
 }, { dark: true });
 
 const highlight = HighlightStyle.define([
@@ -77,13 +94,184 @@ const highlight = HighlightStyle.define([
   { tag: [t.tagName], color: "var(--ctp-red)" },
   { tag: [t.attributeName], color: "var(--ctp-yellow)" },
   { tag: [t.attributeValue], color: "var(--ctp-green)" },
+  // Markdown / prose. Catppuccin rainbow headings, sized like rendered GFM —
+  // CM6 does the mixed-line-height math, so em sizes are safe. The generic
+  // t.heading rule comes first so the per-level colors below win the cascade
+  // (the generated stylesheet preserves definition order).
   { tag: [t.heading], color: "var(--ctp-red)", fontWeight: "bold" },
-  { tag: [t.strong], fontWeight: "bold" },
-  { tag: [t.emphasis], fontStyle: "italic" },
-  { tag: [t.strikethrough], textDecoration: "line-through" },
+  { tag: [t.heading1], color: "var(--ctp-red)", fontSize: "1.5em", fontWeight: "700" },
+  { tag: [t.heading2], color: "var(--ctp-peach)", fontSize: "1.3em", fontWeight: "700" },
+  { tag: [t.heading3], color: "var(--ctp-yellow)", fontSize: "1.15em", fontWeight: "700" },
+  { tag: [t.heading4], color: "var(--ctp-green)", fontSize: "1.05em", fontWeight: "700" },
+  { tag: [t.heading5], color: "var(--ctp-sapphire)", fontWeight: "700" },
+  { tag: [t.heading6], color: "var(--ctp-lavender)", fontWeight: "700" },
+  { tag: [t.strong], fontWeight: "700", color: "var(--ctp-maroon)" },
+  { tag: [t.emphasis], fontStyle: "italic", color: "var(--ctp-flamingo)" },
+  { tag: [t.strikethrough], textDecoration: "line-through", color: "var(--ctp-overlay1)" },
+  { tag: [t.quote], color: "var(--ctp-subtext0)", fontStyle: "italic" },
+  // Chip background/radius comes from the cm-md-inlinecode mark decorations,
+  // which cover the backticks too — this just colors the text.
+  { tag: [t.monospace], color: "var(--ctp-yellow)" },
+  { tag: [t.contentSeparator], color: "var(--ctp-overlay0)" },
+  // The syntax markers themselves — #, **, `, >, - — recede so content pops.
+  { tag: [t.processingInstruction], color: "var(--ctp-overlay0)", fontWeight: "normal" },
   { tag: [t.link, t.url], color: "var(--ctp-blue)", textDecoration: "underline" },
+  { tag: [t.labelName], color: "var(--ctp-sky)" },
   { tag: [t.invalid], color: "var(--ctp-red)" },
 ]);
+
+// --- Markdown tables: live preview ---
+// GFM tables render as real <table> widgets (block replace decorations) while
+// no selection touches their lines; moving the caret in — or clicking a cell,
+// which places it at that cell's source offset — reveals the raw markdown for
+// editing. The document is always the plain text; the widget is only a view.
+
+// Split a table line on unescaped pipes. Each cell carries the absolute doc
+// offset of its content so a click on the rendered cell can seat the caret.
+function splitTableRow(line, lineStart) {
+  const cells = [];
+  let raw = "", cellStart = 0;
+  const flush = () => {
+    const lead = raw.length - raw.trimStart().length;
+    cells.push({ text: raw.trim().replace(/\\\|/g, "|"), pos: lineStart + cellStart + lead });
+    raw = "";
+  };
+  for (let i = 0; i < line.length; i++) {
+    if (line[i] === "\\" && line[i + 1] === "|") { raw += "\\|"; i++; continue; }
+    if (line[i] === "|") { flush(); cellStart = i + 1; continue; }
+    raw += line[i];
+  }
+  flush();
+  // Boundary pipes produce empty first/last cells — drop those, keep real ones.
+  if (cells.length && !cells[0].text && line.trimStart().startsWith("|")) cells.shift();
+  if (cells.length && !cells[cells.length - 1].text && line.trimEnd().endsWith("|")) cells.pop();
+  return cells;
+}
+
+// Column alignment from the delimiter row (`:---`, `:---:`, `---:`).
+function tableAlignments(delimCells) {
+  return delimCells.map(({ text }) => {
+    if (!/^:?-+:?$/.test(text)) return null;
+    if (text.startsWith(":") && text.endsWith(":")) return "center";
+    return text.endsWith(":") ? "right" : null;
+  });
+}
+
+// Minimal inline markdown inside cells: `code`, **strong**, *em*, ~~strike~~.
+// Built as DOM nodes (never innerHTML) so cell content can't inject markup.
+function renderInlineMd(text, parent) {
+  const re = /`([^`]+)`|\*\*([^*]+)\*\*|\*([^*]+)\*|~~([^~]+)~~/g;
+  let last = 0, m;
+  while ((m = re.exec(text))) {
+    if (m.index > last) parent.appendChild(document.createTextNode(text.slice(last, m.index)));
+    const el = document.createElement(m[1] != null ? "code" : m[2] != null ? "strong" : m[3] != null ? "em" : "s");
+    el.textContent = m[1] ?? m[2] ?? m[3] ?? m[4];
+    parent.appendChild(el);
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) parent.appendChild(document.createTextNode(text.slice(last)));
+}
+
+class MarkdownTableWidget extends WidgetType {
+  constructor(source, from) { super(); this.source = source; this.from = from; }
+  eq(other) { return other.source === this.source && other.from === this.from; }
+  get estimatedHeight() { return (this.source.split("\n").length - 1) * 26 + 8; }
+  toDOM(view) {
+    const rows = [];
+    let off = this.from;
+    for (const line of this.source.split("\n")) {
+      rows.push(splitTableRow(line, off));
+      off += line.length + 1;
+    }
+    const aligns = rows.length > 1 ? tableAlignments(rows[1]) : [];
+    const table = document.createElement("table");
+    table.className = "cm-md-table";
+    const addRow = (parentEl, cells, tag) => {
+      const tr = document.createElement("tr");
+      for (let i = 0; i < cells.length; i++) {
+        const cell = document.createElement(tag);
+        renderInlineMd(cells[i].text, cell);
+        cell.dataset.pos = cells[i].pos;
+        if (aligns[i]) cell.style.textAlign = aligns[i];
+        tr.appendChild(cell);
+      }
+      parentEl.appendChild(tr);
+    };
+    if (rows[0]) addRow(table.createTHead(), rows[0], "th");
+    const tbody = table.createTBody();
+    for (const cells of rows.slice(2)) addRow(tbody, cells, "td");
+    const wrap = document.createElement("div");
+    wrap.className = "cm-md-table-wrap";
+    wrap.appendChild(table);
+    wrap.addEventListener("mousedown", (ev) => {
+      const cell = ev.target.closest?.("[data-pos]");
+      const pos = Math.min(cell ? +cell.dataset.pos : this.from, view.state.doc.length);
+      view.dispatch({ selection: { anchor: pos } });
+      view.focus();
+      ev.preventDefault();
+    });
+    return wrap;
+  }
+}
+
+const codeBlockLine = Decoration.line({ class: "cm-md-codeblock" });
+const codeBlockFirst = Decoration.line({ class: "cm-md-codeblock cm-md-codeblock-first" });
+const codeBlockLast = Decoration.line({ class: "cm-md-codeblock cm-md-codeblock-last" });
+// Chip over the whole `code` span, backticks included, so padding and radius
+// wrap tick + text as one unit (the highlight style only colors the text).
+const inlineCodeMark = Decoration.mark({ class: "cm-md-inlinecode" });
+
+function markdownDecos(state) {
+  const tree = syntaxTree(state);
+  // Only the markdown grammar produces these nodes; its top node is Document.
+  // (XML shares the top-node name — the iterate below just finds nothing.)
+  if (tree.type.name !== "Document") return Decoration.none;
+  const decos = [];
+  tree.iterate({
+    enter(node) {
+      if (node.name === "Table") {
+        // Block widgets must cover whole lines; the node may start after indent.
+        const from = state.doc.lineAt(node.from).from;
+        const to = state.doc.lineAt(node.to).to;
+        // Inclusive touch test so arrowing onto either edge unfolds the table.
+        const touched = state.selection.ranges.some((r) => r.from <= to && r.to >= from);
+        if (!touched) decos.push(Decoration.replace({
+          widget: new MarkdownTableWidget(state.doc.sliceString(from, to), from),
+          block: true,
+        }).range(from, to));
+        return false;
+      }
+      if (node.name === "FencedCode" || node.name === "CodeBlock") {
+        // Rounded panel behind the whole block: a line decoration per line,
+        // with the corner classes on the first and last.
+        const first = state.doc.lineAt(node.from).number;
+        const last = state.doc.lineAt(node.to).number;
+        for (let n = first; n <= last; n++) {
+          const line = state.doc.line(n);
+          const deco = n === first && n === last ? Decoration.line({ class: "cm-md-codeblock cm-md-codeblock-first cm-md-codeblock-last" })
+            : n === first ? codeBlockFirst : n === last ? codeBlockLast : codeBlockLine;
+          decos.push(deco.range(line.from));
+        }
+        return false;
+      }
+      if (node.name === "InlineCode") {
+        decos.push(inlineCodeMark.range(node.from, node.to));
+        return false;
+      }
+    },
+  });
+  return Decoration.set(decos, true);
+}
+
+// Recomputed on every transaction: the walk is cheap, and the background
+// parser announces newly parsed regions via effect-only transactions that a
+// docChanged/selection filter would miss (tables would stay raw until the
+// next keystroke).
+const markdownDecorations = StateField.define({
+  create: markdownDecos,
+  update: (_deco, tr) => markdownDecos(tr.state),
+  provide: (f) => EditorView.decorations.from(f),
+});
 
 // Per-file reconfigurable extensions.
 const langCompartment = new Compartment();
@@ -184,6 +372,7 @@ function baseExtensions() {
     highlightSelectionMatches(),
     langCompartment.of([]),
     wrapCompartment.of(wrapEnabled() ? EditorView.lineWrapping : []),
+    markdownDecorations,
     keymap.of([
       { key: "Mod-s", run: () => { save(); return true; } },
       ...closeBracketsKeymap,

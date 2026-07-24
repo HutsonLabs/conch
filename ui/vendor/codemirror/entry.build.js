@@ -3,17 +3,18 @@
 // whole graph shares ONE @codemirror/state instance — required by CM6).
 // Re-exports the primitives ui/src/editor.js composes, plus languageForFilename.
 
-export { EditorState, Compartment } from "@codemirror/state";
+export { EditorState, Compartment, StateField } from "@codemirror/state";
 export {
   EditorView, keymap, lineNumbers, highlightActiveLineGutter, highlightActiveLine,
   drawSelection, dropCursor, rectangularSelection, crosshairCursor, highlightSpecialChars,
+  Decoration, WidgetType,
 } from "@codemirror/view";
 export {
   defaultKeymap, history, historyKeymap, indentWithTab,
 } from "@codemirror/commands";
 export {
   syntaxHighlighting, HighlightStyle, indentOnInput, bracketMatching,
-  foldGutter, foldKeymap, indentUnit, StreamLanguage,
+  foldGutter, foldKeymap, indentUnit, StreamLanguage, syntaxTree,
 } from "@codemirror/language";
 export { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
 export {
@@ -32,7 +33,7 @@ import { html } from "@codemirror/lang-html";
 import { css } from "@codemirror/lang-css";
 import { json } from "@codemirror/lang-json";
 import { sql } from "@codemirror/lang-sql";
-import { markdown } from "@codemirror/lang-markdown";
+import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { xml } from "@codemirror/lang-xml";
 import { yaml } from "@codemirror/lang-yaml";
 import { go } from "@codemirror/lang-go";
@@ -70,6 +71,30 @@ import { groovy } from "@codemirror/legacy-modes/mode/groovy";
 
 const legacy = (parser) => SL.define(parser);
 
+// Fenced-code highlighting inside markdown: resolve ```lang info strings
+// through the same extension table as filenames, plus the spelled-out names
+// people (and Claude) actually write after the backticks.
+const FENCE_ALIASES = {
+  python: "py", javascript: "js", typescript: "ts", rust: "rs", ruby: "rb",
+  shell: "sh", bash: "sh", zsh: "sh", console: "sh", csharp: "cs",
+  "c++": "cpp", golang: "go", yaml: "yml", docker: "dockerfile",
+  objc: "m", "objective-c": "m", kotlin: "kt", haskell: "hs", perl: "pl",
+  erlang: "erl", clojure: "clj", julia: "jl", powershell: "ps1",
+  fortran: "f90", latex: "tex", makefile: "ini",
+};
+function languageForFence(info) {
+  const key = (info || "").trim().toLowerCase();
+  const resolver = BY_EXT[key] ?? (FENCE_ALIASES[key] && BY_EXT[FENCE_ALIASES[key]]);
+  if (!resolver) return null;
+  const support = resolver();
+  // codeLanguages wants a Language: unwrap LanguageSupport; StreamLanguage
+  // (no .language property) already is one.
+  return support?.language ?? support ?? null;
+}
+// base: markdownLanguage turns on GFM (tables, strikethrough, task lists,
+// autolinks) — the default base is plain CommonMark, which has none of those.
+const md = () => markdown({ base: markdownLanguage, codeLanguages: languageForFence });
+
 // Extension (lowercase, no dot) -> a function returning a LanguageSupport/Extension.
 // Lazy thunks so the switch is cheap; each language is already in the bundle.
 const BY_EXT = {
@@ -85,7 +110,7 @@ const BY_EXT = {
   css: css, scss: () => legacy(sass), sass: () => legacy(sass), less: () => legacy(less),
   json: json, jsonc: json, json5: json,
   sql: sql,
-  md: markdown, markdown: markdown, mdx: markdown,
+  md: md, markdown: md, mdx: md,
   xml: xml, svg: xml, plist: xml, xsl: xml,
   yaml: yaml, yml: yaml,
   go: go,

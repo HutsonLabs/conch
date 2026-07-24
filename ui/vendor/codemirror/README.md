@@ -17,6 +17,9 @@ the frontend needs no build step or `node_modules` at runtime.
   shell, lua, perl, haskell, toml, dockerfile, and ~120 more).
 - `languageForFilename(name)` — resolves a filename/extension to a language
   Extension (or `null` for plain text).
+- Markdown is configured with GFM (`base: markdownLanguage` — tables,
+  strikethrough, task lists) and `codeLanguages` wired to the same language
+  table, so ```lang fences highlight with the real grammar for that language.
 
 ## Rebuilding
 
