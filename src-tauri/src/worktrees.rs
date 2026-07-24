@@ -247,15 +247,45 @@ pub fn git_commit(path: String, message: String) -> Result<String, String> {
 
 /// Push the current branch. When it has no upstream yet, retry with
 /// `-u origin <branch>` so first pushes work without a terminal round-trip.
+/// When the remote rejects the push because the branch is protected (GitHub
+/// GH006, Gitea/GitLab wording all contains "protected"), fall back to
+/// pushing HEAD to `push/<branch>-<short-sha>` — local refs stay untouched,
+/// and the name is derived from HEAD so retrying the same commit is
+/// idempotent. Returns { fallback, branch, prUrl }, where prUrl is the
+/// PR-create link the remote advertises in its push response, if any.
 #[tauri::command]
-pub fn git_push(path: String) -> Result<(), String> {
-    git_out(&path, &["push"]).map(|_| ()).or_else(|first_err| {
+pub fn git_push(path: String) -> Result<serde_json::Value, String> {
+    let direct = git_out(&path, &["push"]).map(|_| ()).or_else(|first_err| {
         if !first_err.contains("no upstream") {
             return Err(first_err);
         }
         let branch = git_out(&path, &["rev-parse", "--abbrev-ref", "HEAD"])?;
         git_out(&path, &["push", "-u", "origin", branch.trim()]).map(|_| ())
-    })
+    });
+    let err = match direct {
+        Ok(()) => return Ok(serde_json::json!({ "fallback": false })),
+        Err(e) => e,
+    };
+    let lower = err.to_lowercase();
+    if !lower.contains("protected") && !lower.contains("gh006") {
+        return Err(err);
+    }
+    let branch = git_out(&path, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+    let short = git_out(&path, &["rev-parse", "--short", "HEAD"])?;
+    let fallback = format!("push/{}-{}", branch.trim(), short.trim());
+    let out = std::process::Command::new("git")
+        .args(["-C", &path, "push", "origin", &format!("HEAD:refs/heads/{fallback}")])
+        .output()
+        .map_err(|e| e.to_string())?;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if !out.status.success() {
+        return Err(format!("{err}\nfallback push to {fallback} also failed: {}", stderr.trim()));
+    }
+    let pr_url = stderr
+        .lines()
+        .filter(|l| l.trim_start().starts_with("remote:"))
+        .find_map(|l| l.find("https://").map(|i| l[i..].trim().to_string()));
+    Ok(serde_json::json!({ "fallback": true, "branch": fallback, "prUrl": pr_url }))
 }
 
 /// Pull the current branch, fast-forward only — a diverged branch surfaces as

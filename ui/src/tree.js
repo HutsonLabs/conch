@@ -237,13 +237,21 @@ function commitError(e) {
 /// Success/error toast above the message field. Successes clear themselves;
 /// errors stay up longer (and any new operation replaces the toast).
 let toastTimer = null;
-function commitToast(msg, ok) {
+function commitToast(msg, ok, link) {
   commitToastEl.hidden = false;
   commitToastEl.textContent = msg;
+  if (link) {
+    const a = document.createElement("a");
+    a.href = link.url;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    a.textContent = link.text;
+    commitToastEl.append(" — ", a);
+  }
   commitToastEl.classList.toggle("ok", ok);
   commitToastEl.classList.toggle("err", !ok);
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { commitToastEl.hidden = true; }, ok ? 2500 : 8000);
+  toastTimer = setTimeout(() => { commitToastEl.hidden = true; }, link ? 12000 : ok ? 2500 : 8000);
 }
 
 /// Swap a button's content for the clockwise spinner while `fn` runs. The
@@ -307,8 +315,16 @@ function initCommitBox() {
     withSpinner(commitPushBtn, async () => {
       commitToastEl.hidden = true;
       try {
-        await invoke("git_push", { path: rootPath });
-        commitToast("Pushed to origin", true);
+        const res = await invoke("git_push", { path: rootPath });
+        if (res?.fallback) {
+          commitToast(
+            `branch protected — pushed to ${res.branch}`,
+            true,
+            res.prUrl ? { url: res.prUrl, text: "open PR" } : null,
+          );
+        } else {
+          commitToast("Pushed to origin", true);
+        }
       } catch (e) {
         commitToast(String(e), false);
       }
