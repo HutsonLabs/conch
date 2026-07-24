@@ -635,6 +635,7 @@ fn main() {
             worktrees::git_discard,
             worktrees::git_commit,
             worktrees::git_push,
+            worktrees::git_pull,
             worktrees::git_commit_message,
             worktrees::watch_worktrees,
             worktrees::unwatch_worktrees,

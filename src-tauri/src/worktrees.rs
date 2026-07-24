@@ -258,6 +258,14 @@ pub fn git_push(path: String) -> Result<(), String> {
     })
 }
 
+/// Pull the current branch, fast-forward only — a diverged branch surfaces as
+/// an error toast instead of a surprise merge commit. Returns git's summary
+/// line ("Already up to date.", "Updating ab12..cd34", ...) for the toast.
+#[tauri::command]
+pub fn git_pull(path: String) -> Result<String, String> {
+    git_out(&path, &["pull", "--ff-only"]).map(|s| s.trim().to_string())
+}
+
 /// Draft a commit message for the staged diff with a one-shot headless
 /// `claude -p` call (haiku — this is a subject line, not a code task). The
 /// prompt carries recent subjects so the draft matches the repo's style; big

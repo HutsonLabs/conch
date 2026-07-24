@@ -595,6 +595,26 @@ export function initTree() {
   document.getElementById("git-stage-all")?.addEventListener("click", () => {
     if (rootPath) gitAction("git_stage", ".");
   });
+  // Pull (ff-only) from either view. The toast lives in the git commit box, so
+  // a failure while the file tree is showing flips to the git view to surface
+  // it; successes just refresh (the fs watcher repaints touched directories).
+  const pullBtn = document.getElementById("git-pull");
+  pullBtn?.addEventListener("click", () => {
+    if (!rootPath || pullBtn.classList.contains("busy")) return;
+    withSpinner(pullBtn, async () => {
+      commitToastEl.hidden = true;
+      try {
+        const out = await invoke("git_pull", { path: rootPath });
+        commitToast(out.split("\n")[0] || "Pulled", true);
+      } catch (e) {
+        setView("git");
+        commitToast(String(e), false);
+      }
+    }).then(() => {
+      gitFingerprint = "";
+      refreshGitStatus();
+    });
+  });
   initCommitBox();
   // Modest poll keeps indicators and the git view fresh while the sidebar is
   // open; the fingerprint check makes unchanged polls DOM-free.
