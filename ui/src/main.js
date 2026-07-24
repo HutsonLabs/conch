@@ -109,13 +109,26 @@ async function wireTerminal() {
 // open at once; layout.js arranges the open ones (order, sizes, stacking)
 // beside the file explorer. All three sessions stay alive regardless of
 // visibility. At least one panel is always kept open.
+//
+// Which panels are open is remembered per workspace (panelsByRoot in uistate,
+// keyed by anchor path, "" = no anchor) — switching anchors restores that
+// workspace's set, so e.g. an editor closed there stays closed. The global
+// `panels` key doubles as the launch snapshot (painted before anchors load)
+// and the fallback for workspaces with no entry yet. Layout geometry (order /
+// sizes / stacking) stays global — only visibility follows the workspace.
 const PANELS = ["terminal", "editor", "claude"];
 
 const panelOn = (name) => document.body.dataset[name] === "on";
 const openPanels = () => PANELS.filter(panelOn);
 
+let panelsRoot; // active workspace key; undefined until the first anchor emit
+
 function persistPanels() {
-  saveUiState({ panels: Object.fromEntries(PANELS.map((p) => [p, panelOn(p)])) });
+  const set = Object.fromEntries(PANELS.map((p) => [p, panelOn(p)]));
+  const patch = { panels: set };
+  if (panelsRoot !== undefined)
+    patch.panelsByRoot = { ...(getUiState().panelsByRoot || {}), [panelsRoot]: set };
+  saveUiState(patch);
 }
 
 function focusPanel(name) {
@@ -163,6 +176,30 @@ function initViewToggle() {
   window.addEventListener("show-panel", (e) => showPanel(e.detail));
 }
 
+/// Follow the active workspace: restore its remembered panel set. A workspace
+/// with no entry keeps the current arrangement, minus the editor when it has
+/// no remembered file (an empty pane shouldn't tag along); the first emit
+/// instead adopts the pre-per-workspace global set as-is (launch restore —
+/// restoreLayout already painted it).
+function followWorkspacePanels(anchor) {
+  const key = anchor?.path ?? "";
+  if (key === panelsRoot) return; // re-render (add/remove), not a switch
+  const first = panelsRoot === undefined;
+  panelsRoot = key;
+  let set = getUiState().panelsByRoot?.[key];
+  if (set) set = { ...set };
+  else {
+    set = Object.fromEntries(PANELS.map((p) => [p, panelOn(p)]));
+    if (!first && !getUiState().editorFiles?.[key]?.file) set.editor = false;
+  }
+  if (!PANELS.some((p) => set[p])) set.terminal = true; // never show nothing
+  for (const p of PANELS) paintPanel(p, !!set[p]);
+  applyLayout();
+  if (panelOn("terminal")) fit.fit();
+  window.dispatchEvent(new Event("resize"));
+  persistPanels(); // adopts/refreshes this workspace's entry
+}
+
 /// Restore the persisted panel layout. The file explorer is exempt — it always
 /// starts open (product decision).
 function restoreLayout() {
@@ -177,6 +214,7 @@ async function bootstrap() {
   restoreLayout(); // apply the saved panel on/off flags before anything paints
   initLayout(); // then arrange them: order, sizes, stacking preset (layout.js)
   initViewToggle();
+  onAnchorChange(followWorkspacePanels); // panel set follows the active workspace
   initClaudePanel(); // registers its onAnchorChange listener synchronously
   initTitlebar(); // path/branch/bell dropdowns; registers its listener too
   initUsage(); // usage rings; polls the plan limits on its own timer
