@@ -12,6 +12,7 @@
 // presses Enter). Dismissals persist per server in ui state.
 import { invoke } from "./tauri.js";
 import { getUiState, saveUiState } from "./uistate.js";
+import { activeConn } from "./anchors.js";
 
 const BREW_INSTALL =
   '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"';
@@ -86,6 +87,10 @@ const FAIL_COOLDOWN_MS = 5 * 60 * 1000;
 const failedAt = new Map(); // launch key -> last failure time, to avoid a respawn per click
 
 export async function lspDefinition({ root, path, ext, line, character, text }) {
+  // Remote anchors: the LSP server would have to run on the host (a later
+  // increment). Skip the local-binary probe/spawn and fall back to nav's
+  // grep-based find_definition, which works over SFTP for remote files.
+  if (activeConn()) return null;
   const s = SERVERS.find((x) => x.exts.includes(ext));
   const langId = LANG_ID[ext];
   if (!s || !langId) return null;

@@ -5,8 +5,11 @@ mod claude;
 mod ide;
 mod lsp;
 mod nav;
+mod ssh;
 mod usage;
 mod worktrees;
+
+use ssh::SshConn;
 
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -15,10 +18,22 @@ use std::sync::Mutex;
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use tauri::{Emitter, Manager, State};
 
+// The single live terminal is either a local PTY or a remote SSH channel. Only
+// one exists at a time (the visible xterm), so an anchor switch replaces it
+// regardless of kind — a remote session replaces a local one and vice versa.
+enum PtyKind {
+    // Local login shell (unchanged behavior).
+    Local {
+        master: Box<dyn MasterPty + Send>,
+        writer: Box<dyn Write + Send>,
+        shell_pid: Option<u32>,
+    },
+    // Remote shell over SSH; the writable half of the russh PTY channel.
+    Remote(ssh::RemotePty),
+}
+
 struct PtySession {
-    master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
-    shell_pid: Option<u32>,
+    kind: PtyKind,
     anchor_id: Option<String>,
 }
 
@@ -39,20 +54,31 @@ struct AppState {
 fn pty_spawn(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
+    ssh_mgr: State<'_, ssh::SshManager>,
     anchor_id: Option<String>,
     cwd: Option<String>,
     cols: u16,
     rows: u16,
     force: Option<bool>,
+    conn: Option<SshConn>,
 ) -> Result<u64, String> {
     let mut guard = state.session.lock().unwrap();
     // Same anchor already attached → keep it, unless a fresh shell is forced.
     if !force.unwrap_or(false) && guard.as_ref().is_some_and(|s| s.anchor_id == anchor_id) {
         return Ok(state.gen.load(Ordering::SeqCst));
     }
-    // Replace any existing terminal. Dropping the master closes the PTY, so the
-    // old login shell receives EOF and exits.
+    // Replace any existing terminal. Dropping it closes the PTY / SSH channel,
+    // so the old login shell receives EOF and exits.
     let _ = guard.take();
+
+    // Remote anchor: open an SSH PTY channel; the reader task inside spawn_pty
+    // emits the same pty://output / pty://exit events as the local path.
+    if let Some(conn) = conn {
+        let my_gen = state.gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let remote = ssh_mgr.spawn_pty(app, &conn, cwd, cols, rows, my_gen)?;
+        *guard = Some(PtySession { kind: PtyKind::Remote(remote), anchor_id });
+        return Ok(my_gen);
+    }
 
     let pty_system = native_pty_system();
     let pair = pty_system
@@ -107,7 +133,10 @@ fn pty_spawn(
         let _ = child.wait();
     });
 
-    *guard = Some(PtySession { master: pair.master, writer, shell_pid, anchor_id });
+    *guard = Some(PtySession {
+        kind: PtyKind::Local { master: pair.master, writer, shell_pid },
+        anchor_id,
+    });
     Ok(my_gen)
 }
 
@@ -124,7 +153,12 @@ fn set_dock_badge(window: tauri::Window, count: i64) {
 fn session_info(state: State<'_, AppState>) -> Result<(Option<String>, Option<String>), String> {
     let pid = {
         let guard = state.session.lock().unwrap();
-        guard.as_ref().and_then(|s| s.shell_pid)
+        // Only the local shell exposes a pid via lsof; remote sessions rely on
+        // the anchor path for the titlebar readout, so report nothing here.
+        guard.as_ref().and_then(|s| match &s.kind {
+            PtyKind::Local { shell_pid, .. } => *shell_pid,
+            PtyKind::Remote(_) => None,
+        })
     };
     let Some(pid) = pid else { return Ok((None, None)) };
 
@@ -152,23 +186,39 @@ fn session_info(state: State<'_, AppState>) -> Result<(Option<String>, Option<St
     Ok((cwd, branch))
 }
 
+// `conn` is accepted for shape-parity with the other commands; the active
+// session already knows whether it's local or remote, so it's unused here.
 #[tauri::command]
-fn pty_write(state: State<'_, AppState>, data: String) -> Result<(), String> {
+fn pty_write(state: State<'_, AppState>, data: String, conn: Option<SshConn>) -> Result<(), String> {
+    let _ = conn;
     let mut guard = state.session.lock().unwrap();
     match guard.as_mut() {
-        Some(s) => s.writer.write_all(data.as_bytes()).map_err(|e| e.to_string()),
+        Some(s) => match &mut s.kind {
+            PtyKind::Local { writer, .. } => {
+                writer.write_all(data.as_bytes()).map_err(|e| e.to_string())
+            }
+            PtyKind::Remote(remote) => remote.write(data.as_bytes()),
+        },
         None => Err("no pty session".into()),
     }
 }
 
 #[tauri::command]
-fn pty_resize(state: State<'_, AppState>, cols: u16, rows: u16) -> Result<(), String> {
+fn pty_resize(
+    state: State<'_, AppState>,
+    cols: u16,
+    rows: u16,
+    conn: Option<SshConn>,
+) -> Result<(), String> {
+    let _ = conn;
     let guard = state.session.lock().unwrap();
     match guard.as_ref() {
-        Some(s) => s
-            .master
-            .resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
-            .map_err(|e| e.to_string()),
+        Some(s) => match &s.kind {
+            PtyKind::Local { master, .. } => master
+                .resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
+                .map_err(|e| e.to_string()),
+            PtyKind::Remote(remote) => remote.resize(cols, rows),
+        },
         None => Err("no pty session".into()),
     }
 }
@@ -177,15 +227,30 @@ fn pty_resize(state: State<'_, AppState>, cols: u16, rows: u16) -> Result<(), St
 /// Each entry carries `ignored` — whether git ignores it at this path — so the
 /// tree can dim gitignored names. All-false outside a repo.
 #[tauri::command]
-fn fs_list(path: String) -> Result<Vec<serde_json::Value>, String> {
-    let mut entries: Vec<(bool, String)> = std::fs::read_dir(&path)
-        .map_err(|e| e.to_string())?
-        .filter_map(|e| e.ok())
-        .map(|e| (e.path().is_dir(), e.file_name().to_string_lossy().into_owned()))
-        .collect();
+fn fs_list(
+    ssh_mgr: State<'_, ssh::SshManager>,
+    path: String,
+    conn: Option<SshConn>,
+) -> Result<Vec<serde_json::Value>, String> {
+    // Remote: SFTP readdir; local: the original std::fs walk. Both feed the same
+    // sort/truncate/ignored/JSON pipeline so the shape is identical.
+    let mut entries: Vec<(bool, String)> = match &conn {
+        Some(c) => ssh_mgr.sftp_list(c, &path)?,
+        None => std::fs::read_dir(&path)
+            .map_err(|e| e.to_string())?
+            .filter_map(|e| e.ok())
+            .map(|e| (e.path().is_dir(), e.file_name().to_string_lossy().into_owned()))
+            .collect(),
+    };
     entries.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.to_lowercase().cmp(&b.1.to_lowercase())));
     entries.truncate(500);
-    let ignored = git_ignored(&path, &entries);
+    let ignored = match &conn {
+        Some(c) => {
+            let names: Vec<String> = entries.iter().map(|(_, n)| n.clone()).collect();
+            ssh_mgr.remote_git_ignored(c, &path, &names)
+        }
+        None => git_ignored(&path, &entries),
+    };
     Ok(entries
         .into_iter()
         .map(|(is_dir, name)| {
@@ -233,7 +298,18 @@ struct TreeWatch {
 /// node_modules are filtered here — index churn would otherwise fire on every
 /// git command. Replaces any previous watcher (one tree root at a time).
 #[tauri::command]
-fn fs_watch(app: tauri::AppHandle, state: State<'_, TreeWatch>, path: String) -> Result<(), String> {
+fn fs_watch(
+    app: tauri::AppHandle,
+    state: State<'_, TreeWatch>,
+    path: String,
+    conn: Option<SshConn>,
+) -> Result<(), String> {
+    // Degrade on remote: no inotify/notify over SSH here, so watching is a no-op
+    // and the tree refreshes manually (initial load + git-pull/refresh actions).
+    // Phase 3/4 could add an SFTP-poll or remote inotify bridge if needed.
+    if conn.is_some() {
+        return Ok(());
+    }
     use notify::Watcher;
     let root = path.clone();
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
@@ -271,7 +347,14 @@ fn fs_unwatch(state: State<'_, TreeWatch>) -> Result<(), String> {
 /// Read a text file for the editor pane. Caps size and rejects non-UTF-8
 /// (binary) files so the webview never tries to load a huge/garbage buffer.
 #[tauri::command]
-fn fs_read_text(path: String) -> Result<String, String> {
+fn fs_read_text(
+    ssh_mgr: State<'_, ssh::SshManager>,
+    path: String,
+    conn: Option<SshConn>,
+) -> Result<String, String> {
+    if let Some(c) = &conn {
+        return ssh_mgr.sftp_read_text(c, &path);
+    }
     const MAX: u64 = 12 * 1024 * 1024; // 12 MB
     let meta = std::fs::metadata(&path).map_err(|e| e.to_string())?;
     if meta.is_dir() {
@@ -287,7 +370,15 @@ fn fs_read_text(path: String) -> Result<String, String> {
 /// Write the editor buffer back to disk (autosave). Refuses to create a new
 /// file or clobber a directory — the path must already be a regular file.
 #[tauri::command]
-fn fs_write_text(path: String, contents: String) -> Result<(), String> {
+fn fs_write_text(
+    ssh_mgr: State<'_, ssh::SshManager>,
+    path: String,
+    contents: String,
+    conn: Option<SshConn>,
+) -> Result<(), String> {
+    if let Some(c) = &conn {
+        return ssh_mgr.sftp_write_text(c, &path, &contents);
+    }
     match std::fs::metadata(&path) {
         Ok(m) if m.is_dir() => return Err("path is a directory".into()),
         Ok(_) => {}
@@ -318,10 +409,30 @@ fn check_new_path(path: &str) -> Result<std::path::PathBuf, String> {
     Ok(p)
 }
 
+/// Validate just the basename of a remote path (no local-fs parent/exists
+/// checks apply to a POSIX remote path). The remote methods do the
+/// existence/clobber checks over SFTP.
+fn check_remote_name(path: &str) -> Result<(), String> {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    if name.is_empty() || name == "." || name == ".." {
+        return Err("invalid name".into());
+    }
+    Ok(())
+}
+
 /// Create an empty file or a directory for the sidebar's new-file/new-folder
 /// actions. Never clobbers: an existing path is an error, not an overwrite.
 #[tauri::command]
-fn fs_create(path: String, is_dir: bool) -> Result<(), String> {
+fn fs_create(
+    ssh_mgr: State<'_, ssh::SshManager>,
+    path: String,
+    is_dir: bool,
+    conn: Option<SshConn>,
+) -> Result<(), String> {
+    if let Some(c) = &conn {
+        check_remote_name(&path)?;
+        return ssh_mgr.sftp_create(c, &path, is_dir);
+    }
     let p = check_new_path(&path)?;
     if is_dir {
         std::fs::create_dir(&p).map_err(|e| e.to_string())
@@ -333,7 +444,16 @@ fn fs_create(path: String, is_dir: bool) -> Result<(), String> {
 /// Rename/move a tree entry. `to` must not already exist, so a rename can't
 /// silently destroy a sibling.
 #[tauri::command]
-fn fs_rename(from: String, to: String) -> Result<(), String> {
+fn fs_rename(
+    ssh_mgr: State<'_, ssh::SshManager>,
+    from: String,
+    to: String,
+    conn: Option<SshConn>,
+) -> Result<(), String> {
+    if let Some(c) = &conn {
+        check_remote_name(&to)?;
+        return ssh_mgr.sftp_rename(c, &from, &to);
+    }
     if !std::path::Path::new(&from).exists() {
         return Err("source no longer exists".into());
     }
@@ -344,7 +464,16 @@ fn fs_rename(from: String, to: String) -> Result<(), String> {
 /// Delete via Finder so the entry lands in the Trash and stays recoverable.
 /// A hard `remove_dir_all` from a sidebar click is far too easy to misfire.
 #[tauri::command]
-fn fs_trash(path: String) -> Result<(), String> {
+fn fs_trash(
+    ssh_mgr: State<'_, ssh::SshManager>,
+    path: String,
+    conn: Option<SshConn>,
+) -> Result<(), String> {
+    // Remote degrade: no macOS Trash on the host, so this is a permanent
+    // `rm -rf` over exec rather than a recoverable Finder trash (see ssh.rs).
+    if let Some(c) = &conn {
+        return ssh_mgr.remote_trash(c, &path);
+    }
     let p = std::path::Path::new(&path);
     if !p.exists() {
         return Err("path no longer exists".into());
@@ -371,7 +500,13 @@ fn fs_trash(path: String) -> Result<(), String> {
 
 /// Reveal an entry in Finder, selected in its enclosing folder.
 #[tauri::command]
-fn fs_reveal(path: String) -> Result<(), String> {
+fn fs_reveal(path: String, conn: Option<SshConn>) -> Result<(), String> {
+    // Reveal-in-Finder is only meaningful locally; on a remote anchor there's no
+    // host Finder to drive, so this is a silent no-op (the frontend already
+    // swallows any error on this action).
+    if conn.is_some() {
+        return Ok(());
+    }
     if !std::path::Path::new(&path).exists() {
         return Err("path no longer exists".into());
     }
@@ -391,7 +526,18 @@ fn fs_reveal(path: String) -> Result<(), String> {
 /// large trees. Returns repo-relative paths whose basename subsequence-matches
 /// `query`, best matches first.
 #[tauri::command]
-fn fs_search(root: String, query: String) -> Result<Vec<String>, String> {
+fn fs_search(
+    ssh_mgr: State<'_, ssh::SshManager>,
+    root: String,
+    query: String,
+    conn: Option<SshConn>,
+) -> Result<Vec<String>, String> {
+    // Remote: run ripgrep/grep/find on the host over one exec (walking SFTP
+    // per-entry would be far too many round-trips). Same Vec<String> of
+    // root-relative paths shape as the local walk below.
+    if let Some(c) = &conn {
+        return ssh_mgr.remote_search(c, &root, &query);
+    }
     let root_path = std::path::PathBuf::from(&root);
     let q = query.to_lowercase();
     let mut out: Vec<(i64, String)> = Vec::new();
@@ -585,6 +731,7 @@ fn main() {
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .setup(|app| {
             app.manage(AppState::default());
+            app.manage(ssh::SshManager::default());
             app.manage(TreeWatch::default());
             app.manage(claude::ClaudeState::default());
             app.manage(worktrees::WatchState::default());
@@ -592,6 +739,9 @@ fn main() {
             app.manage(lsp::LspState::default());
             match ide::start(app.handle().clone()) {
                 Ok(server) => {
+                    // Teach the ssh manager our IDE port so remote claude's
+                    // reverse-forwarded channels bridge back to it (Phase 3).
+                    app.state::<ssh::SshManager>().set_ide_port(server.port);
                     app.manage(server);
                 }
                 Err(e) => eprintln!("ide server failed to start: {e}"),

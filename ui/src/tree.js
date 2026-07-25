@@ -11,7 +11,7 @@
 // rather than a modal, and deletes go to the Trash (see fs_trash) so a misclick
 // is recoverable.
 import { invoke, listen } from "./tauri.js";
-import { activePath, onAnchorChange } from "./anchors.js";
+import { activePath, activeConn, onAnchorChange } from "./anchors.js";
 import { openInEditor, openDiffInEditor } from "./editor.js";
 import { fileIcon, folderIcon } from "./icons.js";
 import { showMenu } from "./menu.js";
@@ -73,7 +73,7 @@ async function refreshGitStatus() {
   }
   let entries = [];
   try {
-    entries = await invoke("git_changed_files", { path: rootPath });
+    entries = await invoke("git_changed_files", { path: rootPath, conn: activeConn() });
   } catch {
     // Not a git repo — leave both views unmarked.
   }
@@ -116,7 +116,7 @@ function decorateItem(item) {
 /// force a status refresh so both sections repaint.
 async function gitAction(cmd, file) {
   try {
-    await invoke(cmd, { path: rootPath, file });
+    await invoke(cmd, { path: rootPath, file, conn: activeConn() });
   } catch (e) {
     window.alert(String(e));
   }
@@ -131,7 +131,7 @@ async function discardEntry(rel, status) {
   if (status === "U") {
     if (!window.confirm(`Move "${name}" to the Trash?`)) return;
     try {
-      await invoke("fs_trash", { path: `${rootPath}/${name}` });
+      await invoke("fs_trash", { path: `${rootPath}/${name}`, conn: activeConn() });
     } catch (e) {
       window.alert(String(e));
     }
@@ -147,7 +147,7 @@ async function discardEntry(rel, status) {
 /// against HEAD, unstaged rows the worktree against the index).
 async function showFileDiff(rel, staged) {
   try {
-    const text = await invoke("git_file_diff", { path: rootPath, file: rel, staged });
+    const text = await invoke("git_file_diff", { path: rootPath, file: rel, staged, conn: activeConn() });
     await openDiffInEditor(`${baseOf(rel)} — ${staged ? "staged" : "unstaged"}`, text);
     window.dispatchEvent(new CustomEvent("show-panel", { detail: "editor" }));
   } catch (e) {
@@ -290,6 +290,7 @@ function initCommitBox() {
         const out = await invoke("git_commit", {
           path: rootPath,
           message: commitMsgEl.value.trim(),
+          conn: activeConn(),
         });
         commitMsgEl.value = "";
         commitToast(out.split("\n")[0] || "Committed", true);
@@ -304,7 +305,7 @@ function initCommitBox() {
     commitErrEl.hidden = true;
     commitDraftBtn.classList.add("busy");
     try {
-      commitMsgEl.value = await invoke("git_commit_message", { path: rootPath });
+      commitMsgEl.value = await invoke("git_commit_message", { path: rootPath, conn: activeConn() });
       updateCommitBox();
     } catch (e) {
       commitError(e);
@@ -315,7 +316,7 @@ function initCommitBox() {
     withSpinner(commitPushBtn, async () => {
       commitToastEl.hidden = true;
       try {
-        const res = await invoke("git_push", { path: rootPath });
+        const res = await invoke("git_push", { path: rootPath, conn: activeConn() });
         if (res?.fallback) {
           commitToast(
             `branch protected — pushed to ${res.branch}`,
@@ -429,7 +430,7 @@ async function startCreate(dirPath, isDir) {
     before: null,
     icon: isDir ? folderIcon("", false) : fileIcon(""),
     commit: async (name) => {
-      await invoke("fs_create", { path: `${dirPath}/${name}`, isDir });
+      await invoke("fs_create", { path: `${dirPath}/${name}`, isDir, conn: activeConn() });
       await reloadDir(dirPath);
     },
   });
@@ -448,7 +449,7 @@ function startRename(item) {
     selectBase: !isDir,
     commit: async (name) => {
       if (name !== baseOf(path)) {
-        await invoke("fs_rename", { from: path, to: `${dir}/${name}` });
+        await invoke("fs_rename", { from: path, to: `${dir}/${name}`, conn: activeConn() });
         await reloadDir(dir);
       }
     },
@@ -461,7 +462,7 @@ async function deleteEntry(item) {
   const what = item.classList.contains("dir") ? "folder" : "file";
   if (!window.confirm(`Move ${what} "${baseOf(path)}" to the Trash?`)) return;
   try {
-    await invoke("fs_trash", { path });
+    await invoke("fs_trash", { path, conn: activeConn() });
     await reloadDir(parentOf(path));
   } catch (e) {
     window.alert(`Could not delete: ${e}`);
@@ -480,7 +481,7 @@ function menuForItem(ev, item) {
     { label: "New folder", run: () => startCreate(dir, true) },
     "-",
     { label: "Rename…", run: () => startRename(item) },
-    { label: "Show in Finder", run: () => invoke("fs_reveal", { path: item.dataset.path }).catch(() => {}) },
+    { label: "Show in Finder", run: () => invoke("fs_reveal", { path: item.dataset.path, conn: activeConn() }).catch(() => {}) },
     { label: "Delete", danger: true, run: () => deleteEntry(item) },
   ]);
 }
@@ -490,7 +491,7 @@ function menuForItem(ev, item) {
 async function renderDir(container, path) {
   let entries;
   try {
-    entries = await invoke("fs_list", { path });
+    entries = await invoke("fs_list", { path, conn: activeConn() });
   } catch (e) {
     container.appendChild(el("div", "tree-item", String(e)));
     return;
@@ -558,7 +559,9 @@ export async function setTreeRoot(path) {
     return refreshGitStatus();
   }
   dirContainers.set(rootPath, rootEl);
-  invoke("fs_watch", { path: rootPath }).catch(() => {});
+  // Remote fs_watch is a no-op (no inotify over SSH); the tree relies on the
+  // manual renderDir below and refresh actions instead.
+  invoke("fs_watch", { path: rootPath, conn: activeConn() }).catch(() => {});
   await refreshGitStatus();
   await (rootEl.loading = renderDir(rootEl, rootPath));
 }
@@ -620,7 +623,7 @@ export function initTree() {
     withSpinner(pullBtn, async () => {
       commitToastEl.hidden = true;
       try {
-        const out = await invoke("git_pull", { path: rootPath });
+        const out = await invoke("git_pull", { path: rootPath, conn: activeConn() });
         commitToast(out.split("\n")[0] || "Pulled", true);
       } catch (e) {
         setView("git");

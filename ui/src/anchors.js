@@ -13,7 +13,8 @@
 import { invoke, listen } from "./tauri.js";
 import { el, mkBtn } from "./dom.js";
 
-// Anchor { id, path, lastSessionId, permMode, parentId?, runningAtQuit }
+// Anchor { id, path, lastSessionId, permMode, parentId?, runningAtQuit,
+//          connection? { host, user?, port? } }  // connection absent ⇒ local
 let state = { anchors: [], activeAnchorId: null };
 const changeListeners = [];
 // Transient per-anchor alert badge (idle | working | needs-input | done |
@@ -30,7 +31,9 @@ const container = () => document.getElementById("path-menu");
 const chipFor = (id) => container()?.querySelector(`.anchor-chip[data-id="${id}"]`);
 
 /// The one place the anchor shape is built (see the field list above).
-function makeAnchor(path, { permMode = "default", parentId = null } = {}) {
+/// `connection` (SSH descriptor) is passed through verbatim and persists with
+/// the rest of the blob; absent ⇒ a local workspace.
+function makeAnchor(path, { permMode = "default", parentId = null, connection = null } = {}) {
   return {
     id: genId(),
     path,
@@ -38,11 +41,18 @@ function makeAnchor(path, { permMode = "default", parentId = null } = {}) {
     permMode,
     parentId,
     runningAtQuit: false,
+    connection,
   };
 }
 
 export function activeAnchor() {
   return state.anchors.find((a) => a.id === state.activeAnchorId) ?? null;
+}
+
+/// The active anchor's SSH connection descriptor, or null for a local anchor.
+/// Passed as `conn` to every backend command that touches files or processes.
+export function activeConn() {
+  return activeAnchor()?.connection ?? null;
 }
 
 export function activePath() {
@@ -160,7 +170,8 @@ function paintActivity(chip, id) {
 async function refreshGit(anchor) {
   if (!anchor?.path) return;
   try {
-    const g = await invoke("git_status", { path: anchor.path });
+    // Remote git runs the same subcommand over ssh; conn null ⇒ local.
+    const g = await invoke("git_status", { path: anchor.path, conn: anchor.connection ?? null });
     gitInfo.set(anchor.id, g);
     const chip = chipFor(anchor.id);
     if (chip) paintGit(chip, anchor.id);
@@ -226,6 +237,7 @@ function reconcileWorktrees(anchorId, worktreeList) {
 // Only top-level repos are watched; children are the worktrees themselves.
 async function registerWorktreeWatch(anchor) {
   if (!anchor?.path || anchor.parentId) return;
+  if (anchor.connection) return; // remote worktrees are a later phase
   try {
     const existing = await invoke("list_worktrees", { repoPath: anchor.path });
     reconcileWorktrees(anchor.id, existing);
@@ -291,6 +303,41 @@ async function addFolder() {
   await persist();
   refreshGit(anchor);
   registerWorktreeWatch(anchor);
+}
+
+/// Add a remote (SSH) workspace. Minimal prompt() sequence for this first cut:
+/// host (may be an ~/.ssh/config alias or user@host), optional user, remote
+/// path, optional port. The backend resolves the rest from ~/.ssh/config. The
+/// connection descriptor rides on the anchor and persists automatically.
+async function addSshFolder() {
+  let host = prompt("SSH host (alias or user@host):");
+  if (!host) return; // cancelled
+  host = host.trim();
+  let user = null;
+  // Accept the user@host shorthand.
+  const at = host.indexOf("@");
+  if (at > 0) {
+    user = host.slice(0, at);
+    host = host.slice(at + 1);
+  }
+  if (!user) {
+    const u = prompt("User (blank ⇒ from ~/.ssh/config or current user):", "");
+    if (u === null) return; // cancelled
+    user = u.trim() || null;
+  }
+  const path = prompt("Remote path (absolute):", "~");
+  if (path === null) return; // cancelled
+  const portStr = prompt("Port (blank ⇒ 22):", "");
+  if (portStr === null) return; // cancelled
+  const port = portStr.trim() ? Number(portStr.trim()) : null;
+
+  const connection = { host, ...(user ? { user } : {}), ...(port ? { port } : {}) };
+  const anchor = makeAnchor(path.trim() || "~", { connection });
+  state.anchors.push(anchor);
+  state.activeAnchorId = anchor.id;
+  render();
+  emitChange();
+  await persist();
 }
 
 /// Patch an anchor in place (e.g. lastSessionId, permMode) and persist. Does
@@ -384,6 +431,7 @@ function render() {
     }
   }
   root.appendChild(mkBtn("+ Add folder", "anchor-add", addFolder));
+  root.appendChild(mkBtn("Connect over SSH…", "anchor-add", addSshFolder));
 }
 
 export async function initAnchors() {

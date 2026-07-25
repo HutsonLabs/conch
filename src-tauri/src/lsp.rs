@@ -312,7 +312,21 @@ pub async fn lsp_definition(
     line: u32,
     character: u32,
     text: String,
+    conn: Option<crate::ssh::SshConn>,
 ) -> Result<Vec<Value>, String> {
+    // DEGRADE for remote anchors. A remote LSP would mean running the language
+    // server on the host over an `exec_stream` channel (resolve via `"$SHELL"
+    // -lc '<server> …'` so the remote PATH/toolchain applies) and speaking the
+    // same JSON-RPC over the channel's stdio with remote file URIs — the Server
+    // model here is bound to a local std::process::Child, so that's a larger
+    // change than this phase takes on. Returning an empty result makes the
+    // editor fall back to the nav.rs grep-based find_definition, which already
+    // works over SFTP for remote files.
+    // TODO(ssh): wire a persistent remote LSP server (channel-backed Server
+    // variant + initialize handshake) for semantic go-to-definition on remote.
+    if conn.is_some() {
+        return Ok(vec![]);
+    }
     if cmd.is_empty() {
         return Err("no server command".into());
     }

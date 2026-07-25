@@ -7,7 +7,7 @@
 // README for how it's built.
 import { invoke } from "./tauri.js";
 import { saveUiState, getUiState } from "./uistate.js";
-import { activePath, onAnchorChange } from "./anchors.js";
+import { activePath, activeConn, onAnchorChange } from "./anchors.js";
 import { showMenu } from "./menu.js";
 import { tildify, mentionInComposer } from "./dom.js";
 import { renderUnifiedDiff } from "./diff.js";
@@ -303,7 +303,7 @@ async function save() {
   if (contents === lastSavedDoc) return;
   setStatus("saving…", "saving");
   try {
-    await invoke("fs_write_text", { path: currentPath, contents });
+    await invoke("fs_write_text", { path: currentPath, contents, conn: activeConn() });
     lastSavedDoc = contents;
     setStatus("saved", "saved");
   } catch (e) {
@@ -544,7 +544,7 @@ export async function openInEditor(path, cursor, locate) {
 
   let text;
   try {
-    text = await invoke("fs_read_text", { path });
+    text = await invoke("fs_read_text", { path, conn: activeConn() });
   } catch (e) {
     currentPath = null;
     langEl.textContent = "";
@@ -623,7 +623,7 @@ async function reloadFromDisk(locate) {
   }
   let text;
   try {
-    text = await invoke("fs_read_text", { path: currentPath });
+    text = await invoke("fs_read_text", { path: currentPath, conn: activeConn() });
   } catch {
     return; // file gone/unreadable; keep the buffer as-is
   }
