@@ -1000,7 +1000,9 @@
       .q-body { display: flex; flex-direction: column; min-width: 0; flex: 1; }
       .q-label { color: var(--text); font-size: 12px; font-weight: 500; }
       .q-desc { color: var(--subtext); font-size: 11px; line-height: 1.4; }
-      .q-other-input { width: 100%; box-sizing: border-box; margin-top: 6px;
+      /* Indent to the option labels: 6px option padding + 16px mark + 10px gap. */
+      .q-other-input { width: calc(100% - 32px); box-sizing: border-box;
+        margin: 2px 0 2px 32px;
         padding: 6px 8px; border: 1px solid var(--border); border-radius: 4px;
         background: var(--bg); color: var(--text); font: 12px inherit; outline: none; }
       .q-other-input:focus { border-color: var(--accent); }
@@ -1011,7 +1013,8 @@
         font-family: inherit; }
       .q-submit:disabled { opacity: 0.4; cursor: default; }
       .perm-card.resolved .q-nav, .perm-card.resolved .q-footer { display: none; }
-      .perm-card.resolved .q-option { cursor: default; pointer-events: none; }
+      .perm-card.resolved .q-option,
+      .perm-card.resolved .q-other-input { cursor: default; pointer-events: none; }
 
       /* Pasted-image attachments (composer) */
       #chat-attachments { display: none; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }

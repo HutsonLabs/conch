@@ -58,16 +58,14 @@ export function renderQuestionCard(requestId, req, deps) {
       set.clear();
       set.add(label);
     }
-    if (label === "Other" && set.has("Other")) {
-      setTimeout(() => card.querySelector(".q-other-input")?.focus(), 0);
-    }
     renderNav();
     refreshSubmit();
     if (!q.multiSelect && wasEmpty && active < questions.length - 1 && label !== "Other") {
       optEl.classList.add("confirming");
       setTimeout(() => { active += 1; render(); }, 300);
     } else {
-      render();
+      // Revealing "Other" hands focus to its field instead of the option list.
+      render(label === "Other" && set.has("Other") ? ".q-other-input" : null);
     }
   }
 
@@ -91,7 +89,7 @@ export function renderQuestionCard(requestId, req, deps) {
     return opt;
   }
 
-  function render() {
+  function render(focusSel) {
     renderNav();
     container.textContent = "";
     const q = questions[active];
@@ -108,11 +106,17 @@ export function renderQuestionCard(requestId, req, deps) {
       field.value = otherText[active];
       field.addEventListener("input", () => { otherText[active] = field.value; });
       field.addEventListener("keydown", (ev) => ev.stopPropagation());
-      otherOpt.appendChild(field);
+      // A sibling of the option, not a child: nested, every click on the field
+      // would bubble to the option's handler and re-render the field away.
+      opts.appendChild(field);
     }
     container.appendChild(opts);
-    // Focus the first option so keyboard nav works without a mouse hop.
-    setTimeout(() => opts.querySelector('[role="radio"],[role="checkbox"]')?.focus(), 0);
+    // Focus the requested target, else the first option so keyboard nav works
+    // without a mouse hop.
+    setTimeout(() => {
+      const el = focusSel ? opts.querySelector(focusSel) : null;
+      (el ?? opts.querySelector('[role="radio"],[role="checkbox"]'))?.focus();
+    }, 0);
   }
 
   // Arrow keys move between options (up/down) and questions (left/right).
