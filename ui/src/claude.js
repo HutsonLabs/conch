@@ -308,6 +308,7 @@ async function startSession(conv, { cwd = null, permissionMode = permMode.value,
     effort: conv.effortVal || null,
     resume,
     fork,
+    conn: activeConn(),
   });
   conv.started = true;
   conv.permModeVal = permissionMode;

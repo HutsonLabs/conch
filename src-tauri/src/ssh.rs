@@ -12,13 +12,14 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 
-use russh::client::{self, AuthResult, Handle};
+use russh::client::{self, AuthResult, ChannelOpenHandle, Handle, Session};
 use russh::keys::agent::client::AgentClient;
 use russh::keys::known_hosts::{check_known_hosts, learn_known_hosts};
 use russh::keys::{load_secret_key, HashAlg, PrivateKeyWithHashAlg, PublicKey};
-use russh::ChannelMsg;
+use russh::{Channel, ChannelMsg};
 use tauri::async_runtime::block_on;
 use tauri::Emitter;
 
@@ -66,14 +67,72 @@ impl RemotePty {
     }
 }
 
-// Our client-side handler. Its only real job is host-key verification.
+// A remote `claude` process running over an ssh exec channel (Phase 3). Holds
+// the writable half so the Claude panel can push NDJSON turns / control
+// messages to the remote stdin; the readable half is drained by a background
+// task that mirrors the local child's claude:// events. Analogous to RemotePty.
+pub struct RemoteClaude {
+    write: russh::ChannelWriteHalf<client::Msg>,
+}
+
+impl RemoteClaude {
+    // Write one already-newline-terminated NDJSON line to the remote stdin.
+    pub fn write_line(&self, line: &str) -> Result<(), String> {
+        block_on(self.write.data_bytes(line.as_bytes().to_vec())).map_err(|e| e.to_string())
+    }
+
+    // Tear the remote session down. Closing the channel delivers EOF/SIGHUP to
+    // the remote `claude`, matching a local child kill.
+    pub fn stop(&self) {
+        let _ = block_on(self.write.close());
+    }
+}
+
+// Our client-side handler. Host-key verification, plus accepting reverse
+// (server→client) forwarded channels so remote `claude` can reach our local
+// IDE websocket (Phase 3). `ide_port` is the local IdeServer port to bridge
+// forwarded channels to; 0 means "no IDE server", so we just drop them.
 struct Client {
     host: String,
     port: u16,
+    ide_port: u16,
 }
 
 impl client::Handler for Client {
     type Error = russh::Error;
+
+    // A `tcpip_forward` we requested produced an inbound connection on the
+    // remote: the server opens this channel to carry it. Accept it and pump
+    // bytes bidirectionally to a fresh local TCP connection to the IDE server,
+    // so remote `claude` (which dialed CLAUDE_CODE_SSE_PORT on its own host)
+    // ends up talking to our in-process IdeServer. This is the piece Phase 1
+    // deferred; without it the forward request alone does nothing.
+    async fn server_channel_open_forwarded_tcpip(
+        &mut self,
+        channel: Channel<client::Msg>,
+        _connected_address: &str,
+        _connected_port: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let port = self.ide_port;
+        reply.accept().await;
+        if port == 0 {
+            // No local IDE server to bridge to — accepting then dropping the
+            // channel cleanly closes it.
+            return Ok(());
+        }
+        tokio::spawn(async move {
+            let Ok(mut tcp) = tokio::net::TcpStream::connect(("127.0.0.1", port)).await else {
+                return; // IDE server gone; let the forwarded channel close.
+            };
+            let mut stream = channel.into_stream();
+            let _ = tokio::io::copy_bidirectional(&mut stream, &mut tcp).await;
+        });
+        Ok(())
+    }
 
     // TOFU (trust-on-first-use) host keys: accept an unknown host and record it
     // to ~/.ssh/known_hosts, matching how a first `ssh` connection behaves after
@@ -102,6 +161,9 @@ impl client::Handler for Client {
 pub struct SshManager {
     // ConnKey (user@host:port) -> authenticated handle, reused across commands.
     pool: Mutex<HashMap<String, Arc<Handle<Client>>>>,
+    // Local IdeServer port, baked into each connection's Handler so reverse
+    // forwarded channels bridge to it. Set once at startup (0 = unset).
+    ide_port: AtomicU16,
 }
 
 // Resolved connection parameters after merging the anchor's SshConn with any
@@ -114,6 +176,13 @@ struct Resolved {
 }
 
 impl SshManager {
+    // Record the local IDE websocket port so future connections' handlers can
+    // bridge reverse-forwarded channels to it (Phase 3 remote claude). Called
+    // once at startup after the IdeServer binds.
+    pub fn set_ide_port(&self, port: u16) {
+        self.ide_port.store(port, Ordering::SeqCst);
+    }
+
     // --- Public helper API (sync wrappers; one block_on each) ---
 
     // Open an interactive login shell on the remote in `cwd` and stream its
@@ -220,6 +289,97 @@ impl SshManager {
                 .map_err(|e| e.to_string())?;
             channel.exec(true, cmd).await.map_err(|e| e.to_string())?;
             Ok(channel)
+        })
+    }
+
+    // Spawn `claude` on the remote host over an exec channel and stream it as the
+    // same claude:// events the local child emits, keyed by anchor id. `args` is
+    // the exact CLI arg list the local path builds. The binary is resolved via a
+    // login shell on the remote (`"$SHELL" -lc 'claude …'`) so we never assume an
+    // absolute path — a missing remote `claude` surfaces on stderr + exit rather
+    // than hanging. Returns the writable half for claude_send/control/stop.
+    pub fn spawn_claude(
+        &self,
+        app: tauri::AppHandle,
+        conn: &SshConn,
+        cwd: Option<String>,
+        args: &[String],
+        anchor_id: String,
+        my_gen: u64,
+    ) -> Result<RemoteClaude, String> {
+        block_on(async {
+            let handle = self.connection(conn).await?;
+
+            // IDE reverse-forward: ask the remote to forward a port back to us,
+            // which our handler bridges to the local IdeServer, so remote claude
+            // gets mcp__ide__* tools. Request remote port 0 and take the assigned
+            // port from the reply. Best-effort: if the forward is unavailable we
+            // DEGRADE — spawn claude without the IDE env rather than failing.
+            let ide_local = self.ide_port.load(Ordering::SeqCst);
+            let remote_ide_port = if ide_local != 0 {
+                handle.tcpip_forward("127.0.0.1", 0).await.ok()
+            } else {
+                None
+            };
+
+            let channel = handle
+                .channel_open_session()
+                .await
+                .map_err(|e| e.to_string())?;
+
+            // cd into the workspace, export the IDE env when the forward is live,
+            // then exec claude through a login shell so the remote PATH resolves
+            // it. Single-quote every arg so odd characters can't break the shell.
+            let inner = format!(
+                "claude {}",
+                args.iter().map(|a| shell_quote(a)).collect::<Vec<_>>().join(" ")
+            );
+            let mut cmd = String::new();
+            if let Some(dir) = cwd.as_deref().filter(|s| !s.is_empty()) {
+                cmd.push_str(&format!("cd {} 2>/dev/null; ", shell_quote(dir)));
+            }
+            if let Some(p) = remote_ide_port {
+                cmd.push_str(&format!(
+                    "export ENABLE_IDE_INTEGRATION=true CLAUDE_CODE_SSE_PORT={p}; "
+                ));
+            }
+            cmd.push_str(&format!("exec \"$SHELL\" -lc {}", shell_quote(&inner)));
+
+            channel.exec(true, cmd).await.map_err(|e| e.to_string())?;
+
+            let (mut read, write) = channel.split();
+            // Reader task: split remote stdout into NDJSON lines → claude://message,
+            // stderr → claude://stderr, then claude://exit keyed by generation
+            // (frontend ignores the exit of an intentionally-replaced session).
+            tauri::async_runtime::spawn(async move {
+                let mut out_buf: Vec<u8> = Vec::new();
+                let mut err_buf: Vec<u8> = Vec::new();
+                loop {
+                    match read.wait().await {
+                        Some(ChannelMsg::Data { data }) => {
+                            out_buf.extend_from_slice(&data);
+                            emit_lines(&app, &anchor_id, &mut out_buf, "claude://message", true);
+                        }
+                        Some(ChannelMsg::ExtendedData { data, .. }) => {
+                            err_buf.extend_from_slice(&data);
+                            emit_lines(&app, &anchor_id, &mut err_buf, "claude://stderr", false);
+                        }
+                        Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => break,
+                        Some(_) => {}
+                    }
+                }
+                // Flush any trailing partial lines (no final newline).
+                out_buf.push(b'\n');
+                emit_lines(&app, &anchor_id, &mut out_buf, "claude://message", true);
+                err_buf.push(b'\n');
+                emit_lines(&app, &anchor_id, &mut err_buf, "claude://stderr", false);
+                let _ = app.emit(
+                    "claude://exit",
+                    serde_json::json!({ "anchorId": anchor_id, "gen": my_gen }),
+                );
+            });
+
+            Ok(RemoteClaude { write })
         })
     }
 
@@ -455,6 +615,7 @@ impl SshManager {
         let client = Client {
             host: r.hostname.clone(),
             port: r.port,
+            ide_port: self.ide_port.load(Ordering::SeqCst),
         };
         let mut handle = client::connect(config, (r.hostname.as_str(), r.port), client)
             .await
@@ -607,6 +768,29 @@ fn join_posix(dir: &str, name: &str) -> String {
         format!("{dir}{name}")
     } else {
         format!("{dir}/{name}")
+    }
+}
+
+// Drain every complete '\n'-terminated line out of `buf` (leaving any trailing
+// partial for the next read) and emit each as an `event` carrying { anchorId,
+// data }, mirroring the local child's line handling. `skip_empty` drops blank
+// lines for the stdout/message stream (the local path only emits non-empty
+// NDJSON lines); stderr emits every line verbatim.
+fn emit_lines(app: &tauri::AppHandle, anchor_id: &str, buf: &mut Vec<u8>, event: &str, skip_empty: bool) {
+    while let Some(nl) = buf.iter().position(|&b| b == b'\n') {
+        let mut line: Vec<u8> = buf.drain(..=nl).collect();
+        line.pop(); // drop '\n'
+        if line.last() == Some(&b'\r') {
+            line.pop(); // drop CRLF's '\r', matching std BufRead::lines
+        }
+        let text = String::from_utf8_lossy(&line);
+        if skip_empty && text.trim().is_empty() {
+            continue;
+        }
+        let _ = app.emit(
+            event,
+            serde_json::json!({ "anchorId": anchor_id, "data": text }),
+        );
     }
 }
 

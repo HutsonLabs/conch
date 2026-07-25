@@ -739,6 +739,9 @@ fn main() {
             app.manage(lsp::LspState::default());
             match ide::start(app.handle().clone()) {
                 Ok(server) => {
+                    // Teach the ssh manager our IDE port so remote claude's
+                    // reverse-forwarded channels bridge back to it (Phase 3).
+                    app.state::<ssh::SshManager>().set_ide_port(server.port);
                     app.manage(server);
                 }
                 Err(e) => eprintln!("ide server failed to start: {e}"),

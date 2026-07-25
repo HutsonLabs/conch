@@ -16,9 +16,40 @@ use std::sync::Mutex;
 
 use tauri::{Emitter, State};
 
-pub struct ClaudeSession {
-    child: Child,
-    stdin: ChildStdin,
+use crate::ssh::{self, RemoteClaude, SshConn};
+
+// A live session for one anchor. Either a local `claude` child (the original,
+// unchanged path) or a remote `claude` running over an ssh exec channel. Both
+// speak the same NDJSON stdin/stdout contract; only the transport differs, so
+// claude_send/control/stop route through the enum. Modeled like Phase 1's
+// PtyKind.
+pub enum ClaudeSession {
+    Local { child: Child, stdin: ChildStdin },
+    Remote(RemoteClaude),
+}
+
+impl ClaudeSession {
+    // Write one already-newline-terminated NDJSON line to the session's stdin.
+    fn write_line(&mut self, line: &str) -> Result<(), String> {
+        match self {
+            ClaudeSession::Local { stdin, .. } => stdin
+                .write_all(line.as_bytes())
+                .and_then(|_| stdin.flush())
+                .map_err(|e| e.to_string()),
+            ClaudeSession::Remote(r) => r.write_line(line),
+        }
+    }
+
+    // Terminate and reap the session.
+    fn stop(&mut self) {
+        match self {
+            ClaudeSession::Local { child, .. } => {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            ClaudeSession::Remote(r) => r.stop(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -85,6 +116,7 @@ pub fn claude_version() -> Result<String, String> {
 pub fn claude_start(
     app: tauri::AppHandle,
     state: State<'_, ClaudeState>,
+    ssh_mgr: State<'_, ssh::SshManager>,
     anchor_id: String,
     cwd: Option<String>,
     permission_mode: Option<String>,
@@ -92,48 +124,64 @@ pub fn claude_start(
     effort: Option<String>,
     resume: Option<String>,
     fork: Option<bool>,
+    conn: Option<SshConn>,
 ) -> Result<u64, String> {
     let mut guard = state.sessions.lock().unwrap();
     if let Some(mut old) = guard.remove(&anchor_id) {
-        let _ = old.child.kill();
-        let _ = old.child.wait();
+        old.stop();
     }
     let my_gen = state.gen.fetch_add(1, Ordering::SeqCst) + 1;
 
-    let bin = find_claude().ok_or("claude CLI not found — install Claude Code first")?;
-
-    let mut cmd = Command::new(bin);
-    cmd.args([
-        "-p",
-        "--input-format",
-        "stream-json",
-        "--output-format",
-        "stream-json",
-        "--include-partial-messages",
-        "--verbose",
-    ]);
-    cmd.args([
-        "--permission-mode",
-        permission_mode.as_deref().unwrap_or("default"),
-    ]);
+    // The exact CLI arg contract, shared by the local child and the remote host
+    // so both speak the identical stream-json protocol.
+    let mut args: Vec<String> = vec![
+        "-p".into(),
+        "--input-format".into(),
+        "stream-json".into(),
+        "--output-format".into(),
+        "stream-json".into(),
+        "--include-partial-messages".into(),
+        "--verbose".into(),
+        "--permission-mode".into(),
+        permission_mode.as_deref().unwrap_or("default").into(),
+    ];
     // Empty string = "whatever the CLI would pick on its own", so the picker's
     // default option stays a true passthrough rather than pinning a model.
     if let Some(m) = model.as_deref().filter(|s| !s.is_empty()) {
-        cmd.args(["--model", m]);
+        args.push("--model".into());
+        args.push(m.into());
     }
     if let Some(e) = effort.as_deref().filter(|s| !s.is_empty()) {
-        cmd.args(["--effort", e]);
+        args.push("--effort".into());
+        args.push(e.into());
     }
     // `stdio` routes tool-permission checks over the stdin/stdout control channel
     // as can_use_tool control_requests, which the chat panel answers inline.
     // Without this flag the CLI resolves permissions locally and never asks us.
-    cmd.args(["--permission-prompt-tool", "stdio"]);
+    args.push("--permission-prompt-tool".into());
+    args.push("stdio".into());
     if let Some(id) = resume.as_deref().filter(|s| !s.is_empty()) {
-        cmd.args(["--resume", id]);
+        args.push("--resume".into());
+        args.push(id.into());
         if fork == Some(true) {
-            cmd.arg("--fork-session");
+            args.push("--fork-session".into());
         }
     }
+
+    // Remote anchor: run claude ON THE HOST over ssh. The reader task inside
+    // spawn_claude emits the same claude:// events keyed by anchor id, so the
+    // frontend is transport-agnostic.
+    if let Some(c) = conn {
+        let remote = ssh_mgr.spawn_claude(app.clone(), &c, cwd, &args, anchor_id.clone(), my_gen)?;
+        guard.insert(anchor_id, ClaudeSession::Remote(remote));
+        return Ok(my_gen);
+    }
+
+    // Local anchor: the original child-spawn path, byte-for-byte unchanged.
+    let bin = find_claude().ok_or("claude CLI not found — install Claude Code first")?;
+
+    let mut cmd = Command::new(bin);
+    cmd.args(&args);
     if let Some(dir) = cwd.as_deref().filter(|s| !s.is_empty()) {
         cmd.current_dir(dir);
     } else if let Some(home) = std::env::var_os("HOME") {
@@ -184,7 +232,7 @@ pub fn claude_start(
         }
     });
 
-    guard.insert(anchor_id, ClaudeSession { child, stdin });
+    guard.insert(anchor_id, ClaudeSession::Local { child, stdin });
     Ok(my_gen)
 }
 
@@ -206,11 +254,7 @@ pub fn claude_send(
         "message": { "role": "user", "content": content },
         "parent_tool_use_id": null
     });
-    let line = format!("{}\n", msg);
-    s.stdin
-        .write_all(line.as_bytes())
-        .and_then(|_| s.stdin.flush())
-        .map_err(|e| e.to_string())
+    s.write_line(&format!("{}\n", msg))
 }
 
 /// Write a raw control message (interrupt, permission response, set_permission_mode,
@@ -224,11 +268,7 @@ pub fn claude_control(
 ) -> Result<(), String> {
     let mut guard = state.sessions.lock().unwrap();
     let s = guard.get_mut(&anchor_id).ok_or("no claude session")?;
-    let line = format!("{}\n", msg);
-    s.stdin
-        .write_all(line.as_bytes())
-        .and_then(|_| s.stdin.flush())
-        .map_err(|e| e.to_string())
+    s.write_line(&format!("{}\n", msg))
 }
 
 /// Stop and drop an anchor's session.
@@ -236,8 +276,7 @@ pub fn claude_control(
 pub fn claude_stop(state: State<'_, ClaudeState>, anchor_id: String) -> Result<(), String> {
     let mut guard = state.sessions.lock().unwrap();
     if let Some(mut s) = guard.remove(&anchor_id) {
-        let _ = s.child.kill();
-        let _ = s.child.wait();
+        s.stop();
     }
     Ok(())
 }
