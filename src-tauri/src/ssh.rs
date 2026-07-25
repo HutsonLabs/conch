@@ -224,22 +224,188 @@ impl SshManager {
     }
 
     // An SFTP session over the connection (remote file tree / editor phase).
-    #[allow(dead_code)] // wired in a later phase
+    #[allow(dead_code)] // callers below use sftp_session directly
     pub fn sftp(&self, conn: &SshConn) -> Result<russh_sftp::client::SftpSession, String> {
+        block_on(self.sftp_session(conn))
+    }
+
+    // Open a fresh SFTP subsystem channel. Async internal so the remote fs
+    // helpers below can drive session + operations under a single block_on
+    // (nesting block_on on the tauri runtime would deadlock).
+    async fn sftp_session(
+        &self,
+        conn: &SshConn,
+    ) -> Result<russh_sftp::client::SftpSession, String> {
+        let handle = self.connection(conn).await?;
+        let channel = handle
+            .channel_open_session()
+            .await
+            .map_err(|e| e.to_string())?;
+        channel
+            .request_subsystem(true, "sftp")
+            .await
+            .map_err(|e| e.to_string())?;
+        russh_sftp::client::SftpSession::new(channel.into_stream())
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    // --- Remote fs command backends (Phase 2). Each is the `Some(conn)` arm of
+    // the matching fs_* Tauri command; the `None` arm keeps the original local
+    // std::fs code. One block_on per call, mirroring the sync helper contract. ---
+
+    // SFTP readdir → (is_dir, name) pairs, matching what the local fs_list
+    // collects before sorting. `.`/`..` are skipped. Symlinks are stat-followed
+    // so a link to a directory reads as a dir, exactly like the local path's
+    // `entry.path().is_dir()` (which follows). That costs one extra round-trip
+    // per symlink only.
+    pub fn sftp_list(&self, conn: &SshConn, path: &str) -> Result<Vec<(bool, String)>, String> {
         block_on(async {
-            let handle = self.connection(conn).await?;
-            let channel = handle
-                .channel_open_session()
-                .await
-                .map_err(|e| e.to_string())?;
-            channel
-                .request_subsystem(true, "sftp")
-                .await
-                .map_err(|e| e.to_string())?;
-            russh_sftp::client::SftpSession::new(channel.into_stream())
-                .await
-                .map_err(|e| e.to_string())
+            let sftp = self.sftp_session(conn).await?;
+            let rd = sftp.read_dir(path).await.map_err(|e| e.to_string())?;
+            let mut out = Vec::new();
+            for entry in rd {
+                let name = entry.file_name();
+                if name == "." || name == ".." {
+                    continue;
+                }
+                let ft = entry.file_type();
+                let is_dir = if ft.is_symlink() {
+                    let full = join_posix(path, &name);
+                    sftp.metadata(full).await.map(|m| m.is_dir()).unwrap_or(false)
+                } else {
+                    ft.is_dir()
+                };
+                out.push((is_dir, name));
+            }
+            Ok(out)
         })
+    }
+
+    // SFTP read of a UTF-8 text file. Same guards/messages as local fs_read_text
+    // (dir rejection, 12 MB cap, non-UTF-8 rejection).
+    pub fn sftp_read_text(&self, conn: &SshConn, path: &str) -> Result<String, String> {
+        const MAX: u64 = 12 * 1024 * 1024; // 12 MB
+        block_on(async {
+            let sftp = self.sftp_session(conn).await?;
+            let meta = sftp.metadata(path).await.map_err(|e| e.to_string())?;
+            if meta.is_dir() {
+                return Err("path is a directory".into());
+            }
+            if meta.len() > MAX {
+                return Err(format!("file too large ({} bytes)", meta.len()));
+            }
+            let bytes = sftp.read(path).await.map_err(|e| e.to_string())?;
+            String::from_utf8(bytes).map_err(|_| "not a UTF-8 text file".into())
+        })
+    }
+
+    // SFTP write (autosave). Like local fs_write_text, refuses to create a new
+    // file or clobber a directory — the path must already be a regular file.
+    pub fn sftp_write_text(&self, conn: &SshConn, path: &str, contents: &str) -> Result<(), String> {
+        block_on(async {
+            let sftp = self.sftp_session(conn).await?;
+            match sftp.metadata(path).await {
+                Ok(m) if m.is_dir() => return Err("path is a directory".into()),
+                Ok(_) => {}
+                Err(e) => return Err(e.to_string()),
+            }
+            sftp.write(path, contents.as_bytes()).await.map_err(|e| e.to_string())
+        })
+    }
+
+    // SFTP create of an empty file or a directory. Never clobbers: an existing
+    // path is an error, matching local fs_create semantics.
+    pub fn sftp_create(&self, conn: &SshConn, path: &str, is_dir: bool) -> Result<(), String> {
+        block_on(async {
+            let sftp = self.sftp_session(conn).await?;
+            if sftp.try_exists(path).await.unwrap_or(false) {
+                let name = path.rsplit('/').next().unwrap_or(path);
+                return Err(format!("\"{name}\" already exists"));
+            }
+            if is_dir {
+                sftp.create_dir(path).await.map_err(|e| e.to_string())
+            } else {
+                // create() opens+truncates a regular file; drop closes it.
+                sftp.create(path).await.map(|_| ()).map_err(|e| e.to_string())
+            }
+        })
+    }
+
+    // SFTP rename/move. `to` must not already exist so a rename can't silently
+    // destroy a sibling (same guard as local fs_rename).
+    pub fn sftp_rename(&self, conn: &SshConn, from: &str, to: &str) -> Result<(), String> {
+        block_on(async {
+            let sftp = self.sftp_session(conn).await?;
+            if !sftp.try_exists(from).await.unwrap_or(false) {
+                return Err("source no longer exists".into());
+            }
+            if sftp.try_exists(to).await.unwrap_or(false) {
+                let name = to.rsplit('/').next().unwrap_or(to);
+                return Err(format!("\"{name}\" already exists"));
+            }
+            sftp.rename(from, to).await.map_err(|e| e.to_string())
+        })
+    }
+
+    // Remote delete. Degrades from the local Trash: a remote host has no macOS
+    // Trash, so this is a permanent `rm -rf` over exec (dirs and files alike).
+    // We shell out rather than SFTP-remove so we can recurse into directories in
+    // one round-trip. Single-quote the path so odd characters can't break out.
+    pub fn remote_trash(&self, conn: &SshConn, path: &str) -> Result<(), String> {
+        let cmd = format!("rm -rf -- {}", shell_quote(path));
+        let (_, err, code) = self.exec(conn, &cmd)?;
+        if code == 0 {
+            Ok(())
+        } else {
+            Err(err.trim().to_string())
+        }
+    }
+
+    // Best-effort remote gitignore probe: one `git check-ignore -z` over exec,
+    // names passed as args (relative to `dir` via -C). Same semantics as the
+    // local batched call — empty outside a repo or on any error. Returns the
+    // subset of `names` that git ignores.
+    pub fn remote_git_ignored(
+        &self,
+        conn: &SshConn,
+        dir: &str,
+        names: &[String],
+    ) -> std::collections::HashSet<String> {
+        if names.is_empty() {
+            return std::collections::HashSet::new();
+        }
+        let args: String = names.iter().map(|n| shell_quote(n)).collect::<Vec<_>>().join(" ");
+        let cmd = format!("git -C {} check-ignore -z -- {}", shell_quote(dir), args);
+        let Ok((out, _, _)) = self.exec(conn, &cmd) else {
+            return std::collections::HashSet::new();
+        };
+        out.split('\0').filter(|s| !s.is_empty()).map(String::from).collect()
+    }
+
+    // Remote content search for the @-mention typeahead. We do NOT walk SFTP
+    // (per-entry round-trips are far too slow); instead run ripgrep on the host
+    // and fall back to grep/find when rg is absent. Returns root-relative paths.
+    pub fn remote_search(&self, conn: &SshConn, root: &str, query: &str) -> Result<Vec<String>, String> {
+        let q = shell_quote(query);
+        let r = shell_quote(root);
+        // rg content match (files-with-matches); grep -rl fallback; and when the
+        // query is empty rg/grep would error, so `find` lists files instead.
+        // All emit NUL-separated paths, sliced back to root-relative and capped.
+        let cmd = format!(
+            "cd {r} && \
+             if command -v rg >/dev/null 2>&1; then rg --files-with-matches --null -i -- {q} . 2>/dev/null; \
+             elif [ -n {q} ]; then grep -rlZ -i -- {q} . 2>/dev/null; \
+             else find . -type f -print0 2>/dev/null; fi | head -c 100000"
+        );
+        let (out, _, _) = self.exec(conn, &cmd)?;
+        let mut paths: Vec<String> = out
+            .split('\0')
+            .filter(|s| !s.is_empty())
+            .map(|s| s.strip_prefix("./").unwrap_or(s).to_string())
+            .collect();
+        paths.truncate(30);
+        Ok(paths)
     }
 
     // Ask the server to forward `remote_port` back to us (Phase 3 IDE socket).
@@ -432,6 +598,22 @@ fn host_matches(pattern: &str, alias: &str) -> bool {
         return alias.starts_with(prefix);
     }
     false
+}
+
+// Join a POSIX remote directory and a child name with '/'. Remote paths are
+// always POSIX regardless of the local platform's separator.
+fn join_posix(dir: &str, name: &str) -> String {
+    if dir.ends_with('/') {
+        format!("{dir}{name}")
+    } else {
+        format!("{dir}/{name}")
+    }
+}
+
+// Single-quote a string for a POSIX shell so arbitrary paths/queries can't break
+// out of the command (closes the quote, escapes the literal ', reopens).
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
 }
 
 fn expand_tilde(path: &str, home: &str) -> String {

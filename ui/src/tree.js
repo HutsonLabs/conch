@@ -11,7 +11,7 @@
 // rather than a modal, and deletes go to the Trash (see fs_trash) so a misclick
 // is recoverable.
 import { invoke, listen } from "./tauri.js";
-import { activePath, onAnchorChange } from "./anchors.js";
+import { activePath, activeConn, onAnchorChange } from "./anchors.js";
 import { openInEditor, openDiffInEditor } from "./editor.js";
 import { fileIcon, folderIcon } from "./icons.js";
 import { showMenu } from "./menu.js";
@@ -131,7 +131,7 @@ async function discardEntry(rel, status) {
   if (status === "U") {
     if (!window.confirm(`Move "${name}" to the Trash?`)) return;
     try {
-      await invoke("fs_trash", { path: `${rootPath}/${name}` });
+      await invoke("fs_trash", { path: `${rootPath}/${name}`, conn: activeConn() });
     } catch (e) {
       window.alert(String(e));
     }
@@ -429,7 +429,7 @@ async function startCreate(dirPath, isDir) {
     before: null,
     icon: isDir ? folderIcon("", false) : fileIcon(""),
     commit: async (name) => {
-      await invoke("fs_create", { path: `${dirPath}/${name}`, isDir });
+      await invoke("fs_create", { path: `${dirPath}/${name}`, isDir, conn: activeConn() });
       await reloadDir(dirPath);
     },
   });
@@ -448,7 +448,7 @@ function startRename(item) {
     selectBase: !isDir,
     commit: async (name) => {
       if (name !== baseOf(path)) {
-        await invoke("fs_rename", { from: path, to: `${dir}/${name}` });
+        await invoke("fs_rename", { from: path, to: `${dir}/${name}`, conn: activeConn() });
         await reloadDir(dir);
       }
     },
@@ -461,7 +461,7 @@ async function deleteEntry(item) {
   const what = item.classList.contains("dir") ? "folder" : "file";
   if (!window.confirm(`Move ${what} "${baseOf(path)}" to the Trash?`)) return;
   try {
-    await invoke("fs_trash", { path });
+    await invoke("fs_trash", { path, conn: activeConn() });
     await reloadDir(parentOf(path));
   } catch (e) {
     window.alert(`Could not delete: ${e}`);
@@ -480,7 +480,7 @@ function menuForItem(ev, item) {
     { label: "New folder", run: () => startCreate(dir, true) },
     "-",
     { label: "Rename…", run: () => startRename(item) },
-    { label: "Show in Finder", run: () => invoke("fs_reveal", { path: item.dataset.path }).catch(() => {}) },
+    { label: "Show in Finder", run: () => invoke("fs_reveal", { path: item.dataset.path, conn: activeConn() }).catch(() => {}) },
     { label: "Delete", danger: true, run: () => deleteEntry(item) },
   ]);
 }
@@ -490,7 +490,7 @@ function menuForItem(ev, item) {
 async function renderDir(container, path) {
   let entries;
   try {
-    entries = await invoke("fs_list", { path });
+    entries = await invoke("fs_list", { path, conn: activeConn() });
   } catch (e) {
     container.appendChild(el("div", "tree-item", String(e)));
     return;
@@ -558,7 +558,9 @@ export async function setTreeRoot(path) {
     return refreshGitStatus();
   }
   dirContainers.set(rootPath, rootEl);
-  invoke("fs_watch", { path: rootPath }).catch(() => {});
+  // Remote fs_watch is a no-op (no inotify over SSH); the tree relies on the
+  // manual renderDir below and refresh actions instead.
+  invoke("fs_watch", { path: rootPath, conn: activeConn() }).catch(() => {});
   await refreshGitStatus();
   await (rootEl.loading = renderDir(rootEl, rootPath));
 }

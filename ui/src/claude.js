@@ -16,6 +16,7 @@ import { invoke, listen } from "./tauri.js";
 import { setSessionUsage } from "./usage.js";
 import {
   activePath,
+  activeConn,
   onAnchorChange,
   updateAnchor,
   anchorName,
@@ -570,7 +571,7 @@ async function updatePop() {
     // session cwd when no anchor is set.
     const searchRoot = activePath() ?? getCurrent()?.projectCwd;
     if (searchRoot) {
-      files = await invoke("fs_search", { root: searchRoot, query: q }).catch(() => []);
+      files = await invoke("fs_search", { root: searchRoot, query: q, conn: activeConn() }).catch(() => []);
     }
     popItems = files.map((f) => ({
       label: f,

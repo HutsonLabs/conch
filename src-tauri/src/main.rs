@@ -227,15 +227,30 @@ fn pty_resize(
 /// Each entry carries `ignored` — whether git ignores it at this path — so the
 /// tree can dim gitignored names. All-false outside a repo.
 #[tauri::command]
-fn fs_list(path: String) -> Result<Vec<serde_json::Value>, String> {
-    let mut entries: Vec<(bool, String)> = std::fs::read_dir(&path)
-        .map_err(|e| e.to_string())?
-        .filter_map(|e| e.ok())
-        .map(|e| (e.path().is_dir(), e.file_name().to_string_lossy().into_owned()))
-        .collect();
+fn fs_list(
+    ssh_mgr: State<'_, ssh::SshManager>,
+    path: String,
+    conn: Option<SshConn>,
+) -> Result<Vec<serde_json::Value>, String> {
+    // Remote: SFTP readdir; local: the original std::fs walk. Both feed the same
+    // sort/truncate/ignored/JSON pipeline so the shape is identical.
+    let mut entries: Vec<(bool, String)> = match &conn {
+        Some(c) => ssh_mgr.sftp_list(c, &path)?,
+        None => std::fs::read_dir(&path)
+            .map_err(|e| e.to_string())?
+            .filter_map(|e| e.ok())
+            .map(|e| (e.path().is_dir(), e.file_name().to_string_lossy().into_owned()))
+            .collect(),
+    };
     entries.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.to_lowercase().cmp(&b.1.to_lowercase())));
     entries.truncate(500);
-    let ignored = git_ignored(&path, &entries);
+    let ignored = match &conn {
+        Some(c) => {
+            let names: Vec<String> = entries.iter().map(|(_, n)| n.clone()).collect();
+            ssh_mgr.remote_git_ignored(c, &path, &names)
+        }
+        None => git_ignored(&path, &entries),
+    };
     Ok(entries
         .into_iter()
         .map(|(is_dir, name)| {
@@ -283,7 +298,18 @@ struct TreeWatch {
 /// node_modules are filtered here — index churn would otherwise fire on every
 /// git command. Replaces any previous watcher (one tree root at a time).
 #[tauri::command]
-fn fs_watch(app: tauri::AppHandle, state: State<'_, TreeWatch>, path: String) -> Result<(), String> {
+fn fs_watch(
+    app: tauri::AppHandle,
+    state: State<'_, TreeWatch>,
+    path: String,
+    conn: Option<SshConn>,
+) -> Result<(), String> {
+    // Degrade on remote: no inotify/notify over SSH here, so watching is a no-op
+    // and the tree refreshes manually (initial load + git-pull/refresh actions).
+    // Phase 3/4 could add an SFTP-poll or remote inotify bridge if needed.
+    if conn.is_some() {
+        return Ok(());
+    }
     use notify::Watcher;
     let root = path.clone();
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
@@ -321,7 +347,14 @@ fn fs_unwatch(state: State<'_, TreeWatch>) -> Result<(), String> {
 /// Read a text file for the editor pane. Caps size and rejects non-UTF-8
 /// (binary) files so the webview never tries to load a huge/garbage buffer.
 #[tauri::command]
-fn fs_read_text(path: String) -> Result<String, String> {
+fn fs_read_text(
+    ssh_mgr: State<'_, ssh::SshManager>,
+    path: String,
+    conn: Option<SshConn>,
+) -> Result<String, String> {
+    if let Some(c) = &conn {
+        return ssh_mgr.sftp_read_text(c, &path);
+    }
     const MAX: u64 = 12 * 1024 * 1024; // 12 MB
     let meta = std::fs::metadata(&path).map_err(|e| e.to_string())?;
     if meta.is_dir() {
@@ -337,7 +370,15 @@ fn fs_read_text(path: String) -> Result<String, String> {
 /// Write the editor buffer back to disk (autosave). Refuses to create a new
 /// file or clobber a directory — the path must already be a regular file.
 #[tauri::command]
-fn fs_write_text(path: String, contents: String) -> Result<(), String> {
+fn fs_write_text(
+    ssh_mgr: State<'_, ssh::SshManager>,
+    path: String,
+    contents: String,
+    conn: Option<SshConn>,
+) -> Result<(), String> {
+    if let Some(c) = &conn {
+        return ssh_mgr.sftp_write_text(c, &path, &contents);
+    }
     match std::fs::metadata(&path) {
         Ok(m) if m.is_dir() => return Err("path is a directory".into()),
         Ok(_) => {}
@@ -368,10 +409,30 @@ fn check_new_path(path: &str) -> Result<std::path::PathBuf, String> {
     Ok(p)
 }
 
+/// Validate just the basename of a remote path (no local-fs parent/exists
+/// checks apply to a POSIX remote path). The remote methods do the
+/// existence/clobber checks over SFTP.
+fn check_remote_name(path: &str) -> Result<(), String> {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    if name.is_empty() || name == "." || name == ".." {
+        return Err("invalid name".into());
+    }
+    Ok(())
+}
+
 /// Create an empty file or a directory for the sidebar's new-file/new-folder
 /// actions. Never clobbers: an existing path is an error, not an overwrite.
 #[tauri::command]
-fn fs_create(path: String, is_dir: bool) -> Result<(), String> {
+fn fs_create(
+    ssh_mgr: State<'_, ssh::SshManager>,
+    path: String,
+    is_dir: bool,
+    conn: Option<SshConn>,
+) -> Result<(), String> {
+    if let Some(c) = &conn {
+        check_remote_name(&path)?;
+        return ssh_mgr.sftp_create(c, &path, is_dir);
+    }
     let p = check_new_path(&path)?;
     if is_dir {
         std::fs::create_dir(&p).map_err(|e| e.to_string())
@@ -383,7 +444,16 @@ fn fs_create(path: String, is_dir: bool) -> Result<(), String> {
 /// Rename/move a tree entry. `to` must not already exist, so a rename can't
 /// silently destroy a sibling.
 #[tauri::command]
-fn fs_rename(from: String, to: String) -> Result<(), String> {
+fn fs_rename(
+    ssh_mgr: State<'_, ssh::SshManager>,
+    from: String,
+    to: String,
+    conn: Option<SshConn>,
+) -> Result<(), String> {
+    if let Some(c) = &conn {
+        check_remote_name(&to)?;
+        return ssh_mgr.sftp_rename(c, &from, &to);
+    }
     if !std::path::Path::new(&from).exists() {
         return Err("source no longer exists".into());
     }
@@ -394,7 +464,16 @@ fn fs_rename(from: String, to: String) -> Result<(), String> {
 /// Delete via Finder so the entry lands in the Trash and stays recoverable.
 /// A hard `remove_dir_all` from a sidebar click is far too easy to misfire.
 #[tauri::command]
-fn fs_trash(path: String) -> Result<(), String> {
+fn fs_trash(
+    ssh_mgr: State<'_, ssh::SshManager>,
+    path: String,
+    conn: Option<SshConn>,
+) -> Result<(), String> {
+    // Remote degrade: no macOS Trash on the host, so this is a permanent
+    // `rm -rf` over exec rather than a recoverable Finder trash (see ssh.rs).
+    if let Some(c) = &conn {
+        return ssh_mgr.remote_trash(c, &path);
+    }
     let p = std::path::Path::new(&path);
     if !p.exists() {
         return Err("path no longer exists".into());
@@ -421,7 +500,13 @@ fn fs_trash(path: String) -> Result<(), String> {
 
 /// Reveal an entry in Finder, selected in its enclosing folder.
 #[tauri::command]
-fn fs_reveal(path: String) -> Result<(), String> {
+fn fs_reveal(path: String, conn: Option<SshConn>) -> Result<(), String> {
+    // Reveal-in-Finder is only meaningful locally; on a remote anchor there's no
+    // host Finder to drive, so this is a silent no-op (the frontend already
+    // swallows any error on this action).
+    if conn.is_some() {
+        return Ok(());
+    }
     if !std::path::Path::new(&path).exists() {
         return Err("path no longer exists".into());
     }
@@ -441,7 +526,18 @@ fn fs_reveal(path: String) -> Result<(), String> {
 /// large trees. Returns repo-relative paths whose basename subsequence-matches
 /// `query`, best matches first.
 #[tauri::command]
-fn fs_search(root: String, query: String) -> Result<Vec<String>, String> {
+fn fs_search(
+    ssh_mgr: State<'_, ssh::SshManager>,
+    root: String,
+    query: String,
+    conn: Option<SshConn>,
+) -> Result<Vec<String>, String> {
+    // Remote: run ripgrep/grep/find on the host over one exec (walking SFTP
+    // per-entry would be far too many round-trips). Same Vec<String> of
+    // root-relative paths shape as the local walk below.
+    if let Some(c) = &conn {
+        return ssh_mgr.remote_search(c, &root, &query);
+    }
     let root_path = std::path::PathBuf::from(&root);
     let q = query.to_lowercase();
     let mut out: Vec<(i64, String)> = Vec::new();
