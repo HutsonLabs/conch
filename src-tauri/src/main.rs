@@ -2,6 +2,7 @@
 
 mod anchors;
 mod claude;
+mod fonts;
 mod ide;
 mod lsp;
 mod nav;
@@ -779,12 +780,63 @@ fn install_menu(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
+// --- userfont: scheme helpers ---
+
+fn empty_response(status: u16) -> tauri::http::Response<Vec<u8>> {
+    tauri::http::Response::builder().status(status).body(Vec::new()).expect("static response")
+}
+
+/// Font file names carry spaces and the odd non-ASCII character, so the UI
+/// percent-encodes the path it puts in the url. Decode it back before matching
+/// against the index.
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok();
+            if let Some(byte) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(byte);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         // Persist + restore the window's size and position across restarts.
         .plugin(tauri_plugin_window_state::Builder::default().build())
+        // Serves the user's own installed font files to the webview, which can't
+        // see ~/Library/Fonts as system fonts (see fonts.rs). Only paths the
+        // font index actually found are served, so this reads nothing else.
+        .register_uri_scheme_protocol("userfont", |_ctx, request| {
+            // userfont://localhost/Users/me/Library/Fonts/X.ttf — the url path is
+            // already the absolute path, so it needs decoding, not joining.
+            let path = percent_decode(request.uri().path());
+            let body = if fonts::is_indexed(&path) {
+                std::fs::read(&path).ok()
+            } else {
+                None
+            };
+            match body {
+                Some(bytes) => tauri::http::Response::builder()
+                    .header("Content-Type", "font/ttf")
+                    // Same file for the life of the install; never re-read it.
+                    .header("Cache-Control", "public, max-age=31536000, immutable")
+                    .header("Access-Control-Allow-Origin", "*")
+                    .body(bytes)
+                    .unwrap_or_else(|_| empty_response(500)),
+                None => empty_response(404),
+            }
+        })
         .setup(|app| {
             app.manage(AppState::default());
             app.manage(ssh::SshManager::default());
@@ -864,7 +916,9 @@ fn main() {
             ssh::ssh_install_key,
             ssh::ssh_forget_host_key,
             ssh::ssh_config_hosts,
-            ide::ide_tool_result
+            ide::ide_tool_result,
+            fonts::font_faces,
+            fonts::font_families
         ])
         .build(tauri::generate_context!())
         .expect("error while building term.hut")

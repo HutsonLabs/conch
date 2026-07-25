@@ -110,16 +110,30 @@ export function applyCssSettings() {
 /// The resolved mono stack, for consumers (xterm) that need a concrete value
 /// rather than a var() reference. Read after applyCssSettings.
 export function monoStack() {
-  return getComputedStyle(document.documentElement).getPropertyValue("--font-mono").trim();
+  return cssStack("--font-mono");
 }
 
-/// The preferred mono family, and how to get it. Not bundled — 8.8MB of TTFs for
-/// one default isn't worth shipping when the stack degrades to SF Mono cleanly.
+/// The resolved chrome stack. Only the font loader needs this — everything in
+/// the CSS inherits var(--font-ui) directly.
+export function uiStack() {
+  return cssStack("--font-ui");
+}
+
+function cssStack(prop) {
+  return getComputedStyle(document.documentElement).getPropertyValue(prop).trim();
+}
+
+/// The heads of the two default stacks in :root, named here so the settings
+/// modal's placeholders can't drift from what's actually shipped. Neither is
+/// bundled: 8.8MB of TTFs for one default isn't worth shipping when both stacks
+/// degrade cleanly (SF Mono, then the system UI face).
 export const MONO_FAMILY = "Maple Mono NF";
+export const UI_FAMILY = "Avenir Next";
 export const MONO_INSTALL_HINT = "brew install --cask font-maple-mono-nf";
 
 // Glyphs chosen to render at visibly different widths across families.
 const PROBE = "MWil1i0Oo@#%mmmmmmmmwww";
+let _probe = null; // one canvas, reused — fontAvailable runs per keystroke
 
 /// Whether a font family is actually resolvable — i.e. installed, since nothing
 /// is bundled. document.fonts.check() can't be trusted here (WebKit answers for
@@ -129,11 +143,11 @@ const PROBE = "MWil1i0Oo@#%mmmmmmmmwww";
 export function fontAvailable(family) {
   const name = String(family ?? "").trim();
   if (!name) return false;
-  const ctx = document.createElement("canvas").getContext("2d");
-  if (!ctx) return true; // can't measure — assume present rather than nag
+  _probe ??= document.createElement("canvas").getContext("2d");
+  if (!_probe) return true; // can't measure — assume present rather than nag
   const width = (stack) => {
-    ctx.font = `72px ${stack}`;
-    return ctx.measureText(PROBE).width;
+    _probe.font = `72px ${stack}`;
+    return _probe.measureText(PROBE).width;
   };
   const quoted = /^["']/.test(name) ? name : `"${name}"`;
   return ["monospace", "serif", "sans-serif"].some(

@@ -1,0 +1,262 @@
+// Resolving installed font families to the files behind them, so the webview
+// can load them as *web* fonts.
+//
+// Why this exists: WebKit's WebContent process deliberately can't see
+// user-installed fonts. A family sitting in ~/Library/Fonts — which is where
+// Homebrew casks and Font Book both put things — is simply absent from CSS, so
+// `font-family: "Maple Mono NF"` silently renders the next entry in the stack.
+// /System/Library/Fonts and /Library/Fonts are exempt, which is why the UI's
+// Avenir Next works fine while the terminal's mono face does not.
+//
+// The same file loads without complaint when it arrives as an @font-face src,
+// so that's the route: index the user's font directories here, hand the UI the
+// faces for a family it wants (ui/src/fontloader.js), and serve the bytes over
+// the `userfont:` scheme registered in main.rs. Nothing is bundled — a font the
+// user hasn't installed simply isn't offered.
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use serde::Serialize;
+
+/// One installed face: the file to load it from, plus the CSS descriptors that
+/// tell WebKit which slot in the family it fills.
+#[derive(Clone, Debug, Serialize)]
+pub struct FontFace {
+    /// The family as the font itself spells it — the name the user types into
+    /// the settings field, cased properly for the family list.
+    pub family: String,
+    /// Absolute path on disk. Also the key the `userfont:` handler validates
+    /// against, so only indexed font files are ever readable.
+    pub path: String,
+    /// usWeightClass, already a CSS weight (100–900).
+    pub weight: u16,
+    pub italic: bool,
+    /// The face's own subfamily name ("Bold Italic", "Thin"), for debugging and
+    /// for the settings modal's font list.
+    pub style: String,
+}
+
+/// The font directories WebKit can't reach but the app can. /System/Library and
+/// /Library are deliberately absent: those resolve through plain CSS already,
+/// and re-loading them as web fonts would be pure waste.
+fn user_font_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(home) = std::env::var_os("HOME") {
+        dirs.push(Path::new(&home).join("Library/Fonts"));
+    }
+    dirs
+}
+
+// family name (lowercased) -> its faces. Built once; a font installed while the
+// app is running needs a reload, same as any other font consumer on macOS.
+static INDEX: OnceLock<HashMap<String, Vec<FontFace>>> = OnceLock::new();
+
+fn index() -> &'static HashMap<String, Vec<FontFace>> {
+    INDEX.get_or_init(|| {
+        let mut map: HashMap<String, Vec<FontFace>> = HashMap::new();
+        for dir in user_font_dirs() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !is_font_file(&path) {
+                    continue;
+                }
+                let Ok(bytes) = std::fs::read(&path) else {
+                    continue;
+                };
+                for face in read_faces(&bytes) {
+                    let key = face.family.to_lowercase();
+                    map.entry(key).or_default().push(FontFace {
+                        family: face.family,
+                        path: path.to_string_lossy().into_owned(),
+                        weight: face.weight,
+                        italic: face.italic,
+                        style: face.style,
+                    });
+                }
+            }
+        }
+        map
+    })
+}
+
+fn is_font_file(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref(),
+        Some("ttf" | "otf" | "ttc" | "otc" | "woff2")
+    )
+}
+
+/// The faces of a family the webview can't otherwise see, or an empty list when
+/// the family isn't installed (or is a system font that needs no help).
+#[tauri::command]
+pub fn font_faces(family: String) -> Vec<FontFace> {
+    index().get(&family.trim().to_lowercase()).cloned().unwrap_or_default()
+}
+
+/// Every user-installed family, sorted — the pool the settings modal's font
+/// fields can legitimately offer.
+#[tauri::command]
+pub fn font_families() -> Vec<String> {
+    let mut names: Vec<String> =
+        index().values().filter_map(|faces| faces.first().map(|f| f.family.clone())).collect();
+    names.sort_by_key(|n| n.to_lowercase());
+    names.dedup();
+    names
+}
+
+/// True when a `userfont:` request is for a file we actually indexed. The only
+/// paths this scheme will ever serve, so there is no traversal to defend
+/// against — an unindexed path is simply not found.
+pub fn is_indexed(path: &str) -> bool {
+    index().values().flatten().any(|f| f.path == path)
+}
+
+// --- sfnt parsing ---------------------------------------------------------
+//
+// Just enough of the format to answer "what family is this, and which slot does
+// it fill": the `name` table for the family/subfamily strings, `OS/2` for the
+// weight, and `head`'s macStyle as the fallback for bold/italic. Done by hand
+// rather than through CoreText because it's a dozen field reads and keeps the
+// dependency list where it is.
+
+struct ParsedFace {
+    family: String,
+    style: String,
+    weight: u16,
+    italic: bool,
+}
+
+fn be16(b: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_be_bytes([*b.get(at)?, *b.get(at + 1)?]))
+}
+
+fn be32(b: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_be_bytes([
+        *b.get(at)?,
+        *b.get(at + 1)?,
+        *b.get(at + 2)?,
+        *b.get(at + 3)?,
+    ]))
+}
+
+/// Every face in a font file — one for a plain .ttf/.otf, several for a .ttc
+/// collection.
+fn read_faces(bytes: &[u8]) -> Vec<ParsedFace> {
+    // A collection is a header of offsets, each pointing at an ordinary sfnt.
+    if bytes.get(..4) == Some(b"ttcf") {
+        let count = be32(bytes, 8).unwrap_or(0).min(64);
+        return (0..count)
+            .filter_map(|i| be32(bytes, 12 + i as usize * 4))
+            .filter_map(|off| read_sfnt(bytes, off as usize))
+            .collect();
+    }
+    read_sfnt(bytes, 0).into_iter().collect()
+}
+
+fn read_sfnt(bytes: &[u8], base: usize) -> Option<ParsedFace> {
+    let num_tables = be16(bytes, base + 4)?;
+    let mut tables: HashMap<[u8; 4], (usize, usize)> = HashMap::new();
+    for i in 0..num_tables as usize {
+        let rec = base + 12 + i * 16;
+        let tag: [u8; 4] = bytes.get(rec..rec + 4)?.try_into().ok()?;
+        let off = be32(bytes, rec + 8)? as usize;
+        let len = be32(bytes, rec + 12)? as usize;
+        tables.insert(tag, (off, len));
+    }
+
+    let (name_off, _) = *tables.get(b"name")?;
+    let names = read_name_table(bytes, name_off)?;
+    // Typographic (nameID 16/17) beats the legacy pair when present: it's what
+    // groups all 16 Maple weights under one family instead of splitting them
+    // into "Maple Mono NF Thin", "Maple Mono NF Light" and so on.
+    let family = names.typographic_family.or(names.family)?;
+    let style = names.typographic_style.or(names.style).unwrap_or_else(|| "Regular".into());
+
+    // macStyle: bit 0 bold, bit 1 italic. Present in every sfnt.
+    let mac_style = tables.get(b"head").and_then(|(off, _)| be16(bytes, off + 44)).unwrap_or(0);
+    let mut italic = mac_style & 0b10 != 0;
+    let bold = mac_style & 0b1 != 0;
+
+    // OS/2 carries the real weight class; without it, bold/regular is all we
+    // can honestly claim.
+    let os2 = tables.get(b"OS/2").map(|(off, _)| *off);
+    let weight = os2
+        .and_then(|off| be16(bytes, off + 4))
+        .filter(|w| (1..=1000).contains(w))
+        // usWeightClass is 1–1000 but CSS wants 100–900; the 1–9 shorthand
+        // still shows up in older fonts.
+        .map(|w| if w <= 9 { w * 100 } else { w.min(900) })
+        .unwrap_or(if bold { 700 } else { 400 });
+    // fsSelection bit 0 is the more reliable italic flag when both disagree.
+    if let Some(fs) = os2.and_then(|off| be16(bytes, off + 62)) {
+        italic |= fs & 0b1 != 0;
+    }
+    // Oblique/italic named styles that set neither bit.
+    let lower = style.to_lowercase();
+    italic |= lower.contains("italic") || lower.contains("oblique");
+
+    Some(ParsedFace { family, style, weight, italic })
+}
+
+#[derive(Default)]
+struct Names {
+    family: Option<String>,
+    style: Option<String>,
+    typographic_family: Option<String>,
+    typographic_style: Option<String>,
+}
+
+fn read_name_table(bytes: &[u8], base: usize) -> Option<Names> {
+    let count = be16(bytes, base + 2)?;
+    let strings = base + be16(bytes, base + 4)? as usize;
+    let mut out = Names::default();
+    for i in 0..count as usize {
+        let rec = base + 6 + i * 12;
+        let platform = be16(bytes, rec)?;
+        let encoding = be16(bytes, rec + 2)?;
+        let name_id = be16(bytes, rec + 6)?;
+        let len = be16(bytes, rec + 8)? as usize;
+        let off = be16(bytes, rec + 10)? as usize;
+        let slot = match name_id {
+            1 => &mut out.family,
+            2 => &mut out.style,
+            16 => &mut out.typographic_family,
+            17 => &mut out.typographic_style,
+            _ => continue,
+        };
+        // Windows/Unicode records are UTF-16BE; Macintosh ones are MacRoman,
+        // which is ASCII for every name we care about. Prefer whichever we
+        // decode first and don't overwrite it — font vendors ship both.
+        if slot.is_some() {
+            continue;
+        }
+        let raw = bytes.get(strings + off..strings + off + len)?;
+        let decoded = if platform == 1 && encoding == 0 {
+            Some(raw.iter().map(|&b| b as char).collect::<String>())
+        } else {
+            decode_utf16be(raw)
+        };
+        if let Some(s) = decoded {
+            let s = s.trim().to_string();
+            if !s.is_empty() {
+                *slot = Some(s);
+            }
+        }
+    }
+    if out.family.is_none() && out.typographic_family.is_none() {
+        return None;
+    }
+    Some(out)
+}
+
+fn decode_utf16be(raw: &[u8]) -> Option<String> {
+    if raw.len() % 2 != 0 {
+        return None;
+    }
+    let units: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+    String::from_utf16(&units).ok()
+}

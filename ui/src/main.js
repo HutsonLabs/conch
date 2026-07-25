@@ -9,7 +9,7 @@ import { initClaudePanel } from "./claude.js";
 import { initTree } from "./tree.js";
 import { initUsage } from "./usage.js";
 import { initAnchors, onAnchorChange, activeConn } from "./anchors.js";
-import { initTitlebar } from "./titlebar.js";
+import { initTitlebar, notifyBell } from "./titlebar.js";
 import { initIde } from "./ide.js";
 import { initLayout, applyLayout } from "./layout.js";
 import { initEditor, focusEditor } from "./editor.js";
@@ -20,19 +20,23 @@ import {
   onSettingsChange,
   applyCssSettings,
   monoStack,
+  uiStack,
   monoFontMissing,
   MONO_FAMILY,
   MONO_INSTALL_HINT,
 } from "./settings.js";
+import { ensureFontLoaded } from "./fontloader.js";
 import { openSettings } from "./settingsModal.js";
-import { notifyBell } from "./titlebar.js";
 
 // Preferences drive the terminal's font and the CSS custom properties the
 // editor reads, so they must be painted before xterm measures its cell grid.
 applyCssSettings();
 
-// No font is bundled, so every family in the stack is an installed system font:
-// available synchronously, nothing to await before xterm measures its cell grid.
+// No font is bundled: both stacks name families from the user's own install, and
+// WebKit can't see the ones in ~/Library/Fonts unless we load them off disk
+// ourselves (fontloader.js). Must finish before the terminal measures its cell
+// grid, or it measures the fallback and every column lands in the wrong place.
+await Promise.all([ensureFontLoaded(monoStack()), ensureFontLoaded(uiStack())]);
 
 const term = new Terminal({
   fontFamily: monoStack(),
@@ -189,11 +193,18 @@ function initSettings() {
   });
   listen("menu://settings", () => openSettings());
 
-  onSettingsChange((changed, all) => {
+  onSettingsChange(async (changed, all) => {
     if ("fontMono" in changed || "fontUi" in changed || "editorFontSize" in changed) {
       applyCssSettings();
     }
-    if ("fontMono" in changed) term.options.fontFamily = monoStack();
+    // A newly named family may be one WebKit can't see on its own, so load it
+    // before anything measures with it. The chrome needs no follow-up — CSS
+    // repaints itself once the faces land.
+    if ("fontUi" in changed) ensureFontLoaded(uiStack());
+    if ("fontMono" in changed) {
+      await ensureFontLoaded(monoStack());
+      term.options.fontFamily = monoStack();
+    }
     if ("termFontSize" in changed) term.options.fontSize = all.termFontSize;
     if ("termCursorStyle" in changed) term.options.cursorStyle = all.termCursorStyle;
     if ("termCursorBlink" in changed) term.options.cursorBlink = all.termCursorBlink;

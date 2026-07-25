@@ -13,10 +13,11 @@ import {
   setSettings,
   resetSettings,
   fontAvailable,
-  monoFontMissing,
   MONO_FAMILY,
+  UI_FAMILY,
   MONO_INSTALL_HINT,
 } from "./settings.js";
+import { userFamilies } from "./fontloader.js";
 import { MODELS } from "./claude.js";
 
 // The model list itself comes from the composer's chip, so the two pickers
@@ -27,6 +28,37 @@ const MODEL_LABELS = {
   "sonnet[1m]": "sonnet (1M context)",
 };
 const modelOptions = () => MODELS.map((m) => [m, MODEL_LABELS[m] ?? m]);
+
+// Nothing is bundled, so a font field can name a family the machine doesn't
+// have — say so rather than silently rendering the fallback. Blank means "use
+// the default stack", which only needs a word when the preferred default (Maple
+// Mono NF) is itself missing: then it's an install hint, not a mistake.
+//
+// The check can't be fontAvailable() alone: a user-installed family only becomes
+// measurable once fontloader.js has injected it, which is a round trip behind the
+// keystroke that named it. The Rust-side index is the authority, so ask it and
+// keep fontAvailable() for the system families it deliberately omits. Primed at
+// import so the answer is already in hand by the time the modal opens.
+let installed = null; // Set of lowercased family names, or null until loaded
+userFamilies().then((list) => {
+  installed = new Set(list.map((n) => n.toLowerCase()));
+  openModal?.refreshWarnings();
+});
+
+const isInstalled = (name) => installed?.has(name.toLowerCase()) || fontAvailable(name);
+
+// Until the list lands, say nothing rather than flash a wrong warning.
+const missingFont = (value) => {
+  const name = value.trim();
+  if (!name || installed === null) return null;
+  return isInstalled(name) ? null : `"${name}" isn't installed — using the fallback.`;
+};
+const monoWarn = (value) => {
+  if (value.trim() || installed === null) return missingFont(value);
+  return isInstalled(MONO_FAMILY)
+    ? null
+    : `${MONO_FAMILY} isn't installed. Get it with \`${MONO_INSTALL_HINT}\`, or name a family you have.`;
+};
 
 // The permission modes are authored once, in the composer's hidden <select>;
 // read them from there so the two pickers can never drift apart.
@@ -40,9 +72,14 @@ const SECTIONS = [
   {
     title: "Appearance",
     fields: [
-      { key: "fontMono", type: "text", label: "Font family",
-        placeholder: "Maple Mono NF (default)",
-        hint: "Shared by the terminal, the editor and every mono readout." },
+      { key: "fontUi", type: "text", label: "Interface font",
+        placeholder: `${UI_FAMILY} (default)`,
+        hint: "The app's own chrome: labels, buttons, the composer. Any installed family.",
+        warn: missingFont },
+      { key: "fontMono", type: "text", label: "Mono font",
+        placeholder: `${MONO_FAMILY} (default)`,
+        hint: "Shared by the terminal, the editor and every mono readout.",
+        warn: monoWarn },
       { key: "termFontSize", type: "number", label: "Terminal size", min: 8, max: 32, unit: "px" },
       { key: "editorFontSize", type: "number", label: "Editor size", min: 8, max: 32, unit: "px" },
     ],
@@ -135,10 +172,18 @@ class SettingsModal {
 
   build() {
     this.body.replaceChildren();
+    this.warnPainters = [];
     for (const section of SECTIONS) {
       this.body.appendChild(div("settings-section", section.title));
       for (const f of section.fields) this.body.appendChild(this.row(f));
     }
+  }
+
+  /// Re-run the live warnings without touching the controls, for when the answer
+  /// arrives after the form was built (the installed-font list) or a font the
+  /// user just named finishes loading. Rebuilding would steal focus mid-typing.
+  refreshWarnings() {
+    for (const paint of this.warnPainters ?? []) paint();
   }
 
   row(f) {
@@ -151,12 +196,25 @@ class SettingsModal {
     focusable.id = `set-${f.key}`;
     label.htmlFor = focusable.id;
     row.append(label, control);
-    if (f.hint) {
-      const wrap = div("settings-field");
-      wrap.append(row, div("settings-hint", f.hint));
-      return wrap;
+    if (!f.hint && !f.warn) return row;
+    const wrap = div("settings-field");
+    wrap.append(row);
+    if (f.hint) wrap.append(div("settings-hint", f.hint));
+    // A warning is live: it re-runs on every keystroke, so naming a font you
+    // don't have says so as you type, and clears the moment you fix it.
+    if (f.warn) {
+      const warn = div("settings-warn");
+      const paint = () => {
+        const msg = f.warn(focusable.value);
+        warn.textContent = msg ?? "";
+        warn.hidden = !msg;
+      };
+      paint();
+      focusable.addEventListener("input", paint);
+      this.warnPainters.push(paint);
+      wrap.append(warn);
     }
-    return row;
+    return wrap;
   }
 
   // --- One builder per control type. Each writes through on input. ---
