@@ -6,7 +6,7 @@
 // back to the shell's cwd polled from the Rust backend (session_info), same as
 // the old status readout.
 import { invoke } from "./tauri.js";
-import { activePath, onAnchorChange, setActiveAnchor, refreshActiveGit } from "./anchors.js";
+import { activePath, activeConn, onAnchorChange, setActiveAnchor, refreshActiveGit } from "./anchors.js";
 import { div, mkBtn, timeAgo, tildify } from "./dom.js";
 
 const pathBtn = () => document.getElementById("status-path");
@@ -49,7 +49,10 @@ async function refresh() {
   let cwd = activePath();
   let branch = null;
   try {
-    if (cwd) {
+    if (cwd && activeConn()) {
+      // Remote workspace: local git can't read it (remote git is a later
+      // phase). Show the remote path, no branch.
+    } else if (cwd) {
       const g = await invoke("git_status", { path: cwd });
       branch = g?.branch ?? null;
     } else {

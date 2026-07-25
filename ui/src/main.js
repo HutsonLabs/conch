@@ -8,7 +8,7 @@ import { invoke, listen } from "./tauri.js";
 import { initClaudePanel } from "./claude.js";
 import { initTree } from "./tree.js";
 import { initUsage } from "./usage.js";
-import { initAnchors, onAnchorChange } from "./anchors.js";
+import { initAnchors, onAnchorChange, activeConn } from "./anchors.js";
 import { initTitlebar } from "./titlebar.js";
 import { initIde } from "./ide.js";
 import { initLayout, applyLayout } from "./layout.js";
@@ -75,6 +75,7 @@ async function attachTerminal(anchor, force = false) {
       cols: term.cols,
       rows: term.rows,
       force,
+      conn: anchor?.connection ?? null,
     });
   } catch (e) {
     term.write(`\r\n[terminal error: ${e}]\r\n`);
@@ -94,8 +95,8 @@ async function wireTerminal() {
     if (e.payload?.gen === activeGen) term.write("\r\n[process exited]\r\n");
   });
 
-  term.onData((data) => invoke("pty_write", { data }));
-  term.onResize(({ cols, rows }) => invoke("pty_resize", { cols, rows }));
+  term.onData((data) => invoke("pty_write", { data, conn: activeConn() }));
+  term.onResize(({ cols, rows }) => invoke("pty_resize", { cols, rows, conn: activeConn() }));
   new ResizeObserver(() => fit.fit()).observe(document.getElementById("terminal"));
 
   // Re-attach on anchor switch.

@@ -5,8 +5,11 @@ mod claude;
 mod ide;
 mod lsp;
 mod nav;
+mod ssh;
 mod usage;
 mod worktrees;
+
+use ssh::SshConn;
 
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -15,10 +18,22 @@ use std::sync::Mutex;
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use tauri::{Emitter, Manager, State};
 
+// The single live terminal is either a local PTY or a remote SSH channel. Only
+// one exists at a time (the visible xterm), so an anchor switch replaces it
+// regardless of kind — a remote session replaces a local one and vice versa.
+enum PtyKind {
+    // Local login shell (unchanged behavior).
+    Local {
+        master: Box<dyn MasterPty + Send>,
+        writer: Box<dyn Write + Send>,
+        shell_pid: Option<u32>,
+    },
+    // Remote shell over SSH; the writable half of the russh PTY channel.
+    Remote(ssh::RemotePty),
+}
+
 struct PtySession {
-    master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
-    shell_pid: Option<u32>,
+    kind: PtyKind,
     anchor_id: Option<String>,
 }
 
@@ -39,20 +54,31 @@ struct AppState {
 fn pty_spawn(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
+    ssh_mgr: State<'_, ssh::SshManager>,
     anchor_id: Option<String>,
     cwd: Option<String>,
     cols: u16,
     rows: u16,
     force: Option<bool>,
+    conn: Option<SshConn>,
 ) -> Result<u64, String> {
     let mut guard = state.session.lock().unwrap();
     // Same anchor already attached → keep it, unless a fresh shell is forced.
     if !force.unwrap_or(false) && guard.as_ref().is_some_and(|s| s.anchor_id == anchor_id) {
         return Ok(state.gen.load(Ordering::SeqCst));
     }
-    // Replace any existing terminal. Dropping the master closes the PTY, so the
-    // old login shell receives EOF and exits.
+    // Replace any existing terminal. Dropping it closes the PTY / SSH channel,
+    // so the old login shell receives EOF and exits.
     let _ = guard.take();
+
+    // Remote anchor: open an SSH PTY channel; the reader task inside spawn_pty
+    // emits the same pty://output / pty://exit events as the local path.
+    if let Some(conn) = conn {
+        let my_gen = state.gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let remote = ssh_mgr.spawn_pty(app, &conn, cwd, cols, rows, my_gen)?;
+        *guard = Some(PtySession { kind: PtyKind::Remote(remote), anchor_id });
+        return Ok(my_gen);
+    }
 
     let pty_system = native_pty_system();
     let pair = pty_system
@@ -107,7 +133,10 @@ fn pty_spawn(
         let _ = child.wait();
     });
 
-    *guard = Some(PtySession { master: pair.master, writer, shell_pid, anchor_id });
+    *guard = Some(PtySession {
+        kind: PtyKind::Local { master: pair.master, writer, shell_pid },
+        anchor_id,
+    });
     Ok(my_gen)
 }
 
@@ -124,7 +153,12 @@ fn set_dock_badge(window: tauri::Window, count: i64) {
 fn session_info(state: State<'_, AppState>) -> Result<(Option<String>, Option<String>), String> {
     let pid = {
         let guard = state.session.lock().unwrap();
-        guard.as_ref().and_then(|s| s.shell_pid)
+        // Only the local shell exposes a pid via lsof; remote sessions rely on
+        // the anchor path for the titlebar readout, so report nothing here.
+        guard.as_ref().and_then(|s| match &s.kind {
+            PtyKind::Local { shell_pid, .. } => *shell_pid,
+            PtyKind::Remote(_) => None,
+        })
     };
     let Some(pid) = pid else { return Ok((None, None)) };
 
@@ -152,23 +186,39 @@ fn session_info(state: State<'_, AppState>) -> Result<(Option<String>, Option<St
     Ok((cwd, branch))
 }
 
+// `conn` is accepted for shape-parity with the other commands; the active
+// session already knows whether it's local or remote, so it's unused here.
 #[tauri::command]
-fn pty_write(state: State<'_, AppState>, data: String) -> Result<(), String> {
+fn pty_write(state: State<'_, AppState>, data: String, conn: Option<SshConn>) -> Result<(), String> {
+    let _ = conn;
     let mut guard = state.session.lock().unwrap();
     match guard.as_mut() {
-        Some(s) => s.writer.write_all(data.as_bytes()).map_err(|e| e.to_string()),
+        Some(s) => match &mut s.kind {
+            PtyKind::Local { writer, .. } => {
+                writer.write_all(data.as_bytes()).map_err(|e| e.to_string())
+            }
+            PtyKind::Remote(remote) => remote.write(data.as_bytes()),
+        },
         None => Err("no pty session".into()),
     }
 }
 
 #[tauri::command]
-fn pty_resize(state: State<'_, AppState>, cols: u16, rows: u16) -> Result<(), String> {
+fn pty_resize(
+    state: State<'_, AppState>,
+    cols: u16,
+    rows: u16,
+    conn: Option<SshConn>,
+) -> Result<(), String> {
+    let _ = conn;
     let guard = state.session.lock().unwrap();
     match guard.as_ref() {
-        Some(s) => s
-            .master
-            .resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
-            .map_err(|e| e.to_string()),
+        Some(s) => match &s.kind {
+            PtyKind::Local { master, .. } => master
+                .resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
+                .map_err(|e| e.to_string()),
+            PtyKind::Remote(remote) => remote.resize(cols, rows),
+        },
         None => Err("no pty session".into()),
     }
 }
@@ -585,6 +635,7 @@ fn main() {
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .setup(|app| {
             app.manage(AppState::default());
+            app.manage(ssh::SshManager::default());
             app.manage(TreeWatch::default());
             app.manage(claude::ClaudeState::default());
             app.manage(worktrees::WatchState::default());
