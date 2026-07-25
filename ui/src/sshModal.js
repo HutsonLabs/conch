@@ -1,0 +1,387 @@
+// The "Connect over SSH…" modal.
+//
+// Auth here is key-only — there is no password path into an anchor, by design.
+// The modal's job is to make that succeed on the first try, so it's built as a
+// deterministic self-correcting loop rather than a form that reports an error:
+//
+//   probe → exactly one named cause → exactly one fix → probe again
+//
+// The backend's `ssh_probe` returns a tagged diagnosis (see `Diagnosis` in
+// src-tauri/src/ssh.rs), so each state below maps to one cause and one button.
+// Nothing here guesses at a cause by inspecting an error string, and the anchor
+// is only created once a probe actually succeeds.
+//
+// The single exception to key-only is `authRejected`: proving who we are to a
+// host that has never seen our key needs some other credential. That's the
+// one-time password field — used for exactly one `authorized_keys` append and
+// then discarded, never stored, never reused for the connection itself.
+import { invoke } from "./tauri.js";
+import { div, el, mkBtn } from "./dom.js";
+
+// Resolves to { host, user, port, path } once a probe succeeds, or null if the
+// user backs out. Only one modal exists at a time.
+export function openSshModal() {
+  return new Promise((resolve) => new SshModal(resolve).open());
+}
+
+class SshModal {
+  constructor(done) {
+    this.done = done;
+    this.busy = false;
+    // Set by the last probe; the fix actions read the resolved identity (which
+    // key, which user) out of it rather than re-deriving it from the fields.
+    this.probe = null;
+  }
+
+  open() {
+    this.overlay = div("modal-overlay");
+    this.panel = div("modal ssh-modal");
+    this.overlay.appendChild(this.panel);
+
+    this.panel.appendChild(el("h2", "modal-title", "Connect over SSH"));
+    this.buildForm();
+
+    // Where the probe result renders. Separate from the form so a re-probe
+    // never disturbs what the user typed.
+    this.result = div("ssh-result");
+    this.panel.appendChild(this.result);
+
+    const actions = div("modal-actions");
+    this.cancelBtn = mkBtn("Cancel", "modal-btn", () => this.close(null));
+    this.connectBtn = mkBtn("Connect", "modal-btn primary", () => this.runProbe());
+    actions.append(this.cancelBtn, this.connectBtn);
+    this.panel.appendChild(actions);
+
+    // Escape closes; a click on the backdrop (never inside the panel) does too.
+    this.onKey = (e) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        this.close(null);
+      } else if (e.key === "Enter" && !this.busy && e.target.tagName === "INPUT") {
+        e.preventDefault();
+        // Enter inside a fix's own input runs that fix, not a bare re-probe.
+        (this.enterAction || (() => this.runProbe()))();
+      }
+    };
+    this.overlay.addEventListener("mousedown", (e) => {
+      if (e.target === this.overlay) this.close(null);
+    });
+    document.addEventListener("keydown", this.onKey, true);
+
+    document.body.appendChild(this.overlay);
+    this.hostInput.focus();
+    this.loadConfigHosts();
+  }
+
+  buildForm() {
+    const form = div("ssh-form");
+    // Host carries the user@host shorthand people paste out of habit; it's
+    // split apart on probe so the field never silently means two things.
+    this.hostInput = this.field(form, "Host", "alias, host, or user@host", "");
+    this.hostInput.setAttribute("list", "ssh-config-hosts");
+    this.hostList = el("datalist");
+    this.hostList.id = "ssh-config-hosts";
+    form.appendChild(this.hostList);
+
+    this.userInput = this.field(form, "User", "from ~/.ssh/config", "");
+    this.pathInput = this.field(form, "Path", "absolute remote path", "~");
+    this.portInput = this.field(form, "Port", "22", "");
+    this.panel.appendChild(form);
+  }
+
+  field(form, label, placeholder, value) {
+    const row = div("ssh-field");
+    row.appendChild(el("label", null, label));
+    const input = el("input");
+    input.type = "text";
+    input.placeholder = placeholder;
+    input.value = value;
+    input.spellcheck = false;
+    input.autocapitalize = "off";
+    row.appendChild(input);
+    form.appendChild(row);
+    return input;
+  }
+
+  // Offer the Host aliases already in ~/.ssh/config — for most connections
+  // that's the whole form, since the backend resolves user/port/key from there.
+  async loadConfigHosts() {
+    try {
+      for (const h of await invoke("ssh_config_hosts")) {
+        const opt = el("option");
+        opt.value = h;
+        this.hostList.appendChild(opt);
+      }
+    } catch {
+      // Autocomplete is a nicety; typing the host by hand works regardless.
+    }
+  }
+
+  // The connection descriptor as currently typed. `user@host` in the host field
+  // wins over an empty user field.
+  conn() {
+    let host = this.hostInput.value.trim();
+    let user = this.userInput.value.trim();
+    const at = host.indexOf("@");
+    if (at > 0) {
+      if (!user) user = host.slice(0, at);
+      host = host.slice(at + 1);
+    }
+    const port = Number(this.portInput.value.trim());
+    return {
+      host,
+      ...(user ? { user } : {}),
+      ...(Number.isFinite(port) && port > 0 ? { port } : {}),
+    };
+  }
+
+  // --- The loop ---
+
+  // One probe, then render whatever it found. `trustHostKey` is only ever true
+  // as the direct result of the user clicking Trust on a shown fingerprint.
+  async runProbe(trustHostKey = false) {
+    const conn = this.conn();
+    if (!conn.host) {
+      this.hostInput.focus();
+      return this.showError("Enter a host to connect to.");
+    }
+    this.setBusy(true, "Connecting…");
+    try {
+      this.probe = await invoke("ssh_probe", { conn, trustHostKey });
+    } catch (e) {
+      this.setBusy(false);
+      return this.showError(String(e));
+    }
+    this.setBusy(false);
+    this.render();
+  }
+
+  // Run a fix, then immediately re-probe — the step that closes the loop. The
+  // fix's own failure is shown in place and the loop stays where it was, so a
+  // wrong passphrase re-renders the passphrase field rather than starting over.
+  async runFix(label, fn) {
+    this.setBusy(true, label);
+    try {
+      await fn();
+    } catch (e) {
+      this.setBusy(false);
+      this.render();
+      return this.showError(String(e), true);
+    }
+    this.setBusy(false);
+    await this.runProbe();
+  }
+
+  render() {
+    this.result.replaceChildren();
+    // Buttons and the Enter binding belong to the state being replaced.
+    this.fixButtons = [];
+    this.enterAction = null;
+    const p = this.probe;
+    if (!p) return;
+
+    // Always show how the input was interpreted — a wrong user or an
+    // unexpected key from ~/.ssh/config is visible here without a failure.
+    const idents = p.identities.length ? p.identities.join(", ") : "no key files found";
+    const summary = div(
+      "ssh-summary",
+      `${p.user}@${p.hostname}:${p.port} · ${idents}` + (p.fromConfig ? " · via ~/.ssh/config" : ""),
+    );
+    this.result.appendChild(summary);
+
+    const d = p.diagnosis;
+    const state = this[`state_${d.kind}`];
+    if (state) state.call(this, d);
+    else this.showError(`Unexpected result: ${d.kind}`);
+  }
+
+  // --- One method per diagnosis: cause, then the single fix for it ---
+
+  // Resolve the path before closing. SFTP has no shell behind it, so a `~` or a
+  // relative path would never list — the anchor has to carry an absolute one.
+  // A path that doesn't exist fails here, while the modal is still open to fix.
+  async state_ok(d) {
+    this.result.appendChild(this.note("ok", `Connected using ${d.method}.`));
+    const conn = this.conn();
+    const typed = this.pathInput.value.trim() || "~";
+    this.setBusy(true, "Resolving path…");
+    let path;
+    try {
+      path = await invoke("ssh_realpath", { conn, path: typed });
+    } catch (e) {
+      this.setBusy(false);
+      this.pathInput.focus();
+      return this.showError(`Can't open ${typed}: ${e}`, true);
+    }
+    this.setBusy(false);
+    this.close({ ...conn, path });
+  }
+
+  state_tcp(d) {
+    this.result.appendChild(
+      this.note("bad", `Couldn't reach ${this.probe.hostname}:${this.probe.port}.`, d.detail),
+    );
+    this.hostInput.focus();
+  }
+
+  state_hostKeyUnknown(d) {
+    this.result.appendChild(
+      this.note(
+        "warn",
+        "This host isn't in your known_hosts yet.",
+        `Fingerprint: ${d.fingerprint}\nTrust it only if that matches the host you expect.`,
+      ),
+    );
+    this.fix("Trust and connect", () => this.runProbe(true));
+  }
+
+  state_hostKeyChanged(d) {
+    // Deliberately the one state with no one-click fix. A changed host key is
+    // either a rebuilt server or a machine-in-the-middle, and we can't tell
+    // which — so the user confirms, and the old key is removed explicitly.
+    this.result.appendChild(
+      this.note(
+        "bad",
+        "This host's key has CHANGED.",
+        `Now offering: ${d.fingerprint}\n` +
+          "That happens when a server is rebuilt — but it's also what an " +
+          "intercepted connection looks like. Verify the new fingerprint out " +
+          "of band before continuing.",
+      ),
+    );
+    this.fix("Remove the old key and retry", async () => {
+      if (!window.confirm(`Remove the saved host key for ${this.probe.hostname}?`)) return;
+      await this.runFix("Removing old host key…", () =>
+        invoke("ssh_forget_host_key", { hostname: this.probe.hostname, port: this.probe.port }),
+      );
+    });
+  }
+
+  state_noIdentities() {
+    this.result.appendChild(
+      this.note("warn", "No SSH key found on this Mac.", "One ed25519 key gets created in ~/.ssh."),
+    );
+    this.fix("Generate a key", () => this.runFix("Generating key…", () => invoke("ssh_keygen")));
+  }
+
+  state_keyEncrypted(d) {
+    this.result.appendChild(
+      this.note(
+        "warn",
+        `${d.path} is locked.`,
+        "Unlocking adds it to ssh-agent and saves it in your Keychain, so this " +
+          "is a one-time step for every future connection.",
+      ),
+    );
+    const pass = this.secretField("Passphrase for this key");
+    this.fix("Unlock key", () => {
+      if (!pass.value) return pass.focus();
+      const passphrase = pass.value;
+      pass.value = "";
+      return this.runFix("Unlocking key…", () => invoke("ssh_agent_add", { path: d.path, passphrase }));
+    });
+  }
+
+  state_authRejected(d) {
+    const identity = d.tried[0] || this.probe.identities[0];
+    this.result.appendChild(
+      this.note(
+        "warn",
+        `${this.probe.hostname} doesn't recognize your key.`,
+        `Tried: ${d.tried.join(", ")}\n` +
+          `It needs ${identity}.pub in ~/.ssh/authorized_keys on the host.`,
+      ),
+    );
+
+    if (d.offersPassword) {
+      // The one and only password in this app. It authenticates a single
+      // throwaway connection whose entire purpose is appending the public key,
+      // then goes out of scope. It is never persisted and never becomes the
+      // anchor's credential — the anchor reconnects with the key.
+      const pw = this.secretField(`Password for ${this.probe.user}@${this.probe.hostname}`);
+      this.result.appendChild(
+        div("ssh-hint", "Used once to install your key, then discarded. Not saved."),
+      );
+      this.fix("Install key and connect", () => {
+        if (!pw.value) return pw.focus();
+        const password = pw.value;
+        pw.value = "";
+        return this.runFix("Installing key…", async () => {
+          const pubkey = await invoke("ssh_pubkey", { path: identity });
+          await invoke("ssh_install_key", { conn: this.conn(), password, pubkey });
+        });
+      });
+    } else {
+      this.result.appendChild(
+        div("ssh-hint", "This host doesn't accept passwords, so the key has to be added by hand."),
+      );
+    }
+
+    // Always available, and the only route when password auth is off: copy the
+    // public key and paste it into the host's authorized_keys yourself.
+    this.fix("Copy public key", async () => {
+      try {
+        const pubkey = await invoke("ssh_pubkey", { path: identity });
+        await navigator.clipboard.writeText(pubkey);
+        this.showError("Public key copied — append it to ~/.ssh/authorized_keys on the host.", true);
+      } catch (e) {
+        this.showError(String(e), true);
+      }
+    });
+  }
+
+  // --- Rendering helpers ---
+
+  // A cause block: headline plus optional detail. `tone` drives the accent
+  // stripe (ok / warn / bad).
+  note(tone, title, detail) {
+    const box = div(`ssh-note ssh-${tone}`);
+    box.appendChild(div("ssh-note-title", title));
+    if (detail) box.appendChild(div("ssh-note-detail", detail));
+    return box;
+  }
+
+  // The single fix button for the current state. Also becomes what Enter does
+  // while a fix's own input has focus.
+  fix(label, run) {
+    const btn = mkBtn(label, "modal-btn fix", () => run());
+    this.result.appendChild(btn);
+    // The first fix in a state is the primary one, so Enter runs that rather
+    // than a secondary like "Copy public key".
+    if (!this.enterAction) this.enterAction = run;
+    this.fixButtons.push(btn);
+    return btn;
+  }
+
+  // A password/passphrase input. Never given a name or autocomplete hint, so
+  // no password manager or webview autofill tries to persist it.
+  secretField(label) {
+    const row = div("ssh-field secret");
+    row.appendChild(el("label", null, label));
+    const input = el("input");
+    input.type = "password";
+    input.autocomplete = "off";
+    row.appendChild(input);
+    this.result.appendChild(row);
+    setTimeout(() => input.focus(), 0);
+    return input;
+  }
+
+  showError(msg, keep) {
+    if (!keep) this.result.replaceChildren();
+    this.result.appendChild(this.note("bad", msg));
+  }
+
+  setBusy(busy, label) {
+    this.busy = busy;
+    this.connectBtn.disabled = busy;
+    this.connectBtn.textContent = busy ? label || "Working…" : "Connect";
+    for (const b of this.fixButtons || []) b.disabled = busy;
+  }
+
+  close(value) {
+    document.removeEventListener("keydown", this.onKey, true);
+    this.overlay.remove();
+    this.done(value);
+  }
+}

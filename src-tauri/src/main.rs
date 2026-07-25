@@ -794,6 +794,14 @@ fn main() {
             claude::claude_send,
             claude::claude_control,
             claude::claude_stop,
+            ssh::ssh_probe,
+            ssh::ssh_realpath,
+            ssh::ssh_agent_add,
+            ssh::ssh_keygen,
+            ssh::ssh_pubkey,
+            ssh::ssh_install_key,
+            ssh::ssh_forget_host_key,
+            ssh::ssh_config_hosts,
             ide::ide_tool_result
         ])
         .build(tauri::generate_context!())
