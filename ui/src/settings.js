@@ -135,11 +135,16 @@ export const MONO_INSTALL_HINT = "brew install --cask font-maple-mono-nf";
 const PROBE = "MWil1i0Oo@#%mmmmmmmmwww";
 let _probe = null; // one canvas, reused — fontAvailable runs per keystroke
 
-/// Whether a font family is actually resolvable — i.e. installed, since nothing
-/// is bundled. document.fonts.check() can't be trusted here (WebKit answers for
-/// the whole fallback list), so measure instead: a family that resolves renders
-/// the probe at its own width against *both* generic fallbacks, while a missing
-/// one just inherits each fallback's width.
+/// Whether a family renders *right now* — either a system font, or one
+/// fontloader.js has already loaded off disk. A family the user has installed in
+/// ~/Library/Fonts but that nobody has loaded yet reads as unavailable here,
+/// which is why the settings modal asks the Rust-side index instead of using
+/// this on its own.
+///
+/// document.fonts.check() can't answer this (WebKit reports on the whole fallback
+/// list, so it's true for every name), so measure: a family that resolves renders
+/// the probe at its own width against every generic fallback, while a missing one
+/// just inherits each fallback's width.
 export function fontAvailable(family) {
   const name = String(family ?? "").trim();
   if (!name) return false;

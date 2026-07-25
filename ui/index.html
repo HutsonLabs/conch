@@ -60,15 +60,18 @@
         --yellow: var(--ctp-yellow);
         --blue: var(--ctp-blue);
 
-        /* Shared mono stack: terminal, editor, diffs, code chips. Maple Mono NF
-           is the preferred family but is *not* bundled — it resolves from the
-           user's installed fonts, and the app nudges them to install it if it's
-           missing (see fontAvailable in ui/src/settings.js). The rest of the
-           stack is what macOS always has, so a missing Maple still reads fine.
+        /* Shared mono stack: terminal, editor, diffs, code chips. --font-ui is
+           the chrome font: every non-mono label, button and input.
 
-           --font-ui is the chrome font: every non-mono label, button and input.
+           No font is bundled. Maple Mono NF is the preferred mono family but
+           comes from the user's own install, and WebKit can't see fonts in
+           ~/Library/Fonts as system fonts at all — ui/src/fontloader.js loads it
+           off disk as an @font-face instead, and the app nudges the user to
+           install it when it's absent. The rest of each stack is what macOS
+           always has, so an uninstalled head still reads fine.
+
            All three are overridden on <html> by ui/src/settings.js when the user
-           picks their own family / editor size in the settings modal. */
+           picks their own families / editor size in the settings modal. */
         --font-mono: "Maple Mono NF", "SF Mono", Menlo, monospace;
         --font-ui: "Avenir Next", -apple-system, BlinkMacSystemFont, sans-serif;
         --editor-font-size: 13px;
