@@ -471,14 +471,28 @@ async function deleteEntry(item) {
 
 // --- Context menu --------------------------------------------------------
 
+/// Path relative to the tree root, or the full path when it sits outside the
+/// root (shouldn't happen, but a menu entry shouldn't produce nonsense).
+function relativeToRoot(path) {
+  if (path === rootPath) return baseOf(path);
+  if (!rootPath || !path.startsWith(rootPath + "/")) return path;
+  return path.slice(rootPath.length + 1);
+}
+
+const copyToClipboard = (text) => navigator.clipboard?.writeText(text).catch(() => {});
+
 function menuForItem(ev, item) {
   ev.preventDefault();
   ev.stopPropagation();
   const isDir = item.classList.contains("dir");
-  const dir = isDir ? item.dataset.path : parentOf(item.dataset.path);
+  const path = item.dataset.path;
+  const dir = isDir ? path : parentOf(path);
   showMenu(ev.clientX, ev.clientY, [
     { label: "New file", run: () => startCreate(dir, false) },
     { label: "New folder", run: () => startCreate(dir, true) },
+    "-",
+    { label: "Copy path", run: () => copyToClipboard(path) },
+    { label: "Copy relative path", run: () => copyToClipboard(relativeToRoot(path)) },
     "-",
     { label: "Rename…", run: () => startRename(item) },
     { label: "Show in Finder", run: () => invoke("fs_reveal", { path: item.dataset.path, conn: activeConn() }).catch(() => {}) },
@@ -678,6 +692,8 @@ export function initTree() {
     showMenu(ev.clientX, ev.clientY, [
       { label: "New file", run: () => startCreate(rootPath, false) },
       { label: "New folder", run: () => startCreate(rootPath, true) },
+      "-",
+      { label: "Copy path", run: () => copyToClipboard(rootPath) },
     ]);
   });
 
