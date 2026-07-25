@@ -143,7 +143,9 @@ const cwdEl = document.getElementById("chat-cwd");
 
 // Model picker lives on the #chat-model chip (the footer dropdown is gone).
 // "" = let the CLI decide, mirrored per conversation via conv.modelVal.
-const MODELS = ["", "opus", "sonnet", "haiku", "fable"];
+// The "[1m]" suffix is the CLI's 1M-context variant; only opus and sonnet
+// have one, so fable/haiku appear once.
+const MODELS = ["", "opus", "opus[1m]", "sonnet", "sonnet[1m]", "haiku", "fable"];
 let modelVal = "";
 
 function pickModel(v) {
@@ -413,7 +415,8 @@ async function openDrawer() {
 // Full ids like "claude-fable-5" or "claude-opus-4-8[1m]" → one-word family name.
 function shortModelName(m) {
   const match = /(opus|sonnet|haiku|fable|mythos)/i.exec(m);
-  return match ? match[1].toLowerCase() : m;
+  if (!match) return m;
+  return match[1].toLowerCase() + (/\[1m\]/i.test(m) ? "[1m]" : "");
 }
 
 // Claude Code CLI version for the context row, fetched once per launch.
