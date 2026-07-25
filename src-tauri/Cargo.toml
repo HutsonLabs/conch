@@ -1,6 +1,6 @@
 [package]
 name = "term-hut"
-version = "26.7.20"
+version = "26.7.21"
 edition = "2021"
 
 [build-dependencies]

@@ -24,8 +24,22 @@ export function makeConv(key, anchorId, cwd) {
     logEl: div("chat-conv"),
     started: false,
     busy: false,
-    gen: null, // spawn generation, to ignore a replaced session's stale exit
+    gen: null, // attach generation, to ignore a replaced stream's stale exit
     sessionId: null,
+    // The detached agent this conversation is attached to, and the host it
+    // lives on (null = local). See docs/detached-agents.md.
+    agentId: null,
+    conn: null,
+    // Attach replays the agent's whole stream before going live. While that's
+    // running we hold back permission prompts (an answered one leaves no trace
+    // in out.ndjson, so every historical prompt would render as pending) and
+    // keep only the last unanswered one, resolved at the replay sentinel.
+    replaying: false,
+    replayReq: null,
+    replayBusy: false,
+    // True while replaying an agent we already know is stopped, so the stream
+    // ending reads as "end of recording" rather than "session died".
+    expectExit: false,
     projectCwd: cwd ?? null, // for @-file search + welcome/header
     model: null,
     // Every creation path overwrites this with the user's default / the

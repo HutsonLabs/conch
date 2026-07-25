@@ -71,19 +71,36 @@ impl RemotePty {
 // the writable half so the Claude panel can push NDJSON turns / control
 // messages to the remote stdin; the readable half is drained by a background
 // task that mirrors the local child's claude:// events. Analogous to RemotePty.
-pub struct RemoteClaude {
+// The writable end of a remote detached agent: a channel running
+// `cat > <agent>/in`, so every line we send lands in the agent's FIFO. The
+// agent itself is nohup'd and outlives this channel — closing it detaches, it
+// does not stop anything.
+pub struct RemoteWriter {
     write: russh::ChannelWriteHalf<client::Msg>,
 }
 
-impl RemoteClaude {
-    // Write one already-newline-terminated NDJSON line to the remote stdin.
+impl RemoteWriter {
+    // Write one already-newline-terminated NDJSON line to the agent's FIFO.
     pub fn write_line(&self, line: &str) -> Result<(), String> {
         block_on(self.write.data_bytes(line.as_bytes().to_vec())).map_err(|e| e.to_string())
     }
+}
 
-    // Tear the remote session down. Closing the channel delivers EOF/SIGHUP to
-    // the remote `claude`, matching a local child kill.
-    pub fn stop(&self) {
+impl Drop for RemoteWriter {
+    fn drop(&mut self) {
+        let _ = block_on(self.write.close());
+    }
+}
+
+// The readable end: a channel running the attach script, whose stdout is the
+// agent's replayed + followed NDJSON. Closing it stops the stream and leaves
+// the agent running.
+pub struct RemoteReader {
+    write: russh::ChannelWriteHalf<client::Msg>,
+}
+
+impl RemoteReader {
+    pub fn close(&self) {
         let _ = block_on(self.write.close());
     }
 }
@@ -320,65 +337,44 @@ impl SshManager {
         })
     }
 
-    // Spawn `claude` on the remote host over an exec channel and stream it as the
-    // same claude:// events the local child emits, keyed by anchor id. `args` is
-    // the exact CLI arg list the local path builds. The binary is resolved via a
-    // login shell on the remote (`"$SHELL" -lc 'claude …'`) so we never assume an
-    // absolute path — a missing remote `claude` surfaces on stderr + exit rather
-    // than hanging. Returns the writable half for claude_send/control/stop.
-    pub fn spawn_claude(
+    // Ask the remote to forward a port back to us, which our handler bridges to
+    // the local IdeServer, so a remote `claude` gets mcp__ide__* tools. Returns
+    // the remote port to export as CLAUDE_CODE_SSE_PORT. Best-effort: None means
+    // spawn without IDE integration rather than fail.
+    pub fn ide_forward(&self, conn: &SshConn) -> Option<u32> {
+        if self.ide_port.load(Ordering::SeqCst) == 0 {
+            return None;
+        }
+        block_on(async {
+            let handle = self.connection(conn).await.ok()?;
+            handle.tcpip_forward("127.0.0.1", 0).await.ok()
+        })
+    }
+
+    // Attach to a detached remote agent: run the attach script on an exec
+    // channel and stream its stdout as claude://message, stderr as
+    // claude://stderr, ending with claude://exit keyed by generation. `quiet`
+    // suppresses that final exit when *we* tore the stream down (a deliberate
+    // detach is not the agent dying). Closing the returned handle detaches
+    // without touching the remote process.
+    pub fn agent_reader(
         &self,
         app: tauri::AppHandle,
         conn: &SshConn,
-        cwd: Option<String>,
-        args: &[String],
+        cmd: &str,
         anchor_id: String,
         my_gen: u64,
-    ) -> Result<RemoteClaude, String> {
+        quiet: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<RemoteReader, String> {
         block_on(async {
             let handle = self.connection(conn).await?;
-
-            // IDE reverse-forward: ask the remote to forward a port back to us,
-            // which our handler bridges to the local IdeServer, so remote claude
-            // gets mcp__ide__* tools. Request remote port 0 and take the assigned
-            // port from the reply. Best-effort: if the forward is unavailable we
-            // DEGRADE — spawn claude without the IDE env rather than failing.
-            let ide_local = self.ide_port.load(Ordering::SeqCst);
-            let remote_ide_port = if ide_local != 0 {
-                handle.tcpip_forward("127.0.0.1", 0).await.ok()
-            } else {
-                None
-            };
-
             let channel = handle
                 .channel_open_session()
                 .await
                 .map_err(|e| e.to_string())?;
-
-            // cd into the workspace, export the IDE env when the forward is live,
-            // then exec claude through a login shell so the remote PATH resolves
-            // it. Single-quote every arg so odd characters can't break the shell.
-            let inner = format!(
-                "claude {}",
-                args.iter().map(|a| shell_quote(a)).collect::<Vec<_>>().join(" ")
-            );
-            let mut cmd = String::new();
-            if let Some(dir) = cwd.as_deref().filter(|s| !s.is_empty()) {
-                cmd.push_str(&format!("cd {} 2>/dev/null; ", shell_quote(dir)));
-            }
-            if let Some(p) = remote_ide_port {
-                cmd.push_str(&format!(
-                    "export ENABLE_IDE_INTEGRATION=true CLAUDE_CODE_SSE_PORT={p}; "
-                ));
-            }
-            cmd.push_str(&format!("exec \"$SHELL\" -lc {}", shell_quote(&inner)));
-
             channel.exec(true, cmd).await.map_err(|e| e.to_string())?;
 
             let (mut read, write) = channel.split();
-            // Reader task: split remote stdout into NDJSON lines → claude://message,
-            // stderr → claude://stderr, then claude://exit keyed by generation
-            // (frontend ignores the exit of an intentionally-replaced session).
             tauri::async_runtime::spawn(async move {
                 let mut out_buf: Vec<u8> = Vec::new();
                 let mut err_buf: Vec<u8> = Vec::new();
@@ -401,13 +397,33 @@ impl SshManager {
                 emit_lines(&app, &anchor_id, &mut out_buf, "claude://message", true);
                 err_buf.push(b'\n');
                 emit_lines(&app, &anchor_id, &mut err_buf, "claude://stderr", false);
-                let _ = app.emit(
-                    "claude://exit",
-                    serde_json::json!({ "anchorId": anchor_id, "gen": my_gen }),
-                );
+                if !quiet.load(Ordering::SeqCst) {
+                    let _ = app.emit(
+                        "claude://exit",
+                        serde_json::json!({ "anchorId": anchor_id, "gen": my_gen }),
+                    );
+                }
             });
 
-            Ok(RemoteClaude { write })
+            Ok(RemoteReader { write })
+        })
+    }
+
+    // The write side of an attached remote agent: an exec channel running
+    // `cat > <agent>/in`. Its stdout/stderr are ignored — everything the agent
+    // says comes back through the reader's tail of out.ndjson.
+    pub fn agent_writer(&self, conn: &SshConn, cmd: &str) -> Result<RemoteWriter, String> {
+        block_on(async {
+            let handle = self.connection(conn).await?;
+            let channel = handle
+                .channel_open_session()
+                .await
+                .map_err(|e| e.to_string())?;
+            channel.exec(true, cmd).await.map_err(|e| e.to_string())?;
+            let (mut read, write) = channel.split();
+            // Drain the channel so the remote never blocks on an unread window.
+            tauri::async_runtime::spawn(async move { while read.wait().await.is_some() {} });
+            Ok(RemoteWriter { write })
         })
     }
 

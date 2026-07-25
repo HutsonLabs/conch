@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agents;
 mod anchors;
 mod claude;
 mod fonts;
@@ -595,10 +596,98 @@ fn subseq_score(hay: &str, needle: &str) -> Option<i64> {
     None
 }
 
-/// Recent Claude Code sessions from ~/.claude/projects/*/*.jsonl.
+// --- Claude Code session history (~/.claude/projects) ----------------------
+//
+// These read the CLI's own on-disk transcripts, which live in the HOME of
+// whichever host ran the session. An SSH anchor's sessions are therefore on
+// the *remote* host, so both commands take a `conn` and grow a remote arm —
+// without it, resuming a remote session showed an indicator and no history.
+//
+// Note this is only needed for sessions term.hut didn't start. Agents it did
+// start replay from their own out.ndjson (see agents.rs), which is richer.
+
+/// Title + cwd for one session, from the head of its transcript.
+fn parse_session_head(id: &str, mtime: u64, head: &str) -> Option<serde_json::Value> {
+    let (mut title, mut cwd) = (None::<String>, None::<String>);
+    for line in head.lines().take(40) {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        if cwd.is_none() {
+            cwd = v.get("cwd").and_then(|c| c.as_str()).map(String::from);
+        }
+        if title.is_none() && v.get("type").and_then(|t| t.as_str()) == Some("user") {
+            if let Some(text) = v.pointer("/message/content").and_then(|c| c.as_str()) {
+                title = Some(text.chars().take(90).collect());
+            }
+        }
+        if title.is_some() && cwd.is_some() {
+            break;
+        }
+    }
+    Some(serde_json::json!({
+        "id": id,
+        "title": title?,
+        "cwd": cwd,
+        "mtime": mtime,
+    }))
+}
+
+/// A session id only ever reaches a remote shell inside a path; keep it to the
+/// shape the CLI actually mints.
+fn check_session_id(id: &str) -> Result<(), String> {
+    let ok = !id.is_empty()
+        && id.len() <= 64
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if ok { Ok(()) } else { Err("bad session id".into()) }
+}
+
+/// Recent Claude Code sessions from ~/.claude/projects/*/*.jsonl, on the
+/// anchor's host.
 #[tauri::command]
-fn sessions_list() -> Result<Vec<serde_json::Value>, String> {
+fn sessions_list(
+    ssh_mgr: State<'_, ssh::SshManager>,
+    conn: Option<SshConn>,
+) -> Result<Vec<serde_json::Value>, String> {
     use std::io::BufRead;
+    if let Some(c) = conn {
+        // The 40 most recent transcripts, each capped to the head we parse, in
+        // one round trip. Records are framed so one file's head can't be
+        // mistaken for the next's.
+        let script = r#"root="$HOME/.claude/projects"
+[ -d "$root" ] || exit 0
+ls -t "$root"/*/*.jsonl 2>/dev/null | head -n 40 | while IFS= read -r f; do
+  [ -f "$f" ] || continue
+  id=$(basename "$f" .jsonl)
+  mt=$(stat -f %m "$f" 2>/dev/null || stat -c %Y "$f" 2>/dev/null || echo 0)
+  printf 'HUT_SESS %s %s\n' "$id" "$mt"
+  head -c 262144 "$f" | head -n 40
+  printf '\nHUT_END\n'
+done
+"#;
+        let (out, _, _) = ssh_mgr.exec(&c, script)?;
+        let mut sessions = vec![];
+        let mut cur: Option<(String, u64, String)> = None;
+        for line in out.lines() {
+            if let Some(rest) = line.strip_prefix("HUT_SESS ") {
+                let mut it = rest.splitn(2, ' ');
+                let id = it.next().unwrap_or("").to_string();
+                let mt = it.next().unwrap_or("0").trim().parse().unwrap_or(0);
+                cur = Some((id, mt, String::new()));
+            } else if line == "HUT_END" {
+                if let Some((id, mt, body)) = cur.take() {
+                    if let Some(v) = parse_session_head(&id, mt, &body) {
+                        sessions.push(v);
+                    }
+                }
+            } else if let Some((_, _, body)) = cur.as_mut() {
+                body.push_str(line);
+                body.push('\n');
+            }
+        }
+        sessions.sort_by_key(|s| std::cmp::Reverse(s["mtime"].as_u64().unwrap_or(0)));
+        sessions.truncate(40);
+        return Ok(sessions);
+    }
+
     let home = std::env::var("HOME").map_err(|e| e.to_string())?;
     let root = std::path::PathBuf::from(home).join(".claude/projects");
     let mut sessions = vec![];
@@ -616,31 +705,17 @@ fn sessions_list() -> Result<Vec<serde_json::Value>, String> {
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
-            // First user prompt = title; cwd from any early record.
-            let (mut title, mut cwd) = (None::<String>, None::<String>);
-            if let Ok(file) = std::fs::File::open(&p) {
-                for line in std::io::BufReader::new(file).lines().take(40).flatten() {
-                    let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
-                    if cwd.is_none() {
-                        cwd = v.get("cwd").and_then(|c| c.as_str()).map(String::from);
-                    }
-                    if title.is_none() && v.get("type").and_then(|t| t.as_str()) == Some("user") {
-                        if let Some(text) = v.pointer("/message/content").and_then(|c| c.as_str()) {
-                            title = Some(text.chars().take(90).collect());
-                        }
-                    }
-                    if title.is_some() && cwd.is_some() {
-                        break;
-                    }
-                }
+            let Ok(file) = std::fs::File::open(&p) else { continue };
+            let head: String = std::io::BufReader::new(file)
+                .lines()
+                .take(40)
+                .map_while(Result::ok)
+                .collect::<Vec<_>>()
+                .join("\n");
+            let id = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            if let Some(v) = parse_session_head(&id, mtime, &head) {
+                sessions.push(v);
             }
-            let Some(title) = title else { continue };
-            sessions.push(serde_json::json!({
-                "id": p.file_stem().map(|s| s.to_string_lossy().into_owned()),
-                "title": title,
-                "cwd": cwd,
-                "mtime": mtime,
-            }));
         }
     }
     sessions.sort_by_key(|s| std::cmp::Reverse(s["mtime"].as_u64().unwrap_or(0)));
@@ -648,37 +723,18 @@ fn sessions_list() -> Result<Vec<serde_json::Value>, String> {
     Ok(sessions)
 }
 
-/// Prior transcript for a session id, so resume can show where we left off.
-/// (`claude --resume` restores context server-side but never re-emits the
-/// history to stdout, so we read it from disk.) Scans
-/// ~/.claude/projects/*/<id>.jsonl and returns the ordered user/assistant turns
-/// as { role, content } (content is the raw message content — string or block
-/// array). Non-conversation records (queue-operation, attachment,
-/// file-history-*, ai-title, system, …) and sidechain/subagent turns are
-/// dropped; the payload is capped to the most recent turns.
-#[tauri::command]
-fn session_transcript(id: String) -> Result<Vec<serde_json::Value>, String> {
-    use std::io::BufRead;
-    let home = std::env::var("HOME").map_err(|e| e.to_string())?;
-    let root = std::path::PathBuf::from(home).join(".claude/projects");
-    // The file is <id>.jsonl under one of the project dirs.
-    let mut path = None;
-    for proj in std::fs::read_dir(&root).map_err(|e| e.to_string())?.flatten() {
-        let cand = proj.path().join(format!("{id}.jsonl"));
-        if cand.is_file() {
-            path = Some(cand);
-            break;
-        }
-    }
-    let Some(path) = path else { return Err("session transcript not found".into()) };
-
-    let file = std::fs::File::open(&path).map_err(|e| e.to_string())?;
+/// Ordered user/assistant turns of a transcript, as { role, content } (content
+/// is the raw message content — string or block array). Non-conversation
+/// records (queue-operation, attachment, file-history-*, ai-title, system, …)
+/// and sidechain/subagent turns are dropped; the payload is capped to the most
+/// recent turns.
+fn parse_transcript(text: &str) -> Vec<serde_json::Value> {
     let mut turns: Vec<serde_json::Value> = Vec::new();
-    for line in std::io::BufReader::new(file).lines().map_while(Result::ok) {
+    for line in text.lines() {
         if line.trim().is_empty() {
             continue;
         }
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
         let t = v.get("type").and_then(|t| t.as_str());
         if t != Some("user") && t != Some("assistant") {
             continue;
@@ -698,7 +754,53 @@ fn session_transcript(id: String) -> Result<Vec<serde_json::Value>, String> {
     if turns.len() > MAX {
         turns.drain(0..turns.len() - MAX);
     }
-    Ok(turns)
+    turns
+}
+
+/// Prior transcript for a session id, so resume can show where we left off.
+/// (`claude --resume` restores context server-side but never re-emits the
+/// history to stdout, so we read it from disk — on the anchor's host.)
+#[tauri::command]
+fn session_transcript(
+    ssh_mgr: State<'_, ssh::SshManager>,
+    id: String,
+    conn: Option<SshConn>,
+) -> Result<Vec<serde_json::Value>, String> {
+    check_session_id(&id)?;
+    if let Some(c) = conn {
+        let script = format!(
+            r#"for p in "$HOME/.claude/projects"/*/{id}.jsonl; do
+  [ -f "$p" ] && exec cat "$p"
+done
+echo "session transcript not found" >&2
+exit 1
+"#
+        );
+        let (out, err, code) = ssh_mgr.exec(&c, &script)?;
+        if code != 0 {
+            return Err(if err.trim().is_empty() {
+                "session transcript not found".into()
+            } else {
+                err.trim().to_string()
+            });
+        }
+        return Ok(parse_transcript(&out));
+    }
+
+    let home = std::env::var("HOME").map_err(|e| e.to_string())?;
+    let root = std::path::PathBuf::from(home).join(".claude/projects");
+    // The file is <id>.jsonl under one of the project dirs.
+    let mut path = None;
+    for proj in std::fs::read_dir(&root).map_err(|e| e.to_string())?.flatten() {
+        let cand = proj.path().join(format!("{id}.jsonl"));
+        if cand.is_file() {
+            path = Some(cand);
+            break;
+        }
+    }
+    let Some(path) = path else { return Err("session transcript not found".into()) };
+    let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    Ok(parse_transcript(&text))
 }
 
 /// Other running `claude` processes (background/external sessions).
@@ -841,7 +943,7 @@ fn main() {
             app.manage(AppState::default());
             app.manage(ssh::SshManager::default());
             app.manage(TreeWatch::default());
-            app.manage(claude::ClaudeState::default());
+            app.manage(agents::AgentState::default());
             app.manage(worktrees::WatchState::default());
             app.manage(ide::IdePending::default());
             app.manage(lsp::LspState::default());
@@ -904,10 +1006,15 @@ fn main() {
             worktrees::watch_worktrees,
             worktrees::unwatch_worktrees,
             claude::claude_version,
-            claude::claude_start,
-            claude::claude_send,
-            claude::claude_control,
-            claude::claude_stop,
+            agents::agent_spawn,
+            agents::agent_attach,
+            agents::agent_detach,
+            agents::agent_stop,
+            agents::agent_forget,
+            agents::agent_meta_patch,
+            agents::agents_list,
+            agents::agent_send,
+            agents::agent_control,
             ssh::ssh_probe,
             ssh::ssh_realpath,
             ssh::ssh_agent_add,
@@ -930,6 +1037,12 @@ fn main() {
                 // Language servers are our children — don't leave orphans.
                 if let Some(state) = app.try_state::<lsp::LspState>() {
                     lsp::shutdown(&state);
+                }
+                // Agents are deliberately NOT ours to kill: let go of the
+                // streams and leave every session running for the next launch
+                // (or another device). See docs/detached-agents.md.
+                if let Some(state) = app.try_state::<agents::AgentState>() {
+                    agents::detach_all(&state);
                 }
             }
         });

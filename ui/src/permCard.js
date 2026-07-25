@@ -72,7 +72,7 @@ async function respondPermission(conv, requestId, req, decision, updatedInput) {
   }
   payload.toolUseID = req.tool_use_id;
   try {
-    await invoke("claude_control", {
+    await invoke("agent_control", {
       anchorId: conv.key,
       msg: {
         type: "control_response",

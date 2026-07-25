@@ -24,6 +24,11 @@ claude -p --input-format stream-json --output-format stream-json \
   activity, and per-turn cost/duration from `result` messages.
 - **Auth is inherited**: the spawned CLI reads its own keychain /
   `~/.claude` credentials, so term.hut has zero Anthropic auth code.
+- **Sessions outlive the app.** The CLI isn't a child process — it runs
+  `nohup`'d behind a FIFO in `~/.term-hut/agents/<id>/` on whichever host it
+  belongs to, appending its stream to `out.ndjson`. Closing term.hut *detaches*;
+  reopening (or another device over ssh) *re-attaches*, replaying the stream and
+  then following it. See [docs/detached-agents.md](docs/detached-agents.md).
 - Permission mode is selectable per session (accept edits / default / plan /
   bypass). Interactive per-tool approval uses the CLI's control protocol,
   which is officially undocumented — deliberately not hand-rolled here;

@@ -1,0 +1,628 @@
+// Detached Claude agents. See docs/detached-agents.md for the full design.
+//
+// A `claude` process no longer lives or dies with the app. It runs `nohup`'d
+// behind a FIFO in $HOME/.term-hut/agents/<agent_id>/, writing its NDJSON
+// stdout to an append-only out.ndjson. The app *attaches* to that directory
+// (replay the file, then follow it) and *detaches* by simply letting go.
+//
+// The same shell snippets drive local and remote agents — the only difference
+// is whether they run through `sh -c` here or `"$SHELL" -lc` over an ssh exec
+// channel — so the frontend sees the identical claude:// event stream either
+// way and stays transport-agnostic.
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use tauri::{Emitter, State};
+
+use crate::claude::find_claude;
+use crate::ssh::{self, RemoteReader, RemoteWriter, SshConn};
+
+/// Cap on how much of out.ndjson an attach replays (the tail is what matters).
+const REPLAY_CAP: u64 = 8 * 1024 * 1024;
+/// Dead agents untouched for this long are pruned by `agents_list`.
+const PRUNE_AFTER_SECS: u64 = 14 * 24 * 60 * 60;
+
+// --- Session bookkeeping ---------------------------------------------------
+
+// The writable end of an attached agent: the FIFO itself locally, or an ssh
+// channel running `cat > <fifo>` remotely.
+enum Writer {
+    Local(std::fs::File),
+    Remote(RemoteWriter),
+}
+
+impl Writer {
+    fn write_line(&mut self, line: &str) -> Result<(), String> {
+        match self {
+            Writer::Local(f) => f
+                .write_all(line.as_bytes())
+                .and_then(|_| f.flush())
+                .map_err(|e| e.to_string()),
+            Writer::Remote(r) => r.write_line(line),
+        }
+    }
+}
+
+// The reading end: a local `sh` child running the attach script, or the ssh
+// channel running the same script. Dropping/closing either stops the stream
+// without touching the agent process.
+enum Reader {
+    Local(Child),
+    Remote(RemoteReader),
+}
+
+impl Reader {
+    fn close(&mut self) {
+        match self {
+            Reader::Local(c) => {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+            Reader::Remote(r) => r.close(),
+        }
+    }
+}
+
+// One attached agent, keyed by anchor id.
+struct Attached {
+    writer: Writer,
+    reader: Reader,
+    // Set before we tear the reader down on purpose, so a deliberate detach
+    // doesn't surface to the UI as the agent having exited.
+    quiet: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+pub struct AgentState {
+    // anchor id -> attached agent
+    attached: Mutex<HashMap<String, Attached>>,
+    // Bumped per attach so the frontend can ignore the exit of a stream it
+    // already replaced (resume / restart / re-attach).
+    gen: AtomicU64,
+}
+
+// --- Shell snippets --------------------------------------------------------
+
+// Single-quote for a POSIX shell (close, escape, reopen).
+fn q(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+// Agent ids reach a shell in a path; keep them to a shape that cannot mean
+// anything but a directory name.
+fn check_id(id: &str) -> Result<(), String> {
+    let ok = id.starts_with("ag_")
+        && id.len() <= 64
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("bad agent id: {id}"))
+    }
+}
+
+fn dir_expr(id: &str) -> String {
+    format!("\"$HOME/.term-hut/agents/{id}\"")
+}
+
+fn path_expr(id: &str, sub: &str) -> String {
+    format!("\"$HOME/.term-hut/agents/{id}/{sub}\"")
+}
+
+// Create the agent dir + FIFO, write the launcher, and nohup it. Echoes
+// "HUT_PID <pid>" on success. `claude_bin` is an absolute path when we already
+// resolved one (local); empty means "resolve it from PATH on the host".
+fn spawn_script(
+    id: &str,
+    cwd: &str,
+    claude_bin: &str,
+    args: &[String],
+    meta: &str,
+    env: &[(String, String)],
+) -> String {
+    let argv = args.iter().map(|a| q(a)).collect::<Vec<_>>().join(" ");
+    let exports = env
+        .iter()
+        .map(|(k, v)| format!("export {k}={}\n", q(v)))
+        .collect::<String>();
+    format!(
+        r#"set -e
+AGDIR={dir}
+HUT_CWD={cwd}
+HUT_CLAUDE={bin}
+mkdir -p "$AGDIR"
+[ -p "$AGDIR/in" ] || mkfifo "$AGDIR/in"
+: >> "$AGDIR/out.ndjson"
+: >> "$AGDIR/err.log"
+printf '%s\n' {meta} >> "$AGDIR/meta.jsonl"
+if [ -z "$HUT_CLAUDE" ]; then HUT_CLAUDE=$(command -v claude || true); fi
+if [ -z "$HUT_CLAUDE" ]; then echo "claude CLI not found on PATH" >&2; exit 1; fi
+cat > "$AGDIR/run.sh" <<'HUT_RUN_EOF'
+cd "$HUT_CWD" 2>/dev/null || true
+exec 0<>"$AGDIR/in"
+exec "$HUT_CLAUDE" "$@" >>"$AGDIR/out.ndjson" 2>>"$AGDIR/err.log"
+HUT_RUN_EOF
+export AGDIR HUT_CWD HUT_CLAUDE
+{exports}nohup sh "$AGDIR/run.sh" {argv} >/dev/null 2>&1 &
+printf '%s\n' "$!" > "$AGDIR/pid"
+printf 'HUT_PID %s\n' "$!"
+"#,
+        dir = dir_expr(id),
+        cwd = q(cwd),
+        bin = q(claude_bin),
+        meta = q(meta),
+    )
+}
+
+// Replay out.ndjson (minus per-token stream_event deltas) then follow it, with
+// stderr on fd 2. Ends when the agent process is gone, which is what turns
+// into claude://exit.
+fn attach_script(id: &str) -> String {
+    format!(
+        r#"AGDIR={dir}
+[ -d "$AGDIR" ] || {{ echo "term.hut: agent not found" >&2; exit 1; }}
+sz=$(wc -c < "$AGDIR/out.ndjson" 2>/dev/null | tr -d ' ')
+[ -n "$sz" ] || sz=0
+start=1
+if [ "$sz" -gt {cap} ]; then start=$((sz - {cap})); fi
+if [ "$sz" -gt 0 ]; then
+  tail -c +$start "$AGDIR/out.ndjson" 2>/dev/null | head -c $((sz - start + 1)) \
+    | grep -v '"type":"stream_event"' || true
+fi
+printf '{{"type":"hut_replay_end"}}\n'
+tail -c +$((sz + 1)) -f "$AGDIR/out.ndjson" 2>/dev/null &
+T1=$!
+tail -n 20 -f "$AGDIR/err.log" >&2 &
+T2=$!
+PID=$(cat "$AGDIR/pid" 2>/dev/null | tr -d ' \n')
+[ -n "$PID" ] || PID=0
+while kill -0 "$PID" 2>/dev/null; do sleep 2; done
+sleep 1
+kill "$T1" "$T2" 2>/dev/null || true
+"#,
+        dir = dir_expr(id),
+        cap = REPLAY_CAP,
+    )
+}
+
+fn writer_script(id: &str) -> String {
+    format!("cat > {}", path_expr(id, "in"))
+}
+
+// One NDJSON line per agent: liveness, size, last activity, and every
+// meta.jsonl patch as an array for the caller to merge. Also prunes long-dead
+// agent dirs — the rm only ever sees a path the glob produced.
+fn list_script() -> String {
+    format!(
+        r#"root="$HOME/.term-hut/agents"
+[ -d "$root" ] || exit 0
+now=$(date +%s)
+for d in "$root"/*/; do
+  [ -f "$d/meta.jsonl" ] || continue
+  id=$(basename "$d")
+  pid=$(cat "$d/pid" 2>/dev/null | tr -d ' \n'); [ -n "$pid" ] || pid=0
+  live=false
+  kill -0 "$pid" 2>/dev/null && live=true
+  sz=$(wc -c < "$d/out.ndjson" 2>/dev/null | tr -d ' '); [ -n "$sz" ] || sz=0
+  mt=$(stat -f %m "$d/out.ndjson" 2>/dev/null || stat -c %Y "$d/out.ndjson" 2>/dev/null || echo 0)
+  [ -n "$mt" ] || mt=0
+  if [ "$live" = false ] && [ $((now - mt)) -gt {prune} ]; then rm -rf "$d"; continue; fi
+  printf '{{"id":"%s","live":%s,"pid":%s,"bytes":%s,"mtime":%s,"meta":[' "$id" "$live" "$pid" "$sz" "$mt"
+  awk 'NF{{printf "%s%s", sep, $0; sep=","}}' "$d/meta.jsonl"
+  printf ']}}\n'
+done
+"#,
+        prune = PRUNE_AFTER_SECS,
+    )
+}
+
+fn stop_script(id: &str) -> String {
+    format!(
+        r#"AGDIR={dir}
+pid=$(cat "$AGDIR/pid" 2>/dev/null | tr -d ' \n')
+[ -n "$pid" ] && kill "$pid" 2>/dev/null
+exit 0
+"#,
+        dir = dir_expr(id)
+    )
+}
+
+fn forget_script(id: &str) -> String {
+    format!(
+        r#"AGDIR={dir}
+pid=$(cat "$AGDIR/pid" 2>/dev/null | tr -d ' \n')
+[ -n "$pid" ] && kill "$pid" 2>/dev/null
+case "$AGDIR" in
+  */.term-hut/agents/*) rm -rf "$AGDIR" ;;
+esac
+exit 0
+"#,
+        dir = dir_expr(id)
+    )
+}
+
+fn patch_script(id: &str, json: &str) -> String {
+    format!(
+        "mkdir -p {dir} && printf '%s\\n' {json} >> {meta}",
+        dir = dir_expr(id),
+        json = q(json),
+        meta = path_expr(id, "meta.jsonl")
+    )
+}
+
+// --- Running a snippet on either host --------------------------------------
+
+// Run a short-lived snippet and return (stdout, stderr). Local goes through
+// `sh -c`; remote through a login shell so the host's PATH is loaded.
+fn run_script(
+    ssh_mgr: &ssh::SshManager,
+    conn: Option<&SshConn>,
+    script: &str,
+) -> Result<(String, String), String> {
+    match conn {
+        Some(c) => {
+            let (out, err, _) = ssh_mgr.exec(c, &format!("\"$SHELL\" -lc {}", q(script)))?;
+            Ok((out, err))
+        }
+        None => {
+            let out = Command::new("/bin/sh")
+                .arg("-c")
+                .arg(script)
+                .output()
+                .map_err(|e| e.to_string())?;
+            Ok((
+                String::from_utf8_lossy(&out.stdout).into_owned(),
+                String::from_utf8_lossy(&out.stderr).into_owned(),
+            ))
+        }
+    }
+}
+
+// --- Commands --------------------------------------------------------------
+
+/// Spawn a detached agent. Returns its pid. The caller mints `agent_id` (it
+/// needs a handle before the CLI reports a session_id) and attaches separately.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn agent_spawn(
+    ssh_mgr: State<'_, ssh::SshManager>,
+    agent_id: String,
+    cwd: Option<String>,
+    permission_mode: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
+    resume: Option<String>,
+    fork: Option<bool>,
+    label: Option<String>,
+    conn: Option<SshConn>,
+) -> Result<u32, String> {
+    check_id(&agent_id)?;
+
+    // The exact CLI arg contract, identical on both transports.
+    let mut args: Vec<String> = vec![
+        "-p".into(),
+        "--input-format".into(),
+        "stream-json".into(),
+        "--output-format".into(),
+        "stream-json".into(),
+        "--include-partial-messages".into(),
+        "--verbose".into(),
+        "--permission-mode".into(),
+        permission_mode.as_deref().unwrap_or("default").into(),
+    ];
+    // Empty string = "whatever the CLI would pick on its own", so the picker's
+    // default option stays a true passthrough rather than pinning a model.
+    if let Some(m) = model.as_deref().filter(|s| !s.is_empty()) {
+        args.push("--model".into());
+        args.push(m.into());
+    }
+    if let Some(e) = effort.as_deref().filter(|s| !s.is_empty()) {
+        args.push("--effort".into());
+        args.push(e.into());
+    }
+    // `stdio` routes tool-permission checks over the stdin/stdout control
+    // channel as can_use_tool control_requests, which the chat panel answers
+    // inline. Without this flag the CLI resolves permissions locally.
+    args.push("--permission-prompt-tool".into());
+    args.push("stdio".into());
+    if let Some(id) = resume.as_deref().filter(|s| !s.is_empty()) {
+        args.push("--resume".into());
+        args.push(id.into());
+        if fork == Some(true) {
+            args.push("--fork-session".into());
+        }
+    }
+
+    let cwd = cwd.unwrap_or_default();
+    let meta = serde_json::json!({
+        "agent_id": agent_id,
+        "cwd": cwd,
+        "label": label.unwrap_or_default(),
+        "permission_mode": permission_mode.unwrap_or_else(|| "default".into()),
+        "model": model.unwrap_or_default(),
+        "started_at": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+    })
+    .to_string();
+
+    // IDE integration: the env is exported at spawn so the agent gets
+    // mcp__ide__* tools for the life of this attachment. Both the local port
+    // and the remote reverse-forward die with the app, so a re-attached agent
+    // loses them (documented in docs/detached-agents.md).
+    let mut env: Vec<(String, String)> = Vec::new();
+    let claude_bin = match &conn {
+        Some(c) => {
+            if let Some(p) = ssh_mgr.ide_forward(c) {
+                env.push(("ENABLE_IDE_INTEGRATION".into(), "true".into()));
+                env.push(("CLAUDE_CODE_SSE_PORT".into(), p.to_string()));
+            }
+            String::new() // resolved from the remote PATH
+        }
+        None => find_claude()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+    };
+
+    let script = spawn_script(&agent_id, &cwd, &claude_bin, &args, &meta, &env);
+    let (out, err) = run_script(&ssh_mgr, conn.as_ref(), &script)?;
+    let pid = out
+        .lines()
+        .find_map(|l| l.strip_prefix("HUT_PID "))
+        .and_then(|p| p.trim().parse::<u32>().ok());
+    match pid {
+        Some(p) if p > 0 => Ok(p),
+        _ => Err(if err.trim().is_empty() {
+            "agent failed to start".into()
+        } else {
+            err.trim().to_string()
+        }),
+    }
+}
+
+/// Attach to an agent: replay its stream, then follow it live. Returns the
+/// attach generation, which tags every event so the frontend can drop the tail
+/// of a stream it has already replaced.
+#[tauri::command]
+pub fn agent_attach(
+    app: tauri::AppHandle,
+    state: State<'_, AgentState>,
+    ssh_mgr: State<'_, ssh::SshManager>,
+    anchor_id: String,
+    agent_id: String,
+    conn: Option<SshConn>,
+) -> Result<u64, String> {
+    check_id(&agent_id)?;
+    let mut guard = state.attached.lock().unwrap();
+    if let Some(mut old) = guard.remove(&anchor_id) {
+        old.quiet.store(true, Ordering::SeqCst);
+        old.reader.close();
+    }
+    let my_gen = state.gen.fetch_add(1, Ordering::SeqCst) + 1;
+    let quiet = Arc::new(AtomicBool::new(false));
+    let script = attach_script(&agent_id);
+
+    let (reader, writer) = match &conn {
+        Some(c) => {
+            let reader = ssh_mgr.agent_reader(
+                app.clone(),
+                c,
+                &format!("\"$SHELL\" -lc {}", q(&script)),
+                anchor_id.clone(),
+                my_gen,
+                quiet.clone(),
+            )?;
+            let writer = ssh_mgr.agent_writer(c, &writer_script(&agent_id))?;
+            (Reader::Remote(reader), Writer::Remote(writer))
+        }
+        None => {
+            // Open the FIFO before starting the reader, so a missing agent dir
+            // fails cleanly instead of leaving an orphaned reader behind.
+            // Opening a FIFO read-write never blocks, which also sidesteps the
+            // "no reader yet" race a write-only open would hit.
+            let fifo = std::env::var("HOME")
+                .map(|h| format!("{h}/.term-hut/agents/{agent_id}/in"))
+                .map_err(|e| e.to_string())?;
+            let f = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&fifo)
+                .map_err(|e| format!("cannot open agent input: {e}"))?;
+
+            let mut child = Command::new("/bin/sh")
+                .arg("-c")
+                .arg(&script)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|e| format!("failed to attach: {e}"))?;
+            let stdout = child.stdout.take().ok_or("no stdout")?;
+            let stderr = child.stderr.take().ok_or("no stderr")?;
+
+            let app_out = app.clone();
+            let id_out = anchor_id.clone();
+            let quiet_out = quiet.clone();
+            std::thread::spawn(move || {
+                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                    if line.trim().is_empty() {
+                        continue;
+                    }
+                    let _ = app_out.emit(
+                        "claude://message",
+                        serde_json::json!({ "anchorId": id_out, "data": line }),
+                    );
+                }
+                if !quiet_out.load(Ordering::SeqCst) {
+                    let _ = app_out.emit(
+                        "claude://exit",
+                        serde_json::json!({ "anchorId": id_out, "gen": my_gen }),
+                    );
+                }
+            });
+
+            let app_err = app.clone();
+            let id_err = anchor_id.clone();
+            std::thread::spawn(move || {
+                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                    let _ = app_err.emit(
+                        "claude://stderr",
+                        serde_json::json!({ "anchorId": id_err, "data": line }),
+                    );
+                }
+            });
+
+            (Reader::Local(child), Writer::Local(f))
+        }
+    };
+
+    guard.insert(anchor_id, Attached { writer, reader, quiet });
+    Ok(my_gen)
+}
+
+/// Stop streaming an agent but leave it running. This is what quitting the app
+/// (and switching a conversation off a live agent) does.
+#[tauri::command]
+pub fn agent_detach(state: State<'_, AgentState>, anchor_id: String) -> Result<(), String> {
+    let mut guard = state.attached.lock().unwrap();
+    if let Some(mut a) = guard.remove(&anchor_id) {
+        a.quiet.store(true, Ordering::SeqCst);
+        a.reader.close();
+    }
+    Ok(())
+}
+
+/// Detach every attached agent without killing any of them (app shutdown).
+pub fn detach_all(state: &AgentState) {
+    let mut guard = state.attached.lock().unwrap();
+    for (_, mut a) in guard.drain() {
+        a.quiet.store(true, Ordering::SeqCst);
+        a.reader.close();
+    }
+}
+
+/// Kill an agent's process, then detach. Only ever user-initiated.
+#[tauri::command]
+pub fn agent_stop(
+    state: State<'_, AgentState>,
+    ssh_mgr: State<'_, ssh::SshManager>,
+    anchor_id: String,
+    agent_id: String,
+    conn: Option<SshConn>,
+) -> Result<(), String> {
+    check_id(&agent_id)?;
+    {
+        let mut guard = state.attached.lock().unwrap();
+        if let Some(mut a) = guard.remove(&anchor_id) {
+            a.quiet.store(true, Ordering::SeqCst);
+            a.reader.close();
+        }
+    }
+    run_script(&ssh_mgr, conn.as_ref(), &stop_script(&agent_id))?;
+    Ok(())
+}
+
+/// Kill an agent (if alive) and delete its directory.
+#[tauri::command]
+pub fn agent_forget(
+    ssh_mgr: State<'_, ssh::SshManager>,
+    agent_id: String,
+    conn: Option<SshConn>,
+) -> Result<(), String> {
+    check_id(&agent_id)?;
+    run_script(&ssh_mgr, conn.as_ref(), &forget_script(&agent_id))?;
+    Ok(())
+}
+
+/// Append a patch to an agent's meta.jsonl (session id, title, …). Cheap
+/// append rather than read-modify-write, so it costs one round trip remotely.
+#[tauri::command]
+pub fn agent_meta_patch(
+    ssh_mgr: State<'_, ssh::SshManager>,
+    agent_id: String,
+    patch: serde_json::Value,
+    conn: Option<SshConn>,
+) -> Result<(), String> {
+    check_id(&agent_id)?;
+    run_script(
+        &ssh_mgr,
+        conn.as_ref(),
+        &patch_script(&agent_id, &patch.to_string()),
+    )?;
+    Ok(())
+}
+
+/// Every agent on a host, live or dead — the source of truth for the agents
+/// view, so any device that can reach the host sees the same list. Each entry's
+/// meta.jsonl patches are merged last-wins into a single `meta` object.
+#[tauri::command]
+pub fn agents_list(
+    ssh_mgr: State<'_, ssh::SshManager>,
+    conn: Option<SshConn>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let (out, _) = run_script(&ssh_mgr, conn.as_ref(), &list_script())?;
+    let mut agents = Vec::new();
+    for line in out.lines() {
+        let Ok(mut v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        let merged = v
+            .get("meta")
+            .and_then(|m| m.as_array())
+            .map(|patches| {
+                let mut acc = serde_json::Map::new();
+                for p in patches {
+                    if let Some(obj) = p.as_object() {
+                        for (k, val) in obj {
+                            acc.insert(k.clone(), val.clone());
+                        }
+                    }
+                }
+                serde_json::Value::Object(acc)
+            })
+            .unwrap_or_else(|| serde_json::json!({}));
+        v["meta"] = merged;
+        agents.push(v);
+    }
+    agents.sort_by_key(|a| std::cmp::Reverse(a["mtime"].as_u64().unwrap_or(0)));
+    Ok(agents)
+}
+
+/// Send one user turn to an attached agent. `content`, when present, is a
+/// pre-built content-block array (e.g. pasted images + text) and takes
+/// precedence over the plain `text` form.
+#[tauri::command]
+pub fn agent_send(
+    state: State<'_, AgentState>,
+    anchor_id: String,
+    text: String,
+    content: Option<serde_json::Value>,
+) -> Result<(), String> {
+    let mut guard = state.attached.lock().unwrap();
+    let a = guard.get_mut(&anchor_id).ok_or("no agent attached")?;
+    let content = content.unwrap_or(serde_json::Value::String(text));
+    let msg = serde_json::json!({
+        "type": "user",
+        "message": { "role": "user", "content": content },
+        "parent_tool_use_id": null
+    });
+    a.writer.write_line(&format!("{msg}\n"))
+}
+
+/// Write a raw control message (interrupt, permission response,
+/// set_permission_mode, initialize, …) to an attached agent as one NDJSON
+/// line. The frontend owns the wire shape; this just delivers it.
+#[tauri::command]
+pub fn agent_control(
+    state: State<'_, AgentState>,
+    anchor_id: String,
+    msg: serde_json::Value,
+) -> Result<(), String> {
+    let mut guard = state.attached.lock().unwrap();
+    let a = guard.get_mut(&anchor_id).ok_or("no agent attached")?;
+    a.writer.write_line(&format!("{msg}\n"))
+}

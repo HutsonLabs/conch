@@ -14,8 +14,13 @@ import { invoke, listen } from "./tauri.js";
 import { el, mkBtn } from "./dom.js";
 import { openSshModal } from "./sshModal.js";
 
-// Anchor { id, path, lastSessionId, permMode, parentId?, runningAtQuit,
+// Anchor { id, path, lastSessionId, agentId, permMode, parentId?,
 //          connection? { host, user?, port? } }  // connection absent ⇒ local
+//
+// `agentId` is the detached agent this workspace is bound to. It survives app
+// restarts on purpose: the process it names is still running on its host, and
+// the next launch re-attaches to it rather than starting over. See
+// docs/detached-agents.md.
 let state = { anchors: [], activeAnchorId: null };
 const changeListeners = [];
 // Transient per-anchor alert badge (idle | working | needs-input | done |
@@ -39,11 +44,17 @@ function makeAnchor(path, { permMode = "default", parentId = null, connection = 
     id: genId(),
     path,
     lastSessionId: null,
+    agentId: null,
     permMode,
     parentId,
-    runningAtQuit: false,
     connection,
   };
+}
+
+/// Every anchor, in render order. Read-only view for the chat panel's
+/// launch-time sweep over background agents.
+export function allAnchors() {
+  return state.anchors.slice();
 }
 
 export function activeAnchor() {
@@ -467,6 +478,10 @@ export async function initAnchors() {
   }
   render();
   emitChange();
+  // The chat panel re-attaches to any agent still running on a *background*
+  // anchor's host, so their badges and notifications resume without the user
+  // visiting each workspace first.
+  window.dispatchEvent(new CustomEvent("anchors-loaded"));
 
   // Follow Claude's worktrees + fetch git readouts for every anchor.
   listen("worktree://changed", (e) => reconcileWorktrees(e.payload.anchorId, e.payload.worktrees));

@@ -17,6 +17,9 @@ import { setSessionUsage } from "./usage.js";
 import {
   activePath,
   activeConn,
+  activeAnchor,
+  allAnchors,
+  connLabel,
   onAnchorChange,
   updateAnchor,
   anchorName,
@@ -41,6 +44,9 @@ import { handleControlRequest } from "./permCard.js";
 import {
   addImageFile, handlePaste, buildContent, getPendingImages, clearPendingImages,
 } from "./attachments.js";
+import {
+  mintAgentId, listAgents, patchAgentMeta, stopAgent, forgetAgent, renderAgents,
+} from "./agents.js";
 
 const input = document.getElementById("chat-input");
 const sendBtn = document.getElementById("chat-send");
@@ -178,7 +184,7 @@ async function interrupt(conv) {
   if (!conv.started) return;
   setStatus(conv, "interrupting…");
   try {
-    await invoke("claude_control", {
+    await invoke("agent_control", {
       anchorId: conv.key,
       msg: {
         type: "control_request",
@@ -200,10 +206,23 @@ function handleMessage(key, raw) {
   } catch {
     return;
   }
+  // Anything arriving after a replayed permission prompt means the stream moved
+  // on, so that prompt was already answered — drop it.
+  if (conv.replaying && m.type !== "control_request" && m.type !== "hut_replay_end") {
+    conv.replayReq = null;
+  }
   switch (m.type) {
+    // Sentinel the attach script writes between the replayed history and the
+    // live tail (see docs/detached-agents.md).
+    case "hut_replay_end":
+      endReplay(conv);
+      return;
     case "system":
       if (m.subtype === "init") {
         conv.sessionId = m.session_id;
+        // Record it on the agent too, so the agents view and a later resume
+        // can name the session without re-reading the transcript.
+        if (conv.agentId) patchAgentMeta(conv.agentId, { session_id: m.session_id }, conv.conn);
         conv.projectCwd = m.cwd ?? conv.projectCwd;
         conv.model = m.model ?? conv.model;
         // The CLI reports every slash command it supports here; the composer's
@@ -228,6 +247,13 @@ function handleMessage(key, raw) {
       }
       break;
     case "control_request":
+      // Replayed prompts are indistinguishable from pending ones (our answers
+      // go to the FIFO, never to out.ndjson). Hold the latest; the sentinel
+      // decides whether it was the one the agent is still blocked on.
+      if (conv.replaying) {
+        if (m.request?.subtype === "can_use_tool") conv.replayReq = m;
+        break;
+      }
       handleControlRequest(conv, m);
       // A tool-permission prompt the user isn't watching: queue it (the card is
       // already in that conversation's log), badge, and notify. Never auto-answer.
@@ -249,6 +275,9 @@ function handleMessage(key, raw) {
           attachToolResult(conv, block.tool_use_id, block.content, block.is_error === true);
         }
       }
+      // A replayed user turn with no `result` after it means the agent was
+      // still working when we attached; endReplay restores that busy state.
+      if (conv.replaying && m.parent_tool_use_id == null) conv.replayBusy = true;
       // Slash-command output comes back as a user message wrapping the text in
       // <local-command-stdout>/<local-command-stderr>. Render it as a card.
       // (Command echoes and plain text echoes are skipped — the composer
@@ -265,12 +294,16 @@ function handleMessage(key, raw) {
       // otherwise keep the streaming holdback forever.
       finalizeLive(conv);
       setBusy(conv, false);
+      conv.replayBusy = false;
       const cost = m.total_cost_usd != null ? ` · $${m.total_cost_usd.toFixed(4)}` : "";
       const secs = (m.duration_ms / 1000).toFixed(1);
       if (m.is_error) {
         append(conv, div("err-line", m.result || m.subtype || "error"));
       }
       append(conv, div("result-line", `${m.subtype} · ${secs}s · ${m.num_turns} turns${cost}`));
+      // A replayed turn already happened — re-notifying for it on every attach
+      // would be noise.
+      if (conv.replaying) break;
       // Turn finished while the user wasn't watching → alert badge + notification
       // (covers background anchors *and* the active one when the window is
       // unfocused). Watching it live just clears the badge.
@@ -292,9 +325,11 @@ function handleMessage(key, raw) {
 // The stream-json control handshake. The CLI routes tool-permission prompts
 // (can_use_tool) over the control channel only once the client has initialized,
 // so we send this immediately after every spawn, before the first user turn.
+// Re-attaching skips it: the agent's CLI was initialized when it was spawned
+// and has been running ever since.
 async function sendInitialize(conv) {
   try {
-    await invoke("claude_control", {
+    await invoke("agent_control", {
       anchorId: conv.key,
       msg: {
         type: "control_request",
@@ -307,24 +342,94 @@ async function sendInitialize(conv) {
   }
 }
 
-// Spawn the CLI for a conversation and do the shared post-start bookkeeping:
-// remember the knobs on the conv, persist them on its anchor, and run the
-// control handshake. conv.modelVal / conv.effortVal must be set beforehand.
-async function startSession(conv, { cwd = null, permissionMode = permMode.value, resume = null, fork = false } = {}) {
-  conv.gen = await invoke("claude_start", {
+// --- Agent lifecycle -------------------------------------------------------
+// A conversation is an *attachment* to a detached agent, not an owner of a
+// child process. Spawning creates one; attaching replays its stream and then
+// follows it; detaching just lets go. See docs/detached-agents.md.
+
+// Begin replay bookkeeping for an attach. Held until the hut_replay_end
+// sentinel arrives (or the stream ends without one).
+function beginReplay(conv) {
+  conv.replaying = true;
+  conv.replayReq = null;
+  conv.replayBusy = false;
+  setStatus(conv, "attaching…");
+}
+
+function endReplay(conv) {
+  if (!conv.replaying) return;
+  conv.replaying = false;
+  // The one prompt still unanswered when we attached, if any, becomes a live
+  // permission card — that's how you unblock an agent that stalled while the
+  // app was closed.
+  const held = conv.replayReq;
+  conv.replayReq = null;
+  if (held) {
+    handleControlRequest(conv, held);
+    badge(conv, "needs-input");
+  }
+  setBusy(conv, !!conv.replayBusy);
+  if (!conv.replayBusy && !held) setStatus(conv, "attached", "ok");
+  if (conv === getCurrent()) log.scrollTop = log.scrollHeight;
+}
+
+/// Attach to an existing agent, replaying everything it has said so far. The
+/// log is rebuilt from the agent's own stream, so this is also how "resume
+/// where I left off" actually shows you where you left off.
+async function attachAgent(conv, agentId, { expectDead = false } = {}) {
+  conv.logEl.textContent = "";
+  conv.liveMsg = null;
+  conv.liveBlocks = {};
+  conv.permCards.clear();
+  conv.toolRuns.clear();
+  conv.queue = [];
+  conv.contextPct = null;
+  if (conv === getCurrent()) setSessionUsage(null);
+  beginReplay(conv);
+  conv.gen = await invoke("agent_attach", {
     anchorId: conv.key,
-    cwd: cwd ?? conv.projectCwd ?? null,
+    agentId,
+    conn: conv.conn ?? null,
+  });
+  conv.agentId = agentId;
+  conv.started = true;
+  // Replaying a stopped agent ends with the stream closing, which is normal
+  // here — don't let that fire the "session exited" alarm.
+  conv.expectExit = expectDead;
+  if (conv.anchorId) updateAnchor(conv.anchorId, { agentId });
+}
+
+// Spawn a fresh agent for a conversation and attach to it, then do the shared
+// bookkeeping: remember the knobs on the conv, persist them on its anchor, and
+// run the control handshake. conv.modelVal / conv.effortVal must be set first.
+async function startSession(conv, { cwd = null, permissionMode = permMode.value, resume = null, fork = false } = {}) {
+  const agentId = mintAgentId();
+  const dir = cwd ?? conv.projectCwd ?? null;
+  await invoke("agent_spawn", {
+    agentId,
+    cwd: dir,
     permissionMode,
     model: conv.modelVal || null,
     effort: conv.effortVal || null,
     resume,
     fork,
-    conn: activeConn(),
+    label: dir ? dir.replace(/\/+$/, "").split("/").pop() : null,
+    conn: conv.conn ?? null,
   });
+  conv.gen = await invoke("agent_attach", {
+    anchorId: conv.key,
+    agentId,
+    conn: conv.conn ?? null,
+  });
+  conv.agentId = agentId;
   conv.started = true;
   conv.permModeVal = permissionMode;
+  // A fresh agent has nothing to replay, but it still emits the sentinel — so
+  // don't hold prompts back waiting for it.
+  conv.replaying = false;
   if (conv.anchorId) {
     updateAnchor(conv.anchorId, {
+      agentId,
       permMode: permissionMode,
       model: conv.modelVal,
       effort: conv.effortVal,
@@ -341,26 +446,31 @@ async function ensureSession(conv) {
   setStatus(conv, "starting…");
 }
 
+/// Resume a prior CLI session id in a brand-new agent. The CLI restores the
+/// context server-side but never re-emits it, so the transcript is read from
+/// the anchor's host first — including over SSH, where it lives in the *remote*
+/// ~/.claude/projects. A transcript we can't read is reported, not swallowed.
 async function resumeSession(conv, id, cwd, fork = false) {
-  await invoke("claude_stop", { anchorId: conv.key }).catch(() => {});
+  await invoke("agent_detach", { anchorId: conv.key }).catch(() => {});
   conv.logEl.textContent = "";
   conv.liveMsg = null;
   conv.liveBlocks = {};
+  conv.permCards.clear();
+  conv.toolRuns.clear();
   conv.queue = []; // rows just left the DOM with the log
   conv.lastResume = fork ? null : { id, cwd };
   conv.contextPct = null;
   if (conv === getCurrent()) setSessionUsage(null);
-  // Replay the prior transcript so resume/fork shows the conversation so far.
-  // (The CLI restores context server-side but never re-emits it to stdout.)
   let rendered = 0;
+  let histErr = null;
   try {
-    const history = await invoke("session_transcript", { id });
+    const history = await invoke("session_transcript", { id, conn: conv.conn ?? null });
     if (history?.length) {
       renderHistory(conv, history);
       rendered = history.length;
     }
-  } catch {
-    // Transcript unavailable (e.g. never flushed yet) — proceed without it.
+  } catch (err) {
+    histErr = String(err);
   }
   append(
     conv,
@@ -371,6 +481,9 @@ async function resumeSession(conv, id, cwd, fork = false) {
         : `${fork ? "forking" : "resuming"} ${id.slice(0, 8)}…`
     )
   );
+  // Losing the history is worth saying out loud — silently showing a bare
+  // "resuming…" line with no conversation above it is the bug this replaces.
+  if (histErr) append(conv, div("err-line", `history unavailable: ${histErr}`));
   if (conv === getCurrent()) log.scrollTop = log.scrollHeight;
   conv.modelVal = modelVal;
   conv.effortVal = effortPick.value;
@@ -379,20 +492,139 @@ async function resumeSession(conv, id, cwd, fork = false) {
   setStatus(conv, fork ? "forked" : "resumed", "ok");
 }
 
-// --- Sessions drawer: recent sessions from ~/.claude/projects + other
-// running claude processes ---
+// --- Resume card -----------------------------------------------------------
+// Landing on an anchor whose agent is gone used to silently auto-resume and
+// print a one-line indicator. Now it offers the choice, with enough context to
+// know which choice you want.
+
+function resumeCard(conv, { sessionId, agentId, mtime, label }) {
+  const card = div("resume-card");
+  card.appendChild(div("rc-title", "Pick up where you left off"));
+  const bits = [];
+  if (label) bits.push(label);
+  if (mtime) bits.push(`last active ${timeAgo(Date.now() / 1000 - mtime)}`);
+  if (sessionId) bits.push(`session ${sessionId.slice(0, 8)}`);
+  card.appendChild(div("rc-meta", bits.join(" · ")));
+
+  const row = div("rc-actions");
+  const act = async (fn) => {
+    card.remove();
+    try {
+      await fn();
+    } catch (err) {
+      append(conv, div("err-line", String(err)));
+    }
+  };
+  if (sessionId) {
+    const resume = mkBtn("Resume", "rc-btn primary", () =>
+      act(() => resumeSession(conv, sessionId, conv.projectCwd, false))
+    );
+    resume.title = "Restore this session's context in a new agent";
+    row.appendChild(resume);
+    const fork = mkBtn("Fork", "rc-btn", () =>
+      act(() => resumeSession(conv, sessionId, conv.projectCwd, true))
+    );
+    fork.title = "Branch a copy, leaving the original untouched";
+    row.appendChild(fork);
+  }
+  if (agentId) {
+    const hist = mkBtn("View history", "rc-btn", () =>
+      act(() => attachAgent(conv, agentId, { expectDead: true }))
+    );
+    hist.title = "Replay the stopped agent's output without restarting it";
+    row.appendChild(hist);
+  }
+  row.appendChild(
+    mkBtn("New session", "rc-btn", () => {
+      card.remove();
+      showWelcome(conv);
+    })
+  );
+  card.appendChild(row);
+  return card;
+}
+
+/// Decide what a freshly-mounted conversation should show: attach to a live
+/// agent, offer a resume card for a dead one, or fall back to the welcome.
+async function restoreConv(conv, anchor) {
+  const agentId = anchor?.agentId ?? null;
+  const sessionId = anchor?.lastSessionId ?? null;
+  if (!agentId && !sessionId) {
+    showWelcome(conv);
+    return;
+  }
+  let entry = null;
+  if (agentId) {
+    entry = (await listAgents(conv.conn)).find((a) => a.id === agentId) ?? null;
+  }
+  if (entry?.live) {
+    await attachAgent(conv, agentId);
+    return;
+  }
+  showWelcome(conv);
+  append(
+    conv,
+    resumeCard(conv, {
+      sessionId: sessionId ?? entry?.meta?.session_id ?? null,
+      agentId: entry ? agentId : null,
+      mtime: entry?.mtime ?? 0,
+      label: tildify(conv.projectCwd ?? anchor?.path ?? ""),
+    })
+  );
+}
+
+// --- Sessions drawer: agents on this host, plus recent sessions from
+// ~/.claude/projects and other running claude processes ---
 const drawer = document.getElementById("sessions-drawer");
 
 async function openDrawer() {
   drawer.textContent = "loading…";
   drawer.classList.add("open");
+  const conv = getCurrent();
+  const conn = conv?.conn ?? activeConn();
   const [sessions, procs] = await Promise.all([
-    invoke("sessions_list").catch(() => []),
+    invoke("sessions_list", { conn: conn ?? null }).catch(() => []),
     invoke("claude_processes").catch(() => []),
   ]);
   drawer.textContent = "";
+
+  // Agents first: these are the ones you can actually rejoin, from this device
+  // or any other that can reach the host.
+  await renderAgents(drawer, {
+    conn,
+    attached: conv?.agentId ?? null,
+    onAttach: async (a) => {
+      drawer.classList.remove("open");
+      if (!conv) return;
+      try {
+        await attachAgent(conv, a.id);
+      } catch (err) {
+        append(conv, div("err-line", String(err)));
+      }
+    },
+    onStop: async (a) => {
+      await stopAgent(conv?.key ?? "", a.id, conn).catch(() => {});
+      // Stopping detaches on the backend without emitting an exit (that path is
+      // deliberately quiet), so the conversation has to be told itself.
+      if (conv?.agentId === a.id) {
+        conv.started = false;
+        setBusy(conv, false);
+        setStatus(conv, "agent stopped", "err");
+      }
+      openDrawer();
+    },
+    onForget: async (a) => {
+      await forgetAgent(a.id, conn).catch(() => {});
+      if (conv?.agentId === a.id) {
+        conv.agentId = null;
+        if (conv.anchorId) updateAnchor(conv.anchorId, { agentId: null });
+      }
+      openDrawer();
+    },
+  });
+
   if (procs.length) {
-    drawer.appendChild(div("drawer-section", "running claude processes"));
+    drawer.appendChild(div("drawer-section", "other running claude processes"));
     for (const p of procs) {
       drawer.appendChild(div("proc-item", `${p.pid}  ${p.command}`));
     }
@@ -407,7 +639,7 @@ async function openDrawer() {
     );
     item.addEventListener("click", async () => {
       drawer.classList.remove("open");
-      const conv = getCurrent();
+      if (!conv) return;
       try {
         await resumeSession(conv, s.id, s.cwd);
         if (conv.anchorId) updateAnchor(conv.anchorId, { lastSessionId: s.id });
@@ -617,7 +849,7 @@ async function setPermMode(mode) {
   if (conv.anchorId) updateAnchor(conv.anchorId, { permMode: mode });
   append(conv, div("sys-line", `permission mode → ${mode}`));
   if (conv.started) {
-    await invoke("claude_control", {
+    await invoke("agent_control", {
       anchorId: conv.key,
       msg: {
         type: "control_request",
@@ -649,9 +881,22 @@ async function resetSession() {
   drawer.classList.remove("open");
   const conv = getCurrent();
   if (!conv) return;
-  await invoke("claude_stop", { anchorId: conv.key }).catch(() => {});
+  // "New session" is the one place we deliberately end an agent: the user has
+  // said they're done with it. Everywhere else we detach and leave it running.
+  if (conv.agentId) {
+    await invoke("agent_stop", {
+      anchorId: conv.key,
+      agentId: conv.agentId,
+      conn: conv.conn ?? null,
+    }).catch(() => {});
+  } else {
+    await invoke("agent_detach", { anchorId: conv.key }).catch(() => {});
+  }
   conv.started = false;
   conv.sessionId = null;
+  conv.agentId = null;
+  conv.replaying = false;
+  conv.replayReq = null;
   conv.liveMsg = null;
   conv.liveBlocks = {};
   conv.permCards.clear();
@@ -661,7 +906,7 @@ async function resetSession() {
   conv.logEl.textContent = "";
   conv.contextPct = null;
   setSessionUsage(null);
-  if (conv.anchorId) updateAnchor(conv.anchorId, { lastSessionId: null });
+  if (conv.anchorId) updateAnchor(conv.anchorId, { lastSessionId: null, agentId: null });
   setBusy(conv, false);
   setStatus(conv, "idle");
   showWelcome(conv);
@@ -711,7 +956,7 @@ async function flushQueue(conv) {
   item.tag.remove();
   setBusy(conv, true);
   try {
-    await invoke("claude_send", {
+    await invoke("agent_send", {
       anchorId: conv.key,
       text: item.text,
       content: buildContent(item.text, item.images),
@@ -798,7 +1043,7 @@ async function send() {
     clearWelcome(conv);
     append(conv, userBubble(text, images));
     setBusy(conv, true);
-    await invoke("claude_send", { anchorId: conv.key, text, content: buildContent(text, images) });
+    await invoke("agent_send", { anchorId: conv.key, text, content: buildContent(text, images) });
   } catch (err) {
     append(conv, div("err-line", String(err)));
     setStatus(conv, "error", "err");
@@ -829,7 +1074,7 @@ async function startBackgroundConv(anchorId, cwd, task, permissionMode) {
   clearWelcome(conv);
   append(conv, div("msg user", task));
   setBusy(conv, true);
-  await invoke("claude_send", { anchorId, text: task });
+  await invoke("agent_send", { anchorId, text: task });
 }
 
 async function runInBackground() {
@@ -883,6 +1128,9 @@ function switchTo(anchor) {
   const fresh = !conv;
   if (!conv) {
     conv = makeConv(key, anchor?.id ?? null, anchor?.path ?? null);
+    // Bound at creation rather than read from activeAnchor() at call time, so
+    // a background conversation still talks to its own host after a switch.
+    conv.conn = anchor?.connection ?? null;
     conv.permModeVal = anchor?.permMode ?? permDefault();
     conv.modelVal = anchor?.model ?? modelDefault();
     // "" would leave the effort select (and its icon) valueless — see
@@ -904,25 +1152,59 @@ function switchTo(anchor) {
   // Looking at an anchor clears its pending alert (done / needs-input / error).
   badge(conv, conv.busy ? "working" : "idle");
 
-  if (fresh) {
-    showWelcome(conv);
-    // Lazy resume: first time we land on an anchor with a stored session,
-    // reattach it (concurrent-per-anchor agents).
-    if (anchor?.lastSessionId && !conv.resumeAttempted) {
-      conv.resumeAttempted = true;
-      resumeSession(conv, anchor.lastSessionId, anchor.path, false).catch((err) =>
-        append(conv, div("err-line", String(err)))
-      );
-    }
+  // First time we land on this anchor: attach to its live agent, or offer the
+  // resume card. Both are async (they ask the host what's actually running),
+  // so failures land in the log rather than the console.
+  if (fresh && !conv.resumeAttempted) {
+    conv.resumeAttempted = true;
+    restoreConv(conv, anchor).catch((err) => {
+      showWelcome(conv);
+      append(conv, div("err-line", String(err)));
+    });
   }
 }
 
-// Stop and drop a conversation when its anchor is removed.
+// Drop a conversation when its anchor is removed. The agent is *detached*, not
+// killed — removing a workspace shouldn't destroy work in flight, and the
+// agents view still lists it by host.
 function stopConv(key) {
   const conv = convs.get(key);
   if (!conv) return;
-  invoke("claude_stop", { anchorId: key }).catch(() => {});
+  invoke("agent_detach", { anchorId: key }).catch(() => {});
   convs.delete(key);
+}
+
+/// Attach to every other anchor's live agent at launch, so background work
+/// keeps badging and notifying without the user visiting each workspace first.
+async function attachBackgroundAgents(anchors) {
+  const activeId = activeAnchor()?.id ?? null;
+  const pending = anchors.filter((a) => a.agentId && a.id !== activeId);
+  if (!pending.length) return;
+  // One list per host, not one per anchor.
+  const byHost = new Map();
+  for (const a of pending) {
+    const key = a.connection ? connLabel(a.connection) : "";
+    if (!byHost.has(key)) byHost.set(key, { conn: a.connection ?? null, anchors: [] });
+    byHost.get(key).anchors.push(a);
+  }
+  for (const { conn, anchors: group } of byHost.values()) {
+    const live = new Set((await listAgents(conn)).filter((x) => x.live).map((x) => x.id));
+    for (const a of group) {
+      if (!live.has(a.agentId)) continue;
+      let conv = convs.get(a.id);
+      if (!conv) {
+        conv = makeConv(a.id, a.id, a.path);
+        conv.conn = a.connection ?? null;
+        conv.permModeVal = a.permMode ?? permDefault();
+        conv.modelVal = a.model ?? modelDefault();
+        conv.effortVal = a.effort || "medium";
+        conv.resumeAttempted = true;
+        convs.set(a.id, conv);
+      }
+      if (conv.started) continue;
+      await attachAgent(conv, a.agentId).catch(() => {});
+    }
+  }
 }
 
 export function initClaudePanel() {
@@ -933,8 +1215,13 @@ export function initClaudePanel() {
     if (!conv) return;
     const text = String(e.payload.data);
     // A session that's still live (e.g. a background agent) can't be attached
-    // twice — branch a copy instead, as the CLI suggests.
-    if (text.includes("currently running as a background agent") && conv.lastResume) {
+    // twice — branch a copy instead, as the CLI suggests. Never off a replayed
+    // line: attach re-emits the tail of err.log, and that complaint may be old.
+    if (
+      !conv.replaying &&
+      text.includes("currently running as a background agent") &&
+      conv.lastResume
+    ) {
       const { id, cwd } = conv.lastResume;
       conv.lastResume = null;
       append(conv, div("sys-line", "session is live elsewhere — branching a copy"));
@@ -950,6 +1237,13 @@ export function initClaudePanel() {
     if (conv.gen != null && e.payload.gen !== conv.gen) return;
     conv.started = false;
     setBusy(conv, false);
+    // Replaying an already-stopped agent: the stream ending is the expected
+    // end of the recording, not a session dying.
+    if (conv.expectExit) {
+      conv.expectExit = false;
+      setStatus(conv, "stopped agent — history only");
+      return;
+    }
     abandonQueue(conv, "not sent — session exited");
     setStatus(conv, "exited", "err");
     if (isBackground(conv)) {
@@ -961,6 +1255,12 @@ export function initClaudePanel() {
   initNotifications();
 
   bgBtn?.addEventListener("click", runInBackground);
+
+  window.addEventListener("anchors-loaded", () => {
+    attachBackgroundAgents(allAnchors()).catch((e) =>
+      console.error("background agent attach failed", e)
+    );
+  });
 
   // Follow the active anchor; swap conversations on switch.
   onAnchorChange(switchTo);
