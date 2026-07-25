@@ -6,7 +6,7 @@
 // back to the shell's cwd polled from the Rust backend (session_info), same as
 // the old status readout.
 import { invoke } from "./tauri.js";
-import { activePath, activeConn, onAnchorChange, setActiveAnchor, refreshActiveGit } from "./anchors.js";
+import { activePath, activeConn, connLabel, onAnchorChange, setActiveAnchor, refreshActiveGit } from "./anchors.js";
 import { div, mkBtn, timeAgo, tildify } from "./dom.js";
 
 const pathBtn = () => document.getElementById("status-path");
@@ -53,7 +53,7 @@ function paintConn() {
   const c = activeConn();
   connChip().hidden = !c;
   pathBtn().title = c
-    ? `Workspace folder — ssh ${c.user ? `${c.user}@` : ""}${c.host}${c.port ? `:${c.port}` : ""}`
+    ? `Workspace folder — ssh ${connLabel(c)}`
     : "Workspace folder";
 }
 

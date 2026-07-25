@@ -56,6 +56,12 @@ export function activeConn() {
   return activeAnchor()?.connection ?? null;
 }
 
+/// `user@host:port` for an SSH descriptor, omitting the parts it doesn't carry.
+/// The one rendering of a connection, shared by the titlebar and the switcher.
+export function connLabel(c) {
+  return `${c.user ? `${c.user}@` : ""}${c.host}${c.port ? `:${c.port}` : ""}`;
+}
+
 export function activePath() {
   return activeAnchor()?.path ?? null;
 }
@@ -380,8 +386,16 @@ function renderChip(a, depth) {
   const b = badges.get(a.id);
   chip.appendChild(el("span", "abadge" + (b ? " abadge-" + b : "")));
 
+  // Same `ssh` marker the titlebar wears, so a remote workspace reads as remote
+  // in the switcher too — with the destination in the tooltip.
+  if (a.connection) {
+    const conn = el("span", "aconn", "ssh");
+    conn.title = connLabel(a.connection);
+    chip.appendChild(conn);
+  }
+
   const name = el("span", "aname", baseName(a.path));
-  name.title = a.path;
+  name.title = a.connection ? `${connLabel(a.connection)}:${a.path}` : a.path;
   chip.appendChild(name);
 
   chip.appendChild(el("span", "aactivity"));

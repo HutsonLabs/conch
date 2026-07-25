@@ -145,10 +145,11 @@
       #status-path:hover { background: var(--bg-alt-2); color: var(--text); }
       #status-path-text { overflow: hidden; text-overflow: ellipsis;
         white-space: nowrap; direction: rtl; text-align: left; }
-      /* Remote marker. Shown only when the active workspace is an SSH anchor —
-         its absence is what says "local", so local chrome stays unadorned. */
-      #status-conn { flex: none; background: var(--blue); color: var(--bg);
-        font-size: 9px; font-weight: 600; letter-spacing: 0.04em;
+      /* Remote marker, worn by both the titlebar path button and the workspace
+         menu's chip. Shown only on SSH anchors — its absence is what says
+         "local", so local chrome stays unadorned. */
+      #status-conn, .anchor-chip .aconn { flex: none; background: var(--accent);
+        color: var(--bg); font-size: 9px; font-weight: 600; letter-spacing: 0.04em;
         text-transform: uppercase; padding: 1px 4px; border-radius: 3px; }
       #status-conn[hidden] { display: none; }
       #status-git { -webkit-app-region: no-drag; display: none; align-items: center;
