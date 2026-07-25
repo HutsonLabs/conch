@@ -14,28 +14,33 @@ import { initIde } from "./ide.js";
 import { initLayout, applyLayout } from "./layout.js";
 import { initEditor, focusEditor } from "./editor.js";
 import { getUiState, saveUiState } from "./uistate.js";
-import { FONT_MONO, TERM_FONT_SIZE, terminalTheme } from "./theme.js";
+import { terminalTheme } from "./theme.js";
+import {
+  settings,
+  onSettingsChange,
+  applyCssSettings,
+  monoStack,
+  monoFontMissing,
+  MONO_FAMILY,
+  MONO_INSTALL_HINT,
+} from "./settings.js";
+import { openSettings } from "./settingsModal.js";
+import { notifyBell } from "./titlebar.js";
 
-// The vendored @font-face Maple Mono NF loads lazily, and canvas text (the
-// WebGL glyph atlas) silently falls back to the next family instead of
-// triggering a load — so every face must be resolved before the terminal
-// measures its cell grid.
-try {
-  await Promise.all(
-    ["", "bold ", "italic ", "bold italic "].map((face) =>
-      document.fonts.load(`${face}${TERM_FONT_SIZE}px "Maple Mono NF"`),
-    ),
-  );
-} catch {
-  // Font failed to load; xterm falls back to the rest of the stack.
-}
+// Preferences drive the terminal's font and the CSS custom properties the
+// editor reads, so they must be painted before xterm measures its cell grid.
+applyCssSettings();
+
+// No font is bundled, so every family in the stack is an installed system font:
+// available synchronously, nothing to await before xterm measures its cell grid.
 
 const term = new Terminal({
-  fontFamily: FONT_MONO,
-  fontSize: TERM_FONT_SIZE,
-  cursorBlink: true,
+  fontFamily: monoStack(),
+  fontSize: settings().termFontSize,
+  cursorStyle: settings().termCursorStyle,
+  cursorBlink: settings().termCursorBlink,
   macOptionIsMeta: true,
-  scrollback: 10000,
+  scrollback: settings().termScrollback,
   theme: terminalTheme(),
 });
 
@@ -164,6 +169,40 @@ export function showPanel(name) {
   focusPanel(name);
 }
 
+/// Wire the settings modal's three entry points — the titlebar gear, cmd+, and
+/// the native term.hut ▸ Settings… item (which arrives as a menu://settings
+/// event from Rust) — and reconfigure the terminal whenever a preference it
+/// owns changes.
+///
+/// The native menu item carries the ⌘, accelerator, so on macOS the keydown
+/// below normally never fires; it's the fallback for a build whose menu didn't
+/// install, and openSettings() is idempotent either way.
+function initSettings() {
+  // The click deliberately propagates: titlebar.js's window listener uses it to
+  // close any open dropdown, so the modal never opens over a stale menu.
+  document.getElementById("settings-btn").addEventListener("click", () => openSettings());
+  window.addEventListener("keydown", (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === "," && !e.altKey) {
+      e.preventDefault();
+      openSettings();
+    }
+  });
+  listen("menu://settings", () => openSettings());
+
+  onSettingsChange((changed, all) => {
+    if ("fontMono" in changed || "fontUi" in changed || "editorFontSize" in changed) {
+      applyCssSettings();
+    }
+    if ("fontMono" in changed) term.options.fontFamily = monoStack();
+    if ("termFontSize" in changed) term.options.fontSize = all.termFontSize;
+    if ("termCursorStyle" in changed) term.options.cursorStyle = all.termCursorStyle;
+    if ("termCursorBlink" in changed) term.options.cursorBlink = all.termCursorBlink;
+    if ("termScrollback" in changed) term.options.scrollback = all.termScrollback;
+    // A font change re-measures the cell grid, which resizes the PTY.
+    if ("fontMono" in changed || "termFontSize" in changed) fit.fit();
+  });
+}
+
 function initViewToggle() {
   document.querySelectorAll("#view-toggle button").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -211,13 +250,30 @@ function restoreLayout() {
   document.getElementById("files-toggle").classList.add("active");
 }
 
+/// Maple Mono NF is the preferred terminal/editor face but isn't bundled, so on
+/// a machine without it the app quietly runs on SF Mono. Say so once, on the
+/// bell, rather than every launch — the settings modal keeps the hint visible
+/// for as long as the font is actually missing.
+function nudgeMonoFont() {
+  if (!monoFontMissing() || getUiState().monoFontNudged) return;
+  saveUiState({ monoFontNudged: true });
+  notifyBell(
+    null,
+    `${MONO_FAMILY} isn't installed`,
+    `Install it with: ${MONO_INSTALL_HINT}`,
+    () => openSettings(), // the hint, and the font fields, live there
+  );
+}
+
 async function bootstrap() {
   restoreLayout(); // apply the saved panel on/off flags before anything paints
   initLayout(); // then arrange them: order, sizes, stacking preset (layout.js)
   initViewToggle();
+  initSettings(); // gear / cmd+, / native menu item, plus live terminal prefs
   onAnchorChange(followWorkspacePanels); // panel set follows the active workspace
   initClaudePanel(); // registers its onAnchorChange listener synchronously
   initTitlebar(); // path/branch/bell dropdowns; registers its listener too
+  nudgeMonoFont(); // after initTitlebar, so the bell is there to paint into
   initUsage(); // usage rings; polls the plan limits on its own timer
   initTree(); // registers its onAnchorChange listener synchronously
   initEditor(); // registers its onAnchorChange listener; the first emit re-opens the workspace's last file

@@ -7,6 +7,7 @@
 // README for how it's built.
 import { invoke } from "./tauri.js";
 import { saveUiState, getUiState } from "./uistate.js";
+import { getSetting, setSettings, onSettingsChange } from "./settings.js";
 import { activePath, activeConn, onAnchorChange } from "./anchors.js";
 import { showMenu } from "./menu.js";
 import { tildify, mentionInComposer } from "./dom.js";
@@ -273,12 +274,18 @@ const markdownDecorations = StateField.define({
   provide: (f) => EditorView.decorations.from(f),
 });
 
-// Per-file reconfigurable extensions.
+// Per-file reconfigurable extensions. Wrap and indent are also reconfigured
+// from the settings modal (see the onSettingsChange listener in initEditor).
 const langCompartment = new Compartment();
 const wrapCompartment = new Compartment();
+const indentCompartment = new Compartment();
 
 function wrapEnabled() {
-  return getUiState().editorWrap !== false; // on by default
+  return getSetting("editorWrap");
+}
+
+function indentExt() {
+  return indentUnit.of(" ".repeat(getSetting("editorTabSize")));
 }
 
 let view = null;          // the EditorView, created lazily on first open
@@ -361,7 +368,7 @@ function baseExtensions() {
     dropCursor(),
     EditorState.allowMultipleSelections.of(true),
     indentOnInput(),
-    indentUnit.of("  "),
+    indentCompartment.of(indentExt()),
     syntaxHighlighting(highlight),
     bracketMatching(),
     closeBrackets(),
@@ -607,7 +614,7 @@ export async function openDiffInEditor(title, text) {
 // jumps to the edited file, caret on the changed region.
 
 export function followEnabled() {
-  return getUiState().editorFollow !== false; // on by default
+  return getSetting("editorFollow");
 }
 
 // Reload the current buffer from disk, keeping the caret near where it was
@@ -706,24 +713,35 @@ export function initEditor() {
     ]);
   });
 
-  // Word wrap toggle — persisted, on by default.
+  // Word wrap and follow-mode toggles — both persisted preferences, on by
+  // default, and both also settable from the settings modal. The buttons only
+  // write; the onSettingsChange listener below is what paints them, so the two
+  // surfaces stay in step whichever one was used.
   const wrapBtn = document.getElementById("editor-wrap");
-  wrapBtn.classList.toggle("on", wrapEnabled());
-  wrapBtn.addEventListener("click", () => {
-    const on = !wrapEnabled();
-    saveUiState({ editorWrap: on });
-    wrapBtn.classList.toggle("on", on);
-    if (view) view.dispatch({ effects: wrapCompartment.reconfigure(on ? EditorView.lineWrapping : []) });
-  });
+  wrapBtn.addEventListener("click", () => setSettings({ editorWrap: !wrapEnabled() }));
 
-  // Follow-mode toggle — persisted, on by default. When on, the editor opens
-  // whatever file Claude just edited in the active conversation.
+  // When on, the editor opens whatever file Claude just edited in the active
+  // conversation.
   const followBtn = document.getElementById("editor-follow");
-  followBtn.classList.toggle("on", followEnabled());
-  followBtn.addEventListener("click", () => {
-    const on = !followEnabled();
-    saveUiState({ editorFollow: on });
-    followBtn.classList.toggle("on", on);
+  followBtn.addEventListener("click", () => setSettings({ editorFollow: !followEnabled() }));
+
+  const paintToggles = () => {
+    wrapBtn.classList.toggle("on", wrapEnabled());
+    followBtn.classList.toggle("on", followEnabled());
+  };
+  paintToggles();
+
+  onSettingsChange((changed) => {
+    if ("editorWrap" in changed || "editorFollow" in changed) paintToggles();
+    if (!view) return;
+    if ("editorWrap" in changed) {
+      view.dispatch({
+        effects: wrapCompartment.reconfigure(wrapEnabled() ? EditorView.lineWrapping : []),
+      });
+    }
+    if ("editorTabSize" in changed) {
+      view.dispatch({ effects: indentCompartment.reconfigure(indentExt()) });
+    }
   });
 
   // Mention the open file in the chat composer (same @-mention the tree inserts).

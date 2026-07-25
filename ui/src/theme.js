@@ -33,9 +33,6 @@ function rgba(color) {
   return `rgba(${r}, ${g}, ${b}, ${(a / 255).toFixed(3)})`;
 }
 
-export const FONT_MONO = v("--font-mono");
-export const TERM_FONT_SIZE = 13;
-
 // Catppuccin Mocha ANSI mapping, per the official terminal ports (bright
 // variants intentionally repeat the normal colors, except the greys).
 export function terminalTheme() {

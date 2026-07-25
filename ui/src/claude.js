@@ -25,6 +25,7 @@ import {
 } from "./anchors.js";
 import { showMenuBelow } from "./menu.js";
 import { getUiState, saveUiState } from "./uistate.js";
+import { getSetting, setSettings } from "./settings.js";
 import { div, el, mkBtn, timeAgo, tildify } from "./dom.js";
 import {
   GLOBAL_KEY, convs, getCurrent, setCurrent, log, append, makeConv,
@@ -56,7 +57,7 @@ permMode.addEventListener("change", syncPermTint);
 // The user's default permission mode for new conversations, set via the ✓
 // button in the permission menu. Note "default" is itself a mode name (ask).
 function permDefault() {
-  const v = getUiState().permDefault;
+  const v = getSetting("claudePermMode");
   return [...permMode.options].some((o) => o.value === v) ? v : "default";
 }
 permMode.value = permDefault();
@@ -73,7 +74,7 @@ permBtn.addEventListener("click", (ev) => {
     check: {
       on: o.value === permDefault(),
       title: "Set as default for new conversations",
-      run: () => saveUiState({ permDefault: o.value }),
+      run: () => setSettings({ claudePermMode: o.value }),
     },
     run: () => {
       permMode.value = o.value;
@@ -145,8 +146,16 @@ const cwdEl = document.getElementById("chat-cwd");
 // "" = let the CLI decide, mirrored per conversation via conv.modelVal.
 // The "[1m]" suffix is the CLI's 1M-context variant; only opus and sonnet
 // have one, so fable/haiku appear once.
-const MODELS = ["", "opus", "opus[1m]", "sonnet", "sonnet[1m]", "haiku", "fable"];
-let modelVal = "";
+// Exported so the settings modal's "Model" picker offers exactly this list.
+export const MODELS = ["", "opus", "opus[1m]", "sonnet", "sonnet[1m]", "haiku", "fable"];
+
+// The model the *next* conversation starts on. Seeded from the preference; a
+// workspace that remembered its own model overrides it in switchTo.
+function modelDefault() {
+  const v = getSetting("claudeModel");
+  return MODELS.includes(v) ? v : "";
+}
+let modelVal = modelDefault();
 
 function pickModel(v) {
   modelVal = v;
@@ -875,7 +884,7 @@ function switchTo(anchor) {
   if (!conv) {
     conv = makeConv(key, anchor?.id ?? null, anchor?.path ?? null);
     conv.permModeVal = anchor?.permMode ?? permDefault();
-    conv.modelVal = anchor?.model ?? "";
+    conv.modelVal = anchor?.model ?? modelDefault();
     // "" would leave the effort select (and its icon) valueless — see
     // syncEffortIcon; anchors that never stored an effort mean "medium".
     conv.effortVal = anchor?.effort || "medium";

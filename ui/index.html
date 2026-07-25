@@ -5,34 +5,6 @@
     <title>term.hut</title>
     <link rel="stylesheet" href="vendor/xterm/xterm.css" />
     <style>
-      /* Maple Mono NF is vendored (ui/vendor/maple-mono) because WKWebView's
-         sandboxed WebContent process can't see per-user fonts installed in
-         ~/Library/Fonts — a system install alone never reaches the terminal. */
-      @font-face {
-        font-family: "Maple Mono NF";
-        src: url("vendor/maple-mono/MapleMono-NF-Regular.ttf") format("truetype");
-        font-weight: normal;
-        font-style: normal;
-      }
-      @font-face {
-        font-family: "Maple Mono NF";
-        src: url("vendor/maple-mono/MapleMono-NF-Bold.ttf") format("truetype");
-        font-weight: bold;
-        font-style: normal;
-      }
-      @font-face {
-        font-family: "Maple Mono NF";
-        src: url("vendor/maple-mono/MapleMono-NF-Italic.ttf") format("truetype");
-        font-weight: normal;
-        font-style: italic;
-      }
-      @font-face {
-        font-family: "Maple Mono NF";
-        src: url("vendor/maple-mono/MapleMono-NF-BoldItalic.ttf") format("truetype");
-        font-weight: bold;
-        font-style: italic;
-      }
-
       :root {
         /* Catppuccin Mocha — the single authored palette. Everything else
            aliases into it: the app chrome tokens below, CodeMirror's theme
@@ -88,8 +60,18 @@
         --yellow: var(--ctp-yellow);
         --blue: var(--ctp-blue);
 
-        /* Shared mono stack: terminal, editor, diffs, code chips */
+        /* Shared mono stack: terminal, editor, diffs, code chips. Maple Mono NF
+           is the preferred family but is *not* bundled — it resolves from the
+           user's installed fonts, and the app nudges them to install it if it's
+           missing (see fontAvailable in ui/src/settings.js). The rest of the
+           stack is what macOS always has, so a missing Maple still reads fine.
+
+           --font-ui is the chrome font: every non-mono label, button and input.
+           All three are overridden on <html> by ui/src/settings.js when the user
+           picks their own family / editor size in the settings modal. */
         --font-mono: "Maple Mono NF", "SF Mono", Menlo, monospace;
+        --font-ui: "Avenir Next", -apple-system, BlinkMacSystemFont, sans-serif;
+        --editor-font-size: 13px;
 
         /* Names the vendored file-type icons stroke/fill with.
            See ui/vendor/catppuccin-icons/. */
@@ -117,7 +99,7 @@
       :root { color-scheme: dark; }
 
       html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden;
-        font-family: "Avenir Next", -apple-system, BlinkMacSystemFont, sans-serif;
+        font-family: var(--font-ui);
         color: var(--text); }
 
       /* Scrollbars, app-wide. The track is fully transparent so whatever panel
@@ -208,6 +190,13 @@
         background: var(--accent); color: var(--bg); font-size: 9px;
         font-weight: 600; line-height: 1; min-width: 13px; padding: 2px 3px;
         border-radius: 999px; text-align: center; pointer-events: none; }
+
+      /* Settings gear, sitting beside the bell */
+      #settings-btn { -webkit-app-region: no-drag; border: 0; background: transparent;
+        color: var(--subtext); padding: 3px; cursor: pointer; display: flex;
+        align-items: center; }
+      #settings-btn:hover { color: var(--text); }
+      #settings-btn svg { width: 15px; height: 15px; display: block; }
 
       /* Titlebar dropdowns (workspace path / branch / bell), positioned under
          their buttons by titlebar.js */
@@ -338,6 +327,37 @@
       .ssh-ok { border-left-color: var(--green); }
       .ssh-warn { border-left-color: var(--yellow); }
       .ssh-bad { border-left-color: var(--red); }
+
+      /* Settings modal (ui/src/settingsModal.js) — rows of label + control,
+         grouped under section headings. Every control applies on change, so
+         there is no Save; "Done" only dismisses. */
+      .settings-modal { width: 460px; }
+      .settings-modal:focus { outline: none; }
+      .settings-body { max-height: 60vh; overflow-y: auto; }
+      .settings-section { font-size: 10px; text-transform: uppercase;
+        letter-spacing: 0.06em; color: var(--subtext); margin: 14px 0 6px;
+        padding-bottom: 4px; border-bottom: 1px solid var(--border); }
+      .settings-section:first-child { margin-top: 0; }
+      .settings-field { margin-bottom: 8px; }
+      .settings-row { display: flex; align-items: center; gap: 8px; min-height: 26px;
+        margin-bottom: 8px; }
+      .settings-field .settings-row { margin-bottom: 2px; }
+      .settings-label { flex: 1; min-width: 0; font-size: 12px; color: var(--text-alt); }
+      .settings-hint { font-size: 10px; color: var(--subtext); line-height: 1.4;
+        padding-right: 150px; }
+      .settings-input { flex: none; width: 150px; background: var(--bg);
+        border: 1px solid var(--border); border-radius: 6px; color: var(--text);
+        font: 12px inherit; padding: 4px 8px; }
+      .settings-input:focus { outline: none; border-color: var(--accent); }
+      select.settings-input { cursor: pointer; }
+      .settings-number { flex: none; width: 150px; display: flex; align-items: center; gap: 6px; }
+      .settings-number .settings-input { width: 74px; }
+      .settings-unit { font-size: 10px; color: var(--subtext); }
+      /* Checkboxes can't be stretched to the control column's width, so the
+         box sits at the left of a spacer that keeps the column aligned. */
+      .settings-check { flex: none; width: 150px; display: flex; align-items: center; }
+      .settings-check input { width: 14px; height: 14px; margin: 0;
+        accent-color: var(--accent); cursor: pointer; }
       .ssh-hint { margin-top: 6px; font-size: 10px; color: var(--subtext); }
 
       .tree-item { display: flex; align-items: center; gap: 5px; padding: 2px 6px;
@@ -595,7 +615,7 @@
       #diff-host .diff { font-size: 12px; }
       #editor-host .cm-editor { height: 100%; }
       #editor-host .cm-scroller { font-family: var(--font-mono);
-        font-size: 13px; }
+        font-size: var(--editor-font-size); }
       #editor-host .cm-editor.cm-focused { outline: none; }
 
       /* Chat panel — session context lives in a single row at the top of the
@@ -759,7 +779,7 @@
       .queue-cancel:hover { color: var(--red); }
       /* TodoWrite checklist */
       .todo-list { display: flex; flex-direction: column; gap: 5px; padding: 2px 0;
-        font-family: "Avenir Next", -apple-system, BlinkMacSystemFont, sans-serif;
+        font-family: var(--font-ui);
         white-space: normal; }
       .todo-item { display: flex; align-items: flex-start; gap: 8px;
         font-size: 12px; color: var(--text-alt); }
@@ -824,7 +844,7 @@
       #chat-input-box[data-perm="bypassPermissions"]:focus-within { border-color: var(--red); }
       #chat-input { width: 100%; box-sizing: border-box; resize: none;
         background: transparent; color: var(--text); border: 0; padding: 0;
-        font: 13px "Avenir Next", -apple-system, BlinkMacSystemFont, sans-serif;
+        font: 13px var(--font-ui);
         outline: none;
         max-height: 140px; }
       #chat-input-footer { display: flex; align-items: center; gap: 8px;
@@ -879,7 +899,7 @@
       #chat-bg svg { width: 15px; height: 15px; }
       #chat-bg:hover { color: var(--text); border-color: var(--accent); }
       #chat-bg:disabled { opacity: 0.4; cursor: default; }
-      #chat-send { font: 13px "Avenir Next", -apple-system, BlinkMacSystemFont, sans-serif; border: 0; background: var(--accent);
+      #chat-send { font: 13px var(--font-ui); border: 0; background: var(--accent);
         color: var(--bg); font-weight: 600; border-radius: 7px; padding: 3px 12px;
         cursor: pointer; font-size: 12px; }
       #chat-send:disabled { opacity: 0.4; cursor: default; }
@@ -1039,7 +1059,7 @@
         max-height: 300px; overflow-y: auto; display: none; z-index: 10; padding: 4px; }
       #composer-pop.open { display: block; }
       .pop-group { padding: 6px 8px 3px; font-size: 11px; color: var(--subtext);
-        font-family: "Avenir Next", -apple-system, sans-serif; }
+        font-family: var(--font-ui); }
       .pop-group:not(:first-child) { border-top: 1px solid var(--border);
         margin-top: 4px; }
       .pop-item { padding: 4px 8px; border-radius: 5px; font-size: 12px; cursor: pointer;
@@ -1048,7 +1068,7 @@
         display: flex; gap: 8px; align-items: baseline; }
       .pop-item.sel, .pop-item:hover { background: var(--bg-alt); color: var(--text); }
       .pop-item .pdesc { color: var(--subtext);
-        font-family: "Avenir Next", -apple-system, sans-serif; font-size: 11px; }
+        font-family: var(--font-ui); font-size: 11px; }
     </style>
   </head>
   <body data-terminal="on">
@@ -1102,6 +1122,15 @@
         </button>
       </div>
       <button id="bell-btn" title="Notifications" aria-label="Notifications"></button>
+      <button id="settings-btn" title="Settings (⌘,)" aria-label="Settings">
+        <svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24">
+          <path d="M0 0h24v24H0z" fill="none" />
+          <g fill="none" stroke="currentColor" stroke-width="1.5">
+            <path d="M15.5 12a3.5 3.5 0 1 1-7 0a3.5 3.5 0 0 1 7 0Z" />
+            <path d="M21.011 14.097c.522-.141.783-.212.886-.346c.103-.135.103-.351.103-.784v-1.934c0-.433 0-.65-.103-.784s-.364-.205-.886-.345c-1.95-.526-3.171-2.565-2.668-4.503c.139-.533.208-.8.142-.956s-.256-.264-.635-.479l-1.725-.98c-.372-.21-.558-.316-.725-.294s-.356.21-.733.587c-1.459 1.455-3.873 1.455-5.333 0c-.377-.376-.565-.564-.732-.587c-.167-.022-.353.083-.725.295l-1.725.979c-.38.215-.57.323-.635.48c-.066.155.003.422.141.955c.503 1.938-.718 3.977-2.669 4.503c-.522.14-.783.21-.886.345S2 10.6 2 11.033v1.934c0 .433 0 .65.103.784s.364.205.886.346c1.95.526 3.171 2.565 2.668 4.502c-.139.533-.208.8-.142.956s.256.264.635.48l1.725.978c.372.212.558.317.725.295s.356-.21.733-.587c1.46-1.457 3.876-1.457 5.336 0c.377.376.565.564.732.587c.167.022.353-.083.726-.295l1.724-.979c.38-.215.57-.323.635-.48s-.003-.422-.141-.955c-.504-1.937.716-3.976 2.666-4.502Z" />
+          </g>
+        </svg>
+      </button>
     </div>
     <!-- Titlebar dropdowns; #path-menu is filled by anchors.js, the others by
          titlebar.js when opened. -->

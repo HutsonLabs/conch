@@ -3,7 +3,8 @@
 // legacy fallback), their arrangement (order / sizes / stacking, under the
 // "layout" key, owned by layout.js), and the editor's open file + cursor per
 // workspace (editorFiles, keyed by anchor path) — to localStorage, so the app
-// reopens the way you left it.
+// reopens the way you left it. The user's preferences ride along under the
+// "settings" key, owned by settings.js.
 //
 // Deliberately NOT persisted here: the file-explorer sidebar's open state (it
 // always starts open — a product decision) and the window's size/position

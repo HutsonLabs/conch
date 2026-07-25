@@ -143,8 +143,11 @@ const BELL_RINGING_SVG =
 
 /// Record a Claude notification on the bell. Called by claude.js alongside its
 /// OS notifications (turn finished / errored / needs input while unwatched).
-export function notifyBell(anchorId, title, body) {
-  notifs.unshift({ anchorId, title, body, time: Date.now() });
+/// A notice that isn't about a conversation (anchorId null — the missing-font
+/// nudge) passes an onClick instead, since jumping to the chat panel would make
+/// no sense for it.
+export function notifyBell(anchorId, title, body, onClick) {
+  notifs.unshift({ anchorId, title, body, onClick, time: Date.now() });
   if (notifs.length > 50) notifs.length = 50;
   paintBell();
 }
@@ -204,6 +207,7 @@ function renderBellMenu() {
       closeMenus();
       notifs = notifs.filter((v) => v !== n);
       paintBell();
+      if (n.onClick) return n.onClick();
       if (n.anchorId) setActiveAnchor(n.anchorId);
       window.dispatchEvent(new CustomEvent("show-panel", { detail: "claude" }));
     });

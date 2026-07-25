@@ -12,6 +12,7 @@
 // presses Enter). Dismissals persist per server in ui state.
 import { invoke } from "./tauri.js";
 import { getUiState, saveUiState } from "./uistate.js";
+import { getSetting } from "./settings.js";
 import { activeConn } from "./anchors.js";
 
 const BREW_INSTALL =
@@ -87,6 +88,8 @@ const FAIL_COOLDOWN_MS = 5 * 60 * 1000;
 const failedAt = new Map(); // launch key -> last failure time, to avoid a respawn per click
 
 export async function lspDefinition({ root, path, ext, line, character, text }) {
+  // Turned off in settings — cmd+click stays on nav's text-search tier.
+  if (!getSetting("lspEnabled")) return null;
   // Remote anchors: the LSP server would have to run on the host (a later
   // increment). Skip the local-binary probe/spawn and fall back to nav's
   // grep-based find_definition, which works over SFTP for remote files.
@@ -142,6 +145,7 @@ export function hideLspHint() {
 export async function updateLspHint(path) {
   const el = bar();
   if (!el) return;
+  if (!getSetting("lspEnabled")) return hideLspHint(); // nothing to install for
   const ext = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
   const s = SERVERS.find((x) => x.exts.includes(ext));
   const dismissed = getUiState().lspHintDismissed || {};

@@ -723,6 +723,62 @@ fn claude_processes() -> Result<Vec<serde_json::Value>, String> {
         .collect())
 }
 
+/// The macOS menu bar. Replacing the default menu is what gets "Settings… ⌘,"
+/// into the term.hut application menu, where macOS users look for it — the item
+/// emits `menu://settings` and the frontend opens the modal (ui/src/main.js).
+///
+/// Everything else here is the standard set. It has to be spelled out because
+/// setting a custom menu replaces the default wholesale, and the webview's
+/// copy/paste/select-all depend on the Edit menu's items existing to carry
+/// their accelerators.
+#[cfg(target_os = "macos")]
+fn install_menu(app: &tauri::App) -> tauri::Result<()> {
+    use tauri::menu::{AboutMetadata, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
+
+    let settings = MenuItemBuilder::new("Settings…")
+        .id("settings")
+        .accelerator("CmdOrCtrl+,")
+        .build(app)?;
+    let app_menu = SubmenuBuilder::new(app, "term.hut")
+        .about(Some(AboutMetadata::default()))
+        .separator()
+        .item(&settings)
+        .separator()
+        .services()
+        .separator()
+        .hide()
+        .hide_others()
+        .show_all()
+        .separator()
+        .quit()
+        .build()?;
+    let edit_menu = SubmenuBuilder::new(app, "Edit")
+        .undo()
+        .redo()
+        .separator()
+        .cut()
+        .copy()
+        .paste()
+        .select_all()
+        .build()?;
+    let window_menu = SubmenuBuilder::new(app, "Window")
+        .minimize()
+        .fullscreen()
+        .separator()
+        .close_window()
+        .build()?;
+    let menu = MenuBuilder::new(app)
+        .items(&[&app_menu, &edit_menu, &window_menu])
+        .build()?;
+    app.set_menu(menu)?;
+    app.on_menu_event(|app, event| {
+        if event.id() == "settings" {
+            let _ = app.emit("menu://settings", ());
+        }
+    });
+    Ok(())
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -745,6 +801,12 @@ fn main() {
                     app.manage(server);
                 }
                 Err(e) => eprintln!("ide server failed to start: {e}"),
+            }
+            // A menu that fails to install costs the ⌘, accelerator, not the
+            // app — the titlebar gear still opens the same modal.
+            #[cfg(target_os = "macos")]
+            if let Err(e) = install_menu(app) {
+                eprintln!("menu install failed: {e}");
             }
             Ok(())
         })

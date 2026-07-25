@@ -7,6 +7,7 @@
 import { setAnchorBadge, setAnchorActivity } from "./anchors.js";
 import { notifyBell } from "./titlebar.js";
 import { getCurrent } from "./convs.js";
+import { getSetting } from "./settings.js";
 
 let notifyGranted = false;
 // Whether the app window currently has focus. When it doesn't, even the active
@@ -43,7 +44,8 @@ export async function initNotifications() {
 }
 
 function osNotify(title, body) {
-  if (!notifyGranted) return;
+  // The bell always records; only the OS banner is opt-out (Settings ▸ Claude).
+  if (!notifyGranted || !getSetting("claudeNotify")) return;
   try {
     window.__TAURI__.notification.sendNotification({ title, body });
   } catch {
