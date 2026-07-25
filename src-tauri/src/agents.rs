@@ -286,7 +286,7 @@ fn run_script(
 
 /// Spawn a detached agent. Returns its pid. The caller mints `agent_id` (it
 /// needs a handle before the CLI reports a session_id) and attaches separately.
-#[tauri::command]
+#[tauri::command(async)]
 #[allow(clippy::too_many_arguments)]
 pub fn agent_spawn(
     ssh_mgr: State<'_, ssh::SshManager>,
@@ -388,7 +388,7 @@ pub fn agent_spawn(
 /// Attach to an agent: replay its stream, then follow it live. Returns the
 /// attach generation, which tags every event so the frontend can drop the tail
 /// of a stream it has already replaced.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn agent_attach(
     app: tauri::AppHandle,
     state: State<'_, AgentState>,
@@ -506,7 +506,7 @@ pub fn detach_all(state: &AgentState) {
 }
 
 /// Kill an agent's process, then detach. Only ever user-initiated.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn agent_stop(
     state: State<'_, AgentState>,
     ssh_mgr: State<'_, ssh::SshManager>,
@@ -527,7 +527,7 @@ pub fn agent_stop(
 }
 
 /// Kill an agent (if alive) and delete its directory.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn agent_forget(
     ssh_mgr: State<'_, ssh::SshManager>,
     agent_id: String,
@@ -540,7 +540,7 @@ pub fn agent_forget(
 
 /// Append a patch to an agent's meta.jsonl (session id, title, …). Cheap
 /// append rather than read-modify-write, so it costs one round trip remotely.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn agent_meta_patch(
     ssh_mgr: State<'_, ssh::SshManager>,
     agent_id: String,
@@ -559,7 +559,7 @@ pub fn agent_meta_patch(
 /// Every agent on a host, live or dead — the source of truth for the agents
 /// view, so any device that can reach the host sees the same list. Each entry's
 /// meta.jsonl patches are merged last-wins into a single `meta` object.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn agents_list(
     ssh_mgr: State<'_, ssh::SshManager>,
     conn: Option<SshConn>,

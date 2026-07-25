@@ -444,22 +444,38 @@ function render() {
   root.appendChild(mkBtn("Connect over SSH…", "anchor-add", addSshFolder));
 }
 
-/// Rewrite `~`-relative paths on SSH anchors to their absolute remote form, one
-/// round-trip per affected anchor. Anchors whose host is unreachable are left
-/// alone — the next launch retries.
+/// Rewrite `~`-relative paths on SSH anchors to their absolute remote form.
+/// Anchors whose host is unreachable are left alone — the next launch retries.
+///
+/// This needs the remote host, so it runs *after* the first paint and re-emits
+/// when it lands rather than holding the window closed until every host has
+/// answered. Only anchors saved before the connect modal started resolving
+/// paths are affected, so usually there's nothing to do at all.
 async function healTildePaths() {
   const stale = state.anchors.filter((a) => a.connection && a.path.startsWith("~"));
   if (!stale.length) return;
+  const healed = await Promise.all(
+    stale.map((a) =>
+      invoke("ssh_realpath", { conn: a.connection, path: a.path })
+        .then((p) => [a, p])
+        .catch((e) => {
+          console.error("ssh_realpath failed for", a.path, e);
+          return null;
+        })
+    )
+  );
   let changed = false;
-  for (const a of stale) {
-    try {
-      a.path = await invoke("ssh_realpath", { conn: a.connection, path: a.path });
-      changed = true;
-    } catch (e) {
-      console.error("ssh_realpath failed for", a.path, e);
-    }
+  for (const hit of healed) {
+    if (!hit) continue;
+    hit[0].path = hit[1];
+    changed = true;
   }
-  if (changed) await persist();
+  if (!changed) return;
+  await persist();
+  // The tree / terminal / chat were handed a `~` path a moment ago; tell them
+  // the real one.
+  render();
+  emitChange();
 }
 
 export async function initAnchors() {
@@ -469,13 +485,13 @@ export async function initAnchors() {
   } catch (e) {
     console.error("anchors_load failed", e);
   }
-  // Heal SSH anchors persisted with a tilde path (they predate the modal
-  // resolving one). SFTP has no shell to expand `~`, so those never list.
-  await healTildePaths();
   // Heal a dangling active id (e.g. anchor removed out of band).
   if (!state.anchors.some((a) => a.id === state.activeAnchorId)) {
     state.activeAnchorId = state.anchors[0]?.id ?? null;
   }
+  // Paint and hand the active anchor to every panel *before* anything talks to
+  // a remote host. Launch used to await an ssh round trip here, so a saved SSH
+  // workspace held the window shut until its host answered.
   render();
   emitChange();
   // The chat panel re-attaches to any agent still running on a *background*
@@ -483,8 +499,17 @@ export async function initAnchors() {
   // visiting each workspace first.
   window.dispatchEvent(new CustomEvent("anchors-loaded"));
 
-  // Follow Claude's worktrees + fetch git readouts for every anchor.
+  // Follow Claude's worktrees + fetch git readouts for every anchor. All of
+  // this is deferred: none of it gates the window, and for a remote anchor
+  // every call is a round trip. The *active* anchor goes first so the titlebar
+  // fills in before workspaces you can't currently see.
   listen("worktree://changed", (e) => reconcileWorktrees(e.payload.anchorId, e.payload.worktrees));
-  for (const a of state.anchors) refreshGit(a);
-  for (const a of state.anchors.filter((x) => !x.parentId)) registerWorktreeWatch(a);
+  const active = activeAnchor();
+  const rest = state.anchors.filter((a) => a !== active);
+  if (active) refreshGit(active);
+  queueMicrotask(() => {
+    for (const a of rest) refreshGit(a);
+    for (const a of state.anchors.filter((x) => !x.parentId)) registerWorktreeWatch(a);
+    healTildePaths();
+  });
 }

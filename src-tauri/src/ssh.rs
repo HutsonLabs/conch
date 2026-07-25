@@ -6,9 +6,12 @@
 // methods below.
 //
 // russh is fully async and drives each session on a background task it spawns
-// on the (tauri-owned) tokio runtime. Our Tauri commands are synchronous, so we
-// cross the sync↔async boundary with a single `block_on` per public call — safe
-// because non-async Tauri commands run off the async executor.
+// on the (tauri-owned) tokio runtime. The helpers here are sync, so each
+// crosses the sync↔async boundary with a single `block_on` (see the wrapper
+// below). Their *commands* are `#[tauri::command(async)]` so that blocking
+// happens on a tokio worker rather than the main thread — a plain
+// `#[tauri::command]` runs on the main thread, and blocking it freezes the
+// window for the length of an ssh round trip.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -20,8 +23,23 @@ use russh::keys::agent::client::AgentClient;
 use russh::keys::known_hosts::{check_known_hosts, learn_known_hosts};
 use russh::keys::{load_secret_key, HashAlg, PrivateKeyWithHashAlg, PublicKey};
 use russh::{Channel, ChannelMsg, MethodKind};
-use tauri::async_runtime::block_on;
 use tauri::Emitter;
+
+// Every helper below crosses sync↔async with one `block_on`. *Where* that
+// blocking happens decides whether the app freezes: a plain `#[tauri::command]`
+// runs on the main thread, so blocking it stalls the whole window — which is
+// why the ssh-backed commands are `#[tauri::command(async)]` and land on a
+// tokio worker instead. This wrapper makes `block_on` correct in both places:
+// off-runtime (the original path) it drives the global runtime directly; on a
+// worker it hands the thread over via `block_in_place` first, because
+// `Runtime::block_on` panics when called from inside a runtime.
+fn block_on<F: std::future::Future>(fut: F) -> F::Output {
+    match tokio::runtime::Handle::try_current() {
+        Ok(h) => tokio::task::block_in_place(move || h.block_on(fut)),
+        Err(_) => tauri::async_runtime::block_on(fut),
+    }
+}
+
 
 // The shared connection descriptor, carried by every fs/process command.
 // Absence (a `None` on the command) means "local"; presence routes to SSH.
@@ -67,10 +85,6 @@ impl RemotePty {
     }
 }
 
-// A remote `claude` process running over an ssh exec channel (Phase 3). Holds
-// the writable half so the Claude panel can push NDJSON turns / control
-// messages to the remote stdin; the readable half is drained by a background
-// task that mirrors the local child's claude:// events. Analogous to RemotePty.
 // The writable end of a remote detached agent: a channel running
 // `cat > <agent>/in`, so every line we send lands in the agent's FIFO. The
 // agent itself is nohup'd and outlives this channel — closing it detaches, it
@@ -203,6 +217,12 @@ impl client::Handler for Client {
 pub struct SshManager {
     // ConnKey (user@host:port) -> authenticated handle, reused across commands.
     pool: Mutex<HashMap<String, Arc<Handle<Client>>>>,
+    // ConnKey -> connect gate. Launch fires several commands at one host at
+    // once (terminal, file tree, git readout, agent list); without this each
+    // would open its *own* TCP+auth handshake, and all but the last would be
+    // orphaned in the pool. The gate makes the first caller connect and the
+    // rest wait for that one handle.
+    gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     // Local IdeServer port, baked into each connection's Handler so reverse
     // forwarded channels bridge to it. Set once at startup (0 = unset).
     ide_port: AtomicU16,
@@ -655,17 +675,31 @@ impl SshManager {
     async fn connection(&self, conn: &SshConn) -> Result<Arc<Handle<Client>>, String> {
         let key = conn.key();
         // Reuse a live handle if we have one; drop the lock before any await.
-        {
-            let pool = self.pool.lock().unwrap();
-            if let Some(h) = pool.get(&key) {
-                if !h.is_closed() {
-                    return Ok(h.clone());
-                }
-            }
+        if let Some(h) = self.pooled(&key) {
+            return Ok(h);
+        }
+        // Only one connect per host at a time. Everyone else queues here and
+        // then finds the finished handle in the pool on the re-check below.
+        let gate = {
+            let mut gates = self.gates.lock().unwrap();
+            gates
+                .entry(key.clone())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+                .clone()
+        };
+        let _held = gate.lock().await;
+        if let Some(h) = self.pooled(&key) {
+            return Ok(h);
         }
         let handle = Arc::new(self.establish(conn).await?);
         self.pool.lock().unwrap().insert(key, handle.clone());
         Ok(handle)
+    }
+
+    // A pooled handle for this key, if it's still open.
+    fn pooled(&self, key: &str) -> Option<Arc<Handle<Client>>> {
+        let pool = self.pool.lock().unwrap();
+        pool.get(key).filter(|h| !h.is_closed()).cloned()
     }
 
     // TCP-connect + authenticate a fresh handle. Flattens `dial`'s structured
@@ -1152,7 +1186,7 @@ fn shell_quote(s: &str) -> String {
 // Preflight one connection without creating an anchor. `trustHostKey` is the
 // modal's "Trust" click: it re-runs the same probe with permission to record an
 // *unknown* host key. It cannot whitewash a *changed* one.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ssh_probe(
     ssh_mgr: tauri::State<'_, SshManager>,
     conn: SshConn,
@@ -1163,7 +1197,7 @@ pub fn ssh_probe(
 
 // Resolve the remote workspace path the user typed (`~`, `~/src/foo`, or a
 // relative path) into an absolute one, before it's stored on the anchor.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ssh_realpath(
     ssh_mgr: tauri::State<'_, SshManager>,
     conn: SshConn,
@@ -1274,7 +1308,7 @@ pub fn ssh_pubkey(path: String) -> Result<String, String> {
 // public key to the remote's authorized_keys, after which the connection is
 // key-only forever. The password is a parameter of this one call and is not
 // stored anywhere, by us or by Tauri.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ssh_install_key(
     ssh_mgr: tauri::State<'_, SshManager>,
     conn: SshConn,
@@ -1417,5 +1451,29 @@ mod tests {
         ));
         assert!(load_secret_key(&path, Some("test-passphrase")).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod block_on_tests {
+    use super::block_on;
+
+    // The ssh-backed commands are `#[tauri::command(async)]`, so their bodies
+    // run on a tokio worker. `block_on` has to survive being called from there
+    // — a bare `Runtime::block_on` panics with "Cannot start a runtime from
+    // within a runtime". If this test ever fails, every remote command is
+    // broken, not merely slow.
+    #[test]
+    fn works_inside_the_runtime() {
+        let joined = tauri::async_runtime::block_on(async {
+            tauri::async_runtime::spawn(async { block_on(async { 42 }) }).await
+        });
+        assert_eq!(joined.unwrap(), 42);
+    }
+
+    // The original path: a plain `#[tauri::command]` on the main thread.
+    #[test]
+    fn works_outside_the_runtime() {
+        assert_eq!(block_on(async { 7 }), 7);
     }
 }

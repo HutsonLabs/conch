@@ -52,7 +52,7 @@ struct AppState {
 /// the PTY, the old login shell receives EOF and exits, and a fresh login shell
 /// starts in the target anchor's cwd. Returns the spawn generation so the
 /// frontend can filter the replaced terminal's exit.
-#[tauri::command]
+#[tauri::command(async)]
 fn pty_spawn(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
@@ -228,7 +228,7 @@ fn pty_resize(
 /// List a directory for the file tree. Dirs first, then files, capped.
 /// Each entry carries `ignored` — whether git ignores it at this path — so the
 /// tree can dim gitignored names. All-false outside a repo.
-#[tauri::command]
+#[tauri::command(async)]
 fn fs_list(
     ssh_mgr: State<'_, ssh::SshManager>,
     path: String,
@@ -348,7 +348,7 @@ fn fs_unwatch(state: State<'_, TreeWatch>) -> Result<(), String> {
 
 /// Read a text file for the editor pane. Caps size and rejects non-UTF-8
 /// (binary) files so the webview never tries to load a huge/garbage buffer.
-#[tauri::command]
+#[tauri::command(async)]
 fn fs_read_text(
     ssh_mgr: State<'_, ssh::SshManager>,
     path: String,
@@ -371,7 +371,7 @@ fn fs_read_text(
 
 /// Write the editor buffer back to disk (autosave). Refuses to create a new
 /// file or clobber a directory — the path must already be a regular file.
-#[tauri::command]
+#[tauri::command(async)]
 fn fs_write_text(
     ssh_mgr: State<'_, ssh::SshManager>,
     path: String,
@@ -424,7 +424,7 @@ fn check_remote_name(path: &str) -> Result<(), String> {
 
 /// Create an empty file or a directory for the sidebar's new-file/new-folder
 /// actions. Never clobbers: an existing path is an error, not an overwrite.
-#[tauri::command]
+#[tauri::command(async)]
 fn fs_create(
     ssh_mgr: State<'_, ssh::SshManager>,
     path: String,
@@ -445,7 +445,7 @@ fn fs_create(
 
 /// Rename/move a tree entry. `to` must not already exist, so a rename can't
 /// silently destroy a sibling.
-#[tauri::command]
+#[tauri::command(async)]
 fn fs_rename(
     ssh_mgr: State<'_, ssh::SshManager>,
     from: String,
@@ -465,7 +465,7 @@ fn fs_rename(
 
 /// Delete via Finder so the entry lands in the Trash and stays recoverable.
 /// A hard `remove_dir_all` from a sidebar click is far too easy to misfire.
-#[tauri::command]
+#[tauri::command(async)]
 fn fs_trash(
     ssh_mgr: State<'_, ssh::SshManager>,
     path: String,
@@ -527,7 +527,7 @@ fn fs_reveal(path: String, conn: Option<SshConn>) -> Result<(), String> {
 /// (skips heavy/hidden dirs, caps the number visited) so it stays snappy on
 /// large trees. Returns repo-relative paths whose basename subsequence-matches
 /// `query`, best matches first.
-#[tauri::command]
+#[tauri::command(async)]
 fn fs_search(
     ssh_mgr: State<'_, ssh::SshManager>,
     root: String,
@@ -642,7 +642,7 @@ fn check_session_id(id: &str) -> Result<(), String> {
 
 /// Recent Claude Code sessions from ~/.claude/projects/*/*.jsonl, on the
 /// anchor's host.
-#[tauri::command]
+#[tauri::command(async)]
 fn sessions_list(
     ssh_mgr: State<'_, ssh::SshManager>,
     conn: Option<SshConn>,
@@ -760,7 +760,7 @@ fn parse_transcript(text: &str) -> Vec<serde_json::Value> {
 /// Prior transcript for a session id, so resume can show where we left off.
 /// (`claude --resume` restores context server-side but never re-emits the
 /// history to stdout, so we read it from disk — on the anchor's host.)
-#[tauri::command]
+#[tauri::command(async)]
 fn session_transcript(
     ssh_mgr: State<'_, ssh::SshManager>,
     id: String,

@@ -85,7 +85,7 @@ fn slugify(s: &str) -> String {
 /// Remote anchors can't participate: the worktree dir + notify watcher are
 /// local-filesystem specific and the child anchor would need its own remote
 /// working tree. DEGRADE with a clear error so the UI can hide the affordance.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn create_worktree(
     repo_path: String,
     name: String,
@@ -198,7 +198,7 @@ fn git_out(
 }
 
 /// Git branch + dirty flag for a directory, for the anchor's status readout.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn git_status(
     ssh_mgr: State<'_, SshManager>,
     path: String,
@@ -234,7 +234,7 @@ fn status_letter(c: u8) -> &'static str {
 /// decorations use (M/A/D/R/U, untracked = U); `index`/`work` split it into
 /// staged and unstaged letters ("" = no change on that side) so the git view
 /// can render separate sections. Renamed entries report the new path.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn git_changed_files(
     ssh_mgr: State<'_, SshManager>,
     path: String,
@@ -273,7 +273,7 @@ pub fn git_changed_files(
 /// worktree vs index otherwise. Untracked files (no diff against the index)
 /// synthesize an all-additions diff via --no-index, which exits 1 whenever it
 /// produces output — so its stdout is taken regardless of status.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn git_file_diff(
     ssh_mgr: State<'_, SshManager>,
     path: String,
@@ -297,7 +297,7 @@ pub fn git_file_diff(
 }
 
 /// Stage one path (file, or directory for untracked trees).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn git_stage(
     ssh_mgr: State<'_, SshManager>,
     path: String,
@@ -309,7 +309,7 @@ pub fn git_stage(
 
 /// Unstage one path. `restore --staged` needs a HEAD to restore from; in a
 /// repo with no commits yet fall back to dropping the path from the index.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn git_unstage(
     ssh_mgr: State<'_, SshManager>,
     path: String,
@@ -325,7 +325,7 @@ pub fn git_unstage(
 /// Throw away unstaged worktree changes to one tracked path. Untracked files
 /// are discarded by the frontend via fs_trash instead, so they stay
 /// recoverable.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn git_discard(
     ssh_mgr: State<'_, SshManager>,
     path: String,
@@ -336,7 +336,7 @@ pub fn git_discard(
 }
 
 /// Commit the index with `message`.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn git_commit(
     ssh_mgr: State<'_, SshManager>,
     path: String,
@@ -354,7 +354,7 @@ pub fn git_commit(
 /// and the name is derived from HEAD so retrying the same commit is
 /// idempotent. Returns { fallback, branch, prUrl }, where prUrl is the
 /// PR-create link the remote advertises in its push response, if any.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn git_push(
     ssh_mgr: State<'_, SshManager>,
     path: String,
@@ -394,7 +394,7 @@ pub fn git_push(
 /// Pull the current branch, fast-forward only — a diverged branch surfaces as
 /// an error toast instead of a surprise merge commit. Returns git's summary
 /// line ("Already up to date.", "Updating ab12..cd34", ...) for the toast.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn git_pull(
     ssh_mgr: State<'_, SshManager>,
     path: String,
@@ -410,7 +410,7 @@ pub fn git_pull(
 /// diff/log are read over ssh, but `claude` still runs LOCALLY on the fetched
 /// text — it only needs the diff, not the working tree — so we don't set a
 /// (nonexistent-locally) remote current_dir in that arm.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn git_commit_message(
     ssh_mgr: State<'_, SshManager>,
     path: String,
@@ -461,7 +461,7 @@ pub fn git_commit_message(
 }
 
 /// Local branch names for the titlebar branch selector.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn git_branches(
     ssh_mgr: State<'_, SshManager>,
     path: String,
@@ -483,7 +483,7 @@ pub fn git_branches(
 
 /// Switch a repo to a local branch (titlebar branch selector). Errors (dirty
 /// conflicts, branch checked out in another worktree, …) surface verbatim.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn git_checkout(
     ssh_mgr: State<'_, SshManager>,
     path: String,
