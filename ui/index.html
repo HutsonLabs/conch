@@ -77,6 +77,12 @@
         --subtext: hsl(240, 21%, 60%);
         --accent: var(--ctp-mauve);
         --accent-sel: hsla(267, 84%, 81%, 0.25); /* mauve @ 25% — selection tint shared by editor + terminal */
+        /* Scroll indicator. Translucent so it reads the same over any panel
+           background — the track is always transparent, never its own color.
+           Shared by the app's overflow panes and xterm (src/theme.js). */
+        --scroll-thumb: hsla(231, 11%, 47%, 0.40);
+        --scroll-thumb-hover: hsla(231, 11%, 55%, 0.60);
+        --scroll-thumb-active: hsla(231, 11%, 64%, 0.75);
         --green: var(--ctp-green);
         --red: var(--ctp-red);
         --yellow: var(--ctp-yellow);
@@ -104,9 +110,29 @@
         --vscode-ctp-text: var(--ctp-text);
         --vscode-ctp-overlay1: var(--ctp-overlay1);
       }
+      /* color-scheme is what tells WebKit to render *native* UI (scrollbars,
+         form controls, the flash before first paint) dark. Without it WKWebView
+         defaults to light and every overflow pane gets a white scrollbar track
+         painted over the dark chrome. */
+      :root { color-scheme: dark; }
+
       html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden;
         font-family: "Avenir Next", -apple-system, BlinkMacSystemFont, sans-serif;
         color: var(--text); }
+
+      /* Scrollbars, app-wide. The track is fully transparent so whatever panel
+         the pane sits on shows through unchanged; only the thumb is drawn.
+         (xterm is not covered by this — as of 6.0 it draws its own fading
+         scrollbar from the scrollbarSlider* theme keys. See src/theme.js.) */
+      ::-webkit-scrollbar { width: 10px; height: 10px; }
+      ::-webkit-scrollbar-track,
+      ::-webkit-scrollbar-corner { background: transparent; }
+      ::-webkit-scrollbar-thumb { background: var(--scroll-thumb);
+        border-radius: 5px; border: 2px solid transparent; background-clip: content-box; }
+      ::-webkit-scrollbar-thumb:hover { background: var(--scroll-thumb-hover);
+        background-clip: content-box; }
+      ::-webkit-scrollbar-thumb:active { background: var(--scroll-thumb-active);
+        background-clip: content-box; }
 
       #titlebar { height: 34px; -webkit-app-region: drag; display: flex;
         align-items: center; gap: 6px; padding: 0 12px 0 86px; }
@@ -420,6 +446,17 @@
         box-sizing: border-box; overflow: hidden; }
       body[data-terminal="on"] #terminal-pane { display: block; }
       .xterm { height: 100%; }
+
+      /* xterm.css still ships `.xterm-viewport { background: #000; overflow-y:
+         scroll }` from the days when the viewport was the scroll container. As
+         of 6.0 scrolling is done by xterm's own .xterm-scrollable-element, so
+         all that rule does now is (a) paint hard black where the pane's
+         --bg-alt should be and (b) reserve a dead native scrollbar gutter that
+         WebKit fills with an empty light track. Neutralize both; the pane
+         background then shows through and the only indicator is xterm's own
+         fading slider. */
+      .xterm .xterm-viewport { background-color: transparent; overflow: hidden; }
+      .xterm .xterm-scrollable-element > .scrollbar { background: transparent; }
       #claude-pane { min-width: 0; min-height: 0; position: relative; display: none;
         flex-direction: column; background: var(--bg-alt); padding: 8px 0 0 0;
         border-radius: 16px; }

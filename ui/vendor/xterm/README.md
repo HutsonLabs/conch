@@ -1,1 +1,20 @@
-xterm.js v5.5.0 vendored from npm (@xterm/xterm + addons: fit, webgl, web-links). UMD builds, loaded via <script> in index.html. To update: bump version, re-copy lib/*.js and css/xterm.css here.
+xterm.js vendored from npm. UMD builds, loaded via <script> in index.html
+(they register window.Terminal / window.FitAddon / etc.).
+
+  @xterm/xterm            6.0.0   -> xterm.js, xterm.css
+  @xterm/addon-fit        0.11.0  -> addon-fit.js
+  @xterm/addon-webgl      0.19.0  -> addon-webgl.js
+  @xterm/addon-web-links  0.12.0  -> addon-web-links.js
+
+To update: bump the versions above and re-copy lib/<name>.js (the UMD build,
+not the .mjs) plus css/xterm.css here. No npm install needed — the tarball can
+be streamed straight out of the registry:
+
+  curl -sL $(curl -s https://registry.npmjs.org/@xterm/xterm/latest \
+    | python3 -c "import json,sys;print(json.load(sys.stdin)['dist']['tarball'])") \
+    | tar xz -O package/lib/xterm.js > xterm.js
+
+Scrolling: as of 6.0 xterm draws its own VS Code-derived scrollbar
+(.xterm-scrollable-element) that auto-fades, instead of the native one. Its
+colors come from the scrollbarSlider* theme keys — see src/theme.js. Don't
+reintroduce ::-webkit-scrollbar overrides for the viewport.
