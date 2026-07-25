@@ -145,6 +145,12 @@
       #status-path:hover { background: var(--bg-alt-2); color: var(--text); }
       #status-path-text { overflow: hidden; text-overflow: ellipsis;
         white-space: nowrap; direction: rtl; text-align: left; }
+      /* Remote marker. Shown only when the active workspace is an SSH anchor —
+         its absence is what says "local", so local chrome stays unadorned. */
+      #status-conn { flex: none; background: var(--blue); color: var(--bg);
+        font-size: 9px; font-weight: 600; letter-spacing: 0.04em;
+        text-transform: uppercase; padding: 1px 4px; border-radius: 3px; }
+      #status-conn[hidden] { display: none; }
       #status-git { -webkit-app-region: no-drag; display: none; align-items: center;
         gap: 3px; border: 0; background: var(--bg-alt); color: var(--text-alt);
         font: 11px inherit; padding: 6px 12px; border-radius: 5px; cursor: pointer;
@@ -286,6 +292,52 @@
         color: var(--subtext); border-radius: 6px; padding: 4px 6px; margin-top: 2px;
         cursor: pointer; font-size: 11px; font-family: inherit; text-align: left; }
       .anchor-add:hover { border-color: var(--accent); color: var(--text); }
+
+      /* Connect-over-SSH modal (ui/src/sshModal.js). The only modal dialog in
+         the app: the webview has no working window.prompt(), and the connect
+         flow needs to re-render a fix step in place anyway. */
+      .modal-overlay { position: fixed; inset: 0; z-index: 100; display: flex;
+        align-items: center; justify-content: center;
+        background: hsla(240, 21%, 6%, 0.6); backdrop-filter: blur(2px); }
+      .modal { background: var(--bg-alt); border: 1px solid var(--border);
+        border-radius: 12px; padding: 16px; width: 420px; max-height: 80vh;
+        overflow-y: auto; box-shadow: 0 12px 32px hsla(240, 21%, 4%, 0.5); }
+      .modal-title { margin: 0 0 12px; font-size: 13px; font-weight: 600;
+        color: var(--text); }
+      .modal-actions { display: flex; justify-content: flex-end; gap: 8px;
+        margin-top: 14px; }
+      .modal-btn { border: 1px solid var(--border); background: transparent;
+        color: var(--text-alt); border-radius: 6px; padding: 5px 12px;
+        font: 11px inherit; cursor: pointer; }
+      .modal-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--text); }
+      .modal-btn:disabled { opacity: 0.5; cursor: default; }
+      .modal-btn.primary { background: var(--accent); border-color: var(--accent);
+        color: var(--bg); font-weight: 600; }
+      .modal-btn.fix { display: block; width: 100%; margin-top: 8px;
+        text-align: center; }
+
+      .ssh-field { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+      .ssh-field label { flex: none; width: 78px; font-size: 11px; color: var(--subtext); }
+      .ssh-field.secret label { width: auto; flex: 1; min-width: 0; }
+      .ssh-field input { flex: 1; min-width: 0; background: var(--bg);
+        border: 1px solid var(--border); border-radius: 6px; color: var(--text);
+        font: 12px inherit; padding: 5px 8px; }
+      .ssh-field input:focus { outline: none; border-color: var(--accent); }
+      .ssh-field.secret { margin-top: 10px; }
+      .ssh-field.secret input { flex: none; width: 150px; }
+
+      /* Probe readout: how the input resolved, then the one named cause. */
+      .ssh-summary { margin-top: 12px; font: 10px var(--font-mono);
+        color: var(--subtext); word-break: break-all; }
+      .ssh-note { margin-top: 10px; padding: 8px 10px; border-radius: 6px;
+        background: var(--surface); border-left: 2px solid var(--border); }
+      .ssh-note-title { font-size: 12px; color: var(--text); }
+      .ssh-note-detail { margin-top: 4px; font: 10px var(--font-mono);
+        color: var(--subtext); white-space: pre-wrap; word-break: break-all; }
+      .ssh-ok { border-left-color: var(--green); }
+      .ssh-warn { border-left-color: var(--yellow); }
+      .ssh-bad { border-left-color: var(--red); }
+      .ssh-hint { margin-top: 6px; font-size: 10px; color: var(--subtext); }
 
       .tree-item { display: flex; align-items: center; gap: 5px; padding: 2px 6px;
         border-radius: 5px; cursor: pointer; white-space: nowrap; overflow: hidden;
@@ -1007,6 +1059,7 @@
       </button>
       <div id="session-status" data-tauri-drag-region>
         <button id="status-path" title="Workspace folder">
+          <span id="status-conn" hidden>ssh</span>
           <span id="status-path-text"></span>
         </button>
         <button id="status-git" title="Switch branch">

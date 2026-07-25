@@ -42,8 +42,16 @@ Every fs/process command gains `conn: Option<SshConn>`. Dispatch rule:
 - Auth order: ssh-agent (`SSH_AUTH_SOCK`) → `IdentityFile` from `~/.ssh/config`
   → default keys (`~/.ssh/id_ed25519`, `~/.ssh/id_rsa`). Parse `~/.ssh/config`
   for at least `HostName`, `User`, `Port`, `IdentityFile` (honor the aliased
-  host). Host key: accept-and-record to `~/.ssh/known_hosts` (TOFU); do not
-  hard-fail on unknown host in this first cut, but comment the tradeoff.
+  host). Auth is key-only — there is no password path into an anchor.
+- Host key: verified against `~/.ssh/known_hosts`. Trust-on-first-use is
+  deliberate, not automatic — an unknown key aborts the connection and is
+  reported with its fingerprint, and only the connect modal's explicit "Trust"
+  click re-dials under `TrustNew` to record it. A *changed* key is never
+  accepted under any policy.
+- Failures are reported as a tagged `Diagnosis`, not a string, so the connect
+  modal can map each one to a single named cause and a single fix. Adding a
+  variant means adding a matching `state_*` method in `ui/src/sshModal.js`; the
+  wire shape is pinned by `ssh::tests::diagnosis_wire_shape`.
 - Library: `russh` + `russh-sftp` (pure Rust async, uses the existing tokio
   runtime). Expose helpers the other phases need:
   - `pty_channel(conn, cwd, cols, rows) -> channel` (request-pty + shell, cd to cwd)
@@ -51,6 +59,12 @@ Every fs/process command gains `conn: Option<SshConn>`. Dispatch rule:
   - `exec_stream(conn, cmd) -> channel` (long-lived stdio, for LSP/claude)
   - `sftp(conn) -> SftpSession`
   - `remote_forward(conn, remote_port, local_port)` (Phase 3 IDE socket)
+  - `probe(conn, trust_host_key) -> ProbeResult` (connect-modal preflight;
+    seeds the pool on success so the new anchor opens instantly)
+  - `install_pubkey(conn, password, pubkey)` — the one-time-password step. A
+    password authenticates a single throwaway connection whose only purpose is
+    appending our public key to the remote's `authorized_keys`; it is never
+    persisted and never becomes the anchor's credential.
 
 ## Gates (every phase)
 

@@ -19,7 +19,7 @@ use russh::client::{self, AuthResult, ChannelOpenHandle, Handle, Session};
 use russh::keys::agent::client::AgentClient;
 use russh::keys::known_hosts::{check_known_hosts, learn_known_hosts};
 use russh::keys::{load_secret_key, HashAlg, PrivateKeyWithHashAlg, PublicKey};
-use russh::{Channel, ChannelMsg};
+use russh::{Channel, ChannelMsg, MethodKind};
 use tauri::async_runtime::block_on;
 use tauri::Emitter;
 
@@ -88,6 +88,25 @@ impl RemoteClaude {
     }
 }
 
+// How a connection attempt treats a host key that isn't already trusted in
+// ~/.ssh/known_hosts. Everything except the connect modal's explicit "Trust"
+// click runs `Strict`: an untrusted key aborts the connection and is reported,
+// rather than being silently learned.
+#[derive(Clone, Copy, PartialEq)]
+enum HostKeyPolicy {
+    Strict,
+    TrustNew,
+}
+
+// Why `check_server_key` refused, stashed so `dial` can turn russh's generic
+// connect error back into a specific diagnosis (the handler can't return one
+// itself — the trait only lets it answer yes/no).
+#[derive(Clone)]
+enum HostKeyIssue {
+    Unknown { fingerprint: String },
+    Changed { fingerprint: String },
+}
+
 // Our client-side handler. Host-key verification, plus accepting reverse
 // (server→client) forwarded channels so remote `claude` can reach our local
 // IDE websocket (Phase 3). `ide_port` is the local IdeServer port to bridge
@@ -96,6 +115,8 @@ struct Client {
     host: String,
     port: u16,
     ide_port: u16,
+    policy: HostKeyPolicy,
+    issue: Arc<Mutex<Option<HostKeyIssue>>>,
 }
 
 impl client::Handler for Client {
@@ -134,24 +155,28 @@ impl client::Handler for Client {
         Ok(())
     }
 
-    // TOFU (trust-on-first-use) host keys: accept an unknown host and record it
-    // to ~/.ssh/known_hosts, matching how a first `ssh` connection behaves after
-    // the interactive prompt. Tradeoff: this offers no protection against a
-    // man-in-the-middle on the *first* connection, and here we also accept a
-    // *changed* key rather than hard-failing — acceptable for this first cut,
-    // but a hardened build should reject `Err(KeyChanged)` and surface it.
+    // Host-key verification against ~/.ssh/known_hosts. Trust-on-first-use is
+    // deliberate rather than automatic: an unknown key aborts the connection and
+    // is reported with its fingerprint, and only the connect modal's explicit
+    // "Trust" click re-dials under `TrustNew` to record it. A *changed* key is
+    // never accepted under any policy — that's the man-in-the-middle signal, and
+    // clearing it takes the separate, deliberate `ssh_forget_host_key` step.
     async fn check_server_key(&mut self, key: &PublicKey) -> Result<bool, Self::Error> {
+        let fingerprint = key.fingerprint(HashAlg::Sha256).to_string();
         match check_known_hosts(&self.host, self.port, key) {
             Ok(true) => Ok(true), // known and matching
             Ok(false) => {
-                // Unknown host — record and trust (TOFU).
-                let _ = learn_known_hosts(&self.host, self.port, key);
-                Ok(true)
+                if self.policy == HostKeyPolicy::TrustNew {
+                    let _ = learn_known_hosts(&self.host, self.port, key);
+                    return Ok(true);
+                }
+                *self.issue.lock().unwrap() = Some(HostKeyIssue::Unknown { fingerprint });
+                Ok(false)
             }
             Err(_) => {
-                // Key changed or unparsable. Phase-1 leniency: record + accept.
-                let _ = learn_known_hosts(&self.host, self.port, key);
-                Ok(true)
+                // Changed key, or a known_hosts line we can't parse.
+                *self.issue.lock().unwrap() = Some(HostKeyIssue::Changed { fingerprint });
+                Ok(false)
             }
         }
     }
@@ -173,6 +198,9 @@ struct Resolved {
     user: String,
     port: u16,
     identities: Vec<PathBuf>,
+    // Whether a ~/.ssh/config Host block matched, so the modal can say where
+    // the values it's showing actually came from.
+    from_config: bool,
 }
 
 impl SshManager {
@@ -414,6 +442,22 @@ impl SshManager {
     // the matching fs_* Tauri command; the `None` arm keeps the original local
     // std::fs code. One block_on per call, mirroring the sync helper contract. ---
 
+    // Resolve a user-typed remote path to an absolute one. SFTP has no shell, so
+    // `~` is a literal directory name to it — the tilde has to be stripped here
+    // and the rest resolved relative to the SFTP session's cwd, which is the
+    // login user's home. Called once when an anchor is created so everything
+    // downstream (SFTP, exec, Claude's cwd) sees a real absolute path.
+    pub fn sftp_realpath(&self, conn: &SshConn, path: &str) -> Result<String, String> {
+        let rel = match path {
+            "~" | "" => ".",
+            p => p.strip_prefix("~/").unwrap_or(p),
+        };
+        block_on(async {
+            let sftp = self.sftp_session(conn).await?;
+            sftp.canonicalize(rel).await.map_err(|e| e.to_string())
+        })
+    }
+
     // SFTP readdir → (is_dir, name) pairs, matching what the local fs_list
     // collects before sorting. `.`/`..` are skipped. Symlinks are stat-followed
     // so a link to a directory reads as a dir, exactly like the local path's
@@ -608,34 +652,287 @@ impl SshManager {
         Ok(handle)
     }
 
-    // TCP-connect + authenticate a fresh handle.
+    // TCP-connect + authenticate a fresh handle. Flattens `dial`'s structured
+    // diagnosis to a string for the ordinary command path, which only needs to
+    // know that it failed; `probe` is the caller that keeps the detail.
     async fn establish(&self, conn: &SshConn) -> Result<Handle<Client>, String> {
         let r = resolve(conn);
+        match self.dial(&r, HostKeyPolicy::Strict).await {
+            Ok((handle, _)) => Ok(handle),
+            Err(d) => Err(d.message(&r)),
+        }
+    }
+
+    // One connection attempt, reporting *why* it failed rather than just that
+    // it did. This is the single place the connect modal's decision tree comes
+    // from: every arm below is a state the UI renders with one named cause and
+    // one fix button. On success, also reports which credential worked.
+    async fn dial(
+        &self,
+        r: &Resolved,
+        policy: HostKeyPolicy,
+    ) -> Result<(Handle<Client>, String), Diagnosis> {
         let config = Arc::new(client::Config::default());
+        let issue = Arc::new(Mutex::new(None));
         let client = Client {
             host: r.hostname.clone(),
             port: r.port,
             ide_port: self.ide_port.load(Ordering::SeqCst),
+            policy,
+            issue: issue.clone(),
         };
-        let mut handle = client::connect(config, (r.hostname.as_str(), r.port), client)
-            .await
-            .map_err(|e| format!("ssh connect to {}:{} failed: {e}", r.hostname, r.port))?;
+        let mut handle = match client::connect(config, (r.hostname.as_str(), r.port), client).await
+        {
+            Ok(h) => h,
+            Err(e) => {
+                // A refused host key surfaces here as a generic protocol error;
+                // the handler stashed the real reason on its way past.
+                let issue = issue.lock().unwrap().clone();
+                return Err(match issue {
+                    Some(HostKeyIssue::Unknown { fingerprint }) => {
+                        Diagnosis::HostKeyUnknown { fingerprint }
+                    }
+                    Some(HostKeyIssue::Changed { fingerprint }) => {
+                        Diagnosis::HostKeyChanged { fingerprint }
+                    }
+                    None => Diagnosis::Tcp { detail: e.to_string() },
+                });
+            }
+        };
 
-        // Auth order: ssh-agent, then each candidate identity file.
-        if try_agent(&mut handle, &r.user).await {
-            return Ok(handle);
+        // Auth order: ssh-agent first — it holds already-unlocked keys, which is
+        // what makes a passphrase-protected key work without us ever seeing the
+        // passphrase — then each candidate identity file.
+        // `offers_password` accumulates whether the server would accept a
+        // password, which decides if the modal can offer the one-time
+        // password field for installing our public key.
+        let mut offers_password = false;
+        if try_agent(&mut handle, &r.user, &mut offers_password).await {
+            return Ok((handle, "ssh-agent".into()));
         }
+
+        // Remember the first locked key but keep going — a later identity may
+        // authenticate on its own, and only a total failure is worth reporting.
+        let mut encrypted: Option<String> = None;
+        let mut rejected: Vec<String> = Vec::new();
         for id in &r.identities {
-            if try_key(&mut handle, &r.user, id).await {
-                return Ok(handle);
+            let shown = tildify(id);
+            match try_key(&mut handle, &r.user, id, &mut offers_password).await {
+                AuthOutcome::Ok => return Ok((handle, shown)),
+                AuthOutcome::Rejected => rejected.push(shown),
+                AuthOutcome::Unavailable => {}
+                AuthOutcome::Encrypted => {
+                    if encrypted.is_none() {
+                        encrypted = Some(shown);
+                    }
+                }
             }
         }
-        Err(format!("ssh authentication failed for {}@{}", r.user, r.hostname))
+
+        // Precedence is deliberate: a locked key is the likeliest cause and has
+        // the cheapest fix, so it outranks a server rejection.
+        if let Some(path) = encrypted {
+            return Err(Diagnosis::KeyEncrypted { path });
+        }
+        if rejected.is_empty() {
+            return Err(Diagnosis::NoIdentities);
+        }
+        Err(Diagnosis::AuthRejected { tried: rejected, offers_password })
+    }
+
+    // Preflight for the connect modal: dial without touching the pool and
+    // report the resolved parameters alongside the diagnosis, so the user can
+    // see *how* we interpreted their input (which user, which key, whether
+    // ~/.ssh/config had a say) before and after any fix.
+    pub fn probe(&self, conn: &SshConn, trust_host_key: bool) -> ProbeResult {
+        let r = resolve(conn);
+        let policy = if trust_host_key {
+            HostKeyPolicy::TrustNew
+        } else {
+            HostKeyPolicy::Strict
+        };
+        let diagnosis = block_on(async {
+            match self.dial(&r, policy).await {
+                Ok((handle, method)) => {
+                    // A successful probe seeds the pool, so the anchor the modal
+                    // is about to create opens instantly.
+                    self.pool
+                        .lock()
+                        .unwrap()
+                        .insert(conn.key(), Arc::new(handle));
+                    Diagnosis::Ok { method }
+                }
+                Err(d) => d,
+            }
+        });
+        ProbeResult {
+            user: r.user.clone(),
+            hostname: r.hostname.clone(),
+            port: r.port,
+            identities: r.identities.iter().map(tildify).collect(),
+            from_config: r.from_config,
+            diagnosis,
+        }
+    }
+
+    // Install `pubkey` into the remote's ~/.ssh/authorized_keys using a
+    // password supplied for this one call — the `ssh-copy-id` step, and the
+    // only place a password exists anywhere in this app. It is never persisted,
+    // never logged, and never reused: it lives in this frame and dies with it.
+    // Idempotent, so re-running after a partial failure is safe.
+    pub fn install_pubkey(&self, conn: &SshConn, password: &str, pubkey: &str) -> Result<(), String> {
+        let r = resolve(conn);
+        let pubkey = pubkey.trim().to_string();
+        if pubkey.is_empty() {
+            return Err("public key is empty".into());
+        }
+        block_on(async {
+            let config = Arc::new(client::Config::default());
+            let issue = Arc::new(Mutex::new(None));
+            let client = Client {
+                host: r.hostname.clone(),
+                port: r.port,
+                ide_port: 0, // no IDE bridging on this throwaway connection
+                policy: HostKeyPolicy::Strict,
+                issue: issue.clone(),
+            };
+            let mut handle = client::connect(config, (r.hostname.as_str(), r.port), client)
+                .await
+                .map_err(|e| match issue.lock().unwrap().clone() {
+                    Some(_) => "host key is not trusted".to_string(),
+                    None => format!("connect to {}:{} failed: {e}", r.hostname, r.port),
+                })?;
+
+            match handle.authenticate_password(&r.user, password).await {
+                Ok(AuthResult::Success) => {}
+                Ok(AuthResult::Failure { remaining_methods, .. }) => {
+                    return Err(if remaining_methods.contains(&MethodKind::Password) {
+                        format!("password rejected for {}@{}", r.user, r.hostname)
+                    } else {
+                        "this host does not accept password authentication".to_string()
+                    });
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+
+            // umask 077 so a freshly created ~/.ssh and authorized_keys get the
+            // permissions sshd insists on; the grep makes a re-run a no-op.
+            let quoted = shell_quote(&pubkey);
+            let cmd = format!(
+                "umask 077 && mkdir -p ~/.ssh && touch ~/.ssh/authorized_keys && \
+                 (grep -qxF {quoted} ~/.ssh/authorized_keys || printf '%s\\n' {quoted} >> ~/.ssh/authorized_keys)"
+            );
+            let mut channel = handle.channel_open_session().await.map_err(|e| e.to_string())?;
+            channel.exec(true, cmd).await.map_err(|e| e.to_string())?;
+            let (mut err, mut code) = (Vec::new(), 0i32);
+            while let Some(msg) = channel.wait().await {
+                match msg {
+                    ChannelMsg::ExtendedData { data, ext: 1 } => err.extend_from_slice(&data),
+                    ChannelMsg::ExitStatus { exit_status } => code = exit_status as i32,
+                    ChannelMsg::Eof | ChannelMsg::Close => break,
+                    _ => {}
+                }
+            }
+            if code == 0 {
+                Ok(())
+            } else {
+                let err = String::from_utf8_lossy(&err).trim().to_string();
+                Err(if err.is_empty() {
+                    format!("installing the key failed (exit {code})")
+                } else {
+                    err
+                })
+            }
+        })
     }
 }
 
-// Authenticate every identity the running ssh-agent holds.
-async fn try_agent(handle: &mut Handle<Client>, user: &str) -> bool {
+// --- Preflight diagnosis ---------------------------------------------------
+
+// The outcome of one connection attempt, in exactly the shape the connect modal
+// turns into a single named cause plus a single fix button. Each failure the
+// auth path can produce gets its own variant, so the UI never has to guess a
+// cause by pattern-matching an error string.
+#[derive(serde::Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Diagnosis {
+    Ok { method: String },
+    Tcp { detail: String },
+    HostKeyUnknown { fingerprint: String },
+    HostKeyChanged { fingerprint: String },
+    NoIdentities,
+    KeyEncrypted { path: String },
+    // `rename_all` above renames variants, not their fields, so this one is
+    // spelled out — the modal reads it as `offersPassword`.
+    AuthRejected {
+        tried: Vec<String>,
+        #[serde(rename = "offersPassword")]
+        offers_password: bool,
+    },
+}
+
+impl Diagnosis {
+    // Flatten to the one-line message the non-modal command path reports.
+    fn message(&self, r: &Resolved) -> String {
+        let who = format!("{}@{}", r.user, r.hostname);
+        match self {
+            Diagnosis::Ok { .. } => String::new(),
+            Diagnosis::Tcp { detail } => {
+                format!("ssh connect to {}:{} failed: {detail}", r.hostname, r.port)
+            }
+            Diagnosis::HostKeyUnknown { .. } => {
+                format!("host key for {} is not trusted yet", r.hostname)
+            }
+            Diagnosis::HostKeyChanged { .. } => {
+                format!("host key for {} has CHANGED — refusing to connect", r.hostname)
+            }
+            Diagnosis::NoIdentities => format!("no usable ssh key for {who}"),
+            Diagnosis::KeyEncrypted { path } => {
+                format!("ssh key {path} is locked — add it to ssh-agent first")
+            }
+            Diagnosis::AuthRejected { .. } => format!("ssh key was rejected by {who}"),
+        }
+    }
+}
+
+// The resolved connection parameters plus the diagnosis, so the modal can show
+// how the input was interpreted next to what went wrong.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeResult {
+    user: String,
+    hostname: String,
+    port: u16,
+    identities: Vec<String>,
+    from_config: bool,
+    diagnosis: Diagnosis,
+}
+
+// What one identity-file attempt produced. `Unavailable` means we never got to
+// ask the server (missing or unreadable file); `Encrypted` is a key we can't
+// read without a passphrase — the case that used to fail silently.
+enum AuthOutcome {
+    Ok,
+    Unavailable,
+    Rejected,
+    Encrypted,
+}
+
+// Note a server "no" so we learn whether password auth is on the table, which
+// decides whether the modal can offer to install our key over a password.
+fn note_failure(result: &AuthResult, offers_password: &mut bool) {
+    if let AuthResult::Failure { remaining_methods, .. } = result {
+        if remaining_methods.contains(&MethodKind::Password) {
+            *offers_password = true;
+        }
+    }
+}
+
+// Authenticate with every identity the running ssh-agent holds. Unlike the
+// key-file path there's no diagnosis to make here — a missing agent, an empty
+// one, and a rejected agent key all mean the same thing to the caller (fall
+// through to the identity files), and none is independently actionable.
+async fn try_agent(handle: &mut Handle<Client>, user: &str, offers_password: &mut bool) -> bool {
     let Ok(mut agent) = AgentClient::connect_env().await else {
         return false;
     };
@@ -644,20 +941,32 @@ async fn try_agent(handle: &mut Handle<Client>, user: &str) -> bool {
     };
     for id in idents {
         let pk = id.public_key().into_owned();
-        if let Ok(AuthResult::Success) = handle
+        match handle
             .authenticate_publickey_with(user, pk, None, &mut agent)
             .await
         {
-            return true;
+            Ok(AuthResult::Success) => return true,
+            Ok(r) => note_failure(&r, offers_password),
+            Err(_) => {}
         }
     }
     false
 }
 
-// Authenticate with a private key file (unencrypted keys only for this cut).
-async fn try_key(handle: &mut Handle<Client>, user: &str, path: &PathBuf) -> bool {
-    let Ok(key) = load_secret_key(path, None) else {
-        return false;
+// Authenticate with a private key file. A passphrase-protected key reports
+// `Encrypted` rather than failing silently: we deliberately don't prompt for
+// the passphrase here, because routing it through ssh-agent (see the
+// `ssh_agent_add` command) unlocks it once for every future connection instead.
+async fn try_key(
+    handle: &mut Handle<Client>,
+    user: &str,
+    path: &PathBuf,
+    offers_password: &mut bool,
+) -> AuthOutcome {
+    let key = match load_secret_key(path, None) {
+        Ok(k) => k,
+        Err(russh::keys::Error::KeyIsEncrypted) => return AuthOutcome::Encrypted,
+        Err(_) => return AuthOutcome::Unavailable, // missing, or unreadable
     };
     // For RSA, pick the strongest hash the server advertised (SHA-2), else the
     // key defaults to legacy SHA-1 which many servers now reject.
@@ -667,10 +976,25 @@ async fn try_key(handle: &mut Handle<Client>, user: &str, path: &PathBuf) -> boo
         None
     };
     let key = PrivateKeyWithHashAlg::new(Arc::new(key), hash);
-    matches!(
-        handle.authenticate_publickey(user, key).await,
-        Ok(AuthResult::Success)
-    )
+    match handle.authenticate_publickey(user, key).await {
+        Ok(AuthResult::Success) => AuthOutcome::Ok,
+        Ok(r) => {
+            note_failure(&r, offers_password);
+            AuthOutcome::Rejected
+        }
+        Err(_) => AuthOutcome::Unavailable,
+    }
+}
+
+// Display form for a key path — the modal shows "~/.ssh/id_ed25519", not the
+// absolute path, matching how the rest of the UI renders home-rooted paths.
+fn tildify(path: &PathBuf) -> String {
+    let p = path.display().to_string();
+    let home = std::env::var("HOME").unwrap_or_default();
+    match (home.is_empty(), p.strip_prefix(&home)) {
+        (false, Some(rest)) => format!("~{rest}"),
+        _ => p,
+    }
 }
 
 // Merge the anchor's SshConn with any matching ~/.ssh/config Host block and
@@ -697,7 +1021,9 @@ fn resolve(conn: &SshConn) -> Resolved {
             }
         }
     }
-    Resolved { hostname, user, port, identities }
+    let from_config =
+        cfg.hostname.is_some() || cfg.user.is_some() || cfg.port.is_some() || !cfg.identities.is_empty();
+    Resolved { hostname, user, port, identities, from_config }
 }
 
 #[derive(Default)]
@@ -800,6 +1126,214 @@ fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+// --- Connect-modal commands ------------------------------------------------
+//
+// The modal drives a fixed loop: probe → one named cause → one fix → re-probe.
+// Each command below is one of those fixes. They're deliberately thin wrappers
+// over the same tools `ssh` itself uses, so their effects are inspectable
+// outside the app (~/.ssh/known_hosts, ssh-agent, ~/.ssh/authorized_keys).
+
+// Preflight one connection without creating an anchor. `trustHostKey` is the
+// modal's "Trust" click: it re-runs the same probe with permission to record an
+// *unknown* host key. It cannot whitewash a *changed* one.
+#[tauri::command]
+pub fn ssh_probe(
+    ssh_mgr: tauri::State<'_, SshManager>,
+    conn: SshConn,
+    trust_host_key: bool,
+) -> ProbeResult {
+    ssh_mgr.probe(&conn, trust_host_key)
+}
+
+// Resolve the remote workspace path the user typed (`~`, `~/src/foo`, or a
+// relative path) into an absolute one, before it's stored on the anchor.
+#[tauri::command]
+pub fn ssh_realpath(
+    ssh_mgr: tauri::State<'_, SshManager>,
+    conn: SshConn,
+    path: String,
+) -> Result<String, String> {
+    ssh_mgr.sftp_realpath(&conn, &path)
+}
+
+// Load a passphrase-protected key into ssh-agent, persisting it to the macOS
+// Keychain so this is a once-ever step rather than once-per-boot. The
+// passphrase reaches `ssh-add` through a short-lived askpass helper in a 0700
+// temp dir and is never written to disk in any form.
+#[tauri::command]
+pub fn ssh_agent_add(path: String, passphrase: String) -> Result<(), String> {
+    let path = expand_tilde(&path, &std::env::var("HOME").unwrap_or_default());
+
+    // Check the passphrase ourselves first: ssh-add would otherwise re-prompt
+    // (three times, via the helper) and report a far vaguer failure.
+    match load_secret_key(&path, Some(&passphrase)) {
+        Ok(_) => {}
+        Err(russh::keys::Error::KeyIsEncrypted) => return Err("wrong passphrase".into()),
+        Err(e) => return Err(e.to_string()),
+    }
+
+    // SSH_ASKPASS_REQUIRE=force makes ssh-add use the helper even though we have
+    // no tty (OpenSSH 8.4+; macOS ships far newer). The helper just echoes the
+    // passphrase from its inherited environment.
+    let dir = std::env::temp_dir().join(format!("termhut-askpass-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    set_mode(&dir, 0o700)?;
+    let helper = dir.join("askpass");
+    std::fs::write(&helper, "#!/bin/sh\nprintf '%s' \"$TERMHUT_PASSPHRASE\"\n")
+        .map_err(|e| e.to_string())?;
+    set_mode(&helper, 0o700)?;
+
+    let out = std::process::Command::new("/usr/bin/ssh-add")
+        .arg("--apple-use-keychain")
+        .arg(&path)
+        .env("SSH_ASKPASS", &helper)
+        .env("SSH_ASKPASS_REQUIRE", "force")
+        .env("TERMHUT_PASSPHRASE", &passphrase)
+        .env("DISPLAY", ":0") // some builds still gate askpass on this being set
+        .output();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let out = out.map_err(|e| format!("running ssh-add failed: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    Err(if err.is_empty() { "ssh-add failed".into() } else { err })
+}
+
+// Create the ed25519 key we'll offer to install, for the case where the machine
+// has no usable key at all. Generated without a passphrase: it's mode 0600 in
+// ~/.ssh, and a passphrase we'd have to pass on ssh-keygen's argv would be
+// visible to `ps`. A user who wants one can generate it themselves and use the
+// unlock path above instead.
+#[tauri::command]
+pub fn ssh_keygen() -> Result<String, String> {
+    let home = std::env::var("HOME").map_err(|_| "no HOME".to_string())?;
+    let dir = PathBuf::from(&home).join(".ssh");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    set_mode(&dir, 0o700)?;
+    let key = dir.join("id_ed25519");
+    if key.exists() {
+        return Err("~/.ssh/id_ed25519 already exists".into());
+    }
+    let comment = format!(
+        "{}@{}",
+        std::env::var("USER").unwrap_or_else(|_| "user".into()),
+        hostname()
+    );
+    let out = std::process::Command::new("/usr/bin/ssh-keygen")
+        .args(["-t", "ed25519", "-N", "", "-C", &comment, "-f"])
+        .arg(&key)
+        .output()
+        .map_err(|e| format!("running ssh-keygen failed: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() { "ssh-keygen failed".into() } else { err });
+    }
+    Ok(tildify(&key))
+}
+
+// Read the public half of an identity, for installing on the remote or for the
+// user to copy and paste by hand. Falls back to deriving it from the private
+// key when no .pub sits alongside.
+#[tauri::command]
+pub fn ssh_pubkey(path: String) -> Result<String, String> {
+    let path = expand_tilde(&path, &std::env::var("HOME").unwrap_or_default());
+    if let Ok(text) = std::fs::read_to_string(format!("{path}.pub")) {
+        return Ok(text.trim().to_string());
+    }
+    let out = std::process::Command::new("/usr/bin/ssh-keygen")
+        .args(["-y", "-f", &path])
+        .output()
+        .map_err(|e| format!("running ssh-keygen failed: {e}"))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    } else {
+        Err("could not read the public key (is the key locked?)".into())
+    }
+}
+
+// The one-time-password step: authenticate with a password purely to append our
+// public key to the remote's authorized_keys, after which the connection is
+// key-only forever. The password is a parameter of this one call and is not
+// stored anywhere, by us or by Tauri.
+#[tauri::command]
+pub fn ssh_install_key(
+    ssh_mgr: tauri::State<'_, SshManager>,
+    conn: SshConn,
+    password: String,
+    pubkey: String,
+) -> Result<(), String> {
+    ssh_mgr.install_pubkey(&conn, &password, &pubkey)
+}
+
+// Drop a host's known_hosts entry. Only reachable from the changed-host-key
+// state, behind an explicit confirmation — this is the step that discards the
+// evidence of a possible man-in-the-middle, so it is never automatic.
+#[tauri::command]
+pub fn ssh_forget_host_key(hostname: String, port: u16) -> Result<(), String> {
+    let target = if port == 22 {
+        hostname
+    } else {
+        format!("[{hostname}]:{port}")
+    };
+    let out = std::process::Command::new("/usr/bin/ssh-keygen")
+        .args(["-R", &target])
+        .output()
+        .map_err(|e| format!("running ssh-keygen failed: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+// Host aliases from ~/.ssh/config, for the host field's autocomplete. Literal
+// names only — a pattern like `*.internal` isn't a host you can connect to.
+#[tauri::command]
+pub fn ssh_config_hosts() -> Vec<String> {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let path = PathBuf::from(&home).join(".ssh").join("config");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, val)) = line.split_once(char::is_whitespace) else {
+            continue;
+        };
+        if !key.eq_ignore_ascii_case("host") {
+            continue;
+        }
+        for pat in val.split_whitespace() {
+            if !pat.contains(['*', '?', '!']) && !out.iter().any(|h| h == pat) {
+                out.push(pat.to_string());
+            }
+        }
+    }
+    out
+}
+
+fn set_mode(path: &std::path::Path, mode: u32) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).map_err(|e| e.to_string())
+}
+
+fn hostname() -> String {
+    std::process::Command::new("/bin/hostname")
+        .arg("-s")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "termhut".into())
+}
+
 fn expand_tilde(path: &str, home: &str) -> String {
     if let Some(rest) = path.strip_prefix("~/") {
         format!("{home}/{rest}")
@@ -807,5 +1341,65 @@ fn expand_tilde(path: &str, home: &str) -> String {
         home.to_string()
     } else {
         path.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The probe's JSON keys are a cross-language contract: sshModal.js
+    // dispatches on `diagnosis.kind` to pick which fix to offer, and reads the
+    // camelCase fields directly. A rename here silently drops the modal into
+    // its "unexpected result" branch, so pin the wire shape.
+    #[test]
+    fn diagnosis_wire_shape() {
+        let probe = ProbeResult {
+            user: "hutson".into(),
+            hostname: "box".into(),
+            port: 22,
+            identities: vec!["~/.ssh/id_ed25519".into()],
+            from_config: true,
+            diagnosis: Diagnosis::AuthRejected {
+                tried: vec!["~/.ssh/id_ed25519".into()],
+                offers_password: true,
+            },
+        };
+        let v = serde_json::to_value(&probe).unwrap();
+        assert_eq!(v["fromConfig"], true);
+        assert_eq!(v["diagnosis"]["kind"], "authRejected");
+        assert_eq!(v["diagnosis"]["offersPassword"], true);
+        assert_eq!(v["diagnosis"]["tried"][0], "~/.ssh/id_ed25519");
+
+        // Every variant sshModal.js implements a `state_*` method for.
+        let kind = |d: Diagnosis| serde_json::to_value(&d).unwrap()["kind"].as_str().unwrap().to_string();
+        assert_eq!(kind(Diagnosis::Ok { method: "ssh-agent".into() }), "ok");
+        assert_eq!(kind(Diagnosis::Tcp { detail: String::new() }), "tcp");
+        assert_eq!(kind(Diagnosis::NoIdentities), "noIdentities");
+        assert_eq!(kind(Diagnosis::KeyEncrypted { path: String::new() }), "keyEncrypted");
+        assert_eq!(kind(Diagnosis::HostKeyUnknown { fingerprint: String::new() }), "hostKeyUnknown");
+        assert_eq!(kind(Diagnosis::HostKeyChanged { fingerprint: String::new() }), "hostKeyChanged");
+    }
+
+    // A locked key must be reported as `KeyEncrypted`, not swallowed as a
+    // generic failure — that misreport is the original silent-failure bug.
+    #[test]
+    fn locked_key_is_distinguishable() {
+        let dir = std::env::temp_dir().join("termhut-ssh-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("locked_ed25519");
+        let out = std::process::Command::new("/usr/bin/ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "test-passphrase", "-C", "", "-f"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "ssh-keygen: {}", String::from_utf8_lossy(&out.stderr));
+
+        assert!(matches!(
+            load_secret_key(&path, None),
+            Err(russh::keys::Error::KeyIsEncrypted)
+        ));
+        assert!(load_secret_key(&path, Some("test-passphrase")).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -12,6 +12,7 @@
 // (#path-menu); titlebar.js owns opening/closing that menu.
 import { invoke, listen } from "./tauri.js";
 import { el, mkBtn } from "./dom.js";
+import { openSshModal } from "./sshModal.js";
 
 // Anchor { id, path, lastSessionId, permMode, parentId?, runningAtQuit,
 //          connection? { host, user?, port? } }  // connection absent ⇒ local
@@ -305,39 +306,23 @@ async function addFolder() {
   registerWorktreeWatch(anchor);
 }
 
-/// Add a remote (SSH) workspace. Minimal prompt() sequence for this first cut:
-/// host (may be an ~/.ssh/config alias or user@host), optional user, remote
-/// path, optional port. The backend resolves the rest from ~/.ssh/config. The
-/// connection descriptor rides on the anchor and persists automatically.
+/// Add a remote (SSH) workspace. The modal owns the whole connect flow —
+/// gathering the fields, preflighting the connection, and walking the user
+/// through any key/host-key problem until it actually succeeds — so it only
+/// resolves once we're authenticated. That means an SSH anchor never exists in
+/// a state where it can't connect. Resolves null if the user backs out.
 async function addSshFolder() {
-  let host = prompt("SSH host (alias or user@host):");
-  if (!host) return; // cancelled
-  host = host.trim();
-  let user = null;
-  // Accept the user@host shorthand.
-  const at = host.indexOf("@");
-  if (at > 0) {
-    user = host.slice(0, at);
-    host = host.slice(at + 1);
-  }
-  if (!user) {
-    const u = prompt("User (blank ⇒ from ~/.ssh/config or current user):", "");
-    if (u === null) return; // cancelled
-    user = u.trim() || null;
-  }
-  const path = prompt("Remote path (absolute):", "~");
-  if (path === null) return; // cancelled
-  const portStr = prompt("Port (blank ⇒ 22):", "");
-  if (portStr === null) return; // cancelled
-  const port = portStr.trim() ? Number(portStr.trim()) : null;
+  const result = await openSshModal();
+  if (!result) return; // cancelled
 
-  const connection = { host, ...(user ? { user } : {}), ...(port ? { port } : {}) };
-  const anchor = makeAnchor(path.trim() || "~", { connection });
+  const { path, ...connection } = result;
+  const anchor = makeAnchor(path, { connection });
   state.anchors.push(anchor);
   state.activeAnchorId = anchor.id;
   render();
   emitChange();
   await persist();
+  refreshGit(anchor);
 }
 
 /// Patch an anchor in place (e.g. lastSessionId, permMode) and persist. Does
@@ -434,6 +419,24 @@ function render() {
   root.appendChild(mkBtn("Connect over SSH…", "anchor-add", addSshFolder));
 }
 
+/// Rewrite `~`-relative paths on SSH anchors to their absolute remote form, one
+/// round-trip per affected anchor. Anchors whose host is unreachable are left
+/// alone — the next launch retries.
+async function healTildePaths() {
+  const stale = state.anchors.filter((a) => a.connection && a.path.startsWith("~"));
+  if (!stale.length) return;
+  let changed = false;
+  for (const a of stale) {
+    try {
+      a.path = await invoke("ssh_realpath", { conn: a.connection, path: a.path });
+      changed = true;
+    } catch (e) {
+      console.error("ssh_realpath failed for", a.path, e);
+    }
+  }
+  if (changed) await persist();
+}
+
 export async function initAnchors() {
   try {
     const loaded = await invoke("anchors_load");
@@ -441,6 +444,9 @@ export async function initAnchors() {
   } catch (e) {
     console.error("anchors_load failed", e);
   }
+  // Heal SSH anchors persisted with a tilde path (they predate the modal
+  // resolving one). SFTP has no shell to expand `~`, so those never list.
+  await healTildePaths();
   // Heal a dangling active id (e.g. anchor removed out of band).
   if (!state.anchors.some((a) => a.id === state.activeAnchorId)) {
     state.activeAnchorId = state.anchors[0]?.id ?? null;

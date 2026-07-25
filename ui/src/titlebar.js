@@ -11,6 +11,7 @@ import { div, mkBtn, timeAgo, tildify } from "./dom.js";
 
 const pathBtn = () => document.getElementById("status-path");
 const pathText = () => document.getElementById("status-path-text");
+const connChip = () => document.getElementById("status-conn");
 const gitBtn = () => document.getElementById("status-git");
 const branchEl = () => document.getElementById("status-branch");
 const bellBtn = () => document.getElementById("bell-btn");
@@ -44,10 +45,23 @@ function toggleMenu(btn, menu, align = "left") {
   return true;
 }
 
+/// Mark the path button when the active workspace is remote: an `ssh` chip
+/// ahead of the path, with the destination in the button's tooltip. Painted
+/// straight from the anchor (no backend round-trip), so it's right even while
+/// the git/cwd readout below is still resolving.
+function paintConn() {
+  const c = activeConn();
+  connChip().hidden = !c;
+  pathBtn().title = c
+    ? `Workspace folder — ssh ${c.user ? `${c.user}@` : ""}${c.host}${c.port ? `:${c.port}` : ""}`
+    : "Workspace folder";
+}
+
 /// Repaint the path + branch readout. Active anchor first, shell cwd fallback.
 async function refresh() {
   let cwd = activePath();
   let branch = null;
+  paintConn();
   try {
     if (cwd) {
       // Remote anchors run git over ssh (conn set); local anchors pass null.
