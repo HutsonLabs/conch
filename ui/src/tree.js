@@ -73,7 +73,7 @@ async function refreshGitStatus() {
   }
   let entries = [];
   try {
-    entries = await invoke("git_changed_files", { path: rootPath });
+    entries = await invoke("git_changed_files", { path: rootPath, conn: activeConn() });
   } catch {
     // Not a git repo — leave both views unmarked.
   }
@@ -116,7 +116,7 @@ function decorateItem(item) {
 /// force a status refresh so both sections repaint.
 async function gitAction(cmd, file) {
   try {
-    await invoke(cmd, { path: rootPath, file });
+    await invoke(cmd, { path: rootPath, file, conn: activeConn() });
   } catch (e) {
     window.alert(String(e));
   }
@@ -147,7 +147,7 @@ async function discardEntry(rel, status) {
 /// against HEAD, unstaged rows the worktree against the index).
 async function showFileDiff(rel, staged) {
   try {
-    const text = await invoke("git_file_diff", { path: rootPath, file: rel, staged });
+    const text = await invoke("git_file_diff", { path: rootPath, file: rel, staged, conn: activeConn() });
     await openDiffInEditor(`${baseOf(rel)} — ${staged ? "staged" : "unstaged"}`, text);
     window.dispatchEvent(new CustomEvent("show-panel", { detail: "editor" }));
   } catch (e) {
@@ -290,6 +290,7 @@ function initCommitBox() {
         const out = await invoke("git_commit", {
           path: rootPath,
           message: commitMsgEl.value.trim(),
+          conn: activeConn(),
         });
         commitMsgEl.value = "";
         commitToast(out.split("\n")[0] || "Committed", true);
@@ -304,7 +305,7 @@ function initCommitBox() {
     commitErrEl.hidden = true;
     commitDraftBtn.classList.add("busy");
     try {
-      commitMsgEl.value = await invoke("git_commit_message", { path: rootPath });
+      commitMsgEl.value = await invoke("git_commit_message", { path: rootPath, conn: activeConn() });
       updateCommitBox();
     } catch (e) {
       commitError(e);
@@ -315,7 +316,7 @@ function initCommitBox() {
     withSpinner(commitPushBtn, async () => {
       commitToastEl.hidden = true;
       try {
-        const res = await invoke("git_push", { path: rootPath });
+        const res = await invoke("git_push", { path: rootPath, conn: activeConn() });
         if (res?.fallback) {
           commitToast(
             `branch protected — pushed to ${res.branch}`,
@@ -622,7 +623,7 @@ export function initTree() {
     withSpinner(pullBtn, async () => {
       commitToastEl.hidden = true;
       try {
-        const out = await invoke("git_pull", { path: rootPath });
+        const out = await invoke("git_pull", { path: rootPath, conn: activeConn() });
         commitToast(out.split("\n")[0] || "Pulled", true);
       } catch (e) {
         setView("git");

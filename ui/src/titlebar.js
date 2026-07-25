@@ -49,11 +49,9 @@ async function refresh() {
   let cwd = activePath();
   let branch = null;
   try {
-    if (cwd && activeConn()) {
-      // Remote workspace: local git can't read it (remote git is a later
-      // phase). Show the remote path, no branch.
-    } else if (cwd) {
-      const g = await invoke("git_status", { path: cwd });
+    if (cwd) {
+      // Remote anchors run git over ssh (conn set); local anchors pass null.
+      const g = await invoke("git_status", { path: cwd, conn: activeConn() });
       branch = g?.branch ?? null;
     } else {
       [cwd, branch] = await invoke("session_info");
@@ -88,7 +86,7 @@ async function openBranchMenu() {
   if (!path) return;
   let branches = [];
   try {
-    branches = await invoke("git_branches", { path });
+    branches = await invoke("git_branches", { path, conn: activeConn() });
   } catch {
     // not a repo / git unavailable — show the empty state below
   }
@@ -99,7 +97,7 @@ async function openBranchMenu() {
       closeMenus();
       if (b === lastBranch) return;
       try {
-        await invoke("git_checkout", { path, branch: b });
+        await invoke("git_checkout", { path, branch: b, conn: activeConn() });
         refreshActiveGit(); // keep the anchor chips' branch labels in step
         refresh();
       } catch (err) {

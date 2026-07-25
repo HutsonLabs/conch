@@ -829,6 +829,11 @@ async function runInBackground() {
     if (current) append(current, div("err-line", "Anchor a folder first to run a background agent."));
     return;
   }
+  // Worktrees are local-filesystem specific; remote anchors can't create them.
+  if (repo.connection) {
+    if (current) append(current, div("err-line", "Background agents (git worktrees) aren't supported on remote workspaces."));
+    return;
+  }
   input.value = "";
   sizeInput();
   closePop();

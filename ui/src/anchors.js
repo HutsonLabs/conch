@@ -169,9 +169,9 @@ function paintActivity(chip, id) {
 
 async function refreshGit(anchor) {
   if (!anchor?.path) return;
-  if (anchor.connection) return; // remote git is a later phase; skip local probe
   try {
-    const g = await invoke("git_status", { path: anchor.path });
+    // Remote git runs the same subcommand over ssh; conn null ⇒ local.
+    const g = await invoke("git_status", { path: anchor.path, conn: anchor.connection ?? null });
     gitInfo.set(anchor.id, g);
     const chip = chipFor(anchor.id);
     if (chip) paintGit(chip, anchor.id);
