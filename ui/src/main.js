@@ -14,7 +14,7 @@ import { initIde } from "./ide.js";
 import { initLayout, applyLayout, paneOrder } from "./layout.js";
 import { initKeys } from "./keys.js";
 import { openQuickOpen } from "./quickopen.js";
-import { initEditor, focusEditor } from "./editor.js";
+import { initEditor, focusEditor, editorNav } from "./editor.js";
 import { getUiState, saveUiState } from "./uistate.js";
 import { terminalTheme } from "./theme.js";
 import {
@@ -293,7 +293,13 @@ async function bootstrap() {
   initLayout(); // then arrange them: order, sizes, stacking preset (layout.js)
   initViewToggle();
   initSettings(); // gear / cmd+, / native menu item, plus live terminal prefs
-  initKeys({ showPanel, cyclePanel, quickOpen: openQuickOpen, clearTerminal: () => term.clear() });
+  initKeys({
+    showPanel,
+    cyclePanel,
+    quickOpen: openQuickOpen,
+    editorNav,
+    clearTerminal: () => term.clear(),
+  });
   onAnchorChange(followWorkspacePanels); // panel set follows the active workspace
   initClaudePanel(); // registers its onAnchorChange listener synchronously
   initTitlebar(); // path/branch/bell dropdowns; registers its listener too

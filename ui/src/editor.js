@@ -513,25 +513,85 @@ async function openAt(h) {
   }
   const doc = view.state.doc;
   const l = doc.line(Math.min(h.line + 1, doc.lines));
-  view.dispatch({
-    selection: { anchor: Math.min(l.from + h.character, l.to) },
-    scrollIntoView: true,
-  });
+  const target = Math.min(l.from + h.character, l.to);
+  navSameFile(target);
+  view.dispatch({ selection: { anchor: target }, scrollIntoView: true });
   view.focus();
   setStatus("saved", "saved");
 }
 
 function openHit(h) {
   if (h.path === currentPath) {
-    view.dispatch({
-      selection: { anchor: Math.min(h.offset, view.state.doc.length) },
-      scrollIntoView: true,
-    });
+    const target = Math.min(h.offset, view.state.doc.length);
+    navSameFile(target);
+    view.dispatch({ selection: { anchor: target }, scrollIntoView: true });
     view.focus();
     setStatus("saved", "saved");
   } else {
     openInEditor(h.path, h.offset);
   }
+}
+
+// --- Navigation history ---
+// Cmd+click a symbol and the pane can be three files deep in two seconds, with
+// no way back: the buffer is replaced wholesale and nothing remembers where
+// you were. A flat [{path, cursor}] trail plus ⌃- / ⌃⇧- (bound in keys.js)
+// fixes that, against openInEditor's existing (path, cursor) signature.
+//
+// The entry at navAt is always "where we are now", so its cursor is refreshed
+// from the live caret on the way out of a location — going back lands on the
+// character you left, not the one you arrived at.
+
+const NAV_MAX = 50;
+const navTrail = [];
+let navAt = -1;
+let navigating = false; // suppresses recording while replaying the trail
+
+function navRecord(from, to) {
+  if (from) {
+    if (navAt < 0) navTrail[(navAt = 0)] = from;
+    else if (navTrail[navAt].path === from.path) navTrail[navAt].cursor = from.cursor;
+  }
+  if (navAt >= 0 && navTrail[navAt].path === to.path && navTrail[navAt].cursor === to.cursor)
+    return; // already standing there
+  navTrail.length = navAt + 1; // a new jump drops whatever was ahead
+  navTrail.push(to);
+  if (navTrail.length > NAV_MAX) navTrail.shift();
+  navAt = navTrail.length - 1;
+}
+
+/// Step `delta` along the trail (-1 back, +1 forward). No-op at either end, so
+/// the keys are harmless before anything has been navigated.
+export async function editorNav(delta) {
+  const to = navTrail[navAt + delta];
+  if (!to) return;
+  if (view && currentPath && navTrail[navAt]?.path === currentPath)
+    navTrail[navAt].cursor = view.state.selection.main.head;
+  navAt += delta;
+  window.dispatchEvent(new CustomEvent("show-panel", { detail: "editor" }));
+  navigating = true;
+  try {
+    if (to.path === currentPath) {
+      view.dispatch({
+        selection: { anchor: Math.min(to.cursor, view.state.doc.length) },
+        scrollIntoView: true,
+      });
+    } else {
+      await openInEditor(to.path, to.cursor);
+    }
+  } finally {
+    navigating = false;
+  }
+  view?.focus();
+}
+
+/// Same-file jumps (a definition in the open buffer) move the caret without
+/// going through openInEditor, so they record their own trail entry.
+function navSameFile(target) {
+  navRecord(
+    { path: currentPath, cursor: view.state.selection.main.head },
+    { path: currentPath, cursor: target },
+  );
 }
 
 // Open `path` in the editor pane, replacing whatever was open. Flushes a
@@ -541,6 +601,10 @@ function openHit(h) {
 // instead — used by follow-mode to land on the region Claude just changed.
 export async function openInEditor(path, cursor, locate) {
   if (!path) return;
+  // Where we're leaving from, captured before the buffer is replaced.
+  const from = view && currentPath
+    ? { path: currentPath, cursor: view.state.selection.main.head }
+    : null;
   if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; await save(); }
 
   ensureView();
@@ -568,10 +632,12 @@ export async function openInEditor(path, cursor, locate) {
   const lang = languageForFilename(path);
   langEl.textContent = lang ? "" : "text";
 
+  const caret = resolveCaret(text, cursor | 0, locate);
+  if (!navigating) navRecord(from, { path, cursor: caret });
   view.dispatch({
     changes: { from: 0, to: view.state.doc.length, insert: text },
     effects: langCompartment.reconfigure(lang ? [lang] : []),
-    selection: { anchor: resolveCaret(text, cursor | 0, locate) },
+    selection: { anchor: caret },
     scrollIntoView: true,
   });
   // Label the language from the resolved extension name when highlighted.
@@ -684,6 +750,10 @@ async function followWorkspace(anchor) {
   const key = anchor?.path ?? "";
   if (key === activeRoot) return; // re-render (add/remove), not a switch
   activeRoot = key;
+  // The trail is per-workspace: going "back" into the previous anchor's files
+  // (possibly on another host) is not what back means.
+  navTrail.length = 0;
+  navAt = -1;
   if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; await save(); }
   if (key !== activeRoot) return; // switched again while the save flushed
   const remembered = rememberedFor(key);

@@ -60,6 +60,18 @@ function onKey(e) {
     return;
   }
   if (e.altKey) return; // ⌥ is Meta in the terminal — leave everything else alone
+
+  // ⌃- / ⌃⇧- — editor back / forward along the jump-to-definition trail. (⌘[ /
+  // ⌘] would be the other convention, but CodeMirror's default keymap already
+  // binds those to indent less/more.) Skipped while the terminal has focus:
+  // ⌃⇧- is ⌃_, readline's undo.
+  if (e.ctrlKey && !e.metaKey && e.code === "Minus") {
+    if (document.getElementById("terminal-pane").contains(document.activeElement)) return;
+    take();
+    api.editorNav(e.shiftKey ? 1 : -1);
+    return;
+  }
+
   if (!mod) return;
   // ⇧ is only ever part of ⌘+ (which is ⌘⇧= on a US layout).
   if (e.shiftKey && e.key !== "+") return;
