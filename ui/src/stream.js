@@ -12,6 +12,7 @@ import { ANSI_RE, parseContextOutput, renderContextCard } from "./contextCard.js
 import { getCurrent, log, append, scrolledToBottom, pushHistory } from "./convs.js";
 import { applyStatusBar } from "./chatStatus.js";
 import { activityLabel } from "./notify.js";
+import { startRun, updateRun, endRun } from "./running.js";
 
 function makeToolRun(conv, toolUseId, name) {
   const run = div("tool-run running");
@@ -44,6 +45,18 @@ function editHint(name, inp) {
 }
 
 export function attachToolResult(conv, toolUseId, content, isError) {
+  let text = "";
+  if (typeof content === "string") text = content;
+  else if (Array.isArray(content)) {
+    text = content
+      .filter((b) => b.type === "text")
+      .map((b) => b.text)
+      .join("\n");
+  }
+  // Ahead of the early return: a subagent's tools are tracked but have no
+  // block of their own to decorate.
+  endRun(conv, toolUseId, text, isError);
+
   const run = conv.toolRuns.get(toolUseId);
   if (!run) return;
   run.classList.remove("running");
@@ -57,14 +70,6 @@ export function attachToolResult(conv, toolUseId, content, isError) {
   // Keep rich renderings (diffs, todo checklists) on success; only overwrite
   // them with the raw result text on error.
   if ((run.dataset.diff || run.dataset.rich) && !isError) return;
-  let text = "";
-  if (typeof content === "string") text = content;
-  else if (Array.isArray(content)) {
-    text = content
-      .filter((b) => b.type === "text")
-      .map((b) => b.text)
-      .join("\n");
-  }
   run.querySelector(".tresult").textContent = text.slice(0, 4000);
 }
 
@@ -160,12 +165,14 @@ export function handleStreamEvent(conv, ev) {
     } else if (cb.type === "tool_use") {
       const { run, summary, result } = makeToolRun(conv, cb.id, cb.name);
       parent.appendChild(run);
+      startRun(conv, cb.id, cb.name, "");
       conv.currentAction = cb.name;
       activityLabel(conv, cb.name);
       if (conv.busy && conv === getCurrent()) applyStatusBar();
       conv.liveBlocks[e.index] = {
         el: summary,
         kind: "tool_use",
+        id: cb.id,
         name: cb.name,
         json: "",
         run,
@@ -189,6 +196,7 @@ export function handleStreamEvent(conv, ev) {
       try {
         const parsed = JSON.parse(b.json);
         b.el.textContent = toolSummary(b.name, parsed);
+        updateRun(conv, b.id, b.el.textContent, parsed);
         if (b.name === "TodoWrite" && Array.isArray(parsed.todos) && b.result) {
           renderTodos(b.result, parsed.todos);
           const done = parsed.todos.filter((t) => t.status === "completed").length;
@@ -292,7 +300,14 @@ export function handleAssistant(conv, m) {
     return;
   }
   for (const block of m.message?.content ?? []) {
-    if (block.type === "tool_use") append(conv, toolChip(block.name, block.input));
+    if (block.type !== "tool_use") continue;
+    append(conv, toolChip(block.name, block.input));
+    // Track it under the Task that spawned it, so the running list shows which
+    // subagent is doing what. Replay must not resurrect long-finished calls.
+    if (!conv.replaying) {
+      startRun(conv, block.id, block.name, toolSummary(block.name, block.input), m.parent_tool_use_id);
+      updateRun(conv, block.id, toolSummary(block.name, block.input), block.input);
+    }
   }
 }
 

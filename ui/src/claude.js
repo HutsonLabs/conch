@@ -36,6 +36,7 @@ import {
 } from "./convs.js";
 import { initNotifications, isBackground, notify, badge } from "./notify.js";
 import { applyStatusBar, setStatus, refreshSendButton, setBusy } from "./chatStatus.js";
+import { clearRuns, runCount, tickRunningPop } from "./running.js";
 import {
   handleStreamEvent, handleAssistant, trackContextUsage, attachToolResult,
   finalizeLive, userText, parseLocalOutput, slashResultCard, renderHistory,
@@ -382,6 +383,7 @@ async function attachAgent(conv, agentId, { expectDead = false } = {}) {
   conv.liveBlocks = {};
   conv.permCards.clear();
   conv.toolRuns.clear();
+  clearRuns(conv);
   conv.queue = [];
   conv.contextPct = null;
   if (conv === getCurrent()) setSessionUsage(null);
@@ -457,6 +459,7 @@ async function resumeSession(conv, id, cwd, fork = false) {
   conv.liveBlocks = {};
   conv.permCards.clear();
   conv.toolRuns.clear();
+  clearRuns(conv);
   conv.queue = []; // rows just left the DOM with the log
   conv.lastResume = fork ? null : { id, cwd };
   conv.contextPct = null;
@@ -901,6 +904,7 @@ async function resetSession() {
   conv.liveBlocks = {};
   conv.permCards.clear();
   conv.toolRuns.clear();
+  clearRuns(conv);
   conv.queue = [];
   conv.resumeAttempted = true; // don't auto-resume the old session again
   conv.logEl.textContent = "";
@@ -1266,9 +1270,13 @@ export function initClaudePanel() {
   onAnchorChange(switchTo);
   window.addEventListener("anchor-removed", (e) => stopConv(e.detail));
 
-  // Single ticker keeps the visible "working" elapsed counter live.
+  // Single ticker keeps the visible "working" elapsed counter live — and the
+  // running list's per-item ages, which outlast the turn when shells are alive.
   setInterval(() => {
-    if (getCurrent()?.busy) applyStatusBar();
+    const conv = getCurrent();
+    if (!conv) return;
+    if (conv.busy || runCount(conv)) applyStatusBar();
+    tickRunningPop();
   }, 1000);
 
   // Primary button doubles as Stop while a turn is in flight.

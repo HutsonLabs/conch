@@ -4,27 +4,52 @@
 import { div } from "./dom.js";
 import { getCurrent } from "./convs.js";
 import { badge, activityLabel } from "./notify.js";
+import {
+  runCount,
+  runSummary,
+  shellSummary,
+  settleRuns,
+  toggleRunningPop,
+  closeRunningPop,
+} from "./running.js";
 
 const statusEl = document.getElementById("chat-status");
 const sendBtn = document.getElementById("chat-send");
 
+statusEl.addEventListener("click", () => {
+  if (statusEl.classList.contains("clickable")) toggleRunningPop();
+});
+
 export function applyStatusBar() {
   const current = getCurrent();
   const st = current?.status;
+  // The bar names the one running tool, or counts them and defers the detail
+  // to the popover. Background shells keep it alive past the turn's end.
+  const n = current ? runCount(current) : 0;
+  statusEl.classList.toggle("clickable", n > 0);
+  if (!n) closeRunningPop();
   if (!st) {
     statusEl.className = "";
     statusEl.textContent = "idle";
     return;
   }
+  const shells = current ? shellSummary(current) : null;
   if (st.working) {
     const secs = Math.max(0, Math.round((Date.now() - current.busyStart) / 1000));
-    statusEl.className = "working";
+    statusEl.className = "working clickable";
     statusEl.textContent = "";
     statusEl.appendChild(div("spinner"));
     statusEl.appendChild(
-      document.createTextNode(`${current.currentAction || "working"} · ${secs}s`)
+      document.createTextNode(
+        `${runSummary(current) || current.currentAction || "working"} · ${secs}s`
+      )
     );
     statusEl.appendChild(div("hint", "esc to stop"));
+  } else if (shells) {
+    statusEl.className = "shells clickable";
+    statusEl.textContent = "";
+    statusEl.appendChild(div("run-dot shell"));
+    statusEl.appendChild(document.createTextNode(shells));
   } else {
     statusEl.className = st.cls || "";
     statusEl.textContent = st.text ?? "";
@@ -58,6 +83,7 @@ export function setBusy(conv, b) {
     conv.currentAction = "";
     conv.status = { text: "ready", cls: "ok" };
     activityLabel(conv, null);
+    settleRuns(conv);
   }
   if (conv === getCurrent()) {
     applyStatusBar();

@@ -53,6 +53,7 @@ export function makeConv(key, anchorId, cwd) {
     liveMsg: null, // container div for the in-flight assistant turn
     liveBlocks: {}, // content_block index -> {el, kind, text}
     toolRuns: new Map(), // tool_use_id -> run element
+    running: new Map(), // tool_use_id -> in-flight entry; see running.js
     permCards: new Map(), // request_id -> card element
     lastResume: null, // last resume attempt (for fork-on-conflict retry)
     queue: [], // messages typed while busy: {text, images, row, tag}
