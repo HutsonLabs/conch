@@ -507,14 +507,18 @@ async function jumpToDefinition(v, pos, ev) {
 // document positions are UTF-16 code units too, so `line.from + character`
 // lands exactly.
 async function openAt(h) {
-  if (h.path !== currentPath) {
+  // line/character only resolve against the loaded document, so a cross-file
+  // hit opens first and seeks after. openInEditor has already recorded that
+  // jump; only the same-file case still needs a trail entry of its own.
+  const same = h.path === currentPath;
+  if (!same) {
     await openInEditor(h.path, 0);
     if (h.path !== currentPath) return; // open failed (deleted, binary, …)
   }
   const doc = view.state.doc;
   const l = doc.line(Math.min(h.line + 1, doc.lines));
   const target = Math.min(l.from + h.character, l.to);
-  navSameFile(target);
+  if (same) navSameFile(target);
   view.dispatch({ selection: { anchor: target }, scrollIntoView: true });
   view.focus();
   setStatus("saved", "saved");
