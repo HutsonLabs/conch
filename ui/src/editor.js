@@ -13,6 +13,7 @@ import { showMenu } from "./menu.js";
 import { tildify, mentionInComposer } from "./dom.js";
 import { renderUnifiedDiff } from "./diff.js";
 import { updateLspHint, hideLspHint, lspDefinition } from "./lsp.js";
+import { COLOR_RE, parseColor, openColorPicker, closeColorPicker } from "./colorpicker.js";
 import {
   EditorState, EditorView, Compartment,
   keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter,
@@ -74,6 +75,11 @@ const theme = EditorView.theme({
   // CodeText in language-less fences — the block background already covers it.
   ".cm-line.cm-md-codeblock span": { backgroundColor: "transparent" },
   ".cm-md-inlinecode": { backgroundColor: "hsl(25, 45%, 14%)", borderRadius: "3px" },
+  ".cm-color-swatch": {
+    display: "inline-block", width: "0.75em", height: "0.75em", borderRadius: "50%",
+    border: "1px solid hsla(228, 17%, 64%, 0.55)", boxSizing: "border-box",
+    verticalAlign: "-0.05em", marginRight: "4px", cursor: "pointer",
+  },
 }, { dark: true });
 
 const highlight = HighlightStyle.define([
@@ -274,6 +280,84 @@ const markdownDecorations = StateField.define({
   provide: (f) => EditorView.decorations.from(f),
 });
 
+// --- Color swatches ---
+// Every color literal (hex, rgb/rgba, hsl/hsla) gets a little clickable
+// circle in front of it; clicking opens the picker (colorpicker.js), which
+// rewrites the literal live as you drag. Detection is COLOR_RE validated by
+// parseColor, shared with the click-time re-match below so the two agree.
+
+// Skip the scan in very large files — the swatches aren't worth a full-text
+// regex pass per keystroke there.
+const COLOR_SCAN_MAX = 512_000;
+
+class ColorSwatchWidget extends WidgetType {
+  constructor(color) { super(); this.color = color; }
+  eq(other) { return other.color === this.color; }
+  toDOM(view) {
+    const el = document.createElement("span");
+    el.className = "cm-color-swatch";
+    el.style.backgroundColor = this.color;
+    el.addEventListener("mousedown", (ev) => {
+      // Keep CodeMirror from moving the caret under the popover.
+      ev.preventDefault();
+      ev.stopPropagation();
+      openSwatchPicker(view, el);
+    });
+    return el;
+  }
+}
+
+function colorDecos(state) {
+  if (state.doc.length > COLOR_SCAN_MAX) return Decoration.none;
+  const text = state.doc.toString();
+  const decos = [];
+  COLOR_RE.lastIndex = 0;
+  for (let m; (m = COLOR_RE.exec(text)); ) {
+    if (!parseColor(m[0])) continue;
+    decos.push(Decoration.widget({
+      widget: new ColorSwatchWidget(m[0]),
+      side: 1,
+    }).range(m.index));
+  }
+  return Decoration.set(decos);
+}
+
+const colorDecorations = StateField.define({
+  create: colorDecos,
+  update: (deco, tr) => (tr.docChanged ? colorDecos(tr.state) : deco),
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+// The widget only knows its color; its document position at click time comes
+// from the DOM, then the literal is re-matched on that line. Rebuilds during
+// the drag keep the swatch's DOM node (eq compares color candidates the same
+// way), and `cur` tracks the literal's span as each replacement lands.
+function openSwatchPicker(view, el) {
+  const pos = view.posAtDOM(el);
+  const line = view.state.doc.lineAt(pos);
+  COLOR_RE.lastIndex = 0;
+  let match = null;
+  for (let m; (m = COLOR_RE.exec(line.text)); ) {
+    if (line.from + m.index === pos) { match = m[0]; break; }
+    if (line.from + m.index > pos) break;
+  }
+  if (!match) return;
+  const cur = { from: pos, to: pos + match.length, text: match };
+  openColorPicker({
+    anchor: el.getBoundingClientRect(),
+    color: match,
+    onChange: (out) => {
+      // The buffer can change under an open picker (Claude edit reloading the
+      // file, a workspace switch). If the tracked span no longer holds the
+      // literal we last wrote, stop instead of splicing into foreign text.
+      if (view.state.sliceDoc(cur.from, cur.to) !== cur.text) return closeColorPicker();
+      view.dispatch({ changes: { from: cur.from, to: cur.to, insert: out } });
+      cur.to = cur.from + out.length;
+      cur.text = out;
+    },
+  });
+}
+
 // Per-file reconfigurable extensions. Wrap and indent are also reconfigured
 // from the settings modal (see the onSettingsChange listener in initEditor).
 const langCompartment = new Compartment();
@@ -380,6 +464,7 @@ function baseExtensions() {
     langCompartment.of([]),
     wrapCompartment.of(wrapEnabled() ? EditorView.lineWrapping : []),
     markdownDecorations,
+    colorDecorations,
     keymap.of([
       { key: "Mod-s", run: () => { save(); return true; } },
       ...closeBracketsKeymap,
@@ -624,6 +709,7 @@ function navSameFile(target) {
 // instead — used by follow-mode to land on the region Claude just changed.
 export async function openInEditor(path, cursor, locate) {
   if (!path) return;
+  closeColorPicker(); // a picker aimed at the old buffer must not outlive it
   // Where we're leaving from, captured before the buffer is replaced.
   const from = view && currentPath
     ? { path: currentPath, cursor: view.state.selection.main.head }
@@ -754,6 +840,7 @@ function clearEditor() {
   currentPath = null;
   lastSavedDoc = "";
   hideLspHint();
+  closeColorPicker();
   if (!view) return; // nothing was ever opened
   showDiffMode(false);
   pathEl.textContent = "";
