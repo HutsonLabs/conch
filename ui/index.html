@@ -119,6 +119,28 @@
       .tree-edit:focus-visible, .qopen-input:focus-visible,
       .find-input:focus-visible { outline: none; }
 
+      /* Text selection, app-wide — the same mauve wash the editor and the
+         terminal already use for theirs (--accent-sel). */
+      ::selection { background: var(--accent-sel); }
+
+      /* Reduced motion. The app runs several indefinite animations — the
+         breathing agent badge, the needs-input pulse, the running-tool dot —
+         and for someone who asked the system for less movement, three
+         perpetual loops in the chrome are exactly the problem. Every state
+         they signal is still legible without them: the badge stays its color,
+         the blocked pill keeps its tint, the running dot stays lit.
+
+         The two spinners are deliberately left alone. They exist only while a
+         git call or a request is in flight, and they're the only thing saying
+         so — freezing one reads as a hang, which is worse than the motion. */
+      @media (prefers-reduced-motion: reduce) {
+        *:not(.git-spin):not(.spinner), *::before, *::after {
+          animation-duration: 0.01ms !important;
+          animation-iteration-count: 1 !important;
+          transition-duration: 0.01ms !important;
+        }
+      }
+
       /* Scrollbars, app-wide. The track is fully transparent so whatever panel
          the pane sits on shows through unchanged; only the thumb is drawn.
          (xterm is not covered by this — as of 6.0 it draws its own fading
