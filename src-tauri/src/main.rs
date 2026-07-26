@@ -993,6 +993,7 @@ fn main() {
             worktrees::create_worktree,
             worktrees::git_status,
             worktrees::git_changed_files,
+            worktrees::git_diff_stat,
             worktrees::git_branches,
             worktrees::git_checkout,
             worktrees::git_file_diff,

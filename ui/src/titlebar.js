@@ -8,12 +8,15 @@
 import { invoke } from "./tauri.js";
 import { activePath, activeConn, connLabel, onAnchorChange, setActiveAnchor, refreshActiveGit } from "./anchors.js";
 import { div, mkBtn, timeAgo, tildify } from "./dom.js";
+import { openQuickOpen } from "./quickopen.js";
 
 const pathBtn = () => document.getElementById("status-path");
 const pathText = () => document.getElementById("status-path-text");
 const connChip = () => document.getElementById("status-conn");
 const gitBtn = () => document.getElementById("status-git");
 const branchEl = () => document.getElementById("status-branch");
+const diffEl = () => document.getElementById("status-diff");
+const paletteBtn = () => document.getElementById("palette-btn");
 const bellBtn = () => document.getElementById("bell-btn");
 const pathMenu = () => document.getElementById("path-menu");
 const branchMenu = () => document.getElementById("branch-menu");
@@ -57,16 +60,42 @@ function paintConn() {
     : "Workspace folder";
 }
 
+/// Working-tree line churn beside the branch. A clean tree draws nothing —
+/// "+0 −0" would be permanent noise on the readout people glance at most.
+function paintDiff(stat) {
+  const el = diffEl();
+  const n = stat?.files_changed ?? 0;
+  const added = stat?.added ?? 0;
+  const deleted = stat?.deleted ?? 0;
+  el.textContent = "";
+  el.hidden = !n;
+  gitBtn().title = n
+    ? `${n} file${n === 1 ? "" : "s"} changed, +${added} −${deleted} — click to switch branch`
+    : "Switch branch";
+  if (!n) return;
+  if (added) el.appendChild(div("dadd", `+${added}`));
+  if (deleted) el.appendChild(div("ddel", `−${deleted}`));
+}
+
 /// Repaint the path + branch readout. Active anchor first, shell cwd fallback.
 async function refresh() {
   let cwd = activePath();
   let branch = null;
+  let stat = null;
   paintConn();
   try {
     if (cwd) {
       // Remote anchors run git over ssh (conn set); local anchors pass null.
-      const g = await invoke("git_status", { path: cwd, conn: activeConn() });
+      // The two probes are independent, so they share one tick rather than
+      // making the 3s poll twice as long. Stats are optional: a failure there
+      // must not cost us the branch readout.
+      const conn = activeConn();
+      const [g, s] = await Promise.all([
+        invoke("git_status", { path: cwd, conn }),
+        invoke("git_diff_stat", { path: cwd, conn }).catch(() => null),
+      ]);
       branch = g?.branch ?? null;
+      stat = s;
     } else {
       [cwd, branch] = await invoke("session_info");
     }
@@ -85,6 +114,7 @@ async function refresh() {
     t.textContent = "choose folder";
   }
   branchEl().textContent = branch ?? "";
+  paintDiff(stat);
   gitBtn().style.display = branch ? "flex" : "none";
 }
 
@@ -233,6 +263,12 @@ export function initTitlebar() {
   gitBtn().addEventListener("click", (e) => {
     e.stopPropagation();
     openBranchMenu();
+  });
+  // Same entry point ⌘P uses (main.js hands initKeys this very function), so
+  // the button and the shortcut can't drift apart.
+  paletteBtn().addEventListener("click", (e) => {
+    e.stopPropagation();
+    openQuickOpen();
   });
   bellBtn().addEventListener("click", (e) => {
     e.stopPropagation();

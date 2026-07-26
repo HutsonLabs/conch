@@ -269,6 +269,90 @@ pub fn git_changed_files(
     Ok(files)
 }
 
+/// numstat spells renames as `old => new` or `pre{a => b}post`. The sidebar
+/// keys everything on the NEW path (git_changed_files reports that), so collapse
+/// both forms to it here — otherwise a renamed file's counts would never line up
+/// with its row.
+fn numstat_path(p: &str) -> String {
+    let Some(arrow) = p.find(" => ") else {
+        return p.to_string();
+    };
+    if let (Some(open), Some(close)) = (p.find('{'), p.find('}')) {
+        if open < arrow && arrow < close {
+            // `a/{ => b}/c` can leave an empty segment; collapse it.
+            let joined = format!("{}{}{}", &p[..open], &p[arrow + 4..close], &p[close + 1..]);
+            return joined.replace("//", "/");
+        }
+    }
+    p[arrow + 4..].to_string()
+}
+
+/// Parse `git diff --numstat` output onto `rows`. Binary files report "-" for
+/// both counts; they're real changes, so keep the row and score them 0 rather
+/// than dropping or erroring on them.
+fn parse_numstat(out: &str, rows: &mut Vec<(String, u64, u64)>) {
+    for line in out.lines() {
+        let mut f = line.splitn(3, '\t');
+        let (Some(a), Some(d), Some(p)) = (f.next(), f.next(), f.next()) else {
+            continue;
+        };
+        rows.push((numstat_path(p), a.parse().unwrap_or(0), d.parse().unwrap_or(0)));
+    }
+}
+
+/// Per-file and repo-wide added/deleted line counts for the working tree, for
+/// the titlebar's `+N −M` readout and the git view's per-row badges. Returns
+/// { files: [{path, added, deleted}], added, deleted, files_changed }.
+///
+/// One `diff --numstat HEAD` covers staged *and* unstaged edits in a single
+/// round-trip (this is polled every few seconds, and each call is an ssh exec
+/// for remote anchors). Untracked files aren't in that diff, so they're listed
+/// once and then diffed against /dev/null — `--no-index` takes two paths, so
+/// that costs one call per file; capped, since a readout of a 500-file untracked
+/// dump isn't worth 500 ssh round-trips (the totals stay honest for every real
+/// working-tree state, and the cap only bites on freshly-cloned-junk trees).
+///
+/// Lenient like git_status: a non-repo, or a repo with no HEAD yet, reads as
+/// "nothing changed" rather than raising an error dialog on a 3s poll.
+#[tauri::command(async)]
+pub fn git_diff_stat(
+    ssh_mgr: State<'_, SshManager>,
+    path: String,
+    conn: Option<SshConn>,
+) -> Result<serde_json::Value, String> {
+    const MAX_UNTRACKED: usize = 64;
+    let mgr = ssh_mgr.inner();
+    let mut rows: Vec<(String, u64, u64)> = vec![];
+    if let Ok((out, _, true)) = git_raw(mgr, &conn, &path, &["diff", "--numstat", "HEAD"]) {
+        parse_numstat(&out, &mut rows);
+    }
+    let untracked = git_raw(mgr, &conn, &path, &["ls-files", "--others", "--exclude-standard"])
+        .ok()
+        .filter(|(_, _, ok)| *ok)
+        .map(|(o, _, _)| o)
+        .unwrap_or_default();
+    for f in untracked.lines().filter(|l| !l.is_empty()).take(MAX_UNTRACKED) {
+        // --no-index exits 1 whenever it emits a diff, so take stdout regardless.
+        if let Ok((out, _, _)) =
+            git_raw(mgr, &conn, &path, &["diff", "--no-index", "--numstat", "--", "/dev/null", f])
+        {
+            parse_numstat(&out, &mut rows);
+        }
+    }
+    let added: u64 = rows.iter().map(|r| r.1).sum();
+    let deleted: u64 = rows.iter().map(|r| r.2).sum();
+    let files: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|(p, a, d)| serde_json::json!({ "path": p, "added": a, "deleted": d }))
+        .collect();
+    Ok(serde_json::json!({
+        "files": files,
+        "added": added,
+        "deleted": deleted,
+        "files_changed": rows.len(),
+    }))
+}
+
 /// Unified diff for one changed file: the index vs HEAD when `staged`, the
 /// worktree vs index otherwise. Untracked files (no diff against the index)
 /// synthesize an all-additions diff via --no-index, which exits 1 whenever it

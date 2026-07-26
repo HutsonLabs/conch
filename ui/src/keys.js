@@ -11,6 +11,7 @@
 // main.js owns the terminal and the panels, so it passes the actions in rather
 // than this module reaching back into it.
 import { settings, setSettings, DEFAULTS } from "./settings.js";
+import { div, el } from "./dom.js";
 
 const FONT_MIN = 8;
 const FONT_MAX = 32;
@@ -53,6 +54,107 @@ function findTarget() {
   return document.body.dataset.claude === "on" ? "chat" : null;
 }
 
+// --- The keymap ----------------------------------------------------------
+// One table describes every global shortcut: what it's called, what it looks
+// like, and what it does. onKey dispatches from it and ⌘/ renders the cheat
+// sheet from it, so the sheet can't document a binding that isn't there (or
+// miss one that is).
+//
+// `on` lists the e.key values that fire the entry — all of them ⌘-prefixed, so
+// the ⌘ is implied. `guard` declines the key and lets it fall through
+// untouched. Entries with no `on` are handled ahead of the table (⌥ and ⌃
+// chords, which onKey has to intercept before its own bails) or owned by
+// another module entirely (the tree) — they're here for the sheet.
+
+const KEYMAP = [
+  {
+    title: "Panels",
+    items: [
+      { keys: "⌘1 ⌘2 ⌘3", label: "Terminal / editor / chat", on: ["1", "2", "3"],
+        run: (e) => api.showPanel(["terminal", "editor", "claude"][+e.key - 1]) },
+      { keys: "⌘⌥← ⌘⌥→", label: "Previous / next open pane" },
+      { keys: "⌘B", label: "Toggle the file sidebar", on: ["b"],
+        run: () => document.getElementById("files-toggle").click() },
+      { keys: "⌘P", label: "Quick open a file", on: ["p"], run: () => api.quickOpen() },
+      { keys: "⌘F", label: "Find in the terminal or chat",
+        on: ["f"], guard: () => !!findTarget(), run: () => api.openFind(findTarget()) },
+      { keys: "⌘/", label: "This cheat sheet", on: ["/"], run: () => toggleCheatSheet() },
+    ],
+  },
+  {
+    title: "Terminal",
+    items: [
+      { keys: "⌘+", label: "Bigger text", on: ["=", "+"], run: () => bumpFont(1) },
+      { keys: "⌘−", label: "Smaller text", on: ["-"], run: () => bumpFont(-1) },
+      { keys: "⌘0", label: "Reset the text size", on: ["0"], run: () => bumpFont(0) },
+      { keys: "⌘K", label: "Clear the screen", on: ["k"], guard: () => !typing(),
+        run: () => api.clearTerminal() },
+    ],
+  },
+  {
+    title: "Editor",
+    items: [
+      { keys: "⌃− ⌃⇧−", label: "Back / forward along the jump trail" },
+    ],
+  },
+  {
+    title: "File tree",
+    items: [
+      { keys: "↑ ↓", label: "Previous / next entry" },
+      { keys: "→ ←", label: "Expand a folder / collapse it or go to the parent" },
+      { keys: "⏎", label: "Open the file, or toggle the folder" },
+      { keys: "F2", label: "Rename the entry" },
+      { keys: "Home End", label: "First / last entry" },
+    ],
+  },
+];
+
+// e.key -> entry, flattened once at load; sections are display-only.
+const BINDINGS = new Map();
+for (const s of KEYMAP) for (const it of s.items) for (const k of it.on ?? []) BINDINGS.set(k, it);
+
+// --- Cheat sheet ---------------------------------------------------------
+
+let closeSheet = null; // non-null exactly while the sheet is up
+
+/// Render the shortcut list from KEYMAP. Carries .modal-overlay like every
+/// other overlay, which stands the global layer down — so the sheet has to
+/// listen for its own Escape / ⌘/ the way settingsModal.js does, or it would
+/// be the one thing ⌘/ can't close.
+function openCheatSheet() {
+  const overlay = div("modal-overlay");
+  const panel = div("modal keys-modal");
+  panel.tabIndex = -1;
+  panel.appendChild(el("h2", "modal-title", "Keyboard shortcuts"));
+  for (const section of KEYMAP) {
+    panel.appendChild(div("keys-section", section.title));
+    for (const it of section.items) {
+      const row = div("keys-row");
+      row.append(div("keys-combo", it.keys), div("keys-label", it.label));
+      panel.appendChild(row);
+    }
+  }
+  overlay.appendChild(panel);
+
+  const onSheetKey = (e) => {
+    if (e.key !== "Escape" && !(e.key === "/" && e.metaKey)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    closeSheet();
+  };
+  closeSheet = () => {
+    document.removeEventListener("keydown", onSheetKey, true);
+    overlay.remove();
+    closeSheet = null;
+  };
+  overlay.addEventListener("mousedown", (e) => { if (e.target === overlay) closeSheet(); });
+  document.addEventListener("keydown", onSheetKey, true);
+  document.body.appendChild(overlay);
+  panel.focus();
+}
+
+const toggleCheatSheet = () => (closeSheet ? closeSheet() : openCheatSheet());
+
 function onKey(e) {
   if (modalOpen()) return;
   // ⌘ only, never ⌃: Ctrl-B / Ctrl-K / Ctrl-P are readline bindings the
@@ -87,49 +189,13 @@ function onKey(e) {
   // ⇧ is only ever part of ⌘+ (which is ⌘⇧= on a US layout).
   if (e.shiftKey && e.key !== "+") return;
 
-  switch (e.key) {
-    case "1":
-    case "2":
-    case "3":
-      take();
-      api.showPanel(["terminal", "editor", "claude"][+e.key - 1]);
-      return;
-    case "b":
-      take();
-      document.getElementById("files-toggle").click();
-      return;
-    case "p":
-      take();
-      api.quickOpen();
-      return;
-    case "f": {
-      const target = findTarget();
-      if (!target) return; // in the editor: CodeMirror's search panel takes it
-      take();
-      api.openFind(target);
-      return;
-    }
-    case "=":
-    case "+":
-      take();
-      bumpFont(1);
-      return;
-    case "-":
-      take();
-      bumpFont(-1);
-      return;
-    case "0":
-      take();
-      bumpFont(0);
-      return;
-    case "k":
-      // Clearing the screen out from under someone mid-sentence is not what
-      // they meant — ⌘K only reaches the terminal when nothing is being typed.
-      if (typing()) return;
-      take();
-      api.clearTerminal();
-      return;
-  }
+  // A declining guard leaves the key alone: ⌘F in the editor belongs to
+  // CodeMirror's own search panel, and ⌘K mid-sentence would clear the screen
+  // out from under someone who was typing.
+  const hit = BINDINGS.get(e.key);
+  if (!hit || (hit.guard && !hit.guard())) return;
+  take();
+  hit.run(e);
 }
 
 export function initKeys(actions) {

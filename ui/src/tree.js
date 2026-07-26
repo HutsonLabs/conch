@@ -13,13 +13,25 @@
 import { invoke, listen } from "./tauri.js";
 import { activePath, activeConn, onAnchorChange } from "./anchors.js";
 import { openInEditor, openDiffInEditor } from "./editor.js";
-import { fileIcon, folderIcon } from "./icons.js";
+import { fileIcon, folderIcon, iconsReady } from "./icons.js";
 import { showMenu } from "./menu.js";
 import { el, mentionInComposer } from "./dom.js";
 import { toast, confirmDialog } from "./toast.js";
 
 /// Status-letter badge for one changed file (M/A/D/R/U).
 const gstatBadge = (st) => el("span", "gstat " + st.toLowerCase(), st);
+
+/// `+N −M` churn badge, or null when there's nothing worth showing — binary
+/// files and mode-only changes report 0/0, and "+0 −0" is pure noise next to a
+/// status letter that already said "this changed". Same glyphs/colours as the
+/// titlebar's repo-wide readout so "+ is additions" reads the same app-wide.
+function gnumBadge(st) {
+  if (!st || (!st.added && !st.deleted)) return null;
+  const span = el("span", "gnum");
+  if (st.added) span.appendChild(el("span", "dadd", `+${st.added}`));
+  if (st.deleted) span.appendChild(el("span", "ddel", `−${st.deleted}`));
+  return span;
+}
 
 /// Open a file in the editor pane and make sure that pane is visible
 /// (idempotent — main.js owns panels).
@@ -60,27 +72,64 @@ const gitRootEl = document.getElementById("git-root");
 let gitFiles = new Map();
 let gitDirs = new Set();
 let gitEntries = []; // full porcelain entries incl. index/work split
+let gitStats = new Map(); // rel -> {added, deleted}
+let gitDirStats = new Map(); // dir rel -> rolled-up totals of everything beneath
+let gitStatFp = "|"; // stat half of the fingerprint, kept across a failed stat call
 let gitFingerprint = ""; // skip DOM work when status output is unchanged
 
+/// Sum every file's churn onto each of its ancestor directories, so a collapsed
+/// folder can say how much moved inside it without being expanded.
+function rollUpDirStats() {
+  gitDirStats = new Map();
+  for (const [rel, st] of gitStats) {
+    let i = rel.lastIndexOf("/");
+    while (i > 0) {
+      const dir = rel.slice(0, i);
+      const acc = gitDirStats.get(dir) || { added: 0, deleted: 0 };
+      acc.added += st.added;
+      acc.deleted += st.deleted;
+      gitDirStats.set(dir, acc);
+      i = rel.lastIndexOf("/", i - 1);
+    }
+  }
+}
+
 async function refreshGitStatus() {
+  await iconsReady; // icon data is fetched, not imported — don't paint rows blank
   if (!rootPath) {
     gitFiles = new Map();
     gitDirs = new Set();
     gitEntries = [];
+    gitStats = new Map();
+    gitDirStats = new Map();
+    gitStatFp = "|";
     gitFingerprint = "";
     gitRootEl.textContent = "";
     updateCommitBox();
     return;
   }
-  let entries = [];
-  try {
-    entries = await invoke("git_changed_files", { path: rootPath, conn: activeConn() });
-  } catch {
-    // Not a git repo — leave both views unmarked.
-  }
-  const fp = JSON.stringify(entries);
+  const conn = activeConn();
+  // One round trip's worth of latency, not two. The stat call swallows its own
+  // errors: it's decoration, and a numstat hiccup must never blank the status
+  // letters the porcelain call did manage to fetch.
+  const [entries, stat] = await Promise.all([
+    invoke("git_changed_files", { path: rootPath, conn }).catch(() => []),
+    invoke("git_diff_stat", { path: rootPath, conn }).catch(() => null),
+  ]);
+  // Line counts move without the porcelain output changing a byte (edit an
+  // already-modified file and it's still just "M"), so the stat rows are part
+  // of the fingerprint too — otherwise the numbers would freeze at their first
+  // reading. A failed stat call reuses the last fingerprint half rather than a
+  // sentinel, so it neither repaints nor thrashes.
+  const statFp = stat ? "|" + JSON.stringify(stat.files) : gitStatFp;
+  const fp = JSON.stringify(entries) + statFp;
   if (fp === gitFingerprint) return;
   gitFingerprint = fp;
+  gitStatFp = statFp;
+  if (stat) {
+    gitStats = new Map(stat.files.map((f) => [f.path, { added: f.added, deleted: f.deleted }]));
+    rollUpDirStats();
+  }
   gitEntries = entries;
   gitFiles = new Map(entries.map((e) => [e.path, e.status]));
   gitDirs = new Set();
@@ -96,20 +145,27 @@ async function refreshGitStatus() {
   if (sidebar.dataset.view === "git") renderGitView();
 }
 
-/// Add (or clear) the git indicator on one tree row: a status letter on
-/// files, a subtle dot on directories that contain a change.
+/// Add (or clear) the git indicator on one tree row: a status letter plus its
+/// churn on files, the rolled-up churn on directories that contain a change.
+/// A directory falls back to the bare dot only when it has no numbers to show
+/// (binary-only edits, an untracked tree past the stat cap) — the dot and the
+/// counts say the same thing, so they never appear together.
 function decorateItem(item) {
   const path = item.dataset.path;
   if (!path || !rootPath || !path.startsWith(rootPath + "/")) return;
   const rel = path.slice(rootPath.length + 1);
-  item.querySelector(".gstat, .gdot")?.remove();
+  // Every badge this function can add, so repeated polls repaint instead of
+  // stacking a fresh set of badges onto the row each time.
+  for (const b of item.querySelectorAll(".gstat, .gdot, .gnum")) b.remove();
   if (item.classList.contains("dir")) {
-    if (gitDirs.has(rel) || gitFiles.has(rel + "/")) {
-      item.appendChild(el("span", "gdot"));
-    }
+    if (!gitDirs.has(rel) && !gitFiles.has(rel + "/")) return;
+    item.appendChild(gnumBadge(gitDirStats.get(rel)) || el("span", "gdot"));
   } else {
     const st = gitFiles.get(rel);
-    if (st) item.appendChild(gstatBadge(st));
+    if (!st) return;
+    item.appendChild(gstatBadge(st));
+    const n = gnumBadge(gitStats.get(rel));
+    if (n) item.appendChild(n);
   }
 }
 
@@ -368,6 +424,7 @@ const baseOf = (p) => p.slice(p.lastIndexOf("/") + 1);
 
 function inlineEdit({ container, before, icon, initial, selectBase, commit, onDone }) {
   const row = el("div", "tree-item");
+  markRow(row, levelOf(container), false);
   row.appendChild(iconSpan(icon));
   const field = document.createElement("input");
   field.className = "tree-edit";
@@ -526,6 +583,92 @@ function menuForItem(ev, item) {
   ]);
 }
 
+// --- Keyboard navigation -------------------------------------------------
+// The tree is a single composite widget, not a hundred tab stops: one row is
+// in the tab order at a time (a roving tabindex) and the arrows move it. All
+// of it hangs off one delegated listener on #tree-root, so rows stay
+// listener-free and anything rendered later works without wiring.
+
+/// Nesting depth of a container, for aria-level (the root is 1).
+function levelOf(container) {
+  let n = 1;
+  for (let c = container; c && c !== rootEl; c = c.parentElement) {
+    if (c.classList.contains("tree-children")) n++;
+  }
+  return n;
+}
+
+/// Every row a keyboard can land on carries the same attributes. Rows are
+/// built in two places (renderDir and the inline create/rename field), and one
+/// that missed these would be an invisible hole in the tree.
+function markRow(item, level, isDir) {
+  item.setAttribute("role", "treeitem");
+  item.setAttribute("aria-level", level);
+  item.tabIndex = -1;
+  if (isDir) item.setAttribute("aria-expanded", "false");
+}
+
+/// Re-seed the single tab stop. Needed after every render: the row that held
+/// it may have just been replaced by a re-listing.
+function ensureTabStop() {
+  if (rootEl.querySelector('.tree-item[tabindex="0"]')) return;
+  const first = rootEl.querySelector(".tree-item[data-path]");
+  if (first) first.tabIndex = 0;
+}
+
+// Rows inside a collapsed folder (or the one hidden behind an open rename)
+// have no offsetParent, which is exactly the "visible row" test the arrows
+// want — no need to walk the open/closed state ourselves.
+const visibleRows = () => [...rootEl.querySelectorAll(".tree-item[data-path]")].filter((r) => r.offsetParent);
+const isDirRow = (row) => row.classList.contains("dir");
+const isOpen = (row) => row.getAttribute("aria-expanded") === "true";
+const parentRow = (row) =>
+  row.parentElement.classList.contains("tree-children") ? row.parentElement.previousElementSibling : null;
+
+/// Move the tab stop (and the caret) to `row`.
+function focusRow(row) {
+  if (!row) return;
+  for (const r of rootEl.querySelectorAll('.tree-item[tabindex="0"]')) r.tabIndex = -1;
+  row.tabIndex = 0;
+  row.focus();
+  row.scrollIntoView({ block: "nearest" });
+}
+
+function onTreeKey(e) {
+  const row = e.target.closest?.(".tree-item[data-path]");
+  if (!row || e.metaKey || e.altKey || e.ctrlKey) return;
+  const rows = visibleRows();
+  const i = rows.indexOf(row);
+  const go = (r) => { e.preventDefault(); focusRow(r); };
+  switch (e.key) {
+    case "ArrowDown": return go(rows[i + 1]);
+    case "ArrowUp": return go(rows[i - 1]);
+    case "Home": return go(rows[0]);
+    case "End": return go(rows[rows.length - 1]);
+    case "ArrowRight":
+      // Closed folder: open it. Open folder: step into it — its first child is
+      // simply the next visible row.
+      if (!isDirRow(row)) return;
+      if (isOpen(row)) return go(rows[i + 1]);
+      e.preventDefault();
+      dirOpeners.get(row.dataset.path)?.();
+      return;
+    case "ArrowLeft":
+      // Symmetric: close an open folder, otherwise back out to the parent.
+      e.preventDefault();
+      if (isDirRow(row) && isOpen(row)) return void row.click();
+      return focusRow(parentRow(row));
+    case "Enter":
+      // Not row.click() on a file: that path is deliberately delayed 220ms to
+      // let a dblclick cancel it, and there is no such thing from the keyboard.
+      e.preventDefault();
+      return isDirRow(row) ? void row.click() : openFileInEditor(row.dataset.path);
+    case "F2":
+      e.preventDefault();
+      return startRename(row);
+  }
+}
+
 // --- Rendering -----------------------------------------------------------
 
 async function renderDir(container, path) {
@@ -536,13 +679,18 @@ async function renderDir(container, path) {
     container.appendChild(el("div", "tree-item", String(e)));
     return;
   }
+  const level = levelOf(container);
   for (const { name, isDir, ignored } of entries) {
     if (name === ".git" || name === "node_modules" || name === ".DS_Store") continue;
     const item = el("div", "tree-item" + (isDir ? " dir" : "") + (ignored ? " ignored" : ""));
     item.dataset.path = `${path}/${name}`;
+    markRow(item, level, isDir);
     const icon = iconSpan(isDir ? folderIcon(name, false) : fileIcon(name));
     item.appendChild(icon);
-    item.appendChild(document.createTextNode(name));
+    // Wrapped rather than a bare text node: an anonymous flex item can't be
+    // shrunk below its own width, so a long name would shove the git badges off
+    // the clipped right edge instead of ellipsising itself.
+    item.appendChild(el("span", "fname", name));
     item.addEventListener("contextmenu", (ev) => menuForItem(ev, item));
     container.appendChild(item);
     decorateItem(item);
@@ -550,6 +698,7 @@ async function renderDir(container, path) {
     if (isDir) {
       const children = document.createElement("div");
       children.className = "tree-children";
+      children.setAttribute("role", "group");
       children.style.display = "none";
       container.appendChild(children);
       dirContainers.set(item.dataset.path, children);
@@ -558,6 +707,7 @@ async function renderDir(container, path) {
       const load = () => (children.loading ??= renderDir(children, item.dataset.path));
       const setOpen = (open) => {
         children.style.display = open ? "" : "none";
+        item.setAttribute("aria-expanded", open);
         icon.innerHTML = folderIcon(name, open);
         return open ? load() : Promise.resolve();
       };
@@ -584,11 +734,13 @@ async function renderDir(container, path) {
       });
     }
   }
+  ensureTabStop();
 }
 
 /// Render the tree rooted at `path` (the active anchor). Null path = empty
 /// state: the switcher's "+ Add folder" is the only thing shown.
 export async function setTreeRoot(path) {
+  await iconsReady; // icon data is fetched, not imported — don't paint rows blank
   rootPath = path ?? null;
   rootEl.textContent = "";
   dirContainers.clear();
@@ -624,6 +776,10 @@ export function revealFile(path) {
 }
 
 export function initTree() {
+  rootEl.setAttribute("role", "tree");
+  rootEl.setAttribute("aria-label", "Files");
+  rootEl.addEventListener("keydown", onTreeKey);
+
   const toggle = document.getElementById("files-toggle");
   toggle.addEventListener("click", () => {
     const on = document.body.dataset.files === "on";

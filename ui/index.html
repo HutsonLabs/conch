@@ -156,7 +156,8 @@
         background-clip: content-box; }
 
       #titlebar { height: 34px; -webkit-app-region: drag; display: flex;
-        align-items: center; gap: 6px; padding: 0 12px 0 86px; }
+        align-items: center; gap: 6px; padding: 0 12px 0 86px;
+        position: relative; /* containing block for the centered palette button */ }
       #session-status { display: flex; align-items: center; gap: 6px; min-width: 0;
         font-size: 11px; color: var(--text-alt); flex: 1; }
       #status-path { -webkit-app-region: no-drag; display: flex; align-items: center;
@@ -179,7 +180,37 @@
         white-space: nowrap; }
       #status-git:hover { background: var(--bg-alt-2); color: var(--text); }
       #status-git svg { font-size: 14px; }
+      /* Working-tree line churn, right of the branch. Same green/red the git
+         view's status letters use, so "+ is additions" reads the same app-wide.
+         Mono with tabular figures to match the tree's per-file counts — the two
+         readouts get compared against each other — and because this repaints on
+         a 3s poll, proportional digits would shuffle the branch label sideways
+         every time a number changed width. */
+      #status-diff { display: inline-flex; gap: 4px; margin-left: 2px;
+        font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+      #status-diff[hidden] { display: none; }
+      #status-diff .dadd { color: var(--green); }
+      #status-diff .ddel { color: var(--red); }
       #titlebar-spacer { flex: 1; }
+
+      /* Command palette opener. Absolutely centered on the WINDOW rather than
+         parked between the flex groups — the left path button's width swings
+         with the workspace name, and a flex-centered control would drift with
+         it. It shrinks (max-width + min-width:0) and the neighbouring groups
+         keep their own backgrounds above it, so it never collides at narrow
+         widths; below ~700px it drops out entirely (⌘P still works). */
+      #palette-btn { -webkit-app-region: no-drag; position: absolute; left: 50%;
+        transform: translateX(-50%); display: flex; align-items: center; gap: 6px;
+        width: 260px; max-width: 30vw; min-width: 0; border: 1px solid var(--border);
+        background: var(--bg-alt); color: var(--subtext); font: 11px inherit;
+        padding: 4px 8px; border-radius: 6px; cursor: pointer; }
+      #palette-btn:hover { background: var(--bg-alt-2); color: var(--text-alt); }
+      #palette-btn svg { width: 13px; height: 13px; flex: none; }
+      #palette-btn .pplaceholder { flex: 1; min-width: 0; text-align: left;
+        overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      #palette-btn .pkey { flex: none; font-size: 10px; color: var(--subtext);
+        border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; }
+      @media (max-width: 700px) { #palette-btn { display: none; } }
 
       /* Agent strip — always-visible pill per anchor with a live/alerting
          conversation, so background sessions are legible without opening any
@@ -345,6 +376,20 @@
       .modal-btn.fix { display: block; width: 100%; margin-top: 8px;
         text-align: center; }
 
+      /* ⌘/ shortcut cheat sheet (ui/src/keys.js) — a plain .modal whose rows
+         are generated from the same keymap that dispatches them. Two columns:
+         the chord in mono so the glyphs line up down the page, the description
+         in the UI face. */
+      .keys-modal { width: 460px; }
+      .keys-section { color: var(--subtext); font-size: 10px; text-transform: uppercase;
+        letter-spacing: 0.5px; margin: 12px 0 4px; }
+      .keys-section:first-of-type { margin-top: 0; }
+      .keys-row { display: flex; align-items: baseline; gap: 10px; padding: 3px 0;
+        font-size: 12px; }
+      .keys-combo { flex: none; width: 92px; font-family: var(--font-mono);
+        font-size: 11px; color: var(--accent); }
+      .keys-label { color: var(--text-alt); }
+
       /* Confirm dialog + toasts (ui/src/toast.js) — what the app uses instead
          of window.confirm / window.alert. The dialog is a plain .modal; only
          the body copy and the destructive button are new. */
@@ -458,7 +503,15 @@
         align-items: center; justify-content: center; }
       .tree-item .ficon svg { width: 16px; height: 16px; display: block; }
       .tree-item.highlight { background: var(--surface); color: var(--accent); }
+      /* The app-wide focus ring, pulled inside the row: the sidebar clips its
+         own overflow, so an offset ring on the first or last row would be cut
+         in half. Keyboard tree navigation lives on these rows (src/tree.js). */
+      .tree-item:focus-visible { outline-offset: -2px; }
       .tree-item.cut { opacity: 0.5; }
+      /* The name is the only part of the row allowed to give way: it ellipsises
+         so the icon and the git badges stay put in a narrow sidebar. */
+      .tree-item .fname { flex: 0 1 auto; min-width: 0; overflow: hidden;
+        text-overflow: ellipsis; }
       .tree-children { margin-left: 12px; }
 
       /* Tree CRUD: toolbar, right-click menu, inline rename/create field */
@@ -496,6 +549,17 @@
       .gstat.a, .gstat.u { color: var(--green); }
       .gstat.d { color: var(--red); }
       .gstat.r { color: var(--teal, var(--green)); }
+      /* Per-entry line churn, pinned to the right end of a tree row (on a
+         directory it's the roll-up of everything beneath). Tabular figures so
+         the columns of numbers down the tree don't jitter; same green/red as
+         the titlebar's repo-wide readout. */
+      .gnum { flex: none; margin-left: auto; display: flex; gap: 3px;
+        padding-left: 6px; font-size: 10px; font-family: var(--font-mono);
+        font-variant-numeric: tabular-nums; opacity: 0.85; }
+      /* After a status letter the letter already claimed the free space. */
+      .gstat + .gnum { margin-left: 0; padding-left: 4px; }
+      .gnum .dadd { color: var(--green); }
+      .gnum .ddel { color: var(--red); }
       .tree-item.gdel { text-decoration: line-through; opacity: 0.6; }
       .git-empty { color: var(--subtext); padding: 4px 8px; font-size: 11px; }
       /* Staged / changes section headers and per-row hover actions */
@@ -1237,8 +1301,19 @@
             <path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M17 7a2 2 0 1 0 0-4a2 2 0 0 0 0 4M7 7a2 2 0 1 0 0-4a2 2 0 0 0 0 4m0 14a2 2 0 1 0 0-4a2 2 0 0 0 0 4M7 7v10M17 7v1c0 2.5-2 3-2 3l-6 2s-2 .5-2 3v1" />
           </svg>
           <span id="status-branch"></span>
+          <span id="status-diff" hidden></span>
         </button>
       </div>
+      <button id="palette-btn" aria-label="Search files (Command P)" title="Search files (⌘P)">
+        <svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24"
+          fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+          <path d="M10 10m-7 0a7 7 0 1 0 14 0a7 7 0 1 0 -14 0" />
+          <path d="M21 21l-6 -6" />
+        </svg>
+        <span class="pplaceholder">Search</span>
+        <span class="pkey">⌘P</span>
+      </button>
       <div id="agent-strip"></div>
       <div id="view-toggle">
         <button data-view="terminal" class="active" title="Terminal" aria-label="Terminal">
