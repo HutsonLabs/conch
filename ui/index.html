@@ -105,6 +105,20 @@
         font-family: var(--font-ui);
         color: var(--text); }
 
+      /* Keyboard focus, app-wide. :focus-visible only paints for keyboard
+         navigation, so this costs a mouse user nothing — and without it there
+         is no way to see where ⇥ or the ⌘-shortcuts have landed. The
+         exceptions are the controls that already draw their own focus state
+         (an accent border, a caret, a selection); doubling up on those reads
+         as a bug. */
+      :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px;
+        border-radius: 4px; }
+      .cm-content:focus-visible, .xterm-helper-textarea:focus-visible,
+      #chat-input:focus-visible, #git-commit-msg:focus-visible,
+      .settings-input:focus-visible, .ssh-field input:focus-visible,
+      .tree-edit:focus-visible, .qopen-input:focus-visible,
+      .find-input:focus-visible { outline: none; }
+
       /* Scrollbars, app-wide. The track is fully transparent so whatever panel
          the pane sits on shows through unchanged; only the thumb is drawn.
          (xterm is not covered by this — as of 6.0 it draws its own fading
