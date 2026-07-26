@@ -95,6 +95,13 @@ function placeGutter(i, orient, gridArea, spec) {
   g.spec = spec;
 }
 
+/// The open panes in the order they're laid out on screen (left-to-right, or
+/// top-to-bottom in a column). What ⌘⌥←/→ cycles through — the persisted panel
+/// order, not the fixed PANELS list.
+export function paneOrder() {
+  return openPanels();
+}
+
 /// Lay the open panes out. Called on boot, on panel toggles, and continuously
 /// during gutter drags (it only rewrites grid styles — cheap).
 export function applyLayout() {

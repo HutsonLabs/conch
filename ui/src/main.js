@@ -11,7 +11,8 @@ import { initUsage } from "./usage.js";
 import { initAnchors, onAnchorChange, activeConn } from "./anchors.js";
 import { initTitlebar, notifyBell } from "./titlebar.js";
 import { initIde } from "./ide.js";
-import { initLayout, applyLayout } from "./layout.js";
+import { initLayout, applyLayout, paneOrder } from "./layout.js";
+import { initKeys } from "./keys.js";
 import { initEditor, focusEditor } from "./editor.js";
 import { getUiState, saveUiState } from "./uistate.js";
 import { terminalTheme } from "./theme.js";
@@ -173,6 +174,16 @@ export function showPanel(name) {
   focusPanel(name);
 }
 
+/// Move focus one pane along (⌘⌥←/→), in on-screen order. Focus that isn't in
+/// any pane — the sidebar, the titlebar — lands on the first one.
+function cyclePanel(dir) {
+  const open = paneOrder();
+  if (open.length < 2) return;
+  const at = open.findIndex((p) =>
+    document.getElementById(`${p}-pane`).contains(document.activeElement));
+  focusPanel(at < 0 ? open[0] : open[(at + dir + open.length) % open.length]);
+}
+
 /// Wire the settings modal's three entry points — the titlebar gear, cmd+, and
 /// the native term.hut ▸ Settings… item (which arrives as a menu://settings
 /// event from Rust) — and reconfigure the terminal whenever a preference it
@@ -281,6 +292,7 @@ async function bootstrap() {
   initLayout(); // then arrange them: order, sizes, stacking preset (layout.js)
   initViewToggle();
   initSettings(); // gear / cmd+, / native menu item, plus live terminal prefs
+  initKeys({ showPanel, cyclePanel, clearTerminal: () => term.clear() });
   onAnchorChange(followWorkspacePanels); // panel set follows the active workspace
   initClaudePanel(); // registers its onAnchorChange listener synchronously
   initTitlebar(); // path/branch/bell dropdowns; registers its listener too
