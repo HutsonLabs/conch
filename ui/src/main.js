@@ -4,6 +4,7 @@ const { Terminal } = window;
 const { FitAddon } = window.FitAddon;
 const { WebglAddon } = window.WebglAddon;
 const { WebLinksAddon } = window.WebLinksAddon;
+const { SearchAddon } = window.SearchAddon;
 import { invoke, listen } from "./tauri.js";
 import { initClaudePanel } from "./claude.js";
 import { initTree } from "./tree.js";
@@ -14,6 +15,7 @@ import { initIde } from "./ide.js";
 import { initLayout, applyLayout, paneOrder } from "./layout.js";
 import { initKeys } from "./keys.js";
 import { openQuickOpen } from "./quickopen.js";
+import { initFind, openFind } from "./find.js";
 import { initEditor, focusEditor, editorNav } from "./editor.js";
 import { getUiState, saveUiState } from "./uistate.js";
 import { terminalTheme } from "./theme.js";
@@ -51,7 +53,9 @@ const term = new Terminal({
 });
 
 const fit = new FitAddon();
+const search = new SearchAddon(); // ⌘F, driven by find.js
 term.loadAddon(fit);
+term.loadAddon(search);
 term.loadAddon(new WebLinksAddon());
 term.open(document.getElementById("terminal"));
 try {
@@ -293,11 +297,13 @@ async function bootstrap() {
   initLayout(); // then arrange them: order, sizes, stacking preset (layout.js)
   initViewToggle();
   initSettings(); // gear / cmd+, / native menu item, plus live terminal prefs
+  initFind(term, search); // ⌘F bars for the terminal and the chat log
   initKeys({
     showPanel,
     cyclePanel,
     quickOpen: openQuickOpen,
     editorNav,
+    openFind,
     clearTerminal: () => term.clear(),
   });
   onAnchorChange(followWorkspacePanels); // panel set follows the active workspace

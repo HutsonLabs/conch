@@ -5,6 +5,7 @@ xterm.js vendored from npm. UMD builds, loaded via <script> in index.html
   @xterm/addon-fit        0.11.0  -> addon-fit.js
   @xterm/addon-webgl      0.19.0  -> addon-webgl.js
   @xterm/addon-web-links  0.12.0  -> addon-web-links.js
+  @xterm/addon-search     0.16.0  -> addon-search.js
 
 To update: bump the versions above and re-copy lib/<name>.js (the UMD build,
 not the .mjs) plus css/xterm.css here. No npm install needed — the tarball can

@@ -42,6 +42,17 @@ function bumpFont(delta) {
   setSettings({ termFontSize: size });
 }
 
+/// Which pane ⌘F should search. Null in the editor — CodeMirror's own search
+/// panel is already bound there — and null when neither searchable pane is on.
+function findTarget() {
+  const at = document.activeElement;
+  const pane = (id) => document.getElementById(id).contains(at);
+  if (pane("editor-pane")) return null;
+  if (pane("claude-pane")) return "chat";
+  if (document.body.dataset.terminal === "on") return "terminal";
+  return document.body.dataset.claude === "on" ? "chat" : null;
+}
+
 function onKey(e) {
   if (modalOpen()) return;
   // ⌘ only, never ⌃: Ctrl-B / Ctrl-K / Ctrl-P are readline bindings the
@@ -91,6 +102,13 @@ function onKey(e) {
       take();
       api.quickOpen();
       return;
+    case "f": {
+      const target = findTarget();
+      if (!target) return; // in the editor: CodeMirror's search panel takes it
+      take();
+      api.openFind(target);
+      return;
+    }
     case "=":
     case "+":
       take();

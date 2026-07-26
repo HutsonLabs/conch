@@ -626,6 +626,24 @@
         border: 1.5px solid var(--accent); border-radius: 12px;
         background: hsla(267, 84%, 81%, 0.14); box-sizing: border-box;
         transition: top 0.1s ease, left 0.1s ease, width 0.1s ease, height 0.1s ease; }
+      /* ⌘F find bar (ui/src/find.js) — one per searchable pane (terminal,
+         chat log), floated at that pane's top-right corner. */
+      .find-bar { position: absolute; top: 6px; right: 14px; z-index: 20;
+        display: none; align-items: center; gap: 4px;
+        background: var(--surface); border: 1px solid var(--border);
+        border-radius: 8px; padding: 3px 4px 3px 8px;
+        box-shadow: 0 6px 20px hsla(240, 23%, 4%, 0.45); }
+      .find-bar.open { display: flex; }
+      .find-input { width: 160px; border: 0; background: transparent;
+        color: var(--text); font: 12px var(--font-ui); padding: 2px 0; }
+      .find-input:focus { outline: none; }
+      .find-input.nomatch { color: var(--red); }
+      .find-count { font-size: 10px; color: var(--subtext); min-width: 34px;
+        text-align: right; font-variant-numeric: tabular-nums; }
+      .find-btn { border: 0; background: transparent; color: var(--subtext);
+        font: 12px/1 inherit; padding: 3px 5px; border-radius: 5px; cursor: pointer; }
+      .find-btn:hover { background: var(--bg-alt); color: var(--text); }
+
       #editor-header { display: flex; align-items: center; gap: 8px; padding: 8px 16px;
         font-size: 11px; color: var(--subtext); flex: none; }
       #editor-path { color: var(--text-alt); white-space: nowrap; overflow: hidden;
@@ -1461,6 +1479,7 @@
     <script src="vendor/xterm/addon-fit.js"></script>
     <script src="vendor/xterm/addon-webgl.js"></script>
     <script src="vendor/xterm/addon-web-links.js"></script>
+    <script src="vendor/xterm/addon-search.js"></script>
     <script type="module" src="src/main.js"></script>
   </body>
 </html>
