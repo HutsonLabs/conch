@@ -75,6 +75,10 @@ function onKey(e) {
       take();
       document.getElementById("files-toggle").click();
       return;
+    case "p":
+      take();
+      api.quickOpen();
+      return;
     case "=":
     case "+":
       take();
