@@ -17,6 +17,7 @@
 // then discarded, never stored, never reused for the connection itself.
 import { invoke } from "./tauri.js";
 import { div, el, mkBtn } from "./dom.js";
+import { confirmDialog } from "./toast.js";
 
 // Resolves to { host, user, port, path } once a probe succeeds, or null if the
 // user backs out. Only one modal exists at a time.
@@ -53,7 +54,10 @@ class SshModal {
     this.panel.appendChild(actions);
 
     // Escape closes; a click on the backdrop (never inside the panel) does too.
+    // A confirm dialog opened from a fix sits on top of this one and owns the
+    // keyboard while it's up — otherwise Escape there would close both.
     this.onKey = (e) => {
+      if (document.querySelector(".confirm-overlay")) return;
       if (e.key === "Escape") {
         e.stopPropagation();
         this.close(null);
@@ -250,7 +254,13 @@ class SshModal {
       ),
     );
     this.fix("Remove the old key and retry", async () => {
-      if (!window.confirm(`Remove the saved host key for ${this.probe.hostname}?`)) return;
+      const ok = await confirmDialog({
+        title: `Remove the saved host key for ${this.probe.hostname}?`,
+        body: "Only do this once you've verified the new fingerprint out of band.",
+        confirmLabel: "Remove key",
+        danger: true,
+      });
+      if (!ok) return;
       await this.runFix("Removing old host key…", () =>
         invoke("ssh_forget_host_key", { hostname: this.probe.hostname, port: this.probe.port }),
       );

@@ -309,6 +309,26 @@
       .modal-btn.fix { display: block; width: 100%; margin-top: 8px;
         text-align: center; }
 
+      /* Confirm dialog + toasts (ui/src/toast.js) — what the app uses instead
+         of window.confirm / window.alert. The dialog is a plain .modal; only
+         the body copy and the destructive button are new. */
+      .confirm-modal { width: 360px; }
+      .confirm-body { margin: 0; font-size: 12px; line-height: 1.5;
+        color: var(--text-alt); white-space: pre-wrap; }
+      .modal-btn.primary.danger { background: var(--red); border-color: var(--red); }
+      #toasts { position: fixed; z-index: 200; right: 14px; bottom: 14px;
+        display: flex; flex-direction: column; align-items: flex-end; gap: 6px;
+        pointer-events: none; }
+      .toast { pointer-events: auto; cursor: pointer; max-width: 420px;
+        background: var(--surface); border: 1px solid var(--border);
+        border-left-width: 3px; border-radius: 8px; padding: 7px 12px;
+        font-size: 11px; line-height: 1.45; color: var(--text-alt);
+        white-space: pre-wrap; word-break: break-word;
+        box-shadow: 0 8px 24px hsla(240, 23%, 4%, 0.5); }
+      .toast.ok { border-left-color: var(--green); }
+      .toast.err { border-left-color: var(--red); }
+      .toast.info { border-left-color: var(--accent); }
+
       /* ⌘P quick open (ui/src/quickopen.js). Reuses the modal backdrop — and
          the .modal-overlay class, which is what makes the global key layer
          (src/keys.js) stand down — but sits high like a command palette. */

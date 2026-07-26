@@ -16,6 +16,7 @@ import { openInEditor, openDiffInEditor } from "./editor.js";
 import { fileIcon, folderIcon } from "./icons.js";
 import { showMenu } from "./menu.js";
 import { el, mentionInComposer } from "./dom.js";
+import { toast, confirmDialog } from "./toast.js";
 
 /// Status-letter badge for one changed file (M/A/D/R/U).
 const gstatBadge = (st) => el("span", "gstat " + st.toLowerCase(), st);
@@ -118,7 +119,7 @@ async function gitAction(cmd, file) {
   try {
     await invoke(cmd, { path: rootPath, file, conn: activeConn() });
   } catch (e) {
-    window.alert(String(e));
+    toast(e, "err");
   }
   gitFingerprint = "";
   await refreshGitStatus();
@@ -129,16 +130,24 @@ async function gitAction(cmd, file) {
 async function discardEntry(rel, status) {
   const name = rel.endsWith("/") ? rel.slice(0, -1) : rel;
   if (status === "U") {
-    if (!window.confirm(`Move "${name}" to the Trash?`)) return;
+    // Untracked: git has no copy to restore from, so the delete is the whole
+    // story — hence the same prompt the tree's own delete uses.
+    if (!(await confirmDialog(trashPrompt(rel.endsWith("/") ? "folder" : "file", name)))) return;
     try {
       await invoke("fs_trash", { path: `${rootPath}/${name}`, conn: activeConn() });
     } catch (e) {
-      window.alert(String(e));
+      toast(e, "err");
     }
     gitFingerprint = "";
     await refreshGitStatus();
   } else {
-    if (!window.confirm(`Discard changes to "${name}"?`)) return;
+    const ok = await confirmDialog({
+      title: `Discard changes to “${name}”?`,
+      body: "The file goes back to its staged state. This can't be undone.",
+      confirmLabel: "Discard",
+      danger: true,
+    });
+    if (!ok) return;
     await gitAction("git_discard", rel);
   }
 }
@@ -151,7 +160,7 @@ async function showFileDiff(rel, staged) {
     await openDiffInEditor(`${baseOf(rel)} — ${staged ? "staged" : "unstaged"}`, text);
     window.dispatchEvent(new CustomEvent("show-panel", { detail: "editor" }));
   } catch (e) {
-    window.alert(String(e));
+    toast(e, "err");
   }
 }
 
@@ -332,6 +341,23 @@ function initCommitBox() {
     }));
 }
 
+/// Copy for a delete confirmation. On a remote anchor fs_trash degrades to an
+/// `rm -rf` over exec — there's no Finder Trash on the host — so the dialog
+/// has to say so rather than promise a recoverable delete.
+function trashPrompt(what, name) {
+  const remote = !!activeConn();
+  return {
+    title: remote
+      ? `Delete ${what} “${name}” on the remote host?`
+      : `Move ${what} “${name}” to the Trash?`,
+    body: remote
+      ? "There's no Trash over SSH — this deletes it outright."
+      : "You can put it back from the Trash.",
+    confirmLabel: remote ? "Delete" : "Move to Trash",
+    danger: true,
+  };
+}
+
 const parentOf = (p) => p.slice(0, p.lastIndexOf("/")) || "/";
 const baseOf = (p) => p.slice(p.lastIndexOf("/") + 1);
 
@@ -460,12 +486,12 @@ function startRename(item) {
 async function deleteEntry(item) {
   const path = item.dataset.path;
   const what = item.classList.contains("dir") ? "folder" : "file";
-  if (!window.confirm(`Move ${what} "${baseOf(path)}" to the Trash?`)) return;
+  if (!(await confirmDialog(trashPrompt(what, baseOf(path))))) return;
   try {
     await invoke("fs_trash", { path, conn: activeConn() });
     await reloadDir(parentOf(path));
   } catch (e) {
-    window.alert(`Could not delete: ${e}`);
+    toast(`Could not delete: ${e}`, "err");
   }
 }
 

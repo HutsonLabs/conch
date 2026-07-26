@@ -156,6 +156,7 @@ class SettingsModal {
 
     // Escape closes; so does a click on the backdrop, never inside the panel.
     this.onKey = (e) => {
+      if (document.querySelector(".confirm-overlay")) return; // a dialog on top owns the keys
       if (e.key === "Escape") {
         e.stopPropagation();
         this.close();
