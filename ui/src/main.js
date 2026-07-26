@@ -65,6 +65,20 @@ try {
 }
 fit.fit();
 
+// Refitting means re-measuring the cell grid and resizing the PTY, and the
+// callers fire in bursts: layout.js runs applyLayout() on every pointermove of
+// a gutter drag, and the ResizeObserver below answers each of those. One fit
+// per frame is all a drag can actually show.
+let fitPending = false;
+function scheduleFit() {
+  if (fitPending) return;
+  fitPending = true;
+  requestAnimationFrame(() => {
+    fitPending = false;
+    fit.fit();
+  });
+}
+
 // --- Agent-awareness hook: OSC 133 shell-integration markers ---
 // A=prompt start, B=prompt end (input starts), C=command executed, D=done.
 // Wire your agent/telemetry into these callbacks.
@@ -112,7 +126,7 @@ async function wireTerminal() {
 
   term.onData((data) => invoke("pty_write", { data, conn: activeConn() }));
   term.onResize(({ cols, rows }) => invoke("pty_resize", { cols, rows, conn: activeConn() }));
-  new ResizeObserver(() => fit.fit()).observe(document.getElementById("terminal"));
+  new ResizeObserver(scheduleFit).observe(document.getElementById("terminal"));
 
   // Re-attach on anchor switch.
   onAnchorChange(async (anchor) => {
@@ -150,7 +164,7 @@ function persistPanels() {
 function focusPanel(name) {
   if (name === "claude") document.getElementById("chat-input")?.focus();
   else if (name === "editor") focusEditor();
-  else if (name === "terminal") { fit.fit(); term.focus(); }
+  else if (name === "terminal") { scheduleFit(); term.focus(); }
 }
 
 /// Reflect a panel's on/off state in the DOM (body flag + toggle button).
@@ -167,7 +181,7 @@ function setPanel(name, on) {
   if (!on && panelOn(name) && openPanels().length === 1) return;
   paintPanel(name, on);
   applyLayout();
-  if (panelOn("terminal")) fit.fit();
+  if (panelOn("terminal")) scheduleFit();
   window.dispatchEvent(new Event("resize"));
   persistPanels();
 }
@@ -226,7 +240,7 @@ function initSettings() {
     if ("termCursorBlink" in changed) term.options.cursorBlink = all.termCursorBlink;
     if ("termScrollback" in changed) term.options.scrollback = all.termScrollback;
     // A font change re-measures the cell grid, which resizes the PTY.
-    if ("fontMono" in changed || "termFontSize" in changed) fit.fit();
+    if ("fontMono" in changed || "termFontSize" in changed) scheduleFit();
   });
 }
 
@@ -262,6 +276,9 @@ function followWorkspacePanels(anchor) {
   if (!PANELS.some((p) => set[p])) set.terminal = true; // never show nothing
   for (const p of PANELS) paintPanel(p, !!set[p]);
   applyLayout();
+  // Synchronous, unlike everywhere else: attachTerminal reads term.cols/rows
+  // to spawn the PTY, and its onAnchorChange listener runs right after this
+  // one — a deferred fit would size the new shell from the old geometry.
   if (panelOn("terminal")) fit.fit();
   window.dispatchEvent(new Event("resize"));
   persistPanels(); // adopts/refreshes this workspace's entry
