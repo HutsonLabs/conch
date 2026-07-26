@@ -550,6 +550,23 @@ const NAV_MAX = 50;
 const navTrail = [];
 let navAt = -1;
 let navigating = false; // suppresses recording while replaying the trail
+let backBtn, fwdBtn;
+
+/// Dim each chevron when there's nowhere to go that way, and name the
+/// destination in its tooltip so the trail is legible without walking it.
+function paintNav() {
+  if (!backBtn) return;
+  for (const [btn, target, label] of [
+    [backBtn, navTrail[navAt - 1], "Back"],
+    [fwdBtn, navTrail[navAt + 1], "Forward"],
+  ]) {
+    btn.disabled = !target;
+    const key = label === "Back" ? "⌃-" : "⌃⇧-";
+    btn.title = target ? `${label} to ${baseName(target.path)} (${key})` : `${label} (${key})`;
+  }
+}
+
+const baseName = (p) => p.slice(p.lastIndexOf("/") + 1);
 
 function navRecord(from, to) {
   if (from) {
@@ -557,11 +574,12 @@ function navRecord(from, to) {
     else if (navTrail[navAt].path === from.path) navTrail[navAt].cursor = from.cursor;
   }
   if (navAt >= 0 && navTrail[navAt].path === to.path && navTrail[navAt].cursor === to.cursor)
-    return; // already standing there
+    return paintNav(); // already standing there
   navTrail.length = navAt + 1; // a new jump drops whatever was ahead
   navTrail.push(to);
   if (navTrail.length > NAV_MAX) navTrail.shift();
   navAt = navTrail.length - 1;
+  paintNav();
 }
 
 /// Step `delta` along the trail (-1 back, +1 forward). No-op at either end, so
@@ -572,6 +590,7 @@ export async function editorNav(delta) {
   if (view && currentPath && navTrail[navAt]?.path === currentPath)
     navTrail[navAt].cursor = view.state.selection.main.head;
   navAt += delta;
+  paintNav();
   window.dispatchEvent(new CustomEvent("show-panel", { detail: "editor" }));
   navigating = true;
   try {
@@ -758,6 +777,7 @@ async function followWorkspace(anchor) {
   // (possibly on another host) is not what back means.
   navTrail.length = 0;
   navAt = -1;
+  paintNav();
   if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; await save(); }
   if (key !== activeRoot) return; // switched again while the save flushed
   const remembered = rememberedFor(key);
@@ -771,6 +791,13 @@ export function initEditor() {
   statusEl = document.getElementById("editor-status");
   hostEl = document.getElementById("editor-host");
   diffEl = document.getElementById("diff-host");
+  // Back / forward chevrons, left of the file name — the same trail ⌃- / ⌃⇧-
+  // walk. Both start disabled and paintNav keeps them honest from here.
+  backBtn = document.getElementById("editor-back");
+  fwdBtn = document.getElementById("editor-fwd");
+  backBtn.addEventListener("click", () => editorNav(-1));
+  fwdBtn.addEventListener("click", () => editorNav(1));
+  paintNav();
   // Swap buffers with the active workspace; the first emit restores on launch.
   onAnchorChange(followWorkspace);
   // Flush a pending save if the window is closing.

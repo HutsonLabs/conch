@@ -715,7 +715,13 @@
         background: transparent; color: var(--subtext); padding: 2px;
         border-radius: 5px; cursor: pointer; }
       .editor-btn svg { width: 15px; height: 15px; display: block; }
-      .editor-btn:hover { background: var(--surface); }
+      .editor-btn:hover:not(:disabled) { background: var(--surface); }
+      /* Back / forward through the editor's navigation trail. The pair sits
+         tighter than the header's 8px gap so it reads as one control, and
+         dims to unclickable at either end of the trail. */
+      .editor-btn.nav { padding: 2px 0; }
+      .editor-btn.nav + .editor-btn.nav { margin-left: -6px; }
+      .editor-btn.nav:disabled { opacity: 0.3; cursor: default; }
       #editor-wrap.on { color: var(--text); }
       #editor-follow.on { color: var(--accent); }
       /* Language-server install hint (lsp.js) — slim bar under the header */
@@ -1306,6 +1312,18 @@
       <div id="terminal-pane"><div id="terminal" style="height:100%"></div></div>
       <div id="editor-pane">
         <div id="editor-header">
+          <button id="editor-back" class="editor-btn nav" title="Back (⌃-)" disabled>
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+              <path d="M15 6l-6 6l6 6" />
+            </svg>
+          </button>
+          <button id="editor-fwd" class="editor-btn nav" title="Forward (⌃⇧-)" disabled>
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
+              <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+              <path d="M9.707 5.293l6 6a1 1 0 0 1 0 1.414l-6 6a1 1 0 1 1 -1.414 -1.414l5.293 -5.293l-5.293 -5.293a1 1 0 0 1 1.414 -1.414" />
+            </svg>
+          </button>
           <span id="editor-path"></span>
           <span id="editor-lang"></span>
           <button id="editor-wrap" class="editor-btn" title="Word wrap">
