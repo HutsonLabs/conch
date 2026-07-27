@@ -7,7 +7,11 @@ edition = "2021"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+# `devtools` keeps the webview inspector (right-click → Inspect Element) in
+# release builds, not just debug ones. On macOS this leans on a private
+# WKWebView API, which rules out the App Store — term.hut ships as a signed
+# dmg, so that costs us nothing.
+tauri = { version = "2", features = ["devtools"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-window-state = "2"

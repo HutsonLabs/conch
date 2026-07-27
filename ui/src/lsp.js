@@ -174,7 +174,7 @@ export async function updateLspHint(path) {
     el.appendChild(b);
   }
   const close = document.createElement("button");
-  close.className = "editor-btn hint-close";
+  close.className = "pane-btn hint-close";
   close.textContent = "✕";
   close.title = "Don't suggest again";
   close.addEventListener("click", () => {

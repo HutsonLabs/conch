@@ -253,6 +253,12 @@ function initViewToggle() {
       if (willOpen) focusPanel(name);
     });
   });
+  // The X at the right end of every pane header — the same close the titlebar
+  // toggle performs. CSS hides these when only one panel is left, which is the
+  // one case setPanel refuses.
+  document.querySelectorAll(".pane-close").forEach((btn) => {
+    btn.addEventListener("click", () => setPanel(btn.dataset.pane, false));
+  });
   // tree.js / ide.js ask us to bring a panel forward (e.g. open a file).
   window.addEventListener("show-panel", (e) => showPanel(e.detail));
 }

@@ -670,7 +670,7 @@
       #sessions-btn svg { width: 14px; height: 14px; }
       #sessions-drawer { position: absolute; inset: 0; display: none;
         flex-direction: column; background: var(--bg-alt); z-index: 5;
-        overflow-y: auto; padding: 8px 10px; border-radius: 16px; }
+        overflow-y: auto; padding: 8px 10px; border-radius: 0 0 16px 16px; }
       #claude-pane { position: relative; }
       #sessions-drawer.open { display: flex; }
       .drawer-section { font-size: 10px; text-transform: uppercase; letter-spacing: 0.5px;
@@ -729,9 +729,13 @@
         padding: 0 8px 8px 8px; box-sizing: border-box; }
       #panes { flex: 1; min-width: 0; display: grid; }
       #terminal-pane { min-width: 0; min-height: 0; position: relative; display: none;
-        background: var(--bg-alt); border-radius: 16px; padding: 8px 10px;
-        box-sizing: border-box; overflow: hidden; }
-      body[data-terminal="on"] #terminal-pane { display: block; }
+        flex-direction: column; background: var(--bg-alt); border-radius: 16px;
+        padding: 0 0 8px; box-sizing: border-box; overflow: hidden; }
+      body[data-terminal="on"] #terminal-pane { display: flex; }
+      /* The header eats the pane's old top padding, so the grid xterm measures
+         is whatever is left below it. The side inset stays on the terminal
+         itself — the header lines up with the other panes' headers instead. */
+      #terminal { flex: 1; min-height: 0; margin: 0 10px; }
       .xterm { height: 100%; }
 
       /* xterm.css still ships `.xterm-viewport { background: #000; overflow-y:
@@ -745,9 +749,13 @@
       .xterm .xterm-viewport { background-color: transparent; overflow: hidden; }
       .xterm .xterm-scrollable-element > .scrollbar { background: transparent; }
       #claude-pane { min-width: 0; min-height: 0; position: relative; display: none;
-        flex-direction: column; background: var(--bg-alt); padding: 8px 0 0 0;
+        flex-direction: column; background: var(--bg-alt); padding: 0;
         border-radius: 16px; }
       body[data-claude="on"] #claude-pane { display: flex; }
+      /* Everything below the header. The sessions drawer overlays this rather
+         than the whole pane, so opening it can't bury the close button. */
+      #chat-body { position: relative; flex: 1; min-height: 0;
+        display: flex; flex-direction: column; }
 
       /* Editor pane */
       #editor-pane { min-width: 0; min-height: 0; position: relative; display: none;
@@ -792,7 +800,8 @@
         transition: top 0.1s ease, left 0.1s ease, width 0.1s ease, height 0.1s ease; }
       /* ⌘F find bar (ui/src/find.js) — one per searchable pane (terminal,
          chat log), floated at that pane's top-right corner. */
-      .find-bar { position: absolute; top: 6px; right: 14px; z-index: 20;
+      /* Clears the pane header, whose right end is the close button. */
+      .find-bar { position: absolute; top: 40px; right: 14px; z-index: 20;
         display: none; align-items: center; gap: 4px;
         background: var(--surface); border: 1px solid var(--border);
         border-radius: 8px; padding: 3px 4px 3px 8px;
@@ -808,28 +817,39 @@
         font: 12px/1 inherit; padding: 3px 5px; border-radius: 5px; cursor: pointer; }
       .find-btn:hover { background: var(--bg-alt); color: var(--text); }
 
-      #editor-header { display: flex; align-items: center; gap: 8px; padding: 8px 16px;
+      /* Pane header — the top row every panel wears. Each panel fills it with
+         its own controls (the editor's path + tools, a plain title elsewhere)
+         and ends with the close button. Exactly one child per header carries
+         `margin-left: auto` to split left content from the right cluster; two
+         would share the slack and centre everything. */
+      .pane-header { display: flex; align-items: center; gap: 8px; padding: 8px 16px;
         font-size: 11px; color: var(--subtext); flex: none; }
+      .pane-title { color: var(--text-alt); white-space: nowrap; overflow: hidden;
+        text-overflow: ellipsis; margin-right: auto; }
       #editor-path { color: var(--text-alt); white-space: nowrap; overflow: hidden;
         text-overflow: ellipsis; }
       #editor-lang { flex: none; text-transform: uppercase; letter-spacing: 0.5px;
         color: var(--subtext); }
-      #editor-status { flex: none; }
-      #editor-wrap { margin-left: auto; }
+      /* First item in the header's right-hand cluster, so it carries the auto
+         margin that pushes status + buttons away from the path. */
+      #editor-status { flex: none; margin-left: auto; }
       #editor-status.saving { color: var(--yellow); }
       #editor-status.saved { color: var(--green); }
       #editor-status.err { color: var(--red); }
-      .editor-btn { flex: none; display: flex; align-items: center; border: 0;
+      .pane-btn { flex: none; display: flex; align-items: center; border: 0;
         background: transparent; color: var(--subtext); padding: 2px;
         border-radius: 5px; cursor: pointer; }
-      .editor-btn svg { width: 15px; height: 15px; display: block; }
-      .editor-btn:hover:not(:disabled) { background: var(--surface); }
+      .pane-btn svg { width: 15px; height: 15px; display: block; }
+      .pane-btn:hover:not(:disabled) { background: var(--surface); }
+      .pane-close:hover { color: var(--red); }
+      /* Closing the last open panel is refused (main.js), so don't offer it. */
+      #panes[data-count="1"] .pane-close { display: none; }
       /* Back / forward through the editor's navigation trail. The pair sits
          tighter than the header's 8px gap so it reads as one control, and
          dims to unclickable at either end of the trail. */
-      .editor-btn.nav { padding: 2px 0; }
-      .editor-btn.nav + .editor-btn.nav { margin-left: -6px; }
-      .editor-btn.nav:disabled { opacity: 0.3; cursor: default; }
+      .pane-btn.nav { padding: 2px 0; }
+      .pane-btn.nav + .pane-btn.nav { margin-left: -6px; }
+      .pane-btn.nav:disabled { opacity: 0.3; cursor: default; }
       #editor-wrap.on { color: var(--text); }
       #editor-follow.on { color: var(--accent); }
       /* Language-server install hint (lsp.js) — slim bar under the header */
@@ -1462,16 +1482,29 @@
       </div>
       <div id="sidebar-gutter" title="Drag to resize · double-click to reset"></div>
       <div id="panes">
-      <div id="terminal-pane"><div id="terminal" style="height:100%"></div></div>
+      <div id="terminal-pane">
+        <div class="pane-header">
+          <span class="pane-title">Terminal</span>
+          <button class="pane-btn pane-close" data-pane="terminal" title="Close terminal"
+            aria-label="Close terminal">
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+              <path d="M18 6l-12 12" />
+              <path d="M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+        <div id="terminal"></div>
+      </div>
       <div id="editor-pane">
-        <div id="editor-header">
-          <button id="editor-back" class="editor-btn nav" title="Back (⌃-)" disabled>
+        <div id="editor-header" class="pane-header">
+          <button id="editor-back" class="pane-btn nav" title="Back (⌃-)" disabled>
             <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path stroke="none" d="M0 0h24v24H0z" fill="none" />
               <path d="M15 6l-6 6l6 6" />
             </svg>
           </button>
-          <button id="editor-fwd" class="editor-btn nav" title="Forward (⌃⇧-)" disabled>
+          <button id="editor-fwd" class="pane-btn nav" title="Forward (⌃⇧-)" disabled>
             <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
               <path stroke="none" d="M0 0h24v24H0z" fill="none" />
               <path d="M9.707 5.293l6 6a1 1 0 0 1 0 1.414l-6 6a1 1 0 1 1 -1.414 -1.414l5.293 -5.293l-5.293 -5.293a1 1 0 0 1 1.414 -1.414" />
@@ -1479,7 +1512,8 @@
           </button>
           <span id="editor-path"></span>
           <span id="editor-lang"></span>
-          <button id="editor-wrap" class="editor-btn" title="Word wrap">
+          <span id="editor-status">no file open</span>
+          <button id="editor-wrap" class="pane-btn" title="Word wrap">
             <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path stroke="none" d="M0 0h24v24H0z" fill="none" />
               <path d="M4 6l16 0" />
@@ -1487,7 +1521,7 @@
               <path d="M4 12h13a3 3 0 0 1 0 6h-4l2 -2m0 4l-2 -2" />
             </svg>
           </button>
-          <button id="editor-follow" class="editor-btn" title="Follow Claude's edits">
+          <button id="editor-follow" class="pane-btn" title="Follow Claude's edits">
             <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path stroke="none" d="M0 0h24v24H0z" fill="none" />
               <path d="M12 12m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" />
@@ -1497,204 +1531,224 @@
               <path d="M19 12h2" />
             </svg>
           </button>
-          <button id="editor-chat" class="editor-btn" title="Mention file in chat">
+          <button id="editor-chat" class="pane-btn" title="Mention file in chat">
             <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path stroke="none" d="M0 0h24v24H0z" fill="none" />
               <path d="M21 14l-3 -3h-7a1 1 0 0 1 -1 -1v-6a1 1 0 0 1 1 -1h9a1 1 0 0 1 1 1v10" />
               <path d="M14 15v2a1 1 0 0 1 -1 1h-7l-3 3v-10a1 1 0 0 1 1 -1h2" />
             </svg>
           </button>
-          <span id="editor-status">no file open</span>
+          <button class="pane-btn pane-close" data-pane="editor" title="Close editor"
+            aria-label="Close editor">
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+              <path d="M18 6l-12 12" />
+              <path d="M6 6l12 12" />
+            </svg>
+          </button>
         </div>
         <div id="editor-hint" hidden></div>
         <div id="editor-host"></div>
         <div id="diff-host" hidden></div>
       </div>
       <div id="claude-pane">
-        <div id="sessions-drawer"></div>
-        <div id="chat-log"></div>
-        <div id="chat-input-row">
-          <div id="running-pop" hidden></div>
-          <div id="chat-context-row">
-            <span id="chat-model" title="Model (applies to next session)">claude</span>
-            <span id="chat-cwd" title="Claude Code version"></span>
-            <div id="usage-rings" hidden>
-              <span class="uring" data-ring="session" title="Context used by this conversation">
-                <svg viewBox="0 0 16 16" aria-hidden="true">
-                  <circle class="utrack" cx="8" cy="8" r="6" />
-                  <circle class="ufill" cx="8" cy="8" r="6" />
-                </svg><span class="upct">–</span>
-              </span>
-              <span class="uring" data-ring="fiveHour" title="5-hour limit">
-                <svg viewBox="0 0 16 16" aria-hidden="true">
-                  <circle class="utrack" cx="8" cy="8" r="6" />
-                  <circle class="ufill" cx="8" cy="8" r="6" />
-                </svg><span class="upct">–</span>
-              </span>
-              <span class="uring" data-ring="week" title="Weekly limit">
-                <svg viewBox="0 0 16 16" aria-hidden="true">
-                  <circle class="utrack" cx="8" cy="8" r="6" />
-                  <circle class="ufill" cx="8" cy="8" r="6" />
-                </svg><span class="upct">–</span>
-              </span>
+        <div class="pane-header">
+          <span class="pane-title">Claude</span>
+          <button class="pane-btn pane-close" data-pane="claude" title="Close chat"
+            aria-label="Close chat">
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+              <path d="M18 6l-12 12" />
+              <path d="M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+        <div id="chat-body">
+          <div id="sessions-drawer"></div>
+          <div id="chat-log"></div>
+          <div id="chat-input-row">
+            <div id="running-pop" hidden></div>
+            <div id="chat-context-row">
+              <span id="chat-model" title="Model (applies to next session)">claude</span>
+              <span id="chat-cwd" title="Claude Code version"></span>
+              <div id="usage-rings" hidden>
+                <span class="uring" data-ring="session" title="Context used by this conversation">
+                  <svg viewBox="0 0 16 16" aria-hidden="true">
+                    <circle class="utrack" cx="8" cy="8" r="6" />
+                    <circle class="ufill" cx="8" cy="8" r="6" />
+                  </svg><span class="upct">–</span>
+                </span>
+                <span class="uring" data-ring="fiveHour" title="5-hour limit">
+                  <svg viewBox="0 0 16 16" aria-hidden="true">
+                    <circle class="utrack" cx="8" cy="8" r="6" />
+                    <circle class="ufill" cx="8" cy="8" r="6" />
+                  </svg><span class="upct">–</span>
+                </span>
+                <span class="uring" data-ring="week" title="Weekly limit">
+                  <svg viewBox="0 0 16 16" aria-hidden="true">
+                    <circle class="utrack" cx="8" cy="8" r="6" />
+                    <circle class="ufill" cx="8" cy="8" r="6" />
+                  </svg><span class="upct">–</span>
+                </span>
+              </div>
+              <button id="chat-new" title="New session" aria-label="New session">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+                  stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                  stroke-linejoin="round" aria-hidden="true">
+                  <path d="M8 9h8" />
+                  <path d="M8 13h6" />
+                  <path d="M12.01 18.594l-4.01 2.406v-3h-2a3 3 0 0 1 -3 -3v-8a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v5.5" />
+                  <path d="M16 19h6" />
+                  <path d="M19 16v6" />
+                </svg>
+              </button>
+              <button id="sessions-btn" title="Sessions" aria-label="Sessions">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+                  stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                  stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 8l0 4l2 2" />
+                  <path d="M3.05 11a9 9 0 1 1 .5 4m-.5 5v-5h5" />
+                </svg>
+              </button>
+              <span id="chat-status">idle</span>
             </div>
-            <button id="chat-new" title="New session" aria-label="New session">
-              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
-                stroke="currentColor" stroke-width="2" stroke-linecap="round"
-                stroke-linejoin="round" aria-hidden="true">
-                <path d="M8 9h8" />
-                <path d="M8 13h6" />
-                <path d="M12.01 18.594l-4.01 2.406v-3h-2a3 3 0 0 1 -3 -3v-8a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v5.5" />
-                <path d="M16 19h6" />
-                <path d="M19 16v6" />
-              </svg>
-            </button>
-            <button id="sessions-btn" title="Sessions" aria-label="Sessions">
-              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
-                stroke="currentColor" stroke-width="2" stroke-linecap="round"
-                stroke-linejoin="round" aria-hidden="true">
-                <path d="M12 8l0 4l2 2" />
-                <path d="M3.05 11a9 9 0 1 1 .5 4m-.5 5v-5h5" />
-              </svg>
-            </button>
-            <span id="chat-status">idle</span>
-          </div>
-          <div id="chat-input-box">
-            <div id="composer-pop"></div>
-            <div id="chat-attachments"></div>
-            <textarea id="chat-input" rows="1"
-              placeholder="Ask Claude… (@ for files, / for commands, Enter to send)"></textarea>
-            <div id="chat-input-footer">
-              <button id="chat-plus" title="Add content" aria-label="Add content">
-                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
-                  stroke="currentColor" stroke-width="1.5" stroke-linecap="round"
-                  stroke-linejoin="round" aria-hidden="true">
-                  <path d="M12 5v14M5 12h14" />
-                </svg>
-              </button>
-              <button id="chat-slash" title="Commands" aria-label="Commands">
-                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
-                  stroke="currentColor" stroke-width="1.5" stroke-linecap="round"
-                  stroke-linejoin="round" aria-hidden="true">
-                  <rect x="4" y="4" width="16" height="16" rx="4" />
-                  <path d="M14 8l-4 8" />
-                </svg>
-              </button>
-              <input type="file" id="chat-file-input" accept="image/*" multiple hidden>
-              <button id="perm-btn" title="Permission mode (applies to next session)"
-                aria-label="Permission mode">
-                <svg class="p-default" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
-                  <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5">
-                    <path d="M12 20.5c7.133 0 10-4.03 10-9s-1.867-9-10-9c-7.867 0-10 4.03-10 9c0 2.071.37 3.98 1.372 5.5c1.26 2 .62 3.833-.372 4.5c1.615 0 2.702-.514 3.392-1.023c.49-.362 1.115-.54 1.706-.396c1.109.272 2.401.419 3.902.419" />
-                    <path d="M10 9a2 2 0 1 1 3.363 1.463C12.757 11.028 12 11.672 12 12.5m.125 3.25H12m.25 0a.25.25 0 1 1-.5 0a.25.25 0 0 1 .5 0" />
-                  </g>
-                </svg>
-                <svg class="p-acceptEdits" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
-                  <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.5">
-                    <path d="M15 2.458A10 10 0 0 0 12 2C6.477 2 2 6.477 2 12s4.477 10 10 10s10-4.477 10-10a10 10 0 0 0-.458-3" />
-                    <path stroke-linejoin="round" d="M8.5 9.5L12 13l9-10" />
-                  </g>
-                </svg>
-                <svg class="p-plan" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
-                  <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5">
-                    <path d="M10.55 3c-3.852.007-5.87.102-7.159 1.39C2 5.783 2 8.022 2 12.5s0 6.717 1.391 8.109C4.783 22 7.021 22 11.501 22c4.478 0 6.717 0 8.108-1.391c1.29-1.29 1.384-3.307 1.391-7.16" />
-                    <path d="M11.056 13C10.332 3.866 16.802 1.276 21.98 2.164c.209 3.027-1.273 4.16-4.093 4.684c.545.57 1.507 1.286 1.403 2.18c-.074.638-.506.95-1.372 1.576c-1.896 1.37-4.093 2.234-6.863 2.396" />
-                    <path d="M9 17c2-5.5 3.96-7.364 6-9" />
-                  </g>
-                </svg>
-                <svg class="p-auto" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
-                  <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.5">
-                    <path stroke-linejoin="round" d="M15.398 4.41A3.601 3.601 0 0 1 21 7.405A3.6 3.6 0 0 1 17.625 11H17m-1.602-6.59a3.602 3.602 0 0 0-6.796 0m6.796 0a3.6 3.6 0 0 1 .089 2.093m-5.769-.9A3.6 3.6 0 0 0 8.602 4.41m0 0A3.601 3.601 0 0 0 3 7.405A3.6 3.6 0 0 0 6.375 11H7" />
-                    <path d="M17 14v-4M7 14v-4m11 4.5c-1.599-.622-3.7-1-6-1s-4.4.378-6 1M17 17a5 5 0 0 1-10 0" />
-                  </g>
-                </svg>
-                <svg class="p-dontAsk" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
-                  <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5">
-                    <circle cx="12" cy="12" r="9" />
-                    <path d="M21 3L3 21" />
-                  </g>
-                </svg>
-                <svg class="p-bypass" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
-                  <g fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="1.5">
-                    <path stroke-linecap="round" d="M10.5 2v2m3-2v2M8 6.5H6m2 3H6m12-3h-2m2 3h-2M13.333 4h-2.666C9.41 4 8.78 4 8.39 4.39C8 4.782 8 5.41 8 6.668v2.666c0 1.257 0 1.886.39 2.277c.391.39 1.02.39 2.277.39h2.666c1.257 0 1.886 0 2.277-.39c.39-.391.39-1.02.39-2.277V6.667c0-1.257 0-1.886-.39-2.276C15.219 4 14.59 4 13.333 4" />
-                    <path d="M3.617 21.924c.184.076.417.076.883.076s.699 0 .883-.076a1 1 0 0 0 .54-.541C6 21.199 6 20.966 6 20.5s0-.699-.076-.883a1 1 0 0 0-.541-.54C5.199 19 4.966 19 4.5 19s-.699 0-.883.076a1 1 0 0 0-.54.541C3 19.801 3 20.034 3 20.5s0 .699.076.883a1 1 0 0 0 .541.54Zm7.5 0c.184.076.417.076.883.076s.699 0 .883-.076a1 1 0 0 0 .54-.541c.077-.184.077-.417.077-.883s0-.699-.076-.883a1 1 0 0 0-.541-.54C12.699 19 12.466 19 12 19s-.699 0-.883.076a1 1 0 0 0-.54.541c-.077.184-.077.417-.077.883s0 .699.076.883a1 1 0 0 0 .541.54Z" />
-                    <path stroke-linecap="round" d="M12 19v-7m-7.5 7c0-1.404 0-2.107.337-2.611a2 2 0 0 1 .552-.552C5.893 15.5 6.596 15.5 8 15.5h8c1.404 0 2.107 0 2.611.337c.218.146.406.334.552.552c.337.504.337 1.207.337 2.611" />
-                    <path d="M18.617 21.924c.184.076.417.076.883.076s.699 0 .883-.076a1 1 0 0 0 .54-.541c.077-.184.077-.417.077-.883s0-.699-.076-.883a1 1 0 0 0-.541-.54C20.199 19 19.966 19 19.5 19s-.699 0-.883.076a1 1 0 0 0-.54.541c-.077.184-.077.417-.077.883s0 .699.076.883a1 1 0 0 0 .541.54Z" />
-                  </g>
-                </svg>
-              </button>
-              <select id="perm-mode" hidden>
-                <option value="default" selected>ask</option>
-                <option value="acceptEdits">accept edits</option>
-                <option value="plan">plan</option>
-                <option value="auto">auto</option>
-                <option value="dontAsk">don't ask</option>
-                <option value="bypassPermissions">bypass permissions</option>
-              </select>
-              <button id="effort-btn" title="Reasoning effort (applies to next session)"
-                aria-label="Reasoning effort">
-                <svg class="e-1" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
-                  stroke="currentColor" stroke-width="2" stroke-linecap="round"
-                  stroke-linejoin="round" aria-hidden="true">
-                  <path d="M6 18l0 .01" />
-                  <path d="M10 18l0 .01" />
-                  <path d="M14 18l0 .01" />
-                  <path d="M18 18l0 .01" />
-                </svg>
-                <svg class="e-2" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
-                  stroke="currentColor" stroke-width="2" stroke-linecap="round"
-                  stroke-linejoin="round" aria-hidden="true">
-                  <path d="M6 18l0 -3" />
-                  <path d="M10 18l0 .01" />
-                  <path d="M14 18l0 .01" />
-                  <path d="M18 18l0 .01" />
-                </svg>
-                <svg class="e-3" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
-                  stroke="currentColor" stroke-width="2" stroke-linecap="round"
-                  stroke-linejoin="round" aria-hidden="true">
-                  <path d="M6 18l0 -3" />
-                  <path d="M10 18l0 -6" />
-                  <path d="M14 18l0 .01" />
-                  <path d="M18 18l0 .01" />
-                </svg>
-                <svg class="e-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
-                  stroke="currentColor" stroke-width="2" stroke-linecap="round"
-                  stroke-linejoin="round" aria-hidden="true">
-                  <path d="M6 18l0 -3" />
-                  <path d="M10 18l0 -6" />
-                  <path d="M14 18l0 -9" />
-                  <path d="M18 18l0 .01" />
-                </svg>
-                <svg class="e-5" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
-                  stroke="currentColor" stroke-width="2" stroke-linecap="round"
-                  stroke-linejoin="round" aria-hidden="true">
-                  <path d="M6 18l0 -3" />
-                  <path d="M10 18l0 -6" />
-                  <path d="M14 18l0 -9" />
-                  <path d="M18 18l0 -12" />
-                </svg>
-              </button>
-              <select id="effort-pick" hidden>
-                <option value="low">low</option>
-                <option value="medium" selected>medium</option>
-                <option value="high">high</option>
-                <option value="xhigh">xhigh</option>
-                <option value="max">max</option>
-              </select>
-              <button id="chat-bg" title="Run this prompt as an autonomous background agent in a fresh git worktree"
-                aria-label="Run in background">
-                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
-                  stroke="currentColor" stroke-width="2" stroke-linecap="round"
-                  stroke-linejoin="round" aria-hidden="true">
-                  <path d="M7.07 20l-4.84 -4.617a.79 .79 0 0 1 -.065 -1.041l2.835 -3.342" />
-                  <path d="M9 20h-5" />
-                  <path d="M6.398 8.063l-1.302 -.896a.95 .95 0 0 0 -1.318 .245l-.611 .889a.95 .95 0 0 0 .245 1.318l1.302 .896c1.041 .716 .635 3.505 2.735 4.949l4.551 -6.62c-2.067 -1.42 -4.559 -.065 -5.602 -.781" />
-                  <path d="M9 4h10a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-7" />
-                  <path d="M13 20h4" />
-                  <path d="M15 16v4" />
-                </svg>
-              </button>
-              <button id="chat-send">Send</button>
+            <div id="chat-input-box">
+              <div id="composer-pop"></div>
+              <div id="chat-attachments"></div>
+              <textarea id="chat-input" rows="1"
+                placeholder="Ask Claude… (@ for files, / for commands, Enter to send)"></textarea>
+              <div id="chat-input-footer">
+                <button id="chat-plus" title="Add content" aria-label="Add content">
+                  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+                    stroke="currentColor" stroke-width="1.5" stroke-linecap="round"
+                    stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 5v14M5 12h14" />
+                  </svg>
+                </button>
+                <button id="chat-slash" title="Commands" aria-label="Commands">
+                  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+                    stroke="currentColor" stroke-width="1.5" stroke-linecap="round"
+                    stroke-linejoin="round" aria-hidden="true">
+                    <rect x="4" y="4" width="16" height="16" rx="4" />
+                    <path d="M14 8l-4 8" />
+                  </svg>
+                </button>
+                <input type="file" id="chat-file-input" accept="image/*" multiple hidden>
+                <button id="perm-btn" title="Permission mode (applies to next session)"
+                  aria-label="Permission mode">
+                  <svg class="p-default" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
+                    <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5">
+                      <path d="M12 20.5c7.133 0 10-4.03 10-9s-1.867-9-10-9c-7.867 0-10 4.03-10 9c0 2.071.37 3.98 1.372 5.5c1.26 2 .62 3.833-.372 4.5c1.615 0 2.702-.514 3.392-1.023c.49-.362 1.115-.54 1.706-.396c1.109.272 2.401.419 3.902.419" />
+                      <path d="M10 9a2 2 0 1 1 3.363 1.463C12.757 11.028 12 11.672 12 12.5m.125 3.25H12m.25 0a.25.25 0 1 1-.5 0a.25.25 0 0 1 .5 0" />
+                    </g>
+                  </svg>
+                  <svg class="p-acceptEdits" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
+                    <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.5">
+                      <path d="M15 2.458A10 10 0 0 0 12 2C6.477 2 2 6.477 2 12s4.477 10 10 10s10-4.477 10-10a10 10 0 0 0-.458-3" />
+                      <path stroke-linejoin="round" d="M8.5 9.5L12 13l9-10" />
+                    </g>
+                  </svg>
+                  <svg class="p-plan" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
+                    <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5">
+                      <path d="M10.55 3c-3.852.007-5.87.102-7.159 1.39C2 5.783 2 8.022 2 12.5s0 6.717 1.391 8.109C4.783 22 7.021 22 11.501 22c4.478 0 6.717 0 8.108-1.391c1.29-1.29 1.384-3.307 1.391-7.16" />
+                      <path d="M11.056 13C10.332 3.866 16.802 1.276 21.98 2.164c.209 3.027-1.273 4.16-4.093 4.684c.545.57 1.507 1.286 1.403 2.18c-.074.638-.506.95-1.372 1.576c-1.896 1.37-4.093 2.234-6.863 2.396" />
+                      <path d="M9 17c2-5.5 3.96-7.364 6-9" />
+                    </g>
+                  </svg>
+                  <svg class="p-auto" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
+                    <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.5">
+                      <path stroke-linejoin="round" d="M15.398 4.41A3.601 3.601 0 0 1 21 7.405A3.6 3.6 0 0 1 17.625 11H17m-1.602-6.59a3.602 3.602 0 0 0-6.796 0m6.796 0a3.6 3.6 0 0 1 .089 2.093m-5.769-.9A3.6 3.6 0 0 0 8.602 4.41m0 0A3.601 3.601 0 0 0 3 7.405A3.6 3.6 0 0 0 6.375 11H7" />
+                      <path d="M17 14v-4M7 14v-4m11 4.5c-1.599-.622-3.7-1-6-1s-4.4.378-6 1M17 17a5 5 0 0 1-10 0" />
+                    </g>
+                  </svg>
+                  <svg class="p-dontAsk" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
+                    <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5">
+                      <circle cx="12" cy="12" r="9" />
+                      <path d="M21 3L3 21" />
+                    </g>
+                  </svg>
+                  <svg class="p-bypass" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
+                    <g fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="1.5">
+                      <path stroke-linecap="round" d="M10.5 2v2m3-2v2M8 6.5H6m2 3H6m12-3h-2m2 3h-2M13.333 4h-2.666C9.41 4 8.78 4 8.39 4.39C8 4.782 8 5.41 8 6.668v2.666c0 1.257 0 1.886.39 2.277c.391.39 1.02.39 2.277.39h2.666c1.257 0 1.886 0 2.277-.39c.39-.391.39-1.02.39-2.277V6.667c0-1.257 0-1.886-.39-2.276C15.219 4 14.59 4 13.333 4" />
+                      <path d="M3.617 21.924c.184.076.417.076.883.076s.699 0 .883-.076a1 1 0 0 0 .54-.541C6 21.199 6 20.966 6 20.5s0-.699-.076-.883a1 1 0 0 0-.541-.54C5.199 19 4.966 19 4.5 19s-.699 0-.883.076a1 1 0 0 0-.54.541C3 19.801 3 20.034 3 20.5s0 .699.076.883a1 1 0 0 0 .541.54Zm7.5 0c.184.076.417.076.883.076s.699 0 .883-.076a1 1 0 0 0 .54-.541c.077-.184.077-.417.077-.883s0-.699-.076-.883a1 1 0 0 0-.541-.54C12.699 19 12.466 19 12 19s-.699 0-.883.076a1 1 0 0 0-.54.541c-.077.184-.077.417-.077.883s0 .699.076.883a1 1 0 0 0 .541.54Z" />
+                      <path stroke-linecap="round" d="M12 19v-7m-7.5 7c0-1.404 0-2.107.337-2.611a2 2 0 0 1 .552-.552C5.893 15.5 6.596 15.5 8 15.5h8c1.404 0 2.107 0 2.611.337c.218.146.406.334.552.552c.337.504.337 1.207.337 2.611" />
+                      <path d="M18.617 21.924c.184.076.417.076.883.076s.699 0 .883-.076a1 1 0 0 0 .54-.541c.077-.184.077-.417.077-.883s0-.699-.076-.883a1 1 0 0 0-.541-.54C20.199 19 19.966 19 19.5 19s-.699 0-.883.076a1 1 0 0 0-.54.541c-.077.184-.077.417-.077.883s0 .699.076.883a1 1 0 0 0 .541.54Z" />
+                    </g>
+                  </svg>
+                </button>
+                <select id="perm-mode" hidden>
+                  <option value="default" selected>ask</option>
+                  <option value="acceptEdits">accept edits</option>
+                  <option value="plan">plan</option>
+                  <option value="auto">auto</option>
+                  <option value="dontAsk">don't ask</option>
+                  <option value="bypassPermissions">bypass permissions</option>
+                </select>
+                <button id="effort-btn" title="Reasoning effort (applies to next session)"
+                  aria-label="Reasoning effort">
+                  <svg class="e-1" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+                    stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                    stroke-linejoin="round" aria-hidden="true">
+                    <path d="M6 18l0 .01" />
+                    <path d="M10 18l0 .01" />
+                    <path d="M14 18l0 .01" />
+                    <path d="M18 18l0 .01" />
+                  </svg>
+                  <svg class="e-2" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+                    stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                    stroke-linejoin="round" aria-hidden="true">
+                    <path d="M6 18l0 -3" />
+                    <path d="M10 18l0 .01" />
+                    <path d="M14 18l0 .01" />
+                    <path d="M18 18l0 .01" />
+                  </svg>
+                  <svg class="e-3" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+                    stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                    stroke-linejoin="round" aria-hidden="true">
+                    <path d="M6 18l0 -3" />
+                    <path d="M10 18l0 -6" />
+                    <path d="M14 18l0 .01" />
+                    <path d="M18 18l0 .01" />
+                  </svg>
+                  <svg class="e-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+                    stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                    stroke-linejoin="round" aria-hidden="true">
+                    <path d="M6 18l0 -3" />
+                    <path d="M10 18l0 -6" />
+                    <path d="M14 18l0 -9" />
+                    <path d="M18 18l0 .01" />
+                  </svg>
+                  <svg class="e-5" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+                    stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                    stroke-linejoin="round" aria-hidden="true">
+                    <path d="M6 18l0 -3" />
+                    <path d="M10 18l0 -6" />
+                    <path d="M14 18l0 -9" />
+                    <path d="M18 18l0 -12" />
+                  </svg>
+                </button>
+                <select id="effort-pick" hidden>
+                  <option value="low">low</option>
+                  <option value="medium" selected>medium</option>
+                  <option value="high">high</option>
+                  <option value="xhigh">xhigh</option>
+                  <option value="max">max</option>
+                </select>
+                <button id="chat-bg" title="Run this prompt as an autonomous background agent in a fresh git worktree"
+                  aria-label="Run in background">
+                  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+                    stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                    stroke-linejoin="round" aria-hidden="true">
+                    <path d="M7.07 20l-4.84 -4.617a.79 .79 0 0 1 -.065 -1.041l2.835 -3.342" />
+                    <path d="M9 20h-5" />
+                    <path d="M6.398 8.063l-1.302 -.896a.95 .95 0 0 0 -1.318 .245l-.611 .889a.95 .95 0 0 0 .245 1.318l1.302 .896c1.041 .716 .635 3.505 2.735 4.949l4.551 -6.62c-2.067 -1.42 -4.559 -.065 -5.602 -.781" />
+                    <path d="M9 4h10a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-7" />
+                    <path d="M13 20h4" />
+                    <path d="M15 16v4" />
+                  </svg>
+                </button>
+                <button id="chat-send">Send</button>
+              </div>
             </div>
           </div>
         </div>
