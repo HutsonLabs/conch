@@ -17,6 +17,26 @@ export function mkBtn(label, cls, onClick) {
   return b;
 }
 
+/// A drawer section header: the label, plus right-aligned bulk actions.
+/// Actions are `{ label, title, danger, onClick }`; the irreversible ones put a
+/// confirmDialog in front of themselves in their own handler.
+export function sectionHeader(label, actions = []) {
+  const row = div("drawer-section drawer-head");
+  row.appendChild(el("span", "dhead-label", label));
+  if (!actions.length) return row;
+  const acts = div("dhead-acts");
+  for (const a of actions) {
+    const b = mkBtn(a.label, "bulk-act" + (a.danger ? " danger" : ""), (e) => {
+      e.stopPropagation();
+      a.onClick?.();
+    });
+    if (a.title) b.title = a.title;
+    acts.appendChild(b);
+  }
+  row.appendChild(acts);
+  return row;
+}
+
 // Inline checkmark icon (safe static markup, set via innerHTML).
 export const CHECK_SVG =
   '<svg width="12" height="12" viewBox="0 0 12 12" fill="none">' +

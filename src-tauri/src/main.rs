@@ -723,6 +723,49 @@ done
     Ok(sessions)
 }
 
+/// Delete every Claude Code transcript under ~/.claude/projects on the anchor's
+/// host, and report how many files went. This is the CLI's own history, not just
+/// ours — irreversible, and it takes `claude --resume` with it — so the UI puts a
+/// two-step confirm in front of it.
+#[tauri::command(async)]
+fn sessions_clear(
+    ssh_mgr: State<'_, ssh::SshManager>,
+    conn: Option<SshConn>,
+) -> Result<usize, String> {
+    if let Some(c) = conn {
+        let script = r#"root="$HOME/.claude/projects"
+[ -d "$root" ] || { echo 0; exit 0; }
+n=0
+for f in "$root"/*/*.jsonl; do
+  [ -f "$f" ] || continue
+  rm -f "$f" && n=$((n+1))
+done
+echo "$n"
+"#;
+        let (out, _, _) = ssh_mgr.exec(&c, script)?;
+        return Ok(out.trim().parse().unwrap_or(0));
+    }
+
+    let home = std::env::var("HOME").map_err(|e| e.to_string())?;
+    let root = std::path::PathBuf::from(home).join(".claude/projects");
+    if !root.is_dir() {
+        return Ok(0);
+    }
+    let mut n = 0;
+    for proj in std::fs::read_dir(&root).map_err(|e| e.to_string())?.flatten() {
+        let Ok(files) = std::fs::read_dir(proj.path()) else { continue };
+        for f in files.flatten() {
+            let p = f.path();
+            if p.extension().and_then(|e| e.to_str()) == Some("jsonl")
+                && std::fs::remove_file(&p).is_ok()
+            {
+                n += 1;
+            }
+        }
+    }
+    Ok(n)
+}
+
 /// Ordered user/assistant turns of a transcript, as { role, content } (content
 /// is the raw message content — string or block array). Non-conversation
 /// records (queue-operation, attachment, file-history-*, ai-title, system, …)
@@ -985,6 +1028,7 @@ fn main() {
             lsp::lsp_definition,
             usage::usage_fetch,
             sessions_list,
+            sessions_clear,
             session_transcript,
             claude_processes,
             anchors::anchors_load,
@@ -1012,6 +1056,8 @@ fn main() {
             agents::agent_detach,
             agents::agent_stop,
             agents::agent_forget,
+            agents::agents_stop_all,
+            agents::agents_clear_all,
             agents::agent_meta_patch,
             agents::agents_list,
             agents::agent_send,

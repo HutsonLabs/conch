@@ -675,6 +675,18 @@
       #sessions-drawer.open { display: flex; }
       .drawer-section { font-size: 10px; text-transform: uppercase; letter-spacing: 0.5px;
         color: var(--subtext); margin: 8px 2px 4px; }
+      /* Section header with bulk actions ("stop all", "clear all"). The
+         actions stay visible — unlike the per-row ones, there is no row to
+         hover to discover them. */
+      .drawer-head { display: flex; align-items: center; gap: 8px; }
+      .drawer-head .dhead-label { flex: 1; min-width: 0; overflow: hidden;
+        text-overflow: ellipsis; white-space: nowrap; }
+      .drawer-head .dhead-acts { display: flex; gap: 4px; flex: none; }
+      .bulk-act { border: 1px solid var(--border); background: transparent;
+        color: var(--subtext); font: 10px inherit; text-transform: none;
+        letter-spacing: 0; cursor: pointer; padding: 1px 6px; border-radius: 5px; }
+      .bulk-act:hover { background: var(--surface); color: var(--text); }
+      .bulk-act.danger:hover { color: var(--red); border-color: var(--red); }
       .session-item { padding: 6px 8px; border-radius: 7px; cursor: pointer;
         margin-bottom: 2px; }
       .session-item:hover { background: var(--surface); }

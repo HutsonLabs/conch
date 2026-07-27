@@ -69,6 +69,9 @@ impl Reader {
 
 // One attached agent, keyed by anchor id.
 struct Attached {
+    // Which agent this attachment is streaming, so a bulk stop/clear can let go
+    // of exactly the agents it kills and leave the others streaming.
+    agent: String,
     writer: Writer,
     reader: Reader,
     // Set before we tear the reader down on purpose, so a deliberate detach
@@ -220,12 +223,14 @@ done
     )
 }
 
+// These two are per-agent snippets rather than whole scripts: a bulk stop/clear
+// concatenates one per agent so N agents still cost a single round trip. Hence
+// no `exit 0` — the caller appends it.
 fn stop_script(id: &str) -> String {
     format!(
         r#"AGDIR={dir}
 pid=$(cat "$AGDIR/pid" 2>/dev/null | tr -d ' \n')
 [ -n "$pid" ] && kill "$pid" 2>/dev/null
-exit 0
 "#,
         dir = dir_expr(id)
     )
@@ -239,10 +244,19 @@ pid=$(cat "$AGDIR/pid" 2>/dev/null | tr -d ' \n')
 case "$AGDIR" in
   */.term-hut/agents/*) rm -rf "$AGDIR" ;;
 esac
-exit 0
 "#,
         dir = dir_expr(id)
     )
+}
+
+// One script for a whole list of agents. `each` is stop_script or forget_script.
+fn bulk_script(ids: &[String], each: fn(&str) -> String) -> String {
+    let mut s = String::new();
+    for id in ids {
+        s.push_str(&each(id));
+    }
+    s.push_str("exit 0\n");
+    s
 }
 
 fn patch_script(id: &str, json: &str) -> String {
@@ -480,7 +494,7 @@ pub fn agent_attach(
         }
     };
 
-    guard.insert(anchor_id, Attached { writer, reader, quiet });
+    guard.insert(anchor_id, Attached { agent: agent_id, writer, reader, quiet });
     Ok(my_gen)
 }
 
@@ -522,7 +536,7 @@ pub fn agent_stop(
             a.reader.close();
         }
     }
-    run_script(&ssh_mgr, conn.as_ref(), &stop_script(&agent_id))?;
+    run_script(&ssh_mgr, conn.as_ref(), &bulk_script(&[agent_id], stop_script))?;
     Ok(())
 }
 
@@ -534,7 +548,65 @@ pub fn agent_forget(
     conn: Option<SshConn>,
 ) -> Result<(), String> {
     check_id(&agent_id)?;
-    run_script(&ssh_mgr, conn.as_ref(), &forget_script(&agent_id))?;
+    run_script(&ssh_mgr, conn.as_ref(), &bulk_script(&[agent_id], forget_script))?;
+    Ok(())
+}
+
+// Let go of the attachments streaming any of `ids`, quietly (a deliberate stop
+// must not surface as "the agent died"). Attachments to agents that aren't in
+// the list — including ones on other hosts — keep streaming.
+fn detach_ids(state: &AgentState, ids: &[String]) {
+    let mut guard = state.attached.lock().unwrap();
+    let anchors: Vec<String> = guard
+        .iter()
+        .filter(|(_, a)| ids.contains(&a.agent))
+        .map(|(k, _)| k.clone())
+        .collect();
+    for k in anchors {
+        if let Some(mut a) = guard.remove(&k) {
+            a.quiet.store(true, Ordering::SeqCst);
+            a.reader.close();
+        }
+    }
+}
+
+/// Kill a whole list of agents in one round trip, keeping their directories (so
+/// their recorded output stays re-attachable). The frontend passes the ids it is
+/// showing for one host, so a bulk stop never reaches agents on another.
+#[tauri::command(async)]
+pub fn agents_stop_all(
+    state: State<'_, AgentState>,
+    ssh_mgr: State<'_, ssh::SshManager>,
+    agent_ids: Vec<String>,
+    conn: Option<SshConn>,
+) -> Result<(), String> {
+    for id in &agent_ids {
+        check_id(id)?;
+    }
+    if agent_ids.is_empty() {
+        return Ok(());
+    }
+    detach_ids(&state, &agent_ids);
+    run_script(&ssh_mgr, conn.as_ref(), &bulk_script(&agent_ids, stop_script))?;
+    Ok(())
+}
+
+/// Kill a whole list of agents and delete their directories.
+#[tauri::command(async)]
+pub fn agents_clear_all(
+    state: State<'_, AgentState>,
+    ssh_mgr: State<'_, ssh::SshManager>,
+    agent_ids: Vec<String>,
+    conn: Option<SshConn>,
+) -> Result<(), String> {
+    for id in &agent_ids {
+        check_id(id)?;
+    }
+    if agent_ids.is_empty() {
+        return Ok(());
+    }
+    detach_ids(&state, &agent_ids);
+    run_script(&ssh_mgr, conn.as_ref(), &bulk_script(&agent_ids, forget_script))?;
     Ok(())
 }
 

@@ -118,6 +118,13 @@ suppressed via a `quiet` flag so a deliberate detach doesn't read as a crash.
 pruned automatically during `agents_list`; the `rm` is confined to paths that
 came out of the `$HOME/.term-hut/agents/*/` glob.
 
+**Stop all / clear all** — the same two operations over a list of agent ids,
+concatenated into one script so N agents still cost one round trip. The
+frontend passes the ids the drawer is showing for that host rather than asking
+for "everything", so a bulk action can never reach an agent on another host, and
+only the attachments streaming those ids are dropped. Clear-all is the one
+irreversible agent operation, so it goes through a `confirmDialog` first.
+
 ## Writing to a live agent
 
 - **Local**: open the FIFO `O_RDWR` from Rust and write lines to it. Opening a

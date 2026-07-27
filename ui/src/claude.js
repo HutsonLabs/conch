@@ -29,7 +29,8 @@ import {
 import { showMenuBelow } from "./menu.js";
 import { getUiState, saveUiState } from "./uistate.js";
 import { getSetting, setSettings } from "./settings.js";
-import { div, el, mkBtn, timeAgo, tildify } from "./dom.js";
+import { div, el, mkBtn, sectionHeader, timeAgo, tildify } from "./dom.js";
+import { toast, confirmDialog } from "./toast.js";
 import {
   GLOBAL_KEY, convs, getCurrent, setCurrent, log, append, makeConv,
   nextReqId, pushHistory,
@@ -47,6 +48,7 @@ import {
 } from "./attachments.js";
 import {
   mintAgentId, listAgents, patchAgentMeta, stopAgent, forgetAgent, renderAgents,
+  stopAllAgents, clearAllAgents,
 } from "./agents.js";
 
 const input = document.getElementById("chat-input");
@@ -580,6 +582,23 @@ async function restoreConv(conv, anchor) {
 // ~/.claude/projects and other running claude processes ---
 const drawer = document.getElementById("sessions-drawer");
 
+/// A bulk stop/clear kills agents this app may be streaming, and the stop path
+/// is deliberately quiet on the backend, so every conversation bound to one of
+/// `ids` has to be told here. `forgotten` also drops the binding (its directory
+/// is gone). Conversations on other agents are left alone.
+function markAgentsGone(ids, reason, forgotten) {
+  for (const conv of convs.values()) {
+    if (!conv.agentId || !ids.includes(conv.agentId)) continue;
+    conv.started = false;
+    setBusy(conv, false);
+    setStatus(conv, reason, "err");
+    if (forgotten) {
+      conv.agentId = null;
+      if (conv.anchorId) updateAnchor(conv.anchorId, { agentId: null });
+    }
+  }
+}
+
 async function openDrawer() {
   drawer.textContent = "loading…";
   drawer.classList.add("open");
@@ -624,6 +643,42 @@ async function openDrawer() {
       }
       openDrawer();
     },
+    onStopAll: async (ids) => {
+      const ok = await stopAllAgents(ids, conn).then(
+        () => true,
+        (err) => {
+          toast(String(err), "err");
+          return false;
+        }
+      );
+      if (!ok) return;
+      markAgentsGone(ids, "agent stopped", false);
+      toast(`stopped ${ids.length} agent${ids.length === 1 ? "" : "s"}`, "ok");
+      openDrawer();
+    },
+    onClearAll: async (ids) => {
+      const ok = await confirmDialog({
+        title: "Clear all agents?",
+        body:
+          "Kills every agent on this host and deletes its directory, including " +
+          "the recorded output you would otherwise be able to re-attach to. " +
+          "This cannot be undone.",
+        confirmLabel: "Clear all",
+        danger: true,
+      });
+      if (!ok) return;
+      const done = await clearAllAgents(ids, conn).then(
+        () => true,
+        (err) => {
+          toast(String(err), "err");
+          return false;
+        }
+      );
+      if (!done) return;
+      markAgentsGone(ids, "agent cleared", true);
+      toast(`cleared ${ids.length} agent${ids.length === 1 ? "" : "s"}`, "ok");
+      openDrawer();
+    },
   });
 
   if (procs.length) {
@@ -632,7 +687,43 @@ async function openDrawer() {
       drawer.appendChild(div("proc-item", `${p.pid}  ${p.command}`));
     }
   }
-  drawer.appendChild(div("drawer-section", "recent sessions — click to resume"));
+  // Deleting transcripts reaches outside the app: these are the CLI's own
+  // ~/.claude/projects files, so `claude --resume` loses them too. Hence the
+  // dialog spelling that out rather than a bare "clear".
+  drawer.appendChild(
+    sectionHeader(
+      "recent sessions — click to resume",
+      sessions.length
+        ? [
+            {
+              label: "delete all",
+              title: "Delete every Claude Code transcript on this host",
+              danger: true,
+              onClick: async () => {
+                const ok = await confirmDialog({
+                  title: "Delete all past sessions?",
+                  body:
+                    "Deletes every transcript under ~/.claude/projects on this host. " +
+                    "These belong to the Claude Code CLI, so `claude --resume` loses " +
+                    "them as well. This cannot be undone.",
+                  confirmLabel: "Delete all",
+                  danger: true,
+                });
+                if (!ok) return;
+                const n = await invoke("sessions_clear", { conn: conn ?? null }).catch(
+                  (err) => {
+                    toast(String(err), "err");
+                    return 0;
+                  }
+                );
+                toast(`deleted ${n} session${n === 1 ? "" : "s"}`, "ok");
+                openDrawer();
+              },
+            },
+          ]
+        : []
+    )
+  );
   if (!sessions.length) drawer.appendChild(div("proc-item", "none found"));
   for (const s of sessions) {
     const item = div("session-item");

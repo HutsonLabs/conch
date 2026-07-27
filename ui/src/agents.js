@@ -5,7 +5,7 @@
 // agent list (the source of truth — any device that can reach the host sees the
 // same one), and renders the agents section of the sessions drawer.
 import { invoke } from "./tauri.js";
-import { div, el, mkBtn, timeAgo, tildify } from "./dom.js";
+import { div, el, mkBtn, sectionHeader, timeAgo, tildify } from "./dom.js";
 
 // Agent ids are minted here, not by the CLI: we need a handle before the CLI
 // has reported a session_id. The shape is validated again in Rust before it
@@ -35,6 +35,18 @@ export function forgetAgent(agentId, conn) {
   return invoke("agent_forget", { agentId, conn: conn ?? null });
 }
 
+/// Kill a list of agents in one round trip, keeping their directories (so their
+/// recorded output stays re-attachable). Ids rather than "everything" so a bulk
+/// action can only ever touch the agents the drawer was actually showing.
+export function stopAllAgents(agentIds, conn) {
+  return invoke("agents_stop_all", { agentIds, conn: conn ?? null });
+}
+
+/// Kill a list of agents and delete their directories.
+export function clearAllAgents(agentIds, conn) {
+  return invoke("agents_clear_all", { agentIds, conn: conn ?? null });
+}
+
 // --- Agents section of the sessions drawer ---------------------------------
 
 const bytesLabel = (n) =>
@@ -42,12 +54,33 @@ const bytesLabel = (n) =>
 
 /// Render the host's agents into `host`. `attached` is the agent id the current
 /// conversation is bound to (highlighted). Callbacks drive the panel.
-export async function renderAgents(host, { conn, attached, onAttach, onStop, onForget }) {
+export async function renderAgents(
+  host,
+  { conn, attached, onAttach, onStop, onForget, onStopAll, onClearAll }
+) {
   const agents = await listAgents(conn);
   if (!agents.length) return false;
 
+  const live = agents.filter((a) => a.live).map((a) => a.id);
+  const acts = [];
+  if (live.length) {
+    acts.push({
+      label: `stop all (${live.length})`,
+      title: "Kill every running agent, keeping their recorded output",
+      onClick: () => onStopAll?.(live),
+    });
+  }
+  acts.push({
+    label: `clear all (${agents.length})`,
+    title: "Kill every agent and delete every agent directory",
+    danger: true,
+    onClick: () => onClearAll?.(agents.map((a) => a.id)),
+  });
   host.appendChild(
-    div("drawer-section", conn ? "agents on this host — click to attach" : "agents — click to attach")
+    sectionHeader(
+      conn ? "agents on this host — click to attach" : "agents — click to attach",
+      acts
+    )
   );
   for (const a of agents) {
     const item = div("agent-item" + (a.id === attached ? " attached" : ""));
