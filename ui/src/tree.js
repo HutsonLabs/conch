@@ -570,6 +570,10 @@ function menuForItem(ev, item) {
   const isDir = item.classList.contains("dir");
   const path = item.dataset.path;
   const dir = isDir ? path : parentOf(path);
+  // Handing a file to the OS only works on a local anchor, and on a directory
+  // it would just be a worse "Show in Finder" — so the entry earns its slot
+  // only for local files.
+  const canOpenExternally = !isDir && !activeConn();
   showMenu(ev.clientX, ev.clientY, [
     { label: "New file", run: () => startCreate(dir, false) },
     { label: "New folder", run: () => startCreate(dir, true) },
@@ -579,6 +583,13 @@ function menuForItem(ev, item) {
     "-",
     { label: "Rename…", run: () => startRename(item) },
     { label: "Show in Finder", run: () => invoke("fs_reveal", { path: item.dataset.path, conn: activeConn() }).catch(() => {}) },
+    ...(canOpenExternally
+      ? [{
+          label: "Open in default app",
+          run: () => invoke("fs_open_default", { path, conn: activeConn() })
+            .catch((e) => toast(`Could not open: ${e}`, "err")),
+        }]
+      : []),
     { label: "Delete", danger: true, run: () => deleteEntry(item) },
   ]);
 }

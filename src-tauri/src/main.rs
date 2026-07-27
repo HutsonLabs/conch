@@ -500,6 +500,32 @@ fn fs_trash(
     }
 }
 
+/// Hand a file to the OS to open in whatever app owns its type. Unlike
+/// `fs_reveal` this reports failure: it's an explicit user action with no
+/// visible result of its own, so a silent no-op would read as a broken menu.
+#[tauri::command]
+fn fs_open_default(path: String, conn: Option<SshConn>) -> Result<(), String> {
+    // A remote path means nothing to the host's LaunchServices — there's no
+    // local file to hand over. The menu hides this entry on a remote anchor;
+    // this guard is for anyone calling the command directly.
+    if conn.is_some() {
+        return Err("not available for remote files".into());
+    }
+    if !std::path::Path::new(&path).exists() {
+        return Err("path no longer exists".into());
+    }
+    let out = std::process::Command::new("open")
+        .arg(&path)
+        .output()
+        .map_err(|e| format!("open failed: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(if err.is_empty() { "no app can open this file".into() } else { err })
+    }
+}
+
 /// Reveal an entry in Finder, selected in its enclosing folder.
 #[tauri::command]
 fn fs_reveal(path: String, conn: Option<SshConn>) -> Result<(), String> {
@@ -1022,6 +1048,7 @@ fn main() {
             fs_rename,
             fs_trash,
             fs_reveal,
+            fs_open_default,
             fs_search,
             nav::nav_probe,
             nav::find_definition,
