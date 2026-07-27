@@ -337,7 +337,45 @@ async function withSpinner(btn, fn) {
   }
 }
 
+/// Drafting state. The ✨ swaps to a spinner that stays clickable (the .busy
+/// class other git buttons use kills pointer events, which would take the
+/// cancel with it), and the placeholder narrates the pre-token wait.
+let drafting = false;
+let draftIcon = "";
+function startDrafting() {
+  drafting = true;
+  draftIcon = commitDraftBtn.innerHTML;
+  commitDraftBtn.innerHTML = SPIN_SVG;
+  commitDraftBtn.classList.add("drafting");
+  commitDraftBtn.title = "Cancel draft";
+  commitMsgEl.value = "";
+  commitMsgEl.placeholder = "drafting…";
+}
+function stopDrafting() {
+  drafting = false;
+  if (draftIcon) commitDraftBtn.innerHTML = draftIcon;
+  commitDraftBtn.classList.remove("drafting");
+  commitDraftBtn.title = "Draft message with Claude";
+  commitMsgEl.placeholder = "";
+}
+
 function initCommitBox() {
+  // Token deltas from the headless draft. Appending keeps the caret at the end
+  // so a long message scrolls itself into view as it's written.
+  listen("git://draft", (e) => {
+    if (!drafting) return;
+    const { phase, delta } = e.payload ?? {};
+    if (phase === "text" && delta) {
+      commitMsgEl.value += delta;
+      commitMsgEl.scrollTop = commitMsgEl.scrollHeight;
+      updateCommitBox();
+    } else if (phase === "thinking") {
+      commitMsgEl.placeholder = "thinking…";
+    } else if (phase === "timeout") {
+      commitError("draft timed out");
+    }
+  });
+
   commitMsgEl.addEventListener("input", updateCommitBox);
   commitMsgEl.addEventListener("keydown", (ev) => {
     ev.stopPropagation();
@@ -366,16 +404,26 @@ function initCommitBox() {
     gitFingerprint = "";
     await refreshGitStatus(); // repaints sections and re-enables via updateCommitBox
   });
+  // The draft takes 5-25s, so the button streams instead of stalling: it turns
+  // into a spinner you can click again to cancel, and the message lands in the
+  // composer a token at a time (git://draft, below).
   commitDraftBtn.addEventListener("click", async () => {
-    commitErrEl.hidden = true;
-    commitDraftBtn.classList.add("busy");
-    try {
-      commitMsgEl.value = await invoke("git_commit_message", { path: rootPath, conn: activeConn() });
-      updateCommitBox();
-    } catch (e) {
-      commitError(e);
+    if (drafting) {
+      invoke("git_commit_message_cancel").catch(() => {});
+      return;
     }
-    commitDraftBtn.classList.remove("busy");
+    commitErrEl.hidden = true;
+    startDrafting();
+    try {
+      // The stream already filled the box; take the return value as the
+      // authoritative (trimmed) text rather than trusting the deltas.
+      const msg = await invoke("git_commit_message", { path: rootPath, conn: activeConn() });
+      commitMsgEl.value = msg;
+    } catch (e) {
+      if (String(e) !== "cancelled") commitError(e);
+    }
+    stopDrafting();
+    updateCommitBox();
   });
   commitPushBtn.addEventListener("click", () =>
     withSpinner(commitPushBtn, async () => {

@@ -487,6 +487,27 @@ pub fn git_pull(
     git_out(ssh_mgr.inner(), &conn, &path, &["pull", "--ff-only"]).map(|s| s.trim().to_string())
 }
 
+/// The in-flight draft child, so `git_commit_message_cancel` can kill it and
+/// the watchdog can time it out. Only one draft runs at a time — starting a
+/// second one kills the first.
+static DRAFT_CHILD: Mutex<Option<std::process::Child>> = Mutex::new(None);
+
+/// Kill whatever draft is in flight. The reader loop sees stdout close and
+/// unwinds on its own, so this only has to pull the trigger.
+fn kill_draft() {
+    if let Ok(mut g) = DRAFT_CHILD.lock() {
+        if let Some(mut c) = g.take() {
+            let _ = c.kill();
+        }
+    }
+}
+
+/// Cancel an in-flight draft (the ✨ button doubles as a stop button).
+#[tauri::command(async)]
+pub fn git_commit_message_cancel() {
+    kill_draft();
+}
+
 /// Draft a commit message for the staged diff with a one-shot headless
 /// `claude -p` call (haiku — this is a subject line, not a code task). The
 /// prompt carries recent subjects so the draft matches the repo's style; big
@@ -494,13 +515,26 @@ pub fn git_pull(
 /// diff/log are read over ssh, but `claude` still runs LOCALLY on the fetched
 /// text — it only needs the diff, not the working tree — so we don't set a
 /// (nonexistent-locally) remote current_dir in that arm.
+///
+/// The call takes 5-25s, so it *streams*: stdout is `--output-format
+/// stream-json`, and every text delta goes out as a `git://draft` event that
+/// the composer appends live. The return value is still the whole message, so
+/// callers that don't listen behave exactly as before.
+///
+/// The flags matter. `--tools ""` keeps a text task from turning into a file-
+/// reading agent loop (the biggest source of latency variance);
+/// `--no-session-persistence` keeps one throwaway transcript per draft out of
+/// ~/.claude/projects, which is the same directory the sessions drawer lists;
+/// no MCP servers and no settings files mean no server boot and no user hooks
+/// firing for a commit subject.
 #[tauri::command(async)]
 pub fn git_commit_message(
+    app: tauri::AppHandle,
     ssh_mgr: State<'_, SshManager>,
     path: String,
     conn: Option<SshConn>,
 ) -> Result<String, String> {
-    use std::io::Write;
+    use std::io::{BufRead, Write};
     let mgr = ssh_mgr.inner();
     let mut diff = git_out(mgr, &conn, &path, &["diff", "--cached"])?;
     if diff.trim().is_empty() {
@@ -519,7 +553,23 @@ pub fn git_commit_message(
     );
     let bin = crate::claude::find_claude().ok_or("claude CLI not found")?;
     let mut command = std::process::Command::new(bin);
-    command.args(["-p", "--model", "haiku"]);
+    command.args([
+        "-p",
+        "--model",
+        "haiku",
+        "--output-format",
+        "stream-json",
+        "--include-partial-messages",
+        "--verbose", // stream-json + -p requires it
+        "--tools",
+        "",
+        "--no-session-persistence",
+        "--strict-mcp-config",
+        "--mcp-config",
+        r#"{"mcpServers":{}}"#,
+        "--setting-sources",
+        "",
+    ]);
     // Local anchor: run in the repo so claude picks up its config. Remote path
     // doesn't exist on this host, so skip cwd (message drafting doesn't need it).
     if conn.is_none() {
@@ -531,17 +581,70 @@ pub fn git_commit_message(
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| format!("failed to spawn claude: {e}"))?;
-    child
-        .stdin
-        .take()
-        .ok_or("no stdin")?
-        .write_all(prompt.as_bytes())
-        .map_err(|e| e.to_string())?;
-    let out = child.wait_with_output().map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    let stdout = child.stdout.take().ok_or("no stdout")?;
+    let stderr = child.stderr.take().ok_or("no stderr")?;
+    let mut stdin = child.stdin.take().ok_or("no stdin")?;
+
+    // Register before writing: the prompt can be ~60KB, more than a pipe buffer
+    // holds, so the write below blocks until claude drains it — and cancelling
+    // during *that* has to work too.
+    kill_draft(); // a second click supersedes the first draft
+    if let Ok(mut g) = DRAFT_CHILD.lock() {
+        *g = Some(child);
     }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    // Watchdog: a wedged CLI must not leave the button spinning forever.
+    let app_wd = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(90));
+        let live = DRAFT_CHILD.lock().map(|g| g.is_some()).unwrap_or(false);
+        if live {
+            kill_draft();
+            let _ = app_wd.emit("git://draft", serde_json::json!({ "phase": "timeout" }));
+        }
+    });
+
+    let _ = app.emit("git://draft", serde_json::json!({ "phase": "start" }));
+    // A dead child turns this into EPIPE rather than a hang, so it's safe to
+    // write the whole prompt before reading a line back.
+    let wrote = stdin.write_all(prompt.as_bytes());
+    drop(stdin); // EOF — claude waits for it before answering
+    wrote.map_err(|_| "claude exited before reading the prompt".to_string())?;
+
+    let mut text = String::new();
+    for line in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+        let ev = &v["event"];
+        match ev["delta"]["type"].as_str() {
+            // The visible message, token by token.
+            Some("text_delta") => {
+                let d = ev["delta"]["text"].as_str().unwrap_or("");
+                text.push_str(d);
+                let _ = app.emit("git://draft", serde_json::json!({ "phase": "text", "delta": d }));
+            }
+            // Haiku thinks before it writes; say so rather than showing nothing.
+            Some("thinking_delta") => {
+                let _ = app.emit("git://draft", serde_json::json!({ "phase": "thinking" }));
+            }
+            _ => {}
+        }
+    }
+
+    // Take the child back before waiting: a cancel that lands now finds the
+    // slot empty and leaves this reap alone.
+    let child = DRAFT_CHILD.lock().ok().and_then(|mut g| g.take());
+    let Some(mut child) = child else {
+        return Err("cancelled".into());
+    };
+    let status = child.wait().map_err(|e| e.to_string())?;
+    let text = text.trim().to_string();
+    if !status.success() && text.is_empty() {
+        let mut err = String::new();
+        let _ = std::io::Read::read_to_string(&mut std::io::BufReader::new(stderr), &mut err);
+        let err = err.trim();
+        return Err(if err.is_empty() { "claude failed".into() } else { err.to_string() });
+    }
+    let _ = app.emit("git://draft", serde_json::json!({ "phase": "done" }));
+    Ok(text)
 }
 
 /// Local branch names for the titlebar branch selector.

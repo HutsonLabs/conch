@@ -1075,6 +1075,7 @@ fn main() {
             worktrees::git_push,
             worktrees::git_pull,
             worktrees::git_commit_message,
+            worktrees::git_commit_message_cancel,
             worktrees::watch_worktrees,
             worktrees::unwatch_worktrees,
             claude::claude_version,

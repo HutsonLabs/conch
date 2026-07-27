@@ -591,6 +591,8 @@
       #git-draft svg, #git-push-btn svg { width: 13px; height: 13px; display: block; }
       #git-draft:hover, #git-push-btn:hover { color: var(--text); }
       #git-draft.busy, #git-push-btn.busy { opacity: 0.5; pointer-events: none; }
+      /* Drafting stays clickable — the spinner IS the cancel button. */
+      #git-draft.drafting { color: var(--accent, currentColor); opacity: 1; }
       #git-commit-btn { flex: 1; border: 0; background: var(--surface); color: var(--text);
         border-radius: 5px; padding: 3px 8px; cursor: pointer; font-family: inherit;
         font-size: 11px; font-weight: 600; }
