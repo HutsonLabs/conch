@@ -14,6 +14,7 @@ import { tildify, mentionInComposer } from "./dom.js";
 import { renderUnifiedDiff } from "./diff.js";
 import { updateLspHint, hideLspHint, lspDefinition } from "./lsp.js";
 import { COLOR_RE, parseColor, openColorPicker, closeColorPicker } from "./colorpicker.js";
+import { TabStrip } from "./tabstrip.js";
 import {
   EditorState, EditorView, Compartment,
   keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter,
@@ -382,6 +383,179 @@ let lastSavedDoc = "";     // doc text as last persisted (to skip no-op writes)
 let pathEl, langEl, statusEl;
 let hostEl, diffEl; // #editor-host (CodeMirror) vs #diff-host (git diffs)
 
+// --- Open files ---
+// The pane holds several files at once, one per tab, but only ever one
+// EditorView: each tab keeps its own EditorState, and switching swaps the
+// state in. That preserves per-file undo history, selection and scroll
+// position for free, and costs no DOM — the alternative, a view per file, pays
+// for every open tab on every reflow.
+//
+// A tab is { id, kind, path, title, state, lastSaved, dirty }. `kind` is
+// "file", or "diff" for the read-only rendered git diffs the sidebar opens
+// here — those carry `text` instead of a state. `state` is null until the tab
+// is first activated, so restoring a workspace's tab set costs one file read,
+// not one per tab.
+const tabs = [];
+let activeTab = null;
+let strip = null;
+let tabSeq = 0;
+
+const fileTab = (path) => tabs.find((t) => t.kind === "file" && t.path === path);
+
+/// An unloaded file tab. `state` fills in on first activation.
+const makeFileTab = (path) => ({
+  id: `f${++tabSeq}`,
+  kind: "file",
+  path,
+  title: path.slice(path.lastIndexOf("/") + 1),
+  state: null,
+  lastSaved: "",
+  dirty: false,
+  lang: "",
+});
+
+/// Stash the live buffer back into the tab that owns it, before something else
+/// takes the view.
+function captureActive() {
+  if (!activeTab || activeTab.kind !== "file" || !view) return;
+  activeTab.state = view.state;
+  activeTab.lastSaved = lastSavedDoc;
+  // Scroll position isn't part of EditorState — setState always lands at the
+  // top — so it rides along on the tab.
+  activeTab.scrollTop = view.scrollDOM.scrollTop;
+}
+
+function renderTabs() {
+  strip?.render(
+    tabs.map((t) => ({
+      id: t.id,
+      title: t.title,
+      subtitle: t.kind === "file" ? (relPath(t.path) ?? tildify(t.path)) : t.title,
+      dirty: !!t.dirty,
+    })),
+    activeTab?.id,
+  );
+}
+
+/// Bring `tab` to the front, loading its file if this is its first showing.
+/// Everything the header displays is a function of the active tab, so this is
+/// the one place that paints it.
+async function activateTab(tab, cursor, locate) {
+  if (!tab) return;
+  // Already in front with nowhere new to put the caret: leave the buffer (and
+  // its scroll position) alone. Diff tabs fall through — re-activating one is
+  // how a refreshed diff repaints.
+  if (tab === activeTab && tab.kind === "file" && cursor == null && !locate) return;
+  // A pending autosave belongs to the buffer we're leaving.
+  if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; await save(); }
+  captureActive();
+  closeColorPicker(); // a picker aimed at the old buffer must not outlive it
+  activeTab = tab;
+  renderTabs();
+
+  if (tab.kind === "diff") {
+    currentPath = null;
+    lastSavedDoc = "";
+    pathEl.textContent = tab.title;
+    pathEl.title = tab.title;
+    langEl.textContent = "diff";
+    setStatus(tab.text.trim() ? "read-only" : "no changes", "");
+    hideLspHint();
+    showDiffMode(true);
+    renderUnifiedDiff(diffEl, tab.text);
+    return;
+  }
+
+  ensureView();
+  showDiffMode(false);
+  pathEl.textContent = tab.title;
+  pathEl.title = relPath(tab.path) ?? tildify(tab.path);
+  if (!tab.state && !(await loadTab(tab, cursor, locate))) return;
+
+  currentPath = tab.path;
+  bufferRoot = activePath() ?? "";
+  lastSavedDoc = tab.lastSaved;
+  view.setState(tab.state);
+  // The stored state was configured when it was last in front; wrap and indent
+  // may have changed under it since.
+  view.dispatch({
+    effects: [
+      wrapCompartment.reconfigure(wrapEnabled() ? EditorView.lineWrapping : []),
+      indentCompartment.reconfigure(indentExt()),
+    ],
+  });
+  view.scrollDOM.scrollTop = tab.scrollTop ?? 0;
+  if (cursor != null || locate) {
+    const at = resolveCaret(view.state.doc.toString(), cursor | 0, locate);
+    view.dispatch({ selection: { anchor: at }, scrollIntoView: true });
+  }
+  langEl.textContent = tab.lang ?? "";
+  updateLspHint(tab.path); // fire-and-forget; probes are cached
+  remember(view.state.selection.main.head);
+  setStatus(tab.dirty ? "editing…" : "saved", tab.dirty ? "" : "saved");
+}
+
+/// Read a tab's file and build its EditorState. False when the read failed —
+/// the pane is left showing the error and the tab stays empty.
+async function loadTab(tab, cursor, locate) {
+  setStatus("opening…", "");
+  let text;
+  try {
+    text = await invoke("fs_read_text", { path: tab.path, conn: activeConn() });
+  } catch (e) {
+    currentPath = null;
+    langEl.textContent = "";
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "" } });
+    setStatus(String(e), "err");
+    return false;
+  }
+  const lang = languageForFilename(tab.path);
+  const dot = tab.path.lastIndexOf(".");
+  tab.lang = lang ? (dot >= 0 ? tab.path.slice(dot + 1).toLowerCase() : "") : "text";
+  tab.lastSaved = text;
+  tab.state = EditorState.create({
+    doc: text,
+    extensions: baseExtensions(lang),
+    selection: { anchor: resolveCaret(text, cursor | 0, locate) },
+  });
+  return true;
+}
+
+/// Close a tab, flushing its pending save first. Closing the last one empties
+/// the pane rather than refusing — an editor with nothing open is a valid
+/// state here (it's what a fresh workspace shows).
+export async function closeEditorTab(id) {
+  const i = tabs.findIndex((t) => t.id === id);
+  if (i < 0) return;
+  const tab = tabs[i];
+  if (tab === activeTab && saveTimer) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+    await save();
+  }
+  tabs.splice(i, 1);
+  rememberOpen();
+  if (tab !== activeTab) return renderTabs();
+  activeTab = null;
+  if (tabs.length) await activateTab(tabs[Math.min(i, tabs.length - 1)]);
+  else clearEditor();
+}
+
+export function closeActiveEditorTab() {
+  if (activeTab) closeEditorTab(activeTab.id);
+}
+
+/// ⌃⇥ / ⌃⇧⇥ within the editor pane.
+export function cycleEditorTab(dir) {
+  if (tabs.length < 2) return;
+  const i = tabs.indexOf(activeTab);
+  activateTab(tabs[(i + dir + tabs.length) % tabs.length]);
+}
+
+export function selectEditorTabIndex(n) {
+  if (tabs.length) activateTab(tabs[Math.min(n, tabs.length - 1)]);
+}
+
 function setStatus(text, cls) {
   if (!statusEl) return;
   statusEl.textContent = text;
@@ -396,6 +570,11 @@ async function save() {
   try {
     await invoke("fs_write_text", { path: currentPath, contents, conn: activeConn() });
     lastSavedDoc = contents;
+    if (activeTab) {
+      activeTab.lastSaved = contents;
+      activeTab.dirty = false;
+      renderTabs(); // drops the unsaved dot
+    }
     setStatus("saved", "saved");
   } catch (e) {
     setStatus(`save failed: ${e}`, "err");
@@ -410,8 +589,17 @@ function scheduleSave() {
 
 // --- Per-workspace open-file memory ---
 // Each anchor (workspace) remembers its own open file + caret, under
-// editorFiles: { [anchorPath]: { file, cursor } } ("" = no anchor active).
-// Switching anchors swaps the buffer to that workspace's file.
+// editorFiles: { [anchorPath]: { file, cursor } } ("" = no anchor active), and
+// the rest of its open tabs under editorOpen: { [anchorPath]: [path, …] }.
+// Switching anchors swaps the pane to that workspace's set. The two keys are
+// separate because editorFiles predates tabs and still means "the file in
+// front, and where its caret was".
+
+/// Persist the open file tabs (diffs are transient — they aren't reopened).
+function rememberOpen() {
+  const open = tabs.filter((t) => t.kind === "file").map((t) => t.path);
+  saveUiState({ editorOpen: { ...(getUiState().editorOpen || {}), [bufferRoot]: open } });
+}
 
 function rememberedFor(key) {
   const map = getUiState().editorFiles;
@@ -441,7 +629,10 @@ function scheduleCursorPersist() {
   }, 400);
 }
 
-function baseExtensions() {
+/// The extension set every buffer gets. `lang` is baked in per state rather
+/// than reconfigured on switch — each tab creates its own state for its own
+/// file, so the language never changes under one.
+function baseExtensions(lang) {
   return [
     lineNumbers(),
     highlightActiveLineGutter(),
@@ -461,7 +652,7 @@ function baseExtensions() {
     crosshairCursor(),
     highlightActiveLine(),
     highlightSelectionMatches(),
-    langCompartment.of([]),
+    langCompartment.of(lang ? [lang] : []),
     wrapCompartment.of(wrapEnabled() ? EditorView.lineWrapping : []),
     markdownDecorations,
     colorDecorations,
@@ -495,7 +686,14 @@ function baseExtensions() {
       },
     }),
     EditorView.updateListener.of((u) => {
-      if (u.docChanged) scheduleSave();
+      if (u.docChanged) {
+        // Only on the flip — this runs on every keystroke.
+        if (activeTab && !activeTab.dirty) {
+          activeTab.dirty = true;
+          renderTabs(); // the tab wears the unsaved dot
+        }
+        scheduleSave();
+      }
       if (u.docChanged || u.selectionSet) scheduleCursorPersist();
     }),
   ];
@@ -702,59 +900,26 @@ function navSameFile(target) {
   );
 }
 
-// Open `path` in the editor pane, replacing whatever was open. Flushes a
-// pending autosave of the previous file first so no edits are lost on switch.
+// Open `path` in the editor pane. A file already open comes forward in its own
+// tab rather than being loaded twice; anything else gets a new tab. Flushes a
+// pending autosave of the outgoing buffer first (activateTab does), so no edits
+// are lost on switch.
 // `cursor` (optional) restores a caret offset — used when reopening on launch.
 // `locate` (optional) places the caret at the first occurrence of that text
 // instead — used by follow-mode to land on the region Claude just changed.
 export async function openInEditor(path, cursor, locate) {
   if (!path) return;
-  closeColorPicker(); // a picker aimed at the old buffer must not outlive it
-  // Where we're leaving from, captured before the buffer is replaced.
+  // Where we're leaving from, captured before the pane changes hands.
   const from = view && currentPath
     ? { path: currentPath, cursor: view.state.selection.main.head }
     : null;
-  if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; await save(); }
 
-  ensureView();
-  showDiffMode(false);
-  pathEl.textContent = path.slice(path.lastIndexOf("/") + 1);
-  pathEl.title = relPath(path) ?? tildify(path);
-  setStatus("opening…", "");
-
-  let text;
-  try {
-    text = await invoke("fs_read_text", { path, conn: activeConn() });
-  } catch (e) {
-    currentPath = null;
-    langEl.textContent = "";
-    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "" } });
-    setStatus(String(e), "err");
-    return;
-  }
-
-  currentPath = path;
-  bufferRoot = activePath() ?? "";
-  lastSavedDoc = text;
-  remember(cursor | 0);
-  updateLspHint(path); // fire-and-forget; probes are cached
-  const lang = languageForFilename(path);
-  langEl.textContent = lang ? "" : "text";
-
-  const caret = resolveCaret(text, cursor | 0, locate);
-  if (!navigating) navRecord(from, { path, cursor: caret });
-  view.dispatch({
-    changes: { from: 0, to: view.state.doc.length, insert: text },
-    effects: langCompartment.reconfigure(lang ? [lang] : []),
-    selection: { anchor: caret },
-    scrollIntoView: true,
-  });
-  // Label the language from the resolved extension name when highlighted.
-  if (lang) {
-    const dot = path.lastIndexOf(".");
-    langEl.textContent = dot >= 0 ? path.slice(dot + 1).toLowerCase() : "";
-  }
-  setStatus("saved", "saved");
+  let tab = fileTab(path);
+  if (!tab) tabs.push((tab = makeFileTab(path)));
+  await activateTab(tab, cursor, locate);
+  if (currentPath !== path) return; // the read failed; activateTab reported it
+  rememberOpen();
+  if (!navigating) navRecord(from, { path, cursor: view.state.selection.main.head });
 }
 
 // --- Git diff mode ---
@@ -767,18 +932,17 @@ function showDiffMode(on) {
   if (diffEl) diffEl.hidden = !on;
 }
 
-/// Show a rendered `git diff` in the editor pane. Flushes any pending
-/// autosave of the open file first so switching away loses nothing.
+/// Show a rendered `git diff` in the editor pane, in its own tab. Re-diffing
+/// the same file refreshes that tab instead of stacking another one.
 export async function openDiffInEditor(title, text) {
-  if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; await save(); }
-  currentPath = null;
-  pathEl.textContent = title;
-  pathEl.title = title;
-  langEl.textContent = "diff";
-  setStatus(text.trim() ? "read-only" : "no changes", "");
-  hideLspHint();
-  showDiffMode(true);
-  renderUnifiedDiff(diffEl, text);
+  let tab = tabs.find((t) => t.kind === "diff" && t.title === title);
+  if (!tab) {
+    tab = { id: `d${++tabSeq}`, kind: "diff", title, text };
+    tabs.push(tab);
+  }
+  tab.text = text;
+  await activateTab(tab); // re-activating a diff tab re-renders it
+
 }
 
 // --- Claude edit tracking ---
@@ -824,9 +988,19 @@ async function reloadFromDisk(locate) {
 export async function claudeEdited(path, locate, follow) {
   if (path === currentPath) {
     await reloadFromDisk(follow ? locate : null);
-  } else if (follow && followEnabled()) {
-    await openInEditor(path, 0, locate);
+    return;
   }
+  // Open in a background tab: its stored buffer is now behind the file on
+  // disk. Drop it so the tab re-reads when it next comes forward — otherwise
+  // it would show the old text and its next autosave would undo the edit.
+  // A tab with unsaved changes keeps them; that conflict is the user's to
+  // resolve, the same way reloadFromDisk refuses to clobber the live buffer.
+  const tab = fileTab(path);
+  if (tab && !tab.dirty) {
+    tab.state = null;
+    tab.scrollTop = 0;
+  }
+  if (follow && followEnabled()) await openInEditor(path, 0, locate);
 }
 
 // Focus the editor (called by the view toggle when Editor becomes active).
@@ -834,11 +1008,14 @@ export function focusEditor() {
   if (view) view.focus();
 }
 
-// Empty the pane: no file belongs to the current workspace. Buffer, header,
-// and status all reset so nothing from the previous workspace lingers.
+// Empty the pane: nothing is open. Tabs, buffer, header and status all reset
+// so nothing from the previous workspace lingers.
 function clearEditor() {
   currentPath = null;
   lastSavedDoc = "";
+  tabs.length = 0;
+  activeTab = null;
+  renderTabs();
   hideLspHint();
   closeColorPicker();
   if (!view) return; // nothing was ever opened
@@ -846,7 +1023,7 @@ function clearEditor() {
   pathEl.textContent = "";
   pathEl.title = "";
   langEl.textContent = "";
-  setStatus("", "");
+  setStatus("no file open", "");
   view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "" } });
 }
 
@@ -868,8 +1045,15 @@ async function followWorkspace(anchor) {
   if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; await save(); }
   if (key !== activeRoot) return; // switched again while the save flushed
   const remembered = rememberedFor(key);
-  if (remembered?.file) await openInEditor(remembered.file, remembered.cursor);
-  else clearEditor();
+  clearEditor(); // the previous workspace's tabs don't come along
+  if (!remembered?.file) return;
+  // Restore the whole tab set, but read only the file that was in front —
+  // the rest load when they're first shown (activateTab).
+  bufferRoot = key;
+  const open = getUiState().editorOpen?.[key] ?? [];
+  for (const path of open.includes(remembered.file) ? open : [...open, remembered.file])
+    tabs.push(makeFileTab(path));
+  await openInEditor(remembered.file, remembered.cursor); // finds its tab in place
 }
 
 export function initEditor() {
@@ -885,6 +1069,15 @@ export function initEditor() {
   backBtn.addEventListener("click", () => editorNav(-1));
   fwdBtn.addEventListener("click", () => editorNav(1));
   paintNav();
+  strip = new TabStrip("editor-pane", {
+    onSelect: (id) => activateTab(tabs.find((t) => t.id === id)),
+    onClose: closeEditorTab,
+  });
+  // "New tab" here means "pick a file" — quick open is that picker. Routed
+  // through an event because quickopen.js imports this module.
+  document.getElementById("editor-new").addEventListener("click", () => {
+    window.dispatchEvent(new Event("quick-open"));
+  });
   // Swap buffers with the active workspace; the first emit restores on launch.
   onAnchorChange(followWorkspace);
   // Flush a pending save if the window is closing.

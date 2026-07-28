@@ -92,6 +92,18 @@ const KEYMAP = [
     ],
   },
   {
+    // All four act on the panel the caret is in (main.js routes them).
+    title: "Tabs",
+    items: [
+      // ⌘W belongs to the native Window menu (close the window), so the tab
+      // close is the shifted one.
+      { keys: "⌘T", label: "New shell / file / conversation", on: ["t"], run: () => api.newTab() },
+      { keys: "⌘⇧W", label: "Close the tab", on: ["W"], run: () => api.closeTab() },
+      { keys: "⌃⇥ ⌃⇧⇥", label: "Next / previous tab" },
+      { keys: "⌘⌥1…9", label: "Jump to the nth tab" },
+    ],
+  },
+  {
     title: "Editor",
     items: [
       { keys: "⌃− ⌃⇧−", label: "Back / forward along the jump trail" },
@@ -172,7 +184,24 @@ function onKey(e) {
     api.cyclePanel(e.key === "ArrowRight" ? 1 : -1);
     return;
   }
+  // ⌘⌥1..9 — jump to the nth tab of the focused panel. Matched on e.code:
+  // with ⌥ held, macOS hands us the alternate character ("¡" for ⌥1), not the
+  // digit.
+  if (mod && e.altKey && /^Digit[1-9]$/.test(e.code)) {
+    take();
+    api.selectTab(+e.code.slice(5) - 1);
+    return;
+  }
   if (e.altKey) return; // ⌥ is Meta in the terminal — leave everything else alone
+
+  // ⌃⇥ / ⌃⇧⇥ — next / previous tab of the focused panel. Not a readline
+  // binding, and no terminal can encode it, so taking it globally costs the
+  // shell nothing.
+  if (e.ctrlKey && !e.metaKey && e.key === "Tab") {
+    take();
+    api.cycleTab(e.shiftKey ? -1 : 1);
+    return;
+  }
 
   // ⌃- / ⌃⇧- — editor back / forward along the jump-to-definition trail. (⌘[ /
   // ⌘] would be the other convention, but CodeMirror's default keymap already
@@ -186,8 +215,9 @@ function onKey(e) {
   }
 
   if (!mod) return;
-  // ⇧ is only ever part of ⌘+ (which is ⌘⇧= on a US layout).
-  if (e.shiftKey && e.key !== "+") return;
+  // ⇧ only ever belongs to ⌘+ (⌘⇧= on a US layout) and to the entries bound on
+  // a capital — everything else shifted falls through untouched.
+  if (e.shiftKey && e.key !== "+" && !BINDINGS.has(e.key)) return;
 
   // A declining guard leaves the key alone: ⌘F in the editor belongs to
   // CodeMirror's own search panel, and ⌘K mid-sentence would clear the screen

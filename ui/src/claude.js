@@ -33,8 +33,9 @@ import { div, el, mkBtn, sectionHeader, timeAgo, tildify } from "./dom.js";
 import { toast, confirmDialog } from "./toast.js";
 import {
   GLOBAL_KEY, convs, getCurrent, setCurrent, log, append, makeConv,
-  nextReqId, pushHistory,
+  nextReqId, pushHistory, baseKeyOf,
 } from "./convs.js";
+import { TabStrip } from "./tabstrip.js";
 import { initNotifications, isBackground, notify, badge } from "./notify.js";
 import { applyStatusBar, setStatus, refreshSendButton, setBusy } from "./chatStatus.js";
 import { clearRuns, runCount, tickRunningPop } from "./running.js";
@@ -232,7 +233,7 @@ function handleMessage(key, raw) {
         // "/" popup lists them alongside the panel-local commands.
         if (Array.isArray(m.slash_commands)) conv.slashCommands = m.slash_commands;
         // Remember the live session id on the anchor for lazy resume.
-        if (conv.anchorId && m.session_id) {
+        if (conv.primary && m.session_id) {
           updateAnchor(conv.anchorId, { lastSessionId: m.session_id });
         }
         if (conv === getCurrent()) renderHeader(conv);
@@ -400,7 +401,7 @@ async function attachAgent(conv, agentId, { expectDead = false } = {}) {
   // Replaying a stopped agent ends with the stream closing, which is normal
   // here — don't let that fire the "session exited" alarm.
   conv.expectExit = expectDead;
-  if (conv.anchorId) updateAnchor(conv.anchorId, { agentId });
+  if (conv.primary) updateAnchor(conv.anchorId, { agentId });
 }
 
 // Spawn a fresh agent for a conversation and attach to it, then do the shared
@@ -431,7 +432,10 @@ async function startSession(conv, { cwd = null, permissionMode = permMode.value,
   // A fresh agent has nothing to replay, but it still emits the sentinel — so
   // don't hold prompts back waiting for it.
   conv.replaying = false;
-  if (conv.anchorId) {
+  // Only the workspace's primary conversation owns the anchor's stored agent —
+  // a second chat tab in the same workspace must not redirect a relaunch to
+  // its own agent.
+  if (conv.primary) {
     updateAnchor(conv.anchorId, {
       agentId,
       permMode: permissionMode,
@@ -594,7 +598,7 @@ function markAgentsGone(ids, reason, forgotten) {
     setStatus(conv, reason, "err");
     if (forgotten) {
       conv.agentId = null;
-      if (conv.anchorId) updateAnchor(conv.anchorId, { agentId: null });
+      if (conv.primary) updateAnchor(conv.anchorId, { agentId: null });
     }
   }
 }
@@ -639,7 +643,7 @@ async function openDrawer() {
       await forgetAgent(a.id, conn).catch(() => {});
       if (conv?.agentId === a.id) {
         conv.agentId = null;
-        if (conv.anchorId) updateAnchor(conv.anchorId, { agentId: null });
+        if (conv.primary) updateAnchor(conv.anchorId, { agentId: null });
       }
       openDrawer();
     },
@@ -736,7 +740,7 @@ async function openDrawer() {
       if (!conv) return;
       try {
         await resumeSession(conv, s.id, s.cwd);
-        if (conv.anchorId) updateAnchor(conv.anchorId, { lastSessionId: s.id });
+        if (conv.primary) updateAnchor(conv.anchorId, { lastSessionId: s.id });
       } catch (err) {
         append(conv, div("err-line", String(err)));
       }
@@ -940,7 +944,7 @@ async function setPermMode(mode) {
   const conv = getCurrent();
   if (!conv) return;
   conv.permModeVal = mode;
-  if (conv.anchorId) updateAnchor(conv.anchorId, { permMode: mode });
+  if (conv.primary) updateAnchor(conv.anchorId, { permMode: mode });
   append(conv, div("sys-line", `permission mode → ${mode}`));
   if (conv.started) {
     await invoke("agent_control", {
@@ -1001,7 +1005,7 @@ async function resetSession() {
   conv.logEl.textContent = "";
   conv.contextPct = null;
   setSessionUsage(null);
-  if (conv.anchorId) updateAnchor(conv.anchorId, { lastSessionId: null, agentId: null });
+  if (conv.primary) updateAnchor(conv.anchorId, { lastSessionId: null, agentId: null });
   setBusy(conv, false);
   setStatus(conv, "idle");
   showWelcome(conv);
@@ -1124,6 +1128,12 @@ async function send() {
   const images = getPendingImages();
   const conv = getCurrent();
   if ((!text && !images.length) || !conv) return;
+  // The first prompt names the tab — "Chat 2" says nothing once there are
+  // three of them.
+  if (!conv.history.length && text) {
+    conv.title = text.length > 24 ? `${text.slice(0, 24).trimEnd()}…` : text;
+    renderChatTabs();
+  }
   pushHistory(conv, text);
   input.value = "";
   clearPendingImages();
@@ -1213,11 +1223,37 @@ function mountConv(conv) {
   log.scrollTop = conv.scrollTop || log.scrollHeight;
 }
 
+/// Put `conv` in the pane: mount its log and re-point every control at it.
+/// Shared by the anchor switch below and the tab strip, which selects among
+/// the conversations of the workspace already on screen.
+function showConv(conv) {
+  const prev = getCurrent();
+  if (prev === conv) return;
+  if (prev) prev.scrollTop = log.scrollTop;
+  setCurrent(conv);
+  mountConv(conv);
+  permMode.value = conv.permModeVal ?? permDefault();
+  syncPermTint();
+  modelVal = conv.modelVal ?? "";
+  effortPick.value = conv.effortVal || "medium";
+  syncEffortIcon();
+  setSessionUsage(conv.contextPct);
+  renderHeader(conv);
+  applyStatusBar();
+  refreshSendButton();
+  // Looking at a conversation clears its pending alert (done / needs-input /
+  // error).
+  badge(conv, conv.busy ? "working" : "idle");
+  renderChatTabs();
+}
+
 function switchTo(anchor) {
   const key = anchor?.id ?? GLOBAL_KEY;
-  const prev = getCurrent();
-  if (prev && prev.key === key) return;
-  if (prev) prev.scrollTop = log.scrollTop;
+  // Compared against the workspace, not the visible conversation: a re-emit
+  // for the anchor we're already on must not yank the user off a second tab
+  // back to the primary one.
+  if (baseKey === key) return;
+  baseKey = key;
 
   let conv = convs.get(key);
   const fresh = !conv;
@@ -1233,19 +1269,7 @@ function switchTo(anchor) {
     conv.effortVal = anchor?.effort || "medium";
     convs.set(key, conv);
   }
-  setCurrent(conv);
-  mountConv(conv);
-  permMode.value = conv.permModeVal ?? permDefault();
-  syncPermTint();
-  modelVal = conv.modelVal ?? "";
-  effortPick.value = conv.effortVal || "medium";
-  syncEffortIcon();
-  setSessionUsage(conv.contextPct);
-  renderHeader(conv);
-  applyStatusBar();
-  refreshSendButton();
-  // Looking at an anchor clears its pending alert (done / needs-input / error).
-  badge(conv, conv.busy ? "working" : "idle");
+  showConv(conv);
 
   // First time we land on this anchor: attach to its live agent, or offer the
   // resume card. Both are async (they ask the host what's actually running),
@@ -1257,6 +1281,83 @@ function switchTo(anchor) {
       append(conv, div("err-line", String(err)));
     });
   }
+}
+
+// --- Conversation tabs -----------------------------------------------------
+// A workspace can hold several conversations at once. They share its cwd, host
+// and knobs; each gets its own agent, its own log and its own tab. Only the
+// first is bound to the anchor (see conv.primary) — the extras are per-session
+// and are detached, never killed, when their tab is closed.
+
+let baseKey = null; // the workspace whose conversations the strip is showing
+let chatStrip = null;
+
+/// This workspace's conversations, in creation order (the base first).
+function chatTabs() {
+  return [...convs.values()].filter((c) => baseKeyOf(c.key) === baseKey);
+}
+
+function renderChatTabs() {
+  const list = chatTabs();
+  chatStrip?.render(
+    list.map((c) => ({
+      id: c.key,
+      title: c.title,
+      // A working conversation says so from the tab, even when it isn't the
+      // one on screen.
+      subtitle: c.busy ? `${c.title} — working` : c.title,
+      dirty: c.busy,
+      closable: !c.primary && list.length > 1,
+    })),
+    getCurrent()?.key,
+  );
+}
+
+/// Open another conversation in the current workspace. It starts its agent
+/// lazily, on the first prompt, like any other new session.
+export function newChatTab() {
+  if (!baseKey) return;
+  const base = convs.get(baseKey);
+  let n = 2;
+  while (convs.has(`${baseKey}#${n}`)) n++;
+  const conv = makeConv(`${baseKey}#${n}`, base?.anchorId ?? null, base?.projectCwd ?? null);
+  conv.conn = base?.conn ?? null;
+  conv.permModeVal = base?.permModeVal ?? permDefault();
+  conv.modelVal = base?.modelVal ?? modelDefault();
+  conv.effortVal = base?.effortVal || "medium";
+  conv.resumeAttempted = true; // brand new — there is nothing to resume
+  convs.set(conv.key, conv);
+  showConv(conv);
+  showWelcome(conv);
+  document.getElementById("chat-input")?.focus();
+}
+
+/// Close a conversation tab. The agent is detached, not killed — the same rule
+/// removing a workspace follows. The primary conversation has no close button.
+export function closeChatTab(key) {
+  const conv = convs.get(key);
+  if (!conv || conv.primary) return;
+  invoke("agent_detach", { anchorId: key }).catch(() => {});
+  convs.delete(key);
+  if (getCurrent() === conv) showConv(convs.get(baseKey) ?? chatTabs()[0]);
+  else renderChatTabs();
+}
+
+export function closeActiveChatTab() {
+  const conv = getCurrent();
+  if (conv) closeChatTab(conv.key);
+}
+
+export function cycleChatTab(dir) {
+  const list = chatTabs();
+  if (list.length < 2) return;
+  const i = list.indexOf(getCurrent());
+  showConv(list[(i + dir + list.length) % list.length]);
+}
+
+export function selectChatTabIndex(n) {
+  const list = chatTabs();
+  if (list.length) showConv(list[Math.min(n, list.length - 1)]);
 }
 
 // Drop a conversation when its anchor is removed. The agent is *detached*, not
@@ -1348,6 +1449,18 @@ export function initClaudePanel() {
   });
 
   initNotifications();
+
+  // Conversation tabs: the strip under the pane header, its + button, and the
+  // repaint chatStatus.js asks for when any conversation starts or stops work.
+  chatStrip = new TabStrip("claude-pane", {
+    onSelect: (key) => {
+      const conv = convs.get(key);
+      if (conv) showConv(conv);
+    },
+    onClose: closeChatTab,
+  });
+  document.getElementById("chat-new-tab").addEventListener("click", newChatTab);
+  window.addEventListener("chat-tabs-changed", renderChatTabs);
 
   bgBtn?.addEventListener("click", runInBackground);
 

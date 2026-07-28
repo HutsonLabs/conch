@@ -13,6 +13,7 @@ mod worktrees;
 
 use ssh::SshConn;
 
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -20,9 +21,10 @@ use std::sync::Mutex;
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use tauri::{Emitter, Manager, State};
 
-// The single live terminal is either a local PTY or a remote SSH channel. Only
-// one exists at a time (the visible xterm), so an anchor switch replaces it
-// regardless of kind — a remote session replaces a local one and vice versa.
+// A live terminal is either a local PTY or a remote SSH channel. The frontend
+// runs one per terminal tab and names each with a `term_id`; sessions are keyed
+// by that id, so a respawn on the same tab replaces its shell regardless of
+// kind (a remote session replaces a local one and vice versa).
 enum PtyKind {
     // Local login shell (unchanged behavior).
     Local {
@@ -36,49 +38,49 @@ enum PtyKind {
 
 struct PtySession {
     kind: PtyKind,
-    anchor_id: Option<String>,
 }
 
 #[derive(Default)]
 struct AppState {
-    session: Mutex<Option<PtySession>>,
+    // term_id -> live shell. The frontend owns the ids (one per terminal tab)
+    // and removes what it no longer wants via pty_kill.
+    sessions: Mutex<HashMap<String, PtySession>>,
     // Bumped on each spawn so the frontend can ignore the exit event from a
-    // terminal we intentionally replaced on an anchor switch.
+    // terminal we intentionally replaced (an anchor switch respawns a tab's
+    // shell in the new cwd).
     gen: AtomicU64,
 }
 
-/// Spawn the terminal for an anchor. Only one terminal is live at a time — the
-/// visible xterm — so switching anchors replaces it: dropping the master closes
-/// the PTY, the old login shell receives EOF and exits, and a fresh login shell
-/// starts in the target anchor's cwd. Returns the spawn generation so the
-/// frontend can filter the replaced terminal's exit.
+/// Spawn the shell for terminal tab `term_id`, in `cwd`. Any shell already
+/// running under that id is replaced: dropping the master closes the PTY, so
+/// the old login shell receives EOF and exits. Returns the spawn generation so
+/// the frontend can filter the replaced terminal's exit event.
+///
+/// Output and exit are emitted per tab — `pty://output/<term_id>` and
+/// `pty://exit/<term_id>` — so a background tab's bytes can't land in the
+/// visible xterm.
 #[tauri::command(async)]
 fn pty_spawn(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     ssh_mgr: State<'_, ssh::SshManager>,
-    anchor_id: Option<String>,
+    term_id: String,
     cwd: Option<String>,
     cols: u16,
     rows: u16,
-    force: Option<bool>,
     conn: Option<SshConn>,
 ) -> Result<u64, String> {
-    let mut guard = state.session.lock().unwrap();
-    // Same anchor already attached → keep it, unless a fresh shell is forced.
-    if !force.unwrap_or(false) && guard.as_ref().is_some_and(|s| s.anchor_id == anchor_id) {
-        return Ok(state.gen.load(Ordering::SeqCst));
-    }
-    // Replace any existing terminal. Dropping it closes the PTY / SSH channel,
-    // so the old login shell receives EOF and exits.
-    let _ = guard.take();
+    let mut guard = state.sessions.lock().unwrap();
+    // Replace this tab's existing terminal, if any. Dropping it closes the PTY
+    // / SSH channel, so the old login shell receives EOF and exits.
+    let _ = guard.remove(&term_id);
 
     // Remote anchor: open an SSH PTY channel; the reader task inside spawn_pty
-    // emits the same pty://output / pty://exit events as the local path.
+    // emits the same per-tab output / exit events as the local path.
     if let Some(conn) = conn {
         let my_gen = state.gen.fetch_add(1, Ordering::SeqCst) + 1;
-        let remote = ssh_mgr.spawn_pty(app, &conn, cwd, cols, rows, my_gen)?;
-        *guard = Some(PtySession { kind: PtyKind::Remote(remote), anchor_id });
+        let remote = ssh_mgr.spawn_pty(app, &conn, cwd, cols, rows, my_gen, &term_id)?;
+        guard.insert(term_id, PtySession { kind: PtyKind::Remote(remote) });
         return Ok(my_gen);
     }
 
@@ -117,17 +119,19 @@ fn pty_spawn(
     // Reader loop: forward raw PTY bytes to the webview. Sending bytes (not a
     // lossy String) keeps multi-byte UTF-8 sequences intact across chunk splits.
     let app_reader = app.clone();
+    let out_event = format!("pty://output/{term_id}");
+    let exit_event = format!("pty://exit/{term_id}");
     std::thread::spawn(move || {
         let mut buf = [0u8; 8192];
         loop {
             match reader.read(&mut buf) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
-                    let _ = app_reader.emit("pty://output", buf[..n].to_vec());
+                    let _ = app_reader.emit(&out_event, buf[..n].to_vec());
                 }
             }
         }
-        let _ = app_reader.emit("pty://exit", serde_json::json!({ "gen": my_gen }));
+        let _ = app_reader.emit(&exit_event, serde_json::json!({ "gen": my_gen }));
     });
 
     // Reap the child so it doesn't linger as a zombie.
@@ -135,11 +139,19 @@ fn pty_spawn(
         let _ = child.wait();
     });
 
-    *guard = Some(PtySession {
-        kind: PtyKind::Local { master: pair.master, writer, shell_pid },
-        anchor_id,
-    });
+    guard.insert(
+        term_id,
+        PtySession { kind: PtyKind::Local { master: pair.master, writer, shell_pid } },
+    );
     Ok(my_gen)
+}
+
+/// Close terminal tab `term_id`'s shell. Dropping the session closes the PTY /
+/// SSH channel; the login shell sees EOF and exits. Unknown ids are a no-op —
+/// the frontend may close a tab whose shell already exited.
+#[tauri::command]
+fn pty_kill(state: State<'_, AppState>, term_id: String) {
+    let _ = state.sessions.lock().unwrap().remove(&term_id);
 }
 
 /// Mirror the number of sessions blocked on user input onto the dock icon
@@ -149,15 +161,19 @@ fn set_dock_badge(window: tauri::Window, count: i64) {
     let _ = window.set_badge_count(if count > 0 { Some(count) } else { None });
 }
 
-/// Current shell cwd (via lsof on the shell pid) and git branch, for the
-/// titlebar status. Returns (cwd, branch); branch is None outside a repo.
+/// Current shell cwd (via lsof on the shell pid) and git branch of the active
+/// terminal tab, for the titlebar status. Returns (cwd, branch); branch is None
+/// outside a repo.
 #[tauri::command]
-fn session_info(state: State<'_, AppState>) -> Result<(Option<String>, Option<String>), String> {
+fn session_info(
+    state: State<'_, AppState>,
+    term_id: Option<String>,
+) -> Result<(Option<String>, Option<String>), String> {
     let pid = {
-        let guard = state.session.lock().unwrap();
+        let guard = state.sessions.lock().unwrap();
         // Only the local shell exposes a pid via lsof; remote sessions rely on
         // the anchor path for the titlebar readout, so report nothing here.
-        guard.as_ref().and_then(|s| match &s.kind {
+        term_id.and_then(|id| guard.get(&id)).and_then(|s| match &s.kind {
             PtyKind::Local { shell_pid, .. } => *shell_pid,
             PtyKind::Remote(_) => None,
         })
@@ -188,13 +204,12 @@ fn session_info(state: State<'_, AppState>) -> Result<(Option<String>, Option<St
     Ok((cwd, branch))
 }
 
-// `conn` is accepted for shape-parity with the other commands; the active
-// session already knows whether it's local or remote, so it's unused here.
+// Each session knows whether it's local or remote, so the caller only names the
+// tab.
 #[tauri::command]
-fn pty_write(state: State<'_, AppState>, data: String, conn: Option<SshConn>) -> Result<(), String> {
-    let _ = conn;
-    let mut guard = state.session.lock().unwrap();
-    match guard.as_mut() {
+fn pty_write(state: State<'_, AppState>, term_id: String, data: String) -> Result<(), String> {
+    let mut guard = state.sessions.lock().unwrap();
+    match guard.get_mut(&term_id) {
         Some(s) => match &mut s.kind {
             PtyKind::Local { writer, .. } => {
                 writer.write_all(data.as_bytes()).map_err(|e| e.to_string())
@@ -208,13 +223,12 @@ fn pty_write(state: State<'_, AppState>, data: String, conn: Option<SshConn>) ->
 #[tauri::command]
 fn pty_resize(
     state: State<'_, AppState>,
+    term_id: String,
     cols: u16,
     rows: u16,
-    conn: Option<SshConn>,
 ) -> Result<(), String> {
-    let _ = conn;
-    let guard = state.session.lock().unwrap();
-    match guard.as_ref() {
+    let guard = state.sessions.lock().unwrap();
+    match guard.get(&term_id) {
         Some(s) => match &s.kind {
             PtyKind::Local { master, .. } => master
                 .resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
@@ -1037,6 +1051,7 @@ fn main() {
             pty_spawn,
             pty_write,
             pty_resize,
+            pty_kill,
             session_info,
             set_dock_badge,
             fs_list,

@@ -17,10 +17,18 @@ export const setCurrent = (conv) => {
 
 export const log = document.getElementById("chat-log");
 
+/// A workspace's conversations share the anchor's key: the first is the key
+/// itself, the ones opened as extra tabs are "<key>#2", "#3"… Only the first
+/// is `primary` — the one whose agent and session id are stored on the anchor
+/// and restored at launch.
+export const baseKeyOf = (key) => key.split("#")[0];
+
 export function makeConv(key, anchorId, cwd) {
   return {
     key,
     anchorId, // null for the global (anchorless) conversation
+    primary: !!anchorId && !key.includes("#"),
+    title: key.includes("#") ? `Chat ${key.split("#")[1]}` : "Chat",
     logEl: div("chat-conv"),
     started: false,
     busy: false,

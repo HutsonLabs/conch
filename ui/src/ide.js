@@ -3,6 +3,7 @@
 // mcp__ide__* tools.
 import { invoke, listen } from "./tauri.js";
 import { revealFile } from "./tree.js";
+import { activeTermId } from "./terminals.js";
 
 function terminalContents(term, lines) {
   const buf = term.buffer.active;
@@ -15,20 +16,23 @@ function terminalContents(term, lines) {
   return out.join("\n").replace(/\n+$/, "");
 }
 
-export function initIde(term) {
+/// `getTerm` returns the xterm of the terminal tab in front — a `claude`
+/// running in one tab reads that tab's screen, not another's.
+export function initIde(getTerm) {
   listen("ide://tool_call", async (e) => {
     const { id, name, args } = e.payload;
+    const term = getTerm();
     let result;
     try {
       switch (name) {
         case "getCurrentSelection":
-          result = { text: term.getSelection() || "" };
+          result = { text: term?.getSelection() || "" };
           break;
         case "getTerminalContents":
-          result = { text: terminalContents(term, args?.lines) };
+          result = { text: term ? terminalContents(term, args?.lines) : "" };
           break;
         case "getWorkspaceFolders": {
-          const [cwd] = await invoke("session_info");
+          const [cwd] = await invoke("session_info", { termId: activeTermId() });
           result = { folders: cwd ? [cwd] : [] };
           break;
         }

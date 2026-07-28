@@ -85,6 +85,8 @@ export function setBusy(conv, b) {
     activityLabel(conv, null);
     settleRuns(conv);
   }
+  // The conversation's tab shows whether it's working, current or not.
+  window.dispatchEvent(new Event("chat-tabs-changed"));
   if (conv === getCurrent()) {
     applyStatusBar();
     refreshSendButton();

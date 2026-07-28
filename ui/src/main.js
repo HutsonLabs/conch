@@ -1,26 +1,44 @@
-// xterm + addons are vendored (ui/vendor/xterm) and loaded as UMD <script> tags
-// in index.html, which register these globals. The CSS is linked there too.
-const { Terminal } = window;
-const { FitAddon } = window.FitAddon;
-const { WebglAddon } = window.WebglAddon;
-const { WebLinksAddon } = window.WebLinksAddon;
-const { SearchAddon } = window.SearchAddon;
-import { invoke, listen } from "./tauri.js";
-import { initClaudePanel } from "./claude.js";
+import { listen } from "./tauri.js";
+import {
+  initClaudePanel,
+  newChatTab,
+  closeActiveChatTab,
+  cycleChatTab,
+  selectChatTabIndex,
+} from "./claude.js";
 import { initTree } from "./tree.js";
 import { initUsage } from "./usage.js";
-import { initAnchors, onAnchorChange, activeConn } from "./anchors.js";
+import { initAnchors, onAnchorChange } from "./anchors.js";
+import {
+  initTerminals,
+  setAnchor as setTerminalAnchor,
+  newTab,
+  closeActiveTab,
+  cycleTab,
+  selectTabIndex,
+  focusTerminal,
+  clearActiveTerm,
+  applyTermOptions,
+  scheduleFit,
+  fitNow,
+  activeTerm,
+} from "./terminals.js";
 import { initTitlebar, notifyBell } from "./titlebar.js";
 import { initIde } from "./ide.js";
 import { initLayout, applyLayout, paneOrder } from "./layout.js";
 import { initKeys } from "./keys.js";
 import { openQuickOpen } from "./quickopen.js";
 import { initFind, openFind } from "./find.js";
-import { initEditor, focusEditor, editorNav } from "./editor.js";
-import { getUiState, saveUiState } from "./uistate.js";
-import { terminalTheme } from "./theme.js";
 import {
-  settings,
+  initEditor,
+  focusEditor,
+  editorNav,
+  closeActiveEditorTab,
+  cycleEditorTab,
+  selectEditorTabIndex,
+} from "./editor.js";
+import { getUiState, saveUiState } from "./uistate.js";
+import {
   onSettingsChange,
   applyCssSettings,
   monoStack,
@@ -42,97 +60,9 @@ applyCssSettings();
 // grid, or it measures the fallback and every column lands in the wrong place.
 await Promise.all([ensureFontLoaded(monoStack()), ensureFontLoaded(uiStack())]);
 
-const term = new Terminal({
-  fontFamily: monoStack(),
-  fontSize: settings().termFontSize,
-  cursorStyle: settings().termCursorStyle,
-  cursorBlink: settings().termCursorBlink,
-  macOptionIsMeta: true,
-  scrollback: settings().termScrollback,
-  theme: terminalTheme(),
-});
-
-const fit = new FitAddon();
-const search = new SearchAddon(); // ⌘F, driven by find.js
-term.loadAddon(fit);
-term.loadAddon(search);
-term.loadAddon(new WebLinksAddon());
-term.open(document.getElementById("terminal"));
-try {
-  term.loadAddon(new WebglAddon());
-} catch {
-  // WebGL unavailable; xterm falls back to the DOM renderer.
-}
-fit.fit();
-
-// Refitting means re-measuring the cell grid and resizing the PTY, and the
-// callers fire in bursts: layout.js runs applyLayout() on every pointermove of
-// a gutter drag, and the ResizeObserver below answers each of those. One fit
-// per frame is all a drag can actually show.
-let fitPending = false;
-function scheduleFit() {
-  if (fitPending) return;
-  fitPending = true;
-  requestAnimationFrame(() => {
-    fitPending = false;
-    fit.fit();
-  });
-}
-
-// --- Agent-awareness hook: OSC 133 shell-integration markers ---
-// A=prompt start, B=prompt end (input starts), C=command executed, D=done.
-// Wire your agent/telemetry into these callbacks.
-term.parser.registerOscHandler(133, (data) => {
-  const [kind, ...rest] = data.split(";");
-  window.dispatchEvent(new CustomEvent("shell-integration", { detail: { kind, rest } }));
-  return true; // consume the sequence
-});
-
-// The generation of the terminal currently feeding the xterm. A switch replaces
-// the PTY; the replaced one emits an exit we ignore (its gen is stale).
-let activeGen = 0;
-
-// Attach the terminal to an anchor's login shell. Only one terminal feeds the
-// single xterm, so we clear it and spawn a fresh shell in the target anchor's
-// cwd.
-async function attachTerminal(anchor, force = false) {
-  term.reset();
-  try {
-    activeGen = await invoke("pty_spawn", {
-      anchorId: anchor?.id ?? null,
-      cwd: anchor?.path ?? null,
-      cols: term.cols,
-      rows: term.rows,
-      force,
-      conn: anchor?.connection ?? null,
-    });
-  } catch (e) {
-    term.write(`\r\n[terminal error: ${e}]\r\n`);
-  }
-  term.focus();
-}
-
-// Wire the terminal's PTY event plumbing and register it to follow the active
-// anchor. The initial attach is driven by initAnchors' first emit (below), so
-// the pty listeners must be in place before that runs.
-async function wireTerminal() {
-  await listen("pty://output", (e) => {
-    term.write(new Uint8Array(e.payload));
-  });
-  await listen("pty://exit", (e) => {
-    // Ignore the exit from a terminal we deliberately replaced on a switch.
-    if (e.payload?.gen === activeGen) term.write("\r\n[process exited]\r\n");
-  });
-
-  term.onData((data) => invoke("pty_write", { data, conn: activeConn() }));
-  term.onResize(({ cols, rows }) => invoke("pty_resize", { cols, rows, conn: activeConn() }));
-  new ResizeObserver(scheduleFit).observe(document.getElementById("terminal"));
-
-  // Re-attach on anchor switch.
-  onAnchorChange(async (anchor) => {
-    await attachTerminal(anchor);
-  });
-}
+// The terminal pane is a strip of tabs, each with its own xterm and shell
+// (terminals.js). Everything terminal-shaped below goes through that module's
+// "active tab" accessors rather than a single xterm this file owns.
 
 // --- Panels ---
 // Terminal / Editor / Claude are independent toggles: any combination can be
@@ -164,7 +94,7 @@ function persistPanels() {
 function focusPanel(name) {
   if (name === "claude") document.getElementById("chat-input")?.focus();
   else if (name === "editor") focusEditor();
-  else if (name === "terminal") { scheduleFit(); term.focus(); }
+  else if (name === "terminal") focusTerminal();
 }
 
 /// Reflect a panel's on/off state in the DOM (body flag + toggle button).
@@ -191,6 +121,43 @@ function setPanel(name, on) {
 export function showPanel(name) {
   setPanel(name, true);
   focusPanel(name);
+}
+
+// --- Tab shortcuts ---
+// Every panel holds tabs now, so ⌘T / ⌘⇧W / ⌃⇥ / ⌘⌥n act on the panel the
+// caret is in. With focus outside the panes — the sidebar, the titlebar — the
+// terminal is the sensible default, which is also where these keys used to go.
+// "New tab" means a new shell, a file picker, and a new conversation
+// respectively: the natural way to fill a fresh tab in each pane.
+
+const TAB_ACTIONS = {
+  terminal: { open: newTab, close: closeActiveTab, cycle: cycleTab, select: selectTabIndex },
+  editor: {
+    open: openQuickOpen,
+    close: closeActiveEditorTab,
+    cycle: cycleEditorTab,
+    select: selectEditorTabIndex,
+  },
+  claude: {
+    open: newChatTab,
+    close: closeActiveChatTab,
+    cycle: cycleChatTab,
+    select: selectChatTabIndex,
+  },
+};
+
+function focusedPane() {
+  const at = document.activeElement;
+  return PANELS.find((p) => document.getElementById(`${p}-pane`).contains(at)) ?? "terminal";
+}
+
+/// Run a tab action on the focused panel, bringing it on screen first —
+/// switching tabs inside a panel that isn't visible would look like nothing
+/// happened.
+function tabAction(kind, arg) {
+  const name = focusedPane();
+  setPanel(name, true);
+  TAB_ACTIONS[name][kind](arg);
 }
 
 /// Move focus one pane along (⌘⌥←/→), in on-screen order. Focus that isn't in
@@ -231,14 +198,15 @@ function initSettings() {
     // before anything measures with it. The chrome needs no follow-up — CSS
     // repaints itself once the faces land.
     if ("fontUi" in changed) ensureFontLoaded(uiStack());
+    // Terminal preferences apply to every tab, not just the visible one.
     if ("fontMono" in changed) {
       await ensureFontLoaded(monoStack());
-      term.options.fontFamily = monoStack();
+      applyTermOptions({ fontFamily: monoStack() });
     }
-    if ("termFontSize" in changed) term.options.fontSize = all.termFontSize;
-    if ("termCursorStyle" in changed) term.options.cursorStyle = all.termCursorStyle;
-    if ("termCursorBlink" in changed) term.options.cursorBlink = all.termCursorBlink;
-    if ("termScrollback" in changed) term.options.scrollback = all.termScrollback;
+    if ("termFontSize" in changed) applyTermOptions({ fontSize: all.termFontSize });
+    if ("termCursorStyle" in changed) applyTermOptions({ cursorStyle: all.termCursorStyle });
+    if ("termCursorBlink" in changed) applyTermOptions({ cursorBlink: all.termCursorBlink });
+    if ("termScrollback" in changed) applyTermOptions({ scrollback: all.termScrollback });
     // A font change re-measures the cell grid, which resizes the PTY.
     if ("fontMono" in changed || "termFontSize" in changed) scheduleFit();
   });
@@ -261,6 +229,9 @@ function initViewToggle() {
   });
   // tree.js / ide.js ask us to bring a panel forward (e.g. open a file).
   window.addEventListener("show-panel", (e) => showPanel(e.detail));
+  // The editor's + button: its "new tab" is a file picker. Routed as an event
+  // because quickopen.js imports editor.js, so editor.js can't import it back.
+  window.addEventListener("quick-open", () => openQuickOpen());
 }
 
 /// Follow the active workspace: restore its remembered panel set. A workspace
@@ -282,10 +253,10 @@ function followWorkspacePanels(anchor) {
   if (!PANELS.some((p) => set[p])) set.terminal = true; // never show nothing
   for (const p of PANELS) paintPanel(p, !!set[p]);
   applyLayout();
-  // Synchronous, unlike everywhere else: attachTerminal reads term.cols/rows
-  // to spawn the PTY, and its onAnchorChange listener runs right after this
-  // one — a deferred fit would size the new shell from the old geometry.
-  if (panelOn("terminal")) fit.fit();
+  // Synchronous, unlike everywhere else: terminals.js spawns from the active
+  // tab's cols/rows, and its onAnchorChange listener runs right after this one
+  // — a deferred fit would size the new shell from the old geometry.
+  if (panelOn("terminal")) fitNow();
   window.dispatchEvent(new Event("resize"));
   persistPanels(); // adopts/refreshes this workspace's entry
 }
@@ -320,14 +291,19 @@ async function bootstrap() {
   initLayout(); // then arrange them: order, sizes, stacking preset (layout.js)
   initViewToggle();
   initSettings(); // gear / cmd+, / native menu item, plus live terminal prefs
-  initFind(term, search); // ⌘F bars for the terminal and the chat log
+  initTerminals(); // tab strip + xterm stack; the first tab waits for the anchor
+  initFind(); // ⌘F bars for the terminal and the chat log
   initKeys({
     showPanel,
     cyclePanel,
     quickOpen: openQuickOpen,
     editorNav,
     openFind,
-    clearTerminal: () => term.clear(),
+    clearTerminal: clearActiveTerm,
+    newTab: () => tabAction("open"),
+    closeTab: () => tabAction("close"),
+    cycleTab: (dir) => tabAction("cycle", dir),
+    selectTab: (n) => tabAction("select", n),
   });
   onAnchorChange(followWorkspacePanels); // panel set follows the active workspace
   initClaudePanel(); // registers its onAnchorChange listener synchronously
@@ -336,11 +312,13 @@ async function bootstrap() {
   initUsage(); // usage rings; polls the plan limits on its own timer
   initTree(); // registers its onAnchorChange listener synchronously
   initEditor(); // registers its onAnchorChange listener; the first emit re-opens the workspace's last file
-  initIde(term);
-  // Terminal PTY listeners + its onAnchorChange listener must be in place
-  // before initAnchors emits, so the first emit drives the initial attach with
-  // the loaded active anchor (no race, no double attach).
-  await wireTerminal();
+  initIde(activeTerm);
+  // The terminal's onAnchorChange listener must be registered before
+  // initAnchors emits, so the first emit opens the first tab in the loaded
+  // active anchor (no race, no double spawn). It runs after
+  // followWorkspacePanels, whose synchronous fit gives the new shell the right
+  // geometry to spawn into.
+  onAnchorChange(setTerminalAnchor);
   await initAnchors();
 }
 

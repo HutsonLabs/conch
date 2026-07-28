@@ -251,9 +251,9 @@ impl SshManager {
     // --- Public helper API (sync wrappers; one block_on each) ---
 
     // Open an interactive login shell on the remote in `cwd` and stream its
-    // output as `pty://output` / `pty://exit` (same events, raw bytes, and
-    // generation semantics as the local PTY). Returns the writable half so the
-    // caller can route keystrokes/resizes.
+    // output as `pty://output/<term_id>` / `pty://exit/<term_id>` (same events,
+    // raw bytes, and generation semantics as the local PTY). Returns the
+    // writable half so the caller can route keystrokes/resizes.
     pub fn spawn_pty(
         &self,
         app: tauri::AppHandle,
@@ -262,7 +262,10 @@ impl SshManager {
         cols: u16,
         rows: u16,
         my_gen: u64,
+        term_id: &str,
     ) -> Result<RemotePty, String> {
+        let out_event = format!("pty://output/{term_id}");
+        let exit_event = format!("pty://exit/{term_id}");
         block_on(async {
             let handle = self.connection(conn).await?;
             let channel = handle
@@ -293,16 +296,16 @@ impl SshManager {
                 loop {
                     match read.wait().await {
                         Some(ChannelMsg::Data { data }) => {
-                            let _ = app.emit("pty://output", data.to_vec());
+                            let _ = app.emit(&out_event, data.to_vec());
                         }
                         Some(ChannelMsg::ExtendedData { data, .. }) => {
-                            let _ = app.emit("pty://output", data.to_vec());
+                            let _ = app.emit(&out_event, data.to_vec());
                         }
                         Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => break,
                         Some(_) => {}
                     }
                 }
-                let _ = app.emit("pty://exit", serde_json::json!({ "gen": my_gen }));
+                let _ = app.emit(&exit_event, serde_json::json!({ "gen": my_gen }));
             });
 
             Ok(RemotePty { write })

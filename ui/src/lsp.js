@@ -13,6 +13,7 @@
 import { invoke } from "./tauri.js";
 import { getUiState, saveUiState } from "./uistate.js";
 import { getSetting } from "./settings.js";
+import { activeTermId } from "./terminals.js";
 import { activeConn } from "./anchors.js";
 
 const BREW_INSTALL =
@@ -187,7 +188,8 @@ export async function updateLspHint(path) {
 
 async function pasteToTerminal(btn, cmd) {
   try {
-    await invoke("pty_write", { data: cmd });
+    // Into the tab that's in front — the one the user is about to look at.
+    await invoke("pty_write", { termId: activeTermId(), data: cmd });
     window.dispatchEvent(new CustomEvent("show-panel", { detail: "terminal" }));
     const old = btn.textContent;
     btn.textContent = "pasted — press Enter";

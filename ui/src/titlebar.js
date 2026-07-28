@@ -9,6 +9,7 @@ import { invoke } from "./tauri.js";
 import { activePath, activeConn, connLabel, onAnchorChange, setActiveAnchor, refreshActiveGit } from "./anchors.js";
 import { div, mkBtn, timeAgo, tildify } from "./dom.js";
 import { openQuickOpen } from "./quickopen.js";
+import { activeTermId } from "./terminals.js";
 
 const pathBtn = () => document.getElementById("status-path");
 const pathText = () => document.getElementById("status-path-text");
@@ -97,7 +98,8 @@ async function refresh() {
       branch = g?.branch ?? null;
       stat = s;
     } else {
-      [cwd, branch] = await invoke("session_info");
+      // No anchor: read the cwd off the shell in the front terminal tab.
+      [cwd, branch] = await invoke("session_info", { termId: activeTermId() });
     }
   } catch {
     return; // backend not ready yet; try again next tick

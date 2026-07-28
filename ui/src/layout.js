@@ -7,15 +7,22 @@
 // WebGL canvas and the CodeMirror view are undisturbed by layout changes.
 //
 // Presets: "row" (side by side), "column" (stacked), and with three panes
-// open, "main-left" / "main-right" (first pane in the order runs full height
-// on that side, the other two stack beside it). Presets are never picked from
-// a menu — they fall out of where a grip drag is dropped: another pane's
-// left/right edge inserts beside it, its top/bottom edge stacks with it, its
-// center swaps, and the container's own edges make the dragged pane the
-// full-height main (or the full-width top/bottom in a column).
+// open, four "main" arrangements where the first pane in the order gets a
+// whole side to itself and the other two share the rest — "main-left" /
+// "main-right" (main runs full height on that side, the pair stacks beside
+// it) and "main-top" / "main-bottom" (main runs full width there, the pair
+// sits side by side). Presets are never picked from a menu — they fall out of
+// where a grip drag is dropped: another pane's left/right edge inserts beside
+// it in a row, its top/bottom edge inserts above/below it in a column, its
+// center swaps the two, and the container's own edges hand the dragged pane
+// that whole side as the main pane.
 import { getUiState, saveUiState } from "./uistate.js";
 
 const PANELS = ["terminal", "editor", "claude"];
+const PRESETS = ["row", "column", "main-left", "main-right", "main-top", "main-bottom"];
+// The presets whose main pane spans the top or the bottom — the ones that
+// degrade to a plain column when only two panes are open.
+const VERTICAL = ["column", "main-top", "main-bottom"];
 const GUTTER = 8; // px — the visual gap doubles as the resize hit target
 const MIN_COL = 180; // px — no pane track shrinks below these during a drag
 const MIN_ROW = 120;
@@ -27,8 +34,8 @@ const SIDEBAR_MAX = 480;
 let order = [...PANELS];
 let preset = "row";
 let weights = { terminal: 1, editor: 1, claude: 1 }; // row/column track shares
-let mainRatio = 0.5; // main pane's share of the width in main-* presets
-let stackRatio = 0.5; // top pane's share of the stacked column's height
+let mainRatio = 0.5; // main pane's share of its axis in the main-* presets
+let stackRatio = 0.5; // the first paired pane's share of the other axis
 let sidebarWidth = SIDEBAR_DEFAULT;
 
 const paneEl = (name) => document.getElementById(`${name}-pane`);
@@ -46,7 +53,7 @@ function load() {
   // Validate the order list — it must be a permutation of PANELS.
   if (Array.isArray(s.order) && [...s.order].sort().join() === [...PANELS].sort().join())
     order = [...s.order];
-  if (["row", "column", "main-left", "main-right"].includes(s.preset)) preset = s.preset;
+  if (PRESETS.includes(s.preset)) preset = s.preset;
   for (const p of PANELS) {
     const w = s.weights?.[p];
     if (typeof w === "number" && w > 0.01 && w < 100) weights[p] = w;
@@ -63,7 +70,7 @@ function load() {
 /// re-opening the third pane restores the stacked arrangement.
 function effectivePreset(count) {
   if (count < 2) return "row";
-  if (count === 2) return preset === "column" ? "column" : "row";
+  if (count === 2) return VERTICAL.includes(preset) ? "column" : "row";
   return preset;
 }
 
@@ -133,21 +140,37 @@ export function applyLayout() {
         axis: isRow ? "x" : "y",
       });
   } else {
-    // main-left / main-right: open[0] runs full height on the main side, the
-    // other two stack in the remaining column.
-    const [main, top, bottom] = open;
-    const left = eff === "main-left";
-    host.style.gridTemplateColumns = left
+    // main-*: open[0] takes one whole side (`mainRatio` of that axis), the
+    // other two share the rest, split by `stackRatio`. Three tracks either way
+    // — main / gutter / pair on the main axis, pane / gutter / pane on the
+    // other — so the two orientations differ only in which is rows and which
+    // is columns.
+    const [main, a, b] = open;
+    const vertical = eff === "main-top" || eff === "main-bottom";
+    const near = eff === "main-left" || eff === "main-top"; // main on the near side
+    const mainAxis = near
       ? `${mainRatio}fr ${GUTTER}px ${1 - mainRatio}fr`
       : `${1 - mainRatio}fr ${GUTTER}px ${mainRatio}fr`;
-    host.style.gridTemplateRows = `${stackRatio}fr ${GUTTER}px ${1 - stackRatio}fr`;
-    const mainCol = left ? 1 : 3;
-    const stackCol = left ? 3 : 1;
-    paneEl(main).style.gridArea = `1 / ${mainCol} / span 3 / auto`;
-    paneEl(top).style.gridArea = `1 / ${stackCol}`;
-    paneEl(bottom).style.gridArea = `3 / ${stackCol}`;
-    placeGutter(0, "v", "1 / 2 / span 3 / auto", { kind: "main", main, other: top, invert: !left });
-    placeGutter(1, "h", `2 / ${stackCol}`, { kind: "stack", a: top, b: bottom });
+    const split = `${stackRatio}fr ${GUTTER}px ${1 - stackRatio}fr`;
+    host.style.gridTemplateColumns = vertical ? split : mainAxis;
+    host.style.gridTemplateRows = vertical ? mainAxis : split;
+    const mainLine = near ? 1 : 3; // main's track on the main axis
+    const pairLine = near ? 3 : 1; // the pair's track on it
+    const mainSpec = { kind: "main", axis: vertical ? "y" : "x", main, other: a, invert: !near };
+    const pairSpec = { kind: "stack", axis: vertical ? "x" : "y", a, b };
+    if (vertical) {
+      paneEl(main).style.gridArea = `${mainLine} / 1 / auto / span 3`;
+      paneEl(a).style.gridArea = `${pairLine} / 1`;
+      paneEl(b).style.gridArea = `${pairLine} / 3`;
+      placeGutter(0, "h", "2 / 1 / auto / span 3", mainSpec);
+      placeGutter(1, "v", `${pairLine} / 2`, pairSpec);
+    } else {
+      paneEl(main).style.gridArea = `1 / ${mainLine} / span 3 / auto`;
+      paneEl(a).style.gridArea = `1 / ${pairLine}`;
+      paneEl(b).style.gridArea = `3 / ${pairLine}`;
+      placeGutter(0, "v", "1 / 2 / span 3 / auto", mainSpec);
+      placeGutter(1, "h", `2 / ${pairLine}`, pairSpec);
+    }
   }
 }
 
@@ -161,7 +184,7 @@ function startPaneDrag(e, g) {
   const spec = g.spec;
   if (!spec) return;
   e.preventDefault();
-  const horizontal = spec.kind === "stack" ? false : spec.axis !== "y";
+  const horizontal = spec.axis === "x"; // every spec names the axis it drags along
   const start = horizontal ? e.clientX : e.clientY;
   const size = (el) => (horizontal ? el.getBoundingClientRect().width : el.getBoundingClientRect().height);
   const min = horizontal ? MIN_COL : MIN_ROW;
@@ -300,7 +323,6 @@ function slice(r, side) {
 /// order minus the dragged pane (closed panes keep their slots).
 function dropOn(drag, target, side, rect) {
   const rest = order.filter((p) => p !== drag);
-  const open = openPanels();
   const idx = rest.indexOf(target);
   if (side === "center") {
     const o = [...order];
@@ -315,19 +337,10 @@ function dropOn(drag, target, side, rect) {
     o.splice(side === "left" ? idx : idx + 1, 0, drag);
     return { order: o, preset: "row", rect: slice(rect, side) };
   }
-  // top / bottom: stack drag with the target pane.
-  if (open.length === 2) {
-    const o = [...rest];
-    o.splice(side === "top" ? idx : idx + 1, 0, drag);
-    return { order: o, preset: "column", rect: slice(rect, side) };
-  }
-  // Three open: the remaining pane becomes the main, on whichever side it
-  // already leans toward.
-  const main = open.find((p) => p !== drag && p !== target);
-  const mrect = paneEl(main).getBoundingClientRect();
-  const mainLeft = mrect.left + mrect.width / 2 <= rect.left + rect.width / 2;
-  const pair = side === "top" ? [drag, target] : [target, drag];
-  return { order: [main, ...pair], preset: mainLeft ? "main-left" : "main-right", rect: slice(rect, side) };
+  // top / bottom: insert above / below the target, everything in one column.
+  const o = [...rest];
+  o.splice(side === "top" ? idx : idx + 1, 0, drag);
+  return { order: o, preset: "column", rect: slice(rect, side) };
 }
 
 /// Map a pointer position to a drop action, or null when over nothing useful.
@@ -338,19 +351,26 @@ function computeDrop(drag, x, y) {
   const rest = order.filter((p) => p !== drag);
   const three = open.length === 3;
 
-  // Container edge strips.
+  // Container edge strips. With three panes open the dragged pane takes that
+  // whole side as the main pane and the other two share the rest; with two,
+  // there is no "rest" to share, so it's a plain row or column with the
+  // dragged pane on the dropped-on end. Either way the main pane leads the
+  // order, which is what the main-* presets place first.
   const ex = Math.min(56, host.width * 0.08);
   const ey = Math.min(56, host.height * 0.08);
-  if (x < host.left + ex)
-    return { order: [drag, ...rest], preset: three ? "main-left" : "row", rect: slice(host, "left") };
-  if (x > host.right - ex)
-    return three
-      ? { order: [drag, ...rest], preset: "main-right", rect: slice(host, "right") }
-      : { order: [...rest, drag], preset: "row", rect: slice(host, "right") };
-  if (y < host.top + ey)
-    return { order: [drag, ...rest], preset: "column", rect: slice(host, "top") };
-  if (y > host.bottom - ey)
-    return { order: [...rest, drag], preset: "column", rect: slice(host, "bottom") };
+  /// `main` is the preset for three open panes; `plain` the two-pane fallback,
+  /// where there is no third pane to share the rest with. The main pane always
+  /// leads the order — that is the slot the main-* presets place first — so
+  /// only the plain fallback puts the dragged pane last.
+  const edge = (side, main, plain) => ({
+    order: three || side === "left" || side === "top" ? [drag, ...rest] : [...rest, drag],
+    preset: three ? main : plain,
+    rect: slice(host, side),
+  });
+  if (x < host.left + ex) return edge("left", "main-left", "row");
+  if (x > host.right - ex) return edge("right", "main-right", "row");
+  if (y < host.top + ey) return edge("top", "main-top", "column");
+  if (y > host.bottom - ey) return edge("bottom", "main-bottom", "column");
 
   // Zones over the other open panes.
   for (const t of open) {

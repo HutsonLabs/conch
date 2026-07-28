@@ -1,0 +1,329 @@
+// Terminal tabs. The terminal pane holds a strip of tabs, each with its own
+// xterm and its own shell; only the active one is displayed. Tabs are named by
+// a `termId` the backend keys its session map on, and each shell's bytes arrive
+// on its own event (`pty://output/<id>`), so a background tab's output can
+// never land in the visible xterm.
+//
+// Lifetime: tabs belong to the active workspace and do not survive a switch —
+// the same rule the single terminal always followed (an anchor switch replaced
+// its shell). setAnchor() kills the old workspace's shells and opens one fresh
+// tab in the new anchor's cwd.
+//
+// WebGL: xterm's WebGL renderer is fast but every instance holds a live GL
+// context, and browsers cap those (~16) — exceeding it silently kills the
+// oldest. Only the active tab gets the addon; switching moves it. Background
+// tabs keep rendering into the DOM renderer, which is what they'd use while
+// hidden anyway.
+const { Terminal } = window;
+const { FitAddon } = window.FitAddon;
+const { WebglAddon } = window.WebglAddon;
+const { WebLinksAddon } = window.WebLinksAddon;
+const { SearchAddon } = window.SearchAddon;
+import { invoke, listen } from "./tauri.js";
+import { el } from "./dom.js";
+import { TabStrip } from "./tabstrip.js";
+import { settings, monoStack } from "./settings.js";
+import { terminalTheme } from "./theme.js";
+
+const MAX_TABS = 12; // a soft ceiling; the + button dims at it
+
+const tabs = []; // [{ id, n, term, fit, search, webgl, host, gen, title, unlisten }]
+let strip = null;
+let active = null; // the active tab object, or null before the first anchor
+let seq = 0; // termId counter — ids are never reused within a run
+let anchor = null; // the workspace tabs currently belong to
+let anchorKey; // undefined until the first setAnchor
+let searchResultsCb = null; // find.js's counter, fed only by the active tab
+
+const stackEl = () => document.getElementById("terminal-stack");
+
+/// The xterm of the active tab. Null before the first anchor emit. find.js and
+/// ide.js read the terminal through this, so they follow tab switches for free.
+export const activeTerm = () => active?.term ?? null;
+export const activeSearch = () => active?.search ?? null;
+/// The active tab's backend session key — what session_info is asked about.
+export const activeTermId = () => active?.id ?? null;
+
+export function focusTerminal() {
+  scheduleFit();
+  active?.term.focus();
+}
+
+export function clearActiveTerm() {
+  active?.term.clear();
+}
+
+/// Apply an xterm option to every tab (a preference changed). Font and size
+/// changes re-measure the cell grid, so the caller refits after.
+export function applyTermOptions(patch) {
+  for (const t of tabs) Object.assign(t.term.options, patch);
+}
+
+/// find.js registers here rather than on one addon: the count it shows has to
+/// follow whichever tab is in front.
+export function onTerminalSearchResults(cb) {
+  searchResultsCb = cb;
+}
+
+// --- Fitting ---
+// Refitting re-measures the cell grid and resizes the PTY, and callers fire in
+// bursts (layout.js runs applyLayout on every pointermove of a gutter drag).
+// One fit per frame is all a drag can show. Only the active tab is fittable —
+// a hidden host measures zero.
+
+let fitPending = false;
+
+export function scheduleFit() {
+  if (fitPending) return;
+  fitPending = true;
+  requestAnimationFrame(() => {
+    fitPending = false;
+    fitNow();
+  });
+}
+
+/// Fit immediately. Used where the next step reads term.cols/rows (spawning a
+/// shell), which a deferred fit would size from the old geometry.
+export function fitNow() {
+  if (!active || !isVisible()) return;
+  active.fit.fit();
+}
+
+const isVisible = () =>
+  document.body.dataset.terminal === "on" && stackEl().clientHeight > 0;
+
+// --- Tab strip ---
+
+function renderStrip() {
+  document.getElementById("term-new").disabled = tabs.length >= MAX_TABS;
+  strip.render(
+    // The lone tab is unclosable — the pane would have nothing to show.
+    tabs.map((t) => ({ id: t.id, title: t.title, closable: tabs.length > 1 })),
+    active?.id,
+  );
+}
+
+function setTitle(tab, title) {
+  tab.title = title;
+  renderStrip();
+}
+
+// --- Tabs ---
+
+function makeTab() {
+  const n = ++seq;
+  const id = `t${n}`;
+  // Shown before term.open: xterm measures the cell grid off a laid-out
+  // element, and a display:none host measures zero. The caller activates this
+  // tab immediately, so hiding the outgoing one here costs no flicker.
+  for (const t of tabs) t.host.classList.remove("active");
+  const host = el("div", "term-host active");
+  stackEl().appendChild(host);
+
+  const term = new Terminal({
+    fontFamily: monoStack(),
+    fontSize: settings().termFontSize,
+    cursorStyle: settings().termCursorStyle,
+    cursorBlink: settings().termCursorBlink,
+    macOptionIsMeta: true,
+    scrollback: settings().termScrollback,
+    theme: terminalTheme(),
+  });
+  const fit = new FitAddon();
+  const search = new SearchAddon(); // ⌘F, driven by find.js
+  term.loadAddon(fit);
+  term.loadAddon(search);
+  term.loadAddon(new WebLinksAddon());
+  term.open(host);
+
+  const tab = { id, n, term, fit, search, webgl: null, host, gen: 0, title: `Shell ${n}` };
+
+  // The shell's own OSC 0/2 title (zsh and friends set it per command) beats a
+  // numbered placeholder.
+  term.onTitleChange((t) => setTitle(tab, t?.trim() || `Shell ${n}`));
+  search.onDidChangeResults((r) => {
+    if (tab === active) searchResultsCb?.(r);
+  });
+
+  // --- Agent-awareness hook: OSC 133 shell-integration markers ---
+  // A=prompt start, B=prompt end (input starts), C=command executed, D=done.
+  // Wire your agent/telemetry into these callbacks.
+  term.parser.registerOscHandler(133, (data) => {
+    const [kind, ...rest] = data.split(";");
+    window.dispatchEvent(
+      new CustomEvent("shell-integration", { detail: { kind, rest, termId: id } }),
+    );
+    return true; // consume the sequence
+  });
+
+  term.onData((data) => invoke("pty_write", { termId: id, data }));
+  term.onResize(({ cols, rows }) => invoke("pty_resize", { termId: id, cols, rows }));
+
+  tabs.push(tab);
+  return tab;
+}
+
+/// Bring `tab` to the front: show its host, hand it the WebGL renderer, refit
+/// (its shell has been sized for whatever geometry it last saw) and focus it.
+function activate(tab) {
+  if (active === tab) return;
+  if (active) {
+    active.host.classList.remove("active");
+    // Free the GL context for the incoming tab.
+    active.webgl?.dispose();
+    active.webgl = null;
+  }
+  active = tab;
+  tab.host.classList.add("active");
+  if (!tab.webgl) {
+    try {
+      tab.webgl = new WebglAddon();
+      tab.term.loadAddon(tab.webgl);
+    } catch {
+      tab.webgl = null; // WebGL unavailable; xterm falls back to the DOM renderer.
+    }
+  }
+  renderStrip();
+  fitNow();
+  tab.term.focus();
+}
+
+/// Start (or restart) `tab`'s shell in the current anchor's cwd. The returned
+/// generation filters the exit event of a shell we deliberately replaced.
+async function spawn(tab) {
+  tab.term.reset();
+  try {
+    tab.gen = await invoke("pty_spawn", {
+      termId: tab.id,
+      cwd: anchor?.path ?? null,
+      cols: tab.term.cols,
+      rows: tab.term.rows,
+      conn: anchor?.connection ?? null,
+    });
+  } catch (e) {
+    tab.term.write(`\r\n[terminal error: ${e}]\r\n`);
+  }
+}
+
+/// Wire a tab's output/exit listeners. Separate from makeTab because listen()
+/// is async and the caller wants the tab object synchronously.
+async function wire(tab) {
+  const [offOut, offExit] = await Promise.all([
+    listen(`pty://output/${tab.id}`, (e) => tab.term.write(new Uint8Array(e.payload))),
+    listen(`pty://exit/${tab.id}`, (e) => {
+      // Ignore the exit from a shell we deliberately replaced.
+      if (e.payload?.gen === tab.gen) tab.term.write("\r\n[process exited]\r\n");
+    }),
+  ]);
+  tab.unlisten = () => {
+    offOut();
+    offExit();
+  };
+}
+
+/// Open a new tab in the current workspace and focus it.
+export async function newTab() {
+  if (tabs.length >= MAX_TABS) return null;
+  const tab = makeTab();
+  renderStrip();
+  await wire(tab);
+  activate(tab);
+  fitNow(); // the shell is spawned from term.cols/rows, so size the grid first
+  await spawn(tab);
+  tab.term.focus();
+  return tab;
+}
+
+/// Kill a tab's shell and tear down everything it owns. The caller is left to
+/// drop it from `tabs` and repaint.
+function destroy(tab) {
+  invoke("pty_kill", { termId: tab.id });
+  tab.unlisten?.();
+  tab.webgl?.dispose();
+  tab.term.dispose();
+  tab.host.remove();
+}
+
+/// Close a tab: kill its shell, drop its listeners and its xterm. Closing the
+/// last tab is refused — the pane would have nothing to show. (Close the whole
+/// panel instead.)
+export function closeTab(id) {
+  const i = tabs.findIndex((t) => t.id === id);
+  if (i < 0 || tabs.length < 2) return;
+  const tab = tabs[i];
+  destroy(tab);
+  tabs.splice(i, 1);
+  if (active === tab) {
+    active = null;
+    activate(tabs[Math.min(i, tabs.length - 1)]);
+  } else {
+    renderStrip();
+  }
+}
+
+export function closeActiveTab() {
+  if (active) closeTab(active.id);
+}
+
+export function selectTab(id) {
+  const tab = tabs.find((t) => t.id === id);
+  if (tab) activate(tab);
+}
+
+/// ⌃⇥ / ⌃⇧⇥ — next / previous tab, wrapping.
+export function cycleTab(dir) {
+  if (tabs.length < 2) return;
+  const i = tabs.indexOf(active);
+  activate(tabs[(i + dir + tabs.length) % tabs.length]);
+}
+
+/// ⌘⌥1..9 — jump to the nth tab (the last one for n past the end).
+export function selectTabIndex(n) {
+  if (!tabs.length) return;
+  activate(tabs[Math.min(n, tabs.length - 1)]);
+}
+
+// --- Workspace following ---
+
+/// Point the terminal at `anchor`'s workspace. A re-emit for the same anchor is
+/// a no-op; a real switch closes this workspace's shells and opens one fresh
+/// tab in the new cwd.
+export async function setAnchor(next) {
+  const key = `${next?.id ?? ""}|${next?.path ?? ""}`;
+  if (key === anchorKey) return;
+  const first = anchorKey === undefined;
+  anchorKey = key;
+  anchor = next;
+
+  if (first) {
+    await newTab();
+    return;
+  }
+  // Drop every tab but the first, then respawn that one in the new workspace —
+  // cheaper than tearing down an xterm we're about to recreate.
+  for (const t of tabs.slice(1)) destroy(t);
+  tabs.length = 1;
+  const tab = tabs[0];
+  if (active !== tab) {
+    active = null;
+    activate(tab);
+  } else {
+    renderStrip();
+  }
+  setTitle(tab, `Shell ${tab.n}`); // drop the old workspace's shell title
+  fitNow();
+  await spawn(tab);
+  // The single terminal always took focus on a workspace switch. Only when
+  // it's on screen, though — focusing a hidden xterm would swallow the
+  // keystrokes meant for the pane the user is actually looking at.
+  if (isVisible()) tab.term.focus();
+}
+
+/// Build the strip and the stack and wire the pane-level plumbing. The first
+/// tab is not opened here — setAnchor does it, once the active anchor is known.
+export function initTerminals() {
+  strip = new TabStrip("terminal-pane", { onSelect: selectTab, onClose: closeTab });
+  document.getElementById("term-new").addEventListener("click", () => newTab());
+  new ResizeObserver(scheduleFit).observe(stackEl());
+  renderStrip();
+}

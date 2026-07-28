@@ -736,9 +736,39 @@
       body[data-terminal="on"] #terminal-pane { display: flex; }
       /* The header eats the pane's old top padding, so the grid xterm measures
          is whatever is left below it. The side inset stays on the terminal
-         itself — the header lines up with the other panes' headers instead. */
-      #terminal { flex: 1; min-height: 0; margin: 0 10px; }
+         itself — the header lines up with the other panes' headers instead.
+         Every tab's xterm is stacked here; hidden ones are display:none, which
+         is why only the active tab is ever fitted (terminals.js). */
+      #terminal-stack { flex: 1; min-height: 0; margin: 0 10px; position: relative; }
+      .term-host { position: absolute; inset: 0; display: none; }
+      .term-host.active { display: block; }
       .xterm { height: 100%; }
+
+      /* Tab row (ui/src/tabstrip.js) — a second row under any pane's header,
+         and only there once the panel holds two or more tabs. Tabs share the
+         width evenly rather than sizing to their labels, so the row reads as
+         one control and no tab drifts under the centre grip. */
+      .pane-tabs { display: flex; align-items: stretch; gap: 3px; flex: none;
+        margin: 0 10px 6px; }
+      .pane-tabs[data-count="0"], .pane-tabs[data-count="1"] { display: none; }
+      .pane-tab { flex: 1 1 0; min-width: 0; display: flex; align-items: center;
+        gap: 4px; padding: 3px 4px 3px 9px; border-radius: 7px; font-size: 11px;
+        color: var(--subtext); background: var(--bg); cursor: pointer;
+        user-select: none; }
+      .pane-tab:hover { color: var(--text-alt); }
+      .pane-tab.active { background: var(--surface); color: var(--text); }
+      /* Unsaved editor buffer — a dot in place of the close x until hovered. */
+      .pane-tab.dirty .tab-name::after { content: " •"; color: var(--yellow); }
+      .tab-name { flex: 1; overflow: hidden; text-overflow: ellipsis;
+        white-space: nowrap; }
+      .tab-x { flex: none; display: flex; border: 0; background: transparent;
+        color: inherit; padding: 1px; border-radius: 4px; cursor: pointer;
+        opacity: 0; transition: opacity 0.12s ease; }
+      .tab-x svg { width: 10px; height: 10px; display: block; }
+      .tab-x[hidden] { display: flex; visibility: hidden; } /* keeps the width */
+      .pane-tab:hover .tab-x { opacity: 0.7; }
+      .tab-x:hover { opacity: 1 !important; color: var(--red); }
+      .pane-btn:disabled { opacity: 0.3; cursor: default; }
 
       /* xterm.css still ships `.xterm-viewport { background: #000; overflow-y:
          scroll }` from the days when the viewport was the scroll container. As
@@ -809,6 +839,10 @@
         border-radius: 8px; padding: 3px 4px 3px 8px;
         box-shadow: 0 6px 20px hsla(240, 23%, 4%, 0.45); }
       .find-bar.open { display: flex; }
+      /* A visible tab row (2+ tabs) sits between the header and the content,
+         so the bar clears it too. The strip is always an earlier sibling of
+         the bar — find.js appends the bar to the pane. */
+      .pane-tabs:not([data-count="0"]):not([data-count="1"]) ~ .find-bar { top: 66px; }
       .find-input { width: 160px; border: 0; background: transparent;
         color: var(--text); font: 12px var(--font-ui); padding: 2px 0; }
       .find-input:focus { outline: none; }
@@ -1487,6 +1521,14 @@
       <div id="terminal-pane">
         <div class="pane-header">
           <span class="pane-title">Terminal</span>
+          <button id="term-new" class="pane-btn" title="New terminal tab (⌘T)"
+            aria-label="New terminal tab">
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+              <path d="M12 5l0 14" />
+              <path d="M5 12l14 0" />
+            </svg>
+          </button>
           <button class="pane-btn pane-close" data-pane="terminal" title="Close terminal"
             aria-label="Close terminal">
             <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -1496,7 +1538,8 @@
             </svg>
           </button>
         </div>
-        <div id="terminal"></div>
+        <!-- Every tab's xterm lives here at once; only .active is displayed. -->
+        <div id="terminal-stack"></div>
       </div>
       <div id="editor-pane">
         <div id="editor-header" class="pane-header">
@@ -1533,6 +1576,14 @@
               <path d="M19 12h2" />
             </svg>
           </button>
+          <button id="editor-new" class="pane-btn" title="Open a file in a new tab (⌘T)"
+            aria-label="Open a file in a new tab">
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+              <path d="M12 5l0 14" />
+              <path d="M5 12l14 0" />
+            </svg>
+          </button>
           <button id="editor-chat" class="pane-btn" title="Mention file in chat">
             <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path stroke="none" d="M0 0h24v24H0z" fill="none" />
@@ -1556,6 +1607,14 @@
       <div id="claude-pane">
         <div class="pane-header">
           <span class="pane-title">Claude</span>
+          <button id="chat-new-tab" class="pane-btn" title="New conversation tab (⌘T)"
+            aria-label="New conversation tab">
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+              <path d="M12 5l0 14" />
+              <path d="M5 12l14 0" />
+            </svg>
+          </button>
           <button class="pane-btn pane-close" data-pane="claude" title="Close chat"
             aria-label="Close chat">
             <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">

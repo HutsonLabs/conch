@@ -9,6 +9,11 @@
 // document rather than one element, so the seek below re-seeds it into
 // #chat-log whenever it wanders out.
 import { searchDecorations } from "./theme.js";
+import {
+  activeSearch,
+  focusTerminal,
+  onTerminalSearchResults,
+} from "./terminals.js";
 
 const bars = new Map(); // target name -> Bar
 
@@ -99,24 +104,28 @@ class Bar {
 
 // --- Terminal backend ---
 
-function terminalBackend(term, addon, bar) {
+// The bar outlives any one terminal tab, so the addon is looked up per call —
+// searching always applies to whichever tab is in front.
+function terminalBackend(bar) {
   const opts = { decorations: searchDecorations() };
-  addon.onDidChangeResults(({ resultIndex, resultCount }) => {
+  onTerminalSearchResults(({ resultIndex, resultCount }) => {
     bar.setCount(resultCount ? `${resultIndex + 1}/${resultCount}` : "");
   });
   return {
     find(q, dir) {
+      const addon = activeSearch();
+      if (!addon) return false;
       // incremental keeps a still-growing query anchored on the match it
       // already found instead of walking forward on every keystroke.
       if (dir < 0) return addon.findPrevious(q, opts);
       return addon.findNext(q, { ...opts, incremental: dir === 0 });
     },
     clear() {
-      addon.clearDecorations();
+      activeSearch()?.clearDecorations();
       bar.setCount("");
     },
     restoreFocus() {
-      term.focus();
+      focusTerminal();
     },
   };
 }
@@ -165,12 +174,11 @@ function chatBackend(log) {
   };
 }
 
-/// Build both bars. Called once, from main.js, with the terminal and its
-/// (already loaded) search addon.
-export function initFind(term, addon) {
+/// Build both bars. Called once, from main.js.
+export function initFind() {
   bars.set("terminal", new Bar(
     document.getElementById("terminal-pane"),
-    (bar) => terminalBackend(term, addon, bar),
+    (bar) => terminalBackend(bar),
   ));
   bars.set("chat", new Bar(
     document.getElementById("claude-pane"),
