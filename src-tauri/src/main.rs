@@ -646,29 +646,65 @@ fn subseq_score(hay: &str, needle: &str) -> Option<i64> {
 // Note this is only needed for sessions term.hut didn't start. Agents it did
 // start replay from their own out.ndjson (see agents.rs), which is richer.
 
-/// Title + cwd for one session, from the head of its transcript.
-fn parse_session_head(id: &str, mtime: u64, head: &str) -> Option<serde_json::Value> {
-    let (mut title, mut cwd) = (None::<String>, None::<String>);
+/// Title + cwd for one session, from the head of its transcript plus the title
+/// records picked out of the whole of it.
+///
+/// The head carries the cwd and the opening prompt. The names the CLI actually
+/// knows the session by are out-of-band records appended at the moment they're
+/// set — `/rename` writes `{"type":"custom-title","customTitle":…}` and the
+/// CLI's own auto-namer writes `ai-title` — so they sit wherever in the file
+/// the rename happened, never in the head. Renaming appends again rather than
+/// rewriting, so the last record of each type wins, the order the CLI folds
+/// them in, and a name the user chose beats one the CLI generated.
+fn parse_session_head(
+    id: &str,
+    mtime: u64,
+    head: &str,
+    titles: &str,
+) -> Option<serde_json::Value> {
+    let (mut prompt, mut cwd) = (None::<String>, None::<String>);
     for line in head.lines().take(40) {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
         if cwd.is_none() {
             cwd = v.get("cwd").and_then(|c| c.as_str()).map(String::from);
         }
-        if title.is_none() && v.get("type").and_then(|t| t.as_str()) == Some("user") {
+        if prompt.is_none() && v.get("type").and_then(|t| t.as_str()) == Some("user") {
             if let Some(text) = v.pointer("/message/content").and_then(|c| c.as_str()) {
-                title = Some(text.chars().take(90).collect());
+                prompt = Some(text.chars().take(90).collect());
             }
         }
-        if title.is_some() && cwd.is_some() {
+        if prompt.is_some() && cwd.is_some() {
             break;
         }
     }
+    let (mut custom, mut ai) = (None::<String>, None::<String>);
+    for line in titles.lines() {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        let field = match v.get("type").and_then(|t| t.as_str()) {
+            Some("custom-title") => "customTitle",
+            Some("ai-title") => "aiTitle",
+            _ => continue,
+        };
+        // An empty name is the CLI clearing one; leave the earlier value alone
+        // rather than letting it null out the record before it.
+        let Some(name) = v.get(field).and_then(|t| t.as_str()).filter(|t| !t.is_empty()) else {
+            continue;
+        };
+        let slot = if field == "customTitle" { &mut custom } else { &mut ai };
+        *slot = Some(name.chars().take(90).collect::<String>());
+    }
     Some(serde_json::json!({
         "id": id,
-        "title": title?,
+        "title": custom.or(ai).or(prompt)?,
         "cwd": cwd,
         "mtime": mtime,
     }))
+}
+
+/// True for the out-of-band title lines, by the same cheap text match the CLI
+/// itself uses before it bothers parsing.
+fn is_title_record(line: &str) -> bool {
+    line.contains(r#""type":"custom-title""#) || line.contains(r#""type":"ai-title""#)
 }
 
 /// A session id only ever reaches a remote shell inside a path; keep it to the
@@ -689,9 +725,10 @@ fn sessions_list(
 ) -> Result<Vec<serde_json::Value>, String> {
     use std::io::BufRead;
     if let Some(c) = conn {
-        // The 40 most recent transcripts, each capped to the head we parse, in
-        // one round trip. Records are framed so one file's head can't be
-        // mistaken for the next's.
+        // The 40 most recent transcripts, each cut down to the head we parse
+        // plus its title records, in one round trip. Records are framed so one
+        // file's head can't be mistaken for the next's. The title grep runs
+        // remotely, so scanning whole transcripts costs nothing on the wire.
         let script = r#"root="$HOME/.claude/projects"
 [ -d "$root" ] || exit 0
 ls -t "$root"/*/*.jsonl 2>/dev/null | head -n 40 | while IFS= read -r f; do
@@ -700,27 +737,35 @@ ls -t "$root"/*/*.jsonl 2>/dev/null | head -n 40 | while IFS= read -r f; do
   mt=$(stat -f %m "$f" 2>/dev/null || stat -c %Y "$f" 2>/dev/null || echo 0)
   printf 'HUT_SESS %s %s\n' "$id" "$mt"
   head -c 262144 "$f" | head -n 40
+  printf '\nHUT_TAIL\n'
+  grep -a -E '"type":"(custom-title|ai-title)"' "$f" 2>/dev/null | tail -n 8
   printf '\nHUT_END\n'
 done
 "#;
         let (out, _, _) = ssh_mgr.exec(&c, script)?;
         let mut sessions = vec![];
-        let mut cur: Option<(String, u64, String)> = None;
+        let mut cur: Option<(String, u64, String, String)> = None;
+        let mut in_tail = false;
         for line in out.lines() {
             if let Some(rest) = line.strip_prefix("HUT_SESS ") {
                 let mut it = rest.splitn(2, ' ');
                 let id = it.next().unwrap_or("").to_string();
                 let mt = it.next().unwrap_or("0").trim().parse().unwrap_or(0);
-                cur = Some((id, mt, String::new()));
+                cur = Some((id, mt, String::new(), String::new()));
+                in_tail = false;
+            } else if line == "HUT_TAIL" {
+                in_tail = true;
             } else if line == "HUT_END" {
-                if let Some((id, mt, body)) = cur.take() {
-                    if let Some(v) = parse_session_head(&id, mt, &body) {
+                in_tail = false;
+                if let Some((id, mt, head, tail)) = cur.take() {
+                    if let Some(v) = parse_session_head(&id, mt, &head, &tail) {
                         sessions.push(v);
                     }
                 }
-            } else if let Some((_, _, body)) = cur.as_mut() {
-                body.push_str(line);
-                body.push('\n');
+            } else if let Some((_, _, head, tail)) = cur.as_mut() {
+                let buf = if in_tail { tail } else { head };
+                buf.push_str(line);
+                buf.push('\n');
             }
         }
         sessions.sort_by_key(|s| std::cmp::Reverse(s["mtime"].as_u64().unwrap_or(0)));
@@ -746,14 +791,23 @@ done
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
             let Ok(file) = std::fs::File::open(&p) else { continue };
-            let head: String = std::io::BufReader::new(file)
-                .lines()
-                .take(40)
-                .map_while(Result::ok)
-                .collect::<Vec<_>>()
-                .join("\n");
+            // One pass: the first 40 lines are the head, and the title records
+            // are plucked out of the whole file, since a rename lands wherever
+            // it happened. Matching lines are a handful at most.
+            let (mut head, mut titles) = (String::new(), String::new());
+            for (i, line) in std::io::BufReader::new(file).lines().map_while(Result::ok).enumerate()
+            {
+                if i < 40 {
+                    head.push_str(&line);
+                    head.push('\n');
+                }
+                if is_title_record(&line) {
+                    titles.push_str(&line);
+                    titles.push('\n');
+                }
+            }
             let id = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-            if let Some(v) = parse_session_head(&id, mtime, &head) {
+            if let Some(v) = parse_session_head(&id, mtime, &head, &titles) {
                 sessions.push(v);
             }
         }
@@ -1136,4 +1190,63 @@ fn main() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The head every transcript opens with, and the record `/rename` appends —
+    // both copied from a real CLI transcript rather than guessed at.
+    const HEAD: &str = r#"{"type":"user","cwd":"/tmp/x","message":{"role":"user","content":"what does this repo do"}}
+{"type":"assistant","message":{"role":"assistant","content":"..."}}"#;
+
+    #[test]
+    fn falls_back_to_the_opening_prompt() {
+        let v = parse_session_head("s1", 7, HEAD, "").unwrap();
+        assert_eq!(v["title"], "what does this repo do");
+        assert_eq!(v["cwd"], "/tmp/x");
+        assert_eq!(v["mtime"], 7);
+    }
+
+    #[test]
+    fn a_renamed_session_wears_its_name() {
+        let titles = r#"{"type":"ai-title","aiTitle":"repo overview","sessionId":"s1"}
+{"type":"custom-title","customTitle":"my-test-name","sessionId":"s1"}"#;
+        let v = parse_session_head("s1", 7, HEAD, titles).unwrap();
+        assert_eq!(v["title"], "my-test-name");
+        // The cwd still comes from the head — a title record carries none.
+        assert_eq!(v["cwd"], "/tmp/x");
+    }
+
+    #[test]
+    fn generated_name_beats_the_prompt_but_loses_to_a_chosen_one() {
+        let ai = r#"{"type":"ai-title","aiTitle":"repo overview","sessionId":"s1"}"#;
+        assert_eq!(parse_session_head("s1", 7, HEAD, ai).unwrap()["title"], "repo overview");
+    }
+
+    #[test]
+    fn the_last_rename_wins() {
+        let titles = r#"{"type":"custom-title","customTitle":"first","sessionId":"s1"}
+{"type":"custom-title","customTitle":"second","sessionId":"s1"}
+{"type":"custom-title","customTitle":"","sessionId":"s1"}"#;
+        // Renames append rather than rewrite, and an empty name doesn't erase
+        // the one before it.
+        assert_eq!(parse_session_head("s1", 7, HEAD, titles).unwrap()["title"], "second");
+    }
+
+    #[test]
+    fn a_session_renamed_before_it_spoke_still_has_a_title() {
+        let titles = r#"{"type":"custom-title","customTitle":"named-early","sessionId":"s1"}"#;
+        assert_eq!(parse_session_head("s1", 7, "", titles).unwrap()["title"], "named-early");
+        // With neither a name nor a prompt there's nothing to list.
+        assert!(parse_session_head("s1", 7, "", "").is_none());
+    }
+
+    #[test]
+    fn title_records_are_recognised_by_text() {
+        assert!(is_title_record(r#"{"type":"custom-title","customTitle":"x"}"#));
+        assert!(is_title_record(r#"{"type":"ai-title","aiTitle":"x"}"#));
+        assert!(!is_title_record(r#"{"type":"user","message":{"content":"custom-title"}}"#));
+    }
 }

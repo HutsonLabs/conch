@@ -16,10 +16,14 @@ const CLOSE_SVG =
 
 export class TabStrip {
   /// `paneId` is the pane element the row is inserted into, right after its
-  /// header. `onSelect` / `onClose` receive a tab id.
-  constructor(paneId, { onSelect, onClose }) {
+  /// header. `onSelect` / `onClose` / `onRename` receive a tab id; `onMenu` also
+  /// gets the event, so the owner can place its own menu. Owners that can't
+  /// rename simply leave both off, and the tab grows no right-click.
+  constructor(paneId, { onSelect, onClose, onMenu, onRename }) {
     this.onSelect = onSelect;
     this.onClose = onClose;
+    this.onMenu = onMenu;
+    this.onRename = onRename;
     this.els = new Map(); // tab id -> { row, name, close }
     this.el = el("div", "pane-tabs");
     const pane = document.getElementById(paneId);
@@ -72,6 +76,52 @@ export class TabStrip {
     row.addEventListener("auxclick", (ev) => {
       if (ev.button === 1) this.onClose?.(id);
     });
+    if (this.onMenu) {
+      row.addEventListener("contextmenu", (ev) => {
+        ev.preventDefault();
+        // Right-click acts on the tab under the pointer, so bring it forward
+        // first — a menu about a tab you can't see reads as a misfire.
+        this.onSelect?.(id);
+        this.onMenu(id, ev);
+      });
+    }
+    // Double-click is where people already reach for a tab rename; the menu
+    // entry is the discoverable path to the same thing.
+    if (this.onRename) row.addEventListener("dblclick", () => this.onRename(id));
     return { row, name, close };
+  }
+
+  /// Swap a tab's label for a text field. `commit` gets the trimmed name;
+  /// Escape, an empty name, or an unchanged one just puts the label back.
+  /// A tab that closed mid-edit drops the field with its row.
+  beginRename(id, commit) {
+    const e = this.els.get(id);
+    if (!e || !e.name.isConnected) return;
+    const before = e.name.textContent;
+    const field = el("input", "tab-edit");
+    field.value = before;
+    field.spellcheck = false;
+    e.name.replaceWith(field);
+    field.focus();
+    field.select();
+
+    let closed = false;
+    const close = (name) => {
+      if (closed) return;
+      closed = true;
+      // render() keeps writing to the detached label, so it's already current.
+      field.replaceWith(e.name);
+      if (name && name !== before) commit(name);
+    };
+    // The row's own handlers would re-select the tab and steal the caret.
+    field.addEventListener("mousedown", (ev) => ev.stopPropagation());
+    field.addEventListener("dblclick", (ev) => ev.stopPropagation());
+    field.addEventListener("blur", () => close(field.value.trim()));
+    field.addEventListener("keydown", (ev) => {
+      // Typing a name shouldn't reach the composer's shortcuts.
+      ev.stopPropagation();
+      if (ev.key === "Enter") close(field.value.trim());
+      else if (ev.key === "Escape") close(null);
+    });
   }
 }

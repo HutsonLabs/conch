@@ -29,6 +29,12 @@ claude -p --input-format stream-json --output-format stream-json \
   belongs to, appending its stream to `out.ndjson`. Closing term.hut *detaches*;
   reopening (or another device over ssh) *re-attaches*, replaying the stream and
   then following it. See [docs/detached-agents.md](docs/detached-agents.md).
+- **Conversation tabs can be renamed** (right-click or double-click a chat tab).
+  The name goes through the CLI's own `/rename`, which appends a `custom-title`
+  record to the session transcript — so it survives a restart, and `claude
+  --resume` in a plain terminal shows the same name. Terminal and editor tabs
+  deliberately can't be renamed: the shell owns one title (OSC 0/2) and the
+  filesystem the other.
 - Permission mode is selectable per session (accept edits / default / plan /
   bypass). Interactive per-tool approval uses the CLI's control protocol,
   which is officially undocumented — deliberately not hand-rolled here;

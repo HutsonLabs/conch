@@ -26,7 +26,7 @@ import {
   activeRepoAnchor,
   addChildAnchor,
 } from "./anchors.js";
-import { showMenuBelow } from "./menu.js";
+import { showMenu, showMenuBelow } from "./menu.js";
 import { getUiState, saveUiState } from "./uistate.js";
 import { getSetting, setSettings } from "./settings.js";
 import { div, el, mkBtn, sectionHeader, timeAgo, tildify } from "./dom.js";
@@ -299,6 +299,9 @@ function handleMessage(key, raw) {
       finalizeLive(conv);
       setBusy(conv, false);
       conv.replayBusy = false;
+      // A rename typed mid-turn (or before the session existed) goes out now
+      // that the CLI is free to take it.
+      flushRename(conv);
       const cost = m.total_cost_usd != null ? ` · $${m.total_cost_usd.toFixed(4)}` : "";
       const secs = (m.duration_ms / 1000).toFixed(1);
       if (m.is_error) {
@@ -1128,9 +1131,18 @@ async function send() {
   const images = getPendingImages();
   const conv = getCurrent();
   if ((!text && !images.length) || !conv) return;
+  // `/rename` typed straight into the composer is the same rename the tab's
+  // menu performs — and it's the only way to reach one when a lone chat keeps
+  // the strip hidden. Take the name here so the tab agrees with the CLI.
+  const renamed = /^\/(?:rename|name)\s+(.+)$/.exec(text);
+  if (renamed) {
+    conv.title = renamed[1].trim();
+    conv.titleUserSet = true;
+    renderChatTabs();
+  }
   // The first prompt names the tab — "Chat 2" says nothing once there are
-  // three of them.
-  if (!conv.history.length && text) {
+  // three of them. A name the user typed outranks it.
+  if (!conv.history.length && text && !conv.titleUserSet) {
     conv.title = text.length > 24 ? `${text.slice(0, 24).trimEnd()}…` : text;
     renderChatTabs();
   }
@@ -1348,6 +1360,58 @@ export function closeActiveChatTab() {
   if (conv) closeChatTab(conv.key);
 }
 
+// --- Renaming a conversation ---------------------------------------------
+// Only chat tabs can be renamed, and it's the one tab type where that makes
+// sense: a terminal's title belongs to the shell (OSC 0/2 rewrites it every
+// command) and an editor's is the filename, but a chat's is a guess — the
+// first 24 characters of the opening prompt.
+//
+// The name goes to the CLI's own `/rename`, which appends a `custom-title`
+// record to the session transcript. So it outlives the app, and `claude
+// --resume` and the session drawer show it too — a title we only held in
+// memory would vanish on restart. `/rename` with no argument has the CLI name
+// the conversation from its own context.
+
+/// Hand a rename to the CLI, if there's a session able to take it right now.
+/// If not, it waits on the conv and goes out when the turn ends (see the
+/// `result` case in the stream handler).
+function flushRename(conv) {
+  const name = conv.pendingRename;
+  if (name == null || !conv.started || conv.busy) return;
+  conv.pendingRename = null;
+  // Fire-and-forget: the CLI echoes its own confirmation into the log, and the
+  // tab already shows the new name.
+  invoke("agent_send", { anchorId: conv.key, text: `/rename ${name}`.trim() }).catch((err) =>
+    append(conv, div("err-line", `rename failed: ${err}`))
+  );
+}
+
+/// Rename `conv` to `name`, or ask the CLI to pick one when `name` is null.
+function renameChat(conv, name) {
+  if (!conv) return;
+  if (name) {
+    conv.title = name;
+    conv.titleUserSet = true;
+    renderChatTabs();
+  }
+  conv.pendingRename = name ?? "";
+  flushRename(conv);
+}
+
+function chatTabMenu(key, ev) {
+  const conv = convs.get(key);
+  if (!conv) return;
+  showMenu(ev.clientX, ev.clientY, [
+    { label: "Rename…", run: () => chatStrip?.beginRename(key, (name) => renameChat(conv, name)) },
+    // The CLI needs something to name *from*, so this only earns its slot once
+    // the conversation has actually said something.
+    ...(conv.started && conv.history.length
+      ? [{ label: "Name from conversation", run: () => renameChat(conv, null) }]
+      : []),
+    ...(conv.primary ? [] : ["-", { label: "Close tab", danger: true, run: () => closeChatTab(key) }]),
+  ]);
+}
+
 export function cycleChatTab(dir) {
   const list = chatTabs();
   if (list.length < 2) return;
@@ -1458,6 +1522,11 @@ export function initClaudePanel() {
       if (conv) showConv(conv);
     },
     onClose: closeChatTab,
+    onMenu: chatTabMenu,
+    onRename: (key) => {
+      const conv = convs.get(key);
+      if (conv) chatStrip.beginRename(key, (name) => renameChat(conv, name));
+    },
   });
   document.getElementById("chat-new-tab").addEventListener("click", newChatTab);
   window.addEventListener("chat-tabs-changed", renderChatTabs);

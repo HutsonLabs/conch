@@ -29,6 +29,11 @@ export function makeConv(key, anchorId, cwd) {
     anchorId, // null for the global (anchorless) conversation
     primary: !!anchorId && !key.includes("#"),
     title: key.includes("#") ? `Chat ${key.split("#")[1]}` : "Chat",
+    // A name the user typed, which the first-prompt namer must not overwrite.
+    // It goes to the CLI's own /rename so it outlives us; `pendingRename` holds
+    // one that couldn't be sent yet (no session, or a turn in flight).
+    titleUserSet: false,
+    pendingRename: null,
     logEl: div("chat-conv"),
     started: false,
     busy: false,

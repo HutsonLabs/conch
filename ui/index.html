@@ -761,6 +761,11 @@
       .pane-tab.dirty .tab-name::after { content: " •"; color: var(--yellow); }
       .tab-name { flex: 1; overflow: hidden; text-overflow: ellipsis;
         white-space: nowrap; }
+      /* Rename field: sits exactly where the label was, so the tab doesn't
+         resize under the caret. */
+      .tab-edit { flex: 1; min-width: 0; border: 0; padding: 0; margin: 0;
+        background: transparent; color: var(--text); font: inherit;
+        outline: none; }
       .tab-x { flex: none; display: flex; border: 0; background: transparent;
         color: inherit; padding: 1px; border-radius: 4px; cursor: pointer;
         opacity: 0; transition: opacity 0.12s ease; }
