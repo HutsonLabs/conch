@@ -13,7 +13,7 @@ fn anchors_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
 }
 
 /// Load the persisted anchor state, or a default empty state if none exists.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn anchors_load(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
     let path = anchors_path(&app)?;
     match std::fs::read_to_string(&path) {
@@ -26,7 +26,7 @@ pub fn anchors_load(app: tauri::AppHandle) -> Result<serde_json::Value, String> 
 }
 
 /// Persist the anchor state (whole blob) to disk.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn anchors_save(app: tauri::AppHandle, state: serde_json::Value) -> Result<(), String> {
     let path = anchors_path(&app)?;
     let s = serde_json::to_string_pretty(&state).map_err(|e| e.to_string())?;

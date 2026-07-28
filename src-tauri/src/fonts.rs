@@ -92,14 +92,14 @@ fn is_font_file(path: &Path) -> bool {
 
 /// The faces of a family the webview can't otherwise see, or an empty list when
 /// the family isn't installed (or is a system font that needs no help).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn font_faces(family: String) -> Vec<FontFace> {
     index().get(&family.trim().to_lowercase()).cloned().unwrap_or_default()
 }
 
 /// Every user-installed family, sorted — the pool the settings modal's font
 /// fields can legitimately offer.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn font_families() -> Vec<String> {
     let mut names: Vec<String> =
         index().values().filter_map(|faces| faces.first().map(|f| f.family.clone())).collect();

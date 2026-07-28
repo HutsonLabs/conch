@@ -35,7 +35,7 @@ pub(crate) fn find_claude() -> Option<std::path::PathBuf> {
 
 /// Version of the installed Claude Code CLI, e.g. "2.1.215". Shown in the
 /// chat context row; cached by the frontend so this runs once per launch.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn claude_version() -> Result<String, String> {
     let bin = find_claude().ok_or("claude CLI not found")?;
     let out = Command::new(bin)

@@ -72,7 +72,12 @@ struct Attached {
     // Which agent this attachment is streaming, so a bulk stop/clear can let go
     // of exactly the agents it kills and leave the others streaming.
     agent: String,
-    writer: Writer,
+    // Behind its own lock, and handed out as a clone, so a write never holds
+    // the map. A FIFO write blocks once the pipe fills and the agent has
+    // stopped draining it (we hold the read end open ourselves, so it can
+    // never fail fast with EPIPE) — with the map locked, that one wedged
+    // agent would block every other conversation's prompts too.
+    writer: Arc<Mutex<Writer>>,
     reader: Reader,
     // Set before we tear the reader down on purpose, so a deliberate detach
     // doesn't surface to the UI as the agent having exited.
@@ -494,13 +499,14 @@ pub fn agent_attach(
         }
     };
 
+    let writer = Arc::new(Mutex::new(writer));
     guard.insert(anchor_id, Attached { agent: agent_id, writer, reader, quiet });
     Ok(my_gen)
 }
 
 /// Stop streaming an agent but leave it running. This is what quitting the app
 /// (and switching a conversation off a live agent) does.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn agent_detach(state: State<'_, AgentState>, anchor_id: String) -> Result<(), String> {
     let mut guard = state.attached.lock().unwrap();
     if let Some(mut a) = guard.remove(&anchor_id) {
@@ -664,37 +670,45 @@ pub fn agents_list(
     Ok(agents)
 }
 
+/// The one attached agent's writer, taken as a clone so the caller writes with
+/// the map unlocked. See the note on `Attached::writer`.
+fn writer_for(state: &AgentState, anchor_id: &str) -> Result<Arc<Mutex<Writer>>, String> {
+    let guard = state.attached.lock().unwrap();
+    let a = guard.get(anchor_id).ok_or("no agent attached")?;
+    Ok(a.writer.clone())
+}
+
 /// Send one user turn to an attached agent. `content`, when present, is a
 /// pre-built content-block array (e.g. pasted images + text) and takes
 /// precedence over the plain `text` form.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn agent_send(
     state: State<'_, AgentState>,
     anchor_id: String,
     text: String,
     content: Option<serde_json::Value>,
 ) -> Result<(), String> {
-    let mut guard = state.attached.lock().unwrap();
-    let a = guard.get_mut(&anchor_id).ok_or("no agent attached")?;
+    let writer = writer_for(&state, &anchor_id)?;
     let content = content.unwrap_or(serde_json::Value::String(text));
     let msg = serde_json::json!({
         "type": "user",
         "message": { "role": "user", "content": content },
         "parent_tool_use_id": null
     });
-    a.writer.write_line(&format!("{msg}\n"))
+    let mut w = writer.lock().unwrap();
+    w.write_line(&format!("{msg}\n"))
 }
 
 /// Write a raw control message (interrupt, permission response,
 /// set_permission_mode, initialize, …) to an attached agent as one NDJSON
 /// line. The frontend owns the wire shape; this just delivers it.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn agent_control(
     state: State<'_, AgentState>,
     anchor_id: String,
     msg: serde_json::Value,
 ) -> Result<(), String> {
-    let mut guard = state.attached.lock().unwrap();
-    let a = guard.get_mut(&anchor_id).ok_or("no agent attached")?;
-    a.writer.write_line(&format!("{msg}\n"))
+    let writer = writer_for(&state, &anchor_id)?;
+    let mut w = writer.lock().unwrap();
+    w.write_line(&format!("{msg}\n"))
 }

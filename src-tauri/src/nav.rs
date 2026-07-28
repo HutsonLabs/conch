@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 /// searched on PATH plus the dirs a GUI app's launchd PATH misses (brew and
 /// bun live outside /usr/bin); "xcrun:<tool>" asks the Xcode toolchain, which
 /// is where clangd/sourcekit-lsp come from on macOS. One bool per probe.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn nav_probe(names: Vec<String>) -> Vec<bool> {
     names.iter().map(|n| probe_one(n)).collect()
 }
@@ -153,7 +153,7 @@ fn scan_file(path: &Path, symbol: &str, src_ext: &str, hits: &mut Vec<(i64, usiz
 /// Best-effort "where is `symbol` defined" under `root`. `ext` is the source
 /// file's extension — same-language files rank higher. Returns up to 20 hits,
 /// best first, each { path, line, offset, preview } (offset in UTF-16 units).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn find_definition(root: String, symbol: String, ext: String) -> Result<Vec<Value>, String> {
     if symbol.is_empty() || symbol.len() > 128 || !symbol.bytes().all(is_ident) {
         return Err("not a searchable symbol".into());

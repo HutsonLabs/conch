@@ -47,7 +47,7 @@ fn scan_worktrees(repo: &str) -> Vec<serde_json::Value> {
 /// The worktrees currently present under a repo (for the initial scan).
 /// Remote anchors have no local `.claude/worktrees` tree to follow, so this
 /// degrades to an empty list (worktree creation is unsupported remotely too).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_worktrees(repo_path: String, conn: Option<SshConn>) -> Vec<serde_json::Value> {
     if conn.is_some() {
         return vec![];
@@ -687,7 +687,7 @@ pub fn git_checkout(
 ///
 /// Remote anchors have no local worktrees tree and notify can't watch a remote
 /// filesystem, so this is a no-op for them (worktrees don't apply remotely).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn watch_worktrees(
     app: tauri::AppHandle,
     state: State<'_, WatchState>,
@@ -737,7 +737,7 @@ pub fn watch_worktrees(
 
 /// Stop watching an anchor's worktrees (on removal). A remote anchor never
 /// registered a watcher, so removing a missing key is a harmless no-op.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn unwatch_worktrees(state: State<'_, WatchState>, anchor_id: String) -> Result<(), String> {
     state.watchers.lock().unwrap().remove(&anchor_id);
     Ok(())

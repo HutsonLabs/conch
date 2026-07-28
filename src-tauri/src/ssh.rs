@@ -1213,7 +1213,7 @@ pub fn ssh_realpath(
 // Keychain so this is a once-ever step rather than once-per-boot. The
 // passphrase reaches `ssh-add` through a short-lived askpass helper in a 0700
 // temp dir and is never written to disk in any form.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ssh_agent_add(path: String, passphrase: String) -> Result<(), String> {
     let path = expand_tilde(&path, &std::env::var("HOME").unwrap_or_default());
 
@@ -1260,7 +1260,7 @@ pub fn ssh_agent_add(path: String, passphrase: String) -> Result<(), String> {
 // ~/.ssh, and a passphrase we'd have to pass on ssh-keygen's argv would be
 // visible to `ps`. A user who wants one can generate it themselves and use the
 // unlock path above instead.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ssh_keygen() -> Result<String, String> {
     let home = std::env::var("HOME").map_err(|_| "no HOME".to_string())?;
     let dir = PathBuf::from(&home).join(".ssh");
@@ -1290,7 +1290,7 @@ pub fn ssh_keygen() -> Result<String, String> {
 // Read the public half of an identity, for installing on the remote or for the
 // user to copy and paste by hand. Falls back to deriving it from the private
 // key when no .pub sits alongside.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ssh_pubkey(path: String) -> Result<String, String> {
     let path = expand_tilde(&path, &std::env::var("HOME").unwrap_or_default());
     if let Ok(text) = std::fs::read_to_string(format!("{path}.pub")) {
@@ -1324,7 +1324,7 @@ pub fn ssh_install_key(
 // Drop a host's known_hosts entry. Only reachable from the changed-host-key
 // state, behind an explicit confirmation — this is the step that discards the
 // evidence of a possible man-in-the-middle, so it is never automatic.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ssh_forget_host_key(hostname: String, port: u16) -> Result<(), String> {
     let target = if port == 22 {
         hostname
@@ -1344,7 +1344,7 @@ pub fn ssh_forget_host_key(hostname: String, port: u16) -> Result<(), String> {
 
 // Host aliases from ~/.ssh/config, for the host field's autocomplete. Literal
 // names only — a pattern like `*.internal` isn't a host you can connect to.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ssh_config_hosts() -> Vec<String> {
     let home = std::env::var("HOME").unwrap_or_default();
     let path = PathBuf::from(&home).join(".ssh").join("config");

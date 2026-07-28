@@ -44,7 +44,7 @@ fn window(v: &serde_json::Value, key: &str) -> serde_json::Value {
 
 /// Fetch current plan utilization. Returns `{ fiveHour, week }`, each
 /// `{ percent, resetsAt }`; percent is 0-100 and may be null.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn usage_fetch() -> Result<serde_json::Value, String> {
     let token = oauth_token()?;
 

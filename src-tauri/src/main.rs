@@ -164,7 +164,7 @@ fn set_dock_badge(window: tauri::Window, count: i64) {
 /// Current shell cwd (via lsof on the shell pid) and git branch of the active
 /// terminal tab, for the titlebar status. Returns (cwd, branch); branch is None
 /// outside a repo.
-#[tauri::command]
+#[tauri::command(async)]
 fn session_info(
     state: State<'_, AppState>,
     term_id: Option<String>,
@@ -517,7 +517,7 @@ fn fs_trash(
 /// Hand a file to the OS to open in whatever app owns its type. Unlike
 /// `fs_reveal` this reports failure: it's an explicit user action with no
 /// visible result of its own, so a silent no-op would read as a broken menu.
-#[tauri::command]
+#[tauri::command(async)]
 fn fs_open_default(path: String, conn: Option<SshConn>) -> Result<(), String> {
     // A remote path means nothing to the host's LaunchServices — there's no
     // local file to hand over. The menu hides this entry on a remote anchor;
@@ -541,7 +541,7 @@ fn fs_open_default(path: String, conn: Option<SshConn>) -> Result<(), String> {
 }
 
 /// Reveal an entry in Finder, selected in its enclosing folder.
-#[tauri::command]
+#[tauri::command(async)]
 fn fs_reveal(path: String, conn: Option<SshConn>) -> Result<(), String> {
     // Reveal-in-Finder is only meaningful locally; on a remote anchor there's no
     // host Finder to drive, so this is a silent no-op (the frontend already
@@ -941,7 +941,7 @@ exit 1
 }
 
 /// Other running `claude` processes (background/external sessions).
-#[tauri::command]
+#[tauri::command(async)]
 fn claude_processes() -> Result<Vec<serde_json::Value>, String> {
     let out = std::process::Command::new("ps")
         .args(["-axo", "pid=,command="])
