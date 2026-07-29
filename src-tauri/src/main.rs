@@ -540,6 +540,66 @@ fn fs_open_default(path: String, conn: Option<SshConn>) -> Result<(), String> {
     }
 }
 
+/// Copy a dropped file or directory into `dest_dir` (drag-in from Finder).
+/// Local anchors copy on disk; remote anchors upload over SFTP. Never
+/// clobbers: an existing name in the destination is an error, same as every
+/// other fs_* mutation.
+#[tauri::command(async)]
+fn fs_copy_in(
+    ssh_mgr: State<'_, ssh::SshManager>,
+    src: String,
+    dest_dir: String,
+    conn: Option<SshConn>,
+) -> Result<(), String> {
+    let name = std::path::Path::new(&src)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("invalid source name")?;
+    if let Some(c) = &conn {
+        let target = format!("{}/{name}", dest_dir.trim_end_matches('/'));
+        check_remote_name(&target)?;
+        return ssh_mgr.sftp_upload(c, &src, &target);
+    }
+    if !std::path::Path::new(&src).exists() {
+        return Err("source no longer exists".into());
+    }
+    let target = check_new_path(&format!("{dest_dir}/{name}"))?;
+    copy_recursive(std::path::Path::new(&src), &target).map_err(|e| e.to_string())
+}
+
+/// Recursive copy for fs_copy_in. Follows symlinks — a linked directory
+/// arrives as a real one — matching what a Finder drag-copy does by default.
+fn copy_recursive(src: &std::path::Path, dest: &std::path::Path) -> std::io::Result<()> {
+    if src.is_dir() {
+        std::fs::create_dir(dest)?;
+        for entry in std::fs::read_dir(src)? {
+            let entry = entry?;
+            copy_recursive(&entry.path(), &dest.join(entry.file_name()))?;
+        }
+        Ok(())
+    } else {
+        std::fs::copy(src, dest).map(|_| ())
+    }
+}
+
+/// Raw bytes of a local file, for a Finder image dropped on the chat composer.
+/// Tauri's drag-drop hands the webview a path, not a File object, so the read
+/// has to come back through here. Returned as a raw-bytes IPC response (like
+/// pty output), not a JSON number array.
+#[tauri::command(async)]
+fn fs_read_bytes(path: String) -> Result<tauri::ipc::Response, String> {
+    const MAX: u64 = 20 * 1024 * 1024; // 20 MB — past this the message payload is absurd anyway
+    let meta = std::fs::metadata(&path).map_err(|e| e.to_string())?;
+    if meta.is_dir() {
+        return Err("path is a directory".into());
+    }
+    if meta.len() > MAX {
+        return Err(format!("file too large ({} bytes)", meta.len()));
+    }
+    let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
 /// Reveal an entry in Finder, selected in its enclosing folder.
 #[tauri::command(async)]
 fn fs_reveal(path: String, conn: Option<SshConn>) -> Result<(), String> {
@@ -1137,6 +1197,8 @@ fn main() {
             fs_create,
             fs_rename,
             fs_trash,
+            fs_copy_in,
+            fs_read_bytes,
             fs_reveal,
             fs_open_default,
             fs_search,

@@ -72,6 +72,13 @@ export function addImageFile(file) {
   reader.readAsDataURL(file);
 }
 
+/// Attach an image that arrived as raw bytes (a Finder drop, which Tauri hands
+/// over as a path the Rust side reads back). Wrapping the bytes in a File
+/// funnels it through the same media-type/re-encode pipeline as a paste.
+export function addImageBytes(name, mediaType, bytes) {
+  addImageFile(new File([bytes], name, { type: mediaType }));
+}
+
 export function handlePaste(e) {
   const items = e.clipboardData?.items;
   if (!items) return;

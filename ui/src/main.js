@@ -7,6 +7,7 @@ import {
   selectChatTabIndex,
 } from "./claude.js";
 import { initTree } from "./tree.js";
+import { initDnd } from "./dnd.js";
 import { initUsage } from "./usage.js";
 import { initAnchors, onAnchorChange } from "./anchors.js";
 import {
@@ -313,6 +314,7 @@ async function bootstrap() {
   nudgeMonoFont(); // after initTitlebar, so the bell is there to paint into
   initUsage(); // usage rings; polls the plan limits on its own timer
   initTree(); // registers its onAnchorChange listener synchronously
+  initDnd(); // tree-row drags + Finder drops; needs the tree's DOM in place
   initEditor(); // registers its onAnchorChange listener; the first emit re-opens the workspace's last file
   initIde(activeTerm);
   // The terminal's onAnchorChange listener must be registered before

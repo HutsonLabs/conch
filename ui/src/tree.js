@@ -529,8 +529,9 @@ function inlineEdit({ container, before, icon, initial, selectBase, commit, onDo
 // --- Mutations -----------------------------------------------------------
 
 /// Re-list one directory in place. Falls back to a full rebuild if we've lost
-/// track of its container (e.g. it was never expanded).
-async function reloadDir(path) {
+/// track of its container (e.g. it was never expanded). Exported for dnd.js,
+/// whose moves and drops change directories this module renders.
+export async function reloadDir(path) {
   const container = dirContainers.get(path);
   if (!container) return refreshTree();
   // Drop the stale child registrations under this path before re-rendering.
@@ -820,6 +821,10 @@ export async function setTreeRoot(path) {
 export function refreshTree() {
   return setTreeRoot(activePath());
 }
+
+/// The tree's current root (the active anchor's path), or null with no anchor.
+/// dnd.js resolves drop targets against it.
+export const treeRootPath = () => rootPath;
 
 /// Reveal + highlight a path (used by the IDE openFile tool). Returns true
 /// if the file is under the current root.

@@ -604,6 +604,47 @@ impl SshManager {
         })
     }
 
+    // Upload a local file or directory tree to `remote` (a Finder drop on a
+    // remote anchor's file tree). Never clobbers the top-level target, same as
+    // sftp_create/sftp_rename. Files stream in chunks so a big drop doesn't
+    // sit in memory whole; the walk is iterative because async recursion would
+    // need boxing for nothing.
+    pub fn sftp_upload(&self, conn: &SshConn, local: &str, remote: &str) -> Result<(), String> {
+        block_on(async {
+            let sftp = self.sftp_session(conn).await?;
+            if sftp.try_exists(remote).await.unwrap_or(false) {
+                let name = remote.rsplit('/').next().unwrap_or(remote);
+                return Err(format!("\"{name}\" already exists"));
+            }
+            let mut stack = vec![(PathBuf::from(local), remote.to_string())];
+            while let Some((src, dst)) = stack.pop() {
+                if src.is_dir() {
+                    sftp.create_dir(&dst).await.map_err(|e| e.to_string())?;
+                    for entry in std::fs::read_dir(&src).map_err(|e| e.to_string())? {
+                        let entry = entry.map_err(|e| e.to_string())?;
+                        let name = entry.file_name().to_string_lossy().into_owned();
+                        stack.push((entry.path(), format!("{dst}/{name}")));
+                    }
+                } else {
+                    use std::io::Read;
+                    use tokio::io::AsyncWriteExt;
+                    let mut rf = std::fs::File::open(&src).map_err(|e| e.to_string())?;
+                    let mut wf = sftp.create(&dst).await.map_err(|e| e.to_string())?;
+                    let mut buf = vec![0u8; 256 * 1024];
+                    loop {
+                        let n = rf.read(&mut buf).map_err(|e| e.to_string())?;
+                        if n == 0 {
+                            break;
+                        }
+                        wf.write_all(&buf[..n]).await.map_err(|e| e.to_string())?;
+                    }
+                    wf.shutdown().await.map_err(|e| e.to_string())?;
+                }
+            }
+            Ok(())
+        })
+    }
+
     // Remote delete. Degrades from the local Trash: a remote host has no macOS
     // Trash, so this is a permanent `rm -rf` over exec (dirs and files alike).
     // We shell out rather than SFTP-remove so we can recurse into directories in
