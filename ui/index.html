@@ -156,8 +156,7 @@
         background-clip: content-box; }
 
       #titlebar { height: 34px; -webkit-app-region: drag; display: flex;
-        align-items: center; gap: 6px; padding: 0 12px 0 86px;
-        position: relative; /* containing block for the centered palette button */ }
+        align-items: center; gap: 6px; padding: 0 12px 0 86px; }
       #session-status { display: flex; align-items: center; gap: 6px; min-width: 0;
         font-size: 11px; color: var(--text-alt); flex: 1; }
       #status-path { -webkit-app-region: no-drag; display: flex; align-items: center;
@@ -177,40 +176,47 @@
       #status-git { -webkit-app-region: no-drag; display: none; align-items: center;
         gap: 3px; border: 0; background: var(--bg-alt); color: var(--text-alt);
         font: 11px inherit; padding: 6px 12px; border-radius: 5px; cursor: pointer;
-        white-space: nowrap; }
+        white-space: nowrap; min-width: 0; overflow: hidden; }
       #status-git:hover { background: var(--bg-alt-2); color: var(--text); }
-      #status-git svg { font-size: 14px; }
+      #status-git svg { font-size: 14px; flex: none; }
+      /* The branch label yields first when the bar tightens: it truncates
+         while the icon and diff counts keep their width. */
+      #status-branch { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
       /* Working-tree line churn, right of the branch. Same green/red the git
          view's status letters use, so "+ is additions" reads the same app-wide.
          Mono with tabular figures to match the tree's per-file counts — the two
          readouts get compared against each other — and because this repaints on
          a 3s poll, proportional digits would shuffle the branch label sideways
          every time a number changed width. */
-      #status-diff { display: inline-flex; gap: 4px; margin-left: 2px;
+      #status-diff { display: inline-flex; gap: 4px; margin-left: 2px; flex: none;
         font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
       #status-diff[hidden] { display: none; }
       #status-diff .dadd { color: var(--green); }
       #status-diff .ddel { color: var(--red); }
-      #titlebar-spacer { flex: 1; }
-
-      /* Command palette opener. Absolutely centered on the WINDOW rather than
-         parked between the flex groups — the left path button's width swings
-         with the workspace name, and a flex-centered control would drift with
-         it. It shrinks (max-width + min-width:0) and the neighbouring groups
-         keep their own backgrounds above it, so it never collides at narrow
-         widths; below ~700px it drops out entirely (⌘P still works). */
-      #palette-btn { -webkit-app-region: no-drag; position: absolute; left: 50%;
-        transform: translateX(-50%); display: flex; align-items: center; gap: 6px;
-        width: 260px; max-width: 30vw; min-width: 0; border: 1px solid var(--bg-alt);
-        background: var(--bg-alt); color: var(--subtext); font: 11px inherit;
-        padding: 4px 8px; border-radius: 6px; cursor: pointer; }
-      #palette-btn:hover { background: var(--bg-alt-2); color: var(--text-alt); }
-      #palette-btn svg { width: 13px; height: 13px; flex: none; }
-      #palette-btn .pplaceholder { flex: 1; min-width: 0; text-align: left;
-        overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      #palette-btn .pkey { flex: none; font-size: 10px; color: var(--subtext);
-        border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; }
-      @media (max-width: 700px) { #palette-btn { display: none; } }
+      /* Quick-open search — an icon in the right cluster (same shape as the
+         bell and gear), in flex flow, so it can never sit on top of the
+         branch button the way the old window-centered bar did. Hovering it
+         raises a styled tooltip that carries the ⌘P shortcut as a key chip. */
+      #palette-btn { -webkit-app-region: no-drag; border: 0; background: transparent;
+        color: var(--subtext); padding: 3px; cursor: pointer; display: flex;
+        align-items: center; position: relative; }
+      #palette-btn:hover { color: var(--text); }
+      #palette-btn svg { width: 15px; height: 15px; display: block; }
+      /* Styled tooltip. Right-aligned to its button so it stays on-screen for
+         controls near the window edge; pointer-events off so it never eats
+         the next click. */
+      .hut-tip { position: absolute; top: calc(100% + 7px); right: -4px;
+        display: flex; align-items: center; gap: 6px; padding: 4px 8px;
+        border-radius: 6px; background: var(--surface); color: var(--text-alt);
+        font-size: 11px; white-space: nowrap; border: 1px solid var(--border);
+        box-shadow: 0 4px 12px hsla(0, 0%, 0%, 0.25); pointer-events: none;
+        opacity: 0; visibility: hidden;
+        transition: opacity 0.12s ease, visibility 0.12s ease; z-index: 40; }
+      .hut-tip kbd { font-family: var(--font-mono); font-size: 10px;
+        color: var(--subtext); border: 1px solid var(--border);
+        border-radius: 4px; padding: 0 4px; }
+      button:hover > .hut-tip, button:focus-visible > .hut-tip {
+        opacity: 1; visibility: visible; transition-delay: 0.35s; }
 
       /* Agent strip — always-visible pill per anchor with a live/alerting
          conversation, so background sessions are legible without opening any
@@ -1443,17 +1449,16 @@
           <span id="status-diff" hidden></span>
         </button>
       </div>
-      <button id="palette-btn" aria-label="Search files (Command P)" title="Search files (⌘P)">
+      <div id="agent-strip"></div>
+      <button id="palette-btn" aria-label="Search files (Command P)">
         <svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24"
           fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
           <path stroke="none" d="M0 0h24v24H0z" fill="none" />
           <path d="M10 10m-7 0a7 7 0 1 0 14 0a7 7 0 1 0 -14 0" />
           <path d="M21 21l-6 -6" />
         </svg>
-        <span class="pplaceholder">Search</span>
-        <span class="pkey">⌘P</span>
+        <span class="hut-tip">Search files <kbd>⌘P</kbd></span>
       </button>
-      <div id="agent-strip"></div>
       <div id="view-toggle">
         <button data-view="terminal" class="active" title="Terminal" aria-label="Terminal">
           <svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24">

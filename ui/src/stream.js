@@ -353,8 +353,22 @@ function renderAssistantHistory(conv, content) {
   if (has) append(conv, msg);
 }
 
-export function renderHistory(conv, records) {
-  for (const rec of records) {
+// How many transcript records render per frame. Markdown + DOM for a full
+// 400-turn resume in one go stalls the webview for seconds on big sessions;
+// chunking yields to the compositor between batches so the window stays alive.
+const HISTORY_CHUNK = 40;
+
+export async function renderHistory(conv, records) {
+  // A resume that starts while a previous render is still chunking must win:
+  // each render bumps the conversation's generation and stale ones bail at the
+  // next chunk boundary (the log was already cleared out from under them).
+  const gen = (conv.histGen = (conv.histGen ?? 0) + 1);
+  for (let i = 0; i < records.length; i++) {
+    if (i > 0 && i % HISTORY_CHUNK === 0) {
+      await new Promise((r) => requestAnimationFrame(() => r()));
+      if (conv.histGen !== gen) return;
+    }
+    const rec = records[i];
     if (rec.role === "user") {
       const text = userText(rec.content);
       if (!text) continue;

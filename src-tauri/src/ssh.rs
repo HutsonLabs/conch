@@ -94,9 +94,22 @@ pub struct RemoteWriter {
 }
 
 impl RemoteWriter {
-    // Write one already-newline-terminated NDJSON line to the agent's FIFO.
-    pub fn write_line(&self, line: &str) -> Result<(), String> {
-        block_on(self.write.data_bytes(line.as_bytes().to_vec())).map_err(|e| e.to_string())
+    // Write one already-newline-terminated NDJSON line to the agent's FIFO,
+    // giving up after `timeout`. The channel send backs up when the remote
+    // agent stops draining its FIFO (ssh flow control fills), which without a
+    // timeout would park this thread indefinitely. Ok(true) = written,
+    // Ok(false) = timed out, Err = channel failure.
+    pub fn write_line_timed(
+        &self,
+        line: &str,
+        timeout: std::time::Duration,
+    ) -> Result<bool, String> {
+        let fut = self.write.data_bytes(line.as_bytes().to_vec());
+        match block_on(tokio::time::timeout(timeout, fut)) {
+            Ok(Ok(())) => Ok(true),
+            Ok(Err(e)) => Err(e.to_string()),
+            Err(_) => Ok(false),
+        }
     }
 }
 

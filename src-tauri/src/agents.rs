@@ -15,6 +15,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use tauri::{Emitter, State};
 
@@ -23,6 +24,16 @@ use crate::ssh::{self, RemoteReader, RemoteWriter, SshConn};
 
 /// Cap on how much of out.ndjson an attach replays (the tail is what matters).
 const REPLAY_CAP: u64 = 8 * 1024 * 1024;
+/// How long a FIFO/channel write may stall before the agent is called wedged.
+/// The pipe only backs up when the agent has stopped draining stdin (we hold
+/// the FIFO's read end open ourselves, so a write can never fail fast with
+/// EPIPE) — and a live `claude` drains stdin continuously, so ten seconds of
+/// no progress means it is gone or stuck, not busy.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Once a writer has wedged, later attempts only probe briefly: fail fast so
+/// the user sees the error instead of a hung send, but keep the door open in
+/// case the agent comes back and drains the pipe.
+const WRITE_RETRY_TIMEOUT: Duration = Duration::from_secs(1);
 /// Dead agents untouched for this long are pruned by `agents_list`.
 const PRUNE_AFTER_SECS: u64 = 14 * 24 * 60 * 60;
 
@@ -35,15 +46,72 @@ enum Writer {
     Remote(RemoteWriter),
 }
 
+// Why a write failed. Timeout is the interesting case: it marks the writer
+// wedged so later sends fail fast instead of stalling for the full timeout.
+enum WriteErr {
+    Timeout,
+    Other(String),
+}
+
 impl Writer {
-    fn write_line(&mut self, line: &str) -> Result<(), String> {
+    // Write one line, giving up after `timeout`. The local FIFO is opened
+    // O_NONBLOCK (see agent_attach), so a full pipe yields WouldBlock and we
+    // poll against the deadline instead of parking the thread — a wedged agent
+    // costs a bounded wait, never a stuck tokio worker. A timeout mid-line can
+    // leave a partial write in the pipe, but by then the agent has stopped
+    // reading; that conversation is already lost.
+    fn write_line(&mut self, line: &str, timeout: Duration) -> Result<(), WriteErr> {
         match self {
-            Writer::Local(f) => f
-                .write_all(line.as_bytes())
-                .and_then(|_| f.flush())
-                .map_err(|e| e.to_string()),
-            Writer::Remote(r) => r.write_line(line),
+            Writer::Local(f) => {
+                let deadline = Instant::now() + timeout;
+                let bytes = line.as_bytes();
+                let mut off = 0;
+                while off < bytes.len() {
+                    match f.write(&bytes[off..]) {
+                        Ok(0) => return Err(WriteErr::Other("agent input closed".into())),
+                        Ok(n) => off += n,
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            if Instant::now() >= deadline {
+                                return Err(WriteErr::Timeout);
+                            }
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                        Err(e) => return Err(WriteErr::Other(e.to_string())),
+                    }
+                }
+                Ok(())
+            }
+            Writer::Remote(r) => match r.write_line_timed(line, timeout) {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(WriteErr::Timeout),
+                Err(e) => Err(WriteErr::Other(e)),
+            },
         }
+    }
+}
+
+// The writer plus its wedged flag, together under one lock (the lock already
+// serializes writes, so the flag needs no atomics).
+struct WriterSlot {
+    writer: Writer,
+    wedged: bool,
+}
+
+// One locked write against a slot, with the timeout scaled down once wedged.
+fn write_slot(slot: &Arc<Mutex<WriterSlot>>, line: &str) -> Result<(), String> {
+    let mut s = slot.lock().unwrap();
+    let timeout = if s.wedged { WRITE_RETRY_TIMEOUT } else { WRITE_TIMEOUT };
+    match s.writer.write_line(line, timeout) {
+        Ok(()) => {
+            s.wedged = false;
+            Ok(())
+        }
+        Err(WriteErr::Timeout) => {
+            s.wedged = true;
+            Err("agent stopped reading its input (send timed out) — stop or restart it".into())
+        }
+        Err(WriteErr::Other(e)) => Err(e),
     }
 }
 
@@ -77,7 +145,7 @@ struct Attached {
     // stopped draining it (we hold the read end open ourselves, so it can
     // never fail fast with EPIPE) — with the map locked, that one wedged
     // agent would block every other conversation's prompts too.
-    writer: Arc<Mutex<Writer>>,
+    writer: Arc<Mutex<WriterSlot>>,
     reader: Reader,
     // Set before we tear the reader down on purpose, so a deliberate detach
     // doesn't surface to the UI as the agent having exited.
@@ -417,8 +485,11 @@ pub fn agent_attach(
     conn: Option<SshConn>,
 ) -> Result<u64, String> {
     check_id(&agent_id)?;
-    let mut guard = state.attached.lock().unwrap();
-    if let Some(mut old) = guard.remove(&anchor_id) {
+    // Close outside the map lock: a remote close can block on a dead ssh
+    // connection, and holding the map meanwhile would stall every other
+    // conversation's commands too.
+    let old = state.attached.lock().unwrap().remove(&anchor_id);
+    if let Some(mut old) = old {
         old.quiet.store(true, Ordering::SeqCst);
         old.reader.close();
     }
@@ -452,6 +523,19 @@ pub fn agent_attach(
                 .write(true)
                 .open(&fifo)
                 .map_err(|e| format!("cannot open agent input: {e}"))?;
+            // Non-blocking, so a full pipe surfaces as WouldBlock and
+            // write_line can enforce WRITE_TIMEOUT instead of blocking
+            // forever. (We never read this fd, so the flag costs nothing.)
+            {
+                use std::os::fd::AsRawFd;
+                let fd = f.as_raw_fd();
+                unsafe {
+                    let flags = libc::fcntl(fd, libc::F_GETFL);
+                    if flags >= 0 {
+                        libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+                    }
+                }
+            }
 
             let mut child = Command::new("/bin/sh")
                 .arg("-c")
@@ -499,8 +583,19 @@ pub fn agent_attach(
         }
     };
 
-    let writer = Arc::new(Mutex::new(writer));
-    guard.insert(anchor_id, Attached { agent: agent_id, writer, reader, quiet });
+    let writer = Arc::new(Mutex::new(WriterSlot { writer, wedged: false }));
+    // Re-lock to insert. If a concurrent attach raced us to this anchor, the
+    // last insert wins the slot and the displaced reader is closed quietly
+    // (the gen tag already lets the frontend drop the loser's stream).
+    let displaced = state
+        .attached
+        .lock()
+        .unwrap()
+        .insert(anchor_id, Attached { agent: agent_id, writer, reader, quiet });
+    if let Some(mut prev) = displaced {
+        prev.quiet.store(true, Ordering::SeqCst);
+        prev.reader.close();
+    }
     Ok(my_gen)
 }
 
@@ -508,8 +603,11 @@ pub fn agent_attach(
 /// (and switching a conversation off a live agent) does.
 #[tauri::command(async)]
 pub fn agent_detach(state: State<'_, AgentState>, anchor_id: String) -> Result<(), String> {
-    let mut guard = state.attached.lock().unwrap();
-    if let Some(mut a) = guard.remove(&anchor_id) {
+    // Remove under the lock, close outside it: a remote reader's close blocks
+    // on the ssh channel, and resume calls this first — holding the map across
+    // that would stall every other agent command for the duration.
+    let removed = state.attached.lock().unwrap().remove(&anchor_id);
+    if let Some(mut a) = removed {
         a.quiet.store(true, Ordering::SeqCst);
         a.reader.close();
     }
@@ -518,8 +616,11 @@ pub fn agent_detach(state: State<'_, AgentState>, anchor_id: String) -> Result<(
 
 /// Detach every attached agent without killing any of them (app shutdown).
 pub fn detach_all(state: &AgentState) {
-    let mut guard = state.attached.lock().unwrap();
-    for (_, mut a) in guard.drain() {
+    let drained: Vec<Attached> = {
+        let mut guard = state.attached.lock().unwrap();
+        guard.drain().map(|(_, a)| a).collect()
+    };
+    for mut a in drained {
         a.quiet.store(true, Ordering::SeqCst);
         a.reader.close();
     }
@@ -535,12 +636,10 @@ pub fn agent_stop(
     conn: Option<SshConn>,
 ) -> Result<(), String> {
     check_id(&agent_id)?;
-    {
-        let mut guard = state.attached.lock().unwrap();
-        if let Some(mut a) = guard.remove(&anchor_id) {
-            a.quiet.store(true, Ordering::SeqCst);
-            a.reader.close();
-        }
+    let removed = state.attached.lock().unwrap().remove(&anchor_id);
+    if let Some(mut a) = removed {
+        a.quiet.store(true, Ordering::SeqCst);
+        a.reader.close();
     }
     run_script(&ssh_mgr, conn.as_ref(), &bulk_script(&[agent_id], stop_script))?;
     Ok(())
@@ -562,17 +661,18 @@ pub fn agent_forget(
 // must not surface as "the agent died"). Attachments to agents that aren't in
 // the list — including ones on other hosts — keep streaming.
 fn detach_ids(state: &AgentState, ids: &[String]) {
-    let mut guard = state.attached.lock().unwrap();
-    let anchors: Vec<String> = guard
-        .iter()
-        .filter(|(_, a)| ids.contains(&a.agent))
-        .map(|(k, _)| k.clone())
-        .collect();
-    for k in anchors {
-        if let Some(mut a) = guard.remove(&k) {
-            a.quiet.store(true, Ordering::SeqCst);
-            a.reader.close();
-        }
+    let removed: Vec<Attached> = {
+        let mut guard = state.attached.lock().unwrap();
+        let anchors: Vec<String> = guard
+            .iter()
+            .filter(|(_, a)| ids.contains(&a.agent))
+            .map(|(k, _)| k.clone())
+            .collect();
+        anchors.into_iter().filter_map(|k| guard.remove(&k)).collect()
+    };
+    for mut a in removed {
+        a.quiet.store(true, Ordering::SeqCst);
+        a.reader.close();
     }
 }
 
@@ -672,7 +772,7 @@ pub fn agents_list(
 
 /// The one attached agent's writer, taken as a clone so the caller writes with
 /// the map unlocked. See the note on `Attached::writer`.
-fn writer_for(state: &AgentState, anchor_id: &str) -> Result<Arc<Mutex<Writer>>, String> {
+fn writer_for(state: &AgentState, anchor_id: &str) -> Result<Arc<Mutex<WriterSlot>>, String> {
     let guard = state.attached.lock().unwrap();
     let a = guard.get(anchor_id).ok_or("no agent attached")?;
     Ok(a.writer.clone())
@@ -695,8 +795,7 @@ pub fn agent_send(
         "message": { "role": "user", "content": content },
         "parent_tool_use_id": null
     });
-    let mut w = writer.lock().unwrap();
-    w.write_line(&format!("{msg}\n"))
+    write_slot(&writer, &format!("{msg}\n"))
 }
 
 /// Write a raw control message (interrupt, permission response,
@@ -709,6 +808,5 @@ pub fn agent_control(
     msg: serde_json::Value,
 ) -> Result<(), String> {
     let writer = writer_for(&state, &anchor_id)?;
-    let mut w = writer.lock().unwrap();
-    w.write_line(&format!("{msg}\n"))
+    write_slot(&writer, &format!("{msg}\n"))
 }

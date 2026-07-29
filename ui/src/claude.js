@@ -478,7 +478,7 @@ async function resumeSession(conv, id, cwd, fork = false) {
   try {
     const history = await invoke("session_transcript", { id, conn: conv.conn ?? null });
     if (history?.length) {
-      renderHistory(conv, history);
+      await renderHistory(conv, history);
       rendered = history.length;
     }
   } catch (err) {

@@ -865,6 +865,12 @@ echo "$n"
 /// records (queue-operation, attachment, file-history-*, ai-title, system, …)
 /// and sidechain/subagent turns are dropped; the payload is capped to the most
 /// recent turns.
+/// Cap on how much of a transcript file is read back for resume. Huge sessions
+/// (multi-hundred-MB jsonl with embedded tool payloads) otherwise cross IPC as
+/// one blob and stall the webview; the tail is what resume needs. A cut that
+/// lands mid-line is harmless — parse_transcript skips unparseable lines.
+const TRANSCRIPT_BYTE_CAP: u64 = 4 * 1024 * 1024;
+
 fn parse_transcript(text: &str) -> Vec<serde_json::Value> {
     let mut turns: Vec<serde_json::Value> = Vec::new();
     for line in text.lines() {
@@ -907,7 +913,7 @@ fn session_transcript(
     if let Some(c) = conn {
         let script = format!(
             r#"for p in "$HOME/.claude/projects"/*/{id}.jsonl; do
-  [ -f "$p" ] && exec cat "$p"
+  [ -f "$p" ] && exec tail -c {TRANSCRIPT_BYTE_CAP} "$p"
 done
 echo "session transcript not found" >&2
 exit 1
@@ -936,7 +942,18 @@ exit 1
         }
     }
     let Some(path) = path else { return Err("session transcript not found".into()) };
-    let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    let text = {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut f = std::fs::File::open(&path).map_err(|e| e.to_string())?;
+        let len = f.metadata().map_err(|e| e.to_string())?.len();
+        if len > TRANSCRIPT_BYTE_CAP {
+            f.seek(SeekFrom::End(-(TRANSCRIPT_BYTE_CAP as i64)))
+                .map_err(|e| e.to_string())?;
+        }
+        let mut buf = Vec::with_capacity(len.min(TRANSCRIPT_BYTE_CAP) as usize);
+        f.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+        String::from_utf8_lossy(&buf).into_owned()
+    };
     Ok(parse_transcript(&text))
 }
 
@@ -1051,6 +1068,10 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
+        // Hands http(s) links to the default browser. The webview itself
+        // ignores target=_blank / window.open, so without this plugin a link
+        // click is a silent no-op; the capability file scopes it to http(s).
+        .plugin(tauri_plugin_opener::init())
         // Persist + restore the window's size and position across restarts.
         .plugin(tauri_plugin_window_state::Builder::default().build())
         // Serves the user's own installed font files to the webview, which can't

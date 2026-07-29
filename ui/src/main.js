@@ -28,6 +28,7 @@ import { initIde } from "./ide.js";
 import { initLayout, applyLayout, paneOrder } from "./layout.js";
 import { initKeys } from "./keys.js";
 import { openQuickOpen } from "./quickopen.js";
+import { initLinks } from "./links.js";
 import { initFind, openFind } from "./find.js";
 import {
   initEditor,
@@ -287,6 +288,7 @@ function nudgeMonoFont() {
 }
 
 async function bootstrap() {
+  initLinks(); // delegated <a> handler — every panel's links open externally
   restoreLayout(); // apply the saved panel on/off flags before anything paints
   initLayout(); // then arrange them: order, sizes, stacking preset (layout.js)
   initViewToggle();

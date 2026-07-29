@@ -20,6 +20,7 @@ const { WebglAddon } = window.WebglAddon;
 const { WebLinksAddon } = window.WebLinksAddon;
 const { SearchAddon } = window.SearchAddon;
 import { invoke, listen } from "./tauri.js";
+import { openExternal } from "./links.js";
 import { el } from "./dom.js";
 import { TabStrip } from "./tabstrip.js";
 import { settings, monoStack } from "./settings.js";
@@ -133,7 +134,9 @@ function makeTab() {
   const search = new SearchAddon(); // ⌘F, driven by find.js
   term.loadAddon(fit);
   term.loadAddon(search);
-  term.loadAddon(new WebLinksAddon());
+  // The addon's default handler is window.open(), a silent no-op in the
+  // webview — route clicks through the opener plugin instead.
+  term.loadAddon(new WebLinksAddon((_e, uri) => openExternal(uri)));
   term.open(host);
 
   const tab = { id, n, term, fit, search, webgl: null, host, gen: 0, title: `Shell ${n}` };
