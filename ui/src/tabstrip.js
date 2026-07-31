@@ -26,8 +26,46 @@ export class TabStrip {
     this.onRename = onRename;
     this.els = new Map(); // tab id -> { row, name, close }
     this.el = el("div", "pane-tabs");
+    this.el.setAttribute("role", "tablist");
+    this.el.addEventListener("keydown", (e) => this.onKey(e));
     const pane = document.getElementById(paneId);
     pane.insertBefore(this.el, pane.querySelector(".pane-header").nextSibling);
+  }
+
+  /// Arrow keys walk the strip, Home/End jump to its ends, and Delete closes —
+  /// the standard tablist keyboard contract. The global layer already owns the
+  /// shortcuts that reach a tab without focusing the strip first (⌃⇥ to cycle,
+  /// ⌘⌥1…9 to jump, ⌘⇧W to close), so this is about operating the strip once
+  /// you have tabbed into it, not the only way in.
+  onKey(e) {
+    // Only the row itself, never a descendant: an open rename field lives
+    // inside the row, and Backspace there means "delete a character".
+    const rows = [...this.el.children];
+    const at = rows.indexOf(e.target);
+    if (at < 0) return;
+    // DOM order, not Map order — render() re-orders rows in place with
+    // appendChild while `els` keeps its original insertion order, so the Map
+    // is not a reliable left-to-right reading of the strip.
+    const idOf = (row) => [...this.els].find(([, v]) => v.row === row)?.[0];
+    const go = (i) => {
+      const row = rows[(i + rows.length) % rows.length];
+      const id = idOf(row);
+      if (id == null) return;
+      this.onSelect?.(id);
+      row.focus();
+    };
+    const here = idOf(rows[at]);
+    if (e.key === "ArrowRight") go(at + 1);
+    else if (e.key === "ArrowLeft") go(at - 1);
+    else if (e.key === "Home") go(0);
+    else if (e.key === "End") go(rows.length - 1);
+    else if (e.key === "Delete" || e.key === "Backspace") {
+      if (this.els.get(here)?.close.hidden) return;
+      this.onClose?.(here);
+    } else if (e.key === "F2" && this.onRename) this.onRename(here);
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
   }
 
   /// Paint `tabs` with `activeId` in front. Cheap enough to call on every
@@ -43,8 +81,13 @@ export class TabStrip {
       }
       e.name.textContent = tab.title;
       e.row.title = tab.subtitle ?? tab.title;
-      e.row.classList.toggle("active", tab.id === activeId);
+      const active = tab.id === activeId;
+      e.row.classList.toggle("active", active);
       e.row.classList.toggle("dirty", !!tab.dirty);
+      e.row.setAttribute("aria-selected", String(active));
+      // Roving tabindex: the strip is one tab stop and the arrows move within
+      // it, so ⇥ out of the terminal doesn't have to walk every open tab.
+      e.row.tabIndex = active ? 0 : -1;
       // A tab that can't be closed keeps the button's space so the labels of
       // its neighbours stay put — it just can't be clicked.
       e.close.hidden = tab.closable === false;
@@ -61,10 +104,16 @@ export class TabStrip {
 
   make(id) {
     const row = el("div", "pane-tab");
+    row.setAttribute("role", "tab");
     const name = el("span", "tab-name");
     const close = el("button", "tab-x");
     close.innerHTML = CLOSE_SVG;
     close.title = "Close tab";
+    // A tab must not contain its own tab stop — it would double the arrow
+    // walk and break the roving pattern. Delete on the focused tab (and the
+    // global ⌘⇧W) is the keyboard path to the same thing.
+    close.tabIndex = -1;
+    close.setAttribute("aria-hidden", "true");
     close.addEventListener("mousedown", (ev) => ev.stopPropagation());
     close.addEventListener("click", (ev) => {
       ev.stopPropagation();

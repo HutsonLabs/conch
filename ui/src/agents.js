@@ -6,6 +6,7 @@
 // same one), and renders the agents section of the sessions drawer.
 import { invoke } from "./tauri.js";
 import { div, el, mkBtn, sectionHeader, timeAgo, tildify } from "./dom.js";
+import { asButton } from "./a11y.js";
 
 // Agent ids are minted here, not by the CLI: we need a handle before the CLI
 // has reported a session_id. The shape is validated again in Rust before it
@@ -117,6 +118,9 @@ export async function renderAgents(
     }
 
     item.addEventListener("click", () => onAttach?.(a));
+    // The row is a button around its own action buttons; the label names what
+    // activating it does, since the visible text is a path plus live/stopped.
+    asButton(item, { label: `Attach to agent ${label}` });
     host.appendChild(item);
   }
   return true;

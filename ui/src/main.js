@@ -51,6 +51,7 @@ import {
 } from "./settings.js";
 import { ensureFontLoaded } from "./fontloader.js";
 import { openSettings } from "./settingsModal.js";
+import { setPressed } from "./a11y.js";
 
 // Preferences drive the terminal's font and the CSS custom properties the
 // editor reads, so they must be painted before xterm measures its cell grid.
@@ -102,9 +103,9 @@ function focusPanel(name) {
 /// Reflect a panel's on/off state in the DOM (body flag + toggle button).
 function paintPanel(name, on) {
   document.body.dataset[name] = on ? "on" : "off";
-  document
-    .querySelector(`#view-toggle button[data-view="${name}"]`)
-    ?.classList.toggle("active", on);
+  const btn = document.querySelector(`#view-toggle button[data-view="${name}"]`);
+  btn?.classList.toggle("active", on);
+  setPressed(btn, on);
 }
 
 function setPanel(name, on) {
@@ -270,7 +271,9 @@ function restoreLayout() {
   for (const p of PANELS) paintPanel(p, !!panels[p]);
   if (openPanels().length === 0) paintPanel("terminal", true); // never boot empty
   document.body.dataset.files = "on";
-  document.getElementById("files-toggle").classList.add("active");
+  const files = document.getElementById("files-toggle");
+  files.classList.add("active");
+  setPressed(files, true);
 }
 
 /// Maple Mono NF is the preferred terminal/editor face but isn't bundled, so on

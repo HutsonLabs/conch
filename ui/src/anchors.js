@@ -13,6 +13,7 @@
 import { invoke, listen } from "./tauri.js";
 import { el, mkBtn } from "./dom.js";
 import { openSshModal } from "./sshModal.js";
+import { asButton } from "./a11y.js";
 
 // Anchor { id, path, lastSessionId, agentId, permMode, parentId?,
 //          connection? { host, user?, port? } }  // connection absent ⇒ local
@@ -426,6 +427,10 @@ function renderChip(a, depth) {
   chip.appendChild(del);
 
   chip.addEventListener("click", () => setActiveAnchor(a.id));
+  // Switching workspace is the app's most consequential control; it was
+  // mouse-only. aria-current marks which one you are in.
+  asButton(chip, { label: `Switch to workspace ${a.path}` });
+  if (a.id === state.activeAnchorId) chip.setAttribute("aria-current", "true");
   return chip;
 }
 

@@ -118,10 +118,27 @@
       .settings-input:focus-visible, .ssh-field input:focus-visible,
       .tree-edit:focus-visible, .qopen-input:focus-visible,
       .find-input:focus-visible { outline: none; }
+      /* Rows that are buttons in everything but tag name (src/a11y.js asButton,
+         plus the tab strip's role=tab). They all sit inside a container that
+         clips its own overflow — a drawer, a dropdown, a popover, the chat log
+         — so the ring goes inside the row, the same way .tree-item's does. */
+      .pane-tab:focus-visible, .agent-item:focus-visible,
+      .session-item:focus-visible, .bell-item:focus-visible,
+      .anchor-chip:focus-visible, .run-item:focus-visible,
+      .tool-run .trow:focus-visible, .thinking-head:focus-visible {
+        outline-offset: -2px; }
 
       /* Text selection, app-wide — the same mauve wash the editor and the
          terminal already use for theirs (--accent-sel). */
       ::selection { background: var(--accent-sel); }
+
+      /* Off-screen but still announced. Holds the shared live region
+         (src/a11y.js) that speaks toasts, which otherwise appear in a corner
+         on a timer with nothing tying them to what the user just did. Clipped
+         rather than display:none — a hidden region is not read. */
+      .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px;
+        padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+        border: 0; }
 
       /* Reduced motion. The app runs several indefinite animations — the
          breathing agent badge, the needs-input pulse, the running-tool dot —
@@ -1344,7 +1361,14 @@
       .q-options { display: flex; flex-direction: column; gap: 2px; }
       .q-option { display: flex; align-items: flex-start; gap: 10px; padding: 6px;
         border-radius: 6px; cursor: pointer; }
-      .q-option:hover, .q-option:focus { outline: none; background: var(--surface); }
+      /* Hover is the only state that gets the bare background swap. Keyboard
+         focus keeps the app-wide ring: these rows carry tabindex and
+         role=radio/checkbox (src/questionCard.js), so they are reachable by
+         ⇥ — and `background: var(--surface)` against the card is far too faint
+         to be the sole signal of where the caret is. The offset is negative
+         because .q-container clips its own overflow. */
+      .q-option:hover { background: var(--surface); }
+      .q-option:focus-visible { background: var(--surface); outline-offset: -2px; }
       .q-option.confirming { animation: qConfirm 0.3s ease-out; }
       @keyframes qConfirm { 0% { background: var(--accent); } 100% { background: transparent; } }
       .q-mark { flex: none; align-self: center; width: 16px; height: 16px;
@@ -1442,7 +1466,7 @@
     </style>
   </head>
   <body data-terminal="on">
-    <div id="titlebar" data-tauri-drag-region>
+    <header id="titlebar" data-tauri-drag-region>
       <button id="files-toggle" title="File tree" aria-label="File tree">
         <svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24"
           fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
@@ -1511,14 +1535,14 @@
           </g>
         </svg>
       </button>
-    </div>
+    </header>
     <!-- Titlebar dropdowns; #path-menu is filled by anchors.js, the others by
          titlebar.js when opened. -->
     <div id="path-menu" class="title-menu"></div>
     <div id="branch-menu" class="title-menu"></div>
     <div id="bell-menu" class="title-menu"></div>
     <div id="main">
-      <div id="sidebar">
+      <aside id="sidebar" aria-label="Workspace files">
         <div id="tree-toolbar">
           <div id="tree-tabs">
           <button id="files-view" class="active" title="File tree"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-list-tree"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M9 6h11" /><path d="M12 12h8" /><path d="M15 18h5" /><path d="M5 6v.01" /><path d="M8 12v.01" /><path d="M11 18v.01" /></svg></button>
@@ -1541,10 +1565,10 @@
           </div>
           <div id="git-commit-err" hidden></div>
         </div>
-      </div>
+      </aside>
       <div id="sidebar-gutter" title="Drag to resize · double-click to reset"></div>
-      <div id="panes">
-      <div id="terminal-pane">
+      <main id="panes">
+      <section id="terminal-pane" aria-label="Terminal">
         <div class="pane-header">
           <span class="pane-title">Terminal</span>
           <button id="term-new" class="pane-btn" title="New terminal tab (⌘T)"
@@ -1566,8 +1590,8 @@
         </div>
         <!-- Every tab's xterm lives here at once; only .active is displayed. -->
         <div id="terminal-stack"></div>
-      </div>
-      <div id="editor-pane">
+      </section>
+      <section id="editor-pane" aria-label="Editor">
         <div id="editor-header" class="pane-header">
           <button id="editor-back" class="pane-btn nav" title="Back (⌃-)" disabled>
             <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -1629,8 +1653,8 @@
         <div id="editor-hint" hidden></div>
         <div id="editor-host"></div>
         <div id="diff-host" hidden></div>
-      </div>
-      <div id="claude-pane">
+      </section>
+      <section id="claude-pane" aria-label="Claude">
         <div class="pane-header">
           <span class="pane-title">Claude</span>
           <button id="chat-new-tab" class="pane-btn" title="New conversation tab (⌘T)"
@@ -1839,8 +1863,8 @@
             </div>
           </div>
         </div>
-      </div>
-      </div>
+      </section>
+      </main>
     </div>
     <!-- Vendored xterm.js (UMD) — registers window.Terminal / FitAddon / etc.
          These classic scripts run before the deferred module below. -->

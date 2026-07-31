@@ -51,6 +51,7 @@ import {
   mintAgentId, listAgents, patchAgentMeta, stopAgent, forgetAgent, renderAgents,
   stopAllAgents, clearAllAgents,
 } from "./agents.js";
+import { asButton } from "./a11y.js";
 
 const input = document.getElementById("chat-input");
 const sendBtn = document.getElementById("chat-send");
@@ -748,6 +749,7 @@ async function openDrawer() {
         append(conv, div("err-line", String(err)));
       }
     });
+    asButton(item, { label: `Resume session ${s.title}` });
     drawer.appendChild(item);
   }
 }

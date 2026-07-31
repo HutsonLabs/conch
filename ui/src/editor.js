@@ -27,6 +27,7 @@ import {
   autocompletion, closeBrackets, completionKeymap, closeBracketsKeymap,
   tags as t, languageForFilename,
 } from "../vendor/codemirror/codemirror.js";
+import { setPressed, asStatus } from "./a11y.js";
 
 const AUTOSAVE_MS = 800;
 
@@ -1060,6 +1061,9 @@ export function initEditor() {
   pathEl = document.getElementById("editor-path");
   langEl = document.getElementById("editor-lang");
   statusEl = document.getElementById("editor-status");
+  // Saving / saved / failed changes on its own after ⌘S or an agent edit, with
+  // nothing else on screen reporting it.
+  asStatus(statusEl);
   hostEl = document.getElementById("editor-host");
   diffEl = document.getElementById("diff-host");
   // Back / forward chevrons, left of the file name — the same trail ⌃- / ⌃⇧-
@@ -1109,6 +1113,8 @@ export function initEditor() {
   const paintToggles = () => {
     wrapBtn.classList.toggle("on", wrapEnabled());
     followBtn.classList.toggle("on", followEnabled());
+    setPressed(wrapBtn, wrapEnabled());
+    setPressed(followBtn, followEnabled());
   };
   paintToggles();
 

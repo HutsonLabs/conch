@@ -12,8 +12,11 @@ import {
   toggleRunningPop,
   closeRunningPop,
 } from "./running.js";
+import { asStatus } from "./a11y.js";
 
 const statusEl = document.getElementById("chat-status");
+// idle → working → error, driven entirely by the stream rather than by a click.
+asStatus(statusEl);
 const sendBtn = document.getElementById("chat-send");
 
 statusEl.addEventListener("click", () => {

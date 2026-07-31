@@ -12,6 +12,7 @@
 // than this module reaching back into it.
 import { settings, setSettings, DEFAULTS } from "./settings.js";
 import { div, el } from "./dom.js";
+import { asDialog } from "./a11y.js";
 
 const FONT_MIN = 8;
 const FONT_MAX = 32;
@@ -154,14 +155,17 @@ function openCheatSheet() {
     e.stopPropagation();
     closeSheet();
   };
+  let release = null;
   closeSheet = () => {
     document.removeEventListener("keydown", onSheetKey, true);
+    release?.();
     overlay.remove();
     closeSheet = null;
   };
   overlay.addEventListener("mousedown", (e) => { if (e.target === overlay) closeSheet(); });
   document.addEventListener("keydown", onSheetKey, true);
   document.body.appendChild(overlay);
+  release = asDialog(overlay, panel);
   panel.focus();
 }
 

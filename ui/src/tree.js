@@ -17,6 +17,7 @@ import { fileIcon, folderIcon, iconsReady } from "./icons.js";
 import { showMenu } from "./menu.js";
 import { el, mentionInComposer } from "./dom.js";
 import { toast, confirmDialog } from "./toast.js";
+import { setPressed } from "./a11y.js";
 
 /// Status-letter badge for one changed file (M/A/D/R/U).
 const gstatBadge = (st) => el("span", "gstat " + st.toLowerCase(), st);
@@ -849,6 +850,7 @@ export function initTree() {
     const on = document.body.dataset.files === "on";
     document.body.dataset.files = on ? "off" : "on";
     toggle.classList.toggle("active", !on);
+    setPressed(toggle, !on);
     if (!on) refreshTree();
     window.dispatchEvent(new Event("resize"));
   });
@@ -862,6 +864,8 @@ export function initTree() {
     sidebar.dataset.view = view;
     filesView.classList.toggle("active", view !== "git");
     gitToggle.classList.toggle("active", view === "git");
+    setPressed(filesView, view !== "git");
+    setPressed(gitToggle, view === "git");
     if (view === "git") {
       renderGitView(); // show current data now; the refresh repaints if stale
       gitFingerprint = "";

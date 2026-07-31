@@ -11,7 +11,15 @@
 // one is deliberately anchored under the message field, next to the button
 // that produced it.
 
+import { asDialog, announce } from "./a11y.js";
+
 const TOAST_MS = { ok: 2500, info: 4000, err: 8000 };
+
+// A burst of failures (a batch delete over a dropped SSH connection, say) would
+// otherwise stack toasts up past the top of the window, where the oldest are
+// unreadable and unclickable. Keep the newest few; the rest have already been
+// superseded by the time they'd be read.
+const TOAST_MAX = 4;
 
 let host = null;
 
@@ -34,7 +42,12 @@ export function toast(message, kind = "info", ms) {
     el.remove();
   };
   el.addEventListener("click", drop);
-  toastHost().appendChild(el);
+  const parent = toastHost();
+  parent.appendChild(el);
+  while (parent.childElementCount > TOAST_MAX) parent.firstElementChild.remove();
+  // A toast appears in a corner nobody is looking at and leaves on a timer, so
+  // it has no on-screen anchor a screen reader would reach on its own.
+  announce(message, kind === "err");
   const timer = setTimeout(drop, ms ?? TOAST_MS[kind] ?? TOAST_MS.info);
   return drop;
 }
@@ -64,10 +77,12 @@ export function confirmDialog({ title, body, confirmLabel = "OK", danger = false
     }
 
     let done = false;
+    let release = null;
     const finish = (answer) => {
       if (done) return;
       done = true;
       document.removeEventListener("keydown", onKey, true);
+      release?.();
       overlay.remove();
       resolve(answer);
     };
@@ -104,6 +119,7 @@ export function confirmDialog({ title, body, confirmLabel = "OK", danger = false
     });
 
     document.body.appendChild(overlay);
+    release = asDialog(overlay, panel);
     // A destructive action opens with Cancel under the finger, so a stray
     // Return doesn't confirm it by muscle memory.
     (danger ? cancel : ok).focus();

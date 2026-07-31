@@ -18,6 +18,7 @@
 import { invoke } from "./tauri.js";
 import { div, el, mkBtn } from "./dom.js";
 import { confirmDialog } from "./toast.js";
+import { asDialog } from "./a11y.js";
 
 // Resolves to { host, user, port, path } once a probe succeeds, or null if the
 // user backs out. Only one modal exists at a time.
@@ -73,6 +74,7 @@ class SshModal {
     document.addEventListener("keydown", this.onKey, true);
 
     document.body.appendChild(this.overlay);
+    this.releaseDialog = asDialog(this.overlay, this.panel);
     this.hostInput.focus();
     this.loadConfigHosts();
   }
@@ -391,6 +393,7 @@ class SshModal {
 
   close(value) {
     document.removeEventListener("keydown", this.onKey, true);
+    this.releaseDialog?.();
     this.overlay.remove();
     this.done(value);
   }

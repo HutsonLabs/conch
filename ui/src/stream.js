@@ -13,6 +13,7 @@ import { getCurrent, log, append, scrolledToBottom, pushHistory } from "./convs.
 import { applyStatusBar } from "./chatStatus.js";
 import { activityLabel } from "./notify.js";
 import { startRun, updateRun, endRun } from "./running.js";
+import { asButton } from "./a11y.js";
 
 function makeToolRun(conv, toolUseId, name) {
   const run = div("tool-run running");
@@ -25,8 +26,15 @@ function makeToolRun(conv, toolUseId, name) {
   const result = div("tresult");
   run.appendChild(row);
   run.appendChild(result);
+  // A disclosure, so it says so: expanded state is the whole point of the row,
+  // and the caret alone only communicates to the eye. It stays unfocusable and
+  // silent until a result actually lands (the caret is `visibility: hidden`
+  // until then) — a row you cannot expand shouldn't be a tab stop in a log
+  // that holds hundreds of them.
   row.addEventListener("click", () => {
-    if (result.textContent || result.childElementCount) run.classList.toggle("expanded");
+    if (!(result.textContent || result.childElementCount)) return;
+    run.classList.toggle("expanded");
+    row.setAttribute("aria-expanded", String(run.classList.contains("expanded")));
   });
   if (toolUseId) conv.toolRuns.set(toolUseId, run);
   return { run, summary, result };
@@ -61,6 +69,13 @@ export function attachToolResult(conv, toolUseId, content, isError) {
   if (!run) return;
   run.classList.remove("running");
   run.classList.add(isError ? "error" : "done");
+  // There is something to expand now, so the row joins the keyboard order —
+  // matching the caret, which becomes visible on exactly these two classes.
+  // A diff or a todo checklist already expanded itself while the tool was
+  // still running, so read the state rather than assuming it's collapsed.
+  asButton(run.querySelector(".trow"), {
+    expanded: run.classList.contains("expanded"),
+  });
   // The edit is on disk now — refresh/follow it in the editor pane. Only the
   // watched conversation may switch the open file; others just refresh.
   if (!isError && run.dataset.path) {
@@ -143,8 +158,11 @@ function makeThinkingRun() {
   run.appendChild(body);
   head.addEventListener("click", () => {
     run.classList.toggle("expanded");
-    caret.textContent = run.classList.contains("expanded") ? "▾" : "▸";
+    const open = run.classList.contains("expanded");
+    caret.textContent = open ? "▾" : "▸";
+    head.setAttribute("aria-expanded", String(open));
   });
+  asButton(head, { expanded: false });
   return { run, body };
 }
 

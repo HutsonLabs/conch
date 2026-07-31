@@ -10,6 +10,7 @@ import { activePath, activeConn, connLabel, onAnchorChange, setActiveAnchor, ref
 import { div, mkBtn, timeAgo, tildify } from "./dom.js";
 import { openQuickOpen } from "./quickopen.js";
 import { activeTermId } from "./terminals.js";
+import { asButton } from "./a11y.js";
 
 const pathBtn = () => document.getElementById("status-path");
 const pathText = () => document.getElementById("status-path-text");
@@ -243,6 +244,7 @@ function renderBellMenu() {
       if (n.anchorId) setActiveAnchor(n.anchorId);
       window.dispatchEvent(new CustomEvent("show-panel", { detail: "claude" }));
     });
+    asButton(item, { label: `${n.title} — go to this conversation` });
     menu.appendChild(item);
   }
 }

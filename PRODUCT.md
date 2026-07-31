@@ -1,0 +1,149 @@
+# Product
+
+<!-- impeccable:product-schema 1 -->
+
+## Platform
+
+web
+
+Delivered as a Tauri v2 macOS desktop app whose entire UI is a WKWebview. The
+design language is a native-feeling Mac app, but the implementation surface is
+HTML/CSS/JS — not UIKit or SwiftUI, so native-platform component guidance does
+not apply.
+
+## Users
+
+macOS developers who live in a terminal and run Claude Code. They are working
+inside a repository — often several at once, some of them on remote hosts over
+SSH — moving between shell commands, reading and editing files, and delegating
+work to an agent. They are expected to be expert with terminals and with the
+Claude Code CLI; they are not expected to have seen term.hut's anchored-workspace
+model before.
+
+Intended for general public distribution to that audience, not as a personal
+tool. First-run comprehension of the anchor model is therefore a real design
+problem, not one that can be assumed away.
+
+## Product Purpose
+
+A local, agent-aware terminal for macOS: PTY shell, file tree, code editor with
+LSP, and a Claude Code chat panel in one window, working identically against a
+local directory or a remote host over SSH.
+
+It exists because running an agent in a plain terminal loses the context the
+agent needs and the context the human needs — which directory, which branch,
+which session, which files. term.hut makes that binding explicit and durable.
+
+Success is that a developer can leave, close the app, come back (or arrive from
+another device over SSH) and find their work — agent session included — still
+running and still attached to the right place.
+
+## Positioning
+
+Three claims together, none of which a neighboring terminal (Ghostty, iTerm,
+Warp) or the bare Claude Code CLI can truthfully make as a set:
+
+1. **Detached agents that outlive the app.** Claude sessions are not child
+   processes. They run `nohup`'d behind a FIFO in `~/.term-hut/agents/<id>/` on
+   whichever host owns them, appending to `out.ndjson`. Closing term.hut
+   *detaches*; reopening — or another device over SSH — *re-attaches*, replaying
+   the stream and then following it. The app is a viewer, not the owner.
+2. **Anchored workspaces.** An anchored directory binds its own Claude session,
+   terminal, editor, and git branch/worktree. Switching the anchor switches all
+   of it at once, local or remote.
+3. **One surface.** Terminal, tree, LSP-backed editor, and agent chat share
+   state in a single window rather than in juggled apps and panes.
+
+Auth is inherited, never re-implemented: the spawned CLI reads its own keychain
+and `~/.claude` credentials, so term.hut contains zero Anthropic auth code.
+
+## Operating Context
+
+- The user's real day is inside a repo: run a command, read a diff, jump to a
+  definition, hand a task to the agent, switch to another repo, come back.
+- Panels: **Terminal / Split / Claude**, toggled from the titlebar. The terminal
+  session stays alive in every view.
+- Multiple concurrent workspaces, some local and some remote over SSH; every
+  file/process backend command takes an optional connection, and local behavior
+  is unchanged when it is absent.
+- Conversation tabs are renameable through the CLI's own `/rename` (writes a
+  `custom-title` record into the session transcript, so the name survives a
+  restart and shows up in `claude --resume`). Terminal and editor tabs
+  deliberately are not renameable — the shell owns one title via OSC 0/2, the
+  filesystem owns the other.
+- Shell integration: OSC 133 markers are parsed and re-emitted as
+  `shell-integration` DOM events — the hook agent-awareness builds on.
+- Permission mode is chosen per session (accept edits / default / plan /
+  bypass). Interactive per-tool approval rides the CLI's control protocol.
+
+## Capabilities and Constraints
+
+Confirmed capabilities: PTY shell (`portable-pty`) rendered with xterm.js; file
+tree with git status; CodeMirror editor with LSP; project-wide search
+(`fs_search`, SSH-aware); Claude Code chat panel with token-level streaming,
+tool-call chips, subagent activity, and per-turn cost/duration; anchored
+workspaces with worktree creation (`create_worktree` → `hut/<slug>`); SSH remote
+workspaces; quick-open, terminal find, keyboard layer, toasts.
+
+Durable constraints — future design work must not violate these:
+
+- **No build step, no framework.** Vanilla JS, no bundler, no package manager,
+  no `node_modules`. Tauri's API arrives via `withGlobalTauri`. Third-party code
+  is vendored under `ui/vendor/` as UMD/static files. The shipped dmg is ~5.4 MB
+  and should stay in that class.
+- **Catppuccin Mocha is the binding palette.** The `--ctp-*` token set authored
+  in `index.html`'s `:root` is the single color identity across terminal,
+  editor, and chrome. Dark-only. Colors are authored as `hsl()`/`hsla()`; JS
+  consumers read them through `ui/src/theme.js`, which normalizes to
+  comma-form `rgba()` because xterm cannot parse anything else with alpha.
+- **Native macOS feel.** Overlay titlebar, real traffic lights, system window
+  behavior, Mac-standard shortcuts. It must read as a Mac app, never as a web
+  page in a frame.
+- **Keyboard-first.** It is a terminal before it is anything else; every action
+  should be reachable without the mouse.
+
+Technical: xterm.js over libghostty is a settled decision (Tauri's UI is a
+webview; libghostty's C API is alpha and renderer-less as of mid-2026). A WASM
+frontend is likewise rejected — it would still wrap xterm.js through JS interop.
+
+Undecided: the public download/marketing surface (see Evidence on Hand). No
+pricing, licensing, or distribution terms have been established.
+
+## Brand Commitments
+
+- Name: **term.hut**, lowercase, with the dot. Bundle identifier
+  `com.qflow.termhut`. Owned by HutsonLabs.
+- Catppuccin Mocha as the visual identity (see Constraints).
+- Existing app icon at `src-tauri/icons/`.
+- The README's voice — precise, technical, reasons stated, decisions justified
+  with their tradeoffs — is the product's voice.
+
+## Evidence on Hand
+
+- Source and releases: self-hosted Forgejo at
+  `git.hutson.cloud/HutsonLabs/term.hut`.
+- Shipped artifact: one signed and notarized aarch64 dmg
+  (`releases/term.hut_<version>_aarch64.dmg`), minimum macOS 12.0.
+- Design specs written before the code, now implemented:
+  `docs/anchored-workspaces.md`, `docs/ssh-design.md`,
+  `docs/detached-agents.md`.
+- Deliberately absent — must not be fabricated: no users, no download counts,
+  no testimonials, no case studies, no press, no benchmarks, no Homebrew tap,
+  no GitHub mirror, no public website. A public marketing/download surface is
+  **planned but does not exist**; building it is legitimate future work.
+
+## Product Principles
+
+1. **The app is a viewer, not the owner.** Sessions, shells, and agents belong
+   to the host and outlive the window. Design must never imply that closing
+   term.hut ends work.
+2. **Context is bound, not remembered.** Directory, agent session, branch, and
+   editor move as one unit. Anything that lets them drift apart is a bug.
+3. **Remote is not a lesser mode.** An SSH workspace behaves exactly like a
+   local one; local behavior is never degraded to accommodate it.
+4. **Inherit, don't reimplement.** Auth, session naming, permission modes, and
+   the agent protocol come from the Claude Code CLI. Prefer the official
+   mechanism over a hand-rolled one, and say so when declining an undocumented
+   surface.
+5. **Weight is a feature.** No build step, no framework, small bundle, instant
+   launch. Every addition is measured against that.

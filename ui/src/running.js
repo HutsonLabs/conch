@@ -14,6 +14,7 @@
 import { div, el, mkBtn } from "./dom.js";
 import { getCurrent } from "./convs.js";
 import { applyStatusBar } from "./chatStatus.js";
+import { asButton } from "./a11y.js";
 
 const pop = document.getElementById("running-pop");
 
@@ -162,6 +163,7 @@ function render(conv) {
         setTimeout(() => block.classList.remove("flash"), 900);
         closeRunningPop();
       });
+      asButton(item, { label: `Jump to ${e.name}` });
     }
     pop.appendChild(item);
   }

@@ -7,6 +7,7 @@
 // applies live — hence Done rather than Save, and a Reset that repaints the
 // open form from the shipped defaults.
 import { div, el, mkBtn } from "./dom.js";
+import { asDialog } from "./a11y.js";
 import {
   DEFAULTS,
   settings,
@@ -168,6 +169,7 @@ class SettingsModal {
     document.addEventListener("keydown", this.onKey, true);
 
     document.body.appendChild(this.overlay);
+    this.releaseDialog = asDialog(this.overlay, this.panel);
     this.panel.focus();
   }
 
@@ -283,6 +285,7 @@ class SettingsModal {
 
   close() {
     document.removeEventListener("keydown", this.onKey, true);
+    this.releaseDialog?.();
     this.overlay.remove();
     openModal = null;
   }
