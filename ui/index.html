@@ -59,6 +59,17 @@
         --red: var(--ctp-red);
         --yellow: var(--ctp-yellow);
         --blue: var(--ctp-blue);
+        --teal: var(--ctp-teal);
+        /* --border is tuned for card and panel edges, where a whisper is the
+           point (1.9:1 against --bg-alt). That is too faint for a boundary
+           that IS the control — an unchecked radio, an input whose fill barely
+           differs from the panel behind it. --border-strong clears the 3:1
+           floor those need (3.5:1 on --bg-alt, 3.3:1 on --bg) without
+           coarsening every edge in the app. */
+        --border-strong: var(--ctp-overlay0);
+        /* The titlebar's height, which #main's top inset has to match exactly
+           — it is positioned below it, not after it. */
+        --titlebar-h: 34px;
 
         /* Shared mono stack: terminal, editor, diffs, code chips. --font-ui is
            the chrome font: every non-mono label, button and input.
@@ -128,6 +139,17 @@
       .tool-run .trow:focus-visible, .thinking-head:focus-visible {
         outline-offset: -2px; }
 
+      /* Controls that only appear on hover are still in the tab order, and a
+         focus ring painted on an `opacity: 0` button is an invisible focus
+         ring — ⇥ lands somewhere and nothing on screen moves. Focus reveals
+         them exactly the way the pointer does. :focus-within on the row rather
+         than :focus-visible on the button, so the control is visible while it
+         is being reached, not only once it is reached. */
+      .pane-tab:focus-within .tab-x,
+      .agent-item:focus-within .agent-act,
+      .anchor-chip:focus-within .anchor-del { opacity: 1; }
+      .bell-item:focus-within .bell-dismiss { visibility: visible; }
+
       /* Text selection, app-wide — the same mauve wash the editor and the
          terminal already use for theirs (--accent-sel). */
       ::selection { background: var(--accent-sel); }
@@ -172,8 +194,12 @@
       ::-webkit-scrollbar-thumb:active { background: var(--scroll-thumb-active);
         background-clip: content-box; }
 
-      #titlebar { height: 34px; -webkit-app-region: drag; display: flex;
-        align-items: center; gap: 6px; padding: 0 12px 0 86px; }
+      /* container-type so the bar's own contents can respond to the window
+         narrowing (see the @container rules after #settings-btn). The left pad
+         is the traffic lights' reserved strip. */
+      #titlebar { height: var(--titlebar-h); -webkit-app-region: drag; display: flex;
+        align-items: center; gap: 6px; padding: 0 12px 0 86px;
+        container-type: inline-size; }
       #session-status { display: flex; align-items: center; gap: 6px; min-width: 0;
         font-size: 11px; color: var(--text-alt); flex: 1; }
       #status-path { -webkit-app-region: no-drag; display: flex; align-items: center;
@@ -237,9 +263,16 @@
 
       /* Agent strip — always-visible pill per anchor with a live/alerting
          conversation, so background sessions are legible without opening any
-         menu. Click jumps to that anchor's chat. Rendered by anchors.js. */
+         menu. Click jumps to that anchor's chat. Rendered by anchors.js.
+
+         `min-width: 0` is what lets the strip yield when the bar tightens —
+         without it the pills' nowrap content sets a floor the flex line cannot
+         go below, and the right cluster (⌘P, panel toggles, bell, gear) gets
+         pushed off the window edge instead. The cap is absolute as well as
+         proportional: 40vw of a 6K display is 1300px of status dots. */
       #agent-strip { -webkit-app-region: no-drag; display: flex; align-items: center;
-        gap: 4px; max-width: 40vw; overflow: hidden; }
+        gap: 4px; flex: 0 1 auto; min-width: 0; max-width: min(40vw, 320px);
+        overflow: hidden; }
       .agent-pill { display: flex; align-items: center; border: 0;
         background: var(--surface); color: var(--text-alt); font: 11px inherit;
         border-radius: 999px; padding: 2px 7px; cursor: pointer;
@@ -291,13 +324,30 @@
       #settings-btn:hover { color: var(--text); }
       #settings-btn svg { width: 15px; height: 15px; display: block; }
 
+      /* Narrow window. The bar's right cluster is all navigation — the three
+         panel toggles, the bell, the gear — so it never yields; what goes is
+         the readout beside it, cheapest first. The diff counts leave before the
+         branch name, because "which branch" is the question the bar answers and
+         "how many lines changed" is already in the git view. ⌘P's button leaves
+         last, and only its button: the shortcut is untouched, and this is a
+         keyboard-first app. Sized against #titlebar (container-type:
+         inline-size), so the thresholds are its content box — the window
+         minus the 86px traffic-light strip and the 12px right pad. 470 and
+         360 here are roughly 570px and 460px of window. */
+      @container (max-width: 470px) {
+        #status-diff { display: none; }
+      }
+      @container (max-width: 360px) {
+        #palette-btn { display: none; }
+      }
+
       /* Titlebar dropdowns (workspace path / branch / bell), positioned under
          their buttons by titlebar.js */
       .title-menu { display: none; position: fixed; z-index: 30;
         background: var(--surface); border: 1px solid var(--border);
         border-radius: 8px; padding: 4px; min-width: 200px; max-width: 380px;
         max-height: 60vh; overflow-y: auto;
-        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4); }
+        box-shadow: 0 6px 20px hsla(0, 0%, 0%, 0.4); }
       .title-menu.open { display: block; }
       #path-menu.open { display: flex; flex-direction: column; gap: 2px; }
       #branch-menu button { display: block; width: 100%; text-align: left;
@@ -338,11 +388,23 @@
         cursor: pointer; display: flex; align-items: center; margin-right: 4px; }
       #files-toggle.active { color: var(--text); }
 
-      /* File tree sidebar — fixed width; other panels share the rest of the row */
-      #sidebar { width: 220px; flex: none; display: none; flex-direction: column;
-        background: var(--bg-alt); overflow-y: auto; padding: 6px 4px; font-size: 12px;
+      /* File tree sidebar — fixed width; other panels share the rest of the row.
+         The aside itself does not scroll: the list does. Scrolling the whole
+         column meant the toolbar and the commit box slid away with it, so in a
+         short window a repo with forty changed files put "Commit" below the
+         fold, reachable only by scrolling past every one of them.
+
+         The width is set inline by layout.js and capped here: the tree is
+         `flex: none`, so in a narrow window a 220px sidebar would take its
+         width out of the terminal's rather than its own. The cap only bites
+         below ~490px of window and lets go again as it widens — the dragged
+         width is never rewritten. */
+      #sidebar { width: 220px; max-width: 45vw; flex: none; display: none;
+        flex-direction: column;
+        background: var(--bg-alt); overflow: hidden; padding: 6px 4px; font-size: 12px;
         border-radius: 16px; }
       body[data-files="on"] #sidebar { display: flex; }
+      #tree-root { flex: 1; min-height: 0; overflow-y: auto; }
 
       /* Anchor switcher (workspace chips) — rendered by anchors.js into the
          titlebar's workspace path dropdown (#path-menu) */
@@ -460,7 +522,7 @@
       .ssh-field label { flex: none; width: 78px; font-size: 11px; color: var(--subtext); }
       .ssh-field.secret label { width: auto; flex: 1; min-width: 0; }
       .ssh-field input { flex: 1; min-width: 0; background: var(--bg);
-        border: 1px solid var(--border); border-radius: 6px; color: var(--text);
+        border: 1px solid var(--border-strong); border-radius: 6px; color: var(--text);
         font: 12px inherit; padding: 5px 8px; }
       .ssh-field input:focus { outline: none; border-color: var(--accent); }
       .ssh-field.secret { margin-top: 10px; }
@@ -500,7 +562,7 @@
       .settings-warn { font-size: 10px; color: var(--yellow); line-height: 1.4;
         padding-right: 150px; margin-top: 2px; }
       .settings-input { flex: none; width: 150px; background: var(--bg);
-        border: 1px solid var(--border); border-radius: 6px; color: var(--text);
+        border: 1px solid var(--border-strong); border-radius: 6px; color: var(--text);
         font: 12px inherit; padding: 4px 8px; }
       .settings-input:focus { outline: none; border-color: var(--accent); }
       select.settings-input { cursor: pointer; }
@@ -530,7 +592,9 @@
          own overflow, so an offset ring on the first or last row would be cut
          in half. Keyboard tree navigation lives on these rows (src/tree.js). */
       .tree-item:focus-visible { outline-offset: -2px; }
-      .tree-item.cut { opacity: 0.5; }
+      /* Same dim as .gdel below: both mean "this row is on its way out",
+         and 0.5 put the name under 4:1 against the sidebar. */
+      .tree-item.cut { opacity: 0.6; }
       /* The name is the only part of the row allowed to give way: it ellipsises
          so the icon and the git badges stay put in a narrow sidebar. */
       .tree-item .fname { flex: 0 1 auto; min-width: 0; overflow: hidden;
@@ -554,7 +618,7 @@
       body.tree-dragging * { cursor: grabbing !important; }
 
       /* Tree CRUD: toolbar, right-click menu, inline rename/create field */
-      #tree-toolbar { display: flex; align-items: center; gap: 4px; padding: 2px 2px 8px;
+      #tree-toolbar { flex: none; display: flex; align-items: center; gap: 4px; padding: 2px 2px 8px;
         color: var(--subtext); font-size: 10px; text-transform: uppercase;
         letter-spacing: 0.5px; }
       #tree-toolbar button { border: 0; background: transparent; color: var(--subtext);
@@ -576,7 +640,8 @@
       /* Git view — swaps with the file tree (never stacks). Status letters
          follow editor conventions: M yellow, A/U green, D red, R teal. */
       #git-root { display: none; }
-      #sidebar[data-view="git"] #git-root { display: block; }
+      #sidebar[data-view="git"] #git-root { display: block; flex: 1; min-height: 0;
+        overflow-y: auto; }
       #sidebar[data-view="git"] #tree-root,
       #sidebar[data-view="git"] [data-tree-new] { display: none; }
       /* Stage-all swaps in where the new-file buttons live in the file tree. */
@@ -587,7 +652,7 @@
       .gstat.m { color: var(--yellow); }
       .gstat.a, .gstat.u { color: var(--green); }
       .gstat.d { color: var(--red); }
-      .gstat.r { color: var(--teal, var(--green)); }
+      .gstat.r { color: var(--teal); }
       /* Per-entry line churn, pinned to the right end of a tree row (on a
          directory it's the roll-up of everything beneath). Tabular figures so
          the columns of numbers down the tree don't jitter; same green/red as
@@ -616,11 +681,11 @@
       .git-act:hover { background: var(--bg); color: var(--text); }
       .git-act.danger:hover { color: var(--red); }
       /* Commit box — pinned below the changes list while the git view is up */
-      #git-commit { display: none; flex-direction: column; gap: 4px;
-        margin-top: auto; padding: 8px 4px 2px; border-top: 1px solid var(--surface); }
+      #git-commit { display: none; flex: none; flex-direction: column; gap: 4px;
+        padding: 8px 4px 2px; border-top: 1px solid var(--surface); }
       #sidebar[data-view="git"] #git-commit { display: flex; }
       #git-commit-msg { resize: none; background: var(--bg); color: var(--text);
-        border: 1px solid var(--surface); border-radius: 6px; padding: 5px 6px;
+        border: 1px solid var(--border-strong); border-radius: 6px; padding: 5px 6px;
         font-family: inherit; font-size: 11px; }
       #git-commit-msg:focus { outline: none; border-color: var(--accent); }
       #git-commit-row { display: flex; gap: 4px; }
@@ -631,7 +696,7 @@
       #git-draft:hover, #git-push-btn:hover { color: var(--text); }
       #git-draft.busy, #git-push-btn.busy { opacity: 0.5; pointer-events: none; }
       /* Drafting stays clickable — the spinner IS the cancel button. */
-      #git-draft.drafting { color: var(--accent, currentColor); opacity: 1; }
+      #git-draft.drafting { color: var(--accent); opacity: 1; }
       #git-commit-btn { flex: 1; border: 0; background: var(--surface); color: var(--text);
         border-radius: 5px; padding: 3px 8px; cursor: pointer; font-family: inherit;
         font-size: 11px; font-weight: 600; }
@@ -652,7 +717,7 @@
         border-radius: 50%; background: var(--yellow); opacity: 0.8; }
       .tree-menu { position: fixed; z-index: 20; background: var(--surface);
         border: 1px solid var(--border); border-radius: 8px; padding: 4px;
-        min-width: 132px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4); }
+        min-width: 132px; box-shadow: 0 6px 20px hsla(0, 0%, 0%, 0.4); }
       .tree-menu button { display: block; width: 100%; text-align: left; border: 0;
         background: transparent; color: var(--text-alt); border-radius: 5px;
         padding: 4px 8px; font-size: 12px; font-family: inherit; cursor: pointer; }
@@ -766,7 +831,7 @@
          with the other two stacked beside it. Panels are independent toggles —
          any combination can be open at once. Grid placement (not DOM order)
          drives position, so the xterm / CodeMirror nodes never reparent. */
-      #main { position: absolute; inset: 34px 0 0 0; display: flex;
+      #main { position: absolute; inset: var(--titlebar-h) 0 0 0; display: flex;
         padding: 0 8px 8px 8px; box-sizing: border-box; }
       #panes { flex: 1; min-width: 0; display: grid; }
       #terminal-pane { min-width: 0; min-height: 0; position: relative; display: none;
@@ -851,7 +916,7 @@
         border-radius: 2px; transition: background 0.15s ease; }
       #sidebar-gutter::after, .pane-gutter.v::after { inset: 30% 3px; }
       .pane-gutter.h::after { inset: 3px 30%; }
-      #sidebar-gutter:hover::after, .pane-gutter:hover::after { background: var(--border); }
+      #sidebar-gutter:hover::after, .pane-gutter:hover::after { background: var(--border-strong); }
       #sidebar-gutter.dragging::after, .pane-gutter.dragging::after { background: var(--accent); }
       body.pane-resize-x, body.pane-resize-x * { cursor: col-resize !important; user-select: none; }
       body.pane-resize-y, body.pane-resize-y * { cursor: row-resize !important; user-select: none; }
@@ -903,7 +968,8 @@
          `margin-left: auto` to split left content from the right cluster; two
          would share the slack and centre everything. */
       .pane-header { display: flex; align-items: center; gap: 8px; padding: 8px 16px;
-        font-size: 11px; color: var(--subtext); flex: none; }
+        font-size: 11px; color: var(--subtext); flex: none;
+        container-type: inline-size; }
       .pane-title { color: var(--text-alt); white-space: nowrap; overflow: hidden;
         text-overflow: ellipsis; margin-right: auto; }
       #editor-path { color: var(--text-alt); white-space: nowrap; overflow: hidden;
@@ -916,6 +982,15 @@
       #editor-status.saving { color: var(--yellow); }
       #editor-status.saved { color: var(--green); }
       #editor-status.err { color: var(--red); }
+      /* Narrow pane. Three panels side by side in a small window leave the
+         editor around 200px, and its header is the busiest in the app: nav
+         pair, path, language, status, wrap, close. The language chip goes
+         first — the path's own extension already says it — then the history
+         buttons, whose ⌃- / ⌃⇧- shortcuts are unaffected. The path, the save
+         status and close always stay. Thresholds are .pane-header's content
+         box, so 32px narrower than the pane. */
+      @container (max-width: 250px) { #editor-lang { display: none; } }
+      @container (max-width: 190px) { #editor-header .pane-btn.nav { display: none; } }
       .pane-btn { flex: none; display: flex; align-items: center; border: 0;
         background: transparent; color: var(--subtext); padding: 2px;
         border-radius: 5px; cursor: pointer; }
@@ -985,7 +1060,9 @@
         transition: stroke-dashoffset 0.4s ease, stroke 0.4s ease; }
       .uring.warn .ufill, .uring.warn .upct { stroke: var(--yellow); color: var(--yellow); }
       .uring.crit .ufill, .uring.crit .upct { stroke: var(--red); color: var(--red); }
-      .uring.unknown { opacity: 0.4; }
+      /* No reading yet. Dimmed, but the percentage still has to be legible —
+         0.4 left it at 2.7:1. */
+      .uring.unknown { opacity: 0.65; }
 
       #chat-status { margin-left: auto; }
       #chat-status.ok { color: var(--green); }
@@ -999,7 +1076,15 @@
       .msg { margin-bottom: 12px; word-break: break-word; }
       .msg.user { background: var(--surface); border: 1px solid var(--border);
         border-radius: 8px; padding: 8px 12px; color: var(--subtext);
-        white-space: pre-wrap; }
+        white-space: pre-wrap; max-width: 74ch; }
+      /* Measure cap for prose only. The chat pane is usually one of three and
+         sizes itself, but alone on a large display it is the full window: a
+         paragraph at 1600px runs past 230 characters, which is a wall, not a
+         reply. Direct children only, so tables, diffs and fenced code keep the
+         whole width — those are scanned in columns and a cap would wrap them. */
+      .text-block > p, .text-block > ul, .text-block > ol,
+      .text-block > blockquote, .text-block > h1, .text-block > h2,
+      .text-block > h3, .text-block > h4 { max-width: 74ch; }
       /* Rendered markdown blocks */
       .msg p { margin: 0 0 8px; white-space: pre-wrap; }
       .msg h1, .msg h2, .msg h3, .msg h4, .msg h5, .msg h6 {
@@ -1030,7 +1115,7 @@
       .msg thead th { background: var(--surface); color: var(--text);
         font-weight: 600; position: sticky; top: 0; z-index: 1;
         border-bottom: 1px solid var(--border); }
-      .msg tbody tr:nth-child(even) { background: rgba(255, 255, 255, 0.022); }
+      .msg tbody tr:nth-child(even) { background: hsla(0, 0%, 100%, 0.022); }
       .msg tbody tr:hover { background: var(--surface); }
       .msg td code { white-space: pre-wrap; }
       .msg a { color: var(--accent); }
@@ -1250,7 +1335,7 @@
       #chat-input-box[data-perm="auto"] #effort-btn { color: var(--green); }
       #chat-input-box[data-perm="dontAsk"] #effort-btn { color: var(--yellow); }
       #chat-input-box[data-perm="bypassPermissions"] #effort-btn { color: var(--red); }
-      #chat-bg { margin-left: auto; border: 1px solid var(--surface-2, var(--surface));
+      #chat-bg { margin-left: auto; border: 1px solid var(--surface);
         background: transparent; color: var(--subtext); border-radius: 7px;
         padding: 3px 6px; cursor: pointer; display: inline-flex; align-items: center; }
       #chat-bg svg { width: 15px; height: 15px; }
@@ -1317,8 +1402,13 @@
         white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .diff .dl { display: block; padding: 0 8px; white-space: pre-wrap;
         word-break: break-word; }
-      .diff .dl.add { background: rgba(166, 227, 161, 0.13); color: var(--green); }
-      .diff .dl.del { background: rgba(243, 139, 168, 0.13); color: var(--red); }
+      /* Washes mixed from the same tokens the text uses, so a flavor change
+         carries them — the literals these replaced were --ctp-green and
+         --ctp-red transcribed to sRGB, and would have survived one. */
+      .diff .dl.add { background: color-mix(in srgb, var(--green) 13%, transparent);
+        color: var(--green); }
+      .diff .dl.del { background: color-mix(in srgb, var(--red) 13%, transparent);
+        color: var(--red); }
       .diff .dl.ctx { color: var(--subtext); }
       .diff .dmore { color: var(--subtext); padding: 2px 8px; font-style: italic; }
 
@@ -1371,9 +1461,12 @@
       .q-option:focus-visible { background: var(--surface); outline-offset: -2px; }
       .q-option.confirming { animation: qConfirm 0.3s ease-out; }
       @keyframes qConfirm { 0% { background: var(--accent); } 100% { background: transparent; } }
+      /* Unselected, this ring is the entire control — nothing else says the
+         option exists. It gets the stronger edge; the selected states below
+         paint themselves in the accent and don't need it. */
       .q-mark { flex: none; align-self: center; width: 16px; height: 16px;
         display: flex; align-items: center; justify-content: center;
-        border: 1.5px solid var(--border); box-sizing: border-box; }
+        border: 1.5px solid var(--border-strong); box-sizing: border-box; }
       .q-mark.checkbox { border-radius: 3px; }
       .q-mark.radio { border-radius: 50%; }
       .q-option.sel .q-mark.checkbox { background: var(--accent); border-color: var(--accent);
@@ -1388,7 +1481,7 @@
       /* Indent to the option labels: 6px option padding + 16px mark + 10px gap. */
       .q-other-input { width: calc(100% - 32px); box-sizing: border-box;
         margin: 2px 0 2px 32px;
-        padding: 6px 8px; border: 1px solid var(--border); border-radius: 4px;
+        padding: 6px 8px; border: 1px solid var(--border-strong); border-radius: 4px;
         background: var(--bg); color: var(--text); font: 12px inherit; outline: none; }
       .q-other-input:focus { border-color: var(--accent); }
       .q-footer { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
@@ -1408,7 +1501,7 @@
         overflow: hidden; border: 1px solid var(--border); background: var(--bg); }
       .attach-chip img { width: 100%; height: 100%; object-fit: cover; display: block; }
       .attach-chip .attach-del { position: absolute; top: 1px; right: 1px; border: 0;
-        width: 15px; height: 15px; border-radius: 50%; background: rgba(0, 0, 0, 0.6);
+        width: 15px; height: 15px; border-radius: 50%; background: hsla(0, 0%, 0%, 0.6);
         color: var(--text); font-size: 10px; line-height: 1; padding: 0; cursor: pointer;
         display: flex; align-items: center; justify-content: center; }
       .attach-chip .attach-del:hover { background: var(--red); color: var(--bg); }

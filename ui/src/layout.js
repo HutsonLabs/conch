@@ -37,6 +37,9 @@ let weights = { terminal: 1, editor: 1, claude: 1 }; // row/column track shares
 let mainRatio = 0.5; // main pane's share of its axis in the main-* presets
 let stackRatio = 0.5; // the first paired pane's share of the other axis
 let sidebarWidth = SIDEBAR_DEFAULT;
+// Last preset actually rendered, so applyLayout can tell a responsive flip
+// (panes need re-measuring) from an ordinary re-run.
+let lastEffective = null;
 
 const paneEl = (name) => document.getElementById(`${name}-pane`);
 const panesEl = () => document.getElementById("panes");
@@ -65,13 +68,43 @@ function load() {
     sidebarWidth = Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, s.sidebarWidth));
 }
 
-/// The preset actually rendered: stacking presets need three open panes, and
-/// two panes can only be a row or a column. The stored preset is kept, so
-/// re-opening the third pane restores the stacked arrangement.
-function effectivePreset(count) {
+/// Does `px` hold `count` tracks of at least `min`, with gutters between them?
+const fits = (px, count, min) => px >= count * min + (count - 1) * GUTTER;
+
+/// The preset actually rendered. Two things can make the stored one
+/// unrenderable, and neither rewrites it — closing a panel or growing the
+/// window puts the arrangement back exactly as the user left it.
+///
+/// Count: the stacking presets need three open panes, and two panes can only
+/// be a row or a column.
+///
+/// Size: three panes in a row inside a half-screen window are three 200px
+/// columns — a terminal too narrow to read a stack trace in, an editor showing
+/// half a line, a chat wrapping every other word. When one axis cannot hold
+/// the open panes at their minimum and the other can, the layout turns to face
+/// the other way. This is the one place the app changes an arrangement the
+/// user chose, and it does it only when their choice has stopped working.
+function effectivePreset(count, w, h) {
   if (count < 2) return "row";
-  if (count === 2) return VERTICAL.includes(preset) ? "column" : "row";
-  return preset;
+  let p = preset;
+  if (count === 2) p = VERTICAL.includes(p) ? "column" : "row";
+  // Nothing laid out yet (boot, or every panel closed) — nothing to measure,
+  // and a zero box would read as "fits nowhere".
+  if (!w || !h) return p;
+
+  if (p === "row") return fits(w, count, MIN_COL) || !fits(h, count, MIN_ROW) ? "row" : "column";
+  if (p === "column")
+    return fits(h, count, MIN_ROW) || !fits(w, count, MIN_COL) ? "column" : "row";
+
+  // main-*: the main pane and the pair split one axis, the pair splits the
+  // other — two tracks each way, so both axes have to hold a pair.
+  const vertical = p === "main-top" || p === "main-bottom";
+  const mainAxis = vertical ? fits(h, 2, MIN_ROW) : fits(w, 2, MIN_COL);
+  const crossAxis = vertical ? fits(w, 2, MIN_COL) : fits(h, 2, MIN_ROW);
+  if (mainAxis && crossAxis) return p;
+  if (fits(h, count, MIN_ROW)) return "column";
+  if (fits(w, count, MIN_COL)) return "row";
+  return vertical ? "column" : "row"; // nothing fits; keep the stored axis
 }
 
 // --- Gutters ---
@@ -119,7 +152,15 @@ export function applyLayout() {
   for (const p of PANELS) paneEl(p).style.gridArea = "auto";
   if (!open.length) return;
 
-  const eff = effectivePreset(open.length);
+  const eff = effectivePreset(open.length, host.clientWidth, host.clientHeight);
+  // A responsive flip changes every pane's box, and the xterm grid and the
+  // CodeMirror viewport are both measured, not fluid. Re-fit them once the
+  // new tracks have been painted. Guarded by the compare: the dispatched
+  // resize re-enters here, and the second pass finds nothing changed.
+  if (eff !== lastEffective) {
+    lastEffective = eff;
+    requestAnimationFrame(() => window.dispatchEvent(new Event("resize")));
+  }
   if (eff === "row" || eff === "column") {
     const isRow = eff === "row";
     // Normalize the open panes' weights to average 1: fr factors summing
@@ -443,5 +484,8 @@ export function initLayout() {
   makeGutters();
   makeGrips();
   initSidebarGutter();
+  // The grid tracks are fr-based and reflow on their own; what needs re-running
+  // is effectivePreset, which is the only size-dependent decision here.
+  window.addEventListener("resize", applyLayout);
   applyLayout();
 }
