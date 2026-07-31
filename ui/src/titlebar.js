@@ -307,5 +307,16 @@ export function initTitlebar() {
   });
   paintBell();
   refresh();
-  setInterval(refresh, 3000);
+  // Each tick is two backend calls, and on a remote anchor both cross the SSH
+  // link — 1,200 round-trips an hour into a window that may have been minimized
+  // behind a day's other work. An occluded or minimized WKWebView reports
+  // hidden, so skip those ticks and catch up the moment the window is looked at
+  // again: the readout is never stale when anyone can see it. Notifications are
+  // unaffected — the bell and the dock badge are event-driven, not polled.
+  setInterval(() => {
+    if (!document.hidden) refresh();
+  }, 3000);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) refresh();
+  });
 }

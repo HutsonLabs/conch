@@ -15,6 +15,65 @@ import { activityLabel } from "./notify.js";
 import { startRun, updateRun, endRun } from "./running.js";
 import { asButton } from "./a11y.js";
 
+// --- Coalesced text rendering ---
+// markdown.js is stateless: every render clears the block and rebuilds it from
+// the whole text so far. That is what makes it safe (nothing reaches the DOM
+// except through textContent), and it is worth keeping — but text deltas arrive
+// per token, so rendering on each one is quadratic. Measured against the real
+// renderer: a 6.5k-character reply — an ordinary length for this CLI — builds
+// ~359,000 DOM nodes to display a few hundred, and every one of them lands in a
+// live, styled, laid-out tree while the user watches it. Doubling the reply
+// quadruples the work.
+//
+// Deltas are collected instead and drained once per animation frame, which puts
+// the cost on frames rather than on tokens: the same reply renders ~14 times.
+// Nothing is dropped — `b.text` is the accumulated truth and every drain
+// renders all of it, so a frame that coalesces 80 deltas shows exactly what 80
+// separate renders would have.
+const pendingBlocks = new Set();
+let renderFrame = 0;
+
+function drainBlocks() {
+  renderFrame = 0;
+  // The block can finish between the frame being booked and it firing, in
+  // which case renderBlockFinal already drew the final text. Leaving early
+  // skips a forced layout read at exactly the moment a turn ends.
+  if (!pendingBlocks.size) return;
+  // Sampled before the mutations below, so "was the user pinned to the bottom"
+  // is answered against the layout as they last saw it — and once per frame
+  // rather than once per token. Reading it per delta and then writing scrollTop
+  // in the same breath was a forced reflow on every token.
+  const stick = scrolledToBottom();
+  let visible = false;
+  for (const b of pendingBlocks) {
+    renderMarkdown(b.el, b.text, true);
+    // A background conversation renders into its own detached logEl (convs.js),
+    // so it can never move the visible log's scroll.
+    if (b.conv === getCurrent()) visible = true;
+  }
+  pendingBlocks.clear();
+  if (visible && stick) log.scrollTop = log.scrollHeight;
+}
+
+function scheduleBlock(conv, b) {
+  b.conv = conv;
+  pendingBlocks.add(b);
+  // rAF is throttled to nothing while the window is occluded or hidden, which
+  // is the right answer and not a hazard: `b.text` keeps accumulating, the
+  // first frame after the window comes back renders all of it, and the
+  // end-of-block pass below is synchronous either way. Today a backgrounded
+  // window pays for every one of those renders and shows none of them.
+  if (!renderFrame) renderFrame = requestAnimationFrame(drainBlocks);
+}
+
+/// Render a text block immediately and completely — no streaming holdback, no
+/// queued frame left to overwrite it. Every path that ends a block goes through
+/// here, so the finished message is always the full-text render.
+function renderBlockFinal(b) {
+  pendingBlocks.delete(b);
+  renderMarkdown(b.el, b.text);
+}
+
 function makeToolRun(conv, toolUseId, name) {
   const run = div("tool-run running");
   const row = div("trow");
@@ -131,7 +190,7 @@ function toolSummary(name, inp) {
 // Needed wherever a turn can end: message_stop, and result (error/interrupt).
 export function finalizeLive(conv) {
   for (const b of Object.values(conv.liveBlocks)) {
-    if (b?.kind === "text") renderMarkdown(b.el, b.text);
+    if (b?.kind === "text") renderBlockFinal(b);
   }
   conv.liveMsg = null;
   conv.liveBlocks = {};
@@ -201,10 +260,12 @@ export function handleStreamEvent(conv, ev) {
   } else if (e.type === "content_block_delta") {
     const b = conv.liveBlocks[e.index];
     if (!b) return;
-    const stick = conv === getCurrent() && scrolledToBottom();
+    // Text blocks stick the scroll from inside the frame drain; the branches
+    // below are one cheap write each and settle it for themselves.
+    const stick = b.kind !== "text" && conv === getCurrent() && scrolledToBottom();
     if (e.delta?.type === "text_delta" && (b.kind === "text" || b.kind === "thinking")) {
       b.text += e.delta.text;
-      if (b.kind === "text") renderMarkdown(b.el, b.text, true);
+      if (b.kind === "text") scheduleBlock(conv, b);
       else b.el.textContent = b.text;
     } else if (e.delta?.type === "thinking_delta" && b.kind === "thinking") {
       b.text += e.delta.thinking ?? "";
@@ -243,7 +304,7 @@ export function handleStreamEvent(conv, ev) {
     // Final pass without the streaming holdback, so anything withheld above
     // (a trailing table, a partial last line) lands in the finished message.
     const b = conv.liveBlocks[e.index];
-    if (b?.kind === "text") renderMarkdown(b.el, b.text);
+    if (b?.kind === "text") renderBlockFinal(b);
   } else if (e.type === "message_stop") {
     // Belt and braces: a stream cut short never emits content_block_stop.
     finalizeLive(conv);

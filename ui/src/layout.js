@@ -484,8 +484,20 @@ export function initLayout() {
   makeGutters();
   makeGrips();
   initSidebarGutter();
-  // The grid tracks are fr-based and reflow on their own; what needs re-running
-  // is effectivePreset, which is the only size-dependent decision here.
-  window.addEventListener("resize", applyLayout);
+  window.addEventListener("resize", onWindowResize);
+  applyLayout();
+}
+
+/// A live window drag fires resize continuously, and applyLayout rewrites every
+/// track on the grid and every pane's grid-area each time it runs — right after
+/// a toggle or a gutter drag, wasted here. The fr tracks already reflow for
+/// free; the only thing a resize can actually change is the preset, and only at
+/// two thresholds. Recompute that (two box reads) and touch the DOM only when
+/// it flips.
+function onWindowResize() {
+  const open = openPanels();
+  if (!open.length) return;
+  const host = panesEl();
+  if (effectivePreset(open.length, host.clientWidth, host.clientHeight) === lastEffective) return;
   applyLayout();
 }

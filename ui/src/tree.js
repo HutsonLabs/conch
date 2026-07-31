@@ -901,8 +901,11 @@ export function initTree() {
   initCommitBox();
   // Modest poll keeps indicators and the git view fresh while the sidebar is
   // open; the fingerprint check makes unchanged polls DOM-free.
+  // Also skipped while the window is hidden — same reasoning as the titlebar's
+  // poll, and the fs watcher below catches anything that lands meanwhile.
   setInterval(() => {
-    if (document.body.dataset.files === "on" && rootPath) refreshGitStatus();
+    if (!document.hidden && document.body.dataset.files === "on" && rootPath)
+      refreshGitStatus();
   }, 4000);
 
   // Filesystem watcher (fs_watch): re-list just the touched directories, and
