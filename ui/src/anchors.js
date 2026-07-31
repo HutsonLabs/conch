@@ -40,7 +40,12 @@ const chipFor = (id) => container()?.querySelector(`.anchor-chip[data-id="${id}"
 /// The one place the anchor shape is built (see the field list above).
 /// `connection` (SSH descriptor) is passed through verbatim and persists with
 /// the rest of the blob; absent ⇒ a local workspace.
-function makeAnchor(path, { permMode = "default", parentId = null, connection = null } = {}) {
+///
+/// `permMode` stays null until a session actually runs (or a caller passes
+/// one): a stored mode reads as "this workspace remembers its mode" and wins
+/// over the user's claudePermMode default, so baking one in at creation would
+/// pin every new workspace to that mode no matter what the setting says.
+function makeAnchor(path, { permMode = null, parentId = null, connection = null } = {}) {
   return {
     id: genId(),
     path,
@@ -104,7 +109,7 @@ export function addChildAnchor(parentId, path, opts = {}) {
   const existing = state.anchors.find((a) => a.path === path);
   if (existing) return existing.id;
   const anchor = makeAnchor(path, {
-    permMode: opts.permMode ?? parent.permMode ?? "default",
+    permMode: opts.permMode ?? parent.permMode ?? null,
     parentId,
   });
   state.anchors.push(anchor);
@@ -247,7 +252,7 @@ function reconcileWorktrees(anchorId, worktreeList) {
   for (const wt of worktreeList || []) {
     if (state.anchors.some((a) => a.path === wt.path)) continue;
     state.anchors.push(makeAnchor(wt.path, {
-      permMode: parent.permMode ?? "default",
+      permMode: parent.permMode ?? null,
       parentId: anchorId,
     }));
     changed = true;
@@ -512,6 +517,19 @@ export async function initAnchors() {
   if (!state.anchors.some((a) => a.id === state.activeAnchorId)) {
     state.activeAnchorId = state.anchors[0]?.id ?? null;
   }
+  // makeAnchor used to bake permMode "default" in at creation, which shadowed
+  // the user's claudePermMode setting for the life of the workspace. A stored
+  // "default" on a workspace that never ran a session can only be that
+  // artifact — the mode is only ever confirmed by use — so unset it and let
+  // the setting apply again.
+  let scrubbed = false;
+  for (const a of state.anchors) {
+    if (a.permMode === "default" && !a.lastSessionId && !a.agentId) {
+      a.permMode = null;
+      scrubbed = true;
+    }
+  }
+  if (scrubbed) persist();
   // Paint and hand the active anchor to every panel *before* anything talks to
   // a remote host. Launch used to await an ssh round trip here, so a saved SSH
   // workspace held the window shut until its host answered.
