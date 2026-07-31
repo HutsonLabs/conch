@@ -220,7 +220,11 @@ function activate(tab) {
 /// Start (or restart) `tab`'s shell in the current anchor's cwd. The returned
 /// generation filters the exit event of a shell we deliberately replaced.
 async function spawn(tab) {
-  tab.term.reset();
+  try {
+    tab.term.reset();
+  } catch {
+    // A renderer throw must not keep the tab wired to the old shell.
+  }
   try {
     tab.gen = await invoke("pty_spawn", {
       termId: tab.id,
@@ -238,7 +242,12 @@ async function spawn(tab) {
 /// is async and the caller wants the tab object synchronously.
 async function wire(tab) {
   const [offOut, offExit] = await Promise.all([
-    listen(`pty://output/${tab.id}`, (e) => tab.term.write(new Uint8Array(e.payload))),
+    listen(`pty://output/${tab.id}`, (e) => {
+      // A replaced shell's reader may still be draining; its bytes carry the
+      // old generation and must not paint into the new shell's screen.
+      if (e.payload.gen < tab.gen) return;
+      tab.term.write(new Uint8Array(e.payload.bytes));
+    }),
     listen(`pty://exit/${tab.id}`, (e) => {
       // Ignore the exit from a shell we deliberately replaced.
       if (e.payload?.gen === tab.gen) tab.term.write("\r\n[process exited]\r\n");
@@ -356,19 +365,28 @@ export async function setAnchor(next) {
     await newTab();
     return;
   }
-  // Drop every tab but the first, then respawn that one in the new workspace —
-  // cheaper than tearing down an xterm we're about to recreate.
-  for (const t of tabs.slice(1)) destroy(t);
-  tabs.length = 1;
-  const tab = tabs[0];
-  if (active !== tab) {
-    active = null;
-    activate(tab);
-  } else {
-    renderStrip();
+  // A repaint failure must not block the respawn below: `anchor` is already
+  // updated, so bailing here would leave the pane wired to the previous
+  // workspace's shell — and, this being an async listener, the throw would
+  // vanish as an unhandled rejection.
+  try {
+    // Drop every tab but the first, then respawn that one in the new workspace —
+    // cheaper than tearing down an xterm we're about to recreate.
+    for (const t of tabs.slice(1)) destroy(t);
+    tabs.length = 1;
+    const tab = tabs[0];
+    if (active !== tab) {
+      active = null;
+      activate(tab);
+    } else {
+      renderStrip();
+    }
+    setTitle(tab, `Shell ${tab.n}`); // drop the old workspace's shell title
+    fitNow();
+  } catch (e) {
+    console.error("workspace switch repaint failed", e);
   }
-  setTitle(tab, `Shell ${tab.n}`); // drop the old workspace's shell title
-  fitNow();
+  const tab = tabs[0];
   await spawn(tab);
   // The single terminal always took focus on a workspace switch. Only when
   // it's on screen, though — focusing a hidden xterm would swallow the

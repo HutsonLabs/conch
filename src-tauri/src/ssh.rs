@@ -327,7 +327,7 @@ impl SshManager {
 
     // Open an interactive login shell on the remote in `cwd` and stream its
     // output as `pty://output/<term_id>` / `pty://exit/<term_id>` (same events,
-    // raw bytes, and generation semantics as the local PTY). Returns the
+    // gen-tagged payloads, and generation semantics as the local PTY). Returns the
     // writable half so the caller can route keystrokes/resizes.
     pub fn spawn_pty(
         &self,
@@ -371,10 +371,16 @@ impl SshManager {
                 loop {
                     match read.wait().await {
                         Some(ChannelMsg::Data { data }) => {
-                            let _ = app.emit(&out_event, data.to_vec());
+                            let _ = app.emit(
+                                &out_event,
+                                serde_json::json!({ "gen": my_gen, "bytes": data.to_vec() }),
+                            );
                         }
                         Some(ChannelMsg::ExtendedData { data, .. }) => {
-                            let _ = app.emit(&out_event, data.to_vec());
+                            let _ = app.emit(
+                                &out_event,
+                                serde_json::json!({ "gen": my_gen, "bytes": data.to_vec() }),
+                            );
                         }
                         Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => break,
                         Some(_) => {}

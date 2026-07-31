@@ -40,6 +40,32 @@ struct PtySession {
     kind: PtyKind,
 }
 
+impl PtySession {
+    /// Deliver the hangup that dropping the session's fds alone can't. The
+    /// reader thread holds a dup of the master (`try_clone_reader`), so the
+    /// kernel never sees the last master reference close while the old shell
+    /// is still running — the shell lives on as an orphan and its reader keeps
+    /// emitting onto the replacement's output event. Signal SIGHUP to the
+    /// foreground process group (what a real hangup targets — the TUI, if one
+    /// is running), then the shell's own group in case they differ. Once they
+    /// exit, the slave side closes and the reader thread unblocks and drops
+    /// its clone. Remote sessions need none of this: dropping the channel
+    /// makes the remote sshd hang up the far shell itself.
+    fn hangup(&self) {
+        let PtyKind::Local { master, shell_pid, .. } = &self.kind else { return };
+        let fg = master.process_group_leader();
+        if let Some(pg) = fg {
+            unsafe { libc::killpg(pg, libc::SIGHUP) };
+        }
+        if let Some(pid) = *shell_pid {
+            let pid = pid as libc::pid_t;
+            if fg != Some(pid) {
+                unsafe { libc::killpg(pid, libc::SIGHUP) };
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct AppState {
     // term_id -> live shell. The frontend owns the ids (one per terminal tab)
@@ -52,13 +78,15 @@ struct AppState {
 }
 
 /// Spawn the shell for terminal tab `term_id`, in `cwd`. Any shell already
-/// running under that id is replaced: dropping the master closes the PTY, so
-/// the old login shell receives EOF and exits. Returns the spawn generation so
-/// the frontend can filter the replaced terminal's exit event.
+/// running under that id is replaced and hung up (see PtySession::hangup).
+/// Returns the spawn generation so the frontend can filter the replaced
+/// terminal's events.
 ///
 /// Output and exit are emitted per tab — `pty://output/<term_id>` and
 /// `pty://exit/<term_id>` — so a background tab's bytes can't land in the
-/// visible xterm.
+/// visible xterm. Both carry the spawn generation: a replaced shell's reader
+/// may still be draining, and its bytes must not paint into the replacement's
+/// screen.
 #[tauri::command(async)]
 fn pty_spawn(
     app: tauri::AppHandle,
@@ -71,9 +99,11 @@ fn pty_spawn(
     conn: Option<SshConn>,
 ) -> Result<u64, String> {
     let mut guard = state.sessions.lock().unwrap();
-    // Replace this tab's existing terminal, if any. Dropping it closes the PTY
-    // / SSH channel, so the old login shell receives EOF and exits.
-    let _ = guard.remove(&term_id);
+    // Replace this tab's existing terminal, if any. Dropping the fds alone
+    // can't hang a local shell up (see PtySession::hangup), so signal it too.
+    if let Some(old) = guard.remove(&term_id) {
+        old.hangup();
+    }
 
     // Remote anchor: open an SSH PTY channel; the reader task inside spawn_pty
     // emits the same per-tab output / exit events as the local path.
@@ -127,7 +157,10 @@ fn pty_spawn(
             match reader.read(&mut buf) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
-                    let _ = app_reader.emit(&out_event, buf[..n].to_vec());
+                    let _ = app_reader.emit(
+                        &out_event,
+                        serde_json::json!({ "gen": my_gen, "bytes": buf[..n].to_vec() }),
+                    );
                 }
             }
         }
@@ -146,12 +179,14 @@ fn pty_spawn(
     Ok(my_gen)
 }
 
-/// Close terminal tab `term_id`'s shell. Dropping the session closes the PTY /
-/// SSH channel; the login shell sees EOF and exits. Unknown ids are a no-op —
-/// the frontend may close a tab whose shell already exited.
+/// Close terminal tab `term_id`'s shell: drop the session and hang it up
+/// (see PtySession::hangup). Unknown ids are a no-op — the frontend may close
+/// a tab whose shell already exited.
 #[tauri::command]
 fn pty_kill(state: State<'_, AppState>, term_id: String) {
-    let _ = state.sessions.lock().unwrap().remove(&term_id);
+    if let Some(old) = state.sessions.lock().unwrap().remove(&term_id) {
+        old.hangup();
+    }
 }
 
 /// Drop everything the *previous* webview owned. Called once, at the top of the
@@ -171,7 +206,9 @@ fn pty_kill(state: State<'_, AppState>, term_id: String) {
 /// and the frontend re-attaches (with full replay) to the ones it still wants.
 #[tauri::command]
 fn reap_orphans(state: State<'_, AppState>, agents: State<'_, agents::AgentState>) {
-    state.sessions.lock().unwrap().clear();
+    for (_, sess) in state.sessions.lock().unwrap().drain() {
+        sess.hangup();
+    }
     agents::detach_all(&agents);
 }
 

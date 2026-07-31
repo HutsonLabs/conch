@@ -311,6 +311,11 @@ async function bootstrap() {
   // Awaited because terminal ids restart at t1 with the page, so a reap that
   // landed after the first spawn would kill the tab we had just opened.
   await invoke("reap_orphans").catch(() => {});
+  // Async anchor listeners (setAnchor and friends) fail silently otherwise —
+  // a swallowed throw there is how a workspace switch half-happens.
+  window.addEventListener("unhandledrejection", (e) =>
+    console.error("unhandled rejection", e.reason),
+  );
   initNativeMenuGuard(); // keep the webview's Reload out of every right-click
   initLinks(); // delegated <a> handler — every panel's links open externally
   restoreLayout(); // apply the saved panel on/off flags before anything paints
