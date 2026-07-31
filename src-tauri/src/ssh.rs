@@ -132,6 +132,29 @@ impl RemoteReader {
     }
 }
 
+// Dead-peer detection for pooled connections. russh's default config sends no
+// keepalives at all, and a TCP connection that stops being delivered — a laptop
+// that slept, a wifi change, a NAT table that evicted us — is not closed, it is
+// silent. Without these, `Handle::is_closed()` stays false forever, the pool
+// keeps handing out the corpse, every reader parks in `wait()` with no exit
+// event, and the whole workspace wedges with nothing on screen to say why.
+// Three missed 15s probes (~45-60s) is the point at which we call it dead: the
+// session task ends, `is_closed()` flips, the pool self-heals on the next call,
+// and the exit events actually fire so the UI can report it.
+const KEEPALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15);
+const KEEPALIVE_MAX: usize = 3;
+
+// Config for a pooled, long-lived connection. `inactivity_timeout` stays unset:
+// an idle workspace must not be disconnected, and the keepalives above already
+// distinguish "idle" from "gone" (any reply resets the miss counter).
+fn pooled_config() -> Arc<client::Config> {
+    Arc::new(client::Config {
+        keepalive_interval: Some(KEEPALIVE_INTERVAL),
+        keepalive_max: KEEPALIVE_MAX,
+        ..client::Config::default()
+    })
+}
+
 // How a connection attempt treats a host key that isn't already trusted in
 // ~/.ssh/known_hosts. Everything except the connect modal's explicit "Trust"
 // click runs `Strict`: an untrusted key aborts the connection and is reported,
@@ -239,6 +262,9 @@ pub struct SshManager {
     // Local IdeServer port, baked into each connection's Handler so reverse
     // forwarded channels bridge to it. Set once at startup (0 = unset).
     ide_port: AtomicU16,
+    // For emitting `ssh://state` when a connection is established or found
+    // dead. Set once at startup; None only in tests.
+    app: Mutex<Option<tauri::AppHandle>>,
 }
 
 // Resolved connection parameters after merging the anchor's SshConn with any
@@ -259,6 +285,42 @@ impl SshManager {
     // once at startup after the IdeServer binds.
     pub fn set_ide_port(&self, port: u16) {
         self.ide_port.store(port, Ordering::SeqCst);
+    }
+
+    // Remember the app handle so connection transitions can be announced.
+    pub fn set_app(&self, app: tauri::AppHandle) {
+        *self.app.lock().unwrap() = Some(app);
+    }
+
+    // Announce a connection's liveness on `ssh://state` so the titlebar can say
+    // "disconnected" instead of leaving the user to infer it from three panes
+    // that quietly stopped responding. Emitted on every established connection
+    // and the moment a pooled one is found dead.
+    fn emit_state(&self, key: &str, up: bool) {
+        let app = self.app.lock().unwrap().clone();
+        if let Some(app) = app {
+            let _ = app.emit("ssh://state", serde_json::json!({ "key": key, "up": up }));
+        }
+    }
+
+    /// Drop the pooled connection for `conn`, if any. The next command that
+    /// needs the host dials a fresh one. This is the escape hatch behind
+    /// "Reconnect workspace": a half-open link that our keepalives haven't
+    /// timed out yet is indistinguishable from a slow one, so the user gets to
+    /// make the call rather than wait.
+    ///
+    /// Only the pool holds these handles long-term, so removing the entry drops
+    /// the session — which closes every channel riding on it, ending the PTY
+    /// and agent readers and firing their exit events. Deliberately does *not*
+    /// send an SSH disconnect first: that would block on the very socket we
+    /// suspect is dead.
+    pub fn disconnect(&self, conn: &SshConn) {
+        let key = conn.key();
+        let dropped = self.pool.lock().unwrap().remove(&key);
+        self.gates.lock().unwrap().remove(&key);
+        if dropped.is_some() {
+            self.emit_state(&key, false);
+        }
     }
 
     // --- Public helper API (sync wrappers; one block_on each) ---
@@ -749,14 +811,31 @@ impl SshManager {
             return Ok(h);
         }
         let handle = Arc::new(self.establish(conn).await?);
-        self.pool.lock().unwrap().insert(key, handle.clone());
+        self.pool.lock().unwrap().insert(key.clone(), handle.clone());
+        self.emit_state(&key, true);
         Ok(handle)
     }
 
-    // A pooled handle for this key, if it's still open.
+    // A pooled handle for this key, if it's still open. A closed one is evicted
+    // here rather than merely skipped, so the next caller doesn't re-test the
+    // same corpse — and so the drop that ends its session task happens once, at
+    // the moment we notice, with the disconnect announced.
     fn pooled(&self, key: &str) -> Option<Arc<Handle<Client>>> {
-        let pool = self.pool.lock().unwrap();
-        pool.get(key).filter(|h| !h.is_closed()).cloned()
+        let (found, dead) = {
+            let mut pool = self.pool.lock().unwrap();
+            match pool.get(key) {
+                None => (None, false),
+                Some(h) if h.is_closed() => {
+                    pool.remove(key);
+                    (None, true)
+                }
+                Some(h) => (Some(h.clone()), false),
+            }
+        };
+        if dead {
+            self.emit_state(key, false);
+        }
+        found
     }
 
     // TCP-connect + authenticate a fresh handle. Flattens `dial`'s structured
@@ -779,7 +858,7 @@ impl SshManager {
         r: &Resolved,
         policy: HostKeyPolicy,
     ) -> Result<(Handle<Client>, String), Diagnosis> {
-        let config = Arc::new(client::Config::default());
+        let config = pooled_config();
         let issue = Arc::new(Mutex::new(None));
         let client = Client {
             host: r.hostname.clone(),
@@ -1250,6 +1329,16 @@ pub fn ssh_probe(
     trust_host_key: bool,
 ) -> ProbeResult {
     ssh_mgr.probe(&conn, trust_host_key)
+}
+
+// Drop the pooled connection for one workspace, so the next command dials
+// fresh. What "Reconnect workspace" calls before it restarts the panes.
+// Not `(async)`: it takes two uncontended locks and never touches the socket,
+// so it can't stall the main thread — and it must stay callable while an async
+// command is parked on the dead connection it's meant to clear.
+#[tauri::command]
+pub fn ssh_disconnect(ssh_mgr: tauri::State<'_, SshManager>, conn: SshConn) {
+    ssh_mgr.disconnect(&conn);
 }
 
 // Resolve the remote workspace path the user typed (`~`, `~/src/foo`, or a

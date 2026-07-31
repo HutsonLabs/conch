@@ -1,0 +1,83 @@
+// Scoped resets — the alternative to reloading the webview.
+//
+// Reloading is the blunt instrument people reach for when one surface stops
+// responding, and it costs far more than it fixes: every workspace's shells
+// die, every scrollback is lost, and the backend is left holding the previous
+// page's terminal sessions (reap_orphans cleans those up on the way back in).
+// Nothing about a wedged chat stream needs the file tree rebuilt.
+//
+// Each surface already knows how to restart itself, because each one already
+// does it during normal operation: the chat re-attaches on every conversation
+// switch, a terminal tab respawns on every anchor switch, the tree re-lists on
+// every change. These are those same paths, aimed by hand.
+//
+// The one thing no pane can fix for itself is the connection underneath it. On
+// a remote workspace all of them ride the same pooled SSH handle, so when that
+// handle is the problem they fail together and restarting them one at a time
+// just re-runs each failure. reconnectWorkspace drops the handle first — the
+// next call dials fresh — and only then restarts what was riding on it.
+import { invoke } from "./tauri.js";
+import { activeConn, connLabel } from "./anchors.js";
+import { restartActiveTab, restartAllTabs } from "./terminals.js";
+import { restartChatStream } from "./claude.js";
+import { refreshTree } from "./tree.js";
+import { reloadActiveFile } from "./editor.js";
+import { toast } from "./toast.js";
+
+// One entry per surface a reset can target. `files` isn't a pane — it's the
+// sidebar — but it's the surface people most often want rebuilt, so it earns
+// its own target rather than being reachable only via a full reconnect.
+const TARGETS = {
+  terminal: { label: "Shell restarted", run: restartActiveTab },
+  claude: { label: "Chat re-attached", run: restartChatStream },
+  editor: { label: "File reloaded", run: reloadActiveFile },
+  files: { label: "Files reloaded", run: refreshTree },
+};
+
+/// Reset one surface, reporting what happened. Quiet on success would be
+/// wrong here: several of these are indistinguishable from a no-op when the
+/// surface was fine, and an unacknowledged shortcut invites the second press
+/// that people currently satisfy with a reload.
+export async function resetTarget(name) {
+  const target = TARGETS[name];
+  if (!target) return;
+  try {
+    await target.run();
+    toast(target.label);
+  } catch (e) {
+    toast(String(e), "err");
+  }
+}
+
+/// Drop the active workspace's SSH connection and restart everything on it.
+/// On a local workspace there's no connection to drop, so this is just "reset
+/// every surface" — still the right answer to "something here is stale", and
+/// it keeps one shortcut from meaning two different things per workspace.
+export async function reconnectWorkspace() {
+  const conn = activeConn();
+  if (conn) {
+    // Unconditional by design: a half-open link our keepalives haven't timed
+    // out yet still looks open from here, and asking for a reconnect is the
+    // user telling us what we can't yet tell ourselves.
+    await invoke("ssh_disconnect", { conn }).catch(() => {});
+  }
+  // Chat first: it re-attaches to a process that has been running all along, so
+  // it's the one restart that can show you what you missed while the link was
+  // down. The shells are gone either way, and the tree is only a listing.
+  // Each step is independent — a tree that won't list must not cost you the
+  // terminals that would have come back fine.
+  const failed = [];
+  for (const [what, run] of [
+    ["chat", restartChatStream],
+    ["terminals", restartAllTabs],
+    ["files", refreshTree],
+  ]) {
+    try {
+      await run();
+    } catch {
+      failed.push(what);
+    }
+  }
+  if (failed.length) toast(`Reconnect incomplete — ${failed.join(", ")}`, "err");
+  else toast(conn ? `Reconnected — ${connLabel(conn)}` : "Workspace reset");
+}

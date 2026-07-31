@@ -23,6 +23,7 @@ import { invoke, listen } from "./tauri.js";
 import { openExternal } from "./links.js";
 import { el } from "./dom.js";
 import { TabStrip } from "./tabstrip.js";
+import { showMenu } from "./menu.js";
 import { settings, monoStack } from "./settings.js";
 import { terminalTheme } from "./theme.js";
 
@@ -159,6 +160,31 @@ function makeTab() {
     return true; // consume the sequence
   });
 
+  // Right-click menu. xterm draws its selection itself rather than as a DOM
+  // selection, so the webview's native menu can't offer Copy here and shows
+  // little but Reload — which is the one thing a wedged shell should never be
+  // fixed with. This offers what a terminal right-click is actually for, plus
+  // the restart that used to require reloading the whole app.
+  host.addEventListener("contextmenu", (ev) => {
+    ev.preventDefault();
+    const sel = term.getSelection();
+    showMenu(ev.clientX, ev.clientY, [
+      ...(sel
+        ? [{ label: "Copy", run: () => navigator.clipboard?.writeText(sel).catch(() => {}) }]
+        : []),
+      {
+        label: "Paste",
+        run: async () => {
+          const text = await navigator.clipboard?.readText().catch(() => "");
+          if (text) invoke("pty_write", { termId: id, data: text });
+        },
+      },
+      "-",
+      { label: "Clear", run: () => term.clear() },
+      { label: "Restart shell", run: () => restart(tab) },
+    ]);
+  });
+
   term.onData((data) => invoke("pty_write", { termId: id, data }));
   term.onResize(({ cols, rows }) => invoke("pty_resize", { termId: id, cols, rows }));
 
@@ -266,6 +292,34 @@ export function closeTab(id) {
 
 export function closeActiveTab() {
   if (active) closeTab(active.id);
+}
+
+/// Restart a tab's shell in place: same tab, same id, fresh shell in the
+/// current workspace. `pty_spawn` on an existing id replaces the backend
+/// session, so this also frees whatever the old one was holding — the point
+/// when the workspace's SSH connection has been dropped and the remote channel
+/// underneath it is gone. The scrollback goes with the old shell; there's no
+/// way to keep it, since a PTY has no resumable state on the other side.
+async function restart(tab) {
+  setTitle(tab, `Shell ${tab.n}`); // the old shell's OSC title is no longer true
+  if (tab === active) fitNow(); // spawn reads term.cols/rows
+  await spawn(tab);
+}
+
+/// Restart just the tab in front — the narrow "this one shell is wedged" fix.
+export async function restartActiveTab() {
+  if (!active) return;
+  await restart(active);
+  if (isVisible()) active.term.focus();
+}
+
+/// Restart every tab. All tabs belong to the active workspace (see the note at
+/// the top), so when that workspace's connection is replaced they are all
+/// equally dead — reconnecting one and leaving the rest as decoration would be
+/// the more confusing half-measure.
+export async function restartAllTabs() {
+  await Promise.all(tabs.map(restart));
+  if (isVisible()) active?.term.focus();
 }
 
 export function selectTab(id) {

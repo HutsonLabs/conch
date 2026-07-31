@@ -984,6 +984,13 @@ async function reloadFromDisk(locate) {
   setStatus("reloaded — changed on disk", "saved");
 }
 
+/// Re-read the open buffer from disk on request (the editor pane's reset).
+/// Same rules as any other reload: unsaved edits are never clobbered, and a
+/// file that hasn't changed is left alone rather than redrawn.
+export async function reloadActiveFile() {
+  await reloadFromDisk(null);
+}
+
 // `follow` is whether this edit came from the conversation the user is
 // watching; background agents refresh the buffer but never steal the pane.
 export async function claudeEdited(path, locate, follow) {

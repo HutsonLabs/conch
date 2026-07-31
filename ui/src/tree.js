@@ -547,6 +547,66 @@ export async function reloadDir(path) {
   await container.loading;
 }
 
+// --- Remote freshness -----------------------------------------------------
+// fs_watch is a no-op on a remote anchor — there's no inotify over SSH — so
+// nothing tells us a file appeared. Polling with reloadDir would be worse than
+// stale: it re-renders unconditionally, which collapses every expanded folder
+// underneath, so the tree would fold itself up every few seconds while you were
+// reading it. Instead each listed directory remembers what it rendered (fp),
+// a sync only re-lists, and only a directory whose listing actually differs is
+// rebuilt. A quiet remote tree therefore costs one readdir per open folder and
+// zero DOM work — the same bargain the git poll above already makes.
+
+const REMOTE_SYNC_MS = 5000;
+// A command finishing in the terminal is the moment a remote tree is most
+// likely to be wrong, and it's the one we hear about instantly (OSC 133 D, via
+// the shell-integration event terminals.js re-broadcasts). Debounced, because
+// a script can finish a hundred commands in a second.
+const SYNC_DEBOUNCE_MS = 400;
+
+/// Directories that are listed and actually on screen. A collapsed folder's
+/// container is display:none (so offsetParent is null) and its contents will be
+/// re-listed when it's next expanded — polling it would be paying SSH latency
+/// for something nobody can see.
+const visibleListedDirs = () =>
+  [...dirContainers]
+    .filter(([, c]) => c.loading && c.offsetParent !== null)
+    .map(([p]) => p);
+
+/// Re-list one directory and report whether it has changed. Skips anything
+/// mid-edit: an inline create/rename field lives in the container we'd rebuild.
+async function dirChanged(path) {
+  const container = dirContainers.get(path);
+  if (!container || container.querySelector(".tree-edit")) return null;
+  try {
+    const entries = await invoke("fs_list", { path, conn: activeConn() });
+    return JSON.stringify(entries) === container.fp ? null : path;
+  } catch {
+    return null; // a failed listing is not evidence of a change
+  }
+}
+
+/// Bring every visible directory up to date, rebuilding only what moved.
+export async function syncOpenDirs() {
+  if (!rootPath || document.body.dataset.files !== "on") return;
+  const dirs = visibleListedDirs();
+  const changed = (await Promise.all(dirs.map(dirChanged))).filter(Boolean);
+  // Rebuilding a directory re-renders everything beneath it, so a descendant of
+  // something already being rebuilt must not also be reloaded — its container
+  // is about to be replaced, and reloading it would render into a detached node.
+  const roots = changed.filter((p) => !changed.some((q) => q !== p && p.startsWith(q + "/")));
+  for (const p of roots) await reloadDir(p);
+}
+
+let syncTimer = null;
+function scheduleSync() {
+  if (syncTimer) return;
+  syncTimer = setTimeout(() => {
+    syncTimer = null;
+    syncOpenDirs();
+  }, SYNC_DEBOUNCE_MS);
+}
+
 /// Make sure a directory's children are visible and listed, so a newly created
 /// entry inside a collapsed folder is actually seen.
 async function expandDir(path) {
@@ -737,9 +797,13 @@ async function renderDir(container, path) {
   try {
     entries = await invoke("fs_list", { path, conn: activeConn() });
   } catch (e) {
+    container.fp = null; // nothing was rendered; let the next sync try again
     container.appendChild(el("div", "tree-item", String(e)));
     return;
   }
+  // What this container is currently showing, so syncOpenDirs can tell an
+  // unchanged directory from a changed one without touching the DOM.
+  container.fp = JSON.stringify(entries);
   const level = levelOf(container);
   for (const { name, isDir, ignored } of entries) {
     if (name === ".git" || name === "node_modules" || name === ".DS_Store") continue;
@@ -932,6 +996,18 @@ export function initTree() {
       refreshGitStatus();
     }, 250);
   });
+
+  // Remote anchors get no fs://changed events at all (see the note above
+  // syncOpenDirs), so they poll instead — and jump the queue whenever a command
+  // finishes in the terminal, which is when a remote tree most often goes
+  // wrong. Local anchors are already covered by the watcher and skip both.
+  window.addEventListener("shell-integration", (e) => {
+    if (e.detail?.kind === "D" && activeConn()) scheduleSync();
+  });
+  setInterval(() => {
+    if (!document.hidden && document.body.dataset.files === "on" && activeConn())
+      syncOpenDirs();
+  }, REMOTE_SYNC_MS);
 
   // Toolbar creates at the tree root.
   document.getElementById("tree-toolbar")?.addEventListener("click", (ev) => {

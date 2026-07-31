@@ -216,6 +216,10 @@
         color: var(--bg); font-size: 9px; font-weight: 600; letter-spacing: 0.04em;
         text-transform: uppercase; padding: 1px 4px; border-radius: 3px; }
       #status-conn[hidden] { display: none; }
+      /* The same chip, reading "offline", once the backend reports the
+         connection down. Red rather than accent: this is the one titlebar
+         state that explains why three panes stopped answering at once. */
+      #status-conn.lost { background: var(--red); }
       #status-git { -webkit-app-region: no-drag; display: none; align-items: center;
         gap: 3px; border: 0; background: var(--bg-alt); color: var(--text-alt);
         font: 11px inherit; padding: 6px 12px; border-radius: 5px; cursor: pointer;

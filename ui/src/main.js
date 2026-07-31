@@ -1,4 +1,4 @@
-import { listen } from "./tauri.js";
+import { invoke, listen } from "./tauri.js";
 import {
   initClaudePanel,
   newChatTab,
@@ -52,6 +52,8 @@ import {
 import { ensureFontLoaded } from "./fontloader.js";
 import { openSettings } from "./settingsModal.js";
 import { setPressed } from "./a11y.js";
+import { initNativeMenuGuard } from "./menu.js";
+import { resetTarget, reconnectWorkspace } from "./reset.js";
 
 // Preferences drive the terminal's font and the CSS custom properties the
 // editor reads, so they must be painted before xterm measures its cell grid.
@@ -161,6 +163,17 @@ function tabAction(kind, arg) {
   const name = focusedPane();
   setPanel(name, true);
   TAB_ACTIONS[name][kind](arg);
+}
+
+/// ⌘R — restart whatever the caret is in. The file sidebar isn't one of the
+/// panes but is a surface that goes stale (most of all on a remote workspace,
+/// where nothing watches it), so it gets the key when focus is inside it.
+/// Everywhere else falls through to focusedPane's terminal default, which is
+/// where an unaimed "restart this" almost always means.
+function resetFocused() {
+  const at = document.activeElement;
+  const inSidebar = document.getElementById("sidebar").contains(at);
+  return resetTarget(inSidebar ? "files" : focusedPane());
 }
 
 /// Move focus one pane along (⌘⌥←/→), in on-screen order. Focus that isn't in
@@ -292,6 +305,13 @@ function nudgeMonoFont() {
 }
 
 async function bootstrap() {
+  // First, and awaited: a webview reload leaves the backend holding the whole
+  // previous run — shells no xterm will ever show again, agent readers
+  // streaming to a page that no longer exists. This page owns none of them.
+  // Awaited because terminal ids restart at t1 with the page, so a reap that
+  // landed after the first spawn would kill the tab we had just opened.
+  await invoke("reap_orphans").catch(() => {});
+  initNativeMenuGuard(); // keep the webview's Reload out of every right-click
   initLinks(); // delegated <a> handler — every panel's links open externally
   restoreLayout(); // apply the saved panel on/off flags before anything paints
   initLayout(); // then arrange them: order, sizes, stacking preset (layout.js)
@@ -310,7 +330,12 @@ async function bootstrap() {
     closeTab: () => tabAction("close"),
     cycleTab: (dir) => tabAction("cycle", dir),
     selectTab: (n) => tabAction("select", n),
+    resetFocused,
+    reconnect: reconnectWorkspace,
   });
+  // The workspace menu's "Reconnect workspace" row (anchors.js sends this
+  // rather than importing the restarts, which all import it back).
+  window.addEventListener("reconnect-workspace", () => reconnectWorkspace());
   onAnchorChange(followWorkspacePanels); // panel set follows the active workspace
   initClaudePanel(); // registers its onAnchorChange listener synchronously
   initTitlebar(); // path/branch/bell dropdowns; registers its listener too

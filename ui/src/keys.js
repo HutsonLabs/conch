@@ -111,6 +111,17 @@ const KEYMAP = [
     ],
   },
   {
+    // Deliberately the keys a browser uses for reload, because that reflex is
+    // exactly what these replace — but scoped: ⌘R restarts the one surface
+    // you're looking at, ⌘⇧R redials the workspace's connection and restarts
+    // everything on it. Neither touches another workspace's shells.
+    title: "Recovery",
+    items: [
+      { keys: "⌘R", label: "Restart the focused pane", on: ["r"], run: () => api.resetFocused() },
+      { keys: "⌘⇧R", label: "Reconnect the workspace", on: ["R"], run: () => api.reconnect() },
+    ],
+  },
+  {
     title: "File tree",
     items: [
       { keys: "↑ ↓", label: "Previous / next entry" },

@@ -408,6 +408,22 @@ async function attachAgent(conv, agentId, { expectDead = false } = {}) {
   if (conv.primary) updateAnchor(conv.anchorId, { agentId });
 }
 
+/// Re-attach the current conversation to its own agent: drop the stream we're
+/// on and take it again from the top. The agent is a detached process that has
+/// been running the whole time, and attaching replays everything it has said,
+/// so this costs nothing but a redraw and is the fix for a stream that stopped
+/// arriving — a dead SSH channel, an attach reader that lost its footing.
+/// Distinct from "New session", which deliberately *ends* the agent.
+export async function restartChatStream() {
+  const conv = getCurrent();
+  if (!conv?.started || !conv.agentId) return;
+  try {
+    await attachAgent(conv, conv.agentId);
+  } catch (e) {
+    setStatus(conv, `re-attach failed: ${e}`, "err");
+  }
+}
+
 // Spawn a fresh agent for a conversation and attach to it, then do the shared
 // bookkeeping: remember the knobs on the conv, persist them on its anchor, and
 // run the control handshake. conv.modelVal / conv.effortVal must be set first.
@@ -1405,6 +1421,12 @@ function chatTabMenu(key, ev) {
   if (!conv) return;
   showMenu(ev.clientX, ev.clientY, [
     { label: "Rename…", run: () => chatStrip?.beginRename(key, (name) => renameChat(conv, name)) },
+    // Only for a conversation with an agent to re-attach *to*. Distinct from
+    // "New session" in the drawer, which ends the agent rather than rejoining
+    // it: this is the one that gets a stalled stream back without losing work.
+    ...(conv.started && conv.agentId
+      ? [{ label: "Re-attach stream", run: () => { showConv(conv); restartChatStream(); } }]
+      : []),
     // The CLI needs something to name *from*, so this only earns its slot once
     // the conversation has actually said something.
     ...(conv.started && conv.history.length

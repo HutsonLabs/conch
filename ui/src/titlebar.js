@@ -5,8 +5,8 @@
 // The path label prefers the active anchor's path; outside any anchor it falls
 // back to the shell's cwd polled from the Rust backend (session_info), same as
 // the old status readout.
-import { invoke } from "./tauri.js";
-import { activePath, activeConn, connLabel, onAnchorChange, setActiveAnchor, refreshActiveGit } from "./anchors.js";
+import { invoke, listen } from "./tauri.js";
+import { activePath, activeConn, connKey, connLabel, onAnchorChange, setActiveAnchor, refreshActiveGit } from "./anchors.js";
 import { div, mkBtn, timeAgo, tildify } from "./dom.js";
 import { openQuickOpen } from "./quickopen.js";
 import { activeTermId } from "./terminals.js";
@@ -54,11 +54,24 @@ function toggleMenu(btn, menu, align = "left") {
 /// ahead of the path, with the destination in the button's tooltip. Painted
 /// straight from the anchor (no backend round-trip), so it's right even while
 /// the git/cwd readout below is still resolving.
+// Pool keys the backend has told us are down (`ssh://state`). A dead SSH
+// connection used to be invisible: the terminal stopped echoing, the chat
+// stopped streaming and the tree stopped listing, all with nothing on screen
+// to connect the three — which is what made "reload the app" look like the
+// diagnosis. Now the chip says it, and the workspace menu offers the redial.
+const downConns = new Set();
+
 function paintConn() {
   const c = activeConn();
-  connChip().hidden = !c;
+  const chip = connChip();
+  chip.hidden = !c;
+  const down = !!c && downConns.has(connKey(c));
+  chip.classList.toggle("lost", down);
+  chip.textContent = down ? "offline" : "ssh";
   pathBtn().title = c
-    ? `Workspace folder — ssh ${connLabel(c)}`
+    ? down
+      ? `Disconnected from ${connLabel(c)} — reconnect from this menu`
+      : `Workspace folder — ssh ${connLabel(c)}`
     : "Workspace folder";
 }
 
@@ -304,6 +317,18 @@ export function initTitlebar() {
     blockedCount = n;
     paintBell();
     invoke("set_dock_badge", { count: n }).catch(() => {});
+  });
+  // Connection liveness from the ssh manager: emitted when a connection is
+  // established, when a pooled one is found dead, and when one is dropped for
+  // a reconnect. Only repaint for the workspace on screen — a background
+  // host's state is not this readout's business.
+  listen("ssh://state", (e) => {
+    const { key, up } = e.payload ?? {};
+    if (!key) return;
+    if (up) downConns.delete(key);
+    else downConns.add(key);
+    const c = activeConn();
+    if (c && connKey(c) === key) paintConn();
   });
   paintBell();
   refresh();

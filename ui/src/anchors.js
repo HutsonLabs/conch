@@ -74,6 +74,14 @@ export function connLabel(c) {
   return `${c.user ? `${c.user}@` : ""}${c.host}${c.port ? `:${c.port}` : ""}`;
 }
 
+/// The backend's connection-pool key for a descriptor. Must stay byte-identical
+/// to SshConn::key() in ssh.rs — it's how an `ssh://state` event is matched to
+/// the workspace it's about, and unlike connLabel it spells out the defaults
+/// rather than omitting them.
+export function connKey(c) {
+  return `${c.user ?? ""}@${c.host}:${c.port ?? 0}`;
+}
+
 export function activePath() {
   return activeAnchor()?.path ?? null;
 }
@@ -444,6 +452,16 @@ function render() {
     for (const child of state.anchors.filter((c) => c.parentId === a.id)) {
       root.appendChild(renderChip(child, 1));
     }
+  }
+  // Redialing belongs to the workspace, so it lives in the workspace menu —
+  // and only for a remote one, which is the only kind with a connection to
+  // redial. Routed as an event rather than a call so this module doesn't have
+  // to import the pane restarts, every one of which imports this module back.
+  if (activeAnchor()?.connection) {
+    root.appendChild(
+      mkBtn("Reconnect workspace", "anchor-add", () =>
+        window.dispatchEvent(new Event("reconnect-workspace"))),
+    );
   }
   root.appendChild(mkBtn("+ Add folder", "anchor-add", addFolder));
   root.appendChild(mkBtn("Connect over SSH…", "anchor-add", addSshFolder));

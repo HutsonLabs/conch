@@ -63,3 +63,30 @@ export function showMenuBelow(ev, btn, entries) {
 window.addEventListener("click", closeMenu);
 window.addEventListener("blur", closeMenu);
 window.addEventListener("keydown", (ev) => { if (ev.key === "Escape") closeMenu(); });
+
+/// Suppress the webview's own context menu everywhere it has nothing to offer.
+///
+/// WKWebView's default menu on a plain surface is essentially one item —
+/// Reload — and reloading is the most destructive thing this app can be asked
+/// to do: it kills every workspace's shells to fix, usually, one of them. It
+/// sat one right-click away from every square inch of chrome. ⌘R / ⌘⇧R do the
+/// scoped version of what people were reaching for it to do (see reset.js).
+///
+/// Where the native menu is genuinely useful it is left alone: an editable
+/// field (Cut/Copy/Paste/spelling) and any right-click over a selection
+/// (Copy, Look Up). That covers copying out of the chat log, the terminal and
+/// the editor — the reasons to want it — without keeping the footgun. The
+/// app's own menus (tree rows, tabs) preventDefault before this runs.
+function nativeMenuIsUseful(target) {
+  if (target.closest("input, textarea, [contenteditable=''], [contenteditable=true]")) return true;
+  const sel = window.getSelection();
+  return !!sel && !sel.isCollapsed && target.contains(sel.anchorNode);
+}
+
+export function initNativeMenuGuard() {
+  window.addEventListener("contextmenu", (ev) => {
+    if (ev.defaultPrevented) return; // a module below us is showing its own
+    if (nativeMenuIsUseful(ev.target)) return;
+    ev.preventDefault();
+  });
+}

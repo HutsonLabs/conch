@@ -154,6 +154,27 @@ fn pty_kill(state: State<'_, AppState>, term_id: String) {
     let _ = state.sessions.lock().unwrap().remove(&term_id);
 }
 
+/// Drop everything the *previous* webview owned. Called once, at the top of the
+/// frontend's bootstrap.
+///
+/// Terminal sessions are keyed by ids the frontend mints from a counter that
+/// restarts at `t1` on every page load, and a reload leaves the backend holding
+/// the whole previous run: shells that no xterm will ever show again, remote
+/// channels still on the wire, threads still emitting `pty://output/tN` to a
+/// listener that no longer exists. Nothing reaps them, because the map's only
+/// remover is a `pty_kill` from the page that is now gone.
+///
+/// A booting page owns no terminals and no attached agents by definition, so
+/// every live one is by definition an orphan. Terminals are killed outright —
+/// a PTY isn't resumable, and the frontend is about to spawn its own. Agents
+/// are only *detached*: they're separate processes that outlive us on purpose,
+/// and the frontend re-attaches (with full replay) to the ones it still wants.
+#[tauri::command]
+fn reap_orphans(state: State<'_, AppState>, agents: State<'_, agents::AgentState>) {
+    state.sessions.lock().unwrap().clear();
+    agents::detach_all(&agents);
+}
+
 /// Mirror the number of sessions blocked on user input onto the dock icon
 /// (macOS badge). 0 clears it.
 #[tauri::command]
@@ -1160,6 +1181,8 @@ fn main() {
         .setup(|app| {
             app.manage(AppState::default());
             app.manage(ssh::SshManager::default());
+            // So the manager can announce connect/disconnect on `ssh://state`.
+            app.state::<ssh::SshManager>().set_app(app.handle().clone());
             app.manage(TreeWatch::default());
             app.manage(agents::AgentState::default());
             app.manage(worktrees::WatchState::default());
@@ -1187,6 +1210,7 @@ fn main() {
             pty_write,
             pty_resize,
             pty_kill,
+            reap_orphans,
             session_info,
             set_dock_badge,
             fs_list,
@@ -1243,6 +1267,7 @@ fn main() {
             agents::agent_send,
             agents::agent_control,
             ssh::ssh_probe,
+            ssh::ssh_disconnect,
             ssh::ssh_realpath,
             ssh::ssh_agent_add,
             ssh::ssh_keygen,
