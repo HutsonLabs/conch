@@ -1,3 +1,8 @@
 {
-  "worktree": { "bgIsolation": "none" }
+  "worktree": {
+    "bgIsolation": "none"
+  },
+  "enabledPlugins": {
+    "impeccable@impeccable": true
+  }
 }
