@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Publish the staged dmg to Forgejo (git.hutson.cloud) as a release asset.
+# Publish the staged artifacts (macOS dmg + linux deb) to Forgejo
+# (git.hutson.cloud) as release assets.
 # Run after the release commit is tagged and pushed (see .claude/skills/release):
 # the release attaches to tag v<version>, which must already exist on origin.
 #
@@ -11,8 +12,13 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VERSION="${1:?usage: scripts/publish-release.sh <version>}"
 TAG="v$VERSION"
-DMG="$ROOT/releases/term.hut_${VERSION}_aarch64.dmg"
-[[ -f "$DMG" ]] || { echo "dmg not found: $DMG" >&2; exit 1; }
+ASSETS=(
+  "$ROOT/releases/term.hut_${VERSION}_aarch64.dmg"
+  "$ROOT/releases/term.hut_${VERSION}_amd64.deb"
+)
+for f in "${ASSETS[@]}"; do
+  [[ -f "$f" ]] || { echo "artifact not found: $f" >&2; exit 1; }
+done
 
 API="https://git.hutson.cloud/api/v1/repos/HutsonLabs/term.hut"
 TOKEN="${FORGEJO_TOKEN:-$(security find-internet-password -s git.hutson.cloud -a hutson -w)}"
@@ -31,11 +37,14 @@ else
   echo "==> release $TAG exists (id $REL_ID)"
 fi
 
-NAME="$(basename "$DMG")"
-if curl -s "${AUTH[@]}" "$API/releases/$REL_ID/assets" | jq -e --arg n "$NAME" 'any(.[]; .name == $n)' >/dev/null; then
-  echo "==> asset $NAME already uploaded — nothing to do"
-else
-  curl -sf "${AUTH[@]}" -F "attachment=@$DMG" \
-    "$API/releases/$REL_ID/assets?name=$NAME" | jq -r '"==> uploaded \(.name) (\(.size) bytes)"'
-fi
+UPLOADED="$(curl -s "${AUTH[@]}" "$API/releases/$REL_ID/assets" | jq -r '.[].name')"
+for f in "${ASSETS[@]}"; do
+  NAME="$(basename "$f")"
+  if grep -qxF "$NAME" <<<"$UPLOADED"; then
+    echo "==> asset $NAME already uploaded — nothing to do"
+  else
+    curl -sf "${AUTH[@]}" -F "attachment=@$f" \
+      "$API/releases/$REL_ID/assets?name=$NAME" | jq -r '"==> uploaded \(.name) (\(.size) bytes)"'
+  fi
+done
 echo "==> https://git.hutson.cloud/HutsonLabs/term.hut/releases/tag/$TAG"

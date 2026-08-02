@@ -4,6 +4,14 @@
     <meta charset="UTF-8" />
     <title>term.hut</title>
     <link rel="stylesheet" href="vendor/xterm/xterm.css" />
+    <script>
+      // `hut web` serves this same ui/ to plain browsers, where there are no
+      // macOS traffic lights and the titlebar's reserved strip must collapse
+      // (html.web, see --titlebar-pad-l). withGlobalTauri injects __TAURI__
+      // before any page script runs, so this is decidable synchronously —
+      // before first paint, no padding flash.
+      if (!window.__TAURI__) document.documentElement.classList.add("web");
+    </script>
     <style>
       :root {
         /* Catppuccin Mocha — the single authored palette. Everything else
@@ -70,6 +78,10 @@
         /* The titlebar's height, which #main's top inset has to match exactly
            — it is positioned below it, not after it. */
         --titlebar-h: 34px;
+        /* The titlebar's left pad: the traffic lights' reserved strip in the
+           app. In a plain browser (`hut web`, html.web) there are no window
+           controls, so it collapses to mirror the 12px right pad. */
+        --titlebar-pad-l: 86px;
 
         /* Shared mono stack: terminal, editor, diffs, code chips. --font-ui is
            the chrome font: every non-mono label, button and input.
@@ -196,10 +208,11 @@
 
       /* container-type so the bar's own contents can respond to the window
          narrowing (see the @container rules after #settings-btn). The left pad
-         is the traffic lights' reserved strip. */
+         is the traffic lights' reserved strip (--titlebar-pad-l). */
       #titlebar { height: var(--titlebar-h); -webkit-app-region: drag; display: flex;
-        align-items: center; gap: 6px; padding: 0 12px 0 86px;
+        align-items: center; gap: 6px; padding: 0 12px 0 var(--titlebar-pad-l);
         container-type: inline-size; }
+      html.web { --titlebar-pad-l: 12px; }
       #session-status { display: flex; align-items: center; gap: 6px; min-width: 0;
         font-size: 11px; color: var(--text-alt); flex: 1; }
       #status-path { -webkit-app-region: no-drag; display: flex; align-items: center;
@@ -336,8 +349,9 @@
          last, and only its button: the shortcut is untouched, and this is a
          keyboard-first app. Sized against #titlebar (container-type:
          inline-size), so the thresholds are its content box — the window
-         minus the 86px traffic-light strip and the 12px right pad. 470 and
-         360 here are roughly 570px and 460px of window. */
+         minus --titlebar-pad-l and the 12px right pad. In the app (86px
+         strip) 470 and 360 here are roughly 570px and 460px of window; in
+         the browser the same thresholds just fire at a narrower viewport. */
       @container (max-width: 470px) {
         #status-diff { display: none; }
       }

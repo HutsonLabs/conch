@@ -17,7 +17,9 @@ VERSION="${1:?usage: scripts/build-linux.sh <version>}"
 command -v docker >/dev/null || { echo "docker not available — linux deb is a required release artifact" >&2; exit 1; }
 
 mkdir -p "$ROOT/releases"
-docker run --rm -v "$ROOT":/work rust:1-bookworm bash -c '
+# --platform pins the image to amd64: on an Apple Silicon host docker would
+# otherwise resolve rust:1-bookworm to arm64 and the deb comes out _arm64.
+docker run --rm --platform linux/amd64 -v "$ROOT":/work rust:1-bookworm bash -c '
   set -e
   apt-get update -qq >/dev/null
   apt-get install -y -qq libwebkit2gtk-4.1-dev libgtk-3-dev \
