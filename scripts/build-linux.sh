@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Build the linux amd64 deb in docker and stage it in releases/.
-# Called by release.sh (deterministic release stage); runs standalone too:
+# Build the linux amd64 deb in local docker and stage it in releases/.
+# Manual fallback only: releases normally get their deb from the Forgejo
+# runner (.forgejo/workflows/release-linux.yml) on tag push. Keep the recipe
+# here in sync with that workflow.
 #   scripts/build-linux.sh 26.8.1
 #
 # The whole build happens inside the container's own filesystem: bind-mounted

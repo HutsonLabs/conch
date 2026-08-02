@@ -48,6 +48,12 @@ you handle the commit, tag, and push after the build succeeds.
 
 5. **Tag and push.** `git tag v<version>`, then `git push origin main --tags`.
    The remote is Forgejo (git.hutson.cloud), not GitHub — do not use `gh`.
+   Pushing the tag triggers `.forgejo/workflows/release-linux.yml` on the
+   instance runner ("nas"), which builds the linux amd64 deb and attaches it
+   to the release itself — never build the deb with local docker
+   (`scripts/build-linux.sh` is a fallback for when the runner is down).
+   Watch the run via `/api/v1/repos/HutsonLabs/term.hut/actions/tasks` and
+   confirm the deb appears on the release before reporting success.
 
 6. **Publish.** Run `scripts/publish-release.sh <version>`. It creates the
    Forgejo release for tag `v<version>` (if needed) and uploads the notarized

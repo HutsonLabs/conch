@@ -12,13 +12,15 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VERSION="${1:?usage: scripts/publish-release.sh <version>}"
 TAG="v$VERSION"
-ASSETS=(
-  "$ROOT/releases/term.hut_${VERSION}_aarch64.dmg"
-  "$ROOT/releases/term.hut_${VERSION}_amd64.deb"
-)
-for f in "${ASSETS[@]}"; do
-  [[ -f "$f" ]] || { echo "artifact not found: $f" >&2; exit 1; }
-done
+# The dmg is built locally and must be staged; the deb normally arrives on the
+# release from the Forgejo runner (.forgejo/workflows/release-linux.yml), so it
+# is only uploaded from here when a manual build-linux.sh run staged one.
+ASSETS=("$ROOT/releases/term.hut_${VERSION}_aarch64.dmg")
+[[ -f "${ASSETS[0]}" ]] || { echo "artifact not found: ${ASSETS[0]}" >&2; exit 1; }
+DEB="$ROOT/releases/term.hut_${VERSION}_amd64.deb"
+if [[ -f "$DEB" ]]; then ASSETS+=("$DEB"); else
+  echo "==> no local deb staged — the linux runner attaches it in CI"
+fi
 
 API="https://git.hutson.cloud/api/v1/repos/HutsonLabs/term.hut"
 TOKEN="${FORGEJO_TOKEN:-$(security find-internet-password -s git.hutson.cloud -a hutson -w)}"
