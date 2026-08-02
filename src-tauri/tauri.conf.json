@@ -19,7 +19,7 @@
     "targets": ["app", "dmg"],
     "macOS": {
       "minimumSystemVersion": "12.0",
-      "signingIdentity": "ADADDE6A64535DF8FF2A94D21EC590F167F063A6",
+      "signingIdentity": "Developer ID Application: Andrew Hutson (M9Z3N2R97A)",
       "entitlements": "entitlements.plist"
     }
   }
