@@ -1295,6 +1295,7 @@ fn main() {
             }
         })
         .setup(move |app| {
+            cli::ensure_cli_symlink();
             app.manage(AppState::default());
             app.manage(workspace::WorkspaceState::default());
             app.manage(ssh::SshManager::default());

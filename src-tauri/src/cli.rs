@@ -462,6 +462,31 @@ fn redirect_logs(path: &str) {
     }
 }
 
+/// Best-effort, every boot: keep `/usr/local/bin/hut` pointing at the
+/// installed app's binary, so installing (or updating) the .app is what
+/// installs the CLI — nobody should have to know `hut install-cli` exists.
+/// Only acts when running from inside an .app bundle: a dev build out of
+/// target/ must never hijack the symlink. Never clobbers a real file it
+/// didn't create, and stays silent on permission failure (the explicit
+/// `hut install-cli` path reports errors instead).
+pub fn ensure_cli_symlink() {
+    let Ok(exe) = std::env::current_exe() else { return };
+    if !exe.to_string_lossy().contains(".app/Contents/MacOS") {
+        return;
+    }
+    let path = std::path::Path::new("/usr/local/bin/hut");
+    match std::fs::read_link(path) {
+        Ok(existing) if existing == exe => return,
+        Ok(_) => {
+            // Symlink to an older install location — repoint it.
+            let _ = std::fs::remove_file(path);
+        }
+        Err(_) if path.exists() => return, // a real file that isn't ours
+        Err(_) => {}
+    }
+    let _ = std::os::unix::fs::symlink(&exe, path);
+}
+
 fn install_cli(path: &str) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     match std::fs::read_link(path) {
