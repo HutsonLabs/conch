@@ -20,6 +20,7 @@ import {
 } from "./settings.js";
 import { userFamilies } from "./fontloader.js";
 import { MODELS } from "./claude.js";
+import { invoke } from "./tauri.js";
 
 // The model list itself comes from the composer's chip, so the two pickers
 // can't drift; only the spelled-out labels live here. "" = let the CLI decide.
@@ -118,6 +119,13 @@ const SECTIONS = [
         hint: "Off falls cmd+click back to the text-search tier." },
     ],
   },
+  {
+    title: "hut CLI",
+    fields: [
+      { key: "cliLink", type: "cli", label: "Shell command",
+        hint: "Links hut into /usr/local/bin so any shell can drive the app." },
+    ],
+  },
 ];
 
 let openModal = null;
@@ -179,7 +187,8 @@ class SettingsModal {
     this.warnPainters = [];
     for (const section of SECTIONS) {
       this.body.appendChild(div("settings-section", section.title));
-      for (const f of section.fields) this.body.appendChild(this.row(f));
+      for (const f of section.fields)
+        this.body.appendChild(f.type === "cli" ? this.cliRow(f) : this.row(f));
     }
   }
 
@@ -218,6 +227,66 @@ class SettingsModal {
       this.warnPainters.push(paint);
       wrap.append(warn);
     }
+    return wrap;
+  }
+
+  /// The one row that is not a stored setting: the /usr/local/bin/hut symlink.
+  /// Fresh Macs have no writable /usr/local/bin, so the boot-time auto-link
+  /// (cli.rs ensure_cli_symlink) silently can't act there — this button is the
+  /// loud path, and may put up macOS's admin prompt via the backend.
+  cliRow(f) {
+    const wrap = div("settings-field");
+    const row = div("settings-row");
+    const label = el("label", "settings-label", f.label);
+    const holder = div("settings-cli");
+    const btn = mkBtn("Install", "modal-btn", () => install());
+    btn.id = `set-${f.key}`;
+    label.htmlFor = btn.id;
+    holder.appendChild(btn);
+    row.append(label, holder);
+    const status = div("settings-hint");
+    wrap.append(row, status);
+
+    const paint = (s, err) => {
+      status.className = err ? "settings-warn" : "settings-hint";
+      btn.textContent = "Install";
+      btn.disabled = true;
+      if (err) {
+        status.textContent = err;
+        btn.textContent = "Retry";
+        btn.disabled = false;
+      } else if (!s) {
+        status.textContent = f.hint;
+      } else if (!s.can_install) {
+        status.textContent = "Dev build — only the installed app links the CLI.";
+      } else if (s.state === "installed") {
+        btn.textContent = "Installed";
+        status.textContent = `hut is linked at ${s.path}.`;
+      } else if (s.state === "stale") {
+        btn.textContent = "Repoint";
+        btn.disabled = false;
+        status.textContent = `${s.path} points at an old install — repoint it here.`;
+      } else if (s.state === "foreign") {
+        status.className = "settings-warn";
+        status.textContent = `${s.path} exists but isn't term.hut's — move it aside first.`;
+      } else {
+        btn.disabled = false;
+        status.textContent = f.hint;
+      }
+    };
+    const refresh = () =>
+      invoke("cli_status").then((s) => paint(s)).catch((e) => paint(null, String(e)));
+    const install = async () => {
+      btn.disabled = true;
+      try {
+        await invoke("cli_install");
+        await refresh();
+      } catch (e) {
+        paint(null, String(e));
+      }
+    };
+    paint(null);
+    refresh();
     return wrap;
   }
 
@@ -293,9 +362,12 @@ class SettingsModal {
 }
 
 // A field whose default is missing from DEFAULTS would render as `undefined`
-// and persist that; catch it at load rather than in the UI.
+// and persist that; catch it at load rather than in the UI. The cli row is
+// exempt — its state lives in the filesystem, not in settings.
 for (const s of SECTIONS) {
   for (const f of s.fields) {
-    if (!(f.key in DEFAULTS)) console.warn(`settings: no default for "${f.key}"`);
+    if (f.type !== "cli" && !(f.key in DEFAULTS)) {
+      console.warn(`settings: no default for "${f.key}"`);
+    }
   }
 }

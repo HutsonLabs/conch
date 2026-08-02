@@ -487,6 +487,85 @@ pub fn ensure_cli_symlink() {
     let _ = std::os::unix::fs::symlink(&exe, path);
 }
 
+/// The settings modal's view of the symlink. `state` describes what sits at
+/// /usr/local/bin/hut; `can_install` is false for dev builds outside an .app,
+/// which must never take over the link (same rule as ensure_cli_symlink).
+#[derive(serde::Serialize)]
+pub struct CliStatus {
+    state: &'static str, // installed | stale | missing | foreign
+    path: &'static str,
+    target: Option<String>, // where a stale link currently points
+    can_install: bool,
+}
+
+const CLI_PATH: &str = "/usr/local/bin/hut";
+
+#[tauri::command]
+pub fn cli_status() -> CliStatus {
+    let exe = std::env::current_exe().ok();
+    let can_install = exe
+        .as_ref()
+        .is_some_and(|e| e.to_string_lossy().contains(".app/Contents/MacOS"));
+    let path = std::path::Path::new(CLI_PATH);
+    let (state, target) = match std::fs::read_link(path) {
+        Ok(t) if Some(&t) == exe.as_ref() => ("installed", None),
+        Ok(t) => ("stale", Some(t.display().to_string())),
+        Err(_) if path.exists() => ("foreign", None),
+        Err(_) => ("missing", None),
+    };
+    CliStatus { state, path: CLI_PATH, target, can_install }
+}
+
+/// Install from the settings modal. The boot-time ensure_cli_symlink stays
+/// silent when /usr/local/bin is missing or root-owned (every fresh Mac);
+/// this is the loud path — it tries the plain symlink first and escalates to
+/// one macOS admin prompt that creates the dir and link in a single step.
+#[tauri::command]
+pub fn cli_install() -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    if !exe.to_string_lossy().contains(".app/Contents/MacOS") {
+        return Err("dev build — only the installed app may own the link".into());
+    }
+    let path = std::path::Path::new(CLI_PATH);
+    match std::fs::read_link(path) {
+        Ok(t) if t == exe => return Ok(()),
+        Ok(_) => {} // stale — ln -sfn (or the direct path below) repoints it
+        Err(_) if path.exists() => {
+            return Err(format!("{CLI_PATH} exists and isn't term.hut's — move it aside first"));
+        }
+        Err(_) => {}
+    }
+    // Quiet path: works wherever the boot-time link would have.
+    if path.parent().is_some_and(|d| d.is_dir()) {
+        let _ = std::fs::remove_file(path);
+        if std::os::unix::fs::symlink(&exe, path).is_ok() {
+            return Ok(());
+        }
+    }
+    // Shell-quote the exe path, then AppleScript-quote the whole command.
+    let quoted = format!("'{}'", exe.display().to_string().replace('\'', r"'\''"));
+    let sh = format!("/bin/mkdir -p /usr/local/bin && /bin/ln -sfn {quoted} {CLI_PATH}");
+    let script = format!(
+        "do shell script \"{}\" with administrator privileges",
+        sh.replace('\\', r"\\").replace('"', "\\\"")
+    );
+    let out = std::process::Command::new("/usr/bin/osascript")
+        .args(["-e", &script])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        if err.contains("-128") {
+            return Err("admin prompt cancelled".into());
+        }
+        return Err(format!("install failed: {}", err.trim()));
+    }
+    match std::fs::read_link(path) {
+        Ok(t) if t == exe => Ok(()),
+        _ => Err("install ran but the link didn't appear".into()),
+    }
+}
+
 fn install_cli(path: &str) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     match std::fs::read_link(path) {

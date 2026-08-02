@@ -1340,6 +1340,8 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            cli::cli_status,
+            cli::cli_install,
             pty_spawn,
             pty_write,
             pty_resize,
