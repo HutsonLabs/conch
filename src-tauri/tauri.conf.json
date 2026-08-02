@@ -2,13 +2,26 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "term.hut",
   "version": "26.8.1",
-  "identifier": "com.qflow.termhut",
+  "identifier": "com.hutsonlabs.termhut",
   "build": {
     "frontendDist": "../ui"
   },
   "app": {
     "withGlobalTauri": true,
-    "windows": [],
+    "windows": [
+      {
+        "label": "main",
+        "create": false,
+        "title": "",
+        "width": 1024,
+        "height": 700,
+        "minWidth": 420,
+        "minHeight": 380,
+        "hiddenTitle": true,
+        "titleBarStyle": "Overlay",
+        "trafficLightPosition": { "x": 16, "y": 20 }
+      }
+    ],
     "security": {
       "csp": null
     }

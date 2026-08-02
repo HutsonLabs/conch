@@ -1210,9 +1210,10 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Create (or focus) the main window. Programmatic rather than from
-/// tauri.conf.json so `hut web` can run headless with the same binary, and so
-/// a GUI launch while a headless server runs just adds a window to it.
+/// Create (or focus) the main window. Built on demand from the `create: false`
+/// entry in tauri.conf.json so `hut web` can run headless with the same
+/// binary, and so a GUI launch while a headless server runs just adds a
+/// window to it.
 fn create_main_window(app: &tauri::AppHandle) {
     use tauri_plugin_window_state::{StateFlags, WindowExt};
     if let Some(w) = app.get_webview_window("main") {
@@ -1220,13 +1221,15 @@ fn create_main_window(app: &tauri::AppHandle) {
         let _ = w.set_focus();
         return;
     }
-    let builder = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
-        .title("")
-        .inner_size(1024.0, 700.0)
-        .min_inner_size(420.0, 380.0);
-    #[cfg(target_os = "macos")]
-    let builder = builder.hidden_title(true).title_bar_style(tauri::TitleBarStyle::Overlay);
-    match builder.build() {
+    let config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|w| w.label == "main")
+        .expect("main window missing from tauri.conf.json")
+        .clone();
+    match tauri::WebviewWindowBuilder::from_config(app, &config).and_then(|b| b.build()) {
         Ok(w) => {
             let _ = w.restore_state(StateFlags::all());
         }
