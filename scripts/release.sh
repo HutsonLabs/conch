@@ -67,5 +67,14 @@ echo "==> Gatekeeper accepts dmg"
 mkdir -p "$ROOT/releases"
 cp "$DMG" "$ROOT/releases/"
 echo "==> staged releases/term.hut_${VERSION}_aarch64.dmg"
+
+# --- linux deb (deterministic, via docker) -----------------------------------
+# Every release ships a linux amd64 deb. The build runs entirely inside the
+# container's own filesystem (bind-mount metadata under virtiofs breaks the
+# bundler), with only the finished artifact copied back out. Docker being down
+# fails the release rather than silently skipping the deb.
+"$ROOT/scripts/build-linux.sh" "$VERSION"
+echo "==> staged releases/term.hut_${VERSION}_amd64.deb"
+
 echo "==> Done. Next: commit 'release $VERSION', tag v$VERSION, push,"
-echo "    then scripts/publish-release.sh $VERSION to upload the dmg to Forgejo."
+echo "    then scripts/publish-release.sh $VERSION to upload the artifacts to Forgejo."
