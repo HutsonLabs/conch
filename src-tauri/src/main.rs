@@ -3,12 +3,15 @@
 mod agents;
 mod anchors;
 mod claude;
+mod cli;
 mod fonts;
 mod ide;
 mod lsp;
 mod nav;
 mod ssh;
 mod usage;
+mod web;
+mod workspace;
 mod worktrees;
 
 use ssh::SshConn;
@@ -19,7 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
-use tauri::{Emitter, Manager, State};
+use tauri::{Manager, State};
 
 // A live terminal is either a local PTY or a remote SSH channel. The frontend
 // runs one per terminal tab and names each with a `term_id`; sessions are keyed
@@ -157,14 +160,15 @@ fn pty_spawn(
             match reader.read(&mut buf) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
-                    let _ = app_reader.emit(
+                    web::emit_all(
+                        &app_reader,
                         &out_event,
                         serde_json::json!({ "gen": my_gen, "bytes": buf[..n].to_vec() }),
                     );
                 }
             }
         }
-        let _ = app_reader.emit(&exit_event, serde_json::json!({ "gen": my_gen }));
+        web::emit_all(&app_reader, &exit_event, serde_json::json!({ "gen": my_gen }));
     });
 
     // Reap the child so it doesn't linger as a zombie.
@@ -206,10 +210,29 @@ fn pty_kill(state: State<'_, AppState>, term_id: String) {
 /// and the frontend re-attaches (with full replay) to the ones it still wants.
 #[tauri::command]
 fn reap_orphans(state: State<'_, AppState>, agents: State<'_, agents::AgentState>) {
-    for (_, sess) in state.sessions.lock().unwrap().drain() {
-        sess.hangup();
-    }
+    // Sessions owned by a live (or in-grace) web client are not orphans — the
+    // GUI webview rebooting must not take a browser's shells with it. The web
+    // bridge reaps those itself when their client is truly gone.
+    state.sessions.lock().unwrap().retain(|id, sess| {
+        if web::is_web_owned(id) {
+            true
+        } else {
+            sess.hangup();
+            false
+        }
+    });
     agents::detach_all(&agents);
+}
+
+/// Hang up and drop one session by id — the web bridge's grace-reap for a
+/// departed browser client.
+pub(crate) fn hangup_session(app: &tauri::AppHandle, term_id: &str) {
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Some(old) = state.sessions.lock().unwrap().remove(term_id) {
+            old.hangup();
+        }
+    }
+    web::release_term(term_id);
 }
 
 /// Mirror the number of sessions blocked on user input onto the dock icon
@@ -400,7 +423,7 @@ fn fs_watch(
             .collect();
         dirs.dedup();
         if !dirs.is_empty() {
-            let _ = app.emit("fs://changed", serde_json::json!({ "root": root, "dirs": dirs }));
+            web::emit_all(&app, "fs://changed", serde_json::json!({ "root": root, "dirs": dirs }));
         }
     })
     .map_err(|e| e.to_string())?;
@@ -646,16 +669,21 @@ fn copy_recursive(src: &std::path::Path, dest: &std::path::Path) -> std::io::Res
 /// pty output), not a JSON number array.
 #[tauri::command(async)]
 fn fs_read_bytes(path: String) -> Result<tauri::ipc::Response, String> {
+    fs_read_bytes_impl(&path).map(tauri::ipc::Response::new)
+}
+
+/// Shared by the Tauri command above and the web bridge (which returns the
+/// bytes base64-framed — a browser client has no raw-bytes IPC channel).
+pub(crate) fn fs_read_bytes_impl(path: &str) -> Result<Vec<u8>, String> {
     const MAX: u64 = 20 * 1024 * 1024; // 20 MB — past this the message payload is absurd anyway
-    let meta = std::fs::metadata(&path).map_err(|e| e.to_string())?;
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
     if meta.is_dir() {
         return Err("path is a directory".into());
     }
     if meta.len() > MAX {
         return Err(format!("file too large ({} bytes)", meta.len()));
     }
-    let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-    Ok(tauri::ipc::Response::new(bytes))
+    std::fs::read(path).map_err(|e| e.to_string())
 }
 
 /// Reveal an entry in Finder, selected in its enclosing folder.
@@ -1148,7 +1176,7 @@ fn install_menu(app: &tauri::App) -> tauri::Result<()> {
     app.set_menu(menu)?;
     app.on_menu_event(|app, event| {
         if event.id() == "settings" {
-            let _ = app.emit("menu://settings", ());
+            web::emit_all(app, "menu://settings", ());
         }
     });
     Ok(())
@@ -1182,8 +1210,59 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Create (or focus) the main window. Programmatic rather than from
+/// tauri.conf.json so `hut web` can run headless with the same binary, and so
+/// a GUI launch while a headless server runs just adds a window to it.
+fn create_main_window(app: &tauri::AppHandle) {
+    use tauri_plugin_window_state::{StateFlags, WindowExt};
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.set_focus();
+        return;
+    }
+    let builder = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
+        .title("")
+        .inner_size(1024.0, 700.0)
+        .min_inner_size(420.0, 380.0);
+    #[cfg(target_os = "macos")]
+    let builder = builder.hidden_title(true).title_bar_style(tauri::TitleBarStyle::Overlay);
+    match builder.build() {
+        Ok(w) => {
+            let _ = w.restore_state(StateFlags::all());
+        }
+        Err(e) => eprintln!("window create failed: {e}"),
+    }
+    #[cfg(target_os = "macos")]
+    let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+}
+
 fn main() {
+    let launch = cli::parse();
+    let serve_opts = match &launch {
+        cli::Launch::Serve(opts) => Some(opts.clone()),
+        cli::Launch::Gui => None,
+    };
+
     tauri::Builder::default()
+        // Must be first: a second `hut web`/GUI launch lands its argv here and
+        // the running instance absorbs it (open a window / start the server)
+        // instead of booting a second app.
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            if argv.iter().any(|a| a == "web") {
+                if app.try_state::<web::WebState>().is_none() {
+                    // Re-parse the forwarded argv into WebOpts-equivalent
+                    // defaults; forwarded flags beyond defaults are best-effort.
+                    let opts = cli::WebOpts::default_for_forwarded(&argv);
+                    if let Err(e) = web::start(app.clone(), opts.clone()) {
+                        eprintln!("hut web: {e}");
+                    } else {
+                        workspace::init(app.clone(), &opts);
+                    }
+                }
+            } else {
+                create_main_window(app);
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         // Hands http(s) links to the default browser. The webview itself
@@ -1215,8 +1294,9 @@ fn main() {
                 None => empty_response(404),
             }
         })
-        .setup(|app| {
+        .setup(move |app| {
             app.manage(AppState::default());
+            app.manage(workspace::WorkspaceState::default());
             app.manage(ssh::SshManager::default());
             // So the manager can announce connect/disconnect on `ssh://state`.
             app.state::<ssh::SshManager>().set_app(app.handle().clone());
@@ -1239,6 +1319,19 @@ fn main() {
             #[cfg(target_os = "macos")]
             if let Err(e) = install_menu(app) {
                 eprintln!("menu install failed: {e}");
+            }
+            match &serve_opts {
+                // `hut web`: no window, no dock icon — a server that happens
+                // to be the same binary. A later plain launch (single-instance
+                // callback above) adds the window and flips the policy back.
+                Some(opts) => {
+                    #[cfg(target_os = "macos")]
+                    app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+                    web::start(app.handle().clone(), opts.clone())
+                        .map_err(std::io::Error::other)?;
+                    workspace::init(app.handle().clone(), opts);
+                }
+                None => create_main_window(&app.handle().clone()),
             }
             Ok(())
         })
@@ -1314,14 +1407,35 @@ fn main() {
             ssh::ssh_config_hosts,
             ide::ide_tool_result,
             fonts::font_faces,
-            fonts::font_families
+            fonts::font_families,
+            web::serve_status,
+            workspace::workspace_load,
+            workspace::workspace_update,
+            workspace::workspace_peers,
+            workspace::workspace_subscribe
         ])
         .build(tauri::generate_context!())
         .expect("error while building term.hut")
         .run(|app, event| {
+            // Closing the last window must not stop a serving instance — the
+            // browser clients are as real as the webview was.
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = &event {
+                if code.is_none() && app.try_state::<web::WebState>().is_some() {
+                    api.prevent_exit();
+                    #[cfg(target_os = "macos")]
+                    let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+                }
+            }
             if let tauri::RunEvent::Exit = event {
                 if let Some(ide) = app.try_state::<ide::IdeServer>() {
                     let _ = std::fs::remove_file(&ide.lock_path);
+                }
+                // A serving instance owns the state file; a stale one would
+                // make `hut web status` report a dead server.
+                if app.try_state::<web::WebState>().is_some() {
+                    if let Ok(p) = cli::state_path() {
+                        let _ = std::fs::remove_file(p);
+                    }
                 }
                 // Language servers are our children — don't leave orphans.
                 if let Some(state) = app.try_state::<lsp::LspState>() {

@@ -8,17 +8,7 @@
   },
   "app": {
     "withGlobalTauri": true,
-    "windows": [
-      {
-        "title": "",
-        "hiddenTitle": true,
-        "width": 1024,
-        "height": 700,
-        "minWidth": 420,
-        "minHeight": 380,
-        "titleBarStyle": "Overlay"
-      }
-    ],
+    "windows": [],
     "security": {
       "csp": null
     }

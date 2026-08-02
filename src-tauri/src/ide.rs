@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Manager, State};
 use tokio_tungstenite::tungstenite::handshake::server::{Request, Response, ErrorResponse};
 use tokio_tungstenite::tungstenite::Message;
 
@@ -78,7 +78,7 @@ async fn call_frontend(app: &AppHandle, name: &str, args: Value) -> Value {
         .lock()
         .unwrap()
         .insert(req_id.clone(), tx);
-    let _ = app.emit("ide://tool_call", json!({"id": req_id, "name": name, "args": args}));
+    let _ = crate::web::emit_all(&app, "ide://tool_call", json!({"id": req_id, "name": name, "args": args}));
     match tokio::time::timeout(Duration::from_secs(10), rx).await {
         Ok(Ok(v)) => v,
         _ => {

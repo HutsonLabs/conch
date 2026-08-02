@@ -19,7 +19,7 @@ const { FitAddon } = window.FitAddon;
 const { WebglAddon } = window.WebglAddon;
 const { WebLinksAddon } = window.WebLinksAddon;
 const { SearchAddon } = window.SearchAddon;
-import { invoke, listen } from "./tauri.js";
+import { invoke, listen, bootId } from "./tauri.js";
 import { openExternal } from "./links.js";
 import { el } from "./dom.js";
 import { TabStrip } from "./tabstrip.js";
@@ -114,7 +114,10 @@ function setTitle(tab, title) {
 
 function makeTab() {
   const n = ++seq;
-  const id = `t${n}`;
+  // In a served browser page several clients share one backend session map, so
+  // the id carries a per-page-load boot id. In the webview bootId is "" and
+  // ids stay exactly `t<n>`.
+  const id = bootId ? `t${bootId}-${n}` : `t${n}`;
   // Shown before term.open: xterm measures the cell grid off a laid-out
   // element, and a display:none host measures zero. The caller activates this
   // tab immediately, so hiding the outgoing one here costs no flicker.

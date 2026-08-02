@@ -23,7 +23,6 @@ use russh::keys::agent::client::AgentClient;
 use russh::keys::known_hosts::{check_known_hosts, learn_known_hosts};
 use russh::keys::{load_secret_key, HashAlg, PrivateKeyWithHashAlg, PublicKey};
 use russh::{Channel, ChannelMsg, MethodKind};
-use tauri::Emitter;
 
 // Every helper below crosses sync↔async with one `block_on`. *Where* that
 // blocking happens decides whether the app freezes: a plain `#[tauri::command]`
@@ -299,7 +298,7 @@ impl SshManager {
     fn emit_state(&self, key: &str, up: bool) {
         let app = self.app.lock().unwrap().clone();
         if let Some(app) = app {
-            let _ = app.emit("ssh://state", serde_json::json!({ "key": key, "up": up }));
+            let _ = crate::web::emit_all(&app, "ssh://state", serde_json::json!({ "key": key, "up": up }));
         }
     }
 
@@ -371,13 +370,13 @@ impl SshManager {
                 loop {
                     match read.wait().await {
                         Some(ChannelMsg::Data { data }) => {
-                            let _ = app.emit(
+                            let _ = crate::web::emit_all(&app, 
                                 &out_event,
                                 serde_json::json!({ "gen": my_gen, "bytes": data.to_vec() }),
                             );
                         }
                         Some(ChannelMsg::ExtendedData { data, .. }) => {
-                            let _ = app.emit(
+                            let _ = crate::web::emit_all(&app, 
                                 &out_event,
                                 serde_json::json!({ "gen": my_gen, "bytes": data.to_vec() }),
                             );
@@ -386,7 +385,7 @@ impl SshManager {
                         Some(_) => {}
                     }
                 }
-                let _ = app.emit(&exit_event, serde_json::json!({ "gen": my_gen }));
+                let _ = crate::web::emit_all(&app, &exit_event, serde_json::json!({ "gen": my_gen }));
             });
 
             Ok(RemotePty { write })
@@ -502,7 +501,7 @@ impl SshManager {
                 err_buf.push(b'\n');
                 emit_lines(&app, &anchor_id, &mut err_buf, "claude://stderr", false);
                 if !quiet.load(Ordering::SeqCst) {
-                    let _ = app.emit(
+                    let _ = crate::web::emit_all(&app, 
                         "claude://exit",
                         serde_json::json!({ "anchorId": anchor_id, "gen": my_gen }),
                     );
@@ -1305,7 +1304,7 @@ fn emit_lines(app: &tauri::AppHandle, anchor_id: &str, buf: &mut Vec<u8>, event:
         if skip_empty && text.trim().is_empty() {
             continue;
         }
-        let _ = app.emit(
+        let _ = crate::web::emit_all(&app, 
             event,
             serde_json::json!({ "anchorId": anchor_id, "data": text }),
         );

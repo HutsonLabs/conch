@@ -308,17 +308,23 @@ function baseName(path) {
 
 async function addFolder() {
   const dialog = window.__TAURI__?.dialog;
-  if (!dialog) return;
   let picked;
-  try {
-    picked = await dialog.open({
-      directory: true,
-      multiple: false,
-      title: "Anchor a folder",
-    });
-  } catch (e) {
-    console.error("folder picker failed", e);
-    return;
+  if (dialog) {
+    try {
+      picked = await dialog.open({
+        directory: true,
+        multiple: false,
+        title: "Anchor a folder",
+      });
+    } catch (e) {
+      console.error("folder picker failed", e);
+      return;
+    }
+  } else {
+    // Browser mode: the folder lives on the server, so a native picker over
+    // this machine's disk would be the wrong filesystem anyway. A typed path
+    // is the honest equivalent.
+    picked = window.prompt("Folder path", "~")?.trim();
   }
   if (!picked || typeof picked !== "string") return; // cancelled
 

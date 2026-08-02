@@ -26,6 +26,15 @@ futures-util = "0.3"
 notify = "8"
 russh = "0.62.4"
 russh-sftp = "2.3.0"
+# serve-web: `hut web` serves the same ui/ to a browser over HTTP + WebSocket.
+tauri-plugin-single-instance = "2"
+clap = { version = "4", features = ["derive"] }
+axum = { version = "0.8", features = ["ws"] }
+axum-server = { version = "0.7", features = ["tls-rustls"] }
+include_dir = "0.7"
+base64 = "0.22"
+mdns-sd = "0.13"
+if-addrs = "0.13"
 
 [profile.release]
 lto = true

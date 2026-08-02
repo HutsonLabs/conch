@@ -98,7 +98,13 @@ function faceRule(family, face) {
 // while the separators stay separators. src/fonts.rs decodes this and serves the
 // file only if it's in the index.
 function fontUrl(path) {
-  return `userfont://localhost${path.split("/").map(encodeURIComponent).join("/")}`;
+  const enc = path.split("/").map(encodeURIComponent).join("/");
+  if (window.__TAURI__) return `userfont://localhost${enc}`;
+  // Browser mode: the web server mirrors the scheme at <base>/userfont/<abs
+  // path>, same is_indexed gate. Resolve relative to the page so a base path
+  // (e.g. /hut/) is preserved.
+  const dir = location.pathname.endsWith("/") ? location.pathname : location.pathname + "/";
+  return `${dir}userfont${enc}`;
 }
 
 function formatOf(path) {

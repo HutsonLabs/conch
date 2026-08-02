@@ -45,12 +45,36 @@ export async function initNotifications() {
 
 function osNotify(title, body) {
   // The bell always records; only the OS banner is opt-out (Settings ▸ Claude).
-  if (!notifyGranted || !getSetting("claudeNotify")) return;
-  try {
-    window.__TAURI__.notification.sendNotification({ title, body });
-  } catch {
-    // best-effort
+  if (!getSetting("claudeNotify")) return;
+  if (window.__TAURI__) {
+    if (!notifyGranted) return;
+    try {
+      window.__TAURI__.notification.sendNotification({ title, body });
+    } catch {
+      // best-effort
+    }
+    return;
   }
+  webNotify(title, body);
+}
+
+// Browser fallback: the web Notification API. Permission is requested lazily —
+// at the first notification-worthy moment rather than page load — and a denial
+// just means badges and the bell carry the news alone.
+function webNotify(title, body) {
+  if (typeof Notification === "undefined") return;
+  const show = () => {
+    try {
+      new Notification(title, { body });
+    } catch {
+      // best-effort
+    }
+  };
+  if (Notification.permission === "granted") show();
+  else if (Notification.permission === "default")
+    Notification.requestPermission()
+      .then((p) => p === "granted" && show())
+      .catch(() => {});
 }
 
 // Every OS notification also lands on the titlebar bell, where it stays until

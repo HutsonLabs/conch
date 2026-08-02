@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use notify::{RecursiveMode, Watcher};
-use tauri::{Emitter, State};
+use tauri::State;
 
 use crate::ssh::{SshConn, SshManager};
 
@@ -599,11 +599,11 @@ pub fn git_commit_message(
         let live = DRAFT_CHILD.lock().map(|g| g.is_some()).unwrap_or(false);
         if live {
             kill_draft();
-            let _ = app_wd.emit("git://draft", serde_json::json!({ "phase": "timeout" }));
+            let _ = crate::web::emit_all(&app_wd, "git://draft", serde_json::json!({ "phase": "timeout" }));
         }
     });
 
-    let _ = app.emit("git://draft", serde_json::json!({ "phase": "start" }));
+    let _ = crate::web::emit_all(&app, "git://draft", serde_json::json!({ "phase": "start" }));
     // A dead child turns this into EPIPE rather than a hang, so it's safe to
     // write the whole prompt before reading a line back.
     let wrote = stdin.write_all(prompt.as_bytes());
@@ -619,11 +619,11 @@ pub fn git_commit_message(
             Some("text_delta") => {
                 let d = ev["delta"]["text"].as_str().unwrap_or("");
                 text.push_str(d);
-                let _ = app.emit("git://draft", serde_json::json!({ "phase": "text", "delta": d }));
+                let _ = crate::web::emit_all(&app, "git://draft", serde_json::json!({ "phase": "text", "delta": d }));
             }
             // Haiku thinks before it writes; say so rather than showing nothing.
             Some("thinking_delta") => {
-                let _ = app.emit("git://draft", serde_json::json!({ "phase": "thinking" }));
+                let _ = crate::web::emit_all(&app, "git://draft", serde_json::json!({ "phase": "thinking" }));
             }
             _ => {}
         }
@@ -643,7 +643,7 @@ pub fn git_commit_message(
         let err = err.trim();
         return Err(if err.is_empty() { "claude failed".into() } else { err.to_string() });
     }
-    let _ = app.emit("git://draft", serde_json::json!({ "phase": "done" }));
+    let _ = crate::web::emit_all(&app, "git://draft", serde_json::json!({ "phase": "done" }));
     Ok(text)
 }
 
@@ -716,7 +716,7 @@ pub fn watch_worktrees(
     let mut watcher =
         notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
             if res.is_ok() {
-                let _ = app_ev.emit(
+                let _ = crate::web::emit_all(&app_ev, 
                     "worktree://changed",
                     serde_json::json!({
                         "anchorId": id,

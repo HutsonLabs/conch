@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use tauri::{Emitter, State};
+use tauri::State;
 
 use crate::claude::find_claude;
 use crate::ssh::{self, RemoteReader, RemoteWriter, SshConn};
@@ -555,13 +555,13 @@ pub fn agent_attach(
                     if line.trim().is_empty() {
                         continue;
                     }
-                    let _ = app_out.emit(
+                    let _ = crate::web::emit_all(&app_out, 
                         "claude://message",
                         serde_json::json!({ "anchorId": id_out, "data": line }),
                     );
                 }
                 if !quiet_out.load(Ordering::SeqCst) {
-                    let _ = app_out.emit(
+                    let _ = crate::web::emit_all(&app_out, 
                         "claude://exit",
                         serde_json::json!({ "anchorId": id_out, "gen": my_gen }),
                     );
@@ -572,7 +572,7 @@ pub fn agent_attach(
             let id_err = anchor_id.clone();
             std::thread::spawn(move || {
                 for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                    let _ = app_err.emit(
+                    let _ = crate::web::emit_all(&app_err, 
                         "claude://stderr",
                         serde_json::json!({ "anchorId": id_err, "data": line }),
                     );
