@@ -394,8 +394,19 @@ async function addFolder() {
   } else {
     // Browser mode: the folder lives on the server, so a native picker over
     // this machine's disk would be the wrong filesystem anyway. A typed path
-    // is the honest equivalent.
+    // is the honest equivalent — but unlike the picker it can hold '~', a
+    // relative path, or a typo, so resolve it on the backend (whose user's
+    // home dir is the authority) before any anchor exists. Mirrors how
+    // sshModal resolves '~' via ssh_realpath before creating an SSH anchor.
     picked = window.prompt("Folder path", "~")?.trim();
+    if (!picked) return; // cancelled
+    try {
+      picked = await invoke("resolve_local_dir", { path: picked });
+    } catch (e) {
+      console.error("resolve_local_dir rejected", picked, e);
+      toast(`Cannot anchor "${picked}": ${e}`, "err");
+      return;
+    }
   }
   if (!picked || typeof picked !== "string") return; // cancelled
 
@@ -567,6 +578,23 @@ function render() {
 /// answered. Only anchors saved before the connect modal started resolving
 /// paths are affected, so usually there's nothing to do at all.
 async function healTildePaths() {
+  // LOCAL anchors first: a pre-fix serve-web build stored the typed '~'
+  // verbatim, and that anchor persists — permanently broken cwd/tree. The
+  // backend now expands/validates local paths at the anchors_apply seam, so a
+  // patch echoing the anchor's own path back is enough to heal it. One batch
+  // per anchor (a '~/gone' typo must not block healing '~'), failures quiet:
+  // an unhealable anchor just stays as it was, and the user can remove it.
+  for (const a of state.anchors.filter((x) => !x.connection && x.path.startsWith("~"))) {
+    try {
+      takeDoc(
+        await invoke("anchors_apply", {
+          ops: [{ op: "patch", id: a.id, patch: { path: a.path } }],
+        })
+      );
+    } catch (e) {
+      console.error("could not heal local '~' anchor", a.path, e);
+    }
+  }
   const stale = state.anchors.filter((a) => a.connection && a.path.startsWith("~"));
   if (!stale.length) return;
   const healed = await Promise.all(

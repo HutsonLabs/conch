@@ -1517,6 +1517,7 @@ fn main() {
             claude_processes,
             anchors::anchors_load,
             anchors::anchors_apply,
+            anchors::resolve_local_dir,
             worktrees::list_worktrees,
             worktrees::create_worktree,
             worktrees::git_status,

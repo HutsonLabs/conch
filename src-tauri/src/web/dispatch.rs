@@ -192,6 +192,7 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         "claude_processes" => j(crate::claude_processes()?),
         "anchors_load" => j(crate::anchors::anchors_load(app.clone())?),
         "anchors_apply" => j(crate::anchors::anchors_apply(app.clone(), arg(&a, "ops")?)?),
+        "resolve_local_dir" => j(crate::anchors::resolve_local_dir(arg(&a, "path")?)?),
         "list_worktrees" => {
             j(crate::worktrees::list_worktrees(arg(&a, "repoPath")?, arg(&a, "conn")?))
         }

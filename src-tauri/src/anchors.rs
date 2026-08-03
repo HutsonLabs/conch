@@ -277,10 +277,36 @@ impl AnchorStore {
     /// Apply a mutation batch, persist atomically, and return the new
     /// authoritative doc (+ bumped rev). Serialized with every other load /
     /// apply, so concurrent clients' batches interleave whole — neither is
-    /// lost.
+    /// lost. Raw seam: paths are applied as given. Production traffic all
+    /// flows through `apply_checked`; the durability tests drive this seam
+    /// directly so they can use synthetic paths.
+    #[cfg(test)]
     pub fn apply(&self, ops: &[Value]) -> Result<Value, String> {
+        self.commit(ops, false, None)
+    }
+
+    /// Like `apply`, but every LOCAL anchor path in the batch is expanded /
+    /// validated / normalized first (see `resolve_local_dir_path`), under the
+    /// same lock and against the same doc the ops will apply to. This is the
+    /// path the `anchors_apply` command takes, so every client — GUI webview
+    /// and serve-web browsers alike — gets the same treatment and the
+    /// path-identity collapse only ever sees canonical spellings.
+    pub fn apply_checked(&self, ops: &[Value], home: Option<&Path>) -> Result<Value, String> {
+        self.commit(ops, true, home)
+    }
+
+    fn commit(&self, ops: &[Value], check: bool, home: Option<&Path>) -> Result<Value, String> {
         let mut guard = self.inner.lock().unwrap();
         let st = self.ensure_loaded(&mut guard)?;
+        let mut checked;
+        let ops: &[Value] = if check {
+            checked = ops.to_vec();
+            // A bad path fails the whole batch here, before anything applies.
+            normalize_local_ops(&st.doc, &mut checked, home)?;
+            &checked
+        } else {
+            ops
+        };
         // Work on a scratch copy and commit only after the disk write lands:
         // a malformed op mid-batch or a failed persist must leave the
         // authoritative doc and rev exactly as they were — memory never runs
@@ -300,6 +326,138 @@ impl AnchorStore {
         resp["aliases"] = json!(aliases);
         Ok(resp)
     }
+}
+
+/// Expand / validate / normalize a LOCAL anchor path.
+///
+/// The serve-web client has no native folder picker, so paths arrive *typed*
+/// ("~" is the prefilled default). This machine is where the folder lives, so
+/// the backend is authoritative for what `~` means and whether the directory
+/// exists. Rules:
+///  - `~` and `~/...` expand against `home` (the server user's home dir);
+///    `~user` forms are rejected rather than stored verbatim;
+///  - the result must be absolute — relative paths are rejected;
+///  - trailing slashes and `.` / `..` components normalize away lexically, so
+///    the upsert path-identity collapse sees one canonical spelling;
+///  - the path must name an existing directory (a symlink to one is fine),
+///    checked BEFORE anything is stored — a typo must not persist a
+///    permanently broken workspace.
+pub(crate) fn resolve_local_dir_path(raw: &str, home: Option<&Path>) -> Result<String, String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Err("folder path is empty".to_string());
+    }
+    let expanded: PathBuf = if raw == "~" || raw.starts_with("~/") {
+        let home = home.ok_or("cannot expand '~': no home directory is known for the server user")?;
+        if raw == "~" {
+            home.to_path_buf()
+        } else {
+            home.join(&raw[2..])
+        }
+    } else if raw.starts_with('~') {
+        return Err(format!(
+            "'~user' paths are not supported ({raw}); use an absolute path"
+        ));
+    } else {
+        PathBuf::from(raw)
+    };
+    if !expanded.is_absolute() {
+        return Err(format!(
+            "folder path must be absolute ({raw}); relative paths would depend on the server's \
+             working directory"
+        ));
+    }
+    // Lexical cleanup: `//`, trailing `/`, `.` and `..`. No symlink resolution
+    // (fs::canonicalize) — the native picker doesn't canonicalize either, and
+    // rewriting /tmp → /private/tmp behind the user's back would make the same
+    // folder spell differently across entry points.
+    use std::path::Component;
+    let mut parts: Vec<std::ffi::OsString> = Vec::new();
+    for c in expanded.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                parts.pop();
+            }
+            // windows: discarding Prefix drops the drive letter — revisit before any windows port
+            Component::RootDir | Component::Prefix(_) => {}
+            Component::Normal(p) => parts.push(p.to_os_string()),
+        }
+    }
+    let mut norm = PathBuf::from(std::path::MAIN_SEPARATOR.to_string());
+    for p in &parts {
+        norm.push(p);
+    }
+    match std::fs::metadata(&norm) {
+        Ok(m) if m.is_dir() => {}
+        Ok(_) => return Err(format!("not a directory: {}", norm.display())),
+        Err(e) => return Err(format!("no such directory: {} ({e})", norm.display())),
+    }
+    Ok(norm.to_string_lossy().to_string())
+}
+
+/// The server user's home directory, for `~` expansion of local anchors.
+fn local_home() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let var = "USERPROFILE";
+    #[cfg(not(windows))]
+    let var = "HOME";
+    std::env::var_os(var).filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+/// True if this anchor value is local (no connection, or an explicit null —
+/// the same identity rule the upsert collapse uses).
+fn is_local(anchor: &Value) -> bool {
+    anchor.get("connection").map(|c| c.is_null()).unwrap_or(true)
+}
+
+/// Rewrite every LOCAL anchor path in an op batch through
+/// `resolve_local_dir_path`. Upserts carry the anchor inline; a `patch` that
+/// retargets `path` is resolved against the anchor it addresses (from the doc,
+/// or an earlier upsert in this same batch) so only local anchors are touched
+/// — remote (SSH) paths belong to another filesystem and pass through
+/// verbatim. Any bad path fails the whole batch, which `apply` already
+/// guarantees stores nothing.
+fn normalize_local_ops(doc: &Value, ops: &mut [Value], home: Option<&Path>) -> Result<(), String> {
+    // Locality of anchors upserted earlier in this batch (a later patch may
+    // address them before the doc has ever seen the id).
+    let mut batch_local: std::collections::HashMap<String, bool> = Default::default();
+    for op in ops.iter_mut() {
+        match op.get("op").and_then(|o| o.as_str()).unwrap_or("") {
+            "upsert" => {
+                let Some(anchor) = op.get_mut("anchor") else { continue };
+                if let Some(id) = anchor.get("id").and_then(|i| i.as_str()) {
+                    batch_local.insert(id.to_string(), is_local(anchor));
+                }
+                if !is_local(anchor) {
+                    continue;
+                }
+                if let Some(path) = anchor.get("path").and_then(|p| p.as_str()) {
+                    anchor["path"] = json!(resolve_local_dir_path(path, home)?);
+                }
+            }
+            "patch" => {
+                let Some(id) = op.get("id").and_then(|i| i.as_str()) else { continue };
+                let target_local = batch_local.get(id).copied().or_else(|| {
+                    doc.get("anchors")?
+                        .as_array()?
+                        .iter()
+                        .find(|a| a["id"].as_str() == Some(id))
+                        .map(is_local)
+                });
+                // Unknown id: the patch will be dropped by apply_ops anyway.
+                if target_local != Some(true) {
+                    continue;
+                }
+                let Some(patch) = op.get_mut("patch") else { continue };
+                if let Some(path) = patch.get("path").and_then(|p| p.as_str()) {
+                    patch["path"] = json!(resolve_local_dir_path(path, home)?);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 static STORE: OnceLock<AnchorStore> = OnceLock::new();
@@ -323,9 +481,20 @@ pub fn anchors_load(app: tauri::AppHandle) -> Result<Value, String> {
 /// authoritative doc the caller should adopt.
 #[tauri::command(async)]
 pub fn anchors_apply(app: tauri::AppHandle, ops: Vec<Value>) -> Result<Value, String> {
-    let doc = store(&app)?.apply(&ops)?;
+    let home = local_home();
+    let doc = store(&app)?.apply_checked(&ops, home.as_deref())?;
     crate::web::emit_all(&app, "anchors://changed", doc.clone());
     Ok(doc)
+}
+
+/// Expand/validate a typed local folder path without storing anything: the
+/// serve-web "Add folder" prompt resolves what the user typed here first, so
+/// a typo is rejected with a clear message before an anchor even exists —
+/// the same contract sshModal gets from ssh_realpath. anchors_apply re-checks
+/// on store regardless, so this is UX, not the safety boundary.
+#[tauri::command(async)]
+pub fn resolve_local_dir(path: String) -> Result<String, String> {
+    resolve_local_dir_path(&path, local_home().as_deref())
 }
 
 // These tests pin the durability contract for anchors.json — the file holding
@@ -681,6 +850,227 @@ mod tests {
         let doc = store.apply(&[json!({ "op": "upsert", "anchor": anchor("fresh") })]).unwrap();
         assert_eq!(doc["anchors"][0]["id"], json!("fresh"));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // --- Local anchor path expansion / validation / normalization ---
+    // A serve-web browser has no native folder picker; the user *types* a path
+    // ("~" is the prefilled default). Stored verbatim, a literal '~' local
+    // anchor breaks the shell cwd, the file tree, and git — permanently, since
+    // the anchor persists. The op seam (anchors_apply) is where every client's
+    // mutations converge, so the expansion/validation lives there: the backend
+    // (the machine the folder actually lives on) is authoritative for '~'.
+
+    /// `~` and `~/...` expand against the server user's home directory;
+    /// already-absolute paths pass through untouched.
+    #[test]
+    fn resolve_local_dir_expands_tilde_to_the_home_dir() {
+        let home = tmp_dir("home-expand");
+        std::fs::create_dir_all(home.join("sub")).unwrap();
+        assert_eq!(
+            resolve_local_dir_path("~", Some(&home)).unwrap(),
+            home.to_string_lossy(),
+            "bare '~' must expand to the server user's home dir"
+        );
+        assert_eq!(
+            resolve_local_dir_path("~/sub", Some(&home)).unwrap(),
+            home.join("sub").to_string_lossy(),
+            "'~/sub' must expand under the home dir"
+        );
+        assert_eq!(
+            resolve_local_dir_path(&home.join("sub").to_string_lossy(), Some(&home)).unwrap(),
+            home.join("sub").to_string_lossy(),
+            "absolute paths pass through unchanged"
+        );
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    /// Anything that can't name an existing directory on this machine must be
+    /// rejected BEFORE it is stored: relative paths, missing dirs, plain
+    /// files, `~user` forms, empty input, and `~` when no home dir is known.
+    #[test]
+    fn resolve_local_dir_rejects_relative_missing_and_file_paths() {
+        let home = tmp_dir("home-reject");
+        std::fs::write(home.join("file.txt"), "x").unwrap();
+        assert!(
+            resolve_local_dir_path("repos/x", Some(&home)).is_err(),
+            "relative paths must be rejected"
+        );
+        assert!(
+            resolve_local_dir_path("~/nope", Some(&home)).is_err(),
+            "a directory that does not exist must be rejected"
+        );
+        assert!(
+            resolve_local_dir_path(&home.join("file.txt").to_string_lossy(), Some(&home)).is_err(),
+            "a plain file is not an anchorable directory"
+        );
+        assert!(
+            resolve_local_dir_path("~otheruser/x", Some(&home)).is_err(),
+            "~user expansion is not supported and must not be stored verbatim"
+        );
+        assert!(resolve_local_dir_path("", Some(&home)).is_err());
+        assert!(resolve_local_dir_path("   ", Some(&home)).is_err());
+        assert!(
+            resolve_local_dir_path("~", None).is_err(),
+            "'~' with no known home dir must error, not be stored literally"
+        );
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    /// Normalization: trailing slashes and `.`/`..` components collapse, so
+    /// path-identity dedupe (upsert collapse) sees one canonical spelling.
+    #[test]
+    fn resolve_local_dir_normalizes_slashes_and_dot_components() {
+        let home = tmp_dir("home-norm");
+        std::fs::create_dir_all(home.join("sub")).unwrap();
+        let want = home.join("sub").to_string_lossy().to_string();
+        assert_eq!(resolve_local_dir_path("~/sub/", Some(&home)).unwrap(), want);
+        assert_eq!(resolve_local_dir_path("~/./sub//", Some(&home)).unwrap(), want);
+        assert_eq!(
+            resolve_local_dir_path("~/sub/../sub", Some(&home)).unwrap(),
+            want,
+            "lexical `..` must resolve so dedupe can't be dodged"
+        );
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    /// The op seam: an upsert of a local anchor with a typed `~` path must
+    /// store the expanded absolute path — this is exactly the serve-web
+    /// "Add folder" prompt flow.
+    #[test]
+    fn apply_checked_stores_the_expanded_local_path() {
+        let dir = tmp_dir("checked-expand");
+        let home = tmp_dir("checked-expand-home");
+        std::fs::create_dir_all(home.join("repos")).unwrap();
+        let store = AnchorStore::new(dir.join("anchors.json"));
+        let doc = store
+            .apply_checked(
+                &[json!({ "op": "upsert",
+                          "anchor": { "id": "w1", "path": "~/repos", "agentId": null } })],
+                Some(&home),
+            )
+            .unwrap();
+        assert_eq!(
+            doc["anchors"][0]["path"],
+            json!(home.join("repos").to_string_lossy()),
+            "a typed '~/repos' local anchor must be stored expanded, not verbatim: {doc}"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    /// A local anchor pointing at nothing must be rejected whole — no anchor
+    /// stored, store and file untouched — so a typo in the web prompt can't
+    /// persist a permanently broken workspace.
+    #[test]
+    fn apply_checked_rejects_a_local_anchor_at_a_missing_dir() {
+        let dir = tmp_dir("checked-reject");
+        let home = tmp_dir("checked-reject-home");
+        let store = AnchorStore::new(dir.join("anchors.json"));
+        let err = store.apply_checked(
+            &[json!({ "op": "upsert", "anchor": { "id": "w1", "path": "~/nope" } })],
+            Some(&home),
+        );
+        assert!(
+            err.is_err(),
+            "an upsert of a local anchor at a nonexistent dir must fail: {err:?}"
+        );
+        assert_eq!(
+            store.load().unwrap()["anchors"],
+            json!([]),
+            "the rejected anchor must not be stored"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    /// Remote (SSH) anchors are somebody else's filesystem: their paths must
+    /// pass through untouched (ssh_realpath / healTildePaths own those).
+    #[test]
+    fn apply_checked_leaves_remote_anchor_paths_alone() {
+        let dir = tmp_dir("checked-remote");
+        let home = tmp_dir("checked-remote-home");
+        let store = AnchorStore::new(dir.join("anchors.json"));
+        let doc = store
+            .apply_checked(
+                &[json!({ "op": "upsert",
+                          "anchor": { "id": "s1", "path": "~",
+                                       "connection": { "host": "h", "user": "u" } } })],
+                Some(&home),
+            )
+            .unwrap();
+        assert_eq!(doc["anchors"][0]["path"], json!("~"), "remote '~' is not ours to expand");
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    /// Canonicalized spellings must land on the path-identity collapse: a
+    /// second client adding "~/repos/" while "<home>/repos" is already
+    /// anchored must alias onto the existing anchor, not mint a twin.
+    #[test]
+    fn normalized_paths_collapse_onto_the_existing_anchor() {
+        let dir = tmp_dir("checked-collapse");
+        let home = tmp_dir("checked-collapse-home");
+        std::fs::create_dir_all(home.join("repos")).unwrap();
+        let store = AnchorStore::new(dir.join("anchors.json"));
+        let abs = home.join("repos").to_string_lossy().to_string();
+        store
+            .apply_checked(
+                &[json!({ "op": "upsert", "anchor": { "id": "w1", "path": abs } })],
+                Some(&home),
+            )
+            .unwrap();
+        let doc = store
+            .apply_checked(
+                &[json!({ "op": "upsert", "anchor": { "id": "w2", "path": "~/repos/" } })],
+                Some(&home),
+            )
+            .unwrap();
+        assert_eq!(
+            doc["anchors"].as_array().unwrap().len(),
+            1,
+            "'~/repos/' and its absolute spelling are the same place: {doc}"
+        );
+        assert_eq!(doc["aliases"], json!({ "w2": "w1" }));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    /// `patch` is the other op that can write a path (healTildePaths sends
+    /// them): a patch that retargets a LOCAL anchor's path gets the same
+    /// expansion + validation, so no entry point stores a literal '~'.
+    #[test]
+    fn apply_checked_normalizes_a_patched_local_path() {
+        let dir = tmp_dir("checked-patch");
+        let home = tmp_dir("checked-patch-home");
+        std::fs::create_dir_all(home.join("a")).unwrap();
+        std::fs::create_dir_all(home.join("b")).unwrap();
+        let store = AnchorStore::new(dir.join("anchors.json"));
+        store
+            .apply_checked(
+                &[json!({ "op": "upsert", "anchor": { "id": "w1", "path": "~/a" } })],
+                Some(&home),
+            )
+            .unwrap();
+        let doc = store
+            .apply_checked(
+                &[json!({ "op": "patch", "id": "w1", "patch": { "path": "~/b/" } })],
+                Some(&home),
+            )
+            .unwrap();
+        assert_eq!(
+            doc["anchors"][0]["path"],
+            json!(home.join("b").to_string_lossy()),
+            "a patched local path must be expanded/normalized too: {doc}"
+        );
+        // And patching it to a missing dir is rejected whole.
+        assert!(store
+            .apply_checked(
+                &[json!({ "op": "patch", "id": "w1", "patch": { "path": "~/gone" } })],
+                Some(&home),
+            )
+            .is_err());
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&home).ok();
     }
 
     /// The op vocabulary the frontend relies on: upsert replaces by id, patch
