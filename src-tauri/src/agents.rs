@@ -614,6 +614,23 @@ pub fn agent_detach(state: State<'_, AgentState>, anchor_id: String) -> Result<(
     Ok(())
 }
 
+/// Detach only the attachments whose anchor `is_owned` disclaims — the GUI
+/// boot reap: a booting webview owned nothing, but a web client's attachment
+/// (its live claude://message stream) is not the GUI's to sever. Detaching is
+/// quiet either way; no agent process is touched.
+pub fn detach_unowned(state: &AgentState, is_owned: impl Fn(&str) -> bool) {
+    let drained: Vec<Attached> = {
+        let mut guard = state.attached.lock().unwrap();
+        let anchors: Vec<String> =
+            guard.keys().filter(|k| !is_owned(k)).cloned().collect();
+        anchors.into_iter().filter_map(|k| guard.remove(&k)).collect()
+    };
+    for mut a in drained {
+        a.quiet.store(true, Ordering::SeqCst);
+        a.reader.close();
+    }
+}
+
 /// Detach every attached agent without killing any of them (app shutdown).
 pub fn detach_all(state: &AgentState) {
     let drained: Vec<Attached> = {
@@ -623,6 +640,46 @@ pub fn detach_all(state: &AgentState) {
     for mut a in drained {
         a.quiet.store(true, Ordering::SeqCst);
         a.reader.close();
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+
+    /// Insert a real (inert) attachment under `anchor`: a sleeping child as
+    /// the reader and /dev/null as the writer, so detach paths in tests
+    /// exercise the same close/kill machinery as production attachments.
+    pub(crate) fn attach_dummy(state: &AgentState, anchor: &str) {
+        let child = Command::new("/bin/sh")
+            .arg("-c")
+            .arg("sleep 30")
+            .spawn()
+            .expect("spawn test reader");
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/null")
+            .expect("open /dev/null");
+        state.attached.lock().unwrap().insert(
+            anchor.to_string(),
+            Attached {
+                agent: format!("ag_test_{}", anchor.replace('-', "_")),
+                writer: Arc::new(Mutex::new(WriterSlot {
+                    writer: Writer::Local(f),
+                    wedged: false,
+                })),
+                reader: Reader::Local(child),
+                quiet: Arc::new(AtomicBool::new(false)),
+            },
+        );
+    }
+
+    /// The anchors currently attached, sorted, for assertions.
+    pub(crate) fn attached_anchors(state: &AgentState) -> Vec<String> {
+        let mut v: Vec<String> = state.attached.lock().unwrap().keys().cloned().collect();
+        v.sort();
+        v
     }
 }
 

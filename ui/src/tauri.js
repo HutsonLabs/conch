@@ -51,12 +51,12 @@ function wsUrl() {
 }
 
 // Fire a purely local event at this page's listeners (no server round trip).
-function emitLocal(event) {
+function emitLocal(event, payload = null) {
   const set = listeners.get(event);
   if (!set) return;
   for (const cb of [...set]) {
     try {
-      cb({ payload: null });
+      cb({ payload });
     } catch (err) {
       console.error(`listener for ${event} failed`, err);
     }
@@ -69,13 +69,24 @@ function connect() {
   ws = new WebSocket(wsUrl());
 
   ws.onopen = () => {
-    backoff = 500;
+    // Backoff resets only once the connection has proven itself: every reopen
+    // triggers a full agent re-attach replay pass (claude.js ws://resync,
+    // reason "reopen" — deliberately not rate-limited there, because a reopen
+    // is a real gap). Resetting instantly would let a connect-then-die flap
+    // reconnect (and replay) at ~1Hz forever; holding the reset keeps a flap
+    // climbing toward the 8s cap, which spaces the replay passes too.
+    const opened = ws;
+    setTimeout(() => {
+      if (ws === opened && ws.readyState === WebSocket.OPEN) backoff = 500;
+    }, 3000);
     ws.send(JSON.stringify({ type: "hello", client: clientId }));
     for (const p of pending.splice(0)) ws.send(p.frame);
     // A reopen means a gap: everything broadcast while the socket was down is
     // gone from the wire. Terminals replay what they missed from the server's
     // ring buffer.
-    if (everOpened) emitLocal("ws://resync");
+    // reason distinguishes a real gap (reopen: frames provably lost) from a
+    // server lag hint — claude.js rate-limits the latter's re-attach pass.
+    if (everOpened) emitLocal("ws://resync", { reason: "reopen" });
     everOpened = true;
   };
 
@@ -88,7 +99,7 @@ function connect() {
     }
     if (m.type === "resync") {
       // The server's broadcast ring lapped our pump: frames were skipped.
-      emitLocal("ws://resync");
+      emitLocal("ws://resync", { reason: "lag" });
       return;
     }
     if (m.type === "event") {

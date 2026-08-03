@@ -287,22 +287,41 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             arg(&a, "label")?,
             arg(&a, "conn")?,
         )?),
-        "agent_attach" => j(crate::agents::agent_attach(
-            app.clone(),
-            app.state(),
-            app.state(),
-            arg(&a, "anchorId")?,
-            arg(&a, "agentId")?,
-            arg(&a, "conn")?,
-        )?),
-        "agent_detach" => j(crate::agents::agent_detach(app.state(), arg(&a, "anchorId")?)?),
-        "agent_stop" => j(crate::agents::agent_stop(
-            app.state(),
-            app.state(),
-            arg(&a, "anchorId")?,
-            arg(&a, "agentId")?,
-            arg(&a, "conn")?,
-        )?),
+        "agent_attach" => {
+            let anchor_id: String = arg(&a, "anchorId")?;
+            let agent_id: String = arg(&a, "agentId")?;
+            let conn: Option<SshConn> = arg(&a, "conn")?;
+            j(attach_with_claim(client, &anchor_id, || {
+                crate::agents::agent_attach(
+                    app.clone(),
+                    app.state(),
+                    app.state(),
+                    anchor_id.clone(),
+                    agent_id.clone(),
+                    conn.clone(),
+                )
+            })?)
+        }
+        "agent_detach" => {
+            let anchor_id: String = arg(&a, "anchorId")?;
+            crate::agents::agent_detach(app.state(), anchor_id.clone())?;
+            // The attachment is gone for every client; no claim on it means
+            // anything anymore.
+            super::release_anchor(&anchor_id);
+            Ok(Value::Null)
+        }
+        "agent_stop" => {
+            let anchor_id: String = arg(&a, "anchorId")?;
+            crate::agents::agent_stop(
+                app.state(),
+                app.state(),
+                anchor_id.clone(),
+                arg(&a, "agentId")?,
+                arg(&a, "conn")?,
+            )?;
+            super::release_anchor(&anchor_id);
+            Ok(Value::Null)
+        }
         "agent_forget" => {
             j(crate::agents::agent_forget(app.state(), arg(&a, "agentId")?, arg(&a, "conn")?)?)
         }
@@ -388,6 +407,28 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
 /// brand-new tab's slow dial can lose to a respawn on the same id, and its
 /// "terminal was replaced while starting" error must not yank ownership and
 /// the replay ring from under the winner's live shell.
+/// The claim/attach ordering seam for a web client's agent_attach. Claim
+/// BEFORE attaching — the terminal path's claim-before-spawn rule: the
+/// attachment lands in the global map inside `attach`, and a GUI boot reap
+/// interleaving before a claim recorded after the fact would quietly detach
+/// the fresh attachment while the browser gets a success gen for a dead
+/// stream. A failed attach unwinds only THIS client's claim: some failures
+/// (check_id) happen before the attachment is touched at all, so another
+/// client's live stream on the same anchor keeps its own claim — stripping
+/// every client's (release_anchor) would unshield it from the next reap.
+fn attach_with_claim(
+    client: &str,
+    anchor_id: &str,
+    attach: impl FnOnce() -> Result<u64, String>,
+) -> Result<u64, String> {
+    super::claim_anchor(client, anchor_id);
+    let r = attach();
+    if r.is_err() {
+        super::unclaim_anchor(client, anchor_id);
+    }
+    r
+}
+
 fn unwind_failed_spawn(state: &crate::AppState, term_id: &str, fresh_claim: bool) {
     if fresh_claim && !crate::session_occupied(state, term_id) {
         super::release_term(term_id);
@@ -397,7 +438,10 @@ fn unwind_failed_spawn(state: &crate::AppState, term_id: &str, fresh_claim: bool
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::web::{claim_term, is_web_owned, release_term, replay};
+    use crate::web::{
+        claim_anchor, claim_term, is_web_anchor, is_web_owned, release_anchor, release_term,
+        replay,
+    };
 
     /// Pins the lost-race unwind hazard: `fresh_claim` and losing the spawn
     /// race are NOT mutually exclusive. A brand-new tab's slow dial can lose
@@ -439,6 +483,76 @@ mod tests {
 
         assert!(!is_web_owned(term), "a failed fresh spawn unwinds its claim");
         assert!(replay::replay(term, 0).is_none(), "and frees its ring");
+    }
+
+    /// The attach→claim ordering race: agent_attach installs the attachment
+    /// into the global map, and a GUI boot reap can interleave before the
+    /// claim is recorded. The claim must exist BEFORE the attach runs (the
+    /// terminal path's claim-before-spawn rule), or the reap quietly detaches
+    /// the fresh attachment while the browser gets a success gen for a dead
+    /// stream.
+    #[test]
+    fn the_claim_exists_before_the_attach_installs_the_attachment() {
+        let agents = crate::agents::AgentState::default();
+        let anchor = "anchor-order-race";
+
+        let gen = super::attach_with_claim("c-order", anchor, || {
+            // The attach body: the attachment lands in the map…
+            crate::agents::testing::attach_dummy(&agents, anchor);
+            // …and a GUI boot reap interleaves before dispatch gets control
+            // back. With the claim already in place it must spare us.
+            crate::agents::detach_unowned(&agents, crate::web::is_web_anchor);
+            Ok(7)
+        });
+
+        assert_eq!(gen, Ok(7));
+        assert_eq!(
+            crate::agents::testing::attached_anchors(&agents),
+            vec![anchor.to_string()],
+            "a reap interleaving inside the attach must not sever the \
+             attachment the browser is about to be told succeeded"
+        );
+        assert!(is_web_anchor(anchor), "and the claim stands afterwards");
+        release_anchor(anchor);
+        crate::agents::detach_all(&agents);
+    }
+
+    /// A failed attach must not leave a claim behind: nothing was attached,
+    /// so there is nothing for the claim to protect — a stale claim would
+    /// shield some later GUI attachment on the same anchor from its own reap.
+    #[test]
+    fn a_failed_attach_releases_its_claim() {
+        let anchor = "anchor-attach-fail";
+        let r = super::attach_with_claim("c-fail", anchor, || Err("agent not found".into()));
+        assert_eq!(r, Err("agent not found".to_string()));
+        assert!(
+            !is_web_anchor(anchor),
+            "a failed attach unwinds its claim (mirror of unwind_failed_spawn)"
+        );
+    }
+
+    /// A failed attach unwinds only ITS OWN claim. check_id fails before
+    /// agent_attach's replace path ever touches the attachment, so client B's
+    /// stream on the same anchor is alive and still B's — client A's
+    /// malformed attach stripping every client's claim would leave that live
+    /// stream unshielded from the next GUI reload's reap.
+    #[test]
+    fn a_failed_attach_unwinds_only_its_own_claim() {
+        let anchor = "anchor-foreign-claim";
+        claim_anchor("c-owner", anchor);
+
+        let r = super::attach_with_claim("c-mallory", anchor, || {
+            // check_id rejects before anything is torn down.
+            Err("bad agent id: nope".into())
+        });
+
+        assert!(r.is_err());
+        assert!(
+            is_web_anchor(anchor),
+            "A's failed attach must not strip B's claim on the same anchor \
+             (B's attachment was never touched and must stay reap-protected)"
+        );
+        release_anchor(anchor);
     }
 
     /// A failed respawn (claim not fresh) never releases the id, occupied or

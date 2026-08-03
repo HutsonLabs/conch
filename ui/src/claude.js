@@ -62,6 +62,7 @@ import {
   stopAllAgents, clearAllAgents,
 } from "./agents.js";
 import { asButton } from "./a11y.js";
+import { runReattachPass, makeReattachScheduler, markUnsent, carryUnsent } from "./reattach.js";
 
 const input = document.getElementById("chat-input");
 const sendBtn = document.getElementById("chat-send");
@@ -397,6 +398,11 @@ function beginReplay(conv) {
 function endReplay(conv) {
   if (!conv.replaying) return;
   conv.replaying = false;
+  // Messages that were queued when this attach began: their rows left the DOM
+  // with the log clear; put them back (marked "not sent" by attachAgent) after
+  // the replayed transcript, where they sit in delivery order.
+  for (const row of conv.pendingUnsent ?? []) append(conv, row);
+  conv.pendingUnsent = null;
   // The one prompt still unanswered when we attached, if any, becomes a live
   // permission card — that's how you unblock an agent that stalled while the
   // app was closed.
@@ -415,13 +421,22 @@ function endReplay(conv) {
 /// log is rebuilt from the agent's own stream, so this is also how "resume
 /// where I left off" actually shows you where you left off.
 async function attachAgent(conv, agentId, { expectDead = false } = {}) {
+  // Queued messages were never delivered, so the replay below cannot contain
+  // them — and the log clear is about to take their rows out of the DOM.
+  // Mark them "not sent" and hold the rows; endReplay re-appends them after
+  // the rebuilt transcript so user-typed content never silently vanishes
+  // (a resync re-attach fires on any WS blip, not just user action).
+  // Accumulated, not assigned: this attach can begin while the previous one's
+  // replay is still streaming (coalesced resync follow-up), and the rows that
+  // attach held were not re-appended yet — carryUnsent keeps them.
+  conv.pendingUnsent = carryUnsent(conv.pendingUnsent, conv.queue, "not sent — stream re-attached");
+  conv.queue = [];
   conv.logEl.textContent = "";
   conv.liveMsg = null;
   conv.liveBlocks = {};
   conv.permCards.clear();
   conv.toolRuns.clear();
   clearRuns(conv);
-  conv.queue = [];
   conv.contextPct = null;
   if (conv === getCurrent()) setSessionUsage(null);
   beginReplay(conv);
@@ -1139,10 +1154,7 @@ async function flushQueue(conv) {
 // A session that died (or was reset) can't receive its queued messages; mark
 // the rows unsent rather than dropping them silently.
 function abandonQueue(conv, reason) {
-  for (const it of conv.queue) {
-    it.tag.textContent = reason;
-    it.tag.classList.add("unsent");
-  }
+  markUnsent(conv.queue, reason);
   conv.queue = [];
 }
 
@@ -1613,6 +1625,31 @@ export function initClaudePanel() {
       badge(conv, "error");
       notify(conv, `${anchorName(conv.anchorId)} exited`, "session ended");
     }
+  });
+
+  // Browser bridge only (the webview transport never emits ws://resync): a WS
+  // gap dropped every claude:// event broadcast meanwhile, and a gap longer
+  // than the server's disconnect grace also dropped this client's anchor
+  // claims — leaving the still-flowing streams fair game for the next GUI
+  // reload's reap. Re-attach every agent-bound conversation: attachAgent goes
+  // through the full beginReplay path (log cleared and rebuilt from the
+  // replayed stream, conv.gen advanced), so the catch-up can't double-render,
+  // and the re-attach re-claims the anchor via the dispatch bridge.
+  //
+  // Guarded by the scheduler (see reattach.js): the server emits resync on
+  // every pump lag and a pass broadcasts full transcripts to every client, so
+  // unthrottled it is a feedback loop — single-flight with one coalesced
+  // follow-up, and lag-triggered passes rate-limited; socket reopens (real
+  // gaps, already throttled by the reconnect backoff) always pass.
+  const reattacher = makeReattachScheduler(() =>
+    runReattachPass(
+      convs,
+      (conv) => attachAgent(conv, conv.agentId),
+      (conv, e) => setStatus(conv, `re-attach failed: ${e}`, "err"),
+    ),
+  );
+  listen("ws://resync", (e) => {
+    reattacher.trigger(e?.payload?.reason === "lag" ? "lag" : "reopen");
   });
 
   initNotifications();
