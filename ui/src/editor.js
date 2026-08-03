@@ -15,6 +15,7 @@ import { renderUnifiedDiff } from "./diff.js";
 import { updateLspHint, hideLspHint, lspDefinition } from "./lsp.js";
 import { COLOR_RE, parseColor, openColorPicker, closeColorPicker } from "./colorpicker.js";
 import { TabStrip } from "./tabstrip.js";
+import { createEditorCore } from "./editorCore.js";
 import {
   EditorState, EditorView, Compartment,
   keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter,
@@ -377,7 +378,6 @@ function indentExt() {
 let view = null;          // the EditorView, created lazily on first open
 let currentPath = null;   // path of the file currently in the buffer
 let bufferRoot = "";      // workspace key the buffer was opened under (anchor path, "" = none)
-let saveTimer = null;
 let cursorTimer = null;   // debounce for persisting the cursor offset
 let lastSavedDoc = "";     // doc text as last persisted (to skip no-op writes)
 
@@ -397,7 +397,6 @@ let hostEl, diffEl; // #editor-host (CodeMirror) vs #diff-host (git diffs)
 // is first activated, so restoring a workspace's tab set costs one file read,
 // not one per tab.
 const tabs = [];
-let activeTab = null;
 let strip = null;
 let tabSeq = 0;
 
@@ -415,17 +414,6 @@ const makeFileTab = (path) => ({
   lang: "",
 });
 
-/// Stash the live buffer back into the tab that owns it, before something else
-/// takes the view.
-function captureActive() {
-  if (!activeTab || activeTab.kind !== "file" || !view) return;
-  activeTab.state = view.state;
-  activeTab.lastSaved = lastSavedDoc;
-  // Scroll position isn't part of EditorState — setState always lands at the
-  // top — so it rides along on the tab.
-  activeTab.scrollTop = view.scrollDOM.scrollTop;
-}
-
 function renderTabs() {
   strip?.render(
     tabs.map((t) => ({
@@ -434,27 +422,50 @@ function renderTabs() {
       subtitle: t.kind === "file" ? (relPath(t.path) ?? tildify(t.path)) : t.title,
       dirty: !!t.dirty,
     })),
-    activeTab?.id,
+    core.activeTab?.id,
   );
 }
 
-/// Bring `tab` to the front, loading its file if this is its first showing.
-/// Everything the header displays is a function of the active tab, so this is
-/// the one place that paints it.
-async function activateTab(tab, cursor, locate) {
-  if (!tab) return;
-  // Already in front with nowhere new to put the caret: leave the buffer (and
-  // its scroll position) alone. Diff tabs fall through — re-activating one is
-  // how a refreshed diff repaints.
-  if (tab === activeTab && tab.kind === "file" && cursor == null && !locate) return;
-  // A pending autosave belongs to the buffer we're leaving.
-  if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; await save(); }
-  captureActive();
-  closeColorPicker(); // a picker aimed at the old buffer must not outlive it
-  activeTab = tab;
-  renderTabs();
+// The coordination core: tab activation, the autosave debounce/flush, and the
+// staleness checks that keep slow loads and in-flight saves from crossing
+// tabs or anchors (editorCore.js). It owns the interleavings; the effects
+// below do the CodeMirror/DOM work and keep the painting here.
+const core = createEditorCore({
+  autosaveMs: AUTOSAVE_MS,
+  readText: (path, conn) => invoke("fs_read_text", { path, conn }),
+  writeText: (path, contents, conn) => invoke("fs_write_text", { path, contents, conn }),
+  getConn: activeConn,
+  getContents: () => view.state.doc.toString(),
+  currentPath: () => currentPath,
+  lastSavedDoc: () => lastSavedDoc,
+  setLastSavedDoc: (v) => { lastSavedDoc = v; },
+  status: setStatus,
+  onTabsChanged: renderTabs,
 
-  if (tab.kind === "diff") {
+  /// Stash the live buffer back into the tab that owns it, before something
+  /// else takes the view.
+  captureState: (tab) => {
+    if (!tab || tab.kind !== "file" || !view) return;
+    tab.state = view.state;
+    tab.lastSaved = lastSavedDoc;
+    // Scroll position isn't part of EditorState — setState always lands at
+    // the top — so it rides along on the tab.
+    tab.scrollTop = view.scrollDOM.scrollTop;
+  },
+
+  /// The strip highlights the incoming tab right away, even while its file is
+  /// still being read.
+  beginTab: (tab) => {
+    closeColorPicker(); // a picker aimed at the old buffer must not outlive it
+    renderTabs();
+    if (tab.kind !== "file") return;
+    ensureView();
+    showDiffMode(false);
+    pathEl.textContent = tab.title;
+    pathEl.title = relPath(tab.path) ?? tildify(tab.path);
+  },
+
+  installDiff: (tab) => {
     currentPath = null;
     lastSavedDoc = "";
     pathEl.textContent = tab.title;
@@ -464,62 +475,66 @@ async function activateTab(tab, cursor, locate) {
     hideLspHint();
     showDiffMode(true);
     renderUnifiedDiff(diffEl, tab.text);
-    return;
-  }
+  },
 
-  ensureView();
-  showDiffMode(false);
-  pathEl.textContent = tab.title;
-  pathEl.title = relPath(tab.path) ?? tildify(tab.path);
-  if (!tab.state && !(await loadTab(tab, cursor, locate))) return;
+  /// Build a freshly read file's EditorState onto its tab.
+  buildState: (tab, text, { cursor, locate } = {}) => {
+    const lang = languageForFilename(tab.path);
+    const dot = tab.path.lastIndexOf(".");
+    tab.lang = lang ? (dot >= 0 ? tab.path.slice(dot + 1).toLowerCase() : "") : "text";
+    tab.lastSaved = text;
+    tab.state = EditorState.create({
+      doc: text,
+      extensions: baseExtensions(lang),
+      selection: { anchor: resolveCaret(text, cursor | 0, locate) },
+    });
+  },
 
-  currentPath = tab.path;
-  bufferRoot = activePath() ?? "";
-  lastSavedDoc = tab.lastSaved;
-  view.setState(tab.state);
-  // The stored state was configured when it was last in front; wrap and indent
-  // may have changed under it since.
-  view.dispatch({
-    effects: [
-      wrapCompartment.reconfigure(wrapEnabled() ? EditorView.lineWrapping : []),
-      indentCompartment.reconfigure(indentExt()),
-    ],
-  });
-  view.scrollDOM.scrollTop = tab.scrollTop ?? 0;
-  if (cursor != null || locate) {
-    const at = resolveCaret(view.state.doc.toString(), cursor | 0, locate);
-    view.dispatch({ selection: { anchor: at }, scrollIntoView: true });
-  }
-  langEl.textContent = tab.lang ?? "";
-  updateLspHint(tab.path); // fire-and-forget; probes are cached
-  remember(view.state.selection.main.head);
-  setStatus(tab.dirty ? "editing…" : "saved", tab.dirty ? "" : "saved");
-}
+  /// Put a tab's state into the view and paint everything the header shows.
+  installTab: (tab, { cursor, locate } = {}) => {
+    currentPath = tab.path;
+    bufferRoot = activePath() ?? "";
+    lastSavedDoc = tab.lastSaved;
+    view.setState(tab.state);
+    // The stored state was configured when it was last in front; wrap and
+    // indent may have changed under it since.
+    view.dispatch({
+      effects: [
+        wrapCompartment.reconfigure(wrapEnabled() ? EditorView.lineWrapping : []),
+        indentCompartment.reconfigure(indentExt()),
+      ],
+    });
+    view.scrollDOM.scrollTop = tab.scrollTop ?? 0;
+    if (cursor != null || locate) {
+      const at = resolveCaret(view.state.doc.toString(), cursor | 0, locate);
+      view.dispatch({ selection: { anchor: at }, scrollIntoView: true });
+    }
+    langEl.textContent = tab.lang ?? "";
+    updateLspHint(tab.path); // fire-and-forget; probes are cached
+    remember(view.state.selection.main.head);
+    setStatus(tab.dirty ? "editing…" : "saved", tab.dirty ? "" : "saved");
+  },
 
-/// Read a tab's file and build its EditorState. False when the read failed —
-/// the pane is left showing the error and the tab stays empty.
-async function loadTab(tab, cursor, locate) {
-  setStatus("opening…", "");
-  let text;
-  try {
-    text = await invoke("fs_read_text", { path: tab.path, conn: activeConn() });
-  } catch (e) {
+  /// A read failed: the pane shows the error and the tab stays empty.
+  loadFailed: (tab, e) => {
     currentPath = null;
     langEl.textContent = "";
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "" } });
     setStatus(String(e), "err");
-    return false;
-  }
-  const lang = languageForFilename(tab.path);
-  const dot = tab.path.lastIndexOf(".");
-  tab.lang = lang ? (dot >= 0 ? tab.path.slice(dot + 1).toLowerCase() : "") : "text";
-  tab.lastSaved = text;
-  tab.state = EditorState.create({
-    doc: text,
-    extensions: baseExtensions(lang),
-    selection: { anchor: resolveCaret(text, cursor | 0, locate) },
-  });
-  return true;
+  },
+});
+
+/// Bring `tab` to the front, loading its file if this is its first showing.
+/// Everything the header displays is a function of the active tab; the core
+/// serializes the switch (flushing the outgoing buffer's autosave first) and
+/// drops this activation if a newer one starts while the load is in flight.
+async function activateTab(tab, cursor, locate) {
+  if (!tab) return;
+  // Already in front with nowhere new to put the caret: leave the buffer (and
+  // its scroll position) alone. Diff tabs fall through — re-activating one is
+  // how a refreshed diff repaints.
+  if (tab === core.activeTab && tab.kind === "file" && cursor == null && !locate) return;
+  await core.activate(tab, { cursor, locate });
 }
 
 /// Close a tab, flushing its pending save first. Closing the last one empties
@@ -529,27 +544,24 @@ export async function closeEditorTab(id) {
   const i = tabs.findIndex((t) => t.id === id);
   if (i < 0) return;
   const tab = tabs[i];
-  if (tab === activeTab && saveTimer) {
-    clearTimeout(saveTimer);
-    saveTimer = null;
-    await save();
-  }
+  const wasActive = tab === core.activeTab;
+  if (wasActive) await core.flushSave();
   tabs.splice(i, 1);
   rememberOpen();
-  if (tab !== activeTab) return renderTabs();
-  activeTab = null;
+  if (!wasActive) return renderTabs();
+  core.dropTab(tab);
   if (tabs.length) await activateTab(tabs[Math.min(i, tabs.length - 1)]);
   else clearEditor();
 }
 
 export function closeActiveEditorTab() {
-  if (activeTab) closeEditorTab(activeTab.id);
+  if (core.activeTab) closeEditorTab(core.activeTab.id);
 }
 
 /// ⌃⇥ / ⌃⇧⇥ within the editor pane.
 export function cycleEditorTab(dir) {
   if (tabs.length < 2) return;
-  const i = tabs.indexOf(activeTab);
+  const i = tabs.indexOf(core.activeTab);
   activateTab(tabs[(i + dir + tabs.length) % tabs.length]);
 }
 
@@ -561,31 +573,6 @@ function setStatus(text, cls) {
   if (!statusEl) return;
   statusEl.textContent = text;
   statusEl.className = cls || "";
-}
-
-async function save() {
-  if (!view || !currentPath) return;
-  const contents = view.state.doc.toString();
-  if (contents === lastSavedDoc) return;
-  setStatus("saving…", "saving");
-  try {
-    await invoke("fs_write_text", { path: currentPath, contents, conn: activeConn() });
-    lastSavedDoc = contents;
-    if (activeTab) {
-      activeTab.lastSaved = contents;
-      activeTab.dirty = false;
-      renderTabs(); // drops the unsaved dot
-    }
-    setStatus("saved", "saved");
-  } catch (e) {
-    setStatus(`save failed: ${e}`, "err");
-  }
-}
-
-function scheduleSave() {
-  if (saveTimer) clearTimeout(saveTimer);
-  setStatus("editing…", "");
-  saveTimer = setTimeout(() => { saveTimer = null; save(); }, AUTOSAVE_MS);
 }
 
 // --- Per-workspace open-file memory ---
@@ -658,7 +645,7 @@ function baseExtensions(lang) {
     markdownDecorations,
     colorDecorations,
     keymap.of([
-      { key: "Mod-s", run: () => { save(); return true; } },
+      { key: "Mod-s", run: () => { core.saveNow(); return true; } },
       ...closeBracketsKeymap,
       ...defaultKeymap,
       ...searchKeymap,
@@ -688,12 +675,15 @@ function baseExtensions(lang) {
     }),
     EditorView.updateListener.of((u) => {
       if (u.docChanged) {
-        // Only on the flip — this runs on every keystroke.
-        if (activeTab && !activeTab.dirty) {
-          activeTab.dirty = true;
+        // Only on the flip — this runs on every keystroke. The edit belongs
+        // to the tab whose state is in the view, which during a slow load is
+        // not necessarily the one the strip highlights.
+        const owner = core.viewTab;
+        if (owner && !owner.dirty) {
+          owner.dirty = true;
           renderTabs(); // the tab wears the unsaved dot
         }
-        scheduleSave();
+        core.scheduleSave();
       }
       if (u.docChanged || u.selectionSet) scheduleCursorPersist();
     }),
@@ -968,12 +958,16 @@ async function reloadFromDisk(locate) {
     setStatus("changed on disk — your unsaved edits will win", "err");
     return;
   }
+  const tab = core.viewTab;
   let text;
   try {
-    text = await invoke("fs_read_text", { path: currentPath, conn: activeConn() });
+    // Through the core so the read carries the conn this buffer was opened
+    // under — the active anchor may already have moved on.
+    text = await core.readActive();
   } catch {
     return; // file gone/unreadable; keep the buffer as-is
   }
+  if (core.viewTab !== tab) return; // the pane moved on while we read
   if (text === lastSavedDoc) return; // nothing actually changed
   lastSavedDoc = text;
   view.dispatch({
@@ -1019,10 +1013,10 @@ export function focusEditor() {
 // Empty the pane: nothing is open. Tabs, buffer, header and status all reset
 // so nothing from the previous workspace lingers.
 function clearEditor() {
+  core.reset(); // outstanding loads/saves must not touch the fresh pane
   currentPath = null;
   lastSavedDoc = "";
   tabs.length = 0;
-  activeTab = null;
   renderTabs();
   hideLspHint();
   closeColorPicker();
@@ -1050,7 +1044,10 @@ async function followWorkspace(anchor) {
   navTrail.length = 0;
   navAt = -1;
   paintNav();
-  if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; await save(); }
+  // Flush the leaving buffer's autosave (and wait out an in-flight write).
+  // The save is keyed to the conn its tab was opened under, so it lands on
+  // the old anchor's host even though the switch has already happened.
+  await core.flushSave();
   if (key !== activeRoot) return; // switched again while the save flushed
   const remembered = rememberedFor(key);
   clearEditor(); // the previous workspace's tabs don't come along
@@ -1092,7 +1089,7 @@ export function initEditor() {
   // Swap buffers with the active workspace; the first emit restores on launch.
   onAnchorChange(followWorkspace);
   // Flush a pending save if the window is closing.
-  window.addEventListener("beforeunload", () => { if (saveTimer) save(); });
+  window.addEventListener("beforeunload", () => { core.flushSave(); });
 
   // Right-clicking the file name copies its path.
   pathEl.addEventListener("contextmenu", (ev) => {
