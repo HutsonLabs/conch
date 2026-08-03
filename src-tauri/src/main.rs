@@ -19,7 +19,7 @@ use ssh::SshConn;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use tauri::{Manager, State};
@@ -41,6 +41,9 @@ enum PtyKind {
         master: Box<dyn MasterPty + Send>,
         writer: Arc<Mutex<Box<dyn Write + Send>>>,
         shell_pid: Option<u32>,
+        // Seam to the child's supervisor thread, which owns the Child handle:
+        // hangup() posts the escalation request here (see supervise_child).
+        hangup: Arc<HangupControl>,
     },
     // Remote shell over SSH; the writable half of the russh PTY channel.
     Remote(Arc<ssh::RemotePty>),
@@ -53,6 +56,138 @@ struct PtySession {
     spawn_gen: u64,
 }
 
+/// Grace the foreground group gets to honor SIGHUP before SIGTERM, and then
+/// to honor SIGTERM before SIGKILL (see PtySession::hangup). The supervisor
+/// takes these as parameters so tests can run the whole ladder in under a
+/// second; production always uses these defaults.
+const HANGUP_HUP_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+const HANGUP_TERM_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The seam between a local session and its child's supervisor thread.
+/// `hangup()` records the request (with the foreground pgid captured while
+/// the master fd was still live) and returns immediately; the supervisor —
+/// the sole owner of the Child handle — sees the escalation through off the
+/// caller's thread, so no wait ever runs under the sessions lock.
+#[derive(Default)]
+struct HangupControl {
+    state: Mutex<HangupState>,
+    cv: Condvar,
+    // Observability for tests: which rungs of the ladder were actually sent.
+    sent_term: std::sync::atomic::AtomicBool,
+    sent_kill: std::sync::atomic::AtomicBool,
+}
+
+#[derive(Default)]
+struct HangupState {
+    // Set once by hangup(): Some(foreground pgid at hangup time, if any).
+    requested: Option<Option<libc::pid_t>>,
+    // Set by the supervisor once the child is reaped. From that moment its
+    // pid may be reused, so hangup() must never signal the shell group again.
+    reaped: bool,
+}
+
+/// Own `child` for its whole life: reap it (no zombies), and when a hangup is
+/// requested, verify the group actually dies and escalate SIGTERM → SIGKILL
+/// if it doesn't. The thread is bound to THIS child handle only — a respawn
+/// on the same term_id gets its own supervisor, so an escalation can never
+/// outlive its child and signal a slot's replacement.
+///
+/// Signal-safety: the shell's own group is only ever signalled while the
+/// child is unreaped (`try_wait` returned None), so its pid — reserved until
+/// we reap — can't have been reused. The foreground group (a TUI in its own
+/// group) is signalled only while `killpg(pg, 0)` says the group still has
+/// live members, within the few-second ladder window.
+fn supervise_child(
+    mut child: Box<dyn portable_pty::Child + Send + Sync>,
+    shell_pid: Option<u32>,
+    control: Arc<HangupControl>,
+    hup_grace: std::time::Duration,
+    term_grace: std::time::Duration,
+) {
+    use std::time::{Duration, Instant};
+    std::thread::spawn(move || {
+        let shell_pg = shell_pid.map(|p| p as libc::pid_t);
+        let mut hangup_at: Option<(Instant, Option<libc::pid_t>)> = None;
+        loop {
+            // try_wait is the identity-safe liveness check: it can only ever
+            // answer for OUR child (std caches the status after the reap).
+            let exited = !matches!(child.try_wait(), Ok(None));
+            {
+                let mut st = control.state.lock().unwrap();
+                if exited {
+                    st.reaped = true;
+                }
+                if hangup_at.is_none() {
+                    if let Some(fg) = st.requested {
+                        hangup_at = Some((Instant::now(), fg));
+                    }
+                }
+            }
+            let Some((t0, fg)) = hangup_at else {
+                if exited {
+                    return; // natural exit, nothing to escalate
+                }
+                let st = control.state.lock().unwrap();
+                let _ = control.cv.wait_timeout(st, Duration::from_millis(100));
+                continue;
+            };
+            // "Gone" means the shell is reaped AND the foreground group has no
+            // live members left. When the fg group IS the shell's group, tie
+            // its liveness to the child handle instead of killpg(pg, 0) — the
+            // instant after the reap that pgid is reusable, and a raw probe
+            // there could resurrect the escalation against a stranger.
+            let fg_alive = match fg {
+                Some(pg) if Some(pg) == shell_pg => !exited,
+                Some(pg) => unsafe { libc::killpg(pg, 0) == 0 },
+                None => false,
+            };
+            if exited && !fg_alive {
+                return;
+            }
+            let elapsed = t0.elapsed();
+            if elapsed >= hup_grace
+                && !control.sent_term.swap(true, Ordering::SeqCst)
+            {
+                if !exited {
+                    if let Some(pg) = shell_pg {
+                        unsafe { libc::killpg(pg, libc::SIGTERM) };
+                    }
+                }
+                if fg_alive {
+                    if let Some(pg) = fg.filter(|pg| Some(*pg) != shell_pg) {
+                        unsafe { libc::killpg(pg, libc::SIGTERM) };
+                    }
+                }
+            }
+            if elapsed >= hup_grace + term_grace
+                && !control.sent_kill.swap(true, Ordering::SeqCst)
+            {
+                // Not ChildKiller::kill(): portable-pty's unix impl sends
+                // SIGHUP, the very signal being ignored.
+                if !exited {
+                    if let Some(pg) = shell_pg {
+                        unsafe { libc::killpg(pg, libc::SIGKILL) };
+                    }
+                }
+                if fg_alive {
+                    if let Some(pg) = fg.filter(|pg| Some(*pg) != shell_pg) {
+                        unsafe { libc::killpg(pg, libc::SIGKILL) };
+                    }
+                }
+            }
+            // SIGKILL can't be refused; if the group still reads alive well
+            // past it (unkillable D-state process), stop rather than spin.
+            if control.sent_kill.load(Ordering::SeqCst)
+                && elapsed >= hup_grace + term_grace + Duration::from_secs(2)
+            {
+                return;
+            }
+            let st = control.state.lock().unwrap();
+            let _ = control.cv.wait_timeout(st, Duration::from_millis(50));
+        }
+    });
+}
+
 impl PtySession {
     /// Deliver the hangup that dropping the session's fds alone can't. The
     /// reader thread holds a dup of the master (`try_clone_reader`), so the
@@ -60,21 +195,35 @@ impl PtySession {
     /// is still running — the shell lives on as an orphan and its reader keeps
     /// emitting onto the replacement's output event. Signal SIGHUP to the
     /// foreground process group (what a real hangup targets — the TUI, if one
-    /// is running), then the shell's own group in case they differ. Once they
-    /// exit, the slave side closes and the reader thread unblocks and drops
-    /// its clone. Remote sessions need none of this: dropping the channel
-    /// makes the remote sshd hang up the far shell itself.
+    /// is running), then the shell's own group in case they differ.
+    ///
+    /// SIGHUP alone was the sev-3: anything that ignores HUP (a foreground
+    /// `nohup`'d command, a stuck TUI, SIG_IGN) survived tab close forever,
+    /// keeping the slave open so the reader thread — and its master-fd dup —
+    /// leaked for the app's lifetime. So this also hands the captured
+    /// foreground pgid to the child's supervisor thread, which verifies the
+    /// group actually dies and escalates SIGTERM after ~3s, SIGKILL after ~2s
+    /// more (see supervise_child). This function itself never waits — it runs
+    /// under the sessions lock. Remote sessions need none of this: dropping
+    /// the channel makes the remote sshd hang up the far shell itself.
     fn hangup(&self) {
-        let PtyKind::Local { master, shell_pid, .. } = &self.kind else { return };
+        let PtyKind::Local { master, shell_pid, hangup, .. } = &self.kind else { return };
         let fg = master.process_group_leader();
         if let Some(pg) = fg {
             unsafe { libc::killpg(pg, libc::SIGHUP) };
         }
+        let mut st = hangup.state.lock().unwrap();
         if let Some(pid) = *shell_pid {
             let pid = pid as libc::pid_t;
-            if fg != Some(pid) {
+            // Never signal the group of a child that's already been reaped:
+            // its pid may belong to someone else by now.
+            if !st.reaped && fg != Some(pid) {
                 unsafe { libc::killpg(pid, libc::SIGHUP) };
             }
+        }
+        if st.requested.is_none() {
+            st.requested = Some(fg);
+            hangup.cv.notify_all();
         }
     }
 }
@@ -144,7 +293,7 @@ fn pty_spawn(
             cmd.cwd(home);
         }
 
-        let mut child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
+        let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
         let shell_pid = child.process_id();
         drop(pair.slave);
 
@@ -173,15 +322,17 @@ fn pty_spawn(
             web::emit_all(&app_reader, &exit_event, serde_json::json!({ "gen": my_gen }));
         });
 
-        // Reap the child so it doesn't linger as a zombie.
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
+        // The supervisor owns the child: reaps it (no zombies) and, on
+        // hangup, escalates SIGHUP → SIGTERM → SIGKILL until the group is
+        // actually gone (see supervise_child).
+        let hangup = Arc::new(HangupControl::default());
+        supervise_child(child, shell_pid, hangup.clone(), HANGUP_HUP_GRACE, HANGUP_TERM_GRACE);
 
         Ok(PtyKind::Local {
             master: pair.master,
             writer: Arc::new(Mutex::new(writer)),
             shell_pid,
+            hangup,
         })
     })?;
     // A lost claim must not resolve as success: handing the stale generation
@@ -1674,6 +1825,16 @@ fn main() {
                         let _ = std::fs::remove_file(p);
                     }
                 }
+                // Tab shells: deliver the hangup synchronously, best-effort.
+                // The escalation supervisors die with this process, so quit
+                // is HUP-only by construction — which is also the right
+                // semantics: quitting the app must behave like a real
+                // terminal's quit (nohup'd jobs survive), not SIGKILL them.
+                if let Some(state) = app.try_state::<AppState>() {
+                    for (_, sess) in state.sessions.lock().unwrap().drain() {
+                        sess.hangup();
+                    }
+                }
                 // Language servers are our children — don't leave orphans.
                 if let Some(state) = app.try_state::<lsp::LspState>() {
                     lsp::shutdown(&state);
@@ -1887,6 +2048,7 @@ mod pty_lock_tests {
                     master: pair.master,
                     writer: Arc::new(Mutex::new(Box::new(StuckWriter))),
                     shell_pid: None,
+                    hangup: Arc::default(),
                 },
                 spawn_gen: 1,
             },
@@ -2084,6 +2246,186 @@ mod reap_ownership_tests {
         web::mark_disconnected_for_test("client-back");
         web::release_term("t-back");
         web::release_anchor("anchor-back");
+    }
+}
+
+// Real-children tests for the hangup escalation ladder (sev-3): closing a tab
+// whose foreground process ignores SIGHUP must still end it — SIGHUP, then
+// after a grace SIGTERM, then SIGKILL — while a HUP-responsive shell dies at
+// step one and never sees the harsher signals, and a respawn on the same
+// term_id is never touched by the replaced child's escalation.
+#[cfg(test)]
+mod hangup_escalation_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    // Short ladder so the suite stays fast; the assertions only need the
+    // ordering, not the production 3s/2s graces.
+    const T_HUP: Duration = Duration::from_millis(250);
+    const T_TERM: Duration = Duration::from_millis(250);
+
+    /// Spawn `script` under /bin/sh on a real PTY, exactly as pty_spawn's
+    /// local arm builds a session (minus the event plumbing) — including the
+    /// production supervisor, just with the short test ladder.
+    fn spawn_sh(script: &str) -> (PtySession, u32) {
+        let pty_system = native_pty_system();
+        let pair = pty_system
+            .openpty(PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 })
+            .unwrap();
+        let mut cmd = CommandBuilder::new("/bin/sh");
+        cmd.args(["-c", script]);
+        cmd.cwd(std::env::temp_dir());
+        let child = pair.slave.spawn_command(cmd).unwrap();
+        let shell_pid = child.process_id();
+        drop(pair.slave);
+        // Drain the master like the production reader thread does, so the
+        // child never blocks on tty output.
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while matches!(reader.read(&mut buf), Ok(n) if n > 0) {}
+        });
+        let hangup = Arc::new(HangupControl::default());
+        supervise_child(child, shell_pid, hangup.clone(), T_HUP, T_TERM);
+        let writer = pair.master.take_writer().unwrap();
+        let pid = shell_pid.expect("child pid");
+        (
+            PtySession {
+                kind: PtyKind::Local {
+                    master: pair.master,
+                    writer: Arc::new(Mutex::new(writer)),
+                    shell_pid,
+                    hangup,
+                },
+                spawn_gen: 1,
+            },
+            pid,
+        )
+    }
+
+    fn control_of(sess: &PtySession) -> Arc<HangupControl> {
+        match &sess.kind {
+            PtyKind::Local { hangup, .. } => hangup.clone(),
+            _ => unreachable!("escalation tests only build local sessions"),
+        }
+    }
+
+    fn alive(pid: u32) -> bool {
+        unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+    }
+
+    /// True once `pid` is gone (reaped — kill(pid,0) fails), polling up to `d`.
+    fn gone_within(pid: u32, d: Duration) -> bool {
+        let deadline = Instant::now() + d;
+        while Instant::now() < deadline {
+            if !alive(pid) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        !alive(pid)
+    }
+
+    fn marker(tag: &str) -> std::path::PathBuf {
+        let p = std::env::temp_dir().join(format!("hut-esc-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        p
+    }
+
+    #[test]
+    fn a_hup_and_term_ignoring_child_is_gone_within_the_escalation_budget() {
+        // The confirmed sev-3 repro: a foreground process that SIG_IGNs HUP
+        // (nohup'd children, stuck TUIs). It also ignores TERM here so the
+        // full ladder down to SIGKILL is exercised.
+        let (sess, pid) = spawn_sh("trap '' HUP TERM; while :; do sleep 1; done");
+        std::thread::sleep(Duration::from_millis(400)); // let sh install its traps
+        sess.hangup();
+        drop(sess);
+        assert!(
+            gone_within(pid, Duration::from_secs(5)),
+            "a HUP/TERM-ignoring child survived tab close: hangup() never \
+             escalated past SIGHUP"
+        );
+    }
+
+    #[test]
+    fn a_term_responsive_child_dies_at_the_term_step_not_kill() {
+        // Ignores HUP but handles TERM by writing a marker and exiting: the
+        // ladder must reach SIGTERM (marker present) and never need SIGKILL.
+        let m = marker("term");
+        let script = format!(
+            "trap '' HUP; trap ': > {}; exit 0' TERM; while :; do sleep 1; done",
+            m.display()
+        );
+        let (sess, pid) = spawn_sh(&script);
+        std::thread::sleep(Duration::from_millis(400));
+        let ctl = control_of(&sess);
+        sess.hangup();
+        drop(sess);
+        let gone = gone_within(pid, Duration::from_secs(5));
+        let termed = m.exists();
+        let _ = std::fs::remove_file(&m);
+        assert!(gone, "a HUP-ignoring, TERM-responsive child survived tab close");
+        assert!(termed, "the child must have been offered SIGTERM before any SIGKILL");
+        assert!(
+            !ctl.sent_kill.load(Ordering::SeqCst),
+            "a child that honored SIGTERM must never be sent SIGKILL"
+        );
+    }
+
+    #[test]
+    fn a_hup_responsive_child_dies_at_step_one_without_term_or_kill() {
+        // A plain shell (default HUP disposition) with a TERM trap that would
+        // leave a marker: step one must end it, and the ladder must stop —
+        // no SIGTERM (marker absent), no SIGKILL.
+        let m = marker("hup");
+        let script =
+            format!("trap ': > {}; exit 0' TERM; while :; do sleep 1; done", m.display());
+        let (sess, pid) = spawn_sh(&script);
+        std::thread::sleep(Duration::from_millis(400));
+        let ctl = control_of(&sess);
+        sess.hangup();
+        drop(sess);
+        assert!(
+            gone_within(pid, Duration::from_millis(1500)),
+            "a HUP-responsive child must die at step one"
+        );
+        // Wait out the full ladder: nothing further may be sent.
+        std::thread::sleep(T_HUP + T_TERM + Duration::from_millis(300));
+        let termed = m.exists();
+        let _ = std::fs::remove_file(&m);
+        assert!(!termed, "a child that died from SIGHUP must never be sent SIGTERM");
+        assert!(
+            !ctl.sent_term.load(Ordering::SeqCst) && !ctl.sent_kill.load(Ordering::SeqCst),
+            "the ladder must stop once the group is verified gone at step one"
+        );
+    }
+
+    #[test]
+    fn escalation_of_a_replaced_child_never_touches_the_respawn() {
+        // Tab slot reuse: the old child's escalation must target the OLD
+        // child only, even while a new session already owns the term_id.
+        let state = AppState::default();
+        let (old, old_pid) = spawn_sh("trap '' HUP TERM; while :; do sleep 1; done");
+        std::thread::sleep(Duration::from_millis(400));
+        state.sessions.lock().unwrap().insert("t-esc".into(), old);
+
+        // The respawn: a plain child that any stray signal would kill.
+        let (new_sess, new_pid) = spawn_sh("while :; do sleep 1; done");
+        let installed =
+            spawn_session(&state, "t-esc", 2, move || Ok(new_sess.kind)).unwrap();
+        assert!(installed, "the respawn owns the tab");
+
+        assert!(
+            gone_within(old_pid, Duration::from_secs(5)),
+            "the replaced HUP-ignoring child survived: no escalation ran"
+        );
+        assert!(
+            alive(new_pid),
+            "the replaced child's escalation signalled the respawned session"
+        );
+        kill_session(&state, "t-esc");
+        assert!(gone_within(new_pid, Duration::from_secs(5)));
     }
 }
 
