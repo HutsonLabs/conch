@@ -431,11 +431,14 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
 /// (check_id) happen before the attachment is touched at all, so another
 /// client's live stream on the same anchor keeps its own claim — stripping
 /// every client's (release_anchor) would unshield it from the next reap.
-fn attach_with_claim(
+/// Generic over the success value: it only inspects `is_err`, and a superseded
+/// attach is a SUCCESS — its claim must stand, because the anchor is still
+/// attached (by the winner) and unwinding would unshield that live stream.
+fn attach_with_claim<T>(
     client: &str,
     anchor_id: &str,
-    attach: impl FnOnce() -> Result<u64, String>,
-) -> Result<u64, String> {
+    attach: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
     super::claim_anchor(client, anchor_id);
     let r = attach();
     if r.is_err() {
@@ -538,12 +541,34 @@ mod tests {
     #[test]
     fn a_failed_attach_releases_its_claim() {
         let anchor = "anchor-attach-fail";
-        let r = super::attach_with_claim("c-fail", anchor, || Err("agent not found".into()));
+        // The success type is arbitrary here: attach_with_claim is generic over
+        // it and only inspects is_err, and this attach never succeeds.
+        let r: Result<u64, String> =
+            super::attach_with_claim("c-fail", anchor, || Err("agent not found".into()));
         assert_eq!(r, Err("agent not found".to_string()));
         assert!(
             !is_web_anchor(anchor),
             "a failed attach unwinds its claim (mirror of unwind_failed_spawn)"
         );
+    }
+
+    /// A superseded attach is a SUCCESS, not a failure: its own reader lost
+    /// the slot, but the anchor is still attached — by the winner. Unwinding
+    /// the claim here would strip the protection from that live stream and let
+    /// the next GUI reload's reap detach it.
+    #[test]
+    fn a_superseded_attach_keeps_its_claim() {
+        let anchor = "anchor-superseded";
+        let r = super::attach_with_claim("c-superseded", anchor, || {
+            Ok::<_, String>(crate::agents::AttachResult { gen: 4, superseded: true })
+        });
+        assert!(r.as_ref().is_ok_and(|a| a.superseded));
+        assert!(
+            is_web_anchor(anchor),
+            "losing the gen race is not an attach failure; the winner's stream on this \
+             anchor must stay reap-protected"
+        );
+        release_anchor(anchor);
     }
 
     /// A failed attach unwinds only ITS OWN claim. check_id fails before
@@ -556,7 +581,7 @@ mod tests {
         let anchor = "anchor-foreign-claim";
         claim_anchor("c-owner", anchor);
 
-        let r = super::attach_with_claim("c-mallory", anchor, || {
+        let r: Result<u64, String> = super::attach_with_claim("c-mallory", anchor, || {
             // check_id rejects before anything is torn down.
             Err("bad agent id: nope".into())
         });

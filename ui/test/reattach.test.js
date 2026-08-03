@@ -7,7 +7,7 @@
 // next GUI reload's reap_orphans from severing the stream (the
 // reload-detach-all sev-4 recurrence).
 import { test, expect } from "bun:test";
-import { reattachTargets } from "../src/reattach.js";
+import { reattachTargets, isReattachTarget } from "../src/reattach.js";
 
 function conv(key, over = {}) {
   return { key, started: false, agentId: null, ...over };
@@ -35,6 +35,22 @@ test("a conversation that never attached is not re-attached", () => {
   expect(reattachTargets(convs).map((c) => c.key)).toEqual(["live"]);
 });
 
+test("the group filter and the single-conv predicate cannot drift apart", () => {
+  // claude.js asks the same question about ONE conversation before scheduling
+  // a healing pass ("is there anything here to re-attach?"); two copies of the
+  // condition would drift, so there is exactly one and the filter uses it.
+  const cases = [
+    conv("idle"),
+    conv("exited", { started: false, agentId: "ag_dead" }),
+    conv("resuming", { started: true, agentId: null }),
+    conv("live", { started: true, agentId: "ag_live" }),
+  ];
+  expect(cases.map(isReattachTarget)).toEqual([false, false, false, true]);
+  expect(isReattachTarget(null)).toBe(false);
+  const convs = new Map(cases.map((c) => [c.key, c]));
+  expect(reattachTargets(convs)).toEqual(cases.filter(isReattachTarget));
+});
+
 test("background conversations re-attach too, not just the visible one", () => {
   // The registry holds every workspace's conversation; a gap severs them all,
   // so target selection must not depend on which one is mounted.
@@ -56,6 +72,28 @@ test("background conversations re-attach too, not just the visible one", () => {
 import { makeReattachScheduler, runReattachPass, markUnsent } from "../src/reattach.js";
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
+
+// A scheduler on a hand-cranked clock and timer queue: `at` is when a deferred
+// pass is due, so the tests can assert WHEN it runs, not just that it does.
+function fakeClock(runPass, minLagIntervalMs = 5000) {
+  const timers = [];
+  const clock = {
+    t: 0,
+    timers,
+    async fire() {
+      const timer = timers.shift();
+      clock.t = timer.at;
+      timer.fn();
+      await tick();
+    },
+  };
+  clock.sched = makeReattachScheduler(runPass, {
+    minLagIntervalMs,
+    now: () => clock.t,
+    setTimer: (fn, ms) => timers.push({ fn, at: clock.t + ms }),
+  });
+  return clock;
+}
 
 test("concurrent resyncs collapse into one pass plus one coalesced follow-up", async () => {
   let starts = 0;
@@ -81,26 +119,74 @@ test("concurrent resyncs collapse into one pass plus one coalesced follow-up", a
 });
 
 test("lag-frame passes are rate-limited; socket reopens are exempt", async () => {
-  let t = 0;
   let passes = 0;
-  const sched = makeReattachScheduler(async () => { passes++; }, {
-    minLagIntervalMs: 5000,
-    now: () => t,
-  });
-  await sched.trigger("lag");
+  const c = fakeClock(async () => { passes++; });
+  expect(await c.sched.trigger("lag")).toBe("ran");
   expect(passes).toBe(1);
-  t = 1000;
-  await sched.trigger("lag"); // inside the window: dropped, no follow-up debt
+  // Inside the window the trigger is DEFERRED, not dropped (see the lost-wakeup
+  // test below): it arms ONE trailing pass, and every further trigger inside
+  // the window coalesces into that same one — still at most one pass per
+  // interval, which is the whole anti-herd property.
+  c.t = 1000;
+  expect(await c.sched.trigger("lag")).toBe("deferred");
+  c.t = 4999;
+  expect(await c.sched.trigger("lag")).toBe("deferred");
   expect(passes).toBe(1);
-  t = 4999;
-  await sched.trigger("lag");
-  expect(passes).toBe(1);
+  expect(c.timers).toHaveLength(1);
   // A reopen is a REAL gap (frames provably lost) — never rate-limited.
-  await sched.trigger("reopen");
+  expect(await c.sched.trigger("reopen")).toBe("ran");
   expect(passes).toBe(2);
-  t = 6000;
-  await sched.trigger("lag"); // window elapsed since the last lag pass
+  // The armed pass runs exactly when the window expires…
+  await c.fire();
+  expect(c.t).toBe(5000);
   expect(passes).toBe(3);
+  // …and restarts it: a lag 1s later is deferred again, not run.
+  c.t = 6000;
+  expect(await c.sched.trigger("lag")).toBe("deferred");
+  expect(passes).toBe(3);
+  expect(c.timers).toHaveLength(1); // re-armable once the previous one fired
+  await c.fire();
+  expect(c.t).toBe(10000);
+  expect(passes).toBe(4);
+});
+
+test("a rate-limited lag still runs its pass when no further event ever arrives", async () => {
+  // The lost wakeup. Dropping a throttled trigger outright is usually
+  // self-healing — a live stream emits many more events — EXCEPT when the
+  // throttled one is the stream's LAST: a conversation on a stale gen whose
+  // agent then exits gets one resync, inside the window, and nothing re-arms
+  // (no timer, no polling). The view sits "attached" and busy for a session
+  // that is gone, with queued sends never abandoned. The deferral IS the
+  // re-arm, so it must survive total silence afterwards.
+  let passes = 0;
+  const c = fakeClock(async () => { passes++; });
+  await c.sched.trigger("lag");
+  expect(passes).toBe(1);
+  c.t = 100;
+  await c.sched.trigger("lag"); // the last event this conversation will ever see
+  expect(passes).toBe(1);
+  expect(c.timers[0].at).toBe(5000); // due when the window expires, not later
+  await c.fire();
+  expect(passes).toBe(2);
+});
+
+test("a conversation with nothing to re-attach never triggers a healing pass", async () => {
+  // claude.js's scheduleResync gate, composed from the same two pieces. A pass
+  // only touches targets, so triggering one for a non-target does nothing FOR
+  // it: its gen never moves, the next foreign event resyncs again, forever —
+  // and each of those is a GLOBAL pass that clears and rebuilds every other
+  // conversation's log from a full transcript replay, broadcast to all
+  // clients. That is the resync herd this module exists to prevent.
+  let passes = 0;
+  const c = fakeClock(async () => { passes++; });
+  const scheduleResync = (x) => (isReattachTarget(x) ? c.sched.trigger("lag") : undefined);
+  await scheduleResync(conv("idle"));
+  await scheduleResync(conv("exited", { started: false, agentId: "ag_dead" }));
+  await scheduleResync(conv("resuming", { started: true, agentId: null }));
+  expect(passes).toBe(0);
+  expect(c.timers).toHaveLength(0);
+  await scheduleResync(conv("live", { started: true, agentId: "ag_live" }));
+  expect(passes).toBe(1);
 });
 
 test("a later pass's attach settles conv.gen, never an earlier one", async () => {

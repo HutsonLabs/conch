@@ -62,7 +62,8 @@ import {
   stopAllAgents, clearAllAgents,
 } from "./agents.js";
 import { asButton } from "./a11y.js";
-import { runReattachPass, makeReattachScheduler, markUnsent, carryUnsent } from "./reattach.js";
+import { runReattachPass, makeReattachScheduler, markUnsent, isReattachTarget } from "./reattach.js";
+import { routeEvent, beginAttach, settleAttach, adoptState, resetReplayState } from "./genGate.js";
 
 const input = document.getElementById("chat-input");
 const sendBtn = document.getElementById("chat-send");
@@ -223,15 +224,91 @@ async function interrupt(conv) {
   }
 }
 
-function handleMessage(key, raw) {
-  const conv = convs.get(key);
+// The reconnect re-attach scheduler (created in init once the listeners
+// exist); scheduleResync and the attach failure paths heal through it.
+let reattacher = null;
+
+/// Heal ONE conversation that fell behind the anchor's current attach, by way
+/// of the shared re-attach scheduler.
+///
+/// Only for conversations that are actually re-attach targets. A pass only
+/// touches `started && agentId` conversations, so triggering one for a conv
+/// that isn't a target does nothing FOR it — its gen never moves, the next
+/// event of the foreign stream classifies as resync again, and that repeats
+/// for as long as the other agent keeps talking. Each of those is a global
+/// pass: every other conversation's log cleared and rebuilt from a full
+/// transcript replay, broadcast to all clients, on the rate limit's cadence —
+/// the exact resync herd reattach.js exists to prevent. A non-target conv is
+/// not claiming to hold a stream anyway; drop the event and let the next
+/// replay head adopt it (that's what adoption is for).
+///
+/// Deferred out of the synchronous call stack, and this is load-bearing:
+/// trigger() runs synchronously up to its first await, and so do
+/// runReattachPass and attachAgent — so a resync verdict reached during
+/// settleAttach's buffer drain would synchronously run resetForReplay +
+/// beginAttach for a NEW attach inside the OLD attach's drain. The outer
+/// settleAttach then returns false and attachAgent's catch calls endReplay on
+/// a conversation that is now in a fresh replay: conv.replaying flips false,
+/// so every replayed control_request renders as a live permission card for an
+/// already-answered prompt, every replayed result re-fires notifications and
+/// badges, and the held "not sent" rows land above the replay instead of
+/// below. The microtask hop guarantees the drain, its settleAttach return, and
+/// the caller's endReplay all complete first. Do not "simplify" it away.
+///
+/// "lag", not "reopen": the reason rate-limits healing passes, so a stream of
+/// mid-join lines (or a persistently failing attach) cannot drive the
+/// single-flight scheduler in a hot loop.
+function scheduleResync(conv) {
+  if (!isReattachTarget(conv)) return;
+  queueMicrotask(() => reattacher?.trigger("lag"));
+}
+
+// The hooks genGate's router acts through. All claude:// events pass through
+// routeEvent with these: superseded-gen events are dropped, events for a
+// newer attach this client didn't start either adopt it from its head
+// (adoptAttach: rebuild-as-replay, rebinding to that stream's agent) or
+// schedule this client's own re-attach (resync — never adopt a stream joined
+// mid-way), and events arriving while our own agent_attach is in flight are
+// buffered until settleAttach re-routes them against coherent state.
+const genHooks = {
+  process: (conv, ev) => {
+    if (ev.kind === "message") processMessage(conv, ev.m);
+    else if (ev.kind === "stderr") processStderr(conv, ev.data);
+    else processExit(conv);
+  },
+  adopt: (conv, gen, ev) => adoptAttach(conv, gen, ev?.agentId ?? null),
+  resync: scheduleResync,
+};
+
+function handleMessage(p) {
+  const conv = convs.get(p.anchorId);
   if (!conv) return; // event for a stopped/unknown session
   let m;
   try {
-    m = JSON.parse(raw);
+    m = JSON.parse(p.data);
   } catch {
     return;
   }
+  routeEvent(
+    conv,
+    {
+      kind: "message",
+      gen: p.gen,
+      // Carried so adoption can rebind to the agent the anchor now reads from:
+      // the head of a foreign replay is the only place this client learns that
+      // the anchor moved to a different agent.
+      agentId: p.agentId ?? null,
+      head: m.type === "hut_replay_begin",
+      m,
+    },
+    genHooks,
+  );
+}
+
+function processMessage(conv, m) {
+  // The replay-head marker exists for the gen gate (it is the only point a
+  // foreign attach may be adopted from); it renders nothing.
+  if (m.type === "hut_replay_begin") return;
   // Anything arriving after a replayed permission prompt means the stream moved
   // on, so that prompt was already answered — drop it.
   if (conv.replaying && m.type !== "control_request" && m.type !== "hut_replay_end") {
@@ -358,6 +435,46 @@ function handleMessage(key, raw) {
   }
 }
 
+function processStderr(conv, data) {
+  const text = String(data);
+  // A session that's still live (e.g. a background agent) can't be attached
+  // twice — branch a copy instead, as the CLI suggests. Never off a replayed
+  // line: attach re-emits the tail of err.log, and that complaint may be old.
+  if (
+    !conv.replaying &&
+    text.includes("currently running as a background agent") &&
+    conv.lastResume
+  ) {
+    const { id, cwd } = conv.lastResume;
+    conv.lastResume = null;
+    append(conv, div("sys-line", "session is live elsewhere — branching a copy"));
+    resumeSession(conv, id, cwd, true).catch((err) => append(conv, div("err-line", String(err))));
+    return;
+  }
+  if (text.trim()) append(conv, div("err-line", text));
+}
+
+// The current attach's stream ended (the gen gate has already dropped stale
+// exits and deferred ones racing our own attach invoke).
+function processExit(conv) {
+  conv.started = false;
+  resetTurns(conv); // outstanding results died with the session
+  setBusy(conv, false);
+  // Replaying an already-stopped agent: the stream ending is the expected
+  // end of the recording, not a session dying.
+  if (conv.expectExit) {
+    conv.expectExit = false;
+    setStatus(conv, "stopped agent — history only");
+    return;
+  }
+  abandonQueue(conv, "not sent — session exited");
+  setStatus(conv, "exited", "err");
+  if (isBackground(conv)) {
+    badge(conv, "error");
+    notify(conv, `${anchorName(conv.anchorId)} exited`, "session ended");
+  }
+}
+
 // The stream-json control handshake. The CLI routes tool-permission prompts
 // (can_use_tool) over the control channel only once the client has initialized,
 // so we send this immediately after every spawn, before the first user turn.
@@ -383,18 +500,9 @@ async function sendInitialize(conv) {
 // child process. Spawning creates one; attaching replays its stream and then
 // follows it; detaching just lets go. See docs/detached-agents.md.
 
-// Begin replay bookkeeping for an attach. Held until the hut_replay_end
-// sentinel arrives (or the stream ends without one).
-function beginReplay(conv) {
-  conv.replaying = true;
-  conv.replayReq = null;
-  conv.replayBusy = false;
-  // Attach rebuilds from the agent's own stream: whatever stale-result debt
-  // the old view carried is void, and replayed results must all count.
-  resetTurns(conv);
-  setStatus(conv, "attaching…");
-}
-
+// Replay bookkeeping is opened by resetForReplay (genGate.resetReplayState)
+// and held until the hut_replay_end sentinel arrives (or the stream ends
+// without one), when endReplay settles it.
 function endReplay(conv) {
   if (!conv.replaying) return;
   conv.replaying = false;
@@ -417,39 +525,121 @@ function endReplay(conv) {
   if (conv === getCurrent()) log.scrollTop = log.scrollHeight;
 }
 
+// Clear the transcript state so it can be rebuilt from a replay: an attach
+// this client is starting (attachAgent) or one it is adopting (adoptAttach).
+function resetForReplay(conv) {
+  // Data half (genGate.resetReplayState): queued-rows carry ("not sent" —
+  // endReplay re-appends them after the rebuilt transcript, so user-typed
+  // content never silently vanishes; accumulated across consecutive attaches
+  // by carryUnsent), live-render voiding, replay bookkeeping. DOM half here.
+  resetReplayState(conv, "not sent — stream re-attached");
+  conv.logEl.textContent = "";
+  conv.permCards.clear();
+  conv.toolRuns.clear();
+  clearRuns(conv);
+  if (conv === getCurrent()) setSessionUsage(null);
+  // Attach rebuilds from the agent's own stream: whatever stale-result debt
+  // the old view carried is void, and replayed results must all count.
+  resetTurns(conv);
+  setStatus(conv, "attaching…");
+}
+
+// Another client re-attached this conversation's anchor: the backend reader
+// was displaced by one with a newer generation, and its full replay is
+// streaming at every client (routeEvent only adopts from the replay HEAD —
+// a mid-stream join resyncs via our own re-attach instead). Take its gen as
+// current and rebuild the transcript in replay mode, exactly as if this
+// client had re-attached itself: every viewer converges on the agent's own
+// stream (no duplicated history, no re-fired notifications or permission
+// prompts — replay mode suppresses those), and adopting the gen means the
+// new attach's sentinel and eventual claude://exit land here instead of
+// being filtered forever.
+//
+// The adopted stream's agent id comes with it (adoptState rebinds when one is
+// supplied): adoption makes this conversation a re-attach target again, and a
+// target re-attaches conv.agentId — so an adoption that kept the old id would
+// have the next resync pass re-attach an agent the anchor has moved off,
+// stealing the slot back from the live one for every client.
+function adoptAttach(conv, gen, agentId) {
+  const prev = conv.agentId;
+  adoptState(conv, gen, agentId);
+  // Persist the correction the same way attachAgent does, but only on a real
+  // change: adopting a stream we were already on must not churn anchor state
+  // (and its sync broadcast) on every foreign re-attach.
+  if (conv.primary && conv.agentId !== prev) updateAnchor(conv.anchorId, { agentId: conv.agentId });
+  resetForReplay(conv);
+}
+
+// agent_attach resolves to { gen, superseded }. A bare number is a
+// pre-{gen,superseded} backend — both ends ship in one binary, so this is only
+// a cross-version transient, and gen is all the old one could tell us anyway.
+function attachGen(res) {
+  if (typeof res === "number") return res;
+  return res?.gen ?? null;
+}
+
 /// Attach to an existing agent, replaying everything it has said so far. The
 /// log is rebuilt from the agent's own stream, so this is also how "resume
 /// where I left off" actually shows you where you left off.
 async function attachAgent(conv, agentId, { expectDead = false } = {}) {
-  // Queued messages were never delivered, so the replay below cannot contain
-  // them — and the log clear is about to take their rows out of the DOM.
-  // Mark them "not sent" and hold the rows; endReplay re-appends them after
-  // the rebuilt transcript so user-typed content never silently vanishes
-  // (a resync re-attach fires on any WS blip, not just user action).
-  // Accumulated, not assigned: this attach can begin while the previous one's
-  // replay is still streaming (coalesced resync follow-up), and the rows that
-  // attach held were not re-appended yet — carryUnsent keeps them.
-  conv.pendingUnsent = carryUnsent(conv.pendingUnsent, conv.queue, "not sent — stream re-attached");
-  conv.queue = [];
-  conv.logEl.textContent = "";
-  conv.liveMsg = null;
-  conv.liveBlocks = {};
-  conv.permCards.clear();
-  conv.toolRuns.clear();
-  clearRuns(conv);
-  conv.contextPct = null;
-  if (conv === getCurrent()) setSessionUsage(null);
-  beginReplay(conv);
-  conv.gen = await invoke("agent_attach", {
-    anchorId: conv.key,
-    agentId,
-    conn: conv.conn ?? null,
-  });
+  resetForReplay(conv);
+  // Own-attach window: our new gen is unknown until the invoke returns, so
+  // genGate buffers every newer-gen event and drops the old reader's tail —
+  // a concurrent foreign attach can neither interleave into the cleared log
+  // nor flip classification mid-stream when our gen resolves.
+  beginAttach(conv);
+  let res;
+  try {
+    res = await invoke("agent_attach", {
+      anchorId: conv.key,
+      agentId,
+      conn: conv.conn ?? null,
+    });
+  } catch (err) {
+    // The window's buffered events still get their normal treatment: a
+    // complete foreign stream heals this view (adopt). Otherwise leave
+    // replay mode cleanly — endReplay restores the held "not sent" rows —
+    // and let the scheduler retry with a full re-attach ("lag" so retries
+    // are rate-limited), instead of a cleared log stuck "attaching…".
+    if (!settleAttach(conv, null, genHooks)) {
+      endReplay(conv);
+      scheduleResync(conv);
+    }
+    throw err;
+  }
+  // Lost the race to a newer attach: the backend closed this reader the moment
+  // it was installed, so its gen will never carry a single event — not even an
+  // exit. Following it wedges the view forever, so treat it exactly like a
+  // failed attach. Do NOT re-attach conv.agentId to "fix" it: that is how a
+  // client hijacks the anchor back onto a stale agent (the winner may be a
+  // DIFFERENT agent — a Resume spawns one under the same anchor).
+  //
+  // Adoption gets us there instead, and the ordering is structural rather than
+  // hopeful: the window opened at beginAttach ABOVE, before the invoke minted
+  // our gen, so a winner holding a higher gen minted later still — and emits
+  // its replay head later still. That head therefore cannot predate the
+  // window. It either lands inside it (buffered, adopted on settle below) or
+  // after it (adopted live: settling on null leaves conv.gen under the
+  // winner's, so its head classifies as "adopt"). The scheduleResync backstop
+  // covers only the case where that head is LOST in transit — a WS gap — which
+  // is also the one case where re-attaching ourselves is the right answer.
+  if (res?.superseded) {
+    if (!settleAttach(conv, null, genHooks)) {
+      endReplay(conv);
+      setStatus(conv, "re-attached elsewhere — resyncing");
+      scheduleResync(conv);
+    }
+    return;
+  }
+  const gen = attachGen(res);
   conv.agentId = agentId;
   conv.started = true;
   // Replaying a stopped agent ends with the stream closing, which is normal
-  // here — don't let that fire the "session exited" alarm.
+  // here — don't let that fire the "session exited" alarm. State must be
+  // coherent BEFORE the window's buffer drains, so a buffered exit lands on
+  // the attach it belongs to.
   conv.expectExit = expectDead;
+  settleAttach(conv, gen, genHooks);
   if (conv.primary) updateAnchor(conv.anchorId, { agentId });
 }
 
@@ -493,17 +683,52 @@ async function startSession(conv, { cwd = null, permissionMode = permMode.value,
       label: dir ? dir.replace(/\/+$/, "").split("/").pop() : null,
       conn: conv.conn ?? null,
     });
-    conv.gen = await invoke("agent_attach", {
-      anchorId: conv.key,
-      agentId,
-      conn: conv.conn ?? null,
-    });
+    beginAttach(conv);
+    let res;
+    try {
+      res = await invoke("agent_attach", {
+        anchorId: conv.key,
+        agentId,
+        conn: conv.conn ?? null,
+      });
+    } catch (err) {
+      // No replay mode to unwind (fresh spawn, log untouched); buffered
+      // events still get their normal treatment.
+      settleAttach(conv, null, genHooks);
+      throw err;
+    }
+    // Another client's attach won the anchor's slot while ours was in flight:
+    // our reader was closed on arrival and will never emit. Binding the
+    // conversation to this agent anyway would leave it following a dead gen
+    // AND pointing the anchor at an agent nobody is reading — so leave
+    // gen/started/agentId alone and converge by adopting the winner's replay
+    // head instead (never a blind re-attach of our own agent: that is how a
+    // client steals the slot back onto an agent the anchor moved off).
+    // Unlike attachAgent, this one throws: no session got bound, the handshake
+    // never ran, and the caller's contract is that a returned startSession
+    // means there is something to send to — so surface it and leave the
+    // conversation idle and retryable, with the turn marked "not sent".
+    // The agent spawned just above keeps running with nobody reading it. That
+    // is deliberate: it is a live session with real history, it is listed by
+    // agents_list (so the drawer offers it for attach or stop), and killing a
+    // just-spawned agent on a race this narrow risks reaping the wrong one.
+    if (res?.superseded) {
+      if (!settleAttach(conv, null, genHooks)) {
+        endReplay(conv);
+        scheduleResync(conv);
+      }
+      throw new Error("another client re-attached this workspace — try again");
+    }
+    const gen = attachGen(res);
     conv.agentId = agentId;
     conv.started = true;
     conv.permModeVal = permissionMode;
-    // A fresh agent has nothing to replay, but it still emits the sentinel —
-    // so don't hold prompts back waiting for it.
+    // A fresh agent has nothing to replay, but it still emits the sentinels —
+    // so don't hold prompts back waiting for hut_replay_end. Settle AFTER
+    // state is coherent: the window's buffered events (this agent's own
+    // first lines racing the invoke's return) process against it.
     conv.replaying = false;
+    settleAttach(conv, gen, genHooks);
     // Only the workspace's primary conversation owns the anchor's stored
     // agent — a second chat tab in the same workspace must not redirect a
     // relaunch to its own agent.
@@ -1582,49 +1807,25 @@ export function initClaudePanel() {
       if (conv.anchorId === from) conv.anchorId = to;
     }
   });
-  listen("claude://message", (e) => handleMessage(e.payload.anchorId, e.payload.data));
+  listen("claude://message", (e) => handleMessage(e.payload));
+  // Both routed through the gen gate: a superseded reader's buffered stderr
+  // must not surface as fresh errors, a stale exit must not end the current
+  // view, a buffered one waits for the own-attach window to settle, and a
+  // newer-gen event (stderr never carries a replay head) resyncs via our own
+  // re-attach rather than being trusted mid-stream.
   listen("claude://stderr", (e) => {
-    const key = e.payload.anchorId;
-    const conv = convs.get(key);
+    const conv = convs.get(e.payload.anchorId);
     if (!conv) return;
-    const text = String(e.payload.data);
-    // A session that's still live (e.g. a background agent) can't be attached
-    // twice — branch a copy instead, as the CLI suggests. Never off a replayed
-    // line: attach re-emits the tail of err.log, and that complaint may be old.
-    if (
-      !conv.replaying &&
-      text.includes("currently running as a background agent") &&
-      conv.lastResume
-    ) {
-      const { id, cwd } = conv.lastResume;
-      conv.lastResume = null;
-      append(conv, div("sys-line", "session is live elsewhere — branching a copy"));
-      resumeSession(conv, id, cwd, true).catch((err) => append(conv, div("err-line", String(err))));
-      return;
-    }
-    if (text.trim()) append(conv, div("err-line", text));
+    routeEvent(
+      conv,
+      { kind: "stderr", gen: e.payload.gen, agentId: e.payload.agentId ?? null, data: e.payload.data },
+      genHooks,
+    );
   });
   listen("claude://exit", (e) => {
     const conv = convs.get(e.payload.anchorId);
     if (!conv) return;
-    // Ignore the exit from a session we already replaced (resume/restart).
-    if (conv.gen != null && e.payload.gen !== conv.gen) return;
-    conv.started = false;
-    resetTurns(conv); // outstanding results died with the session
-    setBusy(conv, false);
-    // Replaying an already-stopped agent: the stream ending is the expected
-    // end of the recording, not a session dying.
-    if (conv.expectExit) {
-      conv.expectExit = false;
-      setStatus(conv, "stopped agent — history only");
-      return;
-    }
-    abandonQueue(conv, "not sent — session exited");
-    setStatus(conv, "exited", "err");
-    if (isBackground(conv)) {
-      badge(conv, "error");
-      notify(conv, `${anchorName(conv.anchorId)} exited`, "session ended");
-    }
+    routeEvent(conv, { kind: "exit", gen: e.payload.gen, agentId: e.payload.agentId ?? null }, genHooks);
   });
 
   // Browser bridge only (the webview transport never emits ws://resync): a WS
@@ -1632,7 +1833,7 @@ export function initClaudePanel() {
   // than the server's disconnect grace also dropped this client's anchor
   // claims — leaving the still-flowing streams fair game for the next GUI
   // reload's reap. Re-attach every agent-bound conversation: attachAgent goes
-  // through the full beginReplay path (log cleared and rebuilt from the
+  // through the full resetForReplay path (log cleared and rebuilt from the
   // replayed stream, conv.gen advanced), so the catch-up can't double-render,
   // and the re-attach re-claims the anchor via the dispatch bridge.
   //
@@ -1641,7 +1842,7 @@ export function initClaudePanel() {
   // unthrottled it is a feedback loop — single-flight with one coalesced
   // follow-up, and lag-triggered passes rate-limited; socket reopens (real
   // gaps, already throttled by the reconnect backoff) always pass.
-  const reattacher = makeReattachScheduler(() =>
+  reattacher = makeReattachScheduler(() =>
     runReattachPass(
       convs,
       (conv) => attachAgent(conv, conv.agentId),

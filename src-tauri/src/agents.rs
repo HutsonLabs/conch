@@ -137,6 +137,12 @@ impl Reader {
 
 // One attached agent, keyed by anchor id.
 struct Attached {
+    // The attach generation this reader was minted with. Insertion into the
+    // map is ordered by it, not by arrival: mint/spawn/insert happen under
+    // separate lock acquisitions, so an older attach can reach the insert
+    // LAST — letting it displace the newer reader would leave every client
+    // filtered onto a gen whose reader is gone (no lines, no exit, forever).
+    gen: u64,
     // Which agent this attachment is streaming, so a bulk stop/clear can let go
     // of exactly the agents it kills and leave the others streaming.
     agent: String,
@@ -310,6 +316,7 @@ fn attach_script(id: &str) -> String {
     format!(
         r#"{fns}AGDIR={dir}
 [ -d "$AGDIR" ] || {{ echo "term.hut: agent not found" >&2; exit 1; }}
+printf '{{"type":"hut_replay_begin"}}\n'
 sz=$(wc -c < "$AGDIR/out.ndjson" 2>/dev/null | tr -d ' ')
 [ -n "$sz" ] || sz=0
 start=1
@@ -487,6 +494,39 @@ fn run_script(
     }
 }
 
+// --- Event payloads ---------------------------------------------------------
+// The wire shape of every claude:// event, shared by the local reader threads
+// below and the remote reader in ssh.rs so the two transports cannot drift.
+//
+// Every payload carries the agent id, not just the gen: a client can ADOPT a
+// newer attach's stream (another client re-attached the same anchor, possibly
+// onto a DIFFERENT agent). With only a gen on the wire the adopting client
+// keeps its stale conv.agentId, and its next re-attach pass hijacks the anchor
+// back onto that dead agent — repointing the writer FIFO, so the user's next
+// message is written into a pipe nobody reads and is silently lost.
+
+pub(crate) fn message_payload(
+    anchor_id: &str,
+    agent_id: &str,
+    gen: u64,
+    line: &str,
+) -> serde_json::Value {
+    serde_json::json!({ "anchorId": anchor_id, "agentId": agent_id, "gen": gen, "data": line })
+}
+
+pub(crate) fn stderr_payload(
+    anchor_id: &str,
+    agent_id: &str,
+    gen: u64,
+    line: &str,
+) -> serde_json::Value {
+    serde_json::json!({ "anchorId": anchor_id, "agentId": agent_id, "gen": gen, "data": line })
+}
+
+pub(crate) fn exit_payload(anchor_id: &str, agent_id: &str, gen: u64) -> serde_json::Value {
+    serde_json::json!({ "anchorId": anchor_id, "agentId": agent_id, "gen": gen })
+}
+
 // --- Commands --------------------------------------------------------------
 
 /// Spawn a detached agent. Returns its pid. The caller mints `agent_id` (it
@@ -590,9 +630,22 @@ pub fn agent_spawn(
     }
 }
 
-/// Attach to an agent: replay its stream, then follow it live. Returns the
-/// attach generation, which tags every event so the frontend can drop the tail
-/// of a stream it has already replaced.
+/// What an attach won. `gen` tags every event this attach's reader emits, so
+/// the frontend can drop the tail of a stream it has already replaced.
+#[derive(serde::Serialize)]
+pub struct AttachResult {
+    pub gen: u64,
+    /// True when this attach lost the slot to a newer generation and its
+    /// reader was closed — it will never emit an event. The caller must not
+    /// follow `gen`; it converges on the winner by adopting the winner's
+    /// replay head instead.
+    pub superseded: bool,
+}
+
+/// Attach to an agent: replay its stream, then follow it live. See
+/// [`AttachResult`] — a `superseded` attach is not an error, but following its
+/// gen would leave the client filtered onto a reader that is already closed:
+/// no lines, no exit (quiet suppresses even that), a silently dead view.
 #[tauri::command(async)]
 pub fn agent_attach(
     app: tauri::AppHandle,
@@ -601,7 +654,7 @@ pub fn agent_attach(
     anchor_id: String,
     agent_id: String,
     conn: Option<SshConn>,
-) -> Result<u64, String> {
+) -> Result<AttachResult, String> {
     check_id(&agent_id)?;
     // Close outside the map lock: a remote close can block on a dead ssh
     // connection, and holding the map meanwhile would stall every other
@@ -622,6 +675,7 @@ pub fn agent_attach(
                 c,
                 &format!("\"$SHELL\" -lc {}", q(&script)),
                 anchor_id.clone(),
+                agent_id.clone(),
                 my_gen,
                 quiet.clone(),
             )?;
@@ -665,34 +719,38 @@ pub fn agent_attach(
             let stdout = child.stdout.take().ok_or("no stdout")?;
             let stderr = child.stderr.take().ok_or("no stderr")?;
 
+            // `agent_id` is moved into the Attached below, so the reader
+            // threads take their own copies.
             let app_out = app.clone();
             let id_out = anchor_id.clone();
+            let ag_out = agent_id.clone();
             let quiet_out = quiet.clone();
             std::thread::spawn(move || {
                 for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                     if line.trim().is_empty() {
                         continue;
                     }
-                    let _ = crate::web::emit_all(&app_out, 
+                    let _ = crate::web::emit_all(&app_out,
                         "claude://message",
-                        serde_json::json!({ "anchorId": id_out, "data": line }),
+                        message_payload(&id_out, &ag_out, my_gen, &line),
                     );
                 }
                 if !quiet_out.load(Ordering::SeqCst) {
-                    let _ = crate::web::emit_all(&app_out, 
+                    let _ = crate::web::emit_all(&app_out,
                         "claude://exit",
-                        serde_json::json!({ "anchorId": id_out, "gen": my_gen }),
+                        exit_payload(&id_out, &ag_out, my_gen),
                     );
                 }
             });
 
             let app_err = app.clone();
             let id_err = anchor_id.clone();
+            let ag_err = agent_id.clone();
             std::thread::spawn(move || {
                 for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                    let _ = crate::web::emit_all(&app_err, 
+                    let _ = crate::web::emit_all(&app_err,
                         "claude://stderr",
-                        serde_json::json!({ "anchorId": id_err, "data": line }),
+                        stderr_payload(&id_err, &ag_err, my_gen, &line),
                     );
                 }
             });
@@ -703,21 +761,62 @@ pub fn agent_attach(
 
     let writer = Arc::new(Mutex::new(WriterSlot { writer, wedged: false }));
     // Re-lock to insert. If a concurrent attach raced us to this anchor, the
-    // last insert wins the slot and the displaced reader is closed quietly
-    // (the gen tag already lets the frontend drop the loser's stream).
-    let displaced = state
-        .attached
-        .lock()
-        .unwrap()
-        .insert(
-            anchor_id,
-            Attached { agent: agent_id, conn: conn.clone(), writer, reader, quiet },
-        );
-    if let Some(mut prev) = displaced {
+    // NEWER generation keeps the slot regardless of insert order; the loser
+    // is closed quietly and its clients converge on the winner's gen stream
+    // (frontend gen gate). See install_attachment.
+    let outcome = install_attachment(
+        &state,
+        anchor_id,
+        Attached { gen: my_gen, agent: agent_id, conn: conn.clone(), writer, reader, quiet },
+    );
+    let (loser, superseded) = outcome.loser_and_superseded();
+    if let Some(mut prev) = loser {
         prev.quiet.store(true, Ordering::SeqCst);
         prev.reader.close();
     }
-    Ok(my_gen)
+    Ok(AttachResult { gen: my_gen, superseded })
+}
+
+// The outcome of racing for an anchor's attachment slot. Two outcomes, not an
+// Option: "an older attachment was displaced" and "I was the stale racer and
+// must close myself" are both "something must be closed", and collapsing them
+// leaves the caller unable to tell whether its own reader survived.
+enum Install {
+    /// `new` holds the slot; the displaced older attachment (if any) is handed
+    /// back to close.
+    Won(Option<Attached>),
+    /// `new` lost to a newer generation already in the slot; it must close
+    /// itself.
+    Lost(Attached),
+}
+
+impl Install {
+    // The two things the attaching caller must know at once: which attachment
+    // to close, and whether the one closed is ITS OWN. "Something was closed"
+    // is not the same question as "am I still streaming" — answering only the
+    // first is how a superseded attach ends up returning a gen whose reader is
+    // already gone, leaving the frontend filtered onto a stream that can never
+    // produce a line or an exit (quiet suppresses even that).
+    fn loser_and_superseded(self) -> (Option<Attached>, bool) {
+        match self {
+            Install::Won(displaced) => (displaced, false),
+            Install::Lost(me) => (Some(me), true),
+        }
+    }
+}
+
+// Put `new` into the anchor's attachment slot — unless the slot already holds
+// a NEWER generation, in which case `new` is the stale racer and must close
+// itself instead of displacing the winner. The caller closes the loser outside
+// the lock. Gen order, not arrival order: agent_attach's
+// remove/mint/spawn/insert are separate lock acquisitions, so the inserts can
+// arrive inverted.
+fn install_attachment(state: &AgentState, anchor_id: String, new: Attached) -> Install {
+    let mut guard = state.attached.lock().unwrap();
+    match guard.get(&anchor_id) {
+        Some(cur) if cur.gen > new.gen => Install::Lost(new),
+        _ => Install::Won(guard.insert(anchor_id, new)),
+    }
 }
 
 /// Stop streaming an agent but leave it running. This is what quitting the app
@@ -772,6 +871,15 @@ pub(crate) mod testing {
     /// the reader and /dev/null as the writer, so detach paths in tests
     /// exercise the same close/kill machinery as production attachments.
     pub(crate) fn attach_dummy(state: &AgentState, anchor: &str) {
+        let a = dummy_attached(anchor, 0);
+        state.attached.lock().unwrap().insert(anchor.to_string(), a);
+    }
+
+    /// A real (inert) Attached with a chosen generation, for exercising the
+    /// gen-ordered install path. `pub(super)`, not `pub(crate)`: it hands back
+    /// the private `Attached`, and a wider visibility than the type's is a
+    /// leak clippy rejects. Its only callers are agents.rs's own tests.
+    pub(super) fn dummy_attached(anchor: &str, gen: u64) -> Attached {
         let child = Command::new("/bin/sh")
             .arg("-c")
             .arg("sleep 30")
@@ -782,19 +890,17 @@ pub(crate) mod testing {
             .write(true)
             .open("/dev/null")
             .expect("open /dev/null");
-        state.attached.lock().unwrap().insert(
-            anchor.to_string(),
-            Attached {
-                agent: format!("ag_test_{}", anchor.replace('-', "_")),
-                conn: None,
-                writer: Arc::new(Mutex::new(WriterSlot {
-                    writer: Writer::Local(f),
-                    wedged: false,
-                })),
-                reader: Reader::Local(child),
-                quiet: Arc::new(AtomicBool::new(false)),
-            },
-        );
+        Attached {
+            gen,
+            agent: format!("ag_test_{}", anchor.replace('-', "_")),
+            conn: None,
+            writer: Arc::new(Mutex::new(WriterSlot {
+                writer: Writer::Local(f),
+                wedged: false,
+            })),
+            reader: Reader::Local(child),
+            quiet: Arc::new(AtomicBool::new(false)),
+        }
     }
 
     /// The anchors currently attached, sorted, for assertions.
@@ -1518,4 +1624,237 @@ pub fn agent_control(
         ensure_alive(&ssh_mgr, conn.as_ref(), &agent_id)?;
     }
     write_slot(&writer, &format!("{msg}\n"))
+}
+
+// Pins the claude:// event wire shape: every event an attach reader emits —
+// message lines (including the hut_replay_end sentinel, which travels as a
+// message line), stderr lines, and the final exit — must carry the attach
+// generation agent_attach minted AND the agent it is streaming, so the
+// frontend can drop a superseded stream's tail deterministically and adopt a
+// newer attach it did not start without guessing which agent that attach
+// pointed the anchor at. Both transports build payloads through these
+// functions (local reader threads above; ssh.rs emit_lines), so pinning them
+// pins the wire.
+#[cfg(test)]
+mod wire_tests {
+    use super::*;
+
+    #[test]
+    fn message_payload_carries_attach_gen() {
+        let p = message_payload("anchor-1", "ag_1", 42, r#"{"type":"assistant"}"#);
+        assert_eq!(p["anchorId"], "anchor-1");
+        assert_eq!(p["data"], r#"{"type":"assistant"}"#);
+        assert_eq!(
+            p["gen"], 42,
+            "claude://message must be tagged with the attach generation; got {p}"
+        );
+    }
+
+    #[test]
+    fn replay_sentinel_line_carries_attach_gen() {
+        // The sentinel is not special on the wire — it is a message line — but
+        // its gen is what lets a superseded replay's end sentinel be dropped
+        // instead of prematurely ending the next replay's bookkeeping.
+        let p = message_payload("anchor-1", "ag_1", 7, r#"{"type":"hut_replay_end"}"#);
+        assert_eq!(
+            p["gen"], 7,
+            "hut_replay_end sentinel must carry the gen of the attach that replayed it; got {p}"
+        );
+    }
+
+    #[test]
+    fn stderr_payload_carries_attach_gen() {
+        let p = stderr_payload("anchor-2", "ag_2", 9, "boom");
+        assert_eq!(p["anchorId"], "anchor-2");
+        assert_eq!(p["data"], "boom");
+        assert_eq!(
+            p["gen"], 9,
+            "claude://stderr must be tagged with the attach generation; got {p}"
+        );
+    }
+
+    #[test]
+    fn exit_payload_carries_attach_gen() {
+        let p = exit_payload("anchor-3", "ag_3", 5);
+        assert_eq!(p["anchorId"], "anchor-3");
+        assert_eq!(p["gen"], 5);
+    }
+
+    // --- agent identity on the wire -----------------------------------------
+    // A client that adopts a newer attach's stream learns the gen from the
+    // event; without the agent id it keeps its own STALE conv.agentId, and its
+    // next re-attach pass hijacks the anchor back onto that (possibly dead)
+    // agent — which also repoints the writer FIFO, so the user's next message
+    // is written where nobody reads it and is silently lost. Every payload
+    // must therefore name the agent it is streaming.
+
+    #[test]
+    fn message_payload_carries_the_agent_id() {
+        let p = message_payload("anchor-1", "ag_winner", 42, r#"{"type":"assistant"}"#);
+        assert_eq!(
+            p["agentId"], "ag_winner",
+            "an adopting client learns the anchor's real agent from this field; got {p}"
+        );
+    }
+
+    #[test]
+    fn stderr_payload_carries_the_agent_id() {
+        let p = stderr_payload("anchor-2", "ag_winner", 9, "boom");
+        assert_eq!(
+            p["agentId"], "ag_winner",
+            "stderr can be the FIRST event of an adopted stream; got {p}"
+        );
+    }
+
+    #[test]
+    fn exit_payload_carries_the_agent_id() {
+        let p = exit_payload("anchor-3", "ag_winner", 5);
+        assert_eq!(
+            p["agentId"], "ag_winner",
+            "the exit must say WHICH agent died, or a client holding a stale \
+             agent id cannot tell whether the death was its own; got {p}"
+        );
+    }
+
+    #[test]
+    fn attach_script_opens_the_replay_with_a_begin_sentinel() {
+        // The frontend may only ADOPT a foreign attach's stream from its
+        // head — mid-stream adoption builds a permanent partial transcript.
+        // The head must therefore be identifiable on the wire: the attach
+        // script opens with hut_replay_begin, before any replayed line, with
+        // hut_replay_end still separating replay from live tail.
+        let s = attach_script("ag_x");
+        let begin = s.find(r#""type":"hut_replay_begin""#).unwrap_or_else(|| {
+            panic!("attach script must emit a hut_replay_begin sentinel; script:\n{s}")
+        });
+        let replay = s.find("out.ndjson").expect("replay section");
+        let end = s.find(r#""type":"hut_replay_end""#).expect("end sentinel");
+        assert!(
+            begin < replay && replay < end,
+            "sentinel order must be begin < replay < end (begin={begin}, replay={replay}, end={end})"
+        );
+    }
+
+    // --- insert-order race ---------------------------------------------------
+    // agent_attach's remove/mint/spawn/insert are separate lock acquisitions:
+    // two racing attaches can insert in inverted gen order. The slot must be
+    // gen-ordered — an older-gen reader inserting LAST must not displace the
+    // newer one (every client already follows the newer gen; displacing it
+    // drops all live lines and the exit, forever, with no self-heal).
+
+    #[test]
+    fn stale_insert_does_not_displace_newer_reader() {
+        // Reworked for the Install enum: the stale racer is Lost(new), not
+        // just "some attachment came back". Handing back an Option could not
+        // say WHOSE reader was closed, which is exactly what the caller needs
+        // in order to report `superseded`.
+        let state = AgentState::default();
+        let newer = testing::dummy_attached("anchor-race", 9);
+        assert!(
+            matches!(install_attachment(&state, "anchor-race".into(), newer), Install::Won(None)),
+            "the first insert into an empty slot wins and displaces nobody"
+        );
+        let stale = testing::dummy_attached("anchor-race", 8);
+        let mut loser = match install_attachment(&state, "anchor-race".into(), stale) {
+            Install::Lost(me) => me,
+            Install::Won(_) => panic!(
+                "the stale racer must LOSE the slot and be handed back to close itself, \
+                 not displace the newer reader every client already follows"
+            ),
+        };
+        assert_eq!(loser.gen, 8, "the stale insert must close ITS OWN reader");
+        let kept = state.attached.lock().unwrap().get("anchor-race").map(|a| a.gen);
+        assert_eq!(kept, Some(9), "the newer reader must keep the slot");
+        // Cleanup: kill the inert readers.
+        loser.reader.close();
+        detach_all(&state);
+    }
+
+    #[test]
+    fn newer_insert_displaces_older_reader() {
+        let state = AgentState::default();
+        let older = testing::dummy_attached("anchor-race2", 8);
+        assert!(matches!(
+            install_attachment(&state, "anchor-race2".into(), older),
+            Install::Won(None)
+        ));
+        let newer = testing::dummy_attached("anchor-race2", 9);
+        let mut loser = match install_attachment(&state, "anchor-race2".into(), newer) {
+            Install::Won(Some(displaced)) => displaced,
+            _ => panic!("a newer attach takes the slot and hands back the older attachment"),
+        };
+        assert_eq!(loser.gen, 8);
+        let kept = state.attached.lock().unwrap().get("anchor-race2").map(|a| a.gen);
+        assert_eq!(kept, Some(9));
+        loser.reader.close();
+        detach_all(&state);
+    }
+
+    // --- superseded reporting ------------------------------------------------
+    // agent_attach itself needs a live tauri AppHandle to spawn a reader, so it
+    // is not reachable from a unit test here. What IS reachable is the seam
+    // that decides the flag: install_attachment's outcome, mapped by
+    // Install::loser_and_superseded, is the ONLY input to AttachResult's
+    // `superseded` — agent_attach does no other computation on it. These tests
+    // pin that mapping and the serialized field names; they do NOT cover
+    // agent_attach's own plumbing of the result.
+
+    #[test]
+    fn a_stale_racer_reports_superseded_and_closes_its_own_reader() {
+        let state = AgentState::default();
+        let newer = testing::dummy_attached("anchor-sup", 9);
+        let _ = install_attachment(&state, "anchor-sup".into(), newer);
+        let stale = testing::dummy_attached("anchor-sup", 8);
+        let (loser, superseded) = install_attachment(&state, "anchor-sup".into(), stale)
+            .loser_and_superseded();
+        let mut loser = loser.expect("the stale racer's own reader must be closed");
+        assert_eq!(loser.gen, 8);
+        assert!(
+            superseded,
+            "the attach that lost the slot must SAY so: its reader is closed, so a caller \
+             that follows its gen sees no lines and no exit (quiet suppresses that too) — \
+             a silently dead view with no self-heal"
+        );
+        loser.reader.close();
+        detach_all(&state);
+    }
+
+    #[test]
+    fn winning_an_uncontested_slot_is_not_superseded() {
+        let state = AgentState::default();
+        let (loser, superseded) =
+            install_attachment(&state, "anchor-sup2".into(), testing::dummy_attached("anchor-sup2", 3))
+                .loser_and_superseded();
+        assert!(loser.is_none(), "an empty slot displaces nobody");
+        assert!(!superseded, "the winner's gen is the one the frontend must follow");
+        detach_all(&state);
+    }
+
+    #[test]
+    fn displacing_an_older_attach_is_not_superseded() {
+        // The winner closes SOMEBODY's reader — but not its own. Conflating
+        // "a reader was closed" with "I was superseded" would tell the client
+        // to abandon the very stream it just started.
+        let state = AgentState::default();
+        let _ = install_attachment(&state, "anchor-sup3".into(), testing::dummy_attached("anchor-sup3", 4));
+        let (loser, superseded) =
+            install_attachment(&state, "anchor-sup3".into(), testing::dummy_attached("anchor-sup3", 5))
+                .loser_and_superseded();
+        let mut loser = loser.expect("the displaced older attachment is handed back");
+        assert_eq!(loser.gen, 4);
+        assert!(!superseded, "displacing an older attach leaves MY reader streaming");
+        loser.reader.close();
+        detach_all(&state);
+    }
+
+    #[test]
+    fn attach_result_serializes_the_fields_the_frontend_gates_on() {
+        let v = serde_json::to_value(AttachResult { gen: 12, superseded: true }).unwrap();
+        assert_eq!(v["gen"], 12);
+        assert_eq!(
+            v["superseded"], true,
+            "the flag must survive the tauri/web boundary under exactly this name, or every \
+             caller silently reads undefined and follows a dead gen; got {v}"
+        );
+    }
 }

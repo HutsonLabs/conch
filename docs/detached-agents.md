@@ -77,8 +77,10 @@ stderr the error stream, so it maps onto the existing
 `claude://message` / `claude://stderr` / `claude://exit` events unchanged:
 
 ```sh
+printf '{"type":"hut_replay_begin"}\n'            # the stream's identifiable head
 sz=$(wc -c < out.ndjson)                 # freeze the boundary first
 head -c "$sz" | grep -v '"type":"stream_event"'   # replay, filtered
+printf '{"type":"hut_replay_end"}\n'              # replay/live boundary
 tail -c +$((sz+1)) -f out.ndjson &                # then follow, unfiltered
 tail -n 20     -f err.log >&2 &
 while kill -0 "$PID"; do sleep 2; done            # exit when the agent dies
@@ -107,6 +109,77 @@ records after it, and at the sentinel renders that one (if any) as a live card.
 That is how you unblock an agent that stalled on a permission prompt while the
 app was closed. The sentinel also restores busy state: a replayed user turn
 with no `result` after it means the agent is still working.
+
+The `hut_replay_begin` sentinel that opens the stream is not for rendering — it
+is the head marker the generation gate below needs. See **Attach generations**.
+
+## Attach generations
+
+An anchor has exactly one attachment backend-side, but its events fan out to
+every client, and attaches race: a WS blip re-attaches every conversation, a
+second device attaches the same anchor, a Resume spawns a new agent under the
+anchor a moment before the old stream drains. Without ordering, a replaced
+reader's buffered tail interleaves into the log the replacement just rebuilt,
+and a stale `claude://exit` alarms a session that is very much alive.
+
+So every attach mints a generation from one global monotonic counter
+(`AgentState.gen`, a single `AtomicU64` shared by all anchors — comparisons are
+valid across anchors, and a higher generation is always the newer attach), and
+every event the resulting reader emits carries it:
+
+```
+claude://message  { anchorId, agentId, gen, data }
+claude://stderr   { anchorId, agentId, gen, data }
+claude://exit     { anchorId, agentId, gen }
+```
+
+Both transports build these through the same three functions in `agents.rs`
+(the local reader threads directly, `ssh.rs`'s `emit_lines` by calling them),
+so local, web and ssh-remote cannot drift. The `agentId` is what lets a client
+adopting someone else's attach learn *which* agent it is now following — a
+client that adopted a stream but kept its old agent id would re-attach the
+wrong agent on its next pass, closing the live reader for everyone and
+repointing the writer at a dead FIFO.
+
+**The slot is gen-ordered, not arrival-ordered.** `agent_attach` does
+remove → mint → spawn → insert under separate lock acquisitions, so two racing
+attaches can reach the insert inverted. `install_attachment` keeps whichever
+generation is newer and hands the loser back to close itself. A loser is
+therefore an attach whose reader never emits anything at all — not even an
+exit, since `quiet` suppresses it — so `agent_attach` reports it rather than
+returning a generation nothing will ever match:
+
+```rust
+struct AttachResult { gen: u64, superseded: bool }
+```
+
+**The frontend gate** (`ui/src/genGate.js`, pure and unit-tested) classifies
+each event's generation against the attach the conversation is following:
+
+| verdict | when | why |
+| --- | --- | --- |
+| `accept` | generation matches | the stream we are on |
+| `drop` | older generation | a replaced reader's tail, or a stale sentinel/exit |
+| `adopt` | newer, **at the replay head** | another client re-attached; rebuild from its replay and follow it |
+| `resync` | newer, **mid-stream** | its head is gone (a WS gap); never adopt partial data — re-attach ourselves |
+| `buffer` | our own attach is in flight | our new generation is unknown; deciding now is how a foreign stream interleaves into the log we just cleared |
+
+Adoption only ever happens from `hut_replay_begin`. Joining a replay from the
+middle would build a permanently partial transcript, so a mid-stream newer
+generation is dropped and the client schedules its own full re-attach instead
+— which replays from the top with coherent busy and permission state.
+
+The `buffer` window is what makes concurrent attaches safe: between
+`beginAttach` and `settleAttach` nothing newer is processed, so a foreign
+stream can neither interleave into the cleared log nor flip its own
+classification halfway through when our invoke finally resolves. On settle the
+buffer is re-routed in arrival order against state that is by then coherent —
+which is also why a buffered `exit` lands on the attach it belongs to instead
+of firing a false death alarm against the pre-attach leftovers.
+
+`conv.gen` only ever moves forward. A higher generation is always the live
+reader, so an out-of-order resolve can never drag the view back onto a closed
+one.
 
 **Detach** — drop the reader and the FIFO handle. The process keeps running.
 This is what quitting the app does now. The reader's `claude://exit` is
@@ -149,6 +222,14 @@ a second device reads `out.ndjson` and never touches `--resume`. Only the
 device that writes to the FIFO drives the conversation; the others watch. There
 is no lock — two writers would interleave turns, which the UI discourages by
 marking an agent as attached elsewhere but does not forbid.
+
+Because there is only one attachment per anchor, a second device attaching
+*displaces* the first one's reader rather than adding to it. The generation
+gate is what makes that survivable: the displaced device sees the new attach's
+replay head, adopts it, and rebuilds its transcript from the same stream — so
+every viewer converges on the agent's own output instead of one of them going
+dark. Adoption reuses replay mode, so the rebuild does not re-fire
+notifications or re-render already-answered permission prompts.
 
 ## Known limitations
 

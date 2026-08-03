@@ -542,6 +542,7 @@ impl SshManager {
         conn: &SshConn,
         cmd: &str,
         anchor_id: String,
+        agent_id: String,
         my_gen: u64,
         quiet: std::sync::Arc<std::sync::atomic::AtomicBool>,
     ) -> Result<RemoteReader, String> {
@@ -561,11 +562,11 @@ impl SshManager {
                     match read.wait().await {
                         Some(ChannelMsg::Data { data }) => {
                             out_buf.extend_from_slice(&data);
-                            emit_lines(&app, &anchor_id, &mut out_buf, "claude://message", true);
+                            emit_lines(&app, &anchor_id, &agent_id, my_gen, &mut out_buf, "claude://message", true);
                         }
                         Some(ChannelMsg::ExtendedData { data, .. }) => {
                             err_buf.extend_from_slice(&data);
-                            emit_lines(&app, &anchor_id, &mut err_buf, "claude://stderr", false);
+                            emit_lines(&app, &anchor_id, &agent_id, my_gen, &mut err_buf, "claude://stderr", false);
                         }
                         Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => break,
                         Some(_) => {}
@@ -573,13 +574,13 @@ impl SshManager {
                 }
                 // Flush any trailing partial lines (no final newline).
                 out_buf.push(b'\n');
-                emit_lines(&app, &anchor_id, &mut out_buf, "claude://message", true);
+                emit_lines(&app, &anchor_id, &agent_id, my_gen, &mut out_buf, "claude://message", true);
                 err_buf.push(b'\n');
-                emit_lines(&app, &anchor_id, &mut err_buf, "claude://stderr", false);
+                emit_lines(&app, &anchor_id, &agent_id, my_gen, &mut err_buf, "claude://stderr", false);
                 if !quiet.load(Ordering::SeqCst) {
-                    let _ = crate::web::emit_all(&app, 
+                    let _ = crate::web::emit_all(&app,
                         "claude://exit",
-                        serde_json::json!({ "anchorId": anchor_id, "gen": my_gen }),
+                        crate::agents::exit_payload(&anchor_id, &agent_id, my_gen),
                     );
                 }
             });
@@ -1401,10 +1402,18 @@ fn join_posix(dir: &str, name: &str) -> String {
 
 // Drain every complete '\n'-terminated line out of `buf` (leaving any trailing
 // partial for the next read) and emit each as an `event` carrying { anchorId,
-// data }, mirroring the local child's line handling. `skip_empty` drops blank
-// lines for the stdout/message stream (the local path only emits non-empty
-// NDJSON lines); stderr emits every line verbatim.
-fn emit_lines(app: &tauri::AppHandle, anchor_id: &str, buf: &mut Vec<u8>, event: &str, skip_empty: bool) {
+// agentId, gen, data }, mirroring the local child's line handling.
+// `skip_empty` drops blank lines for the stdout/message stream (the local path
+// only emits non-empty NDJSON lines); stderr emits every line verbatim.
+fn emit_lines(
+    app: &tauri::AppHandle,
+    anchor_id: &str,
+    agent_id: &str,
+    my_gen: u64,
+    buf: &mut Vec<u8>,
+    event: &str,
+    skip_empty: bool,
+) {
     while let Some(nl) = buf.iter().position(|&b| b == b'\n') {
         let mut line: Vec<u8> = buf.drain(..=nl).collect();
         line.pop(); // drop '\n'
@@ -1415,10 +1424,14 @@ fn emit_lines(app: &tauri::AppHandle, anchor_id: &str, buf: &mut Vec<u8>, event:
         if skip_empty && text.trim().is_empty() {
             continue;
         }
-        let _ = crate::web::emit_all(&app, 
-            event,
-            serde_json::json!({ "anchorId": anchor_id, "data": text }),
-        );
+        // Shared wire shape with the local reader (agents.rs) so the two
+        // transports cannot drift.
+        let payload = if event == "claude://stderr" {
+            crate::agents::stderr_payload(anchor_id, agent_id, my_gen, &text)
+        } else {
+            crate::agents::message_payload(anchor_id, agent_id, my_gen, &text)
+        };
+        let _ = crate::web::emit_all(&app, event, payload);
     }
 }
 
