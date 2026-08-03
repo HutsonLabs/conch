@@ -37,6 +37,14 @@ export function makeConv(key, anchorId, cwd) {
     logEl: div("chat-conv"),
     started: false,
     busy: false,
+    // True while an agent spawn is in flight (any path: send, resume,
+    // background start) — sends arriving during it queue instead of racing a
+    // second spawn (sendState.js runSpawn).
+    starting: false,
+    // Results the stream will emit that belong to superseded turns (failed
+    // interrupt, /rename) — swallowed instead of clearing the live turn's
+    // busy (sendState.js turn accounting).
+    staleResults: 0,
     gen: null, // attach generation, to ignore a replaced stream's stale exit
     sessionId: null,
     // The detached agent this conversation is attached to, and the host it

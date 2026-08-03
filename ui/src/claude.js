@@ -38,6 +38,16 @@ import {
 import { TabStrip } from "./tabstrip.js";
 import { initNotifications, isBackground, notify, badge } from "./notify.js";
 import { applyStatusBar, setStatus, refreshSendButton, setBusy } from "./chatStatus.js";
+import {
+  runSend,
+  deliverTurn,
+  runSpawn,
+  supersedeTurn,
+  resultArrived,
+  resetTurns,
+  removeQueued,
+  SENT,
+} from "./sendState.js";
 import { clearRuns, runCount, tickRunningPop } from "./running.js";
 import {
   handleStreamEvent, handleAssistant, trackContextUsage, attachToolResult,
@@ -198,7 +208,17 @@ async function interrupt(conv) {
       },
     });
   } catch (err) {
+    // The interrupt write goes through the same (possibly wedged) writer as
+    // sends. If it can't be delivered, clear busy so the primary button
+    // recovers from Stop — but the orphaned turn may still be running, and if
+    // it ever finishes, its result must not clear busy for whatever the user
+    // sends next (supersedeTurn; see sendState.js turn accounting).
     append(conv, div("err-line", String(err)));
+    if (conv.busy) {
+      supersedeTurn(conv);
+      setBusy(conv, false);
+    }
+    setStatus(conv, "interrupt failed — agent may be stuck; restart it if it doesn't respond", "err");
   }
 }
 
@@ -298,17 +318,24 @@ function handleMessage(key, raw) {
       // A turn that ends without a message_stop (error, interrupt) would
       // otherwise keep the streaming holdback forever.
       finalizeLive(conv);
-      setBusy(conv, false);
-      conv.replayBusy = false;
-      // A rename typed mid-turn (or before the session existed) goes out now
-      // that the CLI is free to take it.
-      flushRename(conv);
       const cost = m.total_cost_usd != null ? ` · $${m.total_cost_usd.toFixed(4)}` : "";
       const secs = (m.duration_ms / 1000).toFixed(1);
       if (m.is_error) {
         append(conv, div("err-line", m.result || m.subtype || "error"));
       }
       append(conv, div("result-line", `${m.subtype} · ${secs}s · ${m.num_turns} turns${cost}`));
+      // A result settling a superseded turn — one orphaned by a failed
+      // interrupt, or a /rename bookkeeping send — is rendered above but must
+      // not clear busy for the turn the user is actually watching. If the
+      // composer is idle, though, it still drains the queue: after a failed
+      // interrupt this orphan is the only result the parked rows will ever
+      // see (sendState.js turn accounting).
+      if (!resultArrived(conv, { flushQueue: () => flushQueue(conv) })) break;
+      setBusy(conv, false);
+      conv.replayBusy = false;
+      // A rename typed mid-turn (or before the session existed) goes out now
+      // that the CLI is free to take it.
+      flushRename(conv);
       // A replayed turn already happened — re-notifying for it on every attach
       // would be noise.
       if (conv.replaying) break;
@@ -361,6 +388,9 @@ function beginReplay(conv) {
   conv.replaying = true;
   conv.replayReq = null;
   conv.replayBusy = false;
+  // Attach rebuilds from the agent's own stream: whatever stale-result debt
+  // the old view carried is void, and replayed results must all count.
+  resetTurns(conv);
   setStatus(conv, "attaching…");
 }
 
@@ -428,42 +458,50 @@ export async function restartChatStream() {
 // bookkeeping: remember the knobs on the conv, persist them on its anchor, and
 // run the control handshake. conv.modelVal / conv.effortVal must be set first.
 async function startSession(conv, { cwd = null, permissionMode = permMode.value, resume = null, fork = false } = {}) {
-  const agentId = mintAgentId();
-  const dir = cwd ?? conv.projectCwd ?? null;
-  await invoke("agent_spawn", {
-    agentId,
-    cwd: dir,
-    permissionMode,
-    model: conv.modelVal || null,
-    effort: conv.effortVal || null,
-    resume,
-    fork,
-    label: dir ? dir.replace(/\/+$/, "").split("/").pop() : null,
-    conn: conv.conn ?? null,
-  });
-  conv.gen = await invoke("agent_attach", {
-    anchorId: conv.key,
-    agentId,
-    conn: conv.conn ?? null,
-  });
-  conv.agentId = agentId;
-  conv.started = true;
-  conv.permModeVal = permissionMode;
-  // A fresh agent has nothing to replay, but it still emits the sentinel — so
-  // don't hold prompts back waiting for it.
-  conv.replaying = false;
-  // Only the workspace's primary conversation owns the anchor's stored agent —
-  // a second chat tab in the same workspace must not redirect a relaunch to
-  // its own agent.
-  if (conv.primary) {
-    updateAnchor(conv.anchorId, {
+  // Every spawn path (send, resume card, background start) runs under the
+  // `starting` flag: a send arriving mid-spawn queues instead of minting a
+  // second agent, and a re-entrant spawn is refused (sendState.runSpawn).
+  return runSpawn(conv, async () => {
+    // A fresh agent owes nothing: surviving stale-result debt from the old
+    // stream must not eat this session's first result.
+    resetTurns(conv);
+    const agentId = mintAgentId();
+    const dir = cwd ?? conv.projectCwd ?? null;
+    await invoke("agent_spawn", {
       agentId,
-      permMode: permissionMode,
-      model: conv.modelVal,
-      effort: conv.effortVal,
+      cwd: dir,
+      permissionMode,
+      model: conv.modelVal || null,
+      effort: conv.effortVal || null,
+      resume,
+      fork,
+      label: dir ? dir.replace(/\/+$/, "").split("/").pop() : null,
+      conn: conv.conn ?? null,
     });
-  }
-  await sendInitialize(conv);
+    conv.gen = await invoke("agent_attach", {
+      anchorId: conv.key,
+      agentId,
+      conn: conv.conn ?? null,
+    });
+    conv.agentId = agentId;
+    conv.started = true;
+    conv.permModeVal = permissionMode;
+    // A fresh agent has nothing to replay, but it still emits the sentinel —
+    // so don't hold prompts back waiting for it.
+    conv.replaying = false;
+    // Only the workspace's primary conversation owns the anchor's stored
+    // agent — a second chat tab in the same workspace must not redirect a
+    // relaunch to its own agent.
+    if (conv.primary) {
+      updateAnchor(conv.anchorId, {
+        agentId,
+        permMode: permissionMode,
+        model: conv.modelVal,
+        effort: conv.effortVal,
+      });
+    }
+    await sendInitialize(conv);
+  });
 }
 
 async function ensureSession(conv) {
@@ -519,6 +557,9 @@ async function resumeSession(conv, id, cwd, fork = false) {
   await startSession(conv, { cwd, resume: id, fork });
   setBusy(conv, false);
   setStatus(conv, fork ? "forked" : "resumed", "ok");
+  // Messages typed while the resume spawn was in flight queued (the starting
+  // guard); no result event is pending to drain them, so do it here.
+  flushQueue(conv);
 }
 
 // --- Resume card -----------------------------------------------------------
@@ -614,6 +655,7 @@ function markAgentsGone(ids, reason, forgotten) {
   for (const conv of convs.values()) {
     if (!conv.agentId || !ids.includes(conv.agentId)) continue;
     conv.started = false;
+    resetTurns(conv);
     setBusy(conv, false);
     setStatus(conv, reason, "err");
     if (forgotten) {
@@ -654,6 +696,7 @@ async function openDrawer() {
       // deliberately quiet), so the conversation has to be told itself.
       if (conv?.agentId === a.id) {
         conv.started = false;
+        resetTurns(conv);
         setBusy(conv, false);
         setStatus(conv, "agent stopped", "err");
       }
@@ -1027,6 +1070,7 @@ async function resetSession() {
   conv.contextPct = null;
   setSessionUsage(null);
   if (conv.primary) updateAnchor(conv.anchorId, { lastSessionId: null, agentId: null });
+  resetTurns(conv);
   setBusy(conv, false);
   setStatus(conv, "idle");
   showWelcome(conv);
@@ -1058,8 +1102,7 @@ function enqueueMessage(conv, text, images) {
   tag.appendChild(document.createTextNode("queued"));
   const item = { text, images, row, tag };
   const cancel = mkBtn("×", "queue-cancel", () => {
-    const i = conv.queue.indexOf(item);
-    if (i >= 0) conv.queue.splice(i, 1);
+    removeQueued(conv.queue, item);
     row.remove();
   });
   cancel.title = "Cancel queued message";
@@ -1071,20 +1114,26 @@ function enqueueMessage(conv, text, images) {
 
 async function flushQueue(conv) {
   if (conv.busy || !conv.started || !conv.queue.length) return;
-  const item = conv.queue.shift();
+  // The head row keeps its queued tag until the write is accepted: a failed
+  // delivery abandons the whole queue — this row included, so a message never
+  // renders as plainly sent when the agent never took it.
+  const item = conv.queue[0];
+  const r = await deliverTurn(
+    conv,
+    sendEffects(conv, () =>
+      invoke("agent_send", {
+        anchorId: conv.key,
+        text: item.text,
+        content: buildContent(item.text, item.images),
+      })
+    )
+  );
+  if (r !== SENT) return; // deliverTurn marked the queue (incl. this row) unsent
+  // By identity, not shift(): the row's × can splice the queue during the
+  // await above, and a positional pop would evict the wrong message.
+  removeQueued(conv.queue, item);
   item.row.classList.remove("queued");
   item.tag.remove();
-  setBusy(conv, true);
-  try {
-    await invoke("agent_send", {
-      anchorId: conv.key,
-      text: item.text,
-      content: buildContent(item.text, item.images),
-    });
-  } catch (err) {
-    append(conv, div("err-line", String(err)));
-    setBusy(conv, false);
-  }
 }
 
 // A session that died (or was reset) can't receive its queued messages; mark
@@ -1169,20 +1218,33 @@ async function send() {
   clearPendingImages();
   sizeInput();
   closePop();
-  if (conv.busy) {
-    enqueueMessage(conv, text, images);
-    return;
-  }
-  try {
-    await ensureSession(conv);
-    clearWelcome(conv);
-    append(conv, userBubble(text, images));
-    setBusy(conv, true);
-    await invoke("agent_send", { anchorId: conv.key, text, content: buildContent(text, images) });
-  } catch (err) {
-    append(conv, div("err-line", String(err)));
-    setStatus(conv, "error", "err");
-  }
+  // The busy/queue rules — including clearing busy on every delivery failure
+  // so the Send button can't wedge as Stop — live in sendState.js, where
+  // they're unit-tested.
+  await runSend(conv, {
+    enqueue: () => enqueueMessage(conv, text, images),
+    ensureSession: () => ensureSession(conv),
+    present: () => {
+      clearWelcome(conv);
+      append(conv, userBubble(text, images));
+    },
+    ...sendEffects(conv, () =>
+      invoke("agent_send", { anchorId: conv.key, text, content: buildContent(text, images) })
+    ),
+  });
+}
+
+// The effects deliverTurn needs, shared by every path that writes a user turn.
+function sendEffects(conv, deliver) {
+  return {
+    setBusy: (b) => setBusy(conv, b),
+    deliver,
+    renderError: (msg) => append(conv, div("err-line", msg)),
+    setStatus: (text, cls) => setStatus(conv, text, cls),
+    // A failed send/spawn voids the queue: the result event those rows wait
+    // for is never coming, and the next Enter must not overtake them.
+    abandonQueue: (why) => abandonQueue(conv, `not sent — ${why}`),
+  };
 }
 
 // --- Autonomous background agent (fresh worktree) ---
@@ -1208,8 +1270,9 @@ async function startBackgroundConv(anchorId, cwd, task, permissionMode) {
   await startSession(conv, { cwd, permissionMode });
   clearWelcome(conv);
   append(conv, div("msg user", task));
-  setBusy(conv, true);
-  await invoke("agent_send", { anchorId, text: task });
+  // deliverTurn (not a bare invoke) so a failed write leaves the background
+  // conversation idle with a visible error instead of wedged busy.
+  await deliverTurn(conv, sendEffects(conv, () => invoke("agent_send", { anchorId, text: task })));
 }
 
 async function runInBackground() {
@@ -1398,10 +1461,13 @@ function flushRename(conv) {
   if (name == null || !conv.started || conv.busy) return;
   conv.pendingRename = null;
   // Fire-and-forget: the CLI echoes its own confirmation into the log, and the
-  // tab already shows the new name.
-  invoke("agent_send", { anchorId: conv.key, text: `/rename ${name}`.trim() }).catch((err) =>
-    append(conv, div("err-line", `rename failed: ${err}`))
-  );
+  // tab already shows the new name. The write is bookkeeping, not a user turn:
+  // once accepted, its upcoming result is marked stale so it can't clear busy
+  // for a real turn the user starts in the meantime. (On a failed write no
+  // result is coming, so nothing is marked.)
+  invoke("agent_send", { anchorId: conv.key, text: `/rename ${name}`.trim() })
+    .then(() => supersedeTurn(conv))
+    .catch((err) => append(conv, div("err-line", `rename failed: ${err}`)));
 }
 
 /// Rename `conv` to `name`, or ask the CLI to pick one when `name` is null.
@@ -1532,6 +1598,7 @@ export function initClaudePanel() {
     // Ignore the exit from a session we already replaced (resume/restart).
     if (conv.gen != null && e.payload.gen !== conv.gen) return;
     conv.started = false;
+    resetTurns(conv); // outstanding results died with the session
     setBusy(conv, false);
     // Replaying an already-stopped agent: the stream ending is the expected
     // end of the recording, not a session dying.
