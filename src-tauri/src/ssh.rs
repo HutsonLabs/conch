@@ -32,7 +32,7 @@ use russh::{Channel, ChannelMsg, MethodKind};
 // off-runtime (the original path) it drives the global runtime directly; on a
 // worker it hands the thread over via `block_in_place` first, because
 // `Runtime::block_on` panics when called from inside a runtime.
-fn block_on<F: std::future::Future>(fut: F) -> F::Output {
+pub(crate) fn block_on<F: std::future::Future>(fut: F) -> F::Output {
     match tokio::runtime::Handle::try_current() {
         Ok(h) => tokio::task::block_in_place(move || h.block_on(fut)),
         Err(_) => tauri::async_runtime::block_on(fut),

@@ -1361,6 +1361,9 @@ fn create_main_window(app: &tauri::AppHandle) {
     match tauri::WebviewWindowBuilder::from_config(app, &config).and_then(|b| b.build()) {
         Ok(w) => {
             let _ = w.restore_state(StateFlags::all());
+            // If this process is also serving `hut web`, record that a GUI now
+            // lives here so `hut web stop` never SIGTERMs it.
+            web::refresh_state_file(app);
         }
         Err(e) => eprintln!("window create failed: {e}"),
     }
@@ -1381,7 +1384,7 @@ fn main() {
         // instead of booting a second app.
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             if argv.iter().any(|a| a == "web") {
-                if app.try_state::<web::WebState>().is_none() {
+                if !web::is_serving(app) {
                     // Re-parse the forwarded argv into WebOpts-equivalent
                     // defaults; forwarded flags beyond defaults are best-effort.
                     let opts = cli::WebOpts::default_for_forwarded(&argv);
@@ -1555,11 +1558,24 @@ fn main() {
             // Closing the last window must not stop a serving instance — the
             // browser clients are as real as the webview was.
             if let tauri::RunEvent::ExitRequested { api, code, .. } = &event {
-                if code.is_none() && app.try_state::<web::WebState>().is_some() {
+                if code.is_none() && web::is_serving(app) {
                     api.prevent_exit();
                     #[cfg(target_os = "macos")]
                     let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
                 }
+            }
+            // Keep state.json's gui flag honest: when a window goes away the
+            // flag must clear (a windowless serving process is safe to signal
+            // again). Deferred a beat so the window registry has settled.
+            if let tauri::RunEvent::WindowEvent {
+                event: tauri::WindowEvent::Destroyed, ..
+            } = &event
+            {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    web::refresh_state_file(&app);
+                });
             }
             if let tauri::RunEvent::Exit = event {
                 if let Some(ide) = app.try_state::<ide::IdeServer>() {
@@ -1567,7 +1583,7 @@ fn main() {
                 }
                 // A serving instance owns the state file; a stale one would
                 // make `hut web status` report a dead server.
-                if app.try_state::<web::WebState>().is_some() {
+                if web::is_serving(app) {
                     if let Ok(p) = cli::state_path() {
                         let _ = std::fs::remove_file(p);
                     }

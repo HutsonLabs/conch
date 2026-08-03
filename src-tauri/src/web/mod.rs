@@ -167,14 +167,169 @@ fn fanout_ws(event: &str, mut payload: Value) {
     }
 }
 
-/// Managed once `hut web` is serving; the GUI's status readout and the
-/// `serve_status` command read from here.
+// --- serve generations -------------------------------------------------------
+//
+// Established WebSockets are upgraded connections axum runs in detached tasks:
+// closing the listener does NOT sever them, and the EVENTS bus is
+// process-global, so a client surviving a stop would keep a live invoke bridge
+// and would see every event of a later serve. Each `web::start` therefore
+// opens a numbered generation; stopping (or restarting) invalidates it and
+// every client_loop watches for that and exits.
+
+use std::sync::atomic::AtomicU64;
+
+static GEN_NEXT: AtomicU64 = AtomicU64::new(1);
+static GEN_TX: OnceLock<tokio::sync::watch::Sender<u64>> = OnceLock::new();
+
+pub(crate) fn serve_gen_watch() -> &'static tokio::sync::watch::Sender<u64> {
+    GEN_TX.get_or_init(|| tokio::sync::watch::channel(0).0)
+}
+
+/// Open a new serve generation (implicitly ending any previous one — clients
+/// of an older serve are severed even if stop was never called explicitly).
+pub(crate) fn begin_serve_gen() -> u64 {
+    let gen = GEN_NEXT.fetch_add(1, Ordering::Relaxed);
+    let _ = serve_gen_watch().send_replace(gen);
+    gen
+}
+
+/// End the current generation: no gen is live until the next begin.
+pub(crate) fn end_serve_gen() {
+    let _ = serve_gen_watch().send_replace(0);
+}
+
+pub(crate) fn serve_gen_is_live(gen: u64) -> bool {
+    gen != 0 && *serve_gen_watch().borrow() == gen
+}
+
+/// Resolves once `my_gen` is no longer the live generation.
+pub(crate) async fn wait_serve_gen_end(
+    my_gen: u64,
+    rx: &mut tokio::sync::watch::Receiver<u64>,
+) {
+    loop {
+        if *rx.borrow() != my_gen {
+            return;
+        }
+        if rx.changed().await.is_err() {
+            return; // sender gone: nothing will ever be live again
+        }
+    }
+}
+
+/// Managed once `hut web` has served at least once in this process. The
+/// mutable inner Option is the live listener: Some while serving, None after
+/// a graceful stop — Tauri state can never be un-managed, and the same
+/// process may stop and later re-absorb `hut web`.
 pub struct WebState {
-    pub port: u16,
-    pub name: String,
-    pub no_token: bool,
-    pub tls: bool,
+    inner: Mutex<Option<Serving>>,
     pub clients: AtomicUsize,
+}
+
+struct Serving {
+    port: u16,
+    name: String,
+    no_token: bool,
+    tls: bool,
+    socket_path: Option<String>,
+    /// Per-serve control secret (see Ctx::control).
+    control: String,
+    /// The options this serve was started with — state.json is always
+    /// recomposed from here, never read-modify-written from disk.
+    opts: WebOpts,
+    shutdown: Shutdown,
+}
+
+enum Shutdown {
+    Tcp(axum_server::Handle),
+    Unix(tokio::sync::oneshot::Sender<()>),
+}
+
+fn set_serving(app: &AppHandle, s: Serving) {
+    if let Some(st) = app.try_state::<WebState>() {
+        *st.inner.lock().unwrap() = Some(s);
+        st.clients.store(0, Ordering::Relaxed);
+    } else {
+        app.manage(WebState { inner: Mutex::new(Some(s)), clients: AtomicUsize::new(0) });
+    }
+}
+
+/// Whether this process currently has a live web listener.
+pub fn is_serving(app: &AppHandle) -> bool {
+    app.try_state::<WebState>().is_some_and(|s| s.inner.lock().unwrap().is_some())
+}
+
+/// Tear down only the web surface: end the serve generation (severing every
+/// established WebSocket bridge, which listener shutdown alone cannot reach),
+/// close the listener (existing connections get a short drain), hang up
+/// browser-owned terminals, clear client bookkeeping, delete state.json. GUI
+/// windows and their local terminals are untouched. Returns whether anything
+/// was serving.
+pub fn stop_serving(app: &AppHandle) -> bool {
+    let Some(st) = app.try_state::<WebState>() else { return false };
+    let Some(s) = st.inner.lock().unwrap().take() else { return false };
+    end_serve_gen();
+    match s.shutdown {
+        Shutdown::Tcp(h) => h.graceful_shutdown(Some(std::time::Duration::from_secs(1))),
+        Shutdown::Unix(tx) => {
+            let _ = tx.send(());
+        }
+    }
+    if let Some(sock) = &s.socket_path {
+        let _ = std::fs::remove_file(sock);
+    }
+    // Browser sessions end with the server — release them now instead of
+    // waiting out the disconnect grace period.
+    let terms: Vec<String> = with_clients(|c| {
+        c.live.clear();
+        let all = c.owned.values().flatten().cloned().collect();
+        c.owned.clear();
+        all
+    });
+    for t in &terms {
+        crate::hangup_session(app, t);
+    }
+    st.clients.store(0, Ordering::Relaxed);
+    if let Ok(p) = crate::cli::state_path() {
+        let _ = std::fs::remove_file(p);
+    }
+    true
+}
+
+/// Rewrite state.json from in-process truth. The inner lock is held across
+/// compose+write, so concurrent callers (window created/destroyed, client
+/// (dis)connects) serialize instead of read-modify-writing the file and
+/// losing each other's updates — a lost `gui:true` is exactly the sev-4
+/// SIGTERM-the-GUI bug again. The `gui` flag is always the live window count,
+/// so it also clears itself when the last window closes.
+pub fn refresh_state_file(app: &AppHandle) {
+    let Some(st) = app.try_state::<WebState>() else { return };
+    let guard = st.inner.lock().unwrap();
+    let Some(s) = guard.as_ref() else { return };
+    let json = json!({
+        "pid": std::process::id(),
+        "port": s.port,
+        "host": s.opts.host,
+        "name": s.name,
+        "noToken": s.no_token,
+        "tls": s.tls,
+        "basePath": s.opts.base_path,
+        "syncPort": s.opts.sync_port,
+        "sync": s.opts.sync_enabled(),
+        "workspace": s.opts.workspace,
+        "clients": st.clients.load(Ordering::Relaxed),
+        // Everything `hut web stop` needs to act safely: does this process
+        // also host GUI windows, which binary is it (pid-reuse check), how to
+        // reach the graceful control endpoint.
+        "gui": !app.webview_windows().is_empty(),
+        "exe": std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default(),
+        "controlToken": s.control,
+        "socketPath": s.socket_path,
+    });
+    if let Ok(p) = crate::cli::state_path() {
+        // Carries the control secret: owner-only from the instant it exists.
+        let _ = crate::cli::write_private(&p, json.to_string().as_bytes());
+    }
 }
 
 #[derive(Clone)]
@@ -182,12 +337,22 @@ struct Ctx {
     app: AppHandle,
     token: Option<String>,
     base_path: String,
+    /// Per-serve secret for the loopback control endpoint (`/__hut/stop`).
+    /// Distinct from the browser token: a browser cookie must not be able to
+    /// stop the server, and a custom --token must not break `hut web stop`.
+    control: String,
+    /// This serve's generation; client loops die with it.
+    gen: u64,
 }
 
 /// Status for the GUI indicator (Settings) and any curious client.
 #[tauri::command]
 pub fn serve_status(app: AppHandle) -> Value {
     let Some(st) = app.try_state::<WebState>() else {
+        return json!({ "serving": false });
+    };
+    let guard = st.inner.lock().unwrap();
+    let Some(s) = guard.as_ref() else {
         return json!({ "serving": false });
     };
     let ips: Vec<String> = if_addrs::get_if_addrs()
@@ -200,10 +365,10 @@ pub fn serve_status(app: AppHandle) -> Value {
         .unwrap_or_default();
     json!({
         "serving": true,
-        "port": st.port,
-        "name": st.name,
-        "noToken": st.no_token,
-        "tls": st.tls,
+        "port": s.port,
+        "name": s.name,
+        "noToken": s.no_token,
+        "tls": s.tls,
         "clients": st.clients.load(Ordering::Relaxed),
         "ips": ips,
     })
@@ -231,15 +396,63 @@ pub fn start(app: AppHandle, opts: WebOpts) -> Result<(), String> {
         _ => return Err("--tls-cert and --tls-key must be given together".into()),
     };
 
+    // Fresh secret per serve: `hut web stop` reads it from state.json (0600)
+    // and presents it on the control endpoint below.
+    let control = crate::cli::random_hex()?;
+
+    // Everything fallible happens BEFORE any serving state is published
+    // (generation, WebState, state.json): a failed TLS config or bind must
+    // leave is_serving() false, or a later `hut web` could never re-absorb.
+    let tls_cfg = match (&opts.tls_cert, &opts.tls_key) {
+        (Some(c), Some(k)) => Some(load_tls_config(c, k)?),
+        _ => None,
+    };
+
+    // Unix socket transport (reverse-proxy setups).
+    let unix_listener = match opts.socket_path.clone() {
+        Some(sock) => {
+            let _ = std::fs::remove_file(&sock);
+            let std_listener = std::os::unix::net::UnixListener::bind(&sock)
+                .map_err(|e| format!("cannot bind {sock}: {e}"))?;
+            std_listener
+                .set_nonblocking(true)
+                .map_err(|e| format!("cannot bind {sock}: {e}"))?;
+            let l = crate::ssh::block_on(async { tokio::net::UnixListener::from_std(std_listener) })
+                .map_err(|e| format!("cannot bind {sock}: {e}"))?;
+            Some((l, sock))
+        }
+        None => None,
+    };
+
+    // TCP: requested port, else random open port.
+    let tcp_listener = if unix_listener.is_none() {
+        let l = std::net::TcpListener::bind((opts.host.as_str(), opts.port))
+            .or_else(|_| std::net::TcpListener::bind((opts.host.as_str(), 0)))
+            .map_err(|e| format!("cannot bind {}: {e}", opts.host))?;
+        l.set_nonblocking(true).map_err(|e| e.to_string())?;
+        let port = l.local_addr().map_err(|e| e.to_string())?.port();
+        if port != opts.port {
+            eprintln!("hut web: port {} taken, using {port}", opts.port);
+        }
+        Some((l, port))
+    } else {
+        None
+    };
+
+    // Transport is live — now the serve becomes official.
+    let gen = begin_serve_gen();
     let ctx = Ctx {
         app: app.clone(),
         token: token.clone(),
         base_path: normalize_base(&opts.base_path),
+        control: control.clone(),
+        gen,
     };
 
     let inner = Router::new()
         .route("/ws", get(ws_handler))
         .route("/userfont/{*path}", get(userfont))
+        .route("/__hut/stop", axum::routing::post(control_stop))
         .fallback(static_handler)
         .with_state(ctx.clone());
     let router = if ctx.base_path.is_empty() {
@@ -248,71 +461,119 @@ pub fn start(app: AppHandle, opts: WebOpts) -> Result<(), String> {
         Router::new().nest(&ctx.base_path, inner)
     };
 
-    // Unix socket transport (reverse-proxy setups).
-    if let Some(sock) = opts.socket_path.clone() {
-        let _ = std::fs::remove_file(&sock);
-        let name = opts.instance_name();
-        app.manage(WebState { port: 0, name, no_token: token.is_none(), tls: false, clients: AtomicUsize::new(0) });
-        write_state_file(&app, &opts, 0, token.is_none(), false);
+    if let Some((listener, sock)) = unix_listener {
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        set_serving(
+            &app,
+            Serving {
+                port: 0,
+                name: opts.instance_name(),
+                no_token: token.is_none(),
+                tls: false,
+                socket_path: Some(sock),
+                control,
+                opts: opts.clone(),
+                shutdown: Shutdown::Unix(stop_tx),
+            },
+        );
+        refresh_state_file(&app);
         tauri::async_runtime::spawn(async move {
-            match tokio::net::UnixListener::bind(&sock) {
-                Ok(l) => {
-                    if let Err(e) = axum::serve(l, router).await {
-                        eprintln!("hut web: server error: {e}");
-                    }
-                }
-                Err(e) => eprintln!("hut web: cannot bind {sock}: {e}"),
+            let served = axum::serve(listener, router).with_graceful_shutdown(async move {
+                let _ = stop_rx.await;
+            });
+            if let Err(e) = served.await {
+                eprintln!("hut web: server error: {e}");
             }
         });
         return Ok(());
     }
 
-    // TCP: requested port, else random open port.
-    let listener = std::net::TcpListener::bind((opts.host.as_str(), opts.port))
-        .or_else(|_| std::net::TcpListener::bind((opts.host.as_str(), 0)))
-        .map_err(|e| format!("cannot bind {}: {e}", opts.host))?;
-    listener.set_nonblocking(true).map_err(|e| e.to_string())?;
-    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-    if port != opts.port {
-        eprintln!("hut web: port {} taken, using {port}", opts.port);
-    }
-
-    app.manage(WebState {
-        port,
-        name: opts.instance_name(),
-        no_token: token.is_none(),
-        tls,
-        clients: AtomicUsize::new(0),
-    });
-    write_state_file(&app, &opts, port, token.is_none(), tls);
+    let (listener, port) = tcp_listener.expect("no unix socket implies a tcp listener");
+    let handle = axum_server::Handle::new();
+    set_serving(
+        &app,
+        Serving {
+            port,
+            name: opts.instance_name(),
+            no_token: token.is_none(),
+            tls,
+            socket_path: None,
+            control,
+            opts: opts.clone(),
+            shutdown: Shutdown::Tcp(handle.clone()),
+        },
+    );
+    refresh_state_file(&app);
     announce(&opts, port, token.as_deref(), tls);
 
-    let (cert, key) = (opts.tls_cert.clone(), opts.tls_key.clone());
     tauri::async_runtime::spawn(async move {
-        let result = if tls {
-            let cfg = match axum_server::tls_rustls::RustlsConfig::from_pem_file(
-                cert.unwrap(),
-                key.unwrap(),
-            )
-            .await
-            {
-                Ok(c) => c,
-                Err(e) => {
-                    eprintln!("hut web: TLS config: {e}");
-                    return;
-                }
-            };
+        let result = if let Some(cfg) = tls_cfg {
             axum_server::from_tcp_rustls(listener, cfg)
+                .handle(handle)
                 .serve(router.into_make_service())
                 .await
         } else {
-            axum_server::from_tcp(listener).serve(router.into_make_service()).await
+            axum_server::from_tcp(listener)
+                .handle(handle)
+                .serve(router.into_make_service())
+                .await
         };
         if let Err(e) = result {
             eprintln!("hut web: server error: {e}");
         }
     });
     Ok(())
+}
+
+/// Parse the --tls-cert/--tls-key PEMs up front, so a bad pair fails start()
+/// cleanly instead of a spawned task bailing after serving state is published
+/// (which would leave a phantom is_serving forever).
+fn load_tls_config(
+    cert: &str,
+    key: &str,
+) -> Result<axum_server::tls_rustls::RustlsConfig, String> {
+    crate::ssh::block_on(axum_server::tls_rustls::RustlsConfig::from_pem_file(
+        cert.to_string(),
+        key.to_string(),
+    ))
+    .map_err(|e| format!("TLS config: {e}"))
+}
+
+/// POST /__hut/stop?ctl=… — the graceful "stop web" `hut web stop` delivers
+/// instead of a blind SIGTERM. A windowless process exists for the server
+/// alone, so it exits; a GUI host sheds only its web surface and keeps every
+/// window and local terminal alive.
+async fn control_stop(
+    axum::extract::State(ctx): axum::extract::State<Ctx>,
+    uri: Uri,
+) -> Response {
+    if !query_param(&uri, "ctl").is_some_and(|c| ct_eq(&c, &ctx.control)) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let app = ctx.app.clone();
+    let my_gen = ctx.gen;
+    let windowless = app.webview_windows().is_empty();
+    tauri::async_runtime::spawn(async move {
+        // Let the 200 flush before the transport goes away.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        // The stop is bound to the serve that authorized it: if that serve
+        // already ended (a racing stop) or was replaced by a re-absorbed new
+        // serve, this deferred teardown must not fire against the newcomer.
+        if !serve_gen_is_live(my_gen) {
+            return;
+        }
+        if windowless {
+            app.exit(0); // RunEvent::Exit removes state.json
+        } else {
+            stop_serving(&app);
+        }
+    });
+    (
+        StatusCode::OK,
+        json!({ "stopped": true, "mode": if windowless { "process" } else { "listener" } })
+            .to_string(),
+    )
+        .into_response()
 }
 
 fn announce(opts: &WebOpts, port: u16, token: Option<&str>, tls: bool) {
@@ -337,45 +598,23 @@ fn normalize_base(base: &str) -> String {
     }
 }
 
-pub fn write_state_file(app: &AppHandle, opts: &WebOpts, port: u16, no_token: bool, tls: bool) {
-    let clients = app
-        .try_state::<WebState>()
-        .map(|s| s.clients.load(Ordering::Relaxed))
-        .unwrap_or(0);
-    let st = json!({
-        "pid": std::process::id(),
-        "port": port,
-        "host": opts.host,
-        "name": opts.instance_name(),
-        "noToken": no_token,
-        "tls": tls,
-        "basePath": opts.base_path,
-        "syncPort": opts.sync_port,
-        "sync": opts.sync_enabled(),
-        "workspace": opts.workspace,
-        "clients": clients,
-    });
-    if let Ok(p) = crate::cli::state_path() {
-        let _ = std::fs::write(p, st.to_string());
-    }
+/// Decrement a client counter without ever wrapping below zero (a client that
+/// outlived a stop_serving reset would otherwise drive it to usize::MAX).
+fn dec_clamped(c: &AtomicUsize) -> usize {
+    c.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| Some(v.saturating_sub(1)))
+        .map(|prev| prev.saturating_sub(1))
+        .unwrap_or(0)
 }
 
-/// Refresh just the clients count in state.json (cheap, called per (dis)connect).
+/// Refresh the clients count (cheap, called per (dis)connect).
 fn bump_clients(app: &AppHandle, delta: isize) {
     let Some(st) = app.try_state::<WebState>() else { return };
-    let n = if delta > 0 {
-        st.clients.fetch_add(1, Ordering::Relaxed) + 1
+    if delta > 0 {
+        st.clients.fetch_add(1, Ordering::Relaxed);
     } else {
-        st.clients.fetch_sub(1, Ordering::Relaxed).saturating_sub(1)
-    };
-    if let Ok(p) = crate::cli::state_path() {
-        if let Ok(text) = std::fs::read_to_string(&p) {
-            if let Ok(mut v) = serde_json::from_str::<Value>(&text) {
-                v["clients"] = json!(n);
-                let _ = std::fs::write(p, v.to_string());
-            }
-        }
+        dec_clamped(&st.clients);
     }
+    refresh_state_file(app);
 }
 
 // --- auth -------------------------------------------------------------------
@@ -395,11 +634,21 @@ fn cookie_token(headers: &HeaderMap) -> Option<String> {
     })
 }
 
+/// Compare secrets without an early exit: fold every byte's XOR so the time
+/// taken doesn't leak how much of a guess matched.
+fn ct_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
 /// Constant shape: token in ?tkn= or in our cookie. None token == open server.
 fn authorized(ctx: &Ctx, uri: &Uri, headers: &HeaderMap) -> bool {
     let Some(expected) = &ctx.token else { return true };
-    query_param(uri, "tkn").as_deref() == Some(expected.as_str())
-        || cookie_token(headers).as_deref() == Some(expected.as_str())
+    query_param(uri, "tkn").is_some_and(|t| ct_eq(&t, expected))
+        || cookie_token(headers).is_some_and(|t| ct_eq(&t, expected))
 }
 
 // --- routes -----------------------------------------------------------------
@@ -532,7 +781,19 @@ async fn client_loop(ctx: Ctx, socket: WebSocket) {
     let mut client_id = format!("anon-{}", std::process::id());
     let mut greeted = false;
 
-    while let Some(Ok(msg)) = stream.next().await {
+    // Severance: an upgraded WS outlives listener shutdown (axum runs it in a
+    // detached task), so the loop also watches the serve generation and exits
+    // the moment this serve is stopped or replaced — no lingering invoke
+    // bridge, no eavesdropping on a later serve's event fanout.
+    let my_gen = ctx.gen;
+    let mut gen_rx = serve_gen_watch().subscribe();
+
+    while serve_gen_is_live(my_gen) {
+        let msg = tokio::select! {
+            m = stream.next() => m,
+            _ = wait_serve_gen_end(my_gen, &mut gen_rx) => break,
+        };
+        let Some(Ok(msg)) = msg else { break };
         let Message::Text(text) = msg else { continue };
         let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
         match v.get("type").and_then(|t| t.as_str()) {
@@ -651,6 +912,76 @@ mod tests {
         assert!(claim_term("c-claim", "t-claim-x"), "first claim is new");
         assert!(!claim_term("c-claim", "t-claim-x"), "re-claim of the same id is not");
         release_term("t-claim-x");
+    }
+
+    /// Blocker A: an established WS survives listener shutdown (upgraded
+    /// connections run in detached tasks), so stop must invalidate the serve
+    /// generation and client loops must notice and exit.
+    #[test]
+    fn stopping_a_serve_generation_severs_stale_clients() {
+        let gen = begin_serve_gen();
+        assert!(serve_gen_is_live(gen), "a freshly begun generation is live");
+        end_serve_gen();
+        assert!(
+            !serve_gen_is_live(gen),
+            "after stop, frames/clients from the previous generation are dead"
+        );
+
+        // A client loop waiting on that generation is released promptly
+        // instead of holding its bridge open forever.
+        let mut rx = serve_gen_watch().subscribe();
+        tauri::async_runtime::block_on(async move {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                wait_serve_gen_end(gen, &mut rx),
+            )
+            .await
+            .expect("client loop must be released when its generation ends");
+        });
+
+        // A later re-serve is a NEW generation: the old one stays dead.
+        let gen2 = begin_serve_gen();
+        assert!(serve_gen_is_live(gen2));
+        assert!(!serve_gen_is_live(gen), "re-absorb must not resurrect old clients");
+        end_serve_gen();
+    }
+
+    /// Minor D: a disconnect racing a stop_serving reset must clamp at zero,
+    /// not wrap the counter to usize::MAX.
+    #[test]
+    fn client_disconnect_never_underflows_the_client_count() {
+        let c = AtomicUsize::new(2);
+        assert_eq!(dec_clamped(&c), 1);
+        assert_eq!(dec_clamped(&c), 0);
+        assert_eq!(dec_clamped(&c), 0, "decrement below zero reports zero");
+        assert_eq!(c.load(Ordering::Relaxed), 0, "counter itself must not wrap");
+    }
+
+    /// A bad --tls-cert/--tls-key pair must fail start() up front, before any
+    /// serving state is published — a spawned task bailing later would leave
+    /// is_serving() true forever and block re-absorb (the H defect class).
+    #[test]
+    fn unparseable_tls_pems_fail_before_any_state_is_published() {
+        let dir = std::env::temp_dir();
+        let cert = dir.join(format!("hut-bad-cert-{}", std::process::id()));
+        let key = dir.join(format!("hut-bad-key-{}", std::process::id()));
+        std::fs::write(&cert, "not a pem").unwrap();
+        std::fs::write(&key, "also not a pem").unwrap();
+        let r = load_tls_config(&cert.display().to_string(), &key.display().to_string());
+        let _ = std::fs::remove_file(&cert);
+        let _ = std::fs::remove_file(&key);
+        assert!(r.is_err(), "garbage PEMs must be rejected synchronously in start()");
+    }
+
+    /// Minor G: secret comparison must be correct for the equality cases the
+    /// auth paths rely on (timing behavior is by construction: full fold).
+    #[test]
+    fn secret_compare_matches_only_exact_secrets() {
+        assert!(ct_eq("deadbeef", "deadbeef"));
+        assert!(!ct_eq("deadbeef", "deadbeee"));
+        assert!(!ct_eq("deadbeef", "deadbee"), "prefix must not pass");
+        assert!(!ct_eq("", "deadbeef"));
+        assert!(ct_eq("", ""));
     }
 
     /// A lagged in-process receiver must tell its client to resync instead of

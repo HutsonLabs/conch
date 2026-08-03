@@ -212,9 +212,12 @@ impl WebOpts {
 // --- paths ------------------------------------------------------------------
 
 pub fn data_dir() -> Result<PathBuf, String> {
+    use std::os::unix::fs::PermissionsExt;
     let home = std::env::var("HOME").map_err(|_| "no HOME")?;
     let dir = PathBuf::from(home).join(".term.hut/web");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    // Holds the connection token and the control secret: owner-only.
+    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
     Ok(dir)
 }
 
@@ -238,16 +241,37 @@ pub fn load_or_mint_token() -> Result<String, String> {
     mint_token(&path)
 }
 
-fn mint_token(path: &PathBuf) -> Result<String, String> {
+/// Write a secret-bearing file with owner-only permissions. A fresh file is
+/// created 0600 outright. A pre-existing looser file (0644 from an older
+/// install) is truncated by the open, then clamped to 0600 BEFORE the new
+/// secret bytes land — so the secret itself is never readable by others,
+/// though such a file briefly exists empty at its old mode.
+pub(crate) fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .mode(0o600)
+        .open(path)?;
+    f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    f.write_all(bytes)
+}
+
+/// 128 random bits as hex — the connection token and the per-serve control
+/// secret both come from here.
+pub(crate) fn random_hex() -> Result<String, String> {
     use std::io::Read;
-    use std::os::unix::fs::PermissionsExt;
     let mut b = [0u8; 16];
     let mut f = std::fs::File::open("/dev/urandom").map_err(|e| e.to_string())?;
     f.read_exact(&mut b).map_err(|e| e.to_string())?;
-    let tok: String = b.iter().map(|x| format!("{x:02x}")).collect();
-    std::fs::write(path, &tok).map_err(|e| e.to_string())?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-        .map_err(|e| e.to_string())?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+fn mint_token(path: &PathBuf) -> Result<String, String> {
+    let tok = random_hex()?;
+    write_private(path, tok.as_bytes()).map_err(|e| e.to_string())?;
     Ok(tok)
 }
 
@@ -321,18 +345,255 @@ fn status(json: bool) -> Result<(), String> {
 }
 
 fn stop() -> Result<(), String> {
-    let st = read_state()?;
+    // Nothing running is not an error: the requested end state already holds.
+    let st = match std::fs::read_to_string(state_path()?) {
+        Ok(text) => serde_json::from_str::<serde_json::Value>(&text)
+            .map_err(|e| format!("state file unreadable: {e}"))?,
+        Err(_) => {
+            println!("hut web: not running");
+            return Ok(());
+        }
+    };
     let pid = st.get("pid").and_then(|p| p.as_i64()).unwrap_or(0) as i32;
-    if pid <= 0 || !pid_alive(pid) {
-        let _ = std::fs::remove_file(state_path()?);
-        return Err("server not running".into());
+    let gui = st.get("gui").and_then(|b| b.as_bool()).unwrap_or(false);
+    let exe = st.get("exe").and_then(|e| e.as_str()).unwrap_or("");
+    let control_result = send_control_stop(&st);
+    let control_accepted = control_result.is_ok();
+    let control_reason = control_result.err().unwrap_or_default();
+    let alive = pid > 0 && pid_alive(pid);
+    // Identity only matters on the SIGTERM path; don't shell out otherwise.
+    let exe_matches = if control_accepted || !alive {
+        Some(true)
+    } else {
+        process_exe_matches(pid, exe)
+    };
+    let facts =
+        StopFacts { state_exists: true, pid, pid_alive: alive, exe_matches, gui, control_accepted };
+
+    match decide_stop(&facts) {
+        StopAction::NotRunning => {
+            println!("hut web: not running");
+            Ok(())
+        }
+        StopAction::GracefulDone => {
+            // The server deletes state.json as it tears down; wait briefly so
+            // an immediate `hut web status` doesn't see a ghost, then make
+            // sure it's gone either way.
+            for _ in 0..20 {
+                if !state_path()?.exists() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            let _ = std::fs::remove_file(state_path()?);
+            println!("stopped web server (pid {pid})");
+            Ok(())
+        }
+        StopAction::RemoveStale { pid } => {
+            let _ = std::fs::remove_file(state_path()?);
+            println!("hut web: not running (removed stale state for pid {pid})");
+            Ok(())
+        }
+        StopAction::Terminate { pid } => {
+            if unsafe { libc::kill(pid, libc::SIGTERM) } != 0 {
+                return Err("failed to signal server".into());
+            }
+            let _ = std::fs::remove_file(state_path()?);
+            println!("stopped (pid {pid})");
+            Ok(())
+        }
+        StopAction::RefuseForeign { pid } => {
+            // The server is gone and an innocent process inherited the pid.
+            let _ = std::fs::remove_file(state_path()?);
+            println!(
+                "hut web: not running (pid {pid} now belongs to another program; removed stale state)"
+            );
+            Ok(())
+        }
+        StopAction::RefuseUnverified { pid } => Err(format!(
+            "cannot verify that pid {pid} is term.hut — refusing to signal it \
+             (graceful stop failed: {control_reason}); retry, or stop the process manually"
+        )),
+        StopAction::RefuseGuiHost { pid } => Err(format!(
+            "the term.hut app (pid {pid}) is serving the web UI but a graceful stop failed \
+             ({control_reason}) — refusing to SIGTERM the GUI, which would hang up your local \
+             terminals. Quit the app to stop serving (if it shows no windows, quit it from \
+             Activity Monitor or with `kill {pid}` once you've saved your work)"
+        )),
     }
-    if unsafe { libc::kill(pid, libc::SIGTERM) } != 0 {
-        return Err("failed to signal server".into());
+}
+
+/// Deliver a graceful "stop web" over the server's own HTTP surface (loopback
+/// TCP, or its Unix socket), authenticated by the per-serve control secret in
+/// state.json. Success doubles as an identity proof: only a live term.hut web
+/// server started by this user can answer with the secret it minted.
+fn send_control_stop(st: &serde_json::Value) -> Result<(), String> {
+    use std::io::{Read, Write};
+    let ctl = st
+        .get("controlToken")
+        .and_then(|c| c.as_str())
+        .ok_or("no control token in state file (pre-control-channel server)")?;
+    let base = st.get("basePath").and_then(|b| b.as_str()).unwrap_or("/");
+    let path = control_stop_path(base, ctl);
+    let request = format!(
+        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    let timeout = std::time::Duration::from_secs(2);
+    let mut resp = String::new();
+    if let Some(sock) = st.get("socketPath").and_then(|s| s.as_str()) {
+        let mut s = std::os::unix::net::UnixStream::connect(sock).map_err(|e| e.to_string())?;
+        let _ = s.set_read_timeout(Some(timeout));
+        let _ = s.set_write_timeout(Some(timeout));
+        s.write_all(request.as_bytes()).map_err(|e| e.to_string())?;
+        let _ = s.read_to_string(&mut resp);
+    } else {
+        if st.get("tls").and_then(|b| b.as_bool()).unwrap_or(false) {
+            return Err(
+                "the graceful control channel doesn't speak TLS and the server was started \
+                 with --tls-cert; a dedicated server will be signalled instead"
+                    .into(),
+            );
+        }
+        let port = st.get("port").and_then(|p| p.as_u64()).unwrap_or(0) as u16;
+        if port == 0 {
+            return Err("no port in state file".into());
+        }
+        let host = match st.get("host").and_then(|h| h.as_str()).unwrap_or("0.0.0.0") {
+            "0.0.0.0" | "" => "127.0.0.1",
+            h => h,
+        };
+        use std::net::ToSocketAddrs;
+        let addr = (host, port)
+            .to_socket_addrs()
+            .map_err(|e| e.to_string())?
+            .next()
+            .ok_or("cannot resolve server address")?;
+        let mut s = std::net::TcpStream::connect_timeout(&addr, timeout).map_err(|e| e.to_string())?;
+        let _ = s.set_read_timeout(Some(timeout));
+        let _ = s.set_write_timeout(Some(timeout));
+        s.write_all(request.as_bytes()).map_err(|e| e.to_string())?;
+        let _ = s.read_to_string(&mut resp);
     }
-    let _ = std::fs::remove_file(state_path()?);
-    println!("stopped (pid {pid})");
-    Ok(())
+    let status = resp.lines().next().unwrap_or("");
+    if status.starts_with("HTTP/1.1 200") || status.starts_with("HTTP/1.0 200") {
+        Ok(())
+    } else {
+        Err(format!("control endpoint refused: {status}"))
+    }
+}
+
+/// `/__hut/stop` under the server's base path (routes are nested when a
+/// reverse-proxy prefix is configured).
+fn control_stop_path(base: &str, ctl: &str) -> String {
+    let b = base.trim_matches('/');
+    if b.is_empty() {
+        format!("/__hut/stop?ctl={ctl}")
+    } else {
+        format!("/{b}/__hut/stop?ctl={ctl}")
+    }
+}
+
+// --- stop decision seam ------------------------------------------------------
+//
+// Everything `hut web stop` observes about the world, gathered up front, and a
+// pure mapping from those facts to the one action taken. Kept side-effect-free
+// so the sev-4 class of bug (SIGTERMing the GUI that absorbed the server) is
+// pinned by unit tests rather than by running real processes.
+
+/// What `hut web stop` found out before acting.
+pub(crate) struct StopFacts {
+    /// state.json existed and parsed.
+    pub state_exists: bool,
+    /// pid recorded in state.json (0 when absent).
+    pub pid: i32,
+    /// kill(pid, 0) says a process with that pid exists.
+    pub pid_alive: bool,
+    /// Identity check: Some(true) = the pid's executable is the one that wrote
+    /// state.json; Some(false) = a different program now owns the pid (pid
+    /// reuse); None = could not determine.
+    pub exe_matches: Option<bool>,
+    /// state.json says the serving process also hosts GUI windows.
+    pub gui: bool,
+    /// The server's own control endpoint accepted a graceful stop.
+    pub control_accepted: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum StopAction {
+    /// No state file: nothing to stop, clean message, exit 0.
+    NotRunning,
+    /// Recorded pid is dead: remove state.json, clean message, exit 0.
+    RemoveStale { pid: i32 },
+    /// The server took the graceful stop; nothing to signal.
+    GracefulDone,
+    /// Dedicated (windowless) server that didn't answer the control channel:
+    /// SIGTERM it, as before.
+    Terminate { pid: i32 },
+    /// The pid now belongs to some other program — never signal it; the state
+    /// file is stale.
+    RefuseForeign { pid: i32 },
+    /// Identity could not be verified — don't gamble with SIGTERM.
+    RefuseUnverified { pid: i32 },
+    /// A GUI-hosting process is serving but unreachable over the control
+    /// channel — killing it would take every local terminal with it.
+    RefuseGuiHost { pid: i32 },
+}
+
+pub(crate) fn decide_stop(f: &StopFacts) -> StopAction {
+    if !f.state_exists {
+        return StopAction::NotRunning;
+    }
+    // A 200 from the server's control endpoint both delivers the stop and
+    // proves the state file describes a live term.hut server — no signal ever
+    // needed, whether the server is dedicated or lives inside the GUI.
+    if f.control_accepted {
+        return StopAction::GracefulDone;
+    }
+    if f.pid <= 0 || !f.pid_alive {
+        return StopAction::RemoveStale { pid: f.pid };
+    }
+    match f.exe_matches {
+        // pid reuse: the recorded pid is now some other program.
+        Some(false) => StopAction::RefuseForeign { pid: f.pid },
+        // Can't tell whose pid this is — never gamble with SIGTERM.
+        None => StopAction::RefuseUnverified { pid: f.pid },
+        // Our process, but it hosts GUI windows and didn't take the graceful
+        // stop: SIGTERM would hang up every local terminal. Refuse.
+        Some(true) if f.gui => StopAction::RefuseGuiHost { pid: f.pid },
+        // A dedicated (windowless) server that ignored the control channel is
+        // wedged — SIGTERM is exactly right.
+        Some(true) => StopAction::Terminate { pid: f.pid },
+    }
+}
+
+/// Does `pid` still belong to the executable recorded in state.json?
+/// Guards against pid reuse before any SIGTERM. Compares `ps -o comm=` (the
+/// full executable path on macOS) with the recorded path; falls back to the
+/// final path component so a symlinked `hut` and the .app binary still match.
+pub(crate) fn process_exe_matches(pid: i32, expected_exe: &str) -> Option<bool> {
+    if pid <= 0 || expected_exe.is_empty() {
+        return None;
+    }
+    let out = std::process::Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "comm="])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let comm = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if comm.is_empty() {
+        return None;
+    }
+    if comm == expected_exe {
+        return Some(true);
+    }
+    let base = |p: &str| p.rsplit('/').next().unwrap_or("").to_string();
+    let (a, b) = (base(&comm), base(expected_exe));
+    if a.is_empty() || b.is_empty() {
+        return None;
+    }
+    Some(a == b)
 }
 
 fn token_cmd(regenerate: bool) -> Result<(), String> {
@@ -582,4 +843,109 @@ fn install_cli(path: &str) -> Result<(), String> {
         .map_err(|e| format!("cannot symlink {path}: {e} (try sudo)"))?;
     println!("installed: {path} -> {}", exe.display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn facts() -> StopFacts {
+        // A live, identity-verified, dedicated server that ignored the control
+        // channel — the one case where SIGTERM stays correct.
+        StopFacts {
+            state_exists: true,
+            pid: 4242,
+            pid_alive: true,
+            exe_matches: Some(true),
+            gui: false,
+            control_accepted: false,
+        }
+    }
+
+    #[test]
+    fn stop_with_no_state_file_is_a_clean_not_running() {
+        let f = StopFacts { state_exists: false, ..facts() };
+        assert_eq!(decide_stop(&f), StopAction::NotRunning);
+    }
+
+    #[test]
+    fn stop_with_dead_pid_removes_stale_state() {
+        let f = StopFacts { pid_alive: false, ..facts() };
+        assert_eq!(decide_stop(&f), StopAction::RemoveStale { pid: 4242 });
+    }
+
+    #[test]
+    fn stop_prefers_the_graceful_control_channel() {
+        // Even a GUI host: when the server accepts the graceful stop there is
+        // nothing to signal.
+        let f = StopFacts { gui: true, control_accepted: true, ..facts() };
+        assert_eq!(decide_stop(&f), StopAction::GracefulDone);
+    }
+
+    #[test]
+    fn stop_never_sigterms_a_gui_host() {
+        // The sev-4: GUI absorbed the server (state.json holds the GUI's pid),
+        // control channel unreachable. SIGTERM would kill every local terminal.
+        let f = StopFacts { gui: true, ..facts() };
+        assert_eq!(decide_stop(&f), StopAction::RefuseGuiHost { pid: 4242 });
+    }
+
+    #[test]
+    fn stop_terminates_a_dedicated_server_when_control_is_unreachable() {
+        assert_eq!(decide_stop(&facts()), StopAction::Terminate { pid: 4242 });
+    }
+
+    #[test]
+    fn stop_refuses_a_reused_pid() {
+        // The server died, an innocent process got its pid: never signal it.
+        let f = StopFacts { exe_matches: Some(false), ..facts() };
+        assert_eq!(decide_stop(&f), StopAction::RefuseForeign { pid: 4242 });
+    }
+
+    #[test]
+    fn stop_refuses_an_unverifiable_pid() {
+        let f = StopFacts { exe_matches: None, ..facts() };
+        assert_eq!(decide_stop(&f), StopAction::RefuseUnverified { pid: 4242 });
+    }
+
+    #[test]
+    fn process_identity_check_recognizes_our_own_process() {
+        let me = std::process::id() as i32;
+        let exe = std::env::current_exe().unwrap().display().to_string();
+        assert_eq!(process_exe_matches(me, &exe), Some(true));
+    }
+
+    #[test]
+    fn process_identity_check_rejects_a_different_executable() {
+        // Our own pid is alive but is definitely not /bin/ls — a stand-in for
+        // pid reuse by an innocent process.
+        let me = std::process::id() as i32;
+        assert_eq!(process_exe_matches(me, "/bin/ls"), Some(false));
+    }
+
+    /// Serious B: state.json now carries the control secret — it must be
+    /// owner-only from the moment of creation, not chmodded after the fact.
+    #[test]
+    fn write_private_creates_owner_only_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let p = std::env::temp_dir().join(format!("hut-write-private-{}", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        write_private(&p, b"secret").unwrap();
+        let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "secret-bearing files must be 0600 at creation");
+
+        // A pre-existing looser file (older install) is clamped, not inherited.
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_private(&p, b"secret2").unwrap();
+        let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+        let _ = std::fs::remove_file(&p);
+        assert_eq!(mode, 0o600, "pre-existing 0644 files must be clamped to 0600");
+    }
+
+    #[test]
+    fn control_stop_path_respects_the_base_path() {
+        assert_eq!(control_stop_path("/", "abc"), "/__hut/stop?ctl=abc");
+        assert_eq!(control_stop_path("", "abc"), "/__hut/stop?ctl=abc");
+        assert_eq!(control_stop_path("/hut/", "abc"), "/hut/__hut/stop?ctl=abc");
+    }
 }
