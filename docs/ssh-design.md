@@ -10,7 +10,7 @@ additive, gated on the presence of a connection.
 An anchor gains an optional `connection`. Absence ⇒ local (current behavior).
 
 Frontend anchor schema (`ui/src/anchors.js`, frontend-owned, persisted via
-`anchors_save`):
+`anchors_apply` ops):
 
 ```
 Anchor {

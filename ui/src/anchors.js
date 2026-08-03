@@ -4,9 +4,13 @@
 // is the source of truth for the anchor list + which one is active, and it
 // broadcasts changes so the tree / chat can follow.
 //
-// State is persisted verbatim through the Rust anchors_load / anchors_save
-// commands (a JSON blob in the app config dir). Anchors are 100% manual: the
-// shell's cwd is never auto-anchored.
+// State is persisted through the Rust anchors_load / anchors_apply commands.
+// The backend owns anchors.json: mutations are sent as op batches (upsert /
+// patch / remove / setActive), applied under one lock for every client (GUI
+// webview + serve-web browsers), persisted atomically, and broadcast back as
+// `anchors://changed` so all clients converge — no client ever writes a whole
+// stale blob over another's changes. Anchors are 100% manual: the shell's cwd
+// is never auto-anchored.
 //
 // The switcher renders into the titlebar's workspace path dropdown
 // (#path-menu); titlebar.js owns opening/closing that menu.
@@ -14,6 +18,8 @@ import { invoke, listen } from "./tauri.js";
 import { el, mkBtn } from "./dom.js";
 import { openSshModal } from "./sshModal.js";
 import { asButton } from "./a11y.js";
+import { toast } from "./toast.js";
+import { adoptDoc, shouldAdopt, mergeAliases, resolveAlias } from "./anchorsSync.js";
 
 // Anchor { id, path, lastSessionId, agentId, permMode, parentId?,
 //          connection? { host, user?, port? } }  // connection absent ⇒ local
@@ -23,6 +29,19 @@ import { asButton } from "./a11y.js";
 // the next launch re-attaches to it rather than starting over. See
 // docs/detached-agents.md.
 let state = { anchors: [], activeAnchorId: null };
+// Backend doc revision + store epoch last adopted. The rev drops
+// stale/duplicate anchors://changed echoes (including the broadcast of our
+// own mutations); the epoch spots a restarted backend — whose revs start over
+// while this page lives on across a WS reconnect — so fresh low-rev docs
+// aren't mistaken for stale ones.
+let rev = 0;
+let epoch = null;
+// Ids this client minted that the backend collapsed onto an already-existing
+// anchor for the same path + connection (another client registered it first).
+// Anything that stored the minted id before the response arrived — transient
+// maps here, conversation keys in claude.js — resolves through this map.
+const aliases = new Map();
+const resolveId = (id) => resolveAlias(aliases, id);
 const changeListeners = [];
 // Transient per-anchor alert badge (idle | working | needs-input | done |
 // error), kept out of persisted state. Driven by claude.js from the event
@@ -104,6 +123,7 @@ export function activeRepoAnchor() {
 /// and return its id, so a background session can be keyed to it immediately.
 /// De-dupes by path (the worktree watcher would otherwise add it too).
 export function addChildAnchor(parentId, path, opts = {}) {
+  parentId = resolveId(parentId);
   const parent = state.anchors.find((a) => a.id === parentId);
   if (!parent) return null;
   const existing = state.anchors.find((a) => a.path === path);
@@ -114,7 +134,7 @@ export function addChildAnchor(parentId, path, opts = {}) {
   });
   state.anchors.push(anchor);
   render();
-  persist();
+  apply([{ op: "upsert", anchor }]);
   refreshGit(anchor);
   return anchor.id;
 }
@@ -127,12 +147,14 @@ export function onAnchorChange(fn) {
 
 /// Basename label for an anchor (for notifications / titles).
 export function anchorName(id) {
+  id = resolveId(id);
   const a = state.anchors.find((x) => x.id === id);
   return a ? baseName(a.path) : "workspace";
 }
 
 /// Set an anchor's alert badge. "idle" clears it. Only re-renders the dot.
 export function setAnchorBadge(id, badge) {
+  id = resolveId(id);
   if (!badge || badge === "idle") badges.delete(id);
   else badges.set(id, badge);
   const chip = chipFor(id);
@@ -150,6 +172,7 @@ function paintBadge(chip, id) {
 /// Set an anchor's live-activity label (the running tool/action). Falsy clears
 /// it. Shown dimmed on the chip so background agents' work is legible.
 export function setAnchorActivity(id, text) {
+  id = resolveId(id);
   if (!text) activity.delete(id);
   else activity.set(id, text);
   const chip = chipFor(id);
@@ -231,9 +254,10 @@ export function refreshActiveGit() {
 // repo's `.claude/worktrees/` root, so nothing the user anchored by hand is
 // ever touched.
 function reconcileWorktrees(anchorId, worktreeList) {
+  anchorId = resolveId(anchorId);
   const parent = state.anchors.find((a) => a.id === anchorId);
   if (!parent) return;
-  let changed = false;
+  const ops = [];
   const live = new Set((worktreeList || []).map((wt) => wt.path));
   const wtRoot = parent.path.replace(/\/+$/, "") + "/.claude/worktrees/";
   const stale = state.anchors.filter(
@@ -241,25 +265,27 @@ function reconcileWorktrees(anchorId, worktreeList) {
   );
   if (stale.length) {
     state.anchors = state.anchors.filter((a) => !stale.includes(a));
+    ops.push({ op: "remove", ids: stale.map((s) => s.id) });
     for (const s of stale) dropAnchorState(s.id);
     if (stale.some((s) => s.id === state.activeAnchorId)) {
       state.activeAnchorId = anchorId;
+      ops.push({ op: "setActive", id: anchorId });
       emitChange();
     }
     renderStrip();
-    changed = true;
   }
   for (const wt of worktreeList || []) {
     if (state.anchors.some((a) => a.path === wt.path)) continue;
-    state.anchors.push(makeAnchor(wt.path, {
+    const anchor = makeAnchor(wt.path, {
       permMode: parent.permMode ?? null,
       parentId: anchorId,
-    }));
-    changed = true;
+    });
+    state.anchors.push(anchor);
+    ops.push({ op: "upsert", anchor });
   }
-  if (changed) {
+  if (ops.length) {
     render();
-    persist();
+    apply(ops);
     for (const child of state.anchors.filter((a) => a.parentId === anchorId)) {
       refreshGit(child);
     }
@@ -290,10 +316,55 @@ function emitChange() {
   }
 }
 
-async function persist() {
-  await invoke("anchors_save", { state }).catch((e) =>
-    console.error("anchors_save failed", e)
-  );
+/// Send a mutation batch to the backend, which owns anchors.json. It applies
+/// the ops under one lock (serialized with every other client), persists
+/// atomically, broadcasts anchors://changed, and returns the authoritative
+/// doc — which may already carry another client's concurrent changes, so we
+/// always adopt it.
+async function apply(ops) {
+  if (!ops.length) return;
+  try {
+    takeDoc(await invoke("anchors_apply", { ops }));
+  } catch (e) {
+    console.error("anchors_apply failed", e);
+    toast(`workspace change was not saved: ${e}`, "err");
+  }
+}
+
+/// Adopt an authoritative doc (invoke response or anchors://changed
+/// broadcast). Rev-guarded, so stale echoes — including the broadcast of our
+/// own mutation — are dropped. The local active anchor survives as long as it
+/// exists (another client switching must not yank this window along).
+function takeDoc(doc) {
+  registerAliases(doc?.aliases);
+  if (!shouldAdopt({ rev, epoch }, doc)) return;
+  rev = doc.rev;
+  epoch = doc.epoch ?? epoch;
+  const res = adoptDoc(state, doc);
+  state = res.state;
+  render();
+  renderStrip();
+  if (res.activeChanged) emitChange();
+}
+
+/// The backend collapsed ids we minted onto surviving anchors. Remap every
+/// local reference keyed by a dead id (transient maps, the active pointer)
+/// and broadcast `anchor-aliased` so modules holding their own copies
+/// (claude.js conversation anchorIds) can follow; from here on resolveId()
+/// covers any straggler passed back into this module's API.
+function registerAliases(incoming) {
+  if (!incoming || typeof incoming !== "object") return;
+  mergeAliases(aliases, incoming);
+  for (const from of Object.keys(incoming)) {
+    const to = resolveId(from);
+    if (to === from) continue;
+    for (const m of [badges, activity, gitInfo]) {
+      if (m.has(from) && !m.has(to)) m.set(to, m.get(from));
+      m.delete(from);
+    }
+    if (state.activeAnchorId === from) state.activeAnchorId = to;
+    window.dispatchEvent(new CustomEvent("anchor-aliased", { detail: { from, to } }));
+  }
 }
 
 function genId() {
@@ -338,7 +409,7 @@ async function addFolder() {
   state.activeAnchorId = anchor.id;
   render();
   emitChange();
-  await persist();
+  await apply([{ op: "upsert", anchor }, { op: "setActive", id: anchor.id }]);
   refreshGit(anchor);
   registerWorktreeWatch(anchor);
 }
@@ -358,26 +429,33 @@ async function addSshFolder() {
   state.activeAnchorId = anchor.id;
   render();
   emitChange();
-  await persist();
+  await apply([{ op: "upsert", anchor }, { op: "setActive", id: anchor.id }]);
   refreshGit(anchor);
 }
 
 /// Patch an anchor in place (e.g. lastSessionId, permMode) and persist. Does
 /// not emit a change / re-render — the label and identity are unaffected.
 export function updateAnchor(id, patch) {
+  // A minted id the backend collapsed away resolves to its survivor here, so
+  // late patches (agentId bindings especially) land instead of vanishing. No
+  // path-based fallback beyond this: the alias map is fed by the very
+  // response/broadcast that removed the dead id, and a dead id carries no
+  // path left to re-resolve by.
+  id = resolveId(id);
   const a = state.anchors.find((x) => x.id === id);
   if (!a) return;
   Object.assign(a, patch);
-  persist();
+  apply([{ op: "patch", id, patch }]);
 }
 
 /// Switch the active anchor (chip click, or the bell jumping to a session).
 export function setActiveAnchor(id) {
+  id = resolveId(id);
   if (state.activeAnchorId === id) return;
   state.activeAnchorId = id;
   render();
   emitChange();
-  persist();
+  apply([{ op: "setActive", id }]);
   refreshGit(activeAnchor()); // dirty state may have changed since last look
 }
 
@@ -404,7 +482,10 @@ async function removeAnchor(id) {
   emitChange(); // switches away first, so the current view is already the survivor
   for (const rid of removed) dropAnchorState(rid);
   renderStrip(); // badges for the removed anchors are gone
-  await persist();
+  await apply([
+    { op: "remove", ids: removed },
+    { op: "setActive", id: state.activeAnchorId },
+  ]);
 }
 
 // --- Rendering ---
@@ -498,14 +579,14 @@ async function healTildePaths() {
         })
     )
   );
-  let changed = false;
+  const ops = [];
   for (const hit of healed) {
     if (!hit) continue;
     hit[0].path = hit[1];
-    changed = true;
+    ops.push({ op: "patch", id: hit[0].id, patch: { path: hit[1] } });
   }
-  if (!changed) return;
-  await persist();
+  if (!ops.length) return;
+  await apply(ops);
   // The tree / terminal / chat were handed a `~` path a moment ago; tell them
   // the real one.
   render();
@@ -515,9 +596,26 @@ async function healTildePaths() {
 export async function initAnchors() {
   try {
     const loaded = await invoke("anchors_load");
-    if (loaded && Array.isArray(loaded.anchors)) state = loaded;
+    if (loaded && Array.isArray(loaded.anchors)) {
+      state = { anchors: loaded.anchors, activeAnchorId: loaded.activeAnchorId ?? null };
+      if (typeof loaded.rev === "number") rev = loaded.rev;
+      epoch = loaded.epoch ?? null;
+    }
+    // A corrupt anchors.json was preserved aside by the backend. Say so out
+    // loud: silently starting empty is how workspaces and detached-agent
+    // bindings used to vanish for good.
+    if (loaded?.loadError) {
+      console.error("anchors.json was corrupt", loaded.loadError);
+      toast(
+        `Workspace list could not be read (${loaded.loadError.message}). ` +
+          `The damaged file was preserved at ${loaded.loadError.backup}.`,
+        "err",
+        15000
+      );
+    }
   } catch (e) {
     console.error("anchors_load failed", e);
+    toast(`Workspace list failed to load: ${e}`, "err");
   }
   // Heal a dangling active id (e.g. anchor removed out of band).
   if (!state.anchors.some((a) => a.id === state.activeAnchorId)) {
@@ -528,14 +626,14 @@ export async function initAnchors() {
   // "default" on a workspace that never ran a session can only be that
   // artifact — the mode is only ever confirmed by use — so unset it and let
   // the setting apply again.
-  let scrubbed = false;
+  const scrubOps = [];
   for (const a of state.anchors) {
     if (a.permMode === "default" && !a.lastSessionId && !a.agentId) {
       a.permMode = null;
-      scrubbed = true;
+      scrubOps.push({ op: "patch", id: a.id, patch: { permMode: null } });
     }
   }
-  if (scrubbed) persist();
+  if (scrubOps.length) apply(scrubOps);
   // Paint and hand the active anchor to every panel *before* anything talks to
   // a remote host. Launch used to await an ssh round trip here, so a saved SSH
   // workspace held the window shut until its host answered.
@@ -551,6 +649,10 @@ export async function initAnchors() {
   // every call is a round trip. The *active* anchor goes first so the titlebar
   // fills in before workspaces you can't currently see.
   listen("worktree://changed", (e) => reconcileWorktrees(e.payload.anchorId, e.payload.worktrees));
+  // Another client (GUI vs. a serve-web browser on the same backend) changed
+  // the shared anchor state; adopt its doc so a workspace added over there
+  // exists over here too — instead of being clobbered by our next mutation.
+  listen("anchors://changed", (e) => takeDoc(e.payload));
   const active = activeAnchor();
   const rest = state.anchors.filter((a) => a !== active);
   if (active) refreshGit(active);

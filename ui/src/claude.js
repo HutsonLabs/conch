@@ -1492,6 +1492,18 @@ async function attachBackgroundAgents(anchors) {
 }
 
 export function initClaudePanel() {
+  // The backend collapsed an anchor id this client minted onto a surviving
+  // anchor (same path + connection registered first by another client).
+  // Conversations remember which workspace they belong to via conv.anchorId;
+  // follow the rename so lastSessionId/agentId patches keep landing on the
+  // real anchor. conv.key stays put — it names the agent session, which was
+  // spawned under the minted id and is still valid.
+  window.addEventListener("anchor-aliased", (e) => {
+    const { from, to } = e.detail;
+    for (const conv of convs.values()) {
+      if (conv.anchorId === from) conv.anchorId = to;
+    }
+  });
   listen("claude://message", (e) => handleMessage(e.payload.anchorId, e.payload.data));
   listen("claude://stderr", (e) => {
     const key = e.payload.anchorId;

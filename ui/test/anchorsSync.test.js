@@ -1,0 +1,89 @@
+// Pins the client-side rules for adopting an authoritative anchors doc from
+// the backend (ui/src/anchorsSync.js): rev-guarded staleness with an epoch
+// escape hatch for backend restarts, verbatim adoption of the shared anchor
+// list, and the active anchor staying per-client view state so one client's
+// switch never yanks another's window.
+import { test, expect } from "bun:test";
+import { adoptDoc, shouldAdopt, mergeAliases, resolveAlias } from "../src/anchorsSync.js";
+
+const a = (id, extra = {}) => ({ id, path: `/w/${id}`, ...extra });
+
+test("shouldAdopt drops stale and duplicate echoes, including our own broadcast", () => {
+  const local = { rev: 3, epoch: "e1" };
+  expect(shouldAdopt(local, { rev: 4, epoch: "e1" })).toBe(true);
+  expect(shouldAdopt(local, { rev: 3, epoch: "e1" })).toBe(false); // our own apply's broadcast
+  expect(shouldAdopt(local, { rev: 2, epoch: "e1" })).toBe(false); // out-of-order older doc
+  expect(shouldAdopt(local, { epoch: "e1" })).toBe(false); // no rev — not authoritative
+  expect(shouldAdopt(local, null)).toBe(false);
+});
+
+test("a new backend epoch makes a lower rev adoptable (restart / WS reconnect)", () => {
+  // The web page survives a backend restart via WS reconnect: its module-level
+  // rev (say 57) must not gag the fresh backend's rev-1 docs for 56 mutations.
+  const local = { rev: 57, epoch: "before-restart" };
+  expect(shouldAdopt(local, { rev: 2, epoch: "after-restart" })).toBe(true);
+  expect(shouldAdopt(local, { rev: 2, epoch: "before-restart" })).toBe(false);
+});
+
+test("adoption with aliases remaps a stored id, including across chains", () => {
+  // The backend collapsed our freshly minted X onto the survivor Y: every id
+  // we stored before the response (conversation keys, transient maps) must
+  // now resolve to Y — otherwise later updateAnchor(X, { agentId }) drops the
+  // detached-agent binding on the floor.
+  const aliases = new Map();
+  mergeAliases(aliases, { X: "Y" });
+  expect(resolveAlias(aliases, "X")).toBe("Y");
+  expect(resolveAlias(aliases, "Y")).toBe("Y"); // survivors resolve to themselves
+  expect(resolveAlias(aliases, "unrelated")).toBe("unrelated");
+  // A later batch collapses Y onto Z: old references to X follow the chain.
+  mergeAliases(aliases, { Y: "Z" });
+  expect(resolveAlias(aliases, "X")).toBe("Z");
+  expect(resolveAlias(aliases, "Y")).toBe("Z");
+  // Non-object / empty alias payloads are no-ops.
+  mergeAliases(aliases, undefined);
+  mergeAliases(aliases, {});
+  expect(resolveAlias(aliases, "X")).toBe("Z");
+});
+
+test("another client's added workspace is adopted without stealing our active", () => {
+  const local = { anchors: [a("mine")], activeAnchorId: "mine" };
+  const incoming = { anchors: [a("mine"), a("theirs")], activeAnchorId: "theirs", rev: 2 };
+  const res = adoptDoc(local, incoming);
+  expect(res.state.anchors.map((x) => x.id)).toEqual(["mine", "theirs"]);
+  expect(res.state.activeAnchorId).toBe("mine"); // their switch stays theirs
+  expect(res.activeChanged).toBe(false); // nothing to re-broadcast locally
+});
+
+test("losing the active anchor falls back to the doc's active, then first, then null", () => {
+  const local = { anchors: [a("gone"), a("other")], activeAnchorId: "gone" };
+  const res = adoptDoc(local, { anchors: [a("other"), a("new")], activeAnchorId: "new", rev: 5 });
+  expect(res.state.activeAnchorId).toBe("new");
+  expect(res.activeChanged).toBe(true);
+
+  const res2 = adoptDoc(local, { anchors: [a("other")], activeAnchorId: "missing", rev: 5 });
+  expect(res2.state.activeAnchorId).toBe("other");
+
+  const res3 = adoptDoc(local, { anchors: [], activeAnchorId: null, rev: 5 });
+  expect(res3.state.activeAnchorId).toBe(null);
+  expect(res3.activeChanged).toBe(true);
+});
+
+test("a healed path or changed connection on the active anchor re-broadcasts", () => {
+  const local = {
+    anchors: [{ id: "ssh1", path: "~/repo", connection: { host: "h" } }],
+    activeAnchorId: "ssh1",
+  };
+  const healed = {
+    anchors: [{ id: "ssh1", path: "/home/u/repo", connection: { host: "h" } }],
+    activeAnchorId: "ssh1",
+    rev: 2,
+  };
+  expect(adoptDoc(local, healed).activeChanged).toBe(true);
+  // Same place, new metadata (e.g. lastSessionId) — no re-broadcast churn.
+  const patched = {
+    anchors: [{ id: "ssh1", path: "~/repo", connection: { host: "h" }, lastSessionId: "s9" }],
+    activeAnchorId: "ssh1",
+    rev: 2,
+  };
+  expect(adoptDoc(local, patched).activeChanged).toBe(false);
+});

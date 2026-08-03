@@ -1492,7 +1492,7 @@ fn main() {
             session_transcript,
             claude_processes,
             anchors::anchors_load,
-            anchors::anchors_save,
+            anchors::anchors_apply,
             worktrees::list_worktrees,
             worktrees::create_worktree,
             worktrees::git_status,

@@ -67,9 +67,14 @@ State {
 }
 ```
 
-Persistence is a small custom Rust command pair (`anchors_load` / `anchors_save`)
-writing JSON to the app config dir — consistent with the app's existing
-custom-command style, no store plugin.
+Persistence is a small custom Rust command pair (`anchors_load` /
+`anchors_apply`) writing JSON to the app config dir — consistent with the
+app's existing custom-command style, no store plugin. The backend owns the
+file: `anchors_apply` takes op batches (upsert / patch / remove / setActive),
+serializes every client's mutations under one lock, persists via tmp+rename,
+preserves a corrupt file as `anchors.json.corrupt-<ts>` instead of silently
+starting empty, and broadcasts `anchors://changed` so GUI and serve-web
+clients converge.
 
 ## Decisions
 
@@ -171,7 +176,7 @@ The existing fork-on-conflict logic (`"currently running as a background agent"`
 - **PTY → per-anchor, plain login shell.** ~~Backed by bundled zmx (`zmx attach
   hut-<hash>`).~~ zmx removed; `pty_spawn` starts a login shell in the anchor's
   cwd and replaces it on switch (no reattach, no persistence).
-- **New commands:** `anchors_load` / `anchors_save`; native folder dialog
+- **New commands:** `anchors_load` / `anchors_apply`; native folder dialog
   (`tauri-plugin-dialog`, capability `dialog:default`); git branch + dirty
   readout; OS notifications (`tauri-plugin-notification`); `create_worktree`
   (app-initiated background-agent worktrees).
