@@ -21,6 +21,7 @@ const { WebLinksAddon } = window.WebLinksAddon;
 const { SearchAddon } = window.SearchAddon;
 import { invoke, listen, bootId } from "./tauri.js";
 import { createOutputCursor } from "./replayCursor.js";
+import { createSpawnGate } from "./spawnGate.js";
 import { openExternal } from "./links.js";
 import { el } from "./dom.js";
 import { TabStrip } from "./tabstrip.js";
@@ -30,7 +31,7 @@ import { terminalTheme } from "./theme.js";
 
 const MAX_TABS = 12; // a soft ceiling; the + button dims at it
 
-const tabs = []; // [{ id, n, term, fit, search, webgl, host, gen, title, unlisten }]
+const tabs = []; // [{ id, n, term, fit, search, webgl, host, gate, title, unlisten }]
 let strip = null;
 let active = null; // the active tab object, or null before the first anchor
 let seq = 0; // termId counter — ids are never reused within a run
@@ -144,7 +145,9 @@ function makeTab() {
   term.loadAddon(new WebLinksAddon((_e, uri) => openExternal(uri)));
   term.open(host);
 
-  const tab = { id, n, term, fit, search, webgl: null, host, gen: 0, title: `Shell ${n}` };
+  // The gate decides which pty events belong to this tab's current shell —
+  // the respawn-race rules live in spawnGate.js where they're unit-tested.
+  const tab = { id, n, term, fit, search, webgl: null, host, gate: createSpawnGate(), title: `Shell ${n}` };
   // Serve-web output sequencing (dedup / gap replay / respawn epochs). The
   // webview transport sends unsequenced frames that pass straight through.
   tab.cursor = createOutputCursor({
@@ -231,11 +234,14 @@ function activate(tab) {
 /// Start (or restart) `tab`'s shell in the current anchor's cwd. The returned
 /// generation filters the exit event of a shell we deliberately replaced.
 async function spawn(tab) {
-  // A slow spawn (an SSH connect) can resolve after a newer one replaced it
-  // — the backend refuses the stale shell, and this sequence guard makes the
-  // stale call's outcome (gen or error) inert here too, so tab.gen can never
-  // regress onto a replaced shell.
-  const seq = (tab.spawnSeq = (tab.spawnSeq || 0) + 1);
+  // begin() raises the gate's gen guard BEFORE the invoke: the backend hangs
+  // up the old shell first thing in pty_spawn, and its reader keeps emitting
+  // output — and finally an exit — tagged with the old gen during the whole
+  // round-trip. Raising the guard now keeps those stragglers from painting
+  // into the screen reset below. The returned token also makes a slow spawn
+  // (an SSH connect) that resolves after a newer one replaced it inert, so
+  // the gen can never regress onto a replaced shell.
+  const seq = tab.gate.begin();
   try {
     tab.term.reset();
   } catch {
@@ -252,9 +258,9 @@ async function spawn(tab) {
       rows: tab.term.rows,
       conn: anchor?.connection ?? null,
     });
-    if (seq === tab.spawnSeq) tab.gen = gen;
+    tab.gate.settle(seq, gen);
   } catch (e) {
-    if (seq === tab.spawnSeq) tab.term.write(`\r\n[terminal error: ${e}]\r\n`);
+    if (tab.gate.isCurrent(seq)) tab.term.write(`\r\n[terminal error: ${e}]\r\n`);
   }
 }
 
@@ -265,7 +271,7 @@ async function spawn(tab) {
 async function fetchReplay(tab, fromSeq) {
   const r = await invoke("pty_replay", { termId: tab.id, fromSeq });
   if (!r) return null; // no ring: never web-owned, or already reaped
-  if (r.gen != null && r.gen < tab.gen) return null; // pre-respawn reply
+  if (tab.gate.staleReplay(r.gen)) return null; // pre-respawn reply
   const raw = atob(r.b64);
   const bytes = new Uint8Array(raw.length);
   for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
@@ -278,15 +284,18 @@ async function wire(tab) {
   const [offOut, offExit, offResync] = await Promise.all([
     listen(`pty://output/${tab.id}`, (e) => {
       // A replaced shell's reader may still be draining; its bytes carry the
-      // old generation and must not paint into the new shell's screen.
-      if (e.payload.gen < tab.gen) return;
+      // old generation and must not paint into the new shell's screen — even
+      // while the respawn invoke is still in flight (the gate's guard is
+      // already raised).
+      if (!tab.gate.passesOutput(e.payload.gen)) return;
       // The cursor dedups, trims overlaps, and pulls gaps from the server
       // ring (see replayCursor.js); webview frames (no seq) pass through.
       tab.cursor.onFrame(e.payload.seq ?? null, new Uint8Array(e.payload.bytes));
     }),
     listen(`pty://exit/${tab.id}`, (e) => {
-      // Ignore the exit from a shell we deliberately replaced.
-      if (e.payload?.gen === tab.gen) tab.term.write("\r\n[process exited]\r\n");
+      // Ignore the exit from a shell we deliberately replaced — including one
+      // whose exit lands during the respawn's invoke window.
+      if (tab.gate.passesExit(e.payload?.gen)) tab.term.write("\r\n[process exited]\r\n");
     }),
     // Browser transport only: fired locally after a WS reopen, and when the
     // server says its broadcast ring lapped us. Never fires in the webview.
