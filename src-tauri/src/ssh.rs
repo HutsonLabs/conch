@@ -71,10 +71,22 @@ pub struct RemotePty {
     write: russh::ChannelWriteHalf<client::Msg>,
 }
 
+// A remote shell that stops draining (Ctrl+S, a wedged foreground program)
+// exhausts the SSH channel window, and `data_bytes` then parks until it
+// reopens — same hazard RemoteWriter::write_line_timed guards against. Bound
+// the send so a stuck tab drops keystrokes with an error instead of parking
+// its worker thread forever.
+const REMOTE_WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 impl RemotePty {
-    // Route keystrokes to the remote shell. Blocks briefly on the channel send.
+    // Route keystrokes to the remote shell. Blocks briefly on the channel send,
+    // bounded by REMOTE_WRITE_TIMEOUT (see above).
     pub fn write(&self, data: &[u8]) -> Result<(), String> {
-        block_on(self.write.data_bytes(data.to_vec())).map_err(|e| e.to_string())
+        let fut = self.write.data_bytes(data.to_vec());
+        match block_on(tokio::time::timeout(REMOTE_WRITE_TIMEOUT, fut)) {
+            Ok(r) => r.map_err(|e| e.to_string()),
+            Err(_) => Err("remote shell is not accepting input (flow control)".into()),
+        }
     }
 
     // Propagate an xterm resize to the remote PTY.
@@ -142,6 +154,14 @@ impl RemoteReader {
 // and the exit events actually fire so the UI can report it.
 const KEEPALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15);
 const KEEPALIVE_MAX: usize = 3;
+
+// Cap on one whole fresh dial: TCP connect + handshake + every auth attempt
+// (`dial` wraps its entire body in this, so nothing runs unbounded). russh
+// has no connect timeout of its own — an unreachable/blackholed host blocks
+// for the OS TCP timeout (~75s on macOS), a host that accepts the socket but
+// never speaks SSH blocks forever, and so does a server (or local ssh-agent)
+// that handshakes and then never answers an auth request.
+const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 // Config for a pooled, long-lived connection. `inactivity_timeout` stays unset:
 // an idle workspace must not be disconnected, and the keepalives above already
@@ -858,7 +878,27 @@ impl SshManager {
     // it did. This is the single place the connect modal's decision tree comes
     // from: every arm below is a state the UI renders with one named cause and
     // one fix button. On success, also reports which credential worked.
+    //
+    // The whole attempt — connect, handshake, and auth — runs under one
+    // CONNECT_TIMEOUT, so no stalled host, server, or ssh-agent can park the
+    // caller past it.
     async fn dial(
+        &self,
+        r: &Resolved,
+        policy: HostKeyPolicy,
+    ) -> Result<(Handle<Client>, String), Diagnosis> {
+        match tokio::time::timeout(CONNECT_TIMEOUT, self.dial_inner(r, policy)).await {
+            Ok(res) => res,
+            Err(_) => Err(Diagnosis::Tcp {
+                detail: format!(
+                    "no response after {}s (connect or authentication stalled)",
+                    CONNECT_TIMEOUT.as_secs()
+                ),
+            }),
+        }
+    }
+
+    async fn dial_inner(
         &self,
         r: &Resolved,
         policy: HostKeyPolicy,
@@ -978,62 +1018,77 @@ impl SshManager {
             return Err("public key is empty".into());
         }
         block_on(async {
-            let config = Arc::new(client::Config::default());
-            let issue = Arc::new(Mutex::new(None));
-            let client = Client {
-                host: r.hostname.clone(),
-                port: r.port,
-                ide_port: 0, // no IDE bridging on this throwaway connection
-                policy: HostKeyPolicy::Strict,
-                issue: issue.clone(),
-            };
-            let mut handle = client::connect(config, (r.hostname.as_str(), r.port), client)
-                .await
-                .map_err(|e| match issue.lock().unwrap().clone() {
-                    Some(_) => "host key is not trusted".to_string(),
-                    None => format!("connect to {}:{} failed: {e}", r.hostname, r.port),
-                })?;
+            // One CONNECT_TIMEOUT over the whole install (connect + auth + the
+            // remote exec), so a server or agent that stalls after the socket
+            // opens can't park the modal indefinitely.
+            tokio::time::timeout(CONNECT_TIMEOUT, async {
+                let config = Arc::new(client::Config::default());
+                let issue = Arc::new(Mutex::new(None));
+                let client = Client {
+                    host: r.hostname.clone(),
+                    port: r.port,
+                    ide_port: 0, // no IDE bridging on this throwaway connection
+                    policy: HostKeyPolicy::Strict,
+                    issue: issue.clone(),
+                };
+                let connect = client::connect(config, (r.hostname.as_str(), r.port), client);
+                let mut handle = connect
+                    .await
+                    .map_err(|e| match issue.lock().unwrap().clone() {
+                        Some(_) => "host key is not trusted".to_string(),
+                        None => format!("connect to {}:{} failed: {e}", r.hostname, r.port),
+                    })?;
 
-            match handle.authenticate_password(&r.user, password).await {
-                Ok(AuthResult::Success) => {}
-                Ok(AuthResult::Failure { remaining_methods, .. }) => {
-                    return Err(if remaining_methods.contains(&MethodKind::Password) {
-                        format!("password rejected for {}@{}", r.user, r.hostname)
-                    } else {
-                        "this host does not accept password authentication".to_string()
-                    });
+                match handle.authenticate_password(&r.user, password).await {
+                    Ok(AuthResult::Success) => {}
+                    Ok(AuthResult::Failure { remaining_methods, .. }) => {
+                        return Err(if remaining_methods.contains(&MethodKind::Password) {
+                            format!("password rejected for {}@{}", r.user, r.hostname)
+                        } else {
+                            "this host does not accept password authentication".to_string()
+                        });
+                    }
+                    Err(e) => return Err(e.to_string()),
                 }
-                Err(e) => return Err(e.to_string()),
-            }
 
-            // umask 077 so a freshly created ~/.ssh and authorized_keys get the
-            // permissions sshd insists on; the grep makes a re-run a no-op.
-            let quoted = shell_quote(&pubkey);
-            let cmd = format!(
-                "umask 077 && mkdir -p ~/.ssh && touch ~/.ssh/authorized_keys && \
-                 (grep -qxF {quoted} ~/.ssh/authorized_keys || printf '%s\\n' {quoted} >> ~/.ssh/authorized_keys)"
-            );
-            let mut channel = handle.channel_open_session().await.map_err(|e| e.to_string())?;
-            channel.exec(true, cmd).await.map_err(|e| e.to_string())?;
-            let (mut err, mut code) = (Vec::new(), 0i32);
-            while let Some(msg) = channel.wait().await {
-                match msg {
-                    ChannelMsg::ExtendedData { data, ext: 1 } => err.extend_from_slice(&data),
-                    ChannelMsg::ExitStatus { exit_status } => code = exit_status as i32,
-                    ChannelMsg::Eof | ChannelMsg::Close => break,
-                    _ => {}
+                // umask 077 so a freshly created ~/.ssh and authorized_keys get the
+                // permissions sshd insists on; the grep makes a re-run a no-op.
+                let quoted = shell_quote(&pubkey);
+                let cmd = format!(
+                    "umask 077 && mkdir -p ~/.ssh && touch ~/.ssh/authorized_keys && \
+                     (grep -qxF {quoted} ~/.ssh/authorized_keys || printf '%s\\n' {quoted} >> ~/.ssh/authorized_keys)"
+                );
+                let mut channel = handle.channel_open_session().await.map_err(|e| e.to_string())?;
+                channel.exec(true, cmd).await.map_err(|e| e.to_string())?;
+                let (mut err, mut code) = (Vec::new(), 0i32);
+                while let Some(msg) = channel.wait().await {
+                    match msg {
+                        ChannelMsg::ExtendedData { data, ext: 1 } => err.extend_from_slice(&data),
+                        ChannelMsg::ExitStatus { exit_status } => code = exit_status as i32,
+                        ChannelMsg::Eof | ChannelMsg::Close => break,
+                        _ => {}
+                    }
                 }
-            }
-            if code == 0 {
-                Ok(())
-            } else {
-                let err = String::from_utf8_lossy(&err).trim().to_string();
-                Err(if err.is_empty() {
-                    format!("installing the key failed (exit {code})")
+                if code == 0 {
+                    Ok(())
                 } else {
-                    err
-                })
-            }
+                    let err = String::from_utf8_lossy(&err).trim().to_string();
+                    Err(if err.is_empty() {
+                        format!("installing the key failed (exit {code})")
+                    } else {
+                        err
+                    })
+                }
+            })
+            .await
+            .map_err(|_| {
+                format!(
+                    "no response from {}:{} after {}s (connect or authentication stalled)",
+                    r.hostname,
+                    r.port,
+                    CONNECT_TIMEOUT.as_secs()
+                )
+            })?
         })
     }
 }
@@ -1602,6 +1657,65 @@ mod tests {
         ));
         assert!(load_secret_key(&path, Some("test-passphrase")).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod connect_timeout_tests {
+    use super::*;
+    use std::time::Duration;
+
+    // A listener that accepts TCP but never sends the SSH version banner is
+    // the worst-case dial: `client::connect` completes the socket connect and
+    // then waits on a read with no timeout of its own. The dial must give up
+    // within CONNECT_TIMEOUT and come back with a Tcp diagnosis — before the
+    // timeout existed, this parked the caller (and whatever lock it held)
+    // indefinitely. Loopback-only; no external network involved.
+    #[test]
+    fn a_silent_host_fails_within_the_connect_timeout() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mgr = SshManager::default();
+            let conn = SshConn {
+                host: "127.0.0.1".into(),
+                user: Some("nobody".into()),
+                port: Some(port),
+            };
+            let _ = tx.send(mgr.probe(&conn, false));
+        });
+        let probe = rx
+            .recv_timeout(CONNECT_TIMEOUT + Duration::from_secs(5))
+            .expect("dial to a silent host hung instead of timing out");
+        assert!(matches!(probe.diagnosis, Diagnosis::Tcp { .. }));
+        drop(listener);
+    }
+
+    // install_pubkey opens its own throwaway connection; the whole operation
+    // (connect + password auth + the remote exec) sits under one
+    // CONNECT_TIMEOUT, so a host that stalls at any phase fails fast instead
+    // of parking the key-install modal.
+    #[test]
+    fn install_pubkey_fails_within_the_timeout_on_a_silent_host() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mgr = SshManager::default();
+            let conn = SshConn {
+                host: "127.0.0.1".into(),
+                user: Some("nobody".into()),
+                port: Some(port),
+            };
+            let _ = tx.send(mgr.install_pubkey(&conn, "hunter2", "ssh-ed25519 AAAA test"));
+        });
+        let result = rx
+            .recv_timeout(CONNECT_TIMEOUT + Duration::from_secs(5))
+            .expect("install_pubkey hung on a silent host instead of timing out");
+        assert!(result.is_err());
     }
 }
 

@@ -223,21 +223,27 @@ function activate(tab) {
 /// Start (or restart) `tab`'s shell in the current anchor's cwd. The returned
 /// generation filters the exit event of a shell we deliberately replaced.
 async function spawn(tab) {
+  // A slow spawn (an SSH connect) can resolve after a newer one replaced it
+  // — the backend refuses the stale shell, and this sequence guard makes the
+  // stale call's outcome (gen or error) inert here too, so tab.gen can never
+  // regress onto a replaced shell.
+  const seq = (tab.spawnSeq = (tab.spawnSeq || 0) + 1);
   try {
     tab.term.reset();
   } catch {
     // A renderer throw must not keep the tab wired to the old shell.
   }
   try {
-    tab.gen = await invoke("pty_spawn", {
+    const gen = await invoke("pty_spawn", {
       termId: tab.id,
       cwd: anchor?.path ?? null,
       cols: tab.term.cols,
       rows: tab.term.rows,
       conn: anchor?.connection ?? null,
     });
+    if (seq === tab.spawnSeq) tab.gen = gen;
   } catch (e) {
-    tab.term.write(`\r\n[terminal error: ${e}]\r\n`);
+    if (seq === tab.spawnSeq) tab.term.write(`\r\n[terminal error: ${e}]\r\n`);
   }
 }
 

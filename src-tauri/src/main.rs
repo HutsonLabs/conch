@@ -19,7 +19,7 @@ use ssh::SshConn;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use tauri::{Manager, State};
@@ -29,18 +29,28 @@ use tauri::{Manager, State};
 // by that id, so a respawn on the same tab replaces its shell regardless of
 // kind (a remote session replaces a local one and vice versa).
 enum PtyKind {
-    // Local login shell (unchanged behavior).
+    // A spawn in flight: the tab is claimed (its old shell already hung up)
+    // but the new backend is still being built — for a remote anchor that can
+    // be a multi-second SSH connect, performed with the sessions lock
+    // released (see spawn_session).
+    Pending,
+    // Local login shell (unchanged behavior). The writer has its own lock so
+    // a write blocked on tty backpressure only stalls its own tab, never the
+    // app-global sessions mutex.
     Local {
         master: Box<dyn MasterPty + Send>,
-        writer: Box<dyn Write + Send>,
+        writer: Arc<Mutex<Box<dyn Write + Send>>>,
         shell_pid: Option<u32>,
     },
     // Remote shell over SSH; the writable half of the russh PTY channel.
-    Remote(ssh::RemotePty),
+    Remote(Arc<ssh::RemotePty>),
 }
 
 struct PtySession {
     kind: PtyKind,
+    // Generation of the spawn that claimed this slot, so a spawn that finishes
+    // late can tell whether a concurrent kill/respawn took the tab from it.
+    spawn_gen: u64,
 }
 
 impl PtySession {
@@ -101,94 +111,172 @@ fn pty_spawn(
     rows: u16,
     conn: Option<SshConn>,
 ) -> Result<u64, String> {
-    let mut guard = state.sessions.lock().unwrap();
-    // Replace this tab's existing terminal, if any. Dropping the fds alone
-    // can't hang a local shell up (see PtySession::hangup), so signal it too.
-    if let Some(old) = guard.remove(&term_id) {
-        old.hangup();
-    }
-
-    // Remote anchor: open an SSH PTY channel; the reader task inside spawn_pty
-    // emits the same per-tab output / exit events as the local path.
-    if let Some(conn) = conn {
-        let my_gen = state.gen.fetch_add(1, Ordering::SeqCst) + 1;
-        let remote = ssh_mgr.spawn_pty(app, &conn, cwd, cols, rows, my_gen, &term_id)?;
-        guard.insert(term_id, PtySession { kind: PtyKind::Remote(remote) });
-        return Ok(my_gen);
-    }
-
-    let pty_system = native_pty_system();
-    let pair = pty_system
-        .openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
-        .map_err(|e| e.to_string())?;
-
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-    let mut cmd = CommandBuilder::new(shell);
-    cmd.args(["-l"]);
-    cmd.env("TERM", "xterm-256color");
-    cmd.env("TERM_PROGRAM", "term.hut");
-    // Let `claude` launched inside this terminal auto-connect to our IDE
-    // server (same env contract the VS Code extension uses).
-    if let Some(ide) = app.try_state::<ide::IdeServer>() {
-        cmd.env("ENABLE_IDE_INTEGRATION", "true");
-        cmd.env("CLAUDE_CODE_SSE_PORT", ide.port.to_string());
-    }
-    // Working directory: the anchor path, else HOME.
-    if let Some(dir) = cwd.as_deref().filter(|s| !s.is_empty()) {
-        cmd.cwd(dir);
-    } else if let Some(home) = std::env::var_os("HOME") {
-        cmd.cwd(home);
-    }
-
-    let mut child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
-    let shell_pid = child.process_id();
-    drop(pair.slave);
-
-    let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
-    let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
-
     let my_gen = state.gen.fetch_add(1, Ordering::SeqCst) + 1;
+    let installed = spawn_session(&state, &term_id, my_gen, || {
+        // Remote anchor: open an SSH PTY channel; the reader task inside
+        // spawn_pty emits the same per-tab output / exit events as the local
+        // path.
+        if let Some(conn) = conn {
+            let remote = ssh_mgr.spawn_pty(app, &conn, cwd, cols, rows, my_gen, &term_id)?;
+            return Ok(PtyKind::Remote(Arc::new(remote)));
+        }
 
-    // Reader loop: forward raw PTY bytes to the webview. Sending bytes (not a
-    // lossy String) keeps multi-byte UTF-8 sequences intact across chunk splits.
-    let app_reader = app.clone();
-    let out_event = format!("pty://output/{term_id}");
-    let exit_event = format!("pty://exit/{term_id}");
-    std::thread::spawn(move || {
-        let mut buf = [0u8; 8192];
-        loop {
-            match reader.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    web::emit_all(
-                        &app_reader,
-                        &out_event,
-                        serde_json::json!({ "gen": my_gen, "bytes": buf[..n].to_vec() }),
-                    );
+        let pty_system = native_pty_system();
+        let pair = pty_system
+            .openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
+            .map_err(|e| e.to_string())?;
+
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+        let mut cmd = CommandBuilder::new(shell);
+        cmd.args(["-l"]);
+        cmd.env("TERM", "xterm-256color");
+        cmd.env("TERM_PROGRAM", "term.hut");
+        // Let `claude` launched inside this terminal auto-connect to our IDE
+        // server (same env contract the VS Code extension uses).
+        if let Some(ide) = app.try_state::<ide::IdeServer>() {
+            cmd.env("ENABLE_IDE_INTEGRATION", "true");
+            cmd.env("CLAUDE_CODE_SSE_PORT", ide.port.to_string());
+        }
+        // Working directory: the anchor path, else HOME.
+        if let Some(dir) = cwd.as_deref().filter(|s| !s.is_empty()) {
+            cmd.cwd(dir);
+        } else if let Some(home) = std::env::var_os("HOME") {
+            cmd.cwd(home);
+        }
+
+        let mut child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
+        let shell_pid = child.process_id();
+        drop(pair.slave);
+
+        let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
+        let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+
+        // Reader loop: forward raw PTY bytes to the webview. Sending bytes (not a
+        // lossy String) keeps multi-byte UTF-8 sequences intact across chunk splits.
+        let app_reader = app.clone();
+        let out_event = format!("pty://output/{term_id}");
+        let exit_event = format!("pty://exit/{term_id}");
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 8192];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        web::emit_all(
+                            &app_reader,
+                            &out_event,
+                            serde_json::json!({ "gen": my_gen, "bytes": buf[..n].to_vec() }),
+                        );
+                    }
                 }
             }
-        }
-        web::emit_all(&app_reader, &exit_event, serde_json::json!({ "gen": my_gen }));
-    });
+            web::emit_all(&app_reader, &exit_event, serde_json::json!({ "gen": my_gen }));
+        });
 
-    // Reap the child so it doesn't linger as a zombie.
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
+        // Reap the child so it doesn't linger as a zombie.
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
 
-    guard.insert(
-        term_id,
-        PtySession { kind: PtyKind::Local { master: pair.master, writer, shell_pid } },
-    );
+        Ok(PtyKind::Local {
+            master: pair.master,
+            writer: Arc::new(Mutex::new(writer)),
+            shell_pid,
+        })
+    })?;
+    // A lost claim must not resolve as success: handing the stale generation
+    // back would let the frontend regress tab.gen onto the replaced shell.
+    if !installed {
+        return Err("terminal was replaced while starting".into());
+    }
     Ok(my_gen)
+}
+
+/// Replace terminal tab `term_id`'s session with one produced by `build`
+/// (the injectable "spawn backend" — local PTY or SSH channel). Any shell
+/// already running under that id is replaced and hung up (see
+/// PtySession::hangup).
+///
+/// `build` runs with the sessions lock RELEASED: for a remote anchor it is a
+/// full SSH dial, and the mutex is app-global — holding it across a slow
+/// connect wedges every terminal on every surface. The tab is instead claimed
+/// with a Pending marker tagged with our generation, and on completion the
+/// session is installed only if that claim still stands; a concurrent
+/// pty_kill or a newer respawn wins the slot and the late shell is torn down
+/// (its events carry a stale generation the frontend already filters).
+///
+/// Ok(true) means this spawn's session was installed; Ok(false) means it lost
+/// the tab — the claim was refused or taken while building — and the caller
+/// must not report the generation as a live shell's.
+fn spawn_session(
+    state: &AppState,
+    term_id: &str,
+    my_gen: u64,
+    build: impl FnOnce() -> Result<PtyKind, String>,
+) -> Result<bool, String> {
+    {
+        let mut guard = state.sessions.lock().unwrap();
+        // Generations are allocated outside this lock, so an older spawn can
+        // arrive here after a newer one already claimed the tab. The newer
+        // claim wins regardless of arrival order: never evict it.
+        if matches!(guard.get(term_id), Some(s) if s.spawn_gen > my_gen) {
+            return Ok(false);
+        }
+        // Replace this tab's existing terminal, if any. Dropping the fds alone
+        // can't hang a local shell up (see PtySession::hangup), so signal it too.
+        if let Some(old) = guard.remove(term_id) {
+            old.hangup();
+        }
+        guard.insert(
+            term_id.to_string(),
+            PtySession { kind: PtyKind::Pending, spawn_gen: my_gen },
+        );
+    }
+
+    let built = build();
+
+    let mut guard = state.sessions.lock().unwrap();
+    let ours = matches!(
+        guard.get(term_id),
+        Some(s) if s.spawn_gen == my_gen && matches!(s.kind, PtyKind::Pending)
+    );
+    match built {
+        Ok(kind) => {
+            if ours {
+                guard.insert(term_id.to_string(), PtySession { kind, spawn_gen: my_gen });
+                Ok(true)
+            } else {
+                drop(guard);
+                // The tab was killed or respawned while we were connecting:
+                // this shell lost, hang it up instead of installing it.
+                PtySession { kind, spawn_gen: my_gen }.hangup();
+                Ok(false)
+            }
+        }
+        Err(e) => {
+            // Clear our own Pending marker so the tab doesn't read as
+            // forever "starting" — but never someone else's claim.
+            if ours {
+                guard.remove(term_id);
+            }
+            Err(e)
+        }
+    }
 }
 
 /// Close terminal tab `term_id`'s shell: drop the session and hang it up
 /// (see PtySession::hangup). Unknown ids are a no-op — the frontend may close
 /// a tab whose shell already exited.
-#[tauri::command]
+#[tauri::command(async)]
 fn pty_kill(state: State<'_, AppState>, term_id: String) {
-    if let Some(old) = state.sessions.lock().unwrap().remove(&term_id) {
+    kill_session(&state, &term_id);
+}
+
+/// Remove and hang up one session. A tab whose spawn is still in flight is
+/// killed too: the Pending marker goes, and the spawn tears its shell down
+/// when it finds the slot no longer its own (see spawn_session).
+fn kill_session(state: &AppState, term_id: &str) {
+    if let Some(old) = state.sessions.lock().unwrap().remove(term_id) {
         old.hangup();
     }
 }
@@ -228,9 +316,7 @@ fn reap_orphans(state: State<'_, AppState>, agents: State<'_, agents::AgentState
 /// departed browser client.
 pub(crate) fn hangup_session(app: &tauri::AppHandle, term_id: &str) {
     if let Some(state) = app.try_state::<AppState>() {
-        if let Some(old) = state.sessions.lock().unwrap().remove(term_id) {
-            old.hangup();
-        }
+        kill_session(&state, term_id);
     }
     web::release_term(term_id);
 }
@@ -256,7 +342,7 @@ fn session_info(
         // the anchor path for the titlebar readout, so report nothing here.
         term_id.and_then(|id| guard.get(&id)).and_then(|s| match &s.kind {
             PtyKind::Local { shell_pid, .. } => *shell_pid,
-            PtyKind::Remote(_) => None,
+            PtyKind::Remote(_) | PtyKind::Pending => None,
         })
     };
     let Some(pid) = pid else { return Ok((None, None)) };
@@ -286,38 +372,73 @@ fn session_info(
 }
 
 // Each session knows whether it's local or remote, so the caller only names the
-// tab.
-#[tauri::command]
+// tab. `(async)` because a write can block on tty/SSH backpressure — a plain
+// `#[tauri::command]` runs on the main thread, and blocking it freezes the
+// window (see ssh.rs).
+#[tauri::command(async)]
 fn pty_write(state: State<'_, AppState>, term_id: String, data: String) -> Result<(), String> {
-    let mut guard = state.sessions.lock().unwrap();
-    match guard.get_mut(&term_id) {
-        Some(s) => match &mut s.kind {
-            PtyKind::Local { writer, .. } => {
-                writer.write_all(data.as_bytes()).map_err(|e| e.to_string())
-            }
-            PtyKind::Remote(remote) => remote.write(data.as_bytes()),
-        },
-        None => Err("no pty session".into()),
+    write_session(&state, &term_id, data.as_bytes())
+}
+
+fn write_session(state: &AppState, term_id: &str, data: &[u8]) -> Result<(), String> {
+    // Snapshot the write handle under the map lock, then write with the lock
+    // released: a write parked on tty/channel backpressure (foreground process
+    // not reading stdin, SSH window exhausted) must only stall its own tab,
+    // never the app-global sessions mutex.
+    enum Target {
+        Local(Arc<Mutex<Box<dyn Write + Send>>>),
+        Remote(Arc<ssh::RemotePty>),
+    }
+    let target = {
+        let guard = state.sessions.lock().unwrap();
+        match guard.get(term_id) {
+            Some(s) => match &s.kind {
+                PtyKind::Local { writer, .. } => Target::Local(writer.clone()),
+                PtyKind::Remote(remote) => Target::Remote(remote.clone()),
+                PtyKind::Pending => return Err("terminal is still starting".into()),
+            },
+            None => return Err("no pty session".into()),
+        }
+    };
+    match target {
+        Target::Local(writer) => {
+            writer.lock().unwrap().write_all(data).map_err(|e| e.to_string())
+        }
+        Target::Remote(remote) => remote.write(data),
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn pty_resize(
     state: State<'_, AppState>,
     term_id: String,
     cols: u16,
     rows: u16,
 ) -> Result<(), String> {
-    let guard = state.sessions.lock().unwrap();
-    match guard.get(&term_id) {
-        Some(s) => match &s.kind {
-            PtyKind::Local { master, .. } => master
-                .resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
-                .map_err(|e| e.to_string()),
-            PtyKind::Remote(remote) => remote.resize(cols, rows),
-        },
-        None => Err("no pty session".into()),
-    }
+    resize_session(&state, &term_id, cols, rows)
+}
+
+fn resize_session(state: &AppState, term_id: &str, cols: u16, rows: u16) -> Result<(), String> {
+    let remote = {
+        let guard = state.sessions.lock().unwrap();
+        match guard.get(term_id) {
+            Some(s) => match &s.kind {
+                // A local resize is one non-blocking ioctl — fine under the lock.
+                PtyKind::Local { master, .. } => {
+                    return master
+                        .resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
+                        .map_err(|e| e.to_string());
+                }
+                // Remote goes over the wire; send it with the lock released.
+                PtyKind::Remote(remote) => remote.clone(),
+                // The spawn in flight got its size at open; the next resize
+                // after it lands will apply.
+                PtyKind::Pending => return Ok(()),
+            },
+            None => return Err("no pty session".into()),
+        }
+    };
+    remote.resize(cols, rows)
 }
 
 /// List a directory for the file tree. Dirs first, then files, capped.
@@ -1513,5 +1634,170 @@ mod tests {
         assert!(is_title_record(r#"{"type":"custom-title","customTitle":"x"}"#));
         assert!(is_title_record(r#"{"type":"ai-title","aiTitle":"x"}"#));
         assert!(!is_title_record(r#"{"type":"user","message":{"content":"custom-title"}}"#));
+    }
+}
+
+// The sessions mutex is app-global: every terminal on every surface (GUI
+// webview, serve-web browsers, ssh anchors) queues on it. These tests pin the
+// property that no session's slow backend — an SSH connect in flight, a write
+// parked on tty backpressure — can hold that mutex and wedge the rest.
+#[cfg(test)]
+mod pty_lock_tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_slow_spawn_does_not_block_other_tabs() {
+        let state = Arc::new(AppState::default());
+        // A remote spawn whose "connect" takes 3s (an unreachable host takes
+        // ~75s in real life; the duration only needs to dwarf the assertion).
+        let s = state.clone();
+        let spawner = std::thread::spawn(move || {
+            let _ = spawn_session(&s, "t-remote", 1, || {
+                std::thread::sleep(Duration::from_secs(3));
+                Err("host unreachable".into())
+            });
+        });
+        std::thread::sleep(Duration::from_millis(150));
+
+        // A pty_write for a different tab must not queue behind that connect.
+        let (tx, rx) = mpsc::channel();
+        let s = state.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(write_session(&s, "t-other", b"x"));
+        });
+        let got = rx.recv_timeout(Duration::from_secs(1));
+        assert!(got.is_ok(), "pty_write parked on the sessions mutex behind an in-flight spawn");
+        // No such session — the point is that the answer arrived at all.
+        assert!(got.unwrap().is_err());
+        spawner.join().unwrap();
+    }
+
+    #[test]
+    fn a_kill_during_a_spawn_is_not_blocked_and_wins_the_tab() {
+        let state = Arc::new(AppState::default());
+        let s = state.clone();
+        let spawner = std::thread::spawn(move || {
+            spawn_session(&s, "t1", 1, || {
+                std::thread::sleep(Duration::from_secs(1));
+                // Stand-in backend; the install logic doesn't care which kind.
+                Ok(PtyKind::Pending)
+            })
+        });
+        std::thread::sleep(Duration::from_millis(150));
+
+        let start = Instant::now();
+        kill_session(&state, "t1");
+        assert!(
+            start.elapsed() < Duration::from_millis(500),
+            "pty_kill parked on the sessions mutex behind an in-flight spawn"
+        );
+        assert!(
+            !spawner.join().unwrap().unwrap(),
+            "a spawn that lost its tab to a kill must report the loss"
+        );
+        assert!(
+            state.sessions.lock().unwrap().get("t1").is_none(),
+            "a killed tab must stay dead even when its spawn finishes later"
+        );
+    }
+
+    #[test]
+    fn the_newer_of_two_racing_spawns_keeps_the_tab() {
+        let state = Arc::new(AppState::default());
+        let s = state.clone();
+        let slow = std::thread::spawn(move || {
+            spawn_session(&s, "t1", 1, || {
+                std::thread::sleep(Duration::from_millis(600));
+                Ok(PtyKind::Pending)
+            })
+        });
+        std::thread::sleep(Duration::from_millis(150));
+        let s = state.clone();
+        let fast = std::thread::spawn(move || spawn_session(&s, "t1", 2, || Ok(PtyKind::Pending)));
+        assert!(fast.join().unwrap().unwrap(), "the newer spawn owns the tab");
+        assert!(
+            !slow.join().unwrap().unwrap(),
+            "the spawn that finished late must report the loss"
+        );
+        assert_eq!(
+            state.sessions.lock().unwrap().get("t1").map(|s| s.spawn_gen),
+            Some(2),
+            "the spawn that finished late must not clobber its replacement"
+        );
+    }
+
+    #[test]
+    fn an_older_spawn_that_claims_late_loses_the_tab() {
+        // Generations are allocated outside the sessions lock, so an older
+        // spawn can reach the claim AFTER a newer one already installed (or
+        // parked its Pending marker). It must lose there and then — never
+        // evict the newer session and hand the tab a shell whose events the
+        // frontend (already on the newer gen) filters into a blank screen.
+        let state = Arc::new(AppState::default());
+        let newer = spawn_session(&state, "t1", 2, || Ok(PtyKind::Pending));
+        let older = spawn_session(&state, "t1", 1, || Ok(PtyKind::Pending));
+        assert_eq!(
+            state.sessions.lock().unwrap().get("t1").map(|s| s.spawn_gen),
+            Some(2),
+            "an older spawn must never evict a newer session"
+        );
+        assert!(newer.unwrap(), "the newer spawn owns the tab");
+        assert!(!older.unwrap(), "the older spawn must report that it lost");
+    }
+
+    // Stands in for a PTY master whose foreground process stopped reading
+    // stdin (the kernel input buffer is full): write_all parks until the
+    // reader drains. Deterministic where a real tty is not — macOS discards
+    // canonical-mode input past the queue limit instead of blocking.
+    struct StuckWriter;
+    impl Write for StuckWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            std::thread::sleep(Duration::from_secs(3));
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_backpressured_write_does_not_wedge_other_terminals() {
+        let state = Arc::new(AppState::default());
+        // A real master (resize etc. need one) whose write half is stuck.
+        let pty_system = native_pty_system();
+        let pair = pty_system
+            .openpty(PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 })
+            .unwrap();
+        state.sessions.lock().unwrap().insert(
+            "t1".into(),
+            PtySession {
+                kind: PtyKind::Local {
+                    master: pair.master,
+                    writer: Arc::new(Mutex::new(Box::new(StuckWriter))),
+                    shell_pid: None,
+                },
+                spawn_gen: 1,
+            },
+        );
+
+        // Park a write on the stuck tty…
+        let s = state.clone();
+        std::thread::spawn(move || {
+            let _ = write_session(&s, "t1", b"paste");
+        });
+        std::thread::sleep(Duration::from_millis(150));
+
+        // …and every other tab's write must still get an answer.
+        let (tx, rx) = mpsc::channel();
+        let s = state.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(write_session(&s, "t2", b"y"));
+        });
+        assert!(
+            rx.recv_timeout(Duration::from_secs(1)).is_ok(),
+            "a write blocked on tty backpressure wedged the sessions mutex for every terminal"
+        );
     }
 }
