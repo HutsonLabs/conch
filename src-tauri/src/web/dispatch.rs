@@ -67,7 +67,14 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
     match cmd {
         "pty_spawn" => {
             let term_id: String = arg(&a, "termId")?;
-            let spawn_gen = crate::pty_spawn(
+            // Claim BEFORE spawning: the reader thread can emit its first
+            // chunks the instant the shell exists, and an unclaimed
+            // terminal's output is neither seq-stamped nor buffered — the
+            // exact loss class the replay ring closes. The claim also records
+            // which browser owns this shell so its departure (not a webview
+            // reload) is what eventually reaps it.
+            let fresh_claim = super::claim_term(client, &term_id);
+            let spawned = crate::pty_spawn(
                 app.clone(),
                 app.state(),
                 app.state(),
@@ -76,13 +83,30 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
                 arg(&a, "cols")?,
                 arg(&a, "rows")?,
                 arg::<Option<SshConn>>(&a, "conn")?,
-            )?;
-            // Record which browser owns this shell so its departure (not a
-            // webview reload) is what eventually reaps it.
-            super::claim_term(client, &term_id);
-            j(spawn_gen)
+            );
+            match spawned {
+                Ok(spawn_gen) => {
+                    // A respawn starts a new byte stream: drop the replaced
+                    // shell's buffered output (sequence keeps counting, so a
+                    // client holding an old cursor sees `truncated`, never a
+                    // false "nothing happened").
+                    super::replay::advance_gen(&term_id, spawn_gen);
+                    j(spawn_gen)
+                }
+                Err(e) => {
+                    let state = app.state::<crate::AppState>();
+                    unwind_failed_spawn(&state, &term_id, fresh_claim);
+                    Err(e)
+                }
+            }
         }
         "pty_write" => j(crate::pty_write(app.state(), arg(&a, "termId")?, arg(&a, "data")?)?),
+        // Web-only: catch-up after a WS gap or broadcast lag. Returns the
+        // buffered output tail from `fromSeq` on (see web::replay), or null
+        // when this terminal has no ring (never web-owned / already reaped).
+        "pty_replay" => {
+            Ok(super::replay::replay_json(&arg::<String>(&a, "termId")?, arg(&a, "fromSeq")?))
+        }
         "pty_resize" => j(crate::pty_resize(
             app.state(),
             arg(&a, "termId")?,
@@ -354,5 +378,82 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             arg(&a, "token")?,
         )?),
         _ => Err(format!("unknown command: {cmd}")),
+    }
+}
+
+/// Unwind a failed spawn's terminal claim. Only a claim this spawn created is
+/// a candidate (`fresh_claim` — a failed respawn must not release the id its
+/// predecessor still uses), and only when no session occupies the slot:
+/// `fresh_claim` and losing the spawn race are not mutually exclusive — a
+/// brand-new tab's slow dial can lose to a respawn on the same id, and its
+/// "terminal was replaced while starting" error must not yank ownership and
+/// the replay ring from under the winner's live shell.
+fn unwind_failed_spawn(state: &crate::AppState, term_id: &str, fresh_claim: bool) {
+    if fresh_claim && !crate::session_occupied(state, term_id) {
+        super::release_term(term_id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::web::{claim_term, is_web_owned, release_term, replay};
+
+    /// Pins the lost-race unwind hazard: `fresh_claim` and losing the spawn
+    /// race are NOT mutually exclusive. A brand-new tab's slow dial can lose
+    /// its slot to a respawn on the same id; the loser's error arm must not
+    /// yank ownership and the replay ring from under the winner's live shell
+    /// (silent buffering loss + reap_orphans killing the browser's shell on a
+    /// GUI reload).
+    #[test]
+    fn a_lost_race_spawn_failure_keeps_the_winners_claim_and_ring() {
+        let state = crate::AppState::default();
+        let term = "t-unwind-lostrace";
+        let fresh = claim_term("c-unwind-1", term);
+        assert!(fresh, "brand-new tab: the claim is fresh");
+        // The racing respawn won the slot; its session occupies the tab.
+        state.sessions.lock().unwrap().insert(
+            term.to_string(),
+            crate::PtySession { kind: crate::PtyKind::Pending, spawn_gen: 2 },
+        );
+        replay::record(term, 2, b"winner output");
+
+        unwind_failed_spawn(&state, term, fresh); // loser errors out
+
+        assert!(is_web_owned(term), "the winner's ownership must survive the loser's unwind");
+        assert!(replay::replay(term, 0).is_some(), "the winner's replay ring must survive");
+        release_term(term);
+    }
+
+    /// A genuinely failed fresh spawn (bad cwd, SSH dial error) leaves the
+    /// slot empty and must unwind: claim gone, ring freed.
+    #[test]
+    fn a_genuine_spawn_failure_releases_a_fresh_claim() {
+        let state = crate::AppState::default();
+        let term = "t-unwind-genuine";
+        let fresh = claim_term("c-unwind-2", term);
+        assert!(fresh);
+        replay::record(term, 1, b"partial noise");
+
+        unwind_failed_spawn(&state, term, fresh); // no session occupies the slot
+
+        assert!(!is_web_owned(term), "a failed fresh spawn unwinds its claim");
+        assert!(replay::replay(term, 0).is_none(), "and frees its ring");
+    }
+
+    /// A failed respawn (claim not fresh) never releases the id, occupied or
+    /// not — the existing gate, kept pinned.
+    #[test]
+    fn a_failed_respawn_never_releases_the_reused_id() {
+        let state = crate::AppState::default();
+        let term = "t-unwind-respawn";
+        claim_term("c-unwind-3", term);
+        let fresh = claim_term("c-unwind-3", term);
+        assert!(!fresh, "respawn: the id was already owned");
+
+        unwind_failed_spawn(&state, term, fresh);
+
+        assert!(is_web_owned(term), "respawn failure keeps the ownership");
+        release_term(term);
     }
 }

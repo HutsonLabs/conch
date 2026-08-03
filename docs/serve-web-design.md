@@ -113,7 +113,10 @@ events; `workspace_load/update/peers/subscribe` commands.
 
 ## Known follow-ups
 
-- Output replay on reconnect (VS Code buffers scrollback server-side and
-  replays; we currently rely on the shell's own redraw).
+- ~~Output replay on reconnect~~ done: web-owned terminals keep a 1 MiB
+  server-side output ring (`web/replay.rs`); output frames carry a byte-offset
+  `seq`, and after a WS reopen (or a server `resync` frame when the broadcast
+  ring laps a slow pump) the page pulls the gap via `pty_replay` — or resets
+  and repaints from the buffered tail when the gap outran the ring.
 - Per-connection event routing (today: broadcast to all clients).
 - Settings UI for workspace subscribe / serve status beyond the commands.

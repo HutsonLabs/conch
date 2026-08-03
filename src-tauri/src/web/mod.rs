@@ -10,6 +10,7 @@
 // checked on every request and on the WS upgrade. --no-token disables it.
 
 mod dispatch;
+pub mod replay;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -59,11 +60,12 @@ fn with_clients<R>(f: impl FnOnce(&mut Clients) -> R) -> R {
     f(g.get_or_insert_with(Clients::default))
 }
 
-/// Record that `client` spawned terminal `term_id` (dispatch calls this).
-pub fn claim_term(client: &str, term_id: &str) {
-    with_clients(|c| {
-        c.owned.entry(client.to_string()).or_default().insert(term_id.to_string());
-    });
+/// Record that `client` owns terminal `term_id` (dispatch calls this before
+/// spawning, so the shell's very first output is already stamped/buffered).
+/// Returns whether the claim is new — a failed *fresh* spawn unwinds it, but
+/// a failed respawn must not release the id a live shell still uses.
+pub fn claim_term(client: &str, term_id: &str) -> bool {
+    with_clients(|c| c.owned.entry(client.to_string()).or_default().insert(term_id.to_string()))
 }
 
 pub fn release_term(term_id: &str) {
@@ -72,6 +74,8 @@ pub fn release_term(term_id: &str) {
             set.remove(term_id);
         }
     });
+    // The terminal is gone for good; free its replay ring with it.
+    replay::drop_ring(term_id);
 }
 
 /// True if a live (or grace-period) web client owns this terminal — the GUI's
@@ -123,10 +127,43 @@ fn events() -> &'static broadcast::Sender<Arc<(String, Value)>> {
 pub fn emit_all<S: serde::Serialize + Clone>(app: &AppHandle, event: &str, payload: S) {
     let _ = app.emit(event, payload.clone());
     let tx = events();
-    if tx.receiver_count() > 0 {
+    // Web-owned pty output must be serialized even with zero WS receivers:
+    // that is exactly the disconnected-client case the replay ring exists for.
+    let buffered_output = event
+        .strip_prefix("pty://output/")
+        .is_some_and(is_web_owned);
+    if tx.receiver_count() > 0 || buffered_output {
         if let Ok(v) = serde_json::to_value(payload) {
-            let _ = tx.send(Arc::new((event.to_string(), v)));
+            fanout_ws(event, v);
         }
+    }
+}
+
+/// WS-side fanout seam: record web-owned pty output into the replay ring
+/// (stamping the frame with its byte-offset `seq`), then broadcast to every
+/// connected client. The GUI webview path never comes through here.
+fn fanout_ws(event: &str, mut payload: Value) {
+    if let Some(term) = event.strip_prefix("pty://output/") {
+        if is_web_owned(term) {
+            let gen = payload.get("gen").and_then(|g| g.as_u64());
+            let bytes: Option<Vec<u8>> = payload.get("bytes").and_then(|b| {
+                b.as_array().map(|a| {
+                    a.iter().filter_map(|n| n.as_u64().map(|n| n as u8)).collect()
+                })
+            });
+            if let (Some(gen), Some(bytes)) = (gen, bytes) {
+                // A stale-generation chunk (replaced shell still draining) is
+                // refused by the ring and rides unstamped; the client's gen
+                // filter drops it without consuming sequence space.
+                if let Some(seq) = replay::record(term, gen, &bytes) {
+                    payload["seq"] = json!(seq);
+                }
+            }
+        }
+    }
+    let tx = events();
+    if tx.receiver_count() > 0 {
+        let _ = tx.send(Arc::new((event.to_string(), payload)));
     }
 }
 
@@ -484,23 +521,11 @@ async fn client_loop(ctx: Ctx, socket: WebSocket) {
     // Event pump: every backend event goes to every client (same broadcast
     // semantics the webview gets). A saturated client drops frames rather than
     // stalling the source.
-    let mut events_rx = events().subscribe();
-    let tx_events = tx.clone();
-    let pump = tokio::spawn(async move {
-        loop {
-            match events_rx.recv().await {
-                Ok(ev) => {
-                    let frame =
-                        json!({ "type": "event", "event": ev.0, "payload": ev.1 }).to_string();
-                    if tx_events.send(frame).is_err() {
-                        break;
-                    }
-                }
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(broadcast::error::RecvError::Closed) => break,
-            }
-        }
-    });
+    let events_rx = events().subscribe();
+    let pump = tokio::spawn(pump_events(events_rx, tx.clone()));
+
+    // (pump body lives in pump_events, below, so it can be tested without a
+    // live socket.)
 
     // The first frame is a hello carrying the page's clientId (stable across
     // WS reconnects, fresh on reload); until it arrives, a random id stands in.
@@ -550,5 +575,103 @@ async fn client_loop(ctx: Ctx, socket: WebSocket) {
     bump_clients(&app, -1);
     if greeted {
         client_disconnected(&app, client_id);
+    }
+}
+
+/// Forward broadcast events to one client's writer queue.
+async fn pump_events(
+    mut events_rx: broadcast::Receiver<Arc<(String, Value)>>,
+    tx: tokio::sync::mpsc::UnboundedSender<String>,
+) {
+    loop {
+        match events_rx.recv().await {
+            Ok(ev) => {
+                let frame = json!({ "type": "event", "event": ev.0, "payload": ev.1 }).to_string();
+                if tx.send(frame).is_err() {
+                    break;
+                }
+            }
+            // Fell behind the broadcast ring: frames were skipped, so don't
+            // pretend nothing happened — tell the client to resync (it replays
+            // each terminal from its last-seen seq via pty_replay).
+            Err(broadcast::error::RecvError::Lagged(_)) => {
+                if tx.send(json!({ "type": "resync" }).to_string()).is_err() {
+                    break;
+                }
+            }
+            Err(broadcast::error::RecvError::Closed) => break,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The sev-4 repro at the seam below the socket: a client is connected
+    /// (subscribed), its WS drops (receiver gone), output keeps flowing, and
+    /// on reconnect the bytes emitted during the gap must be recoverable from
+    /// the client's last-seen sequence.
+    #[test]
+    fn output_during_ws_disconnect_is_recoverable_by_replay() {
+        let term = "tint-disconnect-gap";
+        claim_term("test-client-gap", term);
+        let ev = format!("pty://output/{term}");
+
+        // Connected: the live frame carries a byte-offset seq.
+        let mut rx = events().subscribe();
+        fanout_ws(&ev, json!({ "gen": 1, "bytes": b"before".to_vec() }));
+        let got = loop {
+            match rx.try_recv() {
+                Ok(v) if v.0 == ev => break v,
+                Ok(_) => continue, // another test's frame on the shared bus
+                Err(e) => panic!("connected client never saw its output frame: {e}"),
+            }
+        };
+        assert_eq!(got.1["seq"], json!(0), "live output frames carry a sequence number");
+
+        // WS gone; the shell keeps talking.
+        drop(rx);
+        fanout_ws(&ev, json!({ "gen": 1, "bytes": b"MARKER".to_vec() }));
+
+        // Reconnect: the client had 6 bytes ("before") and asks for the rest.
+        let _rx2 = events().subscribe();
+        let r = replay::replay(term, 6).expect("web-owned terminal output is buffered");
+        assert!(!r.truncated, "a short gap is fully recoverable");
+        assert_eq!(r.bytes, b"MARKER", "bytes emitted during the disconnect are replayed");
+        assert_eq!(r.next_seq, 12);
+
+        release_term(term);
+    }
+
+    /// A failed *fresh* spawn unwinds its claim; a failed respawn must not
+    /// release an id a live shell still uses (dispatch gates on this bool).
+    #[test]
+    fn claim_term_reports_whether_the_claim_is_new() {
+        assert!(claim_term("c-claim", "t-claim-x"), "first claim is new");
+        assert!(!claim_term("c-claim", "t-claim-x"), "re-claim of the same id is not");
+        release_term("t-claim-x");
+    }
+
+    /// A lagged in-process receiver must tell its client to resync instead of
+    /// silently skipping an arbitrary number of frames.
+    #[test]
+    fn lagged_event_pump_requests_client_resync() {
+        let (btx, brx) = broadcast::channel::<Arc<(String, Value)>>(2);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        // Overflow the 2-slot channel before the pump ever polls it.
+        for i in 0..5 {
+            btx.send(Arc::new((format!("e{i}"), Value::Null))).unwrap();
+        }
+        drop(btx); // pump drains what's left, then sees Closed and exits
+        tauri::async_runtime::block_on(pump_events(brx, tx));
+        let mut frames = vec![];
+        while let Ok(f) = rx.try_recv() {
+            frames.push(f);
+        }
+        assert!(
+            frames.iter().any(|f| f.contains("\"resync\"")),
+            "a lagged pump must send a resync frame, got only: {frames:?}"
+        );
     }
 }

@@ -10,6 +10,13 @@
 //     → { id, type:"invoke", cmd, args }       replies { id, ok } | { id, err }
 //     ← { type:"event", event, payload }       fan-out of every backend emit
 //     → { type:"ping" } / ← { type:"pong" }    keepalive
+//     ← { type:"resync" }                      server lagged; replay terminals
+//
+// Reconnect catch-up: pty output frames carry a byte-offset `seq`, and after
+// any gap (socket reopen, or a server-side "resync" frame) the local event
+// "ws://resync" fires so terminals.js can pull the missed bytes via the
+// `pty_replay` command. Purely browser-side; the webview transport never
+// drops events and never sees any of this.
 const T = window.__TAURI__;
 
 // One id per page load, reused verbatim on every reconnect: the server keys
@@ -43,6 +50,21 @@ function wsUrl() {
   return u;
 }
 
+// Fire a purely local event at this page's listeners (no server round trip).
+function emitLocal(event) {
+  const set = listeners.get(event);
+  if (!set) return;
+  for (const cb of [...set]) {
+    try {
+      cb({ payload: null });
+    } catch (err) {
+      console.error(`listener for ${event} failed`, err);
+    }
+  }
+}
+
+let everOpened = false;
+
 function connect() {
   ws = new WebSocket(wsUrl());
 
@@ -50,6 +72,11 @@ function connect() {
     backoff = 500;
     ws.send(JSON.stringify({ type: "hello", client: clientId }));
     for (const p of pending.splice(0)) ws.send(p.frame);
+    // A reopen means a gap: everything broadcast while the socket was down is
+    // gone from the wire. Terminals replay what they missed from the server's
+    // ring buffer.
+    if (everOpened) emitLocal("ws://resync");
+    everOpened = true;
   };
 
   ws.onmessage = (e) => {
@@ -57,6 +84,11 @@ function connect() {
     try {
       m = JSON.parse(e.data);
     } catch {
+      return;
+    }
+    if (m.type === "resync") {
+      // The server's broadcast ring lapped our pump: frames were skipped.
+      emitLocal("ws://resync");
       return;
     }
     if (m.type === "event") {

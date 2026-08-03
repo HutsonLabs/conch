@@ -20,6 +20,7 @@ const { WebglAddon } = window.WebglAddon;
 const { WebLinksAddon } = window.WebLinksAddon;
 const { SearchAddon } = window.SearchAddon;
 import { invoke, listen, bootId } from "./tauri.js";
+import { createOutputCursor } from "./replayCursor.js";
 import { openExternal } from "./links.js";
 import { el } from "./dom.js";
 import { TabStrip } from "./tabstrip.js";
@@ -144,6 +145,13 @@ function makeTab() {
   term.open(host);
 
   const tab = { id, n, term, fit, search, webgl: null, host, gen: 0, title: `Shell ${n}` };
+  // Serve-web output sequencing (dedup / gap replay / respawn epochs). The
+  // webview transport sends unsequenced frames that pass straight through.
+  tab.cursor = createOutputCursor({
+    write: (b) => tab.term.write(b),
+    reset: () => tab.term.reset(),
+    fetchReplay: (fromSeq) => fetchReplay(tab, fromSeq),
+  });
 
   // The shell's own OSC 0/2 title (zsh and friends set it per command) beats a
   // numbered placeholder.
@@ -233,6 +241,9 @@ async function spawn(tab) {
   } catch {
     // A renderer throw must not keep the tab wired to the old shell.
   }
+  // Browser transport: a fresh shell is a fresh byte stream, and any replay
+  // still in flight is now painting a dead shell — invalidate it.
+  tab.cursor.respawn();
   try {
     const gen = await invoke("pty_spawn", {
       termId: tab.id,
@@ -247,24 +258,46 @@ async function spawn(tab) {
   }
 }
 
+/// IO half of the replay pull: ask the server ring for everything from
+/// `fromSeq`, decode the base64 payload, and drop stale-generation replies (a
+/// reply built before a respawn must not paint a dead shell). Null ends the
+/// cursor's resync loop.
+async function fetchReplay(tab, fromSeq) {
+  const r = await invoke("pty_replay", { termId: tab.id, fromSeq });
+  if (!r) return null; // no ring: never web-owned, or already reaped
+  if (r.gen != null && r.gen < tab.gen) return null; // pre-respawn reply
+  const raw = atob(r.b64);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  return { seq: r.seq, nextSeq: r.nextSeq, truncated: r.truncated, bytes };
+}
+
 /// Wire a tab's output/exit listeners. Separate from makeTab because listen()
 /// is async and the caller wants the tab object synchronously.
 async function wire(tab) {
-  const [offOut, offExit] = await Promise.all([
+  const [offOut, offExit, offResync] = await Promise.all([
     listen(`pty://output/${tab.id}`, (e) => {
       // A replaced shell's reader may still be draining; its bytes carry the
       // old generation and must not paint into the new shell's screen.
       if (e.payload.gen < tab.gen) return;
-      tab.term.write(new Uint8Array(e.payload.bytes));
+      // The cursor dedups, trims overlaps, and pulls gaps from the server
+      // ring (see replayCursor.js); webview frames (no seq) pass through.
+      tab.cursor.onFrame(e.payload.seq ?? null, new Uint8Array(e.payload.bytes));
     }),
     listen(`pty://exit/${tab.id}`, (e) => {
       // Ignore the exit from a shell we deliberately replaced.
       if (e.payload?.gen === tab.gen) tab.term.write("\r\n[process exited]\r\n");
     }),
+    // Browser transport only: fired locally after a WS reopen, and when the
+    // server says its broadcast ring lapped us. Never fires in the webview.
+    listen("ws://resync", () => {
+      if (bootId) tab.cursor.resync();
+    }),
   ]);
   tab.unlisten = () => {
     offOut();
     offExit();
+    offResync();
   };
 }
 

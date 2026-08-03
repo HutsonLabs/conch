@@ -312,6 +312,14 @@ fn reap_orphans(state: State<'_, AppState>, agents: State<'_, agents::AgentState
     agents::detach_all(&agents);
 }
 
+/// True if any session — live, or a spawn still in flight (Pending) —
+/// occupies this tab slot. The web bridge's failed-spawn unwind checks this:
+/// a lost race leaves the winner's session here, and the winner's ownership
+/// claim and replay ring must survive the loser's error path.
+pub(crate) fn session_occupied(state: &AppState, term_id: &str) -> bool {
+    state.sessions.lock().unwrap().contains_key(term_id)
+}
+
 /// Hang up and drop one session by id — the web bridge's grace-reap for a
 /// departed browser client.
 pub(crate) fn hangup_session(app: &tauri::AppHandle, term_id: &str) {
