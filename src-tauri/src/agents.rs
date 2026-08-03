@@ -140,6 +140,9 @@ struct Attached {
     // Which agent this attachment is streaming, so a bulk stop/clear can let go
     // of exactly the agents it kills and leave the others streaming.
     agent: String,
+    // How to reach the agent's host again (None = local), kept so the send
+    // path can probe liveness over the same transport the attachment uses.
+    conn: Option<SshConn>,
     // Behind its own lock, and handed out as a clone, so a write never holds
     // the map. A FIFO write blocks once the pipe fills and the agent has
     // stopped draining it (we hold the read end open ourselves, so it can
@@ -167,6 +170,62 @@ pub struct AgentState {
 fn q(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
+
+// Process identity, not just pid: pids get recycled (reboot, wraparound), so
+// a bare `kill -0 <recorded pid>` can resurrect a dead agent as "live" when an
+// unrelated process now owns the number. The spawn script therefore records
+// the process *start time* next to the pid (`fp`, one `ps -o lstart=` line —
+// second-resolution and stable for the life of the process, identical output
+// on macOS and Linux, so the same snippet runs locally and over ssh), and
+// every liveness probe re-derives it and compares: pid gone OR fingerprint
+// mismatch OR fingerprint never recorded ⇒ dead. A reboot changes every start
+// time, so pid reuse across reboots is covered without a separate boot-time
+// check. These two lines are prepended to every script that probes liveness.
+//
+// hut_fp <pid>   → that pid's current start-time fingerprint (empty if gone).
+//                  TZ is pinned to UTC because `ps` renders lstart in the
+//                  invoking environment's local time: without the pin, a host
+//                  timezone change (or a probe running under a different TZ
+//                  than the spawn shell) would re-render the same instant as a
+//                  different string and spuriously declare a live agent dead.
+//                  LC_ALL is pinned to C for the same reason — lstart's day
+//                  and month names localize via LC_TIME ("Mon Aug" vs
+//                  "lun. août"), so a LANG change between spawn and probe
+//                  would false-dead every live agent.
+//                  Where `ps -o lstart=` is unsupported (busybox/alpine), fall
+//                  back to /proc/<pid>/stat field 22 — starttime in jiffies
+//                  since boot: stable for the life of the process, reset by a
+//                  reboot, and read with one file access. The `sed` past the
+//                  last ')' guards against spaces in the comm field. Whichever
+//                  branch works on a host works consistently on that host, so
+//                  recorded and probed fingerprints always come from the same
+//                  source. (HUT_PROC is a test hook; unset in production.)
+// hut_alive <dir>→ exit 0 iff <dir>'s recorded pid is alive AND matches fp
+//                  (a non-numeric/missing/0 pid is dead — `kill -0 0` would
+//                  signal our own process group and always "succeed"). A
+//                  missing fp on a live pid is *backfilled* from the current
+//                  process: agents spawned before fingerprints existed must
+//                  not be orphaned mid-run, so their first post-upgrade probe
+//                  is a one-time kill -0-equivalent adoption (same trust the
+//                  old code extended on every probe) and every probe after
+//                  that enforces the recorded fingerprint.
+const LIVENESS_FNS: &str = r#"hut_fp() {
+  hut_r=$(LC_ALL=C TZ=UTC0 ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//;s/ *$//')
+  if [ -z "$hut_r" ] && [ -r "${HUT_PROC:-/proc}/$1/stat" ]; then
+    hut_r="j$(sed 's/^.*) //' "${HUT_PROC:-/proc}/$1/stat" 2>/dev/null | awk '{print $20}')"
+    if [ "$hut_r" = j ]; then hut_r=''; fi
+  fi
+  printf '%s' "$hut_r"
+}
+hut_alive() {
+  hut_p=$(cat "$1/pid" 2>/dev/null | tr -d ' \n')
+  case "$hut_p" in ''|0|*[!0-9]*) return 1;; esac
+  kill -0 "$hut_p" 2>/dev/null || return 1
+  hut_f=$(cat "$1/fp" 2>/dev/null)
+  if [ -z "$hut_f" ]; then hut_fp "$hut_p" > "$1/fp"; hut_f=$(cat "$1/fp" 2>/dev/null); fi
+  [ -n "$hut_f" ] && [ "$(hut_fp "$hut_p")" = "$hut_f" ]
+}
+"#;
 
 // Agent ids reach a shell in a path; keep them to a shape that cannot mean
 // anything but a directory name.
@@ -207,7 +266,7 @@ fn spawn_script(
         .collect::<String>();
     format!(
         r#"set -e
-AGDIR={dir}
+{fns}AGDIR={dir}
 HUT_CWD={cwd}
 HUT_CLAUDE={bin}
 mkdir -p "$AGDIR"
@@ -225,8 +284,18 @@ HUT_RUN_EOF
 export AGDIR HUT_CWD HUT_CLAUDE
 {exports}nohup sh "$AGDIR/run.sh" {argv} >/dev/null 2>&1 &
 printf '%s\n' "$!" > "$AGDIR/pid"
+hut_fp "$!" > "$AGDIR/fp"
+if kill -0 "$!" 2>/dev/null && [ ! -s "$AGDIR/fp" ]; then
+  kill "$!" 2>/dev/null || true
+  case "$AGDIR" in
+    */.term-hut/agents/*) rm -rf "$AGDIR" ;;
+  esac
+  echo "cannot fingerprint agent process on this host (no 'ps -o lstart=' and no /proc) — refusing to start an untrackable agent" >&2
+  exit 1
+fi
 printf 'HUT_PID %s\n' "$!"
 "#,
+        fns = LIVENESS_FNS,
         dir = dir_expr(id),
         cwd = q(cwd),
         bin = q(claude_bin),
@@ -239,7 +308,7 @@ printf 'HUT_PID %s\n' "$!"
 // into claude://exit.
 fn attach_script(id: &str) -> String {
     format!(
-        r#"AGDIR={dir}
+        r#"{fns}AGDIR={dir}
 [ -d "$AGDIR" ] || {{ echo "term.hut: agent not found" >&2; exit 1; }}
 sz=$(wc -c < "$AGDIR/out.ndjson" 2>/dev/null | tr -d ' ')
 [ -n "$sz" ] || sz=0
@@ -254,12 +323,11 @@ tail -c +$((sz + 1)) -f "$AGDIR/out.ndjson" 2>/dev/null &
 T1=$!
 tail -n 20 -f "$AGDIR/err.log" >&2 &
 T2=$!
-PID=$(cat "$AGDIR/pid" 2>/dev/null | tr -d ' \n')
-[ -n "$PID" ] || PID=0
-while kill -0 "$PID" 2>/dev/null; do sleep 2; done
+while hut_alive "$AGDIR"; do sleep 2; done
 sleep 1
 kill "$T1" "$T2" 2>/dev/null || true
 "#,
+        fns = LIVENESS_FNS,
         dir = dir_expr(id),
         cap = REPLAY_CAP,
     )
@@ -274,15 +342,16 @@ fn writer_script(id: &str) -> String {
 // agent dirs — the rm only ever sees a path the glob produced.
 fn list_script() -> String {
     format!(
-        r#"root="$HOME/.term-hut/agents"
+        r#"{fns}root="$HOME/.term-hut/agents"
 [ -d "$root" ] || exit 0
 now=$(date +%s)
 for d in "$root"/*/; do
   [ -f "$d/meta.jsonl" ] || continue
   id=$(basename "$d")
   pid=$(cat "$d/pid" 2>/dev/null | tr -d ' \n'); [ -n "$pid" ] || pid=0
+  case "$pid" in *[!0-9]*) pid=0;; esac
   live=false
-  kill -0 "$pid" 2>/dev/null && live=true
+  hut_alive "$d" && live=true
   sz=$(wc -c < "$d/out.ndjson" 2>/dev/null | tr -d ' '); [ -n "$sz" ] || sz=0
   mt=$(stat -f %m "$d/out.ndjson" 2>/dev/null || stat -c %Y "$d/out.ndjson" 2>/dev/null || echo 0)
   [ -n "$mt" ] || mt=0
@@ -292,6 +361,7 @@ for d in "$root"/*/; do
   printf ']}}\n'
 done
 "#,
+        fns = LIVENESS_FNS,
         prune = PRUNE_AFTER_SECS,
     )
 }
@@ -339,6 +409,54 @@ fn patch_script(id: &str, json: &str) -> String {
         json = q(json),
         meta = path_expr(id, "meta.jsonl")
     )
+}
+
+// Probe one agent's liveness; prints "HUT_ALIVE true" or "HUT_ALIVE false".
+// The send path runs this before writing: the FIFO is held open read-write by
+// the app itself, so a raw write to a dead agent's pipe *succeeds* (no EPIPE)
+// and the bytes silently vanish — the only way to fail such a send is to ask
+// the agent's host whether the process is actually there (same identity check
+// as list_script, so a recycled pid can't fake a live agent either).
+fn alive_script(id: &str) -> String {
+    format!(
+        r#"{fns}alive=false
+hut_alive {dir} && alive=true
+printf 'HUT_ALIVE %s\n' "$alive"
+"#,
+        fns = LIVENESS_FNS,
+        dir = dir_expr(id),
+    )
+}
+
+// Parse alive_script output.
+pub(crate) fn parse_alive(out: &str) -> bool {
+    out.lines().any(|l| l.trim() == "HUT_ALIVE true")
+}
+
+// Turn a probe outcome into the send verdict. `Ok(None)` means the probe hit
+// its deadline: fail closed, but with honest text — we don't know the agent is
+// dead, we know we couldn't confirm it's alive. Transport errors pass through
+// as themselves (an unreachable host is its own story).
+pub(crate) fn probe_verdict(probed: Result<Option<String>, String>) -> Result<(), String> {
+    match probed {
+        Ok(Some(out)) if parse_alive(&out) => Ok(()),
+        Ok(Some(_)) => Err("agent is not running — message not sent".into()),
+        Ok(None) => Err("could not verify agent is alive — message not sent".into()),
+        Err(e) => Err(e),
+    }
+}
+
+// Which control messages must be liveness-gated before the FIFO write.
+// Permission responses (`control_response`) are one-shot answers the agent
+// consumes exactly once — swallowed by a dead agent's pipe they leave the tool
+// call permanently unanswered, the same silent-loss class as a user turn, so
+// they pay the probe. Everything under `control_request` (interrupt,
+// initialize, set_permission_mode) stays ungated: interrupt is the panic
+// button and must not wait on a probe round trip (the UI already surfaces a
+// wedged interrupt on its own timeout), initialize races the spawn it follows,
+// and all of them are harmless no-ops against a dead agent.
+pub(crate) fn control_needs_liveness(msg: &serde_json::Value) -> bool {
+    msg.get("type").and_then(|t| t.as_str()) == Some("control_response")
 }
 
 // --- Running a snippet on either host --------------------------------------
@@ -591,7 +709,10 @@ pub fn agent_attach(
         .attached
         .lock()
         .unwrap()
-        .insert(anchor_id, Attached { agent: agent_id, writer, reader, quiet });
+        .insert(
+            anchor_id,
+            Attached { agent: agent_id, conn: conn.clone(), writer, reader, quiet },
+        );
     if let Some(mut prev) = displaced {
         prev.quiet.store(true, Ordering::SeqCst);
         prev.reader.close();
@@ -665,6 +786,7 @@ pub(crate) mod testing {
             anchor.to_string(),
             Attached {
                 agent: format!("ag_test_{}", anchor.replace('-', "_")),
+                conn: None,
                 writer: Arc::new(Mutex::new(WriterSlot {
                     writer: Writer::Local(f),
                     wedged: false,
@@ -680,6 +802,491 @@ pub(crate) mod testing {
         let mut v: Vec<String> = state.attached.lock().unwrap().keys().cloned().collect();
         v.sort();
         v
+    }
+}
+
+#[cfg(test)]
+mod liveness_tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+
+    // A scratch $HOME with one populated agent dir, unique per test.
+    fn temp_home(test: &str) -> PathBuf {
+        let h = std::env::temp_dir().join(format!(
+            "hut_agents_{}_{}_{}",
+            test,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&h).unwrap();
+        h
+    }
+
+    fn mk_agent_dir(home: &Path, id: &str) -> PathBuf {
+        let d = home.join(".term-hut/agents").join(id);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("meta.jsonl"), format!("{{\"agent_id\":\"{id}\"}}\n")).unwrap();
+        std::fs::write(d.join("out.ndjson"), "").unwrap();
+        std::fs::write(d.join("err.log"), "").unwrap();
+        d
+    }
+
+    // Run a snippet exactly the way run_script's local arm does, but under a
+    // scratch $HOME so the tests never touch the real ~/.term-hut.
+    fn sh_home(home: &Path, script: &str) -> (String, String) {
+        let out = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(script)
+            .env("HOME", home)
+            .output()
+            .expect("run /bin/sh");
+        (
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+
+    // The start-time fingerprint of a live pid, as the spawn script records it
+    // (TZ and LC_ALL pinned exactly like hut_fp, so the strings compare equal).
+    fn lstart_of(pid: u32) -> String {
+        let out = Command::new("ps")
+            .args(["-o", "lstart=", "-p", &pid.to_string()])
+            .env("TZ", "UTC0")
+            .env("LC_ALL", "C")
+            .output()
+            .expect("run ps");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    // Like sh_home, with extra env (PATH stubs, HUT_PROC test hook).
+    fn sh_home_env(home: &Path, script: &str, env: &[(&str, String)]) -> (String, String) {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg("-c").arg(script).env("HOME", home);
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        let out = cmd.output().expect("run /bin/sh");
+        (
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+
+    // A PATH prefix dir whose `ps` always fails, simulating a busybox ps with
+    // no `-o lstart=` support.
+    fn stub_ps_dir(home: &Path) -> String {
+        let bin = home.join("stubbin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("ps"), "#!/bin/sh\nexit 1\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(bin.join("ps"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default())
+    }
+
+    // A fake /proc/<pid>/stat whose starttime (field 22) is 424242 jiffies.
+    // The comm field contains a space on purpose — parsers must strip past ')'.
+    fn fake_proc(home: &Path, pid: u32) -> String {
+        let proc_root = home.join("fakeproc");
+        let d = proc_root.join(pid.to_string());
+        std::fs::create_dir_all(&d).unwrap();
+        let rest = ["0"; 18].join(" ");
+        std::fs::write(
+            d.join("stat"),
+            format!("{pid} (sleep 30) S {rest} 424242 0 0\n"),
+        )
+        .unwrap();
+        proc_root.to_string_lossy().into_owned()
+    }
+
+    // A live process that is *not* an agent we launched (stands in for a
+    // recycled pid after reboot / wraparound).
+    fn unrelated_live_child() -> Child {
+        Command::new("/bin/sh")
+            .arg("-c")
+            .arg("sleep 30")
+            .spawn()
+            .expect("spawn sleep")
+    }
+
+    // A pid that is certainly dead (spawned, exited, reaped).
+    fn dead_pid() -> u32 {
+        let mut c = Command::new("/bin/sh")
+            .arg("-c")
+            .arg("exit 0")
+            .spawn()
+            .expect("spawn");
+        let pid = c.id();
+        c.wait().expect("wait");
+        pid
+    }
+
+    fn list_line_for(home: &Path, id: &str) -> String {
+        let (out, err) = sh_home(home, &list_script());
+        out.lines()
+            .find(|l| l.contains(&format!("\"id\":\"{id}\"")))
+            .unwrap_or_else(|| panic!("no list line for {id}; stdout={out:?} stderr={err:?}"))
+            .to_string()
+    }
+
+    fn wait_exit(child: &mut Child, secs: u64) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(secs);
+        while Instant::now() < deadline {
+            if child.try_wait().unwrap().is_some() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        false
+    }
+
+    // Best-effort cleanup of a wedged attach script and its background tails.
+    fn kill_attach(child: &mut Child, home: &Path) {
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = Command::new("pkill")
+            .args(["-f", &home.to_string_lossy()])
+            .status();
+    }
+
+    // --- pid-reuse liveness --------------------------------------------------
+
+    #[test]
+    fn missing_fingerprint_is_backfilled_then_enforced() {
+        // A pre-upgrade agent has a pid but no fp file. Declaring it dead
+        // would orphan a running (token-burning) agent, so the probe adopts
+        // it: one kill -0-equivalent check, then a recorded fingerprint that
+        // every later probe enforces.
+        let home = temp_home("fp_backfill");
+        let d = mk_agent_dir(&home, "ag_legacy1");
+        let mut imp = unrelated_live_child();
+        std::fs::write(d.join("pid"), format!("{}\n", imp.id())).unwrap();
+        let line = list_line_for(&home, "ag_legacy1");
+        assert!(
+            line.contains("\"live\":true"),
+            "a live pre-upgrade agent (no fp yet) must stay reachable: {line}"
+        );
+        let fp = std::fs::read_to_string(d.join("fp")).unwrap_or_default();
+        assert_eq!(
+            fp.trim(),
+            lstart_of(imp.id()),
+            "the probe must backfill fp from the live process"
+        );
+        // Second check must *use* the fingerprint, not re-backfill: a stale fp
+        // on the same live pid now reads dead.
+        std::fs::write(d.join("fp"), "Thu Jan  1 00:00:00 1970\n").unwrap();
+        let line = list_line_for(&home, "ag_legacy1");
+        let _ = imp.kill();
+        let _ = imp.wait();
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(
+            line.contains("\"live\":false"),
+            "once fp exists it must be enforced, not overwritten: {line}"
+        );
+    }
+
+    #[test]
+    fn fingerprint_falls_back_to_proc_when_ps_lacks_lstart() {
+        // busybox/alpine: `ps -o lstart=` fails. hut_fp must fall back to
+        // /proc/<pid>/stat starttime (jiffies, field 22) so remote Linux
+        // agents aren't bricked with an empty fingerprint.
+        let home = temp_home("fp_fallback");
+        let d = mk_agent_dir(&home, "ag_bb1");
+        let mut imp = unrelated_live_child();
+        std::fs::write(d.join("pid"), format!("{}\n", imp.id())).unwrap();
+        let env = [
+            ("PATH", stub_ps_dir(&home)),
+            ("HUT_PROC", fake_proc(&home, imp.id())),
+        ];
+        let (out, err) = sh_home_env(&home, &alive_script("ag_bb1"), &env);
+        let fp = std::fs::read_to_string(d.join("fp")).unwrap_or_default();
+        // Stable across probes: a second run against the same fake proc must
+        // still agree with the backfilled fp.
+        let (out2, _) = sh_home_env(&home, &alive_script("ag_bb1"), &env);
+        let _ = imp.kill();
+        let _ = imp.wait();
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(
+            parse_alive(&out),
+            "fallback fingerprint must keep a live agent live; out={out:?} err={err:?}"
+        );
+        assert!(
+            fp.trim() == "j424242",
+            "fp must be the /proc starttime fingerprint, got {fp:?}"
+        );
+        assert!(parse_alive(&out2), "fallback must be stable across probes; out={out2:?}");
+    }
+
+    #[test]
+    fn fingerprint_survives_locale_change() {
+        // lstart's day/month names localize via LC_TIME ("Mon Aug" vs
+        // "lun. août"): a LANG change between spawn and probe must not
+        // false-dead a live agent. (Trivially green on hosts without the
+        // fr_FR locale, where both renderings collapse to C.)
+        let home = temp_home("fp_locale");
+        let d = mk_agent_dir(&home, "ag_loc1");
+        let mut imp = unrelated_live_child();
+        std::fs::write(d.join("pid"), format!("{}\n", imp.id())).unwrap();
+        // Record (via backfill) under the C locale…
+        let (out, _) = sh_home_env(&home, &alive_script("ag_loc1"), &[("LC_ALL", "C".into())]);
+        assert!(parse_alive(&out), "precondition: live under the recording locale");
+        // …then probe under a different one.
+        let (out, _) =
+            sh_home_env(&home, &alive_script("ag_loc1"), &[("LC_ALL", "fr_FR.UTF-8".into())]);
+        let _ = imp.kill();
+        let _ = imp.wait();
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(
+            parse_alive(&out),
+            "a locale change must not change a live agent's fingerprint"
+        );
+    }
+
+    #[test]
+    fn spawn_fails_loudly_when_fingerprint_unavailable() {
+        // No lstart, no /proc: an unfingerprintable agent would be silently
+        // bricked (every probe says dead while it burns tokens). Spawn must
+        // refuse instead: kill the child, no HUT_PID, a clear stderr.
+        let home = temp_home("spawn_nofp");
+        let script = spawn_script("ag_pfail1", "/", "/bin/cat", &[], "{\"agent_id\":\"ag_pfail1\"}", &[]);
+        let env = [
+            ("PATH", stub_ps_dir(&home)),
+            ("HUT_PROC", format!("{}/nonexistent", home.display())),
+        ];
+        let (out, err) = sh_home_env(&home, &script, &env);
+        let pid: Option<u32> = std::fs::read_to_string(home.join(".term-hut/agents/ag_pfail1/pid"))
+            .ok()
+            .and_then(|s| s.trim().parse().ok());
+        std::thread::sleep(Duration::from_millis(300));
+        let leaked = pid.is_some_and(|p| unsafe { libc::kill(p as i32, 0) } == 0);
+        if let Some(p) = pid {
+            unsafe { libc::kill(p as i32, libc::SIGKILL) };
+        }
+        // The failed attempt must not leave a dead-agent row behind: without
+        // cleanup every retry adds a corpse dir that agents_list shows (and
+        // only prunes after 14 days).
+        let debris = home.join(".term-hut/agents/ag_pfail1").exists();
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(
+            !out.contains("HUT_PID"),
+            "spawn must not report success without a fingerprint: {out:?}"
+        );
+        assert!(
+            err.contains("fingerprint"),
+            "spawn must explain the fingerprint failure on stderr: {err:?}"
+        );
+        assert!(!leaked, "the unfingerprintable child must be killed, not leaked");
+        assert!(!debris, "the failed spawn's agent dir must be removed, not left as a corpse");
+    }
+
+    // --- probe verdict / control gating (pure seams) -------------------------
+
+    #[test]
+    fn probe_verdict_maps_timeout_dead_and_transport_errors() {
+        assert!(probe_verdict(Ok(Some("HUT_ALIVE true\n".into()))).is_ok());
+        let dead = probe_verdict(Ok(Some("HUT_ALIVE false\n".into()))).unwrap_err();
+        assert!(dead.contains("not running"), "dead agent text: {dead}");
+        let timeout = probe_verdict(Ok(None)).unwrap_err();
+        assert!(
+            timeout.contains("could not verify"),
+            "a timed-out probe must fail closed with honest text, got: {timeout}"
+        );
+        let transport = probe_verdict(Err("ssh channel closed".into())).unwrap_err();
+        assert!(transport.contains("ssh channel closed"));
+    }
+
+    #[test]
+    fn control_gate_targets_permission_responses_not_interrupts() {
+        // Permission responses (control_response) can be silently swallowed by
+        // a dead agent's FIFO exactly like user turns — gate them. Interrupts
+        // (control_request) stay ungated for latency.
+        let perm = serde_json::json!({
+            "type": "control_response",
+            "response": { "subtype": "success", "request_id": 1, "response": {} }
+        });
+        let intr = serde_json::json!({
+            "type": "control_request", "request_id": 2,
+            "request": { "subtype": "interrupt" }
+        });
+        assert!(control_needs_liveness(&perm), "permission responses must be liveness-gated");
+        assert!(!control_needs_liveness(&intr), "interrupts must stay ungated");
+    }
+
+    #[test]
+    fn list_reports_stale_fingerprint_as_dead() {
+        let home = temp_home("reuse_stalefp");
+        let d = mk_agent_dir(&home, "ag_reuse2");
+        let mut imp = unrelated_live_child();
+        std::fs::write(d.join("pid"), format!("{}\n", imp.id())).unwrap();
+        std::fs::write(d.join("fp"), "Thu Jan  1 00:00:00 1970\n").unwrap();
+        let line = list_line_for(&home, "ag_reuse2");
+        let _ = imp.kill();
+        let _ = imp.wait();
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(
+            line.contains("\"live\":false"),
+            "a fingerprint mismatch must read as dead: {line}"
+        );
+    }
+
+    #[test]
+    fn list_reports_matching_fingerprint_as_live() {
+        let home = temp_home("fp_match");
+        let d = mk_agent_dir(&home, "ag_match1");
+        let mut imp = unrelated_live_child();
+        std::fs::write(d.join("pid"), format!("{}\n", imp.id())).unwrap();
+        std::fs::write(d.join("fp"), format!("{}\n", lstart_of(imp.id()))).unwrap();
+        let line = list_line_for(&home, "ag_match1");
+        let _ = imp.kill();
+        let _ = imp.wait();
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(
+            line.contains("\"live\":true"),
+            "a matching fingerprint on a live pid must read as live: {line}"
+        );
+    }
+
+    #[test]
+    fn list_reports_missing_pid_file_as_dead() {
+        // `kill -0 0` signals the shell's own process group and always
+        // succeeds, so a missing pid file must not fall through to pid=0.
+        let home = temp_home("nopid");
+        mk_agent_dir(&home, "ag_nopid1");
+        let line = list_line_for(&home, "ag_nopid1");
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(
+            line.contains("\"live\":false"),
+            "an agent dir with no pid file must read as dead: {line}"
+        );
+    }
+
+    // --- attach exit loop ----------------------------------------------------
+
+    #[test]
+    fn attach_exits_when_pid_file_missing() {
+        let home = temp_home("attach_nopid");
+        mk_agent_dir(&home, "ag_att1");
+        let mut child = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(attach_script("ag_att1"))
+            .env("HOME", &home)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn attach");
+        let exited = wait_exit(&mut child, 8);
+        if !exited {
+            kill_attach(&mut child, &home);
+        }
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(exited, "attach must terminate when the pid file is missing (kill -0 0 wedge)");
+    }
+
+    #[test]
+    fn attach_exits_on_pid_reuse() {
+        let home = temp_home("attach_reuse");
+        let d = mk_agent_dir(&home, "ag_att2");
+        let mut imp = unrelated_live_child();
+        std::fs::write(d.join("pid"), format!("{}\n", imp.id())).unwrap();
+        std::fs::write(d.join("fp"), "Thu Jan  1 00:00:00 1970\n").unwrap();
+        let mut child = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(attach_script("ag_att2"))
+            .env("HOME", &home)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn attach");
+        let exited = wait_exit(&mut child, 8);
+        if !exited {
+            kill_attach(&mut child, &home);
+        }
+        let _ = imp.kill();
+        let _ = imp.wait();
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(
+            exited,
+            "attach must treat a fingerprint mismatch as the agent being gone and exit"
+        );
+    }
+
+    #[test]
+    fn spawned_agent_records_fingerprint_and_reads_live_until_killed() {
+        // The real spawn_script, with /bin/cat standing in for claude (it
+        // blocks on the FIFO exactly like the CLI does).
+        let home = temp_home("spawn_fp");
+        let script = spawn_script("ag_spawn1", "/", "/bin/cat", &[], "{\"agent_id\":\"ag_spawn1\"}", &[]);
+        let (out, err) = sh_home(&home, &script);
+        let pid: u32 = out
+            .lines()
+            .find_map(|l| l.strip_prefix("HUT_PID "))
+            .and_then(|p| p.trim().parse().ok())
+            .unwrap_or_else(|| panic!("no HUT_PID; out={out:?} err={err:?}"));
+        let fp = std::fs::read_to_string(home.join(".term-hut/agents/ag_spawn1/fp")).unwrap();
+        assert!(!fp.trim().is_empty(), "spawn must record a start-time fingerprint");
+        assert_eq!(fp.trim(), lstart_of(pid), "recorded fingerprint must be the process start time");
+        assert!(
+            list_line_for(&home, "ag_spawn1").contains("\"live\":true"),
+            "a genuinely live agent must still read live"
+        );
+        let (alive_out, _) = sh_home(&home, &alive_script("ag_spawn1"));
+        assert!(parse_alive(&alive_out), "send gate must pass for a live agent");
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        std::thread::sleep(Duration::from_millis(200));
+        let (alive_out, _) = sh_home(&home, &alive_script("ag_spawn1"));
+        assert!(!parse_alive(&alive_out), "send gate must fail once the agent is killed");
+        assert!(list_line_for(&home, "ag_spawn1").contains("\"live\":false"));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    // --- send-to-dead rejection ---------------------------------------------
+
+    #[test]
+    fn send_to_dead_agent_is_rejected_by_liveness_gate() {
+        let home = temp_home("dead_send");
+        let d = mk_agent_dir(&home, "ag_dead1");
+        assert!(Command::new("mkfifo")
+            .arg(d.join("in"))
+            .status()
+            .unwrap()
+            .success());
+        let dead = dead_pid();
+        std::fs::write(d.join("pid"), format!("{dead}\n")).unwrap();
+        std::fs::write(d.join("fp"), "Thu Jan  1 00:00:00 1970\n").unwrap();
+
+        // Open the FIFO exactly as agent_attach does (rw so the write cannot
+        // EPIPE, O_NONBLOCK so a full pipe polls). The write *succeeds* — the
+        // bytes land in a buffer nobody will ever read — which is exactly why
+        // the send path needs an explicit liveness gate.
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(d.join("in"))
+            .unwrap();
+        {
+            use std::os::fd::AsRawFd;
+            let fd = f.as_raw_fd();
+            unsafe {
+                let flags = libc::fcntl(fd, libc::F_GETFL);
+                libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+            }
+        }
+        let mut w = Writer::Local(f);
+        assert!(
+            w.write_line("{\"type\":\"user\"}\n", Duration::from_secs(1)).is_ok(),
+            "precondition: the raw FIFO write cannot detect a dead agent"
+        );
+
+        // The gate must say dead: recorded pid is gone (and the fingerprint
+        // could never match a recycled pid).
+        let (out, _err) = sh_home(&home, &alive_script("ag_dead1"));
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(
+            !parse_alive(&out),
+            "liveness gate must reject a send to a dead agent; probe said: {out:?}"
+        );
     }
 }
 
@@ -827,25 +1434,63 @@ pub fn agents_list(
     Ok(agents)
 }
 
-/// The one attached agent's writer, taken as a clone so the caller writes with
-/// the map unlocked. See the note on `Attached::writer`.
-fn writer_for(state: &AgentState, anchor_id: &str) -> Result<Arc<Mutex<WriterSlot>>, String> {
+/// The attached agent's id, host, and writer, cloned out so the caller works
+/// with the map unlocked. See the note on `Attached::writer`.
+fn send_target(
+    state: &AgentState,
+    anchor_id: &str,
+) -> Result<(String, Option<SshConn>, Arc<Mutex<WriterSlot>>), String> {
     let guard = state.attached.lock().unwrap();
     let a = guard.get(anchor_id).ok_or("no agent attached")?;
-    Ok(a.writer.clone())
+    Ok((a.agent.clone(), a.conn.clone(), a.writer.clone()))
+}
+
+/// How long the pre-send liveness probe may take end to end — a hung remote
+/// login shell (or a cold connect to a slow host) must not park agent_send:
+/// the FIFO write after the probe is already bounded by WRITE_TIMEOUT, and an
+/// unverifiable agent fails closed with honest text rather than hanging.
+const ALIVE_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+
+// Fail a send up front when the agent process is gone. A FIFO write can't do
+// this on its own (see alive_script); the probe costs one short exec on the
+// agent's host — local `sh -c` or the pooled ssh connection, the latter under
+// ALIVE_PROBE_TIMEOUT. Dead-process races are still possible in the
+// probe→write gap, but the window shrinks from the attach loop's 2-3s poll to
+// milliseconds, and the attach loop's own fingerprint check then surfaces
+// claude://exit promptly.
+fn ensure_alive(
+    ssh_mgr: &ssh::SshManager,
+    conn: Option<&SshConn>,
+    agent_id: &str,
+) -> Result<(), String> {
+    let script = alive_script(agent_id);
+    let probed: Result<Option<String>, String> = match conn {
+        Some(c) => ssh_mgr
+            .exec_deadline(c, &format!("\"$SHELL\" -lc {}", q(&script)), ALIVE_PROBE_TIMEOUT)
+            .map(|r| r.map(|(out, _, _)| out)),
+        None => run_script(ssh_mgr, None, &script).map(|(out, _)| Some(out)),
+    };
+    probe_verdict(probed)
 }
 
 /// Send one user turn to an attached agent. `content`, when present, is a
 /// pre-built content-block array (e.g. pasted images + text) and takes
-/// precedence over the plain `text` form.
+/// precedence over the plain `text` form. Verifies the agent process is
+/// actually alive first: a write into the FIFO "succeeds" even when the agent
+/// just died (the app holds the read end open), and a silently swallowed
+/// message is worse than a visible failure — an Err here propagates through
+/// the frontend's deliverTurn, which clears busy, renders the error, and marks
+/// the message "not sent".
 #[tauri::command(async)]
 pub fn agent_send(
     state: State<'_, AgentState>,
+    ssh_mgr: State<'_, ssh::SshManager>,
     anchor_id: String,
     text: String,
     content: Option<serde_json::Value>,
 ) -> Result<(), String> {
-    let writer = writer_for(&state, &anchor_id)?;
+    let (agent_id, conn, writer) = send_target(&state, &anchor_id)?;
+    ensure_alive(&ssh_mgr, conn.as_ref(), &agent_id)?;
     let content = content.unwrap_or(serde_json::Value::String(text));
     let msg = serde_json::json!({
         "type": "user",
@@ -857,13 +1502,20 @@ pub fn agent_send(
 
 /// Write a raw control message (interrupt, permission response,
 /// set_permission_mode, initialize, …) to an attached agent as one NDJSON
-/// line. The frontend owns the wire shape; this just delivers it.
+/// line. The frontend owns the wire shape; this just delivers it — except
+/// that permission responses are liveness-gated like user turns (see
+/// control_needs_liveness for which messages pay the probe and why
+/// interrupts don't).
 #[tauri::command(async)]
 pub fn agent_control(
     state: State<'_, AgentState>,
+    ssh_mgr: State<'_, ssh::SshManager>,
     anchor_id: String,
     msg: serde_json::Value,
 ) -> Result<(), String> {
-    let writer = writer_for(&state, &anchor_id)?;
+    let (agent_id, conn, writer) = send_target(&state, &anchor_id)?;
+    if control_needs_liveness(&msg) {
+        ensure_alive(&ssh_mgr, conn.as_ref(), &agent_id)?;
+    }
     write_slot(&writer, &format!("{msg}\n"))
 }

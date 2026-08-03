@@ -298,6 +298,30 @@ struct Resolved {
     from_config: bool,
 }
 
+// Run a pooled one-shot under a deadline. On expiry the future is dropped,
+// `on_timeout` runs, and the caller gets `Ok(None)`.
+//
+// `on_timeout` exists because dropping the future is not enough: a russh
+// `Channel` has no Drop-side close, so a probe that had already opened a
+// session channel leaves it counted against the server's MaxSessions (~10)
+// until the *connection* goes away — enough stranded probes and every later
+// channel_open_session on that pooled handle fails, with `pooled()` never
+// evicting because `is_closed()` stays false. The hook is where the caller
+// heals that (exec_deadline evicts the pooled connection).
+async fn deadline_or<T>(
+    deadline: std::time::Duration,
+    fut: impl std::future::Future<Output = Result<T, String>>,
+    on_timeout: impl FnOnce(),
+) -> Result<Option<T>, String> {
+    match tokio::time::timeout(deadline, fut).await {
+        Ok(r) => r.map(Some),
+        Err(_) => {
+            on_timeout();
+            Ok(None)
+        }
+    }
+}
+
 impl SshManager {
     // Record the local IDE websocket port so future connections' handlers can
     // bridge reverse-forwarded channels to it (Phase 3 remote claude). Called
@@ -416,29 +440,61 @@ impl SshManager {
     // git phases for their remote equivalents.
     #[allow(dead_code)] // wired in a later phase
     pub fn exec(&self, conn: &SshConn, cmd: &str) -> Result<(String, String, i32), String> {
-        block_on(async {
-            let handle = self.connection(conn).await?;
-            let mut channel = handle
-                .channel_open_session()
-                .await
-                .map_err(|e| e.to_string())?;
-            channel.exec(true, cmd).await.map_err(|e| e.to_string())?;
-            let (mut out, mut err, mut code) = (Vec::new(), Vec::new(), 0i32);
-            while let Some(msg) = channel.wait().await {
-                match msg {
-                    ChannelMsg::Data { data } => out.extend_from_slice(&data),
-                    ChannelMsg::ExtendedData { data, ext: 1 } => err.extend_from_slice(&data),
-                    ChannelMsg::ExitStatus { exit_status } => code = exit_status as i32,
-                    ChannelMsg::Eof | ChannelMsg::Close => break,
-                    _ => {}
-                }
+        block_on(self.exec_inner(conn, cmd))
+    }
+
+    /// `exec` under a hard deadline covering everything — a cold connect, the
+    /// channel open, and the command run. `Ok(None)` means the deadline
+    /// expired. For callers on a latency budget (the pre-send agent liveness
+    /// probe) where a hung remote login shell must not park the caller: plain
+    /// `exec` waits for channel EOF with no bound at all.
+    ///
+    /// A timeout also *evicts the pooled connection* (see deadline_or for why
+    /// the stranded channel would otherwise leak toward MaxSessions). Eviction
+    /// over the surgical alternative — spawning the exec as an abortable task
+    /// that `channel.close()`s on abort — because the close would ride the
+    /// very transport we just watched stall for the full deadline: it needs
+    /// its own timeout, and meanwhile the sick connection stays pooled and
+    /// every later command pays the same stall. Dropping the pool entry closes
+    /// the TCP session (the server frees all its channels), and the next
+    /// command redials cold — the same self-healing the user-facing
+    /// "Reconnect workspace" relies on. The cost when the host was merely
+    /// slow, not sick: channels riding that connection (remote PTYs, agent
+    /// readers) are cut and their exit events fire; the attach machinery
+    /// re-attaches, and a genuinely stalled transport was doomed either way.
+    pub fn exec_deadline(
+        &self,
+        conn: &SshConn,
+        cmd: &str,
+        deadline: std::time::Duration,
+    ) -> Result<Option<(String, String, i32)>, String> {
+        block_on(deadline_or(deadline, self.exec_inner(conn, cmd), || {
+            self.disconnect(conn)
+        }))
+    }
+
+    async fn exec_inner(&self, conn: &SshConn, cmd: &str) -> Result<(String, String, i32), String> {
+        let handle = self.connection(conn).await?;
+        let mut channel = handle
+            .channel_open_session()
+            .await
+            .map_err(|e| e.to_string())?;
+        channel.exec(true, cmd).await.map_err(|e| e.to_string())?;
+        let (mut out, mut err, mut code) = (Vec::new(), Vec::new(), 0i32);
+        while let Some(msg) = channel.wait().await {
+            match msg {
+                ChannelMsg::Data { data } => out.extend_from_slice(&data),
+                ChannelMsg::ExtendedData { data, ext: 1 } => err.extend_from_slice(&data),
+                ChannelMsg::ExitStatus { exit_status } => code = exit_status as i32,
+                ChannelMsg::Eof | ChannelMsg::Close => break,
+                _ => {}
             }
-            Ok((
-                String::from_utf8_lossy(&out).into_owned(),
-                String::from_utf8_lossy(&err).into_owned(),
-                code,
-            ))
-        })
+        }
+        Ok((
+            String::from_utf8_lossy(&out).into_owned(),
+            String::from_utf8_lossy(&err).into_owned(),
+            code,
+        ))
     }
 
     // Long-lived stdio channel (LSP / claude in later phases). Caller drives it
@@ -1716,6 +1772,60 @@ mod connect_timeout_tests {
             .recv_timeout(CONNECT_TIMEOUT + Duration::from_secs(5))
             .expect("install_pubkey hung on a silent host instead of timing out");
         assert!(result.is_err());
+    }
+}
+
+#[cfg(test)]
+mod deadline_or_tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
+
+    // A probe that never comes back has, in the worst case, opened a session
+    // channel the server still counts against MaxSessions; dropping the future
+    // client-side frees nothing there. The deadline path must therefore heal
+    // the pool (evict → next command redials fresh), or ~10 stranded probes
+    // brick every later channel_open_session on that pooled connection.
+    #[test]
+    fn a_timed_out_future_runs_the_eviction_hook() {
+        let evicted = AtomicBool::new(false);
+        let r: Result<Option<i32>, String> = block_on(deadline_or(
+            Duration::from_millis(50),
+            std::future::pending::<Result<i32, String>>(),
+            || evicted.store(true, Ordering::SeqCst),
+        ));
+        assert_eq!(r, Ok(None));
+        assert!(
+            evicted.load(Ordering::SeqCst),
+            "a timed-out exec must evict its pooled connection or the stranded \
+             channel leaks until the server's MaxSessions starves the pool"
+        );
+    }
+
+    #[test]
+    fn a_completed_future_does_not_evict() {
+        let evicted = AtomicBool::new(false);
+        let r = block_on(deadline_or(
+            Duration::from_secs(5),
+            std::future::ready(Ok(7)),
+            || evicted.store(true, Ordering::SeqCst),
+        ));
+        assert_eq!(r, Ok(Some(7)));
+        assert!(!evicted.load(Ordering::SeqCst), "success must leave the pooled connection alone");
+    }
+
+    #[test]
+    fn an_inner_error_passes_through_without_eviction_hook() {
+        // Transport errors already have their own healing (pooled() evicts on
+        // is_closed); the deadline hook is only for the silent-stall case.
+        let evicted = AtomicBool::new(false);
+        let r: Result<Option<i32>, String> = block_on(deadline_or(
+            Duration::from_secs(5),
+            std::future::ready(Err("boom".to_string())),
+            || evicted.store(true, Ordering::SeqCst),
+        ));
+        assert_eq!(r, Err("boom".to_string()));
+        assert!(!evicted.load(Ordering::SeqCst));
     }
 }
 

@@ -357,13 +357,17 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         "agents_list" => j(crate::agents::agents_list(app.state(), arg(&a, "conn")?)?),
         "agent_send" => j(crate::agents::agent_send(
             app.state(),
+            app.state(),
             arg(&a, "anchorId")?,
             arg(&a, "text")?,
             arg(&a, "content")?,
         )?),
-        "agent_control" => {
-            j(crate::agents::agent_control(app.state(), arg(&a, "anchorId")?, arg(&a, "msg")?)?)
-        }
+        "agent_control" => j(crate::agents::agent_control(
+            app.state(),
+            app.state(),
+            arg(&a, "anchorId")?,
+            arg(&a, "msg")?,
+        )?),
         "ssh_probe" => j(crate::ssh::ssh_probe(
             app.state(),
             arg(&a, "conn")?,
