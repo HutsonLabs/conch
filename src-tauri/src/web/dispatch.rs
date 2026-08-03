@@ -128,13 +128,23 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         // equivalent surface, so this is a deliberate no-op, not an error.
         "set_dock_badge" => Ok(Value::Null),
         "fs_list" => j(crate::fs_list(app.state(), arg(&a, "path")?, arg(&a, "conn")?)?),
-        "fs_watch" => j(crate::fs_watch(
-            app.clone(),
-            app.state(),
-            arg(&a, "path")?,
-            arg(&a, "conn")?,
-        )?),
-        "fs_unwatch" => j(crate::fs_unwatch(app.state())?),
+        // Tree watches are keyed by client: this browser's watch must neither
+        // replace nor release the GUI's (or another browser's) watcher.
+        "fs_watch" => {
+            let st = app.state::<crate::TreeWatch>();
+            j(crate::fs_watch_for_client(
+                app.clone(),
+                &st,
+                client,
+                arg(&a, "path")?,
+                arg(&a, "conn")?,
+            )?)
+        }
+        "fs_unwatch" => {
+            let st = app.state::<crate::TreeWatch>();
+            crate::tree_unwatch_for(&st, client);
+            Ok(Value::Null)
+        }
         "fs_read_text" => j(crate::fs_read_text(app.state(), arg(&a, "path")?, arg(&a, "conn")?)?),
         "fs_write_text" => j(crate::fs_write_text(
             app.state(),

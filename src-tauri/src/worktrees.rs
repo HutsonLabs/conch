@@ -12,17 +12,25 @@
 // DEGRADES for remote anchors (see each command).
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use notify::{RecursiveMode, Watcher};
 use tauri::State;
 
 use crate::ssh::{SshConn, SshManager};
 
+/// anchor id -> live watcher (dropping it stops watching). Shared (Arc) so a
+/// fallback watcher's callback can re-arm — replace itself in the map — when
+/// the directory it really wants appears later.
+type WatcherMap = Arc<Mutex<HashMap<String, notify::RecommendedWatcher>>>;
+
+/// Where a watch's re-scans go: the command wires this to a
+/// `worktree://changed` emit_all; tests wire a channel.
+type WorktreeSink = Arc<dyn Fn(Vec<serde_json::Value>) + Send + Sync>;
+
 #[derive(Default)]
 pub struct WatchState {
-    // anchor id -> live watcher (dropping it stops watching)
-    watchers: Mutex<HashMap<String, notify::RecommendedWatcher>>,
+    watchers: WatcherMap,
 }
 
 /// Immediate subdirectories of `<repo>/.claude/worktrees` — the worktrees
@@ -698,40 +706,144 @@ pub fn watch_worktrees(
     if conn.is_some() {
         return Ok(());
     }
-    // The worktrees dir may not exist yet; watch `.claude` if present so we see
-    // it appear, else give up quietly (nothing to follow yet).
-    let base = std::path::Path::new(&repo_path).join(".claude/worktrees");
-    let claude = std::path::Path::new(&repo_path).join(".claude");
-    let watch_path = if base.exists() {
-        base
-    } else if claude.exists() {
-        claude
-    } else {
-        return Ok(());
-    };
-
     let app_ev = app.clone();
     let id = anchor_id.clone();
     let repo = repo_path.clone();
+    let sink: WorktreeSink = Arc::new(move |worktrees: Vec<serde_json::Value>| {
+        let _ = crate::web::emit_all(
+            &app_ev,
+            "worktree://changed",
+            serde_json::json!({
+                "anchorId": id,
+                "repoPath": repo,
+                "worktrees": worktrees,
+            }),
+        );
+    });
+    arm_worktree_watch(state.watchers.clone(), anchor_id, repo_path, deduped_sink(sink), false)
+}
+
+/// Wrap a sink so identical consecutive scans are delivered once — the
+/// fallback watches would otherwise broadcast an (almost always empty)
+/// worktree://changed to every client on unrelated churn. Shared across
+/// re-arms (the same Arc rides through), so the cache is per anchor.
+pub(crate) fn deduped_sink(inner: WorktreeSink) -> WorktreeSink {
+    let last: Mutex<Option<Vec<serde_json::Value>>> = Mutex::new(None);
+    Arc::new(move |wts: Vec<serde_json::Value>| {
+        {
+            let mut g = last.lock().unwrap();
+            if g.as_ref() == Some(&wts) {
+                return;
+            }
+            *g = Some(wts.clone());
+        }
+        inner(wts);
+    })
+}
+
+/// The deepest existing dir on the way to `<repo>/.claude/worktrees` — what a
+/// NonRecursive watch should sit on right now. `.claude/worktrees` if present,
+/// else `.claude` (we'll see worktrees/ appear), else the repo root (we'll see
+/// .claude appear). None only if the repo itself is gone.
+fn desired_watch_path(repo: &str) -> Option<std::path::PathBuf> {
+    let root = std::path::Path::new(repo);
+    for p in [root.join(".claude/worktrees"), root.join(".claude"), root.to_path_buf()] {
+        if p.exists() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// The watch seam: register (or re-register) the notify watcher for one
+/// anchor's worktrees, reporting every re-scan through `sink`.
+///
+/// The watch is NonRecursive (recursively watching `.claude/worktrees` would
+/// mean watching entire checked-out trees), so a watch armed on a fallback
+/// parent dir cannot see one level deeper. When an event shows a deeper
+/// target dir now exists, the callback RE-ARMS: it re-runs this fn off the
+/// event thread, replacing itself in the map with a watcher on the real dir.
+/// A scan is emitted right after every (re-)arm, so anything created in the
+/// gap before the new watch went live is caught, and the frontend's
+/// reconcile is idempotent.
+pub(crate) fn arm_worktree_watch(
+    watchers: WatcherMap,
+    anchor_id: String,
+    repo_path: String,
+    sink: WorktreeSink,
+    rearm: bool,
+) -> Result<(), String> {
+    let Some(watch_path) = desired_watch_path(&repo_path) else {
+        // Repo dir itself is missing (deleted anchor path): nothing to follow.
+        return Ok(());
+    };
+
+    // Is this watch sitting on a fallback parent (waiting for `.claude` /
+    // `worktrees` to appear) rather than the worktrees dir itself?
+    let on_fallback = watch_path != std::path::Path::new(&repo_path).join(".claude/worktrees");
+
+    let armed = watch_path.clone();
+    let cb_watchers = watchers.clone();
+    let cb_id = anchor_id.clone();
+    let cb_repo = repo_path.clone();
+    let cb_sink = sink.clone();
     let mut watcher =
         notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-            if res.is_ok() {
-                let _ = crate::web::emit_all(&app_ev, 
-                    "worktree://changed",
-                    serde_json::json!({
-                        "anchorId": id,
-                        "repoPath": repo,
-                        "worktrees": scan_worktrees(&repo),
-                    }),
-                );
+            let Ok(ev) = res else { return };
+            // A fallback parent watch sees every immediate-child event (file
+            // saves, .git churn). Only the dirs it is waiting for matter;
+            // drop everything else before any stat/scan/broadcast. Pathless
+            // events (FSEvents coalescing) pass through — better a spurious
+            // scan than a missed re-arm.
+            if on_fallback
+                && !ev.paths.is_empty()
+                && !ev.paths.iter().any(|p| {
+                    matches!(
+                        p.file_name().and_then(|n| n.to_str()),
+                        Some(".claude") | Some("worktrees")
+                    )
+                })
+            {
+                return;
             }
+            // A deeper target dir appeared since we armed: re-point the watch.
+            // Off-thread because re-arming drops this very watcher, and a
+            // notify backend must not be torn down from its own callback.
+            if desired_watch_path(&cb_repo).is_some_and(|want| want != armed) {
+                let (w, id, repo, s) =
+                    (cb_watchers.clone(), cb_id.clone(), cb_repo.clone(), cb_sink.clone());
+                std::thread::spawn(move || {
+                    let _ = arm_worktree_watch(w, id, repo, s, true);
+                });
+            }
+            cb_sink(scan_worktrees(&cb_repo));
         })
         .map_err(|e| e.to_string())?;
     watcher
         .watch(&watch_path, RecursiveMode::NonRecursive)
         .map_err(|e| e.to_string())?;
 
-    state.watchers.lock().unwrap().insert(anchor_id, watcher);
+    // Insert under the lock; drop any replaced watcher after releasing it
+    // (stopping a notify backend can wait on its event thread, which must
+    // never need this lock to finish). A RE-arm only lands if the anchor is
+    // still watched: unwatch_worktrees may have removed it while the re-arm
+    // thread was in flight, and inserting then would resurrect a watcher (and
+    // its AppHandle) under a dead id forever.
+    let replaced = {
+        let mut g = watchers.lock().unwrap();
+        if rearm && !g.contains_key(&anchor_id) {
+            drop(g);
+            // The fresh watcher drops on return (outside the lock) and stops;
+            // no post-arm emit for an anchor nobody follows anymore.
+            return Ok(());
+        }
+        g.insert(anchor_id, watcher)
+    };
+    drop(replaced);
+
+    // Post-arm scan: covers anything created between the triggering event and
+    // the new watch going live (and is a harmless no-op reconcile otherwise).
+    sink(scan_worktrees(&repo_path));
     Ok(())
 }
 
@@ -741,4 +853,231 @@ pub fn watch_worktrees(
 pub fn unwatch_worktrees(state: State<'_, WatchState>, anchor_id: String) -> Result<(), String> {
     state.watchers.lock().unwrap().remove(&anchor_id);
     Ok(())
+}
+
+// Real-filesystem tests: notify's FSEvents backend with its default config
+// (latency 0, NoDefer) delivers events near-instantly and proved reliable
+// here, so these use a real tempdir + notify events with generous timeouts
+// rather than extracting the decision logic.
+#[cfg(test)]
+mod watch_rearm_tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    fn temp_repo(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("hut-wt-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn channel_sink() -> (WorktreeSink, mpsc::Receiver<Vec<serde_json::Value>>) {
+        let (tx, rx) = mpsc::channel();
+        (
+            Arc::new(move |wts: Vec<serde_json::Value>| {
+                let _ = tx.send(wts);
+            }),
+            rx,
+        )
+    }
+
+    /// Drain scans until one lists `name`, or the timeout passes.
+    fn saw_worktree(
+        rx: &mpsc::Receiver<Vec<serde_json::Value>>,
+        name: &str,
+        timeout: Duration,
+    ) -> bool {
+        let deadline = Instant::now() + timeout;
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            match rx.recv_timeout(left) {
+                Ok(wts) => {
+                    if wts.iter().any(|w| w["name"] == name) {
+                        return true;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        false
+    }
+
+    /// The confirmed sev-3: repo has `.claude/` but no worktrees dir yet, so
+    /// the watch falls back to `.claude`. When `.claude/worktrees` appears the
+    /// watch must re-arm onto it, so a worktree created afterwards (one level
+    /// below the fallback watch — invisible to it) still reaches the sink.
+    #[test]
+    fn fallback_claude_watch_rearms_when_the_worktrees_dir_appears() {
+        let repo = temp_repo("rearm");
+        std::fs::create_dir(repo.join(".claude")).unwrap();
+        let map: WatcherMap = Arc::default();
+        let (sink, rx) = channel_sink();
+        arm_worktree_watch(
+            map.clone(),
+            "anchor-rearm".into(),
+            repo.to_string_lossy().into_owned(),
+            sink,
+            false,
+        )
+        .unwrap();
+
+        // Let the watch go live, then create the dir the watch really wants…
+        std::thread::sleep(Duration::from_millis(250));
+        std::fs::create_dir(repo.join(".claude/worktrees")).unwrap();
+        // …and give the fallback event (and any re-arm) time to land, so the
+        // worktree below is deterministically "created after the dir existed" —
+        // the case the one-shot fallback can never see.
+        std::thread::sleep(Duration::from_millis(750));
+        std::fs::create_dir(repo.join(".claude/worktrees/demo")).unwrap();
+
+        let seen = saw_worktree(&rx, "demo", Duration::from_secs(5));
+        let _ = std::fs::remove_dir_all(&repo);
+        assert!(
+            seen,
+            "a worktree created after .claude/worktrees appeared must be scanned \
+             and reported without re-registering the watch"
+        );
+    }
+
+    /// Harder variant: no `.claude` at all at watch time. Registering nothing
+    /// (today's behavior) leaves worktree-following silently dead for the whole
+    /// run; the watch must arm on the repo root and climb down as dirs appear.
+    #[test]
+    fn repo_without_claude_dir_still_follows_later_worktrees() {
+        let repo = temp_repo("noclaude");
+        let map: WatcherMap = Arc::default();
+        let (sink, rx) = channel_sink();
+        arm_worktree_watch(
+            map.clone(),
+            "anchor-noclaude".into(),
+            repo.to_string_lossy().into_owned(),
+            sink,
+            false,
+        )
+        .unwrap();
+
+        std::thread::sleep(Duration::from_millis(250));
+        std::fs::create_dir_all(repo.join(".claude/worktrees")).unwrap();
+        std::thread::sleep(Duration::from_millis(750));
+        std::fs::create_dir(repo.join(".claude/worktrees/demo")).unwrap();
+
+        let seen = saw_worktree(&rx, "demo", Duration::from_secs(5));
+        let _ = std::fs::remove_dir_all(&repo);
+        assert!(
+            seen,
+            "an anchor with no .claude dir yet must still surface worktrees \
+             created later in the run"
+        );
+    }
+
+    /// A re-arm that lands AFTER unwatch_worktrees removed the anchor must not
+    /// resurrect the watcher: inserting under a dead id would leak a live
+    /// notify backend (and its AppHandle) broadcasting for a deleted anchor
+    /// forever. Exercised at the seam: rearm=true against a map the anchor is
+    /// no longer in — exactly the in-flight-thread interleaving.
+    #[test]
+    fn a_rearm_landing_after_unwatch_does_not_resurrect_the_watcher() {
+        let repo = temp_repo("resurrect");
+        std::fs::create_dir_all(repo.join(".claude/worktrees")).unwrap();
+        let map: WatcherMap = Arc::default();
+        let (sink, _rx) = channel_sink();
+
+        // The anchor was unwatched while the re-arm thread was in flight.
+        arm_worktree_watch(
+            map.clone(),
+            "anchor-gone".into(),
+            repo.to_string_lossy().into_owned(),
+            sink.clone(),
+            true,
+        )
+        .unwrap();
+        assert!(
+            map.lock().unwrap().is_empty(),
+            "a re-arm for an unwatched anchor must not re-insert a watcher"
+        );
+
+        // While one that IS still present re-arms in place.
+        arm_worktree_watch(
+            map.clone(),
+            "anchor-live".into(),
+            repo.to_string_lossy().into_owned(),
+            sink.clone(),
+            false,
+        )
+        .unwrap();
+        arm_worktree_watch(
+            map.clone(),
+            "anchor-live".into(),
+            repo.to_string_lossy().into_owned(),
+            sink,
+            true,
+        )
+        .unwrap();
+        assert!(
+            map.lock().unwrap().contains_key("anchor-live"),
+            "a re-arm for a still-watched anchor replaces its watcher"
+        );
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    /// The repo-root fallback watch sees every immediate-child event (file
+    /// saves, .git churn). Only `.claude`/`worktrees` events — the dirs it is
+    /// waiting for — may trigger a scan/emit; everything else must be dropped
+    /// before any stat/scan/broadcast. The re-arm path must survive the filter.
+    #[test]
+    fn root_file_churn_is_filtered_but_claude_creation_still_rearms() {
+        let repo = temp_repo("churn");
+        let map: WatcherMap = Arc::default();
+        let (sink, rx) = channel_sink();
+        arm_worktree_watch(
+            map.clone(),
+            "anchor-churn".into(),
+            repo.to_string_lossy().into_owned(),
+            sink,
+            false,
+        )
+        .unwrap();
+        // Drain the post-arm scan (and any FSEvents settle noise).
+        std::thread::sleep(Duration::from_millis(250));
+        while rx.try_recv().is_ok() {}
+
+        // Unrelated churn on the watched root: no emits at all.
+        std::fs::write(repo.join("noise.txt"), "x").unwrap();
+        std::fs::write(repo.join("noise.txt"), "xy").unwrap();
+        std::thread::sleep(Duration::from_millis(1000));
+        assert!(
+            rx.try_recv().is_err(),
+            "root file churn must not produce worktree://changed emits"
+        );
+
+        // The event it exists for still re-arms and follows worktrees.
+        std::fs::create_dir_all(repo.join(".claude/worktrees")).unwrap();
+        std::thread::sleep(Duration::from_millis(750));
+        std::fs::create_dir(repo.join(".claude/worktrees/demo")).unwrap();
+        let seen = saw_worktree(&rx, "demo", Duration::from_secs(5));
+        let _ = std::fs::remove_dir_all(&repo);
+        assert!(seen, "filtering must not eat the .claude/worktrees creation events");
+    }
+
+    /// The emit dedupe seam: identical consecutive scans reach the inner sink
+    /// once; a changed scan passes through.
+    #[test]
+    fn deduped_sink_swallows_identical_consecutive_scans() {
+        let count = Arc::new(Mutex::new(0usize));
+        let c = count.clone();
+        let sink = deduped_sink(Arc::new(move |_| {
+            *c.lock().unwrap() += 1;
+        }));
+        sink(vec![]);
+        sink(vec![]);
+        assert_eq!(
+            *count.lock().unwrap(),
+            1,
+            "an unchanged scan must not be re-broadcast to every client"
+        );
+        sink(vec![serde_json::json!({ "name": "demo" })]);
+        assert_eq!(*count.lock().unwrap(), 2, "a changed scan passes through");
+        sink(vec![serde_json::json!({ "name": "demo" })]);
+        assert_eq!(*count.lock().unwrap(), 2, "…and is then deduped in turn");
+    }
 }

@@ -526,31 +526,34 @@ fn git_ignored(dir: &str, entries: &[(bool, String)]) -> std::collections::HashS
         .collect()
 }
 
+/// The GUI webview's client id in the tree-watch registry. Browsers get their
+/// per-page clientId from the WS bridge; the webview's IPC has no client
+/// notion, so it rides under this fixed key.
+pub(crate) const GUI_CLIENT: &str = "__gui";
+
 #[derive(Default)]
-struct TreeWatch {
-    // The active tree root's recursive watcher (dropping it stops watching).
-    watcher: Mutex<Option<notify::RecommendedWatcher>>,
+pub(crate) struct TreeWatch {
+    // client id -> (watched root, its recursive watcher). Each client watches
+    // at most one tree root at a time (the frontend re-roots by re-watching),
+    // and dropping a watcher stops it. Keyed per client so one client's
+    // watch/unwatch never touches another's — the GUI and every browser have
+    // independent active anchors under serve-web.
+    watchers: Mutex<HashMap<String, (String, notify::RecommendedWatcher)>>,
 }
 
-/// Watch the tree root recursively and emit the parent directories of changed
-/// paths on fs://changed, so the sidebar can re-list just those. `.git` and
-/// node_modules are filtered here — index churn would otherwise fire on every
-/// git command. Replaces any previous watcher (one tree root at a time).
-#[tauri::command]
-fn fs_watch(
-    app: tauri::AppHandle,
-    state: State<'_, TreeWatch>,
-    path: String,
-    conn: Option<SshConn>,
+/// Registry seam: register `client`'s recursive watch on `path`. Changed
+/// paths are reported to `emit` as the fs://changed payload
+/// `{ root, dirs }` (parent dirs of changed paths, `.git`/node_modules
+/// filtered). Replaces only THIS client's previous watcher (one tree root
+/// per client at a time).
+pub(crate) fn tree_watch_for(
+    state: &TreeWatch,
+    client: &str,
+    path: &str,
+    emit: impl Fn(serde_json::Value) + Send + 'static,
 ) -> Result<(), String> {
-    // Degrade on remote: no inotify/notify over SSH here, so watching is a no-op
-    // and the tree refreshes manually (initial load + git-pull/refresh actions).
-    // Phase 3/4 could add an SFTP-poll or remote inotify bridge if needed.
-    if conn.is_some() {
-        return Ok(());
-    }
     use notify::Watcher;
-    let root = path.clone();
+    let root = path.to_string();
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         let Ok(ev) = res else { return };
         let mut dirs: Vec<String> = ev
@@ -565,21 +568,90 @@ fn fs_watch(
             .collect();
         dirs.dedup();
         if !dirs.is_empty() {
-            web::emit_all(&app, "fs://changed", serde_json::json!({ "root": root, "dirs": dirs }));
+            emit(serde_json::json!({ "root": root, "dirs": dirs }));
         }
     })
     .map_err(|e| e.to_string())?;
     watcher
-        .watch(std::path::Path::new(&path), notify::RecursiveMode::Recursive)
+        .watch(std::path::Path::new(path), notify::RecursiveMode::Recursive)
         .map_err(|e| e.to_string())?;
-    *state.watcher.lock().unwrap() = Some(watcher);
+    // Insert under the lock, drop any replaced watcher after releasing it —
+    // stopping a notify backend can wait on its event thread, and that thread
+    // must never need this lock to finish.
+    let replaced = {
+        let mut g = state.watchers.lock().unwrap();
+        g.insert(client.to_string(), (path.to_string(), watcher))
+    };
+    drop(replaced);
     Ok(())
+}
+
+/// Registry seam: `client` no longer wants its tree watched (sidebar closed
+/// or anchor cleared on that client). Other clients' watchers are untouched.
+pub(crate) fn tree_unwatch_for(state: &TreeWatch, client: &str) {
+    let removed = { state.watchers.lock().unwrap().remove(client) };
+    drop(removed);
+}
+
+/// A web client is truly gone (WS disconnect grace expired): release its
+/// watcher. Called from web::client_disconnected's expiry path.
+pub(crate) fn tree_release_client(state: &TreeWatch, client: &str) {
+    tree_unwatch_for(state, client);
+}
+
+/// The web surface is being torn down: every browser client's watcher goes;
+/// the GUI webview's (if any) must survive.
+pub(crate) fn tree_release_web_clients(state: &TreeWatch) {
+    let dropped: Vec<_> = {
+        let mut g = state.watchers.lock().unwrap();
+        let keep = g.remove(GUI_CLIENT);
+        let out: Vec<_> = g.drain().map(|(_, v)| v).collect();
+        if let Some(k) = keep {
+            g.insert(GUI_CLIENT.to_string(), k);
+        }
+        out
+    };
+    drop(dropped);
+}
+
+/// Command + WS-dispatch shared path: watch for `client`, emitting to all
+/// frontends via web::emit_all (each client's tree filters by its own root).
+pub(crate) fn fs_watch_for_client(
+    app: tauri::AppHandle,
+    state: &TreeWatch,
+    client: &str,
+    path: String,
+    conn: Option<SshConn>,
+) -> Result<(), String> {
+    // Degrade on remote: no inotify/notify over SSH here, so watching is a no-op
+    // and the tree refreshes manually (initial load + git-pull/refresh actions).
+    // Phase 3/4 could add an SFTP-poll or remote inotify bridge if needed.
+    if conn.is_some() {
+        return Ok(());
+    }
+    tree_watch_for(state, client, &path, move |payload| {
+        web::emit_all(&app, "fs://changed", payload);
+    })
+}
+
+/// Watch the tree root recursively and emit the parent directories of changed
+/// paths on fs://changed, so the sidebar can re-list just those. GUI webview
+/// entry point; browsers reach fs_watch_for_client through web dispatch with
+/// their own client id.
+#[tauri::command]
+fn fs_watch(
+    app: tauri::AppHandle,
+    state: State<'_, TreeWatch>,
+    path: String,
+    conn: Option<SshConn>,
+) -> Result<(), String> {
+    fs_watch_for_client(app, &state, GUI_CLIENT, path, conn)
 }
 
 /// Stop watching the tree root (sidebar closed or anchor cleared).
 #[tauri::command]
 fn fs_unwatch(state: State<'_, TreeWatch>) -> Result<(), String> {
-    *state.watcher.lock().unwrap() = None;
+    tree_unwatch_for(&state, GUI_CLIENT);
     Ok(())
 }
 
@@ -2012,5 +2084,157 @@ mod reap_ownership_tests {
         web::mark_disconnected_for_test("client-back");
         web::release_term("t-back");
         web::release_anchor("anchor-back");
+    }
+}
+
+// Real-filesystem tests at the tree-watch registry seam: notify's FSEvents
+// backend (latency 0, NoDefer) delivers events near-instantly and proved
+// reliable, so these use real tempdirs + notify events with generous timeouts
+// rather than extracting the decision logic.
+#[cfg(test)]
+mod tree_watch_registry_tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    fn temp_root(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("hut-tree-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Register `client`'s watch on `path`, capturing fs://changed payloads.
+    fn watch_into_channel(
+        tw: &TreeWatch,
+        client: &str,
+        path: &std::path::Path,
+    ) -> mpsc::Receiver<serde_json::Value> {
+        let (tx, rx) = mpsc::channel();
+        tree_watch_for(tw, client, &path.to_string_lossy(), move |p| {
+            let _ = tx.send(p);
+        })
+        .unwrap();
+        rx
+    }
+
+    /// Drain payloads until one reports `root`, or the timeout passes.
+    fn saw_root(rx: &mpsc::Receiver<serde_json::Value>, root: &str, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            match rx.recv_timeout(left) {
+                Ok(p) => {
+                    if p["root"] == root {
+                        return true;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        false
+    }
+
+    /// The confirmed sev-3: two clients each watch their own tree root; one
+    /// client's watch must not replace the other's, and its unwatch must
+    /// release only its own interest — the surviving client keeps receiving.
+    #[test]
+    fn one_clients_unwatch_leaves_another_clients_watch_receiving() {
+        let a = temp_root("unwatch-a");
+        let b = temp_root("unwatch-b");
+        let tw = TreeWatch::default();
+
+        let rx = watch_into_channel(&tw, "web-1", &a);
+        let _rx_b = watch_into_channel(&tw, "web-2", &b);
+        tree_unwatch_for(&tw, "web-2");
+
+        std::thread::sleep(Duration::from_millis(250));
+        std::fs::write(a.join("one.txt"), "x").unwrap();
+
+        let seen = saw_root(&rx, &a.to_string_lossy(), Duration::from_secs(5));
+        let _ = std::fs::remove_dir_all(&a);
+        let _ = std::fs::remove_dir_all(&b);
+        assert!(
+            seen,
+            "client web-1's tree events must survive web-2's watch + unwatch \
+             (single global slot would have dropped them)"
+        );
+    }
+
+    /// A departed web client's grace expiry releases ITS watcher only; the
+    /// other client's tree keeps updating.
+    #[test]
+    fn client_expiry_releases_only_that_clients_watcher() {
+        let a = temp_root("expire-a");
+        let b = temp_root("expire-b");
+        let tw = TreeWatch::default();
+
+        let rx = watch_into_channel(&tw, "web-stay", &a);
+        let _rx_b = watch_into_channel(&tw, "web-gone", &b);
+        tree_release_client(&tw, "web-gone");
+
+        std::thread::sleep(Duration::from_millis(250));
+        std::fs::write(a.join("two.txt"), "x").unwrap();
+
+        let seen = saw_root(&rx, &a.to_string_lossy(), Duration::from_secs(5));
+        let _ = std::fs::remove_dir_all(&a);
+        let _ = std::fs::remove_dir_all(&b);
+        assert!(
+            seen,
+            "expiring web-gone must not release web-stay's watcher"
+        );
+    }
+
+    /// Tearing down the web surface releases every browser watcher but leaves
+    /// the GUI webview's watch running (keep GUI behavior identical).
+    #[test]
+    fn web_surface_teardown_keeps_the_gui_watcher() {
+        let a = temp_root("stop-a");
+        let b = temp_root("stop-b");
+        let tw = TreeWatch::default();
+
+        let rx = watch_into_channel(&tw, GUI_CLIENT, &a);
+        let _rx_b = watch_into_channel(&tw, "web-1", &b);
+        tree_release_web_clients(&tw);
+
+        std::thread::sleep(Duration::from_millis(250));
+        std::fs::write(a.join("three.txt"), "x").unwrap();
+
+        let seen = saw_root(&rx, &a.to_string_lossy(), Duration::from_secs(5));
+        let _ = std::fs::remove_dir_all(&a);
+        let _ = std::fs::remove_dir_all(&b);
+        assert!(
+            seen,
+            "hut web stop must not kill the GUI's tree watcher"
+        );
+    }
+
+    /// Ids arriving over the WS bridge are attacker-chosen (the hello frame is
+    /// client data): after server-side namespacing none of them — "__gui"
+    /// included — may ever address the GUI's registry slot.
+    #[test]
+    fn ws_client_ids_can_never_address_the_gui_slot() {
+        assert_ne!(
+            web::ws_client_id(GUI_CLIENT),
+            GUI_CLIENT,
+            "a WS hello naming itself {GUI_CLIENT:?} must be namespaced away from the GUI key"
+        );
+
+        let a = temp_root("spoof-a");
+        let tw = TreeWatch::default();
+        let rx = watch_into_channel(&tw, GUI_CLIENT, &a);
+
+        // A browser claiming to be the GUI unwatches, then its "expiry" fires,
+        // then a web teardown: the GUI's watcher must survive all three.
+        let spoof = web::ws_client_id(GUI_CLIENT);
+        tree_unwatch_for(&tw, &spoof);
+        tree_release_client(&tw, &spoof);
+        tree_release_web_clients(&tw);
+
+        std::thread::sleep(Duration::from_millis(250));
+        std::fs::write(a.join("four.txt"), "x").unwrap();
+
+        let seen = saw_root(&rx, &a.to_string_lossy(), Duration::from_secs(5));
+        let _ = std::fs::remove_dir_all(&a);
+        assert!(seen, "a WS client named __gui must not be able to kill the GUI's watcher");
     }
 }

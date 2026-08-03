@@ -127,6 +127,20 @@ pub fn is_web_anchor(anchor_id: &str) -> bool {
     with_clients(|c| c.anchors.values().any(|set| set.contains(anchor_id)))
 }
 
+/// Server-side namespace for every id a WS client presents. All ownership
+/// bookkeeping and the tree-watch registry only ever see the result, so no
+/// browser-chosen id can collide with a server-reserved key (the GUI's
+/// tree-watch slot in particular).
+pub(crate) fn ws_client_id(raw: &str) -> String {
+    format!("web:{raw}")
+}
+
+/// Unique stand-in for a client that hasn't sent its hello yet.
+fn anon_client_id() -> String {
+    static ANON_SEQ: AtomicU64 = AtomicU64::new(0);
+    format!("anon-{}-{}", std::process::id(), ANON_SEQ.fetch_add(1, Ordering::Relaxed))
+}
+
 fn client_connected(client: &str) {
     with_clients(|c| {
         c.live.insert(client.to_string());
@@ -142,27 +156,34 @@ fn client_disconnected(app: &AppHandle, client: String) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(GRACE_SECS)).await;
-        for t in expire_client(&client) {
-            crate::hangup_session(&app, &t);
+        if let Some(terms) = expire_client(&client) {
+            // The client is truly gone: its tree watcher goes with it (a
+            // reconnected client returned None above and keeps everything).
+            if let Some(tw) = app.try_state::<crate::TreeWatch>() {
+                crate::tree_release_client(&tw, &client);
+            }
+            for t in terms {
+                crate::hangup_session(&app, &t);
+            }
         }
     });
 }
 
-/// Grace expiry for one departed client: returns the terminals to hang up —
-/// only ever ids that client claimed, so a browser leaving can never reap the
-/// GUI's (unclaimed) shells — and drops the client's anchor claims. Agent
-/// attachments themselves are deliberately NOT detached: anchors are shared
-/// (the GUI or another browser may be watching the same stream), and the
-/// agent process outlives us by design; an unclaimed attachment is simply
-/// fair game for the next GUI boot reap. A client that reconnected during
-/// the grace window keeps everything.
-fn expire_client(client: &str) -> Vec<String> {
+/// Grace expiry for one departed client: `None` when the client reconnected
+/// during the grace window (it keeps everything). Otherwise returns the
+/// terminals to hang up — only ever ids that client claimed, so a browser
+/// leaving can never reap the GUI's (unclaimed) shells — and drops the
+/// client's anchor claims. Agent attachments themselves are deliberately NOT
+/// detached: anchors are shared (the GUI or another browser may be watching
+/// the same stream), and the agent process outlives us by design; an
+/// unclaimed attachment is simply fair game for the next GUI boot reap.
+fn expire_client(client: &str) -> Option<Vec<String>> {
     with_clients(|c| {
         if c.live.contains(client) {
-            return vec![];
+            return None;
         }
         c.anchors.remove(client);
-        c.owned.remove(client).map(|s| s.into_iter().collect()).unwrap_or_default()
+        Some(c.owned.remove(client).map(|s| s.into_iter().collect()).unwrap_or_default())
     })
 }
 
@@ -170,7 +191,7 @@ fn expire_client(client: &str) -> Vec<String> {
 // are otherwise private to this module).
 #[cfg(test)]
 pub(crate) fn expire_client_for_test(client: &str) -> Vec<String> {
-    let mut v = expire_client(client);
+    let mut v = expire_client(client).unwrap_or_default();
     v.sort();
     v
 }
@@ -366,6 +387,10 @@ pub fn stop_serving(app: &AppHandle) -> bool {
     });
     for t in &terms {
         crate::hangup_session(app, t);
+    }
+    // Browser tree watchers end with the server; the GUI webview's survives.
+    if let Some(tw) = app.try_state::<crate::TreeWatch>() {
+        crate::tree_release_web_clients(&tw);
     }
     st.clients.store(0, Ordering::Relaxed);
     if let Ok(p) = crate::cli::state_path() {
@@ -855,8 +880,9 @@ async fn client_loop(ctx: Ctx, socket: WebSocket) {
     // live socket.)
 
     // The first frame is a hello carrying the page's clientId (stable across
-    // WS reconnects, fresh on reload); until it arrives, a random id stands in.
-    let mut client_id = format!("anon-{}", std::process::id());
+    // WS reconnects, fresh on reload); until it arrives, a unique id stands in
+    // (a shared stand-in would entangle two un-greeted clients' ownership).
+    let mut client_id = ws_client_id(&anon_client_id());
     let mut greeted = false;
 
     // Severance: an upgraded WS outlives listener shutdown (axum runs it in a
@@ -877,7 +903,7 @@ async fn client_loop(ctx: Ctx, socket: WebSocket) {
         match v.get("type").and_then(|t| t.as_str()) {
             Some("hello") => {
                 if let Some(c) = v.get("client").and_then(|c| c.as_str()) {
-                    client_id = c.to_string();
+                    client_id = ws_client_id(c);
                 }
                 client_connected(&client_id);
                 greeted = true;
