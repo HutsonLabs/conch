@@ -57,4 +57,11 @@ re-sign from there. Back the keychain entry up accordingly:
 
 The deb has no in-place updater (`tauri-plugin-updater` supports AppImage
 only), and the update check is compiled out off-macOS. Deb users update by
-grabbing the new deb from the GitHub mirror.
+grabbing the new deb from the GitHub mirror — the linux CI job uploads it
+there (secret `GH_PAT` on Forgejo) right after the Forgejo release attach.
+
+## Docker (web mode)
+
+The same CI run builds `ghcr.io/hutsonphd/term.hut` from the mirrored deb:
+`hut web` under Xvfb, configured via `HUT_*` env vars. See `docker/` for the
+Dockerfile and a compose file that pulls the published image.

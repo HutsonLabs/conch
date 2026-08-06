@@ -1,5 +1,7 @@
 # Linux amd64 deb, built on the instance runner ("nas", label: docker) when a
-# release tag is pushed, then attached to the tag's Forgejo release.
+# release tag is pushed, then attached to the tag's Forgejo release, mirrored
+# to the public GitHub stub, and baked into the ghcr.io web-mode image
+# (docker/Dockerfile).
 #
 # This is the linux half of a release: release.sh builds/staples the macOS dmg
 # locally and publish-release.sh uploads it; the deb arrives here, from CI.
@@ -72,3 +74,60 @@ jobs:
           curl -sf -H "$AUTH" -F "attachment=@$DEB" \
             "$API/releases/$REL_ID/assets?name=$(basename "$DEB")" \
             | jq -r '"uploaded \(.name) (\(.size) bytes)"'
+
+      # Mirror the deb to the public GitHub stub (hutsonphd/term.hut-releases):
+      # docs/updates.md sends deb users there, and the docker job below pulls
+      # it from that URL. Same get-or-create race dance as publish-release.sh —
+      # the mac side may have created this tag's release already, or not yet.
+      # GH_PAT: classic PAT, repo scope on the stub + write:packages for ghcr.
+      - name: mirror deb to github release
+        env:
+          GH_PAT: ${{ secrets.GH_PAT }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          DEB="/build/src-tauri/target/release/bundle/deb/term.hut_${VERSION}_amd64.deb"
+          GH_API="https://api.github.com/repos/hutsonphd/term.hut-releases"
+          AUTH="Authorization: token $GH_PAT"
+          REL_ID="$(curl -s -H "$AUTH" "$GH_API/releases/tags/$GITHUB_REF_NAME" | jq -r '.id // empty')"
+          if [ -z "$REL_ID" ]; then
+            REL_ID="$(curl -sf -H "$AUTH" -H 'Content-Type: application/json' \
+              -d "{\"tag_name\":\"$GITHUB_REF_NAME\",\"name\":\"$GITHUB_REF_NAME\"}" \
+              "$GH_API/releases" | jq -r .id)"
+          fi
+          curl -sf -H "$AUTH" -H 'Content-Type: application/octet-stream' \
+            --data-binary "@$DEB" \
+            "https://uploads.github.com/repos/hutsonphd/term.hut-releases/releases/$REL_ID/assets?name=$(basename "$DEB")" \
+            | jq -r '"github: uploaded \(.name) (\(.size) bytes)"'
+
+  # Build the web-mode container image from the just-mirrored deb and push it
+  # to ghcr.io. Runs against the host docker daemon via the socket — the
+  # runner's config must list /var/run/docker.sock in [container].valid_volumes
+  # for the mount below to be honored.
+  docker-image:
+    runs-on: docker
+    needs: deb
+    container:
+      image: docker:cli
+      options: -v /var/run/docker.sock:/var/run/docker.sock
+    steps:
+      - name: checkout tag
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          apk add --no-cache git >/dev/null
+          git clone --depth 1 --branch "$GITHUB_REF_NAME" \
+            "https://x:${TOKEN}@${GITHUB_SERVER_URL#https://}/${GITHUB_REPOSITORY}.git" /build
+
+      - name: build and push
+        env:
+          GH_PAT: ${{ secrets.GH_PAT }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          IMAGE=ghcr.io/hutsonphd/term.hut
+          echo "$GH_PAT" | docker login ghcr.io -u hutsonphd --password-stdin
+          docker build --build-arg VERSION="$VERSION" \
+            --label org.opencontainers.image.source=https://github.com/hutsonphd/term.hut-releases \
+            --label org.opencontainers.image.version="$VERSION" \
+            -t "$IMAGE:$VERSION" -t "$IMAGE:latest" /build/docker
+          docker push "$IMAGE:$VERSION"
+          docker push "$IMAGE:latest"

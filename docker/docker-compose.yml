@@ -1,0 +1,35 @@
+# term.hut web served from the published image.
+#
+#   docker compose up -d
+#   docker compose logs termhut   # startup log prints the token URL
+#
+# The browser terminal is a shell *inside this container* — mount whatever
+# you want to work on, or bake a fatter image FROM this one with your tools.
+services:
+  termhut:
+    image: ghcr.io/hutsonphd/term.hut:latest
+    restart: unless-stopped
+    init: true
+    ports:
+      - "${HOST_IP:-0.0.0.0}:${HOST_PORT:-6767}:6767"
+      # Sync/discovery port; only useful with HUT_SYNC (and mDNS wants
+      # network_mode: host instead of port mapping — see below).
+      # - "${SYNC_PORT:-6768}:6768"
+    environment:
+      HUT_PORT: "6767"
+      # HUT_TOKEN: change-me            # fixed token instead of the minted one
+      # HUT_NO_TOKEN: "1"               # disable auth (trusted networks only)
+      # HUT_BASE_PATH: /termhut         # behind a reverse proxy subpath
+      # HUT_NAME: nas-hut               # instance name in status/discovery
+      # HUT_WORKSPACE: /home/hut/main.term.hut.workspace
+      # HUT_SYNC: "1"
+      # HUT_SYNC_PORT: "6768"
+      # HUT_LOG_LEVEL: info
+    volumes:
+      - termhut-home:/home/hut
+      # - ~/projects:/home/hut/projects   # code to reach from the terminal
+    # For workspace sync (mDNS) swap the ports: block for:
+    # network_mode: host
+
+volumes:
+  termhut-home:
