@@ -582,6 +582,10 @@ function setStatus(text, cls) {
 // Switching anchors swaps the pane to that workspace's set. The two keys are
 // separate because editorFiles predates tabs and still means "the file in
 // front, and where its caret was".
+//
+// editorOpen is session-scoped: initEditor wipes it on launch, so a restart
+// reopens only each workspace's front file, not the accumulated tab pile.
+// Within a session, workspace switches still round-trip the full set.
 
 /// Persist the open file tabs (diffs are transient — they aren't reopened).
 function rememberOpen() {
@@ -1086,6 +1090,9 @@ export function initEditor() {
   document.getElementById("editor-new").addEventListener("click", () => {
     window.dispatchEvent(new Event("quick-open"));
   });
+  // Tabs don't survive a restart — clear the persisted set before the first
+  // anchor emit so launch restores just the front file per workspace.
+  saveUiState({ editorOpen: {} });
   // Swap buffers with the active workspace; the first emit restores on launch.
   onAnchorChange(followWorkspace);
   // Flush a pending save if the window is closing.
