@@ -11,9 +11,13 @@
 //   - background shells, which return their tool_result immediately and then
 //     keep running with nothing on screen. Those outlive the turn, so they are
 //     retired by a BashOutput status / KillShell rather than by their own result.
+//   - background tasks (task_started/… system events — a background
+//     /code-review, a context:fork skill), which likewise outlive the turn and
+//     are retired by their task_notification (see controlProto.applyTaskEvent).
 import { div, el, mkBtn } from "./dom.js";
 import { getCurrent } from "./convs.js";
 import { applyStatusBar } from "./chatStatus.js";
+import { applyTaskEvent } from "./controlProto.js";
 import { asButton } from "./a11y.js";
 
 const pop = document.getElementById("running-pop");
@@ -101,10 +105,21 @@ export function endRun(conv, id, text, isError) {
 
 /// The turn ended. Anything still listed as a tool never got a result — an
 /// interrupt, an error, a stream cut short — so it isn't running any more.
-/// Shells are the exception: outliving the turn is the whole point of them.
+/// Shells and background tasks are the exception: outliving the turn is the
+/// whole point of them.
 export function settleRuns(conv) {
-  for (const [id, e] of runs(conv)) if (e.kind !== "shell") runs(conv).delete(id);
+  for (const [id, e] of runs(conv)) if (e.kind === "tool") runs(conv).delete(id);
   changed(conv);
+}
+
+/// One background-task lifecycle event (system task_* /
+/// background_tasks_changed). The registry reduction is pure
+/// (controlProto.applyTaskEvent); this wires it to the popover repaint and
+/// hands the caller the transcript line, if the event earned one.
+export function taskEvent(conv, m) {
+  const r = applyTaskEvent(runs(conv), m);
+  if (r.changed) changed(conv);
+  return r.line;
 }
 
 /// Session boundaries (new session, attach, exit) invalidate every entry —
@@ -118,15 +133,19 @@ export function clearRuns(conv) {
 
 const age = (start) => `${Math.max(0, Math.round((Date.now() - start) / 1000))}s`;
 
-// Parents first, each followed by its own children, so a Task and the tools it
-// is running read as one group.
+// Parents first, each followed by its own subtree, so a Task and the tools it
+// is running read as one group — recursively, since a forwarded subagent can
+// run Tasks of its own (depth-2+ nests under the right chip).
 function ordered(conv) {
   const all = [...runs(conv).values()];
   const out = [];
+  const push = (e) => {
+    out.push(e);
+    for (const c of all) if (c.parentId === e.id) push(c);
+  };
   for (const e of all) {
     if (e.parentId && runs(conv).has(e.parentId)) continue;
-    out.push(e);
-    for (const c of all) if (c.parentId === e.id) out.push(c);
+    push(e);
   }
   return out;
 }
@@ -134,10 +153,13 @@ function ordered(conv) {
 function render(conv) {
   pop.textContent = "";
   for (const e of ordered(conv)) {
-    const item = div("run-item" + (e.parentId ? " child" : "") + (e.kind === "shell" ? " shell" : ""));
-    item.appendChild(div(e.kind === "shell" ? "run-dot shell" : "run-dot"));
+    const nested = e.parentId && runs(conv).has(e.parentId);
+    const kindCls = e.kind === "shell" ? " shell" : e.kind === "bgtask" ? " task" : "";
+    const item = div("run-item" + (nested ? " child" : "") + kindCls);
+    item.appendChild(div("run-dot" + kindCls));
     item.appendChild(el("span", "run-name", e.name));
-    item.appendChild(el("span", "run-sum", e.summary));
+    // A task's live progress (last tool, token spend) rides in the summary.
+    item.appendChild(el("span", "run-sum", e.detail ? `${e.summary} · ${e.detail}` : e.summary));
     item.appendChild(el("span", "run-age", age(e.start)));
 
     // A shell has no result coming to clear it, so it needs a manual out.
@@ -209,4 +231,12 @@ export function shellSummary(conv) {
   if (!live.length) return null;
   const oldest = live.reduce((a, b) => (a.start < b.start ? a : b));
   return `${live.length} background shell${live.length > 1 ? "s" : ""} · ${age(oldest.start)}`;
+}
+
+/// Same, for background tasks — they too keep working after the turn ends.
+export function taskSummary(conv) {
+  const live = [...runs(conv).values()].filter((e) => e.kind === "bgtask");
+  if (!live.length) return null;
+  const oldest = live.reduce((a, b) => (a.start < b.start ? a : b));
+  return `${live.length} background task${live.length > 1 ? "s" : ""} · ${age(oldest.start)}`;
 }

@@ -4,6 +4,8 @@
 // logEl. This module owns the conv shape and the append/scroll plumbing every
 // other chat module renders through.
 import { div } from "./dom.js";
+import { turnTarget, refreshFold } from "./focusFold.js";
+import { getSetting } from "./settings.js";
 
 export const GLOBAL_KEY = "__global__";
 
@@ -34,7 +36,13 @@ export function makeConv(key, anchorId, cwd) {
     // one that couldn't be sent yet (no session, or a turn in flight).
     titleUserSet: false,
     pendingRename: null,
-    logEl: div("chat-conv"),
+    logEl: div("chat-conv" + (getSetting("claudeFocusView") ? " focus" : "")),
+    // Focus-view turn grouping (focusFold.js): the current turn's container
+    // and body, plus the "a user message just landed, open a fold on the next
+    // append" latch. Self-healing on log clears — see turnTarget.
+    turnEl: null,
+    turnBody: null,
+    turnPending: false,
     started: false,
     busy: false,
     // True while an agent spawn is in flight (any path: send, resume,
@@ -57,6 +65,11 @@ export function makeConv(key, anchorId, cwd) {
     // keep only the last unanswered one, resolved at the replay sentinel.
     replaying: false,
     replayReq: null,
+    // Same hold-the-latest treatment for the auto-answered control subtypes
+    // (mcp_message, elicitation, …): answering replayed frames would write
+    // duplicate responses into the FIFO, so only one still pending at the
+    // sentinel gets answered (claude.js endReplay).
+    replayCtl: null,
     replayBusy: false,
     // True while replaying an agent we already know is stopped, so the stream
     // ending reads as "end of recording" rather than "session died".
@@ -72,8 +85,23 @@ export function makeConv(key, anchorId, cwd) {
     effortVal: "medium",
     contextPct: null, // context-window fill, from the last assistant usage report
     liveMsg: null, // container div for the in-flight assistant turn
+    lastMsgEl: null, // the previous turn's container, for uuid bookkeeping
     liveBlocks: {}, // content_block index -> {el, kind, text}
     toolRuns: new Map(), // tool_use_id -> run element
+    // Every Task tool_use id seen anywhere — including inside forwarded
+    // subagent content — so a depth-2+ message's parent_tool_use_id resolves
+    // to the right chip (stream.js; protocol notes §3).
+    taskMeta: new Map(), // task tool_use_id -> {type, desc}
+    msgEls: new Map(), // message uuid -> element, for retraction + rewind targets
+    initReqId: null, // request_id of the in-flight initialize handshake
+    // Client→CLI control requests awaiting their control_response, keyed by
+    // request_id (controlProto.settleControlResponse). Survives re-attach —
+    // the answer can arrive through the replayed stream.
+    pendingCtl: new Map(),
+    // User rows rendered but not yet confirmed by their --replay-user-messages
+    // echo (which carries the uuid rewind needs). See rewind.js.
+    echoPending: [],
+    rewindCard: null, // the open rewind confirm card, one per conversation
     running: new Map(), // tool_use_id -> in-flight entry; see running.js
     permCards: new Map(), // request_id -> card element
     lastResume: null, // last resume attempt (for fork-on-conflict retry)
@@ -98,7 +126,13 @@ export function scrolledToBottom() {
 
 export function append(conv, el) {
   const stick = conv === current && scrolledToBottom();
-  conv.logEl.appendChild(el);
+  // Focus-view turn grouping: user messages land at the root (and close the
+  // current turn); everything between two of them shares a per-turn container.
+  // The structure is always built — it costs nothing unfolded, and it means
+  // the toggle can fold turns that finished long before it flipped.
+  const target = turnTarget(conv, el);
+  target.appendChild(el);
+  if (target !== conv.logEl) refreshFold(conv);
   if (stick) log.scrollTop = log.scrollHeight;
 }
 

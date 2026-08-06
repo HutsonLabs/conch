@@ -48,12 +48,20 @@ import {
   removeQueued,
   SENT,
 } from "./sendState.js";
-import { clearRuns, runCount, tickRunningPop } from "./running.js";
+import { clearRuns, runCount, tickRunningPop, taskEvent } from "./running.js";
+import {
+  autoControlResponse, versionOlder, addPendingControl, settleControlResponse,
+  rejectPendingControl, failPendingControls,
+} from "./controlProto.js";
 import {
   handleStreamEvent, handleAssistant, trackContextUsage, attachToolResult,
   finalizeLive, userText, parseLocalOutput, slashResultCard, renderHistory,
+  renderReplayUser,
 } from "./stream.js";
+import { initRewind, noteUserBubble, bindUserEcho } from "./rewind.js";
+import { truncateIndex, messageExcerpt } from "./rewindProto.js";
 import { handleControlRequest } from "./permCard.js";
+import { refreshFold, refreshAllFolds } from "./focusFold.js";
 import {
   addImageFile, handlePaste, buildContent, getPendingImages, clearPendingImages,
 } from "./attachments.js";
@@ -150,8 +158,46 @@ plusBtn.addEventListener("click", (ev) => {
         updatePop();
       },
     },
+    "-",
+    {
+      label: (getSetting("claudeFocusView") ? "✓ " : "  ") + "Focus view",
+      run: toggleFocusView,
+    },
   ]);
 });
+
+// --- Focus view (protocol notes §1) ----------------------------------------
+// A global toggle: show only the user's prompts and Claude's final responses,
+// with each turn's intermediate activity behind a fold row (focusFold.js). The
+// CLI is told too, via apply_flag_settings — on toggle for live sessions, and
+// after the initialize handshake / re-attach while enabled.
+
+function sendViewMode(conv, enabled) {
+  return invoke("agent_control", {
+    anchorId: conv.key,
+    msg: {
+      type: "control_request",
+      request_id: nextReqId(conv),
+      request: {
+        subtype: "apply_flag_settings",
+        settings: { viewMode: enabled ? "focus" : null },
+      },
+    },
+  });
+}
+
+function toggleFocusView() {
+  const enabled = !getSetting("claudeFocusView");
+  setSettings({ claudeFocusView: enabled });
+  for (const conv of convs.values()) {
+    conv.logEl.classList.toggle("focus", enabled);
+    // Folding is CSS-driven, so turns completed before the flip only need
+    // their summaries computed, not a rebuild.
+    if (enabled) refreshAllFolds(conv);
+    if (conv.started) sendViewMode(conv, enabled).catch(() => {});
+  }
+  if (getCurrent()) log.scrollTop = log.scrollHeight;
+}
 slashBtn.addEventListener("click", (ev) => {
   ev.stopPropagation();
   input.value = "/";
@@ -195,6 +241,33 @@ modelEl.addEventListener("click", (ev) => {
     run: () => pickModel(m),
   })));
 });
+
+// --- Client→CLI control requests with correlated responses -----------------
+// The panel's own control_requests that expect an answer (rewind_files — notes
+// §5) register in conv.pendingCtl before the write; the control_response case
+// of the router settles them (controlProto.settleControlResponse). Fire-and-
+// forget requests (interrupt, set_permission_mode, apply_flag_settings) keep
+// their bare invoke, and initialize keeps its bespoke initReqId path.
+
+const CONTROL_TIMEOUT_MS = 20_000;
+
+function sendControlRequest(conv, request, timeoutMs = CONTROL_TIMEOUT_MS) {
+  const reqId = nextReqId(conv);
+  const promise = new Promise((resolve, reject) => {
+    addPendingControl(conv.pendingCtl, reqId, resolve, reject);
+  });
+  // The timeout owns no timer bookkeeping: rejecting an already-settled
+  // request is a no-op, so a late timer just fizzles.
+  setTimeout(
+    () => rejectPendingControl(conv.pendingCtl, reqId, "control request timed out"),
+    timeoutMs,
+  );
+  invoke("agent_control", {
+    anchorId: conv.key,
+    msg: { type: "control_request", request_id: reqId, request },
+  }).catch((err) => rejectPendingControl(conv.pendingCtl, reqId, err));
+  return promise;
+}
 
 // Interrupt the in-flight turn via the stream-json control protocol.
 async function interrupt(conv) {
@@ -313,6 +386,7 @@ function processMessage(conv, m) {
   // on, so that prompt was already answered — drop it.
   if (conv.replaying && m.type !== "control_request" && m.type !== "hut_replay_end") {
     conv.replayReq = null;
+    conv.replayCtl = null;
   }
   switch (m.type) {
     // Sentinel the attach script writes between the replayed history and the
@@ -342,29 +416,66 @@ function processMessage(conv, m) {
         if (m.permissionMode) line.appendChild(div("spill", m.permissionMode));
         if (m.cwd) line.appendChild(div("scwd", tildify(m.cwd)));
         append(conv, line);
+        // Failed MCP servers are silently absent from mcp_servers[]; say why
+        // (notes §7). The other new init fields are tolerated by ignoring them.
+        const mcpErr = mcpErrorLine(m.mcp_server_errors);
+        if (mcpErr) append(conv, mcpErr);
       } else if (m.subtype === "compact_boundary") {
         append(conv, div("compact-divider", "context compacted"));
         // The window just shrank; the next assistant turn reports the new fill.
         conv.contextPct = null;
         if (conv === getCurrent()) setSessionUsage(null);
+      } else if (TASK_SUBTYPES.has(m.subtype)) {
+        // Background-task lifecycle (notes §4): the running popover tracks the
+        // live set; completions leave a permanent line so a background
+        // /code-review doesn't look like the turn simply ended.
+        const line = taskEvent(conv, m);
+        if (line) append(conv, div(line.cls, line.text));
+      } else if (m.subtype === "model_refusal_fallback") {
+        retractMessages(conv, m.retracted_message_uuids);
       }
       break;
     case "control_request":
       // Replayed prompts are indistinguishable from pending ones (our answers
       // go to the FIFO, never to out.ndjson). Hold the latest; the sentinel
-      // decides whether it was the one the agent is still blocked on.
+      // decides whether it was the one the agent is still blocked on. The
+      // auto-answered subtypes get the same treatment — answering every
+      // replayed frame would write duplicate responses.
       if (conv.replaying) {
         if (m.request?.subtype === "can_use_tool") conv.replayReq = m;
+        else conv.replayCtl = m;
+        break;
+      }
+      if (m.request?.subtype !== "can_use_tool") {
+        handleProtocolRequest(conv, m);
         break;
       }
       handleControlRequest(conv, m);
       // A tool-permission prompt the user isn't watching: queue it (the card is
       // already in that conversation's log), badge, and notify. Never auto-answer.
-      if (m.request?.subtype === "can_use_tool" && isBackground(conv)) {
+      if (isBackground(conv)) {
         badge(conv, "needs-input");
         notify(conv, `${anchorName(conv.anchorId)} needs input`, m.request?.tool_name ?? "tool permission");
       }
       break;
+    case "control_cancel_request":
+      // The CLI withdrew a pending request: resolve its card, and make sure no
+      // late click answers it — a cancelled request must get no response.
+      cancelControl(conv, m.request_id);
+      break;
+    case "control_response":
+      // initialize keeps its bespoke path — its answer needs router-side
+      // processing (pending_* arrays for re-attach, notes §6); every other
+      // client→CLI request resolves through the pending map (rewind_files).
+      if (m.response?.request_id && m.response.request_id === conv.initReqId) {
+        conv.initReqId = null;
+        if (m.response.subtype === "success") handleInitResult(conv, m.response.response ?? {});
+        break;
+      }
+      settleControlResponse(conv.pendingCtl, m);
+      break;
+    case "keep_alive":
+      break; // heartbeat; ignore silently
     case "stream_event":
       handleStreamEvent(conv, m);
       break;
@@ -389,6 +500,14 @@ function processMessage(conv, m) {
         const txt = userText(m.message?.content);
         const out = txt && parseLocalOutput(txt);
         if (out?.result) append(conv, slashResultCard(out.result, out.isError));
+        else if (txt && m.uuid) {
+          // A --replay-user-messages echo: the uuid the CLI filed this user
+          // turn under, i.e. the rewind target (notes §5). Live, the composer
+          // already rendered the bubble — just pin the uuid on it; in replay
+          // that bubble left with the log clear, so render the user's side.
+          if (conv.replaying) renderReplayUser(conv, m.uuid, txt);
+          else bindUserEcho(conv, m.uuid, txt);
+        }
       }
       break;
     }
@@ -435,6 +554,86 @@ function processMessage(conv, m) {
   }
 }
 
+// The system subtypes of the background-task lifecycle, all routed to
+// running.js's registry (protocol notes §4).
+const TASK_SUBTYPES = new Set([
+  "task_started",
+  "task_progress",
+  "task_updated",
+  "task_notification",
+  "task_summary",
+  "background_tasks_changed",
+]);
+
+// system model_refusal_fallback: the model retracted messages it had already
+// streamed. Dim the ones we can still find and leave a trace either way.
+function retractMessages(conv, uuids) {
+  if (!Array.isArray(uuids) || !uuids.length) return;
+  for (const id of uuids) conv.msgEls.get(id)?.classList.add("retracted");
+  append(conv, div("sys-line", `model fallback — ${uuids.length} message${uuids.length === 1 ? "" : "s"} retracted`));
+}
+
+// Warning line for init's mcp_server_errors (notes §7), shared by the system
+// init message and the initialize handshake's response.
+function mcpErrorLine(errors) {
+  if (!Array.isArray(errors) || !errors.length) return null;
+  const bits = errors.map((e) => `${e.name}: ${e.message ?? e.type ?? "failed"}`);
+  return div("warn-line", `MCP server error${errors.length === 1 ? "" : "s"} — ${bits.join(" · ")}`);
+}
+
+// CLI→client control requests other than can_use_tool (notes §6 — all 7
+// subtypes must be answered or the session stalls forever). None of these has
+// real UI yet, so each gets its safe default from controlProto.js; an unknown
+// subtype still gets an error envelope rather than silence.
+function handleProtocolRequest(conv, m) {
+  const req = m.request ?? {};
+  // The one that deserves a visible trace: an MCP server asked for input the
+  // panel has no way to collect yet, and the user should know it was declined.
+  if (req.subtype === "elicitation") {
+    append(conv, div("sys-line",
+      `${req.mcp_server_name ?? "an MCP server"} asked for input — declined (term.hut can't collect it yet)`));
+  }
+  const payload = autoControlResponse(req);
+  const response = payload
+    ? { subtype: "success", request_id: m.request_id, response: payload }
+    : { subtype: "error", request_id: m.request_id, error: `unsupported control request: ${req.subtype}` };
+  invoke("agent_control", {
+    anchorId: conv.key,
+    msg: { type: "control_response", response },
+  }).catch(() => {});
+}
+
+// control_cancel_request: the referenced request is void. Its card (permission
+// or question) resolves as cancelled with its buttons dead, so a late click
+// can't answer a request the CLI already withdrew; a held replay frame with
+// that id is dropped the same way.
+function cancelControl(conv, requestId) {
+  if (conv.replayReq?.request_id === requestId) conv.replayReq = null;
+  if (conv.replayCtl?.request_id === requestId) conv.replayCtl = null;
+  const card = conv.permCards.get(requestId);
+  if (!card) return;
+  conv.permCards.delete(requestId);
+  card.classList.add("resolved");
+  for (const b of card.querySelectorAll("button")) b.disabled = true;
+  card.appendChild(div("perm-verdict", "— cancelled"));
+  refreshFold(conv); // the fold's "Waiting for permission…" label is stale now
+}
+
+// The initialize handshake's answer. Requests the CLI was already blocked on
+// when we initialized replay through the normal router, so their cards render
+// exactly like live ones — that's how a re-attach unblocks a stalled agent.
+function handleInitResult(conv, init) {
+  const mcpErr = mcpErrorLine(init.mcp_server_errors);
+  if (mcpErr) append(conv, mcpErr);
+  const pending = [
+    ...(init.pending_permission_requests ?? []),
+    ...(init.pending_user_dialog_requests ?? []),
+  ];
+  for (const frame of pending) {
+    if (frame?.type === "control_request") processMessage(conv, frame);
+  }
+}
+
 function processStderr(conv, data) {
   const text = String(data);
   // A session that's still live (e.g. a background agent) can't be attached
@@ -459,6 +658,7 @@ function processStderr(conv, data) {
 function processExit(conv) {
   conv.started = false;
   resetTurns(conv); // outstanding results died with the session
+  failPendingControls(conv.pendingCtl, "session exited"); // no responses coming
   setBusy(conv, false);
   // Replaying an already-stopped agent: the stream ending is the expected
   // end of the recording, not a session dying.
@@ -481,18 +681,28 @@ function processExit(conv) {
 // Re-attaching skips it: the agent's CLI was initialized when it was spawned
 // and has been running ever since.
 async function sendInitialize(conv) {
+  // Remembered so the CLI's control_response can be matched: the initialize
+  // answer carries pending_permission_requests / pending_user_dialog_requests
+  // to replay, plus mcp_server_errors (processMessage's control_response case).
+  const reqId = nextReqId(conv);
+  conv.initReqId = reqId;
   try {
     await invoke("agent_control", {
       anchorId: conv.key,
       msg: {
         type: "control_request",
-        request_id: nextReqId(conv),
-        request: { subtype: "initialize" },
+        request_id: reqId,
+        // forwardSubagentText mirrors the --forward-subagent-text spawn arg
+        // (agents.rs): belt and braces, and it covers agents spawned by an
+        // older term.hut build that lacked the flag.
+        request: { subtype: "initialize", forwardSubagentText: true },
       },
     });
   } catch {
     // Non-fatal: interrupt still works; permission prompts may not route.
   }
+  // Focus view rides along after the handshake (notes §1: also sent at launch).
+  if (getSetting("claudeFocusView")) await sendViewMode(conv, true).catch(() => {});
 }
 
 // --- Agent lifecycle -------------------------------------------------------
@@ -511,6 +721,12 @@ function endReplay(conv) {
   // the replayed transcript, where they sit in delivery order.
   for (const row of conv.pendingUnsent ?? []) append(conv, row);
   conv.pendingUnsent = null;
+  // A non-permission control request still pending at the sentinel gets its
+  // auto-answer now — one response, for the frame the agent is actually
+  // blocked on, instead of one per replayed frame.
+  const heldCtl = conv.replayCtl;
+  conv.replayCtl = null;
+  if (heldCtl) handleProtocolRequest(conv, heldCtl);
   // The one prompt still unanswered when we attached, if any, becomes a live
   // permission card — that's how you unblock an agent that stalled while the
   // app was closed.
@@ -533,9 +749,15 @@ function resetForReplay(conv) {
   // content never silently vanishes; accumulated across consecutive attaches
   // by carryUnsent), live-render voiding, replay bookkeeping. DOM half here.
   resetReplayState(conv, "not sent — stream re-attached");
+  conv.replayCtl = null;
+  conv.echoPending = []; // rebuilt bubbles get uuids from the replayed echoes
+  conv.rewindCard = null;
   conv.logEl.textContent = "";
   conv.permCards.clear();
   conv.toolRuns.clear();
+  conv.taskMeta.clear();
+  conv.msgEls.clear();
+  conv.lastMsgEl = null;
   clearRuns(conv);
   if (conv === getCurrent()) setSessionUsage(null);
   // Attach rebuilds from the agent's own stream: whatever stale-result debt
@@ -641,6 +863,9 @@ async function attachAgent(conv, agentId, { expectDead = false } = {}) {
   conv.expectExit = expectDead;
   settleAttach(conv, gen, genHooks);
   if (conv.primary) updateAnchor(conv.anchorId, { agentId });
+  // Re-attach skips the initialize handshake, so Focus view's flag settings
+  // are sent here for an already-running agent (notes §1).
+  if (getSetting("claudeFocusView")) sendViewMode(conv, true).catch(() => {});
 }
 
 /// Re-attach the current conversation to its own agent: drop the stream we're
@@ -756,13 +981,18 @@ async function ensureSession(conv) {
 /// context server-side but never re-emits it, so the transcript is read from
 /// the anchor's host first — including over SSH, where it lives in the *remote*
 /// ~/.claude/projects. A transcript we can't read is reported, not swallowed.
-async function resumeSession(conv, id, cwd, fork = false) {
+async function resumeSession(conv, id, cwd, fork = false, opts = {}) {
   await invoke("agent_detach", { anchorId: conv.key }).catch(() => {});
   conv.logEl.textContent = "";
   conv.liveMsg = null;
   conv.liveBlocks = {};
   conv.permCards.clear();
   conv.toolRuns.clear();
+  conv.taskMeta.clear();
+  conv.msgEls.clear();
+  conv.lastMsgEl = null;
+  conv.echoPending = [];
+  conv.rewindCard = null;
   clearRuns(conv);
   conv.queue = []; // rows just left the DOM with the log
   conv.lastResume = fork ? null : { id, cwd };
@@ -770,9 +1000,23 @@ async function resumeSession(conv, id, cwd, fork = false) {
   if (conv === getCurrent()) setSessionUsage(null);
   let rendered = 0;
   let histErr = null;
+  // Fork-and-rewind (notes §5): conversation truncation is client-side. The
+  // rewound-to user message is being undone, so the forked view stops just
+  // before it; the messages after it exist in the resumed context but are not
+  // displayed. cutNote reports the cut (or that the tail cap lost the target).
+  let cutNote = null;
   try {
-    const history = await invoke("session_transcript", { id, conn: conv.conn ?? null });
-    if (history?.length) {
+    let history = (await invoke("session_transcript", { id, conn: conv.conn ?? null })) ?? [];
+    if (opts.truncateAtUuid) {
+      const at = truncateIndex(history, opts.truncateAtUuid);
+      if (at >= 0) {
+        cutNote = `rewound past ${history.length - at} message${history.length - at === 1 ? "" : "s"} — hidden from this fork`;
+        history = history.slice(0, at);
+      } else {
+        cutNote = "rewind point not in the replayed transcript — showing full history";
+      }
+    }
+    if (history.length) {
       await renderHistory(conv, history);
       rendered = history.length;
     }
@@ -788,6 +1032,7 @@ async function resumeSession(conv, id, cwd, fork = false) {
         : `${fork ? "forking" : "resuming"} ${id.slice(0, 8)}…`
     )
   );
+  if (cutNote) append(conv, div("sys-line", cutNote));
   // Losing the history is worth saying out loud — silently showing a bare
   // "resuming…" line with no conversation above it is the bug this replaces.
   if (histErr) append(conv, div("err-line", `history unavailable: ${histErr}`));
@@ -800,6 +1045,30 @@ async function resumeSession(conv, id, cwd, fork = false) {
   // Messages typed while the resume spawn was in flight queued (the starting
   // guard); no result event is pending to drain them, so do it here.
   flushQueue(conv);
+}
+
+/// "Fork and rewind" (rewind.js, notes §5): the files are already rewound —
+/// branch the conversation from this session via the existing fork machinery
+/// (--resume <id> --fork-session), with the transcript cut at the rewind
+/// point. The undone user message's text lands back in the composer, ready to
+/// edit and resend — that is what rewinding to a message is *for*.
+async function forkAtMessage(conv, uuid, promptText) {
+  const sid = conv.sessionId;
+  if (!sid) {
+    append(conv, div("err-line", "cannot fork — no session id for this conversation"));
+    return;
+  }
+  try {
+    await resumeSession(conv, sid, conv.projectCwd, true, { truncateAtUuid: uuid });
+    append(conv, div("sys-line", `Rewound files to "${messageExcerpt(promptText)}"`));
+    if (conv === getCurrent() && promptText && !input.value) {
+      input.value = promptText;
+      sizeInput();
+      input.focus();
+    }
+  } catch (err) {
+    append(conv, div("err-line", `fork and rewind failed: ${err}`));
+  }
 }
 
 // --- Resume card -----------------------------------------------------------
@@ -1063,6 +1332,10 @@ function shortModelName(m) {
 }
 
 // Claude Code CLI version for the context row, fetched once per launch.
+// CLI_BASELINE is the protocol level this panel was written against
+// (docs/claude-2.1.223-protocol-notes.md); an older CLI still works, but the
+// context row nudges — quietly — toward updating it.
+const CLI_BASELINE = "2.1.223";
 let cliVersion = null;
 invoke("claude_version")
   .then((v) => {
@@ -1074,7 +1347,14 @@ invoke("claude_version")
 
 function renderHeader(conv) {
   modelEl.textContent = conv.model ? shortModelName(conv.model) : (conv.modelVal || "default");
-  cwdEl.textContent = cliVersion ? `Claude Code v${cliVersion}` : "";
+  const outdated = !!cliVersion && versionOlder(cliVersion, CLI_BASELINE);
+  cwdEl.classList.toggle("outdated", outdated);
+  cwdEl.textContent = cliVersion
+    ? `Claude Code v${cliVersion}${outdated ? " — update available" : ""}`
+    : "";
+  cwdEl.title = outdated
+    ? `This app was built against Claude Code ${CLI_BASELINE}; some chat features may be missing on v${cliVersion}. Update the CLI when convenient.`
+    : "Claude Code version";
 }
 
 const SUGGESTIONS = [
@@ -1242,13 +1522,18 @@ function insertAt(start, end, text) {
   sizeInput();
 }
 
-async function setPermMode(mode) {
-  permMode.value = mode;
-  syncPermTint();
-  const conv = getCurrent();
-  if (!conv) return;
+/// Switch a conversation's permission mode: conv state, anchor persistence,
+/// the picker + composer tint when it's the one on screen, and the CLI's
+/// set_permission_mode. Exported for the plan-approval card, whose accepting
+/// buttons switch modes as a side effect (planCard.js, notes §2). Throws when
+/// the control write fails, so callers can decide whether to proceed.
+export async function applyPermMode(conv, mode) {
   conv.permModeVal = mode;
   if (conv.primary) updateAnchor(conv.anchorId, { permMode: mode });
+  if (conv === getCurrent()) {
+    permMode.value = mode;
+    syncPermTint();
+  }
   append(conv, div("sys-line", `permission mode → ${mode}`));
   if (conv.started) {
     await invoke("agent_control", {
@@ -1258,8 +1543,16 @@ async function setPermMode(mode) {
         request_id: nextReqId(conv),
         request: { subtype: "set_permission_mode", mode },
       },
-    }).catch((err) => append(conv, div("err-line", String(err))));
+    });
   }
+}
+
+async function setPermMode(mode) {
+  permMode.value = mode;
+  syncPermTint();
+  const conv = getCurrent();
+  if (!conv) return;
+  await applyPermMode(conv, mode).catch((err) => append(conv, div("err-line", String(err))));
 }
 
 function runSlash(cmd) {
@@ -1299,10 +1592,18 @@ async function resetSession() {
   conv.agentId = null;
   conv.replaying = false;
   conv.replayReq = null;
+  conv.replayCtl = null;
+  conv.initReqId = null;
+  failPendingControls(conv.pendingCtl, "session reset");
+  conv.echoPending = [];
+  conv.rewindCard = null;
   conv.liveMsg = null;
   conv.liveBlocks = {};
   conv.permCards.clear();
   conv.toolRuns.clear();
+  conv.taskMeta.clear();
+  conv.msgEls.clear();
+  conv.lastMsgEl = null;
   clearRuns(conv);
   conv.queue = [];
   conv.resumeAttempted = true; // don't auto-resume the old session again
@@ -1350,6 +1651,9 @@ function enqueueMessage(conv, text, images) {
   row.appendChild(tag);
   conv.queue.push(item);
   append(conv, row);
+  // Queued rows deliver FIFO, so echo order still matches render order; a
+  // cancelled row leaves the DOM and the echo matcher skips it.
+  noteUserBubble(conv, row, text);
 }
 
 async function flushQueue(conv) {
@@ -1463,7 +1767,11 @@ async function send() {
     ensureSession: () => ensureSession(conv),
     present: () => {
       clearWelcome(conv);
-      append(conv, userBubble(text, images));
+      const bubble = userBubble(text, images);
+      append(conv, bubble);
+      // Remembered until its --replay-user-messages echo delivers the uuid
+      // that makes the bubble a rewind target (rewind.js).
+      noteUserBubble(conv, bubble, text);
     },
     ...sendEffects(conv, () =>
       invoke("agent_send", { anchorId: conv.key, text, content: buildContent(text, images) })
@@ -1506,7 +1814,9 @@ async function startBackgroundConv(anchorId, cwd, task, permissionMode) {
   conv.effortVal = effortPick.value;
   await startSession(conv, { cwd, permissionMode });
   clearWelcome(conv);
-  append(conv, div("msg user", task));
+  const bubble = div("msg user", task);
+  append(conv, bubble);
+  noteUserBubble(conv, bubble, task);
   // deliverTurn (not a bare invoke) so a failed write leaves the background
   // conversation idle with a visible error instead of wedged busy.
   await deliverTurn(conv, sendEffects(conv, () => invoke("agent_send", { anchorId, text: task })));
@@ -1807,6 +2117,13 @@ export function initClaudePanel() {
       if (conv.anchorId === from) conv.anchorId = to;
     }
   });
+  // Rewind's two capabilities that live here (import cycle otherwise): the
+  // correlated control_request writer and the fork flow (notes §5).
+  initRewind({
+    sendControl: (conv, request) => sendControlRequest(conv, request),
+    forkAt: (conv, uuid, text) => forkAtMessage(conv, uuid, text),
+  });
+
   listen("claude://message", (e) => handleMessage(e.payload));
   // Both routed through the gen gate: a superseded reader's buffered stderr
   // must not surface as fresh errors, a stale exit must not end the current

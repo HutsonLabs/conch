@@ -13,6 +13,8 @@ import { getCurrent, log, append, scrolledToBottom, pushHistory } from "./convs.
 import { applyStatusBar } from "./chatStatus.js";
 import { activityLabel } from "./notify.js";
 import { startRun, updateRun, endRun } from "./running.js";
+import { refreshFold } from "./focusFold.js";
+import { decorateUserBubble } from "./rewind.js";
 import { asButton } from "./a11y.js";
 
 // --- Coalesced text rendering ---
@@ -45,13 +47,18 @@ function drainBlocks() {
   // in the same breath was a forced reflow on every token.
   const stick = scrolledToBottom();
   let visible = false;
+  const touched = new Set();
   for (const b of pendingBlocks) {
     renderMarkdown(b.el, b.text, true);
+    touched.add(b.conv);
     // A background conversation renders into its own detached logEl (convs.js),
     // so it can never move the visible log's scroll.
     if (b.conv === getCurrent()) visible = true;
   }
   pendingBlocks.clear();
+  // Streaming text can promote a message to the turn's kept-visible final one
+  // (focusFold.js; no-op unless Focus view is on).
+  for (const c of touched) refreshFold(c);
   if (visible && stick) log.scrollTop = log.scrollHeight;
 }
 
@@ -141,6 +148,8 @@ export function attachToolResult(conv, toolUseId, content, isError) {
     claudeEdited(run.dataset.path, run.dataset.hint || null, conv === getCurrent())
       .catch(() => {});
   }
+  // The fold's dot/"Running…" label tracks tool completion (focusFold.js).
+  refreshFold(conv);
   // Keep rich renderings (diffs, todo checklists) on success; only overwrite
   // them with the raw result text on error.
   if ((run.dataset.diff || run.dataset.rich) && !isError) return;
@@ -166,12 +175,31 @@ function renderTodos(container, todos) {
 }
 
 // One-line "↳ ToolName <summary>" chip, used for subagent turns and transcript
-// replay (where tool runs render collapsed, without output).
-function toolChip(name, input) {
+// replay (where tool runs render collapsed, without output). `via` names the
+// subagent whose turn this is (its type, with the task description as the
+// hover), so nested-agent activity attributes to the right worker.
+function toolChip(name, input, via = null, viaDesc = null) {
   const chip = div("tool-chip");
+  if (via) {
+    const tag = el("span", "tvia", via);
+    if (viaDesc) tag.title = viaDesc;
+    chip.appendChild(tag);
+  }
   chip.appendChild(el("span", "tname", "↳ " + name));
   chip.appendChild(document.createTextNode(" " + toolSummary(name, input)));
   return chip;
+}
+
+// Record a Task's tool_use id the moment we see it — wherever we see it. A
+// depth-2+ subagent message's parent_tool_use_id points at a Task that only
+// ever appeared inside forwarded depth-1 content (protocol notes §3), so the
+// chain resolves only if every Task id joins the map, not just top-level ones.
+function noteTask(conv, name, id, input) {
+  if (name !== "Task" || !id) return;
+  (conv.taskMeta ??= new Map()).set(id, {
+    type: input?.subagent_type ?? null,
+    desc: input?.description ?? null,
+  });
 }
 
 // The most descriptive single field of a tool's input, for one-line summaries.
@@ -192,8 +220,13 @@ export function finalizeLive(conv) {
   for (const b of Object.values(conv.liveBlocks)) {
     if (b?.kind === "text") renderBlockFinal(b);
   }
+  // The complete `assistant` frame (which carries the uuid) arrives after the
+  // stream's message_stop has already finalized the live container — keep a
+  // handle so handleAssistant can still map uuid → element for retraction.
+  if (conv.liveMsg) conv.lastMsgEl = conv.liveMsg;
   conv.liveMsg = null;
   conv.liveBlocks = {};
+  refreshFold(conv); // settle the fold's summary/dot for the finished turn
 }
 
 function ensureLiveMsg(conv) {
@@ -246,6 +279,9 @@ export function handleStreamEvent(conv, ev) {
       conv.currentAction = cb.name;
       activityLabel(conv, cb.name);
       if (conv.busy && conv === getCurrent()) applyStatusBar();
+      // Tool runs append inside liveMsg, not via convs.append — tell the fold
+      // ("Running ${tool}…", tool-call count) directly.
+      refreshFold(conv);
       conv.liveBlocks[e.index] = {
         el: summary,
         kind: "tool_use",
@@ -276,6 +312,7 @@ export function handleStreamEvent(conv, ev) {
         const parsed = JSON.parse(b.json);
         b.el.textContent = toolSummary(b.name, parsed);
         updateRun(conv, b.id, b.el.textContent, parsed);
+        noteTask(conv, b.name, b.id, parsed);
         if (b.name === "TodoWrite" && Array.isArray(parsed.todos) && b.result) {
           renderTodos(b.result, parsed.todos);
           const done = parsed.todos.filter((t) => t.status === "completed").length;
@@ -332,6 +369,26 @@ export function parseLocalOutput(text) {
   return null;
 }
 
+/// A --replay-user-messages echo arriving during attach-replay: the composer
+/// bubble it once confirmed left with the log clear, so this render IS the
+/// user's side of the replayed conversation. Slash invocations keep their
+/// command-pill shape, the CLI's interrupt marker reads as a sys-line, and a
+/// plain prompt becomes a rewind-target bubble (the echo carries the uuid).
+export function renderReplayUser(conv, uuid, text) {
+  const cmd = parseCommandEcho(text);
+  if (cmd) {
+    append(conv, div("msg user cmd", cmd));
+    return;
+  }
+  if (/^\[Request interrupted/.test(text)) {
+    append(conv, div("sys-line", "request interrupted by user"));
+    return;
+  }
+  const bubble = div("msg user", text);
+  decorateUserBubble(conv, bubble, uuid, text);
+  append(conv, bubble);
+}
+
 export function slashResultCard(result, isError) {
   if (!isError) {
     const ctx = parseContextOutput(result);
@@ -370,6 +427,10 @@ export function trackContextUsage(conv, usage) {
 // are already rendered from stream_events.
 export function handleAssistant(conv, m) {
   if (m.parent_tool_use_id == null) {
+    // Which element did this uuid render as? Kept so a later system
+    // model_refusal_fallback can retract it.
+    const rendered = conv.liveMsg ?? conv.lastMsgEl;
+    if (m.uuid && rendered) (conv.msgEls ??= new Map()).set(m.uuid, rendered);
     // Slash-command output (/context, /usage, …) arrives as a synthetic
     // assistant message with no stream events; real turns stream live.
     if (m.message?.model === "<synthetic>") {
@@ -378,13 +439,22 @@ export function handleAssistant(conv, m) {
     }
     return;
   }
+  // Attribution resolves through conv.taskMeta — every Task id seen so far,
+  // including ones inside forwarded subagent content — so a depth-2+ message
+  // still labels with the subagent that sent it. The message's own
+  // subagent_type / task_description (2.1.219) win when present.
+  const pid = m.parent_tool_use_id;
+  const meta = conv.taskMeta?.get(pid);
+  const via = m.subagent_type ?? meta?.type ?? null;
+  const viaDesc = m.task_description ?? meta?.desc ?? null;
   for (const block of m.message?.content ?? []) {
     if (block.type !== "tool_use") continue;
-    append(conv, toolChip(block.name, block.input));
+    noteTask(conv, block.name, block.id, block.input);
+    append(conv, toolChip(block.name, block.input, via, viaDesc));
     // Track it under the Task that spawned it, so the running list shows which
     // subagent is doing what. Replay must not resurrect long-finished calls.
     if (!conv.replaying) {
-      startRun(conv, block.id, block.name, toolSummary(block.name, block.input), m.parent_tool_use_id);
+      startRun(conv, block.id, block.name, toolSummary(block.name, block.input), pid);
       updateRun(conv, block.id, toolSummary(block.name, block.input), block.input);
     }
   }
@@ -456,7 +526,11 @@ export async function renderHistory(conv, records) {
       if (cmd) append(conv, div("msg user cmd", cmd));
       else if (out) { if (out.result) append(conv, slashResultCard(out.result, out.isError)); }
       else {
-        append(conv, div("msg user", text));
+        const bubble = div("msg user", text);
+        // Transcript records carry their uuid (session_transcript), so
+        // resumed prompts are rewind targets exactly like live ones.
+        if (rec.uuid) decorateUserBubble(conv, bubble, rec.uuid, text);
+        append(conv, bubble);
         pushHistory(conv, text); // resumed prompts are reachable via ↑ too
       }
     } else if (rec.role === "assistant") {

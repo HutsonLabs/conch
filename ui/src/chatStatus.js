@@ -8,6 +8,7 @@ import {
   runCount,
   runSummary,
   shellSummary,
+  taskSummary,
   settleRuns,
   toggleRunningPop,
   closeRunningPop,
@@ -36,7 +37,10 @@ export function applyStatusBar() {
     statusEl.textContent = "idle";
     return;
   }
-  const shells = current ? shellSummary(current) : null;
+  // Idle-but-working: shells and background tasks both outlive the turn.
+  const shells = current
+    ? [shellSummary(current), taskSummary(current)].filter(Boolean).join(" · ") || null
+    : null;
   if (st.working) {
     const secs = Math.max(0, Math.round((Date.now() - current.busyStart) / 1000));
     statusEl.className = "working clickable";

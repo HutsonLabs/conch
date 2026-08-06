@@ -6,12 +6,21 @@
 import { invoke } from "./tauri.js";
 import { div, el, mkBtn } from "./dom.js";
 import { renderQuestionCard } from "./questionCard.js";
+import { renderPlanCard } from "./planCard.js";
 import { append } from "./convs.js";
+import { refreshFold } from "./focusFold.js";
 import { toolHint } from "./stream.js";
 
 export function handleControlRequest(conv, m) {
   const req = m.request ?? {};
   if (req.subtype !== "can_use_tool") return;
+  // ExitPlanMode is the plan-approval prompt: a dedicated card with the plan
+  // rendered as markdown and the extension's three buttons (planCard.js,
+  // protocol notes §2).
+  if (req.tool_name === "ExitPlanMode") {
+    renderPlanCard(conv, m.request_id, req);
+    return;
+  }
   // AskUserQuestion is a tool like any other on the wire, but answering it means
   // *filling in* its input, not just allowing it — render the interactive
   // picker instead of the yes/no card. Falls back to the generic card if the
@@ -60,6 +69,20 @@ function renderPermCard(conv, requestId, req) {
   append(conv, card);
 }
 
+/// Send the doubly-nested control_response envelope for a can_use_tool answer
+/// (stamping toolUseID). Shared with the dedicated plan card, which builds its
+/// own payloads. Throws on delivery failure — the card stays live for a retry.
+export async function sendPermissionAnswer(conv, requestId, req, payload) {
+  payload.toolUseID = req.tool_use_id;
+  await invoke("agent_control", {
+    anchorId: conv.key,
+    msg: {
+      type: "control_response",
+      response: { subtype: "success", request_id: requestId, response: payload },
+    },
+  });
+}
+
 async function respondPermission(conv, requestId, req, decision, updatedInput) {
   let payload;
   if (decision === "deny") {
@@ -70,15 +93,8 @@ async function respondPermission(conv, requestId, req, decision, updatedInput) {
       payload.updatedPermissions = req.permission_suggestions;
     }
   }
-  payload.toolUseID = req.tool_use_id;
   try {
-    await invoke("agent_control", {
-      anchorId: conv.key,
-      msg: {
-        type: "control_response",
-        response: { subtype: "success", request_id: requestId, response: payload },
-      },
-    });
+    await sendPermissionAnswer(conv, requestId, req, payload);
   } catch (err) {
     append(conv, div("err-line", String(err)));
     return;
@@ -91,4 +107,6 @@ async function respondPermission(conv, requestId, req, decision, updatedInput) {
     card.appendChild(div("perm-verdict", `— ${verdict}`));
     conv.permCards.delete(requestId);
   }
+  // The fold's "Waiting for permission…" label is stale now (focusFold.js).
+  refreshFold(conv);
 }

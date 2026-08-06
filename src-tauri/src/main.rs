@@ -1402,7 +1402,14 @@ fn parse_transcript(text: &str) -> Vec<serde_json::Value> {
             .and_then(|r| r.as_str())
             .unwrap_or(t.unwrap());
         let Some(content) = v.pointer("/message/content") else { continue };
-        turns.push(serde_json::json!({ "role": role, "content": content }));
+        // The record's uuid rides along: it is the rewind target for that turn
+        // (rewind_files wants the user message's uuid — protocol notes §5),
+        // and fork-and-rewind truncates the replayed transcript at it.
+        turns.push(serde_json::json!({
+            "role": role,
+            "content": content,
+            "uuid": v.get("uuid").cloned().unwrap_or(serde_json::Value::Null),
+        }));
     }
     const MAX: usize = 400;
     if turns.len() > MAX {

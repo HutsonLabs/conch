@@ -29,6 +29,8 @@ export const DEFAULTS = {
   claudeModel: "", // "" = let the CLI decide
   claudePermMode: "default", // "default" is itself a mode name (ask)
   claudeNotify: true,
+  // Focus view: show only prompts and final responses (protocol notes §1).
+  claudeFocusView: false,
   // Editor / LSP
   editorTabSize: 2,
   editorWrap: true,

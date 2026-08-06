@@ -556,6 +556,18 @@ pub fn agent_spawn(
         "stream-json".into(),
         "--include-partial-messages".into(),
         "--verbose".into(),
+        // Depth-2+ subagent activity is only forwarded when asked for
+        // (CLI 2.1.219+); without this a nested Task's messages never reach
+        // the panel. The chat also asks via `forwardSubagentText` at
+        // initialize, but the spawn arg covers the whole session.
+        "--forward-subagent-text".into(),
+        // Echo every user turn back on stdout with the uuid the CLI filed it
+        // under. That uuid is the only rewind target the wire accepts
+        // (rewind_files wants `user_message_id`), and without the echo a typed
+        // prompt's uuid is never observable — plus the echoes land in
+        // out.ndjson, so re-attach replays show the user's side of the
+        // conversation too.
+        "--replay-user-messages".into(),
         "--permission-mode".into(),
         permission_mode.as_deref().unwrap_or("default").into(),
     ];

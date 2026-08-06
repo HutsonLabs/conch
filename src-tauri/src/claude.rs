@@ -33,7 +33,7 @@ pub(crate) fn find_claude() -> Option<std::path::PathBuf> {
     None
 }
 
-/// Version of the installed Claude Code CLI, e.g. "2.1.215". Shown in the
+/// Version of the installed Claude Code CLI, e.g. "2.1.223". Shown in the
 /// chat context row; cached by the frontend so this runs once per launch.
 #[tauri::command(async)]
 pub fn claude_version() -> Result<String, String> {
@@ -45,7 +45,7 @@ pub fn claude_version() -> Result<String, String> {
     if !out.status.success() {
         return Err("claude --version failed".into());
     }
-    // Output looks like "2.1.215 (Claude Code)"; keep just the number.
+    // Output looks like "2.1.223 (Claude Code)"; keep just the number.
     let text = String::from_utf8_lossy(&out.stdout);
     let ver = text.split_whitespace().next().unwrap_or("").to_string();
     if ver.is_empty() {

@@ -1095,6 +1095,8 @@
       #chat-log { flex: 1; overflow-y: auto; padding: 10px 12px; font-size: 13px;
         line-height: 1.5; }
       .msg { margin-bottom: 12px; word-break: break-word; }
+      /* model_refusal_fallback withdrew this message after it streamed. */
+      .msg.retracted { opacity: 0.4; }
       .msg.user { background: var(--surface); border: 1px solid var(--border);
         border-radius: 8px; padding: 8px 12px; color: var(--subtext);
         white-space: pre-wrap; max-width: 74ch; }
@@ -1151,6 +1153,9 @@
         border-radius: 6px; padding: 4px 8px;
         margin: 4px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .tool-chip .tname { color: var(--yellow); }
+      /* Which subagent's turn a forwarded chip belongs to. */
+      .tool-chip .tvia { color: var(--subtext); background: var(--surface);
+        border-radius: 4px; padding: 0 5px; margin-right: 6px; font-size: 10px; }
       /* Tool runs: collapsed row with status dot; click to expand result */
       .tool-run { margin: 6px 0; font-size: 12px; }
       .tool-run .trow { display: flex; align-items: baseline; gap: 6px;
@@ -1275,6 +1280,9 @@
         flex: 1; border-top: 1px solid var(--border); }
       .err-line { font-size: 12px; color: var(--red); margin-bottom: 10px;
         white-space: pre-wrap; }
+      /* Degraded-but-working notices (failed MCP servers, …). */
+      .warn-line { font-size: 12px; color: var(--yellow); margin-bottom: 10px;
+        white-space: pre-wrap; }
 
       /* Sits above the sessions drawer (z-index 5) so the context-row buttons
          stay clickable while the drawer is open. */
@@ -1384,6 +1392,8 @@
       #chat-cwd { color: var(--subtext); font-size: 11px; overflow: hidden;
         text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left;
         flex: 1; min-width: 0; }
+      /* The CLI is older than the protocol level this build targets. */
+      #chat-cwd.outdated { color: var(--yellow); }
 
       /* Activity indicator */
       #chat-status.working { color: var(--yellow); display: inline-flex;
@@ -1515,6 +1525,98 @@
       .perm-card.resolved .q-option,
       .perm-card.resolved .q-other-input { cursor: default; pointer-events: none; }
 
+      /* Plan-approval card (ExitPlanMode — src/planCard.js). The plan body
+         reuses the .msg markdown styling; the feedback field only matters for
+         "No, keep planning" and folds away once the card resolves. */
+      .plan-card .plan-md { margin: 6px 0 8px; max-height: 44vh; overflow-y: auto;
+        padding: 6px 8px; background: var(--bg); border-radius: 6px; }
+      .plan-card .plan-feedback { width: 100%; box-sizing: border-box; margin: 0 0 8px;
+        padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px;
+        background: var(--bg); color: var(--text); font: 12px var(--font-ui);
+        resize: vertical; min-height: 28px; outline: none; }
+      .plan-card .plan-feedback:focus { border-color: var(--accent); }
+      .perm-card.resolved .plan-feedback { display: none; }
+
+      /* Focus view (src/focusFold.js — protocol notes §1). Turn structure is
+         always in the DOM; the .focus class on the conversation root is what
+         folds it. Timeline geometry per the extension: 30px pad, 7px dot on a
+         rail at 12px; dot colors in hsl (house rule). */
+      .focusFoldRow { display: none; position: relative; align-items: baseline;
+        gap: 6px; padding: 4px 8px 4px 30px; margin: 2px 0 10px; font-size: 12px;
+        color: var(--subtext); border-radius: 6px; cursor: pointer;
+        user-select: none; }
+      .focusFoldRow:hover { background: var(--surface); color: var(--text); }
+      .focusFoldRow:focus-visible { outline-offset: -2px; }
+      .chat-conv.focus .focus-turn > .focusFoldRow { display: flex; }
+      .focusFoldRow::before { content: ""; position: absolute; left: 12px;
+        top: 50%; margin-top: -3.5px; width: 7px; height: 7px; border-radius: 50%;
+        background: hsl(140, 44%, 62%); }
+      .focusFoldRow.dotFailure::before { background: hsl(9, 56%, 50%); }
+      .focusFoldRow.dotProgress::before { background: var(--subtext);
+        animation: focusDotBlink 1s ease-in-out infinite; }
+      .focusFoldRow .fchevron { flex: none; font-size: 9px;
+        transition: transform 0.12s ease; }
+      .focus-turn.expanded > .focusFoldRow .fchevron { transform: rotate(90deg); }
+      .focusFoldRow .flive { color: var(--text-alt);
+        animation: focusLivePulse 1.6s ease-in-out infinite; }
+      .focusFoldRow.live .flabel { display: none; }
+      @keyframes focusDotBlink { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
+      @keyframes focusLivePulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+      /* Expanded: a 1px rail down from the dot, body indented to the label. */
+      .chat-conv.focus .focus-turn.expanded { position: relative; }
+      .chat-conv.focus .focus-turn.expanded::before { content: ""; position: absolute;
+        left: 15px; top: 22px; bottom: 4px; width: 1px; background: var(--border); }
+      .chat-conv.focus .focus-turn.expanded > .turn-body { padding-left: 30px; }
+      /* Collapsed: hide the turn's intermediates. Kept visible — the final
+         assistant text, pending/answerable permission cards, and compaction
+         markers; inside the kept final message tools/thinking still fold. */
+      .chat-conv.focus .focus-turn:not(.expanded) > .turn-body > * { display: none; }
+      .chat-conv.focus .focus-turn:not(.expanded) > .turn-body > .turn-final,
+      .chat-conv.focus .focus-turn:not(.expanded) > .turn-body > .perm-card,
+      .chat-conv.focus .focus-turn:not(.expanded) > .turn-body > .compact-divider {
+        display: block; }
+      .chat-conv.focus .focus-turn:not(.expanded) > .turn-body > .turn-final .tool-run,
+      .chat-conv.focus .focus-turn:not(.expanded) > .turn-body > .turn-final .thinking-run,
+      .chat-conv.focus .focus-turn:not(.expanded) > .turn-body > .turn-final .tool-chip {
+        display: none; }
+
+      /* Checkpoints / rewind (src/rewind.js — protocol notes §5). Hovering a
+         user message reveals two chip actions floating on its top edge; the
+         dry-run confirm renders as an inline card right under the bubble,
+         borrowing the permission-card chrome. */
+      .msg.user { position: relative; }
+      .msg.user .rw-actions { display: none; position: absolute; top: -9px;
+        right: 8px; gap: 4px; }
+      .msg.user:hover .rw-actions,
+      .msg.user .rw-actions:focus-within { display: inline-flex; }
+      .rw-btn { font: 10px var(--font-ui); padding: 1px 7px; border-radius: 9px;
+        cursor: pointer; background: var(--surface); color: var(--subtext);
+        border: 1px solid var(--border); }
+      .rw-btn:hover:not(:disabled) { color: var(--text); border-color: var(--accent); }
+      .rw-btn:disabled { opacity: 0.45; cursor: default; }
+      .rewind-card { border: 1px solid var(--border); border-left: 2px solid var(--accent);
+        border-radius: 8px; padding: 8px 12px; margin: 6px 0 12px; font-size: 12px;
+        background: var(--surface); max-width: 74ch; }
+      .rewind-card .rw-title { font-weight: 600; margin-bottom: 4px; }
+      .rewind-card .rw-sum { color: var(--text); }
+      .rewind-card .rw-sum.err { color: var(--red); }
+      .rewind-card .rw-warn { color: var(--yellow); margin-top: 4px; }
+      .rewind-card .rw-files-toggle { background: none; border: none; padding: 0;
+        margin-top: 4px; font: 11px var(--font-ui); color: var(--subtext);
+        cursor: pointer; }
+      .rewind-card .rw-files-toggle:hover { color: var(--text); }
+      .rewind-card .rw-files { display: none; margin-top: 4px; color: var(--subtext);
+        white-space: pre-wrap; word-break: break-all; max-height: 30vh;
+        overflow-y: auto; }
+      .rewind-card.files-open .rw-files { display: block; }
+      .rewind-card .rw-actions-row { display: flex; gap: 6px; margin-top: 8px; }
+      .rewind-card .rw-actions-row button { font: 12px var(--font-ui);
+        padding: 3px 10px; border-radius: 6px; border: 1px solid var(--border);
+        cursor: pointer; background: var(--bg); color: var(--text); }
+      .rewind-card .rw-confirm { background: var(--accent); border-color: var(--accent);
+        color: var(--bg); }
+      .rewind-card button:disabled { opacity: 0.5; cursor: default; }
+
       /* Pasted-image attachments (composer) */
       #chat-attachments { display: none; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
       #chat-attachments.has-items { display: flex; }
@@ -1555,6 +1657,7 @@
         border-radius: 50%; background: var(--yellow);
         animation: toolPulse 1.2s ease-in-out infinite; }
       .run-dot.shell { background: var(--blue); }
+      .run-dot.task { background: var(--green); }
       .run-name { font-weight: 600; color: var(--text); flex: none; }
       .run-sum { color: var(--subtext); flex: 1; min-width: 0; overflow: hidden;
         text-overflow: ellipsis; white-space: nowrap; }
