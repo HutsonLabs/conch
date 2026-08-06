@@ -62,7 +62,7 @@ echo "==> https://git.hutson.cloud/HutsonLabs/term.hut/releases/tag/$TAG"
 # points at this public mirror instead. The minisign signature inside
 # latest.json is what clients trust — GitHub is just dumb hosting.
 GH_REPO="hutsonphd/term.hut-releases"
-GH_TOKEN="${GITHUB_TOKEN:-$(git credential fill <<<$'protocol=https\nhost=github.com\n' | sed -n 's/^password=//p')}"
+GH_TOKEN="${GITHUB_TOKEN:-$(printf 'protocol=https\nhost=github.com\n' | git credential fill | sed -n 's/^password=//p')}"
 GH_AUTH=(-H "Authorization: token $GH_TOKEN")
 GH_API="https://api.github.com/repos/$GH_REPO"
 
