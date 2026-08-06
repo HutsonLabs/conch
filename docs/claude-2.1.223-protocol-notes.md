@@ -113,3 +113,73 @@ from `mcp_servers[]`. Other 2.1.223 init fields: `agents[]`, `skills[]`, `plugin
 - Assistant messages may carry `supersedes:[uuids]`, `aborted:true`, `is_virtual`, `tool_use_meta`, `request_id`.
 - System `{subtype:"model_refusal_fallback", retracted_message_uuids}` — retract already-rendered messages.
 - MCP status glyphs: connected ✓, failed ✗, needs-auth ⚠, pending ◐, disabled ○.
+
+## 9. Elicitation & user dialogs (implementation addendum)
+
+### 9.1 `request_user_dialog` kinds (CLI 2.1.223 registry)
+
+Wire: `{subtype:"request_user_dialog", dialog_kind, payload, tool_use_id?}` →
+`{behavior:"completed", result:<kind-specific>}` or `{behavior:"cancelled"}` (webview `NG.complete(e)`
+emits `{behavior:"completed", result:e}`; `NG.cancel()` emits `{behavior:"cancelled"}`). The CLI only
+sends kinds listed in initialize `supportedDialogKinds` and "treats ABSENCE as 'cannot display' and
+fails closed" — an unadvertised kind degrades to its no-dialog behavior (binary docstring).
+
+Three kinds exist in the 2.1.223 binary's registry:
+- `refusal_fallback_prompt` — "choose: retry on fallback model or edit prompt".
+  payload `{originalModel, fallbackModel, apiRefusalCategory?:string|null, guidanceText?:string,
+  retractedMessageUuids?:[uuid]}`; result enum `"retry_fallback"|"edit_prompt"|"cancelled"`,
+  default `"cancelled"`. Webview UI: "Session paused" card; on resolution it evicts the retracted
+  messages from the transcript; edit_prompt also drops the first user prompt back into the composer.
+- `fable_overage_consent_prompt` — "choose: continue Fable 5 on usage credits or switch models".
+  payload `{overagesEnabled:boolean, balanceCents?:number|null, currency?:string|null}`; result enum
+  `"consent"|"switch_default"|"cancelled"`, default `"cancelled"`. Session-scoped model swap follows
+  as its own system message when the user switches.
+- `mcp_url_elicitation` — "MCP input: open link". payload loosely typed
+  (`{serverName, params}`, zod `custom`), result a loose object, default `{action:"cancel"}`.
+
+The VS Code extension advertises exactly `["refusal_fallback_prompt","fable_overage_consent_prompt"]`
+(extension.js) — NOT `mcp_url_elicitation` — and its webview answers `{behavior:"cancelled"}` for
+anything else. The SDK refuses `supportedDialogKinds` without an `onUserDialog` handler ("declaring
+dialog kinds without a handler would park dialogs nothing can answer"); with no handler it stays
+*silent* ("a capable client (or the worker's park deadline) settles it").
+
+### 9.2 Elicitation
+
+The SDK hands `onElicitation` `{serverName, message, mode?, url?, elicitationId?, requestedSchema?,
+title?, displayName?, description?}` (snake_case on the wire: `mcp_server_name`, `elicitation_id`,
+`requested_schema`, `display_name`). Without a handler it answers `{action:"decline"}`. Notably the
+2.1.223 VS Code webview renders NO elicitation form at all — the extension registers no
+`onElicitation`, so form-mode elicitation auto-declines even there; the url flow is routed through
+the `mcp_url_elicitation` dialog kind, which the extension doesn't advertise either. So term.hut's
+form card is ahead of the extension, built to the MCP SDK schema the CLI bundles.
+
+`requested_schema` (MCP elicitation, zod in the bundled SDK): always
+`{type:"object", properties:{<key>: <primitive>}, required?:[key]}`. Primitive union:
+- boolean — `{type:"boolean", title?, description?, default?}`
+- string — `{type:"string", title?, description?, minLength?, maxLength?,
+  format?:"email"|"uri"|"date"|"date-time", default?}`
+- number — `{type:"number"|"integer", title?, description?, minimum?, maximum?, default?}`
+- enum — `{type:"string", enum:[...], enumNames?:[...], default?}` or
+  `{type:"string", oneOf:[{const, title}], default?}`
+- multi-select — `{type:"array", minItems?, maxItems?, items:{type:"string", enum:[...]}, default?}`
+  or `{type:"array", items:{anyOf:[{const, title}]}, default?}`
+
+Accept result: `{action:"accept", content:{<key>: string|number|boolean|string[]}}` (content is a
+flat record; `null` content is normalized away). Decline `{action:"decline"}`, dismiss
+`{action:"cancel"}` — all three are legal answers in the MCP result enum.
+
+url mode: request carries `{mode:"url", message, elicitationId, url}`; the client opens the url in a
+browser and the server signals completion out-of-band via `notifications/elicitation/complete`
+(`{elicitationId}`); accept confirms the user proceeded, decline/cancel abort.
+
+### 9.3 term.hut implementation (this repo)
+
+- `ui/src/elicitProto.js` — pure builders: `buildFormModel(requested_schema)` (null = unsupported →
+  auto-decline fallback), `validateFormValues`, `buildAcceptContent`, `dialogModel(kind, payload)`,
+  `SUPPORTED_DIALOG_KINDS = ["refusal_fallback_prompt","fable_overage_consent_prompt"]` (matches the
+  official extension; `mcp_url_elicitation` deliberately not advertised — url-mode elicitation is
+  handled on the `elicitation` subtype directly).
+- `ui/src/elicitCard.js` — form/url elicitation card + dialog card, registered in `conv.permCards`
+  so `control_cancel_request` resolves them through the same `cancelControl` path as permission cards.
+- `sendInitialize` advertises `supportedDialogKinds`; unknown kinds keep the
+  `{behavior:"cancelled"}` fallback in `autoControlResponse`.

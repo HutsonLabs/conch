@@ -79,6 +79,9 @@ const KEYMAP = [
       { keys: "⌘P", label: "Quick open a file", on: ["p"], run: () => api.quickOpen() },
       { keys: "⌘F", label: "Find in the terminal or chat",
         on: ["f"], guard: () => !!findTarget(), run: () => api.openFind(findTarget()) },
+      // Handled ahead of the table (a ⌃⌥ chord); mirrors the VS Code
+      // extension's ctrl+alt+f (protocol notes §1).
+      { keys: "⌃⌥F", label: "Toggle Focus view in the chat" },
       { keys: "⌘/", label: "This cheat sheet", on: ["/"], run: () => toggleCheatSheet() },
     ],
   },
@@ -205,6 +208,17 @@ function onKey(e) {
   if (mod && e.altKey && /^Digit[1-9]$/.test(e.code)) {
     take();
     api.selectTab(+e.code.slice(5) - 1);
+    return;
+  }
+  // ⌃⌥F — toggle Focus view in the chat, the same action as the composer's
+  // "+"-menu entry (claude.js) and the VS Code extension's binding (notes §1).
+  // Matched on e.code: with ⌥ held, macOS hands us "ƒ", not "f". Skipped while
+  // the terminal has focus — ⌥ is Meta there, so ⌃⌥F is a chord the shell may
+  // own (the same convention that keeps ⌃⇧− out of a focused terminal).
+  if (e.ctrlKey && !e.metaKey && e.altKey && e.code === "KeyF") {
+    if (document.getElementById("terminal-pane").contains(document.activeElement)) return;
+    take();
+    api.toggleFocusView();
     return;
   }
   if (e.altKey) return; // ⌥ is Meta in the terminal — leave everything else alone

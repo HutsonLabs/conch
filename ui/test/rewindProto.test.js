@@ -10,6 +10,7 @@ import {
   messageExcerpt,
   truncateIndex,
   matchEcho,
+  parseCommandEcho,
 } from "../src/rewindProto.js";
 
 // --- dry-run summary ---------------------------------------------------------
@@ -132,4 +133,56 @@ test("whitespace-normalized comparison, and empty echoes never match", () => {
   const pending = [row("  hi  ")];
   expect(matchEcho(pending, "hi").text).toBe("  hi  ");
   expect(matchEcho([row("")], "")).toBeNull();
+});
+
+// --- slash-command pills ------------------------------------------------------
+// A typed slash command echoes back as wire tags, never as the typed text —
+// matchEcho must normalize through parseCommandEcho or pills never become
+// rewind targets.
+
+const cmdEcho = (name, args = "") =>
+  `<command-name>${name}</command-name><command-args>${args}</command-args>`;
+
+test("parseCommandEcho reduces the wire tags to '<name> <args>'", () => {
+  expect(parseCommandEcho(cmdEcho("/context"))).toBe("/context");
+  expect(parseCommandEcho(cmdEcho("/review", "123"))).toBe("/review 123");
+  expect(parseCommandEcho(cmdEcho(" /compact \n", " keep notes "))).toBe("/compact keep notes");
+  expect(parseCommandEcho("plain prompt")).toBeNull();
+  expect(parseCommandEcho(null)).toBeNull();
+});
+
+test("a command echo binds the typed pill", () => {
+  const pending = [row("/context")];
+  expect(matchEcho(pending, cmdEcho("/context")).text).toBe("/context");
+  expect(pending.length).toBe(0);
+});
+
+test("args match with whitespace collapsed (the CLI retrims them)", () => {
+  const pending = [row("/review   123")];
+  expect(matchEcho(pending, cmdEcho("/review", "123")).text).toBe("/review   123");
+});
+
+test("FIFO order holds with mixed prompts and pills", () => {
+  const prompt = row("fix the bug");
+  const pill = row("/compact");
+  const pending = [prompt, pill];
+  expect(matchEcho(pending, "fix the bug")).toBe(prompt.el);
+  expect(matchEcho(pending, cmdEcho("/compact"))).toBe(pill.el);
+  expect(pending.length).toBe(0);
+});
+
+test("a CLI-minted command frame steals no binding", () => {
+  // A skill injection the user never typed: nothing pending matches it, and
+  // the real prompt's row stays bindable.
+  const pending = [row("do the thing")];
+  expect(matchEcho(pending, cmdEcho("/some-skill", "auto-invoked"))).toBeNull();
+  expect(pending.length).toBe(1);
+});
+
+test("a command echo never binds a prose row, or vice versa", () => {
+  // "/context" typed as prose can't exist (the composer pills anything
+  // slash-led), but a prose row must not satisfy a differently-shaped echo.
+  const pending = [row("context")];
+  expect(matchEcho(pending, cmdEcho("/context"))).toBeNull();
+  expect(matchEcho(pending, "context")).not.toBeNull();
 });

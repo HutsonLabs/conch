@@ -29,12 +29,14 @@ export function autoControlResponse(req) {
       };
     }
     case "elicitation":
-      // The safe default per the protocol notes; the caller renders the
-      // "server asked for input" info card.
+      // The fallback for a request elicitCard.js refused to render (malformed
+      // or unsupported requested_schema, unknown mode): the safe decline, with
+      // the caller's "asked for input — declined" trace line.
       return { action: "decline" };
     case "request_user_dialog":
-      // term.hut advertises no supportedDialogKinds, so anything arriving is
-      // unexpected — unknown kinds MUST answer cancelled, never stall.
+      // The fallback for a dialog_kind outside elicitProto.SUPPORTED_DIALOG_KINDS
+      // (the set sendInitialize advertises) — unknown kinds MUST answer
+      // cancelled, never stall.
       return { behavior: "cancelled" };
     case "oauth_token_refresh":
       return { accessToken: null };

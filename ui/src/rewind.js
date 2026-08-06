@@ -7,7 +7,7 @@
 // via initRewind.
 import { div, mkBtn } from "./dom.js";
 import { append } from "./convs.js";
-import { rewindSummary, fileList, messageExcerpt, matchEcho } from "./rewindProto.js";
+import { rewindSummary, fileList, messageExcerpt, matchEcho, parseCommandEcho } from "./rewindProto.js";
 
 let hooks = null; // { sendControl(conv, request), forkAt(conv, uuid, text) }
 
@@ -28,10 +28,13 @@ export function noteUserBubble(conv, el, text) {
 }
 
 /// A user-message echo arrived with the CLI's uuid: pin it on the bubble it
-/// confirms, which is what makes that bubble a rewind target.
+/// confirms, which is what makes that bubble a rewind target. Slash-command
+/// echoes arrive as wire tags (matchEcho normalizes them against the typed
+/// pill), so the readable command — not the pseudo-XML — is what the
+/// "Rewound files to …" excerpt keeps.
 export function bindUserEcho(conv, uuid, text) {
   const el = matchEcho((conv.echoPending ??= []), text);
-  if (el) decorateUserBubble(conv, el, uuid, text);
+  if (el) decorateUserBubble(conv, el, uuid, parseCommandEcho(text) ?? text);
 }
 
 // The message's own text, kept off the DOM: bubble.textContent would fold the
@@ -134,6 +137,14 @@ async function openRewindCard(conv, bubble, uuid, fork) {
 // The confirmed action: the real (dry_run:false) request, then the sys-line —
 // or, for fork-and-rewind, the fork flow claude.js injected.
 async function runRewind(conv, card, bubble, uuid, fork, close) {
+  // A turn can start while the card sits open (a queued message flushing);
+  // the CLI won't process rewind_files mid-turn, so refuse rather than let
+  // the request sit until the timeout.
+  if (conv.busy) {
+    append(conv, div("err-line", "cannot rewind while a turn is running — try again when it finishes"));
+    close();
+    return;
+  }
   for (const b of card.querySelectorAll("button")) b.disabled = true;
   const note = div("rw-sum", "rewinding files…");
   card.appendChild(note);

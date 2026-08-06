@@ -5,6 +5,7 @@ import {
   closeActiveChatTab,
   cycleChatTab,
   selectChatTabIndex,
+  toggleFocusView,
 } from "./claude.js";
 import { initTree } from "./tree.js";
 import { initDnd } from "./dnd.js";
@@ -337,6 +338,7 @@ async function bootstrap() {
     selectTab: (n) => tabAction("select", n),
     resetFocused,
     reconnect: reconnectWorkspace,
+    toggleFocusView,
   });
   // The workspace menu's "Reconnect workspace" row (anchors.js sends this
   // rather than importing the restarts, which all import it back).

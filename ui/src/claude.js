@@ -61,6 +61,8 @@ import {
 import { initRewind, noteUserBubble, bindUserEcho } from "./rewind.js";
 import { truncateIndex, messageExcerpt } from "./rewindProto.js";
 import { handleControlRequest } from "./permCard.js";
+import { renderElicitCard, renderDialogCard } from "./elicitCard.js";
+import { SUPPORTED_DIALOG_KINDS } from "./elicitProto.js";
 import { refreshFold, refreshAllFolds } from "./focusFold.js";
 import {
   addImageFile, handlePaste, buildContent, getPendingImages, clearPendingImages,
@@ -186,7 +188,9 @@ function sendViewMode(conv, enabled) {
   });
 }
 
-function toggleFocusView() {
+/// Flip Focus view everywhere. One function behind every entry point — the
+/// "+"-menu row above and the ⌃⌥F chord (keys.js) — so they cannot drift.
+export function toggleFocusView() {
   const enabled = !getSetting("claudeFocusView");
   setSettings({ claudeFocusView: enabled });
   for (const conv of convs.values()) {
@@ -582,16 +586,37 @@ function mcpErrorLine(errors) {
 }
 
 // CLI→client control requests other than can_use_tool (notes §6 — all 7
-// subtypes must be answered or the session stalls forever). None of these has
-// real UI yet, so each gets its safe default from controlProto.js; an unknown
+// subtypes must be answered or the session stalls forever). Elicitation and
+// the advertised request_user_dialog kinds get real cards (elicitCard.js);
+// everything else gets its safe default from controlProto.js; an unknown
 // subtype still gets an error envelope rather than silence.
+// A card needing input landed in a conversation the user isn't watching:
+// badge + OS notification, exactly like a background permission prompt.
+// Never auto-answered — the card waits.
+function notifyNeedsInput(conv, what) {
+  if (!isBackground(conv)) return;
+  badge(conv, "needs-input");
+  notify(conv, `${anchorName(conv.anchorId)} needs input`, what);
+}
+
 function handleProtocolRequest(conv, m) {
   const req = m.request ?? {};
-  // The one that deserves a visible trace: an MCP server asked for input the
-  // panel has no way to collect yet, and the user should know it was declined.
+  // MCP elicitation → interactive card (form or url mode). Rendering can
+  // refuse — a schema shape we can't collect — and then the safe decline below
+  // still answers, with a visible trace so the user knows it happened.
+  if (req.subtype === "elicitation" && renderElicitCard(conv, m.request_id, req)) {
+    notifyNeedsInput(conv, req.mcp_server_name ?? "MCP input");
+    return;
+  }
+  // request_user_dialog for a kind we advertise in supportedDialogKinds →
+  // card; any other kind keeps the mandated {behavior:"cancelled"} fallback.
+  if (req.subtype === "request_user_dialog" && renderDialogCard(conv, m.request_id, req)) {
+    notifyNeedsInput(conv, req.dialog_kind ?? "dialog");
+    return;
+  }
   if (req.subtype === "elicitation") {
     append(conv, div("sys-line",
-      `${req.mcp_server_name ?? "an MCP server"} asked for input — declined (term.hut can't collect it yet)`));
+      `${req.mcp_server_name ?? "an MCP server"} asked for input — declined (term.hut can't collect it)`));
   }
   const payload = autoControlResponse(req);
   const response = payload
@@ -603,10 +628,10 @@ function handleProtocolRequest(conv, m) {
   }).catch(() => {});
 }
 
-// control_cancel_request: the referenced request is void. Its card (permission
-// or question) resolves as cancelled with its buttons dead, so a late click
-// can't answer a request the CLI already withdrew; a held replay frame with
-// that id is dropped the same way.
+// control_cancel_request: the referenced request is void. Its card (permission,
+// question, elicitation, or dialog — all live in conv.permCards) resolves as
+// cancelled with its controls dead, so a late click can't answer a request the
+// CLI already withdrew; a held replay frame with that id is dropped the same way.
 function cancelControl(conv, requestId) {
   if (conv.replayReq?.request_id === requestId) conv.replayReq = null;
   if (conv.replayCtl?.request_id === requestId) conv.replayCtl = null;
@@ -614,7 +639,7 @@ function cancelControl(conv, requestId) {
   if (!card) return;
   conv.permCards.delete(requestId);
   card.classList.add("resolved");
-  for (const b of card.querySelectorAll("button")) b.disabled = true;
+  for (const b of card.querySelectorAll("button, input, select")) b.disabled = true;
   card.appendChild(div("perm-verdict", "— cancelled"));
   refreshFold(conv); // the fold's "Waiting for permission…" label is stale now
 }
@@ -694,8 +719,14 @@ async function sendInitialize(conv) {
         request_id: reqId,
         // forwardSubagentText mirrors the --forward-subagent-text spawn arg
         // (agents.rs): belt and braces, and it covers agents spawned by an
-        // older term.hut build that lacked the flag.
-        request: { subtype: "initialize", forwardSubagentText: true },
+        // older term.hut build that lacked the flag. supportedDialogKinds is
+        // exactly the set elicitCard.js renders (notes §9.1) — the CLI only
+        // sends kinds declared here and fails closed for the rest.
+        request: {
+          subtype: "initialize",
+          forwardSubagentText: true,
+          supportedDialogKinds: SUPPORTED_DIALOG_KINDS,
+        },
       },
     });
   } catch {
@@ -722,8 +753,10 @@ function endReplay(conv) {
   for (const row of conv.pendingUnsent ?? []) append(conv, row);
   conv.pendingUnsent = null;
   // A non-permission control request still pending at the sentinel gets its
-  // auto-answer now — one response, for the frame the agent is actually
-  // blocked on, instead of one per replayed frame.
+  // answer now — one response, for the frame the agent is actually blocked on,
+  // instead of one per replayed frame. An elicitation/dialog frame renders its
+  // live card here (that's how a re-attach unblocks a server waiting on input);
+  // everything else auto-answers.
   const heldCtl = conv.replayCtl;
   conv.replayCtl = null;
   if (heldCtl) handleProtocolRequest(conv, heldCtl);

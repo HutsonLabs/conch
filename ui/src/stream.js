@@ -15,6 +15,7 @@ import { activityLabel } from "./notify.js";
 import { startRun, updateRun, endRun } from "./running.js";
 import { refreshFold } from "./focusFold.js";
 import { decorateUserBubble } from "./rewind.js";
+import { parseCommandEcho } from "./rewindProto.js";
 import { asButton } from "./a11y.js";
 
 // --- Coalesced text rendering ---
@@ -98,7 +99,10 @@ function makeToolRun(conv, toolUseId, name) {
   // until then) — a row you cannot expand shouldn't be a tab stop in a log
   // that holds hundreds of them.
   row.addEventListener("click", () => {
-    if (!(result.textContent || result.childElementCount)) return;
+    // A Task run with forwarded subagent prose (.sub-body) is expandable even
+    // before its own result lands.
+    const sub = run.querySelector(":scope > .sub-body");
+    if (!(result.textContent || result.childElementCount || sub?.childElementCount)) return;
     run.classList.toggle("expanded");
     row.setAttribute("aria-expanded", String(run.classList.contains("expanded")));
   });
@@ -130,10 +134,12 @@ export function attachToolResult(conv, toolUseId, content, isError) {
   // Ahead of the early return: a subagent's tools are tracked but have no
   // block of their own to decorate.
   endRun(conv, toolUseId, text, isError);
+  // A finished Task's disclosure stops pulsing — the subagent is done talking.
+  conv.taskMeta?.get(toolUseId)?.chipEl?.classList.remove("sub-live");
 
   const run = conv.toolRuns.get(toolUseId);
   if (!run) return;
-  run.classList.remove("running");
+  run.classList.remove("running", "sub-live");
   run.classList.add(isError ? "error" : "done");
   // There is something to expand now, so the row joins the keyboard order —
   // matching the caret, which becomes visible on exactly these two classes.
@@ -194,12 +200,82 @@ function toolChip(name, input, via = null, viaDesc = null) {
 // depth-2+ subagent message's parent_tool_use_id points at a Task that only
 // ever appeared inside forwarded depth-1 content (protocol notes §3), so the
 // chain resolves only if every Task id joins the map, not just top-level ones.
+// A re-noted id (input deltas parse repeatedly) must keep the meta object: the
+// subagent transcript below hangs its elements off it.
 function noteTask(conv, name, id, input) {
   if (name !== "Task" || !id) return;
-  (conv.taskMeta ??= new Map()).set(id, {
-    type: input?.subagent_type ?? null,
-    desc: input?.description ?? null,
+  const map = (conv.taskMeta ??= new Map());
+  const meta = map.get(id) ?? {};
+  meta.type = input?.subagent_type ?? meta.type ?? null;
+  meta.desc = input?.description ?? meta.desc ?? null;
+  map.set(id, meta);
+}
+
+// --- Forwarded subagent transcripts (protocol notes §3) ---------------------
+// With forwardSubagentText on, a subagent's assistant messages arrive complete,
+// tagged with parent_tool_use_id = the Task that spawned it. Each Task becomes
+// a disclosure: its forwarded text/thinking (and its own tools — nested Task
+// chips included, which disclose recursively) collect in a collapsed .sub-body
+// under the Task's row, live and on attach-replay alike. A top-level Task's
+// holder is its tool-run (the run's expansion reveals the body); a nested
+// Task's is the .sub-run wrapper around its chip.
+
+// Retained blocks per subagent, so an hours-long worker can't grow the DOM
+// unbounded — the freshest tail is the part worth reading anyway.
+const SUB_CAP = 50;
+
+function capSubBody(body) {
+  while (body.childElementCount > SUB_CAP) body.firstElementChild.remove();
+}
+
+// Wrap a Task chip in its disclosure shell. The caret stays hidden (and the
+// chip unfocusable) until forwarded content actually lands — same rule as a
+// tool-run's row.
+function subChipWrap(conv, chip, id) {
+  const wrap = div("sub-run");
+  chip.insertBefore(el("span", "scaret", "▸"), chip.firstChild);
+  chip.appendChild(el("span", "sdot"));
+  wrap.appendChild(chip);
+  chip.addEventListener("click", () => {
+    if (!wrap.querySelector(":scope > .sub-body")?.childElementCount) return;
+    const open = wrap.classList.toggle("expanded");
+    chip.setAttribute("aria-expanded", String(open));
   });
+  const meta = conv.taskMeta?.get(id);
+  if (meta) meta.chipEl = wrap;
+  return wrap;
+}
+
+// The collapsible body holding a subagent's forwarded prose, created on first
+// use under the Task that spawned it. Null when that Task never rendered here
+// (mid-stream attach without its replay) — the caller falls back to the
+// flat via-tagged chips.
+function subagentBody(conv, pid) {
+  const meta = conv.taskMeta?.get(pid);
+  if (!meta) return null;
+  if (meta.subBody?.isConnected) return meta.subBody;
+  const run = conv.toolRuns.get(pid);
+  const holder = run?.isConnected ? run : meta.chipEl?.isConnected ? meta.chipEl : null;
+  if (!holder) return null;
+  const body = div("sub-body");
+  holder.appendChild(body);
+  holder.classList.add("has-sub");
+  // There is something to disclose now, so the header joins the keyboard
+  // order (a run may still be awaiting its result; the chip starts inert).
+  asButton(holder.querySelector(":scope > .trow, :scope > .tool-chip"), {
+    expanded: holder.classList.contains("expanded"),
+  });
+  meta.subBody = body;
+  return body;
+}
+
+// The chip-side activity hint: a live subagent's Task pulses while its
+// forwarded messages keep arriving (a top-level run's own running dot already
+// says so); the Task's tool_result settles it (attachToolResult).
+function markSubLive(conv, pid) {
+  const meta = conv.taskMeta?.get(pid);
+  const holder = conv.toolRuns.get(pid) ?? meta?.chipEl;
+  holder?.classList.add("sub-live");
 }
 
 // The most descriptive single field of a tool's input, for one-line summaries.
@@ -350,16 +426,10 @@ export function handleStreamEvent(conv, ev) {
 
 // --- Slash-command wire tags ---
 // The CLI executes slash commands server-side and reflects them back inside
-// user messages as pseudo-XML: the invocation as <command-name>/<command-args>,
+// user messages as pseudo-XML: the invocation as <command-name>/<command-args>
+// (parseCommandEcho, rewindProto.js — shared with the echo→pill uuid binding),
 // the output as <local-command-stdout>/<local-command-stderr>. Same contract
 // (and regexes) as the VS Code extension's webview.
-
-function parseCommandEcho(text) {
-  const name = text.match(/<command-name>([\s\S]*?)<\/command-name>/);
-  if (!name) return null;
-  const args = text.match(/<command-args>([\s\S]*?)<\/command-args>/);
-  return `${name[1].trim()} ${args ? args[1].trim() : ""}`.trim();
-}
 
 export function parseLocalOutput(text) {
   const err = text.match(/<local-command-stderr>([\s\S]*?)<\/local-command-stderr>/);
@@ -377,7 +447,11 @@ export function parseLocalOutput(text) {
 export function renderReplayUser(conv, uuid, text) {
   const cmd = parseCommandEcho(text);
   if (cmd) {
-    append(conv, div("msg user cmd", cmd));
+    // The echo carries the uuid for pills too — a command turn is as valid a
+    // rewind point as a prose prompt.
+    const pill = div("msg user cmd", cmd);
+    decorateUserBubble(conv, pill, uuid, cmd);
+    append(conv, pill);
     return;
   }
   if (/^\[Request interrupted/.test(text)) {
@@ -447,16 +521,42 @@ export function handleAssistant(conv, m) {
   const meta = conv.taskMeta?.get(pid);
   const via = m.subagent_type ?? meta?.type ?? null;
   const viaDesc = m.task_description ?? meta?.desc ?? null;
+  // Everything the subagent said collects under its Task's disclosure — text
+  // as transcript markdown, thinking styled like top-level thinking, tools as
+  // chips (nested Tasks disclosing recursively). Only when the spawning Task
+  // never rendered here does the flat via-tagged chip fallback apply, and then
+  // prose has nowhere sensible to land, so it is skipped as before.
+  const body = subagentBody(conv, pid);
   for (const block of m.message?.content ?? []) {
-    if (block.type !== "tool_use") continue;
-    noteTask(conv, block.name, block.id, block.input);
-    append(conv, toolChip(block.name, block.input, via, viaDesc));
-    // Track it under the Task that spawned it, so the running list shows which
-    // subagent is doing what. Replay must not resurrect long-finished calls.
-    if (!conv.replaying) {
-      startRun(conv, block.id, block.name, toolSummary(block.name, block.input), pid);
-      updateRun(conv, block.id, toolSummary(block.name, block.input), block.input);
+    if (block.type === "tool_use") {
+      noteTask(conv, block.name, block.id, block.input);
+      const chip = toolChip(block.name, block.input, body ? null : via, body ? null : viaDesc);
+      // A Task chip always gets its disclosure shell — even on the flat
+      // fallback path, so a depth-2 message can still find its parent's
+      // chipEl and nest under it.
+      const elm = block.name === "Task" ? subChipWrap(conv, chip, block.id) : chip;
+      if (body) body.appendChild(elm);
+      else append(conv, elm);
+      // Track it under the Task that spawned it, so the running list shows
+      // which subagent is doing what. Replay must not resurrect long-finished
+      // calls.
+      if (!conv.replaying) {
+        startRun(conv, block.id, block.name, toolSummary(block.name, block.input), pid);
+        updateRun(conv, block.id, toolSummary(block.name, block.input), block.input);
+      }
+    } else if (body && block.type === "text" && block.text) {
+      const t = div("text-block");
+      renderMarkdown(t, block.text);
+      body.appendChild(t);
+    } else if (body && block.type === "thinking" && block.thinking) {
+      const { run, body: tb } = makeThinkingRun();
+      tb.textContent = block.thinking;
+      body.appendChild(run);
     }
+  }
+  if (body) {
+    capSubBody(body);
+    if (!conv.replaying) markSubLive(conv, pid);
   }
 }
 
@@ -523,7 +623,11 @@ export async function renderHistory(conv, records) {
       if (!text) continue;
       const cmd = parseCommandEcho(text);
       const out = cmd ? null : parseLocalOutput(text);
-      if (cmd) append(conv, div("msg user cmd", cmd));
+      if (cmd) {
+        const pill = div("msg user cmd", cmd);
+        if (rec.uuid) decorateUserBubble(conv, pill, rec.uuid, cmd);
+        append(conv, pill);
+      }
       else if (out) { if (out.result) append(conv, slashResultCard(out.result, out.isError)); }
       else {
         const bubble = div("msg user", text);

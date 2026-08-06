@@ -1156,6 +1156,28 @@
       /* Which subagent's turn a forwarded chip belongs to. */
       .tool-chip .tvia { color: var(--subtext); background: var(--surface);
         border-radius: 4px; padding: 0 5px; margin-right: 6px; font-size: 10px; }
+      /* Forwarded subagent transcripts (stream.js): each Task tool_use
+         discloses the prose its subagent streamed. Collapsed by default; the
+         caret appears once content lands; the dot pulses while the subagent is
+         still talking. A top-level Task's body shares its tool-run's
+         expansion; nested Tasks carry the .sub-run shell. */
+      .sub-run { margin: 4px 0; }
+      .sub-run > .tool-chip { cursor: pointer; margin: 0; }
+      .sub-run .scaret { display: inline-block; font-size: 9px;
+        color: var(--subtext); margin-right: 5px; visibility: hidden;
+        transition: transform 0.15s ease; }
+      .sub-run.has-sub > .tool-chip .scaret { visibility: visible; }
+      .sub-run.expanded > .tool-chip .scaret { transform: rotate(90deg); }
+      .sub-run .sdot { display: none; }
+      .sub-run.sub-live > .tool-chip .sdot { display: inline-block; width: 7px;
+        height: 7px; border-radius: 50%; background: var(--yellow);
+        margin-left: 6px; vertical-align: middle;
+        animation: toolPulse 1.2s ease-in-out infinite; }
+      .sub-body { display: none; margin: 4px 0 0 14px; padding: 2px 0 2px 9px;
+        border-left: 2px solid var(--border); font-size: 12px; }
+      .sub-run.expanded > .sub-body,
+      .tool-run.expanded > .sub-body { display: block; }
+      .tool-run.has-sub .tcaret { visibility: visible; }
       /* Tool runs: collapsed row with status dot; click to expand result */
       .tool-run { margin: 6px 0; font-size: 12px; }
       .tool-run .trow { display: flex; align-items: baseline; gap: 6px;
@@ -1536,6 +1558,42 @@
         resize: vertical; min-height: 28px; outline: none; }
       .plan-card .plan-feedback:focus { border-color: var(--accent); }
       .perm-card.resolved .plan-feedback { display: none; }
+
+      /* Elicitation / user-dialog cards (src/elicitCard.js). Form mode
+         collects requested_schema fields; url mode shows the link with an
+         open-in-browser button; dialog cards are body + option buttons. */
+      .elicit-card .elicit-msg { font-size: 12px; color: var(--text);
+        margin: 0 0 8px; white-space: pre-wrap; word-break: break-word; }
+      .elicit-fields { display: flex; flex-direction: column; gap: 8px;
+        margin: 0 0 8px; max-height: 44vh; overflow-y: auto; }
+      .elicit-label { display: block; font-size: 12px; font-weight: 500;
+        color: var(--text); margin-bottom: 2px; }
+      .elicit-req { color: var(--red); }
+      .elicit-desc { font-size: 11px; color: var(--subtext); line-height: 1.4;
+        margin-bottom: 3px; }
+      .elicit-input { width: 100%; box-sizing: border-box; padding: 5px 8px;
+        border: 1px solid var(--border-strong); border-radius: 4px;
+        background: var(--bg); color: var(--text); font: 12px var(--font-ui);
+        outline: none; }
+      .elicit-input:focus { border-color: var(--accent); }
+      .elicit-check { display: flex; align-items: center; gap: 4px;
+        font-size: 12px; color: var(--text); cursor: pointer; }
+      .elicit-check input { accent-color: var(--accent); }
+      .elicit-multi { display: flex; flex-direction: column; gap: 2px; }
+      .elicit-err { font-size: 10px; color: var(--red); }
+      .elicit-err:empty { display: none; }
+      .elicit-url { display: flex; align-items: center; gap: 8px;
+        margin: 0 0 8px; padding: 6px 8px; background: var(--bg);
+        border-radius: 6px; }
+      .elicit-url-text { flex: 1; min-width: 0; font-family: var(--font-mono);
+        font-size: 11px; color: var(--subtext); overflow: hidden;
+        text-overflow: ellipsis; white-space: nowrap; }
+      .elicit-open, .pdismiss { background: var(--surface); color: var(--text); }
+      .elicit-open { border: 0; border-radius: 6px; padding: 3px 10px;
+        font-size: 11px; cursor: pointer; font-family: inherit; }
+      .elicit-open:hover { color: var(--accent); }
+      .perm-card.resolved .elicit-fields,
+      .perm-card.resolved .elicit-url { opacity: 0.6; pointer-events: none; }
 
       /* Focus view (src/focusFold.js — protocol notes §1). Turn structure is
          always in the DOM; the .focus class on the conversation root is what

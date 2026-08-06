@@ -57,21 +57,39 @@ export function truncateIndex(records, uuid) {
   return records.findIndex((r) => r?.uuid === uuid);
 }
 
+/// A typed slash command comes back inside the user echo as pseudo-XML —
+/// <command-name>/<command-args>, the same wire tags the VS Code extension
+/// parses (stream.js renders them; notes §8) — never as the typed text.
+/// Reduced here to "<name> <args>" so the pill the composer rendered can still
+/// bind its uuid. Returns null for anything that isn't a command echo.
+export function parseCommandEcho(text) {
+  const name = /<command-name>([\s\S]*?)<\/command-name>/.exec(String(text ?? ""));
+  if (!name) return null;
+  const args = /<command-args>([\s\S]*?)<\/command-args>/.exec(text);
+  return `${name[1].trim()} ${args ? args[1].trim() : ""}`.trim();
+}
+
 /// Bind a --replay-user-messages echo to the composer bubble it confirms.
 /// `pending` is the conversation's FIFO of rendered-but-unconfirmed user rows
 /// ({ el, text }); the echo's text must match exactly — CLI-minted user frames
 /// (skill content injections, "[Request interrupted…]") match nothing and must
-/// not steal a bubble. Matching consumes the entry and every stale one before
-/// it; rows that left the DOM (cancelled queue rows, cleared logs) are skipped.
+/// not steal a bubble. A command echo matches through parseCommandEcho instead:
+/// the CLI reflects a typed "/review 123" as wire tags, so the comparison is
+/// tag-normalized against the typed text (whitespace collapsed — the args come
+/// back retrimmed). Matching consumes the entry and every stale one before it;
+/// rows that left the DOM (cancelled queue rows, cleared logs) are skipped.
 /// Returns the matched element, or null.
 export function matchEcho(pending, echoText) {
   const norm = (s) => String(s ?? "").trim();
-  const t = norm(echoText);
+  const collapse = (s) => norm(s).replace(/\s+/g, " ");
+  const cmd = parseCommandEcho(echoText);
+  const t = cmd != null ? collapse(cmd) : norm(echoText);
   if (!t) return null;
   for (let i = 0; i < pending.length; i++) {
     const p = pending[i];
     if (p.el?.isConnected === false) continue;
-    if (norm(p.text) === t) {
+    const hit = cmd != null ? collapse(p.text) === t : norm(p.text) === t;
+    if (hit) {
       const el = p.el;
       pending.splice(0, i + 1);
       return el;
