@@ -35,7 +35,8 @@ docker run --rm --platform linux/amd64 -v "$ROOT":/work rust:1-bookworm bash -c 
       --exclude=releases --exclude=.git -cf - . | tar -xf - -C /build
   cd /build/src-tauri
   export CARGO_TARGET_DIR=/build/target
-  bunx @tauri-apps/cli build --bundles deb
+  bunx @tauri-apps/cli build --bundles deb \
+    --config "{\"bundle\":{\"createUpdaterArtifacts\":false}}"
   cp /build/target/release/bundle/deb/term.hut_'"$VERSION"'_amd64.deb /work/releases/
 '
 [[ -f "$ROOT/releases/term.hut_${VERSION}_amd64.deb" ]] || { echo "deb not staged" >&2; exit 1; }

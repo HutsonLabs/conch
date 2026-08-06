@@ -46,7 +46,10 @@ jobs:
         run: |
           export PATH=/root/.bun/bin:$PATH
           cd /build/src-tauri
-          bunx @tauri-apps/cli build --bundles deb
+          # Updater artifacts are macOS-only; without this override the CLI
+          # sees the updater pubkey and demands TAURI_SIGNING_PRIVATE_KEY.
+          bunx @tauri-apps/cli build --bundles deb \
+            --config '{"bundle":{"createUpdaterArtifacts":false}}'
 
       # Get-or-create the release for this tag, then upload. publish-release.sh
       # races us to the create from the mac side; both are get-then-create on
