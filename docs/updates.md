@@ -1,0 +1,60 @@
+# In-place updates
+
+term.hut updates itself on macOS via `tauri-plugin-updater`. On launch (GUI
+mode only, macOS only) the app fetches `https://term-hut.hutsonlabs.com/latest.json`,
+compares versions, and — after the user confirms a dialog — downloads the
+signed `.app` tarball, swaps the bundle in place, and relaunches. Off-network
+or endpoint-down failures are silent by design.
+
+## Why the endpoint is a redirect
+
+git.hutson.cloud (the canonical Forgejo) is not reachable from the internet,
+and friends outside the tailnet run the app. So releases are mirrored to a
+public stub repo, https://github.com/hutsonphd/term.hut-releases, which holds
+release assets only — no source. The updater endpoint baked into the shipped
+app is under our own domain so the hosting can move later without re-shipping:
+
+- **Endpoint in the app** (`src-tauri/tauri.conf.json` → `plugins.updater.endpoints`):
+  `https://term-hut.hutsonlabs.com/latest.json`
+- **Cloudflare Redirect Rule** (hutsonlabs.com zone, free tier, configured in
+  the dashboard — Rules → Redirect Rules):
+  - When: hostname equals `term-hut.hutsonlabs.com` AND URI path equals `/latest.json`
+  - Then: static redirect (302) to
+    `https://github.com/hutsonphd/term.hut-releases/releases/latest/download/latest.json`
+  - The `term-hut` subdomain needs a proxied (orange-cloud) DNS record to
+    exist for the rule to fire — a dummy `AAAA 100::` works.
+
+Clients don't trust the mirror or the redirect: every update tarball is
+verified against the minisign signature in `latest.json`, and the public key
+is compiled into the app.
+
+## Signing key
+
+The updater keypair is separate from the Developer ID identity.
+
+- Public key: in `tauri.conf.json` (`plugins.updater.pubkey`).
+- Private key: login keychain, generic password `term.hut-updater-key`,
+  account `hutson`, no password on the key itself. `release.sh` exports it as
+  `TAURI_SIGNING_PRIVATE_KEY` at build time.
+
+**If the private key is lost**, updates can never verify again: generate a new
+pair, ship the new pubkey in a release users must install manually (dmg), and
+re-sign from there. Back the keychain entry up accordingly:
+`security find-generic-password -s term.hut-updater-key -a hutson -w`
+
+## Release flow additions
+
+- `release.sh`: builds with the signing key exported;
+  `bundle.createUpdaterArtifacts` makes the build emit
+  `term.hut.app.tar.gz(.sig)`, staged into `releases/` under a versioned name.
+- `publish-release.sh`: after the Forgejo upload, generates `latest.json`
+  (version, pub_date, darwin-aarch64 url + signature) and mirrors the dmg,
+  updater tarball, `.sig`, and `latest.json` to a same-tag release on the
+  GitHub stub. Auth: `GITHUB_TOKEN` env var, else the github.com entry in the
+  macOS git credential store.
+
+## Linux
+
+The deb has no in-place updater (`tauri-plugin-updater` supports AppImage
+only), and the update check is compiled out off-macOS. Deb users update by
+grabbing the new deb from the GitHub mirror.

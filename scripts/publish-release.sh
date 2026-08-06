@@ -17,6 +17,11 @@ TAG="v$VERSION"
 # is only uploaded from here when a manual build-linux.sh run staged one.
 ASSETS=("$ROOT/releases/term.hut_${VERSION}_aarch64.dmg")
 [[ -f "${ASSETS[0]}" ]] || { echo "artifact not found: ${ASSETS[0]}" >&2; exit 1; }
+# In-place-update artifacts (tauri-plugin-updater downloads these; release.sh
+# stages them next to the dmg).
+UPDATER="$ROOT/releases/term.hut_${VERSION}_aarch64.app.tar.gz"
+[[ -f "$UPDATER" && -f "$UPDATER.sig" ]] || { echo "updater artifact not found: $UPDATER(.sig)" >&2; exit 1; }
+ASSETS+=("$UPDATER" "$UPDATER.sig")
 DEB="$ROOT/releases/term.hut_${VERSION}_amd64.deb"
 if [[ -f "$DEB" ]]; then ASSETS+=("$DEB"); else
   echo "==> no local deb staged — the linux runner attaches it in CI"
@@ -50,3 +55,53 @@ for f in "${ASSETS[@]}"; do
   fi
 done
 echo "==> https://git.hutson.cloud/HutsonLabs/term.hut/releases/tag/$TAG"
+
+# --- mirror to the public GitHub stub --------------------------------------
+# git.hutson.cloud is not reachable from the internet, so the app's updater
+# endpoint (https://term-hut.hutsonlabs.com/latest.json, a Cloudflare redirect)
+# points at this public mirror instead. The minisign signature inside
+# latest.json is what clients trust — GitHub is just dumb hosting.
+GH_REPO="hutsonphd/term.hut-releases"
+GH_TOKEN="${GITHUB_TOKEN:-$(git credential fill <<<$'protocol=https\nhost=github.com\n' | sed -n 's/^password=//p')}"
+GH_AUTH=(-H "Authorization: token $GH_TOKEN")
+GH_API="https://api.github.com/repos/$GH_REPO"
+
+LATEST="$ROOT/releases/latest.json"
+jq -n \
+  --arg version "$VERSION" \
+  --arg pub_date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  --arg sig "$(cat "$UPDATER.sig")" \
+  --arg url "https://github.com/$GH_REPO/releases/download/$TAG/$(basename "$UPDATER")" \
+  '{version: $version, pub_date: $pub_date,
+    platforms: {"darwin-aarch64": {signature: $sig, url: $url}}}' > "$LATEST"
+
+GH_REL_ID="$(curl -s "${GH_AUTH[@]}" "$GH_API/releases/tags/$TAG" | jq -r '.id // empty')"
+if [[ -z "$GH_REL_ID" ]]; then
+  # The stub repo has no matching commit history; GitHub cuts the tag at the
+  # default-branch head, which is fine — only the assets matter.
+  GH_REL_ID="$(curl -sf "${GH_AUTH[@]}" -H 'Content-Type: application/json' \
+    -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\"}" "$GH_API/releases" | jq -r .id)"
+  echo "==> created github release $TAG (id $GH_REL_ID)"
+else
+  echo "==> github release $TAG exists (id $GH_REL_ID)"
+fi
+
+GH_ASSETS="$(curl -s "${GH_AUTH[@]}" "$GH_API/releases/$GH_REL_ID/assets")"
+for f in "${ASSETS[@]}" "$LATEST"; do
+  NAME="$(basename "$f")"
+  EXISTING_ID="$(jq -r --arg n "$NAME" '.[] | select(.name == $n) | .id' <<<"$GH_ASSETS")"
+  if [[ -n "$EXISTING_ID" ]]; then
+    # latest.json changes on re-runs (pub_date); replace rather than skip.
+    if [[ "$NAME" == "latest.json" ]]; then
+      curl -sf "${GH_AUTH[@]}" -X DELETE "$GH_API/releases/assets/$EXISTING_ID"
+    else
+      echo "==> github asset $NAME already uploaded — nothing to do"
+      continue
+    fi
+  fi
+  curl -sf "${GH_AUTH[@]}" -H 'Content-Type: application/octet-stream' \
+    --data-binary "@$f" \
+    "https://uploads.github.com/repos/$GH_REPO/releases/$GH_REL_ID/assets?name=$NAME" \
+    | jq -r '"==> github: uploaded \(.name) (\(.size) bytes)"'
+done
+echo "==> https://github.com/$GH_REPO/releases/tag/$TAG"

@@ -1607,6 +1607,58 @@ fn create_main_window(app: &tauri::AppHandle) {
     let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
 }
 
+// In-place updates: poll the endpoint in tauri.conf.json (a Cloudflare
+// redirect onto the public GitHub mirror), and if a newer signed build exists,
+// ask before swapping the .app and relaunching. Every failure path is a
+// silent eprintln — an off-network machine must not see error dialogs.
+#[cfg(target_os = "macos")]
+fn spawn_update_check(app: &tauri::AppHandle) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+    use tauri_plugin_updater::UpdaterExt;
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let update = match app.updater() {
+            Ok(updater) => updater.check().await,
+            Err(e) => {
+                eprintln!("updater init: {e}");
+                return;
+            }
+        };
+        let update = match update {
+            Ok(Some(update)) => update,
+            Ok(None) => return,
+            Err(e) => {
+                eprintln!("update check: {e}");
+                return;
+            }
+        };
+        // The dialog callback fires on the main thread; bridge it back into
+        // this task instead of blocking a runtime worker on blocking_show().
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        app.dialog()
+            .message(format!(
+                "term.hut {} is available (you have {}).",
+                update.version, update.current_version
+            ))
+            .title("Update available")
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "Install & Relaunch".into(),
+                "Later".into(),
+            ))
+            .show(move |install| {
+                let _ = tx.send(install);
+            });
+        if !rx.await.unwrap_or(false) {
+            return;
+        }
+        if let Err(e) = update.download_and_install(|_, _| {}, || {}).await {
+            eprintln!("update install: {e}");
+            return;
+        }
+        app.restart();
+    });
+}
+
 fn main() {
     let launch = cli::parse();
     let serve_opts = match &launch {
@@ -1640,6 +1692,7 @@ fn main() {
         // ignores target=_blank / window.open, so without this plugin a link
         // click is a silent no-op; the capability file scopes it to http(s).
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         // Persist + restore the window's size and position across restarts.
         .plugin(tauri_plugin_window_state::Builder::default().build())
         // Serves the user's own installed font files to the webview, which can't
@@ -1703,7 +1756,11 @@ fn main() {
                         .map_err(std::io::Error::other)?;
                     workspace::init(app.handle().clone(), opts);
                 }
-                None => create_main_window(&app.handle().clone()),
+                None => {
+                    create_main_window(&app.handle().clone());
+                    #[cfg(target_os = "macos")]
+                    spawn_update_check(app.handle());
+                }
             }
             Ok(())
         })

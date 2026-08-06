@@ -44,6 +44,10 @@ else
   echo "warning: .env not found — notarization will likely fail" >&2
 fi
 export PATH="$HOME/.cargo/bin:$PATH"
+# Updater artifact signing (minisign, distinct from the Developer ID identity).
+# Losing this keychain entry means updates stop verifying — see docs/updates.md.
+export TAURI_SIGNING_PRIVATE_KEY="$(security find-generic-password -s term.hut-updater-key -a hutson -w)"
+export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
 (cd "$ROOT/src-tauri" && cargo tauri build)
 
 # --- stage the dmg -----------------------------------------------------------
@@ -67,6 +71,14 @@ echo "==> Gatekeeper accepts dmg"
 mkdir -p "$ROOT/releases"
 cp "$DMG" "$ROOT/releases/"
 echo "==> staged releases/term.hut_${VERSION}_aarch64.dmg"
+
+# Stage the in-place-update artifact (the .app tarball + minisign signature
+# that tauri-plugin-updater downloads) under a versioned name.
+UPDATER="$ROOT/src-tauri/target/release/bundle/macos/term.hut.app.tar.gz"
+[[ -f "$UPDATER" && -f "$UPDATER.sig" ]] || { echo "updater artifact not found: $UPDATER(.sig)" >&2; exit 1; }
+cp "$UPDATER" "$ROOT/releases/term.hut_${VERSION}_aarch64.app.tar.gz"
+cp "$UPDATER.sig" "$ROOT/releases/term.hut_${VERSION}_aarch64.app.tar.gz.sig"
+echo "==> staged releases/term.hut_${VERSION}_aarch64.app.tar.gz (+ .sig)"
 
 # The linux amd64 deb is NOT built here: pushing the release tag triggers
 # .forgejo/workflows/release-linux.yml on the git.hutson.cloud runner, which

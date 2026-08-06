@@ -30,10 +30,17 @@
     "active": true,
     "icon": ["icons/icon.png"],
     "targets": ["app", "dmg"],
+    "createUpdaterArtifacts": true,
     "macOS": {
       "minimumSystemVersion": "12.0",
       "signingIdentity": "Developer ID Application: Andrew Hutson (M9Z3N2R97A)",
       "entitlements": "entitlements.plist"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDk3MDQ0QTVEQ0E5NDE5N0YKUldSL0daVEtYVW9FbDlqMlBzdkRuZjBEcWk0YWR5bHlhSXZYTm1yUEJ0TFZRRW13VEJjOHg3YXkK",
+      "endpoints": ["https://term-hut.hutsonlabs.com/latest.json"]
     }
   }
 }
