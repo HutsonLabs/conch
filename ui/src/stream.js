@@ -18,6 +18,7 @@ import { decorateUserBubble } from "./rewind.js";
 import { parseCommandEcho } from "./rewindProto.js";
 import { parsePeerMessage } from "./peerMsg.js";
 import { asButton } from "./a11y.js";
+import { toolResultParts, setClippedText, resultImage, TOOL_RESULT_CLIP } from "./clip.js";
 
 // --- Coalesced text rendering ---
 // markdown.js is stateless: every render clears the block and rebuilds it from
@@ -124,14 +125,8 @@ function editHint(name, inp) {
 }
 
 export function attachToolResult(conv, toolUseId, content, isError) {
-  let text = "";
-  if (typeof content === "string") text = content;
-  else if (Array.isArray(content)) {
-    text = content
-      .filter((b) => b.type === "text")
-      .map((b) => b.text)
-      .join("\n");
-  }
+  // Text and image blocks both render (clip.js); nothing is silently dropped.
+  const { text, images } = toolResultParts(content);
   // Ahead of the early return: a subagent's tools are tracked but have no
   // block of their own to decorate.
   endRun(conv, toolUseId, text, isError);
@@ -160,7 +155,12 @@ export function attachToolResult(conv, toolUseId, content, isError) {
   // Keep rich renderings (diffs, todo checklists) on success; only overwrite
   // them with the raw result text on error.
   if ((run.dataset.diff || run.dataset.rich) && !isError) return;
-  run.querySelector(".tresult").textContent = text.slice(0, 4000);
+  // The clipped head renders now; the rest waits behind a visible "show more"
+  // expander instead of vanishing. Images append after the text (and after
+  // the expander, which only ever swaps its own text node).
+  const result = run.querySelector(".tresult");
+  setClippedText(result, text, TOOL_RESULT_CLIP);
+  for (const im of images) result.appendChild(resultImage(im));
 }
 
 // TodoWrite renders as a live checklist (the VS Code extension's todo card),
