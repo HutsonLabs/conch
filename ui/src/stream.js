@@ -18,6 +18,23 @@ import { decorateUserBubble } from "./rewind.js";
 import { parseCommandEcho } from "./rewindProto.js";
 import { parsePeerMessage } from "./peerMsg.js";
 import { asButton } from "./a11y.js";
+import { copyButton } from "./codeBlocks.js";
+
+// Hover copy affordance on an assistant message: copies the message's raw
+// markdown (renderMarkdown stashes each text block's source on the element,
+// so this reads the accumulated truth at click time — mid-stream included).
+// Added once, when the message gains its first text block; a tool-only
+// message has nothing to copy and gets no button.
+function ensureMsgCopy(msg) {
+  if (msg.querySelector(":scope > .msg-copy")) return;
+  msg.appendChild(
+    copyButton("msg-copy", "Copy message as markdown", () =>
+      [...msg.querySelectorAll(":scope > .text-block")]
+        .map((el) => el.__mdSource ?? el.textContent)
+        .join("\n\n")
+    )
+  );
+}
 
 // --- Coalesced text rendering ---
 // markdown.js is stateless: every render clears the block and rebuilds it from
@@ -344,6 +361,7 @@ export function handleStreamEvent(conv, ev) {
     if (cb.type === "text") {
       const el = div("text-block");
       parent.appendChild(el);
+      ensureMsgCopy(parent);
       conv.liveBlocks[e.index] = { el, kind: "text", text: "" };
     } else if (cb.type === "thinking") {
       const { run, body } = makeThinkingRun();
@@ -602,6 +620,7 @@ function renderAssistantHistory(conv, content) {
       const el = div("text-block");
       renderMarkdown(el, b.text);
       msg.appendChild(el);
+      ensureMsgCopy(msg);
       has = true;
     } else if (b.type === "thinking" && b.thinking) {
       const { run, body } = makeThinkingRun();

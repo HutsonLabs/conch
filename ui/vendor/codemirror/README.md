@@ -17,23 +17,30 @@ the frontend needs no build step or `node_modules` at runtime.
   shell, lua, perl, haskell, toml, dockerfile, and ~120 more).
 - `languageForFilename(name)` — resolves a filename/extension to a language
   Extension (or `null` for plain text).
+- `highlightTree` (from `@lezer/highlight`) — used by the chat panel
+  (`ui/src/codeBlocks.js`) to highlight fenced code blocks without spinning up
+  an editor view.
 - Markdown is configured with GFM (`base: markdownLanguage` — tables,
   strikethrough, task lists) and `codeLanguages` wired to the same language
-  table, so ```lang fences highlight with the real grammar for that language.
+  table (fence aliases live in `ui/src/fenceLang.js`, shared with the chat
+  renderer), so ```lang fences highlight with the real grammar.
 
 ## Rebuilding
 
-Requires `bun` (or swap in esbuild). The build entry lives outside the repo;
-recreate it from the export/import list at the top of `codemirror.js`, or from
-git history of this change. Then:
+Requires `bun` (or swap in esbuild). The build entry is `entry.build.js` in
+this directory (it imports `ui/src/fenceLang.js` — build from here so the
+relative path resolves). Then:
 
 ```sh
 bun add @codemirror/state @codemirror/view @codemirror/commands \
         @codemirror/language @codemirror/search @codemirror/autocomplete \
         @lezer/highlight @codemirror/lang-{rust,javascript,python,cpp,java,php,html,css,json,sql,markdown,xml,yaml,go} \
         @codemirror/legacy-modes
-bun build ./entry.js --format=esm --minify --outfile=codemirror.js
+bun build ./entry.build.js --format=esm --minify --outfile=codemirror.js
 ```
 
-To add a language, import its pack/mode in `entry.js`, map its extension(s) in
-`BY_EXT`, and rebuild.
+Afterwards remove the temporary `package.json`, `bun.lock`, and
+`node_modules` — only `codemirror.js` and `entry.build.js` are vendored.
+
+To add a language, import its pack/mode in `entry.build.js`, map its
+extension(s) in `BY_EXT`, and rebuild.

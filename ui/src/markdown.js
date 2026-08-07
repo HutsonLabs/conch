@@ -1,8 +1,11 @@
 // Safe markdown renderer (stateless).
 // All text lands in the DOM via textContent / createTextNode, so no HTML
-// injection. Supports fenced code blocks, headings, lists, blockquotes, hr,
+// injection. Supports fenced code blocks (syntax-highlighted via the vendored
+// CodeMirror grammars — codeBlocks.js builds spans from Lezer tree tokens, so
+// the safety property holds there too), headings, lists, blockquotes, hr,
 // GFM tables, paragraphs, and inline code / bold / italic / strikethrough /
 // links.
+import { highlightInto, copyButton } from "./codeBlocks.js";
 const INLINE_RE =
   /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(__[^_\n]+__)|(\*[^*\n]+\*)|(_[^_\n]+_)|(~~[^~\n]+~~)|(\[[^\]\n]+\]\((?:https?:\/\/|#)[^)\s]*\))/g;
 
@@ -221,15 +224,69 @@ function trimStreamingTail(text) {
   return lines.slice(0, cut).join("\n");
 }
 
+// --- Highlighted code blocks ---
+// renderMarkdown is stateless and re-renders from scratch — during streaming,
+// once per animation frame (stream.js). Re-parsing every completed code block
+// on every frame would put grammar work on the repaint path, so highlighted
+// blocks are memoized: first completion pays one parse, every later frame
+// clones the finished DOM. Keyed by info+code — a delta inside an *open*
+// block never hits this (open blocks render plain until their fence closes).
+const HL_CACHE = new Map(); // "info\x00code" -> master <pre> (detached)
+const HL_CACHE_MAX = 80;
+
+function highlightedPre(code, info) {
+  const key = info + "\u0000" + code;
+  const hit = HL_CACHE.get(key);
+  if (hit) return hit.cloneNode(true);
+  const pre = document.createElement("pre");
+  if (!highlightInto(pre, code, info)) return null; // unknown language → plain
+  HL_CACHE.set(key, pre);
+  if (HL_CACHE.size > HL_CACHE_MAX) {
+    HL_CACHE.delete(HL_CACHE.keys().next().value); // FIFO — oldest block out
+  }
+  return pre.cloneNode(true);
+}
+
+// A fenced block: highlighted (when the fence tag names a known language) and
+// wrapped with a hover copy button once complete; a still-open streaming
+// block renders as a bare plain <pre> — no highlight churn per delta, and no
+// copy button for half-arrived code.
+function renderCodeBlock(container, rawCode, info, complete) {
+  const code = rawCode.replace(/\n$/, "");
+  if (!complete) {
+    const plain = document.createElement("pre");
+    plain.textContent = code;
+    container.appendChild(plain);
+    return;
+  }
+  let pre = highlightedPre(code, info);
+  if (!pre) {
+    pre = document.createElement("pre");
+    pre.textContent = code;
+  }
+  const wrap = document.createElement("div");
+  wrap.className = "code-block";
+  wrap.appendChild(pre);
+  wrap.appendChild(copyButton("code-copy", "Copy code", () => code));
+  container.appendChild(wrap);
+}
+
 export function renderMarkdown(container, text, streaming = false) {
   container.textContent = "";
+  // The raw markdown source, for the message-level copy affordance
+  // (stream.js). The full text, not the streaming-trimmed view.
+  container.__mdSource = text;
   if (streaming) text = trimStreamingTail(text);
-  const parts = text.split(/```(\w*)\n?/);
+  // Capture the whole info string ("rust", "c++", "js {attrs}"), not just \w —
+  // fenceLang.js normalizes it to a language key.
+  const parts = text.split(/```([^\n]*)\n?/);
   for (let i = 0; i < parts.length; i += 2) {
     if ((i / 2) % 2 === 1) {
-      const pre = document.createElement("pre");
-      pre.textContent = parts[i].replace(/\n$/, "");
-      container.appendChild(pre);
+      // The block is complete when its closing fence has arrived — i.e. this
+      // isn't the final part of the split. The final render (streaming=false)
+      // treats a still-open trailing block as complete: the message is done.
+      const complete = !streaming || i < parts.length - 1;
+      renderCodeBlock(container, parts[i], parts[i - 1].trim(), complete);
     } else if (parts[i]) {
       renderProse(container, parts[i]);
     }
