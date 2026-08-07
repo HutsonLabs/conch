@@ -26,7 +26,7 @@ import { openExternal } from "./links.js";
 import { el } from "./dom.js";
 import { TabStrip } from "./tabstrip.js";
 import { showMenu } from "./menu.js";
-import { settings, monoStack } from "./settings.js";
+import { settings, termFontPx, monoStack } from "./settings.js";
 import { terminalTheme } from "./theme.js";
 
 const MAX_TABS = 12; // a soft ceiling; the + button dims at it
@@ -129,7 +129,7 @@ function makeTab() {
 
   const term = new Terminal({
     fontFamily: monoStack(),
-    fontSize: settings().termFontSize,
+    fontSize: termFontPx(),
     cursorStyle: settings().termCursorStyle,
     cursorBlink: settings().termCursorBlink,
     macOptionIsMeta: true,

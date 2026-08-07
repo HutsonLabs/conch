@@ -19,6 +19,7 @@ export const DEFAULTS = {
   // Appearance
   fontMono: "", // "" = the Maple Mono NF stack from :root
   fontUi: "", // "" = the Avenir Next stack from :root
+  uiScale: 100, // percent; scales the whole app via the root font-size
   termFontSize: 13,
   editorFontSize: 13,
   // Terminal
@@ -94,11 +95,15 @@ export function onSettingsChange(fn) {
   return () => listeners.delete(fn);
 }
 
-/// Paint the preferences that are pure CSS: the two font stacks (mono for the
-/// terminal, the editor and every mono readout; ui for the app chrome) and the
-/// editor's font size. Called at boot and on every relevant change.
+/// Paint the preferences that are pure CSS: the app-wide scale (the root
+/// font-size every rem in the stylesheet resolves against), the two font
+/// stacks (mono for the terminal, the editor and every mono readout; ui for
+/// the app chrome) and the editor's font size. Called at boot and on every
+/// relevant change.
 export function applyCssSettings() {
   const root = document.documentElement;
+  // Percent, not px: the browser's own text-size preference stays the base.
+  root.style.fontSize = `${cache.uiScale}%`;
   // An empty family clears the override and falls back to the :root stack.
   // String() because the value comes back out of localStorage.
   for (const [key, prop] of [["fontMono", "--font-mono"], ["fontUi", "--font-ui"]]) {
@@ -106,7 +111,17 @@ export function applyCssSettings() {
     if (family) root.style.setProperty(prop, family);
     else root.style.removeProperty(prop);
   }
-  root.style.setProperty("--editor-font-size", `${cache.editorFontSize}px`);
+  // rem so the editor rides the app scale like everything else; the modal's
+  // number is still "px at 100%".
+  root.style.setProperty("--editor-font-size", `${cache.editorFontSize / 16}rem`);
+}
+
+/// The terminal's font size in device px. xterm sizes its canvas off a raw
+/// number rather than the CSS cascade, so the app scale is folded in here —
+/// every consumer that hands xterm a fontSize must use this, not the raw
+/// setting.
+export function termFontPx() {
+  return Math.round(cache.termFontSize * cache.uiScale) / 100;
 }
 
 /// The resolved mono stack, for consumers (xterm) that need a concrete value

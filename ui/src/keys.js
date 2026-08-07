@@ -14,8 +14,9 @@ import { settings, setSettings, DEFAULTS } from "./settings.js";
 import { div, el } from "./dom.js";
 import { asDialog } from "./a11y.js";
 
-const FONT_MIN = 8;
-const FONT_MAX = 32;
+const ZOOM_MIN = 50;
+const ZOOM_MAX = 200;
+const ZOOM_STEP = 10;
 
 let api = null;
 
@@ -34,14 +35,17 @@ function typing() {
   return el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
 }
 
-/// Terminal font size, clamped. delta 0 restores the shipped default. The
-/// setSettings listener in main.js re-measures the cell grid and refits, so
-/// the PTY follows on its own.
-function bumpFont(delta) {
-  const size = delta
-    ? Math.min(FONT_MAX, Math.max(FONT_MIN, settings().termFontSize + delta))
-    : DEFAULTS.termFontSize;
-  setSettings({ termFontSize: size });
+/// App-wide scale in percent, clamped. delta 0 restores 100%. Everything else
+/// follows from the one setting: applyCssSettings scales the chrome (rem off
+/// the root font-size) and main.js's listener re-sizes xterm and refits, so
+/// the PTY follows on its own. In a served browser page the browser's own
+/// ⌘+/⌘− zoom fires as well — that's native page zoom stacking on top, same
+/// as any site, and both remain usable.
+function bumpZoom(delta) {
+  const pct = delta
+    ? Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, settings().uiScale + delta * ZOOM_STEP))
+    : DEFAULTS.uiScale;
+  setSettings({ uiScale: pct });
 }
 
 /// Which pane ⌘F should search. Null in the editor — CodeMirror's own search
@@ -86,11 +90,16 @@ const KEYMAP = [
     ],
   },
   {
+    title: "View",
+    items: [
+      { keys: "⌘+", label: "Zoom in", on: ["=", "+"], run: () => bumpZoom(1) },
+      { keys: "⌘−", label: "Zoom out", on: ["-"], run: () => bumpZoom(-1) },
+      { keys: "⌘0", label: "Reset zoom to 100%", on: ["0"], run: () => bumpZoom(0) },
+    ],
+  },
+  {
     title: "Terminal",
     items: [
-      { keys: "⌘+", label: "Bigger text", on: ["=", "+"], run: () => bumpFont(1) },
-      { keys: "⌘−", label: "Smaller text", on: ["-"], run: () => bumpFont(-1) },
-      { keys: "⌘0", label: "Reset the text size", on: ["0"], run: () => bumpFont(0) },
       { keys: "⌘K", label: "Clear the screen", on: ["k"], guard: () => !typing(),
         run: () => api.clearTerminal() },
     ],

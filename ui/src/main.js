@@ -44,6 +44,7 @@ import { getUiState, saveUiState } from "./uistate.js";
 import {
   onSettingsChange,
   applyCssSettings,
+  termFontPx,
   monoStack,
   uiStack,
   monoFontMissing,
@@ -220,12 +221,16 @@ function initSettings() {
       await ensureFontLoaded(monoStack());
       applyTermOptions({ fontFamily: monoStack() });
     }
-    if ("termFontSize" in changed) applyTermOptions({ fontSize: all.termFontSize });
+    // The app scale is CSS for the chrome but a concrete px number for xterm,
+    // so a uiScale change touches both.
+    if ("uiScale" in changed) applyCssSettings();
+    if ("termFontSize" in changed || "uiScale" in changed)
+      applyTermOptions({ fontSize: termFontPx() });
     if ("termCursorStyle" in changed) applyTermOptions({ cursorStyle: all.termCursorStyle });
     if ("termCursorBlink" in changed) applyTermOptions({ cursorBlink: all.termCursorBlink });
     if ("termScrollback" in changed) applyTermOptions({ scrollback: all.termScrollback });
-    // A font change re-measures the cell grid, which resizes the PTY.
-    if ("fontMono" in changed || "termFontSize" in changed) scheduleFit();
+    // A font or scale change re-measures the cell grid, which resizes the PTY.
+    if ("fontMono" in changed || "termFontSize" in changed || "uiScale" in changed) scheduleFit();
   });
 }
 

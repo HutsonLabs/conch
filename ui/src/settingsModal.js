@@ -82,6 +82,8 @@ const SECTIONS = [
         placeholder: `${MONO_FAMILY} (default)`,
         hint: "Shared by the terminal, the editor and every mono readout.",
         warn: monoWarn },
+      { key: "uiScale", type: "number", label: "UI scale", min: 50, max: 200, step: 10,
+        unit: "%", hint: "The whole app — ⌘+ / ⌘− / ⌘0 adjust it too." },
       { key: "termFontSize", type: "number", label: "Terminal size", min: 8, max: 32, unit: "px" },
       { key: "editorFontSize", type: "number", label: "Editor size", min: 8, max: 32, unit: "px" },
     ],

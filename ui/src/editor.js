@@ -43,7 +43,7 @@ const C = {
 
 const theme = EditorView.theme({
   "&": { color: C.text, backgroundColor: "transparent", height: "100%" },
-  ".cm-content": { caretColor: C.cursor, padding: "8px 0" },
+  ".cm-content": { caretColor: C.cursor, padding: "0.5rem 0" },
   ".cm-cursor, .cm-dropCursor": { borderLeftColor: C.cursor },
   "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection":
     { backgroundColor: C.sel },
@@ -52,7 +52,7 @@ const theme = EditorView.theme({
   // beneath the gutter and must not show through the line numbers.
   ".cm-gutters": { backgroundColor: "var(--bg-alt)", color: C.gutter, border: "none" },
   ".cm-activeLineGutter": { backgroundColor: "transparent", color: C.subtext },
-  ".cm-lineNumbers .cm-gutterElement": { padding: "0 8px 0 12px" },
+  ".cm-lineNumbers .cm-gutterElement": { padding: "0 0.5rem 0 0.75rem" },
   ".cm-foldPlaceholder": { backgroundColor: C.surface, border: "none", color: C.subtext },
   ".cm-matchingBracket, &.cm-focused .cm-matchingBracket":
     { backgroundColor: "hsla(267, 84%, 81%, 0.2)", outline: `1px solid ${C.border}` },
@@ -62,26 +62,26 @@ const theme = EditorView.theme({
   ".cm-panels": { backgroundColor: C.surface, color: C.text },
   ".cm-searchMatch": { backgroundColor: "hsla(41, 86%, 83%, 0.3)" },
   ".cm-searchMatch.cm-searchMatch-selected": { backgroundColor: "hsla(41, 86%, 83%, 0.5)" },
-  ".cm-md-table-wrap": { padding: "2px 0" },
+  ".cm-md-table-wrap": { padding: "0.125rem 0" },
   ".cm-md-table": { borderCollapse: "collapse" },
   ".cm-md-table th, .cm-md-table td":
-    { border: `1px solid ${C.border}`, padding: "3px 10px", cursor: "text" },
+    { border: `1px solid ${C.border}`, padding: "0.1875rem 0.625rem", cursor: "text" },
   ".cm-md-table th": { backgroundColor: C.surface, fontWeight: "600", textAlign: "left" },
   ".cm-md-table tbody tr:nth-child(even)": { backgroundColor: "hsla(240, 21%, 50%, 0.05)" },
   ".cm-md-table code":
-    { color: "var(--ctp-yellow)", backgroundColor: "hsl(25, 45%, 14%)", padding: "0 3px", borderRadius: "3px" },
+    { color: "var(--ctp-yellow)", backgroundColor: "hsl(25, 45%, 14%)", padding: "0 0.1875rem", borderRadius: "0.1875rem" },
   ".cm-line.cm-md-codeblock": { backgroundColor: C.surface },
-  ".cm-line.cm-md-codeblock-first": { borderRadius: "6px 6px 0 0" },
-  ".cm-line.cm-md-codeblock-last": { borderRadius: "0 0 6px 6px" },
-  ".cm-line.cm-md-codeblock-first.cm-md-codeblock-last": { borderRadius: "6px" },
+  ".cm-line.cm-md-codeblock-first": { borderRadius: "0.375rem 0.375rem 0 0" },
+  ".cm-line.cm-md-codeblock-last": { borderRadius: "0 0 0.375rem 0.375rem" },
+  ".cm-line.cm-md-codeblock-first.cm-md-codeblock-last": { borderRadius: "0.375rem" },
   // Inside the panel, suppress the inline-code chip that t.monospace puts on
   // CodeText in language-less fences — the block background already covers it.
   ".cm-line.cm-md-codeblock span": { backgroundColor: "transparent" },
-  ".cm-md-inlinecode": { backgroundColor: "hsl(25, 45%, 14%)", borderRadius: "3px" },
+  ".cm-md-inlinecode": { backgroundColor: "hsl(25, 45%, 14%)", borderRadius: "0.1875rem" },
   ".cm-color-swatch": {
     display: "inline-block", width: "0.75em", height: "0.75em", borderRadius: "50%",
     border: "1px solid hsla(228, 17%, 64%, 0.55)", boxSizing: "border-box",
-    verticalAlign: "-0.05em", marginRight: "4px", cursor: "pointer",
+    verticalAlign: "-0.05em", marginRight: "0.25rem", cursor: "pointer",
   },
 }, { dark: true });
 
