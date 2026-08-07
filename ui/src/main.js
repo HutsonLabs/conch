@@ -24,6 +24,8 @@ import {
   scheduleFit,
   fitNow,
   activeTerm,
+  splitActive,
+  moveSplitFocus,
 } from "./terminals.js";
 import { initTitlebar, notifyBell } from "./titlebar.js";
 import { initUpdate } from "./update.js";
@@ -338,6 +340,13 @@ async function bootstrap() {
     editorNav,
     openFind,
     clearTerminal: clearActiveTerm,
+    // ⌘D / ⌘⇧D — split the focused terminal. Bring the pane on screen first;
+    // splitting a hidden terminal would look like nothing happened.
+    splitTerminal: (dir) => {
+      setPanel("terminal", true);
+      splitActive(dir);
+    },
+    splitFocusMove: moveSplitFocus,
     newTab: () => tabAction("open"),
     closeTab: () => tabAction("close"),
     cycleTab: (dir) => tabAction("cycle", dir),
