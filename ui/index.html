@@ -999,6 +999,12 @@
       .find-btn { border: 0; background: transparent; color: var(--subtext);
         font: 0.75rem/1 var(--font-ui); padding: 0.1875rem 0.3125rem; border-radius: 0.3125rem; cursor: pointer; }
       .find-btn:hover { background: var(--bg-alt); color: var(--text); }
+      /* The Aa / |ab| / .* search toggles (find.js) read their pressed state
+         into aria-pressed, so the styling can key off the semantics. */
+      .find-toggle { font-size: 0.625rem; letter-spacing: 0.02em; }
+      .find-toggle[aria-pressed="true"] { color: var(--accent);
+        background: hsla(267, 84%, 81%, 0.14); }
+      .find-toggle[aria-pressed="true"]:hover { color: var(--accent); }
 
       /* Pane header — the top row every panel wears. Each panel fills it with
          its own controls (the editor's path + tools, a plain title elsewhere)
