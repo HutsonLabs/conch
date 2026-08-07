@@ -25,12 +25,15 @@ function makeHarness({ conn = { host: "h1" } } = {}) {
     lastSavedDoc: "",
     doc: "",
     conn,
+    clock: 1000, // manual clock: own-write windows are stepped, never slept
     reads: {},   // path -> deferred, one slow read per path
     readLog: [], // { path, conn } in invocation order
     writes: [],  // { path, contents, conn, d } in invocation order
   };
   h.core = createEditorCore({
     autosaveMs: 5,
+    ownWriteWindowMs: 100,
+    now: () => h.clock,
     readText: (path, conn) => {
       const d = deferred();
       h.reads[path] = d;
@@ -74,6 +77,7 @@ function makeHarness({ conn = { host: "h1" } } = {}) {
 
 const fileTab = (path) => ({
   kind: "file", path, title: path, state: null, lastSaved: "", dirty: false,
+  conflict: false,
 });
 
 /// Open `tab` and resolve its read with `text` — the non-racy fast path.
@@ -200,4 +204,158 @@ test("reloading the open buffer reads with the conn it was opened under", async 
   expect(last.conn).toEqual({ host: "h1" });
   h.reads[x.path].resolve("hello from disk");
   expect(await p).toBe("hello from disk");
+});
+
+// --- External changes (fs://file-changed decisions) ---
+
+test("a watcher event during our own in-flight save is suppressed, not reloaded", async () => {
+  const h = makeHarness();
+  const x = fileTab("/ws/x.txt");
+  await open(h, x, "v1");
+  h.doc = "v2";
+  const pSave = h.core.saveNow(); // write now in flight
+  await ticks();
+  expect(h.writes.length).toBe(1);
+  // The watcher reports our own write while it's still in flight: reloading
+  // on it would pull the half-written file (or loop). Suppressed.
+  expect(h.core.externalChange(x)).toBe("own-write");
+  h.writes[0].d.resolve();
+  await pSave;
+});
+
+test("a watcher event just after our save completed is still ours; after the window it's external", async () => {
+  const h = makeHarness();
+  const x = fileTab("/ws/x.txt");
+  await open(h, x, "v1");
+  h.doc = "v2";
+  const pSave = h.core.saveNow();
+  await ticks();
+  h.writes[0].d.resolve();
+  await pSave;
+  // Watcher events trail the write by a beat — within the window, the echo of
+  // our own save must not be mistaken for an external change.
+  h.clock += 50; // inside ownWriteWindowMs (100)
+  expect(h.core.externalChange(x)).toBe("own-write");
+  // Past the window, the same path changing really is someone else: the
+  // buffer is clean (the save landed), so it reloads in place.
+  h.clock += 200;
+  expect(h.core.externalChange(x)).toBe("reload");
+  expect(x.conflict).toBe(false);
+});
+
+test("an external change under unsaved edits flags a conflict and cancels the pending autosave", async () => {
+  const h = makeHarness();
+  const x = fileTab("/ws/x.txt");
+  await open(h, x, "v1");
+  h.doc = "v1 + typing";
+  x.dirty = true; // the update listener flips this on the first keystroke
+  h.core.scheduleSave(); // debounce armed
+  expect(h.core.externalChange(x)).toBe("conflict");
+  expect(x.conflict).toBe(true);
+  // The armed debounce was cancelled and nothing re-arms: no write may land
+  // while the conflict stands — that write is exactly the silent data loss.
+  await new Promise((r) => setTimeout(r, 25)); // autosaveMs is 5
+  expect(h.writes.length).toBe(0);
+  // Neither the re-schedule on further typing nor an explicit ⌘S writes.
+  h.core.scheduleSave();
+  await new Promise((r) => setTimeout(r, 25));
+  await h.core.saveNow();
+  expect(h.writes.length).toBe(0);
+});
+
+test("unflushed keystrokes count as dirty even before the dirty flag repaints", async () => {
+  const h = makeHarness();
+  const x = fileTab("/ws/x.txt");
+  await open(h, x, "v1");
+  h.doc = "v1 + typing"; // live buffer differs from lastSaved; flag not set yet
+  expect(x.dirty).toBe(false);
+  expect(h.core.externalChange(x)).toBe("conflict");
+  expect(x.conflict).toBe(true);
+});
+
+test("keep-mine: clearing the conflict and force-saving writes the buffer, and its echo is suppressed", async () => {
+  const h = makeHarness();
+  const x = fileTab("/ws/x.txt");
+  await open(h, x, "v1");
+  h.doc = "mine";
+  x.dirty = true;
+  expect(h.core.externalChange(x)).toBe("conflict");
+  // "Keep mine (overwrite)": the user chose; the write goes through even
+  // though the tab was conflicted a moment ago.
+  h.core.clearConflict(x);
+  const p = h.core.saveNow({ force: true });
+  await ticks();
+  expect(h.writes.length).toBe(1);
+  expect(h.writes[0].contents).toBe("mine");
+  h.writes[0].d.resolve();
+  await p;
+  expect(x.dirty).toBe(false);
+  // The watcher reports that very write back: own, not a new conflict.
+  h.clock += 50;
+  expect(h.core.externalChange(x)).toBe("own-write");
+  expect(x.conflict).toBe(false);
+});
+
+test("reload-from-disk resolution: the read carries the tab's conn and the buffer takes the disk text", async () => {
+  const h = makeHarness({ conn: { host: "h1" } });
+  const x = fileTab("/remote/x.txt");
+  await open(h, x, "v1");
+  h.doc = "mine";
+  x.dirty = true;
+  expect(h.core.externalChange(x)).toBe("conflict");
+  // "Reload from disk (discard my edits)": conflict cleared, then the caller
+  // re-reads through the core — with the conn the buffer was opened under.
+  h.core.clearConflict(x);
+  h.conn = null; // even mid anchor-switch
+  const p = h.core.readActive();
+  await ticks();
+  expect(h.readLog[h.readLog.length - 1].conn).toEqual({ host: "h1" });
+  h.reads[x.path].resolve("theirs");
+  expect(await p).toBe("theirs");
+  expect(x.conflict).toBe(false);
+});
+
+test("a background clean tab refreshes (drops state); the view's clean tab reloads", async () => {
+  const h = makeHarness();
+  const a = fileTab("/ws/a.txt");
+  const b = fileTab("/ws/b.txt");
+  await open(h, a, "A");
+  await open(h, b, "B");
+  h.clock += 500; // well past any own-write echo
+  expect(h.core.externalChange(a)).toBe("refresh"); // open, not in the view
+  expect(h.core.externalChange(b)).toBe("reload");  // owns the view, clean
+});
+
+test("a dirty background tab conflicts rather than silently keeping a stale buffer", async () => {
+  const h = makeHarness();
+  const a = fileTab("/ws/a.txt");
+  const b = fileTab("/ws/b.txt");
+  await open(h, a, "A");
+  h.doc = "A edited";
+  // Switching away captures the dirty buffer into a's tab.
+  a.dirty = true;
+  const pSave = h.core.activate(b); // flushSave writes a's edit first
+  await ticks();
+  h.writes[0]?.d.resolve();
+  await ticks();
+  h.reads[b.path].resolve("B");
+  await pSave;
+  // Now b owns the view. Make a dirty again (simulating an unflushed edit
+  // stashed at capture time) and change a's file externally.
+  a.dirty = true;
+  h.clock += 500;
+  expect(h.core.externalChange(a)).toBe("conflict");
+  expect(a.conflict).toBe(true);
+  // Its paused autosave must also hold when it next owns the view: activating
+  // a conflicted tab (flushSave path) may not write it.
+  const before = h.writes.length;
+  await h.core.activate(a);
+  await new Promise((r) => setTimeout(r, 25));
+  expect(h.writes.length).toBe(before);
+});
+
+test("diff and non-file tabs never classify as external changes", async () => {
+  const h = makeHarness();
+  expect(h.core.externalChange(null)).toBe("ignore");
+  expect(h.core.externalChange({ kind: "diff", title: "d" })).toBe("ignore");
 });

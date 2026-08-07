@@ -690,6 +690,10 @@ pub(crate) struct TreeWatch {
     // watch/unwatch never touches another's — the GUI and every browser have
     // independent active anchors under serve-web.
     watchers: Mutex<HashMap<String, (String, notify::RecommendedWatcher)>>,
+    // client id -> watcher over that client's open editor files (the
+    // fs://file-changed feed). Separate from `watchers`: open buffers can
+    // live outside the tree root, and re-rooting the tree must not drop them.
+    file_watchers: Mutex<HashMap<String, notify::RecommendedWatcher>>,
 }
 
 /// Registry seam: register `client`'s recursive watch on `path`. Changed
@@ -737,6 +741,69 @@ pub(crate) fn tree_watch_for(
     Ok(())
 }
 
+/// Registry seam: watch `paths` (a client's open editor files) and report the
+/// changed ones to `emit` as the fs://file-changed payload `{ paths }`. The
+/// parent directories are watched (non-recursively) rather than the files
+/// themselves so atomic replaces — write-temp + rename, what git and most
+/// editors do — are still seen; events for untracked siblings are filtered
+/// out here. Replaces only THIS client's previous file watcher; an empty
+/// list just drops it.
+pub(crate) fn file_watch_for(
+    state: &TreeWatch,
+    client: &str,
+    paths: Vec<String>,
+    emit: impl Fn(serde_json::Value) + Send + 'static,
+) -> Result<(), String> {
+    use notify::Watcher;
+    if paths.is_empty() {
+        let removed = { state.file_watchers.lock().unwrap().remove(client) };
+        drop(removed);
+        return Ok(());
+    }
+    // Watchers report canonicalized paths (FSEvents resolves /var → /private/
+    // var and friends), so match on the canonical form but report the path
+    // exactly as it was registered — that's the string the frontend's tabs
+    // hold. The raw form stays in the map too, for backends that don't
+    // resolve and for files canonicalize can't reach.
+    let mut files: HashMap<std::path::PathBuf, String> = HashMap::new();
+    for p in &paths {
+        files.insert(std::path::PathBuf::from(p), p.clone());
+        if let Ok(canon) = std::fs::canonicalize(p) {
+            files.insert(canon, p.clone());
+        }
+    }
+    let dirs: std::collections::HashSet<std::path::PathBuf> = files
+        .keys()
+        .filter_map(|p| p.parent().map(|d| d.to_path_buf()))
+        .collect();
+    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+        let Ok(ev) = res else { return };
+        let mut hit: Vec<String> = ev
+            .paths
+            .iter()
+            .filter_map(|p| files.get(p).cloned())
+            .collect();
+        hit.dedup();
+        if !hit.is_empty() {
+            emit(serde_json::json!({ "paths": hit }));
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    for d in &dirs {
+        // Best-effort per dir: one vanished parent (file open, directory
+        // deleted) must not kill the registrations for every other file.
+        let _ = watcher.watch(d, notify::RecursiveMode::NonRecursive);
+    }
+    // Same locking discipline as tree_watch_for: insert under the lock, drop
+    // any replaced watcher after releasing it.
+    let replaced = {
+        let mut g = state.file_watchers.lock().unwrap();
+        g.insert(client.to_string(), watcher)
+    };
+    drop(replaced);
+    Ok(())
+}
+
 /// Registry seam: `client` no longer wants its tree watched (sidebar closed
 /// or anchor cleared on that client). Other clients' watchers are untouched.
 pub(crate) fn tree_unwatch_for(state: &TreeWatch, client: &str) {
@@ -745,9 +812,12 @@ pub(crate) fn tree_unwatch_for(state: &TreeWatch, client: &str) {
 }
 
 /// A web client is truly gone (WS disconnect grace expired): release its
-/// watcher. Called from web::client_disconnected's expiry path.
+/// watchers (tree root and open files). Called from web::client_disconnected's
+/// expiry path.
 pub(crate) fn tree_release_client(state: &TreeWatch, client: &str) {
     tree_unwatch_for(state, client);
+    let removed = { state.file_watchers.lock().unwrap().remove(client) };
+    drop(removed);
 }
 
 /// The web surface is being torn down: every browser client's watcher goes;
@@ -763,6 +833,16 @@ pub(crate) fn tree_release_web_clients(state: &TreeWatch) {
         out
     };
     drop(dropped);
+    let dropped_files: Vec<_> = {
+        let mut g = state.file_watchers.lock().unwrap();
+        let keep = g.remove(GUI_CLIENT);
+        let out: Vec<_> = g.drain().map(|(_, v)| v).collect();
+        if let Some(k) = keep {
+            g.insert(GUI_CLIENT.to_string(), k);
+        }
+        out
+    };
+    drop(dropped_files);
 }
 
 /// Command + WS-dispatch shared path: watch for `client`, emitting to all
@@ -804,6 +884,35 @@ fn fs_watch(
 fn fs_unwatch(state: State<'_, TreeWatch>) -> Result<(), String> {
     tree_unwatch_for(&state, GUI_CLIENT);
     Ok(())
+}
+
+/// Command + WS-dispatch shared path: watch `client`'s open editor files,
+/// emitting fs://file-changed to all frontends (each editor filters by its
+/// own open tabs, like the tree filters fs://changed by its own root).
+pub(crate) fn fs_watch_files_for_client(
+    app: tauri::AppHandle,
+    state: &TreeWatch,
+    client: &str,
+    paths: Vec<String>,
+) -> Result<(), String> {
+    file_watch_for(state, client, paths, move |payload| {
+        web::emit_all(&app, "fs://file-changed", payload);
+    })
+}
+
+/// Watch the editor's open local files so open buffers learn about external
+/// changes (git checkout, another app) instead of autosaving over them. The
+/// frontend re-sends the full set whenever a tab opens or closes; an empty
+/// set drops the watcher. Remote buffers are never registered — no notify
+/// over SSH, the same degrade as fs_watch. GUI webview entry point; browsers
+/// reach fs_watch_files_for_client through web dispatch with their client id.
+#[tauri::command]
+fn fs_watch_files(
+    app: tauri::AppHandle,
+    state: State<'_, TreeWatch>,
+    paths: Vec<String>,
+) -> Result<(), String> {
+    fs_watch_files_for_client(app, &state, GUI_CLIENT, paths)
 }
 
 /// Read a text file for the editor pane. Caps size and rejects non-UTF-8
@@ -1892,6 +2001,7 @@ fn main() {
             fs_list,
             fs_watch,
             fs_unwatch,
+            fs_watch_files,
             fs_read_text,
             fs_write_text,
             fs_create,
@@ -2649,6 +2759,74 @@ mod tree_watch_registry_tests {
             }
         }
         false
+    }
+
+    /// Drain fs://file-changed payloads until one names `path`, or timeout.
+    fn saw_file(rx: &mpsc::Receiver<serde_json::Value>, path: &str, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            match rx.recv_timeout(left) {
+                Ok(p) => {
+                    if p["paths"]
+                        .as_array()
+                        .is_some_and(|a| a.iter().any(|v| v == path))
+                    {
+                        return true;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        false
+    }
+
+    /// The editor's open-file watch (fs_watch_files): a registered file's
+    /// change is reported with its path; an untracked sibling in the same
+    /// directory is filtered out; and it rides alongside the same client's
+    /// tree-root watcher without replacing it.
+    #[test]
+    fn file_watch_reports_registered_files_and_filters_siblings() {
+        let a = temp_root("files-a");
+        let tracked = a.join("open.txt");
+        let sibling = a.join("other.txt");
+        std::fs::write(&tracked, "v1").unwrap();
+        std::fs::write(&sibling, "v1").unwrap();
+        let tw = TreeWatch::default();
+
+        let rx_tree = watch_into_channel(&tw, GUI_CLIENT, &a);
+        let (tx, rx) = mpsc::channel();
+        file_watch_for(
+            &tw,
+            GUI_CLIENT,
+            vec![tracked.to_string_lossy().into_owned()],
+            move |p| {
+                let _ = tx.send(p);
+            },
+        )
+        .unwrap();
+
+        std::thread::sleep(Duration::from_millis(250));
+        std::fs::write(&sibling, "v2").unwrap();
+        std::fs::write(&tracked, "v2").unwrap();
+
+        let saw_tracked = saw_file(&rx, &tracked.to_string_lossy(), Duration::from_secs(5));
+        // Everything delivered so far: the sibling must never have appeared.
+        let mut saw_sibling = false;
+        while let Ok(p) = rx.try_recv() {
+            if p["paths"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|v| *v == *sibling.to_string_lossy()))
+            {
+                saw_sibling = true;
+            }
+        }
+        // The file watcher shares TreeWatch but not the tree slot: the same
+        // client's root watcher must still be live.
+        let tree_alive = saw_root(&rx_tree, &a.to_string_lossy(), Duration::from_secs(5));
+        let _ = std::fs::remove_dir_all(&a);
+        assert!(saw_tracked, "a change to a registered open file must be reported");
+        assert!(!saw_sibling, "untracked siblings must be filtered out");
+        assert!(tree_alive, "file watches must not replace the tree-root watcher");
     }
 
     /// The confirmed sev-3: two clients each watch their own tree root; one

@@ -17,6 +17,12 @@
 //    shared lastSaved doc changes only while that tab still owns the view.
 //  - flushSave also waits out the write in flight when it's called, so tab
 //    switches and workspace switches are ordered behind it.
+//  - An on-disk change that is (or could be) the echo of our own write —
+//    the save in flight, or one that completed within the own-write window —
+//    is never treated as external: reloading on it would loop.
+//  - A conflicted tab (external change under unsaved edits) never autosaves:
+//    its pending debounce is cancelled when the conflict is flagged, new
+//    schedules are refused, and saveNow skips it unless forced ("keep mine").
 //
 // fx contract:
 //   readText(path, conn) -> Promise<string>     read a file's text
@@ -31,16 +37,21 @@
 //   installTab(tab, {cursor, locate})        put tab.state into the view
 //   loadFailed(tab, err)   paint a failed read
 //   status(text, cls)      the status line
-//   onTabsChanged()        repaint the tab strip (dirty dots)
+//   onTabsChanged()        repaint the tab strip (dirty/conflict dots)
+//   autosaveMs / ownWriteWindowMs / now   optional knobs (tests pin them)
 
 export function createEditorCore(fx) {
   const autosaveMs = fx.autosaveMs ?? 800;
+  const ownWriteWindowMs = fx.ownWriteWindowMs ?? 2000;
+  const now = fx.now ?? Date.now;
 
   let activeTab = null;   // the tab the strip highlights (set before its load)
   let viewTab = null;     // the tab whose state is actually in the view
   let epoch = 0;          // bumped by every activation and every reset
   let saveTimer = null;
   let pendingSave = null; // in-flight write, so switches can order behind it
+  let inFlightWrite = null;       // path of the write in flight right now
+  const recentWrites = new Map(); // path -> completion time of our last write
 
   const stale = (tok) => tok !== epoch;
 
@@ -56,14 +67,28 @@ export function createEditorCore(fx) {
     };
   }
 
-  async function saveNow() {
+  /// `force` is the conflict bar's "keep mine (overwrite)": it writes even
+  /// over a flagged conflict and even when the buffer matches our own last
+  /// save (the disk may hold someone else's version of that same text's file).
+  async function saveNow({ force = false } = {}) {
     if (pendingSave) await pendingSave; // never two writes racing on one file
     const snap = snapshot();
-    if (!snap || snap.contents === fx.lastSavedDoc()) return;
+    if (!snap) return;
+    // A conflicted tab's autosave is paused: writing would silently clobber
+    // the external change the conflict is about.
+    if (snap.tab.conflict && !force) return;
+    if (!force && snap.contents === fx.lastSavedDoc()) return;
     fx.status("saving…", "saving");
     const p = (async () => {
+      inFlightWrite = snap.path;
       try {
         await fx.writeText(snap.path, snap.contents, snap.conn);
+        // The watcher will report this write back to us; remember it so the
+        // echo isn't mistaken for an external change (pruning keeps the map
+        // bounded by the files touched within one window).
+        for (const [k, t] of recentWrites)
+          if (now() - t > ownWriteWindowMs) recentWrites.delete(k);
+        recentWrites.set(snap.path, now());
         // The world may have moved on while the write was in flight: credit
         // the tab that was actually written, and only touch the shared
         // lastSaved doc while that tab still owns the view.
@@ -76,6 +101,8 @@ export function createEditorCore(fx) {
         }
       } catch (e) {
         if (viewTab === snap.tab) fx.status(`save failed: ${e}`, "err");
+      } finally {
+        inFlightWrite = null; // writes serialize behind pendingSave, so one slot
       }
     })();
     pendingSave = p;
@@ -95,9 +122,67 @@ export function createEditorCore(fx) {
   }
 
   function scheduleSave() {
+    // Autosave stays paused while the buffer's file is conflicted — the
+    // user's edits keep accumulating locally until they pick a side.
+    if (viewTab?.conflict) {
+      fx.status("changed on disk — reload or keep your edits", "err");
+      return;
+    }
     if (saveTimer) clearTimeout(saveTimer);
     fx.status("editing…", "");
     saveTimer = setTimeout(() => { saveTimer = null; saveNow(); }, autosaveMs);
+  }
+
+  /// True when a change event for `path` looks like the echo of our own
+  /// write: the save in flight right now, or one that completed within the
+  /// own-write window (watcher events trail the write by a beat).
+  function isOwnWrite(path) {
+    if (inFlightWrite === path) return true;
+    const t = recentWrites.get(path);
+    return t != null && now() - t <= ownWriteWindowMs;
+  }
+
+  /// Flag `tab`: its file changed on disk under unsaved edits. Cancels the
+  /// pending autosave when the tab owns the view (scheduleSave/saveNow keep
+  /// refusing until the conflict is resolved) and badges the strip.
+  function markConflict(tab) {
+    if (tab.conflict) return;
+    tab.conflict = true;
+    if (tab === viewTab && saveTimer) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+    }
+    fx.onTabsChanged();
+  }
+
+  /// The user picked a side (or the buffer was reloaded): autosave resumes.
+  function clearConflict(tab) {
+    if (!tab.conflict) return;
+    tab.conflict = false;
+    fx.onTabsChanged();
+  }
+
+  /// Classify an on-disk change to `tab`'s file. Synchronous — no await ever
+  /// separates the decision from the state it read. Returns:
+  ///   "own-write" — the echo of our own save: ignore, or we'd reload-loop
+  ///   "reload"    — clean buffer in the view: safe to reload in place
+  ///   "refresh"   — clean background tab: drop its cached state so it
+  ///                 re-reads when it next comes forward
+  ///   "conflict"  — unsaved edits: flagged (autosave paused), caller shows
+  ///                 the choices; nothing is silently overwritten
+  function externalChange(tab) {
+    if (!tab || tab.kind !== "file") return "ignore";
+    if (isOwnWrite(tab.path)) return "own-write";
+    // The dirty flag is set on the first keystroke, but the live comparison
+    // also covers a buffer whose flag was just cleared by a save completion
+    // that hasn't repainted yet.
+    const dirty = tab.conflict || tab.dirty ||
+      (tab === viewTab && fx.getContents() !== fx.lastSavedDoc());
+    if (dirty) {
+      markConflict(tab);
+      return "conflict";
+    }
+    return tab === viewTab ? "reload" : "refresh";
   }
 
   /// Cancel a pending autosave and run it now; otherwise wait out the write
@@ -172,6 +257,7 @@ export function createEditorCore(fx) {
     if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
     activeTab = null;
     viewTab = null;
+    recentWrites.clear();
   }
 
   return {
@@ -184,5 +270,9 @@ export function createEditorCore(fx) {
     flushSave,
     dropTab,
     reset,
+    isOwnWrite,
+    externalChange,
+    markConflict,
+    clearConflict,
   };
 }
