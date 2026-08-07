@@ -59,6 +59,7 @@ import {
   renderReplayUser, peerMessageCard,
 } from "./stream.js";
 import { parsePeerMessage } from "./peerMsg.js";
+import { renderMarkdown } from "./markdown.js";
 import { initRewind, noteUserBubble, bindUserEcho } from "./rewind.js";
 import { truncateIndex, messageExcerpt } from "./rewindProto.js";
 import { handleControlRequest } from "./permCard.js";
@@ -433,9 +434,21 @@ function processMessage(conv, m) {
       } else if (TASK_SUBTYPES.has(m.subtype)) {
         // Background-task lifecycle (notes §4): the running popover tracks the
         // live set; completions leave a permanent line so a background
-        // /code-review doesn't look like the turn simply ended.
+        // /code-review doesn't look like the turn simply ended. A completion
+        // that carries a full report (a subagent's multi-KB markdown final
+        // message) renders it as markdown under the status line — jammed into
+        // the line's textContent it showed as one run of unformatted text.
         const line = taskEvent(conv, m);
-        if (line) append(conv, div(line.cls, line.text));
+        if (line) {
+          append(conv, div(line.cls, line.text));
+          if (line.body) {
+            const report = div("msg assistant task-report");
+            const t = div("text-block");
+            renderMarkdown(t, line.body);
+            report.appendChild(t);
+            append(conv, report);
+          }
+        }
       } else if (m.subtype === "model_refusal_fallback") {
         retractMessages(conv, m.retracted_message_uuids);
       }
