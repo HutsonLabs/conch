@@ -75,6 +75,7 @@ import {
 import { asButton } from "./a11y.js";
 import { runReattachPass, makeReattachScheduler, markUnsent, isReattachTarget } from "./reattach.js";
 import { routeEvent, beginAttach, settleAttach, adoptState, resetReplayState } from "./genGate.js";
+import { slashQuery, makeDebouncedSearch, normalizeCommands } from "./typeahead.js";
 
 const input = document.getElementById("chat-input");
 const sendBtn = document.getElementById("chat-send");
@@ -408,8 +409,14 @@ function processMessage(conv, m) {
         conv.projectCwd = m.cwd ?? conv.projectCwd;
         conv.model = m.model ?? conv.model;
         // The CLI reports every slash command it supports here; the composer's
-        // "/" popup lists them alongside the panel-local commands.
-        if (Array.isArray(m.slash_commands)) conv.slashCommands = m.slash_commands;
+        // "/" popup lists them alongside the panel-local commands. Today the
+        // entries are bare names (descriptions arrive via the initialize
+        // handshake, mergeCommandDescs below); objects are tolerated too.
+        if (Array.isArray(m.slash_commands)) {
+          const cmds = normalizeCommands(m.slash_commands);
+          conv.slashCommands = cmds.map((c) => c.name);
+          mergeCommandDescs(conv, cmds);
+        }
         // Remember the live session id on the anchor for lazy resume.
         if (conv.primary && m.session_id) {
           updateAnchor(conv.anchorId, { lastSessionId: m.session_id });
@@ -590,6 +597,15 @@ function retractMessages(conv, uuids) {
   append(conv, div("sys-line", `model fallback — ${uuids.length} message${uuids.length === 1 ? "" : "s"} retracted`));
 }
 
+// Record CLI-supplied command descriptions (normalizeCommands output) on the
+// conversation. Non-empty descriptions only — a bare name must not blank out
+// a description an earlier message already provided.
+function mergeCommandDescs(conv, cmds) {
+  for (const c of cmds) {
+    if (c.desc) conv.slashDescs.set(c.name, c.desc);
+  }
+}
+
 // Warning line for init's mcp_server_errors (notes §7), shared by the system
 // init message and the initialize handshake's response.
 function mcpErrorLine(errors) {
@@ -663,6 +679,10 @@ function cancelControl(conv, requestId) {
 function handleInitResult(conv, init) {
   const mcpErr = mcpErrorLine(init.mcp_server_errors);
   if (mcpErr) append(conv, mcpErr);
+  // The handshake's command list carries what the init message's name list
+  // lacks: descriptions (including for custom .claude/commands/ entries).
+  // Merge them for the "/" popup — names still come from the init message.
+  mergeCommandDescs(conv, normalizeCommands(init.commands));
   const pending = [
     ...(init.pending_permission_requests ?? []),
     ...(init.pending_user_dialog_requests ?? []),
@@ -1462,7 +1482,9 @@ const SLASH = [
   { cmd: "/bypass", desc: "Bypass permissions" },
 ];
 
-// Descriptions for CLI commands the init message lists by name only.
+// Fallback descriptions for CLI commands. The CLI's own metadata (the
+// initialize handshake's commands array, merged into conv.slashDescs) is the
+// source of truth; this table only covers entries it leaves undescribed.
 const CLI_DESC = {
   compact: "Compact conversation history",
   context: "Show context-window breakdown",
@@ -1480,8 +1502,14 @@ const CLI_DESC = {
 // The full "/" command list: panel commands, then everything the CLI
 // advertised at session init (deduped, sent through to the CLI to execute).
 function slashList() {
-  const cli = (getCurrent()?.slashCommands ?? ["compact", "context", "cost", "status", "usage", "todos"])
-    .map((name) => ({ cmd: "/" + name, desc: CLI_DESC[name] ?? "", send: true, group: "Slash Commands" }));
+  const conv = getCurrent();
+  const cli = (conv?.slashCommands ?? ["compact", "context", "cost", "status", "usage", "todos"])
+    .map((name) => ({
+      cmd: "/" + name,
+      desc: conv?.slashDescs.get(name) || CLI_DESC[name] || "",
+      send: true,
+      group: "Slash Commands",
+    }));
   const seen = new Set(SLASH.map((s) => s.cmd));
   return [
     ...SLASH.map((s) => ({ ...s, group: "Panel" })),
@@ -1515,22 +1543,37 @@ function renderPop() {
   pop.classList.toggle("open", popItems.length > 0);
 }
 
-async function updatePop() {
+// The @-typeahead's fs_search, debounced so it fires once per typing pause
+// (not per keystroke) with stale responses dropped (typeahead.js).
+const fileSearch = makeDebouncedSearch(async (q) => {
+  // @-mentions resolve against the active anchor, falling back to the
+  // session cwd when no anchor is set.
+  const searchRoot = activePath() ?? getCurrent()?.projectCwd;
+  if (!searchRoot) return [];
+  return invoke("fs_search", { root: searchRoot, query: q, conn: activeConn() }).catch(() => []);
+});
+
+function updatePop() {
   const val = input.value;
   const caret = input.selectionStart ?? val.length;
   const before = val.slice(0, caret);
-  const slashM = /^\/([\w:-]*)$/.exec(val.trim());
+  const slashM = slashQuery(val, caret);
   const atM = /(?:^|\s)@([^\s@]*)$/.exec(before);
   if (slashM) {
+    fileSearch.cancel();
     popSel = 0;
-    const q = slashM[1].toLowerCase();
+    const q = slashM.query.toLowerCase();
     popItems = slashList().filter((s) => s.cmd.slice(1).startsWith(q)).map((s) => ({
       label: s.cmd,
       desc: s.desc,
       group: s.group,
       apply: () => {
         closePop();
-        if (s.send) {
+        if (!slashM.whole) {
+          // Completed on one line of a larger draft: splice the command into
+          // that line and let the user keep composing.
+          insertAt(slashM.lineStart, slashM.lineEnd, s.cmd);
+        } else if (s.send) {
           input.value = s.cmd;
           send();
         } else {
@@ -1540,25 +1583,21 @@ async function updatePop() {
     }));
     renderPop();
   } else if (atM) {
-    popSel = 0;
     const q = atM[1];
     const atStart = before.lastIndexOf("@");
-    let files = [];
-    // @-mentions resolve against the active anchor, falling back to the
-    // session cwd when no anchor is set.
-    const searchRoot = activePath() ?? getCurrent()?.projectCwd;
-    if (searchRoot) {
-      files = await invoke("fs_search", { root: searchRoot, query: q, conn: activeConn() }).catch(() => []);
-    }
-    popItems = files.map((f) => ({
-      label: f,
-      apply: () => {
-        insertAt(atStart, caret, "@" + f + " ");
-        closePop();
-      },
-    }));
-    renderPop();
+    fileSearch(q, (files) => {
+      popSel = 0;
+      popItems = files.map((f) => ({
+        label: f,
+        apply: () => {
+          insertAt(atStart, caret, "@" + f + " ");
+          closePop();
+        },
+      }));
+      renderPop();
+    });
   } else {
+    fileSearch.cancel();
     closePop();
   }
 }
