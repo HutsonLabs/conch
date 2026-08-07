@@ -17,7 +17,7 @@ RUN test -n "$VERSION" || { echo "--build-arg VERSION=<x.y.z> is required" >&2; 
 ADD https://github.com/hutsonphd/term.hut-releases/releases/download/v${VERSION}/term.hut_${VERSION}_amd64.deb /tmp/term.hut.deb
 RUN apt-get update -qq \
     && apt-get install -y -qq --no-install-recommends \
-        /tmp/term.hut.deb xvfb ca-certificates \
+        /tmp/term.hut.deb xvfb ca-certificates zsh \
     && rm -rf /var/lib/apt/lists/* /tmp/term.hut.deb
 
 # The browser terminal is a real shell in this container; a dedicated user
@@ -25,9 +25,11 @@ RUN apt-get update -qq \
 # (~/.term.hut/web holds the token and state.json). The X11 socket dir must
 # pre-exist: non-root Xvfb can't create it (it survives on the abstract
 # socket, but logs an ERROR line on every boot).
-RUN useradd -m -s /bin/bash hut && install -d -m 1777 /tmp/.X11-unix
+RUN useradd -m -s /bin/zsh hut && install -d -m 1777 /tmp/.X11-unix
 USER hut
 WORKDIR /home/hut
+# pty_spawn reads $SHELL (falling back to /bin/zsh), and docker sets no SHELL.
+ENV SHELL=/bin/zsh
 
 COPY --chmod=755 entrypoint.sh /usr/local/bin/entrypoint.sh
 
