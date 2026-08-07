@@ -201,37 +201,111 @@ function looksLikeTableRow(line) {
   return t.startsWith("|") || (t.match(/\|/g) ?? []).length >= 2;
 }
 
-function trimStreamingTail(text) {
+// --- Fenced code blocks (issue #13) ----------------------------------------
+// Fences are line-anchored and stateful, per CommonMark's rules for the cases
+// that used to swallow whole replies into one <pre>:
+// - Only a line that IS a fence (≤3 spaces of indent, then ``` and at most an
+//   info string) toggles state. A ``` mid-sentence or inside an inline code
+//   span is content.
+// - 4+ spaces of indent (a snippet nested in a list item) is content, not a
+//   fence — it must not open block scope for the rest of the message.
+// - While a block is open, a ```lang line is content (a closing fence carries
+//   no info string); only a bare fence at least as long as the opener closes.
+//   Longer openers (````) thus safely wrap echoed output containing ``` lines.
+// - An unterminated fence auto-closes at message end: the region renders as
+//   code, and — the renderer being stateless — nothing leaks past this render.
+const FENCE_OPEN_RE = /^ {0,3}(`{3,})([^`]*)$/;
+const FENCE_CLOSE_RE = /^ {0,3}(`{3,})[ \t]*$/;
+
+// Pure core of the renderer: split text into prose / code segments. Exported
+// for tests (no DOM needed).
+export function segmentFences(text) {
+  const segs = [];
+  let prose = [];
+  let code = null; // { fenceLen, lang, lines }
+  for (const line of text.split("\n")) {
+    if (code) {
+      const m = line.match(FENCE_CLOSE_RE);
+      if (m && m[1].length >= code.fenceLen) {
+        segs.push({ type: "code", lang: code.lang, text: code.lines.join("\n") });
+        code = null;
+      } else {
+        code.lines.push(line);
+      }
+    } else {
+      const m = line.match(FENCE_OPEN_RE);
+      if (m) {
+        if (prose.length) {
+          segs.push({ type: "prose", text: prose.join("\n") });
+          prose = [];
+        }
+        // Info string may carry extra words (```js title=…); the language is
+        // its first word.
+        code = { fenceLen: m[1].length, lang: m[2].trim().split(/\s+/)[0] ?? "", lines: [] };
+      } else {
+        prose.push(line);
+      }
+    }
+  }
+  if (code) {
+    segs.push({
+      type: "code",
+      lang: code.lang,
+      text: code.lines.join("\n"),
+      unterminated: true,
+    });
+  } else if (prose.length) {
+    segs.push({ type: "prose", text: prose.join("\n") });
+  }
+  return segs;
+}
+
+// An unterminated final line that could still become a fence line once the
+// rest of it streams in (```, ```py, …): held back so a code block doesn't
+// flash open/shut mid-token. A line whose backtick run is already followed by
+// more backticks (`x` …) can no longer become one, so it renders.
+function looksLikePartialFence(line) {
+  return /^ {0,3}`+[^`]*$/.test(line);
+}
+
+// Exported for tests; only used while streaming (renderBlockFinal /
+// finalizeLive in stream.js re-render the complete text without this
+// holdback, so nothing withheld here can outlive the stream).
+export function trimStreamingTail(text) {
   const lines = text.split("\n");
   let cut = lines.length;
   if (text.endsWith("\n")) {
     // split() leaves an empty element past the terminating newline; it would
     // otherwise stop the walk-back below before it reaches the table.
     cut--;
-  } else if (looksLikeTableRow(lines[cut - 1])) {
-    // An unterminated final line would render as a half-formed row.
+  } else if (looksLikePartialFence(lines[cut - 1]) || looksLikeTableRow(lines[cut - 1])) {
+    // An unterminated final line would render as a half-formed row — or, for
+    // a partial fence, flip the rest of the render into an empty code block.
     cut--;
   }
-  // Walk back over the trailing run of table-ish lines.
-  let start = cut;
-  while (start > 0 && looksLikeTableRow(lines[start - 1])) start--;
-  // No delimiter row in that run yet → it isn't a table (yet). Withhold it
-  // rather than flashing it as prose.
-  if (start < cut && !lines.slice(start, cut).some(isTableDelimiter)) cut = start;
+  // Inside an open fence, pipe-heavy lines are code (shell pipelines, table
+  // literals) — the table holdback must not withhold them.
+  if (!segmentFences(lines.slice(0, cut).join("\n")).at(-1)?.unterminated) {
+    // Walk back over the trailing run of table-ish lines.
+    let start = cut;
+    while (start > 0 && looksLikeTableRow(lines[start - 1])) start--;
+    // No delimiter row in that run yet → it isn't a table (yet). Withhold it
+    // rather than flashing it as prose.
+    if (start < cut && !lines.slice(start, cut).some(isTableDelimiter)) cut = start;
+  }
   return lines.slice(0, cut).join("\n");
 }
 
 export function renderMarkdown(container, text, streaming = false) {
   container.textContent = "";
   if (streaming) text = trimStreamingTail(text);
-  const parts = text.split(/```(\w*)\n?/);
-  for (let i = 0; i < parts.length; i += 2) {
-    if ((i / 2) % 2 === 1) {
+  for (const seg of segmentFences(text)) {
+    if (seg.type === "code") {
       const pre = document.createElement("pre");
-      pre.textContent = parts[i].replace(/\n$/, "");
+      pre.textContent = seg.text;
       container.appendChild(pre);
-    } else if (parts[i]) {
-      renderProse(container, parts[i]);
+    } else if (seg.text) {
+      renderProse(container, seg.text);
     }
   }
 }
