@@ -32,6 +32,11 @@ export const DEFAULTS = {
   claudeNotify: true,
   // Focus view: show only prompts and final responses (protocol notes §1).
   claudeFocusView: false,
+  // Cross-session inbound policy for spawned agents (2.1.224 notes §2–3).
+  // "" = the CLI's mode-parity default. A detached agent has no wire surface
+  // to approve a held peer message — it parks and silently expires — so a
+  // user who wants peer messaging picks accept (or refuse) explicitly here.
+  claudeCrossSessionInbound: "",
   // Editor / LSP
   editorTabSize: 2,
   editorWrap: true,

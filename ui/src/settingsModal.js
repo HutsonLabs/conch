@@ -108,6 +108,16 @@ const SECTIONS = [
         hint: "Used for new conversations; a workspace that remembers its own mode keeps it." },
       { key: "claudeNotify", type: "toggle", label: "System notifications",
         hint: "The titlebar bell still collects everything either way." },
+      { key: "claudeCrossSessionInbound", type: "select", label: "Peer messages",
+        options: [
+          ["", "mode parity (CLI default)"],
+          ["accept", "accept"],
+          ["hold", "hold for approval"],
+          ["refuse", "refuse"],
+        ],
+        hint: "Messages other Claude sessions send this one. Held messages can only be " +
+          "approved in a terminal-run claude — in an agent here they expire unseen, so " +
+          "pick accept or refuse if peers should reach your sessions." },
     ],
   },
   {

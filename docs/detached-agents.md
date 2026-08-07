@@ -243,6 +243,16 @@ notifications or re-render already-answered permission prompts.
   control request written to `out.ndjson` with nobody attached simply waits.
   Use `acceptEdits`/`bypassPermissions` for agents meant to run unattended —
   the same trade-off the background-worktree agents already make.
+- **Held cross-session messages expire unseen.** Since CLI 2.1.224 other Claude
+  sessions can message an agent through its `cc-socks` unix socket
+  (docs/claude-2.1.224-protocol-notes.md). Delivered messages land in
+  `out.ndjson` wrapped in `<cross-session-message>` and the panel renders them
+  as attributed peer cards (ui/src/peerMsg.js), live and in replay. But a
+  message the CLI *holds* for approval (mode parity: e.g. a bypassPermissions
+  agent hearing from a prompting session) never reaches `out.ndjson`, and the
+  approval card is TUI-only — in an agent it parks until `dialogExpiry`
+  (default 5 m) and silently drops. The Settings → Claude → "Peer messages"
+  policy spawns agents with an explicit `crossSessionInbound` so nothing holds.
 
 ## Resume, when there is no live agent
 

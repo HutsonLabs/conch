@@ -56,8 +56,9 @@ import {
 import {
   handleStreamEvent, handleAssistant, trackContextUsage, attachToolResult,
   finalizeLive, userText, parseLocalOutput, slashResultCard, renderHistory,
-  renderReplayUser,
+  renderReplayUser, peerMessageCard,
 } from "./stream.js";
+import { parsePeerMessage } from "./peerMsg.js";
 import { initRewind, noteUserBubble, bindUserEcho } from "./rewind.js";
 import { truncateIndex, messageExcerpt } from "./rewindProto.js";
 import { handleControlRequest } from "./permCard.js";
@@ -502,6 +503,18 @@ function processMessage(conv, m) {
       // already rendered the user's bubble on send.)
       if (m.parent_tool_use_id == null) {
         const txt = userText(m.message?.content);
+        // A cross-session peer message (2.1.224 notes §1): another session's
+        // SendMessage, wrapped in <cross-session-message> tags. No composer
+        // bubble exists for it — nobody here typed it — so unlike the echoes
+        // below it renders in the LIVE path too, attributed to the sender.
+        // (The replay-busy flag above already covered it, correctly: a
+        // delivered peer message starts a turn like any other; a held one
+        // never reaches out.ndjson at all.)
+        const peer = txt && parsePeerMessage(txt);
+        if (peer) {
+          append(conv, peerMessageCard(peer));
+          break;
+        }
         const out = txt && parseLocalOutput(txt);
         if (out?.result) append(conv, slashResultCard(out.result, out.isError));
         else if (txt && m.uuid) {
@@ -939,6 +952,10 @@ async function startSession(conv, { cwd = null, permissionMode = permMode.value,
       resume,
       fork,
       label: dir ? dir.replace(/\/+$/, "").split("/").pop() : null,
+      // Cross-session inbound policy (2.1.224 notes §2–3): held peer messages
+      // have no wire surface here and expire unseen, so the user's explicit
+      // choice rides every spawn. null = the CLI's mode-parity default.
+      crossSessionInbound: getSetting("claudeCrossSessionInbound") || null,
       conn: conv.conn ?? null,
     });
     beginAttach(conv);

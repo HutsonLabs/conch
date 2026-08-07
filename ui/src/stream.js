@@ -16,6 +16,7 @@ import { startRun, updateRun, endRun } from "./running.js";
 import { refreshFold } from "./focusFold.js";
 import { decorateUserBubble } from "./rewind.js";
 import { parseCommandEcho } from "./rewindProto.js";
+import { parsePeerMessage } from "./peerMsg.js";
 import { asButton } from "./a11y.js";
 
 // --- Coalesced text rendering ---
@@ -463,6 +464,19 @@ export function renderReplayUser(conv, uuid, text) {
   append(conv, bubble);
 }
 
+/// A cross-session peer message (peerMsg.js): another Claude session's
+/// SendMessage, injected over the recipient's messaging socket. Rendered as an
+/// attributed card — never as the local user's bubble, and never a rewind
+/// target (the user didn't write it, rewinding "their" turn away would be
+/// surprising). The body is plain text on purpose: peer content is another
+/// model's output and gets no markup privileges beyond what any user bubble has.
+export function peerMessageCard(peer) {
+  const card = div("msg peer-msg");
+  card.appendChild(div("peer-from", `⇄ from ${peer.label}`));
+  if (peer.body) card.appendChild(div("peer-body", peer.body));
+  return card;
+}
+
 export function slashResultCard(result, isError) {
   if (!isError) {
     const ctx = parseContextOutput(result);
@@ -621,6 +635,14 @@ export async function renderHistory(conv, records) {
     if (rec.role === "user") {
       const text = userText(rec.content);
       if (!text) continue;
+      // Peer-injected turns (cross-session SendMessage) keep their attribution
+      // in resumed transcripts too — and stay out of the prompt history and the
+      // rewind targets, exactly like the live path in claude.js.
+      const peer = parsePeerMessage(text);
+      if (peer) {
+        append(conv, peerMessageCard(peer));
+        continue;
+      }
       const cmd = parseCommandEcho(text);
       const out = cmd ? null : parseLocalOutput(text);
       if (cmd) {

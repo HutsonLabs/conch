@@ -296,6 +296,7 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             arg(&a, "resume")?,
             arg(&a, "fork")?,
             arg(&a, "label")?,
+            arg(&a, "crossSessionInbound")?,
             arg(&a, "conn")?,
         )?),
         "agent_attach" => {

@@ -543,6 +543,7 @@ pub fn agent_spawn(
     resume: Option<String>,
     fork: Option<bool>,
     label: Option<String>,
+    cross_session_inbound: Option<String>,
     conn: Option<SshConn>,
 ) -> Result<u32, String> {
     check_id(&agent_id)?;
@@ -580,6 +581,19 @@ pub fn agent_spawn(
     if let Some(e) = effort.as_deref().filter(|s| !s.is_empty()) {
         args.push("--effort".into());
         args.push(e.into());
+    }
+    // Cross-session inbound policy (CLI 2.1.224). A held peer message has no
+    // stream-json surface — the approval card is TUI-only — so in a detached
+    // agent it parks until dialogExpiry and silently drops. When the user
+    // picked a policy it rides `--settings` (flagSettings), which outranks the
+    // CLI's mode-parity default. Values are pinned to the CLI's enum: they are
+    // interpolated into JSON that a shell later carries.
+    if let Some(v) = cross_session_inbound.as_deref().filter(|s| !s.is_empty()) {
+        if !matches!(v, "accept" | "hold" | "refuse") {
+            return Err(format!("bad crossSessionInbound value: {v}"));
+        }
+        args.push("--settings".into());
+        args.push(format!(r#"{{"crossSessionInbound":"{v}"}}"#));
     }
     // `stdio` routes tool-permission checks over the stdin/stdout control
     // channel as can_use_tool control_requests, which the chat panel answers

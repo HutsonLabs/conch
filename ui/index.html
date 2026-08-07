@@ -1100,6 +1100,14 @@
       .msg.user { background: var(--surface); border: 1px solid var(--border);
         border-radius: 0.5rem; padding: 0.5rem 0.75rem; color: var(--subtext);
         white-space: pre-wrap; max-width: 74ch; }
+      /* A cross-session peer message — another Claude session's SendMessage,
+         injected over the messaging socket. User-bubble shape, but dashed and
+         attributed, so an injected turn is never mistaken for one typed here. */
+      .msg.peer-msg { background: var(--surface); border: 1px dashed var(--border);
+        border-radius: 0.5rem; padding: 0.5rem 0.75rem; color: var(--subtext);
+        white-space: pre-wrap; max-width: 74ch; }
+      .msg.peer-msg .peer-from { font-size: 0.6875rem; color: var(--accent);
+        margin-bottom: 0.25rem; }
       /* Measure cap for prose only. The chat pane is usually one of three and
          sizes itself, but alone on a large display it is the full window: a
          paragraph at 100rem runs past 230 characters, which is a wall, not a
