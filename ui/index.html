@@ -517,6 +517,22 @@
       .confirm-body { margin: 0; font-size: 0.75rem; line-height: 1.5;
         color: var(--text-alt); white-space: pre-wrap; }
       .modal-btn.primary.danger { background: var(--red); border-color: var(--red); }
+
+      /* Paste-safety dialog (ui/src/pasteConfirm.js) — the stop in front of a
+         multi-line or oversized paste, showing exactly what the shell would
+         receive. The preview scrolls on both axes rather than wrapping, so
+         what's on a line stays what's on a line. */
+      .paste-modal { width: 30rem; }
+      .paste-meta { margin: 0 0 0.5rem; font-size: 0.6875rem; color: var(--subtext); }
+      .paste-preview { margin: 0; padding: 0.5rem 0.625rem; max-height: 40vh;
+        overflow: auto; background: var(--bg); border: 1px solid var(--border);
+        border-radius: 0.5rem; font: 0.6875rem var(--font-mono); line-height: 1.5;
+        color: var(--text-alt); white-space: pre; }
+      .paste-ask { display: flex; align-items: center; gap: 0.375rem;
+        margin-top: 0.625rem; font-size: 0.6875rem; color: var(--text-alt);
+        cursor: pointer; user-select: none; }
+      .paste-ask input { width: 0.875rem; height: 0.875rem; margin: 0;
+        accent-color: var(--accent); }
       #toasts { position: fixed; z-index: 200; right: 0.875rem; bottom: 0.875rem;
         display: flex; flex-direction: column; align-items: flex-end; gap: 0.375rem;
         pointer-events: none; }

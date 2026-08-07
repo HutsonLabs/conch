@@ -1,0 +1,87 @@
+// Pins the paste-safety rule (ui/src/pasteGate.js): which pastes stop for the
+// preview dialog before their bytes reach the PTY, and what the dialog is told
+// about them. The dangerous shapes: any newline (a shell executes each one the
+// moment it arrives — a trailing newline runs the command with no chance to
+// look at it), and a huge single line (usually a mis-copy). The per-shell
+// "don't ask again" suppresses the stop but must not blind the diagnosis.
+import { test, expect } from "bun:test";
+import { needsConfirm, PASTE_CONFIRM_CHARS } from "../src/pasteGate.js";
+
+// --- Pastes that go straight through ---
+
+test("a short single line passes without confirmation", () => {
+  expect(needsConfirm("ls -la")).toEqual({ confirm: false, reason: null, lineCount: 1 });
+});
+
+test("a single line of exactly the char limit passes", () => {
+  const r = needsConfirm("x".repeat(PASTE_CONFIRM_CHARS));
+  expect(r.confirm).toBe(false);
+  expect(r.reason).toBe(null);
+});
+
+test("empty text passes and counts one line", () => {
+  expect(needsConfirm("")).toEqual({ confirm: false, reason: null, lineCount: 1 });
+});
+
+// --- Multi-line pastes stop ---
+
+test("two lines confirm as multiline", () => {
+  expect(needsConfirm("echo a\necho b")).toEqual({
+    confirm: true,
+    reason: "multiline",
+    lineCount: 2,
+  });
+});
+
+test("a trailing newline is a second line — it's the one that executes", () => {
+  const r = needsConfirm("rm -rf /tmp/scratch\n");
+  expect(r.confirm).toBe(true);
+  expect(r.reason).toBe("multiline");
+  expect(r.lineCount).toBe(2);
+});
+
+test("CRLF counts as one break, not two", () => {
+  expect(needsConfirm("a\r\nb").lineCount).toBe(2);
+});
+
+test("a bare CR is a break too (old-Mac clipboards, curses apps)", () => {
+  expect(needsConfirm("a\rb")).toEqual({ confirm: true, reason: "multiline", lineCount: 2 });
+});
+
+test("mixed break styles are each counted once", () => {
+  expect(needsConfirm("a\r\nb\nc\rd").lineCount).toBe(4);
+});
+
+// --- Long single lines stop ---
+
+test("a single line past the char limit confirms as long", () => {
+  const r = needsConfirm("x".repeat(PASTE_CONFIRM_CHARS + 1));
+  expect(r.confirm).toBe(true);
+  expect(r.reason).toBe("long");
+  expect(r.lineCount).toBe(1);
+});
+
+test("multiline outranks long as the reason", () => {
+  const r = needsConfirm(`${"x".repeat(PASTE_CONFIRM_CHARS)}\nmore`);
+  expect(r.reason).toBe("multiline");
+});
+
+// --- The per-shell override ---
+
+test("the session override suppresses the stop but keeps the diagnosis", () => {
+  const r = needsConfirm("echo a\necho b\n", true);
+  expect(r.confirm).toBe(false);
+  expect(r.reason).toBe("multiline");
+  expect(r.lineCount).toBe(3);
+});
+
+test("the override doesn't invent a stop for a safe paste", () => {
+  expect(needsConfirm("ls", true).confirm).toBe(false);
+});
+
+// --- Defensive input handling ---
+
+test("null and undefined behave as empty text", () => {
+  expect(needsConfirm(null).confirm).toBe(false);
+  expect(needsConfirm(undefined).lineCount).toBe(1);
+});

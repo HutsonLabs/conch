@@ -26,6 +26,8 @@ export const DEFAULTS = {
   termCursorStyle: "block", // block | bar | underline
   termCursorBlink: true,
   termScrollback: 10000,
+  // Selecting text in the terminal copies it to the clipboard as you release.
+  termCopyOnSelect: false,
   // Claude
   claudeModel: "", // "" = let the CLI decide
   claudePermMode: "default", // "default" is itself a mode name (ask)

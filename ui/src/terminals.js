@@ -28,6 +28,8 @@ import { TabStrip } from "./tabstrip.js";
 import { showMenu } from "./menu.js";
 import { settings, termFontPx, monoStack } from "./settings.js";
 import { terminalTheme } from "./theme.js";
+import { needsConfirm } from "./pasteGate.js";
+import { confirmPaste } from "./pasteConfirm.js";
 
 const MAX_TABS = 12; // a soft ceiling; the + button dims at it
 
@@ -55,6 +57,49 @@ export function focusTerminal() {
 
 export function clearActiveTerm() {
   active?.term.clear();
+}
+
+// --- Copy / paste ---
+// Every paste path — right-click menu, ⌘V via keys.js, the native Edit-menu /
+// browser paste event — funnels through pasteToTab, so the safety gate
+// (pasteGate.js) can't be sidestepped by picking a different door.
+
+/// Paste `text` into `tab`'s shell, stopping for the preview dialog when the
+/// gate flags it. term.paste() applies bracketed-paste wrapping (or the \n→\r
+/// fallback for programs that never opted in) before the bytes reach onData →
+/// pty_write, so the confirmation wraps *before* the write.
+async function pasteToTab(tab, text) {
+  if (!text) return;
+  const { confirm, lineCount } = needsConfirm(text, tab.pasteUnguarded);
+  if (confirm) {
+    const { ok, dontAsk } = await confirmPaste(text, lineCount);
+    if (!ok) return;
+    if (dontAsk) tab.pasteUnguarded = true;
+  }
+  tab.term.paste(text);
+}
+
+/// Whether ⌘C has something to copy — keys.js's guard, so a selection-less ⌘C
+/// falls through untouched and behaves exactly as before.
+export function hasTerminalSelection() {
+  return !!active?.term.hasSelection();
+}
+
+/// ⌘C with a selection: copy it. xterm draws its selection itself (no DOM
+/// selection), so the native Edit-menu Copy can't see it — this can.
+export function copyTerminalSelection() {
+  const sel = active?.term.getSelection();
+  if (sel) navigator.clipboard?.writeText(sel).catch(() => {});
+}
+
+/// ⌘V from keys.js: read the clipboard and paste through the gate. Only fires
+/// when the keydown reaches the page and is consumed there — which suppresses
+/// the native paste event — so it can't double up with the DOM-paste path
+/// wired in makeTab.
+export async function pasteIntoTerminal() {
+  if (!active) return;
+  const text = (await navigator.clipboard?.readText().catch(() => "")) ?? "";
+  await pasteToTab(active, text);
 }
 
 /// Apply an xterm option to every tab (a preference changed). Font and size
@@ -147,7 +192,9 @@ function makeTab() {
 
   // The gate decides which pty events belong to this tab's current shell —
   // the respawn-race rules live in spawnGate.js where they're unit-tested.
-  const tab = { id, n, term, fit, search, webgl: null, host, gate: createSpawnGate(), title: `Shell ${n}` };
+  // pasteUnguarded is the dialog's per-shell "don't ask again"; spawn() clears
+  // it, so a restarted shell asks afresh.
+  const tab = { id, n, term, fit, search, webgl: null, host, gate: createSpawnGate(), title: `Shell ${n}`, pasteUnguarded: false };
   // Serve-web output sequencing (dedup / gap replay / respawn epochs). The
   // webview transport sends unsequenced frames that pass straight through.
   tab.cursor = createOutputCursor({
@@ -162,6 +209,30 @@ function makeTab() {
   search.onDidChangeResults((r) => {
     if (tab === active) searchResultsCb?.(r);
   });
+
+  // Copy-on-select (default off). The preference is read per event rather
+  // than captured, so flipping it in settings applies live to every open tab.
+  term.onSelectionChange(() => {
+    if (!settings().termCopyOnSelect) return;
+    const sel = term.getSelection();
+    if (sel) navigator.clipboard?.writeText(sel).catch(() => {});
+  });
+
+  // Native paste — ⌘V via the Edit menu in the webview, or the browser's own
+  // accelerator in a served page — lands as a `paste` event on xterm's hidden
+  // textarea. Capture it at the host, ahead of xterm's own handler, so this
+  // path goes through the same gate as every other. (When the keydown reaches
+  // the page instead, keys.js consumes it — which suppresses this event — and
+  // pastes through pasteIntoTerminal; exactly one of the two runs.)
+  host.addEventListener(
+    "paste",
+    (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      pasteToTab(tab, ev.clipboardData?.getData("text/plain") ?? "");
+    },
+    true,
+  );
 
   // --- Agent-awareness hook: OSC 133 shell-integration markers ---
   // A=prompt start, B=prompt end (input starts), C=command executed, D=done.
@@ -189,8 +260,8 @@ function makeTab() {
       {
         label: "Paste",
         run: async () => {
-          const text = await navigator.clipboard?.readText().catch(() => "");
-          if (text) invoke("pty_write", { termId: id, data: text });
+          const text = (await navigator.clipboard?.readText().catch(() => "")) ?? "";
+          pasteToTab(tab, text);
         },
       },
       "-",
@@ -242,6 +313,9 @@ async function spawn(tab) {
   // (an SSH connect) that resolves after a newer one replaced it inert, so
   // the gen can never regress onto a replaced shell.
   const seq = tab.gate.begin();
+  // A fresh shell is a fresh session: the paste dialog's "don't ask again"
+  // was granted to the old one.
+  tab.pasteUnguarded = false;
   try {
     tab.term.reset();
   } catch {

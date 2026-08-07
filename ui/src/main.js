@@ -24,6 +24,9 @@ import {
   scheduleFit,
   fitNow,
   activeTerm,
+  hasTerminalSelection,
+  copyTerminalSelection,
+  pasteIntoTerminal,
 } from "./terminals.js";
 import { initTitlebar, notifyBell } from "./titlebar.js";
 import { initUpdate } from "./update.js";
@@ -338,6 +341,9 @@ async function bootstrap() {
     editorNav,
     openFind,
     clearTerminal: clearActiveTerm,
+    termHasSelection: hasTerminalSelection,
+    termCopy: copyTerminalSelection,
+    termPaste: pasteIntoTerminal,
     newTab: () => tabAction("open"),
     closeTab: () => tabAction("close"),
     cycleTab: (dir) => tabAction("cycle", dir),
