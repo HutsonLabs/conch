@@ -17,8 +17,29 @@ RUN test -n "$VERSION" || { echo "--build-arg VERSION=<x.y.z> is required" >&2; 
 ADD https://github.com/hutsonphd/term.hut-releases/releases/download/v${VERSION}/term.hut_${VERSION}_amd64.deb /tmp/term.hut.deb
 RUN apt-get update -qq \
     && apt-get install -y -qq --no-install-recommends \
-        /tmp/term.hut.deb xvfb ca-certificates zsh \
-    && rm -rf /var/lib/apt/lists/* /tmp/term.hut.deb
+        /tmp/term.hut.deb xvfb ca-certificates zsh curl unzip git \
+    && rm -rf /var/lib/apt/lists/* /tmp/term.hut.deb \
+    && term-hut install-cli
+
+# Baked tooling, all root-owned outside /home/hut so a bind-mounted home
+# can't shadow it:
+# - bun: runtime for the editor's on-demand LSP servers (`bun x` launches
+#   typescript/yaml/bash/vscode-langservers per ui/src/lsp.js) and a general
+#   JS runtime for the terminal.
+# - uv: python tooling; also installs pyright, the one bunx-less LSP the
+#   editor probes for by binary name (its PyPI wrapper fetches node on first
+#   use).
+# - claude code: native installer (the npm package needs node); installed
+#   under /opt/claude and symlinked, so self-update is disabled below.
+ENV BUN_INSTALL=/usr/local
+RUN curl -fsSL https://bun.sh/install | bash \
+    && curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh \
+    && UV_TOOL_DIR=/opt/uv-tools UV_TOOL_BIN_DIR=/usr/local/bin uv tool install pyright \
+    && mkdir -p /opt/claude \
+    && HOME=/opt/claude bash -c 'curl -fsSL https://claude.ai/install.sh | bash' \
+    && ln -s /opt/claude/.local/bin/claude /usr/local/bin/claude \
+    && chmod -R a+rX /opt/claude /opt/uv-tools
+ENV DISABLE_AUTOUPDATER=1
 
 # The browser terminal is a real shell in this container; a dedicated user
 # keeps it out of root and gives ~ a stable mount point for state
