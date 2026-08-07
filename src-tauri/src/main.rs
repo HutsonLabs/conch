@@ -1905,6 +1905,8 @@ fn main() {
             nav::nav_probe,
             nav::find_definition,
             lsp::lsp_definition,
+            lsp::lsp_hover,
+            lsp::lsp_completion,
             usage::usage_fetch,
             sessions_list,
             sessions_clear,

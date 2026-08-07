@@ -81,19 +81,14 @@ async function probe(names) {
   return names.map((n) => probeCache.get(n));
 }
 
-/// Semantic go-to-definition through the user's language server, or null when
-/// no server can run / it errors / it finds nothing — the caller then falls
-/// back to the text-search tier. `line`/`character` are 0-based UTF-16 (LSP's
-/// default); returned hits are { path, line, character } in the same units.
 const FAIL_COOLDOWN_MS = 5 * 60 * 1000;
 const failedAt = new Map(); // launch key -> last failure time, to avoid a respawn per click
 
-export async function lspDefinition({ root, path, ext, line, character, text }) {
-  // Turned off in settings — cmd+click stays on nav's text-search tier.
+/// Resolve how to launch this file's server, or null when LSP is off, the
+/// anchor is remote (the server would have to run on the host — a later
+/// increment), nothing runnable is installed, or the server recently failed.
+async function serverFor(ext, root) {
   if (!getSetting("lspEnabled")) return null;
-  // Remote anchors: the LSP server would have to run on the host (a later
-  // increment). Skip the local-binary probe/spawn and fall back to nav's
-  // grep-based find_definition, which works over SFTP for remote files.
   if (activeConn()) return null;
   const s = SERVERS.find((x) => x.exts.includes(ext));
   const langId = LANG_ID[ext];
@@ -106,15 +101,45 @@ export async function lspDefinition({ root, path, ext, line, character, text }) 
   if (!cmd) return null;
   const key = `${cmd.join(" ")}@${root}`;
   if (Date.now() - (failedAt.get(key) ?? 0) < FAIL_COOLDOWN_MS) return null;
+  return { cmd, langId, key };
+}
+
+/// One position-based request through the resolved server, or null when no
+/// server can run or it errors. On error the launch key is put on cooldown —
+/// a dead/missing/broken server (e.g. ts-ls in a workspace without
+/// typescript) must not respawn per keystroke.
+async function positionRequest(command, { root, path, ext, line, character, text }) {
+  const s = await serverFor(ext, root);
+  if (!s) return null;
   try {
-    const hits = await invoke("lsp_definition", { root, path, langId, cmd, line, character, text });
-    return hits.length ? hits : null;
+    return await invoke(command, {
+      root, path, langId: s.langId, cmd: s.cmd, line, character, text,
+    });
   } catch {
-    // Dead/missing/broken server (e.g. ts-ls in a workspace without
-    // typescript) — remember and stay on the text tier for a while.
-    failedAt.set(key, Date.now());
+    failedAt.set(s.key, Date.now());
     return null;
   }
+}
+
+/// Semantic go-to-definition through the user's language server, or null when
+/// no server can run / it errors / it finds nothing — the caller then falls
+/// back to the text-search tier. `line`/`character` are 0-based UTF-16 (LSP's
+/// default); returned hits are { path, line, character } in the same units.
+export async function lspDefinition(req) {
+  const hits = await positionRequest("lsp_definition", req);
+  return hits?.length ? hits : null;
+}
+
+/// textDocument/hover at a position — the raw LSP Hover result, or null.
+export async function lspHover(req) {
+  return (await positionRequest("lsp_hover", req)) ?? null;
+}
+
+/// textDocument/completion at a position — the raw CompletionItem[] /
+/// CompletionList, or null. Graceful no-op without a server: the editor's
+/// other completion sources carry on alone.
+export async function lspCompletion(req) {
+  return (await positionRequest("lsp_completion", req)) ?? null;
 }
 
 /// The install snippets to offer for a missing server, in display order.
