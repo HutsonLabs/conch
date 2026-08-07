@@ -14,6 +14,13 @@ code landed in the phases below, one commit each (see [Phasing](#phasing)).
 > (`create_worktree` → `hut/<slug>` branch), in addition to following the ones
 > Claude makes. Superseded passages are marked **~~struck through~~** with the
 > current behavior noted inline.
+>
+> **Update (2026-08):** the UI now *parks* an anchor's terminal tabs on switch
+> instead of killing them — the xterms and their live shells stay hidden, keyed
+> by anchor (LRU-capped, `termRetainAnchors`), so returning to a recent anchor
+> restores its tabs with scrollback and jobs intact (`ui/src/terminals.js`,
+> `ui/src/anchorRetain.js`). This is buffer/process retention *within a run*
+> only; the zmx-style persistence across app restarts remains removed.
 
 ## Motivation
 

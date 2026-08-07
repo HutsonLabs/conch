@@ -26,6 +26,11 @@ export const DEFAULTS = {
   termCursorStyle: "block", // block | bar | underline
   termCursorBlink: true,
   termScrollback: 10000,
+  // How many workspaces beyond the active one keep their terminal tabs parked
+  // (live shells + scrollback) when switched away from. Beyond the cap the
+  // least-recently-used workspace's shells are hung up. 0 = old behavior
+  // (every switch kills the outgoing shells).
+  termRetainAnchors: 3,
   // Claude
   claudeModel: "", // "" = let the CLI decide
   claudePermMode: "default", // "default" is itself a mode name (ask)

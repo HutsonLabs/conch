@@ -96,6 +96,9 @@ const SECTIONS = [
       { key: "termCursorBlink", type: "toggle", label: "Blink cursor" },
       { key: "termScrollback", type: "number", label: "Scrollback", min: 100, max: 200000,
         step: 100, unit: "lines" },
+      { key: "termRetainAnchors", type: "number", label: "Parked workspaces", min: 0, max: 8,
+        unit: "anchors",
+        hint: "Shells (and scrollback) kept alive for workspaces you switch away from; the oldest beyond this is hung up." },
     ],
   },
   {
