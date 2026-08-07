@@ -1711,9 +1711,24 @@
         color: var(--text); font-size: 0.625rem; line-height: 1; padding: 0; cursor: pointer;
         display: flex; align-items: center; justify-content: center; }
       .attach-chip .attach-del:hover { background: var(--red); color: var(--bg); }
+      /* Non-image attachments (PDF / text file) get a labeled chip instead of
+         a thumbnail — wider, with the kind tag and the filename. */
+      .attach-chip.file { width: auto; max-width: 13.75rem; height: auto;
+        display: flex; align-items: center; gap: 0.375rem;
+        padding: 0.25rem 1.25rem 0.25rem 0.5rem; }
+      .attach-chip.file .attach-kind { font-size: 0.5625rem; font-weight: 700;
+        color: var(--subtext); border: 1px solid var(--border); border-radius: 0.25rem;
+        padding: 0.0625rem 0.25rem; flex: none; }
+      .attach-chip.file .attach-name { font-size: 0.6875rem; color: var(--text);
+        overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       /* Thumbnail of a sent image inside the user message bubble */
       .msg.user img.sent-image { display: block; max-width: 12.5rem; max-height: 8.75rem;
         border-radius: 0.375rem; border: 1px solid var(--border); margin: 0.25rem 0; }
+      /* A sent non-image attachment inside the user bubble */
+      .msg.user .sent-file { font-size: 0.6875rem; color: var(--subtext);
+        border: 1px solid var(--border); border-radius: 0.375rem;
+        padding: 0.125rem 0.375rem; margin: 0.25rem 0; width: fit-content;
+        max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
       /* Composer autocomplete popup (@ files, / commands) */
       #chat-input-box { position: relative; }
@@ -2048,7 +2063,8 @@
                     <path d="M14 8l-4 8" />
                   </svg>
                 </button>
-                <input type="file" id="chat-file-input" accept="image/*" multiple hidden>
+                <!-- accept list is set at init from attachKinds.FILE_ACCEPT -->
+                <input type="file" id="chat-file-input" multiple hidden>
                 <button id="perm-btn" title="Permission mode (applies to next session)"
                   aria-label="Permission mode">
                   <svg class="p-default" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">

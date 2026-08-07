@@ -3,7 +3,9 @@
 // legacy fallback), their arrangement (order / sizes / stacking, under the
 // "layout" key, owned by layout.js), and the editor's open file + cursor per
 // workspace (editorFiles, keyed by anchor path) — to localStorage, so the app
-// reopens the way you left it. The editor's full tab set (editorOpen) also
+// reopens the way you left it. The chat composer's per-conversation drafts
+// ride along under "chatDrafts" (keyed by conversation key, owned by
+// claude.js / composerDraft.js), so unfinished text survives a restart. The editor's full tab set (editorOpen) also
 // lives here but is session-scoped: editor.js clears it on launch so a restart
 // starts with fresh tabs. The user's preferences ride along under the
 // "settings" key, owned by settings.js.
