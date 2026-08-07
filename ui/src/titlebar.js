@@ -9,7 +9,7 @@ import { invoke, listen } from "./tauri.js";
 import { activePath, activeConn, connKey, connLabel, onAnchorChange, setActiveAnchor, refreshActiveGit } from "./anchors.js";
 import { div, mkBtn, timeAgo, tildify } from "./dom.js";
 import { openQuickOpen } from "./quickopen.js";
-import { activeTermId } from "./terminals.js";
+import { activeTermId, activeOsc7 } from "./terminals.js";
 import { asButton } from "./a11y.js";
 
 const pathBtn = () => document.getElementById("status-path");
@@ -112,8 +112,21 @@ async function refresh() {
       branch = g?.branch ?? null;
       stat = s;
     } else {
-      // No anchor: read the cwd off the shell in the front terminal tab.
-      [cwd, branch] = await invoke("session_info", { termId: activeTermId() });
+      // No anchor: read the cwd off the shell in the front terminal tab. The
+      // shell's own OSC 7 report wins when it has arrived — it follows every
+      // cd instantly and it works for remote shells, where lsof on a local
+      // pid can see nothing. The lsof poll (session_info) stays as the
+      // fallback for shells without integration.
+      const o7 = activeOsc7();
+      if (o7) {
+        cwd = o7.path;
+        // Local paths still get a branch; a remote path just fails the probe.
+        branch =
+          (await invoke("git_status", { path: cwd, conn: null }).catch(() => null))?.branch ??
+          null;
+      } else {
+        [cwd, branch] = await invoke("session_info", { termId: activeTermId() });
+      }
     }
   } catch {
     return; // backend not ready yet; try again next tick

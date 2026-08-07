@@ -46,6 +46,12 @@ export async function initNotifications() {
 function osNotify(title, body) {
   // The bell always records; only the OS banner is opt-out (Settings ▸ Claude).
   if (!getSetting("claudeNotify")) return;
+  sendOsNotification(title, body);
+}
+
+/// The raw OS banner, no chat-panel gating or bell — for surfaces outside the
+/// chat (terminals.js's long-command completions). Best-effort everywhere.
+export function sendOsNotification(title, body) {
   if (window.__TAURI__) {
     if (!notifyGranted) return;
     try {

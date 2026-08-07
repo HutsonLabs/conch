@@ -886,6 +886,30 @@
       .term-host.active { display: block; }
       .xterm { height: 100%; }
 
+      /* OSC 133 exit badge (terminals.js badgeExit): an xterm decoration on a
+         failed command's line, anchored to the right edge so it never sits on
+         the text. The tooltip (exit code + duration) rides the title attr. */
+      .cmd-exit-badge { display: flex; align-items: center; justify-content: center;
+        pointer-events: auto; }
+      .cmd-exit-badge::before { content: ""; width: 0.375rem; height: 0.375rem;
+        border-radius: 50%; background: hsla(343, 81%, 75%, 0.85); }
+
+      /* Shell-integration nudge (terminals.js maybeShowIntegrationHint): one
+         dismissible bar over the bottom of the terminal pane. */
+      .term-hint { position: absolute; left: 0.625rem; right: 0.625rem; bottom: 0.625rem;
+        z-index: 5; display: flex; align-items: center; gap: 0.5rem;
+        padding: 0.375rem 0.375rem 0.375rem 0.625rem; border-radius: 0.5rem;
+        font-size: 0.75rem; color: var(--subtext);
+        background: hsla(240, 21%, 12%, 0.92); border: 1px solid var(--border); }
+      .term-hint-text { flex: 1; min-width: 0; }
+      .term-hint button { border: 1px solid var(--border-strong); background: var(--surface);
+        color: var(--text); border-radius: 0.375rem; padding: 0.125rem 0.5rem;
+        font-size: 0.75rem; cursor: pointer; }
+      .term-hint button:hover { background: var(--ctp-surface1); }
+      .term-hint .term-hint-dismiss { border: none; background: none; color: var(--subtext);
+        font-size: 0.875rem; padding: 0.125rem 0.375rem; }
+      .term-hint .term-hint-dismiss:hover { color: var(--text); background: none; }
+
       /* Tab row (ui/src/tabstrip.js) — a second row under any pane's header,
          and only there once the panel holds two or more tabs. Tabs share the
          width evenly rather than sizing to their labels, so the row reads as

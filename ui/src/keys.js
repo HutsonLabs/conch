@@ -102,6 +102,13 @@ const KEYMAP = [
     items: [
       { keys: "⌘K", label: "Clear the screen", on: ["k"], guard: () => !typing(),
         run: () => api.clearTerminal() },
+      // Needs OSC 133 marks (shell integration); a no-op without them. Only
+      // while the terminal has focus — ⌘↑/⌘↓ mean line-start/end and history
+      // elsewhere, and those owners must keep them.
+      { keys: "⌘↑ ⌘↓", label: "Jump to previous / next prompt",
+        on: ["ArrowUp", "ArrowDown"],
+        guard: () => document.getElementById("terminal-pane").contains(document.activeElement),
+        run: (e) => api.jumpPrompt(e.key === "ArrowUp" ? -1 : 1) },
     ],
   },
   {
