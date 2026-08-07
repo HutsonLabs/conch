@@ -73,6 +73,9 @@ import {
   stopAllAgents, clearAllAgents,
 } from "./agents.js";
 import { asButton } from "./a11y.js";
+import {
+  matchesFilter, filterSessions, filterAgents, groupSessions, moveHighlight,
+} from "./sessionsList.js";
 import { runReattachPass, makeReattachScheduler, markUnsent, isReattachTarget } from "./reattach.js";
 import { routeEvent, beginAttach, settleAttach, adoptState, resetReplayState } from "./genGate.js";
 
@@ -1224,139 +1227,103 @@ function markAgentsGone(ids, reason, forgotten) {
   }
 }
 
+// Drawer view state. The filter resets on a fresh open (a re-render after a
+// stop/forget keeps it); collapse state lives for the app's lifetime only.
+let drawerFilter = "";
+const drawerCollapsed = new Set();
+
 async function openDrawer() {
+  if (!drawer.classList.contains("open")) drawerFilter = "";
   drawer.textContent = "loading…";
   drawer.classList.add("open");
   const conv = getCurrent();
   const conn = conv?.conn ?? activeConn();
-  const [sessions, procs] = await Promise.all([
+  const [sessions, procs, agents] = await Promise.all([
     invoke("sessions_list", { conn: conn ?? null }).catch(() => []),
     invoke("claude_processes").catch(() => []),
+    listAgents(conn),
   ]);
   drawer.textContent = "";
 
-  // Agents first: these are the ones you can actually rejoin, from this device
-  // or any other that can reach the host.
-  await renderAgents(drawer, {
-    conn,
-    attached: conv?.agentId ?? null,
-    onAttach: async (a) => {
-      drawer.classList.remove("open");
-      if (!conv) return;
-      try {
-        await attachAgent(conv, a.id);
-      } catch (err) {
-        append(conv, div("err-line", String(err)));
-      }
-    },
-    onStop: async (a) => {
-      await stopAgent(conv?.key ?? "", a.id, conn).catch(() => {});
-      // Stopping detaches on the backend without emitting an exit (that path is
-      // deliberately quiet), so the conversation has to be told itself.
-      if (conv?.agentId === a.id) {
-        conv.started = false;
-        resetTurns(conv);
-        setBusy(conv, false);
-        setStatus(conv, "agent stopped", "err");
-      }
-      openDrawer();
-    },
-    onForget: async (a) => {
-      await forgetAgent(a.id, conn).catch(() => {});
-      if (conv?.agentId === a.id) {
-        conv.agentId = null;
-        if (conv.primary) updateAnchor(conv.anchorId, { agentId: null });
-      }
-      openDrawer();
-    },
-    onStopAll: async (ids) => {
-      const ok = await stopAllAgents(ids, conn).then(
-        () => true,
-        (err) => {
-          toast(String(err), "err");
-          return false;
-        }
-      );
-      if (!ok) return;
-      markAgentsGone(ids, "agent stopped", false);
-      toast(`stopped ${ids.length} agent${ids.length === 1 ? "" : "s"}`, "ok");
-      openDrawer();
-    },
-    onClearAll: async (ids) => {
-      const ok = await confirmDialog({
-        title: "Clear all agents?",
-        body:
-          "Kills every agent on this host and deletes its directory, including " +
-          "the recorded output you would otherwise be able to re-attach to. " +
-          "This cannot be undone.",
-        confirmLabel: "Clear all",
-        danger: true,
-      });
-      if (!ok) return;
-      const done = await clearAllAgents(ids, conn).then(
-        () => true,
-        (err) => {
-          toast(String(err), "err");
-          return false;
-        }
-      );
-      if (!done) return;
-      markAgentsGone(ids, "agent cleared", true);
-      toast(`cleared ${ids.length} agent${ids.length === 1 ? "" : "s"}`, "ok");
-      openDrawer();
-    },
-  });
+  // Filter bar: a stable element above the re-rendered list body, so typing
+  // survives every render. Matches title, cwd, and id across all sections.
+  const bar = div("drawer-filter");
+  const filterInput = el("input");
+  filterInput.type = "text";
+  filterInput.placeholder = "filter sessions…";
+  filterInput.value = drawerFilter;
+  filterInput.setAttribute("aria-label", "Filter sessions");
+  const countEl = el("span", "drawer-count");
+  bar.append(filterInput, countEl);
+  const body = div("drawer-body");
+  drawer.append(bar, body);
 
-  if (procs.length) {
-    drawer.appendChild(div("drawer-section", "other running claude processes"));
-    for (const p of procs) {
-      drawer.appendChild(div("proc-item", `${p.pid}  ${p.command}`));
-    }
-  }
-  // Deleting transcripts reaches outside the app: these are the CLI's own
-  // ~/.claude/projects files, so `claude --resume` loses them too. Hence the
-  // dialog spelling that out rather than a bare "clear".
-  drawer.appendChild(
-    sectionHeader(
-      "recent sessions — click to resume",
-      sessions.length
-        ? [
-            {
-              label: "delete all",
-              title: "Delete every Claude Code transcript on this host",
-              danger: true,
-              onClick: async () => {
-                const ok = await confirmDialog({
-                  title: "Delete all past sessions?",
-                  body:
-                    "Deletes every transcript under ~/.claude/projects on this host. " +
-                    "These belong to the Claude Code CLI, so `claude --resume` loses " +
-                    "them as well. This cannot be undone.",
-                  confirmLabel: "Delete all",
-                  danger: true,
-                });
-                if (!ok) return;
-                const n = await invoke("sessions_clear", { conn: conn ?? null }).catch(
-                  (err) => {
-                    toast(String(err), "err");
-                    return 0;
-                  }
-                );
-                toast(`deleted ${n} session${n === 1 ? "" : "s"}`, "ok");
-                openDrawer();
-              },
-            },
-          ]
-        : []
-    )
-  );
-  if (!sessions.length) drawer.appendChild(div("proc-item", "none found"));
-  for (const s of sessions) {
-    const item = div("session-item");
-    item.appendChild(div("stitle", s.title));
-    item.appendChild(
+  // Keyboard highlight: an index into the visible actionable rows, read off
+  // the DOM so collapsed groups and filtered-out rows drop out for free.
+  let sel = -1;
+  const rows = () => [...body.querySelectorAll(".agent-item, .session-item")];
+  const applySel = () => {
+    const list = rows();
+    list.forEach((r, i) => r.classList.toggle("kb-sel", i === sel));
+    if (sel >= 0) list[sel]?.scrollIntoView({ block: "nearest" });
+  };
+
+  function sessionRow(s) {
+    const item = div("session-item grouped");
+    const sbody = div("sbody");
+    sbody.appendChild(div("stitle", s.title));
+    sbody.appendChild(
       div("smeta", `${tildify(s.cwd)} · ${timeAgo(Date.now() / 1000 - s.mtime)}`)
     );
+    item.appendChild(sbody);
+
+    // Per-row delete, confirmed inline (click → "delete? ✓ ✗") rather than a
+    // modal: it's one transcript, and the armed state can't outlive the row.
+    const acts = div("sess-acts");
+    item.appendChild(acts);
+    const arm = () => {
+      acts.classList.add("armed");
+      acts.textContent = "";
+      const yes = mkBtn("✓", "agent-act sess-yes", async (e) => {
+        e.stopPropagation();
+        const ok = await invoke("session_delete", { id: s.id, conn: conn ?? null }).then(
+          () => true,
+          (err) => {
+            toast(String(err), "err");
+            return false;
+          }
+        );
+        if (!ok) {
+          disarm();
+          return;
+        }
+        // Drop it locally rather than refetching: cheaper, and the filter and
+        // collapse state visibly hold still while the row leaves.
+        const i = sessions.indexOf(s);
+        if (i >= 0) sessions.splice(i, 1);
+        toast("session deleted", "ok");
+        render();
+      });
+      yes.title = "Delete this transcript (claude --resume loses it too)";
+      const no = mkBtn("✗", "agent-act", (e) => {
+        e.stopPropagation();
+        disarm();
+      });
+      no.title = "Keep it";
+      acts.append(el("span", "sess-confirm", "delete?"), yes, no);
+    };
+    const disarm = () => {
+      acts.classList.remove("armed");
+      acts.textContent = "";
+      const del = mkBtn("×", "agent-act", (e) => {
+        e.stopPropagation();
+        arm();
+      });
+      del.title = "Delete this transcript";
+      acts.appendChild(del);
+    };
+    disarm();
+
     item.addEventListener("click", async () => {
       drawer.classList.remove("open");
       if (!conv) return;
@@ -1368,8 +1335,202 @@ async function openDrawer() {
       }
     });
     asButton(item, { label: `Resume session ${s.title}` });
-    drawer.appendChild(item);
+    return item;
   }
+
+  async function render() {
+    body.textContent = "";
+    sel = -1;
+    const q = drawerFilter;
+    const filtering = !!q.trim();
+    const va = filterAgents(agents, q);
+    const vp = procs.filter((p) => matchesFilter(q, [String(p.pid), p.command]));
+    const vs = filterSessions(sessions, q);
+    const total = agents.length + procs.length + sessions.length;
+    const visible = va.length + vp.length + vs.length;
+    countEl.textContent = filtering ? `${visible} of ${total}` : "";
+
+    // Agents first: these are the ones you can actually rejoin, from this
+    // device or any other that can reach the host. Under a filter the bulk
+    // actions only see the agents shown — they can't reach hidden ones.
+    await renderAgents(body, {
+      agents: va,
+      conn,
+      attached: conv?.agentId ?? null,
+      onAttach: async (a) => {
+        drawer.classList.remove("open");
+        if (!conv) return;
+        try {
+          await attachAgent(conv, a.id);
+        } catch (err) {
+          append(conv, div("err-line", String(err)));
+        }
+      },
+      onStop: async (a) => {
+        await stopAgent(conv?.key ?? "", a.id, conn).catch(() => {});
+        // Stopping detaches on the backend without emitting an exit (that path
+        // is deliberately quiet), so the conversation has to be told itself.
+        if (conv?.agentId === a.id) {
+          conv.started = false;
+          resetTurns(conv);
+          setBusy(conv, false);
+          setStatus(conv, "agent stopped", "err");
+        }
+        openDrawer();
+      },
+      onForget: async (a) => {
+        await forgetAgent(a.id, conn).catch(() => {});
+        if (conv?.agentId === a.id) {
+          conv.agentId = null;
+          if (conv.primary) updateAnchor(conv.anchorId, { agentId: null });
+        }
+        openDrawer();
+      },
+      onStopAll: async (ids) => {
+        const ok = await stopAllAgents(ids, conn).then(
+          () => true,
+          (err) => {
+            toast(String(err), "err");
+            return false;
+          }
+        );
+        if (!ok) return;
+        markAgentsGone(ids, "agent stopped", false);
+        toast(`stopped ${ids.length} agent${ids.length === 1 ? "" : "s"}`, "ok");
+        openDrawer();
+      },
+      onClearAll: async (ids) => {
+        const ok = await confirmDialog({
+          title: "Clear all agents?",
+          body:
+            "Kills every agent on this host and deletes its directory, including " +
+            "the recorded output you would otherwise be able to re-attach to. " +
+            "This cannot be undone.",
+          confirmLabel: "Clear all",
+          danger: true,
+        });
+        if (!ok) return;
+        const done = await clearAllAgents(ids, conn).then(
+          () => true,
+          (err) => {
+            toast(String(err), "err");
+            return false;
+          }
+        );
+        if (!done) return;
+        markAgentsGone(ids, "agent cleared", true);
+        toast(`cleared ${ids.length} agent${ids.length === 1 ? "" : "s"}`, "ok");
+        openDrawer();
+      },
+    });
+
+    if (vp.length) {
+      body.appendChild(div("drawer-section", "other running claude processes"));
+      for (const p of vp) {
+        body.appendChild(div("proc-item", `${p.pid}  ${p.command}`));
+      }
+    }
+    // Deleting transcripts reaches outside the app: these are the CLI's own
+    // ~/.claude/projects files, so `claude --resume` loses them too. Hence the
+    // dialog spelling that out rather than a bare "clear". "delete all" always
+    // means all of them — it doesn't narrow with the filter.
+    body.appendChild(
+      sectionHeader(
+        "recent sessions — click to resume",
+        sessions.length
+          ? [
+              {
+                label: "delete all",
+                title: "Delete every Claude Code transcript on this host",
+                danger: true,
+                onClick: async () => {
+                  const ok = await confirmDialog({
+                    title: "Delete all past sessions?",
+                    body:
+                      "Deletes every transcript under ~/.claude/projects on this host. " +
+                      "These belong to the Claude Code CLI, so `claude --resume` loses " +
+                      "them as well. This cannot be undone.",
+                    confirmLabel: "Delete all",
+                    danger: true,
+                  });
+                  if (!ok) return;
+                  const n = await invoke("sessions_clear", { conn: conn ?? null }).catch(
+                    (err) => {
+                      toast(String(err), "err");
+                      return 0;
+                    }
+                  );
+                  toast(`deleted ${n} session${n === 1 ? "" : "s"}`, "ok");
+                  openDrawer();
+                },
+              },
+            ]
+          : []
+      )
+    );
+    if (!vs.length) {
+      body.appendChild(div("proc-item", filtering ? "no matches" : "none found"));
+    }
+    // Grouped by project, most-recent group first. A filter shows every
+    // matching row even inside a collapsed group — hiding hits behind a fold
+    // would make the count lie — so collapse only applies unfiltered.
+    for (const g of groupSessions(vs)) {
+      const collapsed = !filtering && drawerCollapsed.has(g.cwd);
+      const head = div("sgroup-head");
+      head.append(
+        el("span", "sgroup-arrow", collapsed ? "▸" : "▾"),
+        el("span", "sgroup-name", g.name),
+        el("span", "sgroup-count", String(g.sessions.length))
+      );
+      head.title = tildify(g.cwd) || g.name;
+      head.addEventListener("click", () => {
+        if (drawerCollapsed.has(g.cwd)) drawerCollapsed.delete(g.cwd);
+        else drawerCollapsed.add(g.cwd);
+        render();
+      });
+      asButton(head, {
+        label: `${collapsed ? "Expand" : "Collapse"} project ${g.name}`,
+        expanded: !collapsed,
+      });
+      body.appendChild(head);
+      if (collapsed) continue;
+      for (const s of g.sessions) body.appendChild(sessionRow(s));
+    }
+  }
+
+  filterInput.addEventListener("input", () => {
+    drawerFilter = filterInput.value;
+    render();
+  });
+  // One handler for the whole drawer (property assignment, so a re-open
+  // replaces rather than stacks it). ↑/↓ walk the visible rows, Enter
+  // activates the highlighted one, Esc clears the filter before closing.
+  // A focused row's own Enter/Space handling (asButton) stops propagation,
+  // so click behaviors on the rows themselves are untouched.
+  drawer.onkeydown = (e) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      sel = moveHighlight(sel, e.key === "ArrowDown" ? 1 : -1, rows().length);
+      applySel();
+    } else if (e.key === "Enter") {
+      if (sel < 0) return;
+      e.preventDefault();
+      rows()[sel]?.click();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      if (drawerFilter.trim()) {
+        drawerFilter = "";
+        filterInput.value = "";
+        render();
+      } else {
+        drawer.classList.remove("open");
+      }
+    }
+  };
+
+  await render();
+  filterInput.focus();
 }
 
 // --- Context header + welcome/empty state ---

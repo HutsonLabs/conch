@@ -1371,6 +1371,49 @@ echo "$n"
     Ok(n)
 }
 
+/// Delete one Claude Code transcript (<id>.jsonl under ~/.claude/projects) on
+/// the anchor's host. Same reach as sessions_clear — this is the CLI's own
+/// history, so `claude --resume` loses the session too — scoped to a single
+/// file; the UI puts an inline confirm in front of it. Returns whether a file
+/// was actually removed.
+#[tauri::command(async)]
+fn session_delete(
+    ssh_mgr: State<'_, ssh::SshManager>,
+    id: String,
+    conn: Option<SshConn>,
+) -> Result<bool, String> {
+    check_session_id(&id)?;
+    if let Some(c) = conn {
+        // The id is path-safe by check_session_id (alphanumeric plus - and _),
+        // so interpolating it into the script cannot escape the glob.
+        let script = format!(
+            r#"n=0
+for p in "$HOME/.claude/projects"/*/{id}.jsonl; do
+  [ -f "$p" ] || continue
+  rm -f "$p" && n=$((n+1))
+done
+echo "$n"
+"#
+        );
+        let (out, _, _) = ssh_mgr.exec(&c, &script)?;
+        return Ok(out.trim().parse::<usize>().unwrap_or(0) > 0);
+    }
+
+    let home = std::env::var("HOME").map_err(|e| e.to_string())?;
+    let root = std::path::PathBuf::from(home).join(".claude/projects");
+    if !root.is_dir() {
+        return Ok(false);
+    }
+    let mut removed = false;
+    for proj in std::fs::read_dir(&root).map_err(|e| e.to_string())?.flatten() {
+        let cand = proj.path().join(format!("{id}.jsonl"));
+        if cand.is_file() && std::fs::remove_file(&cand).is_ok() {
+            removed = true;
+        }
+    }
+    Ok(removed)
+}
+
 /// Ordered user/assistant turns of a transcript, as { role, content } (content
 /// is the raw message content — string or block array). Non-conversation
 /// records (queue-operation, attachment, file-history-*, ai-title, system, …)
@@ -1908,6 +1951,7 @@ fn main() {
             usage::usage_fetch,
             sessions_list,
             sessions_clear,
+            session_delete,
             session_transcript,
             claude_processes,
             anchors::anchors_load,
