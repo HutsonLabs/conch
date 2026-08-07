@@ -138,6 +138,15 @@ const SECTIONS = [
         hint: "Links hut into /usr/local/bin so any shell can drive the app." },
     ],
   },
+  // GUI only: a browser page served by `hut web` can't swap the .app, and the
+  // app-menu entry point this mirrors doesn't exist there either. __TAURI__ is
+  // already settled at import time (withGlobalTauri injects before scripts).
+  ...(window.__TAURI__
+    ? [{
+        title: "Updates",
+        fields: [{ key: "updates", type: "updates", label: "Version" }],
+      }]
+    : []),
 ];
 
 let openModal = null;
@@ -200,7 +209,10 @@ class SettingsModal {
     for (const section of SECTIONS) {
       this.body.appendChild(div("settings-section", section.title));
       for (const f of section.fields)
-        this.body.appendChild(f.type === "cli" ? this.cliRow(f) : this.row(f));
+        this.body.appendChild(
+          f.type === "cli" ? this.cliRow(f)
+          : f.type === "updates" ? this.updatesRow(f)
+          : this.row(f));
     }
   }
 
@@ -299,6 +311,29 @@ class SettingsModal {
     };
     paint(null);
     refresh();
+    return wrap;
+  }
+
+  /// Also not a stored setting: the running version plus the explicit update
+  /// check, mirroring the term.hut ▸ Check for Updates… menu item for anyone
+  /// who looks in settings first. The check itself lives in Rust
+  /// (spawn_manual_update_check) and answers every outcome with a native
+  /// dialog, so this row only fires it and comes right back.
+  updatesRow(f) {
+    const wrap = div("settings-field");
+    const row = div("settings-row");
+    const label = el("label", "settings-label", f.label);
+    const holder = div("settings-cli");
+    const btn = mkBtn("Check for Updates…", "modal-btn", () => invoke("update_check"));
+    btn.id = `set-${f.key}`;
+    label.htmlFor = btn.id;
+    holder.appendChild(btn);
+    row.append(label, holder);
+    const status = div("settings-hint");
+    wrap.append(row, status);
+    window.__TAURI__.app.getVersion().then((v) => {
+      status.textContent = `term.hut ${v}`;
+    });
     return wrap;
   }
 

@@ -26,6 +26,7 @@ import {
   activeTerm,
 } from "./terminals.js";
 import { initTitlebar, notifyBell } from "./titlebar.js";
+import { initUpdate } from "./update.js";
 import { initIde } from "./ide.js";
 import { initLayout, applyLayout, paneOrder } from "./layout.js";
 import { initKeys } from "./keys.js";
@@ -351,6 +352,7 @@ async function bootstrap() {
   onAnchorChange(followWorkspacePanels); // panel set follows the active workspace
   initClaudePanel(); // registers its onAnchorChange listener synchronously
   initTitlebar(); // path/branch/bell dropdowns; registers its listener too
+  initUpdate(); // update pill left of ⌘P; a no-op in the browser
   nudgeMonoFont(); // after initTitlebar, so the bell is there to paint into
   initUsage(); // usage rings; polls the plan limits on its own timer
   initTree(); // registers its onAnchorChange listener synchronously

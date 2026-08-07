@@ -1,0 +1,37 @@
+// Titlebar update pill, left of ⌘P. Rust's background watcher
+// (spawn_update_watch, src-tauri/src/main.rs) emits update://available when
+// the endpoint advertises a newer signed build; the pill's one action is
+// install-and-relaunch. GUI-only: the WS bridge fans the event to `hut web`
+// browser pages too, but a browser can't swap the .app, so without __TAURI__
+// this wires nothing.
+import { invoke, listen } from "./tauri.js";
+
+export function initUpdate() {
+  if (!window.__TAURI__) return;
+  const btn = document.getElementById("update-btn");
+  const label = document.getElementById("update-btn-text");
+  let version = "";
+  const show = (v) => {
+    if (!v || v === version) return;
+    version = v;
+    label.textContent = `${v} available`;
+    btn.setAttribute("aria-label", `Install term.hut ${v} and relaunch`);
+    btn.hidden = false;
+  };
+  listen("update://available", (e) => show(e.payload?.version));
+  // The launch check can beat this page load, and the webview can reload
+  // mid-session, so also pull the last answer the backend recorded.
+  invoke("update_status").then(show).catch(() => {});
+  btn.addEventListener("click", async () => {
+    if (btn.disabled) return;
+    btn.disabled = true;
+    label.textContent = "Updating…";
+    try {
+      await invoke("update_install"); // on success the app relaunches
+    } catch (err) {
+      console.error("update install:", err);
+      label.textContent = `${version} available`;
+      btn.disabled = false;
+    }
+  });
+}

@@ -1514,8 +1514,12 @@ fn install_menu(app: &tauri::App) -> tauri::Result<()> {
         .id("settings")
         .accelerator("CmdOrCtrl+,")
         .build(app)?;
+    let check_updates = MenuItemBuilder::new("Check for Updates…")
+        .id("check-updates")
+        .build(app)?;
     let app_menu = SubmenuBuilder::new(app, "term.hut")
         .about(Some(AboutMetadata::default()))
+        .item(&check_updates)
         .separator()
         .item(&settings)
         .separator()
@@ -1549,6 +1553,8 @@ fn install_menu(app: &tauri::App) -> tauri::Result<()> {
     app.on_menu_event(|app, event| {
         if event.id() == "settings" {
             web::emit_all(app, "menu://settings", ());
+        } else if event.id() == "check-updates" {
+            spawn_manual_update_check(app);
         }
     });
     Ok(())
@@ -1588,6 +1594,19 @@ fn percent_decode(s: &str) -> String {
 /// window to it.
 fn create_main_window(app: &tauri::AppHandle) {
     use tauri_plugin_window_state::{StateFlags, WindowExt};
+    // Every path that puts a GUI on screen funnels through here — including a
+    // `hut web`-first process that gains its window later via the
+    // single-instance callback — so the update watcher starts here, not in
+    // setup. Once per process: the swap keeps close-and-reopen from stacking
+    // polling loops.
+    #[cfg(target_os = "macos")]
+    {
+        use std::sync::atomic::AtomicBool;
+        static UPDATE_WATCH_STARTED: AtomicBool = AtomicBool::new(false);
+        if !UPDATE_WATCH_STARTED.swap(true, Ordering::SeqCst) {
+            spawn_update_watch(app);
+        }
+    }
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
         let _ = w.set_focus();
@@ -1615,30 +1634,82 @@ fn create_main_window(app: &tauri::AppHandle) {
 }
 
 // In-place updates: poll the endpoint in tauri.conf.json (a Cloudflare
-// redirect onto the public GitHub mirror), and if a newer signed build exists,
-// ask before swapping the .app and relaunching. Every failure path is a
-// silent eprintln — an off-network machine must not see error dialogs.
+// redirect onto the public GitHub mirror) at launch and then twice a day, so
+// sessions that stay open for weeks still hear about new builds. Background
+// finds are passive — recorded in UpdateAvailable and emitted as
+// update://available for the titlebar pill (ui/src/update.js) — and their
+// failure paths are silent eprintlns, because an off-network machine must not
+// see error dialogs. Only the explicit "Check for Updates…" menu item
+// answers every outcome with a dialog.
+
+/// Newest version a check has seen, kept so a webview that loads (or reloads)
+/// after the check already fired can still seed its pill via `update_status`.
+#[derive(Default)]
+struct UpdateAvailable(Mutex<Option<String>>);
+
 #[cfg(target_os = "macos")]
-fn spawn_update_check(app: &tauri::AppHandle) {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+async fn fetch_update(
+    app: &tauri::AppHandle,
+) -> Result<Option<tauri_plugin_updater::Update>, String> {
     use tauri_plugin_updater::UpdaterExt;
+    let updater = app.updater().map_err(|e| e.to_string())?;
+    updater.check().await.map_err(|e| e.to_string())
+}
+
+/// Note a discovered version and tell the webview. Idempotent — the periodic
+/// loop re-reports the same version every cycle and the pill just re-renders.
+#[cfg(target_os = "macos")]
+fn record_available(app: &tauri::AppHandle, version: &str) {
+    let state: State<UpdateAvailable> = app.state();
+    *state.0.lock().unwrap() = Some(version.to_string());
+    web::emit_all(app, "update://available", serde_json::json!({ "version": version }));
+}
+
+#[cfg(target_os = "macos")]
+fn spawn_update_watch(app: &tauri::AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let update = match app.updater() {
-            Ok(updater) => updater.check().await,
-            Err(e) => {
-                eprintln!("updater init: {e}");
-                return;
+        loop {
+            match fetch_update(&app).await {
+                Ok(Some(update)) => record_available(&app, &update.version),
+                Ok(None) => {}
+                Err(e) => eprintln!("update check: {e}"),
             }
-        };
-        let update = match update {
+            tokio::time::sleep(std::time::Duration::from_secs(12 * 60 * 60)).await;
+        }
+    });
+}
+
+/// The explicit path ("Check for Updates…" in the app menu, or the
+/// `update_check` command). Unlike the background watcher, silence here would
+/// read as a broken menu item, so up-to-date and failure get dialogs too.
+#[cfg(target_os = "macos")]
+fn spawn_manual_update_check(app: &tauri::AppHandle) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let update = match fetch_update(&app).await {
             Ok(Some(update)) => update,
-            Ok(None) => return,
+            Ok(None) => {
+                app.dialog()
+                    .message(format!(
+                        "term.hut {} is the latest version.",
+                        app.package_info().version
+                    ))
+                    .title("You're up to date")
+                    .show(|_| {});
+                return;
+            }
             Err(e) => {
-                eprintln!("update check: {e}");
+                app.dialog()
+                    .message(format!("Couldn't check for updates: {e}"))
+                    .title("Update check failed")
+                    .show(|_| {});
                 return;
             }
         };
+        // Keep the pill in sync even if the user picks Later here.
+        record_available(&app, &update.version);
         // The dialog callback fires on the main thread; bridge it back into
         // this task instead of blocking a runtime worker on blocking_show().
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -1664,6 +1735,44 @@ fn spawn_update_check(app: &tauri::AppHandle) {
         }
         app.restart();
     });
+}
+
+/// Manual check for any frontend surface. Fire-and-forget: every outcome
+/// arrives as a native dialog, so there's nothing to return.
+#[tauri::command]
+fn update_check(app: tauri::AppHandle) {
+    #[cfg(target_os = "macos")]
+    spawn_manual_update_check(&app);
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+}
+
+/// Seed for the titlebar pill after a webview (re)load.
+#[tauri::command]
+fn update_status(state: State<UpdateAvailable>) -> Option<String> {
+    state.0.lock().unwrap().clone()
+}
+
+/// The pill's click: re-fetch (the Update handle isn't kept across events),
+/// swap the .app, relaunch. An error returns to the pill, which resets.
+#[tauri::command]
+async fn update_install(app: tauri::AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let update = fetch_update(&app)
+            .await?
+            .ok_or_else(|| "no update available".to_string())?;
+        update
+            .download_and_install(|_, _| {}, || {})
+            .await
+            .map_err(|e| e.to_string())?;
+        app.restart()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        Err("in-app updates are macOS-only".into())
+    }
 }
 
 fn main() {
@@ -1728,6 +1837,7 @@ fn main() {
         .setup(move |app| {
             cli::ensure_cli_symlink();
             app.manage(AppState::default());
+            app.manage(UpdateAvailable::default());
             app.manage(workspace::WorkspaceState::default());
             app.manage(ssh::SshManager::default());
             // So the manager can announce connect/disconnect on `ssh://state`.
@@ -1765,8 +1875,6 @@ fn main() {
                 }
                 None => {
                     create_main_window(&app.handle().clone());
-                    #[cfg(target_os = "macos")]
-                    spawn_update_check(app.handle());
                 }
             }
             Ok(())
@@ -1848,6 +1956,9 @@ fn main() {
             fonts::font_faces,
             fonts::font_families,
             web::serve_status,
+            update_check,
+            update_status,
+            update_install,
             workspace::workspace_load,
             workspace::workspace_update,
             workspace::workspace_peers,
