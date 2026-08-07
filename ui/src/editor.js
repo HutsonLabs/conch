@@ -32,22 +32,24 @@ import { setPressed, asStatus } from "./a11y.js";
 
 const AUTOSAVE_MS = 800;
 
-// Catppuccin Mocha, via the --ctp-* custom properties authored in
-// index.html's :root. CodeMirror themes are CSS-in-JS, so var() references
-// resolve like any other stylesheet.
+// The active theme, via the --ctp-* custom properties themes.js paints onto
+// :root. CodeMirror themes are CSS-in-JS, so var() references resolve like any
+// other stylesheet — a theme switch repaints the editor without touching it.
+// Only the {dark} flag below is baked into the extension, which is why the
+// theme lives in a Compartment (reconfigured on "theme-changed").
 const C = {
   bg: "var(--ctp-base)", surface: "var(--ctp-surface0)", border: "var(--ctp-surface1)",
   text: "var(--ctp-text)", subtext: "var(--ctp-subtext0)", gutter: "var(--ctp-surface2)",
   accent: "var(--ctp-mauve)", cursor: "var(--ctp-rosewater)", sel: "var(--accent-sel)",
 };
 
-const theme = EditorView.theme({
+const themeSpec = {
   "&": { color: C.text, backgroundColor: "transparent", height: "100%" },
   ".cm-content": { caretColor: C.cursor, padding: "0.5rem 0" },
   ".cm-cursor, .cm-dropCursor": { borderLeftColor: C.cursor },
   "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection":
     { backgroundColor: C.sel },
-  ".cm-activeLine": { backgroundColor: "hsla(240, 21%, 50%, 0.08)" },
+  ".cm-activeLine": { backgroundColor: "var(--active-line)" },
   // Opaque, matching the pane: with wrap off, code scrolls horizontally
   // beneath the gutter and must not show through the line numbers.
   ".cm-gutters": { backgroundColor: "var(--bg-alt)", color: C.gutter, border: "none" },
@@ -55,21 +57,21 @@ const theme = EditorView.theme({
   ".cm-lineNumbers .cm-gutterElement": { padding: "0 0.5rem 0 0.75rem" },
   ".cm-foldPlaceholder": { backgroundColor: C.surface, border: "none", color: C.subtext },
   ".cm-matchingBracket, &.cm-focused .cm-matchingBracket":
-    { backgroundColor: "hsla(267, 84%, 81%, 0.2)", outline: `1px solid ${C.border}` },
-  ".cm-selectionMatch": { backgroundColor: "hsla(115, 54%, 76%, 0.15)" },
+    { backgroundColor: "color-mix(in srgb, var(--accent) 20%, transparent)", outline: `1px solid ${C.border}` },
+  ".cm-selectionMatch": { backgroundColor: "color-mix(in srgb, var(--ctp-green) 15%, transparent)" },
   ".cm-tooltip": { backgroundColor: C.surface, border: `1px solid ${C.border}`, color: C.text },
   ".cm-tooltip-autocomplete ul li[aria-selected]": { backgroundColor: C.accent, color: C.bg },
   ".cm-panels": { backgroundColor: C.surface, color: C.text },
-  ".cm-searchMatch": { backgroundColor: "hsla(41, 86%, 83%, 0.3)" },
-  ".cm-searchMatch.cm-searchMatch-selected": { backgroundColor: "hsla(41, 86%, 83%, 0.5)" },
+  ".cm-searchMatch": { backgroundColor: "color-mix(in srgb, var(--ctp-yellow) 30%, transparent)" },
+  ".cm-searchMatch.cm-searchMatch-selected": { backgroundColor: "color-mix(in srgb, var(--ctp-yellow) 50%, transparent)" },
   ".cm-md-table-wrap": { padding: "0.125rem 0" },
   ".cm-md-table": { borderCollapse: "collapse" },
   ".cm-md-table th, .cm-md-table td":
     { border: `1px solid ${C.border}`, padding: "0.1875rem 0.625rem", cursor: "text" },
   ".cm-md-table th": { backgroundColor: C.surface, fontWeight: "600", textAlign: "left" },
-  ".cm-md-table tbody tr:nth-child(even)": { backgroundColor: "hsla(240, 21%, 50%, 0.05)" },
+  ".cm-md-table tbody tr:nth-child(even)": { backgroundColor: "var(--row-stripe)" },
   ".cm-md-table code":
-    { color: "var(--ctp-yellow)", backgroundColor: "hsl(25, 45%, 14%)", padding: "0 0.1875rem", borderRadius: "0.1875rem" },
+    { color: "var(--ctp-yellow)", backgroundColor: "var(--code-chip-bg)", padding: "0 0.1875rem", borderRadius: "0.1875rem" },
   ".cm-line.cm-md-codeblock": { backgroundColor: C.surface },
   ".cm-line.cm-md-codeblock-first": { borderRadius: "0.375rem 0.375rem 0 0" },
   ".cm-line.cm-md-codeblock-last": { borderRadius: "0 0 0.375rem 0.375rem" },
@@ -77,13 +79,27 @@ const theme = EditorView.theme({
   // Inside the panel, suppress the inline-code chip that t.monospace puts on
   // CodeText in language-less fences — the block background already covers it.
   ".cm-line.cm-md-codeblock span": { backgroundColor: "transparent" },
-  ".cm-md-inlinecode": { backgroundColor: "hsl(25, 45%, 14%)", borderRadius: "0.1875rem" },
+  ".cm-md-inlinecode": { backgroundColor: "var(--code-chip-bg)", borderRadius: "0.1875rem" },
   ".cm-color-swatch": {
     display: "inline-block", width: "0.75em", height: "0.75em", borderRadius: "50%",
-    border: "1px solid hsla(228, 17%, 64%, 0.55)", boxSizing: "border-box",
+    border: "1px solid var(--swatch-border)", boxSizing: "border-box",
     verticalAlign: "-0.05em", marginRight: "0.25rem", cursor: "pointer",
   },
-}, { dark: true });
+};
+
+// The dark flag is the one thing var() can't carry (it scopes CodeMirror's
+// built-in &light/&dark base rules), so the theme extension is rebuilt per
+// appearance and swapped through a Compartment.
+const themeCompartment = new Compartment();
+const themeExt = () =>
+  EditorView.theme(themeSpec, { dark: document.documentElement.dataset.appearance !== "light" });
+
+// Live theme switch: reconfigure the visible buffer. Tabs whose states are
+// parked get the same reconfigure when they next land in the view (setState
+// restores the extension they were created with, which may predate the flip).
+window.addEventListener("theme-changed", () => {
+  view?.dispatch({ effects: themeCompartment.reconfigure(themeExt()) });
+});
 
 const highlight = HighlightStyle.define([
   { tag: [t.keyword, t.moduleKeyword, t.modifier, t.controlKeyword, t.operatorKeyword], color: "var(--ctp-mauve)" },
@@ -496,12 +512,13 @@ const core = createEditorCore({
     bufferRoot = activePath() ?? "";
     lastSavedDoc = tab.lastSaved;
     view.setState(tab.state);
-    // The stored state was configured when it was last in front; wrap and
-    // indent may have changed under it since.
+    // The stored state was configured when it was last in front; wrap, indent
+    // and the theme's dark flag may have changed under it since.
     view.dispatch({
       effects: [
         wrapCompartment.reconfigure(wrapEnabled() ? EditorView.lineWrapping : []),
         indentCompartment.reconfigure(indentExt()),
+        themeCompartment.reconfigure(themeExt()),
       ],
     });
     view.scrollDOM.scrollTop = tab.scrollTop ?? 0;
@@ -658,7 +675,7 @@ function baseExtensions(lang) {
       ...completionKeymap,
       indentWithTab,
     ]),
-    theme,
+    themeCompartment.of(themeExt()),
     // Cmd+click a symbol → jump to its definition (text-search based; see
     // find_definition in nav.rs). Returning true stops CodeMirror's own
     // mousedown handling so the click doesn't also move the selection.

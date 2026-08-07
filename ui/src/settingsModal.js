@@ -21,6 +21,8 @@ import {
 import { userFamilies } from "./fontloader.js";
 import { MODELS } from "./claude.js";
 import { invoke } from "./tauri.js";
+import { allThemes } from "./themes.js";
+import { importTheme } from "./themeImport.js";
 
 // The model list itself comes from the composer's chip, so the two pickers
 // can't drift; only the spelled-out labels live here. "" = let the CLI decide.
@@ -70,10 +72,25 @@ function permModes() {
   return opts.length ? opts : [["default", "ask"]];
 }
 
+// The theme dropdowns are option *functions*: an import adds an entry, and
+// the modal rebuilds itself afterwards so the new theme is already listed.
+const themeOptions = (appearance) => () =>
+  allThemes(settings().themesImported)
+    .filter((t) => !appearance || t.appearance === appearance)
+    .map((t) => [t.id, t.name]);
+
 const SECTIONS = [
   {
     title: "Appearance",
     fields: [
+      { key: "theme", type: "select", label: "Theme", options: themeOptions(),
+        hint: "Terminal, editor and chat all follow it — live." },
+      { key: "themeFollowSystem", type: "toggle", label: "Follow system appearance",
+        hint: "Switches between the light and dark picks below as macOS does." },
+      { key: "themeLight", type: "select", label: "Light theme", options: themeOptions("light") },
+      { key: "themeDark", type: "select", label: "Dark theme", options: themeOptions("dark") },
+      { key: "themeImport", type: "themeImport", label: "Import scheme",
+        hint: "iTerm2 .itermcolors or a Ghostty theme file. UI tones are mixed from its background and foreground." },
       { key: "fontUi", type: "text", label: "Interface font",
         placeholder: `${UI_FAMILY} (default)`,
         hint: "The app's own chrome: labels, buttons, the composer. Any installed family.",
@@ -212,6 +229,7 @@ class SettingsModal {
         this.body.appendChild(
           f.type === "cli" ? this.cliRow(f)
           : f.type === "updates" ? this.updatesRow(f)
+          : f.type === "themeImport" ? this.themeImportRow(f)
           : this.row(f));
     }
   }
@@ -314,6 +332,51 @@ class SettingsModal {
     return wrap;
   }
 
+  /// The theme-file picker. Parsing is themeImport.js (pure, unit-tested);
+  /// this row only reads the file, stores the result and repaints the form so
+  /// the dropdowns list — and select — the import immediately. Errors land in
+  /// the row's status line rather than a dialog: the fix is picking a
+  /// different file, and the picker is right there.
+  themeImportRow(f) {
+    const wrap = div("settings-field");
+    const row = div("settings-row");
+    const label = el("label", "settings-label", f.label);
+    const holder = div("settings-cli");
+    const input = el("input");
+    input.type = "file";
+    input.accept = ".itermcolors,.conf,.txt,.theme,.ghostty";
+    input.hidden = true;
+    const btn = mkBtn("Import…", "modal-btn", () => input.click());
+    btn.id = `set-${f.key}`;
+    label.htmlFor = btn.id;
+    holder.append(btn, input);
+    row.append(label, holder);
+    const status = div("settings-hint");
+    status.textContent = f.hint;
+    wrap.append(row, status);
+
+    input.addEventListener("change", async () => {
+      const file = input.files?.[0];
+      input.value = ""; // re-picking the same file must fire change again
+      if (!file) return;
+      try {
+        const theme = importTheme(file.name.replace(/\.[^.]+$/, ""), await file.text(), file.name);
+        const kept = (settings().themesImported ?? []).filter((t) => t.id !== theme.id);
+        // Select it right away — an import you can't see went somewhere wrong.
+        setSettings({
+          themesImported: [...kept, theme],
+          theme: theme.id,
+          themeFollowSystem: false,
+        });
+        this.build();
+      } catch (e) {
+        status.className = "settings-warn";
+        status.textContent = `Couldn't read that theme: ${e?.message ?? e}`;
+      }
+    });
+    return wrap;
+  }
+
   /// Also not a stored setting: the running version plus the explicit update
   /// check, mirroring the term.hut ▸ Check for Updates… menu item for anyone
   /// who looks in settings first. The check itself lives in Rust
@@ -409,11 +472,11 @@ class SettingsModal {
 }
 
 // A field whose default is missing from DEFAULTS would render as `undefined`
-// and persist that; catch it at load rather than in the UI. The cli row is
-// exempt — its state lives in the filesystem, not in settings.
+// and persist that; catch it at load rather than in the UI. The cli, updates
+// and theme-import rows are exempt — none of them is a stored value itself.
 for (const s of SECTIONS) {
   for (const f of s.fields) {
-    if (f.type !== "cli" && !(f.key in DEFAULTS)) {
+    if (!["cli", "updates", "themeImport"].includes(f.type) && !(f.key in DEFAULTS)) {
       console.warn(`settings: no default for "${f.key}"`);
     }
   }

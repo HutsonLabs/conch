@@ -43,6 +43,7 @@ import {
 } from "./editor.js";
 import { getUiState, saveUiState } from "./uistate.js";
 import {
+  settings,
   onSettingsChange,
   applyCssSettings,
   termFontPx,
@@ -54,12 +55,38 @@ import {
 } from "./settings.js";
 import { ensureFontLoaded } from "./fontloader.js";
 import { openSettings } from "./settingsModal.js";
+import { applyTheme, resolveTheme } from "./themes.js";
+import { terminalTheme } from "./theme.js";
 import { setPressed } from "./a11y.js";
 import { initNativeMenuGuard } from "./menu.js";
 import { resetTarget, reconnectWorkspace } from "./reset.js";
 
-// Preferences drive the terminal's font and the CSS custom properties the
-// editor reads, so they must be painted before xterm measures its cell grid.
+// The active theme, resolved from preferences. "Follow system appearance"
+// swaps between the configured light/dark pair as macOS does, live via the
+// media query below; otherwise the explicitly picked theme wins.
+const darkMedia = window.matchMedia("(prefers-color-scheme: dark)");
+
+function applyThemeSettings() {
+  const s = settings();
+  const id = s.themeFollowSystem ? (darkMedia.matches ? s.themeDark : s.themeLight) : s.theme;
+  applyTheme(resolveTheme(id, s.themesImported));
+}
+
+darkMedia.addEventListener("change", () => {
+  if (settings().themeFollowSystem) applyThemeSettings();
+});
+
+// The var()-driven chrome and editor repaint themselves on a theme switch;
+// xterm holds concrete colors, so every tab gets its theme object re-derived
+// from the freshly painted tokens. Assigning options.theme makes xterm redraw.
+window.addEventListener("theme-changed", () => {
+  applyTermOptions({ theme: terminalTheme() });
+});
+
+// Preferences drive the terminal's font, the theme tokens and the CSS custom
+// properties the editor reads, so they must all be painted before xterm
+// measures its cell grid and derives its colors.
+applyThemeSettings();
 applyCssSettings();
 
 // No font is bundled: both stacks name families from the user's own install, and
@@ -210,6 +237,12 @@ function initSettings() {
   listen("menu://settings", () => openSettings());
 
   onSettingsChange(async (changed, all) => {
+    // Any theme preference: re-resolve and repaint. applyTheme fires
+    // "theme-changed", which carries the xterm refresh above.
+    if (["theme", "themeFollowSystem", "themeLight", "themeDark", "themesImported"]
+      .some((k) => k in changed)) {
+      applyThemeSettings();
+    }
     if ("fontMono" in changed || "fontUi" in changed || "editorFontSize" in changed) {
       applyCssSettings();
     }

@@ -107,7 +107,9 @@ class Bar {
 // The bar outlives any one terminal tab, so the addon is looked up per call —
 // searching always applies to whichever tab is in front.
 function terminalBackend(bar) {
-  const opts = { decorations: searchDecorations() };
+  // Re-derived per call, not cached: the decoration colors come from the
+  // active theme's tokens, and the bar outlives any number of theme switches.
+  const opts = () => ({ decorations: searchDecorations() });
   onTerminalSearchResults(({ resultIndex, resultCount }) => {
     bar.setCount(resultCount ? `${resultIndex + 1}/${resultCount}` : "");
   });
@@ -117,8 +119,8 @@ function terminalBackend(bar) {
       if (!addon) return false;
       // incremental keeps a still-growing query anchored on the match it
       // already found instead of walking forward on every keystroke.
-      if (dir < 0) return addon.findPrevious(q, opts);
-      return addon.findNext(q, { ...opts, incremental: dir === 0 });
+      if (dir < 0) return addon.findPrevious(q, opts());
+      return addon.findNext(q, { ...opts(), incremental: dir === 0 });
     },
     clear() {
       activeSearch()?.clearDecorations();

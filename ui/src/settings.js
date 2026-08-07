@@ -17,6 +17,11 @@ import { getUiState, saveUiState } from "./uistate.js";
 
 export const DEFAULTS = {
   // Appearance
+  theme: "catppuccin-mocha", // a themes.js id (built-in or imported)
+  themeFollowSystem: false, // when true, the light/dark pair below wins
+  themeLight: "catppuccin-latte",
+  themeDark: "catppuccin-mocha",
+  themesImported: [], // full theme objects from themeImport.js
   fontMono: "", // "" = the Maple Mono NF stack from :root
   fontUi: "", // "" = the Avenir Next stack from :root
   uiScale: 100, // percent; scales the whole app via the root font-size
@@ -90,8 +95,11 @@ export function setSettings(patch) {
 }
 
 /// Put every preference back to its shipped default (the modal's Reset).
+/// Imported themes survive: they're user data carried in settings for
+/// convenience, not a preference — reset should deselect them, not delete
+/// them. (Same reference, so setSettings drops the key as unchanged.)
 export function resetSettings() {
-  setSettings({ ...DEFAULTS });
+  setSettings({ ...DEFAULTS, themesImported: cache.themesImported });
 }
 
 /// Subscribe to preference changes. Returns an unsubscribe function.

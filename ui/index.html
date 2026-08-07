@@ -14,11 +14,12 @@
     </script>
     <style>
       :root {
-        /* Catppuccin Mocha — the single authored palette. Everything else
-           aliases into it: the app chrome tokens below, CodeMirror's theme
-           (editor.js, via var()), and xterm (src/theme.js reads the computed
-           values, since xterm needs concrete colors). Changing the flavor =
-           changing this block. */
+        /* Catppuccin Mocha — the default palette, and the token contract every
+           theme fills (src/themes.js overrides each of these inline on :root;
+           the authored values here are the pre-boot paint and the fallback).
+           Everything else aliases into it: the app chrome tokens below,
+           CodeMirror's theme (editor.js, via var()), and xterm (src/theme.js
+           reads the computed values, since xterm needs concrete colors). */
         --ctp-rosewater: hsl(10, 56%, 91%);
         --ctp-flamingo: hsl(0, 59%, 88%);
         --ctp-pink: hsl(316, 72%, 86%);
@@ -63,6 +64,16 @@
         --scroll-thumb: hsla(231, 11%, 47%, 0.40);
         --scroll-thumb-hover: hsla(231, 11%, 55%, 0.60);
         --scroll-thumb-active: hsla(231, 11%, 64%, 0.75);
+        /* Washes whose *lightness* flips with the appearance, so alpha over a
+           palette token can't express them — each theme authors its own
+           (src/themes.js makeTheme documents every one). */
+        --active-line: hsla(240, 21%, 50%, 0.08);
+        --row-stripe: hsla(240, 21%, 50%, 0.05);
+        --code-chip-bg: hsl(23, 45%, 14%);
+        --swatch-border: hsla(228, 17%, 64%, 0.55);
+        --scrim: hsla(240, 23%, 6%, 0.6);
+        --dot-success: hsl(115, 54%, 62%);
+        --dot-failure: hsl(343, 81%, 50%);
         --green: var(--ctp-green);
         --red: var(--ctp-red);
         --yellow: var(--ctp-yellow);
@@ -121,7 +132,8 @@
       /* color-scheme is what tells WebKit to render *native* UI (scrollbars,
          form controls, the flash before first paint) dark. Without it WKWebView
          defaults to light and every overflow pane gets a white scrollbar track
-         painted over the dark chrome. */
+         painted over the dark chrome. The default is dark to match the shipped
+         palette above; themes.js overrides it inline per applied theme. */
       :root { color-scheme: dark; }
 
       html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden;
@@ -267,11 +279,11 @@
          button, so it can't clip the absolutely-positioned tooltip. */
       #update-btn { -webkit-app-region: no-drag; border: 0; flex: 0 1 auto;
         min-width: 0; display: flex; align-items: center; position: relative;
-        background: hsla(267, 84%, 81%, 0.18); color: var(--text);
+        background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--text);
         font: 0.6875rem var(--font-ui); border-radius: 999px;
         padding: 0.125rem 0.5rem; cursor: pointer; white-space: nowrap; }
       #update-btn-text { overflow: hidden; text-overflow: ellipsis; }
-      #update-btn:hover { background: hsla(267, 84%, 81%, 0.3); }
+      #update-btn:hover { background: color-mix(in srgb, var(--accent) 30%, transparent); }
       #update-btn:disabled { cursor: default; opacity: 0.7; }
       #update-btn[hidden] { display: none; }
       #palette-btn { -webkit-app-region: no-drag; border: 0; background: transparent;
@@ -328,11 +340,11 @@
       .agent-pill .abadge-done { background: var(--green); }
       .agent-pill .abadge-error { background: var(--red); }
       /* Blocked-on-you is the loud state: the whole pill tints and pulses. */
-      .agent-pill.needs-input { background: hsla(267, 84%, 81%, 0.18);
+      .agent-pill.needs-input { background: color-mix(in srgb, var(--accent) 18%, transparent);
         color: var(--text); }
       @keyframes pill-pulse {
-        0%, 100% { box-shadow: 0 0 0 0 hsla(267, 84%, 81%, 0.55); }
-        70% { box-shadow: 0 0 0 0.3125rem hsla(267, 84%, 81%, 0); }
+        0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent); }
+        70% { box-shadow: 0 0 0 0.3125rem color-mix(in srgb, var(--accent) 0%, transparent); }
       }
       @keyframes badge-breathe {
         0%, 100% { opacity: 1; }
@@ -452,7 +464,7 @@
       .anchor-chip .abadge-working { background: var(--green);
         animation: badge-breathe 1.6s ease-in-out infinite; }
       .anchor-chip .abadge-needs-input { background: var(--accent);
-        box-shadow: 0 0 0 0.1875rem hsla(267, 84%, 81%, 0.25); }
+        box-shadow: 0 0 0 0.1875rem color-mix(in srgb, var(--accent) 25%, transparent); }
       .anchor-chip .abadge-done { background: var(--green); }
       .anchor-chip .abadge-error { background: var(--red); }
       .anchor-chip .aname { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden;
@@ -478,7 +490,7 @@
          flow needs to re-render a fix step in place anyway. */
       .modal-overlay { position: fixed; inset: 0; z-index: 100; display: flex;
         align-items: center; justify-content: center;
-        background: hsla(240, 21%, 6%, 0.6); backdrop-filter: blur(0.125rem); }
+        background: var(--scrim); backdrop-filter: blur(0.125rem); }
       .modal { background: var(--bg-alt); border: 1px solid var(--border);
         border-radius: 0.75rem; padding: 1rem; width: 26.25rem; max-height: 80vh;
         overflow-y: auto; box-shadow: 0 0.75rem 2rem hsla(240, 21%, 4%, 0.5); }
@@ -975,7 +987,7 @@
       body.pane-moving, body.pane-moving * { cursor: grabbing !important; user-select: none; }
       #snap-overlay { position: fixed; z-index: 40; display: none; pointer-events: none;
         border: 1.5px solid var(--accent); border-radius: 0.75rem;
-        background: hsla(267, 84%, 81%, 0.14); box-sizing: border-box;
+        background: color-mix(in srgb, var(--accent) 14%, transparent); box-sizing: border-box;
         transition: top 0.1s ease, left 0.1s ease, width 0.1s ease, height 0.1s ease; }
       /* ⌘F find bar (ui/src/find.js) — one per searchable pane (terminal,
          chat log), floated at that pane's top-right corner. */
@@ -1163,7 +1175,7 @@
       .msg thead th { background: var(--surface); color: var(--text);
         font-weight: 600; position: sticky; top: 0; z-index: 1;
         border-bottom: 1px solid var(--border); }
-      .msg tbody tr:nth-child(even) { background: hsla(0, 0%, 100%, 0.022); }
+      .msg tbody tr:nth-child(even) { background: var(--row-stripe); }
       .msg tbody tr:hover { background: var(--surface); }
       .msg td code { white-space: pre-wrap; }
       .msg a { color: var(--accent); }
@@ -1633,8 +1645,8 @@
       .chat-conv.focus .focus-turn > .focusFoldRow { display: flex; }
       .focusFoldRow::before { content: ""; position: absolute; left: 0.75rem;
         top: 50%; margin-top: -0.2188rem; width: 0.4375rem; height: 0.4375rem; border-radius: 50%;
-        background: hsl(140, 44%, 62%); }
-      .focusFoldRow.dotFailure::before { background: hsl(9, 56%, 50%); }
+        background: var(--dot-success); }
+      .focusFoldRow.dotFailure::before { background: var(--dot-failure); }
       .focusFoldRow.dotProgress::before { background: var(--subtext);
         animation: focusDotBlink 1s ease-in-out infinite; }
       .focusFoldRow .fchevron { flex: none; font-size: 0.5625rem;
