@@ -709,9 +709,20 @@ function relPath(p) {
   return root && p.startsWith(root + "/") ? p.slice(root.length + 1) : null;
 }
 
-// Caret offset for freshly loaded text: the first occurrence of `locate` when
-// given (and found), otherwise `at` clamped to the text.
+// Caret offset for freshly loaded text: the start of `locate.line` (1-based)
+// when locate is a { line } object — how project search lands on a specific
+// hit — else the first occurrence of `locate` when given (and found),
+// otherwise `at` clamped to the text.
 function resolveCaret(text, at, locate) {
+  if (locate && typeof locate === "object") {
+    let i = 0;
+    for (let n = 1; n < locate.line; n++) {
+      const j = text.indexOf("\n", i);
+      if (j < 0) break;
+      i = j + 1;
+    }
+    return i;
+  }
   if (locate) {
     const i = text.indexOf(locate);
     if (i >= 0) return i;

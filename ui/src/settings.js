@@ -42,6 +42,11 @@ export const DEFAULTS = {
   editorWrap: true,
   editorFollow: true,
   lspEnabled: true,
+  // Project search (⌘⇧F): the panel's three mode toggles, persisted so the
+  // next search opens the way the last one was left.
+  searchCaseSensitive: false,
+  searchRegex: false,
+  searchWholeWord: false,
 };
 
 // The legacy top-level keys, and where each one now lives.

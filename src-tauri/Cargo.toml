@@ -36,6 +36,10 @@ include_dir = "0.7"
 base64 = "0.22"
 mdns-sd = "0.13"
 if-addrs = "0.13"
+# Project-wide content search (⌘⇧F): one matcher covers all four mode
+# combinations (literal/regex × case × whole-word) locally, and re-derives
+# match ranges from remote grep/rg output so both arms highlight identically.
+regex = "1"
 
 [profile.release]
 lto = true

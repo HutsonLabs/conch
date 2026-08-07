@@ -185,6 +185,15 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             arg(&a, "query")?,
             arg(&a, "conn")?,
         )?),
+        "content_search" => j(crate::content_search(
+            app.state(),
+            arg(&a, "root")?,
+            arg(&a, "query")?,
+            arg(&a, "isRegex")?,
+            arg(&a, "caseSensitive")?,
+            arg(&a, "wholeWord")?,
+            arg(&a, "conn")?,
+        )?),
         "nav_probe" => j(crate::nav::nav_probe(arg(&a, "names")?)),
         "find_definition" => j(crate::nav::find_definition(
             arg(&a, "root")?,
