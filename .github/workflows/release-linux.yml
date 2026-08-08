@@ -22,6 +22,12 @@ on:
       version:
         description: 'Published version to build the image from, e.g. 26.8.26'
         required: true
+      ref:
+        description: 'Ref to take docker/ from (default: the version tag). Use
+          this when only the image recipe is broken — the deb is already
+          published and re-tagging it would divorce the tag from the notarized
+          dmg built at it.'
+        required: false
 
 env:
   RELEASES_REPO: HutsonLabs/term.hut-releases
@@ -137,7 +143,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.version && format('v{0}', inputs.version) || github.ref }}
+          ref: ${{ inputs.ref || (inputs.version && format('v{0}', inputs.version)) || github.ref }}
 
       - name: build and push
         env:

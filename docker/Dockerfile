@@ -17,6 +17,7 @@ RUN test -n "$VERSION" || { echo "--build-arg VERSION=<x.y.z> is required" >&2; 
 # Pinned so a rebuild of an old VERSION reproduces; bump deliberately.
 ARG ZMX_VERSION=0.7.0
 ARG MAPLE_VERSION=v7.9
+ARG DELTA_VERSION=0.19.2
 
 # A terminal that can't render UTF-8 is not a terminal. C.UTF-8 is built into
 # glibc, so this costs nothing and needs no `locales` package.
@@ -31,7 +32,7 @@ RUN apt-get update -qq \
         # Homebrew: on Linux that means Linuxbrew (~1.5GB and a build
         # toolchain) to obtain what apt already has, and its actual draw
         # on macOS is casks, which are meaningless headless.
-        ripgrep fd-find fzf jq bat git-delta micro less tree htop rsync \
+        ripgrep fd-find fzf jq bat micro less tree htop rsync \
         procps openssh-client \
         # zsh completion/highlighting, sourced by /etc/zsh/zshrc below.
         zsh-autosuggestions zsh-syntax-highlighting \
@@ -41,6 +42,15 @@ RUN apt-get update -qq \
     && ln -s /usr/bin/fdfind /usr/local/bin/fd \
     && ln -s /usr/bin/batcat /usr/local/bin/bat \
     && term-hut install-cli
+
+# delta (the git pager) ships in trixie as `git-delta`, not bookworm — and
+# bookworm's `delta` is an unrelated binary-diff tool, so the name is a trap.
+# Upstream publishes its own deb; take that.
+ADD https://github.com/dandavison/delta/releases/download/${DELTA_VERSION}/git-delta_${DELTA_VERSION}_amd64.deb /tmp/git-delta.deb
+RUN apt-get update -qq \
+    && apt-get install -y -qq --no-install-recommends /tmp/git-delta.deb \
+    && rm -rf /var/lib/apt/lists/* /tmp/git-delta.deb \
+    && delta --version
 
 # Baked tooling, all root-owned outside /home/hut so a bind-mounted home
 # can't shadow it:
