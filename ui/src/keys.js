@@ -48,6 +48,12 @@ function bumpZoom(delta) {
   setSettings({ uiScale: pct });
 }
 
+/// Whether the caret is in the terminal pane — the guard for the shortcuts
+/// that only mean something there (⌘C/⌘V below; the module's ⌃ chords check
+/// the same thing inline to *decline*, these check it to fire).
+const terminalFocused = () =>
+  document.getElementById("terminal-pane").contains(document.activeElement);
+
 /// Which pane ⌘F should search. Null in the editor — CodeMirror's own search
 /// panel is already bound there — and null when neither searchable pane is on.
 function findTarget() {
@@ -102,6 +108,16 @@ const KEYMAP = [
     items: [
       { keys: "⌘K", label: "Clear the screen", on: ["k"], guard: () => !typing(),
         run: () => api.clearTerminal() },
+      // Both guarded to a focused terminal, so ⌘C/⌘V everywhere else keep
+      // belonging to the native Edit menu. ⌘C additionally declines without a
+      // selection — it falls through untouched and behaves exactly as before
+      // (no ⌘-chord ever reaches the shell as bytes, so nothing is sent).
+      { keys: "⌘C", label: "Copy the selection", on: ["c"],
+        guard: () => terminalFocused() && api.termHasSelection(),
+        run: () => api.termCopy() },
+      { keys: "⌘V", label: "Paste (asks before multi-line)", on: ["v"],
+        guard: () => terminalFocused(),
+        run: () => api.termPaste() },
     ],
   },
   {

@@ -94,6 +94,8 @@ const SECTIONS = [
       { key: "termCursorStyle", type: "select", label: "Cursor",
         options: [["block", "block"], ["bar", "bar"], ["underline", "underline"]] },
       { key: "termCursorBlink", type: "toggle", label: "Blink cursor" },
+      { key: "termCopyOnSelect", type: "toggle", label: "Copy on select",
+        hint: "Selecting text in the terminal copies it to the clipboard." },
       { key: "termScrollback", type: "number", label: "Scrollback", min: 100, max: 200000,
         step: 100, unit: "lines" },
     ],
