@@ -3,6 +3,51 @@
   <head>
     <meta charset="UTF-8" />
     <title>term.hut</title>
+    <!-- Everything from here to the stylesheet is for `hut web` only — the
+         Tauri window has no tab, no home screen and no link previews. Every
+         href is relative so it still resolves under a `--base-path` mount.
+
+         Icons come in two shapes, and the difference matters on a phone:
+         favicon.svg / icon-*.png carry their own rounded corners (the app
+         icon), while icons/icon-full.svg and the maskable + apple-touch PNGs
+         rendered from it are full-bleed squares. Android clips a manifest icon
+         to the launcher's silhouette and iOS rounds the home-screen tile
+         itself, so a pre-rounded source there is double-rounded on Android and
+         shows black where its corners were transparent on iOS. -->
+    <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+    <link rel="alternate icon" href="icons/favicon-32.png" type="image/png" sizes="32x32" />
+    <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" sizes="180x180" />
+    <!-- crossorigin is load-bearing, not boilerplate: a manifest is fetched
+         with credentials omitted by default, so under `hut web`'s token the
+         request would arrive cookie-less and come back 403. -->
+    <link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="A local, agent-aware terminal — Rust PTY backend, xterm.js, built-in Claude Code panel." />
+    <!-- Tints the Android address bar / iOS status area to the titlebar's own
+         color, so an installed window has no light seam above the chrome. -->
+    <meta name="theme-color" content="hsl(240, 21%, 12%)" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <!-- "black", not "black-translucent": translucent puts the page under the
+         status bar / notch, and none of the chrome here reads safe-area
+         insets, so the titlebar would come up beneath the clock. -->
+    <meta name="apple-mobile-web-app-status-bar-style" content="black" />
+    <meta name="apple-mobile-web-app-title" content="term.hut" />
+    <!-- Link previews. og:url is deliberately absent: a `hut web` serve has no
+         canonical address — it's whatever host and port this one was started
+         on — and a wrong one is worse than none. -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="term.hut" />
+    <meta property="og:title" content="term.hut" />
+    <meta property="og:description" content="A local, agent-aware terminal — Rust PTY backend, xterm.js, built-in Claude Code panel." />
+    <meta property="og:image" content="icons/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="The term.hut mark: a peach >_ prompt on a dark tile." />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="term.hut" />
+    <meta name="twitter:description" content="A local, agent-aware terminal — Rust PTY backend, xterm.js, built-in Claude Code panel." />
+    <meta name="twitter:image" content="icons/og.png" />
     <link rel="stylesheet" href="vendor/xterm/xterm.css" />
     <script>
       // `hut web` serves this same ui/ to plain browsers, where there are no
