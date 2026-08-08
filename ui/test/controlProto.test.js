@@ -113,12 +113,47 @@ test("task_notification retires the entry and yields a transcript line", () => {
   expect(ok.line).toEqual({
     text: "background task completed — no blocking issues",
     cls: "result-line",
+    body: null,
   });
 
   applyTaskEvent(map, started("t2"));
   const bad = applyTaskEvent(map, { subtype: "task_notification", task_id: "t2", status: "failed" });
   expect(bad.line.cls).toBe("err-line");
   expect(bad.line.text).toContain("failed");
+});
+
+// Regression for issue #12: a background subagent's completion summary is a
+// full multi-KB markdown report. Jamming it into line.text rendered it as one
+// run of unformatted free text (textContent + collapsed newlines). The split
+// must hand the whole payload back as `body` — newlines intact — with only the
+// first line on the status line.
+test("task_notification with a full markdown report splits it into line.body, newlines intact", () => {
+  const report =
+    "I have enough to report.\n\n## Chat feature inventory\n\n" +
+    "- streaming markdown\n- tool runs\n\n```js\nconst x = 1;\n```\n\n" +
+    "## Findings\n\ntext\n".repeat(600); // well over 10KB
+  expect(report.length).toBeGreaterThan(10_000);
+  const map = new Map();
+  applyTaskEvent(map, started("t1"));
+  const r = applyTaskEvent(map, {
+    subtype: "task_notification",
+    task_id: "t1",
+    status: "completed",
+    summary: report,
+  });
+  expect(r.line.text).toBe("background task completed — I have enough to report.");
+  expect(r.line.body).toBe(report); // byte-for-byte, every newline preserved
+  expect(r.line.cls).toBe("result-line");
+
+  // A long single line (no newlines) still moves to body rather than making a
+  // multi-hundred-character status line.
+  const longLine = "x".repeat(500);
+  applyTaskEvent(map, started("t2"));
+  const r2 = applyTaskEvent(map, {
+    subtype: "task_notification", task_id: "t2", status: "completed", summary: longLine,
+  });
+  expect(r2.line.body).toBe(longLine);
+  expect(r2.line.text.length).toBeLessThan(250);
 });
 
 test("task_updated patches, and a terminal status retires even without a notification", () => {
@@ -148,8 +183,13 @@ test("background_tasks_changed reconciles tasks but leaves tools and shells alon
 test("task_summary renders its detail as a sys line, or nothing", () => {
   const map = new Map();
   expect(applyTaskEvent(map, { subtype: "task_summary", detail: "3 tasks finished" }).line)
-    .toEqual({ text: "3 tasks finished", cls: "sys-line" });
+    .toEqual({ text: "3 tasks finished", cls: "sys-line", body: null });
   expect(applyTaskEvent(map, { subtype: "task_summary", detail: null }).line).toBeNull();
+  // A multiline summary gets the same head/body split as a notification.
+  const multi = "digest first line\n\n## Details\n- a\n- b";
+  const r = applyTaskEvent(map, { subtype: "task_summary", detail: multi });
+  expect(r.line.text).toBe("digest first line");
+  expect(r.line.body).toBe(multi);
 });
 
 test("unrelated system subtypes are inert", () => {

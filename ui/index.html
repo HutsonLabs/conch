@@ -1233,6 +1233,11 @@
         white-space: pre-wrap; }
       .result-line { font-size: 0.6875rem; color: var(--subtext);
         padding-top: 0.25rem; margin-bottom: 0.875rem; }
+      /* A background task's full completion report, rendered as markdown under
+         its result-line. Attributed by the rule, not by a bubble — it reads
+         like an assistant message but came from a finished background agent. */
+      .msg.task-report { border-left: 0.125rem solid var(--border);
+        padding-left: 0.625rem; }
       .sys-line { font-size: 0.6875rem; color: var(--subtext); margin-bottom: 0.625rem; }
       /* Offered when an anchor's agent is gone: what the session was, and the
          three ways back into it. Replaces the old silent auto-resume. */

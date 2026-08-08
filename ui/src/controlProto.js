@@ -121,13 +121,33 @@ function taskEntry(key, m, now) {
   };
 }
 
+// A short summary rides in the transcript line itself. A full report — a
+// background subagent's completion message is often multi-KB markdown with
+// headings, lists and fences — cannot survive a plain-text one-liner: the
+// line's textContent render collapses the newlines and shows the markup
+// literally. Split it: `head` is the first line (clipped) for the status
+// line, `body` is the whole payload for the caller to run through the
+// markdown renderer. Single short lines keep body null and render as before.
+const REPORT_INLINE_MAX = 200;
+function splitReport(text) {
+  const s = String(text ?? "");
+  if (!s.includes("\n") && s.length <= REPORT_INLINE_MAX) return { head: s, body: null };
+  const first = s.slice(0, s.indexOf("\n") < 0 ? s.length : s.indexOf("\n")).trim();
+  return {
+    head: first.length > REPORT_INLINE_MAX ? first.slice(0, REPORT_INLINE_MAX) + "…" : first,
+    body: s,
+  };
+}
+
 /// Reduce one background-task lifecycle event (system task_started /
 /// task_progress / task_updated / task_notification / task_summary /
 /// background_tasks_changed — notes §4) into `map`, the same running registry
 /// that tracks tools and shells. Returns { changed, line }: `changed` says the
-/// registry moved, `line` is a transcript directive ({ text, cls }) for events
-/// that deserve a permanent trace — without it a background /code-review looks
-/// like the turn simply ended.
+/// registry moved, `line` is a transcript directive ({ text, cls, body }) for
+/// events that deserve a permanent trace — without it a background
+/// /code-review looks like the turn simply ended. `body`, when set, is a full
+/// markdown report that must render through the markdown renderer, not as the
+/// line's plain text.
 export function applyTaskEvent(map, m, now = Date.now()) {
   const key = taskKey(m.task_id ?? "");
   switch (m.subtype) {
@@ -158,16 +178,21 @@ export function applyTaskEvent(map, m, now = Date.now()) {
       map.delete(key);
       const status = m.status ?? "completed";
       const what = m.summary || e?.summary || m.task_id || "background task";
+      const { head, body } = splitReport(what);
       return {
         changed: true,
         line: {
-          text: `background task ${status} — ${what}`,
+          text: `background task ${status} — ${head}`,
           cls: status === "failed" ? "err-line" : "result-line",
+          body,
         },
       };
     }
-    case "task_summary":
-      return { changed: false, line: m.detail ? { text: m.detail, cls: "sys-line" } : null };
+    case "task_summary": {
+      if (!m.detail) return { changed: false, line: null };
+      const { head, body } = splitReport(m.detail);
+      return { changed: false, line: { text: head, cls: "sys-line", body } };
+    }
     case "background_tasks_changed": {
       // Authoritative list: reconcile — drop task entries it no longer names,
       // adopt live ones we have never seen. Tools and shells are untouched.
