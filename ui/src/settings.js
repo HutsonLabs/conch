@@ -44,6 +44,9 @@ export const DEFAULTS = {
   claudeNotify: true,
   // Focus view: show only prompts and final responses (protocol notes §1).
   claudeFocusView: false,
+  // Per-turn cost on the result line. Off by default: the number is noise for
+  // subscription users and /cost remains one command away either way.
+  claudeShowCost: false,
   // Cross-session inbound policy for spawned agents (2.1.224 notes §2–3).
   // "" = the CLI's mode-parity default. A detached agent has no wire surface
   // to approve a held peer message — it parks and silently expires — so a

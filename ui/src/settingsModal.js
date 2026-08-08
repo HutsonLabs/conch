@@ -130,6 +130,8 @@ const SECTIONS = [
         hint: "Used for new conversations; a workspace that remembers its own mode keeps it." },
       { key: "claudeNotify", type: "toggle", label: "System notifications",
         hint: "The titlebar bell still collects everything either way." },
+      { key: "claudeShowCost", type: "toggle", label: "Show per-turn cost",
+        hint: "Appends the API cost to each turn's result line. /cost still works regardless." },
       { key: "claudeCrossSessionInbound", type: "select", label: "Peer messages",
         options: [
           ["", "mode parity (CLI default)"],

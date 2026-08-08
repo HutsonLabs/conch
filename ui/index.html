@@ -1260,6 +1260,21 @@
       #chat-body { position: relative; flex: 1; min-height: 0;
         display: flex; flex-direction: column; }
 
+      /* CLI version gate: chat stays closed below the verified build. The
+         card replaces the conversation; the composer row is inert underneath. */
+      #chat-gate { flex: 1; display: flex; align-items: center; justify-content: center; }
+      #chat-body.cli-gated > #chat-log,
+      #chat-body.cli-gated > #chat-input-row { display: none; }
+      .chat-gate-card { max-width: 26rem; padding: 1.25rem 1.5rem; text-align: center;
+        background: var(--bg-alt); border: 1px solid var(--surface1); border-radius: 0.75rem; }
+      .chat-gate-title { font-weight: 600; margin-bottom: 0.5rem; }
+      .chat-gate-msg { color: var(--subtext); font-size: 0.8125rem; line-height: 1.5;
+        margin-bottom: 0.875rem; }
+      .chat-gate-recheck { padding: 0.3125rem 1rem; border-radius: 0.5rem;
+        border: 1px solid var(--surface1); background: var(--surface0);
+        color: var(--text); cursor: pointer; }
+      .chat-gate-recheck:hover { background: var(--surface1); }
+
       /* Editor pane */
       #editor-pane { min-width: 0; min-height: 0; position: relative; display: none;
         flex-direction: column; background: var(--bg-alt); border-radius: 1rem;
@@ -2503,6 +2518,7 @@
           </button>
         </div>
         <div id="chat-body">
+          <div id="chat-gate" style="display:none" role="alert"></div>
           <div id="sessions-drawer"></div>
           <div id="chat-log"></div>
           <div id="chat-input-row">

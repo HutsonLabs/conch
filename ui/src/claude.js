@@ -565,7 +565,9 @@ function processMessage(conv, m) {
       // A turn that ends without a message_stop (error, interrupt) would
       // otherwise keep the streaming holdback forever.
       finalizeLive(conv);
-      const cost = m.total_cost_usd != null ? ` · $${m.total_cost_usd.toFixed(4)}` : "";
+      const cost = getSetting("claudeShowCost") && m.total_cost_usd != null
+        ? ` · $${m.total_cost_usd.toFixed(4)}`
+        : "";
       const secs = (m.duration_ms / 1000).toFixed(1);
       if (m.is_error) {
         append(conv, div("err-line", m.result || m.subtype || "error"));
@@ -1596,14 +1598,61 @@ function shortModelName(m) {
 // (docs/claude-2.1.223-protocol-notes.md); an older CLI still works, but the
 // context row nudges — quietly — toward updating it.
 const CLI_BASELINE = "2.1.223";
+// The newest CLI build verified against this panel (docs/claude-<ver>-
+// protocol-notes.md is the audit trail). Unlike the baseline nudge above,
+// this one is a hard floor: chat will not open on an older CLI — a session
+// started there could hit protocol surfaces we know changed since.
+const CLI_VERIFIED = "2.1.226";
 let cliVersion = null;
 invoke("claude_version")
   .then((v) => {
     cliVersion = v;
     const current = getCurrent();
     if (current) renderHeader(current);
+    applyCliGate();
   })
   .catch(() => {});
+
+/// True while chat must stay closed: the CLI answered --version and is older
+/// than the verified build. An unknown version (no CLI, exec failure) is not
+/// gated here — the existing spawn error path already explains that state.
+function cliGated() {
+  return !!cliVersion && versionOlder(cliVersion, CLI_VERIFIED);
+}
+
+function applyCliGate() {
+  const gate = document.getElementById("chat-gate");
+  const body = document.getElementById("chat-body");
+  if (!gate || !body) return;
+  const blocked = cliGated();
+  gate.style.display = blocked ? "" : "none";
+  body.classList.toggle("cli-gated", blocked);
+  if (!blocked) return;
+  gate.textContent = "";
+  const card = div("chat-gate-card");
+  card.appendChild(div("chat-gate-title", "Claude Code update required"));
+  card.appendChild(div("chat-gate-msg",
+    `Installed CLI is v${cliVersion}; chat requires the last verified build, ` +
+    `v${CLI_VERIFIED} or newer. Update with your usual channel (e.g. ` +
+    `“claude update” or brew), then recheck.`));
+  const btn = document.createElement("button");
+  btn.className = "chat-gate-recheck";
+  btn.textContent = "Recheck";
+  btn.addEventListener("click", () => {
+    btn.disabled = true;
+    invoke("claude_version")
+      .then((v) => { cliVersion = v; })
+      .catch(() => {})
+      .finally(() => {
+        btn.disabled = false;
+        const current = getCurrent();
+        if (current) renderHeader(current);
+        applyCliGate();
+      });
+  });
+  card.appendChild(btn);
+  gate.appendChild(card);
+}
 
 function renderHeader(conv) {
   modelEl.textContent = conv.model ? shortModelName(conv.model) : (conv.modelVal || "default");
@@ -2060,6 +2109,10 @@ function historyNav(e) {
 }
 
 async function send() {
+  if (cliGated()) {
+    toast(`Chat requires Claude Code v${CLI_VERIFIED}+ (installed: v${cliVersion})`);
+    return;
+  }
   const text = input.value.trim();
   const atts = getPendingAttachments();
   const conv = getCurrent();
@@ -2220,6 +2273,7 @@ function showConv(conv) {
   // error).
   badge(conv, conv.busy ? "working" : "idle");
   renderChatTabs();
+  applyCliGate();
 }
 
 function switchTo(anchor) {
