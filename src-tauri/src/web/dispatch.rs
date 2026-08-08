@@ -487,6 +487,19 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             j(crate::worktrees::unwatch_worktrees(app.state(), arg(&a, "anchorId")?)?)
         }
         "claude_version" => j(crate::claude::claude_version()?),
+        "claude_trust_status" => j(crate::claude::claude_trust_status(
+            app.state(),
+            arg(&a, "path")?,
+            arg(&a, "conn")?,
+        )?),
+        "claude_trust_grant" => j(crate::claude::claude_trust_grant(
+            app.state(),
+            arg(&a, "path")?,
+            arg(&a, "conn")?,
+        )?),
+        "claude_agents_registry" => {
+            j(crate::claude::claude_agents_registry(app.state(), arg(&a, "conn")?)?)
+        }
         "agent_spawn" => j(crate::agents::agent_spawn(
             app.state(),
             arg(&a, "agentId")?,

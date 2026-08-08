@@ -173,7 +173,7 @@ pub struct AgentState {
 // --- Shell snippets --------------------------------------------------------
 
 // Single-quote for a POSIX shell (close, escape, reopen).
-fn q(s: &str) -> String {
+pub(crate) fn q(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 

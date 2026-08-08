@@ -3,7 +3,13 @@
 // Session lifecycle lives in agents.rs — sessions are detached processes behind
 // a FIFO now, not children of this app. See docs/detached-agents.md.
 
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
+
+use serde_json::{json, Map, Value};
+
+use crate::ssh::{SshConn, SshManager};
 
 pub(crate) fn find_claude() -> Option<std::path::PathBuf> {
     // GUI apps on macOS don't inherit the shell PATH; ask a login shell,
@@ -52,4 +58,392 @@ pub fn claude_version() -> Result<String, String> {
         return Err("could not parse claude version".into());
     }
     Ok(ver)
+}
+
+// --- Workspace trust (~/.claude.json) ---------------------------------------
+//
+// Headless (`-p`) sessions in a dir the user never trusted interactively skip
+// hooks, statusLine, repo-scoped allow rules and additionalDirectories. The
+// CLI's own documented bypass (docs/claude-2.1.226-protocol-notes.md §1/§6) is
+// `projects[<cwd>].hasTrustDialogAccepted: true` in ~/.claude.json, which the
+// two commands below read and grant.
+//
+// Path-key convention: the CLI keys `projects` by the session's absolute cwd
+// string *verbatim* — it records `process.cwd()`, which is never
+// slash-terminated (except "/" itself). So the only normalization we apply is
+// trimming trailing slashes; no symlink resolution, no case folding. Callers
+// must pass the same absolute path they will spawn the agent with.
+
+/// Normalize a path into the `projects` key the CLI uses: the string verbatim
+/// minus any trailing slashes ("/a/b/" → "/a/b"), with "/" left intact.
+fn trust_key(path: &str) -> &str {
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() {
+        "/"
+    } else {
+        trimmed
+    }
+}
+
+/// Absolute path of the CLI's global config on this machine.
+fn claude_json_path() -> Result<PathBuf, String> {
+    let home = std::env::var("HOME").map_err(|_| "HOME not set".to_string())?;
+    Ok(PathBuf::from(home).join(".claude.json"))
+}
+
+/// Whether parsed ~/.claude.json content marks `path` trusted. Unparseable
+/// content reads as not-trusted here (status is a read; only grant refuses).
+fn trust_in_text(text: &str, path: &str) -> bool {
+    serde_json::from_str::<Value>(text)
+        .ok()
+        .as_ref()
+        .and_then(|v| v.get("projects"))
+        .and_then(|p| p.get(trust_key(path)))
+        .and_then(|e| e.get("hasTrustDialogAccepted"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+/// The read-modify-write core, pure text → text so tests can drive it without
+/// touching real files. Preserves every unknown key at every level: the file
+/// is parsed as `serde_json::Value` and only
+/// projects[<key>].hasTrustDialogAccepted is inserted/overwritten, creating
+/// the `projects` object and the per-project object if missing. A missing or
+/// empty file is `{}`; content that fails to parse is an Err — we never
+/// clobber a file we can't read back faithfully.
+fn grant_in_text(text: &str, path: &str) -> Result<String, String> {
+    let mut root: Value = if text.trim().is_empty() {
+        Value::Object(Map::new())
+    } else {
+        serde_json::from_str(text).map_err(|e| {
+            format!("refusing to modify ~/.claude.json: existing content is not valid JSON ({e})")
+        })?
+    };
+    let obj = root
+        .as_object_mut()
+        .ok_or("refusing to modify ~/.claude.json: top level is not a JSON object")?;
+    let projects = obj
+        .entry("projects")
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .ok_or("refusing to modify ~/.claude.json: \"projects\" is not an object")?;
+    let entry = projects
+        .entry(trust_key(path).to_string())
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .ok_or("refusing to modify ~/.claude.json: the project entry is not an object")?;
+    entry.insert("hasTrustDialogAccepted".into(), Value::Bool(true));
+    // The CLI writes this file pretty-printed (2-space indent); match it so a
+    // grant doesn't reflow the user's whole config into one line.
+    serde_json::to_string_pretty(&root).map_err(|e| e.to_string())
+}
+
+/// Local grant against an explicit file path (injectable for tests). Atomic:
+/// write a temp file in the same directory, copy the original's permissions
+/// (0600 for a fresh file, matching how the CLI creates it), then rename over.
+fn grant_at(file: &Path, path: &str) -> Result<(), String> {
+    let (text, orig_perms) = match std::fs::read_to_string(file) {
+        Ok(t) => (t, Some(std::fs::metadata(file).map_err(|e| e.to_string())?.permissions())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (String::new(), None),
+        Err(e) => return Err(format!("reading {}: {e}", file.display())),
+    };
+    let updated = grant_in_text(&text, path)?;
+
+    let dir = file.parent().ok_or("claude.json path has no parent directory")?;
+    let tmp = dir.join(format!(
+        ".{}.hut-tmp-{}",
+        file.file_name().and_then(|n| n.to_str()).unwrap_or("claude.json"),
+        std::process::id()
+    ));
+    std::fs::write(&tmp, &updated).map_err(|e| format!("writing {}: {e}", tmp.display()))?;
+    let perms = orig_perms.unwrap_or_else(|| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::Permissions::from_mode(0o600)
+    });
+    if let Err(e) = std::fs::set_permissions(&tmp, perms) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("setting permissions on {}: {e}", tmp.display()));
+    }
+    std::fs::rename(&tmp, file).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("replacing {}: {e}", file.display())
+    })
+}
+
+/// Read the remote ~/.claude.json. Ok(None) = file doesn't exist; any other
+/// failure (cat error, transport) is an Err. Exit code 9 is our own "no file"
+/// marker so a genuine cat failure isn't mistaken for a missing file.
+fn remote_read_claude_json(
+    ssh_mgr: &SshManager,
+    conn: &SshConn,
+) -> Result<Option<String>, String> {
+    let script = r#"f="$HOME/.claude.json"; if [ -f "$f" ]; then cat "$f"; else exit 9; fi"#;
+    let (out, err, code) = ssh_mgr.exec(conn, script)?;
+    match code {
+        0 => Ok(Some(out)),
+        9 => Ok(None),
+        _ => Err(if err.trim().is_empty() {
+            format!("reading remote ~/.claude.json failed (exit {code})")
+        } else {
+            err.trim().to_string()
+        }),
+    }
+}
+
+/// Trust state of `path` for the CLI: `trusted` =
+/// projects[<path>].hasTrustDialogAccepted === true in ~/.claude.json (local
+/// or on the SSH host), `exists` = whether ~/.claude.json itself exists.
+#[tauri::command(async)]
+pub fn claude_trust_status(
+    ssh_mgr: tauri::State<'_, SshManager>,
+    path: String,
+    conn: Option<SshConn>,
+) -> Result<Value, String> {
+    let text = match &conn {
+        Some(c) => remote_read_claude_json(&ssh_mgr, c)?,
+        None => match std::fs::read_to_string(claude_json_path()?) {
+            Ok(t) => Some(t),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.to_string()),
+        },
+    };
+    Ok(match text {
+        Some(t) => json!({ "trusted": trust_in_text(&t, &path), "exists": true }),
+        None => json!({ "trusted": false, "exists": false }),
+    })
+}
+
+/// Heredoc sentinel for the remote write. Content containing this exact line
+/// would truncate the upload, so the grant refuses (never happens for JSON we
+/// just serialized, but the refusal is cheap insurance).
+const HEREDOC_EOF: &str = "HUT_CLAUDE_JSON_EOF";
+
+/// Mark `path` trusted in ~/.claude.json (the CLI's documented headless-trust
+/// bypass). Preserves every other key in the file; refuses if the existing
+/// file doesn't parse. Local arm: temp file + rename in $HOME, permissions
+/// copied from the original (0600 when creating). Remote arm: read via
+/// `cat` over exec, modify locally with the same RMW core, then write with a
+/// quoted heredoc into a temp file next to the target, chmod to the original
+/// mode (stat -c / stat -f fallback covers Linux and BSD/macOS; 600 for a
+/// fresh file), and `mv` over — atomic-ish the same way the local arm is.
+#[tauri::command(async)]
+pub fn claude_trust_grant(
+    ssh_mgr: tauri::State<'_, SshManager>,
+    path: String,
+    conn: Option<SshConn>,
+) -> Result<(), String> {
+    let Some(c) = &conn else {
+        return grant_at(&claude_json_path()?, &path);
+    };
+
+    let text = remote_read_claude_json(&ssh_mgr, c)?.unwrap_or_default();
+    let updated = grant_in_text(&text, &path)?;
+    if updated.lines().any(|l| l == HEREDOC_EOF) {
+        return Err("refusing remote write: content collides with the heredoc sentinel".into());
+    }
+    let script = format!(
+        r#"set -e
+f="$HOME/.claude.json"
+t="$f.hut-tmp-$$"
+cat >"$t" <<'{eof}'
+{updated}
+{eof}
+m=$( (stat -c %a "$f" 2>/dev/null || stat -f %Lp "$f" 2>/dev/null) || echo 600 )
+chmod "${{m:-600}}" "$t"
+mv "$t" "$f"
+"#,
+        eof = HEREDOC_EOF,
+    );
+    let (_, err, code) = ssh_mgr.exec(c, &script)?;
+    if code != 0 {
+        return Err(if err.trim().is_empty() {
+            format!("remote write of ~/.claude.json failed (exit {code})")
+        } else {
+            err.trim().to_string()
+        });
+    }
+    Ok(())
+}
+
+// --- CLI agent registry (`claude agents --json`) -----------------------------
+
+/// How long we give `claude agents --json` before declaring it wedged.
+const REGISTRY_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Run `claude agents --json` locally with a hard timeout. std has no
+/// wait_timeout, so stdout/stderr drain on threads (a full pipe would
+/// deadlock try_wait polling) while we poll the child and kill on deadline.
+fn registry_local() -> Result<(String, String, i32), String> {
+    let bin = find_claude().ok_or("claude CLI not found")?;
+    let mut child = Command::new(bin)
+        .args(["agents", "--json"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let mut stdout = child.stdout.take().unwrap();
+    let mut stderr = child.stderr.take().unwrap();
+    let out_h = std::thread::spawn(move || {
+        let mut s = String::new();
+        use std::io::Read;
+        let _ = stdout.read_to_string(&mut s);
+        s
+    });
+    let err_h = std::thread::spawn(move || {
+        let mut s = String::new();
+        use std::io::Read;
+        let _ = stderr.read_to_string(&mut s);
+        s
+    });
+
+    let deadline = std::time::Instant::now() + REGISTRY_TIMEOUT;
+    let code = loop {
+        match child.try_wait().map_err(|e| e.to_string())? {
+            Some(status) => break status.code().unwrap_or(-1),
+            None if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("claude agents --json timed out after 15s".into());
+            }
+            None => std::thread::sleep(Duration::from_millis(50)),
+        }
+    };
+    Ok((
+        out_h.join().unwrap_or_default(),
+        err_h.join().unwrap_or_default(),
+        code,
+    ))
+}
+
+/// The CLI's own agent registry, passed through verbatim: the parsed output
+/// of `claude agents --json` (observed 2.1.226: a top-level array of
+/// `{ pid, cwd, kind, startedAt (epoch ms), sessionId, name }`). This sees
+/// every running claude on the machine — term.hut's drawer only knows the
+/// sessions it spawned. `--json` has no TTY/trust gate (protocol notes §1).
+/// Remote arm runs through a login shell (same PATH resolution as agent
+/// spawns) with the same 15s deadline.
+#[tauri::command(async)]
+pub fn claude_agents_registry(
+    ssh_mgr: tauri::State<'_, SshManager>,
+    conn: Option<SshConn>,
+) -> Result<Value, String> {
+    let (out, err, code) = match &conn {
+        Some(c) => {
+            let script = r#"c=$(command -v claude || true)
+if [ -z "$c" ]; then echo "claude CLI not found on PATH" >&2; exit 127; fi
+"$c" agents --json"#;
+            let cmd = format!("\"$SHELL\" -lc {}", crate::agents::q(script));
+            ssh_mgr
+                .exec_deadline(c, &cmd, REGISTRY_TIMEOUT)?
+                .ok_or("claude agents --json timed out after 15s")?
+        }
+        None => registry_local()?,
+    };
+    if code != 0 {
+        return Err(if err.trim().is_empty() {
+            format!("claude agents --json failed (exit {code})")
+        } else {
+            err.trim().to_string()
+        });
+    }
+    serde_json::from_str(&out).map_err(|e| {
+        let stderr = err.trim();
+        if stderr.is_empty() {
+            format!("claude agents --json produced unparseable output: {e}")
+        } else {
+            format!("claude agents --json produced unparseable output: {e} (stderr: {stderr})")
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A unique temp file path; the returned guard deletes it (and the tmp
+    /// sibling pattern) on drop so failed tests don't litter /tmp.
+    struct TmpFile(PathBuf);
+    impl Drop for TmpFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    fn tmp(name: &str) -> TmpFile {
+        let p = std::env::temp_dir().join(format!(
+            "hut-trust-test-{}-{}-{name}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .subsec_nanos()
+        ));
+        TmpFile(p)
+    }
+
+    #[test]
+    fn grant_preserves_unknown_keys() {
+        let f = tmp("preserve");
+        std::fs::write(
+            &f.0,
+            r#"{
+  "numStartups": 42,
+  "tipsHistory": { "x": 1 },
+  "projects": {
+    "/a/b": { "allowedTools": ["*"], "hasTrustDialogAccepted": false },
+    "/other": { "hasTrustDialogAccepted": true }
+  }
+}"#,
+        )
+        .unwrap();
+        grant_at(&f.0, "/a/b").unwrap();
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&f.0).unwrap()).unwrap();
+        assert_eq!(v["numStartups"], 42);
+        assert_eq!(v["tipsHistory"]["x"], 1);
+        assert_eq!(v["projects"]["/a/b"]["hasTrustDialogAccepted"], true);
+        // Sibling key inside the project entry survives the flip.
+        assert_eq!(v["projects"]["/a/b"]["allowedTools"][0], "*");
+        // Unrelated project untouched.
+        assert_eq!(v["projects"]["/other"]["hasTrustDialogAccepted"], true);
+    }
+
+    #[test]
+    fn grant_creates_missing_chain() {
+        let f = tmp("chain");
+        // File doesn't exist at all: {} → projects → entry → flag.
+        grant_at(&f.0, "/new/dir").unwrap();
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&f.0).unwrap()).unwrap();
+        assert_eq!(v["projects"]["/new/dir"]["hasTrustDialogAccepted"], true);
+        // Fresh file gets 0600.
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&f.0).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn grant_refuses_corrupt_file() {
+        let f = tmp("corrupt");
+        std::fs::write(&f.0, "{ not json at all").unwrap();
+        let err = grant_at(&f.0, "/a").unwrap_err();
+        assert!(err.contains("not valid JSON"), "unexpected error: {err}");
+        // The corrupt file was left byte-for-byte alone.
+        assert_eq!(std::fs::read_to_string(&f.0).unwrap(), "{ not json at all");
+    }
+
+    #[test]
+    fn trailing_slash_normalizes_to_cli_key() {
+        let f = tmp("slash");
+        grant_at(&f.0, "/a/b/").unwrap();
+        let text = std::fs::read_to_string(&f.0).unwrap();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        // Stored under the CLI's convention (no trailing slash)…
+        assert_eq!(v["projects"]["/a/b"]["hasTrustDialogAccepted"], true);
+        assert!(v["projects"].get("/a/b/").is_none());
+        // …and both spellings read back trusted.
+        assert!(trust_in_text(&text, "/a/b"));
+        assert!(trust_in_text(&text, "/a/b/"));
+        // Root stays "/".
+        assert_eq!(trust_key("/"), "/");
+        assert_eq!(trust_key("///"), "/");
+    }
 }
