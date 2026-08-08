@@ -5,8 +5,9 @@
 //   grips), not HTML5 DnD — Tauri's native drag-drop interception owns that
 //   channel for external drops, and a pointer drag can't fight it. A tree row
 //   dragged onto a folder moves it (fs_rename, so the no-clobber guard and
-//   SSH support come for free); onto the terminal it pastes the shell-quoted
-//   path; onto the Claude pane it inserts an @-mention.
+//   SSH support come for free) — and dragging a row that's part of the tree's
+//   multi-selection carries the whole selection; onto the terminal it pastes
+//   the shell-quoted path(s); onto the Claude pane it inserts @-mention(s).
 //
 // - External drops arrive from Finder via the tauri://drag-* events, which
 //   carry full paths (physical-pixel positions; scaled below). Over the tree
@@ -160,7 +161,17 @@ function initInternalDrag() {
     const row = e.target.closest?.(".tree-item[data-path]");
     if (!row || e.target.closest("input, button")) return;
     const src = row.dataset.path;
-    const isDir = row.classList.contains("dir");
+    // Dragging a row that's part of a multi-selection carries the whole
+    // selection (nested paths collapse into their selected ancestor — moving
+    // the parent already moves them). Any other row drags alone.
+    const selRows = row.classList.contains("selected")
+      ? [...document.querySelectorAll("#tree-root .tree-item.selected")]
+      : [row];
+    let srcs = selRows.map((r) => ({
+      path: r.dataset.path,
+      isDir: r.classList.contains("dir"),
+    }));
+    srcs = srcs.filter((s) => !srcs.some((q) => q.path !== s.path && s.path.startsWith(q.path + "/")));
     const startX = e.clientX;
     const startY = e.clientY;
     let ghost = null; // non-null once the threshold is crossed
@@ -172,7 +183,7 @@ function initInternalDrag() {
       document.body.classList.add("tree-dragging");
       ghost = document.createElement("div");
       ghost.id = "drag-ghost";
-      ghost.textContent = baseOf(src);
+      ghost.textContent = srcs.length > 1 ? `${srcs.length} items` : baseOf(src);
       document.body.appendChild(ghost);
     };
 
@@ -203,7 +214,8 @@ function initInternalDrag() {
       ghost.style.left = `${ev.clientX + 12}px`;
       ghost.style.top = `${ev.clientY + 12}px`;
       const t = targetAt(ev.clientX, ev.clientY);
-      target = validMove(src, isDir, t) ? t : null;
+      // A tree target is live when it moves at least one of the dragged rows.
+      target = srcs.some((s) => validMove(s.path, s.isDir, t)) ? t : null;
       mark(highlightEl(target));
     };
 
@@ -211,9 +223,19 @@ function initInternalDrag() {
       const t = ghost ? target : null;
       teardown();
       if (!t) return;
-      if (t.kind === "tree") moveEntry(src, t.dir);
-      else if (t.kind === "terminal") pasteIntoTerminal([src]);
-      else if (t.kind === "claude") mentionPath(src);
+      if (t.kind === "tree") {
+        // Sequential, so a conflict dialog for one entry doesn't race the
+        // next; rows the move wouldn't change (same parent) are skipped.
+        (async () => {
+          for (const s of srcs) {
+            if (validMove(s.path, s.isDir, t)) await moveEntry(s.path, t.dir);
+          }
+        })();
+      } else if (t.kind === "terminal") {
+        pasteIntoTerminal(srcs.map((s) => s.path));
+      } else if (t.kind === "claude") {
+        for (const s of srcs) mentionPath(s.path);
+      }
     };
 
     const onKey = (ev) => {

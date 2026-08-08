@@ -695,6 +695,16 @@
       /* Same dim as .gdel below: both mean "this row is on its way out",
          and 0.5 put the name under 4:1 against the sidebar. */
       .tree-item.cut { opacity: 0.6; }
+      /* Multi-select (tree.js selection model): shift-click ranges, ⌘-click
+         toggles. Stronger than hover so a selected run reads under the cursor. */
+      .tree-item.selected { background: var(--bg-alt-2); color: var(--text); }
+      .tree-item.selected.ignored { color: var(--subtext); }
+      /* Symlink marker, after the name (fs_list's `symlink` flag). */
+      .tree-item .slink { flex: none; color: var(--subtext); font-size: 0.625rem; }
+      /* Tree filter: hidden non-matches, highlighted matches. display:none
+         (not visibility) so the visible-rows walk and keyboard nav skip them. */
+      #tree-root .filter-hide { display: none; }
+      .tree-item.filter-hit .fname { color: var(--accent); }
       /* The name is the only part of the row allowed to give way: it ellipsises
          so the icon and the git badges stay put in a narrow sidebar. */
       .tree-item .fname { flex: 0 1 auto; min-width: 0; overflow: hidden;
@@ -743,7 +753,11 @@
       #sidebar[data-view="git"] #git-root { display: block; flex: 1; min-height: 0;
         overflow-y: auto; }
       #sidebar[data-view="git"] #tree-root,
+      #sidebar[data-view="git"] #tree-filter,
+      #sidebar[data-view="git"] .tree-tool,
       #sidebar[data-view="git"] [data-tree-new] { display: none; }
+      /* Hide-ignored is a latching toggle, unlike its one-shot neighbours. */
+      #tree-ignored-btn.active { color: var(--accent); }
       /* Stage-all swaps in where the new-file buttons live in the file tree. */
       #git-stage-all { display: none; }
       #sidebar[data-view="git"] #git-stage-all { display: inline-block; }
@@ -883,6 +897,52 @@
          row — muted, italic, and none of .tree-item's hover/cursor affordance. */
       .tree-capped { color: var(--subtext); font-size: 0.625rem; font-style: italic;
         padding: 0.125rem 0.375rem; }
+      /* Filter field (tree.js #46): revealed by "/" in the tree or the
+         toolbar funnel; Esc or the × clears and closes. */
+      #tree-filter { flex: none; display: flex; align-items: center; gap: 0.25rem;
+        padding: 0 0.125rem 0.375rem; }
+      #tree-filter[hidden] { display: none; }
+      #tree-filter input { flex: 1; min-width: 0; background: var(--bg); color: var(--text);
+        border: 1px solid var(--border); border-radius: 0.25rem; padding: 0.125rem 0.375rem;
+        font: 0.75rem var(--font-ui); outline: none; }
+      #tree-filter input:focus { border-color: var(--accent); }
+      #tree-filter button { flex: none; border: 0; background: transparent;
+        color: var(--subtext); border-radius: 0.25rem; padding: 0 0.25rem;
+        cursor: pointer; font-size: 0.75rem; }
+      #tree-filter button:hover { background: var(--surface); color: var(--text); }
+      /* Loading skeleton (tree.js #47): three shimmer rows while a directory's
+         first listing is in flight. Widths stagger so it reads as a list. */
+      .tree-skel { display: flex; align-items: center; gap: 0.3125rem;
+        padding: 0.1875rem 0.375rem; }
+      .tree-skel::before { content: ""; flex: none; width: 1rem; height: 1rem;
+        border-radius: 0.25rem; background: var(--surface); }
+      .tree-skel::after { content: ""; height: 0.5625rem; border-radius: 0.25rem;
+        background: linear-gradient(90deg, var(--surface), var(--bg-alt-2), var(--surface));
+        background-size: 200% 100%; animation: tree-shimmer 1.2s linear infinite; }
+      .tree-skel:nth-child(3n + 1)::after { width: 60%; }
+      .tree-skel:nth-child(3n + 2)::after { width: 45%; }
+      .tree-skel:nth-child(3n)::after { width: 70%; }
+      @keyframes tree-shimmer { from { background-position: 200% 0; }
+        to { background-position: -200% 0; } }
+      /* A failed listing (tree.js showError): styled as a row but inert — no
+         data-path, no hover affordance — with a Retry button. */
+      .tree-item.tree-err { color: var(--red); font-size: 0.6875rem; cursor: default; }
+      .tree-item.tree-err:hover { background: transparent; color: var(--red); }
+      .tree-err-msg { flex: 1 1 auto; min-width: 0; overflow: hidden;
+        text-overflow: ellipsis; white-space: nowrap; }
+      .tree-retry { flex: none; border: 0; border-radius: 0.25rem;
+        background: var(--surface); color: var(--text); font-size: 0.625rem;
+        padding: 0.125rem 0.375rem; cursor: pointer; }
+      .tree-retry:hover { background: var(--bg-alt-2); }
+      /* Empty state (tree.js renderEmptyState): no anchor yet, so offer the
+         add-folder flow instead of a blank pane. */
+      .tree-empty { display: flex; flex-direction: column; align-items: center;
+        gap: 0.5rem; padding: 1.5rem 0.75rem; text-align: center;
+        color: var(--subtext); font-size: 0.6875rem; }
+      .tree-empty-btn { border: 1px solid var(--border-strong); background: var(--surface);
+        color: var(--text); border-radius: 0.375rem; padding: 0.25rem 0.625rem;
+        cursor: pointer; font-size: 0.6875rem; font-family: inherit; }
+      .tree-empty-btn:hover { background: var(--bg-alt-2); }
       /* Slim dismissible git banner above the sidebar views (src/tree.js
          setGitBanner): red for a failed status read, peach for a merge/rebase/
          cherry-pick in progress. */
@@ -2163,8 +2223,18 @@
           </div>
           <button data-tree-new="file" title="New file"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-file-plus"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M14 3v4a1 1 0 0 0 1 1h4" /><path d="M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2" /><path d="M12 11l0 6" /><path d="M9 14l6 0" /></svg></button>
           <button data-tree-new="dir" title="New folder"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-folder-plus"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M12 19h-7a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2h4l3 3h7a2 2 0 0 1 2 2v3.5" /><path d="M16 19h6" /><path d="M19 16v6" /></svg></button>
+          <button id="tree-filter-btn" class="tree-tool" title="Filter files (/)"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-filter"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M4 4h16v2.172a2 2 0 0 1 -.586 1.414l-4.414 4.414v7l-6 2v-8.5l-4.48 -4.928a2 2 0 0 1 -.52 -1.345v-2.227z" /></svg></button>
+          <button id="tree-ignored-btn" class="tree-tool" title="Hide gitignored files"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-eye-off"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M10.585 10.587a2 2 0 0 0 2.829 2.828" /><path d="M16.681 16.673a8.717 8.717 0 0 1 -4.681 1.327c-3.6 0 -6.6 -2 -9 -6c1.272 -2.12 2.712 -3.678 4.32 -4.674m2.86 -1.146a9.055 9.055 0 0 1 1.82 -.18c3.6 0 6.6 2 9 6c-.666 1.11 -1.379 2.067 -2.138 2.87" /><path d="M3 3l18 18" /></svg></button>
+          <button id="tree-sort-btn" class="tree-tool" title="Sort by…"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-arrows-sort"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M3 9l4 -4l4 4m-4 -4v14" /><path d="M21 15l-4 4l-4 -4m4 4v-14" /></svg></button>
+          <button id="tree-collapse-btn" class="tree-tool" title="Collapse all"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-chevrons-up"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M7 11l5 -5l5 5" /><path d="M7 17l5 -5l5 5" /></svg></button>
           <button id="git-stage-all" title="Stage all"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-square-rounded-check"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M9 12l2 2l4 -4" /><path d="M12 3c7.2 0 9 1.8 9 9c0 7.2 -1.8 9 -9 9c-7.2 0 -9 -1.8 -9 -9c0 -7.2 1.8 -9 9 -9" /></svg></button>
           <button id="git-pull" title="Pull from origin"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-arrow-move-down"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M12 11v10" /><path d="M9 18l3 3l3 -3" /><path d="M10 5a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /></svg></button>
+        </div>
+        <!-- Tree filter (src/tree.js): "/" in the tree or the funnel button
+             opens it; Esc clears. Hidden in the git view like the tree tools. -->
+        <div id="tree-filter" hidden>
+          <input id="tree-filter-input" type="text" placeholder="Filter files" spellcheck="false" aria-label="Filter files" />
+          <button id="tree-filter-x" title="Clear filter (Esc)" aria-label="Clear filter">×</button>
         </div>
         <!-- Git trouble/op banner (src/tree.js setGitBanner): a failed status
              read or an in-progress merge/rebase/cherry-pick. Sits above both

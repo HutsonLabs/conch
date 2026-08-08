@@ -54,6 +54,13 @@ function bumpZoom(delta) {
 const terminalFocused = () =>
   document.getElementById("terminal-pane").contains(document.activeElement);
 
+/// Whether the caret is on a file-tree row. The tree owns ⌘C/⌘X/⌘V/⌘D (and
+/// more) through its own delegated keydown handler, so the global entries
+/// that would collide (⌘D split) decline while it has focus and let the
+/// event fall through to the tree.
+const treeFocused = () =>
+  document.getElementById("tree-root")?.contains(document.activeElement) ?? false;
+
 /// Which pane ⌘F should search. Null in the editor — CodeMirror's own search
 /// panel is already bound there — and null when neither searchable pane is on.
 function findTarget() {
@@ -129,9 +136,11 @@ const KEYMAP = [
         on: ["ArrowUp", "ArrowDown"],
         guard: () => terminalFocused(),
         run: (e) => api.jumpPrompt(e.key === "ArrowUp" ? -1 : 1) },
-      { keys: "⌘D", label: "Split the terminal right", on: ["d"], guard: () => !typing(),
+      { keys: "⌘D", label: "Split the terminal right", on: ["d"],
+        guard: () => !typing() && !treeFocused(),
         run: () => api.splitTerminal("row") },
-      { keys: "⌘⇧D", label: "Split the terminal down", on: ["D"], guard: () => !typing(),
+      { keys: "⌘⇧D", label: "Split the terminal down", on: ["D"],
+        guard: () => !typing() && !treeFocused(),
         run: () => api.splitTerminal("col") },
       // Handled ahead of the table (⌘⌥ arrow chords, shared with the pane
       // cycler below: splits win while the terminal has focus, and ←/→ fall
@@ -169,6 +178,10 @@ const KEYMAP = [
     ],
   },
   {
+    // All owned by tree.js's delegated keydown handler; listed for the sheet.
+    // Bare letters are type-ahead (jump to the next matching name) — the
+    // filter field opens only via "/" or its toolbar button, so single
+    // keystrokes always mean "jump", never "start filtering".
     title: "File tree",
     items: [
       { keys: "↑ ↓", label: "Previous / next entry" },
@@ -176,6 +189,13 @@ const KEYMAP = [
       { keys: "⏎", label: "Open the file, or toggle the folder" },
       { keys: "F2", label: "Rename the entry" },
       { keys: "Home End", label: "First / last entry" },
+      { keys: "⇧-click ⌘-click", label: "Select a range / toggle a row in the selection" },
+      { keys: "⌘⌫ ⌦", label: "Move the selection to the Trash" },
+      { keys: "⌘C ⌘X ⌘V", label: "Copy / cut / paste files within the tree" },
+      { keys: "⌘D", label: "Duplicate the selection" },
+      { keys: "a…z", label: "Type-ahead: jump to the next matching name" },
+      { keys: "/", label: "Filter the tree (Esc clears)" },
+      { keys: "⎋", label: "Clear the filter, or the selection" },
     ],
   },
 ];

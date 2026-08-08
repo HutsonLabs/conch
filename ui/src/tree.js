@@ -1,24 +1,40 @@
 // File tree sidebar. Lazy-loads directories via the Rust fs_list command.
-// Clicking a file opens it in the editor; double-clicking inserts an
-// @-mention into the chat input. The IDE server can also ask us to reveal a
-// file (openFile tool).
+// Clicking a file opens it in the editor immediately; double-clicking inserts
+// an @-mention into the chat input (the second click upgrades the gesture —
+// opening is idempotent). The IDE server can also ask us to reveal a file
+// (openFile tool).
 //
 // The root is the active anchor (anchors.js), not the shell's cwd — the tree
 // follows explicit anchor selection, never `cd`.
 //
+// Directory listings are reconciled, not rebuilt: rows are keyed by name
+// (treeReconcile.js), so a reload patches/moves/removes the minimum and an
+// expanded subdirectory keeps its open descendants. Every fs_list call
+// carries a monotonic token (fsTokens.js); stale responses — overtaken
+// listings or leftovers from a previous anchor — are dropped, never painted.
+// The set of expanded directories persists per anchor root in uistate.
+//
 // Entries can be created, renamed and deleted in place: the toolbar creates at
-// the root, right-click acts on one entry. Names are typed into an inline row
-// rather than a modal, and deletes go to the Trash (see fs_trash) so a misclick
-// is recoverable.
+// the root, right-click acts on the entry (or the multi-selection). Names are
+// typed into an inline row rather than a modal, and deletes go to the Trash
+// (see fs_trash) so a misclick is recoverable.
 import { invoke, listen } from "./tauri.js";
-import { activePath, activeConn, connKey, onAnchorChange } from "./anchors.js";
+import { activePath, activeConn, connKey, onAnchorChange, addFolder } from "./anchors.js";
 import { openInEditor, openDiffInEditor } from "./editor.js";
 import { fileIcon, folderIcon, iconsReady } from "./icons.js";
-import { showMenu } from "./menu.js";
+import { showMenu, showMenuBelow } from "./menu.js";
 import { el, mentionInComposer } from "./dom.js";
 import { toast, confirmDialog } from "./toast.js";
 import { setPressed } from "./a11y.js";
 import { snapshotMaps, bannerFor } from "./gitSnapshot.js";
+import { getUiState, saveUiState } from "./uistate.js";
+import { diffEntries } from "./treeReconcile.js";
+import {
+  makeSelection, selectOnly, selectToggle, selectRange, pruneSelection, topLevelOnly,
+} from "./treeSelection.js";
+import { filterMatch, typeAheadIndex, ancestorDirs } from "./treeFilter.js";
+import { makeTokenGate } from "./fsTokens.js";
+import { fileTooltip } from "./treeMeta.js";
 
 /// Status-letter badge for one changed file (M/A/D/R/U).
 const gstatBadge = (st) => el("span", "gstat " + st.toLowerCase(), st);
@@ -43,7 +59,9 @@ function openFileInEditor(path) {
 }
 
 // Inline the (unflavored) SVG so its --vscode-ctp-* CSS vars resolve against
-// the document. An <img src> would render but stay uncolored.
+// the document. An <img src> would render but stay uncolored. Used by the
+// git view and the inline-edit row; tree rows go through the parsed-once
+// template cache below instead.
 function iconSpan(markup) {
   const span = document.createElement("span");
   span.className = "ficon";
@@ -51,18 +69,64 @@ function iconSpan(markup) {
   return span;
 }
 
+// --- Icon node cache -------------------------------------------------------
+// The icon set is fetched data, and every row used to pay an innerHTML parse
+// for its icon. Instead each distinct markup string is parsed once into a
+// template node and rows get cheap cloneNode(true) copies; the folder
+// open/close swap replaces the node, it never re-parses.
+
+const iconTpl = new Map(); // markup -> parsed SVG element (never in the DOM)
+
+function iconNode(markup) {
+  if (!markup) return null;
+  let node = iconTpl.get(markup);
+  if (!node) {
+    const t = document.createElement("template");
+    t.innerHTML = markup;
+    node = t.content.firstElementChild;
+    if (!node) return null;
+    iconTpl.set(markup, node);
+  }
+  return node.cloneNode(true);
+}
+
+function setIconMarkup(span, markup) {
+  const node = iconNode(markup);
+  span.replaceChildren(...(node ? [node] : []));
+}
+
+/// Rows render without waiting for the ~535 KB icon fetch — text first paint —
+/// and this fills the empty icon spans in once the data lands.
+function hydrateIcons() {
+  for (const item of rootEl.querySelectorAll(".tree-item[data-name]")) {
+    const span = item.querySelector(":scope > .ficon");
+    if (!span || span.firstChild) continue;
+    const isDir = item.classList.contains("dir");
+    const open = isDir && item.getAttribute("aria-expanded") === "true";
+    setIconMarkup(span, isDir ? folderIcon(item.dataset.name, open) : fileIcon(item.dataset.name));
+  }
+}
+
 const sidebar = document.getElementById("sidebar");
 const rootEl = document.getElementById("tree-root");
 let rootPath = null;
 
 // Directory path -> the element its entries are rendered into. Lets a single
-// directory be reloaded after a change without rebuilding the whole tree (and
-// losing every expanded folder).
+// directory be reconciled after a change without touching the rest of the
+// tree.
 const dirContainers = new Map();
 // Directory path -> a function that expands it (and resolves once its children
 // are listed). Lets a create-inside-a-collapsed-folder reuse the same lazy-load
 // the click handler uses, instead of racing a second listing against it.
 const dirOpeners = new Map();
+// Absolute path -> its row element, kept in lockstep with the DOM by the
+// reconciler. Reveal, selection painting and clipboard styling all resolve
+// rows through this instead of querySelector scans.
+const rowIndex = new Map();
+
+// Staleness gate for every fs_list this module issues (#52). setTreeRoot
+// bumps the generation, so listings racing in from the previous anchor die.
+const listGate = makeTokenGate();
 
 // --- Git status ----------------------------------------------------------
 // Repo-relative path -> status letter (M/A/D/R/U/C), plus every directory that
@@ -521,6 +585,235 @@ function trashPrompt(what, name) {
 
 const parentOf = (p) => p.slice(0, p.lastIndexOf("/")) || "/";
 const baseOf = (p) => p.slice(p.lastIndexOf("/") + 1);
+/// Root-relative form of an absolute path under the root, else null.
+const relOf = (p) => (rootPath && p.startsWith(rootPath + "/") ? p.slice(rootPath.length + 1) : null);
+/// The form @-mentions use: root-relative when possible, absolute otherwise.
+const mentionForm = (p) => relOf(p) ?? p;
+
+// --- Persisted view state ---------------------------------------------------
+// Expanded directories (root-relative, per anchor root), the per-root sort
+// mode, and the global hide-gitignored toggle all live in uistate so the tree
+// reopens the way it was left — across anchor switches and app restarts.
+
+const rootKey = () => `${activeConn() ? connKey(activeConn()) : "local"}|${rootPath}`;
+
+let expanded = new Set(); // rel paths expanded under the current root
+let sortMode = "name"; // "name" | "mtime" | "type" (fs_list sort param)
+let hideIgnored = !!getUiState().treeHideIgnored;
+
+function saveExpanded() {
+  if (!rootPath) return;
+  const all = { ...(getUiState().treeExpanded ?? {}) };
+  all[rootKey()] = [...expanded].slice(0, 400);
+  saveUiState({ treeExpanded: all });
+}
+
+/// Track one directory's open/closed state. Skipped while the filter is
+/// live — its auto-expansions are transient and must not overwrite the real
+/// state (which is snapshotted and restored when the filter clears).
+function rememberExpand(path, open) {
+  if (!rootPath || filterActive()) return;
+  const rel = relOf(path);
+  if (!rel) return;
+  if (open) expanded.add(rel);
+  else expanded.delete(rel);
+  saveExpanded();
+}
+
+/// Re-expand the persisted set after a re-root, level by level (a child's
+/// opener only exists once its parent has listed). A dir whose parent listed
+/// but which no longer exists is pruned; one under a still-collapsed parent
+/// is kept dormant, the way a live session keeps collapsed subtree state.
+async function restoreExpanded() {
+  if (!expanded.size || !rootPath) return;
+  const startedFor = rootPath;
+  const openedOk = new Set([""]);
+  const byDepth = new Map();
+  for (const rel of expanded) {
+    const d = rel.split("/").length;
+    if (!byDepth.has(d)) byDepth.set(d, []);
+    byDepth.get(d).push(rel);
+  }
+  for (const d of [...byDepth.keys()].sort((a, b) => a - b)) {
+    await Promise.all(byDepth.get(d).map(async (rel) => {
+      if (rootPath !== startedFor) return;
+      const parent = rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "";
+      if (!openedOk.has(parent)) return; // dormant under a closed ancestor
+      const opener = dirOpeners.get(`${rootPath}/${rel}`);
+      if (opener) {
+        await opener();
+        openedOk.add(rel);
+      } else {
+        expanded.delete(rel);
+      }
+    }));
+    if (rootPath !== startedFor) return;
+  }
+  saveExpanded();
+}
+
+// --- Selection --------------------------------------------------------------
+// Multi-select over tree rows: plain click replaces, ⌘-click toggles,
+// ⇧-click ranges over the visible order. The model is pure
+// (treeSelection.js); this paints .selected classes from it.
+
+let sel = makeSelection();
+
+function paintSelection() {
+  for (const r of rootEl.querySelectorAll(".tree-item.selected")) {
+    if (!sel.set.has(r.dataset.path)) {
+      r.classList.remove("selected");
+      r.removeAttribute("aria-selected");
+    }
+  }
+  for (const p of sel.set) {
+    const r = rowIndex.get(p);
+    if (r) {
+      r.classList.add("selected");
+      r.setAttribute("aria-selected", "true");
+    }
+  }
+}
+
+function selApply(next) {
+  sel = next;
+  paintSelection();
+}
+
+/// The paths an operation should act on: the multi-selection when the
+/// gesture's row is part of it (or there is no row), else just that row.
+function selectionOr(row) {
+  const p = row?.dataset.path;
+  if (sel.set.size && (!p || sel.set.has(p))) return [...sel.set];
+  return p ? [p] : [];
+}
+
+// --- Clipboard (⌘C/⌘X/⌘V/⌘D) ------------------------------------------------
+// An app-internal file clipboard, deliberately not the OS pasteboard. Cut
+// rows carry .tree-item.cut until pasted; cut+paste moves (fs_rename, so the
+// no-clobber guard and SSH support come for free), copy+paste and duplicate
+// go through fs_copy_in with keepBoth on a name collision.
+
+let clip = null; // { mode: "copy" | "cut", paths: [abs...] }
+
+function clearCutMarks() {
+  for (const r of rootEl.querySelectorAll(".tree-item.cut")) r.classList.remove("cut");
+}
+
+function setClip(mode, row) {
+  const paths = topLevelOnly(selectionOr(row));
+  if (!paths.length) return;
+  clip = { mode, paths };
+  clearCutMarks();
+  if (mode === "cut") for (const p of paths) rowIndex.get(p)?.classList.add("cut");
+}
+
+async function pasteInto(row) {
+  if (!clip?.paths.length || !rootPath) return;
+  if (clip.mode === "copy" && activeConn()) {
+    return toast("Copy/paste isn't available on a remote workspace yet", "err");
+  }
+  const target = row ?? rowIndex.get(sel.anchor ?? "");
+  const destDir = !target
+    ? rootPath
+    : target.classList.contains("dir")
+      ? target.dataset.path
+      : parentOf(target.dataset.path);
+  const affected = new Set([destDir]);
+  for (const src of clip.paths) {
+    if (destDir === src || destDir.startsWith(src + "/")) continue; // into itself
+    try {
+      if (clip.mode === "cut") {
+        if (parentOf(src) === destDir) continue; // no-op move
+        const args = { from: src, to: `${destDir}/${baseOf(src)}`, conn: activeConn() };
+        try {
+          await invoke("fs_rename", args);
+        } catch (e) {
+          if (!String(e).startsWith("exists:")) throw e;
+          await invoke("fs_rename", { ...args, keepBoth: true });
+        }
+        affected.add(parentOf(src));
+      } else {
+        const args = { src, destDir, conn: activeConn() };
+        try {
+          await invoke("fs_copy_in", args);
+        } catch (e) {
+          if (!String(e).startsWith("exists:")) throw e;
+          await invoke("fs_copy_in", { ...args, keepBoth: true });
+        }
+      }
+    } catch (e) {
+      toast(`Could not paste "${baseOf(src)}": ${e}`, "err");
+    }
+  }
+  if (clip.mode === "cut") {
+    clip = null;
+    clearCutMarks();
+  }
+  await Promise.all([...affected].filter((d) => dirContainers.has(d)).map(reloadDir));
+  pokeGit();
+}
+
+async function duplicateSel(row) {
+  if (activeConn()) return toast("Duplicate isn't available on a remote workspace yet", "err");
+  const paths = topLevelOnly(selectionOr(row));
+  if (!paths.length) return;
+  const parents = new Set();
+  for (const p of paths) {
+    try {
+      await invoke("fs_copy_in", { src: p, destDir: parentOf(p), conn: activeConn(), keepBoth: true });
+      parents.add(parentOf(p));
+    } catch (e) {
+      toast(`Could not duplicate "${baseOf(p)}": ${e}`, "err");
+    }
+  }
+  await Promise.all([...parents].filter((d) => dirContainers.has(d)).map(reloadDir));
+  pokeGit();
+}
+
+/// Trash the selection (or the one row) behind a single confirm that names
+/// the count. Trashes run in parallel; each parent reloads once.
+async function deleteSelection(row) {
+  const paths = topLevelOnly(selectionOr(row));
+  if (!paths.length) return;
+  let ok;
+  if (paths.length === 1) {
+    const item = rowIndex.get(paths[0]);
+    ok = await confirmDialog(
+      trashPrompt(item?.classList.contains("dir") ? "folder" : "file", baseOf(paths[0])),
+    );
+  } else {
+    const remote = !!activeConn();
+    ok = await confirmDialog({
+      title: remote
+        ? `Delete ${paths.length} items on the remote host?`
+        : `Move ${paths.length} items to the Trash?`,
+      body: remote
+        ? "There's no Trash over SSH — this deletes them outright."
+        : "You can put them back from the Trash.",
+      confirmLabel: remote ? "Delete" : "Move to Trash",
+      danger: true,
+    });
+  }
+  if (!ok) return;
+  const parents = new Set(paths.map(parentOf));
+  await Promise.all(paths.map((p) =>
+    invoke("fs_trash", { path: p, conn: activeConn() })
+      .catch((e) => toast(`Could not delete: ${e}`, "err"))));
+  selApply(makeSelection());
+  await Promise.all([...parents].filter((d) => dirContainers.has(d)).map(reloadDir));
+  pokeGit();
+}
+
+/// @-mention: the whole selection when the row is part of a multi-selection,
+/// otherwise the row itself (files only — a lone dir dblclick is just the
+/// second toggle of its expand).
+function mentionRows(row) {
+  const paths = sel.set.size > 1 && sel.set.has(row.dataset.path)
+    ? topLevelOnly(selectionOr(row))
+    : row.classList.contains("dir") ? [] : [row.dataset.path];
+  for (const p of paths) mentionInComposer(mentionForm(p));
+}
 
 // --- Inline name entry ---------------------------------------------------
 // One row containing an icon and a text field, used for both "new entry" and
@@ -542,6 +835,7 @@ function inlineEdit({ container, before, icon, initial, selectBase, commit, onDo
 
   container.insertBefore(row, before ?? null);
   container.insertBefore(err, row.nextSibling);
+  invalidateRows();
   field.focus();
   if (initial) {
     // Preselect the stem so a rename edits the name, not the extension.
@@ -555,6 +849,7 @@ function inlineEdit({ container, before, icon, initial, selectBase, commit, onDo
     closed = true;
     row.remove();
     err.remove();
+    invalidateRows();
     onDone?.();
   };
 
@@ -593,35 +888,238 @@ function inlineEdit({ container, before, icon, initial, selectBase, commit, onDo
   });
 }
 
+// --- Listing + reconcile ---------------------------------------------------
+
+/// One tokened fs_list. Returns null when the response must be dropped: the
+/// backend said {stale:true} (a newer tokened call for the same path overtook
+/// it), a newer call was issued here since, or the root changed underneath.
+async function listDir(path) {
+  const gate = listGate.issue(path);
+  const res = await invoke("fs_list", {
+    path,
+    conn: activeConn(),
+    includeIgnored: !hideIgnored,
+    sort: sortMode,
+    token: gate.token,
+  });
+  if (res?.stale || !gate.current()) return null;
+  return res;
+}
+
+function showSkeleton(container) {
+  if (container.querySelector(":scope > .tree-skel")) return;
+  for (let i = 0; i < 3; i++) container.appendChild(el("div", "tree-skel"));
+}
+
+function clearSkeleton(container) {
+  for (const n of container.querySelectorAll(":scope > .tree-skel")) n.remove();
+}
+
+/// A failed listing renders as a styled, non-interactive row (no data-path,
+/// so clicks/keys/drops ignore it) with a Retry button the delegated click
+/// handler picks up.
+function showError(container, path, e) {
+  clearSkeleton(container);
+  for (const n of container.querySelectorAll(":scope > .tree-err")) n.remove();
+  const row = el("div", "tree-item tree-err");
+  row.dataset.dir = path;
+  row.title = String(e);
+  row.appendChild(el("span", "tree-err-msg", String(e)));
+  const retry = el("button", "tree-retry", "Retry");
+  retry.title = "Try listing this folder again";
+  row.appendChild(retry);
+  container.appendChild(row);
+  invalidateRows();
+}
+
+/// List one directory and reconcile the result into its container. The
+/// skeleton only shows for a first listing — a reconcile of existing rows
+/// must not flash.
+async function loadDir(container, path) {
+  if (!container.querySelector(":scope > .tree-item[data-name]")) showSkeleton(container);
+  let res;
+  try {
+    res = await listDir(path);
+  } catch (e) {
+    clearSkeleton(container);
+    if (!container.querySelector(":scope > .tree-item[data-name]")) showError(container, path, e);
+    return;
+  }
+  if (!res) return clearSkeleton(container); // stale — a newer call repaints
+  reconcileChildren(container, path, res);
+}
+
+/// Tear down one row (and its subtree, for a dir): DOM, registries, the
+/// persisted expansion entries beneath it.
+function removeRowGroup(rec) {
+  const p = rec.item.dataset.path;
+  rowIndex.delete(p);
+  if (rec.kids) {
+    for (const key of [...dirContainers.keys()]) {
+      if (key === p || key.startsWith(p + "/")) {
+        dirContainers.delete(key);
+        dirOpeners.delete(key);
+      }
+    }
+    for (const r of rec.kids.querySelectorAll(".tree-item[data-path]")) {
+      rowIndex.delete(r.dataset.path);
+    }
+    const rel = relOf(p);
+    if (rel) {
+      for (const e of [...expanded]) {
+        if (e === rel || e.startsWith(rel + "/")) expanded.delete(e);
+      }
+      saveExpanded();
+    }
+    rec.kids.remove();
+  }
+  rec.item.remove();
+}
+
+/// Patch the mutable per-entry bits onto an existing row: the ignored dim,
+/// the symlink glyph, the size/mtime tooltip. `_meta` keeps the last-applied
+/// entry so the next diff compares against what's actually rendered.
+function applyEntryMeta(item, entry) {
+  item._meta = entry;
+  item.classList.toggle("ignored", !!entry.ignored);
+  item.title = entry.isDir
+    ? entry.name
+    : fileTooltip(entry.name, entry.size ?? null, entry.mtime ?? null, Date.now() / 1000);
+  const glyph = item.querySelector(":scope > .slink");
+  if (entry.symlink && !glyph) {
+    const g = el("span", "slink", "↗");
+    g.title = "Symbolic link";
+    item.appendChild(g);
+  } else if (!entry.symlink && glyph) {
+    glyph.remove();
+  }
+}
+
+/// Build one row (and, for a dir, its lazy children container + opener).
+function buildRowGroup(dirPath, entry, level) {
+  const p = `${dirPath}/${entry.name}`;
+  const item = el("div", "tree-item" + (entry.isDir ? " dir" : ""));
+  item.dataset.path = p;
+  item.dataset.name = entry.name;
+  markRow(item, level, entry.isDir);
+  const icon = el("span", "ficon");
+  const node = iconNode(entry.isDir ? folderIcon(entry.name, false) : fileIcon(entry.name));
+  if (node) icon.appendChild(node);
+  item.appendChild(icon);
+  // Wrapped rather than a bare text node: an anonymous flex item can't be
+  // shrunk below its own width, so a long name would shove the git badges off
+  // the clipped right edge instead of ellipsising itself.
+  item.appendChild(el("span", "fname", entry.name));
+  rowIndex.set(p, item);
+  let kids = null;
+  if (entry.isDir) {
+    kids = el("div", "tree-children");
+    kids.setAttribute("role", "group");
+    kids.style.display = "none";
+    dirContainers.set(p, kids);
+    // List once, and hand the same promise to every later caller — expanding
+    // and creating-inside can both ask for the listing concurrently.
+    const load = () => (kids.loading ??= loadDir(kids, p));
+    const setOpen = (open) => {
+      kids.style.display = open ? "" : "none";
+      item.setAttribute("aria-expanded", open);
+      setIconMarkup(icon, folderIcon(entry.name, open));
+      rememberExpand(p, open);
+      invalidateRows();
+      return open ? load() : Promise.resolve();
+    };
+    item._setOpen = setOpen; // the delegated click/keys toggle through this
+    dirOpeners.set(p, () => setOpen(true));
+  }
+  return { item, kids };
+}
+
+/// Keyed reconcile of one directory listing into its container: remove rows
+/// for vanished entries, create rows for new ones, move survivors into the
+/// listed order with their (possibly expanded) subtrees riding along, patch
+/// metadata in place. The whole point vs. the old rebuild: expansion state
+/// below this directory survives untouched.
+function reconcileChildren(container, path, res) {
+  // Fingerprint for syncOpenDirs' cheap fast path. capped/total ride along —
+  // total moving past the cap changes the caption, which is worth a repaint.
+  container.fp = JSON.stringify([res.entries, res.capped, res.total]);
+  clearSkeleton(container);
+  for (const n of container.querySelectorAll(":scope > .tree-err, :scope > .tree-capped")) n.remove();
+  const level = levelOf(container);
+
+  const isKeyed = (n) => n?.classList?.contains("tree-item") && n.dataset?.name;
+  const existing = new Map();
+  for (let n = container.firstElementChild; n; n = n.nextElementSibling) {
+    if (!isKeyed(n)) continue;
+    const next = n.nextElementSibling;
+    existing.set(n.dataset.name, {
+      item: n,
+      kids: next?.classList?.contains("tree-children") ? next : null,
+    });
+  }
+
+  const oldRows = [...existing.values()].map(
+    (r) => r.item._meta ?? { name: r.item.dataset.name, isDir: r.item.classList.contains("dir") },
+  );
+  const d = diffEntries(oldRows, res.entries);
+  for (const name of d.removed) {
+    const rec = existing.get(name);
+    if (rec) removeRowGroup(rec);
+  }
+
+  // Cursor walk: bring the DOM to the listed order with minimal moves. An
+  // open inline-edit row (no data-name) just gets skipped over in place.
+  let cursor = container.firstChild;
+  for (const entry of res.entries) {
+    while (cursor && cursor.nodeType === 1 && !isKeyed(cursor)
+           && !cursor.classList.contains("tree-children")) {
+      cursor = cursor.nextSibling;
+    }
+    let rec = d.removedSet.has(entry.name) ? null : existing.get(entry.name);
+    if (!rec) {
+      rec = buildRowGroup(path, entry, level);
+      container.insertBefore(rec.item, cursor);
+      if (rec.kids) container.insertBefore(rec.kids, cursor);
+    } else if (rec.item === cursor) {
+      cursor = (rec.kids ?? rec.item).nextSibling;
+    } else {
+      container.insertBefore(rec.item, cursor);
+      if (rec.kids) container.insertBefore(rec.kids, cursor);
+    }
+    applyEntryMeta(rec.item, entry);
+    decorateItem(rec.item);
+  }
+
+  // The listing was truncated server-side: say so instead of silently showing
+  // a prefix. Not a keyed row — this is a caption, and must catch no clicks,
+  // keys or drops.
+  if (res.capped) {
+    container.appendChild(el("div", "tree-capped", `Showing ${res.entries.length} of ${res.total}`));
+  }
+  selApply(pruneSelection(sel, (p) => rowIndex.has(p)));
+  invalidateRows();
+  ensureTabStop();
+  if (filterQuery) applyFilterToDom();
+}
+
 // --- Mutations -----------------------------------------------------------
 
-/// Re-list one directory in place. Falls back to a full rebuild if we've lost
-/// track of its container (e.g. it was never expanded). Exported for dnd.js,
-/// whose moves and drops change directories this module renders.
+/// Re-list one directory in place (keyed reconcile — open subdirectories
+/// survive). Falls back to a full rebuild if we've lost track of its
+/// container (e.g. it was never expanded). Exported for dnd.js, whose moves
+/// and drops change directories this module renders.
 export async function reloadDir(path) {
   const container = dirContainers.get(path);
   if (!container) return refreshTree();
-  // Drop the stale child registrations under this path before re-rendering.
-  for (const key of [...dirContainers.keys()]) {
-    if (key !== path && key.startsWith(path + "/")) {
-      dirContainers.delete(key);
-      dirOpeners.delete(key);
-    }
-  }
-  container.textContent = "";
-  container.loading = renderDir(container, path);
-  await container.loading;
+  await (container.loading = loadDir(container, path));
 }
 
 // --- Remote freshness -----------------------------------------------------
 // fs_watch is a no-op on a remote anchor — there's no inotify over SSH — so
-// nothing tells us a file appeared. Polling with reloadDir would be worse than
-// stale: it re-renders unconditionally, which collapses every expanded folder
-// underneath, so the tree would fold itself up every few seconds while you were
-// reading it. Instead each listed directory remembers what it rendered (fp),
-// a sync only re-lists, and only a directory whose listing actually differs is
-// rebuilt. A quiet remote tree therefore costs one readdir per open folder and
-// zero DOM work — the same bargain the status service's snapshot dedupe makes.
+// nothing tells us a file appeared. Instead each listed directory remembers
+// what it rendered (fp); a sync re-lists every visible directory in parallel
+// and reconciles only the ones whose listing actually differs. A quiet remote
+// tree therefore costs one readdir per open folder and zero DOM work.
 
 const REMOTE_SYNC_MS = 5000;
 // A command finishing in the terminal is the moment a remote tree is most
@@ -639,31 +1137,24 @@ const visibleListedDirs = () =>
     .filter(([, c]) => c.loading && c.offsetParent !== null)
     .map(([p]) => p);
 
-/// Re-list one directory and report whether it has changed. Skips anything
-/// mid-edit: an inline create/rename field lives in the container we'd rebuild.
-async function dirChanged(path) {
-  const container = dirContainers.get(path);
-  if (!container || container.querySelector(".tree-edit")) return null;
-  try {
-    // Fingerprint the whole {entries, capped, total} response, same as
-    // renderDir — total moving past the cap is a change worth repainting.
-    const res = await invoke("fs_list", { path, conn: activeConn() });
-    return JSON.stringify(res) === container.fp ? null : path;
-  } catch {
-    return null; // a failed listing is not evidence of a change
-  }
-}
-
-/// Bring every visible directory up to date, rebuilding only what moved.
+/// Bring every visible directory up to date, in parallel, reconciling only
+/// what moved. Skips anything mid-edit: an inline create/rename field lives
+/// in the container we'd touch.
 export async function syncOpenDirs() {
   if (!rootPath || document.body.dataset.files !== "on") return;
-  const dirs = visibleListedDirs();
-  const changed = (await Promise.all(dirs.map(dirChanged))).filter(Boolean);
-  // Rebuilding a directory re-renders everything beneath it, so a descendant of
-  // something already being rebuilt must not also be reloaded — its container
-  // is about to be replaced, and reloading it would render into a detached node.
-  const roots = changed.filter((p) => !changed.some((q) => q !== p && p.startsWith(q + "/")));
-  for (const p of roots) await reloadDir(p);
+  await Promise.all(visibleListedDirs().map(async (path) => {
+    const container = dirContainers.get(path);
+    if (!container || container.querySelector(".tree-edit")) return;
+    try {
+      const res = await listDir(path);
+      // Same fingerprint reconcile records — an unchanged directory costs
+      // zero DOM work.
+      if (!res || JSON.stringify([res.entries, res.capped, res.total]) === container.fp) return;
+      reconcileChildren(container, path, res);
+    } catch {
+      // a failed listing is not evidence of a change
+    }
+  }));
 }
 
 let syncTimer = null;
@@ -702,6 +1193,7 @@ function startRename(item) {
   const dir = parentOf(path);
   const isDir = item.classList.contains("dir");
   item.hidden = true;
+  invalidateRows();
   inlineEdit({
     container: item.parentElement,
     before: item,
@@ -714,20 +1206,11 @@ function startRename(item) {
         await reloadDir(dir);
       }
     },
-    onDone: () => { item.hidden = false; },
+    onDone: () => {
+      item.hidden = false;
+      invalidateRows();
+    },
   });
-}
-
-async function deleteEntry(item) {
-  const path = item.dataset.path;
-  const what = item.classList.contains("dir") ? "folder" : "file";
-  if (!(await confirmDialog(trashPrompt(what, baseOf(path))))) return;
-  try {
-    await invoke("fs_trash", { path, conn: activeConn() });
-    await reloadDir(parentOf(path));
-  } catch (e) {
-    toast(`Could not delete: ${e}`, "err");
-  }
 }
 
 // --- Context menu --------------------------------------------------------
@@ -736,8 +1219,7 @@ async function deleteEntry(item) {
 /// root (shouldn't happen, but a menu entry shouldn't produce nonsense).
 function relativeToRoot(path) {
   if (path === rootPath) return baseOf(path);
-  if (!rootPath || !path.startsWith(rootPath + "/")) return path;
-  return path.slice(rootPath.length + 1);
+  return relOf(path) ?? path;
 }
 
 const copyToClipboard = (text) => navigator.clipboard?.writeText(text).catch(() => {});
@@ -748,6 +1230,8 @@ function menuForItem(ev, item) {
   const isDir = item.classList.contains("dir");
   const path = item.dataset.path;
   const dir = isDir ? path : parentOf(path);
+  const many = sel.set.size > 1 && sel.set.has(path) ? sel.set.size : 0;
+  const n = (label) => (many ? `${label} ${many} items` : label);
   // Handing a file to the OS only works on a local anchor, and on a directory
   // it would just be a worse "Show in Finder" — so the entry earns its slot
   // only for local files.
@@ -755,6 +1239,16 @@ function menuForItem(ev, item) {
   showMenu(ev.clientX, ev.clientY, [
     { label: "New file", run: () => startCreate(dir, false) },
     { label: "New folder", run: () => startCreate(dir, true) },
+    "-",
+    { label: many ? `Mention ${many} items in Claude` : "Mention in Claude (double-click)",
+      run: () => (many ? mentionRows(item) : mentionInComposer(mentionForm(path))) },
+    "-",
+    { label: n("Cut"), run: () => setClip("cut", item) },
+    { label: n("Copy"), run: () => setClip("copy", item) },
+    ...(clip?.paths.length
+      ? [{ label: "Paste", run: () => pasteInto(item) }]
+      : []),
+    { label: n("Duplicate"), run: () => duplicateSel(item) },
     "-",
     { label: "Copy path", run: () => copyToClipboard(path) },
     { label: "Copy relative path", run: () => copyToClipboard(relativeToRoot(path)) },
@@ -768,7 +1262,7 @@ function menuForItem(ev, item) {
             .catch((e) => toast(`Could not open: ${e}`, "err")),
         }]
       : []),
-    { label: "Delete", danger: true, run: () => deleteEntry(item) },
+    { label: n("Delete"), danger: true, run: () => deleteSelection(item) },
   ]);
 }
 
@@ -777,6 +1271,11 @@ function menuForItem(ev, item) {
 // in the tab order at a time (a roving tabindex) and the arrows move it. All
 // of it hangs off one delegated listener on #tree-root, so rows stay
 // listener-free and anything rendered later works without wiring.
+//
+// Bare typing scheme (shared contract with the filter): single printable
+// characters are type-ahead — they jump to the next row starting with the
+// buffer. The filter field opens only via "/" or its toolbar button, and Esc
+// clears it. One gesture, one meaning.
 
 /// Nesting depth of a container, for aria-level (the root is 1).
 function levelOf(container) {
@@ -788,8 +1287,8 @@ function levelOf(container) {
 }
 
 /// Every row a keyboard can land on carries the same attributes. Rows are
-/// built in two places (renderDir and the inline create/rename field), and one
-/// that missed these would be an invisible hole in the tree.
+/// built in two places (buildRowGroup and the inline create/rename field), and
+/// one that missed these would be an invisible hole in the tree.
 function markRow(item, level, isDir) {
   item.setAttribute("role", "treeitem");
   item.setAttribute("aria-level", level);
@@ -805,10 +1304,31 @@ function ensureTabStop() {
   if (first) first.tabIndex = 0;
 }
 
-// Rows inside a collapsed folder (or the one hidden behind an open rename)
-// have no offsetParent, which is exactly the "visible row" test the arrows
-// want — no need to walk the open/closed state ourselves.
-const visibleRows = () => [...rootEl.querySelectorAll(".tree-item[data-path]")].filter((r) => r.offsetParent);
+// The ordered visible rows, cached. Expansion state lives in inline styles
+// and classes this module owns, so the walk never touches offsetParent (no
+// layout flush) — and any tree mutation just drops the cache.
+let rowsCache = null;
+const invalidateRows = () => { rowsCache = null; };
+
+function visibleRowsCached() {
+  if (rowsCache) return rowsCache;
+  const out = [];
+  const walk = (container) => {
+    for (let n = container.firstElementChild; n; n = n.nextElementSibling) {
+      if (n.classList.contains("tree-children")) {
+        if (n.style.display !== "none" && !n.classList.contains("filter-hide")) walk(n);
+      } else if (
+        n.classList.contains("tree-item") && n.dataset.path && !n.hidden
+        && !n.classList.contains("filter-hide")
+      ) {
+        out.push(n);
+      }
+    }
+  };
+  walk(rootEl);
+  return (rowsCache = out);
+}
+
 const isDirRow = (row) => row.classList.contains("dir");
 const isOpen = (row) => row.getAttribute("aria-expanded") === "true";
 const parentRow = (row) =>
@@ -823,12 +1343,42 @@ function focusRow(row) {
   row.scrollIntoView({ block: "nearest" });
 }
 
+// Type-ahead buffer: letters typed within 700ms accumulate into a prefix.
+let taBuf = "";
+let taTimer = null;
+function typeAheadJump(ch, rows, from) {
+  clearTimeout(taTimer);
+  taTimer = setTimeout(() => { taBuf = ""; }, 700);
+  taBuf += ch;
+  const idx = typeAheadIndex(rows.map((r) => r.dataset.name ?? ""), from, taBuf);
+  if (idx >= 0) {
+    focusRow(rows[idx]);
+    selApply(selectOnly(sel, rows[idx].dataset.path));
+  }
+}
+
 function onTreeKey(e) {
   const row = e.target.closest?.(".tree-item[data-path]");
-  if (!row || e.metaKey || e.altKey || e.ctrlKey) return;
-  const rows = visibleRows();
+  if (!row || e.altKey || e.ctrlKey) return;
+  if (e.metaKey) {
+    const take = () => { e.preventDefault(); e.stopPropagation(); };
+    const k = e.key.toLowerCase();
+    if (e.shiftKey) return; // ⌘⇧ chords belong to the global layer
+    if (k === "c") { take(); setClip("copy", row); }
+    else if (k === "x") { take(); setClip("cut", row); }
+    else if (k === "v") { take(); pasteInto(row); }
+    else if (k === "d") { take(); duplicateSel(row); }
+    else if (e.key === "Backspace") { take(); deleteSelection(row); }
+    return;
+  }
+  const rows = visibleRowsCached();
   const i = rows.indexOf(row);
-  const go = (r) => { e.preventDefault(); focusRow(r); };
+  const go = (r) => {
+    e.preventDefault();
+    if (!r) return;
+    focusRow(r);
+    selApply(selectOnly(sel, r.dataset.path));
+  };
   switch (e.key) {
     case "ArrowDown": return go(rows[i + 1]);
     case "ArrowUp": return go(rows[i - 1]);
@@ -840,123 +1390,196 @@ function onTreeKey(e) {
       if (!isDirRow(row)) return;
       if (isOpen(row)) return go(rows[i + 1]);
       e.preventDefault();
-      dirOpeners.get(row.dataset.path)?.();
+      row._setOpen?.(true);
       return;
     case "ArrowLeft":
       // Symmetric: close an open folder, otherwise back out to the parent.
       e.preventDefault();
-      if (isDirRow(row) && isOpen(row)) return void row.click();
+      if (isDirRow(row) && isOpen(row)) return void row._setOpen?.(false);
       return focusRow(parentRow(row));
     case "Enter":
-      // Not row.click() on a file: that path is deliberately delayed 220ms to
-      // let a dblclick cancel it, and there is no such thing from the keyboard.
       e.preventDefault();
-      return isDirRow(row) ? void row.click() : openFileInEditor(row.dataset.path);
+      if (isDirRow(row)) row._setOpen?.(!isOpen(row));
+      else openFileInEditor(row.dataset.path);
+      return;
     case "F2":
       e.preventDefault();
       return startRename(row);
+    case "Delete":
+      e.preventDefault();
+      return void deleteSelection(row);
+    case "Escape":
+      e.preventDefault();
+      if (filterActive()) return closeTreeFilter(true);
+      return selApply(makeSelection());
+    case "/":
+      e.preventDefault();
+      return openTreeFilter();
+    default:
+      if (e.key.length === 1 && e.key !== " ") {
+        e.preventDefault();
+        typeAheadJump(e.key, rows, i);
+      }
   }
+}
+
+// --- Filter ----------------------------------------------------------------
+// A filter field over the tree (#46): opened with "/" (tree focused) or the
+// toolbar funnel; Esc clears and closes. Loaded rows match by
+// fuzzy/substring on the name (treeFilter.js); deep matches come from
+// fs_search — it's SSH-aware and already bounded (20k-entry walk, 30 hits) —
+// whose ancestor dirs are expanded lazily under a budget. Non-matches hide,
+// matches highlight, and clearing restores the pre-filter expansion set.
+
+const filterWrap = document.getElementById("tree-filter");
+const filterInput = document.getElementById("tree-filter-input");
+let filterQuery = "";
+let filterSeq = 0; // drops out-of-order fs_search responses
+let filterDebounce = null;
+let preFilterExpanded = null; // expansion snapshot from before the filter
+
+const filterActive = () => !!filterWrap && !filterWrap.hidden;
+
+function openTreeFilter() {
+  if (!rootPath || !filterWrap) return;
+  if (filterWrap.hidden) {
+    filterWrap.hidden = false;
+    preFilterExpanded ??= new Set(expanded);
+  }
+  filterInput.focus();
+  filterInput.select();
+}
+
+function closeTreeFilter(refocus) {
+  filterSeq++;
+  clearTimeout(filterDebounce);
+  filterQuery = "";
+  if (filterWrap) {
+    filterWrap.hidden = true;
+    filterInput.value = "";
+  }
+  applyFilterToDom(); // no query = unhide everything, drop highlights
+  if (preFilterExpanded) {
+    const keep = preFilterExpanded;
+    preFilterExpanded = null;
+    // Collapse what the filter auto-expanded; everything the user had open
+    // before stays open.
+    for (const [p, kids] of dirContainers) {
+      if (p === rootPath) continue;
+      const rel = relOf(p);
+      if (rel && kids.style.display !== "none" && !keep.has(rel)) {
+        rowIndex.get(p)?._setOpen?.(false);
+      }
+    }
+    expanded = new Set(keep);
+    saveExpanded();
+  }
+  if (refocus) {
+    const rows = visibleRowsCached();
+    if (rows.length) focusRow(rows[0]);
+  }
+}
+
+/// Hide/show rendered rows for the current query. A directory stays visible
+/// while anything beneath it is; matches carry .filter-hit for the highlight.
+function applyFilterToDom() {
+  const q = filterQuery;
+  const walk = (container) => {
+    let any = false;
+    for (let n = container.firstElementChild; n; n = n.nextElementSibling) {
+      if (!n.classList.contains("tree-item") || !n.dataset.name) continue;
+      const next = n.nextElementSibling;
+      const kids = next?.classList?.contains("tree-children") ? next : null;
+      const selfHit = !!q && !!filterMatch(q, n.dataset.name);
+      let childHit = false;
+      // With a query, only open subtrees matter; when clearing, recurse into
+      // collapsed ones too — a dir closed mid-filter must not keep hidden rows.
+      if (kids && (!q || kids.style.display !== "none")) childHit = walk(kids);
+      const show = !q || selfHit || childHit;
+      n.classList.toggle("filter-hide", !show);
+      n.classList.toggle("filter-hit", selfHit);
+      if (kids) kids.classList.toggle("filter-hide", !show);
+      if (show) any = true;
+    }
+    return any;
+  };
+  walk(rootEl);
+  invalidateRows();
+}
+
+/// The deep half: ask fs_search for matches anywhere under the root and
+/// expand their ancestor directories (lazily listing as needed) so the
+/// matches exist as rows for applyFilterToDom to reveal.
+async function deepFilter() {
+  if (!filterQuery || !rootPath) return;
+  const seq = ++filterSeq;
+  let rels;
+  try {
+    rels = await invoke("fs_search", { root: rootPath, query: filterQuery, conn: activeConn() });
+  } catch {
+    return; // shallow filtering already applied; deep misses are non-fatal
+  }
+  if (seq !== filterSeq || !filterActive() || !rootPath) return;
+  let budget = 80; // ancestor expansions per query — plenty for ≤30 hits
+  for (const rel of rels) {
+    for (const dirRel of ancestorDirs(rel)) {
+      if (budget <= 0) break;
+      const opener = dirOpeners.get(`${rootPath}/${dirRel}`);
+      if (!opener) break; // parent level not listed yet (shouldn't happen top-down)
+      budget--;
+      await opener();
+      if (seq !== filterSeq) return;
+    }
+  }
+  if (seq === filterSeq) applyFilterToDom();
+}
+
+// --- States ----------------------------------------------------------------
+
+/// No anchor: an affordance instead of a blank pane. The button runs the
+/// same add-folder flow the workspace switcher offers.
+function renderEmptyState() {
+  const box = el("div", "tree-empty");
+  box.appendChild(el("div", "tree-empty-msg", "No folder open"));
+  const btn = el("button", "tree-empty-btn", "Open a folder…");
+  btn.addEventListener("click", () => addFolder());
+  box.appendChild(btn);
+  rootEl.appendChild(box);
 }
 
 // --- Rendering -----------------------------------------------------------
 
-async function renderDir(container, path) {
-  let res;
-  try {
-    // {entries, capped, total} — .git/node_modules/.DS_Store are already
-    // filtered server-side, before the 500-entry cap is applied.
-    res = await invoke("fs_list", { path, conn: activeConn() });
-  } catch (e) {
-    container.fp = null; // nothing was rendered; let the next sync try again
-    container.appendChild(el("div", "tree-item", String(e)));
-    return;
-  }
-  // What this container is currently showing, so syncOpenDirs can tell an
-  // unchanged directory from a changed one without touching the DOM.
-  container.fp = JSON.stringify(res);
-  const level = levelOf(container);
-  for (const { name, isDir, ignored } of res.entries) {
-    const item = el("div", "tree-item" + (isDir ? " dir" : "") + (ignored ? " ignored" : ""));
-    item.dataset.path = `${path}/${name}`;
-    markRow(item, level, isDir);
-    const icon = iconSpan(isDir ? folderIcon(name, false) : fileIcon(name));
-    item.appendChild(icon);
-    // Wrapped rather than a bare text node: an anonymous flex item can't be
-    // shrunk below its own width, so a long name would shove the git badges off
-    // the clipped right edge instead of ellipsising itself.
-    item.appendChild(el("span", "fname", name));
-    item.addEventListener("contextmenu", (ev) => menuForItem(ev, item));
-    container.appendChild(item);
-    decorateItem(item);
-
-    if (isDir) {
-      const children = document.createElement("div");
-      children.className = "tree-children";
-      children.setAttribute("role", "group");
-      children.style.display = "none";
-      container.appendChild(children);
-      dirContainers.set(item.dataset.path, children);
-      // List once, and hand the same promise to every later caller — expanding
-      // and creating-inside can both ask for the listing concurrently.
-      const load = () => (children.loading ??= renderDir(children, item.dataset.path));
-      const setOpen = (open) => {
-        children.style.display = open ? "" : "none";
-        item.setAttribute("aria-expanded", open);
-        icon.innerHTML = folderIcon(name, open);
-        return open ? load() : Promise.resolve();
-      };
-      item.addEventListener("click", () => setOpen(children.style.display === "none"));
-      dirOpeners.set(item.dataset.path, () => setOpen(true));
-    } else {
-      // Single click opens the file in the editor; double click inserts an
-      // @-mention into the chat composer. Delay the single-click action so a
-      // following dblclick can cancel it (otherwise dblclick would also open
-      // the editor).
-      let clickTimer = null;
-      item.addEventListener("click", () => {
-        if (clickTimer) return; // second click of a dblclick; ignore here
-        clickTimer = setTimeout(() => {
-          clickTimer = null;
-          openFileInEditor(item.dataset.path);
-        }, 220);
-      });
-      item.addEventListener("dblclick", () => {
-        if (clickTimer) { clearTimeout(clickTimer); clickTimer = null; }
-        mentionInComposer(rootPath && item.dataset.path.startsWith(rootPath + "/")
-          ? item.dataset.path.slice(rootPath.length + 1)
-          : item.dataset.path);
-      });
-    }
-  }
-  // The listing was truncated server-side: say so instead of silently showing
-  // an alphabetical prefix. Not a .tree-item — this row is a caption, not a
-  // file, and must catch no clicks, keys or drops.
-  if (res.capped) {
-    container.appendChild(el("div", "tree-capped", `Showing ${res.entries.length} of ${res.total}`));
-  }
-  ensureTabStop();
-}
-
 /// Render the tree rooted at `path` (the active anchor). Null path = empty
-/// state: the switcher's "+ Add folder" is the only thing shown.
+/// state with an "Open a folder" affordance. Does NOT wait for the icon
+/// fetch — rows paint as text immediately and icons hydrate when ready.
 export async function setTreeRoot(path) {
-  await iconsReady; // icon data is fetched, not imported — don't paint rows blank
+  listGate.bump(); // late listings from the previous root must never render
   rootPath = path ?? null;
   rootEl.textContent = "";
   dirContainers.clear();
   dirOpeners.clear();
+  rowIndex.clear();
+  sel = makeSelection();
+  clip = null;
+  preFilterExpanded = null;
+  closeTreeFilter(false);
+  invalidateRows();
   // Re-point the status service; a changed root clears the maps and the
   // watch's immediate snapshot event fills them back in.
   ensureGitWatch(rootPath, activeConn());
   if (!rootPath) {
     invoke("fs_unwatch").catch(() => {});
+    renderEmptyState();
     return;
   }
+  expanded = new Set(getUiState().treeExpanded?.[rootKey()] ?? []);
+  sortMode = getUiState().treeSort?.[rootKey()] ?? "name";
   dirContainers.set(rootPath, rootEl);
   // Remote fs_watch is a no-op (no inotify over SSH); the tree relies on the
-  // manual renderDir below and refresh actions instead.
+  // sync polling and refresh actions instead.
   invoke("fs_watch", { path: rootPath, conn: activeConn() }).catch(() => {});
-  await (rootEl.loading = renderDir(rootEl, rootPath));
+  await (rootEl.loading = loadDir(rootEl, rootPath));
+  await restoreExpanded();
 }
 
 export function refreshTree() {
@@ -985,19 +1608,95 @@ export async function revealFile(path) {
     dir = `${dir}/${seg}`;
     await dirOpeners.get(dir)?.();
   }
-  const row = [...rootEl.querySelectorAll(".tree-item[data-path]")].find(
-    (i) => i.dataset.path === path,
-  );
+  const row = rowIndex.get(path);
   if (!row) return false;
   row.classList.add("highlight");
   row.scrollIntoView({ block: "center" });
   return true;
 }
 
+/// Reload every listed directory (sort or ignore-visibility changed — each
+/// listing is stale at once). Parallel; reconcile keeps expansion.
+function reloadListedDirs() {
+  if (!rootPath) return Promise.resolve();
+  return Promise.all(
+    [...dirContainers.entries()]
+      .filter(([, c]) => c.loading)
+      .map(([p, c]) => (c.loading = loadDir(c, p))),
+  );
+}
+
+function collapseAll() {
+  for (const [p, kids] of dirContainers) {
+    if (p === rootPath) continue;
+    if (kids.style.display !== "none") rowIndex.get(p)?._setOpen?.(false);
+  }
+  expanded.clear();
+  saveExpanded();
+  invalidateRows();
+}
+
 export function initTree() {
   rootEl.setAttribute("role", "tree");
   rootEl.setAttribute("aria-label", "Files");
+  rootEl.setAttribute("aria-multiselectable", "true");
   rootEl.addEventListener("keydown", onTreeKey);
+  iconsReady.then(hydrateIcons);
+
+  // One delegated listener set for every row, present and future — rows
+  // carry data only, no per-row closures (#41).
+  rootEl.addEventListener("click", (e) => {
+    const retry = e.target.closest(".tree-retry");
+    if (retry) {
+      const errRow = retry.closest(".tree-err");
+      const container = errRow?.parentElement;
+      const dir = errRow?.dataset.dir;
+      if (container && dir) {
+        errRow.remove();
+        container.loading = loadDir(container, dir);
+      }
+      return;
+    }
+    if (e.target.closest("input, button")) return;
+    const row = e.target.closest(".tree-item[data-path]");
+    if (!row) return;
+    if (e.shiftKey) {
+      e.preventDefault();
+      selApply(selectRange(sel, visibleRowsCached().map((r) => r.dataset.path), row.dataset.path));
+      return;
+    }
+    if (e.metaKey) {
+      selApply(selectToggle(sel, row.dataset.path));
+      return;
+    }
+    selApply(selectOnly(sel, row.dataset.path));
+    if (row.classList.contains("dir")) {
+      row._setOpen?.(row.nextElementSibling?.style.display === "none");
+    } else {
+      // Immediately — no dblclick-disambiguation delay (#44). The dblclick
+      // below upgrades the gesture to an @-mention; opening twice is a no-op.
+      openFileInEditor(row.dataset.path);
+    }
+  });
+  rootEl.addEventListener("dblclick", (e) => {
+    if (e.target.closest("input, button")) return;
+    const row = e.target.closest(".tree-item[data-path]");
+    if (row) mentionRows(row);
+  });
+  rootEl.addEventListener("contextmenu", (ev) => {
+    const row = ev.target.closest(".tree-item[data-path]");
+    if (row) return menuForItem(ev, row);
+    // Blank area (or the empty state) targets the root.
+    if (!rootPath) return;
+    ev.preventDefault();
+    showMenu(ev.clientX, ev.clientY, [
+      { label: "New file", run: () => startCreate(rootPath, false) },
+      { label: "New folder", run: () => startCreate(rootPath, true) },
+      "-",
+      ...(clip?.paths.length ? [{ label: "Paste", run: () => pasteInto(null) }, "-"] : []),
+      { label: "Copy path", run: () => copyToClipboard(rootPath) },
+    ]);
+  });
 
   const toggle = document.getElementById("files-toggle");
   toggle.addEventListener("click", () => {
@@ -1056,7 +1755,7 @@ export function initTree() {
     if (root && root === watchedRoot) applySnapshot(snapshot);
   });
 
-  // Filesystem watcher (fs_watch): re-list just the touched directories, and
+  // Filesystem watcher (fs_watch): reconcile just the touched directories, and
   // nudge the status service (worktree edits don't touch .git, so its own
   // git-dir watcher can't see them). Debounced — saves and git operations
   // arrive in bursts. Directories that were never listed have no loaded
@@ -1099,22 +1798,66 @@ export function initTree() {
       syncOpenDirs();
   }, REMOTE_SYNC_MS);
 
-  // Toolbar creates at the tree root.
+  // Toolbar: creates at the tree root, plus the view tools.
   document.getElementById("tree-toolbar")?.addEventListener("click", (ev) => {
     const kind = ev.target.closest("[data-tree-new]")?.dataset.treeNew;
     if (kind && rootPath) startCreate(rootPath, kind === "dir");
   });
-  // Right-clicking the blank area below the tree targets the root.
-  rootEl.addEventListener("contextmenu", (ev) => {
-    if (ev.target !== rootEl || !rootPath) return;
-    ev.preventDefault();
-    showMenu(ev.clientX, ev.clientY, [
-      { label: "New file", run: () => startCreate(rootPath, false) },
-      { label: "New folder", run: () => startCreate(rootPath, true) },
-      "-",
-      { label: "Copy path", run: () => copyToClipboard(rootPath) },
-    ]);
+  document.getElementById("tree-filter-btn")?.addEventListener("click", () => openTreeFilter());
+  document.getElementById("tree-collapse-btn")?.addEventListener("click", () => collapseAll());
+  const ignoredBtn = document.getElementById("tree-ignored-btn");
+  const paintIgnoredBtn = () => {
+    if (!ignoredBtn) return;
+    ignoredBtn.classList.toggle("active", hideIgnored);
+    setPressed(ignoredBtn, hideIgnored);
+    ignoredBtn.title = hideIgnored ? "Show gitignored files" : "Hide gitignored files";
+  };
+  paintIgnoredBtn();
+  ignoredBtn?.addEventListener("click", () => {
+    hideIgnored = !hideIgnored;
+    saveUiState({ treeHideIgnored: hideIgnored });
+    paintIgnoredBtn();
+    reloadListedDirs();
   });
+  const sortBtn = document.getElementById("tree-sort-btn");
+  sortBtn?.addEventListener("click", (ev) => {
+    showMenuBelow(ev, sortBtn, [
+      ["name", "Name"],
+      ["mtime", "Modified"],
+      ["type", "Type"],
+    ].map(([id, label]) => ({
+      label,
+      selected: sortMode === id,
+      run: () => {
+        sortMode = id;
+        const all = { ...(getUiState().treeSort ?? {}) };
+        all[rootKey()] = id;
+        saveUiState({ treeSort: all });
+        reloadListedDirs();
+      },
+    })));
+  });
+
+  // Filter field: live shallow match on input, debounced deep match, Esc (or
+  // the ×) clears and restores the pre-filter expansion.
+  filterInput?.addEventListener("input", () => {
+    filterQuery = filterInput.value.trim();
+    applyFilterToDom();
+    clearTimeout(filterDebounce);
+    if (filterQuery) filterDebounce = setTimeout(deepFilter, 200);
+  });
+  filterInput?.addEventListener("keydown", (ev) => {
+    ev.stopPropagation();
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      closeTreeFilter(true);
+    } else if (ev.key === "Enter") {
+      ev.preventDefault();
+      const hit = rootEl.querySelector(".tree-item.filter-hit");
+      if (hit) focusRow(hit);
+    }
+  });
+  document.getElementById("tree-filter-x")?.addEventListener("click", () => closeTreeFilter(true));
 
   // Re-root whenever the active anchor changes. Rebuild only while the sidebar
   // is open; otherwise drop the cache so the next open rebuilds fresh. The git
@@ -1124,10 +1867,15 @@ export function initTree() {
     if (document.body.dataset.files === "on") {
       setTreeRoot(anchor?.path ?? null);
     } else {
+      listGate.bump();
       rootPath = null;
       rootEl.textContent = "";
       dirContainers.clear();
       dirOpeners.clear();
+      rowIndex.clear();
+      sel = makeSelection();
+      clip = null;
+      invalidateRows();
       invoke("fs_unwatch").catch(() => {});
       ensureGitWatch(anchor?.path ?? null, anchor?.connection ?? null);
     }

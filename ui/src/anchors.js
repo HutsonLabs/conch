@@ -377,7 +377,8 @@ function baseName(path) {
 
 // --- Mutations ---
 
-async function addFolder() {
+// Exported for the tree's empty state ("Open a folder" runs this same flow).
+export async function addFolder() {
   const dialog = window.__TAURI__?.dialog;
   let picked;
   if (dialog) {

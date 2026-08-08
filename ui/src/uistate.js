@@ -11,7 +11,10 @@
 // claude.js / composerDraft.js), so unfinished text survives a restart. The editor's full tab set (editorOpen) also
 // lives here but is session-scoped: editor.js clears it on launch so a restart
 // starts with fresh tabs. The user's preferences ride along under the
-// "settings" key, owned by settings.js.
+// "settings" key, owned by settings.js. The file tree (tree.js) owns three
+// keys: "treeExpanded" (expanded directories as root-relative paths, keyed by
+// anchor root), "treeSort" (per-root sort mode) and "treeHideIgnored" (the
+// global hide-gitignored toggle).
 //
 // Deliberately NOT persisted here: the file-explorer sidebar's open state (it
 // always starts open — a product decision) and the window's size/position
