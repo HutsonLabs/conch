@@ -40,6 +40,11 @@ if-addrs = "0.13"
 # combinations (literal/regex × case × whole-word) locally, and re-derives
 # match ranges from remote grep/rg output so both arms highlight identically.
 regex = "1"
+# Cached gitignore matching for local anchors: fs_list used to spawn one
+# `git check-ignore --stdin` per directory listing; the compiled matchers
+# (built by ripgrep's own gitignore engine) replace that entirely. SSH keeps
+# the batched remote check-ignore exec.
+ignore = "0.4"
 
 [profile.release]
 lto = true

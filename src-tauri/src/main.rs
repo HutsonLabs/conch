@@ -613,81 +613,529 @@ fn resize_session(state: &AppState, term_id: &str, cols: u16, rows: u16) -> Resu
     remote.resize(cols, rows)
 }
 
-/// Names the tree never shows. Dropped here, before the cap, so a huge
-/// node_modules can't crowd real entries out of the 500-entry window.
-const FS_LIST_EXCLUDED: [&str; 3] = [".git", "node_modules", ".DS_Store"];
+/// Names the file layer never shows and never traverses — the one shared
+/// exclusion set for fs_list (dropped before the cap so a huge node_modules
+/// can't crowd real entries out of the 500-entry window) and the tree watcher
+/// (events under these never reach a payload). The frontend keeps no copy.
+pub(crate) const FS_EXCLUDED: [&str; 3] = [".git", "node_modules", ".DS_Store"];
+
+/// Extra names only the *walking* surfaces skip (fs_search, content_search,
+/// nav::find_definition): big generated trees still worth *showing* in the
+/// sidebar but never worth scanning. `fs_walk_excluded` checks FS_EXCLUDED
+/// too, so the walk set is a strict superset by construction.
+pub(crate) const FS_WALK_EXCLUDED_EXTRA: [&str; 3] = ["target", "dist", ".claude"];
+
+pub(crate) fn fs_excluded(name: &str) -> bool {
+    FS_EXCLUDED.contains(&name)
+}
+
+pub(crate) fn fs_walk_excluded(name: &str) -> bool {
+    fs_excluded(name) || FS_WALK_EXCLUDED_EXTRA.contains(&name)
+}
 
 /// How many entries one listing may carry to the frontend.
 const FS_LIST_CAP: usize = 500;
 
+/// One row of an fs_list reply. `size` is null for directories and for
+/// symlinks that don't resolve; `mtime` is unix seconds; `symlink` marks the
+/// entry itself being a link (isDir/size/mtime then describe the *target*
+/// when it resolves, matching how the tree opens a dir-link as a dir).
+pub(crate) struct FsEntry {
+    pub name: String,
+    pub is_dir: bool,
+    pub size: Option<u64>,
+    pub mtime: Option<u64>,
+    pub symlink: bool,
+}
+
+/// Newest fs_list token seen per (client, listed path). fs_list echoes its
+/// token back and uses this to detect being overtaken: a call whose token is
+/// older than the newest one started for the same key returns the cheap
+/// `{ stale: true, token }` marker instead of a listing. Checked on entry
+/// (a newer call already started) and again after the walk (a newer call
+/// started while this one was on the filesystem). Tokens are advisory —
+/// callers that omit them never touch this map.
+static FS_LIST_TOKENS: std::sync::LazyLock<Mutex<HashMap<(String, String), u64>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Record `token` as the newest starter for (client, path). True = a newer
+/// listing already started, so this one is stale before it begins.
+fn fs_list_token_start(client: &str, path: &str, token: u64) -> bool {
+    let mut g = FS_LIST_TOKENS.lock().unwrap();
+    // The map holds one u64 per listed path; a burst of anchors could still
+    // grow it without bound, so reset wholesale past a generous ceiling
+    // (worst case: one spurious full listing per key, never a wrong one).
+    if g.len() > 4096 {
+        g.clear();
+    }
+    let latest = g.entry((client.to_string(), path.to_string())).or_insert(0);
+    if token < *latest {
+        return true;
+    }
+    *latest = token;
+    false
+}
+
+/// True when a newer fs_list for the same (client, path) started after the
+/// one holding `token`.
+fn fs_list_token_stale(client: &str, path: &str, token: u64) -> bool {
+    FS_LIST_TOKENS
+        .lock()
+        .unwrap()
+        .get(&(client.to_string(), path.to_string()))
+        .is_some_and(|latest| *latest > token)
+}
+
+/// Extension sort key: lowercase extension, empty for extensionless names and
+/// dotfiles (a leading dot is a hidden-file marker, not an extension —
+/// matching keep_both_name's reading).
+fn ext_key(name: &str) -> String {
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => ext.to_ascii_lowercase(),
+        _ => String::new(),
+    }
+}
+
+/// Order a listing. Dirs always come first; within each group `sort` picks:
+/// "name" (default, case-insensitive), "mtime" (newest first, entries without
+/// a timestamp last), or "type" (extension, then name; dirs stay
+/// name-ordered since they have no extension worth grouping by). Runs before
+/// the cap so the cap keeps the right entries.
+fn sort_entries(entries: &mut [FsEntry], sort: Option<&str>) {
+    match sort {
+        Some("mtime") => entries.sort_by(|a, b| {
+            b.is_dir
+                .cmp(&a.is_dir)
+                .then(b.mtime.cmp(&a.mtime))
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        }),
+        Some("type") => entries.sort_by(|a, b| {
+            b.is_dir
+                .cmp(&a.is_dir)
+                .then_with(|| ext_key(&a.name).cmp(&ext_key(&b.name)))
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        }),
+        _ => entries.sort_by(|a, b| {
+            b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        }),
+    }
+}
+
+/// The local read_dir → FsEntry walk. DirEntry::metadata is an lstat (never
+/// follows links), which is exactly the symlink probe we want; for a link the
+/// target is stat'd once so size/mtime/isDir describe what it opens as, and a
+/// broken link keeps symlink=true with nulls.
+fn local_list(path: &str) -> Result<Vec<FsEntry>, String> {
+    let rd = std::fs::read_dir(path).map_err(|e| e.to_string())?;
+    Ok(rd
+        .filter_map(|e| e.ok())
+        .map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let lmeta = e.metadata().ok();
+            let symlink = lmeta.as_ref().is_some_and(|m| m.file_type().is_symlink());
+            let meta = if symlink { std::fs::metadata(e.path()).ok() } else { lmeta };
+            let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
+            let size = meta.as_ref().filter(|m| !m.is_dir()).map(|m| m.len());
+            let mtime = meta
+                .as_ref()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs());
+            FsEntry { name, is_dir, size, mtime, symlink }
+        })
+        .collect())
+}
+
+/// The subset of `entries` that git ignores in `dir`, either arm. Remote:
+/// the batched check-ignore exec, chunked so a hide-ignored listing of a huge
+/// directory can't overrun the arg-length limit (each chunk is one exec
+/// round-trip — the documented SSH degradation). Local: the cached matchers.
+fn ignored_of(
+    ssh_mgr: &ssh::SshManager,
+    conn: Option<&SshConn>,
+    dir: &str,
+    entries: &[FsEntry],
+) -> std::collections::HashSet<String> {
+    match conn {
+        Some(c) => {
+            let names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
+            let mut out = std::collections::HashSet::new();
+            for chunk in names.chunks(500) {
+                out.extend(ssh_mgr.remote_git_ignored(c, dir, chunk));
+            }
+            out
+        }
+        None => git_ignored(dir, entries.iter().map(|e| (e.is_dir, e.name.as_str()))),
+    }
+}
+
 /// List a directory for the file tree. Dirs first, then files, capped.
-/// Each entry carries `ignored` — whether git ignores it at this path — so the
-/// tree can dim gitignored names. All-false outside a repo. Returns
-/// `{ entries, capped, total }` where `total` is the post-filter count before
-/// the cap, so the UI can say "500 of 4,312".
+///
+/// Request: `{ path, includeIgnored?: bool (default true), sort?: "name" |
+/// "mtime" | "type" (default "name"), token?: u64, conn? }`.
+/// Response: `{ entries: [{ name, isDir, ignored, size: u64|null,
+/// mtime: u64|null (unix secs), symlink: bool }], capped: bool, total,
+/// token: u64|null }` — `total` is the post-filter count before the cap so
+/// the UI can say "500 of 4,312", and `token` echoes the request's. A call
+/// overtaken by a newer fs_list for the same path+client instead returns just
+/// `{ stale: true, token }` (no entries key), so stale checks stay cheap on
+/// both sides. With `includeIgnored: false`, gitignored entries are dropped
+/// server-side BEFORE the cap (both arms), so a huge ignored build/ can't
+/// crowd out real source files.
 #[tauri::command(async)]
 fn fs_list(
     ssh_mgr: State<'_, ssh::SshManager>,
     path: String,
+    include_ignored: Option<bool>,
+    sort: Option<String>,
+    token: Option<u64>,
     conn: Option<SshConn>,
 ) -> Result<serde_json::Value, String> {
-    // Remote: SFTP readdir; local: the original std::fs walk. Both feed the same
+    fs_list_impl(&ssh_mgr, &path, include_ignored, sort, token, conn.as_ref(), GUI_CLIENT)
+}
+
+/// Command + WS-dispatch shared body: browsers come through web dispatch with
+/// their own client id so their listing generations never collide with the
+/// GUI's (or each other's).
+pub(crate) fn fs_list_impl(
+    ssh_mgr: &ssh::SshManager,
+    path: &str,
+    include_ignored: Option<bool>,
+    sort: Option<String>,
+    token: Option<u64>,
+    conn: Option<&SshConn>,
+    client: &str,
+) -> Result<serde_json::Value, String> {
+    let stale = |t: u64| serde_json::json!({ "stale": true, "token": t });
+    if let Some(t) = token {
+        if fs_list_token_start(client, path, t) {
+            return Ok(stale(t));
+        }
+    }
+    // Remote: SFTP readdir; local: the std::fs walk. Both feed the same
     // filter/sort/truncate/ignored/JSON pipeline so the shape is identical.
-    let mut entries: Vec<(bool, String)> = match &conn {
-        Some(c) => ssh_mgr.sftp_list(c, &path)?,
-        None => std::fs::read_dir(&path)
-            .map_err(|e| e.to_string())?
-            .filter_map(|e| e.ok())
-            .map(|e| (e.path().is_dir(), e.file_name().to_string_lossy().into_owned()))
-            .collect(),
+    let mut entries: Vec<FsEntry> = match conn {
+        Some(c) => ssh_mgr.sftp_list(c, path)?,
+        None => local_list(path)?,
     };
-    entries.retain(|(_, n)| !FS_LIST_EXCLUDED.contains(&n.as_str()));
-    entries.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.to_lowercase().cmp(&b.1.to_lowercase())));
+    entries.retain(|e| !fs_excluded(&e.name));
+    sort_entries(&mut entries, sort.as_deref());
+    let include_ignored = include_ignored.unwrap_or(true);
+    if !include_ignored {
+        // Hide-ignored drops before the cap; the flags on what remains are
+        // then all false by definition, so the per-entry check below is
+        // skipped via the empty set.
+        let ig = ignored_of(ssh_mgr, conn, path, &entries);
+        entries.retain(|e| !ig.contains(&e.name));
+    }
     let total = entries.len();
     let capped = total > FS_LIST_CAP;
     entries.truncate(FS_LIST_CAP);
-    let ignored = match &conn {
-        Some(c) => {
-            let names: Vec<String> = entries.iter().map(|(_, n)| n.clone()).collect();
-            ssh_mgr.remote_git_ignored(c, &path, &names)
-        }
-        None => git_ignored(&path, &entries),
+    // Default arm only needs flags for the entries actually shipped, so it
+    // checks after the cap (500 names max per matcher pass / remote exec).
+    let ignored = if include_ignored {
+        ignored_of(ssh_mgr, conn, path, &entries)
+    } else {
+        std::collections::HashSet::new()
     };
+    if let Some(t) = token {
+        if fs_list_token_stale(client, path, t) {
+            return Ok(stale(t));
+        }
+    }
     let list: Vec<serde_json::Value> = entries
         .into_iter()
-        .map(|(is_dir, name)| {
-            let ig = ignored.contains(&name);
-            serde_json::json!({"name": name, "isDir": is_dir, "ignored": ig})
+        .map(|e| {
+            serde_json::json!({
+                "name": e.name,
+                "isDir": e.is_dir,
+                "ignored": ignored.contains(&e.name),
+                "size": e.size,
+                "mtime": e.mtime,
+                "symlink": e.symlink,
+            })
         })
         .collect();
-    Ok(serde_json::json!({ "entries": list, "capped": capped, "total": total }))
+    Ok(serde_json::json!({ "entries": list, "capped": capped, "total": total, "token": token }))
 }
 
-/// The subset of `entries` that git ignores in `dir`, from one batched
-/// `check-ignore --stdin -z` call. check-ignore prints nothing outside a repo
-/// (exit 128) or when nothing matches (exit 1), so both read as "none ignored".
-fn git_ignored(dir: &str, entries: &[(bool, String)]) -> std::collections::HashSet<String> {
-    let run = || -> std::io::Result<Vec<u8>> {
-        let mut child = std::process::Command::new("git")
-            .args(["-C", dir, "check-ignore", "--stdin", "-z"])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .spawn()?;
-        let mut stdin = child.stdin.take().expect("piped stdin");
-        for (_, name) in entries {
-            stdin.write_all(name.as_bytes())?;
-            stdin.write_all(b"\0")?;
+// --- Cached gitignore matching (local anchors) ------------------------------
+//
+// git_ignored used to spawn `git check-ignore --stdin -z` per directory
+// listing — 20 expanded folders meant 20 process spawns, re-paid on every
+// watcher-driven reload. Local anchors now match against compiled matchers
+// from the `ignore` crate (ripgrep's gitignore engine), cached per gitignore
+// *file* (each file belongs to exactly one repo root, so this is the per-root
+// cache at file grain). Invalidation is an mtime/existence stat on each
+// consulted file at access time: a handful of stats per listing instead of a
+// process spawn, no watcher plumbing, and an edit to any .gitignore or
+// .git/info/exclude under the root takes effect on the very next listing.
+//
+// Precedence mirrors git: the deepest .gitignore between the listed dir and
+// the repo root wins, then shallower ones, then .git/info/exclude, then the
+// global core.excludesFile matcher (loaded once per process; edits to it need
+// a restart). Ancestor-ignored propagation comes from
+// matched_path_or_any_parents. Known degradations vs check-ignore, both
+// deliberate: tracked-ness is not consulted (neither does check-ignore), and
+// a linked worktree's info/exclude in the common gitdir is not read (its
+// .git is a file, so the join simply doesn't exist).
+
+struct CachedGitignore {
+    /// Modified time when compiled; None = the file didn't exist then.
+    mtime: Option<std::time::SystemTime>,
+    /// None when the file didn't exist (nothing to match against).
+    matcher: Option<ignore::gitignore::Gitignore>,
+}
+
+static IGNORE_FILES: std::sync::LazyLock<Mutex<HashMap<std::path::PathBuf, CachedGitignore>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+static GLOBAL_IGNORE: std::sync::LazyLock<ignore::gitignore::Gitignore> =
+    std::sync::LazyLock::new(|| ignore::gitignore::Gitignore::global().0);
+
+/// The compiled matcher for one gitignore-format file, rebuilt when its mtime
+/// (or existence) changed since compilation. None = file absent.
+fn cached_matcher(file: &std::path::Path) -> Option<ignore::gitignore::Gitignore> {
+    let mtime = std::fs::symlink_metadata(file).ok().and_then(|m| m.modified().ok());
+    let mut g = IGNORE_FILES.lock().unwrap();
+    if let Some(c) = g.get(file) {
+        if c.mtime == mtime {
+            return c.matcher.clone();
         }
-        drop(stdin);
-        Ok(child.wait_with_output()?.stdout)
+    }
+    let matcher = mtime.is_some().then(|| ignore::gitignore::Gitignore::new(file).0);
+    // Same wholesale-reset bound as FS_LIST_TOKENS: compiled matchers are
+    // small, but roots come and go with anchors.
+    if g.len() > 512 {
+        g.clear();
+    }
+    g.insert(file.to_path_buf(), CachedGitignore { mtime, matcher: matcher.clone() });
+    matcher
+}
+
+/// Nearest ancestor of `dir` (inclusive) containing `.git` — dir or worktree
+/// file alike. None = not in a repo, so nothing is ignored, matching what
+/// check-ignore's exit-128 read as.
+fn repo_root_of(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    dir.ancestors().find(|a| a.join(".git").exists()).map(|p| p.to_path_buf())
+}
+
+/// The subset of `entries` (direct children of `dir`) that git ignores,
+/// from the cached matchers. Empty outside a repo.
+fn git_ignored<'a>(
+    dir: &str,
+    entries: impl IntoIterator<Item = (bool, &'a str)>,
+) -> std::collections::HashSet<String> {
+    let dir_path = std::path::Path::new(dir);
+    let Some(root) = repo_root_of(dir_path) else {
+        return std::collections::HashSet::new();
     };
-    let out = run().unwrap_or_default();
-    String::from_utf8_lossy(&out)
-        .split('\0')
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-        .collect()
+    // Matchers governing `dir`, deepest first — the order the verdict walk
+    // below relies on for git's "closest file wins" rule.
+    let mut matchers: Vec<ignore::gitignore::Gitignore> = Vec::new();
+    for anc in dir_path.ancestors() {
+        if let Some(m) = cached_matcher(&anc.join(".gitignore")) {
+            matchers.push(m);
+        }
+        if anc == root {
+            break;
+        }
+    }
+    if let Some(m) = cached_matcher(&root.join(".git").join("info").join("exclude")) {
+        matchers.push(m);
+    }
+    let mut out = std::collections::HashSet::new();
+    for (is_dir, name) in entries {
+        let p = dir_path.join(name);
+        let mut verdict: Option<bool> = None;
+        for m in &matchers {
+            match m.matched_path_or_any_parents(&p, is_dir) {
+                ignore::Match::None => continue,
+                ignore::Match::Ignore(_) => {
+                    verdict = Some(true);
+                    break;
+                }
+                ignore::Match::Whitelist(_) => {
+                    verdict = Some(false);
+                    break;
+                }
+            }
+        }
+        // The global matcher was built rootless, so it gets the repo-relative
+        // path (an absolute one would trip its under-the-root assertion).
+        let ignored = verdict.unwrap_or_else(|| {
+            p.strip_prefix(&root)
+                .is_ok_and(|rel| GLOBAL_IGNORE.matched(rel, is_dir).is_ignore())
+        });
+        if ignored {
+            out.insert(name.to_string());
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod fs_list_tests {
+    use super::*;
+
+    fn file(name: &str, mtime: Option<u64>) -> FsEntry {
+        FsEntry { name: name.into(), is_dir: false, size: Some(1), mtime, symlink: false }
+    }
+
+    fn dir(name: &str) -> FsEntry {
+        FsEntry { name: name.into(), is_dir: true, size: None, mtime: Some(0), symlink: false }
+    }
+
+    fn names(entries: &[FsEntry]) -> Vec<&str> {
+        entries.iter().map(|e| e.name.as_str()).collect()
+    }
+
+    fn temp_root(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("hut-fslist-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn walk_exclusions_are_a_superset_of_tree_exclusions() {
+        for name in FS_EXCLUDED {
+            assert!(fs_excluded(name));
+            assert!(fs_walk_excluded(name), "{name} must be skipped by walks too");
+        }
+        for name in FS_WALK_EXCLUDED_EXTRA {
+            assert!(fs_walk_excluded(name));
+            assert!(!fs_excluded(name), "{name} is walk-only, the tree still shows it");
+        }
+    }
+
+    #[test]
+    fn default_sort_is_dirs_first_then_name() {
+        let mut e = vec![file("b.txt", None), dir("zeta"), file("A.txt", None), dir("alpha")];
+        sort_entries(&mut e, None);
+        assert_eq!(names(&e), ["alpha", "zeta", "A.txt", "b.txt"]);
+    }
+
+    #[test]
+    fn mtime_sort_before_the_cap_keeps_the_newest_entries() {
+        let mut e = vec![
+            file("old.txt", Some(100)),
+            file("new.txt", Some(300)),
+            file("mid.txt", Some(200)),
+            file("unstamped.txt", None),
+        ];
+        sort_entries(&mut e, Some("mtime"));
+        assert_eq!(names(&e), ["new.txt", "mid.txt", "old.txt", "unstamped.txt"]);
+        // The cap runs after the sort, so it keeps the right (newest) rows.
+        e.truncate(2);
+        assert_eq!(names(&e), ["new.txt", "mid.txt"]);
+    }
+
+    #[test]
+    fn type_sort_groups_by_extension_dirs_still_first() {
+        let mut e = vec![
+            file("main.rs", None),
+            file("readme.md", None),
+            file("lib.RS", None),
+            file("Makefile", None),
+            dir("src"),
+        ];
+        sort_entries(&mut e, Some("type"));
+        assert_eq!(names(&e), ["src", "Makefile", "readme.md", "lib.RS", "main.rs"]);
+    }
+
+    #[test]
+    fn tokens_echo_and_go_stale() {
+        let (c, p) = ("test-client-tokens", "/tmp/fake-root");
+        assert!(!fs_list_token_start(c, p, 1), "first listing is fresh");
+        assert!(!fs_list_token_stale(c, p, 1), "nothing newer started yet");
+        assert!(!fs_list_token_start(c, p, 2), "newer listing is fresh");
+        assert!(fs_list_token_stale(c, p, 1), "overtaken mid-flight");
+        assert!(fs_list_token_start(c, p, 1), "late arrival is stale on entry");
+        assert!(!fs_list_token_stale(c, p, 2));
+        // Another client's generations are independent.
+        assert!(!fs_list_token_start("test-client-other", p, 1));
+    }
+
+    #[test]
+    fn cached_matcher_honors_gitignore_chain_and_negation() {
+        let root = temp_root("ignore");
+        std::fs::create_dir(root.join(".git")).unwrap();
+        std::fs::write(root.join(".gitignore"), "build/\n*.log\n!keep.log\n").unwrap();
+        std::fs::create_dir(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub").join(".gitignore"), "secret.txt\n").unwrap();
+
+        let dir = root.to_string_lossy().into_owned();
+        let ig = git_ignored(
+            &dir,
+            [(true, "build"), (false, "app.log"), (false, "keep.log"), (true, "src")],
+        );
+        assert!(ig.contains("build"));
+        assert!(ig.contains("app.log"));
+        assert!(!ig.contains("keep.log"), "negation wins");
+        assert!(!ig.contains("src"));
+
+        // The subdir consults its own .gitignore first, plus the root's.
+        let sub = root.join("sub").to_string_lossy().into_owned();
+        let ig = git_ignored(&sub, [(false, "secret.txt"), (false, "sub.log"), (false, "ok.rs")]);
+        assert!(ig.contains("secret.txt"));
+        assert!(ig.contains("sub.log"), "root patterns apply below");
+        assert!(!ig.contains("ok.rs"));
+
+        // Outside a repo nothing is ignored, like check-ignore's exit 128.
+        let bare = temp_root("ignore-norepo");
+        let ig = git_ignored(&bare.to_string_lossy(), [(false, "app.log")]);
+        assert!(ig.is_empty());
+    }
+
+    #[test]
+    fn cached_matcher_reloads_when_the_gitignore_changes() {
+        let root = temp_root("ignore-reload");
+        std::fs::create_dir(root.join(".git")).unwrap();
+        let gi = root.join(".gitignore");
+        std::fs::write(&gi, "*.tmp\n").unwrap();
+        let dir = root.to_string_lossy().into_owned();
+        assert!(git_ignored(&dir, [(false, "a.tmp")]).contains("a.tmp"));
+
+        // Rewrite with a mtime guaranteed to differ from the cached one, so
+        // the test can't race filesystem timestamp granularity.
+        std::fs::write(&gi, "*.bak\n").unwrap();
+        let f = std::fs::OpenOptions::new().write(true).open(&gi).unwrap();
+        f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5)).unwrap();
+        let ig = git_ignored(&dir, [(false, "a.tmp"), (false, "b.bak")]);
+        assert!(!ig.contains("a.tmp"), "old rule gone after reload");
+        assert!(ig.contains("b.bak"), "new rule live without restart");
+    }
+
+    #[test]
+    fn local_list_reports_symlinks_and_metadata() {
+        use std::os::unix::fs::symlink;
+        let root = temp_root("locallist");
+        std::fs::write(root.join("a.txt"), "hi").unwrap();
+        std::fs::create_dir(root.join("sub")).unwrap();
+        symlink(root.join("a.txt"), root.join("link")).unwrap();
+        symlink(root.join("missing"), root.join("dead")).unwrap();
+
+        let mut entries = local_list(&root.to_string_lossy()).unwrap();
+        sort_entries(&mut entries, None);
+        let get = |n: &str| entries.iter().find(|e| e.name == n).unwrap();
+
+        let a = get("a.txt");
+        assert!(!a.is_dir && !a.symlink);
+        assert_eq!(a.size, Some(2));
+        assert!(a.mtime.is_some());
+
+        let sub = get("sub");
+        assert!(sub.is_dir && sub.size.is_none() && sub.mtime.is_some());
+
+        let link = get("link");
+        assert!(link.symlink && !link.is_dir);
+        assert_eq!(link.size, Some(2), "resolvable link carries the target's size");
+
+        let dead = get("dead");
+        assert!(dead.symlink && !dead.is_dir);
+        assert!(dead.size.is_none() && dead.mtime.is_none(), "broken link keeps nulls");
+    }
 }
 
 /// The GUI webview's client id in the tree-watch registry. Browsers get their
@@ -711,9 +1159,10 @@ pub(crate) struct TreeWatch {
 
 /// Registry seam: register `client`'s recursive watch on `path`. Changed
 /// paths are reported to `emit` as the fs://changed payload
-/// `{ root, dirs }` (parent dirs of changed paths, `.git`/node_modules
-/// filtered). Replaces only THIS client's previous watcher (one tree root
-/// per client at a time).
+/// `{ root, dirs }` — the parent dirs of changed paths, sorted and deduped,
+/// with anything under an FS_EXCLUDED subtree dropped before it can cross
+/// into a payload. Replaces only THIS client's previous watcher (one tree
+/// root per client at a time).
 pub(crate) fn tree_watch_for(
     state: &TreeWatch,
     client: &str,
@@ -724,18 +1173,21 @@ pub(crate) fn tree_watch_for(
     let root = path.to_string();
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         let Ok(ev) = res else { return };
-        let mut dirs: Vec<String> = ev
+        // notify's FSEvents backend has no exclusion API at registration, so
+        // excluded subtrees are filtered here at arrival, against the shared
+        // set the listings use. BTreeSet = sorted + fully deduped (the old
+        // Vec::dedup only caught adjacent repeats on an unsorted batch).
+        let dirs: std::collections::BTreeSet<String> = ev
             .paths
             .iter()
-            .filter(|p| !p.components().any(|c| {
-                let s = c.as_os_str();
-                s == ".git" || s == "node_modules"
-            }))
+            .filter(|p| {
+                !p.components().any(|c| c.as_os_str().to_str().is_some_and(fs_excluded))
+            })
             .filter_map(|p| p.parent())
             .map(|p| p.to_string_lossy().into_owned())
             .collect();
-        dirs.dedup();
         if !dirs.is_empty() {
+            let dirs: Vec<String> = dirs.into_iter().collect();
             emit(serde_json::json!({ "root": root, "dirs": dirs }));
         }
     })
@@ -1352,7 +1804,6 @@ fn fs_search(
     let mut out: Vec<(i64, String)> = Vec::new();
     let mut stack = vec![root_path.clone()];
     let mut visited = 0usize;
-    const SKIP: [&str; 6] = [".git", "node_modules", "target", "dist", ".DS_Store", ".claude"];
     while let Some(dir) = stack.pop() {
         if visited > 20000 || out.len() > 400 {
             break;
@@ -1361,7 +1812,7 @@ fn fs_search(
         for entry in rd.flatten() {
             visited += 1;
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') || SKIP.contains(&name.as_str()) {
+            if name.starts_with('.') || fs_walk_excluded(&name) {
                 continue;
             }
             let path = entry.path();
@@ -1490,17 +1941,17 @@ fn content_search(
     let root_path = std::path::PathBuf::from(&root);
     let mut stack = vec![root_path.clone()];
     let mut visited = 0usize;
-    const SKIP: [&str; 6] = [".git", "node_modules", "target", "dist", ".DS_Store", ".claude"];
     'walk: while let Some(dir) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-        // Collect the dir first so gitignore checks batch into one git call
-        // (the same shape fs_list uses for tree dimming).
+        // Collect the dir first so gitignore checks batch into one matcher
+        // pass (the same shape fs_list uses for tree dimming).
         let entries: Vec<(bool, String)> = rd
             .flatten()
             .map(|e| (e.path().is_dir(), e.file_name().to_string_lossy().into_owned()))
-            .filter(|(_, n)| !n.starts_with('.') && !SKIP.contains(&n.as_str()))
+            .filter(|(_, n)| !n.starts_with('.') && !fs_walk_excluded(n))
             .collect();
-        let ignored = git_ignored(&dir.to_string_lossy(), &entries);
+        let ignored =
+            git_ignored(&dir.to_string_lossy(), entries.iter().map(|(d, n)| (*d, n.as_str())));
         for (is_dir, name) in entries {
             if ignored.contains(&name) {
                 continue;

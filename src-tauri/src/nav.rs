@@ -158,7 +158,6 @@ pub fn find_definition(root: String, symbol: String, ext: String) -> Result<Vec<
     if symbol.is_empty() || symbol.len() > 128 || !symbol.bytes().all(is_ident) {
         return Err("not a searchable symbol".into());
     }
-    const SKIP: [&str; 6] = [".git", "node_modules", "target", "dist", ".DS_Store", ".claude"];
     let mut stack = vec![PathBuf::from(&root)];
     let mut visited = 0usize;
     let mut hits: Vec<(i64, usize, Value)> = Vec::new();
@@ -170,7 +169,8 @@ pub fn find_definition(root: String, symbol: String, ext: String) -> Result<Vec<
         for entry in rd.flatten() {
             visited += 1;
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') || SKIP.contains(&name.as_str()) {
+            // Shared walk-exclusion set (main.rs): same skips as fs_search.
+            if name.starts_with('.') || crate::fs_walk_excluded(&name) {
                 continue;
             }
             let path = entry.path();
