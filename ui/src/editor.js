@@ -6,6 +6,7 @@
 // so the whole graph shares one @codemirror/state instance — see that file's
 // README for how it's built.
 import { invoke, listen } from "./tauri.js";
+import { copyText } from "./clipboard.js";
 import { saveUiState, getUiState } from "./uistate.js";
 import { getSetting, setSettings, onSettingsChange } from "./settings.js";
 import { activePath, activeConn, onAnchorChange } from "./anchors.js";
@@ -1694,6 +1695,4 @@ export function initEditor() {
   });
 }
 
-function copyText(text) {
-  navigator.clipboard?.writeText(text).catch(() => {});
-}
+

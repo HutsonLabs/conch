@@ -37,15 +37,71 @@ pub struct FontFace {
     pub style: String,
 }
 
-/// The font directories WebKit can't reach but the app can. /System/Library and
-/// /Library are deliberately absent: those resolve through plain CSS already,
-/// and re-loading them as web fonts would be pure waste.
+/// The font directories WebKit can't reach but the app can.
+///
+/// macOS: /System/Library and /Library are deliberately absent — those resolve
+/// through plain CSS already, and re-loading them as web fonts would be pure
+/// waste. Only ~/Library/Fonts needs the help.
+///
+/// Linux: the whole set, system dirs included. This is `hut web`'s territory —
+/// the page is rendered by a browser on *another* machine, so "the system
+/// fonts resolve anyway" is not true of a single one of them. The container's
+/// fonts are the only ones the served UI can name (docker/Dockerfile installs
+/// the UI face, the emoji face and Maple Mono NF into /usr/local/share/fonts
+/// precisely so this finds them).
 fn user_font_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    if let Some(home) = std::env::var_os("HOME") {
-        dirs.push(Path::new(&home).join("Library/Fonts"));
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    if cfg!(target_os = "macos") {
+        if let Some(h) = &home {
+            dirs.push(h.join("Library/Fonts"));
+        }
+    } else {
+        if let Some(h) = &home {
+            // XDG_DATA_HOME wins when set; ~/.fonts is the legacy spelling
+            // fontconfig still honours.
+            match std::env::var_os("XDG_DATA_HOME") {
+                Some(x) => dirs.push(PathBuf::from(x).join("fonts")),
+                None => dirs.push(h.join(".local/share/fonts")),
+            }
+            dirs.push(h.join(".fonts"));
+        }
+        dirs.push(PathBuf::from("/usr/local/share/fonts"));
+        dirs.push(PathBuf::from("/usr/share/fonts"));
     }
     dirs
+}
+
+/// Every font file under `dir`, following subdirectories.
+///
+/// macOS keeps ~/Library/Fonts flat, but a Linux font tree never is —
+/// /usr/share/fonts/truetype/dejavu/… is the norm, and a flat read_dir there
+/// finds exactly nothing. Depth-capped rather than unbounded: font trees are
+/// three or four levels, and a symlink loop is not worth a stack overflow.
+fn font_files_under(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
+    if depth == 0 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        // file_type() doesn't follow symlinks; the metadata() fallback does,
+        // which is what makes a symlinked font directory (how Debian's
+        // fontconfig lays some of these out) visible.
+        let is_dir = entry
+            .file_type()
+            .map(|t| t.is_dir())
+            .ok()
+            .filter(|d| *d)
+            .unwrap_or_else(|| std::fs::metadata(&path).map(|m| m.is_dir()).unwrap_or(false));
+        if is_dir {
+            font_files_under(&path, depth - 1, out);
+        } else if is_font_file(&path) {
+            out.push(path);
+        }
+    }
 }
 
 // family name (lowercased) -> its faces. Built once; a font installed while the
@@ -55,28 +111,23 @@ static INDEX: OnceLock<HashMap<String, Vec<FontFace>>> = OnceLock::new();
 fn index() -> &'static HashMap<String, Vec<FontFace>> {
     INDEX.get_or_init(|| {
         let mut map: HashMap<String, Vec<FontFace>> = HashMap::new();
+        let mut files = Vec::new();
         for dir in user_font_dirs() {
-            let Ok(entries) = std::fs::read_dir(&dir) else {
+            font_files_under(&dir, 6, &mut files);
+        }
+        for path in files {
+            let Ok(bytes) = std::fs::read(&path) else {
                 continue;
             };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if !is_font_file(&path) {
-                    continue;
-                }
-                let Ok(bytes) = std::fs::read(&path) else {
-                    continue;
-                };
-                for face in read_faces(&bytes) {
-                    let key = face.family.to_lowercase();
-                    map.entry(key).or_default().push(FontFace {
-                        family: face.family,
-                        path: path.to_string_lossy().into_owned(),
-                        weight: face.weight,
-                        italic: face.italic,
-                        style: face.style,
-                    });
-                }
+            for face in read_faces(&bytes) {
+                let key = face.family.to_lowercase();
+                map.entry(key).or_default().push(FontFace {
+                    family: face.family,
+                    path: path.to_string_lossy().into_owned(),
+                    weight: face.weight,
+                    italic: face.italic,
+                    style: face.style,
+                });
             }
         }
         map

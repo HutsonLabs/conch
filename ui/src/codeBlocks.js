@@ -12,6 +12,7 @@ import {
   languageForFilename, highlightTree, tags as t,
 } from "../vendor/codemirror/codemirror.js";
 import { fenceKey } from "./fenceLang.js";
+import { copyText } from "./clipboard.js";
 import { el, CHECK_SVG } from "./dom.js";
 
 // Lezer tag → span class. Keyed by *base* tags where possible: the resolver
@@ -126,7 +127,7 @@ export function copyButton(cls, title, getText) {
   btn.innerHTML = COPY_SVG;
   btn.addEventListener("click", (e) => {
     e.stopPropagation();
-    navigator.clipboard?.writeText(getText()).catch(() => {});
+    copyText(getText());
     btn.innerHTML = CHECK_SVG;
     btn.classList.add("copied");
     setTimeout(() => {

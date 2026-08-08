@@ -11,6 +11,7 @@
 // Snippet buttons paste the command into the terminal (no newline — the user
 // presses Enter). Dismissals persist per server in ui state.
 import { invoke } from "./tauri.js";
+import { copyText } from "./clipboard.js";
 import { getUiState, saveUiState } from "./uistate.js";
 import { getSetting } from "./settings.js";
 import { activeTermId } from "./terminals.js";
@@ -221,7 +222,7 @@ async function pasteToTerminal(btn, cmd) {
     setTimeout(() => { btn.textContent = old; }, 3000);
   } catch {
     // no pty session — leave the snippet visible for manual copy
-    navigator.clipboard?.writeText(cmd).catch(() => {});
+    copyText(cmd);
     btn.textContent = "copied to clipboard";
   }
 }

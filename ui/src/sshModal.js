@@ -16,6 +16,7 @@
 // one-time password field — used for exactly one `authorized_keys` append and
 // then discarded, never stored, never reused for the connection itself.
 import { invoke } from "./tauri.js";
+import { copyText } from "./clipboard.js";
 import { div, el, mkBtn } from "./dom.js";
 import { confirmDialog } from "./toast.js";
 import { asDialog } from "./a11y.js";
@@ -334,7 +335,7 @@ class SshModal {
     this.fix("Copy public key", async () => {
       try {
         const pubkey = await invoke("ssh_pubkey", { path: identity });
-        await navigator.clipboard.writeText(pubkey);
+        await copyText(pubkey);
         this.showError("Public key copied — append it to ~/.ssh/authorized_keys on the host.", true);
       } catch (e) {
         this.showError(String(e), true);

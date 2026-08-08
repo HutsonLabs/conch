@@ -27,6 +27,7 @@ import {
   hasTerminalSelection,
   copyTerminalSelection,
   pasteIntoTerminal,
+  canPasteIntoTerminal,
   jumpToPrompt,
   splitActive,
   moveSplitFocus,
@@ -60,7 +61,7 @@ import {
   MONO_FAMILY,
   MONO_INSTALL_HINT,
 } from "./settings.js";
-import { ensureFontLoaded } from "./fontloader.js";
+import { ensureFontLoaded, loadBundledFonts } from "./fontloader.js";
 import { openSettings } from "./settingsModal.js";
 import { applyTheme, resolveTheme } from "./themes.js";
 import { terminalTheme } from "./theme.js";
@@ -100,6 +101,12 @@ applyCssSettings();
 // WebKit can't see the ones in ~/Library/Fonts unless we load them off disk
 // ourselves (fontloader.js). Must finish before the terminal measures its cell
 // grid, or it measures the fallback and every column lands in the wrong place.
+//
+// The server's own bundled faces go first — in browser mode they are usually
+// where both stacks resolve (the container has no user font directory), and
+// declaring them up front lets ensureFontLoaded short-circuit instead of asking
+// the backend for a family it will never find.
+await loadBundledFonts();
 await Promise.all([ensureFontLoaded(monoStack()), ensureFontLoaded(uiStack())]);
 
 // The terminal pane is a strip of tabs, each with its own xterm and shell
@@ -382,6 +389,7 @@ async function bootstrap() {
     termHasSelection: hasTerminalSelection,
     termCopy: copyTerminalSelection,
     termPaste: pasteIntoTerminal,
+    termCanPaste: canPasteIntoTerminal,
     jumpPrompt: jumpToPrompt,
     // ⌘D / ⌘⇧D — split the focused terminal. Bring the pane on screen first;
     // splitting a hidden terminal would look like nothing happened.

@@ -1,0 +1,15 @@
+[
+  { "family": "Avenir Next", "file": "AvenirNext-UltraLight.woff2", "weight": 200, "style": "normal" },
+  { "family": "Avenir Next", "file": "AvenirNext-UltraLightItalic.woff2", "weight": 200, "style": "italic" },
+  { "family": "Avenir Next", "file": "AvenirNext-Regular.woff2", "weight": 400, "style": "normal" },
+  { "family": "Avenir Next", "file": "AvenirNext-Italic.woff2", "weight": 400, "style": "italic" },
+  { "family": "Avenir Next", "file": "AvenirNext-Medium.woff2", "weight": 500, "style": "normal" },
+  { "family": "Avenir Next", "file": "AvenirNext-MediumItalic.woff2", "weight": 500, "style": "italic" },
+  { "family": "Avenir Next", "file": "AvenirNext-DemiBold.woff2", "weight": 600, "style": "normal" },
+  { "family": "Avenir Next", "file": "AvenirNext-DemiBoldItalic.woff2", "weight": 600, "style": "italic" },
+  { "family": "Avenir Next", "file": "AvenirNext-Bold.woff2", "weight": 700, "style": "normal" },
+  { "family": "Avenir Next", "file": "AvenirNext-BoldItalic.woff2", "weight": 700, "style": "italic" },
+  { "family": "Avenir Next", "file": "AvenirNext-Heavy.woff2", "weight": 800, "style": "normal" },
+  { "family": "Avenir Next", "file": "AvenirNext-HeavyItalic.woff2", "weight": 800, "style": "italic" },
+  { "family": "Twemoji Mozilla", "file": "Twemoji.Mozilla.woff2", "weight": 400, "style": "normal" }
+]

@@ -555,6 +555,8 @@ pub fn start(app: AppHandle, opts: WebOpts) -> Result<(), String> {
     let inner = Router::new()
         .route("/ws", get(ws_handler))
         .route("/userfont/{*path}", get(userfont))
+        .route("/webfonts.json", get(webfonts_manifest))
+        .route("/webfont/{name}", get(webfont))
         .route("/__hut/stop", axum::routing::post(control_stop))
         .fallback(static_handler)
         .with_state(ctx.clone());
@@ -818,6 +820,82 @@ fn mime_for(path: &str) -> &'static str {
     }
 }
 
+// --- image-bundled web fonts ------------------------------------------------
+//
+// The UI is `include_dir!`-embedded, so anything under ui/ is compiled into
+// every binary on every platform. The container's UI face and emoji font have
+// no business in a macOS dmg, so they ship in the *image* instead
+// (docker/fonts, installed to the directory below) and are served from disk.
+//
+// This is separate from the userfont index on purpose: these are .woff2, which
+// the sfnt parser in fonts.rs cannot read (the tables are brotli-compressed),
+// and web fonts on a server don't need discovering — the manifest beside them
+// says what they are.
+
+/// Where the image puts its web fonts. Overridable so a non-Docker deployment
+/// can point at its own directory.
+fn webfonts_dir() -> std::path::PathBuf {
+    std::env::var_os("HUT_WEBFONTS_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("/usr/local/share/term.hut/webfonts"))
+}
+
+/// `fonts.json` from that directory, verbatim, or `[]` when there is none —
+/// an install without bundled fonts is the normal case, not an error.
+async fn webfonts_manifest(
+    axum::extract::State(ctx): axum::extract::State<Ctx>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    if !authorized(&ctx, &uri, &headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let body = std::fs::read(webfonts_dir().join("fonts.json")).unwrap_or_else(|_| b"[]".to_vec());
+    Response::builder()
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::CACHE_CONTROL, "no-cache")
+        .body(Body::from(body))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+/// One font file out of that directory. The name is a single path segment with
+/// no separators and no dots-dot, so the join can't escape — the manifest is
+/// the only thing that should ever be naming these.
+async fn webfont(
+    axum::extract::State(ctx): axum::extract::State<Ctx>,
+    axum::extract::Path(name): axum::extract::Path<String>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    if !authorized(&ctx, &uri, &headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if name.is_empty() || name.contains(['/', '\\']) || name.contains("..") {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    match std::fs::read(webfonts_dir().join(&name)) {
+        Ok(bytes) => Response::builder()
+            .header(header::CONTENT_TYPE, font_mime(&name))
+            .header(header::CACHE_CONTROL, "public, max-age=31536000, immutable")
+            .body(Body::from(bytes))
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()),
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// Content type for a font file. Wrong here isn't fatal — the @font-face
+/// `format()` hint is what browsers actually dispatch on — but a woff2 served
+/// as `font/ttf` trips strict CORS-ish font sniffing in some proxies, and it
+/// costs one match to be right.
+fn font_mime(path: &str) -> &'static str {
+    match path.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
+        "woff2" => "font/woff2",
+        "woff" => "font/woff",
+        "otf" | "otc" => "font/otf",
+        _ => "font/ttf",
+    }
+}
+
 /// Browser equivalent of the userfont:// scheme: only files the font index
 /// found are ever served (same is_indexed gate as the webview scheme).
 async fn userfont(
@@ -835,7 +913,7 @@ async fn userfont(
     }
     match std::fs::read(&abs) {
         Ok(bytes) => Response::builder()
-            .header(header::CONTENT_TYPE, "font/ttf")
+            .header(header::CONTENT_TYPE, font_mime(&abs))
             .header(header::CACHE_CONTROL, "public, max-age=31536000, immutable")
             .body(Body::from(bytes))
             .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()),

@@ -7,9 +7,11 @@
 // directories and serves the files over the `userfont:` scheme, and this module
 // turns the faces it reports into @font-face rules.
 //
-// Nothing is bundled. A family the user hasn't installed simply never resolves,
-// which is what lets the settings modal tell them so (and what earns Maple Mono
-// NF its install nudge at boot).
+// Nothing is bundled *in the binary*. A family the user hasn't installed simply
+// never resolves, which is what lets the settings modal tell them so (and what
+// earns Maple Mono NF its install nudge at boot). The one exception is
+// server-side: `hut web` may serve fonts the image ships — see loadBundledFonts
+// below, which is a different question with a different answer.
 import { invoke } from "./tauri.js";
 import { fontAvailable } from "./settings.js";
 
@@ -24,6 +26,83 @@ const loads = new Map();
 const USED_FACES = ["", "bold ", "italic ", "bold italic "];
 
 let familiesPromise = null;
+
+// --- Fonts the *server* bundles --------------------------------------------
+//
+// The userfont index above answers "what is installed on the machine running
+// the app", which is the right question in the desktop app and the wrong one
+// in `hut web`: the page renders in a browser on some other machine, and the
+// container serving it has no ~/Library/Fonts and no reason to.
+//
+// So the image ships its own web fonts (docker/fonts → the server's
+// HUT_WEBFONTS_DIR) and advertises them at <base>/webfonts.json:
+//
+//   [{ "family": "Avenir Next", "file": "AvenirNext-Regular.woff2",
+//      "weight": 400, "style": "normal" }, …]
+//
+// They are declared here before anything measures a cell grid, so the browser
+// UI gets the same faces the desktop app does. Nothing is bundled in the
+// *binary* — a build without a fonts directory serves `[]` and this is a
+// single 404-free fetch that changes nothing.
+
+let bundledPromise = null;
+
+/// Declare every font the server bundles. Resolves to the set of family names
+/// (lowercased) it added — empty in the desktop app and on any server without
+/// a webfonts directory.
+export function loadBundledFonts() {
+  bundledPromise ??= fetchBundled();
+  return bundledPromise;
+}
+
+async function fetchBundled() {
+  const added = new Set();
+  if (window.__TAURI__) return added; // desktop: the disk index is the truth
+  let list;
+  try {
+    const res = await fetch(relUrl("webfonts.json"), { credentials: "same-origin" });
+    if (!res.ok) return added;
+    list = await res.json();
+  } catch {
+    return added; // an older server without the route; the stacks fall back
+  }
+  if (!Array.isArray(list) || !list.length) return added;
+
+  styleEl ??= document.head.appendChild(document.createElement("style"));
+  const rules = [];
+  for (const f of list) {
+    const family = String(f?.family ?? "").trim();
+    const file = String(f?.file ?? "").trim();
+    // A file name with a separator would escape the fonts directory; the
+    // server rejects it too, but a bad manifest shouldn't get as far as a
+    // request.
+    if (!family || !file || /[\\/]/.test(file)) continue;
+    rules.push(
+      `@font-face { font-family: "${cssEscape(family)}"; ` +
+        `src: url("${relUrl(`webfont/${encodeURIComponent(file)}`)}") ` +
+        `format("${formatOf(file)}"); ` +
+        `font-weight: ${Number(f.weight) || 400}; ` +
+        `font-style: ${f.style === "italic" ? "italic" : "normal"}; ` +
+        `font-display: block; }`,
+    );
+    added.add(family.toLowerCase());
+  }
+  styleEl.append(rules.join("\n"));
+  // Same reason as loadFamily: declaring a face doesn't fetch it, and xterm's
+  // glyph atlas silently falls back rather than triggering the load.
+  await Promise.allSettled(
+    [...added].flatMap((fam) =>
+      USED_FACES.map((face) => document.fonts.load(`${face}16px "${cssEscape(fam)}"`)),
+    ),
+  );
+  return added;
+}
+
+// A path relative to the served page, so a --base-path (e.g. /hut/) survives.
+function relUrl(path) {
+  const dir = location.pathname.endsWith("/") ? location.pathname : location.pathname + "/";
+  return dir + path;
+}
 
 /// Every user-installed family name, from the Rust-side index. Cached: the index
 /// is built once per launch, so asking twice can't disagree.
@@ -101,10 +180,8 @@ function fontUrl(path) {
   const enc = path.split("/").map(encodeURIComponent).join("/");
   if (window.__TAURI__) return `userfont://localhost${enc}`;
   // Browser mode: the web server mirrors the scheme at <base>/userfont/<abs
-  // path>, same is_indexed gate. Resolve relative to the page so a base path
-  // (e.g. /hut/) is preserved.
-  const dir = location.pathname.endsWith("/") ? location.pathname : location.pathname + "/";
-  return `${dir}userfont${enc}`;
+  // path>, same is_indexed gate.
+  return relUrl(`userfont${enc}`); // enc is absolute, so this reads <base>/userfont/Users/…
 }
 
 function formatOf(path) {

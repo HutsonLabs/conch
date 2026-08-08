@@ -126,8 +126,11 @@ const KEYMAP = [
       { keys: "⌘C", label: "Copy the selection", on: ["c"],
         guard: () => terminalFocused() && api.termHasSelection(),
         run: () => api.termCopy() },
+      // Declines when the clipboard can't be read — `hut web` over plain http
+      // has no async clipboard at all, and consuming ⌘V there would suppress
+      // the browser's own paste (the only way in) and paste nothing.
       { keys: "⌘V", label: "Paste (asks before multi-line)", on: ["v"],
-        guard: () => terminalFocused(),
+        guard: () => terminalFocused() && api.termCanPaste(),
         run: () => api.termPaste() },
       // Needs OSC 133 marks (shell integration); a no-op without them. Only
       // while the terminal has focus — ⌘↑/⌘↓ mean line-start/end and history

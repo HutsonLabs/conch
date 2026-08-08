@@ -1,0 +1,92 @@
+# /etc/zsh/zshrc — defaults for every interactive shell in the term.hut image.
+#
+# This is the workstation config (history/completion/keybindings/prompt) minus
+# everything macOS-specific, plus the shell integration the app wants. It lives
+# in /etc rather than ~ because /home/hut is a VOLUME and the documented way to
+# use this image is to bind-mount a home over it — a ~/.zshrc baked into the
+# image would vanish the first time anyone did that. zsh reads this file before
+# ~/.zshrc, so a user's own dotfile still wins on every line it touches.
+
+# ── History ───────────────────────────────────────────────────────────────────
+HISTFILE=~/.zsh_history
+HISTSIZE=50000
+SAVEHIST=50000
+setopt HIST_IGNORE_DUPS       # don't record duplicate adjacent entries
+setopt HIST_IGNORE_SPACE      # don't record entries starting with a space
+setopt SHARE_HISTORY          # share history across sessions
+setopt HIST_EXPIRE_DUPS_FIRST # expire duplicates first when trimming
+setopt EXTENDED_HISTORY       # timestamp + duration per entry
+setopt HIST_REDUCE_BLANKS     # collapse extra whitespace
+setopt HIST_VERIFY            # show !! expansion before running
+
+# ── Completion ────────────────────────────────────────────────────────────────
+autoload -Uz compinit
+compinit -d ~/.zcompdump
+
+zstyle ':completion:*' menu select                       # arrow-key menu
+zstyle ':completion:*' matcher-list 'm:{a-z}={A-Z}'      # case-insensitive
+zstyle ':completion:*' list-colors "${(s.:.)LS_COLORS}"  # colored completions
+zstyle ':completion:*' group-name ''                     # group by category
+zstyle ':completion:*:descriptions' format '%F{yellow}── %d ──%f'
+zstyle ':completion:*:warnings' format '%F{red}no matches%f'
+zstyle ':completion::complete:*' use-cache yes           # cache completions
+
+# ── Key bindings ──────────────────────────────────────────────────────────────
+bindkey -e                               # emacs key bindings (default)
+bindkey '^[[A' history-search-backward   # up arrow: history prefix search
+bindkey '^[[B' history-search-forward    # down arrow: history prefix search
+bindkey '^[[1;5C' forward-word           # ctrl+right
+bindkey '^[[1;5D' backward-word          # ctrl+left
+
+# ── Options ───────────────────────────────────────────────────────────────────
+setopt AUTO_CD              # type a dir name to cd into it
+setopt CORRECT              # suggest corrections for mistyped commands
+setopt NO_BEEP              # silence
+setopt INTERACTIVE_COMMENTS # allow # comments in interactive shell
+
+# ── Prompt (pure zsh + nerd font) ─────────────────────────────────────────────
+autoload -Uz add-zsh-hook vcs_info
+
+zstyle ':vcs_info:*' enable git
+zstyle ':vcs_info:*:*' check-for-changes true
+zstyle ':vcs_info:*:*' unstagedstr '!'
+zstyle ':vcs_info:*:*' stagedstr '+'
+zstyle ':vcs_info:git:*' formats ' %F{242} %b%u%c%f'
+zstyle ':vcs_info:git:*' actionformats ' %F{242} %b %u%c (%a)%f'
+zstyle ':vcs_info:*:*' nvcsformats '' ''
+
+add-zsh-hook precmd vcs_info
+
+setopt PROMPT_SUBST
+PROMPT='%(0?.%F{4}.%F{124})%(#.❯❯❯.❯)%f%F{reset} '
+RPROMPT='${vcs_info_msg_0_}'
+
+# ── term.hut shell integration: OSC 133 command marks + OSC 7 cwd reports ─────
+# What prompt jump (⌘↑/⌘↓), the per-command exit badges, "copy output of last
+# command" and the live cwd readout are all built on. The app offers this same
+# snippet for copying when it doesn't see the marks (ui/src/terminals.js); in
+# here it just works.
+_th_ran=0
+_th_preexec() { _th_ran=1; printf '\e]133;C\a' }
+_th_precmd() {
+  local _th_st=$?
+  (( _th_ran )) && printf '\e]133;D;%s\a' "$_th_st"
+  _th_ran=0
+  printf '\e]7;file://%s%s\a' "$HOST" "$PWD"
+  printf '\e]133;A\a'
+}
+add-zsh-hook preexec _th_preexec
+add-zsh-hook precmd _th_precmd
+PS1="$PS1%{$(printf '\e]133;B\a')%}"
+
+# ── Aliases ───────────────────────────────────────────────────────────────────
+# Debian ships fd and bat under other names; the Dockerfile symlinks those. The
+# rest are the ones worth having on a machine you reach through a browser.
+alias ls='ls --color=auto'
+alias ll='ls -lh'
+alias la='ls -lAh'
+alias grep='grep --color=auto'
+
+# ── Plugins (must be last) ────────────────────────────────────────────────────
+source /usr/share/zsh-autosuggestions/zsh-autosuggestions.zsh
+source /usr/share/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh

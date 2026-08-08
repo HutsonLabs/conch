@@ -47,6 +47,7 @@ import { planSwitch, planCapChange, planRemove } from "./anchorRetain.js";
 import { terminalTheme } from "./theme.js";
 import { needsConfirm } from "./pasteGate.js";
 import { confirmPaste } from "./pasteConfirm.js";
+import { canReadClipboard, copyText, readClipboard } from "./clipboard.js";
 import { getUiState, saveUiState } from "./uistate.js";
 import {
   leaf, splitLeaf, removeLeaf, leafIds, count, setRatio, layout, navigate,
@@ -155,8 +156,23 @@ export function hasTerminalSelection() {
 /// selection), so the native Edit-menu Copy can't see it — this can.
 export function copyTerminalSelection() {
   const sel = focusedPaneOf(active)?.term.getSelection();
-  if (sel) navigator.clipboard?.writeText(sel).catch(() => {});
+  if (sel) copyText(sel);
 }
+
+/// Whether ⌘V should be handled in here at all — keys.js's other guard.
+///
+/// Only in the desktop app. A served page has a better paste than this one:
+/// the browser's own, which arrives as a `paste` event on xterm's textarea and
+/// goes through the same gate via makePane. Taking the key instead meant
+/// reading the clipboard through an API that doesn't exist over plain http
+/// (clipboard.js) — consuming the keystroke, reading nothing, pasting nothing,
+/// which is exactly the "can't paste into the terminal from the browser"
+/// report — and, over https, making Safari and Chrome ask permission for
+/// something the user just asked for.
+///
+/// The webview keeps the old path: there the keydown reaching the page is the
+/// only signal we get, and `readText()` there is unprompted and secure.
+export const canPasteIntoTerminal = () => !!window.__TAURI__ && canReadClipboard();
 
 /// ⌘V from keys.js: read the clipboard and paste through the gate. Only fires
 /// when the keydown reaches the page and is consumed there — which suppresses
@@ -165,8 +181,7 @@ export function copyTerminalSelection() {
 export async function pasteIntoTerminal() {
   const pane = focusedPaneOf(active);
   if (!pane) return;
-  const text = (await navigator.clipboard?.readText().catch(() => "")) ?? "";
-  await pasteToPane(pane, text);
+  await pasteToPane(pane, await readClipboard());
 }
 
 /// Apply an xterm option to every shell (a preference changed). Font and size
@@ -435,7 +450,7 @@ function makePane(tab, { id, n }) {
   term.onSelectionChange(() => {
     if (!settings().termCopyOnSelect) return;
     const sel = term.getSelection();
-    if (sel) navigator.clipboard?.writeText(sel).catch(() => {});
+    if (sel) copyText(sel);
   });
 
   // Native paste — ⌘V via the Edit menu in the webview, or the browser's own
@@ -493,16 +508,13 @@ function makePane(tab, { id, n }) {
     const sel = term.getSelection();
     const full = totalShells() >= MAX_SHELLS;
     showMenu(ev.clientX, ev.clientY, [
-      ...(sel
-        ? [{ label: "Copy", run: () => navigator.clipboard?.writeText(sel).catch(() => {}) }]
-        : []),
-      {
-        label: "Paste",
-        run: async () => {
-          const text = (await navigator.clipboard?.readText().catch(() => "")) ?? "";
-          pasteToPane(pane, text);
-        },
-      },
+      ...(sel ? [{ label: "Copy", run: () => copyText(sel) }] : []),
+      // A menu click can't reach the clipboard over plain http — only the
+      // browser's own paste can (clipboard.js) — so say that instead of
+      // offering a row that would quietly do nothing.
+      canReadClipboard()
+        ? { label: "Paste", run: async () => pasteToPane(pane, await readClipboard()) }
+        : { label: "Paste — use ⌘V / ⌃V (needs https)", disabled: true, run: () => {} },
       // Only offered when OSC 133 has delimited a finished command whose
       // output rows are still in the buffer (cmdSpans.lastOutput).
       ...(pane.spans.lastOutput()
@@ -511,7 +523,7 @@ function makePane(tab, { id, n }) {
             run: () => {
               const text = lastOutputText(pane);
               if (text == null) return;
-              navigator.clipboard?.writeText(text).catch(() => {});
+              copyText(text);
             },
           }]
         : []),
@@ -687,7 +699,7 @@ function maybeShowIntegrationHint() {
       "Shell integration is off — prompt jump, exit badges and “copy last output” need OSC 133 marks."),
   );
   hintEl.appendChild(mkBtn("Copy zsh snippet", "term-hint-copy", () => {
-    navigator.clipboard?.writeText(ZSH_SNIPPET).catch(() => {});
+    copyText(ZSH_SNIPPET);
     toast("Snippet copied — paste it into ~/.zshrc", "ok");
     dismiss();
   }));

@@ -19,6 +19,7 @@
 // typed into an inline row rather than a modal, and deletes go to the Trash
 // (see fs_trash) so a misclick is recoverable.
 import { invoke, listen } from "./tauri.js";
+import { copyText } from "./clipboard.js";
 import { activePath, activeConn, connKey, onAnchorChange, addFolder } from "./anchors.js";
 import { openInEditor, openDiffInEditor } from "./editor.js";
 import { fileIcon, folderIcon, iconsReady } from "./icons.js";
@@ -1645,7 +1646,7 @@ function relativeToRoot(path) {
   return relOf(path) ?? path;
 }
 
-const copyToClipboard = (text) => navigator.clipboard?.writeText(text).catch(() => {});
+const copyToClipboard = (text) => copyText(text);
 
 function menuForItem(ev, item) {
   ev.preventDefault();
@@ -1864,6 +1865,11 @@ let filterQuery = "";
 let filterSeq = 0; // drops out-of-order fs_search responses
 let filterDebounce = null;
 let preFilterExpanded = null; // expansion snapshot from before the filter
+// Repaints the "⋯" toolbar button's active state. Registered by initTree
+// (the button and its handler live down there); a no-op until then, which
+// is what the anchor-load path below needs.
+let repaintTreeOptions = () => {};
+const setTreeOptionsPainter = (fn) => (repaintTreeOptions = fn);
 
 const filterActive = () => !!filterWrap && !filterWrap.hidden;
 
@@ -1881,6 +1887,7 @@ function closeTreeFilter(refocus) {
   filterSeq++;
   clearTimeout(filterDebounce);
   filterQuery = "";
+  repaintTreeOptions();
   if (filterWrap) {
     filterWrap.hidden = true;
     filterInput.value = "";
@@ -2000,7 +2007,8 @@ export async function setTreeRoot(path) {
     return;
   }
   expanded = new Set(getUiState().treeExpanded?.[rootKey()] ?? []);
-  sortMode = getUiState().treeSort?.[rootKey()] ?? "name";
+  sortMode = getUiState().treeSort?.[rootKey()] ?? "name"; // per-root, so it moves with the anchor
+  repaintTreeOptions();
   dirContainers.set(rootPath, rootEl);
   // Remote fs_watch is a no-op (no inotify over SSH); the tree relies on the
   // sync polling and refresh actions instead.
@@ -2178,13 +2186,17 @@ export function initTree() {
     pokeGit();
     refreshStashes();
   });
-  // Pull (ff-only) from either view. The toast lives in the git commit box, so
-  // a failure while the file tree is showing flips to the git view to surface
-  // it; successes just refresh (the fs watcher repaints touched directories).
-  const pullBtn = document.getElementById("git-pull");
-  pullBtn?.addEventListener("click", () => {
-    if (!rootPath || pullBtn.classList.contains("busy")) return;
-    withSpinner(pullBtn, async () => {
+  // Pull (ff-only) from either view, but never twice on the same screen: the
+  // toolbar button is the file tree's (nothing else there says the tree has
+  // gone stale) and the commit row's is the git view's, beside Push. CSS hides
+  // whichever doesn't belong; the behaviour below is shared.
+  //
+  // The toast lives in the git commit box, so a failure raised from the file
+  // tree flips to the git view to surface it; successes just refresh (the fs
+  // watcher repaints touched directories).
+  const doPull = (btn) => {
+    if (!rootPath || btn.classList.contains("busy")) return;
+    withSpinner(btn, async () => {
       commitToastEl.hidden = true;
       try {
         const out = await invoke("git_pull", { path: rootPath, conn: activeConn() });
@@ -2194,7 +2206,11 @@ export function initTree() {
         commitToast(String(e), false);
       }
     }).then(() => pokeGit());
-  });
+  };
+  for (const id of ["git-pull", "git-pull-btn"]) {
+    const btn = document.getElementById(id);
+    btn?.addEventListener("click", () => doPull(btn));
+  }
   initCommitBox();
   // Snapshots for the watched root. The backend emits only on change (plus
   // once per watch), so applying unconditionally is cheap and DOM-safe.
@@ -2251,45 +2267,59 @@ export function initTree() {
     const kind = ev.target.closest("[data-tree-new]")?.dataset.treeNew;
     if (kind && rootPath) startCreate(rootPath, kind === "dir");
   });
-  document.getElementById("tree-filter-btn")?.addEventListener("click", () => openTreeFilter());
-  document.getElementById("tree-collapse-btn")?.addEventListener("click", () => collapseAll());
-  const ignoredBtn = document.getElementById("tree-ignored-btn");
-  const paintIgnoredBtn = () => {
-    if (!ignoredBtn) return;
-    ignoredBtn.classList.toggle("active", hideIgnored);
-    setPressed(ignoredBtn, hideIgnored);
-    ignoredBtn.title = hideIgnored ? "Show gitignored files" : "Hide gitignored files";
+  // The tree's own options, behind one "⋯". Four icons for four settings
+  // people touch once a session left no room for the buttons the toolbar is
+  // for; a menu also has room to *name* them, which four glyphs never did.
+  const moreBtn = document.getElementById("tree-more-btn");
+  // A tree that isn't showing everything has to say so with the menu shut —
+  // otherwise a forgotten "hide gitignored" reads as a missing file.
+  const paintMoreBtn = () => {
+    if (!moreBtn) return;
+    const nonDefault = hideIgnored || sortMode !== "name" || !!filterQuery;
+    moreBtn.classList.toggle("active", nonDefault);
+    moreBtn.title = nonDefault ? "Tree options — filters active" : "Tree options…";
   };
-  paintIgnoredBtn();
-  ignoredBtn?.addEventListener("click", () => {
-    hideIgnored = !hideIgnored;
-    saveUiState({ treeHideIgnored: hideIgnored });
-    paintIgnoredBtn();
-    reloadListedDirs();
-  });
-  const sortBtn = document.getElementById("tree-sort-btn");
-  sortBtn?.addEventListener("click", (ev) => {
-    showMenuBelow(ev, sortBtn, [
-      ["name", "Name"],
-      ["mtime", "Modified"],
-      ["type", "Type"],
-    ].map(([id, label]) => ({
-      label,
-      selected: sortMode === id,
-      run: () => {
-        sortMode = id;
-        const all = { ...(getUiState().treeSort ?? {}) };
-        all[rootKey()] = id;
-        saveUiState({ treeSort: all });
-        reloadListedDirs();
+  paintMoreBtn();
+  setTreeOptionsPainter(paintMoreBtn);
+  moreBtn?.addEventListener("click", (ev) => {
+    showMenuBelow(ev, moreBtn, [
+      { label: "Filter files…  /", run: () => openTreeFilter() },
+      { label: "Collapse all", run: () => collapseAll() },
+      "-",
+      {
+        label: hideIgnored ? "Show gitignored files" : "Hide gitignored files",
+        run: () => {
+          hideIgnored = !hideIgnored;
+          saveUiState({ treeHideIgnored: hideIgnored });
+          paintMoreBtn();
+          reloadListedDirs();
+        },
       },
-    })));
+      "-",
+      ...[
+        ["name", "Sort by name"],
+        ["mtime", "Sort by modified"],
+        ["type", "Sort by type"],
+      ].map(([id, label]) => ({
+        label,
+        selected: sortMode === id,
+        run: () => {
+          sortMode = id;
+          const all = { ...(getUiState().treeSort ?? {}) };
+          all[rootKey()] = id;
+          saveUiState({ treeSort: all });
+          paintMoreBtn();
+          reloadListedDirs();
+        },
+      })),
+    ]);
   });
 
   // Filter field: live shallow match on input, debounced deep match, Esc (or
   // the ×) clears and restores the pre-filter expansion.
   filterInput?.addEventListener("input", () => {
     filterQuery = filterInput.value.trim();
+    paintMoreBtn();
     applyFilterToDom();
     clearTimeout(filterDebounce);
     if (filterQuery) filterDebounce = setTimeout(deepFilter, 200);

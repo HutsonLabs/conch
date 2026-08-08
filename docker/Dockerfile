@@ -14,11 +14,32 @@ FROM debian:bookworm-slim
 ARG VERSION
 RUN test -n "$VERSION" || { echo "--build-arg VERSION=<x.y.z> is required" >&2; exit 1; }
 
+# Pinned so a rebuild of an old VERSION reproduces; bump deliberately.
+ARG ZMX_VERSION=0.7.0
+ARG MAPLE_VERSION=v7.9
+
+# A terminal that can't render UTF-8 is not a terminal. C.UTF-8 is built into
+# glibc, so this costs nothing and needs no `locales` package.
+ENV LANG=C.UTF-8 LC_ALL=C.UTF-8
+
 ADD https://github.com/HutsonLabs/term.hut-releases/releases/download/v${VERSION}/term.hut_${VERSION}_amd64.deb /tmp/term.hut.deb
 RUN apt-get update -qq \
     && apt-get install -y -qq --no-install-recommends \
         /tmp/term.hut.deb xvfb ca-certificates zsh curl unzip git \
+        # The shell in the browser is a real working shell, so it gets the
+        # tools you'd reach for in one. Everything here is in bookworm — no
+        # Homebrew: on Linux that means Linuxbrew (~1.5GB and a build
+        # toolchain) to obtain what apt already has, and its actual draw
+        # on macOS is casks, which are meaningless headless.
+        ripgrep fd-find fzf jq bat git-delta micro less tree htop rsync \
+        procps openssh-client \
+        # zsh completion/highlighting, sourced by /etc/zsh/zshrc below.
+        zsh-autosuggestions zsh-syntax-highlighting \
     && rm -rf /var/lib/apt/lists/* /tmp/term.hut.deb \
+    # Debian renames both of these around existing binaries; the names people
+    # (and their muscle memory) actually type are the upstream ones.
+    && ln -s /usr/bin/fdfind /usr/local/bin/fd \
+    && ln -s /usr/bin/batcat /usr/local/bin/bat \
     && term-hut install-cli
 
 # Baked tooling, all root-owned outside /home/hut so a bind-mounted home
@@ -41,6 +62,83 @@ RUN curl -fsSL https://bun.sh/install | bash \
     && chmod -R a+rX /opt/claude /opt/uv-tools
 ENV DISABLE_AUTOUPDATER=1
 
+# zmx — the optional multiplexer src/shells.rs promotes to (Tier 3a): with it
+# on PATH, shells survive a page reload and an app restart instead of being
+# respawned from a scrollback snapshot. Discovered, never required, so a
+# failure here would be silent at runtime — hence the explicit test.
+RUN set -eux; \
+    tmp="$(mktemp -d)"; \
+    curl -fsSL -o "$tmp/zmx.tar.gz" \
+      "https://github.com/neurosnap/zmx/releases/download/v${ZMX_VERSION}/zmx-${ZMX_VERSION}-linux-x86_64.tar.gz"; \
+    tar -xzf "$tmp/zmx.tar.gz" -C "$tmp"; \
+    install -m 755 "$(find "$tmp" -type f -name zmx | head -n1)" /usr/local/bin/zmx; \
+    rm -rf "$tmp"; \
+    zmx version >/dev/null
+
+# --- Fonts -------------------------------------------------------------------
+#
+# In web mode the page renders in a browser on someone else's machine, so the
+# fonts that matter are the ones *this* container can serve. Two routes, for
+# two file formats:
+#
+# * Maple Mono NF (.ttf) goes into a normal Linux font directory, where
+#   src/fonts.rs indexes it and serves it over the userfont route — the same
+#   path a macOS install takes, so the terminal gets its intended face and the
+#   "install Maple Mono NF" nudge stops firing at browser users who can't act
+#   on it. Only the four faces the app actually renders (USED_FACES in
+#   ui/src/fontloader.js); the full release is 16 weights and ~40MB.
+#
+# * The UI face and the emoji font are .woff2 (docker/fonts), which the sfnt
+#   parser in fonts.rs deliberately can't read — woff2 tables are
+#   brotli-compressed. They ship with their own manifest instead and are served
+#   verbatim from HUT_WEBFONTS_DIR (see web/mod.rs, loadBundledFonts).
+#   Twemoji is the one that changes the most: a bare Debian has no color emoji
+#   font at all, so without it every emoji in the terminal and the chat is a
+#   box.
+ENV HUT_WEBFONTS_DIR=/usr/local/share/term.hut/webfonts
+COPY fonts/ ${HUT_WEBFONTS_DIR}/
+RUN set -eux; \
+    tmp="$(mktemp -d)"; \
+    curl -fsSL -o "$tmp/maple.zip" \
+      "https://github.com/subframe7536/maple-font/releases/download/${MAPLE_VERSION}/MapleMono-NF.zip"; \
+    mkdir -p /usr/local/share/fonts/maple; \
+    unzip -j -o "$tmp/maple.zip" \
+      '*MapleMono-NF-Regular.ttf' '*MapleMono-NF-Bold.ttf' \
+      '*MapleMono-NF-Italic.ttf' '*MapleMono-NF-BoldItalic.ttf' \
+      -d /usr/local/share/fonts/maple; \
+    rm -rf "$tmp"; \
+    test "$(ls /usr/local/share/fonts/maple | wc -l)" -eq 4; \
+    chmod -R a+rX /usr/local/share/fonts "${HUT_WEBFONTS_DIR}"
+
+# --- Shell -------------------------------------------------------------------
+#
+# /etc/zsh/zshrc rather than ~/.zshrc on purpose: /home/hut is a VOLUME, so
+# anything written there is shadowed the moment someone bind-mounts their own
+# home — which is the documented way to use this image. Every interactive zsh
+# reads this file first and the user's own ~/.zshrc after, so this is defaults,
+# not policy.
+#
+# The OSC 133/7 block is the part that earns its place: it's the same snippet
+# the app offers to copy when shell integration is missing (ZSH_SNIPPET in
+# ui/src/terminals.js), and with it baked in the container's shell arrives with
+# prompt jump, exit badges, "copy output of last command" and live cwd
+# tracking already working.
+COPY --chmod=644 zshrc /etc/zsh/zshrc
+
+# git-delta is only useful once git knows about it, and /etc/gitconfig is the
+# one git file a bind-mounted home can't shadow. Nothing here touches identity
+# or remotes — a user's ~/.gitconfig still overrides every line.
+RUN printf '%s\n' \
+      '[core]' \
+      '\tpager = delta' \
+      '[interactive]' \
+      '\tdiffFilter = delta --color-only' \
+      '[delta]' \
+      '\tnavigate = true' \
+      '[init]' \
+      '\tdefaultBranch = main' \
+    > /etc/gitconfig
+
 # The browser terminal is a real shell in this container; a dedicated user
 # keeps it out of root and gives ~ a stable mount point for state
 # (~/.term.hut/web holds the token and state.json). The X11 socket dir must
@@ -51,6 +149,7 @@ USER hut
 WORKDIR /home/hut
 # pty_spawn reads $SHELL (falling back to /bin/zsh), and docker sets no SHELL.
 ENV SHELL=/bin/zsh
+ENV EDITOR=micro VISUAL=micro
 
 COPY --chmod=755 entrypoint.sh /usr/local/bin/entrypoint.sh
 
