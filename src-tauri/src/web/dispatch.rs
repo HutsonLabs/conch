@@ -160,7 +160,7 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         }
         "fs_unwatch" => {
             let st = app.state::<crate::TreeWatch>();
-            crate::tree_unwatch_for(&st, client);
+            crate::fs_unwatch_for_client(&st, client);
             Ok(Value::Null)
         }
         // Open-file watches are keyed by client too: this browser's editor
@@ -191,6 +191,8 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             app.state(),
             arg(&a, "from")?,
             arg(&a, "to")?,
+            arg(&a, "overwrite")?,
+            arg(&a, "keepBoth")?,
             arg(&a, "conn")?,
         )?),
         "fs_trash" => j(crate::fs_trash(app.state(), arg(&a, "path")?, arg(&a, "conn")?)?),
@@ -198,6 +200,8 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             app.state(),
             arg(&a, "src")?,
             arg(&a, "destDir")?,
+            arg(&a, "overwrite")?,
+            arg(&a, "keepBoth")?,
             arg(&a, "conn")?,
         )?),
         // A browser has no raw-bytes IPC channel, so the bytes ride inside the

@@ -613,17 +613,26 @@ fn resize_session(state: &AppState, term_id: &str, cols: u16, rows: u16) -> Resu
     remote.resize(cols, rows)
 }
 
+/// Names the tree never shows. Dropped here, before the cap, so a huge
+/// node_modules can't crowd real entries out of the 500-entry window.
+const FS_LIST_EXCLUDED: [&str; 3] = [".git", "node_modules", ".DS_Store"];
+
+/// How many entries one listing may carry to the frontend.
+const FS_LIST_CAP: usize = 500;
+
 /// List a directory for the file tree. Dirs first, then files, capped.
 /// Each entry carries `ignored` — whether git ignores it at this path — so the
-/// tree can dim gitignored names. All-false outside a repo.
+/// tree can dim gitignored names. All-false outside a repo. Returns
+/// `{ entries, capped, total }` where `total` is the post-filter count before
+/// the cap, so the UI can say "500 of 4,312".
 #[tauri::command(async)]
 fn fs_list(
     ssh_mgr: State<'_, ssh::SshManager>,
     path: String,
     conn: Option<SshConn>,
-) -> Result<Vec<serde_json::Value>, String> {
+) -> Result<serde_json::Value, String> {
     // Remote: SFTP readdir; local: the original std::fs walk. Both feed the same
-    // sort/truncate/ignored/JSON pipeline so the shape is identical.
+    // filter/sort/truncate/ignored/JSON pipeline so the shape is identical.
     let mut entries: Vec<(bool, String)> = match &conn {
         Some(c) => ssh_mgr.sftp_list(c, &path)?,
         None => std::fs::read_dir(&path)
@@ -632,8 +641,11 @@ fn fs_list(
             .map(|e| (e.path().is_dir(), e.file_name().to_string_lossy().into_owned()))
             .collect(),
     };
+    entries.retain(|(_, n)| !FS_LIST_EXCLUDED.contains(&n.as_str()));
     entries.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.to_lowercase().cmp(&b.1.to_lowercase())));
-    entries.truncate(500);
+    let total = entries.len();
+    let capped = total > FS_LIST_CAP;
+    entries.truncate(FS_LIST_CAP);
     let ignored = match &conn {
         Some(c) => {
             let names: Vec<String> = entries.iter().map(|(_, n)| n.clone()).collect();
@@ -641,13 +653,14 @@ fn fs_list(
         }
         None => git_ignored(&path, &entries),
     };
-    Ok(entries
+    let list: Vec<serde_json::Value> = entries
         .into_iter()
         .map(|(is_dir, name)| {
             let ig = ignored.contains(&name);
             serde_json::json!({"name": name, "isDir": is_dir, "ignored": ig})
         })
-        .collect())
+        .collect();
+    Ok(serde_json::json!({ "entries": list, "capped": capped, "total": total }))
 }
 
 /// The subset of `entries` that git ignores in `dir`, from one batched
@@ -879,10 +892,18 @@ fn fs_watch(
     fs_watch_for_client(app, &state, GUI_CLIENT, path, conn)
 }
 
-/// Stop watching the tree root (sidebar closed or anchor cleared).
+/// Command + WS-dispatch shared path: drop `client`'s recursive tree watcher,
+/// leaving every other client's alone. Mirror of fs_watch_for_client.
+pub(crate) fn fs_unwatch_for_client(state: &TreeWatch, client: &str) {
+    tree_unwatch_for(state, client);
+}
+
+/// Stop watching the tree root (sidebar closed or anchor cleared). GUI webview
+/// entry point; browsers reach fs_unwatch_for_client through web dispatch with
+/// their own client id.
 #[tauri::command]
 fn fs_unwatch(state: State<'_, TreeWatch>) -> Result<(), String> {
-    tree_unwatch_for(&state, GUI_CLIENT);
+    fs_unwatch_for_client(&state, GUI_CLIENT);
     Ok(())
 }
 
@@ -958,10 +979,41 @@ fn fs_write_text(
     std::fs::write(&path, contents).map_err(|e| e.to_string())
 }
 
+/// The machine-detectable "target taken" error: the frontend matches the
+/// `exists:` prefix to offer replace / keep-both instead of a dead-end toast.
+pub(crate) fn err_exists(name: &str) -> String {
+    format!("exists: \"{name}\" already exists")
+}
+
+/// The keep-both sibling of `name` for attempt `n`: "report.txt" → "report
+/// 2.txt", while directories and extensionless names get a plain "report 2".
+/// A leading dot is a hidden-file marker, not an extension (".env" → ".env 2").
+pub(crate) fn keep_both_name(name: &str, is_dir: bool, n: u32) -> String {
+    if !is_dir {
+        if let Some(dot) = name.rfind('.').filter(|&i| i > 0) {
+            return format!("{} {n}{}", &name[..dot], &name[dot..]);
+        }
+    }
+    format!("{name} {n}")
+}
+
 /// Reject paths the sidebar should never act on: a missing/odd final component,
 /// or a parent that doesn't exist. Callers pass a full path whose basename is
 /// the user-typed name, so this is where typos like `foo/bar` get caught.
 fn check_new_path(path: &str) -> Result<std::path::PathBuf, String> {
+    resolve_dest(path, false, false, false)
+}
+
+/// check_new_path plus conflict resolution for rename/copy: on an existing
+/// target, `keep_both` picks the first free "name 2"-style sibling
+/// (`src_is_dir` decides the suffix style), `overwrite` trashes the target,
+/// and otherwise the `exists:` error asks the frontend to choose.
+fn resolve_dest(
+    path: &str,
+    src_is_dir: bool,
+    overwrite: bool,
+    keep_both: bool,
+) -> Result<std::path::PathBuf, String> {
     let p = std::path::PathBuf::from(path);
     let name = p
         .file_name()
@@ -974,10 +1026,23 @@ fn check_new_path(path: &str) -> Result<std::path::PathBuf, String> {
     if !parent.is_dir() {
         return Err("parent directory does not exist".into());
     }
-    if p.exists() {
-        return Err(format!("\"{name}\" already exists"));
+    if !p.exists() {
+        return Ok(p);
     }
-    Ok(p)
+    if keep_both {
+        for n in 2..1000 {
+            let cand = parent.join(keep_both_name(name, src_is_dir, n));
+            if !cand.exists() {
+                return Ok(cand);
+            }
+        }
+        return Err("no available name".into());
+    }
+    if overwrite {
+        trash_guarded(&p)?;
+        return Ok(p);
+    }
+    Err(err_exists(name))
 }
 
 /// Validate just the basename of a remote path (no local-fs parent/exists
@@ -1012,24 +1077,58 @@ fn fs_create(
     }
 }
 
-/// Rename/move a tree entry. `to` must not already exist, so a rename can't
-/// silently destroy a sibling.
+/// EXDEV, the "invalid cross-device link" errno std::fs::rename reports when
+/// source and destination live on different filesystems. 18 on macOS and Linux.
+fn is_cross_device(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::CrossesDevices || e.raw_os_error() == Some(18)
+}
+
+/// Rename/move a tree entry. An existing `to` errs with `exists:` unless the
+/// caller opted into `overwrite` (target is trashed first) or `keep_both`
+/// (a free "name 2"-style sibling is picked). Returns `{ path }` — the
+/// destination actually used, which keep_both may have changed. A move across
+/// filesystems falls back to copy + delete, since rename can't cross devices.
 #[tauri::command(async)]
 fn fs_rename(
     ssh_mgr: State<'_, ssh::SshManager>,
     from: String,
     to: String,
+    overwrite: Option<bool>,
+    keep_both: Option<bool>,
     conn: Option<SshConn>,
-) -> Result<(), String> {
+) -> Result<serde_json::Value, String> {
+    let (overwrite, keep_both) = (overwrite.unwrap_or(false), keep_both.unwrap_or(false));
     if let Some(c) = &conn {
         check_remote_name(&to)?;
-        return ssh_mgr.sftp_rename(c, &from, &to);
+        let dest = ssh_mgr.sftp_rename(c, &from, &to, overwrite, keep_both)?;
+        return Ok(serde_json::json!({ "path": dest }));
     }
-    if !std::path::Path::new(&from).exists() {
+    let src = std::path::Path::new(&from);
+    if !src.exists() {
         return Err("source no longer exists".into());
     }
-    let dest = check_new_path(&to)?;
-    std::fs::rename(&from, &dest).map_err(|e| e.to_string())
+    let dest = resolve_dest(&to, src.is_dir(), overwrite, keep_both)?;
+    match std::fs::rename(&from, &dest) {
+        Ok(()) => {}
+        Err(e) if is_cross_device(&e) => {
+            if let Err(ce) = copy_recursive(src, &dest) {
+                // A partial copy is worse than a failed move; clear it.
+                let _ = if dest.is_dir() {
+                    std::fs::remove_dir_all(&dest)
+                } else {
+                    std::fs::remove_file(&dest)
+                };
+                return Err(ce.to_string());
+            }
+            if src.is_dir() {
+                std::fs::remove_dir_all(src).map_err(|e| e.to_string())?;
+            } else {
+                std::fs::remove_file(src).map_err(|e| e.to_string())?;
+            }
+        }
+        Err(e) => return Err(e.to_string()),
+    }
+    Ok(serde_json::json!({ "path": dest.to_string_lossy() }))
 }
 
 /// Delete via Finder so the entry lands in the Trash and stays recoverable.
@@ -1049,11 +1148,47 @@ fn fs_trash(
     if !p.exists() {
         return Err("path no longer exists".into());
     }
-    if p.parent().is_none() || p.components().count() <= 2 {
-        return Err("refusing to delete a root-level path".into());
+    trash_guarded(p)
+}
+
+/// Guard + trash: canonicalize (so `..` segments and symlinks can't disguise
+/// a protected path), refuse the untouchables, then Finder-trash the path as
+/// given (a symlink is trashed as the link, not its target).
+fn trash_guarded(p: &std::path::Path) -> Result<(), String> {
+    let canon = std::fs::canonicalize(p).map_err(|e| e.to_string())?;
+    let home = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .and_then(|h| std::fs::canonicalize(h).ok());
+    if let Some(reason) = trash_refusal(&canon, home.as_deref()) {
+        return Err(reason);
     }
-    // Finder's `delete` is the Trash-preserving deletion; POSIX file coercion
-    // needs an absolute path, which the tree always supplies.
+    trash_local(&p.to_string_lossy())
+}
+
+/// Why trashing `canon` (already canonicalized) must be refused, or None when
+/// it's safe. Purely structural: never the filesystem root, never $HOME or
+/// anything above it, and nothing shallower than three components under / —
+/// those are containers of everything, not tree entries.
+fn trash_refusal(canon: &std::path::Path, home: Option<&std::path::Path>) -> Option<String> {
+    if canon.parent().is_none() {
+        return Some("refusing to delete the filesystem root".into());
+    }
+    if let Some(h) = home {
+        // starts_with: canon is $HOME itself or an ancestor of it.
+        if h.starts_with(canon) {
+            return Some("refusing to delete the home directory or an ancestor of it".into());
+        }
+    }
+    if canon.components().count() < 4 {
+        return Some("refusing to delete a top-level path".into());
+    }
+    None
+}
+
+/// Finder-trash `path` (already guarded). Finder's `delete` is the
+/// Trash-preserving deletion; POSIX file coercion needs an absolute path,
+/// which the tree always supplies.
+fn trash_local(path: &str) -> Result<(), String> {
     let script = format!(
         "tell application \"Finder\" to delete POSIX file \"{}\"",
         path.replace('\\', "\\\\").replace('"', "\\\"")
@@ -1096,16 +1231,20 @@ fn fs_open_default(path: String, conn: Option<SshConn>) -> Result<(), String> {
 }
 
 /// Copy a dropped file or directory into `dest_dir` (drag-in from Finder).
-/// Local anchors copy on disk; remote anchors upload over SFTP. Never
-/// clobbers: an existing name in the destination is an error, same as every
-/// other fs_* mutation.
+/// Local anchors copy on disk; remote anchors upload over SFTP. An existing
+/// name in the destination errs with `exists:` unless the caller opted into
+/// `overwrite` or `keep_both`, same semantics as fs_rename. Returns `{ path }`
+/// — the destination actually used.
 #[tauri::command(async)]
 fn fs_copy_in(
     ssh_mgr: State<'_, ssh::SshManager>,
     src: String,
     dest_dir: String,
+    overwrite: Option<bool>,
+    keep_both: Option<bool>,
     conn: Option<SshConn>,
-) -> Result<(), String> {
+) -> Result<serde_json::Value, String> {
+    let (overwrite, keep_both) = (overwrite.unwrap_or(false), keep_both.unwrap_or(false));
     let name = std::path::Path::new(&src)
         .file_name()
         .and_then(|n| n.to_str())
@@ -1113,13 +1252,17 @@ fn fs_copy_in(
     if let Some(c) = &conn {
         let target = format!("{}/{name}", dest_dir.trim_end_matches('/'));
         check_remote_name(&target)?;
-        return ssh_mgr.sftp_upload(c, &src, &target);
+        let dest = ssh_mgr.sftp_upload(c, &src, &target, overwrite, keep_both)?;
+        return Ok(serde_json::json!({ "path": dest }));
     }
-    if !std::path::Path::new(&src).exists() {
+    let src_path = std::path::Path::new(&src);
+    if !src_path.exists() {
         return Err("source no longer exists".into());
     }
-    let target = check_new_path(&format!("{dest_dir}/{name}"))?;
-    copy_recursive(std::path::Path::new(&src), &target).map_err(|e| e.to_string())
+    let target =
+        resolve_dest(&format!("{dest_dir}/{name}"), src_path.is_dir(), overwrite, keep_both)?;
+    copy_recursive(src_path, &target).map_err(|e| e.to_string())?;
+    Ok(serde_json::json!({ "path": target.to_string_lossy() }))
 }
 
 /// Recursive copy for fs_copy_in. Follows symlinks — a linked directory
@@ -2344,6 +2487,80 @@ fn main() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod fs_ops_tests {
+    use super::*;
+
+    #[test]
+    fn keep_both_suffixes_files_before_the_extension() {
+        assert_eq!(keep_both_name("report.txt", false, 2), "report 2.txt");
+        assert_eq!(keep_both_name("archive.tar.gz", false, 3), "archive.tar 3.gz");
+        assert_eq!(keep_both_name("Makefile", false, 2), "Makefile 2");
+        // A leading dot is a hidden-file marker, not an extension.
+        assert_eq!(keep_both_name(".env", false, 2), ".env 2");
+    }
+
+    #[test]
+    fn keep_both_suffixes_directories_after_the_whole_name() {
+        assert_eq!(keep_both_name("v1.2", true, 2), "v1.2 2");
+        assert_eq!(keep_both_name("src", true, 4), "src 4");
+    }
+
+    #[test]
+    fn trash_refuses_root_home_and_ancestors() {
+        use std::path::Path;
+        let home = Path::new("/Users/hutson");
+        let refuse = |p: &str| trash_refusal(Path::new(p), Some(home)).is_some();
+        assert!(refuse("/"), "filesystem root");
+        assert!(refuse("/Users/hutson"), "$HOME itself");
+        assert!(refuse("/Users"), "ancestor of $HOME");
+        assert!(refuse("/opt/homebrew"), "shallower than 3 components under /");
+        assert!(!refuse("/Users/hutson/repos"), "3 components deep is deletable");
+        assert!(!refuse("/Users/hutson/repos/x/file.txt"));
+    }
+
+    #[test]
+    fn trash_depth_guard_holds_without_a_home() {
+        use std::path::Path;
+        assert!(trash_refusal(Path::new("/tmp"), None).is_some());
+        assert!(trash_refusal(Path::new("/private/tmp/scratch"), None).is_none());
+    }
+
+    #[test]
+    fn resolve_dest_reports_exists_machine_detectably() {
+        let dir = std::env::temp_dir().join(format!("hut-exists-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("taken.txt")).unwrap();
+        let target = dir.join("taken.txt");
+        let err = resolve_dest(&target.to_string_lossy(), false, false, false).unwrap_err();
+        assert!(err.starts_with("exists:"), "got: {err}");
+        assert!(err.contains("\"taken.txt\""));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn resolve_dest_keep_both_picks_the_first_free_suffix() {
+        let dir = std::env::temp_dir().join(format!("hut-keepboth-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), b"x").unwrap();
+        std::fs::write(dir.join("a 2.txt"), b"x").unwrap();
+        let got =
+            resolve_dest(&dir.join("a.txt").to_string_lossy(), false, false, true).unwrap();
+        assert_eq!(got, dir.join("a 3.txt"), "2 is taken, so 3");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn resolve_dest_passes_a_free_target_through_untouched() {
+        let dir = std::env::temp_dir().join(format!("hut-free-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("fresh.txt");
+        // Even with the options on, a free name is used as-is.
+        let got = resolve_dest(&target.to_string_lossy(), false, true, true).unwrap();
+        assert_eq!(got, target);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
 #[cfg(test)]
