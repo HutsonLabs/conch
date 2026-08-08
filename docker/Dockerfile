@@ -1,9 +1,9 @@
 # Web-mode term.hut (`hut web`) in a container. The image installs the
 # released Linux deb from the public GitHub mirror rather than building from
 # source — the deb is the shipped artifact, and a source build here would
-# duplicate .forgejo/workflows/release-linux.yml for 25 minutes of cargo.
+# duplicate .github/workflows/release-linux.yml for 25 minutes of cargo.
 #
-#   docker build --build-arg VERSION=26.8.19 -t ghcr.io/hutsonphd/term.hut .
+#   docker build --build-arg VERSION=26.8.19 -t ghcr.io/hutsonlabs/term.hut .
 #
 # `hut web` runs the full Tauri app headless; on Linux GTK still insists on a
 # display, so the entrypoint boots an Xvfb and points DISPLAY at it. No window
@@ -14,7 +14,7 @@ FROM debian:bookworm-slim
 ARG VERSION
 RUN test -n "$VERSION" || { echo "--build-arg VERSION=<x.y.z> is required" >&2; exit 1; }
 
-ADD https://github.com/hutsonphd/term.hut-releases/releases/download/v${VERSION}/term.hut_${VERSION}_amd64.deb /tmp/term.hut.deb
+ADD https://github.com/HutsonLabs/term.hut-releases/releases/download/v${VERSION}/term.hut_${VERSION}_amd64.deb /tmp/term.hut.deb
 RUN apt-get update -qq \
     && apt-get install -y -qq --no-install-recommends \
         /tmp/term.hut.deb xvfb ca-certificates zsh curl unzip git \

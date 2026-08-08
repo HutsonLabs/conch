@@ -120,8 +120,8 @@ pricing, licensing, or distribution terms have been established.
 
 ## Evidence on Hand
 
-- Source and releases: self-hosted Forgejo at
-  `git.hutson.cloud/HutsonLabs/term.hut`.
+- Source: private GitHub repo `HutsonLabs/term.hut`. Public release assets:
+  `github.com/HutsonLabs/term.hut-releases` (assets only, no source).
 - Shipped artifact: one signed and notarized aarch64 dmg
   (`releases/term.hut_<version>_aarch64.dmg`), minimum macOS 12.0.
 - Design specs written before the code, now implemented:

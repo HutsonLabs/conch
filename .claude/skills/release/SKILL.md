@@ -47,19 +47,20 @@ you handle the commit, tag, and push after the build succeeds.
    whatever uncommitted work is being swept in. Keep them short.
 
 5. **Tag and push.** `git tag v<version>`, then `git push origin main --tags`.
-   The remote is Forgejo (git.hutson.cloud), not GitHub — do not use `gh`.
-   Pushing the tag triggers `.forgejo/workflows/release-linux.yml` on the
-   instance runner ("nas"), which builds the linux amd64 deb and attaches it
-   to the release itself — never build the deb with local docker
-   (`scripts/build-linux.sh` is a fallback for when the runner is down).
-   Watch the run via `/api/v1/repos/HutsonLabs/term.hut/actions/tasks` and
-   confirm the deb appears on the release before reporting success.
+   The remote is GitHub (`HutsonLabs/term.hut`, private). Pushing the tag
+   triggers `.github/workflows/release-linux.yml`, which builds the linux amd64
+   deb on a GitHub-hosted runner and attaches it to the release on the public
+   mirror — never build the deb with local docker (`scripts/build-linux.sh` is
+   a fallback for when CI is down). Watch the run with
+   `gh run watch --repo HutsonLabs/term.hut` and confirm the deb appears on the
+   release before reporting success.
 
 6. **Publish.** Run `scripts/publish-release.sh <version>`. It creates the
-   Forgejo release for tag `v<version>` (if needed) and uploads the notarized
-   dmg from `releases/` as an asset. Auth comes from `FORGEJO_TOKEN` or the
-   git.hutson.cloud keychain entry. It's idempotent — safe to rerun if the
+   release for tag `v<version>` (if needed) on the public mirror
+   `HutsonLabs/term.hut-releases` and uploads the notarized dmg, the updater
+   tarball, and `latest.json` as assets. Auth comes from `GITHUB_TOKEN` or the
+   github.com git credential entry. It's idempotent — safe to rerun if the
    upload fails partway.
 
 7. **Report.** Tell the user the version, the dmg path in `releases/`, the
-   commit/tag that were pushed, and the Forgejo release URL.
+   commit/tag that were pushed, and the release URL on the public mirror.

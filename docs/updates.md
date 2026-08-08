@@ -8,11 +8,12 @@ or endpoint-down failures are silent by design.
 
 ## Why the endpoint is a redirect
 
-git.hutson.cloud (the canonical Forgejo) is not reachable from the internet,
-and friends outside the tailnet run the app. So releases are mirrored to a
-public stub repo, https://github.com/hutsonphd/term.hut-releases, which holds
-release assets only — no source. The updater endpoint baked into the shipped
-app is under our own domain so the hosting can move later without re-shipping:
+The source repo (https://github.com/HutsonLabs/term.hut) is private, so its
+release assets can't be downloaded without a token, and friends outside the org
+run the app. So releases are published to a public stub repo,
+https://github.com/HutsonLabs/term.hut-releases, which holds release assets only
+— no source. The updater endpoint baked into the shipped app is under our own
+domain so the hosting can move later without re-shipping:
 
 - **Endpoint in the app** (`src-tauri/tauri.conf.json` → `plugins.updater.endpoints`):
   `https://term-hut.hutsonlabs.com/latest.json`
@@ -20,7 +21,7 @@ app is under our own domain so the hosting can move later without re-shipping:
   the dashboard — Rules → Redirect Rules):
   - When: hostname equals `term-hut.hutsonlabs.com` AND URI path equals `/latest.json`
   - Then: static redirect (302) to
-    `https://github.com/hutsonphd/term.hut-releases/releases/latest/download/latest.json`
+    `https://github.com/HutsonLabs/term.hut-releases/releases/latest/download/latest.json`
   - The `term-hut` subdomain needs a proxied (orange-cloud) DNS record to
     exist for the rule to fire — a dummy `AAAA 100::` works.
 
@@ -47,21 +48,27 @@ re-sign from there. Back the keychain entry up accordingly:
 - `release.sh`: builds with the signing key exported;
   `bundle.createUpdaterArtifacts` makes the build emit
   `term.hut.app.tar.gz(.sig)`, staged into `releases/` under a versioned name.
-- `publish-release.sh`: after the Forgejo upload, generates `latest.json`
-  (version, pub_date, darwin-aarch64 url + signature) and mirrors the dmg,
-  updater tarball, `.sig`, and `latest.json` to a same-tag release on the
-  GitHub stub. Auth: `GITHUB_TOKEN` env var, else the github.com entry in the
-  macOS git credential store.
+- `publish-release.sh`: generates `latest.json` (version, pub_date,
+  darwin-aarch64 url + signature) and uploads the dmg, updater tarball, `.sig`,
+  and `latest.json` to a same-tag release on the GitHub stub. Auth:
+  `GITHUB_TOKEN` env var, else the github.com entry in the macOS git credential
+  store.
 
 ## Linux
 
 The deb has no in-place updater (`tauri-plugin-updater` supports AppImage
 only), and the update check is compiled out off-macOS. Deb users update by
-grabbing the new deb from the GitHub mirror — the linux CI job uploads it
-there (secret `GH_PAT` on Forgejo) right after the Forgejo release attach.
+grabbing the new deb from the GitHub mirror — the linux CI job uploads it there
+directly. Cross-repo uploads can't use the built-in `GITHUB_TOKEN`, so the
+workflow reads a PAT from the `RELEASES_TOKEN` secret (repo scope on the stub).
 
 ## Docker (web mode)
 
-The same CI run builds `ghcr.io/hutsonphd/term.hut` from the mirrored deb:
+The same CI run builds `ghcr.io/hutsonlabs/term.hut` from the published deb:
 `hut web` under Xvfb, configured via `HUT_*` env vars. See `docker/` for the
 Dockerfile and a compose file that pulls the published image.
+
+The package inherits this repo's visibility, so it is **private** — unlike the
+deb it's built from. Pulling it needs `docker login ghcr.io` with a PAT holding
+`read:packages`. The push side needs no secret: the package sits under the same
+org as this repo, so the workflow's built-in `GITHUB_TOKEN` can write it.

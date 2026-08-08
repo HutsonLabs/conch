@@ -3,11 +3,16 @@
 #   docker compose up -d
 #   docker compose logs termhut   # startup log prints the token URL
 #
+# The image is private to the HutsonLabs org, so the pull needs a ghcr login
+# first — a PAT with read:packages, once per host:
+#
+#   echo "$GH_PAT" | docker login ghcr.io -u <user> --password-stdin
+#
 # The browser terminal is a shell *inside this container* — mount whatever
 # you want to work on, or bake a fatter image FROM this one with your tools.
 services:
   termhut:
-    image: ghcr.io/hutsonphd/term.hut:latest
+    image: ghcr.io/hutsonlabs/term.hut:latest
     restart: unless-stopped
     init: true
     ports:

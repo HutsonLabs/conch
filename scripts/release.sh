@@ -81,10 +81,10 @@ cp "$UPDATER.sig" "$ROOT/releases/term.hut_${VERSION}_aarch64.app.tar.gz.sig"
 echo "==> staged releases/term.hut_${VERSION}_aarch64.app.tar.gz (+ .sig)"
 
 # The linux amd64 deb is NOT built here: pushing the release tag triggers
-# .forgejo/workflows/release-linux.yml on the git.hutson.cloud runner, which
-# builds the deb and attaches it to the release itself. build-linux.sh remains
-# as a manual fallback if the runner is down.
+# .github/workflows/release-linux.yml, which builds the deb on a GitHub-hosted
+# runner and attaches it to the release itself. build-linux.sh remains as a
+# manual fallback if CI is down.
 
 echo "==> Done. Next: commit 'release $VERSION', tag v$VERSION, push (the tag"
-echo "    kicks off the linux deb on the Forgejo runner), then"
-echo "    scripts/publish-release.sh $VERSION to upload the dmg to Forgejo."
+echo "    kicks off the linux deb in GitHub Actions), then"
+echo "    scripts/publish-release.sh $VERSION to upload the dmg."
