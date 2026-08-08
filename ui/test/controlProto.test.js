@@ -6,6 +6,7 @@
 import { test, expect } from "bun:test";
 import {
   autoControlResponse,
+  declineNotice,
   applyTaskEvent,
   taskKey,
   versionOlder,
@@ -55,6 +56,46 @@ test("elicitation declines; request_user_dialog cancels; token refreshes answer 
 test("unknown subtype returns null (caller sends an error envelope, not silence)", () => {
   expect(autoControlResponse({ subtype: "brand_new_thing" })).toBeNull();
   expect(autoControlResponse(undefined)).toBeNull();
+});
+
+// --- auto-decline transcript notices -----------------------------------------
+// Every fallback answer that refuses something on the user's behalf must yield
+// a { kind, why } for the muted card — an invisible refusal is the bug this
+// pins against. Pure acks stay silent.
+
+test("elicitation fallback notices name the server and the reason", () => {
+  const form = declineNotice({ subtype: "elicitation", mcp_server_name: "linear", mode: "form" });
+  expect(form.kind).toContain("linear");
+  expect(form.why).toContain("declined");
+  expect(form.why).toContain("form");
+  // Unknown mode: the reason says which mode couldn't render.
+  const odd = declineNotice({ subtype: "elicitation", mode: "hologram" });
+  expect(odd.kind).toContain("an MCP server");
+  expect(odd.why).toContain('"hologram"');
+  // url mode that failed validation (bad url) is a link problem, not a form one.
+  expect(declineNotice({ subtype: "elicitation", mode: "url" }).why).toContain("link");
+});
+
+test("request_user_dialog fallback notices name the kind", () => {
+  const n = declineNotice({ subtype: "request_user_dialog", dialog_kind: "new_thing" });
+  expect(n.kind).toContain("new_thing");
+  expect(n.why).toContain("cancelled");
+});
+
+test("mcp_message requests notice; notifications (pure acks) stay silent", () => {
+  const n = declineNotice({ subtype: "mcp_message", server_name: "s", message: { id: 7 } });
+  expect(n.kind).toContain("s");
+  expect(n.why).toContain("declined");
+  expect(declineNotice({ subtype: "mcp_message", message: { method: "notifications/x" } })).toBeNull();
+});
+
+test("hook_callback acks stay silent; token refreshes and unknown subtypes notice", () => {
+  expect(declineNotice({ subtype: "hook_callback" })).toBeNull();
+  expect(declineNotice({ subtype: "oauth_token_refresh" }).why).toContain("token");
+  const unknown = declineNotice({ subtype: "brand_new_thing" });
+  expect(unknown.kind).toContain("brand_new_thing");
+  expect(unknown.why).toContain("unsupported");
+  expect(declineNotice(undefined).kind).toContain("unknown");
 });
 
 // --- background-task lifecycle ----------------------------------------------

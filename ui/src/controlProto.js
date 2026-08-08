@@ -46,6 +46,54 @@ export function autoControlResponse(req) {
   return null;
 }
 
+/// What the transcript should say when a control_request was answered by the
+/// fallback above instead of a real card — a request the user never saw was
+/// still refused on their behalf, and that must not be invisible. Returns
+/// { kind, why } for the muted attributed card (claude.js), or null when the
+/// auto-answer loses nothing worth reporting (hook acks, MCP notification
+/// acks). Callers only ask on the fallback path, so a rendered elicitation or
+/// dialog card never gets a notice.
+export function declineNotice(req) {
+  switch (req?.subtype) {
+    case "hook_callback":
+      return null; // empty-success hook output; nothing was refused
+    case "mcp_message": {
+      const msg = req.message ?? {};
+      if (msg.id == null) return null; // notification ack; nothing was lost
+      return {
+        kind: `MCP request from ${req.server_name ?? "a server"}`,
+        why: "declined automatically — term.hut cannot answer MCP client requests yet",
+      };
+    }
+    case "elicitation":
+      return {
+        kind: `input request from ${req.mcp_server_name ?? "an MCP server"}`,
+        why: `declined automatically — ${
+          req.mode && req.mode !== "form" && req.mode !== "url"
+            ? `unknown elicitation mode "${req.mode}"`
+            : req.mode === "url"
+              ? "a link term.hut can't show"
+              : "a form term.hut can't collect"
+        }`,
+      };
+    case "request_user_dialog":
+      return {
+        kind: `dialog request (${req.dialog_kind ?? "unknown kind"})`,
+        why: "cancelled automatically — a dialog kind term.hut doesn't support",
+      };
+    case "oauth_token_refresh":
+    case "host_auth_token_refresh":
+      return {
+        kind: req.subtype.replace(/_/g, " "),
+        why: "answered without a token — term.hut holds none",
+      };
+  }
+  return {
+    kind: `control request (${req?.subtype ?? "unknown"})`,
+    why: "unsupported — answered with an error so the session doesn't stall",
+  };
+}
+
 // --- Client→CLI request/response correlation --------------------------------
 // The panel sends control_requests of its own (rewind_files, and eventually
 // get_context_usage & friends) and needs their control_responses back. One

@@ -50,7 +50,7 @@ import {
 } from "./sendState.js";
 import { clearRuns, runCount, tickRunningPop, taskEvent } from "./running.js";
 import {
-  autoControlResponse, versionOlder, addPendingControl, settleControlResponse,
+  autoControlResponse, declineNotice, versionOlder, addPendingControl, settleControlResponse,
   rejectPendingControl, failPendingControls,
 } from "./controlProto.js";
 import {
@@ -640,9 +640,15 @@ function handleProtocolRequest(conv, m) {
     notifyNeedsInput(conv, req.dialog_kind ?? "dialog");
     return;
   }
-  if (req.subtype === "elicitation") {
-    append(conv, div("sys-line",
-      `${req.mcp_server_name ?? "an MCP server"} asked for input — declined (term.hut can't collect it)`));
+  // A request answered on the user's behalf leaves a visible trace: a small
+  // muted card naming what was asked and why it was declined / cancelled /
+  // unsupported (controlProto.declineNotice) — never an invisible refusal.
+  const notice = declineNotice(req);
+  if (notice) {
+    const card = div("msg declined-card");
+    card.appendChild(div("dc-kind", notice.kind));
+    card.appendChild(div("dc-why", notice.why));
+    append(conv, card);
   }
   const payload = autoControlResponse(req);
   const response = payload

@@ -1266,6 +1266,23 @@
         white-space: pre-wrap; word-break: break-word; max-height: 15rem;
         overflow-y: auto; }
       .tool-run.expanded .tresult { display: block; }
+      /* The "show N more characters" expander (src/clip.js): tool results and
+         permission details clip visibly instead of silently. Muted, inline
+         with the mono text it continues. */
+      .clip-more { display: block; border: 0; background: none; padding: 0;
+        margin-top: 0.25rem; color: var(--accent); cursor: pointer;
+        font: 0.6875rem var(--font-mono); }
+      .clip-more:hover { text-decoration: underline; }
+      /* Inline tool-result images (base64 data URIs — src/clip.js). Height-
+         constrained in the transcript; click opens the lightbox overlay. */
+      .tresult .tool-img { display: block; max-width: 100%; max-height: 12rem;
+        margin: 0.375rem 0; border: 1px solid var(--border);
+        border-radius: 0.375rem; cursor: zoom-in; }
+      .img-overlay { position: fixed; inset: 0; z-index: 100;
+        display: flex; align-items: center; justify-content: center;
+        background: hsla(0, 0%, 0%, 0.72); cursor: zoom-out; }
+      .img-overlay img { max-width: 92%; max-height: 92%;
+        border-radius: 0.375rem; }
       .thinking { color: var(--subtext); font-style: italic;
         white-space: pre-wrap; }
       .result-line { font-size: 0.6875rem; color: var(--subtext);
@@ -1276,6 +1293,14 @@
       .msg.task-report { border-left: 0.125rem solid var(--border);
         padding-left: 0.625rem; }
       .sys-line { font-size: 0.6875rem; color: var(--subtext); margin-bottom: 0.625rem; }
+      /* A control_request auto-declined / cancelled / answered-unsupported on
+         the user's behalf (claude.js ← controlProto.declineNotice). Muted and
+         attributed — a refusal made for the user must not be invisible. */
+      .msg.declined-card { border: 1px dashed var(--border); border-radius: 0.5rem;
+        padding: 0.375rem 0.625rem; max-width: 74ch; }
+      .declined-card .dc-kind { font-size: 0.6875rem; font-weight: 600;
+        color: var(--subtext); }
+      .declined-card .dc-why { font-size: 0.6875rem; color: var(--subtext); }
       /* Offered when an anchor's agent is gone: what the session was, and the
          three ways back into it. Replaces the old silent auto-resume. */
       .resume-card { border: 1px solid var(--surface); border-radius: 0.75rem;

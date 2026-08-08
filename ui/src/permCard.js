@@ -10,6 +10,7 @@ import { renderPlanCard } from "./planCard.js";
 import { append } from "./convs.js";
 import { refreshFold } from "./focusFold.js";
 import { toolHint } from "./stream.js";
+import { setClippedText, PERM_DETAIL_CLIP } from "./clip.js";
 
 export function handleControlRequest(conv, m) {
   const req = m.request ?? {};
@@ -55,7 +56,9 @@ function renderPermCard(conv, requestId, req) {
   const detail = permDetail(req);
   if (detail) {
     const d = div("pdetail");
-    d.textContent = detail.slice(0, 2000);
+    // Clipped with a visible "show more" expander (clip.js) — approving a
+    // tool call on a silently truncated command would be worse than noise.
+    setClippedText(d, detail, PERM_DETAIL_CLIP);
     card.appendChild(d);
   }
   const actions = div("perm-actions");
