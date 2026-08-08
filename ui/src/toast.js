@@ -125,3 +125,74 @@ export function confirmDialog({ title, body, confirmLabel = "OK", danger = false
     (danger ? cancel : ok).focus();
   });
 }
+
+/// Ask a question with more than one affirmative answer (Replace / Keep Both).
+/// `choices` is [{id, label, danger?}]; resolves the chosen id, or null —
+/// Escape, Cancel and a backdrop click all mean "leave things alone". Same
+/// chrome as confirmDialog; Enter activates whichever button holds focus,
+/// which opens as Cancel whenever any choice is destructive.
+export function choiceDialog({ title, body, choices }) {
+  return new Promise((resolve) => {
+    const overlay = document.createElement("div");
+    overlay.className = "modal-overlay confirm-overlay";
+    const panel = document.createElement("div");
+    panel.className = "modal confirm-modal";
+
+    const h = document.createElement("h2");
+    h.className = "modal-title";
+    h.textContent = title;
+    panel.appendChild(h);
+    if (body) {
+      const p = document.createElement("p");
+      p.className = "confirm-body";
+      p.textContent = body;
+      panel.appendChild(p);
+    }
+
+    let done = false;
+    let release = null;
+    const finish = (answer) => {
+      if (done) return;
+      done = true;
+      document.removeEventListener("keydown", onKey, true);
+      release?.();
+      overlay.remove();
+      resolve(answer);
+    };
+
+    const actions = document.createElement("div");
+    actions.className = "modal-actions";
+    const cancel = document.createElement("button");
+    cancel.className = "modal-btn";
+    cancel.textContent = "Cancel";
+    cancel.addEventListener("click", () => finish(null));
+    actions.appendChild(cancel);
+    for (const c of choices) {
+      const b = document.createElement("button");
+      b.className = "modal-btn primary" + (c.danger ? " danger" : "");
+      b.textContent = c.label;
+      b.addEventListener("click", () => finish(c.id));
+      actions.appendChild(b);
+    }
+    panel.appendChild(actions);
+    overlay.appendChild(panel);
+
+    const onKey = (e) => {
+      e.stopPropagation();
+      if (e.key === "Escape") {
+        e.preventDefault();
+        finish(null);
+      }
+      // Enter is left to activate the focused button (a UA default, so it
+      // survives the stopPropagation above).
+    };
+    document.addEventListener("keydown", onKey, true);
+    overlay.addEventListener("mousedown", (e) => {
+      if (e.target === overlay) finish(null);
+    });
+
+    document.body.appendChild(overlay);
+    release = asDialog(overlay, panel);
+    (choices.some((c) => c.danger) ? cancel : actions.lastElementChild).focus();
+  });
+}

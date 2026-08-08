@@ -18,6 +18,7 @@ import { showMenu } from "./menu.js";
 import { el, mentionInComposer } from "./dom.js";
 import { toast, confirmDialog } from "./toast.js";
 import { setPressed } from "./a11y.js";
+import { makeSingleFlight } from "./singleflight.js";
 
 /// Status-letter badge for one changed file (M/A/D/R/U).
 const gstatBadge = (st) => el("span", "gstat " + st.toLowerCase(), st);
@@ -95,7 +96,43 @@ function rollUpDirStats() {
   }
 }
 
-async function refreshGitStatus() {
+// Slim dismissible banner above the sidebar views: a git failure (the last
+// good state stays on screen behind it — a broken repo must not read as
+// "clean"), or an in-progress merge/rebase/cherry-pick from git_status.op.
+// Dismissing hides that exact message; a different one comes back.
+const gitBannerEl = document.getElementById("git-banner");
+let gitBannerDismissed = "";
+
+function setGitBanner(kind, text) {
+  if (!text) {
+    gitBannerEl.hidden = true;
+    gitBannerEl.dataset.msg = "";
+    gitBannerDismissed = "";
+    return;
+  }
+  if (gitBannerDismissed === text) return;
+  if (!gitBannerEl.hidden && gitBannerEl.dataset.msg === text) return;
+  gitBannerEl.dataset.msg = text;
+  gitBannerEl.className = kind; // "err" | "op"
+  gitBannerEl.textContent = "";
+  gitBannerEl.appendChild(el("span", "git-banner-text", text));
+  const x = el("button", "git-banner-x", "×");
+  x.title = "Dismiss";
+  x.addEventListener("click", () => {
+    gitBannerDismissed = text;
+    gitBannerEl.hidden = true;
+  });
+  gitBannerEl.appendChild(x);
+  gitBannerEl.hidden = false;
+}
+
+// Single-flight + sequence token (singleflight.js): the 4s timer, the
+// fs-watcher flush and every post-action forced refresh overlap freely, and
+// a slow early response must never overwrite a newer one and then latch its
+// own fingerprint. `stale()` says a newer refresh owns the view now.
+const refreshGitStatus = makeSingleFlight(doRefreshGitStatus);
+
+async function doRefreshGitStatus(stale) {
   await iconsReady; // icon data is fetched, not imported — don't paint rows blank
   if (!rootPath) {
     gitFiles = new Map();
@@ -106,17 +143,34 @@ async function refreshGitStatus() {
     gitStatFp = "|";
     gitFingerprint = "";
     gitRootEl.textContent = "";
+    setGitBanner(null, "");
     updateCommitBox();
     return;
   }
+  const path = rootPath;
   const conn = activeConn();
-  // One round trip's worth of latency, not two. The stat call swallows its own
-  // errors: it's decoration, and a numstat hiccup must never blank the status
-  // letters the porcelain call did manage to fetch.
-  const [entries, stat] = await Promise.all([
-    invoke("git_changed_files", { path: rootPath, conn }).catch(() => []),
-    invoke("git_diff_stat", { path: rootPath, conn }).catch(() => null),
+  // One round trip's worth of latency, not three. The stat and status calls
+  // swallow their own errors: they're decoration, and a hiccup there must
+  // never blank the status letters the porcelain call did manage to fetch.
+  // git_changed_files can now reject outright (git missing, repo broken) —
+  // that failure is kept, not coerced to [], so it can reach the banner.
+  const [entriesRes, stat, status] = await Promise.all([
+    invoke("git_changed_files", { path, conn }).then(
+      (v) => ({ entries: v }),
+      (e) => ({ error: String(e) }),
+    ),
+    invoke("git_diff_stat", { path, conn }).catch(() => null),
+    invoke("git_status", { path, conn }).catch(() => null),
   ]);
+  if (stale() || path !== rootPath) return; // a newer refresh owns the view now
+  const gitError = entriesRes.error ?? status?.error ?? null;
+  if (gitError) setGitBanner("err", gitError);
+  else if (status?.op) setGitBanner("op", `${status.op} in progress`);
+  else setGitBanner(null, "");
+  // On failure keep the last-good entries/badges on screen rather than
+  // blanking the view into a fake "no changes".
+  if (entriesRes.error) return;
+  const entries = entriesRes.entries;
   // Line counts move without the porcelain output changing a byte (edit an
   // already-modified file and it's still just "M"), so the stat rows are part
   // of the fingerprint too — otherwise the numbers would freeze at their first
@@ -224,7 +278,9 @@ async function showFileDiff(rel, staged) {
 /// One row of the git view: basename + dimmed directory, hover actions
 /// (stage / unstage / discard), status letter. Clicking shows the diff;
 /// deleted entries render struck through, directories are untracked trees.
-function gitRow(rel, badge, staged) {
+/// A conflicted row gets a "resolve first" hint instead of a stage button —
+/// `git add` on it would mark it resolved with the markers still in the file.
+function gitRow(rel, badge, staged, conflicted) {
   const isDir = rel.endsWith("/");
   const name = isDir ? rel.slice(0, -1) : rel;
   const item = el("div", "tree-item gitem" + (badge === "D" ? " gdel" : ""));
@@ -245,6 +301,10 @@ function gitRow(rel, badge, staged) {
   };
   if (staged) {
     act("−", "Unstage", "", () => gitAction("git_unstage", rel));
+  } else if (conflicted) {
+    const hint = el("span", "git-conflict-hint", "resolve first");
+    hint.title = "Merge conflict — resolve before staging";
+    item.appendChild(hint);
   } else {
     act("+", "Stage", "", () => gitAction("git_stage", rel));
     act("↺", "Discard changes", " danger", () => discardEntry(rel, badge));
@@ -264,7 +324,9 @@ function renderGitView() {
   updateCommitBox();
   if (!rootPath) return;
   const bySort = (a, b) => a.path.localeCompare(b.path);
-  const staged = gitEntries.filter((e) => e.index).sort(bySort);
+  // A conflicted entry lives under Changes only — nothing about it is staged
+  // in any sense the commit button honors, whatever the index column says.
+  const staged = gitEntries.filter((e) => e.index && !e.conflicted).sort(bySort);
   const changes = gitEntries.filter((e) => e.work).sort(bySort);
   if (!staged.length && !changes.length) {
     gitRootEl.appendChild(el("div", "git-empty", "no changes"));
@@ -276,7 +338,7 @@ function renderGitView() {
   }
   if (changes.length) {
     gitRootEl.appendChild(el("div", "git-section", `changes · ${changes.length}`));
-    for (const e of changes) gitRootEl.appendChild(gitRow(e.path, e.work, false));
+    for (const e of changes) gitRootEl.appendChild(gitRow(e.path, e.work, false, e.conflicted));
   }
 }
 
@@ -512,7 +574,9 @@ function inlineEdit({ container, before, icon, initial, selectBase, commit, onDo
     } catch (e) {
       field.disabled = false;
       err.hidden = false;
-      err.textContent = String(e);
+      // Conflict errors carry a machine-readable prefix (dnd.js branches on
+      // it); the human doesn't need to see it.
+      err.textContent = String(e).replace(/^exists:\s*/, "");
       field.focus();
       field.select();
     }
@@ -523,8 +587,16 @@ function inlineEdit({ container, before, icon, initial, selectBase, commit, onDo
     if (ev.key === "Enter") { ev.preventDefault(); submit(); }
     else if (ev.key === "Escape") { ev.preventDefault(); close(); }
   });
-  // Clicking away cancels — but not while the commit is in flight.
-  field.addEventListener("blur", () => { if (!field.disabled) close(); });
+  // Clicking away commits typed work instead of silently discarding it; only
+  // Esc (and an untouched or emptied field) cancels. The disabled/closed
+  // guards keep Enter's own submit — which disables the field and may remove
+  // the row, both of which fire blur — from committing a second time.
+  field.addEventListener("blur", () => {
+    if (closed || field.disabled) return;
+    const name = field.value.trim();
+    if (!name || name === (initial ?? "")) return close();
+    submit();
+  });
 }
 
 // --- Mutations -----------------------------------------------------------
@@ -579,8 +651,10 @@ async function dirChanged(path) {
   const container = dirContainers.get(path);
   if (!container || container.querySelector(".tree-edit")) return null;
   try {
-    const entries = await invoke("fs_list", { path, conn: activeConn() });
-    return JSON.stringify(entries) === container.fp ? null : path;
+    // Fingerprint the whole {entries, capped, total} response, same as
+    // renderDir — total moving past the cap is a change worth repainting.
+    const res = await invoke("fs_list", { path, conn: activeConn() });
+    return JSON.stringify(res) === container.fp ? null : path;
   } catch {
     return null; // a failed listing is not evidence of a change
   }
@@ -793,9 +867,11 @@ function onTreeKey(e) {
 // --- Rendering -----------------------------------------------------------
 
 async function renderDir(container, path) {
-  let entries;
+  let res;
   try {
-    entries = await invoke("fs_list", { path, conn: activeConn() });
+    // {entries, capped, total} — .git/node_modules/.DS_Store are already
+    // filtered server-side, before the 500-entry cap is applied.
+    res = await invoke("fs_list", { path, conn: activeConn() });
   } catch (e) {
     container.fp = null; // nothing was rendered; let the next sync try again
     container.appendChild(el("div", "tree-item", String(e)));
@@ -803,10 +879,9 @@ async function renderDir(container, path) {
   }
   // What this container is currently showing, so syncOpenDirs can tell an
   // unchanged directory from a changed one without touching the DOM.
-  container.fp = JSON.stringify(entries);
+  container.fp = JSON.stringify(res);
   const level = levelOf(container);
-  for (const { name, isDir, ignored } of entries) {
-    if (name === ".git" || name === "node_modules" || name === ".DS_Store") continue;
+  for (const { name, isDir, ignored } of res.entries) {
     const item = el("div", "tree-item" + (isDir ? " dir" : "") + (ignored ? " ignored" : ""));
     item.dataset.path = `${path}/${name}`;
     markRow(item, level, isDir);
@@ -859,6 +934,12 @@ async function renderDir(container, path) {
       });
     }
   }
+  // The listing was truncated server-side: say so instead of silently showing
+  // an alphabetical prefix. Not a .tree-item — this row is a caption, not a
+  // file, and must catch no clicks, keys or drops.
+  if (res.capped) {
+    container.appendChild(el("div", "tree-capped", `Showing ${res.entries.length} of ${res.total}`));
+  }
   ensureTabStop();
 }
 
@@ -891,17 +972,31 @@ export function refreshTree() {
 /// dnd.js resolves drop targets against it.
 export const treeRootPath = () => rootPath;
 
-/// Reveal + highlight a path (used by the IDE openFile tool). Returns true
-/// if the file is under the current root.
-export function revealFile(path) {
-  const el = [...sidebar.querySelectorAll(".tree-item")].find((i) => i.dataset.path === path);
-  sidebar.querySelectorAll(".tree-item.highlight").forEach((i) => i.classList.remove("highlight"));
-  if (el) {
-    el.classList.add("highlight");
-    el.scrollIntoView({ block: "center" });
-    return true;
+/// Reveal + highlight a path (used by the IDE openFile tool). Expands each
+/// collapsed ancestor on the way down (via the same dirOpeners the click
+/// handler uses, awaiting each listing), so a file in a folder that was never
+/// opened still gets found. Scoped to #tree-root — the git view renders
+/// same-looking .tree-item rows into a pane that may be display:none, and
+/// "revealing" one of those would highlight nothing anyone can see. Returns
+/// true once the row is on screen; only one row holds .highlight at a time.
+export async function revealFile(path) {
+  for (const i of rootEl.querySelectorAll(".tree-item.highlight")) i.classList.remove("highlight");
+  if (!path || !rootPath || !path.startsWith(rootPath + "/")) return false;
+  // Expand ancestors root-down: each opener resolves once its children are
+  // listed, which is what registers the next level's opener.
+  const segs = path.slice(rootPath.length + 1).split("/");
+  let dir = rootPath;
+  for (const seg of segs.slice(0, -1)) {
+    dir = `${dir}/${seg}`;
+    await dirOpeners.get(dir)?.();
   }
-  return false;
+  const row = [...rootEl.querySelectorAll(".tree-item[data-path]")].find(
+    (i) => i.dataset.path === path,
+  );
+  if (!row) return false;
+  row.classList.add("highlight");
+  row.scrollIntoView({ block: "center" });
+  return true;
 }
 
 export function initTree() {

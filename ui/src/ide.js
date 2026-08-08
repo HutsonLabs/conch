@@ -2,7 +2,7 @@
 // (ide://tool_call). A `claude` running in the terminal pane sees these as
 // mcp__ide__* tools.
 import { invoke, listen } from "./tauri.js";
-import { revealFile } from "./tree.js";
+import { revealFile, refreshTree } from "./tree.js";
 import { activeTermId } from "./terminals.js";
 
 function terminalContents(term, lines) {
@@ -37,9 +37,13 @@ export function initIde(getTerm) {
           break;
         }
         case "openFile": {
+          // Mirror the toolbar toggle: opening the panel is what roots the
+          // tree, and revealFile can't expand a tree that was never listed.
+          const wasOn = document.body.dataset.files === "on";
           document.body.dataset.files = "on";
           document.getElementById("files-toggle").classList.add("active");
-          const found = revealFile(args?.filePath);
+          if (!wasOn) await refreshTree();
+          const found = await revealFile(args?.filePath);
           result = { revealed: found, filePath: args?.filePath };
           break;
         }

@@ -22,7 +22,7 @@ import { treeRootPath, reloadDir } from "./tree.js";
 import { activeTermId } from "./terminals.js";
 import { addImageBytes } from "./attachments.js";
 import { mentionInComposer } from "./dom.js";
-import { toast } from "./toast.js";
+import { toast, choiceDialog } from "./toast.js";
 
 const parentOf = (p) => p.slice(0, p.lastIndexOf("/")) || "/";
 const baseOf = (p) => p.slice(p.lastIndexOf("/") + 1);
@@ -111,20 +111,44 @@ function validMove(src, isDir, target) {
   return true;
 }
 
+/// Name collision at the destination (the backend flags it with an `exists:`
+/// error prefix): ask what to do. Resolves "overwrite", "keepBoth" or null —
+/// the ids double as the retry flag fs_rename/fs_copy_in take.
+function conflictChoice(name) {
+  return choiceDialog({
+    title: `“${name}” already exists here`,
+    body: "Replace the existing item, or keep both?",
+    choices: [
+      { id: "overwrite", label: "Replace", danger: true },
+      { id: "keepBoth", label: "Keep Both" },
+    ],
+  });
+}
+
 async function moveEntry(src, destDir) {
+  const args = { from: src, to: `${destDir}/${baseOf(src)}`, conn: activeConn() };
+  let res;
   try {
-    await invoke("fs_rename", {
-      from: src,
-      to: `${destDir}/${baseOf(src)}`,
-      conn: activeConn(),
-    });
+    res = await invoke("fs_rename", args);
   } catch (e) {
-    toast(`Could not move: ${e}`, "err");
-    return;
+    if (!String(e).startsWith("exists:")) {
+      toast(`Could not move: ${e}`, "err");
+      return;
+    }
+    const choice = await conflictChoice(baseOf(src));
+    if (!choice) return;
+    try {
+      res = await invoke("fs_rename", { ...args, [choice]: true });
+    } catch (e2) {
+      toast(`Could not move: ${e2}`, "err");
+      return;
+    }
   }
   // Both ends re-list: the row leaves one directory and appears in the other.
+  // The destination comes from the returned path, not the asked-for one —
+  // under keep-both the file landed beside the original, under a new name.
   await reloadDir(parentOf(src));
-  await reloadDir(destDir);
+  await reloadDir(parentOf(res.path));
 }
 
 function initInternalDrag() {
@@ -230,7 +254,14 @@ async function copyIntoTree(paths, destDir) {
   let copied = 0;
   for (const src of paths) {
     try {
-      await invoke("fs_copy_in", { src, destDir, conn });
+      try {
+        await invoke("fs_copy_in", { src, destDir, conn });
+      } catch (e) {
+        if (!String(e).startsWith("exists:")) throw e;
+        const choice = await conflictChoice(baseOf(src));
+        if (!choice) continue; // declining one collision isn't a failure — keep going
+        await invoke("fs_copy_in", { src, destDir, conn, [choice]: true });
+      }
       copied++;
     } catch (e) {
       toast(`Could not copy "${baseOf(src)}": ${e}`, "err");

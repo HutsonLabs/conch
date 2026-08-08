@@ -92,10 +92,15 @@ function paintDiff(stat) {
   if (deleted) el.appendChild(div("ddel", `−${deleted}`));
 }
 
+// git_status.op → the readout suffix ("main · rebasing"). An op value this
+// map doesn't know degrades to no suffix rather than nonsense.
+const GIT_OP_LABEL = { merge: "merging", rebase: "rebasing", "cherry-pick": "cherry-picking" };
+
 /// Repaint the path + branch readout. Active anchor first, shell cwd fallback.
 async function refresh() {
   let cwd = activePath();
   let branch = null;
+  let op = null;
   let stat = null;
   paintConn();
   try {
@@ -110,6 +115,7 @@ async function refresh() {
         invoke("git_diff_stat", { path: cwd, conn }).catch(() => null),
       ]);
       branch = g?.branch ?? null;
+      op = g?.op ?? null;
       stat = s;
     } else {
       // No anchor: read the cwd off the shell in the front terminal tab. The
@@ -121,9 +127,9 @@ async function refresh() {
       if (o7) {
         cwd = o7.path;
         // Local paths still get a branch; a remote path just fails the probe.
-        branch =
-          (await invoke("git_status", { path: cwd, conn: null }).catch(() => null))?.branch ??
-          null;
+        const g7 = await invoke("git_status", { path: cwd, conn: null }).catch(() => null);
+        branch = g7?.branch ?? null;
+        op = g7?.op ?? null;
       } else {
         [cwd, branch] = await invoke("session_info", { termId: activeTermId() });
       }
@@ -142,9 +148,16 @@ async function refresh() {
   } else {
     t.textContent = "choose folder";
   }
-  branchEl().textContent = branch ?? "";
+  // Mid-rebase the head is often detached (branch null) while op is set, so
+  // the op alone still earns the readout: "rebasing" beats a blank chip.
+  const opLabel = GIT_OP_LABEL[op] ?? null;
+  branchEl().textContent = branch
+    ? opLabel
+      ? `${branch} · ${opLabel}`
+      : branch
+    : opLabel ?? "";
   paintDiff(stat);
-  gitBtn().style.display = branch ? "flex" : "none";
+  gitBtn().style.display = branch || opLabel ? "flex" : "none";
 }
 
 /// Branch selector: list local branches for the current repo; clicking one

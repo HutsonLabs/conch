@@ -60,9 +60,9 @@ async function isFile(absPath, conn) {
   const key = `${conn ? connKey(conn) : "local"}|${dir}`;
   let hit = dirCache.get(key);
   if (!hit || Date.now() - hit.t >= STAT_TTL_MS) {
-    const entries = await invoke("fs_list", { path: dir, conn }).catch(() => null);
-    const files = entries
-      ? new Set(entries.filter((e) => !e.isDir).map((e) => e.name))
+    const res = await invoke("fs_list", { path: dir, conn }).catch(() => null);
+    const files = res
+      ? new Set(res.entries.filter((e) => !e.isDir).map((e) => e.name))
       : null; // unreadable/absent dir: every child is absent
     hit = { t: Date.now(), files };
     dirCache.set(key, hit);

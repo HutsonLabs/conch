@@ -747,6 +747,15 @@
       .gstat.a, .gstat.u { color: var(--green); }
       .gstat.d { color: var(--red); }
       .gstat.r { color: var(--teal); }
+      /* Conflicted (unmerged): its own warning color, deliberately not the M
+         yellow — "needs resolving" is a different ask than "was edited". */
+      .gstat.c { color: var(--ctp-peach); }
+      /* Swaps in where the stage button would sit on a conflicted row —
+         staging would mark the conflict resolved, markers and all. */
+      .git-conflict-hint { flex: none; display: none; margin-left: auto;
+        color: var(--ctp-peach); font-size: 0.625rem; font-style: italic;
+        padding: 0 0.1875rem; }
+      .gitem:hover .git-conflict-hint { display: inline-block; }
       /* Per-entry line churn, pinned to the right end of a tree row (on a
          directory it's the roll-up of everything beneath). Tabular figures so
          the columns of numbers down the tree don't jitter; same green/red as
@@ -864,6 +873,26 @@
         font: 0.75rem var(--font-ui); outline: none; }
       .tree-error { color: var(--red); font-size: 0.625rem; padding: 0.125rem 0.5rem;
         white-space: normal; }
+      /* fs_list truncation footer (src/tree.js renderDir): a caption, not a
+         row — muted, italic, and none of .tree-item's hover/cursor affordance. */
+      .tree-capped { color: var(--subtext); font-size: 0.625rem; font-style: italic;
+        padding: 0.125rem 0.375rem; }
+      /* Slim dismissible git banner above the sidebar views (src/tree.js
+         setGitBanner): red for a failed status read, peach for a merge/rebase/
+         cherry-pick in progress. */
+      #git-banner { flex: none; display: flex; align-items: center; gap: 0.375rem;
+        margin: 0 0.125rem 0.375rem; padding: 0.1875rem 0.375rem;
+        border-radius: 0.3125rem; background: var(--bg); font-size: 0.625rem; }
+      #git-banner[hidden] { display: none; }
+      #git-banner.err { color: var(--red); }
+      #git-banner.op { color: var(--ctp-peach); }
+      #git-banner .git-banner-text { min-width: 0; overflow: hidden;
+        text-overflow: ellipsis; white-space: nowrap; }
+      #git-banner .git-banner-x { flex: none; margin-left: auto; border: 0;
+        background: transparent; color: inherit; border-radius: 0.25rem;
+        padding: 0 0.1875rem; cursor: pointer; font-size: 0.75rem; line-height: 1.2;
+        font-family: inherit; }
+      #git-banner .git-banner-x:hover { background: var(--surface); }
 
       /* Sessions drawer */
       #sessions-btn { border: 0; background: var(--surface); color: var(--subtext);
@@ -2123,6 +2152,10 @@
           <button id="git-stage-all" title="Stage all"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-square-rounded-check"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M9 12l2 2l4 -4" /><path d="M12 3c7.2 0 9 1.8 9 9c0 7.2 -1.8 9 -9 9c-7.2 0 -9 -1.8 -9 -9c0 -7.2 1.8 -9 9 -9" /></svg></button>
           <button id="git-pull" title="Pull from origin"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-arrow-move-down"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M12 11v10" /><path d="M9 18l3 3l3 -3" /><path d="M10 5a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /></svg></button>
         </div>
+        <!-- Git trouble/op banner (src/tree.js setGitBanner): a failed status
+             read or an in-progress merge/rebase/cherry-pick. Sits above both
+             views — the tree's badges go just as stale as the git view. -->
+        <div id="git-banner" hidden></div>
         <div id="tree-root"></div>
         <div id="git-root"></div>
         <div id="git-commit">
