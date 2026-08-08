@@ -5,8 +5,26 @@
 set -euo pipefail
 
 # GTK needs a display even though `hut web` never opens a window.
+#
+# A restarted container keeps its /tmp, so the lock from the previous boot is
+# still there and Xvfb refuses to start ("Server is already active for display
+# 99") — which turns any single crash into a permanent restart loop. Nothing
+# else can be holding :99 in here, so clear it unconditionally.
+rm -f /tmp/.X99-lock /tmp/.X11-unix/X99
+
 Xvfb :99 -screen 0 1280x800x24 -nolisten tcp &
+XVFB_PID=$!
 export DISPLAY=:99
+
+# gtk_init aborts the process if it connects before the server is listening, so
+# wait for the socket instead of racing it. Bail out early if Xvfb itself died
+# rather than burning the full timeout on a corpse.
+for _ in $(seq 1 100); do
+  [[ -S /tmp/.X11-unix/X99 ]] && break
+  kill -0 "$XVFB_PID" 2>/dev/null || { echo "entrypoint: Xvfb exited during startup" >&2; exit 1; }
+  sleep 0.1
+done
+[[ -S /tmp/.X11-unix/X99 ]] || { echo "entrypoint: Xvfb did not come up within 10s" >&2; exit 1; }
 
 BIN="$(command -v term.hut || command -v term-hut || command -v hut)"
 
