@@ -44,6 +44,11 @@ export const DEFAULTS = {
   // to approve a held peer message — it parks and silently expires — so a
   // user who wants peer messaging picks accept (or refuse) explicitly here.
   claudeCrossSessionInbound: "",
+  // ⌘F find bar toggles (find.js). Persisted like any other preference so the
+  // bar reopens the way it was left; shared by the terminal and chat bars.
+  findRegex: false,
+  findCase: false,
+  findWord: false,
   // Editor / LSP
   editorTabSize: 2,
   editorWrap: true,
