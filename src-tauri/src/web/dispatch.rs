@@ -145,7 +145,21 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         // No dock to badge for a headless server; the browser tab has no
         // equivalent surface, so this is a deliberate no-op, not an error.
         "set_dock_badge" => Ok(Value::Null),
-        "fs_list" => j(crate::fs_list(app.state(), arg(&a, "path")?, arg(&a, "conn")?)?),
+        // Listings are keyed by client for the stale-token check, like
+        // watches: this browser's listing generations never collide with the
+        // GUI's (or another browser's).
+        "fs_list" => {
+            let sm = app.state::<crate::ssh::SshManager>();
+            j(crate::fs_list_impl(
+                &sm,
+                &arg::<String>(&a, "path")?,
+                arg(&a, "includeIgnored")?,
+                arg(&a, "sort")?,
+                arg(&a, "token")?,
+                arg::<Option<SshConn>>(&a, "conn")?.as_ref(),
+                client,
+            )?)
+        }
         // Tree watches are keyed by client: this browser's watch must neither
         // replace nor release the GUI's (or another browser's) watcher.
         "fs_watch" => {

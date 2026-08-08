@@ -654,12 +654,13 @@ impl SshManager {
         })
     }
 
-    // SFTP readdir → (is_dir, name) pairs, matching what the local fs_list
-    // collects before sorting. `.`/`..` are skipped. Symlinks are stat-followed
-    // so a link to a directory reads as a dir, exactly like the local path's
-    // `entry.path().is_dir()` (which follows). That costs one extra round-trip
-    // per symlink only.
-    pub fn sftp_list(&self, conn: &SshConn, path: &str) -> Result<Vec<(bool, String)>, String> {
+    // SFTP readdir → FsEntry rows, matching what the local fs_list collects
+    // before sorting. `.`/`..` are skipped. READDIR attrs are lstat-shaped, so
+    // symlinks read as links here; each link is then stat-followed once so
+    // isDir/size/mtime describe what it opens as, exactly like the local
+    // arm's target stat (one extra round-trip per symlink only; a broken link
+    // keeps symlink=true with null size/mtime).
+    pub fn sftp_list(&self, conn: &SshConn, path: &str) -> Result<Vec<crate::FsEntry>, String> {
         block_on(async {
             let sftp = self.sftp_session(conn).await?;
             let rd = sftp.read_dir(path).await.map_err(|e| e.to_string())?;
@@ -669,14 +670,16 @@ impl SshManager {
                 if name == "." || name == ".." {
                     continue;
                 }
-                let ft = entry.file_type();
-                let is_dir = if ft.is_symlink() {
-                    let full = join_posix(path, &name);
-                    sftp.metadata(full).await.map(|m| m.is_dir()).unwrap_or(false)
+                let symlink = entry.file_type().is_symlink();
+                let attrs = if symlink {
+                    sftp.metadata(join_posix(path, &name)).await.ok()
                 } else {
-                    ft.is_dir()
+                    Some(entry.metadata())
                 };
-                out.push((is_dir, name));
+                let is_dir = attrs.as_ref().is_some_and(|a| a.is_dir());
+                let size = attrs.as_ref().filter(|a| !a.is_dir()).and_then(|a| a.size);
+                let mtime = attrs.as_ref().and_then(|a| a.mtime).map(u64::from);
+                out.push(crate::FsEntry { name, is_dir, size, mtime, symlink });
             }
             Ok(out)
         })
