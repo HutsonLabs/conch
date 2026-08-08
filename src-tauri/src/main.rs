@@ -894,8 +894,15 @@ static GLOBAL_IGNORE: std::sync::LazyLock<ignore::gitignore::Gitignore> =
     std::sync::LazyLock::new(|| ignore::gitignore::Gitignore::global().0);
 
 /// The compiled matcher for one gitignore-format file, rebuilt when its mtime
-/// (or existence) changed since compilation. None = file absent.
-fn cached_matcher(file: &std::path::Path) -> Option<ignore::gitignore::Gitignore> {
+/// (or existence) changed since compilation. None = file absent. `root` is the
+/// directory the patterns anchor to — the file's own directory for a
+/// .gitignore, but the *repo root* for .git/info/exclude: its patterns are
+/// root-relative, and a matcher rooted at .git/info would trip
+/// matched_path_or_any_parents' under-the-root assert on every listed path.
+fn cached_matcher(
+    file: &std::path::Path,
+    root: &std::path::Path,
+) -> Option<ignore::gitignore::Gitignore> {
     let mtime = std::fs::symlink_metadata(file).ok().and_then(|m| m.modified().ok());
     let mut g = IGNORE_FILES.lock().unwrap();
     if let Some(c) = g.get(file) {
@@ -903,7 +910,11 @@ fn cached_matcher(file: &std::path::Path) -> Option<ignore::gitignore::Gitignore
             return c.matcher.clone();
         }
     }
-    let matcher = mtime.is_some().then(|| ignore::gitignore::Gitignore::new(file).0);
+    let matcher = mtime.is_some().then(|| {
+        let mut b = ignore::gitignore::GitignoreBuilder::new(root);
+        b.add(file);
+        b.build().ok()
+    }).flatten();
     // Same wholesale-reset bound as FS_LIST_TOKENS: compiled matchers are
     // small, but roots come and go with anchors.
     if g.len() > 512 {
@@ -934,14 +945,14 @@ fn git_ignored<'a>(
     // below relies on for git's "closest file wins" rule.
     let mut matchers: Vec<ignore::gitignore::Gitignore> = Vec::new();
     for anc in dir_path.ancestors() {
-        if let Some(m) = cached_matcher(&anc.join(".gitignore")) {
+        if let Some(m) = cached_matcher(&anc.join(".gitignore"), anc) {
             matchers.push(m);
         }
         if anc == root {
             break;
         }
     }
-    if let Some(m) = cached_matcher(&root.join(".git").join("info").join("exclude")) {
+    if let Some(m) = cached_matcher(&root.join(".git").join("info").join("exclude"), &root) {
         matchers.push(m);
     }
     let mut out = std::collections::HashSet::new();
@@ -1086,6 +1097,24 @@ mod fs_list_tests {
         let bare = temp_root("ignore-norepo");
         let ig = git_ignored(&bare.to_string_lossy(), [(false, "app.log")]);
         assert!(ig.is_empty());
+    }
+
+    #[test]
+    fn info_exclude_matches_without_panicking() {
+        // Regression: `git init` creates .git/info/exclude, and a matcher
+        // rooted at .git/info (Gitignore::new's default) tripped the ignore
+        // crate's under-the-root assert on the first listed entry — the
+        // fs_list command never resolved and the tree skeleton spun forever.
+        let root = temp_root("ignore-exclude");
+        std::fs::create_dir_all(root.join(".git").join("info")).unwrap();
+        std::fs::write(root.join(".git").join("info").join("exclude"), "scratch/\n").unwrap();
+        std::fs::write(root.join(".gitignore"), "*.log\n").unwrap();
+
+        let dir = root.to_string_lossy().into_owned();
+        let ig = git_ignored(&dir, [(true, "scratch"), (false, "app.log"), (true, "src")]);
+        assert!(ig.contains("scratch"), "info/exclude patterns apply");
+        assert!(ig.contains("app.log"));
+        assert!(!ig.contains("src"));
     }
 
     #[test]
