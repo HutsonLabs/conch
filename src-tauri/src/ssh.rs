@@ -721,7 +721,7 @@ impl SshManager {
             let sftp = self.sftp_session(conn).await?;
             if sftp.try_exists(path).await.unwrap_or(false) {
                 let name = path.rsplit('/').next().unwrap_or(path);
-                return Err(format!("\"{name}\" already exists"));
+                return Err(crate::err_exists(name));
             }
             if is_dir {
                 sftp.create_dir(path).await.map_err(|e| e.to_string())
@@ -732,35 +732,101 @@ impl SshManager {
         })
     }
 
-    // SFTP rename/move. `to` must not already exist so a rename can't silently
-    // destroy a sibling (same guard as local fs_rename).
-    pub fn sftp_rename(&self, conn: &SshConn, from: &str, to: &str) -> Result<(), String> {
-        block_on(async {
+    // SFTP rename/move, mirroring local fs_rename's conflict semantics: an
+    // existing `to` errs with `exists:` unless the caller opted into overwrite
+    // (target removed via the guarded remote rm) or keep_both (first free
+    // "name 2"-style sibling). Returns the destination actually used.
+    pub fn sftp_rename(
+        &self,
+        conn: &SshConn,
+        from: &str,
+        to: &str,
+        overwrite: bool,
+        keep_both: bool,
+    ) -> Result<String, String> {
+        // Two phases: resolve the destination over SFTP first, then any
+        // overwrite-rm over exec OUTSIDE the async block — remote_trash blocks
+        // on its own future and must not nest inside this one.
+        let (dest, needs_rm) = block_on(async {
             let sftp = self.sftp_session(conn).await?;
             if !sftp.try_exists(from).await.unwrap_or(false) {
-                return Err("source no longer exists".into());
+                return Err("source no longer exists".to_string());
             }
-            if sftp.try_exists(to).await.unwrap_or(false) {
-                let name = to.rsplit('/').next().unwrap_or(to);
-                return Err(format!("\"{name}\" already exists"));
+            if !sftp.try_exists(to).await.unwrap_or(false) {
+                return Ok((to.to_string(), false));
             }
-            sftp.rename(from, to).await.map_err(|e| e.to_string())
-        })
+            if keep_both {
+                let is_dir = sftp.metadata(from).await.map(|m| m.is_dir()).unwrap_or(false);
+                let (dir, name) = split_posix(to);
+                for n in 2..1000 {
+                    let cand = join_posix(dir, &crate::keep_both_name(name, is_dir, n));
+                    if !sftp.try_exists(&cand).await.unwrap_or(false) {
+                        return Ok((cand, false));
+                    }
+                }
+                return Err("no available name".into());
+            }
+            if overwrite {
+                return Ok((to.to_string(), true));
+            }
+            let name = to.rsplit('/').next().unwrap_or(to);
+            Err(crate::err_exists(name))
+        })?;
+        if needs_rm {
+            self.remote_trash(conn, &dest)?;
+        }
+        block_on(async {
+            let sftp = self.sftp_session(conn).await?;
+            sftp.rename(from, &dest).await.map_err(|e| e.to_string())
+        })?;
+        Ok(dest)
     }
 
     // Upload a local file or directory tree to `remote` (a Finder drop on a
-    // remote anchor's file tree). Never clobbers the top-level target, same as
-    // sftp_create/sftp_rename. Files stream in chunks so a big drop doesn't
-    // sit in memory whole; the walk is iterative because async recursion would
-    // need boxing for nothing.
-    pub fn sftp_upload(&self, conn: &SshConn, local: &str, remote: &str) -> Result<(), String> {
+    // remote anchor's file tree). An existing top-level target errs with
+    // `exists:` unless the caller opted into overwrite or keep_both — the same
+    // conflict semantics as sftp_rename/local fs_copy_in. Returns the remote
+    // path actually used. Files stream in chunks so a big drop doesn't sit in
+    // memory whole; the walk is iterative because async recursion would need
+    // boxing for nothing.
+    pub fn sftp_upload(
+        &self,
+        conn: &SshConn,
+        local: &str,
+        remote: &str,
+        overwrite: bool,
+        keep_both: bool,
+    ) -> Result<String, String> {
+        let src_is_dir = std::path::Path::new(local).is_dir();
+        // Same two-phase split as sftp_rename: any overwrite-rm runs over exec
+        // outside the async block (remote_trash blocks on its own future).
+        let (dest, needs_rm) = block_on(async {
+            let sftp = self.sftp_session(conn).await?;
+            if !sftp.try_exists(remote).await.unwrap_or(false) {
+                return Ok((remote.to_string(), false));
+            }
+            if keep_both {
+                let (dir, name) = split_posix(remote);
+                for n in 2..1000 {
+                    let cand = join_posix(dir, &crate::keep_both_name(name, src_is_dir, n));
+                    if !sftp.try_exists(&cand).await.unwrap_or(false) {
+                        return Ok((cand, false));
+                    }
+                }
+                return Err("no available name".to_string());
+            }
+            if overwrite {
+                return Ok((remote.to_string(), true));
+            }
+            let name = remote.rsplit('/').next().unwrap_or(remote);
+            Err(crate::err_exists(name))
+        })?;
+        if needs_rm {
+            self.remote_trash(conn, &dest)?;
+        }
         block_on(async {
             let sftp = self.sftp_session(conn).await?;
-            if sftp.try_exists(remote).await.unwrap_or(false) {
-                let name = remote.rsplit('/').next().unwrap_or(remote);
-                return Err(format!("\"{name}\" already exists"));
-            }
-            let mut stack = vec![(PathBuf::from(local), remote.to_string())];
+            let mut stack = vec![(PathBuf::from(local), dest.clone())];
             while let Some((src, dst)) = stack.pop() {
                 if src.is_dir() {
                     sftp.create_dir(&dst).await.map_err(|e| e.to_string())?;
@@ -785,8 +851,9 @@ impl SshManager {
                     wf.shutdown().await.map_err(|e| e.to_string())?;
                 }
             }
-            Ok(())
-        })
+            Ok::<(), String>(())
+        })?;
+        Ok(dest)
     }
 
     // Remote delete. Degrades from the local Trash: a remote host has no macOS
@@ -794,6 +861,9 @@ impl SshManager {
     // We shell out rather than SFTP-remove so we can recurse into directories in
     // one round-trip. Single-quote the path so odd characters can't break out.
     pub fn remote_trash(&self, conn: &SshConn, path: &str) -> Result<(), String> {
+        if let Some(reason) = remote_trash_refusal(path) {
+            return Err(reason);
+        }
         let cmd = format!("rm -rf -- {}", shell_quote(path));
         let (_, err, code) = self.exec(conn, &cmd)?;
         if code == 0 {
@@ -1445,6 +1515,52 @@ fn host_matches(pattern: &str, alias: &str) -> bool {
     false
 }
 
+// Why a remote `rm -rf` on `path` must be refused, or None when it's safe.
+// There is no Trash to save us and no anchor registry visible from this layer
+// (documented degradation), so the checks are lexical: refuse `~` and `/`
+// themselves, relative paths, anything whose `..`-folded form escapes its
+// root, and — mirroring the local trash_refusal — anything shallower than
+// three components under / (one component under `~`, which is itself
+// normally two deep).
+pub(crate) fn remote_trash_refusal(path: &str) -> Option<String> {
+    let p = if path == "/" { path } else { path.trim_end_matches('/') };
+    if p.is_empty() || p == "~" || p == "/" {
+        return Some("refusing to delete a root path".into());
+    }
+    let (min_depth, rest) = if let Some(r) = p.strip_prefix("~/") {
+        (1, r)
+    } else if let Some(r) = p.strip_prefix('/') {
+        (3, r)
+    } else {
+        return Some("refusing to delete a relative path".into());
+    };
+    let mut depth: usize = 0;
+    for seg in rest.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => match depth.checked_sub(1) {
+                Some(d) => depth = d,
+                None => return Some("refusing to delete a path that escapes its root".into()),
+            },
+            _ => depth += 1,
+        }
+    }
+    if depth < min_depth {
+        return Some("refusing to delete a top-level path".into());
+    }
+    None
+}
+
+// Split a POSIX remote path into (parent dir, basename). The inverse of
+// join_posix for the keep-both candidate loop.
+fn split_posix(path: &str) -> (&str, &str) {
+    match path.trim_end_matches('/').rsplit_once('/') {
+        Some(("", name)) => ("/", name),
+        Some((dir, name)) => (dir, name),
+        None => ("", path),
+    }
+}
+
 // Join a POSIX remote directory and a child name with '/'. Remote paths are
 // always POSIX regardless of the local platform's separator.
 fn join_posix(dir: &str, name: &str) -> String {
@@ -1918,5 +2034,43 @@ mod block_on_tests {
     #[test]
     fn works_outside_the_runtime() {
         assert_eq!(block_on(async { 7 }), 7);
+    }
+}
+
+#[cfg(test)]
+mod remote_trash_guard_tests {
+    use super::*;
+
+    #[test]
+    fn refuses_roots_and_relative_paths() {
+        assert!(remote_trash_refusal("~").is_some());
+        assert!(remote_trash_refusal("/").is_some());
+        assert!(remote_trash_refusal("").is_some());
+        assert!(remote_trash_refusal("relative/path").is_some());
+    }
+
+    #[test]
+    fn refuses_shallow_and_escaping_paths() {
+        assert!(remote_trash_refusal("/home").is_some());
+        assert!(remote_trash_refusal("/home/user").is_some(), "2 deep under /");
+        assert!(remote_trash_refusal("/home/user/proj/../..").is_some(), ".. folds shallow");
+        assert!(remote_trash_refusal("/home/user/x/../../../..").is_some(), "escapes /");
+        assert!(remote_trash_refusal("~/x/..").is_some(), "folds back to ~");
+    }
+
+    #[test]
+    fn allows_paths_safely_inside_a_root() {
+        assert!(remote_trash_refusal("/home/user/proj").is_none());
+        assert!(remote_trash_refusal("/home/user/proj/file.txt").is_none());
+        assert!(remote_trash_refusal("~/scratch").is_none());
+        assert!(remote_trash_refusal("/home/user/a/./b").is_none());
+    }
+
+    #[test]
+    fn split_posix_inverts_join_posix() {
+        assert_eq!(split_posix("/home/user/f.txt"), ("/home/user", "f.txt"));
+        assert_eq!(split_posix("/top"), ("/", "top"));
+        assert_eq!(split_posix("/home/user/dir/"), ("/home/user", "dir"));
+        assert_eq!(split_posix("name"), ("", "name"));
     }
 }
