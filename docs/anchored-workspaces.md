@@ -21,6 +21,17 @@ code landed in the phases below, one commit each (see [Phasing](#phasing)).
 > restores its tabs with scrollback and jobs intact (`ui/src/terminals.js`,
 > `ui/src/anchorRetain.js`). This is buffer/process retention *within a run*
 > only; the zmx-style persistence across app restarts remains removed.
+>
+> **Update (2026-08, later):** persistence across restarts is back — but
+> **unbundled**, which is what makes it a different decision from the one
+> reversed above. zmx is now discovered on `PATH` and entirely optional: with
+> it, shells and their jobs survive quitting the app; without it, a restart
+> replays a saved scrollback tail into a fresh shell. The 2 MB of bundle that
+> got the original decision reversed is not spent. Two consequences for this
+> document: split trees now persist **leaf identity** as well as structure
+> (a pane's shell is findable across launches), and LRU eviction of a parked
+> workspace no longer costs its shells. See
+> [persistent-shells.md](persistent-shells.md).
 
 ## Motivation
 

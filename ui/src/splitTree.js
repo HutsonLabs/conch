@@ -146,25 +146,62 @@ export function navigate(root, fromId, direction) {
   return best?.id ?? null;
 }
 
-/// Structure + ratios only — leaf ids are runtime shell names that mean
-/// nothing across a restart, so a leaf serializes to 0.
+/// Structure, ratios, AND leaf identity. A leaf used to serialize to 0 —
+/// deliberately, because ids were per-run counters that meant nothing across
+/// a restart. They mean something now: a leaf id is a durable pane key
+/// (shellKeys.js) naming a shell that can outlive the app, so persisting it
+/// is what lets the next launch re-attach this pane to its own shell instead
+/// of stranding it.
 export function serialize(root) {
   if (!root) return null;
-  if (isLeaf(root)) return 0;
+  if (isLeaf(root)) return root.id;
   return { d: root.dir, r: root.ratio, a: serialize(root.a), b: serialize(root.b) };
 }
 
-/// Rebuild a tree from serialize()'s output, minting a fresh id per leaf via
-/// `makeId` (called in layout order). Anything malformed — from an old format
-/// or hand-edited storage — returns null rather than a half-tree.
-export function deserialize(data, makeId) {
-  if (data === 0) return leaf(makeId());
+/// Leaf keys of a SERIALIZED tree, without building one.
+///
+/// Boot reconciliation needs the pane keys of every workspace, not just the
+/// one being restored (see shellReconcile.js) — and the others are only ever
+/// serialized data, since a parked workspace's tree is not deserialized until
+/// you switch to it. Reading them here keeps the storage format's shape known
+/// to exactly one module. Malformed nodes contribute nothing rather than
+/// throwing: this feeds an orphan sweep, and the safe failure is to under-
+/// report (leak a session) rather than over-report.
+export function serializedLeafKeys(data, out = []) {
+  if (typeof data === "string") {
+    if (data) out.push(data);
+  } else if (data && typeof data === "object") {
+    serializedLeafKeys(data.a, out);
+    serializedLeafKeys(data.b, out);
+  }
+  return out;
+}
+
+/// Rebuild a tree from serialize()'s output. Anything malformed — from an old
+/// format or hand-edited storage — returns null rather than a half-tree.
+///
+/// Legacy payloads (leaf === 0) are REJECTED, not migrated. A tree whose
+/// leaves carry no keys cannot name its shells, and inventing keys for it
+/// would claim panes that have no sessions behind them; the layout is
+/// discarded and the workspace opens on a default tab. This is a one-time
+/// upgrade cost, and it is the whole reason `0` is not simply tolerated here.
+///
+/// `seen` rejects duplicate keys. Two leaves sharing a key would collide in
+/// the tab's pane Map AND in the backend's session map — one xterm silently
+/// losing its shell to another. Pass one Set across every tab of a workspace
+/// so the check spans tabs, which is the scope the backend map actually has.
+export function deserialize(data, seen = new Set()) {
+  if (typeof data === "string") {
+    if (!data || seen.has(data)) return null;
+    seen.add(data);
+    return leaf(data);
+  }
   if (!data || typeof data !== "object") return null;
   if (data.d !== "row" && data.d !== "col") return null;
   if (typeof data.r !== "number" || !isFinite(data.r)) return null;
-  const a = deserialize(data.a, makeId);
+  const a = deserialize(data.a, seen);
   if (!a) return null;
-  const b = deserialize(data.b, makeId);
+  const b = deserialize(data.b, seen);
   if (!b) return null;
   return { dir: data.d, ratio: clampRatio(data.r), a, b };
 }

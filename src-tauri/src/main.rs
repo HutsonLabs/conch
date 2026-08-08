@@ -8,6 +8,7 @@ mod fonts;
 mod ide;
 mod lsp;
 mod nav;
+mod shells;
 mod ssh;
 mod usage;
 mod web;
@@ -250,6 +251,7 @@ struct AppState {
 /// may still be draining, and its bytes must not paint into the replacement's
 /// screen.
 #[tauri::command(async)]
+#[allow(clippy::too_many_arguments)] // a Tauri command's args are its wire format
 fn pty_spawn(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
@@ -259,6 +261,7 @@ fn pty_spawn(
     cols: u16,
     rows: u16,
     conn: Option<SshConn>,
+    session: Option<String>,
 ) -> Result<u64, String> {
     let my_gen = state.gen.fetch_add(1, Ordering::SeqCst) + 1;
     let installed = spawn_session(&state, &term_id, my_gen, || {
@@ -275,9 +278,36 @@ fn pty_spawn(
             .openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
             .map_err(|e| e.to_string())?;
 
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-        let mut cmd = CommandBuilder::new(shell);
-        cmd.args(["-l"]);
+        // Persistent shell (Tier 3a): hand the PTY to `zmx attach <session>`
+        // rather than to a login shell directly. zmx spawns the login $SHELL
+        // itself inside its own daemon, so from here the two cases are the
+        // same shape — a process on a PTY whose bytes we forward — and every
+        // generation, gate, and replay mechanism downstream keeps working
+        // unmodified. A re-attach is still just a pty_spawn.
+        //
+        // `session` is None whenever zmx is unavailable or the caller opted
+        // out, which is what puts the pane back on the plain-login-shell
+        // path with Tier 1 catching the fall.
+        let mut cmd = match session.as_deref() {
+            Some(name) => {
+                // Checked again here even though the frontend checks: this is
+                // the boundary where a string becomes an argv.
+                shells::check_session(name)?;
+                let bin = shells::zmx_path().ok_or("zmx is not installed")?;
+                let mut cmd = CommandBuilder::new(bin.as_os_str());
+                cmd.args(["attach", name]);
+                // See shells::zmx_cmd — a user's ZMX_SESSION_PREFIX would
+                // rename our session out from under reconciliation.
+                cmd.env_remove("ZMX_SESSION_PREFIX");
+                cmd
+            }
+            None => {
+                let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+                let mut cmd = CommandBuilder::new(shell);
+                cmd.args(["-l"]);
+                cmd
+            }
+        };
         cmd.env("TERM", "xterm-256color");
         cmd.env("TERM_PROGRAM", "term.hut");
         // Let `claude` launched inside this terminal auto-connect to our IDE
@@ -2830,6 +2860,12 @@ fn main() {
             pty_resize,
             pty_kill,
             reap_orphans,
+            shells::zmx_probe,
+            shells::zmx_list,
+            shells::zmx_kill,
+            shells::shell_snapshot_save,
+            shells::shell_snapshot_load,
+            shells::shell_snapshot_prune,
             session_info,
             set_dock_badge,
             fs_list,

@@ -78,6 +78,9 @@ import {
   stopAllAgents, clearAllAgents, renderExternalSessions,
 } from "./agents.js";
 import { asButton } from "./a11y.js";
+import { renderShells, filterShells } from "./shellsView.js";
+import { listShellSessions, killSessions } from "./shellPersist.js";
+import { openPaneKeys } from "./terminals.js";
 import { ensureWorktreeTrust } from "./claudeTrust.js";
 import {
   matchesFilter, filterSessions, filterAgents, groupSessions, moveHighlight,
@@ -1294,7 +1297,7 @@ async function openDrawer() {
   drawer.classList.add("open");
   const conv = getCurrent();
   const conn = conv?.conn ?? activeConn();
-  const [sessions, procs, agents, registry] = await Promise.all([
+  const [sessions, procs, agents, registry, shells] = await Promise.all([
     invoke("sessions_list", { conn: conn ?? null }).catch(() => []),
     invoke("claude_processes").catch(() => []),
     listAgents(conn),
@@ -1302,6 +1305,10 @@ async function openDrawer() {
     // claude on this host, including ones term.hut never spawned. Err (CLI
     // predates the registry, 2.1.224) degrades to "no group", never an error.
     invoke("claude_agents_registry", { conn: conn ?? null }).catch(() => null),
+    // Persistent shells are a LOCAL-host notion: their sessions live in this
+    // machine's zmx socket dir, and a remote anchor's shells come from
+    // ssh::spawn_pty, which never runs one. Empty list, empty group.
+    conn ? [] : listShellSessions(),
   ]);
   // Sessions term.hut already owns, in any form: detached agents whose meta
   // recorded a session id, plus live conversations — registry rows matching
@@ -1419,8 +1426,10 @@ async function openDrawer() {
     const vp = procs.filter((p) => matchesFilter(q, [String(p.pid), p.command]));
     const vs = filterSessions(sessions, q);
     const ve = filterExternal(external, q);
-    const total = agents.length + procs.length + sessions.length + external.length;
-    const visible = va.length + vp.length + vs.length + ve.length;
+    const vsh = filterShells(shells, q);
+    const total =
+      agents.length + procs.length + sessions.length + external.length + shells.length;
+    const visible = va.length + vp.length + vs.length + ve.length + vsh.length;
     countEl.textContent = filtering ? `${visible} of ${total}` : "";
 
     // Agents first: these are the ones you can actually rejoin, from this
@@ -1493,6 +1502,35 @@ async function openDrawer() {
         if (!done) return;
         markAgentsGone(ids, "agent cleared", true);
         toast(`cleared ${ids.length} agent${ids.length === 1 ? "" : "s"}`, "ok");
+        openDrawer();
+      },
+    });
+
+    // Persistent shells, beside the agents: the other class of thing running
+    // on this host that outlives the window. Same rendering, and the same
+    // bulk-action discipline — `vsh` is the filtered list, so "kill all" can
+    // only reach what is actually on screen.
+    renderShells(body, {
+      sessions: vsh,
+      mine: openPaneKeys(),
+      onKill: async (s) => {
+        await killSessions([s.name]);
+        toast(`ended ${tildify(s.cwd ?? "") || s.name}`, "ok");
+        openDrawer();
+      },
+      onKillAll: async (names) => {
+        const ok = await confirmDialog({
+          title: `End ${names.length} persistent shell${names.length === 1 ? "" : "s"}?`,
+          body:
+            "Kills each shell and everything running in it, including jobs in " +
+            "workspaces that aren't open. Panes still on screen will reopen on " +
+            "an empty shell with their saved scrollback replayed above it.",
+          confirmLabel: "Kill all",
+          danger: true,
+        });
+        if (!ok) return;
+        await killSessions(names);
+        toast(`ended ${names.length} shell${names.length === 1 ? "" : "s"}`, "ok");
         openDrawer();
       },
     });

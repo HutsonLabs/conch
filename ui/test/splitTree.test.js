@@ -238,20 +238,21 @@ test("navigate from an unknown id is null", () => {
 
 // --- Serialize / deserialize ---
 
-test("a lone leaf serializes to 0 and an empty tree to null", () => {
-  expect(serialize(leaf("t1"))).toBe(0);
+test("a lone leaf serializes to its pane key and an empty tree to null", () => {
+  expect(serialize(leaf("sh_a1"))).toBe("sh_a1");
   expect(serialize(null)).toBe(null);
 });
 
-test("round trip preserves structure and ratios, minting fresh ids in layout order", () => {
+test("round trip preserves structure, ratios, AND leaf identity", () => {
   let root = sample();
   root = setRatio(root, "", 0.3);
   root = setRatio(root, "b", 0.6);
   const data = serialize(root);
   expect(JSON.parse(JSON.stringify(data))).toEqual(data); // JSON-safe for uistate
-  let n = 0;
-  const back = deserialize(data, () => `new${++n}`);
-  expect(leafIds(back)).toEqual(["new1", "new2", "new3"]);
+  const back = deserialize(data);
+  // The whole point of the format change: the same panes come back, so each
+  // one can re-attach to the shell it left behind.
+  expect(leafIds(back)).toEqual(["t1", "t2", "t3"]);
   expect(back.ratio).toBeCloseTo(0.3);
   expect(back.dir).toBe("row");
   expect(back.b.dir).toBe("col");
@@ -259,21 +260,40 @@ test("round trip preserves structure and ratios, minting fresh ids in layout ord
 });
 
 test("deserialize clamps out-of-range stored ratios", () => {
-  const back = deserialize({ d: "row", r: 42, a: 0, b: 0 }, (() => {
-    let n = 0;
-    return () => `t${++n}`;
-  })());
+  const back = deserialize({ d: "row", r: 42, a: "t1", b: "t2" });
   expect(back.ratio).toBeCloseTo(0.95);
 });
 
+/// The upgrade path. Old uistate serialized every leaf to 0; such a tree can
+/// no longer name its shells, so it is dropped rather than migrated (the
+/// workspace opens on a default tab instead of claiming panes with no
+/// sessions behind them).
+test("deserialize drops legacy keyless trees rather than migrating them", () => {
+  expect(deserialize(0)).toBe(null);
+  expect(deserialize({ d: "row", r: 0.5, a: 0, b: 0 })).toBe(null);
+  expect(deserialize({ d: "row", r: 0.5, a: "t1", b: 0 })).toBe(null); // half-legacy
+});
+
+/// Duplicate keys would collide in the tab's pane Map and in the backend's
+/// session map — two xterms, one shell.
+test("deserialize rejects a tree that repeats a leaf key", () => {
+  expect(deserialize({ d: "row", r: 0.5, a: "t1", b: "t1" })).toBe(null);
+});
+
+test("a shared `seen` set makes the duplicate check span tabs", () => {
+  const seen = new Set();
+  expect(leafIds(deserialize("t1", seen))).toEqual(["t1"]);
+  expect(deserialize("t1", seen)).toBe(null); // same key, second tab
+  expect(leafIds(deserialize("t2", seen))).toEqual(["t2"]);
+});
+
 test("deserialize rejects malformed input outright", () => {
-  const mk = () => "x";
-  expect(deserialize(null, mk)).toBe(null);
-  expect(deserialize(1, mk)).toBe(null);
-  expect(deserialize("row", mk)).toBe(null);
-  expect(deserialize({ d: "diag", r: 0.5, a: 0, b: 0 }, mk)).toBe(null);
-  expect(deserialize({ d: "row", r: "half", a: 0, b: 0 }, mk)).toBe(null);
-  expect(deserialize({ d: "row", r: NaN, a: 0, b: 0 }, mk)).toBe(null);
-  expect(deserialize({ d: "row", r: 0.5, a: 0 }, mk)).toBe(null); // missing b
-  expect(deserialize({ d: "row", r: 0.5, a: { d: "col" }, b: 0 }, mk)).toBe(null); // bad subtree
+  expect(deserialize(null)).toBe(null);
+  expect(deserialize(1)).toBe(null);
+  expect(deserialize("")).toBe(null);
+  expect(deserialize({ d: "diag", r: 0.5, a: "t1", b: "t2" })).toBe(null);
+  expect(deserialize({ d: "row", r: "half", a: "t1", b: "t2" })).toBe(null);
+  expect(deserialize({ d: "row", r: NaN, a: "t1", b: "t2" })).toBe(null);
+  expect(deserialize({ d: "row", r: 0.5, a: "t1" })).toBe(null); // missing b
+  expect(deserialize({ d: "row", r: 0.5, a: { d: "col" }, b: "t2" })).toBe(null); // bad subtree
 });

@@ -52,6 +52,12 @@ import {
   leaf, splitLeaf, removeLeaf, leafIds, count, setRatio, layout, navigate,
   serialize, deserialize,
 } from "./splitTree.js";
+import { mintPaneKey } from "./shellKeys.js";
+import { buildPreamble } from "./shellRestore.js";
+import {
+  initShellPersistence, shellsReady, sessionFor, wasLiveAtBoot, loadSnapshot,
+  saveSnapshot, dropShell, resetSession,
+} from "./shellPersist.js";
 
 const MAX_SHELLS = 12; // a soft ceiling on shells (tabs + splits together)
 const GAP = 6; // px between splits — the visual gap doubles as the drag target
@@ -87,6 +93,15 @@ function* allTabs() {
   yield* tabs;
   for (const e of retained.values()) yield* e.tabs;
 }
+
+/// Pane keys the app currently has open, parked workspaces included — what
+/// the drawer's shells group uses to tell "this session belongs to a pane on
+/// screen" from "this one is waiting in a workspace you haven't opened".
+export const openPaneKeys = () => {
+  const keys = new Set();
+  for (const tab of allTabs()) for (const id of tab.panes.keys()) keys.add(id);
+  return keys;
+};
 
 const stackEl = () => document.getElementById("terminal-stack");
 
@@ -345,12 +360,17 @@ function giveWebgl(pane) {
 
 // --- Shells (split panes) ---
 
+/// A new pane's identity. `n` is only the "Shell n" placeholder title, so it
+/// stays a per-run counter; `id` is the durable pane key.
+///
+/// The id used to be that same counter (`t1`, `t2`, …), carrying a per-page
+/// boot id so several browser clients sharing one backend session map could
+/// not collide. It is now a minted key (shellKeys.js), which buys the
+/// collision-freedom the boot id was there for — two clients can't mint the
+/// same key — and adds the property the counter could never have: it still
+/// names this pane's shell on the next launch.
 function allocId() {
-  const n = ++seq;
-  // In a served browser page several clients share one backend session map, so
-  // the id carries a per-page-load boot id. In the webview bootId is "" and
-  // ids stay exactly `t<n>`.
-  return { n, id: bootId ? `t${bootId}-${n}` : `t${n}` };
+  return { n: ++seq, id: mintPaneKey() };
 }
 
 /// Build one shell (xterm + addons + listeners) into `tab` for the tree leaf
@@ -793,11 +813,46 @@ async function spawn(pane, preamble = null) {
       cols: pane.term.cols,
       rows: pane.term.rows,
       conn: anchor?.connection ?? null,
+      // Tier 3a. When zmx is available this makes the backend run
+      // `zmx attach hut_<paneKey>` on the PTY instead of a login shell —
+      // which CREATES the session the first time and RE-ATTACHES to it
+      // afterwards, with no branch here between the two. That sameness is
+      // the point: a re-attach is an ordinary pty_spawn, so the spawn gate's
+      // token guard and the replay cursor keep working untouched, and the
+      // daemon's scrollback arrives as ordinary pty bytes.
+      //
+      // The pane's size is pushed by the ordinary pty_resize path (term
+      // .onResize → pty_resize), which resizes the zmx client's PTY and so
+      // the session behind it. That assumes we are the session's only
+      // client; a second `zmx attach` from outside term.hut will fight it.
+      session: sessionFor(pane.id, { remote: !!anchor?.connection }),
     });
     pane.gate.settle(token, gen);
   } catch (e) {
     if (pane.gate.isCurrent(token)) pane.term.write(`\r\n[terminal error: ${e}]\r\n`);
   }
+}
+
+/// A pane's FIRST spawn of the run — the one that may be a restoration.
+///
+/// Whatever the ladder managed, the saved scrollback goes up first, above a
+/// dim rule that says which of the two situations you are in: a re-attached
+/// session (the daemon replays its own history below, so ours is labelled a
+/// pre-restart snapshot) or a shell that is genuinely gone (labelled
+/// restored, new shell below). Marking it is what makes "always replay" safe
+/// — unlabelled, old output is indistinguishable from output the shell just
+/// produced, which is how someone ends up reading a stale error as a live one.
+async function spawnRestoring(pane) {
+  let preamble = null;
+  try {
+    const snap = await loadSnapshot(pane.id);
+    preamble = buildPreamble(snap, {
+      mode: wasLiveAtBoot(pane.id) ? "attach" : "replay",
+    });
+  } catch {
+    // Losing the history must never cost us the shell.
+  }
+  await spawn(pane, preamble);
 }
 
 /// IO half of the replay pull: ask the server ring for everything from
@@ -872,10 +927,15 @@ function activate(tab) {
 }
 
 /// Open a new tab in the current workspace and focus it. `treeData` (a
-/// serialized split tree, from persistence) restores a whole geometry of
-/// fresh shells; the default is the usual lone shell. Splits that would bust
-/// the shell budget degrade to a single shell rather than a partial tree.
-export async function newTab(treeData = null) {
+/// serialized split tree, from persistence) restores a whole geometry —
+/// with the SAME pane keys it was saved under, so each pane can find the
+/// shell it left behind. The default is the usual lone shell. Splits that
+/// would bust the shell budget degrade to a single shell rather than a
+/// partial tree.
+///
+/// `seen` is the cross-tab duplicate-key guard (see splitTree.deserialize);
+/// restoreTabs passes one Set for a whole workspace.
+export async function newTab(treeData = null, { seen } = {}) {
   if (totalShells() >= MAX_SHELLS) return null;
   const epoch = anchorEpoch;
   const tn = ++tabSeq;
@@ -888,18 +948,15 @@ export async function newTab(treeData = null) {
   const tab = { tid: `tab${tn}`, n: tn, host, tree: null, panes: new Map(),
     focus: null, divs: [] };
 
-  const allocs = [];
-  const mk = () => {
-    const a = allocId();
-    allocs.push(a);
-    return a.id;
-  };
-  let tree = treeData ? deserialize(treeData, mk) : null;
+  // A restored tree carries its own keys; only a fresh tab mints one.
+  let tree = treeData ? deserialize(treeData, seen ?? new Set()) : null;
   if (tree && count(tree) > MAX_SHELLS - totalShells()) tree = null;
-  if (!tree) {
-    allocs.length = 0;
-    tree = leaf(mk());
-  }
+  // Restored panes may have a shell (and a snapshot) waiting for them; a
+  // freshly minted one certainly does not, so it skips the disk read.
+  const restoring = !!tree;
+  if (!tree) tree = leaf(mintPaneKey());
+  // `n` is just the "Shell n" placeholder, allocated in layout order.
+  const allocs = leafIds(tree).map((id) => ({ id, n: ++seq }));
   tab.tree = tree;
   tab.focus = allocs[0].id;
   tabs.push(tab);
@@ -917,24 +974,92 @@ export async function newTab(treeData = null) {
   }
   activate(tab);
   fitNow(); // shells are spawned from term.cols/rows, so size the grids first
-  await Promise.all(panes.map(spawn));
+  // Arrow, not a bare `spawn` reference: map would hand it the array index as
+  // the `preamble` argument, so every split past the first wrote its own
+  // index into the terminal before its shell started.
+  await Promise.all(panes.map((p) => (restoring ? spawnRestoring(p) : spawn(p))));
   focusedPaneOf(tab)?.term.focus();
   saveTrees();
   return tab;
 }
 
+/// Open a new tab and run `command` in it — what the settings panel's
+/// "install" buttons use.
+///
+/// A new tab rather than the focused shell, because the focused shell may be
+/// halfway through something (or inside vim), and a button in a modal has no
+/// business typing into it. Visible rather than a background child process,
+/// because a package manager should show you its output, let you answer its
+/// prompts, and let you ⌃C it.
+///
+/// The wait is the fiddly part: bytes written before the shell starts reading
+/// are usually buffered by the tty, but "usually" is not good enough for a
+/// command with an Enter on the end. So it waits for the shell's own OSC 133
+/// prompt mark — the signal that says "a prompt is on screen and it is
+/// listening" — with a timeout for shells that have no integration installed,
+/// where the worst case is the command landing a beat early and being echoed
+/// oddly rather than half-typed.
+export async function runInNewTab(command) {
+  const tab = await newTab();
+  const pane = focusedPaneOf(tab);
+  if (!pane) {
+    // At the shell budget, newTab returns null. Say so and hand the command
+    // over — silently doing nothing after a button press reads as a bug.
+    toast(`No free shell — run it yourself: ${command}`, "err");
+    return false;
+  }
+  await new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      window.removeEventListener("shell-integration", onMark);
+      clearTimeout(timer);
+      resolve();
+    };
+    const onMark = (e) => {
+      // "A" = prompt start, "B" = prompt end / input begins. Either means the
+      // shell has drawn a prompt and is reading.
+      if (e.detail?.termId === pane.id && (e.detail.kind === "A" || e.detail.kind === "B")) {
+        finish();
+      }
+    };
+    window.addEventListener("shell-integration", onMark);
+    const timer = setTimeout(finish, 1500);
+  });
+  await invoke("pty_write", { termId: pane.id, data: `${command}\r` }).catch(() => {});
+  if (isVisible()) pane.term.focus();
+  return true;
+}
+
 /// Kill a shell and tear down everything it owns. The caller is left to drop
 /// it from its tab and repaint.
-function destroyPane(pane) {
+///
+/// `keepSession` splits the two reasons a pane dies, which used to be the
+/// same thing and no longer are:
+///
+///   false (default) — the USER closed this pane. Its persistent session and
+///     its snapshot are removed too; without that, closing a split would
+///     leave a daemon running forever with nothing that could ever claim it
+///     again (its key leaves the persisted tree, so even the boot orphan
+///     sweep only catches it one launch later).
+///
+///   true — the retain LRU evicted a PARKED workspace. Its tree is still
+///     persisted and the user can switch back to it, so the session must
+///     survive: only the local pty client goes away. Eviction used to mean
+///     losing that workspace's shells and jobs outright; now it costs
+///     nothing but the xterm.
+function destroyPane(pane, { keepSession = false } = {}) {
   invoke("pty_kill", { termId: pane.id });
+  if (!keepSession) dropShell(pane.id);
   pane.unlisten?.();
   pane.webgl?.dispose();
   pane.term.dispose();
   pane.host.remove();
 }
 
-function destroyTab(tab) {
-  for (const p of tab.panes.values()) destroyPane(p);
+function destroyTab(tab, opts) {
+  for (const p of tab.panes.values()) destroyPane(p, opts);
   tab.panes.clear();
   tab.host.remove();
 }
@@ -1000,6 +1125,13 @@ async function restart(tab, pane) {
   const preamble = kept.length
     ? kept.join("\r\n") + "\r\n\x1b[2m── restarted ──\x1b[0m\r\n"
     : null;
+  // With a persistent session behind this pane, spawning again would simply
+  // RE-ATTACH to the same shell — the exact opposite of what ⌘R means, and a
+  // wedged shell would come back just as wedged. So the session is killed
+  // first, and the spawn below creates a fresh one under the same name. The
+  // snapshot is deliberately left alone: restart has always replayed the old
+  // scrollback above the new shell, and that is still what happens here.
+  await resetSession(pane.id);
   await spawn(pane, preamble);
 }
 
@@ -1044,12 +1176,22 @@ export function selectTabIndex(n) {
 /// Open this workspace's tabs from its persisted split geometry — or the
 /// plain single tab when nothing (valid) is stored. Fresh shells throughout.
 async function restoreTabs(epoch) {
+  // Awaited before the first spawn: until the probe and the boot reconcile
+  // have run we do not know whether zmx exists, so sessionFor() would answer
+  // "no" and this workspace would spawn fresh shells alongside its own
+  // still-running sessions — which the sweep would then not collect, because
+  // its keys ARE in the persisted tree. One await turns that into a re-attach.
+  await shellsReady();
+  if (epoch !== anchorEpoch) return;
   const stored = getUiState().termSplits?.[treeKey()];
   const list = Array.isArray(stored) && stored.length ? stored : [null];
+  // One `seen` set for the whole workspace: duplicate pane keys must be
+  // rejected across tabs, because the backend's session map is not per-tab.
+  const seen = new Set();
   for (const data of list) {
     if (epoch !== anchorEpoch) return; // a newer switch owns the pane now
     if (totalShells() >= MAX_SHELLS) break;
-    await newTab(data);
+    await newTab(data, { seen });
   }
   if (epoch !== anchorEpoch) return;
   if (!tabs.length) await newTab();
@@ -1075,14 +1217,22 @@ function parkCurrent(key) {
   active = null;
 }
 
-/// Hang up a parked workspace's shells and tear its tabs down — the same
-/// destroyTab() every closed tab goes through (pty_kill → HangupControl,
-/// SIGHUP the foreground pgid, escalate as needed — no orphans).
-function evictRetained(key) {
+/// Drop a parked workspace's local terminals — the same destroyTab() every
+/// closed tab goes through (pty_kill → HangupControl, SIGHUP the foreground
+/// pgid, escalate as needed — no orphans).
+///
+/// `keepSession`, though: eviction is the LRU reclaiming memory from a
+/// workspace the user can still switch back to, and its split tree is still
+/// persisted. With a persistent session behind each pane, coming back
+/// re-attaches to the very same shells — so eviction now costs the xterms and
+/// nothing else, where it used to cost the shells and their running jobs.
+/// `forget` is the other case: an anchor deleted from the sidebar can never
+/// be returned to, so its sessions go with it.
+function evictRetained(key, { forget = false } = {}) {
   const entry = retained.get(key);
   if (!entry) return;
   retained.delete(key);
-  for (const t of entry.tabs) destroyTab(t);
+  for (const t of entry.tabs) destroyTab(t, { keepSession: !forget });
 }
 
 /// Point the terminal at `anchor`'s workspace. A re-emit for the same anchor
@@ -1143,9 +1293,51 @@ export async function setAnchor(next) {
   if (isVisible()) focusedPaneOf(active)?.term.focus();
 }
 
+// --- Tier 1: scrollback snapshots ---
+
+/// How often every live pane's tail is written to disk. A snapshot is only
+/// ever read after an unclean exit, so the interval is really "how much
+/// history a crash may cost"; 45s keeps that small without making 12 panes'
+/// worth of buffer walks a background cost anyone can feel.
+const SNAPSHOT_MS = 45_000;
+
+/// Write one pane's tail. Parked workspaces included — those are exactly the
+/// panes whose history the user cannot currently see and would most miss.
+function snapshotPane(pane) {
+  try {
+    saveSnapshot(pane.id, captureBuffer(pane.term), {
+      cwd: pane.osc7?.path ?? null,
+      title: pane.title ?? null,
+    });
+  } catch {
+    // One unreadable buffer must not stop the rest being saved.
+  }
+}
+
+function snapshotAll() {
+  for (const tab of allTabs()) for (const pane of tab.panes.values()) snapshotPane(pane);
+}
+
+/// Snapshots are taken on a timer AND on the way out.
+///
+/// The timer alone loses up to SNAPSHOT_MS of history on every ordinary quit;
+/// `pagehide` alone loses everything on a crash, a force-quit, or an OS
+/// restart — which are the cases Tier 1 exists for. Neither is a superset of
+/// the other, so both run. `pagehide` cannot await the invokes, so its saves
+/// are best-effort; the timer is what makes that acceptable.
+function initSnapshots() {
+  setInterval(snapshotAll, SNAPSHOT_MS);
+  window.addEventListener("pagehide", snapshotAll);
+}
+
 /// Build the strip and the stack and wire the pane-level plumbing. The first
 /// tab is not opened here — setAnchor does it, once the active anchor is known.
 export function initTerminals() {
+  // Probe zmx, reconcile the host's sessions against every workspace's
+  // persisted panes, and sweep orphans — once, before the first spawn.
+  // restoreTabs awaits the same promise.
+  initShellPersistence();
+  initSnapshots();
   strip = new TabStrip("terminal-pane", { onSelect: selectTab, onClose: closeTab });
   document.getElementById("term-new").addEventListener("click", () => newTab());
   new ResizeObserver(scheduleFit).observe(stackEl());
@@ -1165,7 +1357,10 @@ export function initTerminals() {
     for (const key of [...retained.keys()]) {
       if (!key.startsWith(prefix)) continue;
       retainOrder = planRemove({ order: retainOrder, key }).order;
-      evictRetained(key);
+      // Removed from the sidebar: unreachable forever, so its persistent
+      // sessions and snapshots go too rather than idling until some later
+      // launch's orphan sweep notices them.
+      evictRetained(key, { forget: true });
     }
   });
   renderStrip();

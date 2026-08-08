@@ -19,10 +19,15 @@ import {
   MONO_INSTALL_HINT,
 } from "./settings.js";
 import { userFamilies } from "./fontloader.js";
+import { runInNewTab } from "./terminals.js";
 import { MODELS } from "./claude.js";
 import { invoke } from "./tauri.js";
 import { allThemes } from "./themes.js";
 import { importTheme } from "./themeImport.js";
+
+// Fallback only — the real hint comes from zmx_probe, so Rust owns the one
+// string a user might paste. Used when the probe itself fails to answer.
+const ZMX_HINT = "brew install neurosnap/tap/zmx";
 
 // The model list itself comes from the composer's chip, so the two pickers
 // can't drift; only the spelled-out labels live here. "" = let the CLI decide.
@@ -118,6 +123,8 @@ const SECTIONS = [
       { key: "termRetainAnchors", type: "number", label: "Parked workspaces", min: 0, max: 8,
         unit: "anchors",
         hint: "Shells (and scrollback) kept alive for workspaces you switch away from; the oldest beyond this is hung up." },
+      { key: "zmx", type: "zmx", label: "Persistent shells",
+        hint: "Without it, a restart replays saved scrollback into a fresh shell — history, but not your running jobs." },
     ],
   },
   {
@@ -235,6 +242,7 @@ class SettingsModal {
       for (const f of section.fields)
         this.body.appendChild(
           f.type === "cli" ? this.cliRow(f)
+          : f.type === "zmx" ? this.zmxRow(f)
           : f.type === "updates" ? this.updatesRow(f)
           : f.type === "themeImport" ? this.themeImportRow(f)
           : this.row(f));
@@ -333,6 +341,73 @@ class SettingsModal {
       } catch (e) {
         paint(null, String(e));
       }
+    };
+    paint(null);
+    refresh();
+    return wrap;
+  }
+
+  /// Persistent shells: is zmx installed, and a button to install it.
+  ///
+  /// zmx is NOT bundled — it was once, and was removed as bloat (see
+  /// docs/anchored-workspaces.md). So the app has to be honest about a
+  /// capability it may or may not have: this row is the only place that says
+  /// out loud whether your shells will survive a restart, and the fallback
+  /// (Tier 1 scrollback replay) is described rather than left to be
+  /// discovered.
+  ///
+  /// The install runs `brew install neurosnap/tap/zmx` in a NEW terminal tab
+  /// rather than as a hidden child process. A package manager should be
+  /// watchable, answerable and interruptible, and this app happens to have a
+  /// terminal — hiding a brew install behind a spinner in a modal would be
+  /// strictly worse than showing it. The modal closes so you can see it.
+  zmxRow(f) {
+    const wrap = div("settings-field");
+    const row = div("settings-row");
+    const label = el("label", "settings-label", f.label);
+    const holder = div("settings-cli");
+    const btn = mkBtn("Install", "modal-btn", () => install());
+    btn.id = `set-${f.key}`;
+    label.htmlFor = btn.id;
+    holder.appendChild(btn);
+    row.append(label, holder);
+    const status = div("settings-hint");
+    wrap.append(row, status);
+
+    const paint = (info) => {
+      if (!info) {
+        status.className = "settings-hint";
+        status.textContent = "Checking…";
+        btn.disabled = true;
+        return;
+      }
+      if (info.available) {
+        btn.textContent = "Installed";
+        btn.disabled = true;
+        status.className = "settings-hint";
+        status.textContent =
+          `zmx ${info.version} — shells, and the jobs in them, survive quitting term.hut. ` +
+          `New panes attach to their own session; closing a pane ends it.`;
+        return;
+      }
+      // Absent is not an error state — the app works, one rung lower — so
+      // this is a hint, not a warning.
+      btn.textContent = "Install";
+      btn.disabled = false;
+      status.className = "settings-hint";
+      status.textContent = `zmx isn't installed. ${f.hint} Installs with \`${info.install_hint}\`.`;
+    };
+
+    const refresh = () =>
+      invoke("zmx_probe").then(paint).catch(() => paint({ available: false, install_hint: ZMX_HINT }));
+    const install = async () => {
+      btn.disabled = true;
+      const info = await invoke("zmx_probe").catch(() => null);
+      // Closed first: the install is about to appear in a terminal tab, and
+      // leaving a modal over it would hide the very thing worth watching.
+      this.close();
+      window.dispatchEvent(new CustomEvent("show-panel", { detail: "terminal" }));
+      await runInNewTab(info?.install_hint ?? ZMX_HINT);
     };
     paint(null);
     refresh();
@@ -479,11 +554,12 @@ class SettingsModal {
 }
 
 // A field whose default is missing from DEFAULTS would render as `undefined`
-// and persist that; catch it at load rather than in the UI. The cli, updates
-// and theme-import rows are exempt — none of them is a stored value itself.
+// and persist that; catch it at load rather than in the UI. The cli, zmx,
+// updates and theme-import rows are exempt — none is a stored value itself;
+// each reports on something outside the app and acts on it.
 for (const s of SECTIONS) {
   for (const f of s.fields) {
-    if (!["cli", "updates", "themeImport"].includes(f.type) && !(f.key in DEFAULTS)) {
+    if (!["cli", "zmx", "updates", "themeImport"].includes(f.type) && !(f.key in DEFAULTS)) {
       console.warn(`settings: no default for "${f.key}"`);
     }
   }
