@@ -22,9 +22,11 @@ const { SearchAddon } = window.SearchAddon;
 import { invoke, listen, bootId } from "./tauri.js";
 import { createOutputCursor } from "./replayCursor.js";
 import { createSpawnGate } from "./spawnGate.js";
+import { createCmdSpans } from "./cmdSpans.js";
 import { openExternal } from "./links.js";
 import { attachPathLinks } from "./termLinks.js";
-import { el } from "./dom.js";
+import { el, mkBtn } from "./dom.js";
+import { toast } from "./toast.js";
 import { TabStrip } from "./tabstrip.js";
 import { showMenu } from "./menu.js";
 import { settings, termFontPx, monoStack } from "./settings.js";
@@ -198,7 +200,13 @@ function makeTab() {
   // the respawn-race rules live in spawnGate.js where they're unit-tested.
   // pasteUnguarded is the dialog's per-shell "don't ask again"; spawn() clears
   // it, so a restarted shell asks afresh.
-  const tab = { id, n, term, fit, search, webgl: null, host, gate: createSpawnGate(), title: `Shell ${n}`, pasteUnguarded: false };
+  const tab = {
+    id, n, term, fit, search, webgl: null, host, gate: createSpawnGate(), title: `Shell ${n}`,
+    pasteUnguarded: false,
+    spans: createCmdSpans(), // OSC 133 command spans (cmdSpans.js)
+    decos: [], // exit-badge decorations, dropped on respawn
+    osc7: null, // { host, path } from the shell's last OSC 7 cwd report
+  };
   // Serve-web output sequencing (dedup / gap replay / respawn epochs). The
   // webview transport sends unsequenced frames that pass straight through.
   tab.cursor = createOutputCursor({
@@ -238,15 +246,25 @@ function makeTab() {
     true,
   );
 
-  // --- Agent-awareness hook: OSC 133 shell-integration markers ---
+  // --- OSC 133 shell-integration markers ---
   // A=prompt start, B=prompt end (input starts), C=command executed, D=done.
-  // Wire your agent/telemetry into these callbacks.
+  // Fed into the tab's span tracker (prompt jump, exit badges, copy-last-
+  // output, long-command notify) and re-broadcast as the agent-awareness hook.
   term.parser.registerOscHandler(133, (data) => {
     const [kind, ...rest] = data.split(";");
+    handleOsc133(tab, kind, rest);
     window.dispatchEvent(
       new CustomEvent("shell-integration", { detail: { kind, rest, termId: id } }),
     );
     return true; // consume the sequence
+  });
+
+  // OSC 7 — the shell reports its cwd as file://host/path on every prompt
+  // (same snippet as the 133 marks). Unlike the lsof poll in session_info,
+  // this works for remote shells too; titlebar.js prefers it when present.
+  term.parser.registerOscHandler(7, (data) => {
+    tab.osc7 = parseOsc7(data) ?? tab.osc7;
+    return true;
   });
 
   // Right-click menu. xterm draws its selection itself rather than as a DOM
@@ -268,6 +286,18 @@ function makeTab() {
           pasteToTab(tab, text);
         },
       },
+      // Only offered when OSC 133 has delimited a finished command whose
+      // output rows are still in the buffer (cmdSpans.lastOutput).
+      ...(tab.spans.lastOutput()
+        ? [{
+            label: "Copy output of last command",
+            run: () => {
+              const text = lastOutputText(tab);
+              if (text == null) return;
+              navigator.clipboard?.writeText(text).catch(() => {});
+            },
+          }]
+        : []),
       "-",
       { label: "Clear", run: () => term.clear() },
       { label: "Restart shell", run: () => restart(tab) },
@@ -279,6 +309,171 @@ function makeTab() {
 
   tabs.push(tab);
   return tab;
+}
+
+// --- OSC 133 command spans ---
+// The state machine lives in cmdSpans.js (pure, unit-tested); this block is
+// the xterm-facing half: markers in, decorations/notifications/clipboard out.
+
+const NOTIFY_AFTER_MS = 15_000; // a command longer than this notifies when unwatched
+
+function handleOsc133(tab, kind, rest) {
+  hideIntegrationHint(); // integration is alive — the nudge has nothing to say
+  // A marker pins the buffer line the sequence arrived on; xterm keeps its
+  // .line correct as scrollback trims. registerMarker can return undefined
+  // (disposed terminal) — cmdSpans treats that as "line unknown".
+  const mark = tab.term.registerMarker(0) ?? null;
+  if (kind === "A") tab.spans.promptStart(mark);
+  else if (kind === "B") tab.spans.commandStart(mark);
+  else if (kind === "C") tab.spans.commandExec(mark, Date.now());
+  else if (kind === "D") {
+    const code = parseInt(rest[0], 10);
+    const done = tab.spans.commandEnd(Number.isNaN(code) ? null : code, mark, Date.now());
+    if (!done || !done.ran) return; // stray D, or a bare Enter — nothing executed
+    if (done.exit) badgeExit(tab, done);
+    // A long command finishing while nobody is watching — background tab, or
+    // the whole window unfocused — earns an OS notification. Dynamic import:
+    // notify.js pulls in titlebar.js, which imports this module.
+    if (done.durationMs > NOTIFY_AFTER_MS && (tab !== active || !document.hasFocus())) {
+      const secs = fmtDur(done.durationMs);
+      import("./notify.js").then((m) =>
+        m.sendOsNotification(
+          done.exit ? `Command failed (exit ${done.exit})` : "Command finished",
+          `${tab.title} — ${secs}`,
+        ),
+      ).catch(() => {});
+    }
+  }
+}
+
+/// A subtle right-edge dot on the command's line for a nonzero exit, with the
+/// code and duration in its tooltip. Anchored right so it never sits on top
+/// of the prompt or the typed command.
+function badgeExit(tab, done) {
+  const marker = [done.cmdMark, done.promptMark, done.execMark].find((m) => m && !m.isDisposed);
+  if (!marker) return;
+  let deco = null;
+  try {
+    deco = tab.term.registerDecoration({ marker, anchor: "right", x: 0, width: 1 });
+  } catch {
+    return; // decorations unavailable — the span tracking still works
+  }
+  if (!deco) return;
+  const tip = `exit ${done.exit}` + (done.durationMs != null ? ` · ${fmtDur(done.durationMs)}` : "");
+  deco.onRender((elm) => {
+    elm.classList.add("cmd-exit-badge");
+    elm.title = tip;
+  });
+  tab.decos.push(deco);
+}
+
+function fmtDur(ms) {
+  if (ms < 60_000) return `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)}s`;
+  const m = Math.floor(ms / 60_000);
+  const s = Math.round((ms % 60_000) / 1000);
+  return `${m}m ${String(s).padStart(2, "0")}s`;
+}
+
+/// The last finished command's output as text, read straight from the xterm
+/// buffer over the tracked span. Wrapped rows are joined back into their
+/// logical line; trailing blank lines are dropped.
+function lastOutputText(tab) {
+  const r = tab.spans.lastOutput();
+  if (!r) return null;
+  const buf = tab.term.buffer.active;
+  const lines = [];
+  for (let i = r.start; i <= Math.min(r.end, buf.length - 1); i++) {
+    const row = buf.getLine(i);
+    if (!row) break;
+    const text = row.translateToString(true);
+    if (row.isWrapped && lines.length) lines[lines.length - 1] += text;
+    else lines.push(text);
+  }
+  while (lines.length && !lines[lines.length - 1]) lines.pop();
+  return lines.join("\n");
+}
+
+/// ⌘↑ / ⌘↓ — scroll the active terminal to the previous / next prompt marker.
+/// The viewport top is the reference, so repeated presses walk the prompts.
+export function jumpToPrompt(dir) {
+  if (!active) return;
+  const term = active.term;
+  const from = term.buffer.active.viewportY;
+  const target = dir < 0 ? active.spans.prevPrompt(from) : active.spans.nextPrompt(from);
+  if (target != null) term.scrollToLine(target);
+  else if (dir > 0) term.scrollToBottom(); // past the last prompt: back to live
+}
+
+// --- OSC 7 cwd ---
+
+/// file://host/path → { host, path }. Anything else (including the empty
+/// report some shells send on logout) is null.
+function parseOsc7(data) {
+  if (!data?.startsWith("file://")) return null;
+  try {
+    const u = new URL(data);
+    const path = decodeURIComponent(u.pathname);
+    return path ? { host: u.hostname || "", path } : null;
+  } catch {
+    return null;
+  }
+}
+
+/// The active tab's shell-reported cwd, or null before any OSC 7 arrived.
+/// titlebar.js prefers this over the lsof poll — it is the shell's own word,
+/// and it works for remote shells where lsof can see nothing.
+export const activeOsc7 = () => active?.osc7 ?? null;
+
+// --- Shell-integration hint ---
+// If no OSC 133 has arrived a while after boot, offer the zsh snippet once —
+// copyable, never written to any dotfile. Dismissal persists across runs.
+
+const HINT_DISMISS_KEY = "term-hut-osc133-hint-dismissed";
+let hintEl = null;
+
+const ZSH_SNIPPET = `# term.hut shell integration: OSC 133 command marks + OSC 7 cwd reports
+autoload -Uz add-zsh-hook
+_th_ran=0
+_th_preexec() { _th_ran=1; printf '\\e]133;C\\a' }
+_th_precmd() {
+  local _th_st=$?
+  (( _th_ran )) && printf '\\e]133;D;%s\\a' "$_th_st"
+  _th_ran=0
+  printf '\\e]7;file://%s%s\\a' "$HOST" "$PWD"
+  printf '\\e]133;A\\a'
+}
+add-zsh-hook preexec _th_preexec
+add-zsh-hook precmd _th_precmd
+PS1="$PS1%{$(printf '\\e]133;B\\a')%}"
+`;
+
+function hideIntegrationHint() {
+  hintEl?.remove();
+  hintEl = null;
+}
+
+function maybeShowIntegrationHint() {
+  if (hintEl || tabs.some((t) => t.spans.seen)) return;
+  if (localStorage.getItem(HINT_DISMISS_KEY)) return;
+  const dismiss = () => {
+    localStorage.setItem(HINT_DISMISS_KEY, "1");
+    hideIntegrationHint();
+  };
+  hintEl = el("div", "term-hint");
+  hintEl.appendChild(
+    el("span", "term-hint-text",
+      "Shell integration is off — prompt jump, exit badges and “copy last output” need OSC 133 marks."),
+  );
+  hintEl.appendChild(mkBtn("Copy zsh snippet", "term-hint-copy", () => {
+    navigator.clipboard?.writeText(ZSH_SNIPPET).catch(() => {});
+    toast("Snippet copied — paste it into ~/.zshrc", "ok");
+    dismiss();
+  }));
+  const x = mkBtn("×", "term-hint-dismiss", dismiss);
+  x.title = "Dismiss";
+  x.setAttribute("aria-label", "Dismiss shell-integration hint");
+  hintEl.appendChild(x);
+  document.getElementById("terminal-pane").appendChild(hintEl);
 }
 
 /// Bring `tab` to the front: show its host, hand it the WebGL renderer, refit
@@ -328,6 +523,12 @@ async function spawn(tab) {
   // Browser transport: a fresh shell is a fresh byte stream, and any replay
   // still in flight is now painting a dead shell — invalidate it.
   tab.cursor.respawn();
+  // The old shell's command spans, exit badges, and cwd report describe a
+  // buffer that was just reset — none of them survive into the new shell.
+  tab.spans.reset();
+  for (const d of tab.decos) d?.dispose();
+  tab.decos.length = 0;
+  tab.osc7 = null;
   try {
     const gen = await invoke("pty_spawn", {
       termId: tab.id,
@@ -530,4 +731,7 @@ export function initTerminals() {
   document.getElementById("term-new").addEventListener("click", () => newTab());
   new ResizeObserver(scheduleFit).observe(stackEl());
   renderStrip();
+  // Long enough after boot for a configured shell to have drawn its first
+  // prompt (and so emitted its first OSC 133) even over a slow SSH connect.
+  setTimeout(maybeShowIntegrationHint, 20_000);
 }

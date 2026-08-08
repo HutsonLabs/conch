@@ -27,6 +27,7 @@ import {
   hasTerminalSelection,
   copyTerminalSelection,
   pasteIntoTerminal,
+  jumpToPrompt,
 } from "./terminals.js";
 import { initTitlebar, notifyBell } from "./titlebar.js";
 import { initUpdate } from "./update.js";
@@ -344,6 +345,7 @@ async function bootstrap() {
     termHasSelection: hasTerminalSelection,
     termCopy: copyTerminalSelection,
     termPaste: pasteIntoTerminal,
+    jumpPrompt: jumpToPrompt,
     newTab: () => tabAction("open"),
     closeTab: () => tabAction("close"),
     cycleTab: (dir) => tabAction("cycle", dir),
