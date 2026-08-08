@@ -54,12 +54,14 @@ const bytesLabel = (n) =>
   n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
 
 /// Render the host's agents into `host`. `attached` is the agent id the current
-/// conversation is bound to (highlighted). Callbacks drive the panel.
+/// conversation is bound to (highlighted). Callbacks drive the panel. Pass
+/// `agents` to render a pre-fetched (possibly filtered) list — the drawer's
+/// filter does — in which case the bulk actions only reach the agents shown.
 export async function renderAgents(
   host,
-  { conn, attached, onAttach, onStop, onForget, onStopAll, onClearAll }
+  { agents, conn, attached, onAttach, onStop, onForget, onStopAll, onClearAll }
 ) {
-  const agents = await listAgents(conn);
+  if (!agents) agents = await listAgents(conn);
   if (!agents.length) return false;
 
   const live = agents.filter((a) => a.live).map((a) => a.id);

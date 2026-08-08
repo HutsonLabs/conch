@@ -194,6 +194,11 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         "usage_fetch" => j(crate::usage::usage_fetch()?),
         "sessions_list" => j(crate::sessions_list(app.state(), arg(&a, "conn")?)?),
         "sessions_clear" => j(crate::sessions_clear(app.state(), arg(&a, "conn")?)?),
+        "session_delete" => j(crate::session_delete(
+            app.state(),
+            arg(&a, "id")?,
+            arg(&a, "conn")?,
+        )?),
         "session_transcript" => j(crate::session_transcript(
             app.state(),
             arg(&a, "id")?,

@@ -831,13 +831,48 @@
         letter-spacing: 0; cursor: pointer; padding: 1px 0.375rem; border-radius: 0.3125rem; }
       .bulk-act:hover { background: var(--surface); color: var(--text); }
       .bulk-act.danger:hover { color: var(--red); border-color: var(--red); }
-      .session-item { padding: 0.375rem 0.5rem; border-radius: 0.4375rem; cursor: pointer;
+      /* Filter bar at the top of the drawer; the list body re-renders under
+         it, so typing never loses the caret. The count only shows while a
+         filter is narrowing ("n of m"). */
+      .drawer-filter { display: flex; align-items: center; gap: 0.375rem; flex: none;
+        margin: 0 0.125rem 0.375rem; }
+      .drawer-filter input { flex: 1; min-width: 0; border: 1px solid var(--border);
+        background: var(--bg); color: var(--text); font: 0.75rem var(--font-ui);
+        padding: 0.25rem 0.5rem; border-radius: 0.4375rem; outline: none; }
+      .drawer-filter input:focus { border-color: var(--accent); }
+      .drawer-count { flex: none; font-size: 0.625rem; color: var(--subtext); }
+      .drawer-body { display: flex; flex-direction: column; flex: none; }
+      /* Collapsible project group headers in the recent-sessions section. */
+      .sgroup-head { display: flex; align-items: center; gap: 0.375rem;
+        padding: 0.25rem 0.5rem; border-radius: 0.4375rem; cursor: pointer;
+        font-size: 0.6875rem; color: var(--subtext); }
+      .sgroup-head:hover { background: var(--surface); color: var(--text); }
+      .sgroup-arrow { flex: none; width: 0.625rem; font-size: 0.625rem; }
+      .sgroup-name { min-width: 0; overflow: hidden; text-overflow: ellipsis;
+        white-space: nowrap; }
+      .sgroup-count { flex: none; font-size: 0.625rem; color: var(--subtext);
+        background: var(--surface); border-radius: 0.5rem; padding: 0 0.375rem; }
+      .session-item { display: flex; align-items: center; gap: 0.4375rem;
+        padding: 0.375rem 0.5rem; border-radius: 0.4375rem; cursor: pointer;
         margin-bottom: 0.125rem; }
+      .session-item.grouped { margin-left: 0.875rem; }
       .session-item:hover { background: var(--surface); }
+      .session-item .sbody { min-width: 0; flex: 1; }
       .session-item .stitle { font-size: 0.75rem; color: var(--text); white-space: nowrap;
         overflow: hidden; text-overflow: ellipsis; }
       .session-item .smeta { font-size: 0.625rem; color: var(--subtext); white-space: nowrap;
         overflow: hidden; text-overflow: ellipsis; }
+      /* Per-row delete with its inline two-step confirm. The armed state stays
+         visible without hover — it's mid-decision. */
+      .sess-acts { flex: none; display: flex; align-items: center; gap: 0.125rem; }
+      .session-item:hover .agent-act, .session-item.kb-sel .agent-act,
+      .sess-acts.armed .agent-act { opacity: 1; }
+      .sess-confirm { font-size: 0.625rem; color: var(--red); }
+      .sess-yes:hover { background: var(--bg); color: var(--red); }
+      /* Keyboard highlight (↑/↓ in the drawer) — same look as "attached", so
+         "this is the row Enter acts on" reads the same everywhere. */
+      .session-item.kb-sel, .agent-item.kb-sel { background: var(--surface);
+        box-shadow: inset 0.125rem 0 0 var(--accent); }
       .proc-item { font-family: var(--font-mono); font-size: 0.6875rem;
         color: var(--subtext); padding: 0.1875rem 0.5rem; white-space: nowrap; overflow: hidden;
         text-overflow: ellipsis; }
