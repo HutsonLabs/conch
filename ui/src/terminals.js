@@ -10,17 +10,23 @@
 // stays meaningful however the shells are arranged; the + button and the
 // split affordances dim together at it.
 //
-// Lifetime: tabs belong to the active workspace and do not survive a switch —
-// the same rule the single terminal always followed (an anchor switch replaced
-// its shell). setAnchor() kills the old workspace's shells and rebuilds from
-// the new workspace's persisted split geometry (structure + ratios only — a
-// PTY has no resumable state, so restore always spawns fresh shells).
+// Lifetime: tabs belong to a workspace, and a workspace switch PARKS them
+// rather than killing them — the outgoing anchor's whole tab set (split trees,
+// xterms and their live shells) is hidden and retained, keyed by anchor, so
+// returning restores the same tabs with scrollback and running jobs intact. A
+// small LRU (settings.termRetainAnchors, beyond the active anchor) bounds how
+// many parked workspaces stay alive; evicting one hangs its shells up exactly
+// like the old kill-on-switch did (pty_kill → HangupControl, SIGHUP the pgid —
+// no orphans). The LRU rules live in anchorRetain.js where they're unit-tested.
+// A workspace with nothing parked rebuilds from its persisted split geometry
+// (structure + ratios only) with fresh shells in its cwd.
 //
 // WebGL: xterm's WebGL renderer is fast but every instance holds a live GL
 // context, and browsers cap those (~16) — exceeding it silently kills the
 // oldest. Only the focused split of the active tab gets the addon; a tab
-// switch or a split-focus change moves it. Everything else keeps rendering
-// into the DOM renderer, which is what a hidden xterm would use anyway.
+// switch or a split-focus change moves it. Everything else — parked
+// workspaces included — keeps rendering into the DOM renderer, which is what
+// a hidden xterm would use anyway.
 const { Terminal } = window;
 const { FitAddon } = window.FitAddon;
 const { WebglAddon } = window.WebglAddon;
@@ -36,7 +42,8 @@ import { el, mkBtn } from "./dom.js";
 import { toast } from "./toast.js";
 import { TabStrip } from "./tabstrip.js";
 import { showMenu } from "./menu.js";
-import { settings, termFontPx, monoStack } from "./settings.js";
+import { settings, termFontPx, monoStack, onSettingsChange } from "./settings.js";
+import { planSwitch, planCapChange, planRemove } from "./anchorRetain.js";
 import { terminalTheme } from "./theme.js";
 import { needsConfirm } from "./pasteGate.js";
 import { confirmPaste } from "./pasteConfirm.js";
@@ -52,7 +59,12 @@ const MIN_PANE = 80; // px — a divider drag can't shrink a split below this
 
 // tabs: [{ tid, n, host, tree, panes: Map<termId, pane>, focus, divs }]
 // pane: { id, n, term, fit, search, webgl, host, gate, cursor, title, unlisten }
-const tabs = [];
+let tabs = []; // the ACTIVE workspace's tabs
+// Parked workspaces: anchor key -> { tabs, activeTid }. Shells stay live.
+const retained = new Map();
+let retainOrder = []; // most-recent-first anchor keys, for the LRU cap
+const retainCap = () => Math.max(0, settings().termRetainAnchors | 0);
+const allTabs = () => [...tabs, ...[...retained.values()].flatMap((e) => e.tabs)];
 let strip = null;
 let active = null; // the active tab object, or null before the first anchor
 let seq = 0; // termId counter — ids are never reused within a run
@@ -64,6 +76,22 @@ let anchorKey; // undefined until the first setAnchor
 // newer switch already tore down.
 let anchorEpoch = 0;
 let searchResultsCb = null; // find.js's counter, fed only by the focused shell
+
+// Parked workspaces: anchorKey -> { tabs, activeId }. Their xterms stay in the
+// (hidden) DOM and their shells stay alive; retainOrder is the LRU bookkeeping
+// (least-recent first) that decides which parked workspace to hang up when the
+// cap is exceeded — the decision rules are pure (anchorRetain.js).
+const retained = new Map();
+let retainOrder = [];
+
+const retainCap = () => settings().termRetainAnchors;
+
+/// Every live tab, parked workspaces included — for preference sweeps that
+/// must reach terminals the user will come back to.
+function* allTabs() {
+  yield* tabs;
+  for (const e of retained.values()) yield* e.tabs;
+}
 
 const stackEl = () => document.getElementById("terminal-stack");
 
@@ -134,7 +162,7 @@ export async function pasteIntoTerminal() {
 /// Apply an xterm option to every shell (a preference changed). Font and size
 /// changes re-measure the cell grid, so the caller refits after.
 export function applyTermOptions(patch) {
-  for (const tab of tabs)
+  for (const tab of allTabs())
     for (const p of tab.panes.values()) Object.assign(p.term.options, patch);
 }
 
@@ -727,7 +755,10 @@ export function closeSplit(tab, paneId) {
 
 /// Start (or restart) `pane`'s shell in the current anchor's cwd. The returned
 /// generation filters the exit event of a shell we deliberately replaced.
-async function spawn(pane) {
+/// `preamble` (restart's scrollback replay) is written right after the screen
+/// reset, so the new shell's first bytes — which can beat the invoke reply —
+/// land below it: xterm queues writes in order.
+async function spawn(pane, preamble = null) {
   // begin() raises the gate's gen guard BEFORE the invoke: the backend hangs
   // up the old shell first thing in pty_spawn, and its reader keeps emitting
   // output — and finally an exit — tagged with the old gen during the whole
@@ -753,6 +784,13 @@ async function spawn(pane) {
   for (const d of pane.decos) d?.dispose();
   pane.decos.length = 0;
   pane.osc7 = null;
+  if (preamble) {
+    try {
+      pane.term.write(preamble);
+    } catch {
+      // Losing the replay must not lose the respawn.
+    }
+  }
   try {
     const gen = await invoke("pty_spawn", {
       termId: pane.id,
@@ -928,16 +966,46 @@ export function closeActiveTab() {
   if (active) closeTab(active.tid);
 }
 
+/// Read a terminal's scrollback as plain-text logical lines. The vendored
+/// xterm has no serialize addon (ui/vendor/xterm/), so this walks the buffer
+/// row by row, rejoining soft-wrapped rows (isWrapped) into the logical line
+/// they belong to. Plain text only — colors and attributes don't survive, a
+/// deliberate fidelity tradeoff. Reads the NORMAL buffer: when a TUI's alt
+/// screen is up, the scrollback worth keeping is underneath it.
+function captureBuffer(term) {
+  const buf = term.buffer.normal;
+  const lines = [];
+  let cur = null;
+  for (let y = 0; y < buf.length; y++) {
+    const line = buf.getLine(y);
+    if (!line) break;
+    const text = line.translateToString(true); // trimRight: drop pad cells
+    if (line.isWrapped && cur !== null) cur += text;
+    else {
+      if (cur !== null) lines.push(cur);
+      cur = text;
+    }
+  }
+  if (cur !== null) lines.push(cur);
+  while (lines.length && lines[lines.length - 1] === "") lines.pop();
+  return lines;
+}
+
 /// Restart a shell in place: same split, same id, fresh shell in the current
 /// workspace. `pty_spawn` on an existing id replaces the backend session, so
 /// this also frees whatever the old one was holding — the point when the
 /// workspace's SSH connection has been dropped and the remote channel
-/// underneath it is gone. The scrollback goes with the old shell; there's no
-/// way to keep it, since a PTY has no resumable state on the other side.
+/// underneath it is gone. The PTY itself has no resumable state, but the old
+/// scrollback is captured here first and replayed (plain text) above a
+/// "── restarted ──" divider, so the fresh shell starts with its history.
 async function restart(tab, pane) {
+  const kept = captureBuffer(pane.term); // before spawn resets the screen
   setTitle(pane, tab, `Shell ${pane.n}`); // the old shell's OSC title is no longer true
   if (tab === active) fitNow(); // spawn reads term.cols/rows
-  await spawn(pane);
+  const preamble = kept.length
+    ? kept.join("\r\n") + "\r\n\x1b[2m── restarted ──\x1b[0m\r\n"
+    : null;
+  await spawn(pane, preamble);
 }
 
 /// Restart just the focused split of the tab in front — the narrow "this one
@@ -949,10 +1017,10 @@ export async function restartActiveTab() {
   if (isVisible()) pane.term.focus();
 }
 
-/// Restart every shell of every tab. All tabs belong to the active workspace
-/// (see the note at the top), so when that workspace's connection is replaced
-/// they are all equally dead — reconnecting one and leaving the rest as
-/// decoration would be the more confusing half-measure.
+/// Restart every shell of the ACTIVE workspace's tabs: when its connection is
+/// replaced they are all equally dead — reconnecting one and leaving the rest
+/// as decoration would be the more confusing half-measure. Parked workspaces
+/// are left alone; their shells are (as far as we know) still fine.
 export async function restartAllTabs() {
   await Promise.all(tabs.flatMap((t) => [...t.panes.values()].map((p) => restart(t, p))));
   if (isVisible()) focusedPaneOf(active)?.term.focus();
@@ -993,28 +1061,87 @@ async function restoreTabs(epoch) {
   else activate(tabs[0]);
 }
 
-/// Point the terminal at `anchor`'s workspace. A re-emit for the same anchor is
-/// a no-op; a real switch closes this workspace's shells and rebuilds the new
-/// workspace's remembered tabs and splits with fresh shells in its cwd.
+/// Park the current workspace's tabs under `key`: hide the hosts, drop the
+/// focused split's WebGL renderer (a GL context is too scarce to spend on a
+/// hidden terminal — parked tabs use the DOM renderer, see the note at the
+/// top), and stash the set. Listeners and shells stay live: background output
+/// keeps landing in each pane's own xterm, exactly like an inactive tab today.
+function parkCurrent(key) {
+  if (active) {
+    try {
+      dropWebgl(focusedPaneOf(active));
+    } catch {
+      // A dying GL context must not wedge the switch.
+    }
+  }
+  for (const t of tabs) t.host.classList.remove("active");
+  retained.set(key, { tabs, activeTid: active?.tid ?? null });
+  tabs = [];
+  active = null;
+}
+
+/// Hang up a parked workspace's shells and tear its tabs down — the same
+/// destroyTab() every closed tab goes through (pty_kill → HangupControl,
+/// SIGHUP the foreground pgid, escalate as needed — no orphans).
+function evictRetained(key) {
+  const entry = retained.get(key);
+  if (!entry) return;
+  retained.delete(key);
+  for (const t of entry.tabs) destroyTab(t);
+}
+
+/// Point the terminal at `anchor`'s workspace. A re-emit for the same anchor
+/// is a no-op. A real switch parks the outgoing workspace's tabs (shells,
+/// splits and scrollback stay live), then either restores the incoming
+/// anchor's parked set or rebuilds its remembered split geometry with fresh
+/// shells in the new cwd. The LRU cap decides which parked workspace, if any,
+/// gets hung up for good.
 export async function setAnchor(next) {
   const key = `${next?.id ?? ""}|${next?.path ?? ""}`;
   if (key === anchorKey) return;
+  const first = anchorKey === undefined;
+  const prevKey = anchorKey;
   anchorKey = key;
   anchor = next;
   const epoch = ++anchorEpoch;
 
-  // A teardown failure must not block the rebuild below: `anchor` is already
-  // updated, so bailing here would leave the pane wired to the previous
-  // workspace's shells — and, this being an async listener, the throw would
-  // vanish as an unhandled rejection.
+  // A teardown/repark failure must not block the rebuild below: `anchor` is
+  // already updated, so bailing here would leave the pane wired to the
+  // previous workspace's shells — and, this being an async listener, the
+  // throw would vanish as an unhandled rejection.
+  let restoredTab = null;
   try {
-    for (const t of tabs.splice(0)) destroyTab(t);
-    active = null;
+    if (!first) {
+      parkCurrent(prevKey);
+      const plan = planSwitch({
+        order: retainOrder,
+        outgoing: prevKey,
+        incoming: key,
+        cap: retainCap(),
+      });
+      retainOrder = plan.order;
+      for (const k of plan.evicted) evictRetained(k);
+
+      const entry = retained.get(key);
+      if (entry) {
+        // Coming back: same tabs, same shells, scrollback intact. No spawn —
+        // and so no gate.begin(); the parked shells' generations are still
+        // current, and raising the guard here would eat their live output.
+        retained.delete(key);
+        tabs = entry.tabs;
+        restoredTab = tabs.find((t) => t.tid === entry.activeTid) ?? tabs[0];
+        activate(restoredTab); // re-adds WebGL, refits, repaints the strip
+      }
+    }
   } catch (e) {
     console.error("workspace switch teardown failed", e);
   }
-  await restoreTabs(epoch);
-  if (epoch !== anchorEpoch) return; // superseded mid-restore
+  if (!restoredTab) {
+    // Nothing parked for this anchor (or the restore failed): rebuild from
+    // the persisted split geometry with fresh shells in the new cwd.
+    await restoreTabs(epoch);
+    if (epoch !== anchorEpoch) return; // superseded mid-restore
+  }
   // The single terminal always took focus on a workspace switch. Only when
   // it's on screen, though — focusing a hidden xterm would swallow the
   // keystrokes meant for the pane the user is actually looking at.
@@ -1027,6 +1154,25 @@ export function initTerminals() {
   strip = new TabStrip("terminal-pane", { onSelect: selectTab, onClose: closeTab });
   document.getElementById("term-new").addEventListener("click", () => newTab());
   new ResizeObserver(scheduleFit).observe(stackEl());
+  // Shrinking the retain cap hangs up the least-recently-used parked
+  // workspaces immediately — a preference, like the rest, applies live.
+  onSettingsChange((patch) => {
+    if (!("termRetainAnchors" in patch)) return;
+    const plan = planCapChange({ order: retainOrder, cap: retainCap() });
+    retainOrder = plan.order;
+    for (const k of plan.evicted) evictRetained(k);
+  });
+  // An anchor removed from the sidebar can never be switched back to; its
+  // parked shells would idle until the LRU got around to them — hang them up
+  // now instead. Keys are `${id}|${path}`, so match on the id prefix.
+  window.addEventListener("anchor-removed", (e) => {
+    const prefix = `${e.detail}|`;
+    for (const key of [...retained.keys()]) {
+      if (!key.startsWith(prefix)) continue;
+      retainOrder = planRemove({ order: retainOrder, key }).order;
+      evictRetained(key);
+    }
+  });
   renderStrip();
   // Long enough after boot for a configured shell to have drawn its first
   // prompt (and so emitted its first OSC 133) even over a slow SSH connect.
