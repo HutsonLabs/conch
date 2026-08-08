@@ -33,20 +33,31 @@ function rgba(color) {
   return `rgba(${r}, ${g}, ${b}, ${(a / 255).toFixed(3)})`;
 }
 
+// A token at a given alpha, in the rgba() form xterm accepts. The editor gets
+// the same washes via color-mix; xterm's parser predates color-mix, so the mix
+// happens here on the resolved channels instead.
+function withAlpha(color, alpha) {
+  const [r, g, b] = rgba(color).match(/\d+/g);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
 /// Match highlighting for the terminal's find bar (@xterm/addon-search). Same
 /// yellow wash the editor's search uses, so a hit reads the same in both panes.
 /// The two overview-ruler keys are required by the addon's option type.
 export function searchDecorations() {
   return {
-    matchBackground: rgba("hsla(41, 86%, 83%, 0.30)"),
-    activeMatchBackground: rgba("hsla(41, 86%, 83%, 0.55)"),
+    matchBackground: withAlpha(v("--ctp-yellow"), 0.3),
+    activeMatchBackground: withAlpha(v("--ctp-yellow"), 0.55),
     matchOverviewRuler: v("--ctp-yellow"),
     activeMatchColorOverviewRuler: v("--ctp-peach"),
   };
 }
 
-// Catppuccin Mocha ANSI mapping, per the official terminal ports (bright
-// variants intentionally repeat the normal colors, except the greys).
+// ANSI mapping over the active theme's palette slots, per the official
+// Catppuccin terminal ports (bright variants intentionally repeat the normal
+// colors, except the greys). Reads the *computed* values, so it must be
+// re-called — and the result handed back to xterm — after a theme switch;
+// main.js does that on "theme-changed".
 export function terminalTheme() {
   return {
     background: v("--ctp-mantle"), // matches the pane card (--bg-alt)

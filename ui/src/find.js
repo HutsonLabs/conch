@@ -175,14 +175,17 @@ function terminalBackend(bar) {
     find(q, dir, { regex, caseSensitive, wholeWord }) {
       const addon = activeSearch();
       if (!addon) return false;
-      const opts = { decorations: searchDecorations(), regex, caseSensitive, wholeWord };
+      // Re-derived per call, not cached: the decoration colors come from the
+      // active theme's tokens, and the bar outlives any number of theme
+      // switches.
+      const opts = () => ({ decorations: searchDecorations(), regex, caseSensitive, wholeWord });
       // try/catch belt to the bar's buildFindQuery suspenders — the addon
       // compiles the regex itself, and it must never throw out of a keystroke.
       try {
         // incremental keeps a still-growing query anchored on the match it
         // already found instead of walking forward on every keystroke.
-        if (dir < 0) return addon.findPrevious(q, opts);
-        return addon.findNext(q, { ...opts, incremental: dir === 0 });
+        if (dir < 0) return addon.findPrevious(q, opts());
+        return addon.findNext(q, { ...opts(), incremental: dir === 0 });
       } catch {
         return false;
       }
