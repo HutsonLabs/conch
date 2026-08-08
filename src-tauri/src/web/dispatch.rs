@@ -246,12 +246,21 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         "anchors_load" => j(crate::anchors::anchors_load(app.clone())?),
         "anchors_apply" => j(crate::anchors::anchors_apply(app.clone(), arg(&a, "ops")?)?),
         "resolve_local_dir" => j(crate::anchors::resolve_local_dir(arg(&a, "path")?)?),
-        "list_worktrees" => {
-            j(crate::worktrees::list_worktrees(arg(&a, "repoPath")?, arg(&a, "conn")?))
-        }
+        "list_worktrees" => j(crate::worktrees::list_worktrees(
+            app.state(),
+            arg(&a, "repoPath")?,
+            arg(&a, "conn")?,
+        )),
         "create_worktree" => j(crate::worktrees::create_worktree(
             arg(&a, "repoPath")?,
             arg(&a, "name")?,
+            arg(&a, "conn")?,
+        )?),
+        "remove_worktree" => j(crate::worktrees::remove_worktree(
+            app.state(),
+            arg(&a, "repoPath")?,
+            arg(&a, "worktreePath")?,
+            arg(&a, "force")?,
             arg(&a, "conn")?,
         )?),
         "git_status" => {
@@ -317,7 +326,9 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             arg(&a, "path")?,
             arg(&a, "conn")?,
         )?),
-        "git_commit_message_cancel" => j(crate::worktrees::git_commit_message_cancel()),
+        "git_commit_message_cancel" => {
+            j(crate::worktrees::git_commit_message_cancel(arg(&a, "path")?))
+        }
         "watch_worktrees" => j(crate::worktrees::watch_worktrees(
             app.clone(),
             app.state(),

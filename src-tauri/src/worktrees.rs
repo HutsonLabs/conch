@@ -12,6 +12,7 @@
 // DEGRADES for remote anchors (see each command).
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use notify::{RecursiveMode, Watcher};
@@ -52,15 +53,97 @@ fn scan_worktrees(repo: &str) -> Vec<serde_json::Value> {
     out
 }
 
-/// The worktrees currently present under a repo (for the initial scan).
-/// Remote anchors have no local `.claude/worktrees` tree to follow, so this
-/// degrades to an empty list (worktree creation is unsupported remotely too).
-#[tauri::command(async)]
-pub fn list_worktrees(repo_path: String, conn: Option<SshConn>) -> Vec<serde_json::Value> {
-    if conn.is_some() {
-        return vec![];
+/// Parse `git worktree list --porcelain`: blank-line-separated blocks, each
+/// with a `worktree <path>` line and optionally `branch refs/heads/<name>`.
+fn parse_worktree_list(out: &str) -> Vec<(String, Option<String>)> {
+    let mut res = vec![];
+    let mut path: Option<String> = None;
+    let mut branch: Option<String> = None;
+    for line in out.lines().chain(std::iter::once("")) {
+        if line.is_empty() {
+            if let Some(p) = path.take() {
+                res.push((p, branch.take()));
+            }
+            branch = None;
+        } else if let Some(p) = line.strip_prefix("worktree ") {
+            path = Some(p.to_string());
+        } else if let Some(b) = line.strip_prefix("branch ") {
+            branch = Some(b.strip_prefix("refs/heads/").unwrap_or(b).to_string());
+        }
     }
-    scan_worktrees(&repo_path)
+    res
+}
+
+/// The worktrees currently present under a repo (for the initial scan), from
+/// `git worktree list --porcelain` — git is the source of truth, and the SSH
+/// seam makes this work for remote anchors too. Still filtered to
+/// `.claude/worktrees` paths: the auto-follow flow only tracks Claude's
+/// worktrees. Falls back to the original directory scan if git fails (e.g.
+/// the anchor isn't a repo yet).
+#[tauri::command(async)]
+pub fn list_worktrees(
+    ssh_mgr: State<'_, SshManager>,
+    repo_path: String,
+    conn: Option<SshConn>,
+) -> Vec<serde_json::Value> {
+    let listed = git_raw(ssh_mgr.inner(), &conn, &repo_path, &["worktree", "list", "--porcelain"])
+        .ok()
+        .filter(|(_, _, ok)| *ok)
+        .map(|(o, _, _)| parse_worktree_list(&o));
+    let Some(entries) = listed else {
+        return if conn.is_some() { vec![] } else { scan_worktrees(&repo_path) };
+    };
+    entries
+        .into_iter()
+        .filter(|(p, _)| p.contains("/.claude/worktrees/"))
+        .map(|(p, b)| {
+            let name = p.rsplit('/').next().unwrap_or(&p).to_string();
+            serde_json::json!({ "name": name, "path": p, "branch": b })
+        })
+        .collect()
+}
+
+/// Remove a worktree via `git worktree remove` (never `--force` unless the
+/// caller asked), then `git worktree prune`, then delete its `hut/<slug>`
+/// branch — but only when merged (`branch -d`, which refuses otherwise) and
+/// only for hut/-namespaced branches, so user branches are never touched.
+/// Returns { branch, branchDeleted }.
+#[tauri::command(async)]
+pub fn remove_worktree(
+    ssh_mgr: State<'_, SshManager>,
+    repo_path: String,
+    worktree_path: String,
+    force: Option<bool>,
+    conn: Option<SshConn>,
+) -> Result<serde_json::Value, String> {
+    let mgr = ssh_mgr.inner();
+    // Capture the branch before removal; afterwards git no longer knows it.
+    let branch = git_raw(mgr, &conn, &repo_path, &["worktree", "list", "--porcelain"])
+        .ok()
+        .filter(|(_, _, ok)| *ok)
+        .and_then(|(o, _, _)| {
+            parse_worktree_list(&o)
+                .into_iter()
+                .find(|(p, _)| *p == worktree_path)
+                .and_then(|(_, b)| b)
+        });
+    let mut args = vec!["worktree", "remove"];
+    if force.unwrap_or(false) {
+        args.push("--force");
+    }
+    args.push("--");
+    args.push(&worktree_path);
+    git_out(mgr, &conn, &repo_path, &args)?;
+    let _ = git_raw(mgr, &conn, &repo_path, &["worktree", "prune"]);
+    let branch_deleted = match &branch {
+        Some(b) if b.starts_with("hut/") => {
+            git_raw(mgr, &conn, &repo_path, &["branch", "-d", "--", b])
+                .map(|(_, _, ok)| ok)
+                .unwrap_or(false)
+        }
+        _ => false,
+    };
+    Ok(serde_json::json!({ "branch": branch, "branchDeleted": branch_deleted }))
 }
 
 /// Lowercase alnum slug (non-alnum runs collapse to a single dash), capped so a
@@ -154,37 +237,92 @@ fn sq(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+/// How long a git invocation may run before it's declared hung. Network
+/// commands get a longer leash; everything else is local index/tree work
+/// where 15s already means something is wedged.
+fn git_timeout(args: &[&str]) -> std::time::Duration {
+    match args.first() {
+        Some(&"push") | Some(&"pull") | Some(&"fetch") => std::time::Duration::from_secs(60),
+        _ => std::time::Duration::from_secs(15),
+    }
+}
+
 /// Run `git -C <path> <args>`, locally or on the remote host, and return
 /// (stdout, stderr, success). The remote arm rebuilds the same argv, shell-
 /// quoted, over ssh `exec`, so stdout parses byte-for-byte like the local path.
+///
+/// Every invocation runs with GIT_TERMINAL_PROMPT=0 and under a deadline
+/// (git_timeout): a credential prompt or a hung remote must fail fast with a
+/// clear error instead of parking a runtime worker behind a spinner.
 fn git_raw(
     mgr: &SshManager,
     conn: &Option<SshConn>,
     path: &str,
     args: &[&str],
 ) -> Result<(String, String, bool), String> {
+    let timeout = git_timeout(args);
+    let timed_out = || {
+        format!("git {} timed out after {}s", args.first().unwrap_or(&""), timeout.as_secs())
+    };
     match conn {
         None => {
-            let out = std::process::Command::new("git")
+            use std::io::Read;
+            let mut child = std::process::Command::new("git")
                 .arg("-C")
                 .arg(path)
                 .args(args)
-                .output()
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
                 .map_err(|e| e.to_string())?;
+            // Drain the pipes off-thread so a chatty command can't deadlock
+            // against a full pipe buffer while this thread polls for exit.
+            let mut stdout = child.stdout.take().ok_or("no stdout")?;
+            let mut stderr = child.stderr.take().ok_or("no stderr")?;
+            let out_h = std::thread::spawn(move || {
+                let mut b = Vec::new();
+                let _ = stdout.read_to_end(&mut b);
+                b
+            });
+            let err_h = std::thread::spawn(move || {
+                let mut b = Vec::new();
+                let _ = stderr.read_to_end(&mut b);
+                b
+            });
+            let deadline = std::time::Instant::now() + timeout;
+            let status = loop {
+                match child.try_wait().map_err(|e| e.to_string())? {
+                    Some(s) => break s,
+                    None if std::time::Instant::now() >= deadline => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err(timed_out());
+                    }
+                    None => std::thread::sleep(std::time::Duration::from_millis(25)),
+                }
+            };
+            let out = out_h.join().unwrap_or_default();
+            let err = err_h.join().unwrap_or_default();
             Ok((
-                String::from_utf8_lossy(&out.stdout).into_owned(),
-                String::from_utf8_lossy(&out.stderr).into_owned(),
-                out.status.success(),
+                String::from_utf8_lossy(&out).into_owned(),
+                String::from_utf8_lossy(&err).into_owned(),
+                status.success(),
             ))
         }
         Some(c) => {
-            let mut cmd = format!("git -C {}", sq(path));
+            let mut cmd = format!("GIT_TERMINAL_PROMPT=0 git -C {}", sq(path));
             for a in args {
                 cmd.push(' ');
                 cmd.push_str(&sq(a));
             }
-            let (out, err, code) = mgr.exec(c, &cmd)?;
-            Ok((out, err, code == 0))
+            // exec_deadline evicts the pooled connection on expiry — the same
+            // self-healing "Reconnect workspace" relies on.
+            match mgr.exec_deadline(c, &cmd, timeout)? {
+                Some((out, err, code)) => Ok((out, err, code == 0)),
+                None => Err(timed_out()),
+            }
         }
     }
 }
@@ -205,7 +343,52 @@ fn git_out(
     }
 }
 
+/// Which multi-step git operation is mid-flight, from the git-dir's marker
+/// files. The git-dir is resolved via `rev-parse --absolute-git-dir` because
+/// a worktree's `.git` is a pointer file, not the directory holding the
+/// markers. Remote: the probes collapse into one shell line, one ssh exec.
+fn repo_op_state(mgr: &SshManager, conn: &Option<SshConn>, path: &str) -> Option<&'static str> {
+    match conn {
+        None => {
+            let (out, _, ok) =
+                git_raw(mgr, conn, path, &["rev-parse", "--absolute-git-dir"]).ok()?;
+            if !ok {
+                return None;
+            }
+            let gd = std::path::PathBuf::from(out.trim());
+            if gd.join("MERGE_HEAD").exists() {
+                Some("merge")
+            } else if gd.join("rebase-merge").exists() || gd.join("rebase-apply").exists() {
+                Some("rebase")
+            } else if gd.join("CHERRY_PICK_HEAD").exists() {
+                Some("cherry-pick")
+            } else {
+                None
+            }
+        }
+        Some(c) => {
+            let cmd = format!(
+                "d=$(GIT_TERMINAL_PROMPT=0 git -C {} rev-parse --absolute-git-dir 2>/dev/null) || exit 0; \
+                 if test -e \"$d/MERGE_HEAD\"; then echo merge; \
+                 elif test -e \"$d/rebase-merge\" -o -e \"$d/rebase-apply\"; then echo rebase; \
+                 elif test -e \"$d/CHERRY_PICK_HEAD\"; then echo cherry-pick; fi",
+                sq(path)
+            );
+            let (out, _, _) = mgr.exec_deadline(c, &cmd, std::time::Duration::from_secs(15)).ok()??;
+            match out.trim() {
+                "merge" => Some("merge"),
+                "rebase" => Some("rebase"),
+                "cherry-pick" => Some("cherry-pick"),
+                _ => None,
+            }
+        }
+    }
+}
+
 /// Git branch + dirty flag for a directory, for the anchor's status readout.
+/// A git failure no longer reads as "clean": `error` carries git's stderr so
+/// the UI can distinguish a broken repo from a spotless one, and `op` reports
+/// an in-progress merge/rebase/cherry-pick.
 #[tauri::command(async)]
 pub fn git_status(
     ssh_mgr: State<'_, SshManager>,
@@ -213,68 +396,103 @@ pub fn git_status(
     conn: Option<SshConn>,
 ) -> Result<serde_json::Value, String> {
     let mgr = ssh_mgr.inner();
-    // Same leniency as the original local probe: any failure/absence reads as
-    // "no branch" / "clean" rather than erroring the status readout.
+    // Branch stays lenient: an unborn HEAD or a non-repo reads as "no branch".
     let branch = git_raw(mgr, &conn, &path, &["rev-parse", "--abbrev-ref", "HEAD"])
         .ok()
         .filter(|(_, _, ok)| *ok)
         .map(|(o, _, _)| o.trim().to_string())
         .filter(|b| !b.is_empty());
-    let dirty = git_raw(mgr, &conn, &path, &["status", "--porcelain"])
-        .map(|(o, _, _)| !o.is_empty())
-        .unwrap_or(false);
-    Ok(serde_json::json!({ "branch": branch, "dirty": dirty }))
+    let (dirty, error) = match git_raw(mgr, &conn, &path, &["status", "--porcelain", "-z"]) {
+        Ok((o, _, true)) => (!o.is_empty(), None),
+        Ok((_, e, false)) => (false, Some(e.trim().to_string())),
+        Err(e) => (false, Some(e)),
+    };
+    let op = if error.is_none() { repo_op_state(mgr, &conn, &path) } else { None };
+    Ok(serde_json::json!({ "branch": branch, "dirty": dirty, "error": error, "op": op }))
 }
 
-/// Porcelain status byte -> the single letter the sidebar shows.
+/// Porcelain status byte -> the single letter the sidebar shows. `U` (an
+/// unmerged side) maps to "C" — conflicts must not masquerade as plain edits.
 fn status_letter(c: u8) -> &'static str {
     match c {
-        b'M' | b'T' | b'U' => "M",
+        b'M' | b'T' => "M",
         b'A' | b'C' => "A",
         b'D' => "D",
         b'R' => "R",
+        b'U' => "C",
         _ => "",
     }
 }
 
-/// Changed files for the sidebar git view: porcelain status entries as
-/// { path, status, index, work }. `status` is the combined letter the tree
-/// decorations use (M/A/D/R/U, untracked = U); `index`/`work` split it into
-/// staged and unstaged letters ("" = no change on that side) so the git view
-/// can render separate sections. Renamed entries report the new path.
-#[tauri::command(async)]
-pub fn git_changed_files(
-    ssh_mgr: State<'_, SshManager>,
-    path: String,
-    conn: Option<SshConn>,
-) -> Result<Vec<serde_json::Value>, String> {
-    let stdout = git_out(ssh_mgr.inner(), &conn, &path, &["status", "--porcelain"])?;
+/// The porcelain XY pairs that mean "unmerged" (git-status(1)): both-modified,
+/// both-added, both-deleted, and the added/deleted-by-us/them mixes.
+fn is_conflict(xy: &str) -> bool {
+    matches!(xy, "DD" | "AU" | "UD" | "UA" | "DU" | "AA" | "UU")
+}
+
+/// Parse `git status --porcelain -z` output. Records are NUL-delimited with
+/// paths verbatim — no core.quotePath quoting, so spaces, quotes, and UTF-8
+/// survive. A rename/copy record is followed by one extra NUL-separated
+/// record holding the ORIGINAL path; the entry reports the new path.
+fn parse_status_z(stdout: &str) -> Vec<serde_json::Value> {
     let mut files = vec![];
-    for line in stdout.lines() {
-        if line.len() < 4 {
+    let mut records = stdout.split('\0');
+    while let Some(rec) = records.next() {
+        if rec.len() < 4 || rec.as_bytes()[2] != b' ' {
             continue;
         }
-        let (xy, rest) = line.split_at(2);
-        // "R  old -> new" reports the new path.
-        let p = rest[1..].rsplit(" -> ").next().unwrap_or(&rest[1..]);
-        let status = match xy.trim() {
-            "??" => "U",
-            s if s.contains('D') => "D",
-            s if s.contains('R') => "R",
-            s if s.contains('A') => "A",
-            _ => "M",
-        };
+        let (xy, rest) = rec.split_at(2);
+        let p = &rest[1..];
         let (x, y) = (xy.as_bytes()[0], xy.as_bytes()[1]);
-        let (index, work) = if xy == "??" {
+        let orig = if x == b'R' || x == b'C' || y == b'R' || y == b'C' {
+            records.next().filter(|o| !o.is_empty())
+        } else {
+            None
+        };
+        let conflicted = is_conflict(xy);
+        let status = if conflicted {
+            "C"
+        } else {
+            match xy {
+                "??" => "U",
+                s if s.contains('D') => "D",
+                s if s.contains('R') => "R",
+                s if s.contains('A') => "A",
+                _ => "M",
+            }
+        };
+        // A conflicted path isn't meaningfully "staged"; show it on the
+        // working side only, so the stage button doesn't invite a half-merge.
+        let (index, work) = if conflicted {
+            ("", "C")
+        } else if xy == "??" {
             ("", "U")
         } else {
             (status_letter(x), status_letter(y))
         };
         files.push(serde_json::json!({
             "path": p, "status": status, "index": index, "work": work,
+            "conflicted": conflicted, "orig": orig,
         }));
     }
-    Ok(files)
+    files
+}
+
+/// Changed files for the sidebar git view: porcelain status entries as
+/// { path, status, index, work, conflicted, orig }. `status` is the combined
+/// letter the tree decorations use (M/A/D/R, untracked = U, conflicted = C);
+/// `index`/`work` split it into staged and unstaged letters ("" = no change
+/// on that side) so the git view can render separate sections. Renamed
+/// entries report the new path (`orig` carries the old one). Errors propagate
+/// — a broken repo must not render as "no changes".
+#[tauri::command(async)]
+pub fn git_changed_files(
+    ssh_mgr: State<'_, SshManager>,
+    path: String,
+    conn: Option<SshConn>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let stdout = git_out(ssh_mgr.inner(), &conn, &path, &["status", "--porcelain", "-z"])?;
+    Ok(parse_status_z(&stdout))
 }
 
 /// numstat spells renames as `old => new` or `pre{a => b}post`. The sidebar
@@ -399,8 +617,10 @@ pub fn git_stage(
     git_out(ssh_mgr.inner(), &conn, &path, &["add", "--", &file]).map(|_| ())
 }
 
-/// Unstage one path. `restore --staged` needs a HEAD to restore from; in a
-/// repo with no commits yet fall back to dropping the path from the index.
+/// Unstage one path. `restore --staged` needs a HEAD to restore from; only
+/// when HEAD is unborn (no commits yet) fall back to dropping the path from
+/// the index — any other restore failure propagates, since `rm --cached` on a
+/// repo with commits would UNTRACK the file, not unstage it.
 #[tauri::command(async)]
 pub fn git_unstage(
     ssh_mgr: State<'_, SshManager>,
@@ -409,9 +629,18 @@ pub fn git_unstage(
     conn: Option<SshConn>,
 ) -> Result<(), String> {
     let mgr = ssh_mgr.inner();
-    git_out(mgr, &conn, &path, &["restore", "--staged", "--", &file])
-        .or_else(|_| git_out(mgr, &conn, &path, &["rm", "-r", "--cached", "-q", "--", &file]))
-        .map(|_| ())
+    match git_out(mgr, &conn, &path, &["restore", "--staged", "--", &file]) {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            let head_born = git_raw(mgr, &conn, &path, &["rev-parse", "--verify", "--quiet", "HEAD"])
+                .map(|(_, _, ok)| ok)
+                .unwrap_or(false);
+            if head_born {
+                return Err(e);
+            }
+            git_out(mgr, &conn, &path, &["rm", "-r", "--cached", "-q", "--", &file]).map(|_| ())
+        }
+    }
 }
 
 /// Throw away unstaged worktree changes to one tracked path. Untracked files
@@ -427,7 +656,9 @@ pub fn git_discard(
     git_out(ssh_mgr.inner(), &conn, &path, &["restore", "--", &file]).map(|_| ())
 }
 
-/// Commit the index with `message`.
+/// Commit the index with `message`. On failure the error carries BOTH
+/// streams in full — hooks write their diagnostics to stdout as often as
+/// stderr, and a truncated toast is useless for a multi-line hook report.
 #[tauri::command(async)]
 pub fn git_commit(
     ssh_mgr: State<'_, SshManager>,
@@ -435,7 +666,32 @@ pub fn git_commit(
     message: String,
     conn: Option<SshConn>,
 ) -> Result<String, String> {
-    git_out(ssh_mgr.inner(), &conn, &path, &["commit", "-m", &message]).map(|s| s.trim().to_string())
+    let (out, err, ok) = git_raw(ssh_mgr.inner(), &conn, &path, &["commit", "-m", &message])?;
+    if ok {
+        return Ok(out.trim().to_string());
+    }
+    let mut msg = out.trim().to_string();
+    if !err.trim().is_empty() {
+        if !msg.is_empty() {
+            msg.push('\n');
+        }
+        msg.push_str(err.trim());
+    }
+    Err(if msg.is_empty() { "git commit failed".into() } else { msg })
+}
+
+/// Does a failed push read as "the branch is protected"? Hosts word this
+/// differently, so several signals count: the classic substrings (GitHub's
+/// GH006, the word every forge uses), server-side hook refusals, and a
+/// "[remote rejected]" ref update — a plain non-fast-forward says
+/// "[rejected]", not "[remote rejected]", so it stays a real error.
+fn looks_protected(err: &str) -> bool {
+    let lower = err.to_lowercase();
+    lower.contains("protected")
+        || lower.contains("gh006")
+        || lower.contains("pre-receive hook declined")
+        || lower.contains("[remote rejected]")
+        || (lower.contains("refusing to update") && lower.contains("refs/heads"))
 }
 
 /// Push the current branch. When it has no upstream yet, retry with
@@ -464,8 +720,7 @@ pub fn git_push(
         Ok(()) => return Ok(serde_json::json!({ "fallback": false })),
         Err(e) => e,
     };
-    let lower = err.to_lowercase();
-    if !lower.contains("protected") && !lower.contains("gh006") {
+    if !looks_protected(&err) {
         return Err(err);
     }
     let branch = git_out(mgr, &conn, &path, &["rev-parse", "--abbrev-ref", "HEAD"])?;
@@ -495,25 +750,48 @@ pub fn git_pull(
     git_out(ssh_mgr.inner(), &conn, &path, &["pull", "--ff-only"]).map(|s| s.trim().to_string())
 }
 
-/// The in-flight draft child, so `git_commit_message_cancel` can kill it and
-/// the watchdog can time it out. Only one draft runs at a time — starting a
-/// second one kills the first.
-static DRAFT_CHILD: Mutex<Option<std::process::Child>> = Mutex::new(None);
+/// One in-flight draft child plus the generation it was armed with, so a
+/// watchdog can tell "my draft is still running" from "a newer draft took
+/// the slot".
+struct DraftSlot {
+    child: std::process::Child,
+    gen: u64,
+}
 
-/// Kill whatever draft is in flight. The reader loop sees stdout close and
-/// unwinds on its own, so this only has to pull the trigger.
-fn kill_draft() {
-    if let Ok(mut g) = DRAFT_CHILD.lock() {
-        if let Some(mut c) = g.take() {
-            let _ = c.kill();
+/// In-flight drafts, keyed by repo path: one draft per repo (a second draft
+/// for the SAME repo supersedes the first), while concurrent serve-web
+/// clients drafting on different anchors don't cancel each other.
+static DRAFTS: Mutex<Option<HashMap<String, DraftSlot>>> = Mutex::new(None);
+static DRAFT_GEN: AtomicU64 = AtomicU64::new(0);
+
+fn with_drafts<R>(f: impl FnOnce(&mut HashMap<String, DraftSlot>) -> R) -> Option<R> {
+    let mut g = DRAFTS.lock().ok()?;
+    Some(f(g.get_or_insert_with(HashMap::new)))
+}
+
+/// Kill the draft for one repo, or every draft when `path` is None. The
+/// reader loop sees stdout close and unwinds on its own, so this only has to
+/// pull the trigger.
+fn kill_draft(path: Option<&str>) {
+    with_drafts(|m| {
+        let keys: Vec<String> = match path {
+            Some(p) => m.keys().filter(|k| k.as_str() == p).cloned().collect(),
+            None => m.keys().cloned().collect(),
+        };
+        for k in keys {
+            if let Some(mut s) = m.remove(&k) {
+                let _ = s.child.kill();
+            }
         }
-    }
+    });
 }
 
 /// Cancel an in-flight draft (the ✨ button doubles as a stop button).
+/// `path` scopes the cancel to one repo; omitting it cancels every draft
+/// (what the pre-scoping frontend sends).
 #[tauri::command(async)]
-pub fn git_commit_message_cancel() {
-    kill_draft();
+pub fn git_commit_message_cancel(path: Option<String>) {
+    kill_draft(path.as_deref());
 }
 
 /// Draft a commit message for the staged diff with a one-shot headless
@@ -596,18 +874,33 @@ pub fn git_commit_message(
     // Register before writing: the prompt can be ~60KB, more than a pipe buffer
     // holds, so the write below blocks until claude drains it — and cancelling
     // during *that* has to work too.
-    kill_draft(); // a second click supersedes the first draft
-    if let Ok(mut g) = DRAFT_CHILD.lock() {
-        *g = Some(child);
-    }
-    // Watchdog: a wedged CLI must not leave the button spinning forever.
+    kill_draft(Some(&path)); // a second click on this repo supersedes its draft
+    let gen = DRAFT_GEN.fetch_add(1, Ordering::Relaxed) + 1;
+    with_drafts(|m| m.insert(path.clone(), DraftSlot { child, gen }));
+    // Watchdog: a wedged CLI must not leave the button spinning forever. It
+    // only fires on the exact (repo, generation) it armed for — a draft that
+    // finished and was replaced must not get the newcomer killed.
     let app_wd = app.clone();
+    let path_wd = path.clone();
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_secs(90));
-        let live = DRAFT_CHILD.lock().map(|g| g.is_some()).unwrap_or(false);
-        if live {
-            kill_draft();
-            let _ = crate::web::emit_all(&app_wd, "git://draft", serde_json::json!({ "phase": "timeout" }));
+        let mine = with_drafts(|m| {
+            if m.get(&path_wd).map(|s| s.gen) == Some(gen) {
+                if let Some(mut s) = m.remove(&path_wd) {
+                    let _ = s.child.kill();
+                }
+                true
+            } else {
+                false
+            }
+        })
+        .unwrap_or(false);
+        if mine {
+            let _ = crate::web::emit_all(
+                &app_wd,
+                "git://draft",
+                serde_json::json!({ "phase": "timeout", "path": path_wd }),
+            );
         }
     });
 
@@ -637,9 +930,17 @@ pub fn git_commit_message(
         }
     }
 
-    // Take the child back before waiting: a cancel that lands now finds the
-    // slot empty and leaves this reap alone.
-    let child = DRAFT_CHILD.lock().ok().and_then(|mut g| g.take());
+    // Take the child back before waiting — but only if the slot still holds
+    // THIS generation: a cancel (or a superseding draft) that landed leaves
+    // this reap alone.
+    let child = with_drafts(|m| {
+        if m.get(&path).map(|s| s.gen) == Some(gen) {
+            m.remove(&path).map(|s| s.child)
+        } else {
+            None
+        }
+    })
+    .flatten();
     let Some(mut child) = child else {
         return Err("cancelled".into());
     };
@@ -853,6 +1154,137 @@ pub(crate) fn arm_worktree_watch(
 pub fn unwatch_worktrees(state: State<'_, WatchState>, anchor_id: String) -> Result<(), String> {
     state.watchers.lock().unwrap().remove(&anchor_id);
     Ok(())
+}
+
+// Pure-parser tests: everything here feeds off strings, no git or filesystem.
+#[cfg(test)]
+mod git_parse_tests {
+    use super::*;
+
+    #[test]
+    fn status_letter_maps_each_porcelain_byte() {
+        assert_eq!(status_letter(b'M'), "M");
+        assert_eq!(status_letter(b'T'), "M");
+        assert_eq!(status_letter(b'A'), "A");
+        assert_eq!(status_letter(b'C'), "A");
+        assert_eq!(status_letter(b'D'), "D");
+        assert_eq!(status_letter(b'R'), "R");
+        assert_eq!(status_letter(b'U'), "C", "an unmerged side must not read as a plain edit");
+        assert_eq!(status_letter(b' '), "");
+        assert_eq!(status_letter(b'?'), "");
+    }
+
+    #[test]
+    fn porcelain_z_paths_are_verbatim_spaces_quotes_utf8() {
+        let out = "?? my file.txt\0 M \"quoted\" naïve — файл.rs\0";
+        let files = parse_status_z(out);
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0]["path"], "my file.txt");
+        assert_eq!(files[0]["status"], "U");
+        assert_eq!(files[0]["index"], "");
+        assert_eq!(files[0]["work"], "U");
+        assert_eq!(files[0]["conflicted"], false);
+        assert_eq!(files[1]["path"], "\"quoted\" naïve — файл.rs");
+        assert_eq!(files[1]["status"], "M");
+        assert_eq!(files[1]["index"], "");
+        assert_eq!(files[1]["work"], "M");
+    }
+
+    #[test]
+    fn porcelain_z_rename_consumes_the_origin_record() {
+        // -z renames are two records: "R  <new>" then "<old>". A filename
+        // containing " -> " must survive — the old line-splitting choked on it.
+        let out = "R  new -> name.rs\0old name.rs\0M  other.rs\0";
+        let files = parse_status_z(out);
+        assert_eq!(files.len(), 2, "the origin record must not parse as its own entry");
+        assert_eq!(files[0]["path"], "new -> name.rs");
+        assert_eq!(files[0]["status"], "R");
+        assert_eq!(files[0]["index"], "R");
+        assert_eq!(files[0]["work"], "");
+        assert_eq!(files[0]["orig"], "old name.rs");
+        assert_eq!(files[1]["path"], "other.rs");
+        assert_eq!(files[1]["status"], "M");
+        assert_eq!(files[1]["index"], "M");
+    }
+
+    #[test]
+    fn conflict_codes_map_to_c_and_conflicted() {
+        for xy in ["UU", "AA", "DU", "UD", "AU", "UA", "DD"] {
+            let out = format!("{xy} clash.rs\0");
+            let files = parse_status_z(&out);
+            assert_eq!(files.len(), 1, "{xy}");
+            assert_eq!(files[0]["status"], "C", "{xy} must surface as a conflict");
+            assert_eq!(files[0]["conflicted"], true, "{xy}");
+            assert_eq!(files[0]["index"], "", "{xy}: a conflict is not 'staged'");
+            assert_eq!(files[0]["work"], "C", "{xy}");
+        }
+        // …while ordinary two-letter states stay unconflicted.
+        let files = parse_status_z("MM both.rs\0");
+        assert_eq!(files[0]["status"], "M");
+        assert_eq!(files[0]["conflicted"], false);
+        assert_eq!(files[0]["index"], "M");
+        assert_eq!(files[0]["work"], "M");
+    }
+
+    #[test]
+    fn porcelain_z_skips_malformed_records() {
+        let files = parse_status_z("\0M\0 M ok.rs\0");
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0]["path"], "ok.rs");
+    }
+
+    #[test]
+    fn numstat_path_collapses_both_rename_spellings() {
+        assert_eq!(numstat_path("plain/path.rs"), "plain/path.rs");
+        assert_eq!(numstat_path("old.rs => new.rs"), "new.rs");
+        assert_eq!(numstat_path("src/{a => b}/mod.rs"), "src/b/mod.rs");
+        assert_eq!(numstat_path("a/{ => b}/c.rs"), "a/b/c.rs");
+        assert_eq!(numstat_path("dir with space/naïve.rs"), "dir with space/naïve.rs");
+    }
+
+    #[test]
+    fn parse_numstat_handles_spaces_utf8_binary_and_renames() {
+        let mut rows = vec![];
+        parse_numstat(
+            "3\t1\tsrc/main.rs\n-\t-\tassets/img — naïve.png\n2\t0\tsrc/{old => new}/mod.rs\n0\t4\tdir with space/f.txt\nnot a numstat line\n",
+            &mut rows,
+        );
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0], ("src/main.rs".into(), 3, 1));
+        assert_eq!(rows[1], ("assets/img — naïve.png".into(), 0, 0), "binary counts score 0");
+        assert_eq!(rows[2], ("src/new/mod.rs".into(), 2, 0));
+        assert_eq!(rows[3], ("dir with space/f.txt".into(), 0, 4));
+    }
+
+    #[test]
+    fn worktree_list_porcelain_parses_paths_and_branches() {
+        let out = "worktree /repo\nHEAD abc123\nbranch refs/heads/main\n\n\
+                   worktree /repo/.claude/worktrees/fix bug\nHEAD def456\nbranch refs/heads/hut/fix-bug\n\n\
+                   worktree /elsewhere/detached\nHEAD 0123\ndetached\n";
+        let wts = parse_worktree_list(out);
+        assert_eq!(
+            wts,
+            vec![
+                ("/repo".to_string(), Some("main".to_string())),
+                ("/repo/.claude/worktrees/fix bug".to_string(), Some("hut/fix-bug".to_string())),
+                ("/elsewhere/detached".to_string(), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn protected_branch_detection_uses_several_signals() {
+        assert!(looks_protected("remote: GH006: Protected branch update failed"));
+        assert!(looks_protected("remote: branch main is protected"));
+        assert!(looks_protected("remote: pre-receive hook declined"));
+        assert!(looks_protected("! [remote rejected] main -> main (hook declined)"));
+        assert!(looks_protected("refusing to update ref refs/heads/main"));
+        assert!(
+            !looks_protected("! [rejected] main -> main (non-fast-forward)"),
+            "a plain non-fast-forward is a real error, not a protected branch"
+        );
+        assert!(!looks_protected("fatal: could not read from remote repository"));
+    }
 }
 
 // Real-filesystem tests: notify's FSEvents backend with its default config

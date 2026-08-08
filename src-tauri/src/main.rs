@@ -2236,6 +2236,7 @@ fn main() {
             anchors::resolve_local_dir,
             worktrees::list_worktrees,
             worktrees::create_worktree,
+            worktrees::remove_worktree,
             worktrees::git_status,
             worktrees::git_changed_files,
             worktrees::git_diff_stat,
