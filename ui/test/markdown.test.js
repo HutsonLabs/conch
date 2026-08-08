@@ -12,6 +12,7 @@ import { test, expect } from "bun:test";
 class FakeText {
   constructor(text) { this.text = String(text); }
   get textContent() { return this.text; }
+  cloneNode() { return new FakeText(this.text); }
 }
 
 class FakeElement {
@@ -20,9 +21,25 @@ class FakeElement {
     this.childNodes = [];
     this.style = {};
     this.className = "";
+    this.innerHTML = "";
+    this.attrs = {};
+    this.classList = {
+      add: () => {},
+      remove: () => {},
+    };
   }
   appendChild(n) { this.childNodes.push(n); return n; }
   get children() { return this.childNodes.filter((c) => c instanceof FakeElement); }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  addEventListener() {}
+  cloneNode(deep) {
+    const c = new FakeElement(this.tagName);
+    c.className = this.className;
+    c.innerHTML = this.innerHTML;
+    c.attrs = { ...this.attrs };
+    if (deep) c.childNodes = this.childNodes.map((n) => n.cloneNode(true));
+    return c;
+  }
   set textContent(v) {
     this.childNodes = v === "" || v == null ? [] : [new FakeText(v)];
   }
