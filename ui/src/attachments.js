@@ -1,49 +1,58 @@
-// Pasted-image attachments for the chat composer.
-// Images pasted into the composer wait here as base64 until the next send,
-// shown as removable thumbnails above the textarea. On send they become
-// `{type:"image", source:{type:"base64", …}}` content blocks ahead of the
-// text, which is how the CLI's stream-json input format accepts images.
-import { div, mkBtn } from "./dom.js";
+// Composer attachments: pasted/picked images, PDFs, and text-like files.
+// They wait here until the next send, shown as removable chips above the
+// textarea. On send they become stream-json content blocks ahead of the text
+// (attachKinds.buildBlocks): images as base64 `image` blocks, PDFs as
+// `document` blocks, text files inlined as `text` blocks with a filename
+// header. Classification, size caps, and block building are the pure half in
+// attachKinds.js; this module owns the FileReader plumbing and the chip DOM.
+import { div, el, mkBtn } from "./dom.js";
+import { toast } from "./toast.js";
+import {
+  IMAGE_MEDIA_TYPES, classifyAttachment, sizeError, buildBlocks,
+} from "./attachKinds.js";
 
 const attachEl = document.getElementById("chat-attachments");
 
-const IMAGE_MEDIA_TYPES = new Set([
-  "image/png",
-  "image/jpeg",
-  "image/gif",
-  "image/webp",
-]);
+// {kind:"image", mediaType, data (raw base64), url (data URL, for thumbs)}
+// | {kind:"pdf", name, data (raw base64)}
+// | {kind:"text", name, text}
+let pending = [];
 
-let pendingImages = []; // {mediaType, data (raw base64), url (data URL, for thumbs)}
+export const getPendingAttachments = () => pending;
 
-export const getPendingImages = () => pendingImages;
-
-export function clearPendingImages() {
-  pendingImages = [];
+export function clearPendingAttachments() {
+  pending = [];
   renderAttachments();
 }
 
 function renderAttachments() {
   attachEl.textContent = "";
-  pendingImages.forEach((im, i) => {
-    const chip = div("attach-chip");
-    const img = document.createElement("img");
-    img.src = im.url;
-    img.alt = "pasted image";
-    chip.appendChild(img);
+  pending.forEach((a, i) => {
+    const chip = div("attach-chip" + (a.kind === "image" ? "" : " file"));
+    if (a.kind === "image") {
+      const img = document.createElement("img");
+      img.src = a.url;
+      img.alt = "pasted image";
+      chip.appendChild(img);
+    } else {
+      // Text lands via textContent (dom.js el) — filenames are user input.
+      chip.appendChild(el("span", "attach-kind", a.kind === "pdf" ? "PDF" : "TXT"));
+      chip.appendChild(el("span", "attach-name", a.name));
+      chip.title = a.name;
+    }
     const del = mkBtn("×", "attach-del", () => {
-      pendingImages.splice(i, 1);
+      pending.splice(i, 1);
       renderAttachments();
     });
-    del.title = "Remove image";
+    del.title = "Remove attachment";
     chip.appendChild(del);
     attachEl.appendChild(chip);
   });
-  attachEl.classList.toggle("has-items", pendingImages.length > 0);
+  attachEl.classList.toggle("has-items", pending.length > 0);
 }
 
 function pushImage(url, mediaType) {
-  pendingImages.push({ mediaType, data: url.slice(url.indexOf(",") + 1), url });
+  pending.push({ kind: "image", mediaType, data: url.slice(url.indexOf(",") + 1), url });
   renderAttachments();
 }
 
@@ -51,6 +60,11 @@ function pushImage(url, mediaType) {
 // supported media types (e.g. TIFF off the macOS clipboard) is re-encoded
 // to PNG through a canvas.
 export function addImageFile(file) {
+  const err = sizeError("image", file.name || "pasted image", file.size);
+  if (err) {
+    toast(err, "err");
+    return;
+  }
   const reader = new FileReader();
   reader.onload = () => {
     const url = reader.result;
@@ -70,6 +84,42 @@ export function addImageFile(file) {
     img.src = url;
   };
   reader.readAsDataURL(file);
+}
+
+/// Attach any supported file: images keep the canvas-re-encode pipeline above,
+/// PDFs become base64 for a document block, text-likes are read as text.
+/// Unsupported or over-cap files are refused with a visible toast — silently
+/// dropping a pick is the failure mode this replaces.
+export function addAttachmentFile(file) {
+  const kind = classifyAttachment(file.name, file.type);
+  if (!kind) {
+    toast(`"${file.name}" isn't a supported attachment (images, PDFs, and text files)`, "err");
+    return;
+  }
+  if (kind === "image") {
+    addImageFile(file);
+    return;
+  }
+  const err = sizeError(kind, file.name, file.size);
+  if (err) {
+    toast(err, "err");
+    return;
+  }
+  const reader = new FileReader();
+  if (kind === "pdf") {
+    reader.onload = () => {
+      const url = reader.result;
+      pending.push({ kind: "pdf", name: file.name, data: url.slice(url.indexOf(",") + 1) });
+      renderAttachments();
+    };
+    reader.readAsDataURL(file);
+  } else {
+    reader.onload = () => {
+      pending.push({ kind: "text", name: file.name, text: String(reader.result) });
+      renderAttachments();
+    };
+    reader.readAsText(file);
+  }
 }
 
 /// Attach an image that arrived as raw bytes (a Finder drop, which Tauri hands
@@ -98,15 +148,6 @@ export function handlePaste(e) {
   if (grabbed) e.preventDefault();
 }
 
-// Build the stream-json content blocks for a message with pasted images
+// Build the stream-json content blocks for a message with attachments
 // (null for plain text — claude_send takes the bare string then).
-export function buildContent(text, images) {
-  if (!images.length) return null;
-  return [
-    ...images.map((im) => ({
-      type: "image",
-      source: { type: "base64", media_type: im.mediaType, data: im.data },
-    })),
-    ...(text ? [{ type: "text", text }] : []),
-  ];
-}
+export const buildContent = buildBlocks;

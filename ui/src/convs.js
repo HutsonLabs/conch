@@ -6,6 +6,8 @@
 import { div } from "./dom.js";
 import { turnTarget, refreshFold } from "./focusFold.js";
 import { getSetting } from "./settings.js";
+import { getUiState } from "./uistate.js";
+import { savedDraft } from "./composerDraft.js";
 
 export const GLOBAL_KEY = "__global__";
 
@@ -110,10 +112,13 @@ export function makeConv(key, anchorId, cwd) {
     running: new Map(), // tool_use_id -> in-flight entry; see running.js
     permCards: new Map(), // request_id -> card element
     lastResume: null, // last resume attempt (for fork-on-conflict retry)
-    queue: [], // messages typed while busy: {text, images, row, tag}
+    queue: [], // messages typed while busy: {text, atts, row, tag}
     history: [], // prompts sent (plus replayed transcript prompts), oldest first
     histIdx: -1, // -1 = not browsing history; otherwise index into history
-    draft: "", // composer text stashed when history browsing starts
+    // The composer's in-progress text for this conversation: stashed on tab/
+    // anchor switch, doubling as the pre-browse text while ↑/↓ history browsing
+    // (composerDraft.js). Seeded from uistate so it survives a restart.
+    draft: savedDraft(getUiState().chatDrafts, key),
     reqCounter: 0,
     busyStart: 0,
     currentAction: "",

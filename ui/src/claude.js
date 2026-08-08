@@ -11,7 +11,8 @@
 // This module is the orchestrator: pickers, composer, session lifecycle, and
 // event routing. The pieces live in their own modules — convs.js (registry),
 // stream.js (event rendering), permCard.js (approvals), chatStatus.js (status
-// bar / busy), notify.js (badges + OS notifications), attachments.js (images).
+// bar / busy), notify.js (badges + OS notifications), attachments.js (images,
+// PDFs, and text files).
 import { invoke, listen } from "./tauri.js";
 import { setSessionUsage } from "./usage.js";
 import {
@@ -67,8 +68,10 @@ import { renderElicitCard, renderDialogCard } from "./elicitCard.js";
 import { SUPPORTED_DIALOG_KINDS } from "./elicitProto.js";
 import { refreshFold, refreshAllFolds } from "./focusFold.js";
 import {
-  addImageFile, handlePaste, buildContent, getPendingImages, clearPendingImages,
+  addAttachmentFile, handlePaste, buildContent, getPendingAttachments, clearPendingAttachments,
 } from "./attachments.js";
+import { FILE_ACCEPT } from "./attachKinds.js";
+import { stashDraft, restoreDraft, withDraft } from "./composerDraft.js";
 import {
   mintAgentId, listAgents, patchAgentMeta, stopAgent, forgetAgent, renderAgents,
   stopAllAgents, clearAllAgents,
@@ -147,8 +150,11 @@ effortBtn.addEventListener("click", (ev) => {
 const plusBtn = document.getElementById("chat-plus");
 const slashBtn = document.getElementById("chat-slash");
 const fileInput = document.getElementById("chat-file-input");
+// The picker's filter comes from the classifier's own tables (attachKinds.js),
+// so what it offers and what attaches can't drift apart.
+fileInput.setAttribute("accept", FILE_ACCEPT);
 fileInput.addEventListener("change", () => {
-  for (const f of fileInput.files) addImageFile(f);
+  for (const f of fileInput.files) addAttachmentFile(f);
   fileInput.value = "";
   input.focus();
 });
@@ -164,6 +170,10 @@ plusBtn.addEventListener("click", (ev) => {
       },
     },
     "-",
+    {
+      label: (composerExpanded ? "✓ " : "  ") + "Expand composer",
+      run: toggleComposerExpand,
+    },
     {
       label: (getSetting("claudeFocusView") ? "✓ " : "  ") + "Focus view",
       run: toggleFocusView,
@@ -1479,9 +1489,30 @@ function clearWelcome(conv) {
   conv.logEl.querySelector("#welcome")?.remove();
 }
 
+// --- Composer sizing --------------------------------------------------------
+// Auto-grows with content up to ~40% of the panel, so a long prompt is
+// readable without scrolling inside a slot. The explicit expand toggle (in
+// the "+" menu) pins the composer open at that cap regardless of content —
+// for drafting something long before it's long.
+
+const chatBody = document.getElementById("chat-body");
+let composerExpanded = false;
+
+function composerCap() {
+  // Fresh layout / hidden panel reports 0 — fall back to the old fixed cap.
+  return Math.max(140, Math.floor((chatBody?.clientHeight || 0) * 0.4));
+}
+
 function sizeInput() {
   input.style.height = "auto";
-  input.style.height = Math.min(input.scrollHeight, 140) + "px";
+  const cap = composerCap();
+  input.style.height = (composerExpanded ? cap : Math.min(input.scrollHeight, cap)) + "px";
+}
+
+function toggleComposerExpand() {
+  composerExpanded = !composerExpanded;
+  sizeInput();
+  input.focus();
 }
 
 // --- Composer autocomplete: @-file typeahead + slash commands ---
@@ -1726,14 +1757,19 @@ async function resetSession() {
 }
 
 // The user bubble for a sent (or queued) message.
-function userBubble(text, images) {
+function userBubble(text, atts) {
   // A typed slash command reads as a command pill, not a prose bubble.
   const bubble = div("msg user" + (text.startsWith("/") ? " cmd" : ""));
-  for (const im of images) {
-    const thumb = document.createElement("img");
-    thumb.className = "sent-image";
-    thumb.src = im.url;
-    bubble.appendChild(thumb);
+  for (const a of atts) {
+    if (a.kind === "image") {
+      const thumb = document.createElement("img");
+      thumb.className = "sent-image";
+      thumb.src = a.url;
+      bubble.appendChild(thumb);
+    } else {
+      // Filename lands via textContent (dom.js) — it's user input.
+      bubble.appendChild(div("sent-file", `${a.kind === "pdf" ? "PDF" : "file"} · ${a.name}`));
+    }
   }
   if (text) bubble.appendChild(document.createTextNode(text));
   return bubble;
@@ -1744,12 +1780,12 @@ function userBubble(text, images) {
 // row (with a cancel ×) and is dispatched when the current turn's result
 // arrives. Rows dispatch in order, one per completed turn.
 
-function enqueueMessage(conv, text, images) {
-  const row = userBubble(text, images);
+function enqueueMessage(conv, text, atts) {
+  const row = userBubble(text, atts);
   row.classList.add("queued");
   const tag = div("queue-tag");
   tag.appendChild(document.createTextNode("queued"));
-  const item = { text, images, row, tag };
+  const item = { text, atts, row, tag };
   const cancel = mkBtn("×", "queue-cancel", () => {
     removeQueued(conv.queue, item);
     row.remove();
@@ -1776,7 +1812,7 @@ async function flushQueue(conv) {
       invoke("agent_send", {
         anchorId: conv.key,
         text: item.text,
-        content: buildContent(item.text, item.images),
+        content: buildContent(item.text, item.atts),
       })
     )
   );
@@ -1793,6 +1829,26 @@ async function flushQueue(conv) {
 function abandonQueue(conv, reason) {
   markUnsent(conv.queue, reason);
   conv.queue = [];
+}
+
+// --- Per-conversation drafts ------------------------------------------------
+// The stash/restore semantics (including their interplay with ↑/↓ history
+// browsing) are the pure half in composerDraft.js; this is the persistence
+// wiring: drafts mirror into uistate.js ("chatDrafts", keyed by conv.key —
+// anchor ids, which survive restarts) so unfinished text outlives the app.
+// Saves debounce while typing and flush immediately on stash/send/close; the
+// shared timer is safe because every flush clears it first.
+
+let draftTimer = 0;
+
+function saveDraftNow(key, text) {
+  clearTimeout(draftTimer);
+  saveUiState({ chatDrafts: withDraft(getUiState().chatDrafts, key, text) });
+}
+
+function scheduleDraftSave(key, text) {
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(() => saveDraftNow(key, text), 300);
 }
 
 // --- Composer prompt history (↑/↓) ---
@@ -1844,9 +1900,9 @@ function historyNav(e) {
 
 async function send() {
   const text = input.value.trim();
-  const images = getPendingImages();
+  const atts = getPendingAttachments();
   const conv = getCurrent();
-  if ((!text && !images.length) || !conv) return;
+  if ((!text && !atts.length) || !conv) return;
   // `/rename` typed straight into the composer is the same rename the tab's
   // menu performs — and it's the only way to reach one when a lone chat keeps
   // the strip hidden. Take the name here so the tab agrees with the CLI.
@@ -1862,27 +1918,28 @@ async function send() {
     conv.title = text.length > 24 ? `${text.slice(0, 24).trimEnd()}…` : text;
     renderChatTabs();
   }
-  pushHistory(conv, text);
+  pushHistory(conv, text); // also clears conv.draft
+  saveDraftNow(conv.key, "");
   input.value = "";
-  clearPendingImages();
+  clearPendingAttachments();
   sizeInput();
   closePop();
   // The busy/queue rules — including clearing busy on every delivery failure
   // so the Send button can't wedge as Stop — live in sendState.js, where
   // they're unit-tested.
   await runSend(conv, {
-    enqueue: () => enqueueMessage(conv, text, images),
+    enqueue: () => enqueueMessage(conv, text, atts),
     ensureSession: () => ensureSession(conv),
     present: () => {
       clearWelcome(conv);
-      const bubble = userBubble(text, images);
+      const bubble = userBubble(text, atts);
       append(conv, bubble);
       // Remembered until its --replay-user-messages echo delivers the uuid
       // that makes the bubble a rewind target (rewind.js).
       noteUserBubble(conv, bubble, text);
     },
     ...sendEffects(conv, () =>
-      invoke("agent_send", { anchorId: conv.key, text, content: buildContent(text, images) })
+      invoke("agent_send", { anchorId: conv.key, text, content: buildContent(text, atts) })
     ),
   });
 }
@@ -1977,9 +2034,18 @@ function mountConv(conv) {
 function showConv(conv) {
   const prev = getCurrent();
   if (prev === conv) return;
-  if (prev) prev.scrollTop = log.scrollTop;
+  if (prev) {
+    prev.scrollTop = log.scrollTop;
+    // In-progress text follows its conversation, not the pane: stash it on
+    // the one being left (draft semantics in composerDraft.js) and persist,
+    // then restore the incoming conversation's own draft below.
+    saveDraftNow(prev.key, stashDraft(prev, input.value));
+  }
   setCurrent(conv);
   mountConv(conv);
+  input.value = restoreDraft(conv);
+  sizeInput();
+  closePop(); // a restored "/…" or "@…" draft must not pop mid-switch
   permMode.value = conv.permModeVal ?? permDefault();
   syncPermTint();
   modelVal = conv.modelVal ?? "";
@@ -2087,6 +2153,7 @@ export function closeChatTab(key) {
   if (!conv || conv.primary) return;
   invoke("agent_detach", { anchorId: key }).catch(() => {});
   convs.delete(key);
+  saveDraftNow(key, ""); // a closed tab's persisted draft would otherwise leak forever
   if (getCurrent() === conv) showConv(convs.get(baseKey) ?? chatTabs()[0]);
   else renderChatTabs();
 }
@@ -2366,12 +2433,20 @@ export function initClaudePanel() {
   input.addEventListener("paste", handlePaste);
   input.addEventListener("input", () => {
     // Editing a recalled prompt exits browse mode; the edited text is the new
-    // draft (↑ from here stashes it and walks back again).
+    // draft (↑ from here stashes it and walks back again). The draft also
+    // mirrors to the conversation live (debounce-persisted), so a tab switch
+    // or restart can't lose more than the last keystrokes of typing.
     const conv = getCurrent();
-    if (conv) conv.histIdx = -1;
+    if (conv) {
+      conv.histIdx = -1;
+      conv.draft = input.value;
+      scheduleDraftSave(conv.key, input.value);
+    }
     sizeInput();
     updatePop();
   });
+  // The composer's 40%-of-panel cap tracks the panel.
+  window.addEventListener("resize", sizeInput);
   // Deferred so a click on a pop item lands first; skipped when focus came
   // straight back (e.g. the "/" button refocuses the input as it opens the pop).
   input.addEventListener("blur", () => setTimeout(() => {
