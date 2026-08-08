@@ -163,6 +163,17 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             crate::tree_unwatch_for(&st, client);
             Ok(Value::Null)
         }
+        // Open-file watches are keyed by client too: this browser's editor
+        // tabs must not replace the GUI's (or another browser's) set.
+        "fs_watch_files" => {
+            let st = app.state::<crate::TreeWatch>();
+            j(crate::fs_watch_files_for_client(
+                app.clone(),
+                &st,
+                client,
+                arg(&a, "paths")?,
+            )?)
+        }
         "fs_read_text" => j(crate::fs_read_text(app.state(), arg(&a, "path")?, arg(&a, "conn")?)?),
         "fs_write_text" => j(crate::fs_write_text(
             app.state(),

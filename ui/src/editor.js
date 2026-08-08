@@ -5,7 +5,7 @@
 // CodeMirror is a single vendored bundle (ui/vendor/codemirror/codemirror.js)
 // so the whole graph shares one @codemirror/state instance — see that file's
 // README for how it's built.
-import { invoke } from "./tauri.js";
+import { invoke, listen } from "./tauri.js";
 import { saveUiState, getUiState } from "./uistate.js";
 import { getSetting, setSettings, onSettingsChange } from "./settings.js";
 import { activePath, activeConn, onAnchorChange } from "./anchors.js";
@@ -450,6 +450,7 @@ const makeFileTab = (path) => ({
   state: null,
   lastSaved: "",
   dirty: false,
+  conflict: false, // changed on disk under unsaved edits; autosave paused
   lang: "",
 });
 
@@ -460,6 +461,7 @@ function renderTabs() {
       title: t.title,
       subtitle: t.kind === "file" ? (relPath(t.path) ?? tildify(t.path)) : t.title,
       dirty: !!t.dirty,
+      conflict: !!t.conflict,
     })),
     core.activeTab?.id,
   );
@@ -515,6 +517,7 @@ const core = createEditorCore({
     lspUi.refresh();
     showDiffMode(true);
     renderUnifiedDiff(diffEl, tab.text);
+    paintConflict(); // no file owns the view; the bar belongs to none
   },
 
   /// Build a freshly read file's EditorState onto its tab.
@@ -553,7 +556,9 @@ const core = createEditorCore({
     updateLspHint(tab.path); // fire-and-forget; probes are cached
     lspUi.refresh(); // squiggles/counts re-key to the buffer now in front
     remember(view.state.selection.main.head);
-    setStatus(tab.dirty ? "editing…" : "saved", tab.dirty ? "" : "saved");
+    if (tab.conflict) setStatus("changed on disk — reload or keep your edits", "err");
+    else setStatus(tab.dirty ? "editing…" : "saved", tab.dirty ? "" : "saved");
+    paintConflict();
   },
 
   /// A read failed: the pane shows the error and the tab stays empty.
@@ -562,6 +567,7 @@ const core = createEditorCore({
     langEl.textContent = "";
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "" } });
     setStatus(String(e), "err");
+    paintConflict();
   },
 });
 
@@ -632,6 +638,7 @@ function setStatus(text, cls) {
 function rememberOpen() {
   const open = tabs.filter((t) => t.kind === "file").map((t) => t.path);
   saveUiState({ editorOpen: { ...(getUiState().editorOpen || {}), [bufferRoot]: open } });
+  syncFileWatch(); // the watch set is exactly the open (local) files
 }
 
 function rememberedFor(key) {
@@ -999,17 +1006,21 @@ export function followEnabled() {
 }
 
 // Reload the current buffer from disk, keeping the caret near where it was
-// (or on `locate` when given). Refuses to clobber unsaved local edits.
-async function reloadFromDisk(locate) {
+// (or on `locate` when given). With unsaved local edits it never clobbers the
+// buffer: it flags the conflict (autosave pauses, the bar shows the choices)
+// unless `discard` — the bar's "reload from disk" — says the user already
+// chose the disk's version.
+async function reloadFromDisk(locate, { discard = false } = {}) {
   if (!view || !currentPath) return;
-  if (view.state.doc.toString() !== lastSavedDoc) {
-    // Rare (autosave is 800ms) but real: the user typed since the last save
-    // and Claude changed the same file. Keep the user's buffer, but flag it —
-    // their next autosave will overwrite Claude's version of the file.
-    setStatus("changed on disk — your unsaved edits will win", "err");
+  const tab = core.viewTab;
+  if (!discard && view.state.doc.toString() !== lastSavedDoc) {
+    // The user typed since the last save and the file changed under them.
+    // Not a silent race anymore: pause autosave and surface the choice.
+    if (tab) core.markConflict(tab);
+    setStatus("changed on disk — reload or keep your edits", "err");
+    paintConflict();
     return;
   }
-  const tab = core.viewTab;
   let text;
   try {
     // Through the core so the read carries the conn this buffer was opened
@@ -1019,8 +1030,13 @@ async function reloadFromDisk(locate) {
     return; // file gone/unreadable; keep the buffer as-is
   }
   if (core.viewTab !== tab) return; // the pane moved on while we read
-  if (text === lastSavedDoc) return; // nothing actually changed
+  if (!discard && text === lastSavedDoc) return; // nothing actually changed
   lastSavedDoc = text;
+  if (tab) {
+    tab.lastSaved = text;
+    tab.dirty = false;
+    renderTabs();
+  }
   view.dispatch({
     changes: { from: 0, to: view.state.doc.length, insert: text },
     selection: { anchor: resolveCaret(text, view.state.selection.main.head, locate) },
@@ -1056,6 +1072,47 @@ export async function claudeEdited(path, locate, follow) {
   if (follow && followEnabled()) await openInEditor(path, 0, locate);
 }
 
+// --- External changes (fs://file-changed) ---
+// The backend watches the parent directories of every open local file
+// (fs_watch_files) and emits the touched paths. Each event runs through the
+// core's decision (editorCore.externalChange): the echo of our own autosave/⌘S
+// is ignored, a clean buffer reloads in place (caret and scroll kept), a dirty
+// one pauses autosave and shows the conflict bar instead of being silently
+// overwritten by the next save.
+
+let conflictEl; // the bar with the two choices; hidden unless viewTab.conflict
+
+/// The bar tracks whichever tab owns the view: switching to a conflicted tab
+/// shows it, switching away hides it, resolution removes it.
+function paintConflict() {
+  if (conflictEl) conflictEl.hidden = !core.viewTab?.conflict;
+}
+
+/// The user picked a side for the conflicted buffer in the view.
+/// keep=false — "Reload from disk": the buffer takes the disk's version.
+/// keep=true — "Keep mine": the buffer force-writes over the disk's version
+/// (the own-write window keeps that write's echo from re-flagging).
+async function resolveConflict(keep) {
+  const tab = core.viewTab;
+  if (!tab?.conflict) return;
+  core.clearConflict(tab);
+  paintConflict();
+  if (keep) await core.saveNow({ force: true });
+  else await reloadFromDisk(null, { discard: true });
+  renderTabs();
+}
+
+/// (Re)register the open local files with the backend's file watcher. Remote
+/// buffers are skipped — there's no notify over SSH, the same degrade as the
+/// tree's fs_watch. A tab that hasn't been activated yet has no conn bound,
+/// so it counts as remote whenever the anchor it belongs to is.
+function syncFileWatch() {
+  const paths = tabs
+    .filter((t) => t.kind === "file" && (t.conn ?? activeConn()) == null)
+    .map((t) => t.path);
+  invoke("fs_watch_files", { paths }).catch(() => {});
+}
+
 // Focus the editor (called by the view toggle when Editor becomes active).
 export function focusEditor() {
   if (view) view.focus();
@@ -1069,6 +1126,8 @@ function clearEditor() {
   lastSavedDoc = "";
   tabs.length = 0;
   renderTabs();
+  syncFileWatch(); // nothing open, nothing watched
+  paintConflict();
   hideLspHint();
   lspUi.refresh();
   closeColorPicker();
@@ -1145,6 +1204,41 @@ export function initEditor() {
   onAnchorChange(followWorkspace);
   // Flush a pending save if the window is closing.
   window.addEventListener("beforeunload", () => { core.flushSave(); });
+
+  // The conflict bar's two choices (markup in index.html, next to the hint).
+  conflictEl = document.getElementById("editor-conflict");
+  document.getElementById("editor-conflict-reload")
+    .addEventListener("click", () => resolveConflict(false));
+  document.getElementById("editor-conflict-keep")
+    .addEventListener("click", () => resolveConflict(true));
+
+  // External file changes for open buffers. Coalesced like the tree's watcher
+  // — git checkouts and saves land in bursts — then each touched open tab
+  // runs through the core's decision. Reloads only ever target the buffer in
+  // the view ("reload" implies tab === viewTab); background tabs just drop
+  // their cached state and re-read when they next come forward.
+  let pendingChanged = new Set();
+  let changedTimer = null;
+  listen("fs://file-changed", (e) => {
+    for (const p of e.payload?.paths ?? []) pendingChanged.add(p);
+    changedTimer ??= setTimeout(() => {
+      changedTimer = null;
+      const paths = pendingChanged;
+      pendingChanged = new Set();
+      for (const path of paths) {
+        const tab = fileTab(path);
+        if (!tab || (tab.conn ?? activeConn()) != null) continue;
+        const decision = core.externalChange(tab);
+        if (decision === "reload") reloadFromDisk(null);
+        else if (decision === "refresh") { tab.state = null; tab.scrollTop = 0; }
+        else if (decision === "conflict") {
+          paintConflict();
+          if (tab === core.viewTab)
+            setStatus("changed on disk — reload or keep your edits", "err");
+        }
+      }
+    }, 150);
+  });
 
   // Right-clicking the file name copies its path.
   pathEl.addEventListener("contextmenu", (ev) => {

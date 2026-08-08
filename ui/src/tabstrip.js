@@ -5,8 +5,8 @@
 //
 // Tabs split the panel's width evenly (flex: 1 1 0) rather than sizing to their
 // labels, so the row reads as one control and a tab never wanders under the
-// grip. Owners hand over a plain list of {id, title, subtitle?, dirty?, closable?}
-// and the strip diffs it against what's on screen.
+// grip. Owners hand over a plain list of {id, title, subtitle?, dirty?,
+// conflict?, closable?} and the strip diffs it against what's on screen.
 import { el } from "./dom.js";
 
 const CLOSE_SVG =
@@ -84,6 +84,8 @@ export class TabStrip {
       const active = tab.id === activeId;
       e.row.classList.toggle("active", active);
       e.row.classList.toggle("dirty", !!tab.dirty);
+      // Conflict outranks dirty: the file changed on disk under unsaved edits.
+      e.row.classList.toggle("conflict", !!tab.conflict);
       e.row.setAttribute("aria-selected", String(active));
       // Roving tabindex: the strip is one tab stop and the arrows move within
       // it, so ⇥ out of the terminal doesn't have to walk every open tab.

@@ -1210,6 +1210,22 @@
         text-overflow: ellipsis; }
       #editor-hint .hint-cmd:hover { color: var(--accent); }
       #editor-hint .hint-close { margin-left: auto; font-size: 0.6875rem; }
+      /* Conflict bar (editor.js): the open buffer's file changed on disk under
+         unsaved edits — autosave is paused until one of the choices is taken. */
+      #editor-conflict { display: flex; align-items: center; gap: 0.5rem; flex: none;
+        flex-wrap: wrap; margin: 0 1rem 0.375rem; padding: 0.25rem 0.625rem;
+        font-size: 0.6875rem; color: var(--text);
+        background: hsla(343, 81%, 75%, 0.1);
+        border: 1px solid hsla(343, 81%, 75%, 0.4); border-radius: 0.5rem; }
+      #editor-conflict[hidden] { display: none; }
+      #editor-conflict .conflict-text { color: var(--red); white-space: nowrap;
+        overflow: hidden; text-overflow: ellipsis; }
+      #editor-conflict button { flex: none; border: 0; cursor: pointer;
+        font: 0.6875rem var(--font-ui); padding: 0.125rem 0.5rem;
+        border-radius: 0.3125rem; background: var(--bg-alt); color: var(--text-alt); }
+      #editor-conflict button:hover { color: var(--accent); }
+      /* Conflict outranks the dirty dot; same badge, alarm color. */
+      .pane-tab.conflict .tab-name::after { content: " •"; color: var(--red); }
       #editor-host { flex: 1; min-height: 0; overflow: hidden; }
       /* Read-only git diff viewer — swaps in for #editor-host (editor.js) */
       #diff-host { flex: 1; min-height: 0; overflow: auto; padding: 0.25rem 0; }
@@ -2189,6 +2205,11 @@
           </button>
         </div>
         <div id="editor-hint" hidden></div>
+        <div id="editor-conflict" hidden>
+          <span class="conflict-text">File changed on disk — you have unsaved edits.</span>
+          <button id="editor-conflict-reload" type="button">Reload from disk (discard my edits)</button>
+          <button id="editor-conflict-keep" type="button">Keep mine (overwrite)</button>
+        </div>
         <div id="editor-host"></div>
         <div id="diff-host" hidden></div>
       </section>
