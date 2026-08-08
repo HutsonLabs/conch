@@ -313,6 +313,7 @@ function toolSummary(name, inp) {
 export function finalizeLive(conv) {
   for (const b of Object.values(conv.liveBlocks)) {
     if (b?.kind === "text") renderBlockFinal(b);
+    else if (b?.kind === "thinking") b.settle?.(); // stream cut short mid-think
   }
   // The complete `assistant` frame (which carries the uuid) arrives after the
   // stream's message_stop has already finalized the live container — keep a
@@ -331,25 +332,53 @@ function ensureLiveMsg(conv) {
   return conv.liveMsg;
 }
 
-// A collapsible "thinking" block. Returns { run, body }; the caller fills `body`
-// (live via deltas, or all-at-once from a transcript).
-function makeThinkingRun() {
+// Two 10-unit squares trading corners (SMIL). Animated while the block is
+// still streaming, frozen at rest once it settles. Ids are suffixed per
+// instance — SMIL `begin` references resolve document-wide, so duplicated ids
+// would chain every icon to the first one's timeline.
+let thinkIconN = 0;
+function thinkIconSvg(animated) {
+  const p = `tk${++thinkIconN}`;
+  if (!animated) {
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+      <rect x="1" y="1" width="10" height="10"/>
+      <rect x="1" y="13" width="10" height="10"/></svg>`;
+  }
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+    <rect x="1" y="1" width="10" height="10">
+      <animate id="${p}a" fill="freeze" attributeName="x" begin="0;${p}h.end" dur="0.2s" values="1;13"/>
+      <animate id="${p}b" fill="freeze" attributeName="y" begin="${p}e.end" dur="0.2s" values="1;13"/>
+      <animate id="${p}c" fill="freeze" attributeName="x" begin="${p}f.end" dur="0.2s" values="13;1"/>
+      <animate id="${p}d" fill="freeze" attributeName="y" begin="${p}g.end" dur="0.2s" values="13;1"/>
+    </rect>
+    <rect x="1" y="13" width="10" height="10">
+      <animate id="${p}e" fill="freeze" attributeName="y" begin="${p}a.end" dur="0.2s" values="13;1"/>
+      <animate id="${p}f" fill="freeze" attributeName="x" begin="${p}b.end" dur="0.2s" values="1;13"/>
+      <animate id="${p}g" fill="freeze" attributeName="y" begin="${p}c.end" dur="0.2s" values="1;13"/>
+      <animate id="${p}h" fill="freeze" attributeName="x" begin="${p}d.end" dur="0.2s" values="13;1"/>
+    </rect></svg>`;
+}
+
+// A collapsible "thinking" block. Returns { run, body, settle }; the caller
+// fills `body` (live via deltas, or all-at-once from a transcript). `live`
+// renders the animated icon; settle() freezes it once the block finishes.
+function makeThinkingRun(live = false) {
   const run = div("thinking-run");
   const head = div("thinking-head");
-  const caret = div("caret", "▸");
-  head.appendChild(caret);
+  const icon = div("think-icon");
+  icon.innerHTML = thinkIconSvg(live);
+  head.appendChild(icon);
   head.appendChild(document.createTextNode("thinking"));
   const body = div("thinking-body");
   run.appendChild(head);
   run.appendChild(body);
   head.addEventListener("click", () => {
     run.classList.toggle("expanded");
-    const open = run.classList.contains("expanded");
-    caret.textContent = open ? "▾" : "▸";
-    head.setAttribute("aria-expanded", String(open));
+    head.setAttribute("aria-expanded", String(run.classList.contains("expanded")));
   });
   asButton(head, { expanded: false });
-  return { run, body };
+  const settle = () => { icon.innerHTML = thinkIconSvg(false); };
+  return { run, body, settle };
 }
 
 export function handleStreamEvent(conv, ev) {
@@ -364,9 +393,9 @@ export function handleStreamEvent(conv, ev) {
       ensureMsgCopy(parent);
       conv.liveBlocks[e.index] = { el, kind: "text", text: "" };
     } else if (cb.type === "thinking") {
-      const { run, body } = makeThinkingRun();
+      const { run, body, settle } = makeThinkingRun(true);
       parent.appendChild(run);
-      conv.liveBlocks[e.index] = { el: body, kind: "thinking", text: "" };
+      conv.liveBlocks[e.index] = { el: body, kind: "thinking", text: "", settle };
     } else if (cb.type === "tool_use") {
       const { run, summary, result } = makeToolRun(conv, cb.id, cb.name);
       parent.appendChild(run);
@@ -437,6 +466,7 @@ export function handleStreamEvent(conv, ev) {
     // (a trailing table, a partial last line) lands in the finished message.
     const b = conv.liveBlocks[e.index];
     if (b?.kind === "text") renderBlockFinal(b);
+    else if (b?.kind === "thinking") b.settle?.();
   } else if (e.type === "message_stop") {
     // Belt and braces: a stream cut short never emits content_block_stop.
     finalizeLive(conv);
