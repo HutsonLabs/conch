@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use notify::{RecursiveMode, Watcher};
-use tauri::State;
+use tauri::{Manager, State};
 
 use crate::ssh::{SshConn, SshManager};
 
@@ -254,6 +254,10 @@ fn git_timeout(args: &[&str]) -> std::time::Duration {
 /// Every invocation runs with GIT_TERMINAL_PROMPT=0 and under a deadline
 /// (git_timeout): a credential prompt or a hung remote must fail fast with a
 /// clear error instead of parking a runtime worker behind a spinner.
+/// GIT_OPTIONAL_LOCKS=0 rides along on every call too: the status service
+/// polls repos every few seconds, and an optional-lock status run rewrites
+/// the index — contending with the user's own git (index.lock) for a refresh
+/// nobody asked to persist.
 fn git_raw(
     mgr: &SshManager,
     conn: &Option<SshConn>,
@@ -272,6 +276,7 @@ fn git_raw(
                 .arg(path)
                 .args(args)
                 .env("GIT_TERMINAL_PROMPT", "0")
+                .env("GIT_OPTIONAL_LOCKS", "0")
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
@@ -312,7 +317,7 @@ fn git_raw(
             ))
         }
         Some(c) => {
-            let mut cmd = format!("GIT_TERMINAL_PROMPT=0 git -C {}", sq(path));
+            let mut cmd = format!("GIT_TERMINAL_PROMPT=0 GIT_OPTIONAL_LOCKS=0 git -C {}", sq(path));
             for a in args {
                 cmd.push(' ');
                 cmd.push_str(&sq(a));
@@ -368,7 +373,7 @@ fn repo_op_state(mgr: &SshManager, conn: &Option<SshConn>, path: &str) -> Option
         }
         Some(c) => {
             let cmd = format!(
-                "d=$(GIT_TERMINAL_PROMPT=0 git -C {} rev-parse --absolute-git-dir 2>/dev/null) || exit 0; \
+                "d=$(GIT_TERMINAL_PROMPT=0 GIT_OPTIONAL_LOCKS=0 git -C {} rev-parse --absolute-git-dir 2>/dev/null) || exit 0; \
                  if test -e \"$d/MERGE_HEAD\"; then echo merge; \
                  elif test -e \"$d/rebase-merge\" -o -e \"$d/rebase-apply\"; then echo rebase; \
                  elif test -e \"$d/CHERRY_PICK_HEAD\"; then echo cherry-pick; fi",
@@ -389,12 +394,28 @@ fn repo_op_state(mgr: &SshManager, conn: &Option<SshConn>, path: &str) -> Option
 /// A git failure no longer reads as "clean": `error` carries git's stderr so
 /// the UI can distinguish a broken repo from a spotless one, and `op` reports
 /// an in-progress merge/rebase/cherry-pick.
+///
+/// When the status service (git_status_watch) already polls this repo, the
+/// answer comes from its last snapshot — zero extra git processes; unwatched
+/// repos (anchors.js startup fan-out) still run git directly.
 #[tauri::command(async)]
 pub fn git_status(
     ssh_mgr: State<'_, SshManager>,
     path: String,
     conn: Option<SshConn>,
 ) -> Result<serde_json::Value, String> {
+    if let Some(s) = service_snapshot(&path, &conn) {
+        // Legacy branch semantics: rev-parse --abbrev-ref prints "HEAD" when
+        // detached, so the snapshot's detached flag maps back to that.
+        let branch = if s["detached"].as_bool().unwrap_or(false) {
+            serde_json::Value::String("HEAD".into())
+        } else {
+            s["branch"].clone()
+        };
+        return Ok(serde_json::json!({
+            "branch": branch, "dirty": s["dirty"], "error": s["error"], "op": s["op"],
+        }));
+    }
     let mgr = ssh_mgr.inner();
     // Branch stays lenient: an unborn HEAD or a non-repo reads as "no branch".
     let branch = git_raw(mgr, &conn, &path, &["rev-parse", "--abbrev-ref", "HEAD"])
@@ -491,6 +512,14 @@ pub fn git_changed_files(
     path: String,
     conn: Option<SshConn>,
 ) -> Result<Vec<serde_json::Value>, String> {
+    if let Some(s) = service_snapshot(&path, &conn) {
+        // The service snapshot carries the same entry shape; a snapshot with
+        // an error still propagates it, matching the direct arm's contract.
+        if let Some(e) = s["error"].as_str() {
+            return Err(e.to_string());
+        }
+        return Ok(s["entries"].as_array().cloned().unwrap_or_default());
+    }
     let stdout = git_out(ssh_mgr.inner(), &conn, &path, &["status", "--porcelain", "-z"])?;
     Ok(parse_status_z(&stdout))
 }
@@ -526,44 +555,114 @@ fn parse_numstat(out: &str, rows: &mut Vec<(String, u64, u64)>) {
     }
 }
 
-/// Per-file and repo-wide added/deleted line counts for the working tree, for
-/// the titlebar's `+N −M` readout and the git view's per-row badges. Returns
-/// { files: [{path, added, deleted}], added, deleted, files_changed }.
-///
-/// One `diff --numstat HEAD` covers staged *and* unstaged edits in a single
-/// round-trip (this is polled every few seconds, and each call is an ssh exec
-/// for remote anchors). Untracked files aren't in that diff, so they're listed
-/// once and then diffed against /dev/null — `--no-index` takes two paths, so
-/// that costs one call per file; capped, since a readout of a 500-file untracked
-/// dump isn't worth 500 ssh round-trips (the totals stay honest for every real
-/// working-tree state, and the cap only bites on freshly-cloned-junk trees).
-///
-/// Lenient like git_status: a non-repo, or a repo with no HEAD yet, reads as
-/// "nothing changed" rather than raising an error dialog on a 3s poll.
-#[tauri::command(async)]
-pub fn git_diff_stat(
-    ssh_mgr: State<'_, SshManager>,
-    path: String,
-    conn: Option<SshConn>,
-) -> Result<serde_json::Value, String> {
-    const MAX_UNTRACKED: usize = 64;
-    let mgr = ssh_mgr.inner();
-    let mut rows: Vec<(String, u64, u64)> = vec![];
-    if let Ok((out, _, true)) = git_raw(mgr, &conn, &path, &["diff", "--numstat", "HEAD"]) {
-        parse_numstat(&out, &mut rows);
+/// How many untracked files get individual line counts per tick. The totals
+/// beyond the cap are no longer silently lost: `untracked_capped` and
+/// `untracked_total` report the truncation so the UI can say "and N more".
+const MAX_UNTRACKED: usize = 64;
+
+/// NUL sniff over the first 8KB — the same heuristic git uses to decide a
+/// file is binary (which it then scores `-` = 0 lines in numstat).
+fn looks_binary(bytes: &[u8]) -> bool {
+    bytes.iter().take(8192).any(|&b| b == 0)
+}
+
+/// Lines an all-additions diff of `bytes` would count: newlines, plus one for
+/// a final line missing its terminator (git counts the incomplete line too).
+fn count_lines(bytes: &[u8]) -> u64 {
+    if bytes.is_empty() {
+        return 0;
     }
-    let untracked = git_raw(mgr, &conn, &path, &["ls-files", "--others", "--exclude-standard"])
+    let nl = bytes.iter().filter(|&&b| b == b'\n').count() as u64;
+    if bytes.ends_with(b"\n") { nl } else { nl + 1 }
+}
+
+/// Added-lines count for one local untracked file, without spawning git
+/// (#58): read it in Rust. Binary (NUL in the first 8KB) or oversized (>1MB)
+/// files report 0, like git's `-` numstat for binaries; the row still counts
+/// toward files_changed.
+fn local_untracked_adds(root: &str, rel: &str) -> u64 {
+    let p = std::path::Path::new(root).join(rel);
+    let Ok(md) = std::fs::metadata(&p) else { return 0 };
+    if !md.is_file() || md.len() > 1_000_000 {
+        return 0;
+    }
+    let Ok(bytes) = std::fs::read(&p) else { return 0 };
+    if looks_binary(&bytes) {
+        return 0;
+    }
+    count_lines(&bytes)
+}
+
+/// One shell line that line-counts every untracked file in a single ssh exec
+/// (#58 — this used to be one `git diff --no-index` round-trip per file).
+/// `wc -l < file` prints a bare number, one per line, in argument order;
+/// unreadable/vanished files print 0 so the output stays aligned.
+fn remote_wc_cmd(root: &str, files: &[String]) -> String {
+    let mut cmd = format!("cd {} 2>/dev/null || exit 0; for f in", sq(root));
+    for f in files {
+        cmd.push(' ');
+        cmd.push_str(&sq(f));
+    }
+    cmd.push_str(
+        "; do if [ -f \"$f\" ]; then wc -l < \"$f\" 2>/dev/null || echo 0; else echo 0; fi; done",
+    );
+    cmd
+}
+
+/// Parse the per-line `wc -l` output back into counts, padded/truncated to
+/// the request size so a garbled response can't misalign file↔count pairs.
+fn parse_wc_lines(out: &str, n: usize) -> Vec<u64> {
+    let mut v: Vec<u64> = out.lines().map(|l| l.trim().parse().unwrap_or(0)).collect();
+    v.resize(n, 0);
+    v.truncate(n);
+    v
+}
+
+/// Untracked paths (verbatim — `-z`, so quotePath never mangles them).
+fn untracked_list(mgr: &SshManager, conn: &Option<SshConn>, path: &str) -> Vec<String> {
+    git_raw(mgr, conn, path, &["ls-files", "--others", "--exclude-standard", "-z"])
         .ok()
         .filter(|(_, _, ok)| *ok)
-        .map(|(o, _, _)| o)
-        .unwrap_or_default();
-    for f in untracked.lines().filter(|l| !l.is_empty()).take(MAX_UNTRACKED) {
-        // --no-index exits 1 whenever it emits a diff, so take stdout regardless.
-        if let Ok((out, _, _)) =
-            git_raw(mgr, &conn, &path, &["diff", "--no-index", "--numstat", "--", "/dev/null", f])
-        {
-            parse_numstat(&out, &mut rows);
+        .map(|(o, _, _)| o.split('\0').filter(|s| !s.is_empty()).map(String::from).collect())
+        .unwrap_or_default()
+}
+
+/// The stats block shared by the service snapshot and the standalone
+/// git_diff_stat: one `diff --numstat HEAD` for tracked churn, then batched
+/// untracked line counts (local reads / one remote shell line — never a git
+/// subprocess per file). Lenient: a non-repo or unborn HEAD reads as
+/// "nothing changed" rather than erroring a poll tick.
+fn diff_stats(
+    mgr: &SshManager,
+    conn: &Option<SshConn>,
+    path: &str,
+    untracked: &[String],
+) -> serde_json::Value {
+    let mut rows: Vec<(String, u64, u64)> = vec![];
+    if let Ok((out, _, true)) = git_raw(mgr, conn, path, &["diff", "--numstat", "HEAD"]) {
+        parse_numstat(&out, &mut rows);
+    }
+    let untracked_total = untracked.len();
+    let untracked_capped = untracked_total > MAX_UNTRACKED;
+    let batch = &untracked[..untracked_total.min(MAX_UNTRACKED)];
+    match conn {
+        None => {
+            for f in batch {
+                rows.push((f.clone(), local_untracked_adds(path, f), 0));
+            }
         }
+        Some(c) if !batch.is_empty() => {
+            let counts = mgr
+                .exec_deadline(c, &remote_wc_cmd(path, batch), std::time::Duration::from_secs(15))
+                .ok()
+                .flatten()
+                .map(|(out, _, _)| parse_wc_lines(&out, batch.len()))
+                .unwrap_or_else(|| vec![0; batch.len()]);
+            for (f, a) in batch.iter().zip(counts) {
+                rows.push((f.clone(), a, 0));
+            }
+        }
+        Some(_) => {}
     }
     let added: u64 = rows.iter().map(|r| r.1).sum();
     let deleted: u64 = rows.iter().map(|r| r.2).sum();
@@ -571,12 +670,473 @@ pub fn git_diff_stat(
         .iter()
         .map(|(p, a, d)| serde_json::json!({ "path": p, "added": a, "deleted": d }))
         .collect();
-    Ok(serde_json::json!({
+    serde_json::json!({
         "files": files,
         "added": added,
         "deleted": deleted,
         "files_changed": rows.len(),
-    }))
+        "untracked_capped": untracked_capped,
+        "untracked_total": untracked_total,
+    })
+}
+
+/// Per-file and repo-wide added/deleted line counts for the working tree, for
+/// the titlebar's `+N −M` readout and the git view's per-row badges. Returns
+/// { files: [{path, added, deleted}], added, deleted, files_changed,
+/// untracked_capped, untracked_total }.
+///
+/// Serves from the status service's snapshot when this repo is watched;
+/// otherwise one `diff --numstat HEAD` (staged *and* unstaged in one
+/// round-trip) plus the batched untracked counts from diff_stats.
+#[tauri::command(async)]
+pub fn git_diff_stat(
+    ssh_mgr: State<'_, SshManager>,
+    path: String,
+    conn: Option<SshConn>,
+) -> Result<serde_json::Value, String> {
+    if let Some(s) = service_snapshot(&path, &conn) {
+        return Ok(s["stats"].clone());
+    }
+    let mgr = ssh_mgr.inner();
+    let untracked = untracked_list(mgr, &conn, &path);
+    Ok(diff_stats(mgr, &conn, &path, &untracked))
+}
+
+// ---------------------------------------------------------------------------
+// Consolidated git status service (#53). One poller thread per watched repo
+// root runs `status --porcelain=v2 --branch -z` (branch + upstream +
+// ahead/behind + every entry in ONE call) plus the numstat pass, folds both
+// into a single snapshot, and emits `git://status` {root, snapshot} only when
+// the snapshot changed. Local repos additionally get a narrow notify watch on
+// the resolved git dir (#57) so terminal-side commits/checkouts surface in
+// ~200ms instead of a poll interval; remote repos poll only, with
+// git_status_poke for the frontend's OSC-133 command-finished hook.
+
+/// Fallback poll interval — local repos usually tick sooner via the git-dir
+/// watcher; for SSH repos this is the only mechanism.
+const GIT_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+/// Settle time between a git-dir event (or a poke) and the tick it triggers,
+/// so a burst (checkout touching hundreds of refs) costs one snapshot.
+const GIT_WATCH_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// Everything `status --porcelain=v2 --branch -z` yields in one call.
+#[derive(Default, Debug, PartialEq)]
+struct StatusV2 {
+    branch: Option<String>,
+    detached: bool,
+    upstream: Option<String>,
+    ahead: Option<i64>,
+    behind: Option<i64>,
+    entries: Vec<serde_json::Value>,
+}
+
+/// Build one snapshot entry with the exact semantics git_changed_files
+/// established for the v1 parser: combined `status` letter, split
+/// `index`/`work` letters, conflicts as "C" on the working side only.
+fn v2_entry(
+    xy: &str,
+    path: &str,
+    orig: Option<&str>,
+    unmerged: bool,
+    untracked: bool,
+) -> serde_json::Value {
+    let status = if unmerged {
+        "C"
+    } else if untracked {
+        "U"
+    } else if xy.contains('D') {
+        "D"
+    } else if xy.contains('R') {
+        "R"
+    } else if xy.contains('A') {
+        "A"
+    } else {
+        "M"
+    };
+    let (index, work) = if unmerged {
+        ("", "C")
+    } else if untracked {
+        ("", "U")
+    } else {
+        let b = xy.as_bytes();
+        (status_letter(b[0]), status_letter(b[1]))
+    };
+    serde_json::json!({
+        "path": path, "status": status, "index": index, "work": work,
+        "conflicted": unmerged, "orig": orig,
+    })
+}
+
+/// Parse `git status --porcelain=v2 --branch -z`. Records are NUL-terminated
+/// with verbatim paths; a rename (`2`) record's ORIGINAL path follows as one
+/// extra NUL-separated record. Header records:
+///   `# branch.head <name|(detached)>`
+///   `# branch.upstream <remote/branch>`
+///   `# branch.ab +<ahead> -<behind>`   (only when an upstream is set)
+/// Entry records (fixed space-separated fields, path last, so splitn keeps
+/// spaces in paths intact): `1` ordinary (9 fields), `2` rename/copy (10 +
+/// origin record), `u` unmerged (11), `?` untracked (2).
+fn parse_status_v2_z(stdout: &str) -> StatusV2 {
+    let mut st = StatusV2::default();
+    let mut records = stdout.split('\0');
+    while let Some(rec) = records.next() {
+        if rec.is_empty() {
+            continue;
+        }
+        if let Some(h) = rec.strip_prefix("# ") {
+            if let Some(v) = h.strip_prefix("branch.head ") {
+                if v == "(detached)" {
+                    st.detached = true;
+                } else {
+                    st.branch = Some(v.to_string());
+                }
+            } else if let Some(v) = h.strip_prefix("branch.upstream ") {
+                st.upstream = Some(v.to_string());
+            } else if let Some(v) = h.strip_prefix("branch.ab ") {
+                for part in v.split(' ') {
+                    if let Some(a) = part.strip_prefix('+') {
+                        st.ahead = a.parse().ok();
+                    } else if let Some(b) = part.strip_prefix('-') {
+                        st.behind = b.parse().ok();
+                    }
+                }
+            }
+            continue;
+        }
+        match rec.as_bytes()[0] {
+            b'1' => {
+                let mut f = rec.splitn(9, ' ');
+                let xy = f.nth(1).unwrap_or("..");
+                let Some(path) = f.nth(6) else { continue };
+                st.entries.push(v2_entry(xy, path, None, false, false));
+            }
+            b'2' => {
+                let mut f = rec.splitn(10, ' ');
+                let xy = f.nth(1).unwrap_or("..");
+                let Some(path) = f.nth(7) else { continue };
+                let orig = records.next().filter(|o| !o.is_empty());
+                st.entries.push(v2_entry(xy, path, orig, false, false));
+            }
+            b'u' => {
+                let mut f = rec.splitn(11, ' ');
+                let xy = f.nth(1).unwrap_or("UU");
+                let Some(path) = f.nth(8) else { continue };
+                st.entries.push(v2_entry(xy, path, None, true, false));
+            }
+            b'?' => {
+                let Some(path) = rec.get(2..).filter(|p| !p.is_empty()) else { continue };
+                st.entries.push(v2_entry("??", path, None, false, true));
+            }
+            _ => {}
+        }
+    }
+    st
+}
+
+/// One full snapshot: status v2 (branch/upstream/ahead-behind/entries) + op
+/// markers + numstat stats, all in a single tick. A status failure carries
+/// `error` with empty entries/stats — a broken repo must not read as clean.
+fn compute_snapshot(mgr: &SshManager, conn: &Option<SshConn>, root: &str) -> serde_json::Value {
+    let (v2, error) =
+        match git_raw(mgr, conn, root, &["status", "--porcelain=v2", "--branch", "-z"]) {
+            Ok((o, _, true)) => (parse_status_v2_z(&o), None),
+            Ok((_, e, false)) => (StatusV2::default(), Some(e.trim().to_string())),
+            Err(e) => (StatusV2::default(), Some(e)),
+        };
+    let op = if error.is_none() { repo_op_state(mgr, conn, root) } else { None };
+    let stats = if error.is_none() {
+        // The v2 pass already listed every untracked path — no ls-files run.
+        let untracked: Vec<String> = v2
+            .entries
+            .iter()
+            .filter(|e| e["status"] == "U")
+            .filter_map(|e| e["path"].as_str().map(String::from))
+            .collect();
+        diff_stats(mgr, conn, root, &untracked)
+    } else {
+        serde_json::json!({
+            "files": [], "added": 0, "deleted": 0, "files_changed": 0,
+            "untracked_capped": false, "untracked_total": 0,
+        })
+    };
+    serde_json::json!({
+        "branch": v2.branch,
+        "detached": v2.detached,
+        "upstream": v2.upstream,
+        "ahead": v2.ahead,
+        "behind": v2.behind,
+        "dirty": !v2.entries.is_empty(),
+        "op": op,
+        "error": error,
+        "entries": v2.entries,
+        "stats": stats,
+    })
+}
+
+/// Poller mailbox messages: a poke asks for an immediate (debounced) tick,
+/// Stop ends the thread.
+enum Tick {
+    Poke,
+    Stop,
+}
+
+/// One watched repo: which clients want it, the poller's mailbox, its latest
+/// snapshot (what the legacy commands serve from), and — local repos only —
+/// the git-dir notify watcher (dropping it stops the watch).
+struct RepoWatch {
+    clients: std::collections::HashSet<String>,
+    tx: std::sync::mpsc::Sender<Tick>,
+    last: Arc<Mutex<Option<serde_json::Value>>>,
+    gen: u64,
+    _watcher: Option<notify::RecommendedWatcher>,
+}
+
+/// Watched repos, keyed by (conn, root) — a local and a remote repo can share
+/// a path string. A static (like DRAFTS) rather than managed state so the
+/// client-expiry path in main.rs can release without an AppHandle.
+static GIT_WATCHES: Mutex<Option<HashMap<String, RepoWatch>>> = Mutex::new(None);
+static GIT_WATCH_GEN: AtomicU64 = AtomicU64::new(0);
+
+fn with_git_watches<R>(f: impl FnOnce(&mut HashMap<String, RepoWatch>) -> R) -> R {
+    let mut g = GIT_WATCHES.lock().unwrap();
+    f(g.get_or_insert_with(HashMap::new))
+}
+
+fn repo_key(root: &str, conn: &Option<SshConn>) -> String {
+    match conn {
+        None => format!("local\0{root}"),
+        Some(c) => format!(
+            "{}@{}:{}\0{root}",
+            c.user.clone().unwrap_or_default(),
+            c.host,
+            c.port.unwrap_or(0)
+        ),
+    }
+}
+
+/// The service's latest snapshot for a repo, if it's being watched — the
+/// legacy git_status/git_changed_files/git_diff_stat serve from this instead
+/// of spawning their own git processes.
+fn service_snapshot(root: &str, conn: &Option<SshConn>) -> Option<serde_json::Value> {
+    let last = with_git_watches(|m| m.get(&repo_key(root, conn)).map(|w| w.last.clone()))?;
+    let s = last.lock().unwrap().clone();
+    s
+}
+
+/// Narrow notify watch on the resolved git dir (#57): the git dir itself
+/// non-recursively (HEAD, index, MERGE_HEAD, CHERRY_PICK_HEAD, packed-refs,
+/// rebase-merge/rebase-apply appearing) plus refs/ recursively. `*.lock`
+/// events are dropped — polling with optional locks off doesn't write, but
+/// other tools' lock churn must not feed a tick loop. The git dir comes from
+/// `rev-parse --absolute-git-dir` because a worktree's `.git` is a pointer
+/// file, not the directory holding HEAD/index.
+fn arm_git_dir_watch(
+    mgr: &SshManager,
+    root: &str,
+    tx: std::sync::mpsc::Sender<Tick>,
+) -> Option<notify::RecommendedWatcher> {
+    let (out, _, ok) = git_raw(mgr, &None, root, &["rev-parse", "--absolute-git-dir"]).ok()?;
+    if !ok {
+        return None;
+    }
+    let git_dir = std::path::PathBuf::from(out.trim());
+    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+        let Ok(ev) = res else { return };
+        if !ev.paths.is_empty()
+            && ev.paths.iter().all(|p| p.extension().is_some_and(|e| e == "lock"))
+        {
+            return;
+        }
+        let _ = tx.send(Tick::Poke);
+    })
+    .ok()?;
+    watcher.watch(&git_dir, RecursiveMode::NonRecursive).ok()?;
+    // refs/ may be fully packed away; the non-recursive watch above still
+    // sees packed-refs rewrites, so a missing refs dir is not fatal.
+    let _ = watcher.watch(&git_dir.join("refs"), RecursiveMode::Recursive);
+    Some(watcher)
+}
+
+/// Registry seam shared by the GUI command and the WS dispatch: `client`
+/// starts watching `root`. First watcher spawns the poller (its first tick
+/// emits immediately); joiners get the latest snapshot re-broadcast so their
+/// "watch = immediate first event" contract holds even when nothing changed.
+pub(crate) fn git_status_watch_for_client(
+    app: tauri::AppHandle,
+    client: &str,
+    root: String,
+    conn: Option<SshConn>,
+) -> Result<(), String> {
+    let key = repo_key(&root, &conn);
+    let joined = with_git_watches(|m| {
+        m.get_mut(&key).map(|w| {
+            w.clients.insert(client.to_string());
+            (w.last.clone(), w.tx.clone())
+        })
+    });
+    if let Some((last, tx)) = joined {
+        let snap = last.lock().unwrap().clone();
+        match snap {
+            Some(snap) => crate::web::emit_all(
+                &app,
+                "git://status",
+                serde_json::json!({ "root": root, "snapshot": snap }),
+            ),
+            // Poller exists but hasn't finished its first tick; it will emit.
+            None => drop(tx.send(Tick::Poke)),
+        }
+        return Ok(());
+    }
+
+    let (tx, rx) = std::sync::mpsc::channel::<Tick>();
+    let last: Arc<Mutex<Option<serde_json::Value>>> = Arc::default();
+    let gen = GIT_WATCH_GEN.fetch_add(1, Ordering::Relaxed) + 1;
+    let watcher = if conn.is_none() {
+        arm_git_dir_watch(app.state::<SshManager>().inner(), &root, tx.clone())
+    } else {
+        None
+    };
+    let mut clients = std::collections::HashSet::new();
+    clients.insert(client.to_string());
+    let replaced = with_git_watches(|m| {
+        m.insert(key.clone(), RepoWatch { clients, tx, last: last.clone(), gen, _watcher: watcher })
+    });
+    drop(replaced); // paranoia: any stale entry's watcher drops outside the map lock
+
+    std::thread::spawn(move || {
+        use std::sync::mpsc::{RecvTimeoutError, TryRecvError};
+        let mgr_state = app.state::<SshManager>();
+        let mgr = mgr_state.inner();
+        let mut fingerprint = String::new();
+        loop {
+            // A stop+rewatch can supersede this poller while it's mid-tick;
+            // only the registered generation may emit or serve snapshots.
+            let live = |m: &mut HashMap<String, RepoWatch>| {
+                m.get(&key).is_some_and(|w| w.gen == gen)
+            };
+            if !with_git_watches(&live) {
+                break;
+            }
+            let snap = compute_snapshot(mgr, &conn, &root);
+            if !with_git_watches(&live) {
+                break;
+            }
+            *last.lock().unwrap() = Some(snap.clone());
+            let fp = snap.to_string();
+            if fp != fingerprint {
+                fingerprint = fp;
+                crate::web::emit_all(
+                    &app,
+                    "git://status",
+                    serde_json::json!({ "root": root, "snapshot": snap }),
+                );
+            }
+            match rx.recv_timeout(GIT_POLL_INTERVAL) {
+                Ok(Tick::Stop) | Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => {}
+                Ok(Tick::Poke) => {
+                    // Debounce: let the burst settle, then drain the mailbox
+                    // so N events cost one snapshot (single-flight per repo —
+                    // one thread, never overlapping ticks).
+                    std::thread::sleep(GIT_WATCH_DEBOUNCE);
+                    loop {
+                        match rx.try_recv() {
+                            Ok(Tick::Poke) => {}
+                            Ok(Tick::Stop) | Err(TryRecvError::Disconnected) => return,
+                            Err(TryRecvError::Empty) => break,
+                        }
+                    }
+                }
+            }
+        }
+    });
+    Ok(())
+}
+
+/// Registry seam: `client` stops watching `root`. The repo keeps polling
+/// while any other client still watches it; the last leaver stops the poller
+/// and drops the git-dir watcher.
+pub(crate) fn git_status_unwatch_for_client(client: &str, root: &str, conn: &Option<SshConn>) {
+    let key = repo_key(root, conn);
+    let stopped = with_git_watches(|m| {
+        let w = m.get_mut(&key)?;
+        w.clients.remove(client);
+        if w.clients.is_empty() { m.remove(&key) } else { None }
+    });
+    if let Some(w) = stopped {
+        let _ = w.tx.send(Tick::Stop);
+        // w (and its notify watcher) drops here, outside the registry lock.
+    }
+}
+
+/// A web client is truly gone (WS disconnect grace expired): its git watches
+/// go with it. Called from tree_release_client in main.rs.
+pub(crate) fn git_watch_release_client(client: &str) {
+    let stopped: Vec<RepoWatch> = with_git_watches(|m| {
+        let empty: Vec<String> = m
+            .iter_mut()
+            .filter_map(|(k, w)| {
+                w.clients.remove(client);
+                w.clients.is_empty().then(|| k.clone())
+            })
+            .collect();
+        empty.into_iter().filter_map(|k| m.remove(&k)).collect()
+    });
+    for w in &stopped {
+        let _ = w.tx.send(Tick::Stop);
+    }
+    drop(stopped);
+}
+
+/// The web surface is being torn down: every browser client's git watch goes;
+/// the GUI webview's survive. Mirror of tree_release_web_clients.
+pub(crate) fn git_watch_release_web_clients() {
+    let stopped: Vec<RepoWatch> = with_git_watches(|m| {
+        let empty: Vec<String> = m
+            .iter_mut()
+            .filter_map(|(k, w)| {
+                w.clients.retain(|c| c == crate::GUI_CLIENT);
+                w.clients.is_empty().then(|| k.clone())
+            })
+            .collect();
+        empty.into_iter().filter_map(|k| m.remove(&k)).collect()
+    });
+    for w in &stopped {
+        let _ = w.tx.send(Tick::Stop);
+    }
+    drop(stopped);
+}
+
+/// Start the consolidated status service for a repo root: an immediate first
+/// `git://status` snapshot event, then change-driven events (git-dir watcher
+/// locally, 5s poll as fallback / the only mechanism remotely). GUI webview
+/// entry point; browsers reach git_status_watch_for_client through web
+/// dispatch with their own client id.
+#[tauri::command(async)]
+pub fn git_status_watch(
+    app: tauri::AppHandle,
+    root: String,
+    conn: Option<SshConn>,
+) -> Result<(), String> {
+    git_status_watch_for_client(app, crate::GUI_CLIENT, root, conn)
+}
+
+/// Stop watching a repo root (GUI webview entry point; see git_status_watch).
+#[tauri::command(async)]
+pub fn git_status_unwatch(root: String, conn: Option<SshConn>) {
+    git_status_unwatch_for_client(crate::GUI_CLIENT, &root, &conn);
+}
+
+/// Trigger an immediate (debounced) tick for a watched repo — the frontend
+/// wires its OSC-133 command-finished debounce to this for SSH anchors, where
+/// no filesystem watcher can run. Unwatched roots are a no-op.
+#[tauri::command(async)]
+pub fn git_status_poke(root: String, conn: Option<SshConn>) {
+    with_git_watches(|m| {
+        if let Some(w) = m.get(&repo_key(&root, &conn)) {
+            let _ = w.tx.send(Tick::Poke);
+        }
+    });
 }
 
 /// Unified diff for one changed file: the index vs HEAD when `staged`, the
@@ -1272,6 +1832,162 @@ mod git_parse_tests {
         );
     }
 
+    // --- porcelain v2 (the status service's one-call parse) ---
+
+    #[test]
+    fn v2_branch_headers_with_upstream_and_ahead_behind() {
+        let out = "# branch.oid 8e5650\0# branch.head main\0\
+                   # branch.upstream origin/main\0# branch.ab +3 -1\0";
+        let st = parse_status_v2_z(out);
+        assert_eq!(st.branch.as_deref(), Some("main"));
+        assert!(!st.detached);
+        assert_eq!(st.upstream.as_deref(), Some("origin/main"));
+        assert_eq!(st.ahead, Some(3));
+        assert_eq!(st.behind, Some(1));
+        assert!(st.entries.is_empty());
+    }
+
+    #[test]
+    fn v2_detached_head_and_no_upstream() {
+        let st = parse_status_v2_z("# branch.oid abc123\0# branch.head (detached)\0");
+        assert!(st.detached);
+        assert_eq!(st.branch, None);
+        assert_eq!(st.upstream, None);
+        assert_eq!(st.ahead, None, "no branch.ab header means unknown, not 0");
+        assert_eq!(st.behind, None);
+    }
+
+    #[test]
+    fn v2_unborn_branch_still_has_a_name() {
+        let st = parse_status_v2_z("# branch.oid (initial)\0# branch.head main\0");
+        assert_eq!(st.branch.as_deref(), Some("main"));
+        assert!(!st.detached);
+    }
+
+    #[test]
+    fn v2_ordinary_entries_split_index_and_work_sides() {
+        let out = "1 .M N... 100644 100644 100644 aaa bbb src/staged nowhere.rs\0\
+                   1 MM N... 100644 100644 100644 aaa bbb both.rs\0\
+                   1 A. N... 000000 100644 100644 000 bbb naïve — файл.rs\0\
+                   1 .D N... 100644 100644 000000 aaa 000 gone.rs\0";
+        let e = parse_status_v2_z(out).entries;
+        assert_eq!(e.len(), 4);
+        assert_eq!(e[0]["path"], "src/staged nowhere.rs", "spaces in paths survive the field split");
+        assert_eq!((&e[0]["status"], &e[0]["index"], &e[0]["work"]), (&"M".into(), &"".into(), &"M".into()));
+        assert_eq!((&e[1]["status"], &e[1]["index"], &e[1]["work"]), (&"M".into(), &"M".into(), &"M".into()));
+        assert_eq!(e[2]["path"], "naïve — файл.rs");
+        assert_eq!((&e[2]["status"], &e[2]["index"], &e[2]["work"]), (&"A".into(), &"A".into(), &"".into()));
+        assert_eq!((&e[3]["status"], &e[3]["index"], &e[3]["work"]), (&"D".into(), &"".into(), &"D".into()));
+        for x in &e {
+            assert_eq!(x["conflicted"], false);
+            assert_eq!(x["orig"], serde_json::Value::Null);
+        }
+    }
+
+    #[test]
+    fn v2_rename_consumes_the_nul_separated_origin_record() {
+        // `2` records carry the NEW path; the ORIGINAL follows as its own
+        // NUL-separated record — including when either name contains " -> ".
+        let out = "2 R. N... 100644 100644 100644 aaa aaa R100 new -> name.rs\0old name.rs\0\
+                   1 .M N... 100644 100644 100644 aaa bbb after.rs\0";
+        let e = parse_status_v2_z(out).entries;
+        assert_eq!(e.len(), 2, "the origin record must not parse as its own entry");
+        assert_eq!(e[0]["path"], "new -> name.rs");
+        assert_eq!(e[0]["status"], "R");
+        assert_eq!(e[0]["index"], "R");
+        assert_eq!(e[0]["work"], "");
+        assert_eq!(e[0]["orig"], "old name.rs");
+        assert_eq!(e[1]["path"], "after.rs");
+    }
+
+    #[test]
+    fn v2_unmerged_entries_surface_as_conflicts() {
+        let out = "u UU N... 100644 100644 100644 100644 h1 h2 h3 clash file.rs\0";
+        let e = parse_status_v2_z(out).entries;
+        assert_eq!(e.len(), 1);
+        assert_eq!(e[0]["path"], "clash file.rs");
+        assert_eq!(e[0]["status"], "C");
+        assert_eq!(e[0]["conflicted"], true);
+        assert_eq!(e[0]["index"], "", "a conflict is not 'staged'");
+        assert_eq!(e[0]["work"], "C");
+    }
+
+    #[test]
+    fn v2_untracked_and_malformed_records() {
+        let out = "? my file.txt\0\0?\01\0garbage record\0";
+        let e = parse_status_v2_z(out).entries;
+        assert_eq!(e.len(), 1, "empty/truncated records are skipped");
+        assert_eq!(e[0]["path"], "my file.txt");
+        assert_eq!(e[0]["status"], "U");
+        assert_eq!(e[0]["index"], "");
+        assert_eq!(e[0]["work"], "U");
+    }
+
+    #[test]
+    fn v2_full_mixed_stream_matches_the_v1_entry_shape() {
+        // Header + one of each entry type, as `git status --porcelain=v2
+        // --branch -z` emits them (verified against git 2.x output).
+        let out = "# branch.oid b2fe5d\0# branch.head main\0\
+                   # branch.upstream origin/main\0# branch.ab +0 -2\0\
+                   1 .M N... 100644 100644 100644 789819 789819 a.txt\0\
+                   2 R. N... 100644 100644 100644 617807 617807 R100 renamed.txt\0sp ace.txt\0\
+                   u AA N... 000000 100644 100644 100644 000000 cbb9aa 1b9074 conflict.txt\0\
+                   ? untracked.txt\0";
+        let st = parse_status_v2_z(out);
+        assert_eq!(st.branch.as_deref(), Some("main"));
+        assert_eq!((st.ahead, st.behind), (Some(0), Some(2)));
+        let statuses: Vec<&str> =
+            st.entries.iter().map(|e| e["status"].as_str().unwrap()).collect();
+        assert_eq!(statuses, vec!["M", "R", "C", "U"]);
+        assert_eq!(st.entries[1]["orig"], "sp ace.txt");
+    }
+
+    // --- untracked stat batching (#58) ---
+
+    #[test]
+    fn binary_sniff_checks_only_the_first_8kb() {
+        assert!(!looks_binary(b"plain text\nwith lines\n"));
+        assert!(looks_binary(b"PNG\x00binary"));
+        assert!(!looks_binary(b""));
+        let mut late_nul = vec![b'a'; 9000];
+        late_nul[8500] = 0;
+        assert!(!looks_binary(&late_nul), "a NUL past 8KB is out of sniffing range");
+        let mut early_nul = vec![b'a'; 9000];
+        early_nul[100] = 0;
+        assert!(looks_binary(&early_nul));
+    }
+
+    #[test]
+    fn count_lines_matches_gits_all_additions_scoring() {
+        assert_eq!(count_lines(b""), 0);
+        assert_eq!(count_lines(b"one\ntwo\n"), 2);
+        assert_eq!(count_lines(b"one\ntwo"), 2, "an incomplete last line still counts");
+        assert_eq!(count_lines(b"\n"), 1);
+        assert_eq!(count_lines(b"no newline at all"), 1);
+    }
+
+    #[test]
+    fn wc_output_parses_and_stays_aligned() {
+        assert_eq!(parse_wc_lines("      12\n0\n  3\n", 3), vec![12, 0, 3]);
+        // Short or garbled output pads with zeros rather than misaligning
+        // file↔count pairs; extra lines are dropped.
+        assert_eq!(parse_wc_lines("5\n", 3), vec![5, 0, 0]);
+        assert_eq!(parse_wc_lines("1\n2\n3\n4\n", 2), vec![1, 2]);
+        assert_eq!(parse_wc_lines("nonsense\n7\n", 2), vec![0, 7]);
+    }
+
+    #[test]
+    fn remote_wc_cmd_quotes_every_path() {
+        let cmd = remote_wc_cmd(
+            "/srv/repo",
+            &["plain.txt".to_string(), "it's a file.txt".to_string()],
+        );
+        assert!(cmd.starts_with("cd '/srv/repo' 2>/dev/null || exit 0; for f in"));
+        assert!(cmd.contains(" 'plain.txt' "));
+        assert!(cmd.contains(r#"'it'\''s a file.txt'"#), "quotes must not break the shell line");
+        assert!(cmd.ends_with("done"));
+    }
+
     #[test]
     fn protected_branch_detection_uses_several_signals() {
         assert!(looks_protected("remote: GH006: Protected branch update failed"));
@@ -1284,6 +2000,82 @@ mod git_parse_tests {
             "a plain non-fast-forward is a real error, not a protected branch"
         );
         assert!(!looks_protected("fatal: could not read from remote repository"));
+    }
+}
+
+// One real-git integration check for the snapshot pipeline: parse assumptions
+// about porcelain v2 -z are pinned above against captured output, but this
+// proves the live plumbing (status → entries → batched untracked stats) end
+// to end against whatever git the machine actually has.
+#[cfg(test)]
+mod git_snapshot_tests {
+    use super::*;
+
+    fn git(dir: &std::path::Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    #[test]
+    fn snapshot_of_a_real_repo_reports_branch_entries_and_batched_stats() {
+        let dir = std::env::temp_dir().join(format!("hut-snap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        git(&dir, &["config", "user.email", "t@t"]);
+        git(&dir, &["config", "user.name", "t"]);
+        std::fs::write(dir.join("a.txt"), "one\ntwo\n").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "init"]);
+        std::fs::write(dir.join("a.txt"), "one\ntwo\nthree\n").unwrap(); // +1 tracked
+        std::fs::write(dir.join("untracked file.txt"), "x\ny\nz").unwrap(); // 3 lines, no trailing \n
+        std::fs::write(dir.join("blob.bin"), b"BIN\x00DATA").unwrap(); // binary → 0
+
+        let mgr = SshManager::default();
+        let snap = compute_snapshot(&mgr, &None, dir.to_str().unwrap());
+
+        assert_eq!(snap["branch"], "main");
+        assert_eq!(snap["detached"], false);
+        assert_eq!(snap["dirty"], true);
+        assert_eq!(snap["error"], serde_json::Value::Null);
+        assert_eq!(snap["op"], serde_json::Value::Null);
+        let by_path = |p: &str| {
+            snap["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["path"] == p)
+                .unwrap_or_else(|| panic!("{p} in entries"))
+                .clone()
+        };
+        assert_eq!(by_path("a.txt")["status"], "M");
+        assert_eq!(by_path("untracked file.txt")["status"], "U");
+        assert_eq!(by_path("blob.bin")["status"], "U");
+
+        let stats = &snap["stats"];
+        assert_eq!(stats["untracked_total"], 2);
+        assert_eq!(stats["untracked_capped"], false);
+        let stat_of = |p: &str| {
+            stats["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["path"] == p)
+                .unwrap_or_else(|| panic!("{p} in stats"))
+                .clone()
+        };
+        assert_eq!(stat_of("a.txt")["added"], 1);
+        assert_eq!(stat_of("untracked file.txt")["added"], 3, "incomplete last line counts");
+        assert_eq!(stat_of("blob.bin")["added"], 0, "binary scores 0, like git");
+        assert_eq!(stats["files_changed"], 3);
+        assert_eq!(stats["added"], 4);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

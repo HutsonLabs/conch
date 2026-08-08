@@ -831,6 +831,9 @@ pub(crate) fn tree_release_client(state: &TreeWatch, client: &str) {
     tree_unwatch_for(state, client);
     let removed = { state.file_watchers.lock().unwrap().remove(client) };
     drop(removed);
+    // Its git status watches go too (repos still watched by other clients
+    // keep polling; only this client's stake is released).
+    worktrees::git_watch_release_client(client);
 }
 
 /// The web surface is being torn down: every browser client's watcher goes;
@@ -856,6 +859,7 @@ pub(crate) fn tree_release_web_clients(state: &TreeWatch) {
         out
     };
     drop(dropped_files);
+    worktrees::git_watch_release_web_clients();
 }
 
 /// Command + WS-dispatch shared path: watch for `client`, emitting to all
@@ -2383,6 +2387,9 @@ fn main() {
             worktrees::git_status,
             worktrees::git_changed_files,
             worktrees::git_diff_stat,
+            worktrees::git_status_watch,
+            worktrees::git_status_unwatch,
+            worktrees::git_status_poke,
             worktrees::git_branches,
             worktrees::git_checkout,
             worktrees::git_file_diff,

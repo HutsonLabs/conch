@@ -278,6 +278,27 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         "git_diff_stat" => {
             j(crate::worktrees::git_diff_stat(app.state(), arg(&a, "path")?, arg(&a, "conn")?)?)
         }
+        // Status-service watches are keyed by client, like fs_watch: this
+        // browser's watch must neither replace nor release the GUI's (or
+        // another browser's) stake in the same repo.
+        "git_status_watch" => j(crate::worktrees::git_status_watch_for_client(
+            app.clone(),
+            client,
+            arg(&a, "root")?,
+            arg(&a, "conn")?,
+        )?),
+        "git_status_unwatch" => {
+            crate::worktrees::git_status_unwatch_for_client(
+                client,
+                &arg::<String>(&a, "root")?,
+                &arg(&a, "conn")?,
+            );
+            Ok(Value::Null)
+        }
+        "git_status_poke" => j(crate::worktrees::git_status_poke(
+            arg(&a, "root")?,
+            arg(&a, "conn")?,
+        )),
         "git_branches" => {
             j(crate::worktrees::git_branches(app.state(), arg(&a, "path")?, arg(&a, "conn")?)?)
         }
