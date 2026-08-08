@@ -15,6 +15,13 @@ name: linux-deb
 on:
   push:
     tags: ['v*']
+  # Rebuild/push just the container image for an already-published version,
+  # without spending 13 minutes redoing a deb that's already on the release.
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Published version to build the image from, e.g. 26.8.26'
+        required: true
 
 env:
   RELEASES_REPO: HutsonLabs/term.hut-releases
@@ -22,6 +29,7 @@ env:
 jobs:
   deb:
     runs-on: ubuntu-latest
+    if: github.event_name == 'push'
     steps:
       # The deb must be amd64; fail loudly if the job ever moves to an arm64
       # runner rather than shipping a mislabeled artifact.
@@ -79,9 +87,17 @@ jobs:
               -d "{\"tag_name\":\"$GITHUB_REF_NAME\",\"name\":\"$GITHUB_REF_NAME\"}" \
               "$API/releases" | jq -r .id)"
           fi
+          # Idempotent: GitHub rejects a duplicate asset name with a 422, which
+          # would fail an otherwise-fine re-run of this job.
+          NAME="$(basename "$DEB")"
+          if curl -s -H "$AUTH" "$API/releases/$REL_ID/assets" \
+               | jq -e --arg n "$NAME" 'any(.[]; .name == $n)' >/dev/null; then
+            echo "$NAME already uploaded — nothing to do"
+            exit 0
+          fi
           curl -sf -H "$AUTH" -H 'Content-Type: application/octet-stream' \
             --data-binary "@$DEB" \
-            "https://uploads.github.com/repos/${RELEASES_REPO}/releases/$REL_ID/assets?name=$(basename "$DEB")" \
+            "https://uploads.github.com/repos/${RELEASES_REPO}/releases/$REL_ID/assets?name=$NAME" \
             | jq -r '"uploaded \(.name) (\(.size) bytes)"'
 
   # Build the web-mode container image from the just-published deb and push it
@@ -90,16 +106,25 @@ jobs:
   docker-image:
     runs-on: ubuntu-latest
     needs: deb
+    # Runs after a tag build, or standalone via workflow_dispatch (where `deb`
+    # is skipped, so the default "all needs succeeded" gate would block it).
+    if: always() && (needs.deb.result == 'success' || github.event_name == 'workflow_dispatch')
     permissions:
+      # contents:read is NOT implied — naming any permission drops every scope
+      # not listed, and checkout of this private repo then 404s.
+      contents: read
       packages: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.version && format('v{0}', inputs.version) || github.ref }}
 
       - name: build and push
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
+          VERSION="${INPUT_VERSION:-${GITHUB_REF_NAME#v}}"
           IMAGE=ghcr.io/hutsonlabs/term.hut
           echo "$TOKEN" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
           docker build --build-arg VERSION="$VERSION" \
