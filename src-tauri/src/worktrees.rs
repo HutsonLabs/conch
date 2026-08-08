@@ -1219,14 +1219,35 @@ pub fn git_discard(
 /// Commit the index with `message`. On failure the error carries BOTH
 /// streams in full — hooks write their diagnostics to stdout as often as
 /// stderr, and a truncated toast is useless for a multi-line hook report.
+///
+/// `amend` (#71, default false) rewrites HEAD in place (`commit --amend -m`)
+/// — but only when HEAD isn't already on any remote-tracking branch
+/// (`branch --remotes --contains HEAD`): amending a pushed commit rewrites
+/// published history, so that's rejected with a clear error instead.
 #[tauri::command(async)]
 pub fn git_commit(
     ssh_mgr: State<'_, SshManager>,
     path: String,
     message: String,
+    amend: Option<bool>,
     conn: Option<SshConn>,
 ) -> Result<String, String> {
-    let (out, err, ok) = git_raw(ssh_mgr.inner(), &conn, &path, &["commit", "-m", &message])?;
+    let amend = amend.unwrap_or(false);
+    if amend {
+        let published =
+            git_raw(ssh_mgr.inner(), &conn, &path, &["branch", "--remotes", "--contains", "HEAD"])
+                .map(|(o, _, ok)| ok && !o.trim().is_empty())
+                .unwrap_or(false);
+        if published {
+            return Err("HEAD is already pushed; amend would rewrite published history".into());
+        }
+    }
+    let args: &[&str] = if amend {
+        &["commit", "--amend", "-m", &message]
+    } else {
+        &["commit", "-m", &message]
+    };
+    let (out, err, ok) = git_raw(ssh_mgr.inner(), &conn, &path, args)?;
     if ok {
         return Ok(out.trim().to_string());
     }
@@ -1516,29 +1537,88 @@ pub fn git_commit_message(
     Ok(text)
 }
 
-/// Local branch names for the titlebar branch selector.
+/// One `for-each-ref` line per branch: full refname (to tell heads from
+/// remotes), short name, HEAD marker, upstream short name, upstream track
+/// counts — NUL between fields (`%00`; refnames can't contain NUL or newline,
+/// so line-splitting stays safe).
+const BRANCH_FMT: &str =
+    "%(refname)%00%(refname:short)%00%(HEAD)%00%(upstream:short)%00%(upstream:track)";
+
+/// `%(upstream:track)` → (ahead, behind). `""` (in sync) → (0, 0);
+/// `[ahead N]` / `[behind M]` / `[ahead N, behind M]` parse out; `[gone]`
+/// (upstream configured but deleted) → unknown, not zero.
+fn parse_track(track: &str) -> (Option<i64>, Option<i64>) {
+    if track.contains("gone") {
+        return (None, None);
+    }
+    let inner = track.trim().trim_start_matches('[').trim_end_matches(']');
+    let (mut ahead, mut behind) = (0i64, 0i64);
+    for part in inner.split(',') {
+        let part = part.trim();
+        if let Some(v) = part.strip_prefix("ahead ") {
+            ahead = v.parse().unwrap_or(0);
+        } else if let Some(v) = part.strip_prefix("behind ") {
+            behind = v.parse().unwrap_or(0);
+        }
+    }
+    (Some(ahead), Some(behind))
+}
+
+/// Parse the BRANCH_FMT for-each-ref output into the git_branches shape.
+/// Remote symrefs (`origin/HEAD`) are noise, not checkout targets — skipped.
+fn parse_branch_refs(out: &str) -> serde_json::Value {
+    let mut local = vec![];
+    let mut remote = vec![];
+    for line in out.lines() {
+        let f: Vec<&str> = line.splitn(5, '\0').collect();
+        if f.len() != 5 {
+            continue;
+        }
+        let (refname, short, head, upstream, track) = (f[0], f[1], f[2], f[3], f[4]);
+        if refname.starts_with("refs/heads/") {
+            let (ahead, behind) =
+                if upstream.is_empty() { (None, None) } else { parse_track(track) };
+            local.push(serde_json::json!({
+                "name": short,
+                "current": head == "*",
+                "upstream": if upstream.is_empty() { serde_json::Value::Null } else { upstream.into() },
+                "ahead": ahead,
+                "behind": behind,
+            }));
+        } else if refname.starts_with("refs/remotes/") && !refname.ends_with("/HEAD") {
+            remote.push(short.to_string());
+        }
+    }
+    serde_json::json!({ "local": local, "remote": remote })
+}
+
+/// Branches for the branch selector (#64): `{ local: [{name, current,
+/// upstream, ahead, behind}], remote: ["origin/main", …] }` from one
+/// `for-each-ref` over refs/heads + refs/remotes. `ahead`/`behind` are null
+/// when there's no upstream (or it's gone), 0/0 when in sync.
 #[tauri::command(async)]
 pub fn git_branches(
     ssh_mgr: State<'_, SshManager>,
     path: String,
     conn: Option<SshConn>,
-) -> Result<Vec<String>, String> {
+) -> Result<serde_json::Value, String> {
+    let fmt = format!("--format={BRANCH_FMT}");
     let stdout = git_out(
         ssh_mgr.inner(),
         &conn,
         &path,
-        &["branch", "--list", "--format=%(refname:short)"],
+        &["for-each-ref", &fmt, "refs/heads", "refs/remotes"],
     )?;
-    Ok(stdout
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(String::from)
-        .collect())
+    Ok(parse_branch_refs(&stdout))
 }
 
-/// Switch a repo to a local branch (titlebar branch selector). Errors (dirty
-/// conflicts, branch checked out in another worktree, …) surface verbatim.
+/// Switch a repo to a branch (titlebar branch selector / #64 branch panel).
+/// A remote-tracking name ("origin/feat") with no local branch of its short
+/// name creates a local tracking branch (`checkout -b feat --track
+/// origin/feat`); everything else keeps the plain `checkout <branch>`
+/// behavior (including detaching onto "origin/feat" when a local `feat`
+/// already exists — no silent branch hijack). Errors (dirty conflicts, branch
+/// checked out in another worktree, …) surface verbatim.
 #[tauri::command(async)]
 pub fn git_checkout(
     ssh_mgr: State<'_, SshManager>,
@@ -1546,7 +1626,584 @@ pub fn git_checkout(
     branch: String,
     conn: Option<SshConn>,
 ) -> Result<(), String> {
-    git_out(ssh_mgr.inner(), &conn, &path, &["checkout", &branch]).map(|_| ())
+    let mgr = ssh_mgr.inner();
+    let ref_exists = |r: &str| {
+        git_raw(mgr, &conn, &path, &["rev-parse", "--verify", "--quiet", r])
+            .map(|(_, _, ok)| ok)
+            .unwrap_or(false)
+    };
+    if !ref_exists(&format!("refs/heads/{branch}")) && ref_exists(&format!("refs/remotes/{branch}"))
+    {
+        if let Some((_, short)) = branch.split_once('/') {
+            if !short.is_empty() && !ref_exists(&format!("refs/heads/{short}")) {
+                return git_out(mgr, &conn, &path, &["checkout", "-b", short, "--track", &branch])
+                    .map(|_| ());
+            }
+        }
+    }
+    git_out(mgr, &conn, &path, &["checkout", &branch]).map(|_| ())
+}
+
+/// Create a branch off HEAD; `checkout` switches to it in the same call.
+#[tauri::command(async)]
+pub fn git_branch_create(
+    ssh_mgr: State<'_, SshManager>,
+    path: String,
+    name: String,
+    checkout: bool,
+    conn: Option<SshConn>,
+) -> Result<(), String> {
+    let args: &[&str] =
+        if checkout { &["checkout", "-b", &name] } else { &["branch", "--", &name] };
+    git_out(ssh_mgr.inner(), &conn, &path, args).map(|_| ())
+}
+
+/// Delete a local branch. `-d` refuses unmerged branches; `force` = `-D`.
+#[tauri::command(async)]
+pub fn git_branch_delete(
+    ssh_mgr: State<'_, SshManager>,
+    path: String,
+    name: String,
+    force: bool,
+    conn: Option<SshConn>,
+) -> Result<(), String> {
+    let flag = if force { "-D" } else { "-d" };
+    git_out(ssh_mgr.inner(), &conn, &path, &["branch", flag, "--", &name]).map(|_| ())
+}
+
+/// Rename a local branch (`branch -m from to`). Errors verbatim.
+#[tauri::command(async)]
+pub fn git_branch_rename(
+    ssh_mgr: State<'_, SshManager>,
+    path: String,
+    from: String,
+    to: String,
+    conn: Option<SshConn>,
+) -> Result<(), String> {
+    git_out(ssh_mgr.inner(), &conn, &path, &["branch", "-m", "--", &from, &to]).map(|_| ())
+}
+
+/// Fetch from the default remote. Network class: git_timeout already gives
+/// `fetch` the 60s leash push/pull get.
+#[tauri::command(async)]
+pub fn git_fetch(
+    ssh_mgr: State<'_, SshManager>,
+    path: String,
+    conn: Option<SshConn>,
+) -> Result<(), String> {
+    git_out(ssh_mgr.inner(), &conn, &path, &["fetch"]).map(|_| ())
+}
+
+// ---------------------------------------------------------------------------
+// History (#59): log + show.
+
+/// The per-commit fields both git_log and git_show request: hash, short hash,
+/// author name, author email, author time (unix), subject, decorations — NUL
+/// (%x00) between fields. git_log appends %x01 as the RECORD separator:
+/// subjects/refs can contain anything but NUL/SOH, and `-z` doesn't apply to
+/// log output.
+const LOG_FIELDS: &str = "%H%x00%h%x00%an%x00%ae%x00%at%x00%s%x00%D";
+
+/// The seven LOG_FIELDS values → one history entry. `refs` splits git's
+/// decoration list ("HEAD -> main, origin/main, tag: v1") on its ", "
+/// separator, tokens kept verbatim.
+fn commit_json(f: &[&str]) -> serde_json::Value {
+    let refs: Vec<&str> =
+        f[6].split(", ").map(str::trim).filter(|s| !s.is_empty()).collect();
+    serde_json::json!({
+        "hash": f[0],
+        "shortHash": f[1],
+        "author": f[2],
+        "email": f[3],
+        "date": f[4].trim().parse::<i64>().unwrap_or(0),
+        "subject": f[5],
+        "refs": refs,
+    })
+}
+
+/// Split `log --format=<LOG_FIELDS>%x01` output: records on \x01, fields on
+/// \x00. git prints a newline after each record's format expansion, so each
+/// record after the first starts with one — trimmed before the field split.
+/// Newlines INSIDE a field (a crafted subject) survive: only the separators
+/// structure the stream.
+fn parse_log_records(out: &str) -> Vec<serde_json::Value> {
+    out.split('\u{1}')
+        .map(|r| r.trim_start_matches(['\n', '\r']))
+        .filter(|r| !r.is_empty())
+        .filter_map(|rec| {
+            let f: Vec<&str> = rec.splitn(7, '\0').collect();
+            (f.len() == 7).then(|| commit_json(&f))
+        })
+        .collect()
+}
+
+/// A user-supplied revision must never parse as a git option.
+fn check_rev(rev: &str) -> Result<(), String> {
+    if rev.is_empty() || rev.starts_with('-') {
+        return Err(format!("invalid revision: {rev:?}"));
+    }
+    Ok(())
+}
+
+/// Commit history (#59): `[{hash, shortHash, author, email, date (unix
+/// seconds), subject, refs: string[]}]`, newest first. `limit` (default 50) +
+/// `skip` (default 0) page; `file` scopes to one path with `--follow` so
+/// renames don't truncate the trail. An unborn HEAD reads as empty history,
+/// not an error; everything else propagates verbatim.
+#[tauri::command(async)]
+pub fn git_log(
+    ssh_mgr: State<'_, SshManager>,
+    path: String,
+    limit: Option<u32>,
+    skip: Option<u32>,
+    file: Option<String>,
+    conn: Option<SshConn>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let fmt = format!("--format={LOG_FIELDS}%x01");
+    let n = format!("-n{}", limit.unwrap_or(50));
+    let sk = format!("--skip={}", skip.unwrap_or(0));
+    let mut args: Vec<&str> = vec!["log", &n, &sk, &fmt];
+    if let Some(f) = file.as_deref() {
+        args.push("--follow");
+        args.push("--");
+        args.push(f);
+    }
+    match git_raw(ssh_mgr.inner(), &conn, &path, &args)? {
+        (o, _, true) => Ok(parse_log_records(&o)),
+        (_, e, false) => {
+            let e = e.trim();
+            if e.contains("does not have any commits") {
+                Ok(vec![])
+            } else {
+                Err(e.to_string())
+            }
+        }
+    }
+}
+
+/// Split `show --no-patch --format=<LOG_FIELDS>%x00%b` output into the entry
+/// meta + the commit message body. splitn(8) keeps every byte after the 7th
+/// NUL — including further NULs — inside the body.
+fn parse_show_meta(out: &str) -> Option<(serde_json::Value, String)> {
+    let f: Vec<&str> = out.splitn(8, '\0').collect();
+    if f.len() != 8 {
+        return None;
+    }
+    Some((commit_json(&f[..7]), f[7].trim().to_string()))
+}
+
+/// One commit in full (#59): `{meta: <git_log entry shape>, body: string
+/// (commit message body, "" when subject-only), diff: string (unified diff of
+/// the whole commit, or just `file`'s hunks when set)}`. Two git calls: a
+/// --no-patch format pass for meta+body, then `show --format= --patch` for
+/// the diff text.
+#[tauri::command(async)]
+pub fn git_show(
+    ssh_mgr: State<'_, SshManager>,
+    path: String,
+    hash: String,
+    file: Option<String>,
+    conn: Option<SshConn>,
+) -> Result<serde_json::Value, String> {
+    check_rev(&hash)?;
+    let mgr = ssh_mgr.inner();
+    let fmt = format!("--format={LOG_FIELDS}%x00%b");
+    let meta_out = git_out(mgr, &conn, &path, &["show", "--no-patch", &fmt, &hash])?;
+    let (meta, body) =
+        parse_show_meta(&meta_out).ok_or_else(|| "unparseable git show output".to_string())?;
+    let mut args: Vec<&str> = vec!["show", "--format=", "--patch", &hash];
+    if let Some(f) = file.as_deref() {
+        args.push("--");
+        args.push(f);
+    }
+    let diff = git_out(mgr, &conn, &path, &args)?;
+    Ok(serde_json::json!({ "meta": meta, "body": body, "diff": diff }))
+}
+
+// ---------------------------------------------------------------------------
+// Blame (#60).
+
+/// Parse one `blame -L n,n --porcelain` block: the header line's first token
+/// is the commit hash, then `author `/`author-time `/`summary ` header fields
+/// until the tab-prefixed content line. An all-zero hash is the uncommitted
+/// sentinel (git reports author "Not Committed Yet" for it).
+fn parse_blame_porcelain(out: &str) -> Option<serde_json::Value> {
+    let mut lines = out.lines();
+    let hash = lines.next()?.split(' ').next()?.to_string();
+    if hash.is_empty() || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let (mut author, mut date, mut subject) = (String::new(), 0i64, String::new());
+    for l in lines {
+        if let Some(v) = l.strip_prefix("author ") {
+            author = v.to_string();
+        } else if let Some(v) = l.strip_prefix("author-time ") {
+            date = v.trim().parse().unwrap_or(0);
+        } else if let Some(v) = l.strip_prefix("summary ") {
+            subject = v.to_string();
+        } else if l.starts_with('\t') {
+            break; // the content line ends the header block
+        }
+    }
+    let is_uncommitted = hash.bytes().all(|b| b == b'0');
+    let short = hash.get(..7).unwrap_or(&hash).to_string();
+    Some(serde_json::json!({
+        "hash": hash,
+        "shortHash": short,
+        "author": author,
+        "date": date,
+        "subject": subject,
+        "isUncommitted": is_uncommitted,
+    }))
+}
+
+/// Who last touched one line (#60): `{hash, shortHash, author, date (unix),
+/// subject, isUncommitted}` from `blame -L line,line --porcelain`. `line` is
+/// 1-based. Uncommitted working-tree lines report the all-zero hash with
+/// isUncommitted=true.
+#[tauri::command(async)]
+pub fn git_blame_line(
+    ssh_mgr: State<'_, SshManager>,
+    path: String,
+    file: String,
+    line: u32,
+    conn: Option<SshConn>,
+) -> Result<serde_json::Value, String> {
+    let range = format!("{line},{line}");
+    let out =
+        git_out(ssh_mgr.inner(), &conn, &path, &["blame", "--porcelain", "-L", &range, "--", &file])?;
+    parse_blame_porcelain(&out).ok_or_else(|| "unparseable blame output".to_string())
+}
+
+// ---------------------------------------------------------------------------
+// Hunk-level stage/unstage (#62).
+
+/// Apply a patch to the INDEX (`apply --cached [-R] --unidiff-zero`), fed via
+/// stdin. Local: a piped Command stdin (written off-thread so a large patch
+/// can't deadlock against the pipe). Remote: the SSH exec seam has no stdin —
+/// exec_inner only reads the channel — so the patch rides the command line
+/// instead: `printf '%s' '<sq-quoted patch>' | git apply … -` in one exec, no
+/// temp file, byte-verbatim (printf's format is a literal %s, so `%` and `\`
+/// in the patch pass through untouched). Errors propagate verbatim.
+fn git_apply_patch(
+    mgr: &SshManager,
+    conn: &Option<SshConn>,
+    path: &str,
+    patch: &str,
+    reverse: bool,
+) -> Result<(), String> {
+    // git apply insists on a terminating newline; hunk text sliced out of a
+    // diff view often lacks it.
+    let patch: String = if patch.ends_with('\n') { patch.into() } else { format!("{patch}\n") };
+    match conn {
+        None => {
+            use std::io::Write;
+            let mut args = vec!["apply", "--cached"];
+            if reverse {
+                args.push("-R");
+            }
+            args.extend(["--unidiff-zero", "-"]);
+            let mut child = std::process::Command::new("git")
+                .arg("-C")
+                .arg(path)
+                .args(&args)
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .env("GIT_OPTIONAL_LOCKS", "0")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .map_err(|e| e.to_string())?;
+            let mut stdin = child.stdin.take().ok_or("no stdin")?;
+            let writer = std::thread::spawn(move || {
+                let _ = stdin.write_all(patch.as_bytes());
+                // dropping stdin sends EOF
+            });
+            let out = child.wait_with_output().map_err(|e| e.to_string())?;
+            let _ = writer.join();
+            if out.status.success() {
+                Ok(())
+            } else {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                Err(if err.is_empty() { "git apply failed".into() } else { err })
+            }
+        }
+        Some(c) => {
+            let cmd = format!(
+                "printf '%s' {} | GIT_TERMINAL_PROMPT=0 GIT_OPTIONAL_LOCKS=0 \
+                 git -C {} apply --cached{} --unidiff-zero -",
+                sq(&patch),
+                sq(path),
+                if reverse { " -R" } else { "" },
+            );
+            match mgr.exec_deadline(c, &cmd, std::time::Duration::from_secs(15))? {
+                Some((_, _, 0)) => Ok(()),
+                Some((_, err, _)) => {
+                    let err = err.trim();
+                    Err(if err.is_empty() { "git apply failed".into() } else { err.to_string() })
+                }
+                None => Err("git apply timed out after 15s".into()),
+            }
+        }
+    }
+}
+
+/// Stage one hunk (#62): apply `patch` (a self-contained unified diff with
+/// its file headers) to the index only.
+#[tauri::command(async)]
+pub fn git_stage_hunk(
+    ssh_mgr: State<'_, SshManager>,
+    path: String,
+    patch: String,
+    conn: Option<SshConn>,
+) -> Result<(), String> {
+    git_apply_patch(ssh_mgr.inner(), &conn, &path, &patch, false)
+}
+
+/// Unstage one hunk (#62): reverse-apply `patch` to the index (`-R`); the
+/// working tree is untouched.
+#[tauri::command(async)]
+pub fn git_unstage_hunk(
+    ssh_mgr: State<'_, SshManager>,
+    path: String,
+    patch: String,
+    conn: Option<SshConn>,
+) -> Result<(), String> {
+    git_apply_patch(ssh_mgr.inner(), &conn, &path, &patch, true)
+}
+
+// ---------------------------------------------------------------------------
+// Stash (#63). Thin wrappers, errors verbatim.
+
+/// Parse `stash list --format=%gd%x00%at%x00%s%x01`: records on \x01 (each
+/// after the first led by git's inter-record newline), fields on \x00; the
+/// index digs out of the `stash@{N}` selector.
+fn parse_stash_list(out: &str) -> Vec<serde_json::Value> {
+    out.split('\u{1}')
+        .map(|r| r.trim_start_matches(['\n', '\r']))
+        .filter(|r| !r.is_empty())
+        .filter_map(|rec| {
+            let f: Vec<&str> = rec.splitn(3, '\0').collect();
+            if f.len() != 3 {
+                return None;
+            }
+            let index: u64 = f[0].strip_prefix("stash@{")?.strip_suffix('}')?.parse().ok()?;
+            Some(serde_json::json!({
+                "index": index,
+                "date": f[1].trim().parse::<i64>().unwrap_or(0),
+                "message": f[2],
+            }))
+        })
+        .collect()
+}
+
+/// Stashes, newest first (#63): `[{index, message, date (unix)}]`. `message`
+/// is git's subject line ("WIP on main: …" / "On feat: <msg>").
+#[tauri::command(async)]
+pub fn git_stash_list(
+    ssh_mgr: State<'_, SshManager>,
+    path: String,
+    conn: Option<SshConn>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let out = git_out(
+        ssh_mgr.inner(),
+        &conn,
+        &path,
+        &["stash", "list", "--format=%gd%x00%at%x00%s%x01"],
+    )?;
+    Ok(parse_stash_list(&out))
+}
+
+/// `stash push [-u] [-m msg]` (#63). A blank message is omitted so git keeps
+/// its default "WIP on <branch>" subject.
+#[tauri::command(async)]
+pub fn git_stash_push(
+    ssh_mgr: State<'_, SshManager>,
+    path: String,
+    message: Option<String>,
+    include_untracked: bool,
+    conn: Option<SshConn>,
+) -> Result<(), String> {
+    let mut args = vec!["stash", "push"];
+    if include_untracked {
+        args.push("--include-untracked");
+    }
+    let msg = message.as_deref().map(str::trim).filter(|m| !m.is_empty());
+    if let Some(m) = msg {
+        args.push("-m");
+        args.push(m);
+    }
+    git_out(ssh_mgr.inner(), &conn, &path, &args).map(|_| ())
+}
+
+/// `stash apply|pop stash@{index}` (#63). Conflicts surface as the verbatim
+/// git error plus "C" entries via the status service.
+#[tauri::command(async)]
+pub fn git_stash_apply(
+    ssh_mgr: State<'_, SshManager>,
+    path: String,
+    index: u32,
+    pop: bool,
+    conn: Option<SshConn>,
+) -> Result<(), String> {
+    let sel = format!("stash@{{{index}}}");
+    let sub = if pop { "pop" } else { "apply" };
+    git_out(ssh_mgr.inner(), &conn, &path, &["stash", sub, &sel]).map(|_| ())
+}
+
+/// `stash drop stash@{index}` (#63).
+#[tauri::command(async)]
+pub fn git_stash_drop(
+    ssh_mgr: State<'_, SshManager>,
+    path: String,
+    index: u32,
+    conn: Option<SshConn>,
+) -> Result<(), String> {
+    let sel = format!("stash@{{{index}}}");
+    git_out(ssh_mgr.inner(), &conn, &path, &["stash", "drop", &sel]).map(|_| ())
+}
+
+// ---------------------------------------------------------------------------
+// History-editing ops (#71).
+
+/// `revert --no-edit <hash>` (#71). A conflicted revert errors verbatim and
+/// its "C" entries surface through the status service on its next tick.
+#[tauri::command(async)]
+pub fn git_revert(
+    ssh_mgr: State<'_, SshManager>,
+    path: String,
+    hash: String,
+    conn: Option<SshConn>,
+) -> Result<(), String> {
+    check_rev(&hash)?;
+    git_out(ssh_mgr.inner(), &conn, &path, &["revert", "--no-edit", &hash]).map(|_| ())
+}
+
+/// `reset --soft|--mixed <hash>` (#71). `--hard` is deliberately not offered
+/// — nothing in the app destroys working-tree edits without a trash-style
+/// escape hatch.
+#[tauri::command(async)]
+pub fn git_reset(
+    ssh_mgr: State<'_, SshManager>,
+    path: String,
+    hash: String,
+    mode: String,
+    conn: Option<SshConn>,
+) -> Result<(), String> {
+    check_rev(&hash)?;
+    let flag = match mode.as_str() {
+        "soft" => "--soft",
+        "mixed" => "--mixed",
+        _ => return Err(format!("reset mode must be \"soft\" or \"mixed\", got {mode:?}")),
+    };
+    git_out(ssh_mgr.inner(), &conn, &path, &["reset", flag, &hash]).map(|_| ())
+}
+
+// ---------------------------------------------------------------------------
+// Repo awareness (#72): submodules + LFS pointers.
+
+/// Parse `submodule status --recursive` lines: `<prefix><sha> <path>[ (ref)]`
+/// where prefix ' ' = clean, '+' = checked-out commit differs from the index,
+/// '-' = not initialized, 'U' = merge conflicts. The trailing " (describe)"
+/// git appends for initialized submodules is stripped.
+fn parse_submodule_status(out: &str) -> Vec<serde_json::Value> {
+    out.lines()
+        .filter_map(|line| {
+            let prefix = *line.as_bytes().first()?;
+            if !matches!(prefix, b' ' | b'+' | b'-' | b'U') {
+                return None;
+            }
+            let rest = line.get(1..)?;
+            let (sha, mut path) = rest.split_once(' ')?;
+            if sha.is_empty() || path.is_empty() {
+                return None;
+            }
+            if path.ends_with(')') {
+                if let Some(i) = path.rfind(" (") {
+                    path = &path[..i];
+                }
+            }
+            Some(serde_json::json!({
+                "path": path,
+                "dirty": matches!(prefix, b'+' | b'U'),
+                "initialized": prefix != b'-',
+            }))
+        })
+        .collect()
+}
+
+/// Submodule states (#72): `[{path, dirty, initialized}]`. Cheap for the
+/// common case: when `.gitmodules` is absent (local fs stat / one remote
+/// `test -f`) this returns [] without spawning git at all.
+#[tauri::command(async)]
+pub fn git_submodule_status(
+    ssh_mgr: State<'_, SshManager>,
+    path: String,
+    conn: Option<SshConn>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let mgr = ssh_mgr.inner();
+    let has_gitmodules = match &conn {
+        None => std::path::Path::new(&path).join(".gitmodules").is_file(),
+        Some(c) => {
+            let probe = format!("{}/.gitmodules", path.trim_end_matches('/'));
+            let cmd = format!("test -f {} && echo y", sq(&probe));
+            match mgr.exec_deadline(c, &cmd, std::time::Duration::from_secs(15))? {
+                Some((out, _, _)) => out.trim() == "y",
+                None => return Err("gitmodules probe timed out after 15s".into()),
+            }
+        }
+    };
+    if !has_gitmodules {
+        return Ok(vec![]);
+    }
+    let out = git_out(mgr, &conn, &path, &["submodule", "status", "--recursive"])?;
+    Ok(parse_submodule_status(&out))
+}
+
+/// Does this byte prefix look like a Git LFS pointer file? Pointer files open
+/// with `version https://git-lfs.github.com/spec/v1`, well inside the first
+/// 200 bytes.
+fn is_lfs_pointer(head: &[u8]) -> bool {
+    String::from_utf8_lossy(&head[..head.len().min(200)])
+        .contains("version https://git-lfs.github.com/spec")
+}
+
+/// Is `file` (relative to `path`) an LFS pointer (#72)? Local: read the first
+/// 200 bytes in Rust; remote: one `head -c 200` exec. A missing/unreadable
+/// file reads as false — the caller is deciding whether to warn, not auditing.
+#[tauri::command(async)]
+pub fn git_check_lfs(
+    ssh_mgr: State<'_, SshManager>,
+    path: String,
+    file: String,
+    conn: Option<SshConn>,
+) -> Result<bool, String> {
+    match &conn {
+        None => {
+            use std::io::Read;
+            let full = std::path::Path::new(&path).join(&file);
+            let Ok(f) = std::fs::File::open(&full) else { return Ok(false) };
+            let mut buf = [0u8; 200];
+            let mut n = 0;
+            let mut reader = f;
+            while n < buf.len() {
+                match reader.read(&mut buf[n..]) {
+                    Ok(0) => break,
+                    Ok(k) => n += k,
+                    Err(_) => break,
+                }
+            }
+            Ok(is_lfs_pointer(&buf[..n]))
+        }
+        Some(c) => {
+            let full = format!("{}/{}", path.trim_end_matches('/'), file);
+            let cmd = format!("head -c 200 {} 2>/dev/null", sq(&full));
+            match ssh_mgr.inner().exec_deadline(c, &cmd, std::time::Duration::from_secs(15))? {
+                Some((out, _, _)) => Ok(is_lfs_pointer(out.as_bytes())),
+                None => Err("lfs probe timed out after 15s".into()),
+            }
+        }
+    }
 }
 
 /// Watch `<repo>/.claude/worktrees` for Claude-created worktrees. On any change
@@ -1986,6 +2643,196 @@ mod git_parse_tests {
         assert!(cmd.contains(" 'plain.txt' "));
         assert!(cmd.contains(r#"'it'\''s a file.txt'"#), "quotes must not break the shell line");
         assert!(cmd.ends_with("done"));
+    }
+
+    // --- log/show (#59) ---
+
+    #[test]
+    fn log_records_split_on_x01_with_x00_fields() {
+        // Two records as `--format=<fields>%x01` emits them: git adds a
+        // newline AFTER each record's expansion, so record 2 starts with one.
+        // The second subject carries an embedded newline — only the \x00/\x01
+        // separators may structure the stream.
+        let out = "aaaa1111\0aaa1\0Ann Author\0ann@x.io\0\
+                   1712345678\0subject one\0HEAD -> main, origin/main, tag: v1\u{1}\n\
+                   bbbb2222\0bbb2\0Bob\0bob@x.io\0\
+                   1700000000\0multi\nline subject\0\u{1}\n";
+        let e = parse_log_records(out);
+        assert_eq!(e.len(), 2);
+        assert_eq!(e[0]["hash"], "aaaa1111");
+        assert_eq!(e[0]["shortHash"], "aaa1");
+        assert_eq!(e[0]["author"], "Ann Author");
+        assert_eq!(e[0]["email"], "ann@x.io");
+        assert_eq!(e[0]["date"], 1712345678i64);
+        assert_eq!(e[0]["subject"], "subject one");
+        assert_eq!(
+            e[0]["refs"],
+            serde_json::json!(["HEAD -> main", "origin/main", "tag: v1"])
+        );
+        assert_eq!(e[1]["subject"], "multi\nline subject", "newlines inside a field survive");
+        assert_eq!(e[1]["refs"], serde_json::json!([]), "no decorations → empty refs");
+    }
+
+    #[test]
+    fn log_records_skip_truncated_garbage() {
+        let e = parse_log_records("only three\0fields\0here\u{1}\n\u{1}");
+        assert!(e.is_empty(), "a record without all 7 fields is dropped, not mis-shaped");
+    }
+
+    #[test]
+    fn show_meta_splits_body_after_the_seventh_nul() {
+        let out = "cccc3333\0ccc3\0Ann\0a@x.io\0123\0subj\0tag: v2\0\
+                   body line one\n\nbody \0 with a stray NUL\n";
+        let (meta, body) = parse_show_meta(out).expect("parses");
+        assert_eq!(meta["hash"], "cccc3333");
+        assert_eq!(meta["subject"], "subj");
+        assert_eq!(meta["refs"], serde_json::json!(["tag: v2"]));
+        assert_eq!(
+            body, "body line one\n\nbody \0 with a stray NUL",
+            "everything after the 7th NUL is body — embedded NULs included"
+        );
+        assert!(parse_show_meta("too\0few\0fields").is_none());
+    }
+
+    // --- blame porcelain (#60) ---
+
+    #[test]
+    fn blame_porcelain_header_parses_committed_lines() {
+        let out = "3b18e512dba79e4c8300dd08aeb37f8e728b8dad 2 2 1\n\
+                   author Ann Author\nauthor-mail <ann@x.io>\n\
+                   author-time 1712345678\nauthor-tz +0200\n\
+                   committer Bob\ncommitter-mail <bob@x.io>\ncommitter-time 1712345680\n\
+                   committer-tz +0000\nsummary Fix the frobnicator\n\
+                   previous deadbeef src/main.rs\nfilename src/main.rs\n\
+                   \tlet x = 1; // the blamed line\n";
+        let v = parse_blame_porcelain(out).expect("parses");
+        assert_eq!(v["hash"], "3b18e512dba79e4c8300dd08aeb37f8e728b8dad");
+        assert_eq!(v["shortHash"], "3b18e51");
+        assert_eq!(v["author"], "Ann Author");
+        assert_eq!(v["date"], 1712345678i64);
+        assert_eq!(v["subject"], "Fix the frobnicator");
+        assert_eq!(v["isUncommitted"], false);
+    }
+
+    #[test]
+    fn blame_all_zero_hash_reads_as_uncommitted() {
+        let out = "0000000000000000000000000000000000000000 1 1 1\n\
+                   author Not Committed Yet\nauthor-mail <not.committed.yet>\n\
+                   author-time 1712345678\nauthor-tz +0000\n\
+                   summary Version of src/main.rs from src/main.rs\n\
+                   filename src/main.rs\n\tnew line\n";
+        let v = parse_blame_porcelain(out).expect("parses");
+        assert_eq!(v["isUncommitted"], true);
+        assert_eq!(v["hash"], "0000000000000000000000000000000000000000");
+    }
+
+    #[test]
+    fn blame_garbage_yields_none_not_a_bogus_entry() {
+        assert!(parse_blame_porcelain("").is_none());
+        assert!(parse_blame_porcelain("fatal: no such path\n").is_none());
+    }
+
+    // --- for-each-ref branches (#64) ---
+
+    #[test]
+    fn branch_refs_split_local_and_remote_and_skip_remote_head() {
+        let out = "refs/heads/main\0main\0*\0origin/main\0[ahead 2, behind 1]\n\
+                   refs/heads/feat\0feat\0 \0origin/feat\0[gone]\n\
+                   refs/heads/local-only\0local-only\0 \0\0\n\
+                   refs/heads/sync\0sync\0 \0origin/sync\0\n\
+                   refs/remotes/origin/HEAD\0origin/HEAD\0 \0\0\n\
+                   refs/remotes/origin/main\0origin/main\0 \0\0\n\
+                   refs/remotes/origin/feat x\0origin/feat x\0 \0\0\n";
+        let v = parse_branch_refs(out);
+        let local = v["local"].as_array().unwrap();
+        assert_eq!(local.len(), 4);
+        assert_eq!(local[0]["name"], "main");
+        assert_eq!(local[0]["current"], true);
+        assert_eq!(local[0]["upstream"], "origin/main");
+        assert_eq!(local[0]["ahead"], 2);
+        assert_eq!(local[0]["behind"], 1);
+        assert_eq!(local[1]["upstream"], "origin/feat");
+        assert_eq!(local[1]["ahead"], serde_json::Value::Null, "[gone] is unknown, not 0");
+        assert_eq!(local[1]["behind"], serde_json::Value::Null);
+        assert_eq!(local[2]["upstream"], serde_json::Value::Null);
+        assert_eq!(local[2]["ahead"], serde_json::Value::Null);
+        assert_eq!(local[3]["ahead"], 0, "an in-sync upstream reads 0/0, not unknown");
+        assert_eq!(local[3]["behind"], 0);
+        assert_eq!(
+            v["remote"],
+            serde_json::json!(["origin/main", "origin/feat x"]),
+            "origin/HEAD is a symref, not a checkout target"
+        );
+    }
+
+    #[test]
+    fn upstream_track_parses_every_spelling() {
+        assert_eq!(parse_track(""), (Some(0), Some(0)));
+        assert_eq!(parse_track("[ahead 3]"), (Some(3), Some(0)));
+        assert_eq!(parse_track("[behind 7]"), (Some(0), Some(7)));
+        assert_eq!(parse_track("[ahead 1, behind 2]"), (Some(1), Some(2)));
+        assert_eq!(parse_track("[gone]"), (None, None));
+    }
+
+    // --- stash list (#63) ---
+
+    #[test]
+    fn stash_list_records_parse_index_date_message() {
+        let out = "stash@{0}\01712345678\0WIP on main: 1a2b3c wip stuff\u{1}\n\
+                   stash@{1}\01700000000\0On feat: custom, message: with colons\u{1}\n";
+        let s = parse_stash_list(out);
+        assert_eq!(s.len(), 2);
+        assert_eq!(s[0]["index"], 0);
+        assert_eq!(s[0]["date"], 1712345678i64);
+        assert_eq!(s[0]["message"], "WIP on main: 1a2b3c wip stuff");
+        assert_eq!(s[1]["index"], 1);
+        assert_eq!(s[1]["message"], "On feat: custom, message: with colons");
+    }
+
+    #[test]
+    fn stash_list_tolerates_empty_and_garbled_output() {
+        assert!(parse_stash_list("").is_empty());
+        assert!(parse_stash_list("not-a-selector\0123\0msg\u{1}").is_empty());
+        assert!(parse_stash_list("stash@{0}\0only-two-fields\u{1}").is_empty());
+    }
+
+    // --- submodule status (#72) ---
+
+    #[test]
+    fn submodule_prefixes_map_to_dirty_and_initialized() {
+        let out = " 4dc21b8a9c8e libs/one (v1.0-3-g4dc21b8)\n\
+                   +badc0ffeebad libs/two (heads/main)\n\
+                   -deadbeefdead libs/three\n\
+                   Uabcdef123456 libs/with space (v2)\n\
+                   garbage line without a valid prefix\n";
+        let s = parse_submodule_status(out);
+        assert_eq!(s.len(), 4);
+        assert_eq!(s[0]["path"], "libs/one");
+        assert_eq!((&s[0]["dirty"], &s[0]["initialized"]), (&false.into(), &true.into()));
+        assert_eq!(s[1]["path"], "libs/two");
+        assert_eq!(s[1]["dirty"], true, "'+' = checked-out commit differs");
+        assert_eq!(s[2]["path"], "libs/three");
+        assert_eq!(s[2]["initialized"], false, "'-' = not initialized");
+        assert_eq!(s[2]["dirty"], false);
+        assert_eq!(s[3]["path"], "libs/with space", "describe suffix strips, spaces survive");
+        assert_eq!(s[3]["dirty"], true, "'U' = merge conflicts");
+    }
+
+    // --- LFS pointer sniff (#72) ---
+
+    #[test]
+    fn lfs_pointer_sniff_matches_only_the_spec_line() {
+        assert!(is_lfs_pointer(
+            b"version https://git-lfs.github.com/spec/v1\n\
+              oid sha256:4d7a21\nsize 12345\n"
+        ));
+        assert!(!is_lfs_pointer(b"just a small text file\n"));
+        assert!(!is_lfs_pointer(b""));
+        assert!(!is_lfs_pointer(b"PNG\x89\x00\x01binary junk"));
+        // The marker must be inside the first 200 bytes to count.
+        let mut late = vec![b'x'; 300];
+        late.extend_from_slice(b"version https://git-lfs.github.com/spec/v1");
+        assert!(!is_lfs_pointer(&late));
     }
 
     #[test]
