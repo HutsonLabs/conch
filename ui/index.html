@@ -410,6 +410,38 @@
         overflow: hidden; text-overflow: ellipsis; }
       #branch-menu button:hover { background: var(--bg-alt); color: var(--text); }
       #branch-menu button.current { color: var(--accent); }
+      /* Branch panel (#64): filter on top, New branch / Fetch actions, local
+         branches with ahead/behind and a hover ⋯, then the remote group. */
+      .bm-filter { display: block; width: 100%; box-sizing: border-box;
+        background: var(--bg); color: var(--text);
+        border: 1px solid var(--border); border-radius: 0.375rem;
+        padding: 0.25rem 0.5rem; font-size: 0.75rem; font-family: inherit;
+        margin-bottom: 0.25rem; }
+      .bm-filter:focus { outline: none; border-color: var(--accent); }
+      .bm-actions { display: flex; gap: 0.125rem; padding-bottom: 0.25rem;
+        margin-bottom: 0.25rem; border-bottom: 1px solid var(--border); }
+      #branch-menu .bm-actions .bm-item { width: auto; flex: 1;
+        text-align: center; color: var(--subtext); }
+      #branch-menu .bm-actions .bm-item:hover { color: var(--text); }
+      #branch-menu .bm-item.busy { opacity: 0.6; pointer-events: none; }
+      .bm-list { max-height: 45vh; overflow-y: auto; }
+      .bm-row { display: flex; align-items: center; }
+      #branch-menu .bm-name { flex: 1; min-width: 0; display: flex;
+        align-items: center; gap: 0.25rem; }
+      #branch-menu .bm-name .bm-check { flex: none; width: 0.75rem;
+        color: var(--accent); }
+      #branch-menu .bm-name.current { color: var(--accent); }
+      #branch-menu .bm-name .bm-label { flex: 0 1 auto; min-width: 0;
+        overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      #branch-menu .bm-name .bm-ab { flex: none; margin-left: auto;
+        color: var(--subtext); font-size: 0.6875rem; }
+      #branch-menu .bm-name.remote { color: var(--subtext); }
+      #branch-menu .bm-name.remote:hover { color: var(--text); }
+      #branch-menu .bm-more { flex: none; width: auto; visibility: hidden; }
+      .bm-row:hover .bm-more { visibility: visible; }
+      .bm-group { color: var(--subtext); font-size: 0.625rem;
+        text-transform: uppercase; letter-spacing: 0.5px;
+        padding: 0.375rem 0.5rem 0.125rem; }
       .title-menu-empty { color: var(--subtext); font-size: 0.6875rem; padding: 0.25rem 0.5rem; }
       .title-menu-error { color: var(--red); font-size: 0.6875rem; padding: 0.25rem 0.5rem;
         white-space: normal; word-break: break-word; }
@@ -836,6 +868,57 @@
       .git-spin { display: block; margin: 0 auto;
         animation: git-spin 0.8s linear infinite; }
       @keyframes git-spin { to { transform: rotate(360deg); } }
+      /* Stash toolbar button (#63): git view only, like stage-all. */
+      #git-stash { display: none; }
+      #sidebar[data-view="git"] #git-stash { display: inline-block; }
+      /* Amend checkbox under the commit message (#71). */
+      #git-amend-row { display: flex; align-items: center; gap: 0.375rem;
+        color: var(--subtext); font-size: 0.6875rem; cursor: pointer;
+        user-select: none; }
+      #git-amend-row input { accent-color: var(--accent); margin: 0; }
+      #git-amend-row:hover { color: var(--text); }
+      /* Collapsible sections (Stashes #63 / History #59). */
+      .git-sec-toggle { cursor: pointer; user-select: none; }
+      .git-sec-toggle:hover { color: var(--text); }
+      /* History / stash rows: mono muted hash, ellipsised subject, ref pills,
+         relative age at the right edge. */
+      .gitem .ghash { flex: none; font-family: var(--font-mono);
+        font-size: 0.625rem; color: var(--subtext); }
+      .gitem .gsub { flex: 0 1 auto; min-width: 0; overflow: hidden;
+        text-overflow: ellipsis; white-space: nowrap; }
+      .gitem .gdate { flex: none; margin-left: auto; padding-left: 0.375rem;
+        color: var(--subtext); font-size: 0.625rem; }
+      .gpill { flex: none; font-size: 0.5625rem; line-height: 1;
+        padding: 0.125rem 0.3125rem; border-radius: 0.5rem;
+        border: 1px solid var(--border); color: var(--subtext);
+        max-width: 7rem; overflow: hidden; text-overflow: ellipsis;
+        white-space: nowrap; }
+      .gpill.head { color: var(--accent); border-color: var(--accent); }
+      .gpill.branch { color: var(--green); }
+      .gpill.tag { color: var(--yellow); }
+      .gpill.remote { color: var(--blue); }
+      .git-more { color: var(--subtext); font-size: 0.6875rem;
+        justify-content: center; }
+      .git-more:hover { color: var(--text); }
+      /* Text-label row actions (stash apply/pop/drop) reuse .git-act's hover
+         reveal; they just read as words instead of glyphs. */
+      .git-act.text { font-size: 0.625rem; padding: 0 0.25rem; }
+      /* Submodule pill on FILES-tree rows (#72). */
+      .subpill { flex: none; margin-left: auto; font-size: 0.5625rem;
+        line-height: 1; padding: 0.125rem 0.3125rem; border-radius: 0.5rem;
+        border: 1px solid var(--border); color: var(--subtext); }
+      .subpill.warn { color: var(--ctp-peach); border-color: var(--ctp-peach); }
+      .subpill ~ .gnum, .subpill ~ .gdot { margin-left: 0.375rem; }
+      /* Stash-push dialog fields (#63), inside the shared .modal chrome. */
+      .stash-msg { width: 100%; box-sizing: border-box; background: var(--bg);
+        color: var(--text); border: 1px solid var(--border);
+        border-radius: 0.375rem; padding: 0.375rem 0.5rem; font-size: 0.75rem;
+        font-family: inherit; margin: 0.5rem 0 0.375rem; }
+      .stash-msg:focus { outline: none; border-color: var(--accent); }
+      .stash-untracked { display: flex; align-items: center; gap: 0.375rem;
+        color: var(--subtext); font-size: 0.75rem; cursor: pointer;
+        user-select: none; }
+      .stash-untracked input { accent-color: var(--accent); margin: 0; }
       .gdot { flex: none; margin-left: auto; width: 0.3125rem; height: 0.3125rem;
         border-radius: 50%; background: var(--yellow); opacity: 0.8; }
       .tree-menu { position: fixed; z-index: 20; background: var(--surface);
@@ -1274,6 +1357,14 @@
       #editor-diag:not([hidden]) ~ #editor-status { margin-left: 0; }
       #editor-diag .err { color: var(--red); }
       #editor-diag .warn { color: var(--yellow); }
+      /* Status-bar blame (#60): muted, right of the save status; clickable
+         when the line belongs to a real commit. */
+      #editor-blame { flex: 0 1 auto; min-width: 0; color: var(--subtext);
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        max-width: 45%; }
+      #editor-blame[hidden] { display: none; }
+      #editor-blame.link { cursor: pointer; }
+      #editor-blame.link:hover { color: var(--text); text-decoration: underline; }
       /* LSP hover popover (lspUi.js) — body-level, so styled here rather than
          in the editor's CSS-in-JS theme. */
       .lsp-hover { position: fixed; z-index: 60; max-width: 26.25rem; max-height: 15rem;
@@ -1344,6 +1435,16 @@
         font: 0.6875rem var(--font-ui); padding: 0.125rem 0.5rem;
         border-radius: 0.3125rem; background: var(--bg-alt); color: var(--text-alt); }
       #editor-conflict button:hover { color: var(--accent); }
+      /* Git LFS pointer notice (#72): same slim-bar chrome as the hint,
+         warning-tinted — the buffer is a pointer, not the content. */
+      #editor-lfs { display: flex; align-items: center; gap: 0.5rem; flex: none;
+        margin: 0 1rem 0.375rem; padding: 0.25rem 0.625rem; font-size: 0.6875rem;
+        color: var(--text); background: hsla(41, 86%, 83%, 0.08);
+        border: 1px solid hsla(41, 86%, 83%, 0.35); border-radius: 0.5rem; }
+      #editor-lfs[hidden] { display: none; }
+      #editor-lfs .lfs-text { color: var(--yellow); white-space: nowrap;
+        overflow: hidden; text-overflow: ellipsis; }
+      #editor-lfs code { font-family: var(--font-mono); }
       /* Conflict outranks the dirty dot; same badge, alarm color. */
       .pane-tab.conflict .tab-name::after { content: " •"; color: var(--red); }
       #editor-host { flex: 1; min-height: 0; overflow: hidden; }
@@ -1842,6 +1943,29 @@
         color: var(--red); }
       .diff .dl.ctx { color: var(--subtext); }
       .diff .dmore { color: var(--subtext); padding: 0.125rem 0.5rem; font-style: italic; }
+      /* Hunk header bars for live git diffs (#62), with per-hunk actions. */
+      .diff .dhunk { display: flex; align-items: center; gap: 0.375rem;
+        margin-top: 0.375rem; padding: 0.125rem 0.5rem; background: var(--bg-alt);
+        border-top: 1px solid var(--border); border-bottom: 1px solid var(--border);
+        color: var(--subtext); }
+      .diff .dhunk:first-child { margin-top: 0; }
+      .diff .dhunk-h { flex: 1; min-width: 0; overflow: hidden;
+        text-overflow: ellipsis; white-space: nowrap; font-style: italic; }
+      .diff .dhunk-act { flex: none; border: 0; cursor: pointer;
+        background: var(--surface); color: var(--text-alt);
+        border-radius: 0.25rem; padding: 0.0625rem 0.375rem;
+        font-size: 0.625rem; font-family: var(--font-ui); }
+      .diff .dhunk-act:hover { background: var(--accent); color: var(--bg); }
+      .diff .dhunk-act.danger:hover { background: var(--red); }
+      /* Intra-line word diff (#62): changed tokens pop above the line tint. */
+      .diff .dl.add .dw { background: color-mix(in srgb, var(--green) 30%, transparent);
+        border-radius: 0.125rem; }
+      .diff .dl.del .dw { background: color-mix(in srgb, var(--red) 30%, transparent);
+        border-radius: 0.125rem; }
+      /* Commit message body above a commit's diff tab (#59). */
+      .diff-commit-body { white-space: pre-wrap; padding: 0.5rem 0.75rem;
+        color: var(--text); font-size: 0.75rem; font-family: var(--font-ui);
+        border-bottom: 1px solid var(--border); }
 
       /* Permission request card */
       .perm-card { border: 1px solid var(--accent); border-radius: 0.625rem;
@@ -2229,6 +2353,7 @@
           <button id="tree-collapse-btn" class="tree-tool" title="Collapse all"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-chevrons-up"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M7 11l5 -5l5 5" /><path d="M7 17l5 -5l5 5" /></svg></button>
           <button id="git-stage-all" title="Stage all"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-square-rounded-check"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M9 12l2 2l4 -4" /><path d="M12 3c7.2 0 9 1.8 9 9c0 7.2 -1.8 9 -9 9c-7.2 0 -9 -1.8 -9 -9c0 -7.2 1.8 -9 9 -9" /></svg></button>
           <button id="git-pull" title="Pull from origin"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-arrow-move-down"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M12 11v10" /><path d="M9 18l3 3l3 -3" /><path d="M10 5a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /></svg></button>
+          <button id="git-stash" title="Stash changes"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-stack-push"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M12 10l-8 4l8 4l8 -4l-8 -4" /><path d="M4 18l8 4l8 -4" /><path d="M12 2v6" /><path d="M15 5l-3 3l-3 -3" /></svg></button>
         </div>
         <!-- Tree filter (src/tree.js): "/" in the tree or the funnel button
              opens it; Esc clears. Hidden in the git view like the tree tools. -->
@@ -2245,6 +2370,7 @@
         <div id="git-commit">
           <div id="git-toast" hidden></div>
           <textarea id="git-commit-msg" placeholder="Commit message" rows="3" spellcheck="false"></textarea>
+          <label id="git-amend-row" title="Rewrite the last commit instead of adding a new one"><input type="checkbox" id="git-amend" /><span>Amend last commit</span></label>
           <div id="git-commit-row">
             <button id="git-draft" title="Draft message with Claude"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-sparkles"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M16 18a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2zm0 -12a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2zm-7 12a6 6 0 0 1 6 -6a6 6 0 0 1 -6 -6a6 6 0 0 1 -6 6a6 6 0 0 1 6 6z" /></svg></button>
             <button id="git-commit-btn" disabled>Commit</button>
@@ -2297,6 +2423,7 @@
           <span id="editor-lang"></span>
           <span id="editor-diag" hidden></span>
           <span id="editor-status">no file open</span>
+          <span id="editor-blame" hidden></span>
           <button id="editor-wrap" class="pane-btn" title="Word wrap">
             <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path stroke="none" d="M0 0h24v24H0z" fill="none" />
@@ -2344,6 +2471,11 @@
           <span class="conflict-text">File changed on disk — you have unsaved edits.</span>
           <button id="editor-conflict-reload" type="button">Reload from disk (discard my edits)</button>
           <button id="editor-conflict-keep" type="button">Keep mine (overwrite)</button>
+        </div>
+        <!-- Git LFS pointer notice (src/editor.js updateLfsNotice, #72): the
+             buffer holds a pointer, not the file's content. -->
+        <div id="editor-lfs" hidden>
+          <span class="lfs-text">Git LFS pointer — run <code>git lfs pull</code> to fetch content</span>
         </div>
         <div id="editor-host"></div>
         <div id="diff-host" hidden></div>

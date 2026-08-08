@@ -8,7 +8,9 @@
 import { invoke, listen } from "./tauri.js";
 import { activePath, activeConn, connKey, connLabel, onAnchorChange, setActiveAnchor } from "./anchors.js";
 import { aheadBehind } from "./gitSnapshot.js";
-import { div, mkBtn, timeAgo, tildify } from "./dom.js";
+import { div, el, mkBtn, timeAgo, tildify } from "./dom.js";
+import { toast, confirmDialog, choiceDialog } from "./toast.js";
+import { showMenu } from "./menu.js";
 import { openQuickOpen } from "./quickopen.js";
 import { activeTermId, activeOsc7 } from "./terminals.js";
 import { asButton } from "./a11y.js";
@@ -182,8 +184,11 @@ function paintPath(cwd) {
   }
 }
 
-/// Branch selector: list local branches for the current repo; clicking one
-/// checks it out and refreshes the readouts.
+/// Branch selector (#64), against git_branches' {local, remote} shape:
+/// type-to-filter, the current branch checkmarked, locals with ahead/behind,
+/// a remote-branches group (checkout auto-creates a tracking branch), "New
+/// branch…", per-local-branch rename/delete via ⋯ (or right-click), and
+/// Fetch. Failures land as toasts, never stderr dumped into the menu.
 async function openBranchMenu() {
   const menu = branchMenu();
   if (menu.classList.contains("open")) {
@@ -192,33 +197,273 @@ async function openBranchMenu() {
   }
   const path = activePath() ?? lastCwd;
   if (!path) return;
-  let branches = [];
+  const conn = activeConn();
+  let br = { local: [], remote: [] };
   try {
-    branches = await invoke("git_branches", { path, conn: activeConn() });
+    br = await invoke("git_branches", { path, conn });
   } catch {
-    // not a repo / git unavailable — show the empty state below
+    // not a repo / git unavailable — the empty state renders below
   }
+  buildBranchMenu(menu, path, conn, br);
+  toggleMenu(gitBtn(), menu);
+  menu.querySelector(".bm-filter")?.focus();
+}
+
+const REMOTE_SHOW_CAP = 100; // a hundred rows is a scroll, a thousand is a wall
+
+function buildBranchMenu(menu, path, conn, br) {
   menu.textContent = "";
-  if (!branches.length) menu.appendChild(div("title-menu-empty", "no local branches"));
-  for (const b of branches) {
-    const btn = mkBtn(b, b === lastBranch ? "current" : "", async () => {
-      closeMenus();
-      if (b === lastBranch) return;
-      try {
-        await invoke("git_checkout", { path, branch: b, conn: activeConn() });
-        // Watched (anchored) roots repaint — readout and anchor chip both —
-        // off the poked snapshot event; the anchorless fallback refetches.
-        invoke("git_status_poke", { root: path, conn: activeConn() }).catch(() => {});
-        refresh();
-      } catch (err) {
-        menu.textContent = "";
-        menu.appendChild(div("title-menu-error", String(err)));
-        toggleMenu(gitBtn(), menu);
+
+  const poke = () => invoke("git_status_poke", { root: path, conn }).catch(() => {});
+  const after = () => {
+    poke(); // anchored readouts repaint off the snapshot event…
+    refresh(); // …and the anchorless fallback refetches
+  };
+
+  // A checkout refused for local changes offers stash-and-switch; `retry`
+  // reruns the original operation after the stash lands.
+  const dirtyCheckout = (msg) =>
+    /overwritten by checkout|commit your changes or stash/i.test(msg);
+  async function stashAndRetry(label, msg, retry) {
+    const pick = await choiceDialog({
+      title: `Can't switch to ${label}`,
+      body: msg,
+      choices: [{ id: "stash", label: "Stash & switch" }],
+    });
+    if (pick !== "stash") return;
+    try {
+      await invoke("git_stash_push", {
+        path, message: `auto-stash before switching to ${label}`, includeUntracked: true, conn,
+      });
+      await retry();
+      toast(`Stashed changes and switched to ${label}`, "ok");
+    } catch (e) {
+      toast(e, "err");
+    }
+  }
+
+  async function checkout(name, isCurrent) {
+    closeMenus();
+    if (isCurrent) return;
+    try {
+      await invoke("git_checkout", { path, branch: name, conn });
+      toast(`Switched to ${name}`, "ok");
+    } catch (err) {
+      const msg = String(err);
+      if (dirtyCheckout(msg)) {
+        await stashAndRetry(name, msg, () => invoke("git_checkout", { path, branch: name, conn }));
+      } else {
+        toast(msg, "err");
+      }
+    }
+    after();
+  }
+
+  // Swap the menu's content into a single name field (new branch / rename).
+  function nameForm(titleText, initial, onSubmit) {
+    menu.textContent = "";
+    menu.appendChild(div("bm-group", titleText));
+    const input = document.createElement("input");
+    input.className = "bm-filter";
+    input.value = initial ?? "";
+    input.placeholder = "branch name";
+    input.spellcheck = false;
+    menu.appendChild(input);
+    input.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeMenus();
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        const name = input.value.trim();
+        if (name) onSubmit(name);
       }
     });
-    menu.appendChild(btn);
+    input.focus();
+    input.select();
   }
-  toggleMenu(gitBtn(), menu);
+
+  function newBranchForm() {
+    nameForm("New branch off HEAD", "", async (name) => {
+      closeMenus();
+      try {
+        await invoke("git_branch_create", { path, name, checkout: true, conn });
+        toast(`Created and switched to ${name}`, "ok");
+      } catch (err) {
+        const msg = String(err);
+        if (dirtyCheckout(msg)) {
+          await stashAndRetry(name, msg, () =>
+            invoke("git_branch_create", { path, name, checkout: true, conn }));
+        } else {
+          toast(msg, "err");
+        }
+      }
+      after();
+    });
+  }
+
+  function renameBranch(b) {
+    nameForm(`Rename ${b.name}`, b.name, async (to) => {
+      closeMenus();
+      if (to === b.name) return;
+      try {
+        await invoke("git_branch_rename", { path, from: b.name, to, conn });
+        toast(`Renamed ${b.name} to ${to}`, "ok");
+      } catch (e) {
+        toast(e, "err");
+      }
+      after();
+    });
+  }
+
+  async function deleteBranch(b) {
+    closeMenus();
+    const ok = await confirmDialog({
+      title: `Delete branch “${b.name}”?`,
+      body: "Only the branch pointer goes away; its merged commits stay reachable.",
+      confirmLabel: "Delete",
+      danger: true,
+    });
+    if (!ok) return;
+    const del = (force) => invoke("git_branch_delete", { path, name: b.name, force, conn });
+    try {
+      await del(false);
+      toast(`Deleted ${b.name}`, "ok");
+    } catch (err) {
+      if (/not fully merged/i.test(String(err))) {
+        const force = await confirmDialog({
+          title: `“${b.name}” isn't fully merged`,
+          body: `${err}\n\nForce-deleting discards its unmerged commits.`,
+          confirmLabel: "Force delete",
+          danger: true,
+        });
+        if (force) {
+          try {
+            await del(true);
+            toast(`Deleted ${b.name}`, "ok");
+          } catch (e2) {
+            toast(e2, "err");
+          }
+        }
+      } else {
+        toast(err, "err");
+      }
+    }
+    after();
+  }
+
+  const branchOps = (b, e) => {
+    // menu.js's showMenu — one menu at a time; picking an entry (or clicking
+    // anywhere) also dismisses the branch dropdown, which is fine: both ops
+    // repaint the world through toasts + the status event.
+    e.preventDefault();
+    e.stopPropagation();
+    showMenu(e.clientX, e.clientY, [
+      { label: "Rename…", run: () => renameBranch(b) },
+      { label: "Delete…", danger: true, run: () => deleteBranch(b) },
+    ]);
+  };
+
+  // --- Static header: filter + actions ---
+  const filter = document.createElement("input");
+  filter.className = "bm-filter";
+  filter.type = "text";
+  filter.placeholder = "Filter branches";
+  filter.spellcheck = false;
+  filter.setAttribute("aria-label", "Filter branches");
+  menu.appendChild(filter);
+
+  const actionsRow = div("bm-actions");
+  actionsRow.appendChild(mkBtn("New branch…", "bm-item", () => newBranchForm()));
+  const fetchBtn = mkBtn("Fetch", "bm-item", async () => {
+    if (fetchBtn.classList.contains("busy")) return;
+    fetchBtn.classList.add("busy");
+    fetchBtn.textContent = "Fetching…";
+    try {
+      await invoke("git_fetch", { path, conn });
+    } catch (e) {
+      toast(e, "err");
+    }
+    poke(); // ahead/behind repaints via the status event
+    if (!menu.classList.contains("open")) return;
+    try {
+      br = await invoke("git_branches", { path, conn });
+    } catch {
+      // keep the stale lists; the fetch error (if any) already toasted
+    }
+    fetchBtn.classList.remove("busy");
+    fetchBtn.textContent = "Fetch";
+    renderList(filter.value.trim());
+  });
+  actionsRow.appendChild(fetchBtn);
+  menu.appendChild(actionsRow);
+
+  const list = div("bm-list");
+  menu.appendChild(list);
+
+  function localRow(b) {
+    const row = div("bm-row");
+    const btn = mkBtn("", "bm-name" + (b.current ? " current" : ""), () =>
+      checkout(b.name, b.current));
+    btn.appendChild(el("span", "bm-check", b.current ? "✓" : ""));
+    btn.appendChild(el("span", "bm-label", b.name));
+    const ab = [b.ahead ? `↑${b.ahead}` : "", b.behind ? `↓${b.behind}` : ""]
+      .filter(Boolean).join(" ");
+    if (ab) btn.appendChild(el("span", "bm-ab", ab));
+    btn.title = b.upstream ? `${b.name} → ${b.upstream}` : b.name;
+    row.appendChild(btn);
+    const more = mkBtn("⋯", "bm-more", (e) => branchOps(b, e));
+    more.title = "Rename / delete";
+    more.setAttribute("aria-label", `Branch actions for ${b.name}`);
+    row.appendChild(more);
+    row.addEventListener("contextmenu", (e) => branchOps(b, e));
+    return row;
+  }
+
+  function remoteRow(name) {
+    const btn = mkBtn("", "bm-name remote", () => checkout(name, false));
+    btn.appendChild(el("span", "bm-check", ""));
+    btn.appendChild(el("span", "bm-label", name));
+    btn.title = `Check out ${name} as a local tracking branch`;
+    const row = div("bm-row");
+    row.appendChild(btn);
+    return row;
+  }
+
+  function renderList(q) {
+    list.textContent = "";
+    const match = (n) => !q || n.toLowerCase().includes(q.toLowerCase());
+    const locals = (br.local ?? []).filter((b) => match(b.name));
+    const remotes = (br.remote ?? []).filter(match);
+    for (const b of locals) list.appendChild(localRow(b));
+    if (remotes.length) {
+      list.appendChild(div("bm-group", "Remote branches"));
+      for (const n of remotes.slice(0, REMOTE_SHOW_CAP)) list.appendChild(remoteRow(n));
+      if (remotes.length > REMOTE_SHOW_CAP) {
+        list.appendChild(div("title-menu-empty",
+          `… ${remotes.length - REMOTE_SHOW_CAP} more — type to filter`));
+      }
+    }
+    if (!locals.length && !remotes.length) {
+      list.appendChild(div("title-menu-empty", q ? "no matches" : "no branches"));
+    }
+  }
+
+  filter.addEventListener("input", () => renderList(filter.value.trim()));
+  filter.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeMenus();
+    } else if (e.key === "Enter") {
+      // Check out the top match — type, Enter, done.
+      e.preventDefault();
+      list.querySelector(".bm-name")?.click();
+    }
+  });
+
+  renderList("");
 }
 
 // Tabler bell (quiet) / bell-ringing (notifications pending), sized via CSS.

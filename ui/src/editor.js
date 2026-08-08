@@ -10,8 +10,10 @@ import { saveUiState, getUiState } from "./uistate.js";
 import { getSetting, setSettings, onSettingsChange } from "./settings.js";
 import { activePath, activeConn, onAnchorChange } from "./anchors.js";
 import { showMenu } from "./menu.js";
-import { tildify, mentionInComposer } from "./dom.js";
-import { renderUnifiedDiff, diffGutterRanges } from "./diff.js";
+import { tildify, mentionInComposer, div } from "./dom.js";
+import { renderUnifiedDiff, renderHunkDiff, diffGutterRanges } from "./diff.js";
+import { formatBlame, commitTitle } from "./gitFormat.js";
+import { toast } from "./toast.js";
 import { updateLspHint, hideLspHint, lspDefinition } from "./lsp.js";
 import { createLspUi } from "./lspUi.js";
 import { COLOR_RE, parseColor, openColorPicker, closeColorPicker } from "./colorpicker.js";
@@ -577,6 +579,95 @@ async function refreshGitMarkers() {
   setGitMarks(diffGutterRanges(text));
 }
 
+// --- Status-bar blame (#60) ---
+// For the caret's line: 300ms after the cursor settles on a new line, ask
+// git_blame_line and paint "abc1234 Author, 3d ago · subject" muted at the
+// right of the editor header. Cached per (file, line, snapshot generation) —
+// the generation bumps on every git://status for the file's root, so a commit
+// or discard invalidates without a timer. Clicking opens that commit's diff.
+let blameEl = null;
+let blameTimer = null;
+let blameSeq = 0; // drops stale async blame responses
+let blameLine = 0;
+const blameCache = new Map(); // `${path}:${line}:${gen}` -> blame result|null
+const blameGen = new Map(); // root -> generation counter
+
+function paintBlame(b, root) {
+  if (!blameEl) return;
+  const text = formatBlame(b);
+  blameEl.textContent = text;
+  blameEl.hidden = !text;
+  const clickable = !!(b && !b.isUncommitted && b.hash);
+  blameEl.classList.toggle("link", clickable);
+  blameEl.title = clickable ? "Click to view this commit" : "";
+  blameEl.dataset.hash = clickable ? b.hash : "";
+  blameEl.dataset.root = root ?? "";
+}
+
+/// Debounced entry point: runs from the update listener on selection changes.
+function scheduleBlame(force) {
+  if (!blameEl) return;
+  if (!currentPath || !view) return paintBlame(null, null);
+  const line = view.state.doc.lineAt(view.state.selection.main.head).number;
+  if (!force && line === blameLine) return;
+  blameLine = line;
+  clearTimeout(blameTimer);
+  blameTimer = setTimeout(() => {
+    blameTimer = null;
+    updateBlame();
+  }, 300);
+}
+
+async function updateBlame() {
+  const path = currentPath;
+  if (!path || !view) return paintBlame(null, null);
+  const root = gitRootFor(path);
+  if (!root) return paintBlame(null, null); // not in a watched repo — skip
+  const line = view.state.doc.lineAt(view.state.selection.main.head).number;
+  const gen = blameGen.get(root) ?? 0;
+  const key = `${path}:${line}:${gen}`;
+  const seq = ++blameSeq;
+  let b = blameCache.get(key);
+  if (b === undefined) {
+    try {
+      b = await invoke("git_blame_line", {
+        path: root, file: path.slice(root.length + 1), line, conn: activeConn(),
+      });
+    } catch {
+      b = null; // untracked file / bare line — silence, not an error banner
+    }
+    if (blameCache.size > 500) blameCache.clear();
+    blameCache.set(key, b);
+    if (seq !== blameSeq || currentPath !== path) return; // pane moved on
+  }
+  paintBlame(b, root);
+}
+
+// --- LFS pointer notice (#72) ---
+// A buffer that is (or plausibly is) a Git LFS pointer gets a notice bar
+// above the pointer text. Cheap client check first; the backend confirm
+// (git_check_lfs) only runs for small buffers — pointer files are ~130 bytes,
+// and a large buffer is real (already-pulled) content the notice would wrong.
+let lfsEl = null;
+
+function updateLfsNotice() {
+  if (!lfsEl) return;
+  lfsEl.hidden = true;
+  const path = currentPath;
+  if (!path || !view) return;
+  if (view.state.sliceDoc(0, 100).startsWith("version https://git-lfs")) {
+    lfsEl.hidden = false;
+    return;
+  }
+  const root = gitRootFor(path);
+  if (!root || view.state.doc.length > 1024) return;
+  invoke("git_check_lfs", { path: root, file: path.slice(root.length + 1), conn: activeConn() })
+    .then((yes) => {
+      if (yes && currentPath === path) lfsEl.hidden = false;
+    })
+    .catch(() => {});
+}
+
 /// Place the bars. Read/write split via requestMeasure, exactly like the LSP
 /// dot overlay: coordsAtPos gives viewport-relative boxes, offset against the
 /// gutter's own rect; lines outside the rendered viewport simply have no bar
@@ -684,10 +775,12 @@ const core = createEditorCore({
     hideLspHint();
     lspUi.refresh();
     showDiffMode(true);
-    renderUnifiedDiff(diffEl, tab.text);
+    renderDiffTab(tab);
     paintConflict(); // no file owns the view; the bar belongs to none
     gitMarksToken++; // drop any in-flight diff aimed at the departed buffer
     setGitMarks(null);
+    paintBlame(null, null);
+    if (lfsEl) lfsEl.hidden = true;
   },
 
   /// Build a freshly read file's EditorState onto its tab.
@@ -733,6 +826,12 @@ const core = createEditorCore({
     // On open: clear the old buffer's bars, fetch this file's straight away.
     setGitMarks(null);
     refreshGitMarkers();
+    // Blame is per file: drop the old file's cache and seed the new line.
+    blameCache.clear();
+    blameLine = 0;
+    paintBlame(null, null);
+    scheduleBlame(true);
+    updateLfsNotice();
   },
 
   /// A read failed: the pane shows the error and the tab stays empty.
@@ -744,8 +843,69 @@ const core = createEditorCore({
     paintConflict();
     gitMarksToken++;
     setGitMarks(null);
+    paintBlame(null, null);
+    if (lfsEl) lfsEl.hidden = true;
   },
 });
+
+// --- Live diff tabs (#62) ---
+// A diff tab opened from the git sidebar carries meta {live, root, file,
+// staged, conn}: it renders hunk-structured (renderHunkDiff) with per-hunk
+// stage/unstage buttons, and it re-fetches whenever a git://status snapshot
+// changes its file's entry — an edit, stage, or commit refreshes the open tab
+// in place, preserving scroll. Commit tabs carry meta {body} instead: the
+// commit message body renders above the (static) diff.
+
+function renderDiffTab(tab) {
+  diffEl.textContent = "";
+  if (tab.meta?.body?.trim()) diffEl.appendChild(div("diff-commit-body", tab.meta.body.trim()));
+  const host = div("diff-body");
+  diffEl.appendChild(host);
+  if (tab.meta?.live) renderHunkDiff(host, tab.text, { actions: hunkActions(tab) });
+  else renderUnifiedDiff(host, tab.text);
+}
+
+/// The per-hunk buttons a live tab's hunk bars carry. Staged views unstage;
+/// unstaged views stage. Discard-hunk is deliberately absent: it would need a
+/// backend command that reverse-applies a patch to the worktree, and none
+/// exists yet (TODO #62) — git_unstage_hunk only touches the index.
+function hunkActions(tab) {
+  const m = tab.meta;
+  const run = (cmd) => async (patch) => {
+    try {
+      await invoke(cmd, { path: m.root, patch, conn: m.conn ?? null });
+    } catch (e) {
+      toast(e, "err");
+    }
+    invoke("git_status_poke", { root: m.root, conn: m.conn ?? null }).catch(() => {});
+    refreshDiffTab(tab); // the status event also lands, but this is immediate
+  };
+  return m.staged
+    ? [{ label: "Unstage hunk", title: "Remove just this hunk from the index", run: run("git_unstage_hunk") }]
+    : [{ label: "Stage hunk", title: "Stage just this hunk", run: run("git_stage_hunk") }];
+}
+
+/// Refetch a live tab's diff and repaint it if it's the tab on screen,
+/// keeping the scroll position.
+async function refreshDiffTab(tab) {
+  const m = tab.meta;
+  let text;
+  try {
+    text = await invoke("git_file_diff", {
+      path: m.root, file: m.file, staged: m.staged, conn: m.conn ?? null,
+    });
+  } catch {
+    return; // transient failure — keep what's on screen
+  }
+  if (!tabs.includes(tab)) return; // closed while fetching
+  tab.text = text;
+  if (tab === core.activeTab && tab.kind === "diff") {
+    const scroll = diffEl.scrollTop;
+    renderDiffTab(tab);
+    setStatus(text.trim() ? "read-only" : "no changes", "");
+    diffEl.scrollTop = scroll;
+  }
+}
 
 /// Bring `tab` to the front, loading its file if this is its first showing.
 /// Everything the header displays is a function of the active tab; the core
@@ -915,6 +1075,7 @@ function baseExtensions(lang) {
         core.scheduleSave();
       }
       if (u.docChanged || u.selectionSet) scheduleCursorPersist();
+      if (u.selectionSet) scheduleBlame(false); // caret moved lines → re-blame
       // Keep the change bars glued to their lines on scroll/resize/edit —
       // the same triggers the LSP dot overlay re-measures on. (Edits don't
       // re-diff; the bars shift with the viewport and true up on save.)
@@ -1163,13 +1324,22 @@ function showDiffMode(on) {
 
 /// Show a rendered `git diff` in the editor pane, in its own tab. Re-diffing
 /// the same file refreshes that tab instead of stacking another one.
-export async function openDiffInEditor(title, text) {
+/// `meta` (optional): {live, root, file, staged, conn} makes the tab live —
+/// hunk actions + auto-refresh off git://status; {body} renders a commit
+/// message body above the diff.
+export async function openDiffInEditor(title, text, meta = null) {
   let tab = tabs.find((t) => t.kind === "diff" && t.title === title);
   if (!tab) {
     tab = { id: `d${++tabSeq}`, kind: "diff", title, text };
     tabs.push(tab);
   }
   tab.text = text;
+  if (meta) tab.meta = meta;
+  if (tab.meta?.live) {
+    // Fingerprint of the file's status entry, so the listener below refetches
+    // only when this file actually moved in a snapshot.
+    tab.meta.fp = JSON.stringify(gitRoots.get(tab.meta.root)?.get(tab.meta.file) ?? null);
+  }
   await activateTab(tab); // re-activating a diff tab re-renders it
 
 }
@@ -1310,6 +1480,9 @@ function clearEditor() {
   renderTabs();
   syncFileWatch(); // nothing open, nothing watched
   paintConflict();
+  paintBlame(null, null);
+  blameCache.clear();
+  if (lfsEl) lfsEl.hidden = true;
   hideLspHint();
   lspUi.refresh();
   closeColorPicker();
@@ -1387,6 +1560,24 @@ export function initEditor() {
   // Flush a pending save if the window is closing.
   window.addEventListener("beforeunload", () => { core.flushSave(); });
 
+  // Status-bar blame (#60): the muted span after the save status. Clicking a
+  // committed line's blame opens that commit's diff in a tab.
+  blameEl = document.getElementById("editor-blame");
+  blameEl?.addEventListener("click", async () => {
+    const hash = blameEl.dataset.hash;
+    const root = blameEl.dataset.root;
+    if (!hash || !root) return;
+    try {
+      const res = await invoke("git_show", { path: root, hash, conn: activeConn() });
+      await openDiffInEditor(commitTitle(res.meta), res.diff, { body: res.body });
+    } catch (e) {
+      toast(e, "err");
+    }
+  });
+
+  // LFS pointer notice bar (#72).
+  lfsEl = document.getElementById("editor-lfs");
+
   // The conflict bar's two choices (markup in index.html, next to the hint).
   conflictEl = document.getElementById("editor-conflict");
   document.getElementById("editor-conflict-reload")
@@ -1436,6 +1627,19 @@ export function initEditor() {
     gitRoots.set(root, new Map((snapshot?.entries ?? []).map((en) => [en.path, en])));
     renderTabs();
     if (currentPath && currentPath.startsWith(root + "/")) scheduleGitRefresh();
+    // Live diff tabs (#62): refetch any whose file's entry moved in this
+    // snapshot — including entries that vanished (committed/discarded).
+    const entries = gitRoots.get(root);
+    for (const t of tabs) {
+      if (t.kind !== "diff" || !t.meta?.live || t.meta.root !== root) continue;
+      const fp = JSON.stringify(entries.get(t.meta.file) ?? null);
+      if (fp === t.meta.fp) continue;
+      t.meta.fp = fp;
+      refreshDiffTab(t);
+    }
+    // Blame (#60): the repo moved; cached lines for it are stale.
+    blameGen.set(root, (blameGen.get(root) ?? 0) + 1);
+    if (currentPath && currentPath.startsWith(root + "/")) scheduleBlame(true);
   });
 
   // Right-clicking the file name copies its path.

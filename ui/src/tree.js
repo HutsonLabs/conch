@@ -24,8 +24,9 @@ import { openInEditor, openDiffInEditor } from "./editor.js";
 import { fileIcon, folderIcon, iconsReady } from "./icons.js";
 import { showMenu, showMenuBelow } from "./menu.js";
 import { el, mentionInComposer } from "./dom.js";
-import { toast, confirmDialog } from "./toast.js";
-import { setPressed } from "./a11y.js";
+import { toast, confirmDialog, choiceDialog } from "./toast.js";
+import { setPressed, asDialog } from "./a11y.js";
+import { refPills, commitTitle, relDate } from "./gitFormat.js";
 import { snapshotMaps, bannerFor } from "./gitSnapshot.js";
 import { getUiState, saveUiState } from "./uistate.js";
 import { diffEntries } from "./treeReconcile.js";
@@ -199,6 +200,7 @@ function ensureGitWatch(path, conn) {
   if (watchedRoot) {
     // The watch replies with an immediate snapshot event, which repaints.
     invoke("git_status_watch", { root: watchedRoot, conn: watchedConn }).catch(() => {});
+    refreshSubmodules(); // once per root; snapshots refine it (#72)
   }
 }
 
@@ -217,9 +219,47 @@ function clearGitState() {
   gitStats = new Map();
   gitDirStats = new Map();
   gitStatsMeta = null;
+  subMods = new Map();
+  histCommits = [];
+  histDone = false;
+  histLoading = false;
+  stashes = [];
   gitRootEl.textContent = "";
   setGitBanner(null, "");
   updateCommitBox();
+}
+
+// --- Submodule pills (#72) --------------------------------------------------
+// One git_submodule_status per watched root (cheap: [] without .gitmodules),
+// re-fetched when a snapshot's entries touch paths under a known submodule.
+// decorateItem wears the result as a small "sub" pill on the submodule's
+// root row in the FILES tree.
+
+let subMods = new Map(); // repo-relative submodule path -> {dirty, initialized}
+
+async function refreshSubmodules() {
+  const root = watchedRoot;
+  const conn = watchedConn;
+  if (!root) return;
+  let list;
+  try {
+    list = await invoke("git_submodule_status", { path: root, conn });
+  } catch {
+    return; // not a repo / transient failure — no pills is the right degrade
+  }
+  if (root !== watchedRoot) return;
+  subMods = new Map((list ?? []).map((s) => [s.path, s]));
+  if (rootPath && rootPath === watchedRoot) {
+    for (const item of rootEl.querySelectorAll(".tree-item.dir")) decorateItem(item);
+  }
+}
+
+function subPill(sub) {
+  const pill = el("span", "subpill", "sub");
+  const state = sub.dirty ? " · dirty" : sub.initialized === false ? " · uninitialized" : "";
+  pill.title = `Git submodule${state}`;
+  pill.classList.toggle("warn", !!sub.dirty || sub.initialized === false);
+  return pill;
 }
 
 /// Fold one git://status snapshot into the state maps and repaint. The only
@@ -239,11 +279,27 @@ async function applySnapshot(snap) {
   gitDirStats = m.dirStats;
   gitStatsMeta = snap?.stats ?? null;
   updateCommitBox();
+  // Submodule pills (#72): a change under a known submodule means its
+  // dirty/initialized state may have flipped — re-probe once.
+  if (subMods.size) {
+    for (const sub of subMods.keys()) {
+      if (m.entries.some((e) => e.path === sub || e.path.startsWith(sub + "/"))) {
+        refreshSubmodules();
+        break;
+      }
+    }
+  }
   // The sidebar may be closed (rootPath null) or mid-switch — the maps are
   // still worth keeping fresh, but there's nothing to repaint.
   if (!rootPath || rootPath !== watchedRoot) return;
   for (const item of rootEl.querySelectorAll(".tree-item")) decorateItem(item);
-  if (sidebar.dataset.view === "git") renderGitView();
+  if (sidebar.dataset.view === "git") {
+    renderGitView();
+    // Snapshots arrive only on change, so the repo moved: refresh whichever
+    // extra sections are open (page 1 only for history — cheap).
+    if (histOpen) refreshHistory();
+    if (stashOpen) refreshStashes();
+  }
 }
 
 /// Add (or clear) the git indicator on one tree row: a status letter plus its
@@ -257,8 +313,10 @@ function decorateItem(item) {
   const rel = path.slice(rootPath.length + 1);
   // Every badge this function can add, so repeated polls repaint instead of
   // stacking a fresh set of badges onto the row each time.
-  for (const b of item.querySelectorAll(".gstat, .gdot, .gnum")) b.remove();
+  for (const b of item.querySelectorAll(".gstat, .gdot, .gnum, .subpill")) b.remove();
   if (item.classList.contains("dir")) {
+    const sub = subMods.get(rel);
+    if (sub) item.appendChild(subPill(sub)); // submodule root rows (#72)
     if (!gitDirs.has(rel) && !gitFiles.has(rel + "/")) return;
     item.appendChild(gnumBadge(gitDirStats.get(rel)) || el("span", "gdot"));
   } else {
@@ -312,7 +370,11 @@ async function discardEntry(rel, status) {
 async function showFileDiff(rel, staged) {
   try {
     const text = await invoke("git_file_diff", { path: rootPath, file: rel, staged, conn: activeConn() });
-    await openDiffInEditor(`${baseOf(rel)} — ${staged ? "staged" : "unstaged"}`, text);
+    // Live tab (#62): the editor re-fetches it off git://status and renders
+    // per-hunk stage/unstage bars.
+    await openDiffInEditor(`${baseOf(rel)} — ${staged ? "staged" : "unstaged"}`, text, {
+      live: true, root: rootPath, file: rel, staged, conn: activeConn(),
+    });
     window.dispatchEvent(new CustomEvent("show-panel", { detail: "editor" }));
   } catch (e) {
     toast(e, "err");
@@ -330,7 +392,10 @@ function gitRow(rel, badge, staged, conflicted) {
   const item = el("div", "tree-item gitem" + (badge === "D" ? " gdel" : ""));
   item.dataset.path = `${rootPath}/${name}`;
   item.title = name;
-  item.appendChild(iconSpan(isDir ? folderIcon(baseOf(name), false) : fileIcon(baseOf(name))));
+  // Through the parsed-once template cache — no per-row innerHTML parse.
+  const icon = el("span", "ficon");
+  setIconMarkup(icon, isDir ? folderIcon(baseOf(name), false) : fileIcon(baseOf(name)));
+  item.appendChild(icon);
   item.appendChild(el("span", "gname", baseOf(name)));
   const dir = name.includes("/") ? name.slice(0, name.lastIndexOf("/")) : "";
   if (dir) item.appendChild(el("span", "gpath", dir));
@@ -374,7 +439,6 @@ function renderGitView() {
   const changes = gitEntries.filter((e) => e.work).sort(bySort);
   if (!staged.length && !changes.length) {
     gitRootEl.appendChild(el("div", "git-empty", "no changes"));
-    return;
   }
   if (staged.length) {
     gitRootEl.appendChild(el("div", "git-section", `staged · ${staged.length}`));
@@ -396,6 +460,341 @@ function renderGitView() {
     note.title = "Too many untracked files: +/− totals only cover the first batch";
     gitRootEl.appendChild(note);
   }
+  renderStashSection();
+  renderHistorySection();
+}
+
+// --- Stashes section (#63) --------------------------------------------------
+
+let stashOpen = false;
+let stashes = []; // git_stash_list entries for rootPath
+let stashBody = null; // rendered container, rebuilt by renderGitView
+
+/// Collapsible section header, shared by Stashes and History.
+function sectionToggle(label, open, onToggle) {
+  const h = el("div", "git-section git-sec-toggle", `${open ? "▾" : "▸"} ${label}`);
+  h.setAttribute("role", "button");
+  h.setAttribute("aria-expanded", open);
+  h.addEventListener("click", onToggle);
+  return h;
+}
+
+function renderStashSection() {
+  const label = stashes.length ? `stashes · ${stashes.length}` : "stashes";
+  gitRootEl.appendChild(sectionToggle(label, stashOpen, () => {
+    stashOpen = !stashOpen;
+    renderGitView();
+    if (stashOpen) refreshStashes();
+  }));
+  if (!stashOpen) return void (stashBody = null);
+  stashBody = el("div", "git-subsec");
+  gitRootEl.appendChild(stashBody);
+  renderStashesInto();
+}
+
+function renderStashesInto() {
+  if (!stashBody) return;
+  stashBody.textContent = "";
+  if (!stashes.length) {
+    stashBody.appendChild(el("div", "git-empty", "no stashes"));
+    return;
+  }
+  for (const s of stashes) stashBody.appendChild(stashRow(s));
+}
+
+function stashRow(s) {
+  const item = el("div", "tree-item gitem");
+  item.appendChild(el("span", "ghash", `#${s.index}`));
+  const msg = el("span", "gsub", s.message || "(no message)");
+  msg.title = s.message || "";
+  item.appendChild(msg);
+  const act = (label, title, cls, run) => {
+    const b = el("button", "git-act text" + cls, label);
+    b.title = title;
+    b.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      run();
+    });
+    item.appendChild(b);
+  };
+  act("apply", "Apply this stash (keep it in the list)", "", () =>
+    stashAction("git_stash_apply", { index: s.index, pop: false }, `Applied stash #${s.index}`));
+  act("pop", "Apply this stash and drop it", "", () =>
+    stashAction("git_stash_apply", { index: s.index, pop: true }, `Popped stash #${s.index}`));
+  act("drop", "Delete this stash", " danger", async () => {
+    const ok = await confirmDialog({
+      title: `Drop stash #${s.index}?`,
+      body: `“${s.message || "(no message)"}” is deleted for good — there's no trash for stashes.`,
+      confirmLabel: "Drop",
+      danger: true,
+    });
+    if (ok) stashAction("git_stash_drop", { index: s.index }, `Dropped stash #${s.index}`);
+  });
+  item.appendChild(el("span", "gdate", relDate(s.date)));
+  return item;
+}
+
+async function stashAction(cmd, args, okMsg) {
+  try {
+    await invoke(cmd, { path: rootPath, conn: activeConn(), ...args });
+    if (okMsg) toast(okMsg, "ok");
+  } catch (e) {
+    toast(e, "err"); // verbatim — conflicts and such must be legible
+  }
+  pokeGit();
+  refreshStashes();
+}
+
+async function refreshStashes() {
+  if (!rootPath) return;
+  const root = rootPath;
+  let list;
+  try {
+    list = await invoke("git_stash_list", { path: root, conn: activeConn() });
+  } catch {
+    return; // not a repo — the section just stays empty
+  }
+  if (root !== rootPath) return;
+  const changed = JSON.stringify(list) !== JSON.stringify(stashes);
+  stashes = list;
+  if (changed && sidebar.dataset.view === "git") renderGitView();
+}
+
+/// Message + include-untracked prompt for the stash toolbar button. Same
+/// modal chrome as confirmDialog; resolves {message, includeUntracked} or
+/// null on cancel/Escape/backdrop.
+function stashPushDialog() {
+  return new Promise((resolve) => {
+    const overlay = el("div", "modal-overlay confirm-overlay");
+    const panel = el("div", "modal confirm-modal");
+    panel.appendChild(el("h2", "modal-title", "Stash changes"));
+    const field = document.createElement("input");
+    field.type = "text";
+    field.className = "stash-msg";
+    field.placeholder = "Message (optional)";
+    field.spellcheck = false;
+    panel.appendChild(field);
+    const lab = el("label", "stash-untracked");
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    lab.appendChild(cb);
+    lab.appendChild(el("span", null, "Include untracked files"));
+    panel.appendChild(lab);
+    const actions = el("div", "modal-actions");
+    const cancel = el("button", "modal-btn", "Cancel");
+    const ok = el("button", "modal-btn primary", "Stash");
+    actions.append(cancel, ok);
+    panel.appendChild(actions);
+    overlay.appendChild(panel);
+
+    let done = false;
+    let release = null;
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      document.removeEventListener("keydown", onKey, true);
+      release?.();
+      overlay.remove();
+      resolve(v);
+    };
+    const answer = () => ({ message: field.value.trim(), includeUntracked: cb.checked });
+    const onKey = (e) => {
+      e.stopPropagation();
+      if (e.key === "Escape") {
+        e.preventDefault();
+        finish(null);
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        finish(answer());
+      }
+    };
+    cancel.addEventListener("click", () => finish(null));
+    ok.addEventListener("click", () => finish(answer()));
+    document.addEventListener("keydown", onKey, true);
+    overlay.addEventListener("mousedown", (e) => {
+      if (e.target === overlay) finish(null);
+    });
+    document.body.appendChild(overlay);
+    release = asDialog(overlay, panel);
+    field.focus();
+  });
+}
+
+// --- History section (#59/#71) -----------------------------------------------
+
+const HIST_PAGE = 30;
+let histOpen = false;
+let histCommits = []; // loaded pages, newest first
+let histDone = false; // git_log returned a short page — nothing further back
+let histLoading = false;
+let histBody = null; // rendered container, rebuilt by renderGitView
+
+function renderHistorySection() {
+  gitRootEl.appendChild(sectionToggle("history", histOpen, () => {
+    histOpen = !histOpen;
+    renderGitView();
+    if (histOpen && !histCommits.length) refreshHistory();
+  }));
+  if (!histOpen) return void (histBody = null);
+  histBody = el("div", "git-subsec");
+  gitRootEl.appendChild(histBody);
+  renderHistoryInto();
+}
+
+function renderHistoryInto() {
+  if (!histBody) return;
+  histBody.textContent = "";
+  if (!histCommits.length) {
+    histBody.appendChild(el("div", "git-empty", histLoading ? "loading…" : "no commits"));
+    return;
+  }
+  for (const c of histCommits) histBody.appendChild(commitRow(c));
+  if (!histDone) {
+    const more = el("div", "tree-item gitem git-more", "Load more…");
+    more.addEventListener("click", loadMoreHistory);
+    histBody.appendChild(more);
+  }
+}
+
+/// One history row: mono muted short hash, subject, ref pills, relative date.
+/// Click opens the commit's diff tab; right-click offers revert/reset (#71).
+function commitRow(c) {
+  const item = el("div", "tree-item gitem ghist");
+  item.appendChild(el("span", "ghash", c.shortHash));
+  const sub = el("span", "gsub", c.subject);
+  sub.title = `${c.subject}\n${c.author} · ${relDate(c.date)}`;
+  item.appendChild(sub);
+  for (const p of refPills(c.refs)) item.appendChild(el("span", `gpill ${p.kind}`, p.label));
+  item.appendChild(el("span", "gdate", relDate(c.date)));
+  item.addEventListener("click", () => openCommitDiff(c.hash));
+  item.addEventListener("contextmenu", (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    showMenu(ev.clientX, ev.clientY, [
+      { label: "Revert this commit…", run: () => revertCommit(c) },
+      { label: "Reset to here…", run: () => resetToCommit(c) },
+      "-",
+      { label: "Copy hash", run: () => copyToClipboard(c.hash) },
+    ]);
+  });
+  return item;
+}
+
+/// (Re)fetch page 1. Later pages already loaded survive only when the head
+/// commit didn't move (nothing rewrote history under them).
+async function refreshHistory() {
+  if (!rootPath || !histOpen) return;
+  const root = rootPath;
+  histLoading = true;
+  let log;
+  try {
+    log = await invoke("git_log", { path: root, limit: HIST_PAGE, skip: 0, conn: activeConn() });
+  } catch (e) {
+    histLoading = false;
+    if (root === rootPath && histBody) {
+      histBody.textContent = "";
+      histBody.appendChild(el("div", "git-empty", String(e)));
+    }
+    return;
+  }
+  histLoading = false;
+  if (root !== rootPath) return;
+  if (histCommits.length > HIST_PAGE && log.length && histCommits[0].hash === log[0].hash) {
+    histCommits.splice(0, HIST_PAGE, ...log);
+  } else {
+    histCommits = log;
+    histDone = log.length < HIST_PAGE;
+  }
+  renderHistoryInto();
+}
+
+async function loadMoreHistory() {
+  if (!rootPath || histLoading) return;
+  const root = rootPath;
+  histLoading = true;
+  try {
+    const log = await invoke("git_log", {
+      path: root, limit: HIST_PAGE, skip: histCommits.length, conn: activeConn(),
+    });
+    if (root !== rootPath) return;
+    histCommits = histCommits.concat(log);
+    if (log.length < HIST_PAGE) histDone = true;
+  } catch (e) {
+    toast(e, "err");
+  } finally {
+    histLoading = false;
+  }
+  renderHistoryInto();
+}
+
+/// Open one commit in a read-only diff tab: message body above the diff.
+/// With `file`, only that file's hunks (per-file history).
+async function openCommitDiff(hash, file) {
+  try {
+    const res = await invoke("git_show", { path: rootPath, hash, file, conn: activeConn() });
+    await openDiffInEditor(commitTitle(res.meta, file), res.diff, { body: res.body });
+    window.dispatchEvent(new CustomEvent("show-panel", { detail: "editor" }));
+  } catch (e) {
+    toast(e, "err");
+  }
+}
+
+/// Per-file history (#59): quick-pick of the commits touching one file, from
+/// the FILES-view context menu. Each entry opens that commit's diff scoped to
+/// the file.
+async function showFileHistoryMenu(x, y, path) {
+  const rel = relOf(path);
+  if (!rel || !rootPath) return;
+  let log;
+  try {
+    log = await invoke("git_log", { path: rootPath, limit: 30, file: rel, conn: activeConn() });
+  } catch (e) {
+    return toast(e, "err");
+  }
+  if (!log.length) return toast("No commits touch this file", "info");
+  showMenu(x, y, log.map((c) => ({
+    label: `${c.shortHash}  ${c.subject} — ${relDate(c.date)}`,
+    run: () => openCommitDiff(c.hash, rel),
+  })));
+}
+
+// --- Commit ops (#71) --------------------------------------------------------
+
+async function revertCommit(c) {
+  const ok = await confirmDialog({
+    title: `Revert “${c.shortHash} ${c.subject}”?`,
+    body: "Creates a new commit that undoes this one. Conflicts surface as C entries.",
+    confirmLabel: "Revert",
+  });
+  if (!ok) return;
+  try {
+    await invoke("git_revert", { path: rootPath, hash: c.hash, conn: activeConn() });
+    toast(`Reverted ${c.shortHash}`, "ok");
+  } catch (e) {
+    toast(e, "err"); // verbatim
+  }
+  pokeGit();
+  refreshHistory();
+}
+
+async function resetToCommit(c) {
+  const mode = await choiceDialog({
+    title: `Reset to ${c.shortHash}?`,
+    body: `“${c.subject}” becomes HEAD. Soft keeps later changes staged; Mixed leaves them unstaged in the worktree.`,
+    choices: [
+      { id: "soft", label: "Soft" },
+      { id: "mixed", label: "Mixed" },
+    ],
+  });
+  if (!mode) return;
+  try {
+    await invoke("git_reset", { path: rootPath, hash: c.hash, mode, conn: activeConn() });
+    toast(`Reset (${mode}) to ${c.shortHash}`, "ok");
+  } catch (e) {
+    toast(e, "err"); // verbatim
+  }
+  pokeGit();
+  refreshHistory();
 }
 
 // --- Commit box -----------------------------------------------------------
@@ -408,9 +807,13 @@ const commitDraftBtn = document.getElementById("git-draft");
 const commitPushBtn = document.getElementById("git-push-btn");
 const commitErrEl = document.getElementById("git-commit-err");
 const commitToastEl = document.getElementById("git-toast");
+const commitAmendEl = document.getElementById("git-amend");
 
 function updateCommitBox() {
-  commitBtn.disabled = !gitEntries.some((e) => e.index) || !commitMsgEl.value.trim();
+  // Amending needs no staged entries — a message-only amend is legitimate.
+  const amend = !!commitAmendEl?.checked;
+  commitBtn.textContent = amend ? "Amend" : "Commit";
+  commitBtn.disabled = !commitMsgEl.value.trim() || (!amend && !gitEntries.some((e) => e.index));
 }
 
 function commitError(e) {
@@ -495,6 +898,22 @@ function initCommitBox() {
     }
   });
 
+  // Amend (#71): checking with an empty box prefills the last commit's
+  // subject, so a message-tweak amend starts from what's there.
+  commitAmendEl?.addEventListener("change", async () => {
+    if (commitAmendEl.checked && !commitMsgEl.value.trim() && rootPath) {
+      try {
+        const log = await invoke("git_log", { path: rootPath, limit: 1, conn: activeConn() });
+        if (commitAmendEl.checked && !commitMsgEl.value.trim() && log?.[0]) {
+          commitMsgEl.value = log[0].subject;
+        }
+      } catch {
+        // empty repo — nothing to prefill
+      }
+    }
+    updateCommitBox();
+  });
+
   commitMsgEl.addEventListener("input", updateCommitBox);
   commitMsgEl.addEventListener("keydown", (ev) => {
     ev.stopPropagation();
@@ -512,11 +931,15 @@ function initCommitBox() {
         const out = await invoke("git_commit", {
           path: rootPath,
           message: commitMsgEl.value.trim(),
+          amend: !!commitAmendEl?.checked,
           conn: activeConn(),
         });
         commitMsgEl.value = "";
+        if (commitAmendEl) commitAmendEl.checked = false;
         commitToast(out.split("\n")[0] || "Committed", true);
       } catch (e) {
+        // Verbatim — this is also where the backend's "HEAD is already
+        // pushed; amend would rewrite published history" guard surfaces.
         commitToast(String(e), false);
       }
     });
@@ -1253,6 +1676,10 @@ function menuForItem(ev, item) {
     { label: "Copy path", run: () => copyToClipboard(path) },
     { label: "Copy relative path", run: () => copyToClipboard(relativeToRoot(path)) },
     "-",
+    // Per-file history (#59): a quick-pick of the commits touching this file.
+    ...(!isDir && relOf(path)
+      ? [{ label: "History", run: () => showFileHistoryMenu(ev.clientX, ev.clientY, path) }]
+      : []),
     { label: "Rename…", run: () => startRename(item) },
     { label: "Show in Finder", run: () => invoke("fs_reveal", { path: item.dataset.path, conn: activeConn() }).catch(() => {}) },
     ...(canOpenExternally
@@ -1722,6 +2149,8 @@ export function initTree() {
     if (view === "git") {
       renderGitView(); // show current data now; the poke's event repaints if stale
       pokeGit();
+      if (histOpen) refreshHistory();
+      if (stashOpen) refreshStashes();
     }
   };
   filesView.addEventListener("click", () => setView("files"));
@@ -1729,6 +2158,25 @@ export function initTree() {
   // Stage everything at once — `git add -- .` via the per-path stage command.
   document.getElementById("git-stage-all")?.addEventListener("click", () => {
     if (rootPath) gitAction("git_stage", ".");
+  });
+  // Stash the working tree (#63): optional message + include-untracked.
+  document.getElementById("git-stash")?.addEventListener("click", async () => {
+    if (!rootPath) return;
+    const opts = await stashPushDialog();
+    if (!opts) return;
+    try {
+      await invoke("git_stash_push", {
+        path: rootPath,
+        message: opts.message || null,
+        includeUntracked: opts.includeUntracked,
+        conn: activeConn(),
+      });
+      toast("Stashed", "ok");
+    } catch (e) {
+      toast(e, "err"); // verbatim ("No local changes to save", conflicts, …)
+    }
+    pokeGit();
+    refreshStashes();
   });
   // Pull (ff-only) from either view. The toast lives in the git commit box, so
   // a failure while the file tree is showing flips to the git view to surface
