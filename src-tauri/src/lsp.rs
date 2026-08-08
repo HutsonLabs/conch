@@ -4,9 +4,12 @@
 // Nothing is bundled with the app; a missing/broken server just means the
 // caller falls back to the text-search tier.
 //
-// Scope is deliberately small: initialize, full-text document sync, and
-// textDocument/definition. Server-initiated requests get stub replies so
-// chatty servers (rust-analyzer's progress/config traffic) don't stall.
+// Scope is deliberately small: initialize, full-text document sync, and the
+// position-based requests the editor speaks — textDocument/definition, hover,
+// and completion. Server-pushed textDocument/publishDiagnostics notifications
+// are forwarded to the webview as `lsp://diagnostics` events; other
+// server-initiated requests get stub replies so chatty servers
+// (rust-analyzer's progress/config traffic) don't stall.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -16,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use tauri::State;
+use tauri::{AppHandle, State};
 
 use crate::nav;
 
@@ -116,7 +119,15 @@ impl Server {
                 "processId": std::process::id(),
                 "rootUri": to_uri(root),
                 "workspaceFolders": [{"uri": to_uri(root), "name": name}],
-                "capabilities": {"textDocument": {"definition": {}}},
+                "capabilities": {"textDocument": {
+                    "definition": {},
+                    "publishDiagnostics": {},
+                    "hover": {"contentFormat": ["markdown", "plaintext"]},
+                    "completion": {"completionItem": {
+                        "snippetSupport": false,
+                        "documentationFormat": ["markdown", "plaintext"],
+                    }},
+                }},
             }),
         )
         .await?;
@@ -158,8 +169,9 @@ impl Server {
 }
 
 /// Stdout loop: parse Content-Length frames, route responses to their waiting
-/// request, stub-answer server-initiated requests, drop notifications.
-fn reader_loop(server: Arc<Server>, stdout: std::process::ChildStdout) {
+/// request, stub-answer server-initiated requests, forward diagnostics
+/// notifications to the webview, drop the rest (progress, logs).
+fn reader_loop(server: Arc<Server>, stdout: std::process::ChildStdout, app: Option<AppHandle>) {
     let mut r = BufReader::new(stdout);
     loop {
         let mut len = 0usize;
@@ -217,12 +229,35 @@ fn reader_loop(server: Arc<Server>, stdout: std::process::ChildStdout) {
                     }
                 }
             }
-            _ => {} // notification — diagnostics, progress, logs: ignored
+            _ => {
+                // Notification. publishDiagnostics goes to the webview keyed
+                // by local path; progress/log traffic is dropped.
+                if msg.get("method").and_then(|m| m.as_str())
+                    == Some("textDocument/publishDiagnostics")
+                {
+                    if let (Some(app), Some(uri)) = (
+                        app.as_ref(),
+                        msg.pointer("/params/uri").and_then(|u| u.as_str()),
+                    ) {
+                        crate::web::emit_all(
+                            app,
+                            "lsp://diagnostics",
+                            json!({
+                                "path": from_uri(uri),
+                                "diagnostics": msg
+                                    .pointer("/params/diagnostics")
+                                    .cloned()
+                                    .unwrap_or_else(|| json!([])),
+                            }),
+                        );
+                    }
+                }
+            }
         }
     }
 }
 
-fn spawn_server(cmd: &[String], root: &str) -> Result<Arc<Server>, String> {
+fn spawn_server(cmd: &[String], root: &str, app: Option<AppHandle>) -> Result<Arc<Server>, String> {
     // "xcrun:tool" launches through the Xcode toolchain; anything else is
     // resolved against the widened search dirs (GUI PATH misses brew/bun).
     let (program, extra): (std::path::PathBuf, Vec<&str>) =
@@ -257,11 +292,17 @@ fn spawn_server(cmd: &[String], root: &str) -> Result<Arc<Server>, String> {
         alive: AtomicBool::new(true),
     });
     let reader_server = server.clone();
-    std::thread::spawn(move || reader_loop(reader_server, stdout));
+    std::thread::spawn(move || reader_loop(reader_server, stdout, app));
     Ok(server)
 }
 
-fn get_or_spawn(state: &LspState, key: &str, cmd: &[String], root: &str) -> Result<Arc<Server>, String> {
+fn get_or_spawn(
+    state: &LspState,
+    key: &str,
+    cmd: &[String],
+    root: &str,
+    app: Option<AppHandle>,
+) -> Result<Arc<Server>, String> {
     let mut map = state.0.lock().unwrap();
     if let Some(s) = map.get(key) {
         if s.alive.load(Ordering::SeqCst) {
@@ -269,9 +310,43 @@ fn get_or_spawn(state: &LspState, key: &str, cmd: &[String], root: &str) -> Resu
         }
         map.remove(key); // died — reap and respawn below
     }
-    let server = spawn_server(cmd, root)?;
+    let server = spawn_server(cmd, root, app)?;
     map.insert(key.to_string(), server.clone());
     Ok(server)
+}
+
+/// Spawn/reuse the server for `cmd`@`root`, sync the live buffer, and issue
+/// one position-based request (`method`) at line/character. The shared spine
+/// of the definition / hover / completion commands.
+#[allow(clippy::too_many_arguments)]
+async fn doc_request(
+    state: &LspState,
+    app: AppHandle,
+    method: &str,
+    root: &str,
+    path: &str,
+    lang_id: &str,
+    cmd: &[String],
+    line: u32,
+    character: u32,
+    text: &str,
+) -> Result<Value, String> {
+    if cmd.is_empty() {
+        return Err("no server command".into());
+    }
+    let key = format!("{}@{root}", cmd.join(" "));
+    let server = get_or_spawn(state, &key, cmd, root, Some(app))?;
+    server.ensure_init(root).await?;
+    server.sync_doc(path, lang_id, text)?;
+    server
+        .request(
+            method,
+            json!({
+                "textDocument": {"uri": to_uri(path)},
+                "position": {"line": line, "character": character},
+            }),
+        )
+        .await
 }
 
 /// Location | Location[] | LocationLink[] | null → [{ path, line, character }]
@@ -303,7 +378,9 @@ fn normalize(result: Value) -> Vec<Value> {
 /// (["rust-analyzer"], ["bun","x","typescript-language-server","--stdio"], …);
 /// `text` is the live buffer. Errors just mean "use the text-search tier".
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn lsp_definition(
+    app: AppHandle,
     state: State<'_, LspState>,
     root: String,
     path: String,
@@ -327,23 +404,64 @@ pub async fn lsp_definition(
     if conn.is_some() {
         return Ok(vec![]);
     }
-    if cmd.is_empty() {
-        return Err("no server command".into());
-    }
-    let key = format!("{}@{root}", cmd.join(" "));
-    let server = get_or_spawn(&state, &key, &cmd, &root)?;
-    server.ensure_init(&root).await?;
-    server.sync_doc(&path, &lang_id, &text)?;
-    let result = server
-        .request(
-            "textDocument/definition",
-            json!({
-                "textDocument": {"uri": to_uri(&path)},
-                "position": {"line": line, "character": character},
-            }),
-        )
-        .await?;
+    let result = doc_request(
+        &state, app, "textDocument/definition",
+        &root, &path, &lang_id, &cmd, line, character, &text,
+    )
+    .await?;
     Ok(normalize(result))
+}
+
+/// textDocument/hover at a position. Returns the raw Hover result (the UI
+/// extracts markdown via lspMap.js), Null when the anchor is remote.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn lsp_hover(
+    app: AppHandle,
+    state: State<'_, LspState>,
+    root: String,
+    path: String,
+    lang_id: String,
+    cmd: Vec<String>,
+    line: u32,
+    character: u32,
+    text: String,
+    conn: Option<crate::ssh::SshConn>,
+) -> Result<Value, String> {
+    if conn.is_some() {
+        return Ok(Value::Null);
+    }
+    doc_request(
+        &state, app, "textDocument/hover",
+        &root, &path, &lang_id, &cmd, line, character, &text,
+    )
+    .await
+}
+
+/// textDocument/completion at a position. Returns the raw CompletionItem[] /
+/// CompletionList (mapped to CM options in lspMap.js), Null when remote.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn lsp_completion(
+    app: AppHandle,
+    state: State<'_, LspState>,
+    root: String,
+    path: String,
+    lang_id: String,
+    cmd: Vec<String>,
+    line: u32,
+    character: u32,
+    text: String,
+    conn: Option<crate::ssh::SshConn>,
+) -> Result<Value, String> {
+    if conn.is_some() {
+        return Ok(Value::Null);
+    }
+    doc_request(
+        &state, app, "textDocument/completion",
+        &root, &path, &lang_id, &cmd, line, character, &text,
+    )
+    .await
 }
 
 /// Kill all live servers (app exit).
@@ -390,7 +508,7 @@ mod tests {
         let cmd: Vec<String> = ["bun", "x", "typescript-language-server", "--stdio"]
             .map(String::from)
             .to_vec();
-        let server = spawn_server(&cmd, &root).unwrap();
+        let server = spawn_server(&cmd, &root, None).unwrap();
         server.ensure_init(&root).await.unwrap();
         server.sync_doc(&path, "typescript", text).unwrap();
         // Definition of `greet` at its call on line 3 → its declaration, line 0.

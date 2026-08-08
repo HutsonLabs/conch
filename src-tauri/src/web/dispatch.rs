@@ -5,8 +5,8 @@
 // Nearly every command is a sync fn (even `#[tauri::command(async)]` ones —
 // that attribute only moves them off Tauri's main thread), and many block on
 // SSH round trips or git subprocesses. The WS read loop must never wait behind
-// one of those, so each call runs on a blocking worker; only `lsp_definition`
-// is a genuine async fn and is awaited in place.
+// one of those, so each call runs on a blocking worker; only the lsp_*
+// commands are genuine async fns and are awaited in place.
 
 use base64::Engine;
 use serde_json::{json, Value};
@@ -35,23 +35,41 @@ pub async fn dispatch(
     cmd: &str,
     args: Value,
 ) -> Result<Value, String> {
-    // The one genuinely-async command: it awaits the language server over a
-    // channel rather than blocking a thread, so it runs right here.
-    if cmd == "lsp_definition" {
+    // The genuinely-async commands: they await the language server over a
+    // channel rather than blocking a thread, so they run right here. All three
+    // share one positional signature.
+    if let "lsp_definition" | "lsp_hover" | "lsp_completion" = cmd {
         let a = args;
-        return crate::lsp::lsp_definition(
-            app.state(),
-            arg(&a, "root")?,
-            arg(&a, "path")?,
-            arg(&a, "langId")?,
-            arg(&a, "cmd")?,
-            arg(&a, "line")?,
-            arg(&a, "character")?,
-            arg(&a, "text")?,
-            arg(&a, "conn")?,
-        )
-        .await
-        .and_then(j);
+        macro_rules! lsp_args {
+            () => {
+                (
+                    app.clone(),
+                    app.state(),
+                    arg(&a, "root")?,
+                    arg(&a, "path")?,
+                    arg(&a, "langId")?,
+                    arg(&a, "cmd")?,
+                    arg(&a, "line")?,
+                    arg(&a, "character")?,
+                    arg(&a, "text")?,
+                    arg(&a, "conn")?,
+                )
+            };
+        }
+        return match cmd {
+            "lsp_definition" => {
+                let (ah, st, r, p, l, c, ln, ch, t, cn) = lsp_args!();
+                crate::lsp::lsp_definition(ah, st, r, p, l, c, ln, ch, t, cn).await.and_then(j)
+            }
+            "lsp_hover" => {
+                let (ah, st, r, p, l, c, ln, ch, t, cn) = lsp_args!();
+                crate::lsp::lsp_hover(ah, st, r, p, l, c, ln, ch, t, cn).await.and_then(j)
+            }
+            _ => {
+                let (ah, st, r, p, l, c, ln, ch, t, cn) = lsp_args!();
+                crate::lsp::lsp_completion(ah, st, r, p, l, c, ln, ch, t, cn).await.and_then(j)
+            }
+        };
     }
 
     let (app, client, cmd) = (app.clone(), client.to_string(), cmd.to_string());

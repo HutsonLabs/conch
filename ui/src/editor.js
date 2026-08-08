@@ -13,6 +13,7 @@ import { showMenu } from "./menu.js";
 import { tildify, mentionInComposer } from "./dom.js";
 import { renderUnifiedDiff } from "./diff.js";
 import { updateLspHint, hideLspHint, lspDefinition } from "./lsp.js";
+import { createLspUi } from "./lspUi.js";
 import { COLOR_RE, parseColor, openColorPicker, closeColorPicker } from "./colorpicker.js";
 import { TabStrip } from "./tabstrip.js";
 import { createEditorCore } from "./editorCore.js";
@@ -83,6 +84,24 @@ const theme = EditorView.theme({
     border: "1px solid hsla(228, 17%, 64%, 0.55)", boxSizing: "border-box",
     verticalAlign: "-0.05em", marginRight: "0.25rem", cursor: "pointer",
   },
+  // LSP diagnostics (lspUi.js): squiggles under the flagged span, and the
+  // hand-positioned dot overlay inside the gutters (the vendored bundle has no
+  // gutter API). Colors are the Catppuccin red/yellow/sky the theme already
+  // speaks, softened for the underlines.
+  ".cm-lsp-mark": { textDecorationSkipInk: "none", textUnderlineOffset: "0.25em" },
+  ".cm-lsp-error": { textDecoration: "underline wavy hsla(343, 81%, 75%, 0.85)" },
+  ".cm-lsp-warning": { textDecoration: "underline wavy hsla(41, 86%, 83%, 0.85)" },
+  ".cm-lsp-info": { textDecoration: "underline wavy hsla(199, 76%, 69%, 0.7)" },
+  ".cm-lsp-hint": { textDecoration: "underline dotted hsla(228, 24%, 72%, 0.6)" },
+  ".cm-lsp-dots": { position: "absolute", inset: "0", pointerEvents: "none" },
+  ".cm-lsp-dot": {
+    position: "absolute", left: "0.1875rem", width: "0.3125rem", height: "0.3125rem",
+    borderRadius: "50%", transform: "translateY(-50%)",
+  },
+  ".cm-lsp-dot.error": { backgroundColor: "hsl(343, 81%, 75%)" },
+  ".cm-lsp-dot.warning": { backgroundColor: "hsl(41, 86%, 83%)" },
+  ".cm-lsp-dot.info": { backgroundColor: "hsl(199, 76%, 69%)" },
+  ".cm-lsp-dot.hint": { backgroundColor: "hsla(228, 24%, 72%, 0.7)" },
 }, { dark: true });
 
 const highlight = HighlightStyle.define([
@@ -375,6 +394,26 @@ function indentExt() {
   return indentUnit.of(" ".repeat(getSetting("editorTabSize")));
 }
 
+// Workspace root a file's LSP/search requests should run under: the active
+// anchor when the file lives inside it, its own directory otherwise.
+function docRoot(p) {
+  const anchor = activePath();
+  return anchor && p.startsWith(anchor + "/") ? anchor : p.slice(0, p.lastIndexOf("/"));
+}
+
+function docExt(p) {
+  const dot = p.lastIndexOf(".");
+  return dot >= 0 ? p.slice(dot + 1).toLowerCase() : "";
+}
+
+// Diagnostics, hover and completions (lspUi.js), fed the live buffer context.
+const lspUi = createLspUi({
+  doc: () => currentPath
+    ? { root: docRoot(currentPath), path: currentPath, ext: docExt(currentPath) }
+    : null,
+  view: () => view,
+});
+
 let view = null;          // the EditorView, created lazily on first open
 let currentPath = null;   // path of the file currently in the buffer
 let bufferRoot = "";      // workspace key the buffer was opened under (anchor path, "" = none)
@@ -473,6 +512,7 @@ const core = createEditorCore({
     langEl.textContent = "diff";
     setStatus(tab.text.trim() ? "read-only" : "no changes", "");
     hideLspHint();
+    lspUi.refresh();
     showDiffMode(true);
     renderUnifiedDiff(diffEl, tab.text);
   },
@@ -511,6 +551,7 @@ const core = createEditorCore({
     }
     langEl.textContent = tab.lang ?? "";
     updateLspHint(tab.path); // fire-and-forget; probes are cached
+    lspUi.refresh(); // squiggles/counts re-key to the buffer now in front
     remember(view.state.selection.main.head);
     setStatus(tab.dirty ? "editing…" : "saved", tab.dirty ? "" : "saved");
   },
@@ -640,6 +681,7 @@ function baseExtensions(lang) {
     bracketMatching(),
     closeBrackets(),
     autocompletion(),
+    ...lspUi.extensions(),
     rectangularSelection(),
     crosshairCursor(),
     highlightActiveLine(),
@@ -743,12 +785,8 @@ async function jumpToDefinition(v, pos, ev) {
   const symbol = v.state.sliceDoc(word.from, word.to);
   if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(symbol)) return;
 
-  const anchor = activePath();
-  const root = anchor && currentPath.startsWith(anchor + "/")
-    ? anchor
-    : currentPath.slice(0, currentPath.lastIndexOf("/"));
-  const dot = currentPath.lastIndexOf(".");
-  const ext = dot >= 0 ? currentPath.slice(dot + 1).toLowerCase() : "";
+  const root = docRoot(currentPath);
+  const ext = docExt(currentPath);
 
   setStatus(`finding ${symbol}…`, "");
 
@@ -1032,6 +1070,7 @@ function clearEditor() {
   tabs.length = 0;
   renderTabs();
   hideLspHint();
+  lspUi.refresh();
   closeColorPicker();
   if (!view) return; // nothing was ever opened
   showDiffMode(false);
