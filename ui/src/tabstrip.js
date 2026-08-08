@@ -6,7 +6,10 @@
 // Tabs split the panel's width evenly (flex: 1 1 0) rather than sizing to their
 // labels, so the row reads as one control and a tab never wanders under the
 // grip. Owners hand over a plain list of {id, title, subtitle?, dirty?,
-// conflict?, closable?} and the strip diffs it against what's on screen.
+// conflict?, closable?, gstat?} and the strip diffs it against what's on
+// screen. `gstat` is a git status letter (M/A/D/R/U/C) worn as a small badge
+// between the label and the close button; the badge span is always in the
+// row at a fixed width, so appearing/disappearing never shifts the layout.
 import { el } from "./dom.js";
 
 const CLOSE_SVG =
@@ -24,7 +27,7 @@ export class TabStrip {
     this.onClose = onClose;
     this.onMenu = onMenu;
     this.onRename = onRename;
-    this.els = new Map(); // tab id -> { row, name, close }
+    this.els = new Map(); // tab id -> { row, name, gstat, close }
     this.el = el("div", "pane-tabs");
     this.el.setAttribute("role", "tablist");
     this.el.addEventListener("keydown", (e) => this.onKey(e));
@@ -93,6 +96,11 @@ export class TabStrip {
       // A tab that can't be closed keeps the button's space so the labels of
       // its neighbours stay put — it just can't be clicked.
       e.close.hidden = tab.closable === false;
+      // Git badge: reuses the tree's .gstat color classes (index.html), on a
+      // fixed-width span so the label/close layout never moves.
+      const g = tab.gstat ?? "";
+      e.gstat.textContent = g;
+      e.gstat.className = g ? `tab-gstat gstat ${g.toLowerCase()}` : "tab-gstat";
       this.el.appendChild(e.row); // append moves an existing row — re-orders in place
     }
     for (const [id, e] of this.els) {
@@ -108,6 +116,8 @@ export class TabStrip {
     const row = el("div", "pane-tab");
     row.setAttribute("role", "tab");
     const name = el("span", "tab-name");
+    const gstat = el("span", "tab-gstat");
+    gstat.setAttribute("aria-hidden", "true"); // the row title already says it
     const close = el("button", "tab-x");
     close.innerHTML = CLOSE_SVG;
     close.title = "Close tab";
@@ -121,7 +131,7 @@ export class TabStrip {
       ev.stopPropagation();
       this.onClose?.(id);
     });
-    row.append(name, close);
+    row.append(name, gstat, close);
     row.addEventListener("mousedown", () => this.onSelect?.(id));
     // Middle-click closes, the convention everywhere else tabs exist.
     row.addEventListener("auxclick", (ev) => {
@@ -139,7 +149,7 @@ export class TabStrip {
     // Double-click is where people already reach for a tab rename; the menu
     // entry is the discoverable path to the same thing.
     if (this.onRename) row.addEventListener("dblclick", () => this.onRename(id));
-    return { row, name, close };
+    return { row, name, gstat, close };
   }
 
   /// Swap a tab's label for a text field. `commit` gets the trimmed name;

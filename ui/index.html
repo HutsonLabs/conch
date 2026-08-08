@@ -1089,6 +1089,13 @@
       .tab-x[hidden] { display: flex; visibility: hidden; } /* keeps the width */
       .pane-tab:hover .tab-x { opacity: 0.7; }
       .tab-x:hover { opacity: 1 !important; color: var(--red); }
+      /* Git status badge on editor tabs (#65). Colors come from the tree's
+         .gstat.m/.a/.d/… rules above; this just re-seats the span for the tab
+         row: fixed width, always present, so a badge appearing or clearing
+         never shifts the label or the close button. */
+      .pane-tab .tab-gstat { flex: none; width: 0.875rem; margin-left: 0;
+        padding-left: 0; text-align: center; font-size: 0.625rem;
+        font-weight: 700; line-height: 1; }
       .pane-btn:disabled { opacity: 0.3; cursor: default; }
 
       /* xterm.css still ships `.xterm-viewport { background: #000; overflow-y:

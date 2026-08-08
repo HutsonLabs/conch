@@ -11,7 +11,7 @@ import { getSetting, setSettings, onSettingsChange } from "./settings.js";
 import { activePath, activeConn, onAnchorChange } from "./anchors.js";
 import { showMenu } from "./menu.js";
 import { tildify, mentionInComposer } from "./dom.js";
-import { renderUnifiedDiff } from "./diff.js";
+import { renderUnifiedDiff, diffGutterRanges } from "./diff.js";
 import { updateLspHint, hideLspHint, lspDefinition } from "./lsp.js";
 import { createLspUi } from "./lspUi.js";
 import { COLOR_RE, parseColor, openColorPicker, closeColorPicker } from "./colorpicker.js";
@@ -103,6 +103,20 @@ const themeSpec = {
   ".cm-lsp-dot.warning": { backgroundColor: "hsl(41, 86%, 83%)" },
   ".cm-lsp-dot.info": { backgroundColor: "hsl(199, 76%, 69%)" },
   ".cm-lsp-dot.hint": { backgroundColor: "hsla(228, 24%, 72%, 0.7)" },
+  // Git change markers (#61): the same hand-positioned overlay technique as
+  // the LSP dots — an absolute layer inside .cm-gutters, bars placed by
+  // coordsAtPos inside a requestMeasure. Green added, blue modified, and a
+  // red triangle on the boundary where lines were deleted.
+  ".cm-git-bars": { position: "absolute", inset: "0", pointerEvents: "none" },
+  ".cm-git-bar": { position: "absolute", right: "0.125rem", width: "3px", borderRadius: "1.5px" },
+  ".cm-git-bar.add": { backgroundColor: "var(--ctp-green)" },
+  ".cm-git-bar.mod": { backgroundColor: "var(--ctp-blue)" },
+  ".cm-git-del": {
+    position: "absolute", right: "0", width: "0", height: "0",
+    transform: "translateY(-50%)",
+    borderTop: "0.25rem solid transparent", borderBottom: "0.25rem solid transparent",
+    borderRight: "0.375rem solid var(--ctp-red)",
+  },
 };
 
 // The dark flag is the one thing var() can't carry (it scopes CodeMirror's
@@ -469,6 +483,37 @@ const makeFileTab = (path) => ({
   lang: "",
 });
 
+// --- Git state for this pane (#61/#65) ---
+// The backend status service pushes git://status {root, snapshot} for every
+// watched repo (tree.js owns the watch; we only listen). Kept per root so tab
+// badges and gutter markers resolve repo-relative entry paths against the
+// absolute paths tabs carry: entry matches file F iff root + "/" + path === F.
+const gitRoots = new Map(); // root -> Map(repo-relative path -> entry)
+
+/// The longest watched root containing `path` — nested worktrees under a
+/// parent repo must match their own snapshot, not the parent's.
+function gitRootFor(path) {
+  let best = null;
+  for (const root of gitRoots.keys()) {
+    if (path.startsWith(root + "/") && (!best || root.length > best.length)) best = root;
+  }
+  return best;
+}
+
+function gitEntryFor(path) {
+  const root = gitRootFor(path);
+  return root ? gitRoots.get(root).get(path.slice(root.length + 1)) ?? null : null;
+}
+
+/// Status letter a tab wears, or null for a clean/foreign file. Conflicted
+/// files show "C" whatever porcelain letter they arrived with.
+function tabGitStatus(tab) {
+  if (tab.kind !== "file") return null;
+  const entry = gitEntryFor(tab.path);
+  if (!entry) return null;
+  return entry.conflicted ? "C" : entry.status;
+}
+
 function renderTabs() {
   strip?.render(
     tabs.map((t) => ({
@@ -477,9 +522,111 @@ function renderTabs() {
       subtitle: t.kind === "file" ? (relPath(t.path) ?? tildify(t.path)) : t.title,
       dirty: !!t.dirty,
       conflict: !!t.conflict,
+      gstat: tabGitStatus(t),
     })),
     core.activeTab?.id,
   );
+}
+
+// --- Editor gutter change markers (#61) ---
+// Unstaged diff of the buffer in front, parsed into line ranges
+// (diffGutterRanges in diff.js) and painted as 3px bars in the line-number
+// column — same overlay technique as the LSP dots (lspUi.js): the vendored
+// CodeMirror bundle has no gutter API, so an absolutely-positioned layer
+// inside .cm-gutters gets its children placed by coordsAtPos inside a
+// requestMeasure, and re-placed on scroll/resize/edit via the updateListener.
+let gitMarks = null; // parsed ranges for currentPath, or null (clean/none)
+let gitMarksToken = 0; // invalidates in-flight diffs on tab/anchor switches
+let gitMarksTimer = null;
+
+function setGitMarks(marks) {
+  gitMarks = marks;
+  if (view) scheduleGitBars(view);
+}
+
+/// Coalesce bursts of git://status events (and the post-save poke echo).
+function scheduleGitRefresh(ms = 200) {
+  if (gitMarksTimer) clearTimeout(gitMarksTimer);
+  gitMarksTimer = setTimeout(() => {
+    gitMarksTimer = null;
+    refreshGitMarkers();
+  }, ms);
+}
+
+/// Re-derive the markers for the buffer in front. Clean and out-of-repo files
+/// clear; untracked files clear too — the whole file is new, and an all-green
+/// gutter says nothing a reader doesn't already know.
+async function refreshGitMarkers() {
+  const path = currentPath;
+  const token = ++gitMarksToken;
+  const root = path ? gitRootFor(path) : null;
+  const entry = root ? gitRoots.get(root).get(path.slice(root.length + 1)) : null;
+  if (!path || !root || !entry || entry.status === "U") return setGitMarks(null);
+  let text;
+  try {
+    // Unstaged only: the markers answer "what did I change since HEAD's
+    // checkout that isn't staged yet" — the same diff the sidebar's Changes
+    // section opens. A fully staged file therefore shows no bars.
+    text = await invoke("git_file_diff", {
+      path: root, file: path.slice(root.length + 1), staged: false, conn: activeConn(),
+    });
+  } catch {
+    return; // transient git failure: keep the last-good bars on screen
+  }
+  if (token !== gitMarksToken || currentPath !== path) return; // pane moved on
+  setGitMarks(diffGutterRanges(text));
+}
+
+/// Place the bars. Read/write split via requestMeasure, exactly like the LSP
+/// dot overlay: coordsAtPos gives viewport-relative boxes, offset against the
+/// gutter's own rect; lines outside the rendered viewport simply have no bar
+/// until they scroll in (this reruns on every viewport change).
+function scheduleGitBars(v) {
+  v.requestMeasure({
+    read: (view) => {
+      const gutters = view.dom.querySelector(".cm-gutters");
+      if (!gutters) return null;
+      const rect = gutters.getBoundingClientRect();
+      const doc = view.state.doc;
+      const els = [];
+      if (gitMarks) {
+        const lineBox = (n) =>
+          n >= 1 && n <= doc.lines ? view.coordsAtPos(doc.line(n).from) : null;
+        const pushRange = (r, cls) => {
+          // Clamp to the document: edits since the diff was taken can shrink it.
+          for (let n = Math.max(1, r.from); n <= Math.min(r.to, doc.lines); n++) {
+            const c = lineBox(n);
+            if (c) els.push({ cls, top: c.top - rect.top, height: c.bottom - c.top });
+          }
+        };
+        for (const r of gitMarks.added) pushRange(r, "add");
+        for (const r of gitMarks.modified) pushRange(r, "mod");
+        for (const line of gitMarks.deleted) {
+          // The gap sits after `line` (0 = top of file): triangle on the
+          // boundary — bottom edge of that line, or the very top for 0.
+          const c = lineBox(line < 1 ? 1 : Math.min(line, doc.lines));
+          if (c) els.push({ cls: "del", top: (line < 1 ? c.top : c.bottom) - rect.top });
+        }
+      }
+      return { gutters, els };
+    },
+    write: (m) => {
+      if (!m) return;
+      let layer = m.gutters.querySelector(".cm-git-bars");
+      if (!layer) {
+        layer = document.createElement("div");
+        layer.className = "cm-git-bars";
+        m.gutters.appendChild(layer);
+      }
+      layer.replaceChildren(...m.els.map((b) => {
+        const el = document.createElement("div");
+        el.className = b.cls === "del" ? "cm-git-del" : `cm-git-bar ${b.cls}`;
+        el.style.top = `${b.top}px`;
+        if (b.height != null) el.style.height = `${b.height}px`;
+        return el;
+      }));
+    },
+  });
 }
 
 // The coordination core: tab activation, the autosave debounce/flush, and the
@@ -489,7 +636,13 @@ function renderTabs() {
 const core = createEditorCore({
   autosaveMs: AUTOSAVE_MS,
   readText: (path, conn) => invoke("fs_read_text", { path, conn }),
-  writeText: (path, contents, conn) => invoke("fs_write_text", { path, contents, conn }),
+  // The post-save refresh keeps the gutter honest right away — the status
+  // service's own fs-watch poke lands too, but later and only via events.
+  writeText: (path, contents, conn) =>
+    invoke("fs_write_text", { path, contents, conn }).then((r) => {
+      if (path === currentPath) scheduleGitRefresh();
+      return r;
+    }),
   getConn: activeConn,
   getContents: () => view.state.doc.toString(),
   currentPath: () => currentPath,
@@ -533,6 +686,8 @@ const core = createEditorCore({
     showDiffMode(true);
     renderUnifiedDiff(diffEl, tab.text);
     paintConflict(); // no file owns the view; the bar belongs to none
+    gitMarksToken++; // drop any in-flight diff aimed at the departed buffer
+    setGitMarks(null);
   },
 
   /// Build a freshly read file's EditorState onto its tab.
@@ -575,6 +730,9 @@ const core = createEditorCore({
     if (tab.conflict) setStatus("changed on disk — reload or keep your edits", "err");
     else setStatus(tab.dirty ? "editing…" : "saved", tab.dirty ? "" : "saved");
     paintConflict();
+    // On open: clear the old buffer's bars, fetch this file's straight away.
+    setGitMarks(null);
+    refreshGitMarkers();
   },
 
   /// A read failed: the pane shows the error and the tab stays empty.
@@ -584,6 +742,8 @@ const core = createEditorCore({
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "" } });
     setStatus(String(e), "err");
     paintConflict();
+    gitMarksToken++;
+    setGitMarks(null);
   },
 });
 
@@ -755,6 +915,10 @@ function baseExtensions(lang) {
         core.scheduleSave();
       }
       if (u.docChanged || u.selectionSet) scheduleCursorPersist();
+      // Keep the change bars glued to their lines on scroll/resize/edit —
+      // the same triggers the LSP dot overlay re-measures on. (Edits don't
+      // re-diff; the bars shift with the viewport and true up on save.)
+      if (u.docChanged || u.viewportChanged || u.geometryChanged) scheduleGitBars(u.view);
     }),
   ];
 }
@@ -1140,6 +1304,8 @@ function clearEditor() {
   core.reset(); // outstanding loads/saves must not touch the fresh pane
   currentPath = null;
   lastSavedDoc = "";
+  gitMarksToken++;
+  setGitMarks(null);
   tabs.length = 0;
   renderTabs();
   syncFileWatch(); // nothing open, nothing watched
@@ -1254,6 +1420,22 @@ export function initEditor() {
         }
       }
     }, 150);
+  });
+
+  // Git snapshots (#61/#65): the status service pushes one per watched root
+  // on change (tree.js owns the watch). Badges repaint on every event; the
+  // gutter re-diffs (debounced 200ms) whenever the event's root contains the
+  // open file — including when the file just *left* the changeset, which is
+  // how the bars clear after a commit or discard.
+  listen("git://status", (e) => {
+    const { root, snapshot } = e.payload ?? {};
+    if (!root) return;
+    // A git failure must not read as "clean" — keep the last-good entries,
+    // the same choice tree.js makes for its badges.
+    if (snapshot?.error) return;
+    gitRoots.set(root, new Map((snapshot?.entries ?? []).map((en) => [en.path, en])));
+    renderTabs();
+    if (currentPath && currentPath.startsWith(root + "/")) scheduleGitRefresh();
   });
 
   // Right-clicking the file name copies its path.
