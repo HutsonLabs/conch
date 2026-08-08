@@ -60,11 +60,6 @@ const MIN_PANE = 80; // px — a divider drag can't shrink a split below this
 // tabs: [{ tid, n, host, tree, panes: Map<termId, pane>, focus, divs }]
 // pane: { id, n, term, fit, search, webgl, host, gate, cursor, title, unlisten }
 let tabs = []; // the ACTIVE workspace's tabs
-// Parked workspaces: anchor key -> { tabs, activeTid }. Shells stay live.
-const retained = new Map();
-let retainOrder = []; // most-recent-first anchor keys, for the LRU cap
-const retainCap = () => Math.max(0, settings().termRetainAnchors | 0);
-const allTabs = () => [...tabs, ...[...retained.values()].flatMap((e) => e.tabs)];
 let strip = null;
 let active = null; // the active tab object, or null before the first anchor
 let seq = 0; // termId counter — ids are never reused within a run
@@ -77,14 +72,14 @@ let anchorKey; // undefined until the first setAnchor
 let anchorEpoch = 0;
 let searchResultsCb = null; // find.js's counter, fed only by the focused shell
 
-// Parked workspaces: anchorKey -> { tabs, activeId }. Their xterms stay in the
+// Parked workspaces: anchorKey -> { tabs, activeTid }. Their xterms stay in the
 // (hidden) DOM and their shells stay alive; retainOrder is the LRU bookkeeping
 // (least-recent first) that decides which parked workspace to hang up when the
 // cap is exceeded — the decision rules are pure (anchorRetain.js).
 const retained = new Map();
 let retainOrder = [];
 
-const retainCap = () => settings().termRetainAnchors;
+const retainCap = () => Math.max(0, settings().termRetainAnchors | 0);
 
 /// Every live tab, parked workspaces included — for preference sweeps that
 /// must reach terminals the user will come back to.
