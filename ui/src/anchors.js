@@ -19,6 +19,8 @@ import { el, mkBtn } from "./dom.js";
 import { openSshModal } from "./sshModal.js";
 import { asButton } from "./a11y.js";
 import { toast } from "./toast.js";
+import { showMenu } from "./menu.js";
+import { offerTrust, grantTrust } from "./claudeTrust.js";
 import { adoptDoc, shouldAdopt, mergeAliases, resolveAlias } from "./anchorsSync.js";
 
 // Anchor { id, path, lastSessionId, agentId, permMode, parentId?,
@@ -425,6 +427,8 @@ export async function addFolder() {
   // The new anchor is active, so the status service is already watching it
   // (emitChange above) — its snapshot event paints the chip.
   registerWorktreeWatch(anchor);
+  // Fire-and-forget: anchoring never waits on the Claude-trust answer.
+  offerTrust(anchor.path, null);
 }
 
 /// Add a remote (SSH) workspace. The modal owns the whole connect flow —
@@ -444,6 +448,9 @@ async function addSshFolder() {
   emitChange();
   await apply([{ op: "upsert", anchor }, { op: "setActive", id: anchor.id }]);
   // Active ⇒ watched ⇒ the snapshot event paints the chip; no refetch here.
+  // Fire-and-forget, like addFolder — trust status is one more round trip to
+  // this host and must not hold the fresh workspace hostage.
+  offerTrust(anchor.path, anchor.connection);
 }
 
 /// Patch an anchor in place (e.g. lastSessionId, permMode) and persist. Does
@@ -541,6 +548,23 @@ function renderChip(a, depth) {
   chip.appendChild(del);
 
   chip.addEventListener("click", () => setActiveAnchor(a.id));
+  // The chip had no context menu before this; it exists so a "not now" on the
+  // anchor-time trust prompt (claudeTrust.js) is recoverable — the offer never
+  // re-fires on its own once declined.
+  chip.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    showMenu(e.clientX, e.clientY, [
+      {
+        label: "Trust folder for Claude",
+        run: async () => {
+          if (await grantTrust(a.path, a.connection ?? null)) {
+            toast(`${baseName(a.path)} is now trusted for Claude`, "ok");
+          }
+        },
+      },
+    ]);
+  });
   // Switching workspace is the app's most consequential control; it was
   // mouse-only. aria-current marks which one you are in.
   asButton(chip, { label: `Switch to workspace ${a.path}` });

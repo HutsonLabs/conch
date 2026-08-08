@@ -14,7 +14,9 @@
 // "settings" key, owned by settings.js. The file tree (tree.js) owns three
 // keys: "treeExpanded" (expanded directories as root-relative paths, keyed by
 // anchor root), "treeSort" (per-root sort mode) and "treeHideIgnored" (the
-// global hide-gitignored toggle).
+// global hide-gitignored toggle). "claudeTrustDeclined" (owned by
+// claudeTrust.js, keyed by connection|path) remembers a declined
+// "trust this folder for Claude?" so an anchor never nags twice.
 //
 // Deliberately NOT persisted here: the file-explorer sidebar's open state (it
 // always starts open — a product decision) and the window's size/position

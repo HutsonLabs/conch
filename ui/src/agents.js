@@ -127,3 +127,27 @@ export async function renderAgents(
   }
   return true;
 }
+
+/// Read-only rows for running claude sessions term.hut did not spawn (the
+/// CLI's agents registry, pre-filtered by sessionsList.externalSessions).
+/// Visibility only — no attach, no kill: term.hut is a viewer of these, not
+/// their owner. An empty list renders nothing, so a registry Err upstream
+/// (older CLI) simply means the group is absent.
+export function renderExternalSessions(host, entries) {
+  if (!entries.length) return;
+  const head = sectionHeader("other sessions on this host");
+  head.title = "Running claude sessions started outside term.hut (Claude CLI 2.1.224+)";
+  host.appendChild(head);
+  for (const s of entries) {
+    const item = div("agent-item external");
+    item.appendChild(el("span", "abadge abadge-working"));
+    const body = div("abody");
+    body.appendChild(div("stitle ext-name", s.name || s.sessionId || String(s.pid ?? "?")));
+    const bits = [tildify(s.cwd ?? "")];
+    if (s.startedAt) bits.push(timeAgo((Date.now() - s.startedAt) / 1000));
+    body.appendChild(div("smeta", bits.filter(Boolean).join(" · ")));
+    item.appendChild(body);
+    item.appendChild(el("span", "ext-pill", "external"));
+    host.appendChild(item);
+  }
+}

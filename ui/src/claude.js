@@ -32,6 +32,7 @@ import { getUiState, saveUiState } from "./uistate.js";
 import { getSetting, setSettings } from "./settings.js";
 import { div, el, mkBtn, sectionHeader, timeAgo, tildify } from "./dom.js";
 import { toast, confirmDialog } from "./toast.js";
+import { explainResultError } from "./resultErrors.js";
 import {
   GLOBAL_KEY, convs, getCurrent, setCurrent, log, append, makeConv,
   nextReqId, pushHistory, baseKeyOf,
@@ -74,11 +75,13 @@ import { FILE_ACCEPT } from "./attachKinds.js";
 import { stashDraft, restoreDraft, withDraft } from "./composerDraft.js";
 import {
   mintAgentId, listAgents, patchAgentMeta, stopAgent, forgetAgent, renderAgents,
-  stopAllAgents, clearAllAgents,
+  stopAllAgents, clearAllAgents, renderExternalSessions,
 } from "./agents.js";
 import { asButton } from "./a11y.js";
+import { ensureWorktreeTrust } from "./claudeTrust.js";
 import {
   matchesFilter, filterSessions, filterAgents, groupSessions, moveHighlight,
+  externalSessions, filterExternal,
 } from "./sessionsList.js";
 import { runReattachPass, makeReattachScheduler, markUnsent, isReattachTarget } from "./reattach.js";
 import { routeEvent, beginAttach, settleAttach, adoptState, resetReplayState } from "./genGate.js";
@@ -570,7 +573,9 @@ function processMessage(conv, m) {
         : "";
       const secs = (m.duration_ms / 1000).toFixed(1);
       if (m.is_error) {
-        append(conv, div("err-line", m.result || m.subtype || "error"));
+        const friendly = explainResultError(m.result);
+        append(conv, div("err-line", friendly?.text ?? (m.result || m.subtype || "error")));
+        if (friendly?.hint) append(conv, div("err-hint", friendly.hint));
       }
       append(conv, div("result-line", `${m.subtype} · ${secs}s · ${m.num_turns} turns${cost}`));
       // A result settling a superseded turn — one orphaned by a failed
@@ -1289,11 +1294,25 @@ async function openDrawer() {
   drawer.classList.add("open");
   const conv = getCurrent();
   const conn = conv?.conn ?? activeConn();
-  const [sessions, procs, agents] = await Promise.all([
+  const [sessions, procs, agents, registry] = await Promise.all([
     invoke("sessions_list", { conn: conn ?? null }).catch(() => []),
     invoke("claude_processes").catch(() => []),
     listAgents(conn),
+    // The CLI's own agents registry (claude agents --json): every running
+    // claude on this host, including ones term.hut never spawned. Err (CLI
+    // predates the registry, 2.1.224) degrades to "no group", never an error.
+    invoke("claude_agents_registry", { conn: conn ?? null }).catch(() => null),
   ]);
+  // Sessions term.hut already owns, in any form: detached agents whose meta
+  // recorded a session id, plus live conversations — registry rows matching
+  // any of these (or an agent's pid) are ours, not "other".
+  const external = externalSessions(registry, {
+    sessionIds: [
+      ...agents.map((a) => a.meta?.session_id),
+      ...[...convs.values()].map((c) => c.sessionId),
+    ],
+    pids: agents.map((a) => a.pid),
+  });
   drawer.textContent = "";
 
   // Filter bar: a stable element above the re-rendered list body, so typing
@@ -1312,7 +1331,9 @@ async function openDrawer() {
   // Keyboard highlight: an index into the visible actionable rows, read off
   // the DOM so collapsed groups and filtered-out rows drop out for free.
   let sel = -1;
-  const rows = () => [...body.querySelectorAll(".agent-item, .session-item")];
+  // External rows are read-only (no click action), so the keyboard highlight
+  // skips them — Enter must always do something on the highlighted row.
+  const rows = () => [...body.querySelectorAll(".agent-item:not(.external), .session-item")];
   const applySel = () => {
     const list = rows();
     list.forEach((r, i) => r.classList.toggle("kb-sel", i === sel));
@@ -1397,8 +1418,9 @@ async function openDrawer() {
     const va = filterAgents(agents, q);
     const vp = procs.filter((p) => matchesFilter(q, [String(p.pid), p.command]));
     const vs = filterSessions(sessions, q);
-    const total = agents.length + procs.length + sessions.length;
-    const visible = va.length + vp.length + vs.length;
+    const ve = filterExternal(external, q);
+    const total = agents.length + procs.length + sessions.length + external.length;
+    const visible = va.length + vp.length + vs.length + ve.length;
     countEl.textContent = filtering ? `${visible} of ${total}` : "";
 
     // Agents first: these are the ones you can actually rejoin, from this
@@ -1474,6 +1496,9 @@ async function openDrawer() {
         openDrawer();
       },
     });
+
+    // Sessions the registry sees but term.hut doesn't own — visibility only.
+    renderExternalSessions(body, ve);
 
     if (vp.length) {
       body.appendChild(div("drawer-section", "other running claude processes"));
@@ -2223,6 +2248,13 @@ async function runInBackground() {
     const wt = await invoke("create_worktree", { repoPath: repo.path, name: text });
     const childId = addChildAnchor(repo.id, wt.path, { permMode: "acceptEdits" });
     if (!childId) throw new Error("could not register worktree anchor");
+    // Fire-and-forget: a fresh worktree inherits nothing from the repo's
+    // Claude trust, so check the worktree dir itself. A trusted parent (even
+    // one granted moments ago) is silently extended to the worktree — one
+    // consent covers the tree it spawned — and the spawn never waits on any
+    // of it. Local only, like worktrees themselves (repo.connection ⇒ bailed
+    // above).
+    ensureWorktreeTrust(repo.path, wt.path, null);
     if (current) {
       append(current, div("sys-line", `↗ background agent started in worktree ${wt.name} (${wt.branch})`));
     }

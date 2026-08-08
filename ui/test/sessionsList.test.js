@@ -10,6 +10,8 @@ import {
   groupSessions,
   projectName,
   moveHighlight,
+  externalSessions,
+  filterExternal,
 } from "../src/sessionsList.js";
 
 const S = (id, title, cwd, mtime) => ({ id, title, cwd, mtime });
@@ -124,4 +126,51 @@ test("movement clamps at both ends instead of wrapping", () => {
 test("no rows means no highlight, and a stale index clamps into range", () => {
   expect(moveHighlight(3, 1, 0)).toBe(-1);
   expect(moveHighlight(9, 1, 4)).toBe(3); // list shrank under the filter
+});
+
+// --- externalSessions / filterExternal --------------------------------------
+// Registry merge for the "other sessions on this host" group: rows the CLI's
+// agents registry reports that term.hut doesn't already own.
+
+const R = (pid, sessionId, name, startedAt = 0, cwd = "/w") => ({
+  pid, cwd, kind: "interactive", startedAt, sessionId, name,
+});
+
+test("non-array registry (Err from an old CLI) yields no external rows", () => {
+  expect(externalSessions(null, { sessionIds: [], pids: [] })).toEqual([]);
+  expect(externalSessions(undefined, {})).toEqual([]);
+  expect(externalSessions("boom", {})).toEqual([]);
+  expect(externalSessions([], {})).toEqual([]);
+});
+
+test("rows matching a known sessionId or a known pid are ours, not external", () => {
+  const reg = [R(11, "s-mine", "mine"), R(22, "s-other", "other"), R(33, "s-agent", "agent")];
+  const out = externalSessions(reg, { sessionIds: ["s-mine"], pids: [33] });
+  expect(out.map((r) => r.sessionId)).toEqual(["s-other"]);
+});
+
+test("null/undefined known ids never match anything, and junk rows drop", () => {
+  const reg = [R(1, "s1", "a"), null, "x", R(2, "s2", "b")];
+  const out = externalSessions(reg, { sessionIds: [null, undefined], pids: [undefined] });
+  expect(out.map((r) => r.sessionId)).toEqual(["s1", "s2"]);
+});
+
+test("rows without a sessionId are kept (unmatchable, better shown than hidden)", () => {
+  const reg = [R(1, null, "anon")];
+  const out = externalSessions(reg, { sessionIds: ["s-x"], pids: [] });
+  expect(out).toHaveLength(1);
+});
+
+test("external rows sort newest-started first", () => {
+  const out = externalSessions([R(1, "a", "a", 100), R(2, "b", "b", 300), R(3, "c", "c")], {});
+  expect(out.map((r) => r.sessionId)).toEqual(["b", "a", "c"]);
+});
+
+test("filterExternal matches name, cwd and session id, case-insensitively", () => {
+  const rows = [R(1, "s-abc", "Fix login", 0, "/Users/x/repos/app")];
+  expect(filterExternal(rows, "LOGIN")).toHaveLength(1);
+  expect(filterExternal(rows, "repos/app")).toHaveLength(1);
+  expect(filterExternal(rows, "s-abc")).toHaveLength(1);
+  expect(filterExternal(rows, "zzz")).toHaveLength(0);
+  expect(filterExternal(rows, "")).toHaveLength(1);
 });

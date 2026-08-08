@@ -52,6 +52,29 @@ export function projectName(cwd) {
   return parts[parts.length - 1] ?? "?";
 }
 
+/// Registry rows (`claude agents --json` via claude_agents_registry) that
+/// term.hut does not already own, i.e. running claude sessions started outside
+/// the app. Rows are { pid, cwd, kind, startedAt (epoch millis), sessionId,
+/// name }. Ownership is decided by sessionId against everything term.hut
+/// tracks (detached-agent meta, live conversations) with a pid belt for its
+/// own agents whose meta hasn't recorded a session id yet. Rows without a
+/// sessionId are unmatchable, so they're kept — better a duplicate than a
+/// hidden session. Not-an-array (old CLI, Err) → empty; newest first.
+export function externalSessions(registry, { sessionIds = [], pids = [] } = {}) {
+  if (!Array.isArray(registry)) return [];
+  const sids = new Set(sessionIds.filter(Boolean));
+  const known = new Set(pids.filter((p) => p != null));
+  return registry
+    .filter((r) => r && typeof r === "object")
+    .filter((r) => !(r.sessionId && sids.has(r.sessionId)) && !known.has(r.pid))
+    .sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0));
+}
+
+/// Registry rows matching the drawer filter, over name, cwd and session id.
+export function filterExternal(entries, query) {
+  return entries.filter((r) => matchesFilter(query, [r.name, r.cwd, r.sessionId]));
+}
+
 /// Move the keyboard highlight by `delta` over `count` visible rows. -1 means
 /// nothing highlighted; the first press in either direction lands on an end
 /// rather than skipping past it, and movement clamps at the ends (no wrap —
