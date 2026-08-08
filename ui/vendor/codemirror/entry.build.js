@@ -20,7 +20,7 @@ export { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
 export {
   autocompletion, closeBrackets, completionKeymap, closeBracketsKeymap,
 } from "@codemirror/autocomplete";
-export { tags } from "@lezer/highlight";
+export { tags, highlightTree } from "@lezer/highlight";
 
 // First-party language packs (rich Lezer grammars) for the common set.
 import { rust } from "@codemirror/lang-rust";
@@ -72,19 +72,13 @@ import { groovy } from "@codemirror/legacy-modes/mode/groovy";
 const legacy = (parser) => SL.define(parser);
 
 // Fenced-code highlighting inside markdown: resolve ```lang info strings
-// through the same extension table as filenames, plus the spelled-out names
-// people (and Claude) actually write after the backticks.
-const FENCE_ALIASES = {
-  python: "py", javascript: "js", typescript: "ts", rust: "rs", ruby: "rb",
-  shell: "sh", bash: "sh", zsh: "sh", console: "sh", csharp: "cs",
-  "c++": "cpp", golang: "go", yaml: "yml", docker: "dockerfile",
-  objc: "m", "objective-c": "m", kotlin: "kt", haskell: "hs", perl: "pl",
-  erlang: "erl", clojure: "clj", julia: "jl", powershell: "ps1",
-  fortran: "f90", latex: "tex", makefile: "ini",
-};
+// through the same extension table as filenames. The alias table (spelled-out
+// names → extension keys) lives in ui/src/fenceLang.js so the chat renderer
+// resolves fences through exactly the same rules without importing the bundle.
+import { fenceKey } from "../../src/fenceLang.js";
 function languageForFence(info) {
-  const key = (info || "").trim().toLowerCase();
-  const resolver = BY_EXT[key] ?? (FENCE_ALIASES[key] && BY_EXT[FENCE_ALIASES[key]]);
+  const key = fenceKey(info);
+  const resolver = key && BY_EXT[key];
   if (!resolver) return null;
   const support = resolver();
   // codeLanguages wants a Language: unwrap LanguageSupport; StreamLanguage
