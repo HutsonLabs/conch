@@ -1123,6 +1123,170 @@ fn fs_search(
     Ok(out.into_iter().map(|(_, p)| p).collect())
 }
 
+// --- Project-wide content search (⌘⇧F) -------------------------------------
+//
+// fs_search above matches *names*; this matches *contents*. Same bounded-walk
+// spirit, but gitignore-aware (batched `git check-ignore` per directory, the
+// same call the tree's dimming uses) and binary-safe (NUL sniff). One compiled
+// regex covers all four mode combinations — a literal query is just an escaped
+// pattern — so local and remote arms can't disagree about what "a match" is.
+
+/// Hard cap on returned matches. The reply carries `capped: true` when hit, so
+/// the frontend can say "first 2000" instead of silently lying.
+const CONTENT_CAP: usize = 2000;
+/// Longest line (bytes) we'll ship back; minified bundles routinely have
+/// megabyte lines and the panel truncates visually anyway.
+const CONTENT_MAX_LINE: usize = 500;
+/// Per-file size ceiling; anything bigger is skipped, not sampled.
+const CONTENT_MAX_FILE: u64 = 2 * 1024 * 1024;
+
+/// Compile the query into the one matcher both arms share. Literal queries are
+/// escaped; whole-word wraps in \b; case folds via the builder.
+fn content_regex(
+    query: &str,
+    is_regex: bool,
+    case_sensitive: bool,
+    whole_word: bool,
+) -> Result<regex::Regex, String> {
+    let mut pat = if is_regex { query.to_string() } else { regex::escape(query) };
+    if whole_word {
+        pat = format!(r"\b(?:{pat})\b");
+    }
+    regex::RegexBuilder::new(&pat)
+        .case_insensitive(!case_sensitive)
+        .size_limit(1 << 20)
+        .build()
+        .map_err(|e| format!("bad pattern: {e}"))
+}
+
+/// Match ranges as UTF-16 code-unit offsets — what the JS side's slice() and
+/// highlight spans index by — never raw UTF-8 byte offsets.
+fn content_ranges(re: &regex::Regex, line: &str) -> Vec<(usize, usize)> {
+    re.find_iter(line)
+        .take(50)
+        .map(|m| {
+            (line[..m.start()].encode_utf16().count(), line[..m.end()].encode_utf16().count())
+        })
+        .collect()
+}
+
+/// One result entry. Long lines are cut at a char boundary and the ranges
+/// clipped with them, so the frontend can trust every range to be in-bounds.
+fn content_entry(rel: &str, line_number: usize, line: &str, re: &regex::Regex) -> serde_json::Value {
+    let mut text = line;
+    if text.len() > CONTENT_MAX_LINE {
+        let mut cut = CONTENT_MAX_LINE;
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        text = &text[..cut];
+    }
+    let limit = text.encode_utf16().count();
+    let ranges: Vec<_> = content_ranges(re, line)
+        .into_iter()
+        .filter(|(s, _)| *s < limit)
+        .map(|(s, e)| vec![s, e.min(limit)])
+        .collect();
+    serde_json::json!({
+        "path": rel,
+        "lineNumber": line_number,
+        "lineText": text,
+        "ranges": ranges,
+    })
+}
+
+/// Search file *contents* under `root` for the ⌘⇧F panel. Local: a gitignore-
+/// respecting walk (plus the usual heavy-dir skips) over UTF-8 text files.
+/// Remote: rg/grep over one exec (ssh.rs), ranges recomputed here. Returns
+/// `{ matches: [{path, lineNumber, lineText, ranges}], capped }`.
+#[tauri::command(async)]
+fn content_search(
+    ssh_mgr: State<'_, ssh::SshManager>,
+    root: String,
+    query: String,
+    is_regex: bool,
+    case_sensitive: bool,
+    whole_word: bool,
+    conn: Option<SshConn>,
+) -> Result<serde_json::Value, String> {
+    if query.is_empty() {
+        return Ok(serde_json::json!({ "matches": [], "capped": false }));
+    }
+    let re = content_regex(&query, is_regex, case_sensitive, whole_word)?;
+    let mut matches: Vec<serde_json::Value> = Vec::new();
+    let mut capped = false;
+
+    if let Some(c) = &conn {
+        // Remote hosts run their own grep/rg (a per-file SFTP read would be
+        // thousands of round-trips); the shared regex re-derives the ranges.
+        let hits =
+            ssh_mgr.remote_content_search(c, &root, &query, is_regex, case_sensitive, whole_word)?;
+        for (rel, ln, text) in hits {
+            if matches.len() >= CONTENT_CAP {
+                capped = true;
+                break;
+            }
+            matches.push(content_entry(&rel, ln, &text, &re));
+        }
+        return Ok(serde_json::json!({ "matches": matches, "capped": capped }));
+    }
+
+    let root_path = std::path::PathBuf::from(&root);
+    let mut stack = vec![root_path.clone()];
+    let mut visited = 0usize;
+    const SKIP: [&str; 6] = [".git", "node_modules", "target", "dist", ".DS_Store", ".claude"];
+    'walk: while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        // Collect the dir first so gitignore checks batch into one git call
+        // (the same shape fs_list uses for tree dimming).
+        let entries: Vec<(bool, String)> = rd
+            .flatten()
+            .map(|e| (e.path().is_dir(), e.file_name().to_string_lossy().into_owned()))
+            .filter(|(_, n)| !n.starts_with('.') && !SKIP.contains(&n.as_str()))
+            .collect();
+        let ignored = git_ignored(&dir.to_string_lossy(), &entries);
+        for (is_dir, name) in entries {
+            if ignored.contains(&name) {
+                continue;
+            }
+            visited += 1;
+            if visited > 50_000 || matches.len() >= CONTENT_CAP {
+                capped = true;
+                break 'walk;
+            }
+            let path = dir.join(&name);
+            if is_dir {
+                stack.push(path);
+                continue;
+            }
+            // Binaries and non-UTF-8 files are skipped, not lossy-decoded —
+            // a range into replacement characters would misalign highlights.
+            let Ok(meta) = path.metadata() else { continue };
+            if meta.len() > CONTENT_MAX_FILE {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(&path) else { continue };
+            if bytes[..bytes.len().min(8192)].contains(&0) {
+                continue;
+            }
+            let Ok(text) = String::from_utf8(bytes) else { continue };
+            let Ok(rel) = path.strip_prefix(&root_path) else { continue };
+            let rel = rel.to_string_lossy();
+            for (i, line) in text.lines().enumerate() {
+                if !re.is_match(line) {
+                    continue;
+                }
+                if matches.len() >= CONTENT_CAP {
+                    capped = true;
+                    break 'walk;
+                }
+                matches.push(content_entry(&rel, i + 1, line, &re));
+            }
+        }
+    }
+    Ok(serde_json::json!({ "matches": matches, "capped": capped }))
+}
+
 /// Subsequence match with a small bonus for a contiguous/prefix hit. None if no
 /// match; an empty query matches everything with score 0.
 fn subseq_score(hay: &str, needle: &str) -> Option<i64> {
@@ -1945,6 +2109,7 @@ fn main() {
             fs_reveal,
             fs_open_default,
             fs_search,
+            content_search,
             nav::nav_probe,
             nav::find_definition,
             lsp::lsp_definition,
@@ -2066,6 +2231,56 @@ fn main() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod content_search_tests {
+    use super::*;
+
+    #[test]
+    fn literal_queries_are_escaped_and_case_folds_by_flag() {
+        let re = content_regex("a.b", false, false, false).unwrap();
+        assert!(re.is_match("xA.By"));
+        assert!(!re.is_match("axb")); // the dot is literal, not a wildcard
+        let cs = content_regex("a.b", false, true, false).unwrap();
+        assert!(!cs.is_match("A.B"));
+    }
+
+    #[test]
+    fn whole_word_wraps_in_boundaries_for_both_modes() {
+        let re = content_regex("cat", false, true, true).unwrap();
+        assert!(re.is_match("a cat sat"));
+        assert!(!re.is_match("concatenate"));
+        let rx = content_regex("ca+t", true, true, true).unwrap();
+        assert!(rx.is_match("a caat sat"));
+        assert!(!rx.is_match("scaats"));
+    }
+
+    #[test]
+    fn a_bad_pattern_is_an_error_not_a_panic() {
+        assert!(content_regex("(unclosed", true, true, false).is_err());
+    }
+
+    #[test]
+    fn ranges_are_utf16_offsets_not_bytes() {
+        // "é" is 2 bytes in UTF-8 but 1 UTF-16 unit; "😀" is 4 bytes / 2 units.
+        let re = content_regex("x", false, true, false).unwrap();
+        assert_eq!(content_ranges(&re, "éx"), vec![(1, 2)]);
+        assert_eq!(content_ranges(&re, "😀x"), vec![(2, 3)]);
+    }
+
+    #[test]
+    fn long_lines_are_cut_and_their_ranges_clipped() {
+        let line = format!("hit {}hit", "a".repeat(CONTENT_MAX_LINE));
+        let re = content_regex("hit", false, true, false).unwrap();
+        let v = content_entry("f.txt", 3, &line, &re);
+        let text = v["lineText"].as_str().unwrap();
+        assert!(text.len() <= CONTENT_MAX_LINE);
+        // Only the in-window hit survives; the one past the cut is dropped.
+        assert_eq!(v["ranges"], serde_json::json!([[0, 3]]));
+        assert_eq!(v["lineNumber"], 3);
+        assert_eq!(v["path"], "f.txt");
+    }
 }
 
 #[cfg(test)]

@@ -87,6 +87,10 @@ const KEYMAP = [
       { keys: "⌘B", label: "Toggle the file sidebar", on: ["b"],
         run: () => document.getElementById("files-toggle").click() },
       { keys: "⌘P", label: "Quick open a file", on: ["p"], run: () => api.quickOpen() },
+      // Bound on the capital: with ⇧ held, e.key is "F", which is what lets
+      // this coexist with plain ⌘F below (see the shiftKey bail in onKey).
+      { keys: "⌘⇧F", label: "Search in project files", on: ["F"],
+        run: () => api.projectSearch() },
       { keys: "⌘F", label: "Find in the terminal or chat",
         on: ["f"], guard: () => !!findTarget(), run: () => api.openFind(findTarget()) },
       // Handled ahead of the table (a ⌃⌥ chord); mirrors the VS Code

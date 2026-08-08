@@ -5791,6 +5791,7 @@ dependencies = [
  "mdns-sd",
  "notify",
  "portable-pty",
+ "regex",
  "russh",
  "russh-sftp",
  "serde",

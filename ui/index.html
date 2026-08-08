@@ -569,6 +569,34 @@
         white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .qopen-empty { color: var(--subtext); font-size: 0.6875rem; padding: 0.5rem 0.875rem 0.75rem; }
 
+      /* ⌘⇧F project search (ui/src/searchPanel.js). Same palette shell as
+         quick open, wider — result lines are code, not filenames. */
+      .psearch { width: 42.5rem; }
+      .psearch-inputrow { display: flex; align-items: center; gap: 0.25rem;
+        border-bottom: 1px solid var(--border); padding-right: 0.5rem; }
+      .psearch-inputrow .qopen-input { flex: 1; min-width: 0; border-bottom: 0; }
+      .psearch-toggle { flex: none; border: 1px solid transparent; background: transparent;
+        color: var(--subtext); font: 0.6875rem var(--font-mono); line-height: 1;
+        padding: 0.25rem 0.3125rem; border-radius: 0.25rem; cursor: pointer; }
+      .psearch-toggle:hover { color: var(--text); background: var(--surface); }
+      .psearch-toggle.on { color: var(--accent); background: var(--surface);
+        border-color: var(--border-strong); }
+      .psearch-list:not(:empty) { max-height: 56vh; }
+      .psearch-file { display: flex; align-items: baseline; gap: 0.5rem;
+        padding: 0.375rem 0.625rem 0.125rem; overflow: hidden; }
+      .psearch-match { display: flex; align-items: baseline; gap: 0.5rem;
+        padding: 0.125rem 0.625rem 0.125rem 1.25rem; border-radius: 0.375rem;
+        cursor: pointer; overflow: hidden; }
+      .psearch-match.sel { background: var(--surface); }
+      .psearch-match:hover { background: var(--bg); }
+      .psearch-line { flex: none; min-width: 2em; text-align: right;
+        font: 0.625rem var(--font-mono); color: var(--subtext); }
+      .psearch-text { flex: 1; min-width: 0; font: 0.6875rem var(--font-mono);
+        color: var(--text-alt); white-space: pre; overflow: hidden;
+        text-overflow: ellipsis; }
+      .psearch-hit { color: var(--text); background: hsla(267, 84%, 81%, 0.22);
+        border-radius: 0.125rem; }
+
       .ssh-field { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.5rem; }
       .ssh-field label { flex: none; width: 4.875rem; font-size: 0.6875rem; color: var(--subtext); }
       .ssh-field.secret label { width: auto; flex: 1; min-width: 0; }

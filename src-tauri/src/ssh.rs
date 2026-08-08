@@ -849,6 +849,61 @@ impl SshManager {
         Ok(paths)
     }
 
+    /// Content search for the ⌘⇧F panel's remote arm: run rg (gitignore-aware,
+    /// binary-safe by default) or fall back to grep -rnI on the host, over one
+    /// exec. Returns (root-relative path, 1-based line, line text) tuples —
+    /// match ranges are recomputed by the caller with the shared regex, so a
+    /// grep-vs-rg dialect difference can't skew the highlights.
+    pub fn remote_content_search(
+        &self,
+        conn: &SshConn,
+        root: &str,
+        query: &str,
+        is_regex: bool,
+        case_sensitive: bool,
+        whole_word: bool,
+    ) -> Result<Vec<(String, usize, String)>, String> {
+        let q = shell_quote(query);
+        let r = shell_quote(root);
+        // Flags shared by dialect: -i case fold, -w whole word, -F literal.
+        let mut rg_flags = String::from("--no-heading --line-number --color=never");
+        let mut grep_flags = String::from("-rnI --exclude-dir=.git --exclude-dir=node_modules");
+        if !case_sensitive {
+            rg_flags.push_str(" -i");
+            grep_flags.push_str(" -i");
+        }
+        if whole_word {
+            rg_flags.push_str(" -w");
+            grep_flags.push_str(" -w");
+        }
+        if is_regex {
+            grep_flags.push_str(" -E");
+        } else {
+            rg_flags.push_str(" -F");
+            grep_flags.push_str(" -F");
+        }
+        let cmd = format!(
+            "cd {r} && \
+             if command -v rg >/dev/null 2>&1; then rg {rg_flags} -- {q} . 2>/dev/null; \
+             else grep {grep_flags} -- {q} . 2>/dev/null; fi | head -c 500000"
+        );
+        let (out, _, _) = self.exec(conn, &cmd)?;
+        // Lines are `./path:line:text`; a path may itself contain colons, but
+        // never a `:<digits>:` run before the real separator in practice.
+        let mut hits = Vec::new();
+        for line in out.lines().take(2500) {
+            let mut parts = line.splitn(3, ':');
+            let (Some(path), Some(num), Some(text)) = (parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            let Ok(n) = num.parse::<usize>() else { continue };
+            let rel = path.strip_prefix("./").unwrap_or(path);
+            hits.push((rel.to_string(), n, text.to_string()));
+        }
+        Ok(hits)
+    }
+
     // Ask the server to forward `remote_port` back to us (Phase 3 IDE socket).
     // Phase 1 only establishes the forward request; wiring accepted channels to
     // a local port belongs to the phase that needs it (it requires handling

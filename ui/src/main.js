@@ -37,6 +37,7 @@ import { initIde } from "./ide.js";
 import { initLayout, applyLayout, paneOrder } from "./layout.js";
 import { initKeys } from "./keys.js";
 import { openQuickOpen } from "./quickopen.js";
+import { openProjectSearch } from "./searchPanel.js";
 import { initLinks } from "./links.js";
 import { initFind, openFind } from "./find.js";
 import {
@@ -341,6 +342,7 @@ async function bootstrap() {
     showPanel,
     cyclePanel,
     quickOpen: openQuickOpen,
+    projectSearch: openProjectSearch,
     editorNav,
     openFind,
     clearTerminal: clearActiveTerm,
