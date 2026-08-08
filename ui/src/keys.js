@@ -125,6 +125,14 @@ const KEYMAP = [
         on: ["ArrowUp", "ArrowDown"],
         guard: () => terminalFocused(),
         run: (e) => api.jumpPrompt(e.key === "ArrowUp" ? -1 : 1) },
+      { keys: "⌘D", label: "Split the terminal right", on: ["d"], guard: () => !typing(),
+        run: () => api.splitTerminal("row") },
+      { keys: "⌘⇧D", label: "Split the terminal down", on: ["D"], guard: () => !typing(),
+        run: () => api.splitTerminal("col") },
+      // Handled ahead of the table (⌘⌥ arrow chords, shared with the pane
+      // cycler below: splits win while the terminal has focus, and ←/→ fall
+      // through to the panes at the tree's edge).
+      { keys: "⌘⌥←→↑↓", label: "Focus the neighbouring split" },
     ],
   },
   {
@@ -227,11 +235,24 @@ function onKey(e) {
     e.stopPropagation();
   };
 
-  // ⌘⌥← / ⌘⌥→ — move focus to the previous/next open pane, in the order they
-  // are laid out on screen.
-  if (mod && e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
-    take();
-    api.cyclePanel(e.key === "ArrowRight" ? 1 : -1);
+  // ⌘⌥ arrows — with the terminal focused and a neighbouring split that way,
+  // move split focus; otherwise ←/→ move focus to the previous/next open
+  // pane, in the order they are laid out on screen. One chord, two rings:
+  // splits inside the terminal first, panes outside it second, so ⌘⌥→ from
+  // the terminal's rightmost split walks on into the next pane.
+  if (mod && e.altKey && /^Arrow(Left|Right|Up|Down)$/.test(e.key)) {
+    const dir = e.key.slice(5).toLowerCase();
+    const inTerminal = document
+      .getElementById("terminal-pane")
+      .contains(document.activeElement);
+    if (inTerminal && api.splitFocusMove(dir)) {
+      take();
+      return;
+    }
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      take();
+      api.cyclePanel(e.key === "ArrowRight" ? 1 : -1);
+    }
     return;
   }
   // ⌘⌥1..9 — jump to the nth tab of the focused panel. Matched on e.code:

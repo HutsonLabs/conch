@@ -776,6 +776,8 @@
         background: transparent; color: var(--text-alt); border-radius: 0.3125rem;
         padding: 0.25rem 0.5rem; font-size: 0.75rem; font-family: inherit; cursor: pointer; }
       .tree-menu button:hover { background: var(--bg-alt); color: var(--text); }
+      .tree-menu button:disabled { opacity: 0.35; cursor: default; }
+      .tree-menu button:disabled:hover { background: transparent; color: var(--text-alt); }
       .tree-menu button.danger:hover { color: var(--red); }
       .tree-menu button.selected { background: var(--bg-alt); color: var(--text); }
       .tree-menu button.has-check { display: flex; align-items: center;
@@ -930,11 +932,33 @@
       /* The header eats the pane's old top padding, so the grid xterm measures
          is whatever is left below it. The side inset stays on the terminal
          itself — the header lines up with the other panes' headers instead.
-         Every tab's xterm is stacked here; hidden ones are display:none, which
-         is why only the active tab is ever fitted (terminals.js). */
+         Every tab is stacked here; hidden ones are display:none, which is why
+         only the active tab is ever fitted (terminals.js). Inside a tab, each
+         split's xterm host is absolutely positioned in pixels straight off
+         the split tree's layout — structure changes never reparent an xterm. */
       #terminal-stack { flex: 1; min-height: 0; margin: 0 0.625rem; position: relative; }
-      .term-host { position: absolute; inset: 0; display: none; }
-      .term-host.active { display: block; }
+      .term-tab { position: absolute; inset: 0; display: none; }
+      .term-tab.active { display: block; }
+      .term-split { position: absolute; overflow: hidden; }
+      /* The focused split — the one ⌘F / ⌘K / restart act on — wears a subtle
+         accent edge, and only once the tab actually holds splits: a lone
+         terminal with a permanent border would just be noise. */
+      .term-tab[data-splits="on"] .term-split { outline: 1px solid transparent;
+        outline-offset: -1px; border-radius: 0.375rem;
+        transition: outline-color 0.12s ease; }
+      .term-tab[data-splits="on"] .term-split.focused {
+        outline-color: hsla(267, 84%, 81%, 0.4); }
+      /* Split dividers (terminals.js): the gap between splits is the drag
+         target, same recipe as the pane gutters below. */
+      .split-divider { position: absolute; display: none; touch-action: none; }
+      .split-divider[data-dir="row"] { cursor: col-resize; }
+      .split-divider[data-dir="col"] { cursor: row-resize; }
+      .split-divider::after { content: ""; position: absolute;
+        border-radius: 0.1875rem; }
+      .split-divider[data-dir="row"]::after { inset: 30% 0.125rem; }
+      .split-divider[data-dir="col"]::after { inset: 0.125rem 30%; }
+      .split-divider:hover::after { background: var(--border-strong); }
+      .split-divider.dragging::after { background: var(--accent); }
       .xterm { height: 100%; }
 
       /* OSC 133 exit badge (terminals.js badgeExit): an xterm decoration on a
@@ -2049,7 +2073,8 @@
             </svg>
           </button>
         </div>
-        <!-- Every tab's xterm lives here at once; only .active is displayed. -->
+        <!-- Every tab (and its splits' xterms) lives here at once; only the
+             .active tab is displayed. -->
         <div id="terminal-stack"></div>
       </section>
       <section id="editor-pane" aria-label="Editor">

@@ -18,6 +18,9 @@ export function showMenu(x, y, entries) {
       continue;
     }
     const b = document.createElement("button");
+    // A dimmed row keeps its place (and explains itself via `label`) rather
+    // than vanishing — e.g. the split entries at the shell cap.
+    if (entry.disabled) b.disabled = true;
     if (entry.danger) b.classList.add("danger");
     if (entry.selected) b.classList.add("selected");
     if (entry.check) {

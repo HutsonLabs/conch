@@ -1,7 +1,10 @@
 // Persists lightweight layout state — which panels are open per workspace
 // (panelsByRoot, keyed by anchor path, with "panels" as the launch snapshot /
 // legacy fallback), their arrangement (order / sizes / stacking, under the
-// "layout" key, owned by layout.js), and the editor's open file + cursor per
+// "layout" key, owned by layout.js), the terminal's split trees per workspace
+// (termSplits, keyed by anchor path — structure + ratios only, owned by
+// terminals.js; restore spawns fresh shells into the remembered geometry),
+// and the editor's open file + cursor per
 // workspace (editorFiles, keyed by anchor path) — to localStorage, so the app
 // reopens the way you left it. The chat composer's per-conversation drafts
 // ride along under "chatDrafts" (keyed by conversation key, owned by
