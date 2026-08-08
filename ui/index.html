@@ -258,13 +258,19 @@
          view's status letters use, so "+ is additions" reads the same app-wide.
          Mono with tabular figures to match the tree's per-file counts — the two
          readouts get compared against each other — and because this repaints on
-         a 3s poll, proportional digits would shuffle the branch label sideways
-         every time a number changed width. */
+         every git status event, proportional digits would shuffle the branch
+         label sideways every time a number changed width. */
       #status-diff { display: inline-flex; gap: 0.25rem; margin-left: 0.125rem; flex: none;
         font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
       #status-diff[hidden] { display: none; }
       #status-diff .dadd { color: var(--green); }
       #status-diff .ddel { color: var(--red); }
+      /* Ahead/behind vs upstream ("↑2 ↓1"), between the branch and the churn.
+         Muted — it's context, not an alert — and mono/tabular for the same
+         no-shuffle reason as the churn counts. */
+      #status-ab { flex: none; margin-left: 0.125rem; color: var(--subtext);
+        font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+      #status-ab[hidden] { display: none; }
       /* Quick-open search — an icon in the right cluster (same shape as the
          bell and gear), in flex flow, so it can never sit on top of the
          branch button the way the old window-centered bar did. Hovering it
@@ -382,7 +388,7 @@
          strip) 470 and 360 here are roughly 35.625rem and 28.75rem of window; in
          the browser the same thresholds just fire at a narrower viewport. */
       @container (max-width: 29.375rem) {
-        #status-diff { display: none; }
+        #status-diff, #status-ab { display: none; }
       }
       @container (max-width: 22.5rem) {
         #palette-btn { display: none; }
@@ -2081,6 +2087,7 @@
             <path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M17 7a2 2 0 1 0 0-4a2 2 0 0 0 0 4M7 7a2 2 0 1 0 0-4a2 2 0 0 0 0 4m0 14a2 2 0 1 0 0-4a2 2 0 0 0 0 4M7 7v10M17 7v1c0 2.5-2 3-2 3l-6 2s-2 .5-2 3v1" />
           </svg>
           <span id="status-branch"></span>
+          <span id="status-ab" hidden></span>
           <span id="status-diff" hidden></span>
         </button>
       </div>

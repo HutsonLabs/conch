@@ -222,6 +222,12 @@ function paintActivity(chip, id) {
 
 // --- Git branch/dirty readout + Claude worktree following (Phase 5) ---
 
+// One-shot chip readout for a background anchor. Deliberately still the
+// legacy git_status command: a non-active anchor must not spawn a status
+// watcher of its own (N anchors would mean N pollers), and when the repo
+// happens to be watched anyway the backend serves this from the snapshot
+// cache for free. The active anchor's chip stays fresh without this — the
+// git://status listener in initAnchors folds every event in.
 async function refreshGit(anchor) {
   if (!anchor?.path) return;
   try {
@@ -240,12 +246,6 @@ function paintGit(chip, id) {
   if (!el) return;
   const g = gitInfo.get(id);
   el.textContent = g?.branch ? g.branch + (g.dirty ? " ●" : "") : "";
-}
-
-/// Re-read the active anchor's git readout (e.g. after the titlebar branch
-/// selector checks out a different branch).
-export function refreshActiveGit() {
-  refreshGit(activeAnchor());
 }
 
 // Surface each worktree Claude created under a repo as a nested child anchor,
@@ -421,7 +421,8 @@ async function addFolder() {
   render();
   emitChange();
   await apply([{ op: "upsert", anchor }, { op: "setActive", id: anchor.id }]);
-  refreshGit(anchor);
+  // The new anchor is active, so the status service is already watching it
+  // (emitChange above) — its snapshot event paints the chip.
   registerWorktreeWatch(anchor);
 }
 
@@ -441,7 +442,7 @@ async function addSshFolder() {
   render();
   emitChange();
   await apply([{ op: "upsert", anchor }, { op: "setActive", id: anchor.id }]);
-  refreshGit(anchor);
+  // Active ⇒ watched ⇒ the snapshot event paints the chip; no refetch here.
 }
 
 /// Patch an anchor in place (e.g. lastSessionId, permMode) and persist. Does
@@ -467,7 +468,8 @@ export function setActiveAnchor(id) {
   render();
   emitChange();
   apply([{ op: "setActive", id }]);
-  refreshGit(activeAnchor()); // dirty state may have changed since last look
+  // No git refetch: emitChange pointed the status service at this root
+  // (tree.js), and the watch answers with an immediate snapshot event.
 }
 
 /// Per-anchor teardown once it's out of `state.anchors`: transient maps,
@@ -681,11 +683,34 @@ export async function initAnchors() {
   // the shared anchor state; adopt its doc so a workspace added over there
   // exists over here too — instead of being clobbered by our next mutation.
   listen("anchors://changed", (e) => takeDoc(e.payload));
+  // Free freshness for chips: fold every git://status snapshot into whichever
+  // anchor owns that root. The active anchor's root is always watched
+  // (tree.js), so its chip tracks branch switches and dirtiness with zero
+  // extra round trips; other clients' watches feed background chips too.
+  listen("git://status", (e) => {
+    const { root, snapshot } = e.payload ?? {};
+    if (!root) return;
+    for (const a of state.anchors.filter((x) => x.path === root)) {
+      gitInfo.set(a.id, { branch: snapshot?.branch ?? null, dirty: !!snapshot?.dirty });
+      const chip = chipFor(a.id);
+      if (chip) paintGit(chip, a.id);
+    }
+  });
   const active = activeAnchor();
   const rest = state.anchors.filter((a) => a !== active);
+  // One belt-and-braces one-shot for the active chip: the watch's immediate
+  // snapshot usually beats it, but the listener above may register after that
+  // first event on some transports.
   if (active) refreshGit(active);
   queueMicrotask(() => {
-    for (const a of rest) refreshGit(a);
+    // Background chips get one-shot readouts a few at a time — every one is
+    // a git subprocess (or an SSH round trip), and a long anchor list used to
+    // fire them all at once.
+    const queue = rest.slice();
+    const lane = async () => {
+      for (let a; (a = queue.shift()); ) await refreshGit(a);
+    };
+    Promise.all(Array.from({ length: 3 }, lane)).catch(() => {});
     for (const a of state.anchors.filter((x) => !x.parentId)) registerWorktreeWatch(a);
     healTildePaths();
   });

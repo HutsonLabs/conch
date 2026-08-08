@@ -6,7 +6,8 @@
 // back to the shell's cwd polled from the Rust backend (session_info), same as
 // the old status readout.
 import { invoke, listen } from "./tauri.js";
-import { activePath, activeConn, connKey, connLabel, onAnchorChange, setActiveAnchor, refreshActiveGit } from "./anchors.js";
+import { activePath, activeConn, connKey, connLabel, onAnchorChange, setActiveAnchor } from "./anchors.js";
+import { aheadBehind } from "./gitSnapshot.js";
 import { div, mkBtn, timeAgo, tildify } from "./dom.js";
 import { openQuickOpen } from "./quickopen.js";
 import { activeTermId, activeOsc7 } from "./terminals.js";
@@ -17,6 +18,7 @@ const pathText = () => document.getElementById("status-path-text");
 const connChip = () => document.getElementById("status-conn");
 const gitBtn = () => document.getElementById("status-git");
 const branchEl = () => document.getElementById("status-branch");
+const abEl = () => document.getElementById("status-ab");
 const diffEl = () => document.getElementById("status-diff");
 const paletteBtn = () => document.getElementById("palette-btn");
 const bellBtn = () => document.getElementById("bell-btn");
@@ -96,49 +98,79 @@ function paintDiff(stat) {
 // map doesn't know degrades to no suffix rather than nonsense.
 const GIT_OP_LABEL = { merge: "merging", rebase: "rebasing", "cherry-pick": "cherry-picking" };
 
+// Latest git://status snapshot for the active anchor's root, and which root
+// it belongs to. The status service (watched from tree.js, one watch per
+// active anchor) pushes these only on change — no titlebar poll anymore.
+let activeSnap = null;
+let activeSnapRoot = null;
+
+/// "↑2 ↓1" vs upstream, muted, between the branch and the churn. Hidden when
+/// there's no upstream or nothing to say.
+function paintAheadBehind(snap) {
+  const el = abEl();
+  const text = aheadBehind(snap);
+  el.textContent = text;
+  el.hidden = !text;
+}
+
+/// Repaint the whole git half of the readout from one snapshot (or a
+/// {branch, op} shim from the no-anchor fallback below).
+function paintGitReadout(snap) {
+  lastBranch = snap?.branch ?? null;
+  // Mid-rebase the head is often detached (branch null) while op is set, so
+  // the op alone still earns the readout: "rebasing" beats a blank chip.
+  const opLabel = GIT_OP_LABEL[snap?.op] ?? null;
+  branchEl().textContent = snap?.branch
+    ? opLabel
+      ? `${snap.branch} · ${opLabel}`
+      : snap.branch
+    : opLabel ?? "";
+  paintAheadBehind(snap);
+  paintDiff(snap?.stats ?? null);
+  gitBtn().style.display = snap?.branch || opLabel ? "flex" : "none";
+}
+
 /// Repaint the path + branch readout. Active anchor first, shell cwd fallback.
+/// With an anchor the git half comes straight from the snapshot cache (the
+/// git://status listener repaints on every event); the backend is only asked
+/// anything on the anchorless path.
 async function refresh() {
   let cwd = activePath();
   let branch = null;
   let op = null;
-  let stat = null;
   paintConn();
+  if (cwd) {
+    lastCwd = cwd;
+    paintPath(cwd);
+    paintGitReadout(activeSnapRoot === cwd ? activeSnap : null);
+    return;
+  }
   try {
-    if (cwd) {
-      // Remote anchors run git over ssh (conn set); local anchors pass null.
-      // The two probes are independent, so they share one tick rather than
-      // making the 3s poll twice as long. Stats are optional: a failure there
-      // must not cost us the branch readout.
-      const conn = activeConn();
-      const [g, s] = await Promise.all([
-        invoke("git_status", { path: cwd, conn }),
-        invoke("git_diff_stat", { path: cwd, conn }).catch(() => null),
-      ]);
-      branch = g?.branch ?? null;
-      op = g?.op ?? null;
-      stat = s;
+    // No anchor: read the cwd off the shell in the front terminal tab. The
+    // shell's own OSC 7 report wins when it has arrived — it follows every
+    // cd instantly and it works for remote shells, where lsof on a local
+    // pid can see nothing. session_info (lsof) stays as the fallback for
+    // shells without integration. This path keeps its one-shot git_status:
+    // an anchorless cwd is nobody's watched root, so no event covers it.
+    const o7 = activeOsc7();
+    if (o7) {
+      cwd = o7.path;
+      // Local paths still get a branch; a remote path just fails the probe.
+      const g7 = await invoke("git_status", { path: cwd, conn: null }).catch(() => null);
+      branch = g7?.branch ?? null;
+      op = g7?.op ?? null;
     } else {
-      // No anchor: read the cwd off the shell in the front terminal tab. The
-      // shell's own OSC 7 report wins when it has arrived — it follows every
-      // cd instantly and it works for remote shells, where lsof on a local
-      // pid can see nothing. The lsof poll (session_info) stays as the
-      // fallback for shells without integration.
-      const o7 = activeOsc7();
-      if (o7) {
-        cwd = o7.path;
-        // Local paths still get a branch; a remote path just fails the probe.
-        const g7 = await invoke("git_status", { path: cwd, conn: null }).catch(() => null);
-        branch = g7?.branch ?? null;
-        op = g7?.op ?? null;
-      } else {
-        [cwd, branch] = await invoke("session_info", { termId: activeTermId() });
-      }
+      [cwd, branch] = await invoke("session_info", { termId: activeTermId() });
     }
   } catch {
-    return; // backend not ready yet; try again next tick
+    return; // backend not ready yet; try again on the next repaint trigger
   }
   lastCwd = cwd ?? null;
-  lastBranch = branch ?? null;
+  paintPath(cwd);
+  paintGitReadout({ branch, op });
+}
+
+function paintPath(cwd) {
   const t = pathText();
   t.textContent = "";
   if (cwd) {
@@ -148,16 +180,6 @@ async function refresh() {
   } else {
     t.textContent = "choose folder";
   }
-  // Mid-rebase the head is often detached (branch null) while op is set, so
-  // the op alone still earns the readout: "rebasing" beats a blank chip.
-  const opLabel = GIT_OP_LABEL[op] ?? null;
-  branchEl().textContent = branch
-    ? opLabel
-      ? `${branch} · ${opLabel}`
-      : branch
-    : opLabel ?? "";
-  paintDiff(stat);
-  gitBtn().style.display = branch || opLabel ? "flex" : "none";
 }
 
 /// Branch selector: list local branches for the current repo; clicking one
@@ -184,7 +206,9 @@ async function openBranchMenu() {
       if (b === lastBranch) return;
       try {
         await invoke("git_checkout", { path, branch: b, conn: activeConn() });
-        refreshActiveGit(); // keep the anchor chips' branch labels in step
+        // Watched (anchored) roots repaint — readout and anchor chip both —
+        // off the poked snapshot event; the anchorless fallback refetches.
+        invoke("git_status_poke", { root: path, conn: activeConn() }).catch(() => {});
         refresh();
       } catch (err) {
         menu.textContent = "";
@@ -327,14 +351,29 @@ export function initTitlebar() {
     if (!e.target.closest(".title-menu")) closeMenus();
   });
   // Follow the active anchor: viewing a workspace reads its bell entries, and
-  // a switch re-points the path/branch readout immediately.
+  // a switch re-points the path/branch readout immediately. The cached
+  // snapshot belongs to the previous root, so it's dropped — the new root's
+  // watch (tree.js) answers with an immediate snapshot event.
   onAnchorChange((a) => {
     closeMenus();
     if (a) {
       notifs = notifs.filter((n) => n.anchorId !== a.id);
       paintBell();
     }
+    activeSnap = null;
+    activeSnapRoot = null;
     refresh();
+  });
+  // The git half of the readout, pushed by the status service only when
+  // something changed. This replaces the old 3s git_status+git_diff_stat poll
+  // (1,200 round-trips an hour on a remote anchor).
+  listen("git://status", (e) => {
+    const { root, snapshot } = e.payload ?? {};
+    if (!root || root !== activePath()) return;
+    activeSnap = snapshot ?? null;
+    activeSnapRoot = root;
+    lastCwd = root;
+    paintGitReadout(snapshot);
   });
   // Blocked-session count from anchors.js: number the bell and the dock icon.
   window.addEventListener("agents-blocked", (e) => {
@@ -358,16 +397,15 @@ export function initTitlebar() {
   });
   paintBell();
   refresh();
-  // Each tick is two backend calls, and on a remote anchor both cross the SSH
-  // link — 1,200 round-trips an hour into a window that may have been minimized
-  // behind a day's other work. An occluded or minimized WKWebView reports
-  // hidden, so skip those ticks and catch up the moment the window is looked at
-  // again: the readout is never stale when anyone can see it. Notifications are
-  // unaffected — the bell and the dock badge are event-driven, not polled.
-  setInterval(() => {
-    if (!document.hidden) refresh();
-  }, 3000);
+  // No poll: anchored readouts are event-driven above. Only the anchorless
+  // fallback (shell cwd + one-shot git_status) still needs nudging — a
+  // finished command (OSC 133 D, after every prompt) is when the cwd or the
+  // repo most plausibly moved, and a re-shown window catches up whatever
+  // happened while it was hidden.
+  window.addEventListener("shell-integration", (e) => {
+    if (e.detail?.kind === "D" && !activePath()) refresh();
+  });
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) refresh();
+    if (!document.hidden && !activePath()) refresh();
   });
 }

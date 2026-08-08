@@ -11,14 +11,14 @@
 // rather than a modal, and deletes go to the Trash (see fs_trash) so a misclick
 // is recoverable.
 import { invoke, listen } from "./tauri.js";
-import { activePath, activeConn, onAnchorChange } from "./anchors.js";
+import { activePath, activeConn, connKey, onAnchorChange } from "./anchors.js";
 import { openInEditor, openDiffInEditor } from "./editor.js";
 import { fileIcon, folderIcon, iconsReady } from "./icons.js";
 import { showMenu } from "./menu.js";
 import { el, mentionInComposer } from "./dom.js";
 import { toast, confirmDialog } from "./toast.js";
 import { setPressed } from "./a11y.js";
-import { makeSingleFlight } from "./singleflight.js";
+import { snapshotMaps, bannerFor } from "./gitSnapshot.js";
 
 /// Status-letter badge for one changed file (M/A/D/R/U).
 const gstatBadge = (st) => el("span", "gstat " + st.toLowerCase(), st);
@@ -65,10 +65,11 @@ const dirContainers = new Map();
 const dirOpeners = new Map();
 
 // --- Git status ----------------------------------------------------------
-// Repo-relative path -> status letter (M/A/D/R/U), plus every directory that
+// Repo-relative path -> status letter (M/A/D/R/U/C), plus every directory that
 // contains a change. Feeds the tree's diff indicators and the git view; kept
-// fresh by a modest poll while the sidebar is open (see initTree). Untracked
-// directories arrive from porcelain with a trailing slash.
+// fresh by the backend status service, which pushes a git://status snapshot
+// for the watched root whenever anything changed (see ensureGitWatch below).
+// Untracked directories arrive from porcelain with a trailing slash.
 
 const gitRootEl = document.getElementById("git-root");
 let gitFiles = new Map();
@@ -76,25 +77,7 @@ let gitDirs = new Set();
 let gitEntries = []; // full porcelain entries incl. index/work split
 let gitStats = new Map(); // rel -> {added, deleted}
 let gitDirStats = new Map(); // dir rel -> rolled-up totals of everything beneath
-let gitStatFp = "|"; // stat half of the fingerprint, kept across a failed stat call
-let gitFingerprint = ""; // skip DOM work when status output is unchanged
-
-/// Sum every file's churn onto each of its ancestor directories, so a collapsed
-/// folder can say how much moved inside it without being expanded.
-function rollUpDirStats() {
-  gitDirStats = new Map();
-  for (const [rel, st] of gitStats) {
-    let i = rel.lastIndexOf("/");
-    while (i > 0) {
-      const dir = rel.slice(0, i);
-      const acc = gitDirStats.get(dir) || { added: 0, deleted: 0 };
-      acc.added += st.added;
-      acc.deleted += st.deleted;
-      gitDirStats.set(dir, acc);
-      i = rel.lastIndexOf("/", i - 1);
-    }
-  }
-}
+let gitStatsMeta = null; // whole stats block, for the untracked-cap note
 
 // Slim dismissible banner above the sidebar views: a git failure (the last
 // good state stays on screen behind it — a broken repo must not read as
@@ -126,76 +109,75 @@ function setGitBanner(kind, text) {
   gitBannerEl.hidden = false;
 }
 
-// Single-flight + sequence token (singleflight.js): the 4s timer, the
-// fs-watcher flush and every post-action forced refresh overlap freely, and
-// a slow early response must never overwrite a newer one and then latch its
-// own fingerprint. `stale()` says a newer refresh owns the view now.
-const refreshGitStatus = makeSingleFlight(doRefreshGitStatus);
+// --- Status service wiring (#53) ------------------------------------------
+// One backend poller per watched repo root (git_status_watch) pushes a
+// git://status {root, snapshot} event whenever the snapshot changed — plus
+// immediately on watch. This side just applies snapshots: no poll, no
+// fingerprint, no single-flight, because there's exactly one producer per
+// root and it already debounces and dedupes.
 
-async function doRefreshGitStatus(stale) {
-  await iconsReady; // icon data is fetched, not imported — don't paint rows blank
-  if (!rootPath) {
-    gitFiles = new Map();
-    gitDirs = new Set();
-    gitEntries = [];
-    gitStats = new Map();
-    gitDirStats = new Map();
-    gitStatFp = "|";
-    gitFingerprint = "";
-    gitRootEl.textContent = "";
-    setGitBanner(null, "");
-    updateCommitBox();
-    return;
+let watchedRoot = null;
+let watchedConn = null;
+
+const watchKey = (path, conn) => (path ? `${conn ? connKey(conn) : "local"}|${path}` : null);
+
+/// Point the status service at the (possibly new) active root. Idempotent;
+/// unwatches the previous root first, so the backend runs one poller per
+/// anchor actually on screen — not one per render.
+function ensureGitWatch(path, conn) {
+  if (watchKey(path, conn) === watchKey(watchedRoot, watchedConn)) return;
+  if (watchedRoot) {
+    invoke("git_status_unwatch", { root: watchedRoot, conn: watchedConn }).catch(() => {});
   }
-  const path = rootPath;
-  const conn = activeConn();
-  // One round trip's worth of latency, not three. The stat and status calls
-  // swallow their own errors: they're decoration, and a hiccup there must
-  // never blank the status letters the porcelain call did manage to fetch.
-  // git_changed_files can now reject outright (git missing, repo broken) —
-  // that failure is kept, not coerced to [], so it can reach the banner.
-  const [entriesRes, stat, status] = await Promise.all([
-    invoke("git_changed_files", { path, conn }).then(
-      (v) => ({ entries: v }),
-      (e) => ({ error: String(e) }),
-    ),
-    invoke("git_diff_stat", { path, conn }).catch(() => null),
-    invoke("git_status", { path, conn }).catch(() => null),
-  ]);
-  if (stale() || path !== rootPath) return; // a newer refresh owns the view now
-  const gitError = entriesRes.error ?? status?.error ?? null;
-  if (gitError) setGitBanner("err", gitError);
-  else if (status?.op) setGitBanner("op", `${status.op} in progress`);
-  else setGitBanner(null, "");
+  watchedRoot = path ?? null;
+  watchedConn = conn ?? null;
+  clearGitState(); // the old repo's badges must not decorate the new tree
+  if (watchedRoot) {
+    // The watch replies with an immediate snapshot event, which repaints.
+    invoke("git_status_watch", { root: watchedRoot, conn: watchedConn }).catch(() => {});
+  }
+}
+
+/// Ask the service for an immediate (backend-debounced) tick. Every
+/// post-action invalidation funnels through here — the repaint arrives as
+/// the resulting git://status event, or not at all if nothing changed.
+function pokeGit() {
+  if (!watchedRoot) return;
+  invoke("git_status_poke", { root: watchedRoot, conn: watchedConn }).catch(() => {});
+}
+
+function clearGitState() {
+  gitFiles = new Map();
+  gitDirs = new Set();
+  gitEntries = [];
+  gitStats = new Map();
+  gitDirStats = new Map();
+  gitStatsMeta = null;
+  gitRootEl.textContent = "";
+  setGitBanner(null, "");
+  updateCommitBox();
+}
+
+/// Fold one git://status snapshot into the state maps and repaint. The only
+/// writer of the git state since the polling refresh was removed.
+async function applySnapshot(snap) {
+  await iconsReady; // icon data is fetched, not imported — don't paint rows blank
+  const banner = bannerFor(snap);
+  setGitBanner(banner?.kind ?? null, banner?.text ?? "");
   // On failure keep the last-good entries/badges on screen rather than
   // blanking the view into a fake "no changes".
-  if (entriesRes.error) return;
-  const entries = entriesRes.entries;
-  // Line counts move without the porcelain output changing a byte (edit an
-  // already-modified file and it's still just "M"), so the stat rows are part
-  // of the fingerprint too — otherwise the numbers would freeze at their first
-  // reading. A failed stat call reuses the last fingerprint half rather than a
-  // sentinel, so it neither repaints nor thrashes.
-  const statFp = stat ? "|" + JSON.stringify(stat.files) : gitStatFp;
-  const fp = JSON.stringify(entries) + statFp;
-  if (fp === gitFingerprint) return;
-  gitFingerprint = fp;
-  gitStatFp = statFp;
-  if (stat) {
-    gitStats = new Map(stat.files.map((f) => [f.path, { added: f.added, deleted: f.deleted }]));
-    rollUpDirStats();
-  }
-  gitEntries = entries;
-  gitFiles = new Map(entries.map((e) => [e.path, e.status]));
-  gitDirs = new Set();
-  for (const rel of gitFiles.keys()) {
-    if (rel.endsWith("/")) gitDirs.add(rel.slice(0, -1));
-    let i = rel.lastIndexOf("/", rel.length - 2);
-    while (i > 0) {
-      gitDirs.add(rel.slice(0, i));
-      i = rel.lastIndexOf("/", i - 1);
-    }
-  }
+  if (snap?.error) return;
+  const m = snapshotMaps(snap);
+  gitEntries = m.entries;
+  gitFiles = m.files;
+  gitDirs = m.dirs;
+  gitStats = m.stats;
+  gitDirStats = m.dirStats;
+  gitStatsMeta = snap?.stats ?? null;
+  updateCommitBox();
+  // The sidebar may be closed (rootPath null) or mid-switch — the maps are
+  // still worth keeping fresh, but there's nothing to repaint.
+  if (!rootPath || rootPath !== watchedRoot) return;
   for (const item of rootEl.querySelectorAll(".tree-item")) decorateItem(item);
   if (sidebar.dataset.view === "git") renderGitView();
 }
@@ -225,15 +207,14 @@ function decorateItem(item) {
 }
 
 /// Run a stage/unstage-style git command against one repo-relative path, then
-/// force a status refresh so both sections repaint.
+/// poke the status service — both sections repaint off the resulting event.
 async function gitAction(cmd, file) {
   try {
     await invoke(cmd, { path: rootPath, file, conn: activeConn() });
   } catch (e) {
     toast(e, "err");
   }
-  gitFingerprint = "";
-  await refreshGitStatus();
+  pokeGit();
 }
 
 /// Discard one unstaged entry. Tracked files restore from the index; untracked
@@ -249,8 +230,7 @@ async function discardEntry(rel, status) {
     } catch (e) {
       toast(e, "err");
     }
-    gitFingerprint = "";
-    await refreshGitStatus();
+    pokeGit();
   } else {
     const ok = await confirmDialog({
       title: `Discard changes to “${name}”?`,
@@ -339,6 +319,18 @@ function renderGitView() {
   if (changes.length) {
     gitRootEl.appendChild(el("div", "git-section", `changes · ${changes.length}`));
     for (const e of changes) gitRootEl.appendChild(gitRow(e.path, e.work, false, e.conflicted));
+  }
+  // The backend caps how many untracked files get per-file line counts, so
+  // the churn totals under-report past it. Same quiet caption style as the
+  // tree's own "Showing N of M".
+  if (gitStatsMeta?.untracked_capped) {
+    const note = el(
+      "div",
+      "tree-capped",
+      `${gitStatsMeta.untracked_total} untracked — line counts capped`,
+    );
+    note.title = "Too many untracked files: +/− totals only cover the first batch";
+    gitRootEl.appendChild(note);
   }
 }
 
@@ -464,8 +456,9 @@ function initCommitBox() {
         commitToast(String(e), false);
       }
     });
-    gitFingerprint = "";
-    await refreshGitStatus(); // repaints sections and re-enables via updateCommitBox
+    pokeGit(); // a successful commit's event repaints the sections
+    // Re-enable directly: a failed commit changes nothing, so no event comes.
+    updateCommitBox();
   });
   // The draft takes 5-25s, so the button streams instead of stalling: it turns
   // into a spinner you can click again to cancel, and the message lands in the
@@ -505,6 +498,7 @@ function initCommitBox() {
       } catch (e) {
         commitToast(String(e), false);
       }
+      pokeGit(); // ahead/behind moved; let the snapshot event repaint it
     }));
 }
 
@@ -627,7 +621,7 @@ export async function reloadDir(path) {
 // reading it. Instead each listed directory remembers what it rendered (fp),
 // a sync only re-lists, and only a directory whose listing actually differs is
 // rebuilt. A quiet remote tree therefore costs one readdir per open folder and
-// zero DOM work — the same bargain the git poll above already makes.
+// zero DOM work — the same bargain the status service's snapshot dedupe makes.
 
 const REMOTE_SYNC_MS = 5000;
 // A command finishing in the terminal is the moment a remote tree is most
@@ -951,16 +945,17 @@ export async function setTreeRoot(path) {
   rootEl.textContent = "";
   dirContainers.clear();
   dirOpeners.clear();
-  gitFingerprint = ""; // force a re-fetch against the (possibly new) root
+  // Re-point the status service; a changed root clears the maps and the
+  // watch's immediate snapshot event fills them back in.
+  ensureGitWatch(rootPath, activeConn());
   if (!rootPath) {
     invoke("fs_unwatch").catch(() => {});
-    return refreshGitStatus();
+    return;
   }
   dirContainers.set(rootPath, rootEl);
   // Remote fs_watch is a no-op (no inotify over SSH); the tree relies on the
   // manual renderDir below and refresh actions instead.
   invoke("fs_watch", { path: rootPath, conn: activeConn() }).catch(() => {});
-  await refreshGitStatus();
   await (rootEl.loading = renderDir(rootEl, rootPath));
 }
 
@@ -1026,9 +1021,8 @@ export function initTree() {
     setPressed(filesView, view !== "git");
     setPressed(gitToggle, view === "git");
     if (view === "git") {
-      renderGitView(); // show current data now; the refresh repaints if stale
-      gitFingerprint = "";
-      refreshGitStatus();
+      renderGitView(); // show current data now; the poke's event repaints if stale
+      pokeGit();
     }
   };
   filesView.addEventListener("click", () => setView("files"));
@@ -1052,25 +1046,21 @@ export function initTree() {
         setView("git");
         commitToast(String(e), false);
       }
-    }).then(() => {
-      gitFingerprint = "";
-      refreshGitStatus();
-    });
+    }).then(() => pokeGit());
   });
   initCommitBox();
-  // Modest poll keeps indicators and the git view fresh while the sidebar is
-  // open; the fingerprint check makes unchanged polls DOM-free.
-  // Also skipped while the window is hidden — same reasoning as the titlebar's
-  // poll, and the fs watcher below catches anything that lands meanwhile.
-  setInterval(() => {
-    if (!document.hidden && document.body.dataset.files === "on" && rootPath)
-      refreshGitStatus();
-  }, 4000);
+  // Snapshots for the watched root. The backend emits only on change (plus
+  // once per watch), so applying unconditionally is cheap and DOM-safe.
+  listen("git://status", (e) => {
+    const { root, snapshot } = e.payload ?? {};
+    if (root && root === watchedRoot) applySnapshot(snapshot);
+  });
 
   // Filesystem watcher (fs_watch): re-list just the touched directories, and
-  // refresh git badges. Debounced — saves and git operations arrive in bursts.
-  // Directories that were never listed have no loaded container to go stale;
-  // they list fresh when expanded.
+  // nudge the status service (worktree edits don't touch .git, so its own
+  // git-dir watcher can't see them). Debounced — saves and git operations
+  // arrive in bursts. Directories that were never listed have no loaded
+  // container to go stale; they list fresh when expanded.
   let pendingDirs = new Set();
   let flushTimer = null;
   listen("fs://changed", (e) => {
@@ -1080,6 +1070,7 @@ export function initTree() {
       flushTimer = null;
       const dirs = pendingDirs;
       pendingDirs = new Set();
+      pokeGit();
       if (document.body.dataset.files !== "on" || !rootPath) return;
       for (const dir of dirs) {
         const container = dirContainers.get(dir);
@@ -1088,7 +1079,6 @@ export function initTree() {
         if (!container?.loading || container.querySelector(".tree-edit")) continue;
         reloadDir(dir);
       }
-      refreshGitStatus();
     }, 250);
   });
 
@@ -1096,8 +1086,13 @@ export function initTree() {
   // syncOpenDirs), so they poll instead — and jump the queue whenever a command
   // finishes in the terminal, which is when a remote tree most often goes
   // wrong. Local anchors are already covered by the watcher and skip both.
+  // The same moment is when a remote repo's git state most often moved, and
+  // the status service can't watch a remote .git — so the poke rides along
+  // (backend-debounced; a no-op when nothing is watched).
   window.addEventListener("shell-integration", (e) => {
-    if (e.detail?.kind === "D" && activeConn()) scheduleSync();
+    if (e.detail?.kind !== "D") return;
+    if (watchedConn) pokeGit();
+    if (activeConn()) scheduleSync();
   });
   setInterval(() => {
     if (!document.hidden && document.body.dataset.files === "on" && activeConn())
@@ -1122,7 +1117,9 @@ export function initTree() {
   });
 
   // Re-root whenever the active anchor changes. Rebuild only while the sidebar
-  // is open; otherwise drop the cache so the next open rebuilds fresh.
+  // is open; otherwise drop the cache so the next open rebuilds fresh. The git
+  // watch follows the anchor either way — the titlebar readout and the anchor
+  // chips consume the same git://status stream even with the sidebar closed.
   onAnchorChange((anchor) => {
     if (document.body.dataset.files === "on") {
       setTreeRoot(anchor?.path ?? null);
@@ -1132,6 +1129,7 @@ export function initTree() {
       dirContainers.clear();
       dirOpeners.clear();
       invoke("fs_unwatch").catch(() => {});
+      ensureGitWatch(anchor?.path ?? null, anchor?.connection ?? null);
     }
   });
 }
