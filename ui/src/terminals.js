@@ -23,6 +23,7 @@ import { invoke, listen, bootId } from "./tauri.js";
 import { createOutputCursor } from "./replayCursor.js";
 import { createSpawnGate } from "./spawnGate.js";
 import { openExternal } from "./links.js";
+import { attachPathLinks } from "./termLinks.js";
 import { el } from "./dom.js";
 import { TabStrip } from "./tabstrip.js";
 import { showMenu } from "./menu.js";
@@ -189,6 +190,9 @@ function makeTab() {
   // webview — route clicks through the opener plugin instead.
   term.loadAddon(new WebLinksAddon((_e, uri) => openExternal(uri)));
   term.open(host);
+  // File paths in output (compiler/test locations) become ⌘-clickable links
+  // into the editor pane. Registered after open; term.dispose() tears it down.
+  attachPathLinks(term, id);
 
   // The gate decides which pty events belong to this tab's current shell —
   // the respawn-race rules live in spawnGate.js where they're unit-tested.

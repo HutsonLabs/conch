@@ -709,9 +709,18 @@ function relPath(p) {
   return root && p.startsWith(root + "/") ? p.slice(root.length + 1) : null;
 }
 
-// Caret offset for freshly loaded text: the first occurrence of `locate` when
-// given (and found), otherwise `at` clamped to the text.
+// Caret offset for freshly loaded text: a `{line, col}` locate (1-based, from
+// a terminal path link) lands on that position clamped to the document; a
+// string locate lands on its first occurrence (follow-mode's changed region);
+// otherwise `at` clamped to the text.
 function resolveCaret(text, at, locate) {
+  if (locate && typeof locate === "object") {
+    const lines = text.split("\n");
+    const line = Math.min(Math.max(1, locate.line | 0), lines.length);
+    let off = 0;
+    for (let i = 0; i < line - 1; i++) off += lines[i].length + 1;
+    return off + Math.min(Math.max(0, (locate.col | 0) - 1), lines[line - 1].length);
+  }
   if (locate) {
     const i = text.indexOf(locate);
     if (i >= 0) return i;
