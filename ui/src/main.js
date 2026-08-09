@@ -69,20 +69,14 @@ import { setPressed } from "./a11y.js";
 import { initNativeMenuGuard } from "./menu.js";
 import { resetTarget, reconnectWorkspace } from "./reset.js";
 
-// The active theme, resolved from preferences. "Follow system appearance"
-// swaps between the configured light/dark pair as macOS does, live via the
-// media query below; otherwise the explicitly picked theme wins.
-const darkMedia = window.matchMedia("(prefers-color-scheme: dark)");
-
+// The active theme, resolved from preferences: one explicit pick, light or
+// dark. The app does not follow the system appearance — a terminal is a
+// long-lived window you choose the colors of, and the palette it inherits at
+// sunset isn't a preference anyone expressed.
 function applyThemeSettings() {
   const s = settings();
-  const id = s.themeFollowSystem ? (darkMedia.matches ? s.themeDark : s.themeLight) : s.theme;
-  applyTheme(resolveTheme(id, s.themesImported));
+  applyTheme(resolveTheme(s.theme, s.themesImported));
 }
-
-darkMedia.addEventListener("change", () => {
-  if (settings().themeFollowSystem) applyThemeSettings();
-});
 
 // The var()-driven chrome and editor repaint themselves on a theme switch;
 // xterm holds concrete colors, so every tab gets its theme object re-derived
@@ -253,10 +247,7 @@ function initSettings() {
   onSettingsChange(async (changed, all) => {
     // Any theme preference: re-resolve and repaint. applyTheme fires
     // "theme-changed", which carries the xterm refresh above.
-    if (["theme", "themeFollowSystem", "themeLight", "themeDark", "themesImported"]
-      .some((k) => k in changed)) {
-      applyThemeSettings();
-    }
+    if ("theme" in changed || "themesImported" in changed) applyThemeSettings();
     if ("fontMono" in changed || "fontUi" in changed || "editorFontSize" in changed) {
       applyCssSettings();
     }

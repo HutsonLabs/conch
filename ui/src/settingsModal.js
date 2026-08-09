@@ -77,12 +77,10 @@ function permModes() {
   return opts.length ? opts : [["default", "ask"]];
 }
 
-// The theme dropdowns are option *functions*: an import adds an entry, and
+// The theme dropdown is an option *function*: an import adds an entry, and
 // the modal rebuilds itself afterwards so the new theme is already listed.
-const themeOptions = (appearance) => () =>
-  allThemes(settings().themesImported)
-    .filter((t) => !appearance || t.appearance === appearance)
-    .map((t) => [t.id, t.name]);
+const themeOptions = () => () =>
+  allThemes(settings().themesImported).map((t) => [t.id, t.name]);
 
 const SECTIONS = [
   {
@@ -90,10 +88,6 @@ const SECTIONS = [
     fields: [
       { key: "theme", type: "select", label: "Theme", options: themeOptions(),
         hint: "Terminal, editor and chat all follow it — live." },
-      { key: "themeFollowSystem", type: "toggle", label: "Follow system appearance",
-        hint: "Switches between the light and dark picks below as macOS does." },
-      { key: "themeLight", type: "select", label: "Light theme", options: themeOptions("light") },
-      { key: "themeDark", type: "select", label: "Dark theme", options: themeOptions("dark") },
       { key: "themeImport", type: "themeImport", label: "Import scheme",
         hint: "iTerm2 .itermcolors or a Ghostty theme file. UI tones are mixed from its background and foreground." },
       { key: "fontUi", type: "text", label: "Interface font",
@@ -445,11 +439,7 @@ class SettingsModal {
         const theme = importTheme(file.name.replace(/\.[^.]+$/, ""), await file.text(), file.name);
         const kept = (settings().themesImported ?? []).filter((t) => t.id !== theme.id);
         // Select it right away — an import you can't see went somewhere wrong.
-        setSettings({
-          themesImported: [...kept, theme],
-          theme: theme.id,
-          themeFollowSystem: false,
-        });
+        setSettings({ themesImported: [...kept, theme], theme: theme.id });
         this.build();
       } catch (e) {
         status.className = "settings-warn";

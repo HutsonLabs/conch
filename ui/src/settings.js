@@ -18,9 +18,6 @@ import { getUiState, saveUiState } from "./uistate.js";
 export const DEFAULTS = {
   // Appearance
   theme: "catppuccin-mocha", // a themes.js id (built-in or imported)
-  themeFollowSystem: false, // when true, the light/dark pair below wins
-  themeLight: "catppuccin-latte",
-  themeDark: "catppuccin-mocha",
   themesImported: [], // full theme objects from themeImport.js
   fontMono: "", // "" = the Maple Mono NF stack from :root
   fontUi: "", // "" = the Avenir Next stack from :root
@@ -86,6 +83,25 @@ function migrate() {
   saveUiState({ settings: adopted });
 }
 migrate();
+
+// Appearance used to offer "follow system" plus a light/dark pair. One picker
+// replaced all three, so whoever had following on keeps the theme it was
+// actually showing at upgrade time — an app that silently changed color on
+// update would read as a bug — and the three dead keys leave the blob.
+function dropFollowSystem() {
+  const stored = getUiState().settings;
+  if (!stored) return;
+  const { themeFollowSystem, themeLight, themeDark, ...rest } = stored;
+  if (themeFollowSystem === undefined && themeLight === undefined && themeDark === undefined) return;
+  if (themeFollowSystem) {
+    // No matchMedia under bun / a headless import: dark was the shipped
+    // default pick, so it's the right guess when the query can't be asked.
+    const dark = globalThis.matchMedia?.("(prefers-color-scheme: dark)")?.matches ?? true;
+    rest.theme = (dark ? themeDark : themeLight) ?? rest.theme ?? DEFAULTS.theme;
+  }
+  saveUiState({ settings: rest });
+}
+dropFollowSystem();
 
 let cache = { ...DEFAULTS, ...(getUiState().settings || {}) };
 const listeners = new Set();
