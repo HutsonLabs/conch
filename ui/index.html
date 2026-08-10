@@ -1544,6 +1544,8 @@
       .pane-btn.nav + .pane-btn.nav { margin-left: -0.375rem; }
       .pane-btn.nav:disabled { opacity: 0.3; cursor: default; }
       #editor-wrap.on { color: var(--text); }
+      #editor-render.on { color: var(--text); }
+      #editor-render[hidden] { display: none; }
       #editor-follow.on { color: var(--accent); }
       /* Language-server install hint (lsp.js) — slim bar under the header */
       #editor-hint { display: flex; align-items: center; gap: 0.5rem; flex: none;
@@ -1600,16 +1602,19 @@
          vendored, so this is all the weight the feature carries. */
       #preview-host { flex: 1; min-height: 0; overflow: auto; display: flex;
         flex-direction: column; }
-      .preview-bar { display: flex; align-items: center; gap: 0.5rem;
-        padding: 0.35rem 0.6rem; border-bottom: 1px solid var(--border);
-        font-size: 0.75rem; flex: 0 0 auto; }
-      .preview-name { font-weight: 600; }
+      /* An explicit display beats the UA's [hidden] rule, so say it again —
+         same as #editor-lfs above. Without this the preview stays in the
+         layout under whatever tab you switch to. */
+      #preview-host[hidden] { display: none; }
+      .preview-bar { display: flex; align-items: center; gap: 0.5rem; flex: none;
+        padding: 0.375rem 1rem; border-bottom: 1px solid var(--border);
+        font: 0.6875rem var(--font-ui); color: var(--text); }
+      .preview-name { font-weight: 600; white-space: nowrap; overflow: hidden;
+        text-overflow: ellipsis; }
       .preview-size { color: var(--subtext); }
-      .preview-btn { margin-left: auto; background: transparent; cursor: pointer;
-        color: var(--text); border: 1px solid var(--border); border-radius: 0.25rem;
-        padding: 0.15rem 0.5rem; font: inherit; }
-      .preview-btn + .preview-btn { margin-left: 0; }
-      .preview-btn:hover { background: var(--surface); }
+      /* The actions are .modal-btn — the app's text button — so they read the
+         same here as in every dialog. The first one takes the free space. */
+      .preview-bar .modal-btn:first-of-type { margin-left: auto; }
       .preview-body { flex: 1; min-height: 0; overflow: auto; padding: 0.75rem;
         display: flex; flex-direction: column; align-items: flex-start; gap: 0.5rem; }
       /* Checkerboard so a transparent PNG reads as transparent, not as the
@@ -2622,6 +2627,19 @@
               <path d="M4 6l16 0" />
               <path d="M4 18l5 0" />
               <path d="M4 12h13a3 3 0 0 1 0 6h-4l2 -2m0 4l-2 -2" />
+            </svg>
+          </button>
+          <!-- Shown only for files that read two ways (an SVG, a notebook):
+               flips the open tab between its source and its rendered view
+               (src/editor.js toggleRendered). -->
+          <button id="editor-render" class="pane-btn" hidden title="Show the image"
+            aria-label="Show the image" aria-pressed="false">
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+              <path d="M15 8h.01" />
+              <path d="M3 6a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v12a3 3 0 0 1 -3 3h-12a3 3 0 0 1 -3 -3v-12z" />
+              <path d="M3 16l5 -5c.928 -.893 2.072 -.893 3 0l5 5" />
+              <path d="M14 14l1 -1c.928 -.893 2.072 -.893 3 0l3 3" />
             </svg>
           </button>
           <button id="editor-chat" class="pane-btn" title="Mention file in chat">

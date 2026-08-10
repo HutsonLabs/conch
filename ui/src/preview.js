@@ -58,10 +58,15 @@ const TYPES = {
   aac: ["media", "audio/aac"],
   ipynb: ["notebook", "application/json"],
   pdf: ["pdf", "application/pdf"],
+  // Source first (see SOURCE_FIRST): an SVG is markup you edit, so it opens in
+  // the editor. It's in the table for its viewer and its MIME, which the
+  // header's toggle reaches for when you want to look at it instead.
+  svg: ["image", "image/svg+xml"],
 };
 
-// SVG is missing from that table on purpose: it's source, and the editor
-// shows it as XML with highlighting and edits that save.
+/// Types with a viewer that are still *source*: the editor wins by default and
+/// previewKind never routes to them on its own.
+const SOURCE_FIRST = new Set(["svg"]);
 
 const extOf = (path) => {
   const base = String(path ?? "").split(/[\\/]/).pop().toLowerCase();
@@ -72,10 +77,22 @@ const extOf = (path) => {
 /// Which viewer owns `path`, or null when the editor should just read it as
 /// text. `gui` false (a browser client) claims PDFs too — see the header.
 export function previewKind(path, { gui = true } = {}) {
-  const [kind] = TYPES[extOf(path)] ?? [];
+  const ext = extOf(path);
+  if (SOURCE_FIRST.has(ext)) return null; // opens as code; the toggle renders it
+  const [kind] = TYPES[ext] ?? [];
   if (!kind) return null;
   if (kind === "pdf" && gui) return null; // the OS owns it; editor.js hands off
   return kind;
+}
+
+/// The viewer a path can be *toggled* into, for the ones that read two ways:
+/// an SVG as markup or as the image it draws, a notebook as JSON or as cells.
+/// null when the file only has one sensible view. editor.js's header toggle
+/// flips the open tab between them in place.
+export function dualView(path) {
+  const ext = extOf(path);
+  if (!SOURCE_FIRST.has(ext) && ext !== "ipynb") return null;
+  return TYPES[ext]?.[0] ?? null;
 }
 
 /// Types the desktop build never opens itself, however capable the webview
@@ -192,7 +209,7 @@ export function renderPreview(host, tab, payload, actions = []) {
   const bar = div("preview-bar");
   bar.appendChild(div("preview-name", tab.title));
   if (payload?.bytes) bar.appendChild(div("preview-size", humanSize(payload.bytes.length)));
-  for (const a of actions) bar.appendChild(mkBtn(a.label, "preview-btn", a.run));
+  for (const a of actions) bar.appendChild(mkBtn(a.label, "modal-btn", a.run));
   host.appendChild(bar);
 
   const body = div("preview-body");
@@ -237,7 +254,7 @@ export function renderPreview(host, tab, payload, actions = []) {
     o.type = "application/pdf";
     o.data = objectUrl();
     o.appendChild(div("preview-note", "This browser can't display PDFs."));
-    const open = mkBtn("Open in a new tab", "preview-btn", () => window.open(objectUrl(), "_blank"));
+    const open = mkBtn("Open in a new tab", "modal-btn", () => window.open(objectUrl(), "_blank"));
     o.appendChild(open);
     body.appendChild(o);
   } else if (tab.view === "notebook") {

@@ -15,7 +15,7 @@ import { tildify, mentionInComposer, div } from "./dom.js";
 import { renderUnifiedDiff, renderHunkDiff, diffGutterRanges } from "./diff.js";
 import { formatBlame, commitTitle } from "./gitFormat.js";
 import { toast, choiceDialog } from "./toast.js";
-import { previewKind, osOwns, renderPreview } from "./preview.js";
+import { previewKind, osOwns, dualView, renderPreview } from "./preview.js";
 import { humanSize } from "./treeMeta.js";
 import {
   updateLspHint, hideLspHint, lspDefinition, lspReferences,
@@ -827,6 +827,7 @@ const core = createEditorCore({
     setGitMarks(null);
     paintBlame(null, null);
     if (lfsEl) lfsEl.hidden = true;
+    paintRenderToggle();
     if (tab.kind === "preview") {
       showPane("preview");
       loadPreview(tab);
@@ -878,6 +879,7 @@ const core = createEditorCore({
     paintBlame(null, null);
     scheduleBlame(true);
     updateLfsNotice();
+    paintRenderToggle();
   },
 
   /// A read failed: the pane shows the error and the tab stays empty.
@@ -1002,7 +1004,50 @@ function becomePreview(tab, view) {
   tab.state = null;
   core.dropTab(tab); // it's not a file tab any more; the core must forget it
   rememberOpen();
-  activateTab(tab);
+  // core.activate, not activateTab: this tab is already the active one, and
+  // activateTab short-circuits on that.
+  core.activate(tab);
+}
+
+// --- Source ⇄ rendered ----------------------------------------------------
+// Some files read two ways: an SVG is markup you edit *and* a picture, a
+// notebook is JSON *and* a document. Rather than open two tabs for one file,
+// the header's toggle flips the tab in place — the buffer is re-read on the
+// way back, which costs one read and keeps a single tab per path.
+
+let renderBtn = null;
+
+/// Show the toggle for the tab in front, pressed while it's rendered.
+function paintRenderToggle() {
+  if (!renderBtn) return;
+  const tab = core.activeTab;
+  const dual = tab && (tab.kind === "file" || tab.kind === "preview") && dualView(tab.path);
+  renderBtn.hidden = !dual;
+  if (!dual) return;
+  const rendered = tab.kind === "preview";
+  const what = dual === "image" ? "the image" : "the rendered notebook";
+  renderBtn.title = rendered ? "Show the source" : `Show ${what}`;
+  renderBtn.setAttribute("aria-label", renderBtn.title);
+  renderBtn.classList.toggle("on", rendered);
+  setPressed(renderBtn, rendered);
+}
+
+/// Flip the active tab between its source and its rendered view.
+export function toggleRendered() {
+  const tab = core.activeTab;
+  const dual = tab && dualView(tab.path);
+  if (!dual) return;
+  if (tab.kind === "preview") {
+    tab.kind = "file";
+    tab.view = null;
+    tab.state = null; // re-read: the file may have changed while it was shown
+    tab.conn ??= activeConn();
+    core.dropTab(tab);
+    rememberOpen();
+    core.activate(tab); // already the active tab, so activateTab would no-op
+  } else if (tab.kind === "file") {
+    core.flushSave().then(() => becomePreview(tab, dual));
+  }
 }
 
 // --- Preview tabs ---------------------------------------------------------
@@ -1042,9 +1087,9 @@ async function loadPreview(tab) {
   }
   if (tok !== previewToken || core.activeTab !== tab) return;
   const actions = [];
-  if (tab.view === "notebook") {
-    actions.push({ label: "Open as text", run: () => openInEditor(tab.path, undefined, undefined, { asText: true }) });
-  }
+  // The same flip the header's toggle does — worth repeating here, where the
+  // rendered view is what you're looking at and the source is what you want.
+  if (dualView(tab.path)) actions.push({ label: "Show the source", run: toggleRendered });
   if (canHandOff(conn)) {
     actions.push({
       label: "Open in default app",
@@ -1717,13 +1762,14 @@ function navSameFile(target) {
 // `cursor` (optional) restores a caret offset — used when reopening on launch.
 // `locate` (optional) places the caret at the first occurrence of that text
 // instead — used by follow-mode to land on the region Claude just changed.
-// `asText` (optional) forces a CodeMirror buffer for a path that would
-// otherwise preview — the notebook viewer's "Open as text".
-export async function openInEditor(path, cursor, locate, { asText = false } = {}) {
+// A path that previews (an image, a notebook) opens as a preview tab instead
+// of a buffer; one that reads both ways opens as source, and the header's
+// toggle flips it (toggleRendered).
+export async function openInEditor(path, cursor, locate) {
   if (!path) return;
   // A file the OS owns outright (a PDF on the desktop build) never becomes a
   // tab: it opens where it belongs and the pane is left as it was.
-  if (!asText && osOwns(path) && canHandOff(activeConn())) {
+  if (osOwns(path) && canHandOff(activeConn())) {
     await handOff(path, path.slice(path.lastIndexOf("/") + 1));
     return;
   }
@@ -1732,8 +1778,10 @@ export async function openInEditor(path, cursor, locate, { asText = false } = {}
     ? { path: currentPath, cursor: view.state.selection.main.head }
     : null;
 
-  let tab = asText ? fileTab(path) : anyTab(path);
-  if (!tab) tabs.push((tab = asText ? makeFileTab(path) : makeTab(path)));
+  // One tab per path either way: a toggled tab changes kind in place, so an
+  // existing tab for this file is the one to bring forward whichever it is.
+  let tab = anyTab(path);
+  if (!tab) tabs.push((tab = makeTab(path)));
   await activateTab(tab, cursor, locate);
   if (tab.kind === "preview") return rememberOpen(); // no buffer, no caret, no trail
   if (currentPath !== path) return; // the read failed; activateTab reported it
@@ -1923,6 +1971,7 @@ function clearEditor() {
   lspUi.refresh();
   sticky.clear();
   closeColorPicker();
+  paintRenderToggle(); // no tab in front: the toggle has nothing to flip
   if (!view) return; // nothing was ever opened
   showPane("editor");
   pathEl.textContent = "";
@@ -2111,6 +2160,10 @@ export function initEditor() {
   // conversation.
   const followBtn = document.getElementById("editor-follow");
   followBtn.addEventListener("click", () => setSettings({ editorFollow: !followEnabled() }));
+
+  renderBtn = document.getElementById("editor-render");
+  renderBtn.addEventListener("click", () => toggleRendered());
+  paintRenderToggle();
 
   const paintToggles = () => {
     wrapBtn.classList.toggle("on", wrapEnabled());

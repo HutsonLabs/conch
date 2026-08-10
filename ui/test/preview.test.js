@@ -3,7 +3,7 @@
 // files never reach CodeMirror at all — and the byte formatting, which is the
 // only place in the module where an off-by-one would be silent.
 import { test, expect } from "bun:test";
-import { previewKind, osOwns, mimeFor, hexDump, HEX_LIMIT } from "../src/preview.js";
+import { previewKind, osOwns, dualView, mimeFor, hexDump, HEX_LIMIT } from "../src/preview.js";
 
 test("known binary formats route to their viewer", () => {
   expect(previewKind("/a/b/shot.PNG")).toBe("image");
@@ -27,6 +27,19 @@ test("PDFs go to the OS on the desktop and preview in a browser", () => {
   expect(previewKind("/docs/spec.pdf", { gui: false })).toBe("pdf");
   expect(osOwns("/docs/spec.pdf")).toBe(true);
   expect(osOwns("/docs/spec.png")).toBe(false);
+});
+
+test("files that read two ways open as source but can be toggled", () => {
+  // An SVG is markup you edit: it opens in the editor, and the toggle renders it.
+  expect(previewKind("logo.svg")).toBe(null);
+  expect(dualView("logo.svg")).toBe("image");
+  expect(mimeFor("logo.svg")).toBe("image/svg+xml");
+  // A notebook is the other way round: rendered by default, source on request.
+  expect(previewKind("run.ipynb")).toBe("notebook");
+  expect(dualView("run.ipynb")).toBe("notebook");
+  // Everything else has exactly one view.
+  expect(dualView("shot.png")).toBe(null);
+  expect(dualView("main.rs")).toBe(null);
 });
 
 test("blob types are named so the webview will accept the object URL", () => {
