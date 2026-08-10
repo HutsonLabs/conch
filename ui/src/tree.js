@@ -471,9 +471,18 @@ let stashOpen = false;
 let stashes = []; // git_stash_list entries for rootPath
 let stashBody = null; // rendered container, rebuilt by renderGitView
 
+/// Disclosure chevrons for the collapsible section headers: right when
+/// collapsed, down when expanded. Inlined so `currentColor` tracks the header.
+const CHEVRON_RIGHT_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" class="git-chev"><path d="M0 0h24v24H0z" fill="none" /><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="m9 6l6 6l-6 6" /></svg>`;
+const CHEVRON_DOWN_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" class="git-chev"><path d="M0 0h24v24H0z" fill="none" /><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="m6 9l6 6l6-6" /></svg>`;
+
 /// Collapsible section header, shared by Stashes and History.
 function sectionToggle(label, open, onToggle) {
-  const h = el("div", "git-section git-sec-toggle", `${open ? "▾" : "▸"} ${label}`);
+  const h = el("div", "git-section git-sec-toggle");
+  const chev = el("span", "git-chev-wrap");
+  chev.innerHTML = open ? CHEVRON_DOWN_SVG : CHEVRON_RIGHT_SVG;
+  h.appendChild(chev);
+  h.appendChild(el("span", null, label));
   h.setAttribute("role", "button");
   h.setAttribute("aria-expanded", open);
   h.addEventListener("click", onToggle);
