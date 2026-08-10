@@ -703,6 +703,25 @@ impl SshManager {
         })
     }
 
+    // SFTP read of raw bytes, for the editor's image/media/hex previews of a
+    // file on a remote anchor. Same 20 MB cap as local fs_read_bytes — the
+    // whole file crosses the wire, so the ceiling is what keeps a stray click
+    // on a disk image from stalling the session.
+    pub fn sftp_read_bytes(&self, conn: &SshConn, path: &str) -> Result<Vec<u8>, String> {
+        const MAX: u64 = 20 * 1024 * 1024;
+        block_on(async {
+            let sftp = self.sftp_session(conn).await?;
+            let meta = sftp.metadata(path).await.map_err(|e| e.to_string())?;
+            if meta.is_dir() {
+                return Err("path is a directory".into());
+            }
+            if meta.len() > MAX {
+                return Err(format!("file too large ({} bytes)", meta.len()));
+            }
+            sftp.read(path).await.map_err(|e| e.to_string())
+        })
+    }
+
     // SFTP write (autosave). Like local fs_write_text, refuses to create a new
     // file or clobber a directory — the path must already be a regular file.
     pub fn sftp_write_text(&self, conn: &SshConn, path: &str, contents: &str) -> Result<(), String> {

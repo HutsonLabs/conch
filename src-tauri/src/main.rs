@@ -1733,16 +1733,61 @@ fn fs_open_default(path: String, conn: Option<SshConn>) -> Result<(), String> {
     if !std::path::Path::new(&path).exists() {
         return Err("path no longer exists".into());
     }
-    let out = std::process::Command::new("open")
+    // macOS routes through LaunchServices (a PDF lands in Preview unless the
+    // user has said otherwise); everywhere else it's the freedesktop opener,
+    // which reads the same mimeapps.list the file manager does.
+    #[cfg(target_os = "macos")]
+    let launcher = "open";
+    #[cfg(not(target_os = "macos"))]
+    let launcher = "xdg-open";
+    let out = std::process::Command::new(launcher)
         .arg(&path)
         .output()
-        .map_err(|e| format!("open failed: {e}"))?;
+        .map_err(|e| format!("{launcher} failed: {e}"))?;
     if out.status.success() {
         Ok(())
     } else {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
         Err(if err.is_empty() { "no app can open this file".into() } else { err })
     }
+}
+
+/// Read the first `max` bytes of a file that's too big for fs_read_text, for
+/// the editor's read-only "showing the first N MB" view. Text only: a NUL in
+/// the head means binary, and the caller shows the hex view instead. The tail
+/// of a truncated read can cut a multi-byte character in half, so the decode
+/// is lossy — one replacement glyph at the very end beats refusing the file.
+///
+/// Local only. Over SFTP there's no ranged read here (sftp_read_text pulls
+/// whole files), so a remote file past the cap keeps its plain error.
+#[tauri::command(async)]
+fn fs_read_head(
+    path: String,
+    max: Option<u64>,
+    conn: Option<SshConn>,
+) -> Result<serde_json::Value, String> {
+    use std::io::Read as _;
+    if conn.is_some() {
+        return Err("not available for remote files".into());
+    }
+    const DEFAULT_MAX: u64 = 2 * 1024 * 1024; // 2 MB of a huge log is plenty to look at
+    let max = max.unwrap_or(DEFAULT_MAX).min(12 * 1024 * 1024);
+    let meta = std::fs::metadata(&path).map_err(|e| e.to_string())?;
+    if meta.is_dir() {
+        return Err("path is a directory".into());
+    }
+    let mut buf = Vec::with_capacity(max as usize);
+    std::io::Read::take(std::fs::File::open(&path).map_err(|e| e.to_string())?, max)
+        .read_to_end(&mut buf)
+        .map_err(|e| e.to_string())?;
+    if crate::worktrees::looks_binary(&buf) {
+        return Err("not a UTF-8 text file".into());
+    }
+    Ok(serde_json::json!({
+        "text": String::from_utf8_lossy(&buf),
+        "truncated": meta.len() > buf.len() as u64,
+        "size": meta.len(),
+    }))
 }
 
 /// Copy a dropped file or directory into `dest_dir` (drag-in from Finder).
@@ -1799,8 +1844,17 @@ fn copy_recursive(src: &std::path::Path, dest: &std::path::Path) -> std::io::Res
 /// Tauri's drag-drop hands the webview a path, not a File object, so the read
 /// has to come back through here. Returned as a raw-bytes IPC response (like
 /// pty output), not a JSON number array.
+/// Also the source for the editor's image/media/hex previews, which is why it
+/// takes a conn: those open under whichever anchor owns the file.
 #[tauri::command(async)]
-fn fs_read_bytes(path: String) -> Result<tauri::ipc::Response, String> {
+fn fs_read_bytes(
+    ssh_mgr: State<'_, ssh::SshManager>,
+    path: String,
+    conn: Option<SshConn>,
+) -> Result<tauri::ipc::Response, String> {
+    if let Some(c) = &conn {
+        return ssh_mgr.sftp_read_bytes(c, &path).map(tauri::ipc::Response::new);
+    }
     fs_read_bytes_impl(&path).map(tauri::ipc::Response::new)
 }
 
@@ -2879,6 +2933,7 @@ fn main() {
             fs_trash,
             fs_copy_in,
             fs_read_bytes,
+            fs_read_head,
             fs_reveal,
             fs_open_default,
             fs_search,

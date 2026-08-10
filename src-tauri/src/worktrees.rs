@@ -562,7 +562,7 @@ const MAX_UNTRACKED: usize = 64;
 
 /// NUL sniff over the first 8KB — the same heuristic git uses to decide a
 /// file is binary (which it then scores `-` = 0 lines in numstat).
-fn looks_binary(bytes: &[u8]) -> bool {
+pub(crate) fn looks_binary(bytes: &[u8]) -> bool {
     bytes.iter().take(8192).any(|&b| b == 0)
 }
 

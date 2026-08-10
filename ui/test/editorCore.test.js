@@ -56,7 +56,7 @@ function makeHarness({ conn = { host: "h1" } } = {}) {
       tab.lastSaved = h.lastSavedDoc;
     },
     beginTab: () => {},
-    installDiff: () => { h.currentPath = null; h.lastSavedDoc = ""; },
+    installStatic: () => { h.currentPath = null; h.lastSavedDoc = ""; },
     buildState: (tab, text) => {
       tab.lastSaved = text;
       tab.state = { doc: text };

@@ -238,8 +238,15 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         // A browser has no raw-bytes IPC channel, so the bytes ride inside the
         // JSON reply base64-framed; the frontend unwraps `$bin`.
         "fs_read_bytes" => {
-            let bytes = crate::fs_read_bytes_impl(&arg::<String>(&a, "path")?)?;
+            let path = arg::<String>(&a, "path")?;
+            let bytes = match arg::<Option<SshConn>>(&a, "conn")? {
+                Some(c) => app.state::<crate::ssh::SshManager>().sftp_read_bytes(&c, &path)?,
+                None => crate::fs_read_bytes_impl(&path)?,
+            };
             Ok(json!({ "$bin": base64::engine::general_purpose::STANDARD.encode(bytes) }))
+        }
+        "fs_read_head" => {
+            j(crate::fs_read_head(arg(&a, "path")?, arg(&a, "max")?, arg(&a, "conn")?)?)
         }
         "fs_reveal" => j(crate::fs_reveal(arg(&a, "path")?, arg(&a, "conn")?)?),
         "fs_open_default" => j(crate::fs_open_default(arg(&a, "path")?, arg(&a, "conn")?)?),

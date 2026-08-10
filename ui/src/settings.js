@@ -60,6 +60,12 @@ export const DEFAULTS = {
   // Pin the enclosing scope headers to the top of the buffer while scrolling
   // (stickyUi.js). Costs a little vertical space, so it's a preference.
   editorSticky: true,
+  // What happens to a file the editor can't render (a PDF, a binary): "ask"
+  // offers the hand-off to the desktop app that owns the type, "always" takes
+  // it without asking, "never" keeps everything in the pane. Only applies to
+  // local files in the GUI build — nothing else has a desktop to hand off to,
+  // and those fall back to preview.js's viewers. See editor.js canHandOff.
+  editorOpenExternal: "ask", // ask | always | never
   lspEnabled: true,
   // Signature help while typing inside a call (lspUi.js). Separate from
   // lspEnabled: it's the one LSP surface that pops up unbidden, and some

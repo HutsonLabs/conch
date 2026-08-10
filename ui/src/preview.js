@@ -1,0 +1,261 @@
+// Read-only viewers for the files CodeMirror can't hold — the other half of
+// the "editor can't show this" story (editor.js recoverFailedOpen owns the
+// other half, the hand-off to the OS).
+//
+// Four views, in the order the editor reaches for them:
+//   image     png/jpg/gif/webp/… — the webview already decodes these
+//   media     mp4/webm/mp3/wav/… — same, through <video>/<audio>
+//   notebook  .ipynb, rendered from its JSON with the chat's markdown +
+//             highlighter, so a notebook reads instead of showing raw cells
+//   hex       the last resort: a classic 16-byte-per-line dump, which beats
+//             an error for anything the machine can't open either
+//
+// Nothing here is vendored — every decode is the webview's own, which is why
+// the app's install size doesn't move for any of it. That also sets the
+// platform floor honestly: WKWebView plays H.264/AAC out of the box, while
+// WebKitGTK depends on the system's GStreamer plugins, so a video that plays
+// on macOS may show a broken player on Linux. The hand-off to the OS is the
+// answer there, and every preview offers it.
+//
+// PDFs are deliberately NOT previewed in the GUI: macOS opens them in Preview
+// (or whatever owns the type) and Linux does the same through xdg-open. Only
+// the browser build previews them, where the browser's own viewer is real.
+//
+// No invoke() here on purpose: the editor fetches the bytes and hands them
+// over, so this module stays DOM-only and testable without a transport.
+import { div, el, mkBtn } from "./dom.js";
+import { humanSize } from "./treeMeta.js";
+import { renderMarkdown } from "./markdown.js";
+import { highlightInto } from "./codeBlocks.js";
+
+// Extension (lowercase, no dot) -> the view that handles it, and the MIME the
+// Blob needs. The webview sniffs most containers itself, but a Blob with no
+// type makes <img>/<video> refuse the object URL outright.
+const TYPES = {
+  png: ["image", "image/png"],
+  apng: ["image", "image/apng"],
+  jpg: ["image", "image/jpeg"],
+  jpeg: ["image", "image/jpeg"],
+  gif: ["image", "image/gif"],
+  webp: ["image", "image/webp"],
+  avif: ["image", "image/avif"],
+  bmp: ["image", "image/bmp"],
+  ico: ["image", "image/x-icon"],
+  tif: ["image", "image/tiff"],
+  tiff: ["image", "image/tiff"],
+  heic: ["image", "image/heic"],
+  mp4: ["media", "video/mp4"],
+  m4v: ["media", "video/mp4"],
+  mov: ["media", "video/quicktime"],
+  webm: ["media", "video/webm"],
+  ogv: ["media", "video/ogg"],
+  mp3: ["media", "audio/mpeg"],
+  m4a: ["media", "audio/mp4"],
+  wav: ["media", "audio/wav"],
+  flac: ["media", "audio/flac"],
+  ogg: ["media", "audio/ogg"],
+  oga: ["media", "audio/ogg"],
+  aac: ["media", "audio/aac"],
+  ipynb: ["notebook", "application/json"],
+  pdf: ["pdf", "application/pdf"],
+};
+
+// SVG is missing from that table on purpose: it's source, and the editor
+// shows it as XML with highlighting and edits that save.
+
+const extOf = (path) => {
+  const base = String(path ?? "").split(/[\\/]/).pop().toLowerCase();
+  const dot = base.lastIndexOf(".");
+  return dot > 0 ? base.slice(dot + 1) : "";
+};
+
+/// Which viewer owns `path`, or null when the editor should just read it as
+/// text. `gui` false (a browser client) claims PDFs too — see the header.
+export function previewKind(path, { gui = true } = {}) {
+  const [kind] = TYPES[extOf(path)] ?? [];
+  if (!kind) return null;
+  if (kind === "pdf" && gui) return null; // the OS owns it; editor.js hands off
+  return kind;
+}
+
+/// Types the desktop build never opens itself, however capable the webview
+/// might be: the machine has a real application for these and the user asked
+/// for it. PDFs go to Preview on macOS and to whatever mimeapps.list names on
+/// Linux. The browser build previews them instead — see previewKind.
+export const osOwns = (path) => extOf(path) === "pdf";
+
+/// The Blob type for `path`. "" when unknown — the browser then sniffs, which
+/// is right for the hex view's fallback download.
+export const mimeFor = (path) => TYPES[extOf(path)]?.[1] ?? "";
+
+/// True when the editor should never even attempt a text read of `path`.
+/// Notebooks are text, but reading one into CodeMirror shows JSON noise, so
+/// they route to the preview like the binary formats do.
+export const isPreviewable = (path, opts) => previewKind(path, opts) !== null;
+
+// --- Hex dump -------------------------------------------------------------
+
+const HEX = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, "0"));
+/// How much of a binary the dump renders. 64 KB is 4096 rows — enough to read
+/// a header or a magic number, and past what anyone scrolls by hand.
+export const HEX_LIMIT = 64 * 1024;
+
+/// `00000010  7f 45 4c 46 02 01 01 00  00 00 00 00 00 00 00 00  |.ELF...........|`
+/// — the xxd layout, byte offsets in hex, printable ASCII on the right.
+export function hexDump(bytes, limit = HEX_LIMIT) {
+  const n = Math.min(bytes.length, limit);
+  const rows = [];
+  for (let off = 0; off < n; off += 16) {
+    const row = bytes.subarray(off, Math.min(off + 16, n));
+    let hex = "";
+    let text = "";
+    for (let i = 0; i < 16; i++) {
+      hex += i < row.length ? `${HEX[row[i]]} ` : "   ";
+      if (i === 7) hex += " ";
+      if (i < row.length) text += row[i] >= 0x20 && row[i] < 0x7f ? String.fromCharCode(row[i]) : ".";
+    }
+    rows.push(`${off.toString(16).padStart(8, "0")}  ${hex} |${text}|`);
+  }
+  return rows.join("\n");
+}
+
+// --- Notebook -------------------------------------------------------------
+
+/// Notebook `source` fields are either a string or an array of lines.
+const joinSource = (s) => (Array.isArray(s) ? s.join("") : String(s ?? ""));
+
+// Tracebacks arrive with the terminal's own color escapes in them; the pane
+// isn't a terminal, so they come out as text.
+const ANSI = /\[[0-9;]*[A-Za-z]/g;
+
+/// Render a parsed .ipynb into `host`. Unknown cell types and output shapes
+/// are skipped rather than guessed at — a notebook from a kernel we've never
+/// seen still shows its markdown and code.
+export function renderNotebook(host, nb) {
+  const lang = nb?.metadata?.kernelspec?.language ??
+    nb?.metadata?.language_info?.name ?? "python";
+  for (const cell of nb?.cells ?? []) {
+    const source = joinSource(cell.source);
+    if (cell.cell_type === "markdown") {
+      const box = div("nb-cell nb-md");
+      renderMarkdown(box, source);
+      host.appendChild(box);
+      continue;
+    }
+    if (cell.cell_type !== "code") continue;
+    const box = div("nb-cell nb-code");
+    const n = cell.execution_count;
+    box.appendChild(div("nb-gutter", n == null ? "[ ]" : `[${n}]`));
+    const code = div("nb-source");
+    highlightInto(code, source, lang);
+    box.appendChild(code);
+    host.appendChild(box);
+    for (const out of cell.outputs ?? []) renderOutput(host, out);
+  }
+  if (!host.childElementCount) host.appendChild(div("preview-note", "This notebook has no cells."));
+}
+
+function renderOutput(host, out) {
+  const box = div("nb-out");
+  const text = (s) => box.appendChild(el("pre", "nb-text", joinSource(s).replace(ANSI, "")));
+  if (out.output_type === "stream") text(out.text);
+  else if (out.output_type === "error") text((out.traceback ?? []).join("\n"));
+  else if (out.output_type === "execute_result" || out.output_type === "display_data") {
+    const data = out.data ?? {};
+    // Images first: a plot's text/plain is "<Figure size 640x480>", which is
+    // nobody's idea of the output.
+    const img = ["image/png", "image/jpeg", "image/gif"].find((m) => data[m]);
+    if (img) {
+      const e = el("img", "nb-img");
+      e.src = `data:${img};base64,${joinSource(data[img]).replace(/\s+/g, "")}`;
+      box.appendChild(e);
+    } else if (data["text/plain"]) text(data["text/plain"]);
+  }
+  if (box.childElementCount) host.appendChild(box);
+}
+
+// --- The pane ------------------------------------------------------------
+
+/// Paint one preview into `host`, replacing whatever was there.
+///
+/// `tab` is the preview tab ({path, title, view}); `payload` is what the
+/// editor fetched: {bytes} for image/media/hex/pdf, {text} for a notebook.
+/// `actions` are the buttons under the header — the caller owns them because
+/// what's on offer depends on the anchor and the platform (a remote file has
+/// no local app to open it with).
+///
+/// Returns a cleanup function: object URLs are revoked when the preview is
+/// replaced, so a session spent clicking through images doesn't hold every
+/// one of them in memory.
+export function renderPreview(host, tab, payload, actions = []) {
+  host.textContent = "";
+  const bar = div("preview-bar");
+  bar.appendChild(div("preview-name", tab.title));
+  if (payload?.bytes) bar.appendChild(div("preview-size", humanSize(payload.bytes.length)));
+  for (const a of actions) bar.appendChild(mkBtn(a.label, "preview-btn", a.run));
+  host.appendChild(bar);
+
+  const body = div("preview-body");
+  host.appendChild(body);
+
+  let url = null;
+  const objectUrl = () => {
+    url ??= URL.createObjectURL(new Blob([payload.bytes], { type: mimeFor(tab.path) }));
+    return url;
+  };
+
+  if (payload?.error) {
+    body.appendChild(div("preview-note", payload.error));
+  } else if (tab.view === "image") {
+    const img = el("img", "preview-img");
+    img.src = objectUrl();
+    img.alt = tab.title;
+    // A decode failure is the honest "we can't open this" — say so rather
+    // than leave a broken-image glyph in the pane.
+    img.addEventListener("error", () => {
+      img.remove();
+      body.appendChild(div("preview-note", "This image can't be displayed here."));
+    });
+    body.appendChild(img);
+  } else if (tab.view === "media") {
+    const audio = mimeFor(tab.path).startsWith("audio/");
+    const m = el(audio ? "audio" : "video", "preview-media");
+    m.src = objectUrl();
+    m.controls = true;
+    m.addEventListener("error", () => {
+      m.remove();
+      body.appendChild(div(
+        "preview-note",
+        "This format can't be played here — open it in the default app instead.",
+      ));
+    });
+    body.appendChild(m);
+  } else if (tab.view === "pdf") {
+    // Browser build only (the GUI hands PDFs to the OS). An <object> shows its
+    // children when the browser has no viewer, which is exactly the fallback.
+    const o = el("object", "preview-pdf");
+    o.type = "application/pdf";
+    o.data = objectUrl();
+    o.appendChild(div("preview-note", "This browser can't display PDFs."));
+    const open = mkBtn("Open in a new tab", "preview-btn", () => window.open(objectUrl(), "_blank"));
+    o.appendChild(open);
+    body.appendChild(o);
+  } else if (tab.view === "notebook") {
+    try {
+      renderNotebook(body, JSON.parse(payload.text));
+    } catch {
+      body.appendChild(div("preview-note", "This notebook's JSON couldn't be parsed."));
+    }
+  } else {
+    const bytes = payload.bytes;
+    body.appendChild(el("pre", "preview-hex", hexDump(bytes)));
+    if (bytes.length > HEX_LIMIT) {
+      body.appendChild(div(
+        "preview-note",
+        `Showing the first ${humanSize(HEX_LIMIT)} of ${humanSize(bytes.length)}.`,
+      ));
+    }
+  }
+
+  return () => { if (url) URL.revokeObjectURL(url); };
+}

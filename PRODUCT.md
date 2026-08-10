@@ -85,7 +85,10 @@ scroll; project-wide search
 (`fs_search`, SSH-aware); Claude Code chat panel with token-level streaming,
 tool-call chips, subagent activity, and per-turn cost/duration; anchored
 workspaces with worktree creation (`create_worktree` → `hut/<slug>`); SSH remote
-workspaces; quick-open, terminal find, keyboard layer, toasts.
+workspaces; quick-open, terminal find, keyboard layer, toasts; read-only
+previews for the files the editor can't hold (images, audio/video, Jupyter
+notebooks, a hex dump, and the head of an oversized text file), with PDFs and
+unviewable binaries handed to the desktop app that owns the type.
 
 Durable constraints — future design work must not violate these:
 

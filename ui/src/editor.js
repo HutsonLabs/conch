@@ -14,7 +14,9 @@ import { showMenu } from "./menu.js";
 import { tildify, mentionInComposer, div } from "./dom.js";
 import { renderUnifiedDiff, renderHunkDiff, diffGutterRanges } from "./diff.js";
 import { formatBlame, commitTitle } from "./gitFormat.js";
-import { toast } from "./toast.js";
+import { toast, choiceDialog } from "./toast.js";
+import { previewKind, osOwns, renderPreview } from "./preview.js";
+import { humanSize } from "./treeMeta.js";
 import {
   updateLspHint, hideLspHint, lspDefinition, lspReferences,
   lspCodeActions, lspResolveCodeAction, lspExecuteCommand,
@@ -474,7 +476,9 @@ let cursorTimer = null;   // debounce for persisting the cursor offset
 let lastSavedDoc = "";     // doc text as last persisted (to skip no-op writes)
 
 let pathEl, langEl, statusEl;
-let hostEl, diffEl; // #editor-host (CodeMirror) vs #diff-host (git diffs)
+// #editor-host (CodeMirror) vs #diff-host (git diffs) vs #preview-host
+// (preview.js's image/media/notebook/hex viewers). One shows at a time.
+let hostEl, diffEl, previewEl;
 
 // --- Open files ---
 // The pane holds several files at once, one per tab, but only ever one
@@ -493,6 +497,7 @@ let strip = null;
 let tabSeq = 0;
 
 const fileTab = (path) => tabs.find((t) => t.kind === "file" && t.path === path);
+const anyTab = (path) => tabs.find((t) => (t.kind === "file" || t.kind === "preview") && t.path === path);
 
 /// An unloaded file tab. `state` fills in on first activation.
 const makeFileTab = (path) => ({
@@ -506,6 +511,24 @@ const makeFileTab = (path) => ({
   conflict: false, // changed on disk under unsaved edits; autosave paused
   lang: "",
 });
+
+/// A tab for one of preview.js's viewers. No buffer, no autosave, no watch —
+/// `view` names the viewer ("image" | "media" | "notebook" | "pdf" | "hex").
+const makePreviewTab = (path, view) => ({
+  id: `p${++tabSeq}`,
+  kind: "preview",
+  view,
+  path,
+  title: path.slice(path.lastIndexOf("/") + 1),
+});
+
+/// The tab a path wants: extension decides, so a .png never takes the trip
+/// through fs_read_text just to be rejected. Binaries with no viewer of their
+/// own still open as file tabs and fall back through recoverFailedOpen.
+const makeTab = (path) => {
+  const view = previewKind(path, { gui: !!window.__TAURI__ });
+  return view ? makePreviewTab(path, view) : makeFileTab(path);
+};
 
 // --- Git state for this pane (#61/#65) ---
 // The backend status service pushes git://status {root, snapshot} for every
@@ -782,42 +805,39 @@ const core = createEditorCore({
     renderTabs();
     if (tab.kind !== "file") return;
     ensureView();
-    showDiffMode(false);
+    showPane("editor");
     pathEl.textContent = tab.title;
     pathEl.title = relPath(tab.path) ?? tildify(tab.path);
   },
 
-  installDiff: (tab) => {
+  /// A tab with no buffer behind it — a rendered diff, or one of preview.js's
+  /// viewers. Both blank the same editor-only chrome; only the host they paint
+  /// into differs.
+  installStatic: (tab) => {
     currentPath = null;
     lastSavedDoc = "";
     pathEl.textContent = tab.title;
-    pathEl.title = tab.title;
-    langEl.textContent = "diff";
-    setStatus(tab.text.trim() ? "read-only" : "no changes", "");
+    pathEl.title = tab.kind === "preview" ? (relPath(tab.path) ?? tildify(tab.path)) : tab.title;
+    langEl.textContent = tab.kind === "preview" ? tab.view : "diff";
     hideLspHint();
     lspUi.refresh();
-    sticky.clear(); // a rendered diff has no buffer to pin headers from
-    showDiffMode(true);
-    renderDiffTab(tab);
+    sticky.clear(); // neither one has a buffer to pin headers from
     paintConflict(); // no file owns the view; the bar belongs to none
     gitMarksToken++; // drop any in-flight diff aimed at the departed buffer
     setGitMarks(null);
     paintBlame(null, null);
     if (lfsEl) lfsEl.hidden = true;
+    if (tab.kind === "preview") {
+      showPane("preview");
+      loadPreview(tab);
+      return;
+    }
+    setStatus(tab.text.trim() ? "read-only" : "no changes", "");
+    showPane("diff");
+    renderDiffTab(tab);
   },
 
-  /// Build a freshly read file's EditorState onto its tab.
-  buildState: (tab, text, { cursor, locate } = {}) => {
-    const lang = languageForFilename(tab.path);
-    const dot = tab.path.lastIndexOf(".");
-    tab.lang = lang ? (dot >= 0 ? tab.path.slice(dot + 1).toLowerCase() : "") : "text";
-    tab.lastSaved = text;
-    tab.state = EditorState.create({
-      doc: text,
-      extensions: baseExtensions(lang),
-      selection: { anchor: resolveCaret(text, cursor | 0, locate) },
-    });
-  },
+  buildState: (tab, text, opts) => buildFileState(tab, text, opts),
 
   /// Put a tab's state into the view and paint everything the header shows.
   installTab: (tab, { cursor, locate } = {}) => {
@@ -845,7 +865,9 @@ const core = createEditorCore({
     sticky.refresh(); // the pinned headers belong to the incoming file
     remember(view.state.selection.main.head);
     if (tab.conflict) setStatus("changed on disk — reload or keep your edits", "err");
-    else setStatus(tab.dirty ? "editing…" : "saved", tab.dirty ? "" : "saved");
+    else if (tab.truncated) {
+      setStatus(`read-only — the first ${humanSize(tab.state.doc.length)} of ${humanSize(tab.size)}`, "");
+    } else setStatus(tab.dirty ? "editing…" : "saved", tab.dirty ? "" : "saved");
     paintConflict();
     // On open: clear the old buffer's bars, fetch this file's straight away.
     setGitMarks(null);
@@ -869,8 +891,170 @@ const core = createEditorCore({
     setGitMarks(null);
     paintBlame(null, null);
     if (lfsEl) lfsEl.hidden = true;
+    recoverFailedOpen(tab, e);
   },
 });
+
+/// Build a freshly read file's EditorState onto its tab. Also reached from
+/// openTruncated, which builds a read-only state from a partial read.
+function buildFileState(tab, text, { cursor, locate } = {}) {
+  const lang = languageForFilename(tab.path);
+  const dot = tab.path.lastIndexOf(".");
+  tab.lang = lang ? (dot >= 0 ? tab.path.slice(dot + 1).toLowerCase() : "") : "text";
+  tab.lastSaved = text;
+  tab.state = EditorState.create({
+    doc: text,
+    extensions: baseExtensions(lang, !!tab.truncated),
+    selection: { anchor: resolveCaret(text, cursor | 0, locate) },
+  });
+}
+
+// --- What happens when the editor can't show a file -----------------------
+// Three answers, in order of how much they tell you:
+//
+//   too large       the first 2 MB, read-only (fs_read_head) — a 400 MB log
+//                   is still worth looking at
+//   a known format  preview.js renders it (routed at open time, never here)
+//   anything else   hand it to the OS — with the app the machine already
+//                   associates with the type — and failing that, a hex dump
+//
+// The hand-off is a GUI-only move: a browser client's "default app" would be
+// one on the server, and a remote path doesn't exist on this machine at all.
+// Those cases land on the hex view instead, which is the honest floor — you
+// see what the bytes are, and the pane says so.
+const TOO_LARGE = /file too large/;
+const NOT_TEXT = /not a UTF-8 text file/;
+
+/// True when this file could go to a desktop app: the GUI build, a local
+/// anchor, and a preference that hasn't ruled it out.
+const canHandOff = (conn) =>
+  !!window.__TAURI__ && !conn && getSetting("editorOpenExternal") !== "never";
+
+/// Hand `path` to the OS. Asks first unless the preference says always (and
+/// the dialog's "Always" is how that preference usually gets set). Resolves
+/// true when the file was actually opened somewhere else.
+async function handOff(path, title) {
+  if (getSetting("editorOpenExternal") === "ask") {
+    const pick = await choiceDialog({
+      title: `Open ${title} outside the editor?`,
+      body: "The editor can't show this file. Hand it to the app your system " +
+        "opens this kind of file with?",
+      choices: [
+        { id: "once", label: "Open" },
+        { id: "always", label: "Always" },
+      ],
+    });
+    if (!pick) return false;
+    if (pick === "always") setSettings({ editorOpenExternal: "always" });
+  }
+  try {
+    await invoke("fs_open_default", { path, conn: null });
+    return true;
+  } catch (e) {
+    toast(`Could not open: ${e}`, "err");
+    return false;
+  }
+}
+
+/// A file tab's read failed. Fire-and-forget from loadFailed — the error is
+/// already painted, so this only ever improves on it.
+async function recoverFailedOpen(tab, e) {
+  const msg = String(e);
+  if (TOO_LARGE.test(msg) && !tab.conn) return openTruncated(tab);
+  if (!NOT_TEXT.test(msg)) return; // a real error (deleted, permissions): keep it
+  if (canHandOff(tab.conn) && (await handOff(tab.path, tab.title))) {
+    // It lives in another app now; a tab that can never show anything is just
+    // clutter. Guard against the tab having been closed while the dialog was up.
+    if (tabs.includes(tab)) closeEditorTab(tab.id);
+    return;
+  }
+  becomePreview(tab, "hex");
+}
+
+/// Reopen a file too big for fs_read_text as its first 2 MB, read-only. The
+/// buffer isn't the whole file, so it must never be written back — that's what
+/// the readOnly extensions in baseExtensions are for.
+async function openTruncated(tab) {
+  let head;
+  try {
+    head = await invoke("fs_read_head", { path: tab.path, max: null, conn: null });
+  } catch (e) {
+    // A binary that also happens to be huge: the head read sniffs it and says
+    // so, and the hex view is the right answer after all.
+    if (NOT_TEXT.test(String(e))) return recoverFailedOpen(tab, e);
+    return;
+  }
+  if (!tabs.includes(tab)) return; // closed while the head was in flight
+  tab.truncated = true;
+  tab.size = head.size;
+  buildFileState(tab, head.text, {});
+  // core.activate, not activateTab: this tab is already the active one (its
+  // failed load left it there), and activateTab short-circuits on that.
+  await core.activate(tab);
+}
+
+/// Turn a failed file tab into a preview tab in place, keeping its id and its
+/// position in the strip, and show it.
+function becomePreview(tab, view) {
+  if (!tabs.includes(tab)) return;
+  tab.kind = "preview";
+  tab.view = view;
+  tab.state = null;
+  core.dropTab(tab); // it's not a file tab any more; the core must forget it
+  rememberOpen();
+  activateTab(tab);
+}
+
+// --- Preview tabs ---------------------------------------------------------
+
+/// Bumped by every preview load, so a slow read that resolves after the user
+/// has moved on paints nothing.
+let previewToken = 0;
+let disposePreviewFn = null;
+
+/// Drop the object URLs the preview in the pane is holding.
+function disposePreview() {
+  disposePreviewFn?.();
+  disposePreviewFn = null;
+}
+
+/// Fetch what `tab.view` needs and paint it. Notebooks are text; everything
+/// else is bytes.
+async function loadPreview(tab) {
+  const tok = ++previewToken;
+  disposePreview();
+  previewEl.textContent = "";
+  setStatus("opening…", "");
+  // Bound once, like a file tab's conn: the read (and the buttons below it)
+  // belong to the anchor the preview was opened under, not to whichever one is
+  // active when a slow read lands.
+  tab.conn ??= activeConn();
+  const conn = tab.conn;
+  let payload;
+  try {
+    payload = tab.view === "notebook"
+      ? { text: await invoke("fs_read_text", { path: tab.path, conn }) }
+      : { bytes: new Uint8Array(await invoke("fs_read_bytes", { path: tab.path, conn })) };
+  } catch (e) {
+    // The pane still opens: the error belongs *in* the preview, next to the
+    // button that hands the file to something that can read it.
+    payload = { error: String(e) };
+  }
+  if (tok !== previewToken || core.activeTab !== tab) return;
+  const actions = [];
+  if (tab.view === "notebook") {
+    actions.push({ label: "Open as text", run: () => openInEditor(tab.path, undefined, undefined, { asText: true }) });
+  }
+  if (canHandOff(conn)) {
+    actions.push({
+      label: "Open in default app",
+      run: () => invoke("fs_open_default", { path: tab.path, conn: null })
+        .catch((err) => toast(`Could not open: ${err}`, "err")),
+    });
+  }
+  disposePreviewFn = renderPreview(previewEl, tab, payload, actions);
+  setStatus(payload.error ? payload.error : "read-only", payload.error ? "err" : "");
+}
 
 // --- Live diff tabs (#62) ---
 // A diff tab opened from the git sidebar carries meta {live, root, file,
@@ -994,9 +1178,11 @@ function setStatus(text, cls) {
 // reopens only each workspace's front file, not the accumulated tab pile.
 // Within a session, workspace switches still round-trip the full set.
 
-/// Persist the open file tabs (diffs are transient — they aren't reopened).
+/// Persist the open file and preview tabs (diffs are transient — they aren't
+/// reopened). A preview reopens as one because makeTab re-derives the viewer
+/// from the path, so only the path is worth storing either way.
 function rememberOpen() {
-  const open = tabs.filter((t) => t.kind === "file").map((t) => t.path);
+  const open = tabs.filter((t) => t.kind === "file" || t.kind === "preview").map((t) => t.path);
   saveUiState({ editorOpen: { ...(getUiState().editorOpen || {}), [bufferRoot]: open } });
   syncFileWatch(); // the watch set is exactly the open (local) files
 }
@@ -1032,8 +1218,12 @@ function scheduleCursorPersist() {
 /// The extension set every buffer gets. `lang` is baked in per state rather
 /// than reconfigured on switch — each tab creates its own state for its own
 /// file, so the language never changes under one.
-function baseExtensions(lang) {
+/// `readOnly` is the truncated head of a file too big to open whole: the
+/// buffer isn't the file, so nothing may be typed into it (and with no edits
+/// there is nothing for autosave to write back over the other 50 MB).
+function baseExtensions(lang, readOnly = false) {
   return [
+    ...(readOnly ? [EditorState.readOnly.of(true), EditorView.editable.of(false)] : []),
     lineNumbers(),
     highlightActiveLineGutter(),
     highlightSpecialChars(),
@@ -1527,16 +1717,25 @@ function navSameFile(target) {
 // `cursor` (optional) restores a caret offset — used when reopening on launch.
 // `locate` (optional) places the caret at the first occurrence of that text
 // instead — used by follow-mode to land on the region Claude just changed.
-export async function openInEditor(path, cursor, locate) {
+// `asText` (optional) forces a CodeMirror buffer for a path that would
+// otherwise preview — the notebook viewer's "Open as text".
+export async function openInEditor(path, cursor, locate, { asText = false } = {}) {
   if (!path) return;
+  // A file the OS owns outright (a PDF on the desktop build) never becomes a
+  // tab: it opens where it belongs and the pane is left as it was.
+  if (!asText && osOwns(path) && canHandOff(activeConn())) {
+    await handOff(path, path.slice(path.lastIndexOf("/") + 1));
+    return;
+  }
   // Where we're leaving from, captured before the pane changes hands.
   const from = view && currentPath
     ? { path: currentPath, cursor: view.state.selection.main.head }
     : null;
 
-  let tab = fileTab(path);
-  if (!tab) tabs.push((tab = makeFileTab(path)));
+  let tab = asText ? fileTab(path) : anyTab(path);
+  if (!tab) tabs.push((tab = asText ? makeFileTab(path) : makeTab(path)));
   await activateTab(tab, cursor, locate);
+  if (tab.kind === "preview") return rememberOpen(); // no buffer, no caret, no trail
   if (currentPath !== path) return; // the read failed; activateTab reported it
   rememberOpen();
   if (!navigating) navRecord(from, { path, cursor: view.state.selection.main.head });
@@ -1546,10 +1745,14 @@ export async function openInEditor(path, cursor, locate) {
 // The pane doubles as a read-only diff viewer for the sidebar's git view:
 // #diff-host swaps in for the CodeMirror host, and the next openInEditor
 // swaps back. currentPath goes null so autosave/reload logic stays inert.
+// #preview-host (preview.js) rides the same switch.
 
-function showDiffMode(on) {
-  if (hostEl) hostEl.style.display = on ? "none" : "";
-  if (diffEl) diffEl.hidden = !on;
+/// Which of the pane's three hosts is showing: "editor" | "diff" | "preview".
+function showPane(which) {
+  if (hostEl) hostEl.style.display = which === "editor" ? "" : "none";
+  if (diffEl) diffEl.hidden = which !== "diff";
+  if (previewEl) previewEl.hidden = which !== "preview";
+  if (which !== "preview") disposePreview();
 }
 
 /// Show a rendered `git diff` in the editor pane, in its own tab. Re-diffing
@@ -1702,6 +1905,9 @@ export function focusEditor() {
 // so nothing from the previous workspace lingers.
 function clearEditor() {
   core.reset(); // outstanding loads/saves must not touch the fresh pane
+  previewToken++; // ditto an in-flight preview read
+  disposePreview();
+  if (previewEl) previewEl.textContent = "";
   currentPath = null;
   lastSavedDoc = "";
   gitMarksToken++;
@@ -1718,7 +1924,7 @@ function clearEditor() {
   sticky.clear();
   closeColorPicker();
   if (!view) return; // nothing was ever opened
-  showDiffMode(false);
+  showPane("editor");
   pathEl.textContent = "";
   pathEl.title = "";
   langEl.textContent = "";
@@ -1754,7 +1960,7 @@ async function followWorkspace(anchor) {
   bufferRoot = key;
   const open = getUiState().editorOpen?.[key] ?? [];
   for (const path of open.includes(remembered.file) ? open : [...open, remembered.file])
-    tabs.push(makeFileTab(path));
+    tabs.push(makeTab(path));
   await openInEditor(remembered.file, remembered.cursor); // finds its tab in place
 }
 
@@ -1767,6 +1973,7 @@ export function initEditor() {
   asStatus(statusEl);
   hostEl = document.getElementById("editor-host");
   diffEl = document.getElementById("diff-host");
+  previewEl = document.getElementById("preview-host");
   // Back / forward chevrons, left of the file name — the same trail ⌃- / ⌃⇧-
   // walk. Both start disabled and paintNav keeps them honest from here.
   backBtn = document.getElementById("editor-back");

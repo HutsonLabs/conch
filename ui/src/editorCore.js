@@ -32,7 +32,7 @@
 //   currentPath() / lastSavedDoc() / setLastSavedDoc(v)  shared editor state
 //   captureState(tab)      stash the live view back into `tab`
 //   beginTab(tab)          paint the strip/header for the incoming tab
-//   installDiff(tab)       show a read-only diff tab
+//   installStatic(tab)     show a tab with no buffer (a diff, or a preview)
 //   buildState(tab, text, {cursor, locate})  build a fresh file's state
 //   installTab(tab, {cursor, locate})        put tab.state into the view
 //   loadFailed(tab, err)   paint a failed read
@@ -209,8 +209,8 @@ export function createEditorCore(fx) {
     fx.beginTab(tab);
     if (tab.kind !== "file") {
       fx.captureState(viewTab);
-      viewTab = null; // no file owns the view while a diff is showing
-      fx.installDiff(tab);
+      viewTab = null; // no file owns the view while a diff or preview is up
+      fx.installStatic(tab);
       return true;
     }
     // Bind the tab to the anchor it's opened under: its saves carry this

@@ -150,6 +150,15 @@ const SECTIONS = [
         hint: "Open whatever file the active conversation just edited." },
       { key: "editorSticky", type: "toggle", label: "Sticky scroll",
         hint: "Pin the enclosing function and block headers above the code." },
+      { key: "editorOpenExternal", type: "select", label: "Files the editor can't show",
+        options: [
+          ["ask", "ask before opening elsewhere"],
+          ["always", "open in the default app"],
+          ["never", "keep them here"],
+        ],
+        hint: "PDFs and binaries. Images, audio, video and notebooks always preview " +
+          "in the pane; anything with no viewer falls back to a hex dump. Remote and " +
+          "browser sessions have no desktop app to hand off to, so they preview either way." },
       { key: "lspEnabled", type: "toggle", label: "Use language servers",
         hint: "Off falls cmd+click back to the text-search tier." },
       { key: "lspSignatureHelp", type: "toggle", label: "Signature help",
