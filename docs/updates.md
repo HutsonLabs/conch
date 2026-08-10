@@ -68,7 +68,12 @@ The same CI run builds `ghcr.io/hutsonlabs/term.hut` from the published deb:
 `hut web` under Xvfb, configured via `HUT_*` env vars. See `docker/` for the
 Dockerfile and a compose file that pulls the published image.
 
-The package inherits this repo's visibility, so it is **private** — unlike the
-deb it's built from. Pulling it needs `docker login ghcr.io` with a PAT holding
-`read:packages`. The push side needs no secret: the package sits under the same
-org as this repo, so the workflow's built-in `GITHUB_TOKEN` can write it.
+The package is **public**, so `docker pull` needs no login — the image is the
+third download of a release, alongside the dmg and the deb, and the mirror's
+README and every release body name all three. A new package starts private
+(inheriting this repo's visibility): the flip is one-time, in the org's package
+settings, and worth re-checking if the package is ever recreated. The push side
+needs no secret either way — the package sits under the same org as this repo,
+so the workflow's built-in `GITHUB_TOKEN` can write it. The
+`org.opencontainers.image.source` label points the package page at the public
+mirror rather than at this private repo.

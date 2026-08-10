@@ -68,6 +68,27 @@ else
   echo "==> release $TAG exists (id $GH_REL_ID)"
 fi
 
+# Name all three artifacts in the release body. The dmg and the deb are assets
+# right here, but the container image lives on ghcr — without a line pointing at
+# it, the release reads as if linux users only get a deb. Written on every run
+# (idempotent), so a re-publish repairs a body that was created empty by
+# whichever side won the race above.
+GH_BODY="$(cat <<EOF
+### Downloads
+
+- **macOS** (Apple silicon) — \`term.hut_${VERSION}_aarch64.dmg\`
+- **Linux** (amd64, Debian 12+ / Ubuntu 22.04+) — \`term.hut_${VERSION}_amd64.deb\`
+- **Container** (web mode) — \`docker pull ghcr.io/hutsonlabs/term.hut:${VERSION}\`
+
+The app's in-place updater reads \`latest.json\` and the signed \`.app.tar.gz\`
+from this release; neither is meant to be downloaded by hand.
+EOF
+)"
+curl -sf "${GH_AUTH[@]}" -X PATCH -H 'Content-Type: application/json' \
+  -d "$(jq -n --arg body "$GH_BODY" '{body: $body}')" \
+  "$GH_API/releases/$GH_REL_ID" >/dev/null \
+  && echo "==> release notes written"
+
 GH_ASSETS="$(curl -s "${GH_AUTH[@]}" "$GH_API/releases/$GH_REL_ID/assets")"
 for f in "${ASSETS[@]}" "$LATEST"; do
   NAME="$(basename "$f")"
