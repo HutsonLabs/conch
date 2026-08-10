@@ -164,9 +164,14 @@ const KEYMAP = [
     ],
   },
   {
+    // The three LSP entries are bound in editor.js's own CodeMirror keymap
+    // (they act on the buffer, not the app), and listed here for the sheet.
     title: "Editor",
     items: [
       { keys: "⌃− ⌃⇧−", label: "Back / forward along the jump trail" },
+      { keys: "⌘-click", label: "Jump to the definition" },
+      { keys: "⇧F12", label: "Find every reference to the symbol" },
+      { keys: "⌘.", label: "Quick fixes and refactors at the caret" },
     ],
   },
   {

@@ -5,11 +5,14 @@
 // caller falls back to the text-search tier.
 //
 // Scope is deliberately small: initialize, full-text document sync, and the
-// position-based requests the editor speaks — textDocument/definition, hover,
-// and completion. Server-pushed textDocument/publishDiagnostics notifications
-// are forwarded to the webview as `lsp://diagnostics` events; other
-// server-initiated requests get stub replies so chatty servers
-// (rust-analyzer's progress/config traffic) don't stall.
+// requests the editor speaks — textDocument/definition, hover, completion,
+// references, signatureHelp and codeAction (plus codeAction/resolve and
+// workspace/executeCommand, which are how most servers actually deliver a
+// quick fix). Server-pushed textDocument/publishDiagnostics notifications are
+// forwarded to the webview as `lsp://diagnostics` events, and server-initiated
+// workspace/applyEdit as `lsp://apply-edit`; other server-initiated requests
+// get stub replies so chatty servers (rust-analyzer's progress/config traffic)
+// don't stall.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -119,15 +122,48 @@ impl Server {
                 "processId": std::process::id(),
                 "rootUri": to_uri(root),
                 "workspaceFolders": [{"uri": to_uri(root), "name": name}],
-                "capabilities": {"textDocument": {
-                    "definition": {},
-                    "publishDiagnostics": {},
-                    "hover": {"contentFormat": ["markdown", "plaintext"]},
-                    "completion": {"completionItem": {
-                        "snippetSupport": false,
-                        "documentationFormat": ["markdown", "plaintext"],
-                    }},
-                }},
+                "capabilities": {
+                    "textDocument": {
+                        "definition": {},
+                        "publishDiagnostics": {},
+                        "references": {},
+                        "hover": {"contentFormat": ["markdown", "plaintext"]},
+                        "completion": {"completionItem": {
+                            "snippetSupport": false,
+                            "documentationFormat": ["markdown", "plaintext"],
+                        }},
+                        "signatureHelp": {"signatureInformation": {
+                            "documentationFormat": ["markdown", "plaintext"],
+                            // Offsets, not substrings: a parameter label given
+                            // as [start, end] into the signature label is
+                            // unambiguous when the same token repeats.
+                            "parameterInformation": {"labelOffsetSupport": true},
+                        }},
+                        // Literal support is what makes servers return
+                        // CodeAction objects (with an edit or a command)
+                        // instead of the legacy bare-Command shape.
+                        // resolveSupport + dataSupport let a server defer the
+                        // expensive `edit` until the user picks the action.
+                        "codeAction": {
+                            "codeActionLiteralSupport": {"codeActionKind": {"valueSet": [
+                                "", "quickfix", "refactor", "refactor.extract",
+                                "refactor.inline", "refactor.rewrite", "source",
+                                "source.organizeImports", "source.fixAll",
+                            ]}},
+                            "resolveSupport": {"properties": ["edit"]},
+                            "dataSupport": true,
+                            "isPreferredSupport": true,
+                        },
+                    },
+                    // A command-only code action lands its changes by the
+                    // server calling workspace/applyEdit back at us — declaring
+                    // it is what makes executeCommand do anything at all.
+                    "workspace": {
+                        "applyEdit": true,
+                        "workspaceEdit": {"documentChanges": true},
+                        "executeCommand": {},
+                    },
+                },
             }),
         )
         .await?;
@@ -208,17 +244,36 @@ fn reader_loop(server: Arc<Server>, stdout: std::process::ChildStdout, app: Opti
         match (id, is_request) {
             (Some(id), true) => {
                 // Server asked us something. workspace/configuration wants one
-                // entry per requested item; everything else is fine with null.
-                let result = if msg.get("method").and_then(|m| m.as_str())
-                    == Some("workspace/configuration")
-                {
-                    let n = msg
-                        .pointer("/params/items")
-                        .and_then(|i| i.as_array())
-                        .map_or(1, |a| a.len());
-                    json!(vec![Value::Null; n])
-                } else {
-                    Value::Null
+                // entry per requested item; workspace/applyEdit carries the
+                // actual changes of a command-only code action; everything
+                // else is fine with null.
+                let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("");
+                let result = match method {
+                    "workspace/configuration" => {
+                        let n = msg
+                            .pointer("/params/items")
+                            .and_then(|i| i.as_array())
+                            .map_or(1, |a| a.len());
+                        json!(vec![Value::Null; n])
+                    }
+                    "workspace/applyEdit" => {
+                        // Hand the WorkspaceEdit to the webview, which owns
+                        // open buffers and is the only side that can apply one
+                        // without clobbering unsaved edits. We answer applied
+                        // before it lands: the reply is synchronous from the
+                        // server's point of view, and a server that believes
+                        // an edit applied when the user has since closed the
+                        // file is a far smaller problem than a stalled server.
+                        if let (Some(app), Some(edit)) =
+                            (app.as_ref(), msg.pointer("/params/edit"))
+                        {
+                            crate::web::emit_all(app, "lsp://apply-edit", edit.clone());
+                            json!({"applied": true})
+                        } else {
+                            json!({"applied": false})
+                        }
+                    }
+                    _ => Value::Null,
                 };
                 let _ = server.send(&json!({"jsonrpc": "2.0", "id": id, "result": result}));
             }
@@ -315,9 +370,45 @@ fn get_or_spawn(
     Ok(server)
 }
 
-/// Spawn/reuse the server for `cmd`@`root`, sync the live buffer, and issue
-/// one position-based request (`method`) at line/character. The shared spine
-/// of the definition / hover / completion commands.
+/// Spawn/reuse the server for `cmd`@`root` and hand back the live handle. The
+/// initialize handshake is idempotent, so every entry point can call this.
+async fn ready_server(
+    state: &LspState,
+    app: AppHandle,
+    root: &str,
+    cmd: &[String],
+) -> Result<Arc<Server>, String> {
+    if cmd.is_empty() {
+        return Err("no server command".into());
+    }
+    let key = format!("{}@{root}", cmd.join(" "));
+    let server = get_or_spawn(state, &key, cmd, root, Some(app))?;
+    server.ensure_init(root).await?;
+    Ok(server)
+}
+
+/// Sync the live buffer, then issue `method` with `params` — the caller's
+/// params get `textDocument` filled in, since every one of these is about the
+/// file we just synced. The shared spine of the document-scoped commands.
+#[allow(clippy::too_many_arguments)]
+async fn doc_request_params(
+    state: &LspState,
+    app: AppHandle,
+    method: &str,
+    root: &str,
+    path: &str,
+    lang_id: &str,
+    cmd: &[String],
+    text: &str,
+    mut params: Value,
+) -> Result<Value, String> {
+    let server = ready_server(state, app, root, cmd).await?;
+    server.sync_doc(path, lang_id, text)?;
+    params["textDocument"] = json!({"uri": to_uri(path)});
+    server.request(method, params).await
+}
+
+/// The position-based case: definition / hover / completion / signatureHelp.
 #[allow(clippy::too_many_arguments)]
 async fn doc_request(
     state: &LspState,
@@ -331,26 +422,17 @@ async fn doc_request(
     character: u32,
     text: &str,
 ) -> Result<Value, String> {
-    if cmd.is_empty() {
-        return Err("no server command".into());
-    }
-    let key = format!("{}@{root}", cmd.join(" "));
-    let server = get_or_spawn(state, &key, cmd, root, Some(app))?;
-    server.ensure_init(root).await?;
-    server.sync_doc(path, lang_id, text)?;
-    server
-        .request(
-            method,
-            json!({
-                "textDocument": {"uri": to_uri(path)},
-                "position": {"line": line, "character": character},
-            }),
-        )
-        .await
+    doc_request_params(
+        state, app, method, root, path, lang_id, cmd, text,
+        json!({"position": {"line": line, "character": character}}),
+    )
+    .await
 }
 
-/// Location | Location[] | LocationLink[] | null → [{ path, line, character }]
-/// (0-based, UTF-16 characters, LSP's default encoding).
+/// Location | Location[] | LocationLink[] | null → [{ path, line, character,
+/// endLine, endCharacter }] (0-based, UTF-16 characters, LSP's default
+/// encoding). Definition callers use the start alone; the references list
+/// needs the end too, to highlight the matched span in its preview line.
 fn normalize(result: Value) -> Vec<Value> {
     let items = match result {
         Value::Array(a) => a,
@@ -365,10 +447,18 @@ fn normalize(result: Value) -> Vec<Value> {
                 .get("range")
                 .or_else(|| loc.get("targetSelectionRange"))
                 .or_else(|| loc.get("targetRange"))?;
+            let line = range.pointer("/start/line").and_then(|l| l.as_u64()).unwrap_or(0);
+            let character =
+                range.pointer("/start/character").and_then(|c| c.as_u64()).unwrap_or(0);
             Some(json!({
                 "path": from_uri(uri),
-                "line": range.pointer("/start/line").and_then(|l| l.as_u64()).unwrap_or(0),
-                "character": range.pointer("/start/character").and_then(|c| c.as_u64()).unwrap_or(0),
+                "line": line,
+                "character": character,
+                "endLine": range.pointer("/end/line").and_then(|l| l.as_u64()).unwrap_or(line),
+                "endCharacter": range
+                    .pointer("/end/character")
+                    .and_then(|c| c.as_u64())
+                    .unwrap_or(character),
             }))
         })
         .collect()
@@ -462,6 +552,146 @@ pub async fn lsp_completion(
         &root, &path, &lang_id, &cmd, line, character, &text,
     )
     .await
+}
+
+/// textDocument/references at a position → every use of the symbol, including
+/// its declaration. Same normalized shape as lsp_definition; empty when remote
+/// (there is no text-search tier for this one, so the panel says so).
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn lsp_references(
+    app: AppHandle,
+    state: State<'_, LspState>,
+    root: String,
+    path: String,
+    lang_id: String,
+    cmd: Vec<String>,
+    line: u32,
+    character: u32,
+    text: String,
+    conn: Option<crate::ssh::SshConn>,
+) -> Result<Vec<Value>, String> {
+    if conn.is_some() {
+        return Ok(vec![]);
+    }
+    let result = doc_request_params(
+        &state, app, "textDocument/references",
+        &root, &path, &lang_id, &cmd, &text,
+        json!({
+            "position": {"line": line, "character": character},
+            "context": {"includeDeclaration": true},
+        }),
+    )
+    .await?;
+    Ok(normalize(result))
+}
+
+/// textDocument/signatureHelp at a position. Raw SignatureHelp (lspMap.js
+/// picks the active signature and parameter out of it), Null when remote.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn lsp_signature_help(
+    app: AppHandle,
+    state: State<'_, LspState>,
+    root: String,
+    path: String,
+    lang_id: String,
+    cmd: Vec<String>,
+    line: u32,
+    character: u32,
+    text: String,
+    conn: Option<crate::ssh::SshConn>,
+) -> Result<Value, String> {
+    if conn.is_some() {
+        return Ok(Value::Null);
+    }
+    doc_request(
+        &state, app, "textDocument/signatureHelp",
+        &root, &path, &lang_id, &cmd, line, character, &text,
+    )
+    .await
+}
+
+/// textDocument/codeAction over a range. `diagnostics` is the subset of the
+/// file's published diagnostics that overlap the range — servers key their
+/// quick fixes off those, and an empty context yields refactors only.
+/// Returns the raw (CodeAction | Command)[] for lspMap.js to sort out.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn lsp_code_action(
+    app: AppHandle,
+    state: State<'_, LspState>,
+    root: String,
+    path: String,
+    lang_id: String,
+    cmd: Vec<String>,
+    start_line: u32,
+    start_character: u32,
+    end_line: u32,
+    end_character: u32,
+    diagnostics: Vec<Value>,
+    text: String,
+    conn: Option<crate::ssh::SshConn>,
+) -> Result<Value, String> {
+    if conn.is_some() {
+        return Ok(Value::Null);
+    }
+    doc_request_params(
+        &state, app, "textDocument/codeAction",
+        &root, &path, &lang_id, &cmd, &text,
+        json!({
+            "range": {
+                "start": {"line": start_line, "character": start_character},
+                "end": {"line": end_line, "character": end_character},
+            },
+            "context": {"diagnostics": diagnostics},
+        }),
+    )
+    .await
+}
+
+/// codeAction/resolve — fill in the `edit` a server deferred at list time.
+/// The action goes back exactly as it arrived (its opaque `data` is what the
+/// server keys the resolve off).
+#[tauri::command]
+pub async fn lsp_code_action_resolve(
+    app: AppHandle,
+    state: State<'_, LspState>,
+    root: String,
+    cmd: Vec<String>,
+    action: Value,
+    conn: Option<crate::ssh::SshConn>,
+) -> Result<Value, String> {
+    if conn.is_some() {
+        return Ok(Value::Null);
+    }
+    let server = ready_server(&state, app, &root, &cmd).await?;
+    server.request("codeAction/resolve", action).await
+}
+
+/// workspace/executeCommand — how a command-only code action runs. The changes
+/// come back out-of-band, as a server-initiated workspace/applyEdit that the
+/// reader loop forwards to the webview as `lsp://apply-edit`.
+#[tauri::command]
+pub async fn lsp_execute_command(
+    app: AppHandle,
+    state: State<'_, LspState>,
+    root: String,
+    cmd: Vec<String>,
+    command: String,
+    arguments: Vec<Value>,
+    conn: Option<crate::ssh::SshConn>,
+) -> Result<Value, String> {
+    if conn.is_some() {
+        return Ok(Value::Null);
+    }
+    let server = ready_server(&state, app, &root, &cmd).await?;
+    server
+        .request(
+            "workspace/executeCommand",
+            json!({"command": command, "arguments": arguments}),
+        )
+        .await
 }
 
 /// Kill all live servers (app exit).

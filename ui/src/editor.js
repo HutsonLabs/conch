@@ -15,8 +15,17 @@ import { tildify, mentionInComposer, div } from "./dom.js";
 import { renderUnifiedDiff, renderHunkDiff, diffGutterRanges } from "./diff.js";
 import { formatBlame, commitTitle } from "./gitFormat.js";
 import { toast } from "./toast.js";
-import { updateLspHint, hideLspHint, lspDefinition } from "./lsp.js";
+import {
+  updateLspHint, hideLspHint, lspDefinition, lspReferences,
+  lspCodeActions, lspResolveCodeAction, lspExecuteCommand,
+} from "./lsp.js";
 import { createLspUi } from "./lspUi.js";
+import { createSticky } from "./stickyUi.js";
+import { openReferences } from "./refsPanel.js";
+import {
+  parseWorkspaceEdit, editOffsets, applyEdits, editSummary,
+} from "./workspaceEdit.js";
+import { mapCodeActions } from "./lspMap.js";
 import { COLOR_RE, parseColor, openColorPicker, closeColorPicker } from "./colorpicker.js";
 import { TabStrip } from "./tabstrip.js";
 import { createEditorCore } from "./editorCore.js";
@@ -438,12 +447,24 @@ function docExt(p) {
   return dot >= 0 ? p.slice(dot + 1).toLowerCase() : "";
 }
 
-// Diagnostics, hover and completions (lspUi.js), fed the live buffer context.
-const lspUi = createLspUi({
-  doc: () => currentPath
-    ? { root: docRoot(currentPath), path: currentPath, ext: docExt(currentPath) }
-    : null,
+// The live buffer's LSP context: which workspace root its server runs under,
+// which file, and its extension (how lsp.js picks the server).
+const docCtx = () => currentPath
+  ? { root: docRoot(currentPath), path: currentPath, ext: docExt(currentPath) }
+  : null;
+
+// Diagnostics, hover, completions and signature help (lspUi.js), fed the live
+// buffer context.
+const lspUi = createLspUi({ doc: docCtx, view: () => view });
+
+// Sticky scroll (stickyUi.js). Markdown is excluded: its "blocks" are headings
+// and lists, and pinning `## Usage` over prose is clutter, not orientation.
+const sticky = createSticky({
   view: () => view,
+  enabled: () => getSetting("editorSticky"),
+  tabSize: () => getSetting("editorTabSize"),
+  isCode: () => !!currentPath && !["md", "markdown", "mdx", "txt"].includes(docExt(currentPath)),
+  highlight,
 });
 
 let view = null;          // the EditorView, created lazily on first open
@@ -775,6 +796,7 @@ const core = createEditorCore({
     setStatus(tab.text.trim() ? "read-only" : "no changes", "");
     hideLspHint();
     lspUi.refresh();
+    sticky.clear(); // a rendered diff has no buffer to pin headers from
     showDiffMode(true);
     renderDiffTab(tab);
     paintConflict(); // no file owns the view; the bar belongs to none
@@ -820,6 +842,7 @@ const core = createEditorCore({
     langEl.textContent = tab.lang ?? "";
     updateLspHint(tab.path); // fire-and-forget; probes are cached
     lspUi.refresh(); // squiggles/counts re-key to the buffer now in front
+    sticky.refresh(); // the pinned headers belong to the incoming file
     remember(view.state.selection.main.head);
     if (tab.conflict) setStatus("changed on disk — reload or keep your edits", "err");
     else setStatus(tab.dirty ? "editing…" : "saved", tab.dirty ? "" : "saved");
@@ -1026,6 +1049,7 @@ function baseExtensions(lang) {
     closeBrackets(),
     autocompletion(),
     ...lspUi.extensions(),
+    ...sticky.extensions(),
     rectangularSelection(),
     crosshairCursor(),
     highlightActiveLine(),
@@ -1036,6 +1060,14 @@ function baseExtensions(lang) {
     colorDecorations,
     keymap.of([
       { key: "Mod-s", run: () => { core.saveNow(); return true; } },
+      // Quick fixes / refactors at the caret, and every use of the symbol
+      // under it. Both are async, so they claim the key and report their own
+      // outcome in the status line rather than blocking here.
+      { key: "Mod-.", run: (v) => { showCodeActions(v); return true; } },
+      { key: "Shift-F12", run: (v) => { showReferences(v); return true; } },
+      // Only swallows Escape when a signature popover is actually up, so it
+      // still closes the completion tooltip and the find panel otherwise.
+      { key: "Escape", run: () => lspUi.dismissSignature() },
       ...closeBracketsKeymap,
       ...defaultKeymap,
       ...searchKeymap,
@@ -1208,6 +1240,203 @@ function openHit(h) {
   } else {
     openInEditor(h.path, h.offset);
   }
+}
+
+// --- Find references (⇧F12) ---
+// Cmd+click answers "where does this come from"; this answers the other half,
+// "who uses it". There is no text-search fallback the way go-to-definition has
+// one: a grep for a symbol name is a plausible-looking list with no idea which
+// hits are the same binding, and offering that under the name "references"
+// would be a worse answer than saying the server isn't available.
+async function showReferences(v) {
+  if (!currentPath) return;
+  const pos = v.state.selection.main.head;
+  const word = v.state.wordAt(pos);
+  if (!word) return setStatus("put the caret on a symbol first", "err");
+  const symbol = v.state.sliceDoc(word.from, word.to);
+
+  setStatus(`finding uses of ${symbol}…`, "");
+  const line = v.state.doc.lineAt(pos);
+  const ctx = docCtx();
+  const hits = await lspReferences({
+    ...ctx,
+    line: line.number - 1, character: pos - line.from,
+    text: v.state.doc.toString(),
+  });
+  // A slow server plus a tab switch: these are the outgoing file's references,
+  // and a panel titled for a symbol nobody is looking at any more is worse
+  // than none.
+  if (ctx.path !== currentPath) return;
+  if (hits === null) {
+    setStatus(
+      activeConn() ? "references need a local workspace" : "no language server for this file",
+      "err",
+    );
+    return;
+  }
+  if (!hits.length) {
+    setStatus(`no references to “${symbol}”`, "err");
+    return;
+  }
+  setStatus("saved", "saved");
+  openReferences({
+    symbol,
+    hits,
+    conn: activeConn(),
+    open: (hit) => {
+      window.dispatchEvent(new CustomEvent("show-panel", { detail: "editor" }));
+      openAt(hit);
+    },
+  });
+}
+
+// --- Code actions (⌘.) ---
+// Quick fixes and refactors for the selection (or the caret's line when
+// nothing is selected), in a menu at the caret. On demand only: a lightbulb
+// means asking the server for actions every time the caret settles, which is
+// a request per cursor move for an affordance that's mostly absent — the
+// diagnostic hover carries the "⌘. for fixes" reminder instead.
+async function showCodeActions(v) {
+  if (!currentPath) return;
+  const sel = v.state.selection.main;
+  const from = v.state.doc.lineAt(sel.from);
+  const to = v.state.doc.lineAt(sel.to);
+  // An empty selection asks over the whole line: servers attach a fix to the
+  // diagnostic's range, and the caret is rarely sitting exactly inside it.
+  const range = sel.empty
+    ? {
+        start: { line: from.number - 1, character: 0 },
+        end: { line: from.number - 1, character: from.length },
+      }
+    : {
+        start: { line: from.number - 1, character: sel.from - from.from },
+        end: { line: to.number - 1, character: sel.to - to.from },
+      };
+
+  setStatus("looking for fixes…", "");
+  const ctx = docCtx();
+  const result = await lspCodeActions({
+    ...ctx,
+    range,
+    diagnostics: lspUi.rawDiagnosticsIn(currentPath, range),
+    text: v.state.doc.toString(),
+  });
+  // The buffer may have changed hands during the request.
+  if (ctx.path !== currentPath) return;
+  if (result === null) {
+    setStatus("no language server for this file", "err");
+    return;
+  }
+  const rows = mapCodeActions(result);
+  if (!rows.length) {
+    setStatus("no fixes available here", "err");
+    return;
+  }
+  setStatus("saved", "saved");
+
+  // At the caret, like the cmd+click picker — that's where the eye is.
+  const at = v.coordsAtPos(sel.head) ?? { left: 0, bottom: 0 };
+  showMenu(at.left, at.bottom + 4, rows.map((r) => ({
+    label: r.disabled ? `${r.title} — ${r.disabled}` : r.title,
+    disabled: !!r.disabled,
+    run: () => runCodeAction(ctx, r),
+  })));
+}
+
+/// Run a chosen action: apply its edit, run its command, or both (the spec
+/// allows both, edit first). An action that arrived without an edit gets one
+/// resolve attempt — servers routinely defer the expensive part until here.
+async function runCodeAction(ctx, row) {
+  let action = row.action;
+  // Resolve when there's no edit yet and one could still arrive: the server
+  // said it deferred (`data`), or the action carries no command either and so
+  // would otherwise do nothing at all.
+  if (!action.edit && (action.data !== undefined || !action.command)) {
+    const resolved = await lspResolveCodeAction(ctx, action);
+    if (resolved) action = resolved;
+  }
+  if (action.edit) {
+    const ok = await applyWorkspaceEdit(action.edit, row.title);
+    if (!ok) return;
+  }
+  if (action.command) {
+    const c = action.command;
+    setStatus(`${row.title}…`, "");
+    const reply = await lspExecuteCommand(ctx, c.command, c.arguments ?? []);
+    // The visible result of a command is a workspace/applyEdit coming back at
+    // us (handled by the lsp://apply-edit listener), so "done" here only means
+    // the server accepted it.
+    if (reply === null) setStatus(`${row.title} failed`, "err");
+    else if (!action.edit) setStatus("saved", "saved");
+    return;
+  }
+  // Resolved to nothing and no command to run: say so rather than leaving the
+  // menu's click looking like it worked.
+  if (!action.edit) setStatus(`${row.title}: the server returned no changes`, "err");
+}
+
+// --- Applying a WorkspaceEdit ---
+// The changes behind a code action, and the same path a server-initiated
+// workspace/applyEdit takes (lsp://apply-edit — how command-only actions
+// deliver their result).
+//
+// Two destinations, and picking the wrong one loses work: a file open in a tab
+// is edited through its EditorState — so the change is undoable, marks the tab
+// dirty, and rides the normal autosave — while a file that isn't open is
+// read/modified/written on disk. Writing to disk under an open buffer would be
+// silently overwritten by that buffer's next autosave.
+async function applyWorkspaceEdit(edit, label = "edit") {
+  const { files, unsupported, dropped } = parseWorkspaceEdit(edit);
+  if (!files.length) {
+    setStatus(unsupported.length ? `${label}: ${unsupported[0]}` : `${label}: nothing to apply`, "err");
+    return false;
+  }
+  const conn = activeConn();
+  const failed = [];
+  for (const f of files) {
+    try {
+      await applyFileEdits(f, conn);
+    } catch (e) {
+      failed.push(`${baseName(f.path)}: ${e}`);
+    }
+  }
+  if (failed.length) {
+    setStatus(`${label} — ${failed.join("; ")}`, "err");
+    return false;
+  }
+  const summary = editSummary(files, unsupported, dropped);
+  setStatus(`${label} — ${summary}`, unsupported.length || dropped ? "err" : "saved");
+  // Anything the apply couldn't do is a partial result, and the status line
+  // scrolls past; a toast is what people actually see.
+  if (unsupported.length) toast(`${label}: skipped ${unsupported.join(", ")}`);
+  return true;
+}
+
+/// One file's edits, into its open buffer when it has one and onto disk when
+/// it doesn't.
+async function applyFileEdits(file, conn) {
+  const tab = fileTab(file.path);
+  if (tab && tab === core.viewTab && view) {
+    // In front: a plain transaction, so it joins the undo history.
+    view.dispatch({ changes: editOffsets(view.state.doc.toString(), file.edits) });
+    return;
+  }
+  if (tab?.state) {
+    // Open, but parked in another tab — edit its stored state in place. The
+    // tab is marked dirty so the change is visible and autosaves when it next
+    // comes forward.
+    const text = tab.state.doc.toString();
+    tab.state = tab.state.update({ changes: editOffsets(text, file.edits) }).state;
+    tab.dirty = true;
+    renderTabs();
+    return;
+  }
+  // A tab that exists but was never loaded holds no buffer of its own, so the
+  // on-disk write is still correct; it reads the new text when activated.
+  const text = await invoke("fs_read_text", { path: file.path, conn });
+  const next = applyEdits(text, editOffsets(text, file.edits));
+  if (next === text) return;
+  await invoke("fs_write_text", { path: file.path, contents: next, conn });
 }
 
 // --- Navigation history ---
@@ -1486,6 +1715,7 @@ function clearEditor() {
   if (lfsEl) lfsEl.hidden = true;
   hideLspHint();
   lspUi.refresh();
+  sticky.clear();
   closeColorPicker();
   if (!view) return; // nothing was ever opened
   showDiffMode(false);
@@ -1614,6 +1844,15 @@ export function initEditor() {
     }, 150);
   });
 
+  // A server-initiated workspace/applyEdit, forwarded by src-tauri/src/lsp.rs.
+  // This is how a command-only code action delivers its changes: the reply to
+  // executeCommand carries nothing, and the edit arrives out of band. It's
+  // the same applier the action's own `edit` goes through — including the
+  // open-buffer-vs-disk rule, which is the part that must not be duplicated.
+  listen("lsp://apply-edit", (e) => {
+    if (e.payload) applyWorkspaceEdit(e.payload, "code action");
+  });
+
   // Git snapshots (#61/#65): the status service pushes one per watched root
   // on change (tree.js owns the watch). Badges repaint on every event; the
   // gutter re-diffs (debounced 200ms) whenever the event's root contains the
@@ -1684,6 +1923,12 @@ export function initEditor() {
     }
     if ("editorTabSize" in changed) {
       view.dispatch({ effects: indentCompartment.reconfigure(indentExt()) });
+    }
+    // Sticky headers depend on both: the indent width is how their nesting is
+    // measured, and wrapping moves every line they sit above.
+    if ("editorSticky" in changed || "editorTabSize" in changed || "editorWrap" in changed) {
+      if (getSetting("editorSticky")) sticky.refresh();
+      else sticky.clear();
     }
   });
 

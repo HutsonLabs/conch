@@ -8,16 +8,21 @@
 // .cm-gutters for the dots, and a plain fixed-position popover for hover.
 // The pure LSP↔CM mapping lives in lspMap.js (tested); this module is the DOM.
 import { listen } from "./tauri.js";
-import { lspHover, lspCompletion } from "./lsp.js";
+import { lspHover, lspCompletion, lspSignatureHelp } from "./lsp.js";
 import { renderMarkdown } from "./markdown.js";
+import { getSetting } from "./settings.js";
 import {
-  mapDiagnostics, diagnosticCounts, hoverContents, mapCompletions,
+  mapDiagnostics, diagnosticCounts, hoverContents, mapCompletions, signatureInfo,
 } from "./lspMap.js";
 import {
   EditorState, EditorView, StateField, Decoration,
 } from "../vendor/codemirror/codemirror.js";
 
 const HOVER_IDLE_MS = 500;
+// Signature help chases the caret, so it's debounced hard enough that holding
+// a key down doesn't queue a request per character, and loose enough that it
+// keeps up with normal typing.
+const SIG_IDLE_MS = 120;
 const SEV_RANK = { error: 0, warning: 1, info: 2, hint: 3 };
 
 const marks = {
@@ -200,6 +205,15 @@ export function createLspUi(ctx) {
       renderMarkdown(doc, md); // XSS-safe (ui/src/markdown.js)
       el.appendChild(doc);
     }
+    // Quick fixes are on demand (no lightbulb polling the server every time
+    // the caret settles), so the hover that explains a problem is the natural
+    // place to say how to fix it.
+    if (diags.length) {
+      const hint = document.createElement("div");
+      hint.className = "lsp-hover-hint";
+      hint.textContent = "⌘. for fixes";
+      el.appendChild(hint);
+    }
     // Anchor under the hovered position; flip above when the bottom is tight.
     const at = view.coordsAtPos(pos) ?? { left: coords.x, top: coords.y, bottom: coords.y };
     el.hidden = false;
@@ -236,6 +250,135 @@ export function createLspUi(ctx) {
       return false;
     },
   });
+
+  // --- Signature help ---
+  // The one LSP surface that appears without being asked for, so it is
+  // deliberately narrow about when: typing `(` or `,` opens it, and once open
+  // it follows the caret (re-querying so the highlighted parameter tracks the
+  // argument you're on) until the server says there's no signature here — the
+  // close paren, or the caret leaving the call — or Escape.
+  //
+  // It is never opened by a plain cursor move: resting inside an existing
+  // call shouldn't grow a popover, and CM's own completion tooltip is usually
+  // the thing you want visible while typing an identifier.
+  let sigEl = null;
+  let sigTimer = null;
+  let sigToken = 0;
+  let sigOpen = false;
+
+  function signaturePopover() {
+    if (sigEl) return sigEl;
+    sigEl = document.createElement("div");
+    sigEl.className = "lsp-signature";
+    sigEl.hidden = true;
+    document.body.appendChild(sigEl);
+    return sigEl;
+  }
+
+  function hideSignature() {
+    sigToken++;
+    sigOpen = false;
+    if (sigTimer) clearTimeout(sigTimer);
+    sigTimer = null;
+    if (sigEl) sigEl.hidden = true;
+  }
+
+  /// True when a signature popover was visible and is now dismissed — the
+  /// Escape binding's "did I handle this key" answer.
+  function dismissSignature() {
+    if (!sigOpen) return false;
+    hideSignature();
+    return true;
+  }
+
+  function paintSignature(view, info) {
+    const el = signaturePopover();
+    el.replaceChildren();
+    if (info.count > 1) {
+      const badge = document.createElement("span");
+      badge.className = "lsp-sig-count";
+      badge.textContent = `${info.index + 1}/${info.count}`;
+      el.appendChild(badge);
+    }
+    const label = document.createElement("span");
+    label.className = "lsp-sig-label";
+    if (info.activeRange) {
+      const [from, to] = info.activeRange;
+      label.appendChild(document.createTextNode(info.label.slice(0, from)));
+      const active = document.createElement("span");
+      active.className = "lsp-sig-param";
+      active.textContent = info.label.slice(from, to);
+      label.appendChild(active);
+      label.appendChild(document.createTextNode(info.label.slice(to)));
+    } else {
+      label.textContent = info.label;
+    }
+    el.appendChild(label);
+    if (info.doc) {
+      const doc = document.createElement("div");
+      doc.className = "lsp-sig-doc";
+      doc.textContent = info.doc;
+      el.appendChild(doc);
+    }
+
+    // Above the caret by default: below is where the completion tooltip goes,
+    // and two stacked popovers over the line you're typing is unreadable.
+    const at = view.coordsAtPos(view.state.selection.main.head);
+    if (!at) return hideSignature();
+    el.hidden = false;
+    sigOpen = true;
+    const left = Math.min(at.left, window.innerWidth - el.offsetWidth - 8);
+    let top = at.top - el.offsetHeight - 6;
+    if (top < 4) top = at.bottom + 6;
+    el.style.left = `${Math.max(4, left)}px`;
+    el.style.top = `${top}px`;
+  }
+
+  async function querySignature(view) {
+    const d = ctx.doc();
+    if (!d || ctx.view() !== view) return hideSignature();
+    const token = ++sigToken;
+    const pos = view.state.selection.main.head;
+    const line = view.state.doc.lineAt(pos);
+    const result = await lspSignatureHelp({
+      ...d, line: line.number - 1, character: pos - line.from,
+      text: view.state.doc.toString(),
+    });
+    // Stale: the caret moved on, the buffer changed hands, or we were hidden.
+    if (token !== sigToken || ctx.view() !== view || ctx.doc()?.path !== d.path) return;
+    const info = signatureInfo(result);
+    if (!info) return hideSignature();
+    paintSignature(view, info);
+  }
+
+  function scheduleSignature(view) {
+    if (sigTimer) clearTimeout(sigTimer);
+    sigTimer = setTimeout(() => {
+      sigTimer = null;
+      querySignature(view);
+    }, SIG_IDLE_MS);
+  }
+
+  /// Decide, from one update, whether signature help should run. `opened` is
+  /// true when the edit itself is a call-opening character.
+  function signatureUpdate(u) {
+    if (!getSetting("lspSignatureHelp")) {
+      if (sigOpen) hideSignature();
+      return;
+    }
+    if (u.docChanged) {
+      let opens = false;
+      u.changes.iterChanges((_fa, _ta, _fb, _tb, inserted) => {
+        const s = inserted.toString();
+        if (s.includes("(") || s.includes(",")) opens = true;
+      });
+      if (opens || sigOpen) return scheduleSignature(u.view);
+      return;
+    }
+    // A caret move only refreshes an already-open popover; if the caret left
+    // the call the next reply comes back empty and closes it.
+    if (u.selectionSet && sigOpen) scheduleSignature(u.view);
+  }
 
   // --- Completions ---
   // Queried through the same server/doc-sync path as definitions. CM itself
@@ -280,9 +423,25 @@ export function createLspUi(ctx) {
           scheduleDots(u.view);
         }
         if (u.docChanged) hidePopover();
+        signatureUpdate(u);
       }),
     ];
   }
 
-  return { extensions, refresh };
+  /// Diagnostics overlapping an LSP range, exactly as the server published
+  /// them — the code-action request needs them verbatim as its context, since
+  /// that's what a server keys its quick fixes off. Compared in the
+  /// protocol's own line/character space, so nothing is lost in a round trip
+  /// through document offsets.
+  function rawDiagnosticsIn(path, range) {
+    const before = (a, b) => a.line < b.line || (a.line === b.line && a.character < b.character);
+    return (diagStore.get(path) ?? []).filter((d) => {
+      const r = d?.range;
+      if (!r?.start) return false;
+      const end = r.end ?? r.start;
+      return !before(end, range.start) && !before(range.end, r.start);
+    });
+  }
+
+  return { extensions, refresh, rawDiagnosticsIn, dismissSignature, hideSignature };
 }

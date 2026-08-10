@@ -700,6 +700,17 @@
         text-overflow: ellipsis; }
       .psearch-hit { color: var(--text); background: hsla(267, 84%, 81%, 0.22);
         border-radius: 0.125rem; }
+      /* ⇧F12 references (ui/src/refsPanel.js) — the project-search list with a
+         title where the query input would be: the results are the server's
+         answer, so there is nothing to type. */
+      .refs .refs-title { padding: 0.5rem 0.625rem; font-size: 0.75rem;
+        color: var(--text); border-bottom: 1px solid var(--border); }
+      .refs .psearch-list { padding-top: 0.25rem; }
+      .refs:focus { outline: none; }
+      .refs .refs-count { margin-left: auto; flex: none; font-size: 0.625rem;
+        color: var(--subtext); font-variant-numeric: tabular-nums; }
+      .refs .refs-nopreview { color: var(--subtext); font-style: italic; }
+      .refs .psearch-status { border-top: 1px solid var(--border); }
 
       .ssh-field { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.5rem; }
       .ssh-field label { flex: none; width: 4.875rem; font-size: 0.6875rem; color: var(--subtext); }
@@ -1470,6 +1481,45 @@
         font-family: var(--font-mono); font-size: 0.6875rem; }
       .lsp-hover .lsp-hover-doc code { font-family: var(--font-mono); font-size: 0.6875rem; }
       .lsp-hover .lsp-hover-doc p { margin: 0.25rem 0; }
+      .lsp-hover .lsp-hover-hint { margin-top: 0.375rem; color: var(--subtext);
+        font-size: 0.6875rem; }
+      /* Signature help (lspUi.js) — same chrome as the hover popover, but it
+         sits above the caret: CodeMirror's completion tooltip owns below. */
+      .lsp-signature { position: fixed; z-index: 60; max-width: 32rem;
+        background: var(--surface); border: 1px solid var(--border);
+        border-radius: 0.5rem; padding: 0.375rem 0.5rem; font-size: 0.75rem;
+        color: var(--text-alt); box-shadow: 0 0.375rem 1.25rem hsla(0, 0%, 0%, 0.4);
+        pointer-events: none; }
+      .lsp-signature .lsp-sig-count { color: var(--subtext); font-size: 0.6875rem;
+        margin-right: 0.375rem; }
+      .lsp-signature .lsp-sig-label { font-family: var(--font-mono);
+        white-space: pre-wrap; }
+      /* The parameter the caret is in — the whole point of the popover. */
+      .lsp-signature .lsp-sig-param { color: var(--accent); font-weight: 600; }
+      .lsp-signature .lsp-sig-doc { margin-top: 0.3125rem; padding-top: 0.3125rem;
+        border-top: 1px solid var(--border); color: var(--subtext);
+        white-space: pre-wrap; max-height: 7.5rem; overflow: hidden; }
+      /* Sticky scroll (stickyUi.js) — the enclosing block headers, pinned over
+         the top of the scroller. Rows are real highlighted code (same classes
+         as the buffer), so this only supplies the chrome: an opaque backdrop
+         that the code scrolling underneath can't show through, and a shadow to
+         separate the pinned lines from the live ones. */
+      #editor-host .cm-editor { position: relative; }
+      .cm-sticky { position: absolute; top: 0; left: 0; right: 0; z-index: 2;
+        background: var(--ctp-base); box-shadow: 0 0.125rem 0.25rem hsla(0, 0%, 0%, 0.25);
+        cursor: pointer; overflow: hidden; }
+      .cm-sticky[hidden] { display: none; }
+      .cm-sticky .cm-sticky-row { display: flex; align-items: center;
+        height: var(--sticky-line-height, 1.2rem); overflow: hidden;
+        white-space: pre; font-family: var(--font-mono);
+        font-size: var(--editor-font-size); }
+      .cm-sticky .cm-sticky-row:hover { background: var(--ctp-surface0); }
+      /* Mirrors the gutter's width and alignment so the pinned line numbers
+         sit in the same column as the real ones. */
+      .cm-sticky .cm-sticky-num { flex: none; text-align: right;
+        padding-right: 3px; box-sizing: border-box; color: var(--ctp-surface2);
+        font-size: var(--editor-font-size); }
+      .cm-sticky .cm-sticky-code { flex: 1; min-width: 0; }
       /* Narrow pane. Three panels side by side in a small window leave the
          editor around 12.5rem, and its header is the busiest in the app: nav
          pair, path, language, status, wrap, close. The language chip goes

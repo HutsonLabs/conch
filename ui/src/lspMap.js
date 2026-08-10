@@ -94,6 +94,89 @@ export function hoverContents(result) {
   return md.trim() ? md : null;
 }
 
+/// SignatureHelp → what the signature popover paints: the active overload's
+/// label, the [start, end) slice of that label covering the parameter the
+/// caret is in (null when it can't be located), any documentation, and the
+/// overload position for the "2/3" counter. Null when there's nothing to show.
+///
+/// The active parameter can come from the signature (3.17) or the result;
+/// the signature's own value wins, since a server that sets both means the
+/// per-signature one. Parameter labels are either [start, end] offsets into
+/// the signature label (labelOffsetSupport, which we request) or a substring —
+/// the substring case is matched against the label, and simply yields no
+/// highlight if it isn't found rather than guessing at a wrong span.
+export function signatureInfo(result) {
+  const sigs = result?.signatures;
+  if (!Array.isArray(sigs) || !sigs.length) return null;
+  const index = Math.min(Math.max(0, result.activeSignature | 0), sigs.length - 1);
+  const sig = sigs[index];
+  if (!sig) return null;
+  const label = String(sig.label ?? "");
+  if (!label) return null;
+
+  const params = Array.isArray(sig.parameters) ? sig.parameters : [];
+  const activeParam = sig.activeParameter ?? result.activeParameter ?? -1;
+  const param = activeParam >= 0 ? params[activeParam] : null;
+  let activeRange = null;
+  if (param) {
+    const pl = param.label;
+    if (Array.isArray(pl) && pl.length === 2) {
+      const [from, to] = pl.map((n) => n | 0);
+      if (from >= 0 && to > from && to <= label.length) activeRange = [from, to];
+    } else if (typeof pl === "string" && pl) {
+      const at = label.indexOf(pl);
+      if (at >= 0) activeRange = [at, at + pl.length];
+    }
+  }
+  // The parameter's own docs are the more specific thing to show while the
+  // caret is inside it; the signature's are the fallback.
+  const doc = markupText(param?.documentation) || markupText(sig.documentation);
+  return { label, activeRange, doc, index, count: sigs.length };
+}
+
+/// MarkupContent | string | undefined → plain text (empty when absent).
+function markupText(d) {
+  if (typeof d === "string") return d.trim();
+  return String(d?.value ?? "").trim();
+}
+
+/// (CodeAction | Command)[] → menu-ready rows, most useful first.
+///
+/// Two shapes arrive under one name: a CodeAction (title + optional `edit`
+/// and/or `command`) and the legacy bare Command (title + a `command` *string*
+/// + arguments). The legacy one is folded into the CodeAction shape here so
+/// the runner only ever sees `{ edit?, command? }` and never re-sniffs.
+///
+/// Order is preferred fixes, then quick fixes, then everything else, stable
+/// within each band — a server's own order carries real signal, so this only
+/// floats the things a user pressing ⌘. almost always wants.
+export function mapCodeActions(result) {
+  const items = Array.isArray(result) ? result : [];
+  const rows = [];
+  items.forEach((it, i) => {
+    const title = typeof it?.title === "string" ? it.title.trim() : "";
+    if (!title) return;
+    // A `command` that is a string means this is a bare Command, not a
+    // CodeAction that happens to carry one.
+    const legacy = typeof it.command === "string";
+    const action = legacy ? { title, command: it } : it;
+    const kind = legacy ? "" : String(it.kind ?? "");
+    const preferred = !legacy && !!it.isPreferred;
+    rows.push({
+      title,
+      kind,
+      preferred,
+      // A disabled action stays listed (dimmed, with the server's reason) —
+      // "why can't I extract this?" is worth answering.
+      disabled: it.disabled?.reason ? String(it.disabled.reason) : "",
+      rank: preferred ? 0 : kind.startsWith("quickfix") ? 1 : 2,
+      order: i,
+      action,
+    });
+  });
+  return rows.sort((a, b) => a.rank - b.rank || a.order - b.order);
+}
+
 // CompletionItemKind (1..25) → CodeMirror completion `type` (its icon set).
 const KIND = [
   , "text", "method", "function", "function", "property", "variable", "class",

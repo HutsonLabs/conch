@@ -148,8 +148,12 @@ const SECTIONS = [
       { key: "editorWrap", type: "toggle", label: "Word wrap" },
       { key: "editorFollow", type: "toggle", label: "Follow Claude's edits",
         hint: "Open whatever file the active conversation just edited." },
+      { key: "editorSticky", type: "toggle", label: "Sticky scroll",
+        hint: "Pin the enclosing function and block headers above the code." },
       { key: "lspEnabled", type: "toggle", label: "Use language servers",
         hint: "Off falls cmd+click back to the text-search tier." },
+      { key: "lspSignatureHelp", type: "toggle", label: "Signature help",
+        hint: "Show a call's parameters while typing its arguments." },
     ],
   },
   {

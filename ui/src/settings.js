@@ -57,7 +57,14 @@ export const DEFAULTS = {
   editorTabSize: 2,
   editorWrap: true,
   editorFollow: true,
+  // Pin the enclosing scope headers to the top of the buffer while scrolling
+  // (stickyUi.js). Costs a little vertical space, so it's a preference.
+  editorSticky: true,
   lspEnabled: true,
+  // Signature help while typing inside a call (lspUi.js). Separate from
+  // lspEnabled: it's the one LSP surface that pops up unbidden, and some
+  // people want the server for definitions without the popover.
+  lspSignatureHelp: true,
   // Project search (⌘⇧F): the panel's three mode toggles, persisted so the
   // next search opens the way the last one was left.
   searchCaseSensitive: false,

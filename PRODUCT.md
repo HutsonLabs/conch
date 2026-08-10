@@ -79,7 +79,9 @@ and `~/.claude` credentials, so term.hut contains zero Anthropic auth code.
 ## Capabilities and Constraints
 
 Confirmed capabilities: PTY shell (`portable-pty`) rendered with xterm.js; file
-tree with git status; CodeMirror editor with LSP; project-wide search
+tree with git status; CodeMirror editor with LSP (definitions, references,
+diagnostics, hover, completion, signature help, code actions) and sticky
+scroll; project-wide search
 (`fs_search`, SSH-aware); Claude Code chat panel with token-level streaming,
 tool-call chips, subagent activity, and per-turn cost/duration; anchored
 workspaces with worktree creation (`create_worktree` → `hut/<slug>`); SSH remote

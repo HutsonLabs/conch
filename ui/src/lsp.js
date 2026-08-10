@@ -143,6 +143,67 @@ export async function lspCompletion(req) {
   return (await positionRequest("lsp_completion", req)) ?? null;
 }
 
+/// textDocument/references — every use of the symbol at the position,
+/// declaration included, as [{ path, line, character, endLine, endCharacter }].
+/// Null when no server can run: unlike definitions there is no text-search
+/// tier behind this, so the caller has to say so rather than show an empty list.
+export async function lspReferences(req) {
+  return (await positionRequest("lsp_references", req)) ?? null;
+}
+
+/// textDocument/signatureHelp at a position — the raw SignatureHelp, or null.
+export async function lspSignatureHelp(req) {
+  return (await positionRequest("lsp_signature_help", req)) ?? null;
+}
+
+/// Requests that aren't position-based go through the same server resolution
+/// and the same failure cooldown, but build their own argument object.
+async function serverRequest(command, { root, ext }, args) {
+  const s = await serverFor(ext, root);
+  if (!s) return null;
+  try {
+    return await invoke(command, { root, cmd: s.cmd, ...args });
+  } catch {
+    failedAt.set(s.key, Date.now());
+    return null;
+  }
+}
+
+/// textDocument/codeAction over a range — raw (CodeAction | Command)[], or
+/// null. `diagnostics` is the published subset overlapping the range, which is
+/// what a server keys quick fixes off; without it you get refactors only.
+export async function lspCodeActions({ root, path, ext, range, diagnostics, text }) {
+  const s = await serverFor(ext, root);
+  if (!s) return null;
+  try {
+    return await invoke("lsp_code_action", {
+      root, path, langId: s.langId, cmd: s.cmd, text,
+      startLine: range.start.line, startCharacter: range.start.character,
+      endLine: range.end.line, endCharacter: range.end.character,
+      diagnostics: diagnostics ?? [],
+    });
+  } catch {
+    failedAt.set(s.key, Date.now());
+    return null;
+  }
+}
+
+/// codeAction/resolve — ask the server to fill in an action's deferred `edit`.
+/// Returns the resolved action, or null when the server can't (the caller then
+/// falls back to whatever the unresolved action already carried).
+export async function lspResolveCodeAction(req, action) {
+  return await serverRequest("lsp_code_action_resolve", req, { action });
+}
+
+/// workspace/executeCommand — runs a command-only code action. Its changes
+/// arrive separately, as the server's workspace/applyEdit (forwarded to the
+/// webview as an `lsp://apply-edit` event), not in this reply.
+export async function lspExecuteCommand(req, command, args) {
+  return await serverRequest("lsp_execute_command", req, {
+    command, arguments: args ?? [],
+  });
+}
+
 /// The install snippets to offer for a missing server, in display order.
 function snippetsFor(s, haveBrew, haveBun) {
   if (s.xcode) return [{ cmd: "xcode-select --install" }];

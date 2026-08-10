@@ -5,6 +5,7 @@ import { test, expect } from "bun:test";
 import {
   lineStarts, posToOffset, offsetToPos,
   mapDiagnostics, diagnosticCounts, hoverContents, mapCompletions,
+  signatureInfo, mapCodeActions,
 } from "../src/lspMap.js";
 
 const text = "const a = 1;\nfunction f() {\n  return a;\n}\n";
@@ -131,4 +132,130 @@ test("mapCompletions handles null and empty results", () => {
   expect(mapCompletions(null)).toEqual({ options: [], incomplete: false });
   expect(mapCompletions([])).toEqual({ options: [], incomplete: false });
   expect(mapCompletions({ items: [] })).toEqual({ options: [], incomplete: false });
+});
+
+// --- signatureInfo ---------------------------------------------------------
+
+const SIG = {
+  signatures: [{
+    label: "greet(name: string, loud: boolean): string",
+    parameters: [{ label: [6, 18] }, { label: [20, 33] }],
+  }],
+  activeSignature: 0,
+  activeParameter: 1,
+};
+
+test("signatureInfo highlights the active parameter by label offsets", () => {
+  const info = signatureInfo(SIG);
+  expect(info.label).toBe("greet(name: string, loud: boolean): string");
+  expect(info.activeRange).toEqual([20, 33]);
+  // The offsets really do bracket the second parameter, not a shifted span.
+  expect(info.label.slice(...info.activeRange)).toBe("loud: boolean");
+  expect(info.count).toBe(1);
+  expect(info.index).toBe(0);
+});
+
+test("signatureInfo takes a substring parameter label when offsets are absent", () => {
+  const info = signatureInfo({
+    signatures: [{ label: "f(a, b)", parameters: [{ label: "a" }, { label: "b" }] }],
+    activeParameter: 1,
+  });
+  expect(info.activeRange).toEqual([5, 6]);
+});
+
+test("signatureInfo leaves the highlight off rather than guessing", () => {
+  const info = signatureInfo({
+    signatures: [{ label: "f(a, b)", parameters: [{ label: "nowhere" }] }],
+    activeParameter: 0,
+  });
+  expect(info.activeRange).toBeNull();
+  // Out-of-bounds offsets are refused the same way.
+  expect(signatureInfo({
+    signatures: [{ label: "f()", parameters: [{ label: [2, 99] }] }],
+    activeParameter: 0,
+  }).activeRange).toBeNull();
+});
+
+test("the signature's own activeParameter wins over the result's", () => {
+  const info = signatureInfo({
+    signatures: [{ label: "f(a, b)", parameters: [{ label: "a" }, { label: "b" }], activeParameter: 0 }],
+    activeParameter: 1,
+  });
+  expect(info.activeRange).toEqual([2, 3]);
+});
+
+test("signatureInfo picks the active overload and counts them", () => {
+  const info = signatureInfo({
+    signatures: [{ label: "f()" }, { label: "f(a)" }, { label: "f(a, b)" }],
+    activeSignature: 2,
+  });
+  expect(info.label).toBe("f(a, b)");
+  expect(info.index).toBe(2);
+  expect(info.count).toBe(3);
+});
+
+test("signatureInfo clamps an out-of-range activeSignature", () => {
+  expect(signatureInfo({ signatures: [{ label: "f()" }], activeSignature: 7 }).index).toBe(0);
+});
+
+test("signatureInfo prefers the parameter's docs over the signature's", () => {
+  expect(signatureInfo({
+    signatures: [{
+      label: "f(a)",
+      documentation: "the function",
+      parameters: [{ label: "a", documentation: { kind: "markdown", value: "the param" } }],
+    }],
+    activeParameter: 0,
+  }).doc).toBe("the param");
+  expect(signatureInfo({
+    signatures: [{ label: "f(a)", documentation: "the function", parameters: [{ label: "a" }] }],
+  }).doc).toBe("the function");
+});
+
+test("signatureInfo returns null when there is nothing to show", () => {
+  expect(signatureInfo(null)).toBeNull();
+  expect(signatureInfo({ signatures: [] })).toBeNull();
+  expect(signatureInfo({ signatures: [{ label: "" }] })).toBeNull();
+});
+
+// --- mapCodeActions --------------------------------------------------------
+
+test("mapCodeActions floats preferred, then quickfix, keeping server order", () => {
+  const rows = mapCodeActions([
+    { title: "extract function", kind: "refactor.extract" },
+    { title: "import Foo", kind: "quickfix" },
+    { title: "add missing semicolon", kind: "quickfix", isPreferred: true },
+    { title: "import Bar", kind: "quickfix" },
+  ]);
+  expect(rows.map((r) => r.title)).toEqual([
+    "add missing semicolon", "import Foo", "import Bar", "extract function",
+  ]);
+});
+
+test("mapCodeActions folds a legacy bare Command into the CodeAction shape", () => {
+  const [row] = mapCodeActions([
+    { title: "Organize imports", command: "_typescript.organizeImports", arguments: ["/a.ts"] },
+  ]);
+  expect(row.kind).toBe("");
+  expect(row.action.command.command).toBe("_typescript.organizeImports");
+  expect(row.action.command.arguments).toEqual(["/a.ts"]);
+  expect(row.action.edit).toBeUndefined();
+});
+
+test("mapCodeActions leaves a CodeAction's own command object alone", () => {
+  const action = { title: "Fix all", kind: "source.fixAll", command: { title: "Fix all", command: "x" } };
+  const [row] = mapCodeActions([action]);
+  expect(row.action).toBe(action);
+});
+
+test("mapCodeActions keeps a disabled action, with its reason", () => {
+  const [row] = mapCodeActions([
+    { title: "extract", kind: "refactor", disabled: { reason: "selection spans two functions" } },
+  ]);
+  expect(row.disabled).toBe("selection spans two functions");
+});
+
+test("mapCodeActions drops entries with no usable title", () => {
+  expect(mapCodeActions([{ kind: "quickfix" }, { title: "   " }, null]).length).toBe(0);
+  expect(mapCodeActions(null)).toEqual([]);
 });
