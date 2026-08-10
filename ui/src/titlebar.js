@@ -39,6 +39,28 @@ function closeMenus() {
   for (const m of [pathMenu(), branchMenu(), bellMenu()]) m?.classList.remove("open");
 }
 
+/// Keep html.fullscreen in step with the real window state, so the titlebar's
+/// left pad can collapse: macOS hides the traffic lights in fullscreen, and
+/// the 5.375rem strip reserved for them is dead space there (--titlebar-pad-l).
+///
+/// There is no fullscreen event to subscribe to — entering and leaving both
+/// resize the window, and the style mask has already flipped by the time the
+/// final resize of the transition lands, so re-asking on every resize settles
+/// on the right answer. Browser mode has no window controls to begin with
+/// (html.web collapses the same pad), hence the __TAURI__ guard.
+function watchFullscreen() {
+  const api = window.__TAURI__?.window;
+  const win = api?.getCurrentWindow?.() ?? api?.getCurrent?.();
+  if (!win?.isFullscreen) return;
+  const sync = () =>
+    win
+      .isFullscreen()
+      .then((on) => document.documentElement.classList.toggle("fullscreen", on))
+      .catch(() => {});
+  sync();
+  win.onResized?.(sync);
+}
+
 /// Toggle a titlebar dropdown under its button (right-aligned for the bell).
 /// Returns true when the menu ended up open.
 function toggleMenu(btn, menu, align = "left") {
@@ -568,6 +590,7 @@ function openBellMenu() {
 }
 
 export function initTitlebar() {
+  watchFullscreen();
   pathBtn().addEventListener("click", (e) => {
     e.stopPropagation();
     toggleMenu(pathBtn(), pathMenu());
