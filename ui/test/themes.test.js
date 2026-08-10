@@ -1,6 +1,6 @@
 // Registry integrity: every theme is a *complete* token set (a missing token
 // would silently leave the previous theme's value painted on :root), every
-// color is authored hsl()/hsla(), and the follow-system defaults resolve.
+// color is authored hsl()/hsla(), and every stored id resolves to one of them.
 import { describe, expect, test } from "bun:test";
 import {
   BUILTIN_THEMES,
@@ -8,9 +8,7 @@ import {
   PALETTE_KEYS,
   SEMANTIC_KEYS,
   DEFAULT_THEME_ID,
-  allThemes,
   resolveTheme,
-  makeTheme,
   hexToRgb,
   rgbToHsl,
   mix,
@@ -56,23 +54,16 @@ describe("registry integrity", () => {
     });
   }
 
+  // Unknown covers both a theme that left the registry and a leftover
+  // "imported:*" id from the retired scheme import — neither may leave the app
+  // themeless.
   test("resolveTheme falls back to the default for unknown ids", () => {
     expect(resolveTheme("no-such-theme").id).toBe(DEFAULT_THEME_ID);
+    expect(resolveTheme("imported:x").id).toBe(DEFAULT_THEME_ID);
     expect(resolveTheme("catppuccin-latte").id).toBe("catppuccin-latte");
   });
 
-  test("allThemes appends imported themes after the built-ins", () => {
-    const fake = makeTheme({
-      id: "imported:x", name: "X", appearance: "dark",
-      palette: Object.fromEntries(PALETTE_KEYS.map((k) => [k, [0, 0, 50]])),
-    });
-    const list = allThemes([fake]);
-    expect(list).toHaveLength(BUILTIN_THEMES.length + 1);
-    expect(list.at(-1).id).toBe("imported:x");
-    expect(resolveTheme("imported:x", [fake]).name).toBe("X");
-  });
-
-  test("the shipped follow-system pair exists on both sides", () => {
+  test("the picker offers both appearances", () => {
     expect(BUILTIN_THEMES.find((t) => t.id === "catppuccin-latte").appearance).toBe("light");
     expect(BUILTIN_THEMES.find((t) => t.id === DEFAULT_THEME_ID).appearance).toBe("dark");
   });

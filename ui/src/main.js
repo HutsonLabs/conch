@@ -74,8 +74,7 @@ import { resetTarget, reconnectWorkspace } from "./reset.js";
 // long-lived window you choose the colors of, and the palette it inherits at
 // sunset isn't a preference anyone expressed.
 function applyThemeSettings() {
-  const s = settings();
-  applyTheme(resolveTheme(s.theme, s.themesImported));
+  applyTheme(resolveTheme(settings().theme));
 }
 
 // The var()-driven chrome and editor repaint themselves on a theme switch;
@@ -245,9 +244,9 @@ function initSettings() {
   listen("menu://settings", () => openSettings());
 
   onSettingsChange(async (changed, all) => {
-    // Any theme preference: re-resolve and repaint. applyTheme fires
+    // The theme pick: re-resolve and repaint. applyTheme fires
     // "theme-changed", which carries the xterm refresh above.
-    if ("theme" in changed || "themesImported" in changed) applyThemeSettings();
+    if ("theme" in changed) applyThemeSettings();
     if ("fontMono" in changed || "fontUi" in changed || "editorFontSize" in changed) {
       applyCssSettings();
     }

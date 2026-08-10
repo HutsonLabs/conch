@@ -22,8 +22,7 @@ import { userFamilies } from "./fontloader.js";
 import { runInNewTab } from "./terminals.js";
 import { MODELS } from "./claude.js";
 import { invoke } from "./tauri.js";
-import { allThemes } from "./themes.js";
-import { importTheme } from "./themeImport.js";
+import { BUILTIN_THEMES } from "./themes.js";
 
 // Fallback only — the real hint comes from zmx_probe, so Rust owns the one
 // string a user might paste. Used when the probe itself fails to answer.
@@ -77,10 +76,9 @@ function permModes() {
   return opts.length ? opts : [["default", "ask"]];
 }
 
-// The theme dropdown is an option *function*: an import adds an entry, and
-// the modal rebuilds itself afterwards so the new theme is already listed.
-const themeOptions = () => () =>
-  allThemes(settings().themesImported).map((t) => [t.id, t.name]);
+// The shipped themes, in registry order — this dropdown is the only thing in
+// the app that changes its colors.
+const themeOptions = () => BUILTIN_THEMES.map((t) => [t.id, t.name]);
 
 const SECTIONS = [
   {
@@ -88,8 +86,6 @@ const SECTIONS = [
     fields: [
       { key: "theme", type: "select", label: "Theme", options: themeOptions(),
         hint: "Terminal, editor and chat all follow it — live." },
-      { key: "themeImport", type: "themeImport", label: "Import scheme",
-        hint: "iTerm2 .itermcolors or a Ghostty theme file. UI tones are mixed from its background and foreground." },
       { key: "fontUi", type: "text", label: "Interface font",
         placeholder: `${UI_FAMILY} (default)`,
         hint: "The app's own chrome: labels, buttons, the composer. Any installed family.",
@@ -238,7 +234,6 @@ class SettingsModal {
           f.type === "cli" ? this.cliRow(f)
           : f.type === "zmx" ? this.zmxRow(f)
           : f.type === "updates" ? this.updatesRow(f)
-          : f.type === "themeImport" ? this.themeImportRow(f)
           : this.row(f));
     }
   }
@@ -408,47 +403,6 @@ class SettingsModal {
     return wrap;
   }
 
-  /// The theme-file picker. Parsing is themeImport.js (pure, unit-tested);
-  /// this row only reads the file, stores the result and repaints the form so
-  /// the dropdowns list — and select — the import immediately. Errors land in
-  /// the row's status line rather than a dialog: the fix is picking a
-  /// different file, and the picker is right there.
-  themeImportRow(f) {
-    const wrap = div("settings-field");
-    const row = div("settings-row");
-    const label = el("label", "settings-label", f.label);
-    const holder = div("settings-cli");
-    const input = el("input");
-    input.type = "file";
-    input.accept = ".itermcolors,.conf,.txt,.theme,.ghostty";
-    input.hidden = true;
-    const btn = mkBtn("Import…", "modal-btn", () => input.click());
-    btn.id = `set-${f.key}`;
-    label.htmlFor = btn.id;
-    holder.append(btn, input);
-    row.append(label, holder);
-    const status = div("settings-hint");
-    status.textContent = f.hint;
-    wrap.append(row, status);
-
-    input.addEventListener("change", async () => {
-      const file = input.files?.[0];
-      input.value = ""; // re-picking the same file must fire change again
-      if (!file) return;
-      try {
-        const theme = importTheme(file.name.replace(/\.[^.]+$/, ""), await file.text(), file.name);
-        const kept = (settings().themesImported ?? []).filter((t) => t.id !== theme.id);
-        // Select it right away — an import you can't see went somewhere wrong.
-        setSettings({ themesImported: [...kept, theme], theme: theme.id });
-        this.build();
-      } catch (e) {
-        status.className = "settings-warn";
-        status.textContent = `Couldn't read that theme: ${e?.message ?? e}`;
-      }
-    });
-    return wrap;
-  }
-
   /// Also not a stored setting: the running version plus the explicit update
   /// check, mirroring the term.hut ▸ Check for Updates… menu item for anyone
   /// who looks in settings first. The check itself lives in Rust
@@ -544,12 +498,12 @@ class SettingsModal {
 }
 
 // A field whose default is missing from DEFAULTS would render as `undefined`
-// and persist that; catch it at load rather than in the UI. The cli, zmx,
-// updates and theme-import rows are exempt — none is a stored value itself;
-// each reports on something outside the app and acts on it.
+// and persist that; catch it at load rather than in the UI. The cli, zmx and
+// updates rows are exempt — none is a stored value itself; each reports on
+// something outside the app and acts on it.
 for (const s of SECTIONS) {
   for (const f of s.fields) {
-    if (!["cli", "zmx", "updates", "themeImport"].includes(f.type) && !(f.key in DEFAULTS)) {
+    if (!["cli", "zmx", "updates"].includes(f.type) && !(f.key in DEFAULTS)) {
       console.warn(`settings: no default for "${f.key}"`);
     }
   }

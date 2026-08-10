@@ -166,15 +166,10 @@ export const BUILTIN_THEMES = [
 
 export const DEFAULT_THEME_ID = "catppuccin-mocha";
 
-/// Built-ins plus the user's imported themes (from settings.themesImported).
-export function allThemes(imported = []) {
-  return [...BUILTIN_THEMES, ...(Array.isArray(imported) ? imported : [])];
-}
-
-/// The theme for `id`, falling back to the shipped default — a stored id whose
-/// import was removed must not leave the app themeless.
-export function resolveTheme(id, imported = []) {
-  return allThemes(imported).find((t) => t.id === id) ?? BUILTIN_THEMES[0];
+/// The theme for `id`, falling back to the shipped default — a stored id that
+/// is no longer in the registry must not leave the app themeless.
+export function resolveTheme(id) {
+  return BUILTIN_THEMES.find((t) => t.id === id) ?? BUILTIN_THEMES[0];
 }
 
 /// Paint a theme: every token as an inline custom property on :root, the
@@ -192,7 +187,7 @@ export function applyTheme(theme) {
   );
 }
 
-// --- Color math (shared with themeImport.js; pure). ---
+// --- Color math (pure; used by makeTheme and unit-tested directly). ---
 
 /// "#rgb", "#rrggbb", "#rrggbbaa" (leading # optional) → {r, g, b} 0–255.
 export function hexToRgb(str) {

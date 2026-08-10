@@ -17,8 +17,7 @@ import { getUiState, saveUiState } from "./uistate.js";
 
 export const DEFAULTS = {
   // Appearance
-  theme: "catppuccin-mocha", // a themes.js id (built-in or imported)
-  themesImported: [], // full theme objects from themeImport.js
+  theme: "catppuccin-mocha", // a themes.js id
   fontMono: "", // "" = the Maple Mono NF stack from :root
   fontUi: "", // "" = the Avenir Next stack from :root
   uiScale: 100, // percent; scales the whole app via the root font-size
@@ -103,6 +102,20 @@ function dropFollowSystem() {
 }
 dropFollowSystem();
 
+// Scheme import is gone too: the built-in picker is the only thing that sets
+// the app's colors. The stored theme objects leave the blob, and anyone who
+// was *on* an import falls back to the shipped default rather than to whatever
+// resolveTheme would have picked silently.
+function dropImportedThemes() {
+  const stored = getUiState().settings;
+  if (!stored) return;
+  const { themesImported, ...rest } = stored;
+  if (themesImported === undefined) return;
+  if (String(rest.theme ?? "").startsWith("imported:")) rest.theme = DEFAULTS.theme;
+  saveUiState({ settings: rest });
+}
+dropImportedThemes();
+
 let cache = { ...DEFAULTS, ...(getUiState().settings || {}) };
 const listeners = new Set();
 
@@ -131,11 +144,8 @@ export function setSettings(patch) {
 }
 
 /// Put every preference back to its shipped default (the modal's Reset).
-/// Imported themes survive: they're user data carried in settings for
-/// convenience, not a preference — reset should deselect them, not delete
-/// them. (Same reference, so setSettings drops the key as unchanged.)
 export function resetSettings() {
-  setSettings({ ...DEFAULTS, themesImported: cache.themesImported });
+  setSettings({ ...DEFAULTS });
 }
 
 /// Subscribe to preference changes. Returns an unsubscribe function.
