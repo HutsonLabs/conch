@@ -173,6 +173,11 @@ fn exit_report(r: Result<(), String>) -> ! {
 impl WebOpts {
     /// Parse the argv a second launch forwarded through single-instance into
     /// serve options; fall back to stock defaults if it doesn't parse.
+    ///
+    /// Its only caller is the single-instance handler, which release builds
+    /// alone install (see main.rs) — so in a debug build this is genuinely
+    /// unused rather than accidentally so.
+    #[cfg_attr(debug_assertions, allow(dead_code))]
     pub fn default_for_forwarded(argv: &[String]) -> WebOpts {
         if let Ok(Cli { cmd: Cmd::Web(w) }) = Cli::try_parse_from(argv) {
             if w.action.is_none() {

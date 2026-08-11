@@ -2809,26 +2809,38 @@ fn main() {
         cli::Launch::Gui => None,
     };
 
-    tauri::Builder::default()
-        // Must be first: a second `hut web`/GUI launch lands its argv here and
-        // the running instance absorbs it (open a window / start the server)
-        // instead of booting a second app.
-        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            if argv.iter().any(|a| a == "web") {
-                if !web::is_serving(app) {
-                    // Re-parse the forwarded argv into WebOpts-equivalent
-                    // defaults; forwarded flags beyond defaults are best-effort.
-                    let opts = cli::WebOpts::default_for_forwarded(&argv);
-                    if let Err(e) = web::start(app.clone(), opts.clone()) {
-                        eprintln!("hut web: {e}");
-                    } else {
-                        workspace::init(app.clone(), &opts);
-                    }
+    let builder = tauri::Builder::default();
+
+    // Must be first: a second `hut web`/GUI launch lands its argv here and the
+    // running instance absorbs it (open a window / start the server) instead of
+    // booting a second app. That handoff is what makes the `hut` CLI work at
+    // all — it ships one binary that is both the GUI and the server, and the
+    // second invocation is a message to the first.
+    //
+    // Release builds only. The lock is keyed on the bundle identifier, so in a
+    // debug build it would mean `cargo tauri dev` gets swallowed by whatever
+    // term.hut is already installed and running — you'd wait out a compile and
+    // then be handed the old app's window. A dev build is meant to run beside
+    // the real one, so it opts out.
+    #[cfg(not(debug_assertions))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+        if argv.iter().any(|a| a == "web") {
+            if !web::is_serving(app) {
+                // Re-parse the forwarded argv into WebOpts-equivalent
+                // defaults; forwarded flags beyond defaults are best-effort.
+                let opts = cli::WebOpts::default_for_forwarded(&argv);
+                if let Err(e) = web::start(app.clone(), opts.clone()) {
+                    eprintln!("hut web: {e}");
+                } else {
+                    workspace::init(app.clone(), &opts);
                 }
-            } else {
-                create_main_window(app);
             }
-        }))
+        } else {
+            create_main_window(app);
+        }
+    }));
+
+    builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         // Hands http(s) links to the default browser. The webview itself
