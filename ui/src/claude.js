@@ -32,7 +32,7 @@ import { getUiState, saveUiState } from "./uistate.js";
 import { getSetting, setSettings } from "./settings.js";
 import { div, el, mkBtn, sectionHeader, timeAgo, tildify } from "./dom.js";
 import { toast, confirmDialog } from "./toast.js";
-import { explainResultError } from "./resultErrors.js";
+import { explainResultError, resultErrorText } from "./resultErrors.js";
 import {
   GLOBAL_KEY, convs, getCurrent, setCurrent, log, append, makeConv,
   nextReqId, pushHistory, baseKeyOf,
@@ -64,6 +64,9 @@ import { parsePeerMessage } from "./peerMsg.js";
 import { renderMarkdown } from "./markdown.js";
 import { initRewind, noteUserBubble, bindUserEcho } from "./rewind.js";
 import { truncateIndex, messageExcerpt } from "./rewindProto.js";
+import {
+  initSideQuestion, openSideQuestions, clearSideQuestions, refreshSideQuestions,
+} from "./sideQuestion.js";
 import { handleControlRequest } from "./permCard.js";
 import { renderElicitCard, renderDialogCard } from "./elicitCard.js";
 import { SUPPORTED_DIALOG_KINDS } from "./elicitProto.js";
@@ -277,7 +280,7 @@ modelEl.addEventListener("click", (ev) => {
 
 const CONTROL_TIMEOUT_MS = 20_000;
 
-function sendControlRequest(conv, request, timeoutMs = CONTROL_TIMEOUT_MS) {
+function sendControlRequestWithId(conv, request, timeoutMs = CONTROL_TIMEOUT_MS) {
   const reqId = nextReqId(conv);
   const promise = new Promise((resolve, reject) => {
     addPendingControl(conv.pendingCtl, reqId, resolve, reject);
@@ -292,7 +295,24 @@ function sendControlRequest(conv, request, timeoutMs = CONTROL_TIMEOUT_MS) {
     anchorId: conv.key,
     msg: { type: "control_request", request_id: reqId, request },
   }).catch((err) => rejectPendingControl(conv.pendingCtl, reqId, err));
-  return promise;
+  return { reqId, promise };
+}
+
+function sendControlRequest(conv, request, timeoutMs = CONTROL_TIMEOUT_MS) {
+  return sendControlRequestWithId(conv, request, timeoutMs).promise;
+}
+
+/// Withdraw a request we sent: settle it locally as cancelled and tell the CLI
+/// to stop working on it. `control_cancel_request` is a real client→CLI frame
+/// — the same one the SDK writes when its caller aborts — so a side question
+/// nobody will read doesn't keep burning a model call.
+function cancelControlRequest(conv, reqId) {
+  if (!reqId) return;
+  rejectPendingControl(conv.pendingCtl, reqId, "cancelled");
+  invoke("agent_control", {
+    anchorId: conv.key,
+    msg: { type: "control_cancel_request", request_id: reqId },
+  }).catch(() => {});
 }
 
 // Interrupt the in-flight turn via the stream-json control protocol.
@@ -576,8 +596,9 @@ function processMessage(conv, m) {
         : "";
       const secs = (m.duration_ms / 1000).toFixed(1);
       if (m.is_error) {
-        const friendly = explainResultError(m.result);
-        append(conv, div("err-line", friendly?.text ?? (m.result || m.subtype || "error")));
+        const raw = resultErrorText(m);
+        const friendly = explainResultError(raw);
+        append(conv, div("err-line", friendly?.text ?? (raw || m.subtype || "error")));
         if (friendly?.hint) append(conv, div("err-hint", friendly.hint));
       }
       append(conv, div("result-line", `${m.subtype} · ${secs}s · ${m.num_turns} turns${cost}`));
@@ -1799,6 +1820,10 @@ let popSel = 0;
 const SLASH = [
   { cmd: "/new", desc: "Start a new session" },
   { cmd: "/clear", desc: "Clear the conversation" },
+  // Same name the CLI's own TUI uses. Listing it here also takes the CLI's
+  // `/btw` out of the popup's slash group (slashList dedupes against SLASH) —
+  // which is right: sent as a turn it would answer into the transcript.
+  { cmd: "/btw", desc: "Ask a side question — doesn't interrupt the turn" },
   { cmd: "/ask", desc: "Ask before tools (default mode)" },
   { cmd: "/plan", desc: "Plan mode (read-only)" },
   { cmd: "/accept", desc: "Accept-edits mode" },
@@ -1974,6 +1999,10 @@ function runSlash(cmd) {
     resetSession();
     return;
   }
+  if (cmd === "/btw") {
+    openSideQuestions();
+    return;
+  }
   const mode = {
     "/ask": "default",
     "/plan": "plan",
@@ -2007,6 +2036,9 @@ async function resetSession() {
   conv.replayCtl = null;
   conv.initReqId = null;
   failPendingControls(conv.pendingCtl, "session reset");
+  // The side thread answered against a session that no longer exists — its
+  // context is gone, so replaying it as history would misinform the new one.
+  clearSideQuestions(conv);
   conv.echoPending = [];
   conv.rewindCard = null;
   conv.liveMsg = null;
@@ -2180,6 +2212,20 @@ async function send() {
   const atts = getPendingAttachments();
   const conv = getCurrent();
   if ((!text && !atts.length) || !conv) return;
+  // `/btw <question>` is a side question, not a turn: it goes out on the
+  // control channel and answers into its own panel, leaving the transcript —
+  // and a turn in flight — untouched (sideQuestion.js). Attachments have
+  // nowhere to go in that request, so a composer holding one falls through to
+  // the normal send rather than silently dropping it.
+  const btw = /^\/btw(?:\s+([\s\S]+))?$/.exec(text);
+  if (btw && !atts.length) {
+    input.value = "";
+    saveDraftNow(conv.key, "");
+    sizeInput();
+    closePop();
+    openSideQuestions(btw[1] ?? "");
+    return;
+  }
   // `/rename` typed straight into the composer is the same rename the tab's
   // menu performs — and it's the only way to reach one when a lone chat keeps
   // the strip hidden. Take the name here so the tab agrees with the CLI.
@@ -2327,6 +2373,7 @@ function showConv(conv) {
   }
   setCurrent(conv);
   mountConv(conv);
+  refreshSideQuestions(); // the side thread belongs to the conversation, not the pane
   input.value = restoreDraft(conv);
   sizeInput();
   closePop(); // a restored "/…" or "@…" draft must not pop mid-switch
@@ -2582,6 +2629,13 @@ export function initClaudePanel() {
   initRewind({
     sendControl: (conv, request) => sendControlRequest(conv, request),
     forkAt: (conv, uuid, text) => forkAtMessage(conv, uuid, text),
+  });
+  // Side questions need the request id back (to withdraw one), so they get the
+  // with-id writer rather than the promise-only wrapper (notes §8).
+  initSideQuestion({
+    sendControl: (conv, request, timeoutMs) =>
+      sendControlRequestWithId(conv, request, timeoutMs),
+    cancelControl: (conv, reqId) => cancelControlRequest(conv, reqId),
   });
 
   listen("claude://message", (e) => handleMessage(e.payload));

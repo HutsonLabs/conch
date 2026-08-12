@@ -38,14 +38,32 @@ export function toolResultParts(content) {
     } else if (b.type === "image") {
       const src = imageDataUri(b.source);
       if (src) images.push({ src, mediaType: b.source.media_type });
+    } else if (b.type === "search_result") {
+      texts.push(searchResultText(b));
     }
   }
   return { text: texts.join("\n"), images };
 }
 
+/// A search_result block, flattened to text. Web-search tools return their
+/// citations this way — title and source wrapping their own array of text
+/// blocks — and skipping the type (as every non-text/image block used to be)
+/// rendered the whole result blank. Headed with its source so a citation
+/// still says where it came from.
+function searchResultText(b) {
+  const head = [b.title, b.source].filter((s) => typeof s === "string" && s).join(" — ");
+  const body = Array.isArray(b.content)
+    ? b.content
+        .filter((c) => c?.type === "text" && typeof c.text === "string")
+        .map((c) => c.text)
+        .join("\n")
+    : "";
+  return [head, body].filter(Boolean).join("\n");
+}
+
 // A data URI for a base64 image source, or null when the block isn't one we
 // can safely inline. The media type must actually be an image/* token — the
-// data URI lands in an <img src>, so nothing else may pass.
+// data URI lands in an image element's src attribute, so nothing else may pass.
 function imageDataUri(source) {
   if (source?.type !== "base64") return null;
   if (typeof source.data !== "string" || !source.data) return null;

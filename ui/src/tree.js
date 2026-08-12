@@ -61,7 +61,7 @@ function openFileInEditor(path) {
 }
 
 // Inline the (unflavored) SVG so its --vscode-ctp-* CSS vars resolve against
-// the document. An <img src> would render but stay uncolored. Used by the
+// the document. An image element would render but stay uncolored. Used by the
 // git view and the inline-edit row; tree rows go through the parsed-once
 // template cache below instead.
 function iconSpan(markup) {

@@ -38,6 +38,7 @@ import { createSpawnGate } from "./spawnGate.js";
 import { createCmdSpans } from "./cmdSpans.js";
 import { openExternal } from "./links.js";
 import { attachPathLinks } from "./termLinks.js";
+import { xtversionReply } from "./xtversion.js";
 import { el, mkBtn } from "./dom.js";
 import { toast } from "./toast.js";
 import { TabStrip } from "./tabstrip.js";
@@ -63,6 +64,11 @@ import {
 const MAX_SHELLS = 12; // a soft ceiling on shells (tabs + splits together)
 const GAP = 6; // px between splits — the visual gap doubles as the drag target
 const MIN_PANE = 80; // px — a divider drag can't shrink a split below this
+// What we answer XTVERSION with. The emulator is the honest answer (it's what
+// a TUI adapts its rendering to), and the version has to be tracked by hand —
+// xterm.js exposes no version constant on the UMD build. Bump alongside
+// ui/vendor/xterm/README.md when the bundle is re-vendored.
+const XTVERSION_NAME = "xterm.js(6.0.0)";
 
 // tabs: [{ tid, n, host, tree, panes: Map<termId, pane>, focus, divs }]
 // pane: { id, n, term, fit, search, webgl, host, gate, cursor, title, unlisten }
@@ -487,6 +493,19 @@ function makePane(tab, { id, n }) {
   // this works for remote shells too; titlebar.js prefers it when present.
   term.parser.registerOscHandler(7, (data) => {
     pane.osc7 = parseOsc7(data) ?? pane.osc7;
+    return true;
+  });
+
+  // XTVERSION (CSI > Ps q) — "what terminal are you?". xterm.js answers OSC 11
+  // and DECRQM but not this one, so without a handler we sit silent, and a TUI
+  // that asks concludes we're an unknown terminal that also can't be probed
+  // further (xtversion.js has the Claude Code 2.1.228 case). Unhandled Ps
+  // values fall through to xterm's own parsing rather than getting a wrong
+  // answer.
+  term.parser.registerCsiHandler({ prefix: ">", final: "q" }, (params) => {
+    const reply = xtversionReply(params, XTVERSION_NAME);
+    if (reply == null) return false;
+    invoke("pty_write", { termId: id, data: reply });
     return true;
   });
 

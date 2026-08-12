@@ -1351,14 +1351,14 @@
       #chat-body.cli-gated > #chat-log,
       #chat-body.cli-gated > #chat-input-row { display: none; }
       .chat-gate-card { max-width: 26rem; padding: 1.25rem 1.5rem; text-align: center;
-        background: var(--bg-alt); border: 1px solid var(--surface1); border-radius: 0.75rem; }
+        background: var(--bg-alt); border: 1px solid var(--border); border-radius: 0.75rem; }
       .chat-gate-title { font-weight: 600; margin-bottom: 0.5rem; }
       .chat-gate-msg { color: var(--subtext); font-size: 0.8125rem; line-height: 1.5;
         margin-bottom: 0.875rem; }
       .chat-gate-recheck { padding: 0.3125rem 1rem; border-radius: 0.5rem;
-        border: 1px solid var(--surface1); background: var(--surface0);
+        border: 1px solid var(--border); background: var(--surface);
         color: var(--text); cursor: pointer; }
-      .chat-gate-recheck:hover { background: var(--surface1); }
+      .chat-gate-recheck:hover { background: var(--border); }
 
       /* Editor pane */
       #editor-pane { min-width: 0; min-height: 0; position: relative; display: none;
@@ -2438,6 +2438,46 @@
       /* Brief highlight on the block a running-list entry points at. */
       .tool-run.flash { background: color-mix(in srgb, var(--accent) 18%, transparent);
         border-radius: 0.375rem; }
+      /* Side questions (sideQuestion.js) — a thread of one-off asks that never
+         enter the transcript, laid over the composer like the running list. */
+      #sideq-pop { position: absolute; left: 0.625rem; right: 0.625rem;
+        bottom: calc(100% - 0.125rem); display: flex; flex-direction: column;
+        max-height: 22rem; z-index: 12; overflow: hidden;
+        background: var(--surface); border: 1px solid var(--border);
+        border-radius: 0.5rem; box-shadow: 0 0.375rem 1.25rem hsla(0, 0%, 0%, 0.35); }
+      #sideq-pop[hidden] { display: none; }
+      .sideq-header { display: flex; align-items: center; gap: 0.375rem; flex: none;
+        padding: 0.375rem 0.5rem; border-bottom: 1px solid var(--border); }
+      .sideq-spark { color: var(--accent); font-size: 0.75rem; line-height: 1; }
+      .sideq-title { flex: 1; font-size: 0.75rem; font-weight: 600; color: var(--text); }
+      .sideq-clear, .sideq-close { flex: none; border: 0; background: transparent;
+        cursor: pointer; color: var(--subtext); font-size: 0.6875rem; line-height: 1;
+        padding: 0.1875rem 0.375rem; border-radius: 0.3125rem; }
+      .sideq-clear:hover:not(:disabled), .sideq-close:hover { background: var(--bg);
+        color: var(--text); }
+      .sideq-clear:disabled { opacity: 0.4; cursor: default; }
+      .sideq-thread { flex: 1; min-height: 3rem; overflow-y: auto;
+        padding: 0.5rem; font-size: 0.8125rem; }
+      .sideq-exchange { margin-bottom: 0.625rem; }
+      .sideq-exchange:last-child { margin-bottom: 0; }
+      .sideq-question { color: var(--text); font-weight: 600; margin-bottom: 0.25rem;
+        overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .sideq-answer { color: var(--text); }
+      .sideq-note { color: var(--subtext); font-size: 0.75rem; line-height: 1.5; }
+      .sideq-note.err { color: var(--red); }
+      .sideq-pending { color: var(--accent); animation: toolPulse 1.2s ease-in-out infinite;
+        display: inline-block; }
+      .sideq-input-row { flex: none; display: flex; align-items: flex-end; gap: 0.375rem;
+        padding: 0.375rem 0.5rem 0.5rem; border-top: 1px solid var(--border); }
+      .sideq-input { flex: 1; resize: none; font: inherit; font-size: 0.8125rem;
+        padding: 0.375rem 0.5rem; border-radius: 0.375rem; color: var(--text);
+        background: var(--bg); border: 1px solid var(--border); }
+      .sideq-input:focus { outline: none; border-color: var(--accent); }
+      .sideq-send { flex: none; padding: 0.3125rem 0.75rem; border-radius: 0.375rem;
+        border: 1px solid var(--border); background: var(--bg-alt); color: var(--text);
+        font-size: 0.75rem; cursor: pointer; }
+      .sideq-send:hover:not(:disabled) { background: var(--border); }
+      .sideq-send:disabled { opacity: 0.4; cursor: default; }
       .pop-group { padding: 0.375rem 0.5rem 0.1875rem; font-size: 0.6875rem; color: var(--subtext);
         font-family: var(--font-ui); }
       .pop-group:not(:first-child) { border-top: 1px solid var(--border);
@@ -2720,6 +2760,7 @@
           <div id="chat-log"></div>
           <div id="chat-input-row">
             <div id="running-pop" hidden></div>
+            <div id="sideq-pop" hidden role="dialog" aria-label="Side question"></div>
             <div id="chat-context-row">
               <span id="chat-model" title="Model (applies to next session)">claude</span>
               <span id="chat-cwd" title="Claude Code version"></span>

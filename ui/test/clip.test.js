@@ -56,7 +56,7 @@ test("base64 image blocks become data-URI entries alongside the text", () => {
   ]);
 });
 
-test("non-image media types and non-base64 sources are refused (the src lands in <img>)", () => {
+test("non-image media types and non-base64 sources are refused (the src lands in an image element)", () => {
   const { images } = toolResultParts([
     { type: "image", source: { type: "base64", media_type: "text/html", data: "AAAA" } },
     { type: "image", source: { type: "base64", media_type: "image/svg+xml;x", data: "AAAA" } },
@@ -71,4 +71,36 @@ test("malformed content shapes yield an empty result, never a throw", () => {
   expect(toolResultParts(null)).toEqual({ text: "", images: [] });
   expect(toolResultParts({ nope: 1 })).toEqual({ text: "", images: [] });
   expect(toolResultParts([null, 42, { type: "text" }])).toEqual({ text: "", images: [] });
+});
+
+test("search_result blocks render their citation instead of nothing", () => {
+  // A web-search tool result: title/source wrapping its own text blocks.
+  // Skipping the type (as every unknown block was) showed the result blank.
+  const { text } = toolResultParts([
+    {
+      type: "search_result",
+      source: "https://example.com/docs",
+      title: "XTVERSION",
+      content: [{ type: "text", text: "CSI > Ps q" }, { type: "text", text: "reply: DCS > |" }],
+      citations: { enabled: true },
+    },
+  ]);
+  expect(text).toBe("XTVERSION — https://example.com/docs\nCSI > Ps q\nreply: DCS > |");
+});
+
+test("a search_result missing its parts contributes what it has", () => {
+  expect(toolResultParts([{ type: "search_result", content: [{ type: "text", text: "body" }] }]).text)
+    .toBe("body");
+  expect(toolResultParts([{ type: "search_result", title: "just a title" }]).text)
+    .toBe("just a title");
+  expect(toolResultParts([{ type: "search_result" }]).text).toBe("");
+});
+
+test("search_result text joins the surrounding text blocks in order", () => {
+  const { text } = toolResultParts([
+    { type: "text", text: "found:" },
+    { type: "search_result", title: "T", source: "S", content: [{ type: "text", text: "b" }] },
+    { type: "text", text: "done" },
+  ]);
+  expect(text).toBe("found:\nT — S\nb\ndone");
 });

@@ -30,7 +30,7 @@ import { highlightInto } from "./codeBlocks.js";
 
 // Extension (lowercase, no dot) -> the view that handles it, and the MIME the
 // Blob needs. The webview sniffs most containers itself, but a Blob with no
-// type makes <img>/<video> refuse the object URL outright.
+// type makes the image and video elements refuse the object URL outright.
 const TYPES = {
   png: ["image", "image/png"],
   apng: ["image", "image/apng"],

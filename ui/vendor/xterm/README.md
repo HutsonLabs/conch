@@ -7,6 +7,10 @@ xterm.js vendored from npm. UMD builds, loaded via <script> in index.html
   @xterm/addon-web-links  0.12.0  -> addon-web-links.js
   @xterm/addon-search     0.16.0  -> addon-search.js
 
+The @xterm/xterm version is also hardcoded in `ui/src/terminals.js`
+(`XTVERSION_NAME`), which is what we answer XTVERSION queries with — the UMD
+build exposes no version constant, so bump both together.
+
 To update: bump the versions above and re-copy lib/<name>.js (the UMD build,
 not the .mjs) plus css/xterm.css here. No npm install needed — the tarball can
 be streamed straight out of the registry:

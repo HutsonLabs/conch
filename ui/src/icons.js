@@ -4,7 +4,7 @@
 // they stroke/fill with CSS vars like var(--vscode-ctp-mauve). Those vars are
 // defined once in index.html mapped to the Mocha palette. Because CSS vars only
 // resolve for SVGs that live in the document, callers must INLINE the returned
-// markup (element.innerHTML = ...), not load it via <img src>.
+// markup (element.innerHTML = ...), not load it through an image element's src.
 //
 // The data is ~535 KB and is fetched as JSON rather than statically imported as
 // an ES module: WebKit parses JSON roughly an order of magnitude faster than the

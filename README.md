@@ -40,6 +40,12 @@ claude -p --input-format stream-json --output-format stream-json \
   which is officially undocumented — deliberately not hand-rolled here;
   use permission modes + `~/.claude/settings.json` allow/deny rules or
   `PreToolUse` hooks for finer gating.
+- **`/btw <question>` asks a side question** — a one-off, tool-less answer from
+  the live conversation's context that costs the turn nothing and can be asked
+  *while* a turn runs. It answers in its own panel over the composer and never
+  enters the transcript. Same `side_question` control request (and the same
+  command name) the CLI's own TUI uses; see
+  [docs/claude-2.1.228-protocol-notes.md](docs/claude-2.1.228-protocol-notes.md) §8.
 
 ## Why xterm.js (not libghostty)
 

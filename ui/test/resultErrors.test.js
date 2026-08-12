@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { explainResultError } from "../src/resultErrors.js";
+import { explainResultError, resultErrorText } from "../src/resultErrors.js";
 
 test("auto-mode abort literal gets a plain-language rewrite", () => {
   const r = explainResultError(
@@ -26,4 +26,35 @@ test("spend limit without operator message falls back to the generic hint", () =
 test("unrelated errors pass through as null", () => {
   expect(explainResultError("API Error: 500 overloaded")).toBeNull();
   expect(explainResultError(null)).toBeNull();
+});
+
+// --- resultErrorText: which field the CLI put the sentence in ---------------
+
+test("a result frame's own text wins", () => {
+  expect(resultErrorText({ result: "API Error: 500 overloaded", errors: ["ignored"] })).toBe(
+    "API Error: 500 overloaded",
+  );
+});
+
+test("the 2.1.228 fatal frames carry their sentence in errors[], not result", () => {
+  // No `result` key at all — the shape vXh() writes for a stdout write failure
+  // or an internal runHeadless error (notes §1).
+  expect(
+    resultErrorText({
+      type: "result",
+      subtype: "error_during_execution",
+      is_error: true,
+      errors: ["Could not write a message to the output stream (ENOSPC); the session has ended."],
+    }),
+  ).toContain("ENOSPC");
+});
+
+test("multiple errors join onto their own lines", () => {
+  expect(resultErrorText({ errors: ["first", "second"] })).toBe("first\nsecond");
+});
+
+test("nothing usable falls through to null so the caller can show the subtype", () => {
+  expect(resultErrorText({ subtype: "error_during_execution" })).toBeNull();
+  expect(resultErrorText({ result: "   ", errors: [] })).toBeNull();
+  expect(resultErrorText(null)).toBeNull();
 });

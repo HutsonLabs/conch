@@ -6,6 +6,23 @@
 
 const AUTO_ABORT = "auto mode classifier request refused by the safety safeguard";
 
+/// The human-readable text of an error `result` frame, whichever field the CLI
+/// put it in. Most errors arrive as `result`; the fatal ones don't have that
+/// field at all and carry the sentence in `errors[]` instead — the stream-write
+/// failure and the internal-error exit that 2.1.228 added (notes §1), plus the
+/// older sandbox-unavailable path. Falling through to `subtype` there would
+/// print a bare "error_during_execution" and drop the only explanation there is
+/// (a full disk, a broken FIFO on a detached agent). Null = the frame said
+/// nothing beyond its subtype, which is the caller's fallback.
+export function resultErrorText(m) {
+  const raw = typeof m?.result === "string" ? m.result.trim() : "";
+  if (raw) return raw;
+  const errs = Array.isArray(m?.errors)
+    ? m.errors.map((e) => (typeof e === "string" ? e : String(e ?? ""))).filter(Boolean)
+    : [];
+  return errs.length ? errs.join("\n") : null;
+}
+
 /// Returns { text, hint } — `text` replaces the err-line body, `hint` (when
 /// present) renders as a muted follow-up line. Null = no rewrite.
 export function explainResultError(raw) {
