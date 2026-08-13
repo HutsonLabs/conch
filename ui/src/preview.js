@@ -7,11 +7,14 @@
 //   media     mp4/webm/mp3/wav/… — same, through <video>/<audio>
 //   notebook  .ipynb, rendered from its JSON with the chat's markdown +
 //             highlighter, so a notebook reads instead of showing raw cells
+//   canvas    .excalidraw, drawn with Rough.js + perfect-freehand
+//             (excalidrawView.js) — a drawing, not its JSON
 //   hex       the last resort: a classic 16-byte-per-line dump, which beats
 //             an error for anything the machine can't open either
 //
-// Nothing here is vendored — every decode is the webview's own, which is why
-// the app's install size doesn't move for any of it. That also sets the
+// Every decode but one is the webview's own, which is why the app's install
+// size barely moves for any of it; the exception is the canvas view, whose two
+// renderers are vendored and come to 32 KB. That also sets the
 // platform floor honestly: WKWebView plays H.264/AAC out of the box, while
 // WebKitGTK depends on the system's GStreamer plugins, so a video that plays
 // on macOS may show a broken player on Linux. The hand-off to the OS is the
@@ -27,6 +30,8 @@ import { div, el, mkBtn } from "./dom.js";
 import { humanSize } from "./treeMeta.js";
 import { renderMarkdown } from "./markdown.js";
 import { highlightInto } from "./codeBlocks.js";
+import { parseScene } from "./excalidrawScene.js";
+import { renderExcalidrawCanvas } from "./excalidrawView.js";
 
 // Extension (lowercase, no dot) -> the view that handles it, and the MIME the
 // Blob needs. The webview sniffs most containers itself, but a Blob with no
@@ -58,6 +63,10 @@ const TYPES = {
   aac: ["media", "audio/aac"],
   ipynb: ["notebook", "application/json"],
   pdf: ["pdf", "application/pdf"],
+  // A drawing, drawn — see excalidrawView.js. Like a notebook it's really
+  // JSON, so the header's toggle flips it to its source; unlike a notebook the
+  // rendered side is the one you want first.
+  excalidraw: ["canvas", "application/json"],
   // Source first (see SOURCE_FIRST): an SVG is markup you edit, so it opens in
   // the editor. It's in the table for its viewer and its MIME, which the
   // header's toggle reaches for when you want to look at it instead.
@@ -67,6 +76,10 @@ const TYPES = {
 /// Types with a viewer that are still *source*: the editor wins by default and
 /// previewKind never routes to them on its own.
 const SOURCE_FIRST = new Set(["svg"]);
+
+/// The other direction: viewers whose file is really text, so the toggle has a
+/// source side to show. These open rendered and flip to their source on request.
+const TEXT_BACKED = new Set(["ipynb", "excalidraw"]);
 
 const extOf = (path) => {
   const base = String(path ?? "").split(/[\\/]/).pop().toLowerCase();
@@ -91,7 +104,7 @@ export function previewKind(path, { gui = true } = {}) {
 /// flips the open tab between them in place.
 export function dualView(path) {
   const ext = extOf(path);
-  if (!SOURCE_FIRST.has(ext) && ext !== "ipynb") return null;
+  if (!SOURCE_FIRST.has(ext) && !TEXT_BACKED.has(ext)) return null;
   return TYPES[ext]?.[0] ?? null;
 }
 
@@ -216,6 +229,9 @@ export function renderPreview(host, tab, payload, actions = []) {
   host.appendChild(body);
 
   let url = null;
+  // A view that holds observers and listeners hands back its own teardown; the
+  // canvas is the first (an .excalidraw tab that closed must stop repainting).
+  let disposeView = null;
   const objectUrl = () => {
     url ??= URL.createObjectURL(new Blob([payload.bytes], { type: mimeFor(tab.path) }));
     return url;
@@ -263,6 +279,16 @@ export function renderPreview(host, tab, payload, actions = []) {
     } catch {
       body.appendChild(div("preview-note", "This notebook's JSON couldn't be parsed."));
     }
+  } else if (tab.view === "canvas") {
+    const scene = parseScene(payload.text);
+    if (!scene.ok) {
+      body.appendChild(div("preview-note", scene.error));
+    } else {
+      // The canvas fills the pane rather than sitting in the body's padded
+      // column — it's a viewport, not a document.
+      body.classList.add("preview-fill");
+      disposeView = renderExcalidrawCanvas(body, scene);
+    }
   } else {
     const bytes = payload.bytes;
     body.appendChild(el("pre", "preview-hex", hexDump(bytes)));
@@ -274,5 +300,9 @@ export function renderPreview(host, tab, payload, actions = []) {
     }
   }
 
-  return () => { if (url) URL.revokeObjectURL(url); };
+  return () => {
+    if (url) URL.revokeObjectURL(url);
+    disposeView?.();
+    disposeView = null;
+  };
 }

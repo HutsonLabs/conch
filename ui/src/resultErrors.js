@@ -6,6 +6,19 @@
 
 const AUTO_ABORT = "auto mode classifier request refused by the safety safeguard";
 
+/// The API's own sentence when the request outgrows the model's context window.
+/// Either spelling arrives bare from a 400 (or a 413 naming the window).
+const TOO_LONG = /\b(?:prompt is too long|input is too long for requested model)\b/i;
+
+/// The CLI writes its own explanation when it knows why compaction couldn't
+/// recover ("A single-exchange conversation cannot be compacted; …", improved
+/// in 2.1.229). That text is better than anything we'd substitute, so it is
+/// left alone — only the bare API sentence gets rewritten.
+const CLI_EXPLAINED = /cannot be compacted/i;
+
+/// `123456 tokens > 200000` — the counts the error carries when it has them.
+const TOKEN_COUNTS = /(\d[\d,]*)\s*tokens?\s*>\s*(\d[\d,]*)/i;
+
 /// The human-readable text of an error `result` frame, whichever field the CLI
 /// put it in. Most errors arrive as `result`; the fatal ones don't have that
 /// field at all and carry the sentence in `errors[]` instead — the stream-write
@@ -31,6 +44,20 @@ export function explainResultError(raw) {
     return {
       text: "Auto mode stopped itself: its permission classifier was refused by a safety filter.",
       hint: "Switch this conversation to default permissions (or accept edits) and retry — the prompt itself is fine.",
+    };
+  }
+  // Context overflow. Reaching the panel as an error frame means compaction
+  // already failed or was never possible — by the time this lands, "/compact"
+  // is advice that has run out, so the hint points at the ways out that remain.
+  if (TOO_LONG.test(s) && !CLI_EXPLAINED.test(s)) {
+    const counts = s.match(TOKEN_COUNTS);
+    return {
+      text: counts
+        ? `This conversation no longer fits the model's context window (${counts[1]} tokens > ${counts[2]}).`
+        : "This conversation no longer fits the model's context window.",
+      hint:
+        "Automatic compaction couldn't reclaim enough room. Start a new conversation, " +
+        "or drop the largest attachments and retry.",
     };
   }
   // Gateway spend cap: "spend limit reached (<period>; resets <ts> UTC)"

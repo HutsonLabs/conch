@@ -23,6 +23,41 @@ test("spend limit without operator message falls back to the generic hint", () =
   expect(r.hint).toContain("gateway operator");
 });
 
+// --- context overflow -------------------------------------------------------
+
+test("a bare prompt-too-long error explains itself and keeps the token counts", () => {
+  const r = explainResultError(
+    'API Error: 400 {"type":"error","error":{"type":"invalid_request_error",' +
+      '"message":"prompt is too long: 215843 tokens > 200000 maximum"}}',
+  );
+  expect(r.text).toContain("no longer fits the model's context window");
+  expect(r.text).toContain("215843 tokens > 200000");
+  expect(r.hint).toContain("Start a new conversation");
+});
+
+test("the other spelling of the same error is caught too", () => {
+  expect(explainResultError("Input is too long for requested model").text).toContain(
+    "context window",
+  );
+});
+
+test("counts are optional — without them the sentence still stands alone", () => {
+  const r = explainResultError("Prompt is too long");
+  expect(r.text).toBe("This conversation no longer fits the model's context window.");
+});
+
+test("the CLI's own compaction explanation outranks ours and passes through", () => {
+  // 2.1.229 improved this text; substituting a generic sentence for it would
+  // drop the only part that says what to actually do.
+  expect(
+    explainResultError(
+      "Prompt is too long. The context window is shared between the conversation, tool " +
+        "definitions, and attachment content. A single-exchange conversation cannot be " +
+        "compacted; reduce attached files/tools or start with less context.",
+    ),
+  ).toBeNull();
+});
+
 test("unrelated errors pass through as null", () => {
   expect(explainResultError("API Error: 500 overloaded")).toBeNull();
   expect(explainResultError(null)).toBeNull();

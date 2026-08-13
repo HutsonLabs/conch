@@ -31,6 +31,14 @@ export const iconsReady = fetch(DATA_URL)
     console.warn("icons: failed to load icon data, rendering without icons", e);
   });
 
+/// Extensions upstream doesn't map, pointed at an icon it already ships. Kept
+/// here rather than patched into icons.data.json, which is generated —
+/// scripts/vendor-catppuccin-icons.sh would overwrite it on the next refresh.
+const EXTRA_EXT = {
+  // A drawing we render (excalidrawView.js); draw.io's icon is the same idea.
+  excalidraw: "drawio",
+};
+
 function svg(name, fallback) {
   if (!data) return "";
   return data.iconSvgs[name] || data.iconSvgs[fallback] || "";
@@ -49,7 +57,7 @@ export function fileIcon(name) {
   const parts = lower.split(".");
   for (let i = 1; i < parts.length; i++) {
     const ext = parts.slice(i).join(".");
-    const byExt = data.fileExtensions[ext];
+    const byExt = data.fileExtensions[ext] ?? EXTRA_EXT[ext];
     if (byExt) return svg(byExt, data.defaults.file);
   }
   return svg(data.defaults.file);

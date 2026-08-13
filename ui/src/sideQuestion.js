@@ -17,6 +17,8 @@
 import { div, el, mkBtn } from "./dom.js";
 import { getCurrent } from "./convs.js";
 import { renderMarkdown } from "./markdown.js";
+import { resizedHeight, clampPanelHeight } from "./panelResize.js";
+import { getUiState, saveUiState } from "./uistate.js";
 import {
   sideQuestionRequest, sideQuestionAnswer, sideQuestionFailure, sideQuestionBlocked,
   SIDE_QUESTION_TIMEOUT_MS,
@@ -68,6 +70,90 @@ const inputRow = div("sideq-input-row");
 inputRow.appendChild(inputEl);
 inputRow.appendChild(sendBtn);
 
+// --- resize ----------------------------------------------------------------
+// A thread of any length in a fixed 22rem box means scrolling to read an answer
+// that would fit if the panel could grow. The grip is the panel's top edge, and
+// the height it lands on is remembered — a user who wants a tall side panel
+// wants it on the next question too. Geometry lives in panelResize.js.
+
+const grip = div("sideq-grip");
+grip.setAttribute("role", "separator");
+grip.setAttribute("aria-orientation", "horizontal");
+grip.setAttribute("aria-label", "Resize side question panel");
+
+/// Room above the composer for the panel to grow into. The panel is absolutely
+/// positioned against #chat-input-row, so its ceiling is everything from the
+/// top of the chat body down to that row.
+function roomAbove() {
+  const body = document.getElementById("chat-body");
+  const row = document.getElementById("chat-input-row");
+  if (!body || !row) return NaN;
+  return row.getBoundingClientRect().top - body.getBoundingClientRect().top;
+}
+
+function applyHeight(px) {
+  // max-height is what the stylesheet uses to size the panel; overriding the
+  // height alone would leave the CSS cap in charge and the drag would stop at
+  // 22rem.
+  pop.style.height = `${px}px`;
+  pop.style.maxHeight = "none";
+}
+
+/// Restore the remembered height, re-clamped: the window may be shorter now
+/// than it was when the height was chosen.
+function restoreHeight() {
+  const saved = getUiState().sideqHeight;
+  if (!Number.isFinite(saved)) return; // never resized — the stylesheet decides
+  applyHeight(clampPanelHeight(saved, { available: roomAbove() }));
+}
+
+grip.addEventListener("pointerdown", (ev) => {
+  if (ev.button !== 0) return;
+  ev.preventDefault(); // don't start a text selection in the thread
+  const startY = ev.clientY;
+  const startHeight = pop.getBoundingClientRect().height;
+  const available = roomAbove();
+  grip.setPointerCapture(ev.pointerId);
+  grip.classList.add("dragging");
+  let height = startHeight;
+
+  const move = (e) => {
+    height = resizedHeight({ startHeight, startY, clientY: e.clientY, available });
+    applyHeight(height);
+  };
+  const done = () => {
+    grip.removeEventListener("pointermove", move);
+    grip.classList.remove("dragging");
+    saveUiState({ sideqHeight: height });
+  };
+  grip.addEventListener("pointermove", move);
+  grip.addEventListener("pointerup", done, { once: true });
+  grip.addEventListener("pointercancel", done, { once: true });
+});
+
+// Double-click the grip to hand the panel back to the stylesheet's default.
+grip.addEventListener("dblclick", () => {
+  pop.style.height = "";
+  pop.style.maxHeight = "";
+  saveUiState({ sideqHeight: null });
+});
+
+// Keyboard-reachable resize: the grip is a real focus stop, so a panel that
+// can only be sized by dragging isn't the only way through.
+grip.tabIndex = 0;
+grip.addEventListener("keydown", (ev) => {
+  const step = ev.shiftKey ? 64 : 16;
+  const dir = ev.key === "ArrowUp" ? 1 : ev.key === "ArrowDown" ? -1 : 0;
+  if (!dir) return;
+  ev.preventDefault();
+  const height = clampPanelHeight(pop.getBoundingClientRect().height + dir * step, {
+    available: roomAbove(),
+  });
+  applyHeight(height);
+  saveUiState({ sideqHeight: height });
+});
+
+pop.appendChild(grip);
 pop.appendChild(header);
 pop.appendChild(threadEl);
 pop.appendChild(inputRow);
@@ -97,6 +183,7 @@ export function openSideQuestions(question = "") {
   const conv = getCurrent();
   if (!conv) return;
   pop.hidden = false;
+  restoreHeight(); // measured on open: a hidden container measures as zero
   render(conv);
   const q = String(question ?? "").trim();
   if (q) {

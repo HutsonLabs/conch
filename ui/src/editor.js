@@ -1077,7 +1077,9 @@ async function loadPreview(tab) {
   const conn = tab.conn;
   let payload;
   try {
-    payload = tab.view === "notebook"
+    // Notebooks and Excalidraw scenes are JSON — their viewers parse text; the
+    // rest decode bytes.
+    payload = tab.view === "notebook" || tab.view === "canvas"
       ? { text: await invoke("fs_read_text", { path: tab.path, conn }) }
       : { bytes: new Uint8Array(await invoke("fs_read_bytes", { path: tab.path, conn })) };
   } catch (e) {

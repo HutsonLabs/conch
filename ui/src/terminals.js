@@ -39,6 +39,7 @@ import { createCmdSpans } from "./cmdSpans.js";
 import { openExternal } from "./links.js";
 import { attachPathLinks } from "./termLinks.js";
 import { xtversionReply } from "./xtversion.js";
+import { cleanTitle } from "./termTitle.js";
 import { el, mkBtn } from "./dom.js";
 import { toast } from "./toast.js";
 import { TabStrip } from "./tabstrip.js";
@@ -358,6 +359,11 @@ function renderStrip() {
 }
 
 function setTitle(pane, tab, title) {
+  // An agent running in this pane re-sets the title on a timer (see
+  // termTitle.js). Once the animated frame is stripped those arrivals are all
+  // the same string, so bail before touching the strip — otherwise the tab
+  // still re-renders twice a second for a label that never changed.
+  if (pane.title === title) return;
   pane.title = title;
   if (tab.focus === pane.id) renderStrip();
 }
@@ -446,7 +452,7 @@ function makePane(tab, { id, n }) {
 
   // The shell's own OSC 0/2 title (zsh and friends set it per command) beats a
   // numbered placeholder.
-  term.onTitleChange((t) => setTitle(pane, tab, t?.trim() || `Shell ${n}`));
+  term.onTitleChange((t) => setTitle(pane, tab, cleanTitle(t) || `Shell ${n}`));
   search.onDidChangeResults((r) => {
     if (tab === active && tab.focus === id) searchResultsCb?.(r);
   });

@@ -451,8 +451,12 @@ export function handleStreamEvent(conv, ev) {
           b.diffed = true;
         }
         // Remember what's being edited so the editor can follow once the
-        // tool result confirms the change landed on disk.
-        if (b.diffed && parsed.file_path) {
+        // tool result confirms the change landed on disk. Only a string is a
+        // path: a model can emit a non-string `file_path` (the crash Claude
+        // Code 2.1.229 fixed on its own side), and `dataset` stringifies
+        // whatever it's given — so an object would send claudeEdited off to
+        // open "[object Object]".
+        if (b.diffed && typeof parsed.file_path === "string" && parsed.file_path) {
           b.run.dataset.path = parsed.file_path;
           b.run.dataset.hint = editHint(b.name, parsed);
         }

@@ -46,6 +46,26 @@ claude -p --input-format stream-json --output-format stream-json \
   enters the transcript. Same `side_question` control request (and the same
   command name) the CLI's own TUI uses; see
   [docs/claude-2.1.228-protocol-notes.md](docs/claude-2.1.228-protocol-notes.md) §8.
+  The panel is resizable by its top edge (persisted; double-click to reset).
+
+## Drawings (`.excalidraw`)
+
+An `.excalidraw` file opens in the editor pane **as the drawing**, with the
+header's toggle flipping to its JSON the same way a notebook or an SVG does.
+Pan by dragging, zoom with ⌘-scroll or the bar, ⌘0 to fit.
+
+It's a viewer, not an editor: what's portable about Excalidraw is the *format*,
+and the format is JSON drawn with [Rough.js](https://roughjs.com) plus
+perfect-freehand for pencil strokes. Both are framework-free and vendored — 32 KB
+together — so term.hut renders scenes with the same primitives that wrote them,
+seed for seed, and a file looks the same here as it does in Excalidraw.
+`@excalidraw/excalidraw` itself is a React application: React + ReactDOM, ~19
+unbundled bare specifiers, a build step this frontend doesn't have, and ~3.9 MB.
+
+The point is agent-facing. Claude writes `.excalidraw` JSON perfectly well, so a
+diagram it draws or edits renders in a tab instead of being an opaque blob — the
+anchored-workspace model applied to pictures. To *redraw* one by hand, edit the
+JSON or open it in Excalidraw.
 
 ## Why xterm.js (not libghostty)
 
@@ -64,8 +84,10 @@ Revisit libghostty if this ever moves to a fully native (non-webview) shell.
 
 - `src-tauri/` — Rust app: PTY spawn/read/write/resize, events to the webview
   (`pty://output` as raw bytes, `pty://exit`).
-- `ui/` — no-build static frontend: `index.html` + `src/*.js` + `vendor/xterm/`
-  (xterm.js 5.5.0 UMD bundles: fit 0.10.0, webgl 0.18.0, web-links 0.11.0).
+- `ui/` — no-build static frontend: `index.html` + `src/*.js` + `vendor/`
+  (xterm.js and its addons, a prebuilt CodeMirror 6 bundle, the Catppuccin icon
+  set, and Rough.js + perfect-freehand for the drawing view — each with its own
+  README naming the version and the refresh command).
   No package manager, no bundler, no node_modules — Tauri's API comes in via
   `withGlobalTauri` (`window.__TAURI__`). To upgrade xterm, replace the files
   in `ui/vendor/xterm/` with the `lib/*.js` + `css/xterm.css` from the new

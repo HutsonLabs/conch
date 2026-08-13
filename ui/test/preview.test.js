@@ -37,9 +37,20 @@ test("files that read two ways open as source but can be toggled", () => {
   // A notebook is the other way round: rendered by default, source on request.
   expect(previewKind("run.ipynb")).toBe("notebook");
   expect(dualView("run.ipynb")).toBe("notebook");
+  // A drawing is like a notebook: the picture first, its JSON on request.
+  expect(previewKind("/d/flow.excalidraw")).toBe("canvas");
+  expect(dualView("flow.excalidraw")).toBe("canvas");
   // Everything else has exactly one view.
   expect(dualView("shot.png")).toBe(null);
   expect(dualView("main.rs")).toBe(null);
+});
+
+test("an .excalidraw scene opens as the drawing, on a remote anchor too", () => {
+  // It's read as text like a notebook (editor.js), not handed to the OS — the
+  // canvas is ours to draw, and nothing about it is platform-specific.
+  expect(previewKind("Flow.EXCALIDRAW")).toBe("canvas");
+  expect(previewKind("/d/flow.excalidraw", { gui: false })).toBe("canvas");
+  expect(osOwns("/d/flow.excalidraw")).toBe(false);
 });
 
 test("blob types are named so the webview will accept the object URL", () => {
