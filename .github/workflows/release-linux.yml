@@ -49,7 +49,11 @@ jobs:
       - name: runner is amd64
         run: test "$(uname -m)" = x86_64
 
-      - uses: actions/checkout@v4
+      # v5+ of the JS actions run on the node24 runtime, which the runner mounts
+      # into this container from its own externals. That binary needs glibc 2.28+
+      # — bookworm is 2.36, so it's fine here; a job that ever moves to an older
+      # base image would need to check that before bumping these again.
+      - uses: actions/checkout@v7
 
       # Runs as root in the container — no sudo, and it isn't installed.
       - name: system deps
@@ -75,7 +79,7 @@ jobs:
       # Paths are the rust image's CARGO_HOME (/usr/local/cargo), not ~/.cargo.
       # The key is namespaced by image: a target/ dir cached from a different
       # base would carry objects built against another glibc.
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             /usr/local/cargo/registry
@@ -141,7 +145,7 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref || (inputs.version && format('v{0}', inputs.version)) || github.ref }}
 
