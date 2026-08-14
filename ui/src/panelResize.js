@@ -29,7 +29,16 @@ export function resizedHeight({ startHeight, startY, clientY, available, min = M
 /// may since have been resized smaller.
 export function clampPanelHeight(desired, { available, min = MIN_PANEL_PX } = {}) {
   const want = Number.isFinite(desired) ? desired : min;
-  const ceiling =
-    Number.isFinite(available) && available > 0 ? Math.max(min, available * MAX_FRACTION) : Infinity;
+  const ceiling = panelCeiling(available, min);
   return Math.round(Math.min(Math.max(want, min), ceiling));
+}
+
+/// The tallest the panel may get, given the room measured above the composer.
+/// Infinity when the room couldn't be measured — the clamp treats that as "no
+/// ceiling", and a caller reporting the range to assistive tech should then
+/// report no maximum rather than invent one.
+export function panelCeiling(available, min = MIN_PANEL_PX) {
+  return Number.isFinite(available) && available > 0
+    ? Math.max(min, available * MAX_FRACTION)
+    : Infinity;
 }

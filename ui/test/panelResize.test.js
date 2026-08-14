@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { resizedHeight, clampPanelHeight, MIN_PANEL_PX } from "../src/panelResize.js";
+import { resizedHeight, clampPanelHeight, panelCeiling, MIN_PANEL_PX } from "../src/panelResize.js";
 
 const AVAIL = 1000; // ceiling is 900
 
@@ -55,4 +55,23 @@ test("the floor wins over a ceiling that would fall below it", () => {
 
 test("heights come back as whole pixels", () => {
   expect(Number.isInteger(clampPanelHeight(333.7, { available: AVAIL }))).toBe(true);
+});
+
+// --- panelCeiling: what the grip reports as its maximum ---------------------
+
+test("the ceiling is the same one the clamp enforces", () => {
+  expect(panelCeiling(AVAIL)).toBe(900);
+  expect(clampPanelHeight(5000, { available: AVAIL })).toBe(panelCeiling(AVAIL));
+});
+
+test("the floor wins over a ceiling below it, here too", () => {
+  expect(panelCeiling(100)).toBe(MIN_PANEL_PX);
+});
+
+test("an unmeasurable container has no ceiling to report", () => {
+  // Infinity, not a number: a grip reporting a range to assistive tech must
+  // omit aria-valuemax rather than invent one the clamp doesn't enforce.
+  expect(panelCeiling(0)).toBe(Infinity);
+  expect(panelCeiling(NaN)).toBe(Infinity);
+  expect(panelCeiling(undefined)).toBe(Infinity);
 });

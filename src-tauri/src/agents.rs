@@ -1627,7 +1627,19 @@ pub fn agent_send(
     let msg = serde_json::json!({
         "type": "user",
         "message": { "role": "user", "content": content },
-        "parent_tool_use_id": null
+        "parent_tool_use_id": null,
+        // Every turn on this path came from a person typing in the composer,
+        // and the CLI has a documented client-settable field to say so
+        // (`origin`, the only variant a client may assert is `human`; the
+        // rest are server-attested). Absent it the turn is *unclassified*,
+        // which is not the same as human: two prompt-expansion passes are
+        // gated on `isHumanTypedPrompt` and silently do nothing for an
+        // unclassified turn — the workflow keyword (`ultracode`), and peer
+        // `@name` mentions (CLI 2.1.232). Verified end to end: the same
+        // prompt with this field returns the ultracode reminder and without
+        // it returns nothing. Nothing else reads `human` where `undefined`
+        // did not already behave the same way.
+        "origin": { "kind": "human" }
     });
     write_slot(&writer, &format!("{msg}\n"))
 }

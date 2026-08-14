@@ -17,7 +17,7 @@
 import { div, el, mkBtn } from "./dom.js";
 import { getCurrent } from "./convs.js";
 import { renderMarkdown } from "./markdown.js";
-import { resizedHeight, clampPanelHeight } from "./panelResize.js";
+import { resizedHeight, clampPanelHeight, panelCeiling, MIN_PANEL_PX } from "./panelResize.js";
 import { getUiState, saveUiState } from "./uistate.js";
 import {
   sideQuestionRequest, sideQuestionAnswer, sideQuestionFailure, sideQuestionBlocked,
@@ -97,13 +97,29 @@ function applyHeight(px) {
   // 22rem.
   pop.style.height = `${px}px`;
   pop.style.maxHeight = "none";
+  announceHeight(px);
+}
+
+/// A focusable `role="separator"` is a window splitter, and a splitter with no
+/// value is a slider a screen reader can't read out: the arrow keys move it and
+/// nothing says where it landed. Report the height and the range it moves in —
+/// the ceiling only when the room above the composer was actually measurable,
+/// since clampPanelHeight applies no maximum when it wasn't.
+function announceHeight(px) {
+  grip.setAttribute("aria-valuenow", String(Math.round(px)));
+  grip.setAttribute("aria-valuemin", String(MIN_PANEL_PX));
+  const ceiling = panelCeiling(roomAbove());
+  if (Number.isFinite(ceiling)) grip.setAttribute("aria-valuemax", String(Math.round(ceiling)));
+  else grip.removeAttribute("aria-valuemax");
 }
 
 /// Restore the remembered height, re-clamped: the window may be shorter now
 /// than it was when the height was chosen.
 function restoreHeight() {
   const saved = getUiState().sideqHeight;
-  if (!Number.isFinite(saved)) return; // never resized — the stylesheet decides
+  // Never resized: the stylesheet decides the height, and the grip reports
+  // whatever that turned out to be rather than going silent.
+  if (!Number.isFinite(saved)) return announceHeight(pop.getBoundingClientRect().height);
   applyHeight(clampPanelHeight(saved, { available: roomAbove() }));
 }
 
@@ -136,6 +152,7 @@ grip.addEventListener("dblclick", () => {
   pop.style.height = "";
   pop.style.maxHeight = "";
   saveUiState({ sideqHeight: null });
+  announceHeight(pop.getBoundingClientRect().height);
 });
 
 // Keyboard-reachable resize: the grip is a real focus stop, so a panel that
