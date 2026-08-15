@@ -117,7 +117,7 @@ pricing, licensing, or distribution terms have been established.
 ## Brand Commitments
 
 - Name: **term.hut**, lowercase, with the dot. Bundle identifier
-  `com.qflow.termhut`. Owned by HutsonLabs.
+  `com.hutsonlabs.termhut`. Owned by HutsonLabs.
 - Catppuccin Mocha as the visual identity (see Constraints).
 - Existing app icon at `src-tauri/icons/`.
 - The README's voice — precise, technical, reasons stated, decisions justified
