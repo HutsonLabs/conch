@@ -44,6 +44,31 @@ else
   echo "warning: .env not found — notarization will likely fail" >&2
 fi
 export PATH="$HOME/.cargo/bin:$PATH"
+
+# On a machine provisioned by scripts/setup-signing-keychain.sh, the Developer
+# ID identity and the updater key live in a dedicated keychain that unlocks
+# non-interactively, so a release can be cut over SSH — the login keychain is
+# unreachable from an SSH security session even while logged in at the console.
+# On the original machine those secrets are in the login keychain and this is a
+# no-op.
+SIGNING_KEYCHAIN="$HOME/Library/Keychains/term-hut-signing.keychain-db"
+if [[ -f "$SIGNING_KEYCHAIN" && -n "${SIGNING_KEYCHAIN_PASSWORD:-}" ]]; then
+  security unlock-keychain -p "$SIGNING_KEYCHAIN_PASSWORD" "$SIGNING_KEYCHAIN"
+  echo "==> unlocked term-hut-signing keychain"
+fi
+
+# bundle_dmg.sh drives Finder over AppleEvents to lay out the dmg window. An
+# SSH session can't reach Finder — the send times out (-1712) and the bundle
+# step dies — and TCC can't grant it, so `launchctl asuser` doesn't help either.
+# Tauri passes create-dmg's --skip-jenkins when CI is set, which skips only the
+# cosmetic pass; the dmg, its /Applications symlink, the signature and the
+# notarization ticket are all unaffected. Nothing here configures a custom dmg
+# window, so all that's lost over SSH is the default icon arrangement.
+if [[ -n "${SSH_CONNECTION:-}" && -z "${CI:-}" ]]; then
+  export CI=true
+  echo "==> SSH session: skipping the Finder dmg-cosmetics pass"
+fi
+
 # Updater artifact signing (minisign, distinct from the Developer ID identity).
 # Losing this keychain entry means updates stop verifying — see docs/updates.md.
 export TAURI_SIGNING_PRIVATE_KEY="$(security find-generic-password -s term.hut-updater-key -a hutson -w)"

@@ -2,6 +2,8 @@ src-tauri/target/
 src-tauri/gen/
 .DS_Store
 .env
+.signing/
+*.p12
 *.p8
 releases/
 docs/anthropic.claude-code-*.vsix
