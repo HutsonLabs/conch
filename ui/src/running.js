@@ -19,6 +19,7 @@ import { getCurrent } from "./convs.js";
 import { applyStatusBar } from "./chatStatus.js";
 import { applyTaskEvent } from "./controlProto.js";
 import { asButton } from "./a11y.js";
+import { revealShellRun } from "./shellBlock.js";
 
 const pop = document.getElementById("running-pop");
 
@@ -180,6 +181,9 @@ function render(conv) {
     if (block) {
       item.classList.add("linked");
       item.addEventListener("click", () => {
+        // A command inside a folded shell block is display:none — scrolling to
+        // it would land on nothing, so open its block first.
+        revealShellRun(block);
         block.scrollIntoView({ block: "center" });
         block.classList.add("flash");
         setTimeout(() => block.classList.remove("flash"), 900);

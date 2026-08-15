@@ -19,7 +19,15 @@ import { parseCommandEcho } from "./rewindProto.js";
 import { parsePeerMessage } from "./peerMsg.js";
 import { asButton } from "./a11y.js";
 import { copyButton } from "./codeBlocks.js";
-import { toolResultParts, setClippedText, resultImage, TOOL_RESULT_CLIP } from "./clip.js";
+import {
+  placeShellRun,
+  placeShellChip,
+  noteShellCommand,
+  refreshShellBlock,
+  shellBlockOf,
+} from "./shellBlock.js";
+import { toolResultParts, resultImage, TOOL_RESULT_CLIP } from "./clip.js";
+import { renderToolResult } from "./resultFold.js";
 
 // Hover copy affordance on an assistant message: copies the message's raw
 // markdown (renderMarkdown stashes each text block's source on the element,
@@ -161,6 +169,9 @@ export function attachToolResult(conv, toolUseId, content, isError) {
   asButton(run.querySelector(".trow"), {
     expanded: run.classList.contains("expanded"),
   });
+  // A command settling changes its block's header ("· 1 failed") and can be
+  // the one that finishes it off, so the block folds itself away.
+  refreshShellBlock(shellBlockOf(run));
   // The edit is on disk now — refresh/follow it in the editor pane. Only the
   // watched conversation may switch the open file; others just refresh.
   if (!isError && run.dataset.path) {
@@ -172,11 +183,14 @@ export function attachToolResult(conv, toolUseId, content, isError) {
   // Keep rich renderings (diffs, todo checklists) on success; only overwrite
   // them with the raw result text on error.
   if ((run.dataset.diff || run.dataset.rich) && !isError) return;
-  // The clipped head renders now; the rest waits behind a visible "show more"
-  // expander instead of vanishing. Images append after the text (and after
-  // the expander, which only ever swaps its own text node).
+  // The result renders under whatever folding its own content asks for —
+  // hunks, failures-first, per-file match groups, a JSON tree (resultFold.js).
+  // Anything unrecognised falls back to exactly the old behaviour: the clipped
+  // head now, the rest behind a visible "show more" expander instead of
+  // vanishing. Images append after the text either way (the rich renderer owns
+  // only what it appends, and the expander only ever swaps its own text node).
   const result = run.querySelector(".tresult");
-  setClippedText(result, text, TOOL_RESULT_CLIP);
+  renderToolResult(result, text, TOOL_RESULT_CLIP);
   for (const im of images) result.appendChild(resultImage(im));
 }
 
@@ -398,7 +412,9 @@ export function handleStreamEvent(conv, ev) {
       conv.liveBlocks[e.index] = { el: body, kind: "thinking", text: "", settle };
     } else if (cb.type === "tool_use") {
       const { run, summary, result } = makeToolRun(conv, cb.id, cb.name);
-      parent.appendChild(run);
+      // Adjacent shell calls coalesce into one block (shellBlock.js); anything
+      // else — and a lone Bash — appends exactly as it always did.
+      placeShellRun(parent, run, cb.name);
       startRun(conv, cb.id, cb.name, "");
       conv.currentAction = cb.name;
       activityLabel(conv, cb.name);
@@ -437,6 +453,9 @@ export function handleStreamEvent(conv, ev) {
         b.el.textContent = toolSummary(b.name, parsed);
         updateRun(conv, b.id, b.el.textContent, parsed);
         noteTask(conv, b.name, b.id, parsed);
+        // The verbatim command, for the block's "run it yourself" button — the
+        // visible summary above is clipped and would run a truncated line.
+        noteShellCommand(b.run, parsed);
         if (b.name === "TodoWrite" && Array.isArray(parsed.todos) && b.result) {
           renderTodos(b.result, parsed.todos);
           const done = parsed.todos.filter((t) => t.status === "completed").length;
@@ -662,7 +681,9 @@ function renderAssistantHistory(conv, content) {
       msg.appendChild(run);
       has = true;
     } else if (b.type === "tool_use") {
-      msg.appendChild(toolChip(b.name, b.input));
+      // A resumed session that ran twenty commands in a turn folds them the
+      // same way the live path does — settled, so the block opens closed.
+      placeShellChip(msg, toolChip(b.name, b.input), b.name);
       has = true;
     }
   }

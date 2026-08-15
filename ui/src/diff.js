@@ -1,7 +1,14 @@
 // Line-level diff rendering for Edit / MultiEdit / Write tool calls, so the
 // chat shows *what changed* (red/green) instead of a raw JSON blob.
 import { div, el } from "./dom.js";
-import { parseUnifiedDiff, buildHunkPatch, pairChanges, wordDiffParts } from "./gitHunks.js";
+import { asButton } from "./a11y.js";
+import {
+  parseUnifiedDiff,
+  buildHunkPatch,
+  pairChanges,
+  wordDiffParts,
+  hunkSegments,
+} from "./gitHunks.js";
 
 const EDIT_TOOLS = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
 export const isEditTool = (name) => EDIT_TOOLS.has(name);
@@ -165,13 +172,43 @@ function diffLine(kind, text, parts) {
   return row;
 }
 
+// One folded context run: click it and the lines it stands for take its place.
+// The lines are built on demand — a diff whose context is never opened never
+// pays for it — and the row removes itself, so the fold is one-way by design
+// (nothing was hidden that the reader didn't ask to see again).
+function ctxFoldRow(hunk, seg, parts) {
+  const n = seg.to - seg.from;
+  const row = el("button", "dfold", `⋯ ${n} unchanged line${n === 1 ? "" : "s"}`);
+  row.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    const frag = document.createDocumentFragment();
+    for (let k = seg.from; k < seg.to; k++) {
+      const l = hunk.lines[k];
+      if (l.startsWith("\\")) continue;
+      frag.appendChild(diffLine("ctx", l === "" ? "" : l.slice(1), parts.get(k)));
+    }
+    row.replaceWith(frag);
+  });
+  return row;
+}
+
 // Hunk-structured rendering for live git file diffs (#62): each hunk gets a
 // header bar carrying the @@ line plus per-hunk action buttons (Stage hunk /
 // Unstage hunk), and paired changed lines get intra-line word-diff shading.
 // `actions` is [{ label, title, danger?, run(patch) }]; each button hands its
 // action the minimal patch (file headers + that hunk) that git_stage_hunk /
 // git_unstage_hunk applies. Same .diff classes as everything else here.
-export function renderHunkDiff(container, text, { actions = [] } = {}) {
+//
+// `collapsible` makes each hunk its own disclosure (open, but closable) and
+// `foldContext` collapses the unchanged runs inside it — the shape a diff
+// *arriving as a tool result* wants (resultFold.js), where the reader is
+// scanning many hunks rather than reviewing one file. The git pane keeps the
+// flat rendering it has always had.
+export function renderHunkDiff(
+  container,
+  text,
+  { actions = [], collapsible = false, foldContext = false } = {}
+) {
   container.textContent = "";
   const wrap = div("diff");
   const files = parseUnifiedDiff(text);
@@ -190,6 +227,7 @@ export function renderHunkDiff(container, text, { actions = [] } = {}) {
     }
     for (const hunk of file.hunks) {
       const bar = div("dhunk");
+      if (collapsible) bar.appendChild(el("span", "dcaret", "▸"));
       bar.appendChild(el("span", "dhunk-h", hunk.header));
       for (const a of actions) {
         const b = el("button", "dhunk-act" + (a.danger ? " danger" : ""), a.label);
@@ -211,11 +249,35 @@ export function renderHunkDiff(container, text, { actions = [] } = {}) {
         parts.set(d, wd.del);
         parts.set(a, wd.add);
       }
-      hunk.lines.forEach((line, i) => {
-        if (line.startsWith("\\")) return; // "\ No newline at end of file"
+      // Collapsible hunks get a body element to hide; the flat rendering keeps
+      // appending straight into the wrap, so nothing about it changes.
+      const host = collapsible ? div("dhunk-body open") : wrap;
+      if (collapsible) {
+        bar.classList.add("foldable", "open");
+        bar.addEventListener("click", (ev) => {
+          // Not on an action button — Stage hunk must not also close the hunk.
+          if (ev.target.closest(".dhunk-act")) return;
+          ev.stopPropagation();
+          const open = host.classList.toggle("open");
+          bar.classList.toggle("open", open);
+          bar.setAttribute("aria-expanded", String(open));
+        });
+        asButton(bar, { expanded: true });
+      }
+      const segs = foldContext
+        ? hunkSegments(hunk.lines)
+        : hunk.lines.map((_, i) => ({ type: "line", index: i }));
+      for (const seg of segs) {
+        if (seg.type === "fold") {
+          host.appendChild(ctxFoldRow(hunk, seg, parts));
+          continue;
+        }
+        const line = hunk.lines[seg.index];
+        if (line.startsWith("\\")) continue; // "\ No newline at end of file"
         const kind = line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : "ctx";
-        wrap.appendChild(diffLine(kind, line === "" ? "" : line.slice(1), parts.get(i)));
-      });
+        host.appendChild(diffLine(kind, line === "" ? "" : line.slice(1), parts.get(seg.index)));
+      }
+      if (collapsible) wrap.appendChild(host);
     }
   }
   container.appendChild(wrap);
