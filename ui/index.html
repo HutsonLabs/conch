@@ -712,6 +712,66 @@
       .refs .refs-nopreview { color: var(--subtext); font-style: italic; }
       .refs .psearch-status { border-top: 1px solid var(--border); }
 
+      /* Session diff inbox (ui/src/diffInboxPanel.js, #10). The confirm/settings
+         modal shell, widened and with its padding moved inside so the file list
+         is the only thing that scrolls — a review surface where the title
+         scrolls away is one you lose your place in. */
+      .dinbox { width: 52rem; max-width: 92vw; padding: 0; overflow: hidden;
+        display: flex; flex-direction: column; }
+      .dinbox:focus { outline: none; }
+      .dinbox-head { padding: 0.875rem 1rem 0.625rem;
+        border-bottom: 1px solid var(--border); }
+      .dinbox .modal-title { margin: 0; }
+      .dinbox-sub { display: block; margin-top: 0.1875rem; font-size: 0.6875rem;
+        color: var(--subtext); }
+      .dinbox-list { flex: 1; min-height: 0; overflow-y: auto; padding: 0.375rem; }
+      .dinbox-status { flex: none; border-top: 1px solid var(--border);
+        padding: 0.4375rem 1rem; font-size: 0.625rem; color: var(--subtext); }
+      .dinbox-status[hidden] { display: none; }
+      .dinbox-empty { padding: 1.75rem 1.25rem; text-align: center;
+        font-size: 0.75rem; line-height: 1.6; color: var(--subtext); }
+      /* One file row. Baseline-aligned like the quick-open rows it borrows its
+         name/dir spans from, so the two lists read as one family. */
+      .dinbox-file { display: flex; align-items: baseline; gap: 0.5rem;
+        padding: 0.3125rem 0.5rem; border-radius: 0.375rem; cursor: pointer;
+        overflow: hidden; }
+      .dinbox-file:hover { background: var(--bg); }
+      .dinbox-file.open { background: var(--surface); }
+      .dinbox-file:focus-visible { outline: 1px solid var(--accent); }
+      .dinbox-file .dcaret { flex: none; font-size: 0.5625rem; color: var(--subtext);
+        display: inline-block; transition: transform 0.15s ease; }
+      .dinbox-file.open .dcaret { transform: rotate(90deg); }
+      .dinbox-host { flex: none; font-size: 0.5625rem; color: var(--subtext);
+        background: var(--bg); border: 1px solid var(--border);
+        border-radius: 0.25rem; padding: 0 0.25rem; }
+      .dinbox-count, .dinbox-rev { flex: none; font-size: 0.625rem;
+        color: var(--subtext); font-variant-numeric: tabular-nums; }
+      .dinbox-rev.done { color: var(--green); }
+      .dinbox-tag { flex: none; font-size: 0.5625rem; color: var(--yellow); }
+      .dinbox-acts { flex: none; display: flex; gap: 0.25rem; margin-left: 0.25rem; }
+      .dinbox-act { border: 0; cursor: pointer; background: var(--surface);
+        color: var(--text-alt); border-radius: 0.25rem; padding: 0.0625rem 0.375rem;
+        font: 0.625rem var(--font-ui); }
+      .dinbox-act:hover:not(:disabled) { background: var(--accent); color: var(--bg); }
+      .dinbox-act.danger:hover:not(:disabled) { background: var(--red); color: var(--bg); }
+      .dinbox-act:disabled { opacity: 0.45; cursor: default; }
+      .dinbox-body { padding: 0 0.5rem 0.5rem 1.25rem; }
+      .dinbox-note { font-size: 0.6875rem; color: var(--subtext);
+        padding: 0.375rem 0.25rem; font-style: italic; }
+      .dinbox-note.err { color: var(--red); font-style: normal; }
+      /* Paging, never truncation: the remainder is one click away and the
+         count is on the button. */
+      .dinbox-more { display: block; width: 100%; margin: 0.25rem 0 0.125rem;
+        border: 1px dashed var(--border); background: transparent;
+        color: var(--subtext); border-radius: 0.375rem; padding: 0.3125rem;
+        font: 0.625rem var(--font-ui); cursor: pointer; }
+      .dinbox-more:hover { color: var(--text); border-color: var(--border-strong); }
+      /* A hunk that has been signed off. Dimmed rather than hidden — reviewing
+         is not deleting, and the reader has to be able to go back and check. */
+      .dinbox .diff .dhunk.dhunk-reviewed { border-left: 2px solid var(--green); }
+      .dinbox .diff .dhunk.dhunk-reviewed .dhunk-h { opacity: 0.55; }
+      .dinbox .diff .dhunk-act.on { color: var(--green); }
+
       .ssh-field { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.5rem; }
       .ssh-field label { flex: none; width: 4.875rem; font-size: 0.6875rem; color: var(--subtext); }
       .ssh-field.secret label { width: auto; flex: 1; min-width: 0; }
@@ -1348,7 +1408,9 @@
       /* CLI version gate: chat stays closed below the verified build. The
          card replaces the conversation; the composer row is inert underneath. */
       #chat-gate { flex: 1; display: flex; align-items: center; justify-content: center; }
-      #chat-body.cli-gated > #chat-log,
+      #chat-body.cli-gated > #chat-log-wrap,
+      #chat-body.cli-gated > #todo-strip,
+      #chat-body.cli-gated > #context-bar,
       #chat-body.cli-gated > #chat-input-row { display: none; }
       .chat-gate-card { max-width: 26rem; padding: 1.25rem 1.5rem; text-align: center;
         background: var(--bg-alt); border: 1px solid var(--border); border-radius: 0.75rem; }
@@ -1547,6 +1609,12 @@
       #editor-render.on { color: var(--text); }
       #editor-render[hidden] { display: none; }
       #editor-follow.on { color: var(--accent); }
+      /* The chat back-link chip (#7). Accent-coloured because it is a claim
+         about the buffer ("this isn't only yours any more"), not a toggle; it
+         appears and disappears on its own, so it never occupies space it isn't
+         earning. */
+      #editor-claude-edit { color: var(--accent); }
+      #editor-claude-edit[hidden] { display: none; }
       /* Language-server install hint (lsp.js) — slim bar under the header */
       #editor-hint { display: flex; align-items: center; gap: 0.5rem; flex: none;
         margin: 0 1rem 0.375rem; padding: 0.25rem 0.625rem; font-size: 0.6875rem;
@@ -1699,8 +1767,44 @@
       /* Idle, but background shells are still running. */
       #chat-status.shells { color: var(--subtext); display: inline-flex;
         align-items: center; gap: 0.375rem; }
-      #chat-log { flex: 1; overflow-y: auto; padding: 0.625rem 0.75rem; font-size: 0.8125rem;
-        line-height: 1.5; }
+      /* Log + chapter rail. The wrapper is the flex row; the log keeps every
+         property it had, plus min-width: 0 so a docked rail narrows it instead
+         of overflowing the pane while it is being resized. */
+      #chat-log-wrap { flex: 1; min-height: 0; display: flex; }
+      #chat-log { flex: 1; min-width: 0; overflow-y: auto; padding: 0.625rem 0.75rem;
+        font-size: 0.8125rem; line-height: 1.5; }
+
+      /* Chapter rail (turnRail.js) — one marker per turn, newest at the bottom.
+         Width tracks the pane: a quarter of it, floored at a bare tick column
+         and capped so it can never dominate a wide pane. The rail is its own
+         container, so the labels drop out on their own when the pane is
+         squeezed rather than being clipped mid-word. */
+      #chat-rail { flex: none; width: clamp(1.375rem, 24%, 10rem);
+        container-type: inline-size; overflow-y: auto; overscroll-behavior: contain;
+        display: flex; flex-direction: column; gap: 0.0625rem;
+        padding: 0.625rem 0.125rem 0.625rem 0.375rem;
+        border-right: 1px solid var(--border); }
+      #chat-rail[hidden] { display: none; }
+      .rail-mark { display: flex; align-items: center; gap: 0.375rem; width: 100%;
+        border: 0; background: transparent; color: var(--subtext); cursor: pointer;
+        font: inherit; font-size: 0.625rem; text-align: left; padding: 0.1875rem 0.25rem;
+        border-radius: 0.3125rem; min-height: 1rem; }
+      .rail-mark:hover { background: var(--surface); color: var(--text); }
+      .rail-mark:focus-visible { outline-offset: -0.125rem; }
+      .rail-tick { flex: none; width: 0.375rem; height: 0.375rem; border-radius: 50%;
+        background: var(--border-strong); }
+      .rail-mark.failed .rail-tick { background: var(--dot-failure); }
+      .rail-mark.live .rail-tick { background: var(--accent);
+        animation: railPulse 1.2s ease-in-out infinite; }
+      /* The turn you are reading. Colour alone would be a 3:1 cue at this size,
+         so the tick grows into a bar as well. */
+      .rail-mark.active { color: var(--text); }
+      .rail-mark.active .rail-tick { background: var(--accent); width: 0.5rem;
+        height: 0.5rem; }
+      .rail-label { display: none; overflow: hidden; text-overflow: ellipsis;
+        white-space: nowrap; }
+      @container (min-width: 5rem) { .rail-label { display: block; } }
+      @keyframes railPulse { 50% { opacity: 0.35; } }
       .msg { margin-bottom: 0.75rem; word-break: break-word; }
       /* model_refusal_fallback withdrew this message after it streamed. */
       .msg.retracted { opacity: 0.4; }
@@ -2062,6 +2166,120 @@
       .todo-item.in_progress .todo-mark { border-color: var(--accent); }
       .todo-item.in_progress .todo-mark::after { content: ""; width: 0.3125rem;
         height: 0.3125rem; border-radius: 0.125rem; background: var(--accent); }
+      /* Docked todo strip (todoStrip.js) — the same checklist, promoted out of
+         the scrollback and pinned above the status bar. Shares .todo-item's
+         rules on purpose: the docked list and the inline card are the same
+         list, and should not read as two different things. */
+      #todo-strip { flex: none; margin: 0 0.625rem; padding: 0.375rem 0.5rem;
+        background: var(--bg-alt); border: 1px solid var(--border);
+        border-radius: 0.625rem; font-family: var(--font-ui);
+        max-height: 40%; overflow-y: auto; overscroll-behavior: contain; }
+      #todo-strip[hidden] { display: none; }
+      .todo-strip-head { display: flex; align-items: center; gap: 0.4375rem; width: 100%;
+        border: 0; background: transparent; color: var(--text); cursor: pointer;
+        font: inherit; font-size: 0.75rem; text-align: left; padding: 0; }
+      .todo-strip-head:focus-visible { outline-offset: 0.125rem; }
+      .ts-chevron { flex: none; font-size: 0.5625rem; color: var(--subtext);
+        transition: transform 0.12s ease; }
+      #todo-strip.expanded .ts-chevron { transform: rotate(90deg); }
+      .ts-dot { flex: none; width: 0.4375rem; height: 0.4375rem; border-radius: 50%;
+        background: var(--accent); }
+      /* Nothing is being worked on right now — the headline is "what's next",
+         so the dot stops claiming activity. */
+      #todo-strip[data-state="pending"] .ts-dot { background: var(--border-strong); }
+      #todo-strip[data-state="done"] .ts-dot { background: var(--green); }
+      #todo-strip[data-state="in_progress"] .ts-dot {
+        animation: railPulse 1.2s ease-in-out infinite; }
+      .ts-active { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+        white-space: nowrap; }
+      .ts-count { flex: none; color: var(--subtext); font-size: 0.6875rem;
+        font-variant-numeric: tabular-nums; }
+      .todo-strip-list { margin-top: 0.375rem; display: flex; flex-direction: column;
+        gap: 0.3125rem; }
+      #todo-strip:not(.expanded) .todo-strip-list { display: none; }
+      /* An item whose work we can point at in the transcript. The ones we
+         cannot are still listed, just not pretending to be links. */
+      .todo-strip-list .todo-item.linked { cursor: pointer; border-radius: 0.25rem; }
+      .todo-strip-list .todo-item.linked:hover { background: var(--surface); }
+      .todo-strip-list .todo-item.linked:focus-visible { outline-offset: 0.125rem; }
+      /* Where a todo click landed, so a smooth scroll doesn't leave the reader
+         hunting for what moved. */
+      /* Both "you were taken here" flashes: the todo strip's click-through and
+         the editor's chat back-link (#7). One rule, so a reader who has seen
+         one recognises the other. */
+      .todo-jumped, .chat-jumped { box-shadow: 0 0 0 2px var(--accent-sel);
+        border-radius: 0.375rem; }
+      /* File paths in Claude's prose (#7, chatLinks.js). Deliberately quiet:
+         a transcript full of underlined tokens is unreadable, so the
+         affordance only shows under the pointer. */
+      .chat-path { cursor: pointer; text-underline-offset: 0.125rem; }
+      .chat-path:hover { color: var(--accent); text-decoration: underline dotted; }
+      /* Context-row toggles for the docked widgets. Same shape as
+         #chat-new / #sessions-btn — they are peers of those, not new furniture. */
+      #chat-todo-btn, #chat-rail-btn, #chat-ctx-btn, #chat-diff-btn {
+        border: 0; background: var(--surface);
+        color: var(--subtext); border-radius: 0.3125rem; padding: 0.125rem 0.3125rem;
+        cursor: pointer; display: inline-flex; align-items: center; gap: 0.25rem;
+        font: inherit; font-size: 0.625rem; }
+      #chat-todo-btn[hidden], #chat-rail-btn[hidden], #chat-ctx-btn[hidden],
+      #chat-diff-btn[hidden] { display: none; }
+      #chat-todo-btn svg, #chat-rail-btn svg, #chat-ctx-btn svg, #chat-diff-btn svg {
+        width: 0.875rem; height: 0.875rem; }
+      #chat-todo-btn:hover, #chat-rail-btn:hover, #chat-ctx-btn:hover,
+      #chat-diff-btn:hover { color: var(--text); }
+      #chat-todo-btn[aria-pressed="true"], #chat-rail-btn[aria-pressed="true"],
+      #chat-ctx-btn[aria-pressed="true"], #chat-diff-btn[aria-pressed="true"] {
+        color: var(--accent); }
+      #chat-diff-btn .dcount { font-variant-numeric: tabular-nums; }
+      #chat-todo-btn .tcount { font-variant-numeric: tabular-nums; }
+      #chat-todo-btn.all-done .tcount { color: var(--green); }
+      /* The drift dot. Absent unless something has diverged, and yellow only
+         for the divergences that opened the bar on their own — a branch note
+         is a fact, not an alarm. */
+      #chat-ctx-btn .cdot { display: none; width: 0.3125rem; height: 0.3125rem;
+        border-radius: 50%; background: var(--subtext); }
+      #chat-ctx-btn.drift .cdot { display: inline-block; }
+      #chat-ctx-btn.warn .cdot { background: var(--yellow); }
+
+      /* The shared context bar (#9). Same slab as the todo strip — it is the
+         other thing docked above the composer, and two different cards there
+         would read as two different apps. */
+      #context-bar { flex: none; margin: 0 0.625rem; padding: 0.375rem 0.5rem;
+        background: var(--bg-alt); border: 1px solid var(--border);
+        border-radius: 0.625rem; font-family: var(--font-ui); font-size: 0.6875rem;
+        display: flex; flex-direction: column; gap: 0.3125rem; }
+      #context-bar[hidden] { display: none; }
+      .cbar-row { display: flex; align-items: center; gap: 0.4375rem; }
+      .cb-dot { flex: none; width: 0.4375rem; height: 0.4375rem; border-radius: 50%;
+        background: var(--border-strong); }
+      .cbar-row.warn .cb-dot { background: var(--yellow); }
+      .cb-text { flex: 1; min-width: 0; display: flex; align-items: baseline;
+        gap: 0.375rem; overflow: hidden; }
+      .cb-what { color: var(--text); white-space: nowrap; }
+      .cb-detail { color: var(--subtext); font-family: var(--font-mono);
+        font-size: 0.625rem; overflow: hidden; text-overflow: ellipsis;
+        white-space: nowrap; }
+      /* Reconcile buttons. The primary one is tinted, never filled: it types
+         into a live shell or moves the workspace, and it should read as an
+         offer rather than as the obvious next step. */
+      .cb-act { flex: none; border: 1px solid var(--border); background: transparent;
+        color: var(--subtext); border-radius: 0.3125rem; padding: 0.0625rem 0.375rem;
+        cursor: pointer; font: inherit; font-size: 0.625rem; }
+      .cb-act:hover { color: var(--text); border-color: var(--border-strong); }
+      .cb-act.primary { color: var(--accent); border-color: var(--accent); }
+      .cb-act.primary:hover { background: var(--surface); }
+      /* The resting readout: five muted key/value chips, wrapping rather than
+         scrolling — this is a glance, not a table. */
+      .cbar-readout { display: flex; flex-wrap: wrap; align-items: baseline;
+        gap: 0.25rem 0.625rem; color: var(--subtext); }
+      .cbar-row + .cbar-readout { border-top: 1px solid var(--border);
+        padding-top: 0.3125rem; }
+      .cbar-chip { display: inline-flex; align-items: baseline; gap: 0.25rem;
+        min-width: 0; }
+      .cb-key { color: var(--subtext); opacity: 0.75; }
+      .cb-val { color: var(--text-alt); font-family: var(--font-mono);
+        font-size: 0.625rem; overflow: hidden; text-overflow: ellipsis;
+        white-space: nowrap; max-width: 18rem; }
       /* Session-init chip row */
       .session-line { display: flex; align-items: center; gap: 0.375rem;
         flex-wrap: wrap; margin-bottom: 0.625rem; }
@@ -2793,6 +3011,19 @@
           <span id="editor-diag" hidden></span>
           <span id="editor-status">no file open</span>
           <span id="editor-blame" hidden></span>
+          <!-- "Claude edited this file this session" (#7, editLinks.js):
+               hidden unless the open file has an edit whose message is still
+               in the visible transcript. Clicking jumps back to it. -->
+          <button id="editor-claude-edit" class="pane-btn" hidden
+            title="Claude edited this file — show the message">
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"
+              fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
+              stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 20h4l10.5 -10.5a2.12 2.12 0 0 0 -3 -3l-10.5 10.5v3z" />
+              <path d="M13.5 6.5l4 4" />
+              <path d="M3 4.5h6" />
+            </svg>
+          </button>
           <button id="editor-wrap" class="pane-btn" title="Word wrap">
             <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path stroke="none" d="M0 0h24v24H0z" fill="none" />
@@ -2814,7 +3045,8 @@
               <path d="M14 14l1 -1c.928 -.893 2.072 -.893 3 0l3 3" />
             </svg>
           </button>
-          <button id="editor-chat" class="pane-btn" title="Mention file in chat">
+          <button id="editor-chat" class="pane-btn"
+            title="Mention this file in chat (the selection, as a line range, when there is one)">
             <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
               <path d="M0 0h24v24H0z" fill="none" />
               <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5">
@@ -2889,7 +3121,23 @@
         <div id="chat-body">
           <div id="chat-gate" style="display:none" role="alert"></div>
           <div id="sessions-drawer"></div>
-          <div id="chat-log"></div>
+          <!-- The chapter rail (turnRail.js) is a flex sibling of the log, not
+               an overlay: the pane is resizable and the log must keep its own
+               scrollbar at the pane edge. Hidden until the conversation is long
+               enough and the user docks it. -->
+          <div id="chat-log-wrap">
+            <div id="chat-rail" hidden role="navigation" aria-label="Turns in this conversation"></div>
+            <div id="chat-log"></div>
+          </div>
+          <!-- The docked todo strip (todoStrip.js): current todo list, pinned
+               above the status bar. Hidden until a todo list exists and the
+               user docks it. -->
+          <div id="todo-strip" hidden role="group" aria-label="Todo list"></div>
+          <!-- The shared context bar (contextBar.js): what the agent and the
+               human are each pointed at, and what to do when those disagree.
+               Hidden at rest — it opens itself only for a divergence you can
+               act on, and otherwise only when the toggle asks for it. -->
+          <div id="context-bar" hidden role="group" aria-label="Session context"></div>
           <div id="chat-input-row">
             <div id="running-pop" hidden></div>
             <div id="sideq-pop" hidden role="dialog" aria-label="Side question"></div>
@@ -2916,6 +3164,66 @@
                   </svg><span class="upct">–</span>
                 </span>
               </div>
+              <!-- Both toggles stay hidden until their widget has something to
+                   show (a todo list / enough turns), so a fresh window is
+                   exactly as bare as it was before they existed. -->
+              <!-- Session context / drift (contextBar.js). Quiet — a plain
+                   crosshair — until something has actually diverged, when it
+                   wears a dot and the bar opens itself. -->
+              <button id="chat-ctx-btn" hidden aria-pressed="false"
+                title="Show session context" aria-label="Show session context">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+                  stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                  stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 3l0 3" />
+                  <path d="M12 18l0 3" />
+                  <path d="M3 12l3 0" />
+                  <path d="M18 12l3 0" />
+                  <circle cx="12" cy="12" r="5" />
+                </svg><span class="cdot" aria-hidden="true"></span>
+              </button>
+              <button id="chat-todo-btn" hidden aria-pressed="false"
+                title="Dock the todo list" aria-label="Dock the todo list">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+                  stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                  stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3.5 5.5l1.5 1.5l2.5 -2.5" />
+                  <path d="M3.5 11.5l1.5 1.5l2.5 -2.5" />
+                  <path d="M3.5 17.5l1.5 1.5l2.5 -2.5" />
+                  <path d="M11 6l9 0" />
+                  <path d="M11 12l9 0" />
+                  <path d="M11 18l9 0" />
+                </svg><span class="tcount">0/0</span>
+              </button>
+              <!-- Session diff inbox (diffInboxPanel.js, #10). Hidden until
+                   this conversation has actually edited a file; the count is
+                   how many files it has touched. -->
+              <button id="chat-diff-btn" hidden aria-pressed="false"
+                aria-haspopup="dialog"
+                title="Review this session's edits" aria-label="Review this session's edits">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+                  stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                  stroke-linejoin="round" aria-hidden="true">
+                  <path d="M6 4v6" />
+                  <path d="M3 7h6" />
+                  <path d="M15 17h6" />
+                  <path d="M4 20l4 -4" />
+                  <path d="M8 20l-4 -4" />
+                  <path d="M16 8l4 -4" />
+                  <path d="M20 8l-4 -4" />
+                </svg><span class="dcount">0</span>
+              </button>
+              <button id="chat-rail-btn" hidden aria-pressed="false"
+                title="Show the turn rail" aria-label="Show the turn rail">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+                  stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                  stroke-linejoin="round" aria-hidden="true">
+                  <path d="M4 6l0 12" />
+                  <path d="M9 6l11 0" />
+                  <path d="M9 12l11 0" />
+                  <path d="M9 18l11 0" />
+                </svg>
+              </button>
               <button id="chat-new" title="New session" aria-label="New session">
                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
                   stroke="currentColor" stroke-width="2" stroke-linecap="round"

@@ -1,4 +1,5 @@
 // Tiny shared DOM helpers. All text lands via textContent, never innerHTML.
+import { joinComposer } from "./handoff.js";
 
 export function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -48,12 +49,35 @@ export function tildify(p) {
   return p ? p.replace(/^\/Users\/[^/]+/, "~") : "";
 }
 
+/// The composer, plus the notification every insertion owes it: claude.js's
+/// "input" listener is what resizes the box, mirrors the text into the
+/// conversation's draft and re-evaluates the @/ typeahead. Setting `.value`
+/// from script fires nothing, so a programmatic insert that skipped this left
+/// a one-line composer holding text the draft store had never seen.
+function composerInsert(text) {
+  const input = document.getElementById("chat-input");
+  if (!input || !text) return;
+  input.value = text;
+  input.setSelectionRange(input.value.length, input.value.length);
+  input.focus();
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
 /// Append an @-mention to the chat composer and focus it (used by the file
-/// tree's dblclick and the editor's "mention" button).
+/// tree's dblclick and the editor's "mention" button). `rel` may carry a line
+/// range (`path#L12-40`) — handoff.js builds those.
 export function mentionInComposer(rel) {
   const input = document.getElementById("chat-input");
-  input.value = (input.value ? input.value + " " : "") + "@" + rel + " ";
-  input.focus();
+  composerInsert((input.value ? input.value + " " : "") + "@" + rel + " ");
+}
+
+/// Append a multi-line block (a quoted terminal selection, a failed command)
+/// to the composer. Separated from the draft by a blank line and followed by
+/// one, so the caret lands under it ready to type — see joinComposer.
+export function blockInComposer(text) {
+  const input = document.getElementById("chat-input");
+  if (!input) return;
+  composerInsert(joinComposer(input.value, text));
 }
 
 /// Coarse relative-time label ("now", "5m ago", "2h ago", "3d ago") from an

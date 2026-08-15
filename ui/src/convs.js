@@ -5,6 +5,7 @@
 // other chat module renders through.
 import { div } from "./dom.js";
 import { turnTarget, refreshFold } from "./focusFold.js";
+import { scheduleRail } from "./turnRail.js";
 import { getSetting } from "./settings.js";
 import { getUiState } from "./uistate.js";
 import { savedDraft } from "./composerDraft.js";
@@ -91,6 +92,16 @@ export function makeConv(key, anchorId, cwd) {
     modelVal: "",
     effortVal: "medium",
     contextPct: null, // context-window fill, from the last assistant usage report
+    // The exact `model · used/limit tokens (pct%)` header of the last /context
+    // the user ran, as contextCard.js parsed it. Only ever shown beside the
+    // live estimate above (contextDrift.contextLabel) — it is authoritative
+    // when fresh and stale the moment the next turn lands.
+    contextHead: null,
+    // The branch this conversation started on, filled in by the context bar
+    // (#9) the first time a git snapshot for its workspace is seen. Null for a
+    // conversation whose workspace isn't a repo — which is why "the branch
+    // changed" needs both ends before it says anything.
+    startBranch: null,
     liveMsg: null, // container div for the in-flight assistant turn
     lastMsgEl: null, // the previous turn's container, for uuid bookkeeping
     liveBlocks: {}, // content_block index -> {el, kind, text}
@@ -143,6 +154,10 @@ export function append(conv, el) {
   const target = turnTarget(conv, el);
   target.appendChild(el);
   if (target !== conv.logEl) refreshFold(conv);
+  // The chapter rail gains and relabels markers as turns arrive. Coalesced
+  // onto a frame, and a no-op while the rail is closed (turnRail.js), so the
+  // default — closed — costs one function call per append.
+  scheduleRail(conv);
   if (stick) log.scrollTop = log.scrollHeight;
 }
 

@@ -6,8 +6,14 @@
 // GFM tables, paragraphs, and inline code / bold / italic / strikethrough /
 // links.
 import { highlightInto, copyButton } from "./codeBlocks.js";
+// Link targets are allow-listed, not general: http(s), an in-page anchor, and
+// — since #7 — a path-shaped target (anything containing a `/` before the rest,
+// so `src/x.js#L42`, `./x`, `/abs/x` and `~/x` qualify while `mailto:` and
+// `javascript:` never can). The last group is what makes the extension's own
+// code-reference convention — `[editor.js:42](ui/src/editor.js#L42)` — render
+// as a link at all; chatLinks.js is what makes clicking one open the editor.
 const INLINE_RE =
-  /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(__[^_\n]+__)|(\*[^*\n]+\*)|(_[^_\n]+_)|(~~[^~\n]+~~)|(\[[^\]\n]+\]\((?:https?:\/\/|#)[^)\s]*\))/g;
+  /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(__[^_\n]+__)|(\*[^*\n]+\*)|(_[^_\n]+_)|(~~[^~\n]+~~)|(\[[^\]\n]+\]\((?:https?:\/\/|#|[\w.~@$+%-]*\/)[^)\s]*\))/g;
 
 function renderInline(parent, text) {
   const re = new RegExp(INLINE_RE.source, "g");

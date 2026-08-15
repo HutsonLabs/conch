@@ -9,9 +9,11 @@ import { invoke, listen } from "./tauri.js";
 import { copyText } from "./clipboard.js";
 import { saveUiState, getUiState } from "./uistate.js";
 import { getSetting, setSettings, onSettingsChange } from "./settings.js";
-import { activePath, activeConn, onAnchorChange } from "./anchors.js";
+import { activePath, activeConn, connKey, onAnchorChange } from "./anchors.js";
 import { showMenu } from "./menu.js";
 import { tildify, mentionInComposer, div } from "./dom.js";
+import { spanFromLines, mentionRef } from "./handoff.js";
+import { editIndex, editChipTitle, revealChatEdit } from "./editLinks.js";
 import { renderUnifiedDiff, renderHunkDiff, diffGutterRanges } from "./diff.js";
 import { formatBlame, commitTitle } from "./gitFormat.js";
 import { toast, choiceDialog } from "./toast.js";
@@ -561,7 +563,27 @@ function tabGitStatus(tab) {
   return entry.conflicted ? "C" : entry.status;
 }
 
+/// The file in front, with the connection it was opened under — the pair the
+/// context bar (#9) needs, since a path only means anything against the
+/// filesystem it came from (a tab keeps its conn for life; editorCore.js).
+/// Null when nothing with a path is in front (an empty pane, a rendered diff).
+export function openFileInfo() {
+  if (!currentPath) return null;
+  return { path: currentPath, connection: core.viewTab?.conn ?? activeConn() };
+}
+
+// "What the human is looking at" changed. Broadcast rather than called, so the
+// context bar can follow the editor without editor.js importing it (and so
+// nothing here has to know how many listeners there are). Fired from the tab
+// strip repaint — which every open, close, switch and clear already goes
+// through — and from each install path, since beginTab repaints the strip
+// before the incoming buffer is actually in front.
+function announceOpenFile() {
+  window.dispatchEvent(new Event("editor-file-changed"));
+}
+
 function renderTabs() {
+  announceOpenFile();
   strip?.render(
     tabs.map((t) => ({
       id: t.id,
@@ -828,6 +850,8 @@ const core = createEditorCore({
     paintBlame(null, null);
     if (lfsEl) lfsEl.hidden = true;
     paintRenderToggle();
+    paintClaudeEdit(); // no file owns the view; the chip belongs to none
+    announceOpenFile();
     if (tab.kind === "preview") {
       showPane("preview");
       loadPreview(tab);
@@ -880,6 +904,8 @@ const core = createEditorCore({
     scheduleBlame(true);
     updateLfsNotice();
     paintRenderToggle();
+    paintClaudeEdit(); // has Claude touched the incoming file this session?
+    announceOpenFile();
   },
 
   /// A read failed: the pane shows the error and the tab stays empty.
@@ -893,6 +919,7 @@ const core = createEditorCore({
     setGitMarks(null);
     paintBlame(null, null);
     if (lfsEl) lfsEl.hidden = true;
+    announceOpenFile();
     recoverFailedOpen(tab, e);
   },
 });
@@ -1827,6 +1854,63 @@ export async function openDiffInEditor(title, text, meta = null) {
 
 }
 
+// --- Selection → chat (#6) -------------------------------------------------
+// The header's chat button mentions the open file. With a selection it mentions
+// the selected LINES instead — `@src/x.js#L12-40`, the form the official VS
+// Code extension inserts (handoff.js documents the provenance).
+
+const hostKey = (c) => (c ? connKey(c) : "local");
+
+/// The selection's line span, or null when the caret is collapsed (mention the
+/// whole file) or nothing is open. Line numbers come off CodeMirror rather than
+/// a materialised doc string — the buffer can be megabytes.
+export function editorSelectionSpan() {
+  if (!currentPath || !view) return null;
+  const sel = view.state.selection.main;
+  if (sel.empty) return null;
+  const doc = view.state.doc;
+  const endLine = doc.lineAt(sel.to);
+  return spanFromLines(doc.lineAt(sel.from).number, endLine.number, sel.to === endLine.from);
+}
+
+/// Whether there is anything to mention — the "+" menu's guard.
+export const canMentionOpenFile = () => !!currentPath;
+
+/// Mention the open file (or its selected lines) in the chat composer.
+/// Returns false when it declined, so callers can stay quiet.
+export function mentionOpenFile() {
+  if (!currentPath || !view) return false;
+  // A path only means anything against the filesystem the conversation runs
+  // on. A tab keeps the conn it was opened under for life (editorCore.js), so
+  // a buffer from another workspace names a file on a different host — the
+  // same refusal dnd.js makes for a local Finder path dropped on a remote
+  // workspace.
+  if (hostKey(core.viewTab?.conn ?? null) !== hostKey(activeConn())) {
+    toast("That file belongs to another workspace", "err");
+    return false;
+  }
+  window.dispatchEvent(new CustomEvent("show-panel", { detail: "claude" }));
+  mentionInComposer(mentionRef(relPath(currentPath) ?? currentPath, editorSelectionSpan()));
+  return true;
+}
+
+// --- Chat back-link (#7) ---------------------------------------------------
+// When Claude has edited the file in front of you this session, the header
+// says so and the mark jumps back to the message that did it (editLinks.js
+// owns the index and the reveal; this is only the paint).
+
+let claudeEditEl = null;
+
+function paintClaudeEdit() {
+  if (!claudeEditEl) return;
+  const entry = currentPath ? editIndex.get(currentPath) : null;
+  claudeEditEl.hidden = !entry;
+  if (entry) {
+    claudeEditEl.title = editChipTitle(entry);
+    claudeEditEl.setAttribute("aria-label", claudeEditEl.title);
+  }
+}
+
 // --- Claude edit tracking ---
 // claude.js calls claudeEdited() when an Edit/Write tool result lands on disk.
 // The open buffer always refreshes (it would otherwise be stale, and the next
@@ -1974,6 +2058,7 @@ function clearEditor() {
   sticky.clear();
   closeColorPicker();
   paintRenderToggle(); // no tab in front: the toggle has nothing to flip
+  paintClaudeEdit();
   if (!view) return; // nothing was ever opened
   showPane("editor");
   pathEl.textContent = "";
@@ -2194,12 +2279,25 @@ export function initEditor() {
     }
   });
 
-  // Mention the open file in the chat composer (same @-mention the tree inserts).
+  // Mention the open file — or the selection, as a line range — in the chat
+  // composer (same @-mention the tree inserts).
   document.getElementById("editor-chat").addEventListener("click", () => {
-    if (!currentPath) return;
-    window.dispatchEvent(new CustomEvent("show-panel", { detail: "claude" }));
-    mentionInComposer(relPath(currentPath) ?? currentPath);
+    mentionOpenFile();
   });
+
+  // The "Claude edited this" chip (#7): jumps back to the message that made
+  // the change. Hidden unless the open file has one still on screen.
+  claudeEditEl = document.getElementById("editor-claude-edit");
+  claudeEditEl?.addEventListener("click", () => {
+    const entry = editIndex.get(currentPath);
+    // The message can leave the log while the chip sits there (a re-attach, a
+    // resume, a rewind). Rather than doing nothing, the click retires the chip
+    // — the honest answer is "that message is gone", not a dead button.
+    if (entry) revealChatEdit(entry);
+    else paintClaudeEdit();
+  });
+  // Repaint it when the pane changes hands or the log is rebuilt under it.
+  window.addEventListener("chat-edits-changed", paintClaudeEdit);
 }
 
 

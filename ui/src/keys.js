@@ -152,6 +152,23 @@ const KEYMAP = [
     ],
   },
   {
+    // Focus view's fold rows (focusFold.js). All three chords are handled ahead
+    // of the table (⌃⌥) and decline when there are no folds — Focus view off,
+    // or a conversation that hasn't run a turn — so the chord falls through
+    // untouched instead of eating a keystroke silently. ⌥-click is listed
+    // because it is the only way to reach expand/collapse-all from the
+    // transcript itself (the composer's "+" menu has it too), and ⌘-click
+    // because a tool row's jump has no key form at all — it is owned by
+    // stream.js's row handler, not by this layer.
+    title: "Chat",
+    items: [
+      { keys: "⌃⌥↑ ⌃⌥↓", label: "Previous / next fold row" },
+      { keys: "⌃⌥⏎", label: "Expand or collapse the focused fold" },
+      { keys: "⌥-click", label: "Expand or collapse every fold" },
+      { keys: "⌘-click", label: "Open the file a tool call touched" },
+    ],
+  },
+  {
     // All four act on the panel the caret is in (main.js routes them).
     title: "Tabs",
     items: [
@@ -304,6 +321,22 @@ function onKey(e) {
     if (document.getElementById("terminal-pane").contains(document.activeElement)) return;
     take();
     api.toggleFocusView();
+    return;
+  }
+  // ⌃⌥↑ / ⌃⌥↓ / ⌃⌥⏎ — walk the chat's fold rows and toggle one (focusFold.js).
+  // Deliberately the same ⌃⌥ family as the Focus-view toggle above, since they
+  // only exist inside that view, and with the same terminal bail (⌥ is Meta
+  // there). Nothing else in the app binds ⌃⌥ arrows or ⌃⌥⏎: the arrow chords
+  // that are taken are ⌘⌥ (pane/split focus, handled above and requiring ⌘),
+  // and ⌘↑/⌘↓ (prompt jumps in a focused terminal). Each action declines when
+  // there is no fold to act on, and then the key is left alone.
+  if (e.ctrlKey && !e.metaKey && e.altKey && /^(Arrow(Up|Down)|Enter|NumpadEnter)$/.test(e.code)) {
+    if (document.getElementById("terminal-pane").contains(document.activeElement)) return;
+    const done = e.code.endsWith("Enter")
+      ? api.foldToggle()
+      : api.foldNav(e.code === "ArrowDown" ? 1 : -1);
+    if (!done) return;
+    take();
     return;
   }
   if (e.altKey) return; // ⌥ is Meta in the terminal — leave everything else alone

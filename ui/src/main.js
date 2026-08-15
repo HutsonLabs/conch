@@ -6,6 +6,8 @@ import {
   cycleChatTab,
   selectChatTabIndex,
   toggleFocusView,
+  foldNav,
+  foldToggle,
 } from "./claude.js";
 import { initTree } from "./tree.js";
 import { initDnd } from "./dnd.js";
@@ -395,6 +397,10 @@ async function bootstrap() {
     resetFocused,
     reconnect: reconnectWorkspace,
     toggleFocusView,
+    // Focus view's fold rows (⌃⌥↑/↓, ⌃⌥⏎). Both report whether they acted, so
+    // the key layer can decline the chord when there is no fold on screen.
+    foldNav,
+    foldToggle,
   });
   // The workspace menu's "Reconnect workspace" row (anchors.js sends this
   // rather than importing the restarts, which all import it back).

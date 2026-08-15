@@ -51,6 +51,14 @@ async function cwdFor(termId) {
 
 const dirCache = new Map(); // `${connKey}|${dir}` → { t, files: Set | null }
 
+/// Exported as `fileExists` for the chat's path links (chatLinks.js): same
+/// question, same answer, and — the reason it isn't a second copy — the same
+/// short-lived directory cache, so a transcript naming ten files in one
+/// message costs the listings the terminal may already have paid for.
+export async function fileExists(absPath, conn) {
+  return isFile(absPath, conn);
+}
+
 async function isFile(absPath, conn) {
   const cut = absPath.lastIndexOf("/");
   if (cut < 0) return false;

@@ -30,7 +30,7 @@ import {
 import { showMenu, showMenuBelow } from "./menu.js";
 import { getUiState, saveUiState } from "./uistate.js";
 import { getSetting, setSettings } from "./settings.js";
-import { div, el, mkBtn, sectionHeader, timeAgo, tildify } from "./dom.js";
+import { div, el, mkBtn, sectionHeader, timeAgo, tildify, blockInComposer } from "./dom.js";
 import { toast, confirmDialog } from "./toast.js";
 import { explainResultError, resultErrorText } from "./resultErrors.js";
 import {
@@ -70,7 +70,24 @@ import {
 import { handleControlRequest } from "./permCard.js";
 import { renderElicitCard, renderDialogCard } from "./elicitCard.js";
 import { SUPPORTED_DIALOG_KINDS } from "./elicitProto.js";
-import { refreshFold, refreshAllFolds } from "./focusFold.js";
+import {
+  refreshFold, refreshAllFolds, setAllFolds, moveFoldFocus, toggleFocusedFold, clearFoldState,
+} from "./focusFold.js";
+// Docked chat chrome: the todo strip (#8) and the chapter rail (#5). Both are
+// threshold-gated and off by default; their per-session open state lives in
+// chatChrome.js, wiped at launch the same way the folds are.
+import { initTodoStrip, refreshTodoStrip, resetTodos } from "./todoStrip.js";
+import { initTurnRail, refreshRail } from "./turnRail.js";
+// The shared context bar (#9): workspace / branch / editor / shell / context
+// fill for the conversation on screen, and what to do when they disagree.
+import { initContextBar, refreshContextBar } from "./contextBar.js";
+import { clearChromeState } from "./chatChrome.js";
+import {
+  initDiffInbox,
+  refreshDiffInbox,
+  resetSessionEdits,
+  clearInboxReview,
+} from "./diffInboxPanel.js";
 import {
   addAttachmentFile, handlePaste, buildContent, getPendingAttachments, clearPendingAttachments,
 } from "./attachments.js";
@@ -83,7 +100,13 @@ import {
 import { asButton } from "./a11y.js";
 import { renderShells, filterShells } from "./shellsView.js";
 import { listShellSessions, killSessions } from "./shellPersist.js";
-import { openPaneKeys } from "./terminals.js";
+import { openPaneKeys, terminalSelection, lastFailedCommand } from "./terminals.js";
+// Selection → chat (#6): the composer's own doors onto the same three
+// handoffs the editor's and the terminal's menus offer, so the gesture is
+// reachable from whichever pane the user happens to be looking at.
+import { mentionOpenFile, canMentionOpenFile, editorSelectionSpan } from "./editor.js";
+import { terminalSelectionBlock, failedCommandBlock } from "./handoff.js";
+import { initChatLinks } from "./chatLinks.js";
 import { ensureWorktreeTrust } from "./claudeTrust.js";
 import {
   matchesFilter, filterSessions, filterAgents, groupSessions, moveHighlight,
@@ -171,6 +194,13 @@ fileInput.addEventListener("change", () => {
   input.focus();
 });
 plusBtn.addEventListener("click", (ev) => {
+  // Read once, at open time: each of the three handoffs appears only when it
+  // would carry something, so the menu never offers a row that quietly inserts
+  // nothing (the same rule the terminal's own menu follows).
+  const editorSpan = editorSelectionSpan();
+  const termSel = terminalSelection();
+  const failed = lastFailedCommand();
+  const failedBlock = failed ? failedCommandBlock(failed) : "";
   showMenuBelow(ev, plusBtn, [
     { label: "Upload from computer…", run: () => fileInput.click() },
     {
@@ -181,6 +211,29 @@ plusBtn.addEventListener("click", (ev) => {
         updatePop();
       },
     },
+    ...(canMentionOpenFile()
+      ? [{
+          // The line numbers are in the label because the mention is about to
+          // put them in the message: "lines 12–40" is checkable at a glance,
+          // `@src/x.js#L12-40` after the fact is not.
+          label: editorSpan
+            ? `Mention editor selection (lines ${editorSpan.start}–${editorSpan.end})`
+            : "Mention the open file",
+          run: () => mentionOpenFile(),
+        }]
+      : []),
+    ...(termSel
+      ? [{
+          label: "Add terminal selection",
+          run: () => blockInComposer(terminalSelectionBlock(termSel)),
+        }]
+      : []),
+    ...(failedBlock
+      ? [{
+          label: `Add last failed command (exit ${failed.exit})`,
+          run: () => blockInComposer(failedBlock),
+        }]
+      : []),
     "-",
     {
       label: (composerExpanded ? "✓ " : "  ") + "Expand composer",
@@ -190,6 +243,15 @@ plusBtn.addEventListener("click", (ev) => {
       label: (getSetting("claudeFocusView") ? "✓ " : "  ") + "Focus view",
       run: toggleFocusView,
     },
+    // The fold-wide actions only exist while there are folds to act on, so
+    // they appear with the view rather than sitting there inert. Same pair of
+    // calls the ⌥-click gesture on a fold row makes.
+    ...(getSetting("claudeFocusView")
+      ? [
+          { label: "  Expand all turns", run: () => foldAll(true) },
+          { label: "  Collapse all turns", run: () => foldAll(false) },
+        ]
+      : []),
   ]);
 });
 
@@ -226,6 +288,35 @@ export function toggleFocusView() {
     if (conv.started) sendViewMode(conv, enabled).catch(() => {});
   }
   if (getCurrent()) log.scrollTop = log.scrollHeight;
+}
+
+// --- Fold controls ---------------------------------------------------------
+// Three entry points onto the same three focusFold operations: the "+"-menu
+// rows above, the ⌥-click gesture on a fold row (focusFold.js owns that one,
+// since the row is its element), and the ⌃⌥ chords in keys.js. All of them act
+// on the conversation on screen — a background conversation renders into a
+// detached log the user isn't looking at.
+//
+// The keyboard pair report whether they did anything, so keys.js can decline
+// the chord and leave it untouched when there are no folds (Focus view off, or
+// a conversation that hasn't run a turn yet).
+
+/// Expand or collapse every turn of the visible conversation.
+export function foldAll(open) {
+  const conv = getCurrent();
+  if (conv) setAllFolds(conv, open);
+}
+
+/// ⌃⌥↑ / ⌃⌥↓ — move focus between fold rows.
+export function foldNav(dir) {
+  const conv = getCurrent();
+  return !!conv && moveFoldFocus(conv, dir);
+}
+
+/// ⌃⌥⏎ — expand/collapse the focused fold (the last one when focus is elsewhere).
+export function foldToggle() {
+  const conv = getCurrent();
+  return !!conv && toggleFocusedFold(conv);
 }
 slashBtn.addEventListener("click", (ev) => {
   ev.stopPropagation();
@@ -545,6 +636,10 @@ function processMessage(conv, m) {
       break;
     case "assistant":
       trackContextUsage(conv, m.message?.usage);
+      // The context bar carries the same fill the ring does, so it follows the
+      // same report — a few times a turn, and a no-op for a conversation that
+      // isn't the one on screen.
+      refreshContextBar(conv);
       handleAssistant(conv, m);
       break;
     case "user": {
@@ -575,7 +670,7 @@ function processMessage(conv, m) {
           break;
         }
         const out = txt && parseLocalOutput(txt);
-        if (out?.result) append(conv, slashResultCard(out.result, out.isError));
+        if (out?.result) append(conv, slashResultCard(out.result, out.isError, conv));
         else if (txt && m.uuid) {
           // A --replay-user-messages echo: the uuid the CLI filed this user
           // turn under, i.e. the rewind target (notes §5). Live, the composer
@@ -1128,6 +1223,14 @@ async function resumeSession(conv, id, cwd, fork = false, opts = {}) {
   conv.rewindCard = null;
   clearRuns(conv);
   conv.queue = []; // rows just left the DOM with the log
+  // A different session's transcript is about to render: the outgoing one's
+  // todo list is not this conversation's any more. (A re-attach — resetForReplay
+  // — deliberately keeps them: same session, same list, and blanking the strip
+  // for the length of a replay would just make it flicker.)
+  resetTodos(conv);
+  // The diff inbox is per SESSION too: another session's edits are not what
+  // the transcript about to render did.
+  resetSessionEdits(conv);
   conv.lastResume = fork ? null : { id, cwd };
   conv.contextPct = null;
   if (conv === getCurrent()) setSessionUsage(null);
@@ -2056,6 +2159,11 @@ async function resetSession() {
   setSessionUsage(null);
   if (conv.primary) updateAnchor(conv.anchorId, { lastSessionId: null, agentId: null });
   resetTurns(conv);
+  // A brand-new session inherits no plan: strip and rail both start empty
+  // (the rail follows the emptied log on its next refresh).
+  resetTodos(conv);
+  resetSessionEdits(conv); // a brand-new session has edited nothing yet
+  refreshRail(conv);
   setBusy(conv, false);
   setStatus(conv, "idle");
   showWelcome(conv);
@@ -2356,6 +2464,12 @@ function mountConv(conv) {
   log.textContent = "";
   log.appendChild(conv.logEl);
   log.scrollTop = conv.scrollTop || log.scrollHeight;
+  // Which messages are reachable just changed wholesale — the outgoing
+  // conversation's log is detached now. The editor's "Claude edited this"
+  // chip is keyed on its target still being on screen (editLinks.js), so it
+  // has to re-decide here or it would keep offering a jump into a log the user
+  // has switched away from.
+  window.dispatchEvent(new Event("chat-edits-changed"));
 }
 
 /// Put `conv` in the pane: mount its log and re-point every control at it.
@@ -2386,6 +2500,18 @@ function showConv(conv) {
   renderHeader(conv);
   applyStatusBar();
   refreshSendButton();
+  // The docked chrome belongs to the conversation, not the pane: the incoming
+  // one's todos and turns replace the outgoing one's outright (both widgets
+  // no-op for any conversation whose log isn't mounted, so this is the only
+  // place a switch can be observed).
+  refreshTodoStrip(conv);
+  refreshRail(conv);
+  // Same rule for the diff inbox's toggle: the edits it counts belong to the
+  // incoming conversation, not the pane.
+  refreshDiffInbox(conv);
+  // Same rule for the context bar: what is anchored, checked out and open is
+  // read fresh for the incoming conversation (and its own branch baseline).
+  refreshContextBar(conv);
   // Looking at a conversation clears its pending alert (done / needs-input /
   // error).
   badge(conv, conv.busy ? "working" : "idle");
@@ -2612,6 +2738,22 @@ async function attachBackgroundAgents(anchors) {
 }
 
 export function initClaudePanel() {
+  // Fold expansions are session-scoped (focusFold.js), the same deal editor.js
+  // gives its open-tab set: a re-attach or resume inside the running app puts
+  // the user's opened turns back, a restart starts folded.
+  clearFoldState();
+  // Same deal for the two docked widgets: a restart starts with the window as
+  // uncluttered as a fresh install, a re-attach inside the running app puts
+  // back whatever the user docked.
+  clearChromeState();
+  // …and for the diff inbox's per-hunk sign-off (#10): the marks refer to
+  // hunks of a transcript that a restart has already thrown away.
+  clearInboxReview();
+  initTodoStrip();
+  initTurnRail();
+  initContextBar();
+  initDiffInbox();
+  initChatLinks(); // file paths in the transcript open the editor (#7)
   // The backend collapsed an anchor id this client minted onto a surviving
   // anchor (same path + connection registered first by another client).
   // Conversations remember which workspace they belong to via conv.anchorId;

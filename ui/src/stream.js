@@ -28,6 +28,12 @@ import {
 } from "./shellBlock.js";
 import { toolResultParts, resultImage, TOOL_RESULT_CLIP } from "./clip.js";
 import { renderToolResult } from "./resultFold.js";
+import { noteTodos } from "./todoStrip.js";
+import { scheduleRail } from "./turnRail.js";
+import { linkifyPaths, openChatPath } from "./chatLinks.js";
+import { toolRunRef } from "./chatRefs.js";
+import { noteChatEdit } from "./editLinks.js";
+import { noteSessionEdit } from "./diffInboxPanel.js";
 
 // Hover copy affordance on an assistant message: copies the message's raw
 // markdown (renderMarkdown stashes each text block's source on the element,
@@ -107,10 +113,21 @@ function scheduleBlock(conv, b) {
 function renderBlockFinal(b) {
   pendingBlocks.delete(b);
   renderMarkdown(b.el, b.text);
+  // File paths in the finished text become editor links (#7). Only here, never
+  // per streaming frame: the text is stable now, so a half-arrived path can't
+  // be linkified to the wrong file, and the walk is paid once per message
+  // instead of once per animation frame.
+  linkifyPaths(b.el);
 }
 
 function makeToolRun(conv, toolUseId, name) {
   const run = div("tool-run running");
+  // The turn summary reads what a fold's rows *were* off these two datasets
+  // (focusFold.js turnCalls): the tool name here, its most descriptive input
+  // field once the streamed JSON parses. Kept as data rather than re-parsed
+  // from the rendered row, which is clipped, localised by TodoWrite, and
+  // decorated by shellBlock.
+  run.dataset.tool = name ?? "tool";
   const row = div("trow");
   row.appendChild(div("dot"));
   row.appendChild(el("span", "tname", name ?? "tool"));
@@ -125,7 +142,25 @@ function makeToolRun(conv, toolUseId, name) {
   // silent until a result actually lands (the caret is `visibility: hidden`
   // until then) — a row you cannot expand shouldn't be a tab stop in a log
   // that holds hundreds of them.
-  row.addEventListener("click", () => {
+  row.addEventListener("click", (ev) => {
+    // ⌘-click opens what this call touched in the editor (#7) — the app's
+    // "jump to" modifier everywhere else (the tree, the terminal's path links,
+    // go-to-definition), spending the datasets the row already carries rather
+    // than recording anything new. It never falls through to the disclosure:
+    // a ⌘-click that both jumped AND toggled would be two actions from one
+    // gesture.
+    if (ev.metaKey) {
+      const ref = toolRunRef({
+        tool: run.dataset.tool,
+        path: run.dataset.path,
+        hint: run.dataset.thint,
+      });
+      if (ref) {
+        ev.preventDefault();
+        openChatPath(ref);
+        return;
+      }
+    }
     // A Task run with forwarded subagent prose (.sub-body) is expandable even
     // before its own result lands.
     const sub = run.querySelector(":scope > .sub-body");
@@ -177,9 +212,19 @@ export function attachToolResult(conv, toolUseId, content, isError) {
   if (!isError && run.dataset.path) {
     claudeEdited(run.dataset.path, run.dataset.hint || null, conv === getCurrent())
       .catch(() => {});
+    // …and file the return trip (#7): the editor's chip for this file jumps
+    // back to this row. Same event, same condition — one decision that an edit
+    // landed, two directions off it.
+    noteChatEdit(run.dataset.path, run, run.dataset.tool, conv?.key);
+    // …and the third thing filed off this one decision: the session diff inbox
+    // (#10), which aggregates every edit of this conversation into one review
+    // surface. Same event, same condition — never a second observation point.
+    noteSessionEdit(conv, run.dataset.path, run.dataset.tool);
   }
-  // The fold's dot/"Running…" label tracks tool completion (focusFold.js).
+  // The fold's dot/"Running…" label tracks tool completion (focusFold.js),
+  // and the rail's marker for this turn is labelled off the same calls.
   refreshFold(conv);
+  scheduleRail(conv);
   // Keep rich renderings (diffs, todo checklists) on success; only overwrite
   // them with the raw result text on error.
   if ((run.dataset.diff || run.dataset.rich) && !isError) return;
@@ -218,6 +263,10 @@ function renderTodos(container, todos) {
 // hover), so nested-agent activity attributes to the right worker.
 function toolChip(name, input, via = null, viaDesc = null) {
   const chip = div("tool-chip");
+  // Same contract as a live tool run (makeToolRun): the fold's turn summary
+  // reads these, so a replayed transcript summarizes exactly like a live turn.
+  chip.dataset.tool = name ?? "tool";
+  chip.dataset.thint = input ? toolSummary(name, input) : "";
   if (via) {
     const tag = el("span", "tvia", via);
     if (viaDesc) tag.title = viaDesc;
@@ -336,6 +385,7 @@ export function finalizeLive(conv) {
   conv.liveMsg = null;
   conv.liveBlocks = {};
   refreshFold(conv); // settle the fold's summary/dot for the finished turn
+  scheduleRail(conv); // …and the rail's marker for it
 }
 
 function ensureLiveMsg(conv) {
@@ -451,6 +501,9 @@ export function handleStreamEvent(conv, ev) {
       try {
         const parsed = JSON.parse(b.json);
         b.el.textContent = toolSummary(b.name, parsed);
+        // Before the TodoWrite branch below rewrites the visible summary —
+        // the fold wants the tool's own hint, not "3/5 done".
+        b.run.dataset.thint = b.el.textContent;
         updateRun(conv, b.id, b.el.textContent, parsed);
         noteTask(conv, b.name, b.id, parsed);
         // The verbatim command, for the block's "run it yourself" button — the
@@ -458,6 +511,11 @@ export function handleStreamEvent(conv, ev) {
         noteShellCommand(b.run, parsed);
         if (b.name === "TodoWrite" && Array.isArray(parsed.todos) && b.result) {
           renderTodos(b.result, parsed.todos);
+          // Same delta, same data: the docked strip (todoStrip.js) can never
+          // disagree with the inline card because they are drawn from one
+          // parse. The run is the click-through anchor for every item this
+          // update started work on.
+          noteTodos(conv, parsed.todos, b.run);
           const done = parsed.todos.filter((t) => t.status === "completed").length;
           b.el.textContent = `${done}/${parsed.todos.length} done`;
           b.run.classList.add("expanded");
@@ -548,10 +606,16 @@ export function peerMessageCard(peer) {
   return card;
 }
 
-export function slashResultCard(result, isError) {
+/// `conv` is optional and exists only so the /context header this already
+/// parses can be remembered for the context bar (#9) — the exact used/limit
+/// figures, recorded rather than re-parsed or re-requested later.
+export function slashResultCard(result, isError, conv = null) {
   if (!isError) {
     const ctx = parseContextOutput(result);
-    if (ctx) return renderContextCard(ctx);
+    if (ctx) {
+      if (conv && ctx.head) conv.contextHead = ctx.head;
+      return renderContextCard(ctx);
+    }
   }
   const card = div("slash-result" + (isError ? " error" : ""));
   const clean = result.replace(ANSI_RE, "").slice(0, 8000);
@@ -594,7 +658,7 @@ export function handleAssistant(conv, m) {
     // assistant message with no stream events; real turns stream live.
     if (m.message?.model === "<synthetic>") {
       const txt = userText(m.message?.content);
-      if (txt) append(conv, slashResultCard(txt, false));
+      if (txt) append(conv, slashResultCard(txt, false, conv));
     }
     return;
   }
@@ -632,6 +696,7 @@ export function handleAssistant(conv, m) {
     } else if (body && block.type === "text" && block.text) {
       const t = div("text-block");
       renderMarkdown(t, block.text);
+      linkifyPaths(t);
       body.appendChild(t);
     } else if (body && block.type === "thinking" && block.thinking) {
       const { run, body: tb } = makeThinkingRun();
@@ -672,6 +737,7 @@ function renderAssistantHistory(conv, content) {
     if (b.type === "text" && b.text) {
       const el = div("text-block");
       renderMarkdown(el, b.text);
+      linkifyPaths(el); // a replayed turn's paths link like a live one's (#7)
       msg.appendChild(el);
       ensureMsgCopy(msg);
       has = true;
@@ -683,7 +749,14 @@ function renderAssistantHistory(conv, content) {
     } else if (b.type === "tool_use") {
       // A resumed session that ran twenty commands in a turn folds them the
       // same way the live path does — settled, so the block opens closed.
-      placeShellChip(msg, toolChip(b.name, b.input), b.name);
+      const chip = toolChip(b.name, b.input);
+      placeShellChip(msg, chip, b.name);
+      // A resumed session's todo list is the list it left off with: replaying
+      // the transcript's TodoWrite calls in order rebuilds both the strip and
+      // its click-through anchors (the chip stands in for the live tool run).
+      if (b.name === "TodoWrite" && Array.isArray(b.input?.todos)) {
+        noteTodos(conv, b.input.todos, chip);
+      }
       has = true;
     }
   }
@@ -724,7 +797,7 @@ export async function renderHistory(conv, records) {
         if (rec.uuid) decorateUserBubble(conv, pill, rec.uuid, cmd);
         append(conv, pill);
       }
-      else if (out) { if (out.result) append(conv, slashResultCard(out.result, out.isError)); }
+      else if (out) { if (out.result) append(conv, slashResultCard(out.result, out.isError, conv)); }
       else {
         const bubble = div("msg user", text);
         // Transcript records carry their uuid (session_transcript), so

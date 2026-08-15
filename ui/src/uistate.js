@@ -14,8 +14,20 @@
 // "settings" key, owned by settings.js. The file tree (tree.js) owns three
 // keys: "treeExpanded" (expanded directories as root-relative paths, keyed by
 // anchor root), "treeSort" (per-root sort mode) and "treeHideIgnored" (the
-// global hide-gitignored toggle). "claudeTrustDeclined" (owned by
-// claudeTrust.js, keyed by connection|path) remembers a declined
+// global hide-gitignored toggle). Focus view's expanded turns ride along under
+// "chatFolds" (conversation key → user-message uuid → true, owned by
+// focusFold.js) and are session-scoped like editorOpen: claude.js wipes them on
+// launch, so a restart starts folded but a re-attach/resume inside the running
+// app puts the user's opened turns back. The docked chat widgets — the todo
+// strip, the turn rail, and the shared context bar pinned open — keep their
+// open/closed state under
+// "chatChrome" (conversation key → widget → true, owned by chatChrome.js) on
+// exactly the same session-scoped terms, so a restart is uncluttered. The
+// session diff inbox's per-hunk sign-off ("diffInbox", conversation key → file
+// key → hunk id → true, owned by diffInboxPanel.js) is session-scoped for the
+// same reason: it refers to hunks of a transcript a restart has thrown away.
+// "claudeTrustDeclined" (owned by claudeTrust.js, keyed by
+// connection|path) remembers a declined
 // "trust this folder for Claude?" so an anchor never nags twice.
 //
 // Deliberately NOT persisted here: the file-explorer sidebar's open state (it
