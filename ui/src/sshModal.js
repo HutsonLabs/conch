@@ -20,16 +20,24 @@ import { copyText } from "./clipboard.js";
 import { div, el, mkBtn } from "./dom.js";
 import { confirmDialog } from "./toast.js";
 import { asDialog } from "./a11y.js";
+import { openPeerPair } from "./peerPair.js";
 
 // Resolves to { host, user, port, path } once a probe succeeds, or null if the
 // user backs out. Only one modal exists at a time.
-export function openSshModal() {
-  return new Promise((resolve) => new SshModal(resolve).open());
+//
+// `anchor` switches the modal from "create a workspace" to "check this
+// workspace's connection": the fields start filled in, a successful probe no
+// longer resolves-and-closes (there is nothing to hand back — the anchor
+// already exists), and the modal instead offers the one thing a *verified*
+// SSH connection unlocks, which is pairing. Resolves null in that mode.
+export function openSshModal({ anchor = null } = {}) {
+  return new Promise((resolve) => new SshModal(resolve, anchor).open());
 }
 
 class SshModal {
-  constructor(done) {
+  constructor(done, anchor = null) {
     this.done = done;
+    this.anchor = anchor;
     this.busy = false;
     // Set by the last probe; the fix actions read the resolved identity (which
     // key, which user) out of it rather than re-deriving it from the fields.
@@ -41,7 +49,9 @@ class SshModal {
     this.panel = div("modal ssh-modal");
     this.overlay.appendChild(this.panel);
 
-    this.panel.appendChild(el("h2", "modal-title", "Connect over SSH"));
+    this.panel.appendChild(
+      el("h2", "modal-title", this.anchor ? "Workspace connection" : "Connect over SSH"),
+    );
     this.buildForm();
 
     // Where the probe result renders. Separate from the form so a re-probe
@@ -82,17 +92,20 @@ class SshModal {
 
   buildForm() {
     const form = div("ssh-form");
+    // An existing workspace already knows where it lives; retyping it would
+    // only be a chance to check the *wrong* host.
+    const c = this.anchor?.connection ?? {};
     // Host carries the user@host shorthand people paste out of habit; it's
     // split apart on probe so the field never silently means two things.
-    this.hostInput = this.field(form, "Host", "alias, host, or user@host", "");
+    this.hostInput = this.field(form, "Host", "alias, host, or user@host", c.host ?? "");
     this.hostInput.setAttribute("list", "ssh-config-hosts");
     this.hostList = el("datalist");
     this.hostList.id = "ssh-config-hosts";
     form.appendChild(this.hostList);
 
-    this.userInput = this.field(form, "User", "from ~/.ssh/config", "");
-    this.pathInput = this.field(form, "Path", "absolute remote path", "~");
-    this.portInput = this.field(form, "Port", "22", "");
+    this.userInput = this.field(form, "User", "from ~/.ssh/config", c.user ?? "");
+    this.pathInput = this.field(form, "Path", "absolute remote path", this.anchor?.path ?? "~");
+    this.portInput = this.field(form, "Port", "22", c.port ? String(c.port) : "");
     this.panel.appendChild(form);
   }
 
@@ -209,6 +222,9 @@ class SshModal {
   // A path that doesn't exist fails here, while the modal is still open to fix.
   async state_ok(d) {
     this.result.appendChild(this.note("ok", `Connected using ${d.method}.`));
+    // Checking an existing workspace: nothing to resolve and nothing to hand
+    // back, so stay open and offer pairing instead of closing on success.
+    if (this.anchor) return this.offerPairing();
     const conn = this.conn();
     const typed = this.pathInput.value.trim() || "~";
     this.setBusy(true, "Resolving path…");
@@ -222,6 +238,32 @@ class SshModal {
     }
     this.setBusy(false);
     this.close({ ...conn, path });
+  }
+
+  /// The pairing entry point, and the only one in the app.
+  ///
+  /// It exists here and nowhere else because this is the one place that has
+  /// just *proved* the SSH connection works — a probe returned ok a moment
+  /// ago. Rendering it anywhere the connection is merely remembered would put
+  /// a button in front of a gate that is going to refuse it. `peer_can_pair`
+  /// is still asked (the backend is the authority, and it also knows whether
+  /// the far side runs a daemon at all); a false answer just means no button,
+  /// not an error — nothing is broken, this host simply can't be paired.
+  async offerPairing() {
+    let can = false;
+    try {
+      can = await invoke("peer_can_pair", { anchorId: this.anchor.id });
+    } catch {
+      // Older backend, or the check itself failed: fall through to no button.
+    }
+    if (!can) return;
+    this.result.appendChild(
+      div("ssh-hint", "Pairing pins both machines' device keys, so file and terminal " +
+        "traffic stops relying on SSH alone. SSH stays as the fallback."),
+    );
+    this.fix("Pair this workstation…", async () => {
+      if (await openPeerPair(this.anchor)) this.close(null);
+    });
   }
 
   state_tcp(d) {

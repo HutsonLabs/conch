@@ -8,6 +8,7 @@ mod fonts;
 mod ide;
 mod lsp;
 mod nav;
+mod peer;
 mod shells;
 mod ssh;
 mod usage;
@@ -2880,6 +2881,17 @@ async fn update_install(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 fn main() {
+    // rustls 0.23 picks a crypto backend automatically only when exactly one is
+    // compiled in. Ours has two — `aws-lc-rs` from russh, `ring` pulled in via
+    // rustls-webpki by reqwest's chain under tauri-plugin-updater — so it
+    // refuses to choose and every bare `ServerConfig::builder()` panics. That
+    // made `hut web --tls-cert/--tls-key` a hard crash. Pin the backend russh
+    // already uses. `peer::tls` builds its configs with an explicit provider and
+    // never depended on this; axum-server's `RustlsConfig::from_pem_file` does.
+    // Ignoring the error is correct: it only fails if something already
+    // installed a default, which is the state we wanted anyway.
+    let _ = tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().install_default();
+
     let launch = cli::parse();
     let serve_opts = match &launch {
         cli::Launch::Serve(opts) => Some(opts.clone()),
@@ -3121,6 +3133,12 @@ fn main() {
             ssh::ssh_install_key,
             ssh::ssh_forget_host_key,
             ssh::ssh_config_hosts,
+            peer::commands::peer_can_pair,
+            peer::commands::peer_probe,
+            peer::commands::peer_begin,
+            peer::commands::peer_confirm,
+            peer::commands::peer_list,
+            peer::commands::peer_unpair,
             ide::ide_tool_result,
             fonts::font_faces,
             fonts::font_families,
