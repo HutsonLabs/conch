@@ -328,6 +328,35 @@ impl AnchorStore {
     }
 }
 
+/// Lexical cleanup of an absolute path: `//`, trailing `/`, `.` and `..`. No
+/// symlink resolution (fs::canonicalize) — the native picker doesn't
+/// canonicalize either, and rewriting /tmp → /private/tmp behind the user's
+/// back would make the same folder spell differently across entry points.
+///
+/// Shared with main.rs, which needs it for paths that aren't directories:
+/// `hut ./src/main.rs` must anchor and title itself the same as the file the
+/// tree would have opened, not carry a stray `.` component around forever.
+pub(crate) fn lexical_abs(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut parts: Vec<std::ffi::OsString> = Vec::new();
+    for c in path.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                parts.pop();
+            }
+            // windows: discarding Prefix drops the drive letter — revisit before any windows port
+            Component::RootDir | Component::Prefix(_) => {}
+            Component::Normal(p) => parts.push(p.to_os_string()),
+        }
+    }
+    let mut norm = PathBuf::from(std::path::MAIN_SEPARATOR.to_string());
+    for p in &parts {
+        norm.push(p);
+    }
+    norm
+}
+
 /// Expand / validate / normalize a LOCAL anchor path.
 ///
 /// The serve-web client has no native folder picker, so paths arrive *typed*
@@ -337,8 +366,9 @@ impl AnchorStore {
 ///  - `~` and `~/...` expand against `home` (the server user's home dir);
 ///    `~user` forms are rejected rather than stored verbatim;
 ///  - the result must be absolute — relative paths are rejected;
-///  - trailing slashes and `.` / `..` components normalize away lexically, so
-///    the upsert path-identity collapse sees one canonical spelling;
+///  - trailing slashes and `.` / `..` components normalize away lexically
+///    (`lexical_abs`), so the upsert path-identity collapse sees one canonical
+///    spelling;
 ///  - the path must name an existing directory (a symlink to one is fine),
 ///    checked BEFORE anything is stored — a typo must not persist a
 ///    permanently broken workspace.
@@ -367,27 +397,7 @@ pub(crate) fn resolve_local_dir_path(raw: &str, home: Option<&Path>) -> Result<S
              working directory"
         ));
     }
-    // Lexical cleanup: `//`, trailing `/`, `.` and `..`. No symlink resolution
-    // (fs::canonicalize) — the native picker doesn't canonicalize either, and
-    // rewriting /tmp → /private/tmp behind the user's back would make the same
-    // folder spell differently across entry points.
-    use std::path::Component;
-    let mut parts: Vec<std::ffi::OsString> = Vec::new();
-    for c in expanded.components() {
-        match c {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                parts.pop();
-            }
-            // windows: discarding Prefix drops the drive letter — revisit before any windows port
-            Component::RootDir | Component::Prefix(_) => {}
-            Component::Normal(p) => parts.push(p.to_os_string()),
-        }
-    }
-    let mut norm = PathBuf::from(std::path::MAIN_SEPARATOR.to_string());
-    for p in &parts {
-        norm.push(p);
-    }
+    let norm = lexical_abs(&expanded);
     match std::fs::metadata(&norm) {
         Ok(m) if m.is_dir() => {}
         Ok(_) => return Err(format!("not a directory: {}", norm.display())),

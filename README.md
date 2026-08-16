@@ -100,6 +100,34 @@ The frontend *is* xterm.js — a Leptos/Dioxus shell would still wrap it through
 JS interop while adding trunk + wasm-bindgen to the toolchain. Strictly more
 dependencies, zero fewer. The lean move is no toolchain at all (above).
 
+## Opening files from outside the app
+
+term.hut registers as a handler for every text and source file — by UTI
+conformance rather than an extension list, so a `.md`, a `.rs` and a language
+nobody has taught macOS about are all covered — plus, as a listed-but-never-
+default viewer, for any file at all. See the commentary in
+[`src-tauri/Info.plist`](src-tauri/Info.plist) for why it takes three document
+types to say that.
+
+Three ways in, one destination:
+
+```sh
+open -a term.hut src/main.rs   # or Finder: double-click / Open With
+hut src/main.rs                # a shell; `hut .` anchors a folder
+```
+
+Each opens the file in the editor pane *and* anchors its workspace — the
+nearest enclosing git repo, or the containing folder outside one — so the tree,
+chat and LSP are pointed at the same project.
+
+Nothing is grabbed on install: every type is registered as `Alternate` (or
+`None`), so term.hut appears in Open With but stays out of the way until you
+pick it in Get Info → Change All. macOS only learns about the types when it
+sees the new bundle — for a fresh build that hasn't been in `/Applications`
+yet, `lsregister -f <path>.app` (under
+`/System/Library/Frameworks/CoreServices.framework/…/LaunchServices.framework/Support/`)
+forces the scan.
+
 ## Run
 
 ```sh

@@ -1,0 +1,242 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Merged into the generated bundle Info.plist by the Tauri bundler, which picks
+  this file up automatically because it sits next to tauri.conf.json. Keys here
+  win over the generated ones, so this file holds only what the bundler cannot
+  express: `bundle.fileAssociations` in tauri.conf.json is a list of *file
+  extensions*, and "every text file" is a statement about UTI conformance that
+  an extension list can never make.
+
+  Three document types, deliberately overlapping — each covers a gap the others
+  leave:
+
+    1. Text and source — the real one. LaunchServices matches a document type
+       when the file's UTI *conforms to* any listed type, and essentially every
+       readable-as-text UTI conforms to public.text or public.source-code. So
+       one entry claims .md, .rs, .py, .json, .yaml, .csv and every language
+       Apple has never heard of, without naming any of them. Rank Alternate:
+       term.hut is offered in Open With and can be picked as the default via
+       Get Info → Change All, but installing it never silently takes .txt away
+       from TextEdit or .js from whatever the user already chose.
+
+    2. Extensions — belt and braces for files whose extension carries no
+       registered UTI (.env, .lock, .hcl, a bare .conf), which therefore fall
+       through to public.data and would otherwise only be reachable via entry
+       3, where rank None makes them un-defaultable. Listing the extension
+       makes term.hut a settable default for that extension specifically.
+       Overlap with entry 1 is harmless: the first matching type wins.
+
+    3. Anything at all — public.data, role Viewer, rank None. "None" is what
+       keeps this from being a land grab: the entry adds term.hut to the Open
+       With menu for any file whatsoever, but tells LaunchServices never to
+       consider it as a default handler. The editor already knows what to do
+       with a file that isn't text — previewKind()/binary handling in
+       editor.js — so opening a PNG from here is a defined outcome, not a
+       wall of mojibake.
+-->
+<plist version="1.0">
+<dict>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<!-- 1. Every text and source file, by conformance. -->
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Text Document</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<!-- public.text alone covers most of the rest by conformance;
+				     the siblings are listed because a UTI that conforms only to
+				     one of them (some third-party source types conform to
+				     public.source-code without public.text) would otherwise
+				     miss. Cheap insurance, no behavioural cost. -->
+				<string>public.text</string>
+				<string>public.plain-text</string>
+				<string>public.utf8-plain-text</string>
+				<string>public.utf16-external-plain-text</string>
+				<string>public.utf16-plain-text</string>
+				<string>public.source-code</string>
+				<string>public.script</string>
+				<string>public.shell-script</string>
+				<string>public.make-source</string>
+				<string>public.patch-file</string>
+				<string>public.xml</string>
+				<string>public.json</string>
+				<string>public.yaml</string>
+				<string>public.log</string>
+				<string>public.delimited-values-text</string>
+				<string>public.comma-separated-values-text</string>
+				<string>public.tab-separated-values-text</string>
+				<string>com.apple.property-list</string>
+				<string>com.apple.xml-property-list</string>
+				<string>net.daringfireball.markdown</string>
+			</array>
+		</dict>
+		<!-- 2. Extensions whose UTI is unregistered, so conformance can't reach
+		     them. Dotfiles (.env, .gitignore) are listed without the leading
+		     dot — LaunchServices reads these as the part after the last dot,
+		     which for ".gitignore" is "gitignore". -->
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Plain Text File</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>CFBundleTypeExtensions</key>
+			<array>
+				<string>txt</string>
+				<string>text</string>
+				<string>md</string>
+				<string>markdown</string>
+				<string>mdx</string>
+				<string>rst</string>
+				<string>adoc</string>
+				<string>org</string>
+				<string>log</string>
+				<string>csv</string>
+				<string>tsv</string>
+				<string>json</string>
+				<string>jsonc</string>
+				<string>json5</string>
+				<string>ndjson</string>
+				<string>yaml</string>
+				<string>yml</string>
+				<string>toml</string>
+				<string>ini</string>
+				<string>cfg</string>
+				<string>conf</string>
+				<string>config</string>
+				<string>properties</string>
+				<string>env</string>
+				<string>lock</string>
+				<string>editorconfig</string>
+				<string>gitignore</string>
+				<string>gitattributes</string>
+				<string>gitmodules</string>
+				<string>dockerignore</string>
+				<string>npmrc</string>
+				<string>nvmrc</string>
+				<string>eslintrc</string>
+				<string>prettierrc</string>
+				<string>babelrc</string>
+				<string>zshrc</string>
+				<string>bashrc</string>
+				<string>zprofile</string>
+				<string>bash_profile</string>
+				<string>profile</string>
+				<string>xml</string>
+				<string>svg</string>
+				<string>html</string>
+				<string>htm</string>
+				<string>css</string>
+				<string>scss</string>
+				<string>sass</string>
+				<string>less</string>
+				<string>js</string>
+				<string>mjs</string>
+				<string>cjs</string>
+				<string>jsx</string>
+				<string>ts</string>
+				<string>mts</string>
+				<string>cts</string>
+				<string>tsx</string>
+				<string>vue</string>
+				<string>svelte</string>
+				<string>astro</string>
+				<string>rs</string>
+				<string>go</string>
+				<string>py</string>
+				<string>pyi</string>
+				<string>rb</string>
+				<string>erb</string>
+				<string>php</string>
+				<string>pl</string>
+				<string>pm</string>
+				<string>lua</string>
+				<string>c</string>
+				<string>h</string>
+				<string>cc</string>
+				<string>cpp</string>
+				<string>cxx</string>
+				<string>hpp</string>
+				<string>hh</string>
+				<string>m</string>
+				<string>mm</string>
+				<string>swift</string>
+				<string>java</string>
+				<string>kt</string>
+				<string>kts</string>
+				<string>scala</string>
+				<string>clj</string>
+				<string>cljs</string>
+				<string>ex</string>
+				<string>exs</string>
+				<string>erl</string>
+				<string>hrl</string>
+				<string>hs</string>
+				<string>ml</string>
+				<string>mli</string>
+				<string>fs</string>
+				<string>fsx</string>
+				<string>nim</string>
+				<string>zig</string>
+				<string>gleam</string>
+				<string>dart</string>
+				<string>cs</string>
+				<string>vb</string>
+				<string>r</string>
+				<string>jl</string>
+				<string>sql</string>
+				<string>graphql</string>
+				<string>gql</string>
+				<string>proto</string>
+				<string>thrift</string>
+				<string>sh</string>
+				<string>bash</string>
+				<string>zsh</string>
+				<string>fish</string>
+				<string>ps1</string>
+				<string>bat</string>
+				<string>cmd</string>
+				<string>nix</string>
+				<string>tf</string>
+				<string>tfvars</string>
+				<string>hcl</string>
+				<string>dockerfile</string>
+				<string>makefile</string>
+				<string>mk</string>
+				<string>cmake</string>
+				<string>gradle</string>
+				<string>diff</string>
+				<string>patch</string>
+				<string>tex</string>
+				<string>bib</string>
+				<string>ipynb</string>
+				<string>plist</string>
+				<string>webmanifest</string>
+				<string>http</string>
+				<string>rest</string>
+			</array>
+		</dict>
+		<!-- 3. Anything at all, listed but never a default. -->
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Any File</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>None</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.data</string>
+				<string>public.content</string>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>

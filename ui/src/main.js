@@ -37,6 +37,7 @@ import {
 import { initTitlebar, notifyBell } from "./titlebar.js";
 import { initUpdate } from "./update.js";
 import { initIde } from "./ide.js";
+import { initOpenWith } from "./openWith.js";
 import { initLayout, applyLayout, paneOrder } from "./layout.js";
 import { initKeys } from "./keys.js";
 import { openQuickOpen } from "./quickopen.js";
@@ -422,6 +423,10 @@ async function bootstrap() {
   // geometry to spawn into.
   onAnchorChange(setTerminalAnchor);
   await initAnchors();
+  // Last: a file waiting from Finder / `hut <path>` anchors its own workspace,
+  // which must override — not race — the active anchor initAnchors just
+  // restored.
+  initOpenWith();
 }
 
 bootstrap();

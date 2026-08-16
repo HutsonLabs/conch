@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 
 // A live terminal is either a local PTY or a remote SSH channel. The frontend
 // runs one per terminal tab and names each with a `term_id`; sessions are keyed
@@ -2615,6 +2615,73 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+// --- Opening files from outside the app ------------------------------------
+// Info.plist declares term.hut as a handler for text, source and (as a
+// non-default viewer) every other file type, so files arrive from Finder's
+// Open With / double-click, from `open -a term.hut`, and from `hut <path>`.
+//
+// All three land here rather than in the frontend directly, because the
+// frontend may not exist yet: a cold Finder launch delivers the file before
+// the webview has loaded, let alone registered a listener. So an arriving path
+// is *queued*, and the notification is only a nudge — the frontend drains the
+// queue with `take_pending_opens`, both at startup and on every `file://open`.
+// A nudge that lands before the listener exists is therefore harmless (startup
+// drains it), and one that lands twice is harmless too (the queue is empty the
+// second time).
+
+/// Paths handed to us from outside, waiting for a frontend to claim them.
+#[derive(Default)]
+struct PendingOpen(Mutex<Vec<serde_json::Value>>);
+
+/// Where the sidebar should be anchored to show `path` in context: the nearest
+/// enclosing git repo, falling back to the containing directory (or the
+/// directory itself). A file on the Desktop anchors the Desktop; a file 6
+/// levels into a repo anchors the repo, which is what makes the tree, chat and
+/// LSP line up with the file the user just opened.
+fn anchor_for(path: &std::path::Path) -> std::path::PathBuf {
+    let dir = if path.is_dir() { path } else { path.parent().unwrap_or(path) };
+    repo_root_of(dir).unwrap_or_else(|| dir.to_path_buf())
+}
+
+/// Queue paths for the frontend, put a window on screen, and nudge it.
+/// Silently drops anything that doesn't exist — a stray argv token (macOS
+/// hands GUI launches a `-psn_0_…`) is not a file, and neither is a typo.
+fn queue_opens(app: &tauri::AppHandle, paths: Vec<String>) {
+    let items: Vec<serde_json::Value> = paths
+        .iter()
+        .map(std::path::Path::new)
+        .filter(|p| p.exists())
+        // `hut ./src/main.rs` must reach the frontend spelled the way the tree
+        // would have spelled it, or it opens a second tab for a file that's
+        // already in front and anchors a second copy of the same workspace.
+        .map(anchors::lexical_abs)
+        .map(|p| {
+            serde_json::json!({
+                "path": p.to_string_lossy(),
+                "isDir": p.is_dir(),
+                "anchor": anchor_for(&p).to_string_lossy(),
+            })
+        })
+        .collect();
+    if items.is_empty() {
+        return;
+    }
+    if let Some(state) = app.try_state::<PendingOpen>() {
+        state.0.lock().unwrap().extend(items);
+    }
+    create_main_window(app);
+    let _ = app.emit("file://open", ());
+}
+
+/// Drain the queue. Deliberately GUI-only (not `web::emit_all` / not exposed to
+/// browser clients): these are paths on *this* machine, delivered by this
+/// machine's Finder, and a browser tab across the LAN claiming them would both
+/// steal them from the webview and ask for a file its own user never opened.
+#[tauri::command]
+fn take_pending_opens(state: State<PendingOpen>) -> Vec<serde_json::Value> {
+    std::mem::take(&mut *state.0.lock().unwrap())
+}
+
 /// Create (or focus) the main window. Built on demand from the `create: false`
 /// entry in tauri.conf.json so `hut web` can run headless with the same
 /// binary, and so a GUI launch while a headless server runs just adds a
@@ -2647,17 +2714,27 @@ fn create_main_window(app: &tauri::AppHandle) {
         .find(|w| w.label == "main")
         .expect("main window missing from tauri.conf.json")
         .clone();
+    // Become a regular app (menu bar, dock icon, ⌘-tab) BEFORE the window
+    // exists. This process may be a launchd-spawned `hut web` daemon checked
+    // in as a UIElement, gaining its GUI through the single-instance handoff;
+    // transforming only after the build left the window owned by an accessory
+    // process — created, but never on screen as far as the user could tell.
+    #[cfg(target_os = "macos")]
+    let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
     match tauri::WebviewWindowBuilder::from_config(app, &config).and_then(|b| b.build()) {
         Ok(w) => {
             let _ = w.restore_state(StateFlags::all());
+            // In the handoff case macOS activated the process the user
+            // double-clicked — which forwarded here and exited. Nothing else
+            // will ever raise this window, so do it explicitly.
+            let _ = w.show();
+            let _ = w.set_focus();
             // If this process is also serving `hut web`, record that a GUI now
             // lives here so `hut web stop` never SIGTERMs it.
             web::refresh_state_file(app);
         }
         Err(e) => eprintln!("window create failed: {e}"),
     }
-    #[cfg(target_os = "macos")]
-    let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
 }
 
 // In-place updates: poll the endpoint in tauri.conf.json (a Cloudflare
@@ -2823,7 +2900,7 @@ fn main() {
     // then be handed the old app's window. A dev build is meant to run beside
     // the real one, so it opts out.
     #[cfg(not(debug_assertions))]
-    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
         if argv.iter().any(|a| a == "web") {
             if !web::is_serving(app) {
                 // Re-parse the forwarded argv into WebOpts-equivalent
@@ -2837,6 +2914,11 @@ fn main() {
             }
         } else {
             create_main_window(app);
+            // `hut somefile.rs` while the app is already running: the second
+            // process forwards its argv here and exits, so this is the only
+            // place that launch's paths are ever seen.
+            // Relative paths belong to *that* process's cwd, not ours.
+            queue_opens(app, cli::launch_paths_from(&argv[1..], std::path::Path::new(&cwd)));
         }
     }));
 
@@ -2886,6 +2968,7 @@ fn main() {
             app.manage(worktrees::WatchState::default());
             app.manage(ide::IdePending::default());
             app.manage(lsp::LspState::default());
+            app.manage(PendingOpen::default());
             match ide::start(app.handle().clone()) {
                 Ok(server) => {
                     // Teach the ssh manager our IDE port so remote claude's
@@ -2914,6 +2997,11 @@ fn main() {
                 }
                 None => {
                     create_main_window(&app.handle().clone());
+                    // `hut README.md`. Queued after the window exists so the
+                    // frontend's startup drain is guaranteed to find it; a
+                    // Finder double-click arrives later instead, as an
+                    // `Opened` run event (see the run loop below).
+                    queue_opens(&app.handle().clone(), cli::launch_paths());
                 }
             }
             Ok(())
@@ -2948,6 +3036,7 @@ fn main() {
             fs_read_head,
             fs_reveal,
             fs_open_default,
+            take_pending_opens,
             fs_search,
             content_search,
             nav::nav_probe,
@@ -3047,6 +3136,31 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while building term.hut")
         .run(|app, event| {
+            // Finder (double-click, Open With, drop-on-icon) and `open -a`
+            // deliver files as an Apple event, which reaches us here — never
+            // as argv. Fires for a cold launch too, after setup, which is why
+            // queue_opens tolerates having no listener on the other end yet.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { urls } = &event {
+                let paths: Vec<String> = urls
+                    .iter()
+                    .filter(|u| u.scheme() == "file")
+                    .filter_map(|u| u.to_file_path().ok())
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect();
+                queue_opens(app, paths);
+            }
+            // Re-launching the app while this process already runs — Dock
+            // icon click, Finder double-click, `open -a term.hut` — doesn't
+            // start a second process for the single-instance handoff to
+            // catch: LaunchServices recognizes this process AS the app (the
+            // login LaunchAgent execs the bundle binary), just activates it,
+            // and sends a reopen Apple event. This is the only signal a
+            // headless `hut web` process gets that the user wants a window.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = &event {
+                create_main_window(app);
+            }
             // Closing the last window must not stop a serving instance — the
             // browser clients are as real as the webview was.
             if let tauri::RunEvent::ExitRequested { api, code, .. } = &event {
@@ -3236,6 +3350,70 @@ mod tests {
     // both copied from a real CLI transcript rather than guessed at.
     const HEAD: &str = r#"{"type":"user","cwd":"/tmp/x","message":{"role":"user","content":"what does this repo do"}}
 {"type":"assistant","message":{"role":"assistant","content":"..."}}"#;
+
+    // --- Which workspace a file opened from Finder lands in ---
+
+    fn anchor_temp(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("hut-anchor-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// The point of the feature: a file buried in a repo anchors the *repo*,
+    /// so the tree, chat and LSP see the project the file belongs to rather
+    /// than the one directory it happens to sit in.
+    #[test]
+    fn a_file_inside_a_repo_anchors_the_repo_root() {
+        let root = anchor_temp("repo");
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        let deep = root.join("src").join("web");
+        std::fs::create_dir_all(&deep).unwrap();
+        let file = deep.join("mod.rs");
+        std::fs::write(&file, "x").unwrap();
+        assert_eq!(anchor_for(&file), root);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// No repo above it — a note on the Desktop anchors the Desktop, not `/`.
+    #[test]
+    fn a_file_outside_any_repo_anchors_its_own_directory() {
+        let dir = anchor_temp("loose");
+        let file = dir.join("notes.md");
+        std::fs::write(&file, "x").unwrap();
+        assert_eq!(anchor_for(&file), dir);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `hut ./notes.md` and `hut notes.md` must be the same file, or the
+    /// second one opens a duplicate tab and a duplicate anchor.
+    #[test]
+    fn dot_components_are_normalized_away_before_anchoring() {
+        let dir = anchor_temp("dotty");
+        let file = dir.join("notes.md");
+        std::fs::write(&file, "x").unwrap();
+        let dotted = dir.join(".").join("sub").join("..").join("notes.md");
+        assert_eq!(anchors::lexical_abs(&dotted), file);
+        assert_eq!(anchor_for(&anchors::lexical_abs(&dotted)), dir);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A directory is its own starting point, not its parent's child — `hut .`
+    /// inside a repo must anchor the repo, and a plain folder anchors itself.
+    #[test]
+    fn a_directory_anchors_itself_or_its_repo() {
+        let plain = anchor_temp("dir-plain");
+        assert_eq!(anchor_for(&plain), plain);
+
+        let root = anchor_temp("dir-repo");
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        let sub = root.join("docs");
+        std::fs::create_dir_all(&sub).unwrap();
+        assert_eq!(anchor_for(&sub), root);
+
+        let _ = std::fs::remove_dir_all(&plain);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn falls_back_to_the_opening_prompt() {

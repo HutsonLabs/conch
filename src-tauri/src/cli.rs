@@ -8,7 +8,7 @@
 // falls through to the GUI instead of erroring.
 
 use clap::{Args, Parser, Subcommand};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
 #[command(name = "hut", about = "term.hut — terminal workspace", version)]
@@ -127,6 +127,31 @@ pub struct WebOpts {
 pub enum Launch {
     Gui,
     Serve(WebOpts),
+}
+
+/// File/folder arguments of a bare GUI launch (`hut src/main.rs`, `hut .`),
+/// absolutised against `cwd`. Anything that isn't an existing path — a flag, a
+/// typo, the `-psn_0_…` token macOS hands GUI launches — is dropped here, so a
+/// stray argument opens a plain window rather than an error.
+///
+/// Note the deliberate absence of a subcommand: `parse()` sends every argv
+/// whose first token isn't a known subcommand straight to `Launch::Gui`, which
+/// is what lets `hut <path>` work without teaching clap about it (and without
+/// a path named `web` becoming ambiguous with the subcommand).
+pub fn launch_paths_from(args: &[String], cwd: &Path) -> Vec<String> {
+    args.iter()
+        .filter(|a| !a.starts_with('-'))
+        .map(|a| cwd.join(a))
+        .filter(|p| p.exists())
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// `launch_paths_from` for this process's own argv and cwd.
+pub fn launch_paths() -> Vec<String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+    launch_paths_from(&args, &cwd)
 }
 
 pub fn parse() -> Launch {
@@ -623,16 +648,22 @@ fn agent_plist_path() -> Result<PathBuf, String> {
 /// in argv is passed straight through to the agent's `hut web` invocation.
 fn install_login(opts: &WebOpts) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mut args: Vec<String> = vec![exe.to_string_lossy().into_owned(), "web".into()];
+    // `Program` is what launchd execs; argv[0] is then free to be a display
+    // name. That matters because this daemon can *become* the GUI through the
+    // single-instance handoff, and AppKit names a non-bundle launch's menu
+    // bar after argv[0]'s basename — a plist that put the binary path in
+    // ProgramArguments[0] is why the menu bar used to read "hut".
+    let mut args: Vec<String> = vec!["term.hut".into(), "web".into()];
     // argv after "install-login" is the flag set the user chose.
     let tail: Vec<String> = std::env::args().skip_while(|a| a != "install-login").skip(1).collect();
     args.extend(tail);
     // Validate against clap so a typo fails now, not silently at next login.
     let _ = opts;
 
+    let xml_escape = |a: &str| a.replace('&', "&amp;").replace('<', "&lt;");
     let xml_args: String = args
         .iter()
-        .map(|a| format!("    <string>{}</string>\n", a.replace('&', "&amp;").replace('<', "&lt;")))
+        .map(|a| format!("    <string>{}</string>\n", xml_escape(a)))
         .collect();
     let log = data_dir()?.join("login.log");
     let plist = format!(
@@ -641,6 +672,7 @@ fn install_login(opts: &WebOpts) -> Result<(), String> {
 <plist version="1.0">
 <dict>
   <key>Label</key><string>{AGENT_LABEL}</string>
+  <key>Program</key><string>{exe}</string>
   <key>ProgramArguments</key>
   <array>
 {xml_args}  </array>
@@ -651,6 +683,7 @@ fn install_login(opts: &WebOpts) -> Result<(), String> {
 </dict>
 </plist>
 "#,
+        exe = xml_escape(&exe.to_string_lossy()),
         log = log.to_string_lossy(),
     );
     let path = agent_plist_path()?;
@@ -701,6 +734,9 @@ fn daemonize() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let args: Vec<String> = std::env::args().skip(1).filter(|a| a != "--daemon").collect();
     let mut cmd = std::process::Command::new(exe);
+    // Same display-name trick as install_login's plist: the daemon's menu bar
+    // name comes from argv[0] if it ever gains the GUI via single-instance.
+    cmd.arg0("term.hut");
     cmd.args(&args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -952,5 +988,84 @@ mod tests {
         assert_eq!(control_stop_path("/", "abc"), "/__hut/stop?ctl=abc");
         assert_eq!(control_stop_path("", "abc"), "/__hut/stop?ctl=abc");
         assert_eq!(control_stop_path("/hut/", "abc"), "/hut/__hut/stop?ctl=abc");
+    }
+
+    // --- `hut <path>` argument extraction ---
+    // The filter is what keeps a GUI launch from turning stray argv into
+    // errors, so each rejection below is load-bearing.
+
+    fn open_temp(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("hut-open-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_relative_path_resolves_against_the_launching_shells_cwd() {
+        let dir = open_temp("rel");
+        std::fs::write(dir.join("notes.md"), "x").unwrap();
+        let got = launch_paths_from(&["notes.md".to_string()], &dir);
+        assert_eq!(got, vec![dir.join("notes.md").to_string_lossy().into_owned()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_absolute_path_ignores_the_cwd() {
+        let dir = open_temp("abs");
+        let file = dir.join("notes.md");
+        std::fs::write(&file, "x").unwrap();
+        let got = launch_paths_from(
+            &[file.to_string_lossy().into_owned()],
+            Path::new("/definitely/elsewhere"),
+        );
+        assert_eq!(got, vec![file.to_string_lossy().into_owned()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn several_paths_all_survive_and_keep_their_order() {
+        let dir = open_temp("many");
+        for n in ["a.txt", "b.txt"] {
+            std::fs::write(dir.join(n), "x").unwrap();
+        }
+        let got = launch_paths_from(&["b.txt".into(), "a.txt".into()], &dir);
+        assert_eq!(got.len(), 2);
+        assert!(got[0].ends_with("b.txt"), "order is the user's, not the disk's");
+        assert!(got[1].ends_with("a.txt"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A Finder launch on older macOS carries `-psn_0_12345`, and flags in
+    /// general are not files. Both must vanish silently — the leading-dash
+    /// check runs before the existence check so a file literally named
+    /// `-psn_0_1` can't smuggle one back in.
+    #[test]
+    fn flags_and_the_finder_process_serial_token_are_dropped() {
+        let dir = open_temp("flags");
+        assert!(launch_paths_from(
+            &["-psn_0_12345".into(), "--daemon".into(), "-h".into()],
+            &dir
+        )
+        .is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A typo must open a plain window, not an error dialog and not a phantom
+    /// tab for a file that was never there.
+    #[test]
+    fn a_path_that_does_not_exist_is_dropped() {
+        let dir = open_temp("missing");
+        assert!(launch_paths_from(&["no-such-file.txt".into()], &dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `hut .` is a legitimate way to anchor a folder, so directories stay.
+    #[test]
+    fn a_directory_argument_survives() {
+        let dir = open_temp("dot");
+        let got = launch_paths_from(&[".".to_string()], &dir);
+        assert_eq!(got.len(), 1, "`hut .` anchors the folder");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

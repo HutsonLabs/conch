@@ -307,15 +307,30 @@ async function registerWorktreeWatch(anchor) {
   }
 }
 
+// Resolves once every listener from the most recent emitChange has finished.
+// Most callers rightly don't care — the switch is fire-and-forget and each
+// panel settles on its own — but a caller that wants to act *on* the new
+// workspace has to let it finish first: the editor's listener clears the pane
+// and restores that workspace's remembered tabs, so opening a file into the
+// switch is a race the restore wins (openWith.js).
+let settled = Promise.resolve();
+
 function emitChange() {
   const a = activeAnchor();
+  const running = [];
   for (const fn of changeListeners) {
     try {
-      fn(a);
+      running.push(fn(a));
     } catch (e) {
       console.error("anchor listener failed", e);
     }
   }
+  settled = Promise.allSettled(running);
+}
+
+/// Await the last workspace switch's listeners (see `settled`).
+export function anchorsSettled() {
+  return settled;
 }
 
 /// Send a mutation batch to the backend, which owns anchors.json. It applies
@@ -412,13 +427,23 @@ export async function addFolder() {
     }
   }
   if (!picked || typeof picked !== "string") return; // cancelled
+  await anchorFolder(picked);
+}
 
-  const existing = state.anchors.find((a) => a.path === picked);
+/// Anchor an already-resolved local folder and make it active, returning its
+/// anchor id. Reuses the existing anchor for that path rather than stacking a
+/// duplicate — matched on path *and* locality, since a remote anchor can
+/// legitimately carry the same path on another host.
+///
+/// Split out of addFolder because openWith.js needs the same tail without the
+/// picker: a file opened from Finder anchors its repo before it opens.
+export async function anchorFolder(path) {
+  const existing = state.anchors.find((a) => a.path === path && !a.connection);
   if (existing) {
-    setActiveAnchor(existing.id);
-    return;
+    setActiveAnchor(existing.id); // no-op if it's already active
+    return existing.id;
   }
-  const anchor = makeAnchor(picked);
+  const anchor = makeAnchor(path);
   state.anchors.push(anchor);
   state.activeAnchorId = anchor.id;
   render();
@@ -429,6 +454,7 @@ export async function addFolder() {
   registerWorktreeWatch(anchor);
   // Fire-and-forget: anchoring never waits on the Claude-trust answer.
   offerTrust(anchor.path, null);
+  return anchor.id;
 }
 
 /// Add a remote (SSH) workspace. The modal owns the whole connect flow —
