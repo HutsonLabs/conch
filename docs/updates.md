@@ -1,7 +1,7 @@
 # In-place updates
 
 term.hut updates itself on macOS via `tauri-plugin-updater`. On launch (GUI
-mode only, macOS only) the app fetches `https://term-hut.hutsonlabs.com/latest.json`,
+mode only, macOS only) the app fetches `https://termhut.hutsonlabs.com/latest.json`,
 compares versions, and — after the user confirms a dialog — downloads the
 signed `.app` tarball, swaps the bundle in place, and relaunches. Off-network
 or endpoint-down failures are silent by design.
@@ -16,14 +16,22 @@ https://github.com/HutsonLabs/term.hut-releases, which holds release assets only
 domain so the hosting can move later without re-shipping:
 
 - **Endpoint in the app** (`src-tauri/tauri.conf.json` → `plugins.updater.endpoints`):
-  `https://term-hut.hutsonlabs.com/latest.json`
+  `https://termhut.hutsonlabs.com/latest.json`
 - **Cloudflare Redirect Rule** (hutsonlabs.com zone, free tier, configured in
   the dashboard — Rules → Redirect Rules):
-  - When: hostname equals `term-hut.hutsonlabs.com` AND URI path equals `/latest.json`
+  - When: hostname equals `termhut.hutsonlabs.com` AND URI path equals `/latest.json`
   - Then: static redirect (302) to
     `https://github.com/HutsonLabs/term.hut-releases/releases/latest/download/latest.json`
-  - The `term-hut` subdomain needs a proxied (orange-cloud) DNS record to
+  - The `termhut` subdomain needs a proxied (orange-cloud) DNS record to
     exist for the rule to fire — a dummy `AAAA 100::` works.
+
+The endpoint was `term-hut.hutsonlabs.com` through 26.8.36. That hostname no
+longer resolves, so every build up to and including 26.8.36 checks for updates
+against a dead name and — since update failures are silent by design — reports
+nothing. Those installs cannot be rescued by any future release: they will
+never see one. Restoring the old record and rule alongside the new one is what
+brings them back; keep both alive indefinitely, since the shipped endpoint of
+an already-installed copy can't be changed after the fact.
 
 Clients don't trust the mirror or the redirect: every update tarball is
 verified against the minisign signature in `latest.json`, and the public key

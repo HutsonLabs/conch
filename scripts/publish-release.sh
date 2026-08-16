@@ -38,7 +38,7 @@ git -C "$ROOT" ls-remote --exit-code --tags origin "$TAG" >/dev/null \
   || { echo "tag $TAG not on origin — push before publishing" >&2; exit 1; }
 
 # --- publish to the public mirror ------------------------------------------
-# The app's updater endpoint (https://term-hut.hutsonlabs.com/latest.json, a
+# The app's updater endpoint (https://termhut.hutsonlabs.com/latest.json, a
 # Cloudflare redirect) points here.
 GH_REPO="HutsonLabs/term.hut-releases"
 GH_TOKEN="${GITHUB_TOKEN:-$(printf 'protocol=https\nhost=github.com\n' | git credential fill | sed -n 's/^password=//p')}"
