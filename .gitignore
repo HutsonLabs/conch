@@ -8,3 +8,4 @@ src-tauri/gen/
 releases/
 docs/anthropic.claude-code-*.vsix
 src-tauri/target-linux/
+docs/design
