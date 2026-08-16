@@ -49,8 +49,19 @@
   .lrow{display:flex;align-items:center;gap:0.5625rem;
     background:var(--surface);border:1px solid var(--border);
     border-left-width:0.1875rem;border-radius:0.5rem;
-    padding:0.4375rem 0.5rem 0.4375rem 0.75rem;font-size:0.75rem;overflow:hidden;cursor:default}
+    padding:0.4375rem 0.5rem 0.4375rem 0.75rem;font-size:0.75rem;cursor:default}
   .lrow+.lrow{margin-top:0.4375rem}
+  /* No overflow:hidden on the row — tooltips must sit on top of it; every
+     text cell truncates itself. Tooltips open downward over the next row
+     (positioned, so they paint above it): upward they'd clip against the
+     scroll container's top edge on the first rows. The app flips placement
+     by available space; here the last row demonstrates the upward case. */
+  .lrow .tip::after{bottom:auto;top:calc(100% + 0.4375rem)}
+  .lrow .tip::before{bottom:auto;top:calc(100% + 0.25rem);
+    border:0;border-left:1px solid var(--border);border-top:1px solid var(--border)}
+  .lrow:last-child .tip::after{top:auto;bottom:calc(100% + 0.4375rem)}
+  .lrow:last-child .tip::before{top:auto;bottom:calc(100% + 0.25rem);
+    border:0;border-right:1px solid var(--border);border-bottom:1px solid var(--border)}
   .lrow:hover{border-color:var(--border-strong);border-left-color:inherit}
   .lrow.is-working{border-left-color:var(--green)}
   .lrow.is-needs{border-left-color:var(--accent);
