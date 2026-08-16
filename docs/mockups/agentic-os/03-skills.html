@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>term.hut — slash typeahead</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" href="../../design/assets/favicon.svg" type="image/svg+xml" />
+<link rel="stylesheet" href="shell.css" />
+</head>
+<body>
+
+<header class="mk-banner">
+  <a class="mk-back" href="index.html">&larr; all mockups</a>
+  <span class="mk-title">slash typeahead — the CLI's own command list</span>
+  <span class="mk-stage">stage 3 · discovery</span>
+</header>
+
+<div class="tw">
+  <header class="tw-titlebar">
+    <span class="tw-lights"><i class="l-r"></i><i class="l-y"></i><i class="l-g"></i></span>
+
+    <button class="tw-tool files-toggle" title="File tree">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2l0 -12"/><path d="M9 4l0 16"/></svg>
+    </button>
+
+    <div class="tw-status">
+      <button class="status-path" title="Workspace folder"><span>~/code/term.hut</span></button>
+      <button class="status-git" title="Switch branch">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M17 7a2 2 0 1 0 0-4a2 2 0 0 0 0 4M7 7a2 2 0 1 0 0-4a2 2 0 0 0 0 4m0 14a2 2 0 1 0 0-4a2 2 0 0 0 0 4M7 7v10M17 7v1c0 2.5-2 3-2 3l-6 2s-2 .5-2 3v1"/></svg>
+        <span>main</span>
+      </button>
+    </div>
+
+    <div class="agent-strip">
+      <button class="agent-pill"><span class="abadge abadge-done"></span><span class="alabel">release notes</span></button>
+    </div>
+
+    <button class="tw-tool" title="Search files (⌘P)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 10m-7 0a7 7 0 1 0 14 0a7 7 0 1 0 -14 0"/><path d="M21 21l-6 -6"/></svg>
+    </button>
+
+    <div class="view-toggle">
+      <button title="Terminal">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m8 9l3 3l-3 3m5 0h3"/><path d="M3 9.4c0-2.24 0-3.36.436-4.216a4 4 0 0 1 1.748-1.748C6.04 3 7.16 3 9.4 3h5.2c2.24 0 3.36 0 4.216.436a4 4 0 0 1 1.748 1.748C21 6.04 21 7.16 21 9.4v5.2c0 2.24 0 3.36-.436 4.216a4 4 0 0 1-1.748 1.748C17.96 21 16.84 21 14.6 21H9.4c-2.24 0-3.36 0-4.216-.436a4 4 0 0 1-1.748-1.748C3 17.96 3 16.84 3 14.6z"/></svg>
+      </button>
+      <button title="Editor">
+        <svg viewBox="0 0 16 16"><path fill="currentColor" d="m9.854 5.146l1.97 1.97l-.707.707l-1.97-1.97a.5.5 0 0 1 .707-.707M2 12V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v2.011c.044-.002.086-.013.13-.013c.301 0 .591.059.87.148V4a3 3 0 0 0-3-3H4a3 3 0 0 0-3 3v8a3 3 0 0 0 3 3h2.009c.007-.116.018-.233.046-.349L6.218 14H4a2 2 0 0 1-2-2m4.854-1.854L4.708 8l2.146-2.146a.5.5 0 0 0-.707-.707l-2.5 2.5a.5.5 0 0 0 0 .707l2.5 2.5a.5.5 0 0 0 .707-.707zm8.598-2.6a1.87 1.87 0 0 0-2.645 0l-4.829 4.829a2.2 2.2 0 0 0-.578 1.021l-.374 1.498a.89.89 0 0 0 1.079 1.079l1.498-.375a2.2 2.2 0 0 0 1.021-.578l4.829-4.829c.73-.73.73-1.914 0-2.645z"/></svg>
+      </button>
+      <button class="active" title="Claude">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18.47 2.025c.006-.033.054-.033.06 0a4.42 4.42 0 0 0 3.445 3.444c.033.007.033.055 0 .062a4.42 4.42 0 0 0-3.444 3.444c-.007.033-.055.033-.062 0a4.42 4.42 0 0 0-3.444-3.444c-.033-.007-.033-.055 0-.062a4.42 4.42 0 0 0 3.444-3.444"/><path d="M13 3.005Q12.505 3 12 3c-1.48 0-2.905.03-4.244.088c-2.44.105-3.66.157-4.626 1.13c-.965.972-1.007 2.159-1.09 4.532a64 64 0 0 0 0 4.5c.083 2.373.125 3.56 1.09 4.532c.965.973 2.186 1.025 4.626 1.13l.244.01v2.348a.73.73 0 0 0 1.205.554l2.18-1.869c.547-.47.821-.704 1.147-.828s.696-.131 1.437-.145q1.171-.023 2.275-.07c2.44-.105 3.66-.157 4.626-1.13c.965-.972 1.007-2.159 1.09-4.532a64 64 0 0 0 .023-3.75"/><path d="M12.126 11H12m-3.876 0H8m4.25 0a.25.25 0 1 1-.5 0a.25.25 0 0 1 .5 0m-4 0a.25.25 0 1 1-.5 0a.25.25 0 0 1 .5 0"/></svg>
+      </button>
+    </div>
+
+    <button class="tw-tool" title="Notifications">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 5a2 2 0 1 1 4 0a7 7 0 0 1 4 6v3a4 4 0 0 0 2 3h-16a4 4 0 0 0 2 -3v-3a7 7 0 0 1 4 -6"/><path d="M9 17v1a3 3 0 0 0 6 0v-1"/></svg>
+    </button>
+    <button class="tw-tool" title="Settings (⌘,)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M15.5 12a3.5 3.5 0 1 1-7 0a3.5 3.5 0 0 1 7 0Z"/><path d="M21.011 14.097c.522-.141.783-.212.886-.346c.103-.135.103-.351.103-.784v-1.934c0-.433 0-.65-.103-.784s-.364-.205-.886-.345c-1.95-.526-3.171-2.565-2.668-4.503c.139-.533.208-.8.142-.956s-.256-.264-.635-.479l-1.725-.98c-.372-.21-.558-.316-.725-.294s-.356.21-.733.587c-1.459 1.455-3.873 1.455-5.333 0c-.377-.376-.565-.564-.732-.587c-.167-.022-.353.083-.725.295l-1.725.979c-.38.215-.57.323-.635.48c-.066.155.003.422.141.955c.503 1.938-.718 3.977-2.669 4.503c-.522.14-.783.21-.886.345S2 10.6 2 11.033v1.934c0 .433 0 .65.103.784s.364.205.886.346c1.95.526 3.171 2.565 2.668 4.502c-.139.533-.208.8-.142.956s.256.264.635.48l1.725.978c.372.212.558.317.725.295s.356-.21.733-.587c1.46-1.457 3.876-1.457 5.336 0c.377.376.565.564.732.587c.167.022.353-.083.726-.295l1.724-.979c.38-.215.57-.323.635-.48s-.003-.422-.141-.955c-.504-1.937.716-3.976 2.666-4.502Z"/></svg>
+    </button>
+  </header>
+
+  <div class="tw-main">
+    <aside class="sidebar">
+      <div class="tree-toolbar">
+        <button class="active" title="File tree"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6h11"/><path d="M12 12h8"/><path d="M15 18h5"/><path d="M5 6v.01"/><path d="M8 12v.01"/><path d="M11 18v.01"/></svg></button>
+        <button title="Git changes"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 18m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M7 6m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M17 6m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M7 8l0 8"/><path d="M9 18h6a2 2 0 0 0 2 -2v-5"/><path d="M14 14l3 -3l3 3"/></svg></button>
+        <span class="tt-spacer"></span>
+        <button title="New file"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3v4a1 1 0 0 0 1 1h4"/><path d="M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2"/><path d="M12 11l0 6"/><path d="M9 14l6 0"/></svg></button>
+        <button title="New folder"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19h-7a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2h4l3 3h7a2 2 0 0 1 2 2v3.5"/><path d="M16 19h6"/><path d="M19 16v6"/></svg></button>
+        <button title="Tree options…"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/><path d="M12 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/><path d="M19 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/></svg></button>
+      </div>
+      <div class="tree-root">
+        <div class="tree-item"><span class="ficon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2"/></svg></span><span class="fname">docs</span></div>
+        <div class="tree-item"><span class="ficon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2"/></svg></span><span class="fname">src-tauri</span></div>
+        <div class="tree-item"><span class="ficon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2"/></svg></span><span class="fname">ui</span></div>
+        <div class="tree-item"><span class="ficon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3v4a1 1 0 0 0 1 1h4"/><path d="M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2"/></svg></span><span class="fname">PRODUCT.md</span></div>
+        <div class="tree-item"><span class="ficon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3v4a1 1 0 0 0 1 1h4"/><path d="M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2"/></svg></span><span class="fname">README.md</span></div>
+      </div>
+    </aside>
+
+    <section class="pane">
+      <div class="chat">
+        <div class="chat-log">
+          <div class="msg user">the dmg built clean — anything left before we cut it?</div>
+          <div class="msg">
+            <p>Version is bumped, the changelog entry exists, and the signing
+            keychain is unlocked. Nothing is blocking a release.</p>
+            <div class="turn-meta">✓ 24s · $0.09</div>
+          </div>
+        </div>
+
+        <div class="chat-input-row">
+          <!-- Typeahead over the composer (#composer-pop), fed by the
+               slash_commands array the CLI advertises in its init message.
+               Nothing is hardcoded: install a skill, it appears next session. -->
+          <div class="pop" style="bottom:calc(100% - 0.25rem);left:0.625rem;right:0.625rem">
+            <div class="pop-row sel">
+              <span class="f">/release</span>
+              <span class="d">cut a term.hut release — bump, build, notarize, tag, push</span>
+              <span class="src-tag src-project">project</span>
+            </div>
+            <div class="pop-row">
+              <span class="f">/code-review</span>
+              <span class="d">review the current diff for correctness bugs</span>
+              <span class="src-tag src-user">user</span>
+            </div>
+            <div class="pop-row">
+              <span class="f">/simplify</span>
+              <span class="d">reuse, simplification, and efficiency cleanups</span>
+              <span class="src-tag src-user">user</span>
+            </div>
+            <div class="pop-row">
+              <span class="f">/security-review</span>
+              <span class="d">security review of the pending changes</span>
+              <span class="src-tag src-user">user</span>
+            </div>
+            <div class="pop-row">
+              <span class="f">/schedule</span>
+              <span class="d">create or manage scheduled agents</span>
+              <span class="src-tag src-plugin">plugin</span>
+            </div>
+            <div class="pop-row">
+              <span class="f">/btw</span>
+              <span class="d">side question — answers over the composer, costs the turn nothing</span>
+              <span class="src-tag src-panel">panel</span>
+            </div>
+            <div class="qopen-foot">
+              <span><b>↹</b> complete</span>
+              <span><b>↵</b> run</span>
+              <span><b>⌘↵</b> open SKILL.md</span>
+              <span><b>esc</b> dismiss</span>
+              <span style="margin-left:auto">from the CLI init message — the TUI's own list</span>
+            </div>
+          </div>
+
+          <div class="chat-context-row">
+            <span class="ctx-title">release 26.8.38 · ~/code/term.hut</span>
+            <span class="ctx-right">9%</span>
+          </div>
+          <div class="chat-input-box" data-perm="acceptEdits">
+            <div class="chat-input"><span style="font-family:var(--font-mono)">/</span><span class="caret"></span></div>
+            <div class="chat-input-footer">
+              <span class="cbtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg></span>
+              <span class="cbtn" style="color:var(--text)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M17 4l-10 16"/></svg></span>
+              <span class="cbtn perm"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4"/><path d="M13.5 6.5l4 4"/></svg></span>
+              <span class="cselect">Fable 5</span>
+              <span class="chat-send">Send</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+</div>
+
+</body>
+</html>
