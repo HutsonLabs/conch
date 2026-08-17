@@ -76,6 +76,13 @@ export const DEFAULTS = {
   searchCaseSensitive: false,
   searchRegex: false,
   searchWholeWord: false,
+  // Housekeeping (E11): auto-clean SAFE leftovers (clean AND fully merged
+  // agent worktrees/branches) after N days. Ships OFF — destructive-by-default
+  // on a user's git repo is not acceptable — and dirty leftovers only ever
+  // ring the bell, never auto-removed, under any setting (enforced again in
+  // the Rust removal path).
+  hkAutoClean: false,
+  hkAutoCleanDays: 7,
 };
 
 // The legacy top-level keys, and where each one now lives.
