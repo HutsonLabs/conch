@@ -74,7 +74,16 @@ class PeerPairModal {
   constructor(anchor, done) {
     this.anchor = anchor;
     this.done = done;
+    // True while a peer_confirm answer is on the wire. The answer cannot be
+    // retracted once sent, so while it is in flight every further input — the
+    // second click of a double-click (which lands on whatever occupies the
+    // button's position by then), Escape, the backdrop — is a no-op, and the
+    // wizard resolves with what the backend actually did.
     this.busy = false;
+    // Set once close() has run. Every async step checks it on resume: a step
+    // that resolves after the modal is gone must not paint into detached DOM,
+    // and an offer that arrives late must be declined, not stranded.
+    this.closed = false;
     // Set once peer_begin has an offer open on both machines. While it is set,
     // *any* exit from this modal has to answer the offer — see close().
     this.offer = null;
@@ -124,10 +133,12 @@ class PeerPairModal {
     try {
       ok = await invoke("peer_can_pair", { anchorId: this.anchor?.id });
     } catch (e) {
+      if (this.closed) return;
       // A gate that failed to answer is a gate that did not open. Erring
       // toward "cannot pair" is the only safe direction here.
       return this.blocked(String(e));
     }
+    if (this.closed) return;
     if (!ok) return this.blocked(null);
     this.runProbe();
   }
@@ -148,9 +159,13 @@ class PeerPairModal {
     announce(GATE_MESSAGE, true);
     const fix = mkBtn("Set up SSH…", "modal-btn primary", () => {
       // Imported lazily: sshModal.js opens this wizard, so a static import
-      // would close a cycle between the two modules.
+      // would close a cycle between the two modules. Hand over the anchor:
+      // this is "fix this workspace's connection", so the SSH modal opens in
+      // its repair mode with the fields already carrying where the workspace
+      // lives — not the create-a-new-workspace form, whose result would have
+      // no taker here anyway.
       this.close(false);
-      import("./sshModal.js").then((m) => m.openSshModal());
+      import("./sshModal.js").then((m) => m.openSshModal({ anchor: this.anchor }));
     });
     this.setActions([mkBtn("Close", "modal-btn", () => this.close(false)), fix], fix);
   }
@@ -164,8 +179,10 @@ class PeerPairModal {
     try {
       this.probe = await invoke("peer_probe", { anchorId: this.anchor?.id });
     } catch (e) {
+      if (this.closed) return;
       return this.failed(String(e));
     }
+    if (this.closed) return;
     const p = this.probe ?? {};
     this.body.replaceChildren();
     this.body.appendChild(
@@ -194,11 +211,20 @@ class PeerPairModal {
 
   async runBegin() {
     this.step("Opening the offer on both machines…");
+    let offer;
     try {
-      this.offer = await invoke("peer_begin", { anchorId: this.anchor?.id });
+      offer = await invoke("peer_begin", { anchorId: this.anchor?.id });
     } catch (e) {
+      if (this.closed) return;
       return this.failed(String(e));
     }
+    // The user may have cancelled while the invoke was in flight. The offer is
+    // real regardless — it holds a prompt on the other machine's screen — so a
+    // wizard that has already closed declines it here, the one place that
+    // knows it exists. close() ran before `this.offer` was assigned, so this
+    // is the only decline that will ever be sent for it.
+    if (this.closed) return this.declineOffer(offer);
+    this.offer = offer;
     this.renderSas();
   }
 
@@ -270,18 +296,30 @@ class PeerPairModal {
   }
 
   async confirm(approved) {
-    const offerId = this.offer?.offerId;
+    // One answer per offer. The second click of a double-click lands on
+    // whatever occupies the button's position after the first one repaints —
+    // possibly a different button — so re-entry is refused here rather than
+    // trusted to the action row having been cleared in time.
+    if (this.busy || this.closed || !this.offer) return;
+    this.busy = true;
+    const offerId = this.offer.offerId;
     // The fingerprint the six words covered, kept before the offer is dropped:
     // it is what the anchor gets bound to on success.
-    const fingerprint = this.offer?.remoteFingerprint ?? this.probe?.fingerprint;
+    const fingerprint = this.offer.remoteFingerprint ?? this.probe?.fingerprint;
     this.offer = null; // answered exactly once, whatever happens next
     this.step(approved ? "Pairing…" : "Rejecting…");
+    // No Cancel while the answer is on the wire: it was sent the moment the
+    // user clicked, and a button that cannot actually retract it would only
+    // let the wizard resolve with a lie.
+    this.setActions([]);
     let res;
     try {
       res = await invoke("peer_confirm", { offerId, approved });
     } catch (e) {
+      this.busy = false;
       return this.failed(String(e));
     }
+    this.busy = false;
     if (!approved) {
       // A rejected pair is a result, not an error: either the user caught a
       // mismatch or they simply backed out, and neither wants a modal to argue.
@@ -340,15 +378,29 @@ class PeerPairModal {
   /// Every exit runs through here, including Escape and the backdrop, because
   /// an offer left open holds a prompt on the other machine's screen. Closing
   /// the window *is* declining, and it is sent as one.
+  ///
+  /// Idempotent: the wizard resolves exactly once, and a second exit — from
+  /// any path — changes nothing. While a confirm answer is on the wire the
+  /// exit is refused instead, so the wizard stays up to report what the
+  /// backend actually did (see confirm()).
   close(paired) {
-    if (this.offer?.offerId) {
-      invoke("peer_confirm", { offerId: this.offer.offerId, approved: false }).catch(() => {});
-      this.offer = null;
-    }
+    if (this.closed || this.busy) return;
+    this.closed = true;
+    this.declineOffer(this.offer);
+    this.offer = null;
     document.removeEventListener("keydown", this.onKey, true);
     this.releaseDialog?.();
     this.overlay.remove();
     this.done(!!paired);
+  }
+
+  /// Fire-and-forget decline of an open offer. One code path for both callers
+  /// — close() for an offer the wizard holds, runBegin() for one that resolved
+  /// after the wizard was gone — so an offer is declined exactly once by
+  /// whichever of them ends up owning it.
+  declineOffer(offer) {
+    if (!offer?.offerId) return;
+    invoke("peer_confirm", { offerId: offer.offerId, approved: false }).catch(() => {});
   }
 }
 

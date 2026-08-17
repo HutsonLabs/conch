@@ -343,6 +343,80 @@ test("an approval the other side never completed is not a pairing", async () => 
   expect(bodyText()).toContain("studio.local");
 });
 
+// --- Mid-flight exits and re-entry ------------------------------------------
+
+test("cancelling while the offer is opening declines it the moment it arrives", async () => {
+  // peer_begin has already put a prompt on the other machine's screen by the
+  // time it resolves. If the user walked away first, the late offer must be
+  // declined right then — exactly once — not painted into a dead modal and
+  // left holding that prompt up until a backend timeout.
+  replies.peer_can_pair = true;
+  replies.peer_probe = { fingerprint: "SHA256:bbbb", port: 7421, version: "26.8.37", hostname: "studio.local" };
+  let releaseBegin;
+  replies.peer_begin = () => new Promise((r) => { releaseBegin = r; });
+  replies.peer_confirm = { paired: false };
+  const done = peerPair.openPeerPair(ANCHOR);
+  await settle();
+  button("Show the words").click();
+  await settle();
+  button("Cancel").click();
+  expect(await done).toBe(false);
+  expect(modal()).toBeNull();
+  // Nothing declined yet: at the moment of cancel, no offer existed.
+  expect(argsFor("peer_confirm")).toHaveLength(0);
+  releaseBegin(OFFER);
+  await settle();
+  // The stranded offer is declined exactly once, and no six words ever
+  // rendered — there is nobody left to compare them.
+  expect(argsFor("peer_confirm")).toEqual([{ offerId: "o1", approved: false }]);
+  expect(doc.body.querySelectorAll(".peer-word")).toHaveLength(0);
+});
+
+test("a second click while the approval is on the wire changes nothing", async () => {
+  // The second click of a double-click lands after the first repaints the
+  // action row, so it hits whatever occupies that spot by then — drive it at
+  // the original button (still wired, just detached), at every button the
+  // modal now shows, and at Escape. None of it may retract or re-send the
+  // answer, and the wizard must resolve with the backend's outcome.
+  let releaseConfirm;
+  replies.peer_confirm = () => new Promise((r) => { releaseConfirm = r; });
+  const { done } = await toSasStep();
+  const approve = button("They match — pair");
+  approve.click();
+  approve.click();
+  buttons().forEach((b) => b.click());
+  pressKey("Escape");
+  await settle();
+  expect(modal()).not.toBeNull(); // still up, still waiting on the backend
+  releaseConfirm({ paired: true });
+  await settle();
+  expect(argsFor("peer_confirm")).toEqual([{ offerId: "o1", approved: true }]);
+  expect(await done).toBe(true);
+});
+
+test("the blocked state's SSH hand-off opens this workspace's connection, not a blank form", async () => {
+  // "Set up SSH…" exists to fix the connection the gate just refused, so it
+  // must open the SSH modal in its repair mode over this anchor — fields
+  // already carrying where the workspace lives — not the create-a-new-
+  // workspace form, whose resolved result would have no taker here.
+  replies.peer_can_pair = false;
+  replies.ssh_config_hosts = [];
+  const done = peerPair.openPeerPair(ANCHOR);
+  await settle();
+  button("Set up SSH…").click();
+  expect(await done).toBe(false);
+  // The SSH modal arrives via dynamic import — give it a real tick, not just
+  // microtasks.
+  await new Promise((r) => setTimeout(r, 10));
+  await settle();
+  const ssh = doc.querySelector(".ssh-modal");
+  expect(ssh).not.toBeNull();
+  expect(ssh.querySelector(".modal-title").textContent).toBe("Workspace connection");
+  const values = ssh.querySelectorAll("input").map((i) => i.value);
+  expect(values).toContain(ANCHOR.connection.host);
+  expect(values).toContain(ANCHOR.path);
+});
+
 // --- The badge shared with settings and the switcher -----------------------
 
 test("degraded outranks offline and names the fix on the other machine", () => {
