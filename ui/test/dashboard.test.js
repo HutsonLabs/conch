@@ -99,7 +99,11 @@ class FakeElement {
     if (k.startsWith("data-")) this.dataset[k.slice(5)] = String(v);
   }
   getAttribute(k) {
-    return this.attrs[k] ?? null;
+    if (k in this.attrs) return this.attrs[k];
+    // dataset writes (housekeeping/sessionTree set `el.dataset.tip`) read
+    // back through getAttribute the way real DOM syncs them.
+    if (k.startsWith("data-")) return this.dataset[k.slice(5)] ?? null;
+    return null;
   }
   get textContent() {
     return this.childNodes.map((c) => c.textContent).join("");
@@ -639,4 +643,264 @@ test("scanTargets sweeps one target per host+repo and skips peers and stale host
     { repo: "/r/app", host: null, conn: null },
     { repo: "/r/app", host: "deck.local", conn: { host: "deck.local" } },
   ]);
+});
+
+// ---- #52: the views ---------------------------------------------------------
+
+test("sortFleet puts needs-you first (longest-stalled up top), then recency", () => {
+  expect(mod.sortFleet(sevenAgents()).map((a) => a.id)).toEqual([
+    "ag_perm", // stalled 38m — most in need of a human
+    "ag_q", // stalled 4m
+    "ag_notes", // 2m
+    "ag_bench", // 22m
+    "ag_eval", // ~1h
+    "ag_triage", // 2h
+    "ag_docs", // 2d
+  ]);
+});
+
+test("toCardRecord splits the wire states into the card's faces", () => {
+  const [perm, q, , , err, done, dead] = sevenAgents();
+  const p = mod.toCardRecord(perm);
+  expect(p.state).toBe("needs-permission");
+  expect(p.ask).toEqual({ tool: "Bash", command: "cargo sqlx migrate run" });
+  expect(p.host).toBe(null); // local — no broadcast glyph
+  const qq = mod.toCardRecord(q);
+  expect(qq.state).toBe("needs-question");
+  expect(qq.question.text).toBe("Rotate the prod-shaped fixtures too?");
+  expect(qq.host).toBe("deck.local"); // "ssh deck.local" reduced to the name
+  const e = mod.toCardRecord(err);
+  expect(e.state).toBe("error");
+  expect(e.error.stderr).toBe("CUDA error: out of memory");
+  const f = mod.toCardRecord(done);
+  expect(f.summary.text).toContain("3 findings");
+  const x = mod.toCardRecord(dead);
+  expect(x.state).toBe("exited");
+  expect(x.exited.sub).toMatch(/^last heartbeat /);
+  expect(x.agentDir).toBe("~/.term-hut/agents/ag_docs");
+});
+
+test("toCardRecord folds the worktree footprint in as the diff chip", () => {
+  const fp = { worktree: { repo: "/r", name: "x", path: "/r/.claude/worktrees/x" },
+    exists: true, dirty: true, added: 183, deleted: 42 };
+  expect(mod.toCardRecord(ag("ag_a", "working"), { footprint: fp }).diffstat)
+    .toEqual({ add: 183, del: 42 });
+  expect(mod.toCardRecord(ag("ag_a", "working"), { footprint: { exists: false } }).diffstat)
+    .toBeUndefined();
+});
+
+const content = () => pane().querySelector(".dash-scroll").children[0];
+
+test("the grid is one flat run of cards; remote agents wear the dim broadcast glyph", async () => {
+  replies.fleet_list = { hosts: [], agents: sevenAgents() };
+  mod.openDashboard();
+  await settle(40);
+  expect(content().className).toContain("dash-grid");
+  const cards = content().querySelectorAll(".acard");
+  expect(cards.length).toBe(7);
+  const withRmt = cards.filter((c) => c.querySelector(".rmt"));
+  expect(withRmt.length).toBe(2); // deck.local + gpu-box, nobody else
+  expect(withRmt[0].querySelector(".rmt").getAttribute("data-tip"))
+    .toBe("remote · ssh deck.local");
+  mod.closeDashboard();
+});
+
+test("stale hosts dim their cards to last-known values", async () => {
+  const agents = sevenAgents();
+  agents[3].stale = true; // gpu-box went quiet
+  replies.fleet_list = { hosts: [], agents };
+  mod.openDashboard();
+  await settle(40);
+  const cards = content().querySelectorAll(".acard");
+  expect(cards.map((c) => c.classList.contains("stale"))).toEqual(
+    [false, false, false, true, false, false, false]
+  );
+  mod.closeDashboard();
+});
+
+test("list view renders the same data and sort as rows, and a view switch keeps the filter", async () => {
+  replies.fleet_list = { hosts: [], agents: sevenAgents() };
+  mod.openDashboard();
+  await settle(40);
+  const input = pane().querySelector(".df-input");
+  input.value = "deck";
+  fire(input, "input");
+  expect(content().querySelectorAll(".acard").length).toBe(1);
+  const [, listBtn] = pane().querySelectorAll(".dtool");
+  fire(listBtn, "click");
+  expect(content().className).toContain("dash-list");
+  const rows = content().querySelectorAll(".lrow");
+  expect(rows.length).toBe(1); // the filter survived the switch
+  expect(input.value).toBe("deck");
+  expect(rows[0].querySelector(".l-label").textContent).toBe("ag_q");
+  // and unfiltered, the rows keep the grid's sort
+  input.value = "";
+  fire(input, "input");
+  expect(content().querySelectorAll(".lrow").map((r) => r.querySelector(".l-label").textContent))
+    .toEqual(["ag_perm", "ag_q", "ag_notes", "ag_bench", "ag_eval", "ag_triage", "ag_docs"]);
+  fire(pane().querySelectorAll(".dtool")[0], "click"); // back to grid for the next tests
+  mod.closeDashboard();
+});
+
+test("allow once / always / deny ride agent_answer_permission and refresh after", async () => {
+  replies.fleet_list = { hosts: [], agents: sevenAgents() };
+  replies.agent_answer_permission = { sent: true };
+  mod.openDashboard();
+  await settle(40);
+  const permCard = content().querySelectorAll(".acard")[0];
+  const [allow, always, deny] = permCard.querySelector(".ac-actions").querySelectorAll("button");
+  expect([allow.textContent, always.textContent, deny.textContent])
+    .toEqual(["allow once", "always", "deny"]);
+  const fleetCalls = () => invokes.filter(([c]) => c === "fleet_list").length;
+  const before = fleetCalls();
+  fire(allow, "click");
+  await settle(40);
+  let sent = invokes.filter(([c]) => c === "agent_answer_permission");
+  expect(sent.length).toBe(1);
+  expect(sent[0][1]).toEqual({ agentId: "ag_perm", decision: "allow" }); // local: no conn
+  expect(fleetCalls()).toBe(before + 1); // refreshed right after acting
+  fire(deny, "click");
+  await settle(40);
+  sent = invokes.filter(([c]) => c === "agent_answer_permission");
+  expect(sent[1][1].decision).toBe("deny");
+  mod.closeDashboard();
+});
+
+test("the quick reply sends agent_answer_text with the verbatim conn", async () => {
+  replies.fleet_list = { hosts: [], agents: sevenAgents() };
+  replies.agent_answer_text = { sent: true };
+  mod.openDashboard();
+  await settle(40);
+  const qCard = content().querySelectorAll(".acard")[1]; // ag_q, remote
+  const reply = qCard.querySelector(".ac-reply");
+  reply.value = "staging only";
+  fire(reply, "keydown", { key: "Enter" });
+  await settle(40);
+  const sent = invokes.find(([c]) => c === "agent_answer_text");
+  expect(sent[1]).toEqual({
+    agentId: "ag_q",
+    text: "staging only",
+    conn: { host: "deck.local", user: null, port: null }, // untouched
+  });
+  mod.closeDashboard();
+});
+
+test("an alreadyAnswered result surfaces as a toast, then refreshes", async () => {
+  replies.fleet_list = { hosts: [], agents: sevenAgents() };
+  replies.agent_answer_permission = {
+    sent: false,
+    alreadyAnswered: { host: "deck.local", at: NOW - 120 },
+    message: "already answered from deck.local 2m ago",
+  };
+  mod.openDashboard();
+  await settle(40);
+  doc.body.querySelectorAll(".toast").forEach((t) => t.remove());
+  const permCard = content().querySelectorAll(".acard")[0];
+  fire(permCard.querySelector(".ac-actions").querySelectorAll("button")[0], "click");
+  await settle(40);
+  expect(doc.body.querySelector(".toast")?.textContent)
+    .toBe("already answered from deck.local 2m ago");
+  mod.closeDashboard();
+});
+
+test("open workspace is the explicit fleet-attach + show-panel hand-off", async () => {
+  replies.fleet_list = { hosts: [], agents: sevenAgents() };
+  mod.openDashboard();
+  await settle(40);
+  const qCard = content().querySelectorAll(".acard")[1]; // ag_q on deck.local
+  winEvents = [];
+  fire(qCard.querySelector(".ac-open"), "click");
+  const show = winEvents.find((e) => e.type === "show-panel");
+  expect(show?.detail).toBe("claude");
+  const att = winEvents.find((e) => e.type === "fleet-attach");
+  expect(att?.detail).toEqual({
+    agentId: "ag_q",
+    conn: { host: "deck.local", user: null, port: null },
+    cwd: "/Users/u/code/ag_q",
+    label: "ag_q",
+    host: "ssh deck.local",
+    anchorId: null,
+    anchored: false,
+  });
+  // surfacing the chat panel dismissed the dashboard
+  expect(doc.body.dataset.dashboard).toBe("off");
+});
+
+test("review diff / try again / start again open the workspace (their real verbs are TODO)", async () => {
+  replies.fleet_list = { hosts: [], agents: sevenAgents() };
+  mod.openDashboard();
+  await settle(40);
+  for (const [idx, label] of [[4, "try again"], [5, "review diff"], [6, "start again"]]) {
+    mod.openDashboard();
+    await settle(40);
+    const card = content().querySelectorAll(".acard")[idx];
+    const btn = card.querySelector(".ac-actions").querySelectorAll("button")
+      .find((b) => b.textContent === label);
+    winEvents = [];
+    fire(btn, "click");
+    // (a resize rides along when show-panel closes the dashboard — the
+    // returning panels re-measure)
+    expect(winEvents.map((e) => e.type).filter((t) => t !== "resize"))
+      .toEqual(["show-panel", "fleet-attach"]);
+  }
+  mod.closeDashboard();
+});
+
+test("dismiss hides the card for this session and the counts follow", async () => {
+  replies.fleet_list = { hosts: [], agents: sevenAgents() };
+  mod.openDashboard();
+  await settle(40);
+  const doneCard = content().querySelectorAll(".acard")[5]; // ag_triage, finished
+  const dismiss = doneCard.querySelector(".ac-actions").querySelectorAll("button")
+    .find((b) => b.textContent === "dismiss");
+  fire(dismiss, "click");
+  expect(content().querySelectorAll(".acard").length).toBe(6);
+  expect(pane().querySelectorAll(".fchip")[0].textContent).toBe("all 6");
+  expect(pane().querySelectorAll(".fchip")[3].textContent).toBe("finished");
+  mod.closeDashboard();
+});
+
+test("worktree marker and dirty chip come from the housekeeping footprint", async () => {
+  replies.fleet_list = { hosts: [], agents: sevenAgents() };
+  replies.housekeep_footprint = (args) =>
+    args.cwd === "/Users/u/code/ag_triage"
+      ? { worktree: { repo: "/Users/u/code", name: "triage-0816", path: args.cwd },
+          exists: true, dirty: true, added: 102, deleted: 38 }
+      : { worktree: null, exists: false, dirty: false, added: 0, deleted: 0 };
+  mod.openDashboard();
+  await settle(40);
+  const card = content().querySelectorAll(".acard")[5]; // ag_triage
+  expect(card.querySelector(".wtg").getAttribute("data-tip"))
+    .toBe("worktree .claude/worktrees/triage-0816");
+  expect(card.querySelector(".dirty").textContent).toBe("+102 -38 uncommitted");
+  expect(card.querySelector(".status-diff").textContent).toBe("+102-38");
+  expect(content().querySelectorAll(".acard")[0].querySelector(".wtg")).toBeNull();
+  mod.closeDashboard();
+});
+
+test("the subagent glyph opens the session-tree popover on the card", async () => {
+  replies.fleet_list = { hosts: [], agents: sevenAgents() };
+  replies.housekeep_session_tree = (args) =>
+    args.agentId === "ag_notes"
+      ? { label: "ag_notes", total: 3, live: 2, subagentsLive: 1, mainLive: true,
+          mainTurns: 4, mainTokens: 12000,
+          subagents: [
+            { name: "style pass", live: true, tokens: 900, isolated: false },
+            { name: "diff review", live: false, tokens: 1200, isolated: true },
+          ] }
+      : { label: args.label, total: 1, live: 1, subagents: [] };
+  mod.openDashboard();
+  await settle(60);
+  const cards = content().querySelectorAll(".acard");
+  const notes = cards[2]; // ag_notes
+  const glyph = notes.querySelector(".subs");
+  expect(glyph).not.toBeNull();
+  expect(glyph.getAttribute("data-tip"))
+    .toBe("3 sessions this run · 1 subagent live — click for the tree");
+  expect(cards[0].querySelector(".subs")).toBeNull(); // no subagents, no glyph
+  fire(glyph, "click");
+  const pop = notes.querySelector(".st-pop");
+  expect(pop).not.toBeNull();
+  expect(pop.querySelectorAll(".st-row").length).toBe(3); // main + 2 subagents
+  mod.closeDashboard();
 });
