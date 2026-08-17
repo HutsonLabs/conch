@@ -152,7 +152,10 @@ fn write_private_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         f.write_all(bytes)?;
         f.sync_all()?;
-        std::fs::rename(&tmp, path)
+        std::fs::rename(&tmp, path)?;
+        // The rename is only durable once the directory entry is; without
+        // this, an offer the initiator watched us accept can vanish at boot.
+        std::fs::File::open(dir)?.sync_all()
     };
     write().map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
@@ -165,6 +168,10 @@ fn write_private_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 /// good for exactly one session, so a second offer claiming an open one is
 /// either a replay or a daemon that lost track of its own randomness.
 fn record_offer(path: &Path, offer: PendingOffer, now: u64) -> Result<(), String> {
+    // Same lock the pairings store takes: two `hut peer offer` processes (or
+    // an offer racing an approve) must serialize on one directory-wide
+    // decision, or a load-modify-save can resurrect a consumed nonce.
+    let _held = crate::peer::store::lock_dir(path.parent().ok_or("offers path has no parent")?)?;
     let (mut offers, _) = load_offers(path, now)?;
     if offers.iter().any(|o| o.nonce == offer.nonce) {
         return Err("a pairing offer with this nonce is already open".into());
@@ -177,6 +184,10 @@ fn record_offer(path: &Path, offer: PendingOffer, now: u64) -> Result<(), String
 /// and the table saved before the caller has decided anything, so a crash
 /// between here and the pairing write loses the pairing, never the guarantee.
 fn take_offer(path: &Path, nonce: &str, now: u64) -> Result<PendingOffer, String> {
+    // The nonce is a security token good for exactly one answer; without the
+    // lock, two concurrent `hut peer approve` processes could both read the
+    // pre-consumption table and both report ok.
+    let _held = crate::peer::store::lock_dir(path.parent().ok_or("offers path has no parent")?)?;
     let (mut offers, swept) = load_offers(path, now)?;
     let Some(at) = offers.iter().position(|o| o.nonce == nonce) else {
         // Still write back a sweep on a miss: an expired offer left on disk is
@@ -682,6 +693,28 @@ mod tests {
         record_offer(&path, pending("n1", 1_000), 1_000).expect("record");
         take_offer(&path, "n1", 1_000).expect("first answer");
         assert!(take_offer(&path, "n1", 1_000).is_err(), "a second answer must be refused");
+        let _ = std::fs::remove_dir_all(path.parent().expect("parent"));
+    }
+
+    #[test]
+    fn racing_answers_consume_a_nonce_exactly_once() {
+        // The lock in take_offer is what turns "single use" from a property of
+        // one process's view into a property of the disk: without it, both
+        // racers read the pre-consumption table and both report ok.
+        let path = tmp_path("race");
+        record_offer(&path, pending("n1", 1_000), 1_000).expect("record");
+        let wins: Vec<bool> = std::thread::scope(|s| {
+            (0..8)
+                .map(|_| {
+                    let p = path.clone();
+                    s.spawn(move || take_offer(&p, "n1", 1_010).is_ok())
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|h| h.join().expect("thread"))
+                .collect()
+        });
+        assert_eq!(wins.iter().filter(|w| **w).count(), 1, "exactly one answer may win");
         let _ = std::fs::remove_dir_all(path.parent().expect("parent"));
     }
 

@@ -510,6 +510,10 @@ async fn establish(app: &AppHandle, peer_id: &str) -> Result<Conn, String> {
     if crate::peer::normalize_fingerprint(&their_fp) != crate::peer::normalize_fingerprint(&presented) {
         return Err(format!("peer {peer_id} greeted as a different device"));
     }
+    // The link is proven both ways; stamp `last_seen` so the paired-devices
+    // table tells the truth. After the identity checks, not before — a failed
+    // handshake is not a sighting.
+    crate::peer::store::touch(&fingerprint);
 
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
     // One writer task, fed by every concurrent forward() on this connection —

@@ -17,11 +17,19 @@
 // directory on every filesystem we run on: a reader sees either the old file
 // or the new one.
 //
-// The in-memory copy is the working set and disk is a mirror of it; every
-// mutation saves before returning, so a caller that gets `Ok` knows the change
-// survived. Concurrency within the process is a `Mutex`; concurrency between
-// processes is last-writer-wins on the rename, which is acceptable because
-// pairings change at human speed and `last_seen` is advisory.
+// The *file* is the working set and the in-memory copy is a cache of it. That
+// ordering matters: handles to this store are short-lived and plentiful (every
+// command path loads its own), so a mutation applied to a handle's possibly
+// stale snapshot and then saved whole would silently revert whatever another
+// handle — or another process; `hut` subcommands write this file too — had
+// committed in between. A dropped pairing is a silently revoked (or worse, a
+// silently still-trusted) peer, so lost updates are not acceptable here the
+// way they might be for preferences. Every mutation therefore takes an
+// exclusive flock on `.peer.lock` in the same directory, re-reads the file,
+// applies itself to what is actually there, and writes back — temp file plus
+// rename as before, so a reader without the lock still never sees a partial
+// document. The lock file is shared with the offers table's writers, which
+// serializes a pairing commit against an offer answer as well.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -30,6 +38,39 @@ use serde::{Deserialize, Serialize};
 
 const FILE_NAME: &str = "pairings.json";
 const VERSION: u64 = 1;
+
+/// The one lock file for everything in the peer directory. One lock rather
+/// than one per document because `hut peer approve` mutates the offers table
+/// and the pairings list as two steps of a single decision, and two locks
+/// would only add an ordering to get wrong.
+const LOCK_FILE: &str = ".peer.lock";
+
+/// An exclusive inter-process lock on a peer-state directory, released on
+/// drop. flock rather than the temp-name trick because the failure this
+/// guards against is not a torn file (rename already prevents that) but a
+/// lost update: two processes both reading, both deciding, and the second
+/// rename erasing the first decision. flock also excludes two handles within
+/// one process — each `open` is its own file description — which is what makes
+/// every short-lived `PairingStore` handle safe against every other.
+pub(crate) struct DirLock(#[allow(dead_code)] std::fs::File);
+
+/// Block until this process holds the directory's write lock. Writers at
+/// human speed hold it for one read-modify-write, so waiting (rather than
+/// erroring, as try_lock would) is the behavior that makes concurrent
+/// `hut peer` invocations simply serialize instead of flaking.
+pub(crate) fn lock_dir(dir: &Path) -> Result<DirLock, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let path = dir.join(LOCK_FILE);
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .mode(0o600)
+        .open(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    file.lock().map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(DirLock(file))
+}
 
 /// One trusted peer.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -95,15 +136,7 @@ impl PairingStore {
     }
 
     pub fn load_from(path: PathBuf) -> Result<Self, String> {
-        let pairings = match std::fs::read_to_string(&path) {
-            Ok(text) => {
-                let doc: Doc = serde_json::from_str(&text)
-                    .map_err(|e| format!("{}: {e}", path.display()))?;
-                doc.pairings
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(e) => return Err(format!("{}: {e}", path.display())),
-        };
+        let pairings = read_list(&path)?;
         Ok(Self { path, inner: Mutex::new(pairings) })
     }
 
@@ -137,26 +170,19 @@ impl PairingStore {
     /// on fingerprint rather than id because the fingerprint is the identity —
     /// re-pairing a machine must not leave the old entry pinned alongside.
     pub fn add(&self, pairing: Pairing) -> Result<(), String> {
-        {
-            let mut list = self.lock()?;
+        self.mutate(move |list| {
             list.retain(|p| p.fingerprint != pairing.fingerprint && p.id != pairing.id);
             list.push(pairing);
-        }
-        self.save()
+        })
     }
 
     /// Revoke by id. `Ok(false)` means there was nothing to remove.
     pub fn remove(&self, id: &str) -> Result<bool, String> {
-        let removed = {
-            let mut list = self.lock()?;
+        self.mutate(|list| {
             let before = list.len();
             list.retain(|p| p.id != id);
             list.len() != before
-        };
-        if removed {
-            self.save()?;
-        }
-        Ok(removed)
+        })
     }
 
     /// Record that we just heard from a peer. Silently does nothing for an
@@ -164,30 +190,48 @@ impl PairingStore {
     /// a way to create trust.
     pub fn touch(&self, fingerprint: &str) -> Result<(), String> {
         let want = super::identity::normalize_fingerprint(fingerprint);
-        let hit = {
-            let mut list = self.lock()?;
-            match list.iter_mut().find(|p| p.fingerprint == want) {
-                Some(p) => {
-                    p.last_seen = now_secs();
-                    true
-                }
-                None => false,
+        self.mutate(move |list| {
+            if let Some(p) = list.iter_mut().find(|p| p.fingerprint == want) {
+                p.last_seen = now_secs();
             }
-        };
-        if hit {
-            self.save()?;
-        }
-        Ok(())
+        })
     }
 
-    /// Serialise and replace the file atomically. The temp name carries the pid
-    /// so two processes saving at once cannot corrupt each other's staging
-    /// file; whichever renames last wins, and neither ever exposes a partial
-    /// document.
-    pub fn save(&self) -> Result<(), String> {
-        let doc = Doc { version: VERSION, pairings: self.lock()?.clone() };
-        let text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
-        write_private_atomic(&self.path, text.as_bytes())
+    /// Every mutation goes through here: take the directory lock, re-read the
+    /// file, apply the change to what is actually there, persist, and only
+    /// then refresh this handle's cache. Applying to the fresh read — never to
+    /// `self.inner` — is the whole point: this handle may have been loaded
+    /// before another handle (or another process) committed, and a
+    /// write-through of the stale snapshot would silently undo that commit.
+    /// An unchanged list skips the write, so a touch for an unknown peer or a
+    /// remove of a missing id costs a read and no churn.
+    fn mutate<R>(&self, apply: impl FnOnce(&mut Vec<Pairing>) -> R) -> Result<R, String> {
+        let dir = self.path.parent().ok_or("pairings path has no parent")?;
+        let _held = lock_dir(dir)?;
+        let mut list = read_list(&self.path)?;
+        let before = list.clone();
+        let result = apply(&mut list);
+        if list != before {
+            let doc = Doc { version: VERSION, pairings: list.clone() };
+            let text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
+            write_private_atomic(&self.path, text.as_bytes())?;
+        }
+        *self.lock()? = list;
+        Ok(result)
+    }
+}
+
+/// The file's pairings, or empty when it does not exist yet — first run is the
+/// common case, so a missing file is a state, not an error.
+fn read_list(path: &Path) -> Result<Vec<Pairing>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => {
+            let doc: Doc =
+                serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+            Ok(doc.pairings)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
     }
 }
 
@@ -225,7 +269,13 @@ fn write_private_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         // Durability before visibility: without the sync, a crash can leave the
         // renamed-into-place file with the right name and zero bytes.
         f.sync_all()?;
-        std::fs::rename(&tmp, path)
+        std::fs::rename(&tmp, path)?;
+        // And durability of the *name*: the rename lives in the directory, so
+        // until the directory itself is synced a power cut can quietly revert
+        // to the old file — a pairing the user watched succeed, gone at next
+        // boot. Old-or-new is still guaranteed either way; this closes the
+        // "watched it succeed" half.
+        std::fs::File::open(dir)?.sync_all()
     };
 
     write().map_err(|e| {
@@ -251,6 +301,17 @@ pub fn by_fingerprint(fingerprint: &str) -> Option<Pairing> {
 /// `conn: {"kind":"peer","id":…}`.
 pub fn get(id: &str) -> Option<Pairing> {
     PairingStore::load().ok()?.find(id).ok()?
+}
+
+/// Advisory "we just heard from this peer", for the connect paths on both
+/// ends of the link. Best-effort by design: `last_seen` is display data, and
+/// a connection that is already up and authenticated must not be failed — or
+/// even delayed into a caller's error path — because a bookkeeping write
+/// could not happen.
+pub fn touch(fingerprint: &str) {
+    if let Ok(store) = PairingStore::load() {
+        let _ = store.touch(fingerprint);
+    }
 }
 
 #[cfg(test)]
@@ -343,6 +404,90 @@ mod tests {
         assert_eq!(list.len(), 1, "touching an unknown peer must not add it");
         assert!(list[0].last_seen > 0);
         let _ = std::fs::remove_dir_all(path.parent().expect("parent"));
+    }
+
+    /// The lost-update race the directory lock exists for: many short-lived
+    /// handles committing at once, each of which loaded before the others
+    /// wrote. Without the lock this is last-writer-wins on the rename and most
+    /// of these pairings silently vanish — which, for a trust store, is a
+    /// silent revocation.
+    #[test]
+    fn concurrent_handles_do_not_lose_each_others_writes() {
+        let path = tmp_path("race-add");
+        let threads: Vec<_> = (0..8u32)
+            .map(|i| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    let store = PairingStore::load_from(path).expect("load");
+                    // Distinct in the first 16 chars: the id is derived from
+                    // the fingerprint's prefix, and colliding ids would make
+                    // add() *replace* — a different behavior than the lost
+                    // update this test exists to catch.
+                    let fp = format!("{:x}", i).repeat(64);
+                    store.add(sample(&format!("machine-{i}"), &fp)).expect("add");
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().expect("join");
+        }
+        let list = PairingStore::load_from(path.clone()).expect("reload").list().expect("list");
+        assert_eq!(list.len(), 8, "every racing add must survive every other");
+        let _ = std::fs::remove_dir_all(path.parent().expect("parent"));
+    }
+
+    /// The single-writer variant of the same defect: a handle loaded before
+    /// another handle's commit must apply its mutation to the file's current
+    /// truth, not to its own stale snapshot — a `last_seen` stamp is never a
+    /// license to revert someone's fresh pairing.
+    #[test]
+    fn a_touch_through_a_stale_handle_does_not_revert_a_fresh_pairing() {
+        let path = tmp_path("race-touch");
+        let mut a = sample("laptop", &"aa".repeat(32));
+        a.last_seen = 0;
+        PairingStore::load_from(path.clone()).expect("load").add(a.clone()).expect("add a");
+
+        // Loaded now: this handle's snapshot predates b.
+        let stale = PairingStore::load_from(path.clone()).expect("stale handle");
+        let b = sample("desktop", &"bb".repeat(32));
+        PairingStore::load_from(path.clone()).expect("fresh handle").add(b.clone()).expect("add b");
+
+        stale.touch(&a.fingerprint).expect("touch through the stale handle");
+
+        let list = PairingStore::load_from(path.clone()).expect("reload").list().expect("list");
+        assert_eq!(list.len(), 2, "the stale handle's write must not drop the fresh pairing");
+        let touched = list.iter().find(|p| p.fingerprint == a.fingerprint).expect("a survives");
+        assert!(touched.last_seen > 0, "and the touch itself landed");
+        assert!(list.iter().any(|p| p.fingerprint == b.fingerprint), "b survives");
+        let _ = std::fs::remove_dir_all(path.parent().expect("parent"));
+    }
+
+    /// Two lock holders can never overlap, in-process included: each `open`
+    /// of the lock file is its own file description, so flock excludes the
+    /// second handle even inside one process — which is exactly the shape of
+    /// every store handle in the daemon.
+    #[test]
+    fn the_directory_lock_excludes_a_second_holder() {
+        let path = tmp_path("lock-excl");
+        let dir = path.parent().expect("parent").to_path_buf();
+        let held = lock_dir(&dir).expect("first lock");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let contender = {
+            let dir = dir.clone();
+            std::thread::spawn(move || {
+                let _second = lock_dir(&dir).expect("second lock, after release");
+                tx.send(()).expect("send");
+            })
+        };
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_millis(150)).is_err(),
+            "the second holder must block while the first is held"
+        );
+        drop(held);
+        rx.recv_timeout(std::time::Duration::from_secs(5))
+            .expect("releasing the first lock admits the second");
+        contender.join().expect("join");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
