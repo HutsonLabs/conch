@@ -20,6 +20,10 @@
 import { invoke } from "./tauri.js";
 import { div, el } from "./dom.js";
 import { toast } from "./toast.js";
+import { getUiState, saveUiState } from "./uistate.js";
+import { settings } from "./settings.js";
+import { filterFleet } from "./fleetPalette.js";
+import { isUncommitted, renderDrawer, broomTip } from "./housekeeping.js";
 
 // The data leg, seamed like fleetPalette.js: bun's suite shares one module
 // registry, so tests inject their own invoke instead of fighting over the
@@ -32,6 +36,21 @@ export function _setInvokeForTest(fn) {
 /// How often the visible dashboard re-reads the fleet. Each tick is one
 /// fleet_list, served per-host from the backend's snapshot cache.
 export const POLL_MS = 4000;
+
+/// Account rings re-fetch cadence (usage.js polls the same undocumented
+/// endpoint at the same pace) and the worktree-footprint cache TTL — a
+/// footprint is a git status on the agent's host, so it must not ride every
+/// 4s fleet tick.
+const USAGE_MS = 60_000;
+const FOOTPRINT_TTL = 30_000;
+
+/// Filter placeholder — exact copy (issue #51 / 06-dashboard.html).
+export const FILTER_PLACEHOLDER = "filter — label, cwd, host";
+
+/// The toast behind `new agent` until E10's dialog registers a listener that
+/// preventDefault()s the event.
+export const NEW_AGENT_TOAST =
+  "the new-agent dialog isn't wired yet (E10) — start one from a workspace composer meanwhile";
 
 // Footer hints — exact copy from the spec (issue #50 / 06-dashboard.html).
 export const FOOT_HINTS = [
@@ -58,8 +77,41 @@ let pollTimer = null;
 let seq = 0; // fetch generation — a slow reply can't overwrite a fast one
 
 let fleet = { hosts: [], agents: [] };
+let query = ""; // the filter field's live text
+let chip = "all"; // the active state chip
+let view = null; // "grid" | "list"; resolved lazily from the persisted pref
+const dismissed = new Set(); // "dismiss"ed agent ids, session-scoped
+
+// toolbar DOM, built once by buildBar
+let filterInput = null;
+let chipsEl = null;
+let ringEls = null; // { "5h": el, wk: el }
+let gridBtn = null;
+let listBtn = null;
+let broomBtn = null;
+let broomBadge = null;
+
+// enrichment caches
+const footprints = new Map(); // hostKey|cwd -> { at, fp }
+let usageAt = 0;
+let hkRows = null; // last housekeep_scan rows (with conns re-attached)
+let drawerEl = null; // the open housekeeping drawer, if any
 
 export const dashboardOpen = () => document.body?.dataset?.dashboard === "on";
+
+/// Test hook: back to a cold module (data and caches, not the built pane).
+export function _resetForTest() {
+  fleet = { hosts: [], agents: [] };
+  query = "";
+  chip = "all";
+  view = null;
+  dismissed.clear();
+  footprints.clear();
+  usageAt = 0;
+  hkRows = null;
+  closeHousekeeping();
+  if (filterInput) filterInput.value = "";
+}
 
 // --- the ellipsis (More…) menu ----------------------------------------------
 // Panel switching and the app actions fold in here per shell.html: a panels
@@ -180,6 +232,231 @@ export function toggleMoreMenu(anchorBtn) {
   window.addEventListener("mousedown", dismiss, true);
 }
 
+// --- pure toolbar helpers ----------------------------------------------------
+
+/// The bare host name for a fleet entry: null for local, "deck.local" for
+/// `ssh deck.local`, a peer by its display name.
+export function hostName(a) {
+  if (!a || a.hostKind === "local" || !a.host) return null;
+  return a.host.startsWith("ssh ") ? a.host.slice(4) : a.host;
+}
+
+/// The state chips with their live counts (06-dashboard.html: `all 7 ·
+/// needs you 2 · working 2 · finished 1`, plus 09's `uncommitted` chip fed
+/// by housekeeping's dirty detection).
+export function chipModel(agents, uncommittedIds = new Set()) {
+  const n = (f) => agents.filter(f).length;
+  return [
+    { id: "all", label: "all", count: agents.length },
+    { id: "needs", label: "needs you", count: n((a) => a.state === "waiting-on-you") },
+    { id: "working", label: "working", count: n((a) => a.state === "working") },
+    { id: "finished", label: "finished", count: n((a) => a.state === "finished") },
+    { id: "uncommitted", label: "uncommitted", count: n((a) => uncommittedIds.has(a.id)) },
+  ];
+}
+
+/// Filter the fleet by the active chip.
+export function applyChip(agents, chipId, uncommittedIds = new Set()) {
+  switch (chipId) {
+    case "needs": return agents.filter((a) => a.state === "waiting-on-you");
+    case "working": return agents.filter((a) => a.state === "working");
+    case "finished": return agents.filter((a) => a.state === "finished");
+    case "uncommitted": return agents.filter((a) => uncommittedIds.has(a.id));
+    default: return agents;
+  }
+}
+
+/// The persisted grid/list choice ("grid" until someone picks list).
+export function viewPref(state = getUiState()) {
+  return state?.dashView === "list" ? "list" : "grid";
+}
+
+/// Reset phrasing for the account-ring tooltips, the mockup's three shapes:
+/// "34m", "1h 12m", and "Thu 9am" beyond two days out.
+export function fmtReset(iso, nowMs = Date.now()) {
+  if (!iso) return null;
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return null;
+  const mins = Math.round((t - nowMs) / 60000);
+  if (mins <= 0) return "now";
+  if (mins < 60) return `${mins}m`;
+  if (mins < 48 * 60) {
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    return m ? `${h}h ${m}m` : `${h}h`;
+  }
+  const d = new Date(t);
+  const wd = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d.getDay()];
+  const h12 = d.getHours() % 12 || 12;
+  const mm = d.getMinutes();
+  return `${wd} ${h12}${mm ? ":" + String(mm).padStart(2, "0") : ""}${d.getHours() < 12 ? "am" : "pm"}`;
+}
+
+/// Account-ring tooltip: `account 5h window · 34% · resets 1h 12m`. Failures
+/// of the undocumented usage endpoint read as "no data", never as an error
+/// (the usage.js posture).
+export function accountTip(kind, w, nowMs = Date.now()) {
+  const base = kind === "wk" ? "account weekly" : "account 5h window";
+  const p = w?.percent;
+  if (typeof p !== "number" || !Number.isFinite(p)) return `${base} · no data`;
+  const pct = Math.round(Math.max(0, Math.min(100, p)));
+  const reset = fmtReset(w.resetsAt, nowMs);
+  return `${base} · ${pct}%` + (reset ? ` · resets ${reset}` : "");
+}
+
+/// The repos worth sweeping for the broom, derived from the fleet itself:
+/// one target per host+repo an agent lives in (the footprint's worktree
+/// repo when known — the agent cwd IS the worktree, not the repo — else the
+/// cwd). Peer hosts are skipped: housekeep_scan speaks Option<SshConn>, and
+/// a peer-shaped conn is not one; stale hosts are skipped as unreachable.
+export function scanTargets(agents, fpLookup = fpOf) {
+  const out = new Map();
+  for (const a of agents ?? []) {
+    const cwd = a.meta?.cwd;
+    if (!cwd || a.hostKind === "peer" || a.stale) continue;
+    const repo = fpLookup(a)?.worktree?.repo ?? cwd;
+    const host = hostName(a);
+    const key = `${host ?? ""}|${repo}`;
+    if (!out.has(key)) out.set(key, { repo, host, conn: a.conn ?? null });
+  }
+  return [...out.values()];
+}
+
+// --- enrichment: footprints, usage, the broom scan ---------------------------
+
+const fpKeyOf = (a) => `${a.hostKey ?? ""}|${a.meta?.cwd ?? ""}`;
+
+function fpOf(a) {
+  return footprints.get(fpKeyOf(a))?.fp ?? null;
+}
+
+/// Refresh one agent's worktree footprint if its cache entry is stale. The
+/// claim is written before the await so a burst of ticks can't stack calls.
+async function ensureFootprint(a, now) {
+  const cwd = a.meta?.cwd;
+  if (!cwd || a.hostKind === "peer" || a.stale) return;
+  const key = fpKeyOf(a);
+  const hit = footprints.get(key);
+  if (hit && now - hit.at < FOOTPRINT_TTL) return;
+  footprints.set(key, { at: now, fp: hit?.fp ?? null });
+  const args = { cwd };
+  if (a.conn) args.conn = a.conn;
+  const fp = await call("housekeep_footprint", args).catch(() => null);
+  const cur = footprints.get(key);
+  if (cur && fp) cur.fp = fp;
+}
+
+function uncommittedIds(agents) {
+  return new Set(agents.filter((a) => isUncommitted(fpOf(a))).map((a) => a.id));
+}
+
+async function maybeUsage() {
+  if (Date.now() - usageAt < USAGE_MS) return;
+  usageAt = Date.now();
+  const u = await call("usage_fetch", {}).catch(() => null);
+  paintRings(u);
+}
+
+function paintRings(u) {
+  if (!ringEls) return;
+  for (const [kind, key] of [["5h", "fiveHour"], ["wk", "week"]]) {
+    const m = ringEls[kind];
+    const w = u?.[key];
+    m.setAttribute("data-tip", accountTip(kind, w));
+    const p = typeof w?.percent === "number" && Number.isFinite(w.percent)
+      ? Math.round(Math.max(0, Math.min(100, w.percent))) : 0;
+    m.querySelector(".ring")?.style.setProperty("--p", String(p));
+  }
+}
+
+/// Sweep the fleet's repos for leftovers and repaint the broom badge. Rows
+/// get their host's conn re-attached (housekeep_scan reports only the host
+/// label), which removal and review need back.
+async function scanLeftovers() {
+  const targets = scanTargets(fleet.agents ?? []);
+  const res = targets.length
+    ? await call("housekeep_scan", { targets }).catch(() => null)
+    : { rows: [] };
+  hkRows = res?.rows ?? [];
+  const connOf = new Map(targets.map((t) => [t.host ?? "", t.conn]));
+  for (const r of hkRows) r.conn = connOf.get(r.host ?? "") ?? null;
+  paintBroom();
+}
+
+function paintBroom() {
+  if (!broomBtn) return;
+  const n = hkRows?.length ?? 0;
+  broomBtn.setAttribute("title", broomTip(hkRows ?? []));
+  broomBadge.hidden = n === 0;
+  broomBadge.textContent = n ? String(n) : "";
+}
+
+// --- the housekeeping drawer -------------------------------------------------
+
+function closeHousekeeping() {
+  if (!drawerEl) return;
+  document.removeEventListener("keydown", onDrawerKey, true);
+  drawerEl.remove();
+  drawerEl = null;
+}
+
+function onDrawerKey(e) {
+  if (e.key !== "Escape") return;
+  e.preventDefault?.();
+  e.stopPropagation?.();
+  closeHousekeeping();
+}
+
+/// The broom's drawer over the pane: every leftover worktree and branch,
+/// housekeeping.js's renderDrawer skinned by the .hk styles index.html
+/// already carries. Opening rescans, so the drawer never shows a stale sweep.
+export async function openHousekeeping() {
+  ensurePane();
+  closeHousekeeping();
+  await scanLeftovers();
+  const { el: drawer } = renderDrawer(hkRows ?? [], {
+    autoClean: { enabled: settings().hkAutoClean, days: settings().hkAutoCleanDays },
+    onClose: closeHousekeeping,
+    // TODO(E9): a per-row review surface (open the leftover worktree in a
+    // workspace) needs an anchor hand-off that has no event contract yet.
+    onReview: (row) => toast(`review ${row.path ?? row.branch} in its workspace`, "info"),
+    // TODO(E9): PR creation has no backend command yet.
+    onMakePr: () => toast("make PR isn't wired yet", "info"),
+    onRemove: async (rows) => {
+      const items = rows.map((r) => ({
+        kind: r.kind,
+        repo: r.repo,
+        path: r.path ?? null,
+        branch: r.branch ?? null,
+        conn: r.conn ?? null,
+      }));
+      const res = await call("housekeep_remove", { items }).catch((e) => {
+        toast(String(e), "err");
+        return null;
+      });
+      const failed = Array.isArray(res) ? res.filter((r) => !r.ok) : [];
+      for (const f of failed) toast(`${f.path ?? f.branch}: ${f.error}`, "err");
+      footprints.clear(); // removed trees change the dirty chips too
+      await openHousekeeping(); // rescan + re-render the drawer
+      refreshDashboard();
+    },
+  });
+  drawerEl = drawer;
+  pane.appendChild(drawer);
+  document.addEventListener("keydown", onDrawerKey, true);
+}
+
+// --- the new-agent hand-off --------------------------------------------------
+
+/// Dispatch the `new-agent-open` contract (E10's dialog listens and
+/// preventDefault()s once it exists). Unhandled, it says so instead of
+/// silently doing nothing.
+export function openNewAgent(detail = {}) {
+  const ev = new CustomEvent("new-agent-open", { detail, cancelable: true });
+  const unhandled = window.dispatchEvent(ev);
+  if (unhandled) toast(NEW_AGENT_TOAST, "info");
+}
+
 // --- the pane ----------------------------------------------------------------
 
 function footRow() {
@@ -223,25 +500,157 @@ function ensurePane() {
   return pane;
 }
 
-// Stage hook: the toolbar lands with #51. Kept as a builder so the bar owns
-// its own DOM and state.
-function buildBar() {
-  return div("dash-bar");
+// Icon-only toolbar marks, straight from the mockup (safe static markup, set
+// via innerHTML — the dom.js CHECK_SVG precedent).
+const SVG15 =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" ' +
+  'stroke-linecap="round" stroke-linejoin="round">';
+const SEARCH_SVG =
+  SVG15 + '<path d="M10 10m-7 0a7 7 0 1 0 14 0a7 7 0 1 0 -14 0"/><path d="M21 21l-6 -6"/></svg>';
+const GRID_SVG =
+  SVG15 + '<path d="M4 4h6v6H4z"/><path d="M14 4h6v6h-6z"/><path d="M4 14h6v6H4z"/>' +
+  '<path d="M14 14h6v6h-6z"/></svg>';
+const LIST_SVG = SVG15 + '<path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/></svg>';
+const BROOM_SVG =
+  SVG15 + '<path d="M19 3l-8.5 8.5"/><path d="M10 11l3 3"/>' +
+  '<path d="M5 21c3.5 -1 5.5 -3 6.5 -6l-3 -3c-3 1 -5 3 -6 6.5z"/></svg>';
+
+export const currentView = () => view ?? (view = viewPref());
+
+function setView(v) {
+  if (v !== "grid" && v !== "list") return;
+  view = v;
+  saveUiState({ dashView: v });
+  paintViewButtons();
+  render();
 }
 
-// Render the current fleet into the pane. Filled in by #52 (grid + list); the
-// shell keeps it a no-op so the pane, toggle and menu stand on their own.
-function render() {}
+function paintViewButtons() {
+  gridBtn?.classList.toggle("active", currentView() === "grid");
+  listBtn?.classList.toggle("active", currentView() === "list");
+}
+
+function dtool(title, svg, onClick) {
+  const b = el("button", "dtool");
+  b.setAttribute("title", title);
+  b.innerHTML = svg;
+  b.addEventListener("click", (e) => {
+    e.stopPropagation?.();
+    onClick();
+  });
+  return b;
+}
+
+function meterEl(kind) {
+  const m = el("span", "m tip tb");
+  m.setAttribute("data-tip", accountTip(kind, null));
+  const ring = el("span", "ring");
+  ring.style.setProperty("--p", "0");
+  m.appendChild(ring);
+  m.appendChild(el("span", "ml", kind));
+  return m;
+}
+
+/// The toolbar (06-dashboard.html): filter · state chips · account rings ·
+/// grid/list toggle · broom · the accent new-agent CTA.
+function buildBar() {
+  const bar = div("dash-bar");
+
+  const wrap = div("dash-filter");
+  const icon = el("span", "df-icon");
+  icon.innerHTML = SEARCH_SVG;
+  filterInput = document.createElement("input");
+  filterInput.className = "df-input";
+  filterInput.type = "text";
+  filterInput.spellcheck = false;
+  filterInput.setAttribute("placeholder", FILTER_PLACEHOLDER);
+  filterInput.addEventListener("input", () => {
+    query = filterInput.value ?? "";
+    render();
+  });
+  wrap.append(icon, filterInput);
+  bar.appendChild(wrap);
+
+  chipsEl = div("dash-chips"); // display:contents — the chips sit in the bar's flow
+  bar.appendChild(chipsEl);
+
+  const right = div("dash-right");
+  ringEls = { "5h": meterEl("5h"), wk: meterEl("wk") };
+  right.appendChild(ringEls["5h"]);
+  right.appendChild(ringEls.wk);
+  right.appendChild(el("span", "vsep"));
+  gridBtn = dtool("Grid view", GRID_SVG, () => setView("grid"));
+  listBtn = dtool("List view", LIST_SVG, () => setView("list"));
+  right.appendChild(gridBtn);
+  right.appendChild(listBtn);
+  broomBtn = dtool("Housekeeping", BROOM_SVG, () => {
+    openHousekeeping();
+  });
+  broomBadge = el("span", "hk-count");
+  broomBadge.hidden = true;
+  broomBtn.appendChild(broomBadge);
+  right.appendChild(broomBtn);
+  const newBtn = el("button", "dash-new", "new agent");
+  newBtn.addEventListener("click", () => openNewAgent());
+  right.appendChild(newBtn);
+  bar.appendChild(right);
+
+  paintViewButtons();
+  return bar;
+}
+
+function paintChips(model) {
+  if (!chipsEl) return;
+  const btns = model.map((c) => {
+    const b = el("button", "fchip" + (chip === c.id ? " active" : ""), c.label + " ");
+    // Zero-count chips wear the bare label (09's `needs you`); `all` always
+    // carries its count.
+    if (c.count > 0 || c.id === "all") b.appendChild(el("b", null, String(c.count)));
+    else b.textContent = c.label;
+    b.dataset && (b.dataset.chip = c.id);
+    b.addEventListener("click", () => {
+      chip = chip === c.id ? "all" : c.id; // re-click returns to all
+      render();
+    });
+    return b;
+  });
+  chipsEl.replaceChildren(...btns);
+}
+
+/// The agents the current filter + chip leave on screen, in render order so
+/// far (#52 adds the needs-you-first sort and the card/list painting).
+export function visibleAgents() {
+  const base = (fleet.agents ?? []).filter((a) => !dismissed.has(a.id));
+  const un = uncommittedIds(base);
+  return applyChip(filterFleet(base, query), chip, un);
+}
+
+// Render the pane from current state: chips with live counts, then the
+// grid/list content (#52).
+function render() {
+  if (!pane) return;
+  const base = (fleet.agents ?? []).filter((a) => !dismissed.has(a.id));
+  paintChips(chipModel(base, uncommittedIds(base)));
+  renderContent(visibleAgents());
+}
+
+// Filled in by #52 (grid + list renderings).
+function renderContent() {}
 
 // --- data --------------------------------------------------------------------
 
-/// One fleet_list round trip; keeps the last good answer on failure. Public
-/// so verbs can force a refresh right after acting.
+/// One fleet_list round trip plus the enrichment the toolbar and cards read
+/// (worktree footprints, account rings); keeps the last good answer on
+/// failure. Public so verbs can force a refresh right after acting.
 export async function refreshDashboard() {
   const gen = ++seq;
+  maybeUsage();
   const data = await call("fleet_list", {}).catch(() => null);
   if (gen !== seq || !dashboardOpen()) return;
   if (data) fleet = data;
+  const now = Date.now();
+  await Promise.all((fleet.agents ?? []).map((a) => ensureFootprint(a, now)));
+  if (gen !== seq || !dashboardOpen()) return;
   render();
 }
 
@@ -260,7 +669,7 @@ export function openDashboard() {
   if (dashboardOpen()) return;
   document.body.dataset.dashboard = "on";
   paintButton(true);
-  refreshDashboard();
+  refreshDashboard().then(() => scanLeftovers().catch(() => {}));
   if (!pollTimer) pollTimer = setInterval(refreshDashboard, POLL_MS);
 }
 
@@ -329,6 +738,36 @@ body[data-dashboard="on"] #sidebar-gutter{display:none !important}
 .dash{flex:1;display:flex;flex-direction:column;min-height:0}
 .dash-bar{flex:none;display:flex;align-items:center;gap:0.4375rem;
   padding:0.625rem 0.75rem 0.5625rem}
+
+/* toolbar: filter, state chips, then the account's windows and the panel
+   verbs — matching the composer's right-to-left weight (mockup 06/07/09) */
+.dash-filter{display:flex;align-items:center;gap:0.4375rem;flex:0 1 15rem;min-width:8rem;
+  background:var(--surface);border:1px solid var(--border);border-radius:0.4375rem;
+  padding:0.25rem 0.5625rem}
+.dash-filter .df-icon{display:inline-flex;flex:none;color:var(--subtext)}
+.dash-filter .df-icon svg{width:0.8125rem;height:0.8125rem}
+.dash-filter .df-input{flex:1;min-width:0;border:0;background:transparent;outline:none;
+  font-family:inherit;font-size:0.6875rem;color:var(--text)}
+.dash-filter .df-input::placeholder{color:var(--ctp-overlay1)}
+.dash-chips{display:contents}
+.fchip{border:1px solid var(--border);background:transparent;border-radius:999px;
+  padding:0.125rem 0.625rem;font-size:0.6875rem;color:var(--subtext);white-space:nowrap;
+  font-family:inherit;cursor:pointer}
+.fchip b{font-weight:600;color:var(--text-alt)}
+.fchip:hover{color:var(--text);background:var(--bg)}
+.fchip.active{background:color-mix(in srgb,var(--accent) 18%,transparent);
+  border-color:color-mix(in srgb,var(--accent) 45%,var(--border));color:var(--text)}
+.dash-right{margin-left:auto;display:flex;align-items:center;gap:0.625rem}
+.dash-right .vsep{width:1px;height:1rem;background:var(--border)}
+.dtool{position:relative;display:flex;align-items:center;color:var(--subtext);
+  padding:0.1875rem;border-radius:0.3125rem;border:0;background:transparent;cursor:pointer}
+.dtool:hover{color:var(--text)}
+.dtool.active{color:var(--text)}
+.dtool svg{width:0.9375rem;height:0.9375rem;display:block}
+.dtool .hk-count[hidden]{display:none}
+.dash-new{background:var(--accent);color:var(--bg);font-weight:600;border:0;cursor:pointer;
+  border-radius:0.4375rem;padding:0.25rem 0.6875rem;font-size:0.6875rem;white-space:nowrap;
+  font-family:inherit}
 .dash-scroll{flex:1;min-height:0;overflow-y:auto;padding:0.125rem 0.75rem 0.75rem}
 .dash-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(20.5rem,1fr));gap:0.625rem}
 .dash-foot{flex:none;display:flex;gap:1rem;padding:0.4375rem 0.875rem;
