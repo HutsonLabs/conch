@@ -14,10 +14,12 @@
 // every leg goes through `agents_list` (locally, conn-parameterized over SSH,
 // or as a forwarded frame to a peer); this module only merges and tags.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::mpsc;
 use std::time::Duration;
 
+use base64::Engine;
 use serde_json::{json, Value};
 use tauri::Manager;
 
@@ -32,6 +34,17 @@ const HOST_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The host tag for this machine, straight from the mockup.
 const LOCAL_TAG: &str = "this mac";
+
+/// How much of out.ndjson's tail state derivation reads. The signals live at
+/// the end of the stream (the pending permission, the closing result); 64 KiB
+/// holds the last few turns of any real session without shipping megabytes of
+/// transcript per agent over SSH.
+const OUT_TAIL_CAP: u64 = 64 * 1024;
+/// err.log tail cap — only the last line is surfaced, the rest is context.
+const ERR_TAIL_CAP: u64 = 8 * 1024;
+/// Bound on the per-host snapshot exec over SSH; a host that answered
+/// agents_list but stalls on the tails still yields (coarse) states.
+const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(5);
 
 // --- hosts -------------------------------------------------------------------
 
@@ -247,6 +260,310 @@ fn merge(reports: Vec<HostReport>) -> Value {
     json!({ "hosts": hosts, "agents": agents })
 }
 
+// --- state derivation --------------------------------------------------------
+//
+// The five states of the fleet vocabulary — working / waiting-on-you /
+// finished / error / exited — read from the agent dir alone, no attach. The
+// inputs are the tail of out.ndjson (the CLI's own stream: with
+// `--permission-prompt-tool stdio` a pending tool approval is a
+// `control_request {subtype:"can_use_tool"}` line sitting unanswered at the
+// end; a completed turn is a `result` record carrying the closing text), the
+// tail of err.log, and liveness from agents_list. The derivation works on
+// *content*, not paths, so the same function serves a local dir read and a
+// tail shipped over SSH.
+
+/// What a state derivation reads: the two file tails plus the optional
+/// heartbeat stamp (unix seconds) an agent-side writer may keep next to them.
+#[derive(Default, Debug)]
+struct DirSnapshot {
+    out_tail: String,
+    err_tail: String,
+    heartbeat: Option<u64>,
+}
+
+/// The classification of the last significant line of out.ndjson.
+enum Sig {
+    /// Nothing parseable yet — a freshly spawned agent.
+    None,
+    /// Mid-turn activity: assistant output, tool results, session init.
+    Activity,
+    /// A completed turn: the CLI's closing record, with its text.
+    Result { is_error: bool, text: String },
+    /// An unanswered `can_use_tool` request — the agent is stalled on you.
+    Permission { tool: String, command: String },
+}
+
+/// What one pass over the tail yields: the last significant line's class and
+/// the last assistant text seen anywhere in the window (the question / summary
+/// candidate).
+struct TailRead {
+    sig: Sig,
+    last_assistant: String,
+}
+
+/// The one-line gist of a tool input, mirroring the frontend's `toolHint` so
+/// the palette sub-row and the chat's tool chips describe a call identically.
+fn tool_hint(input: &Value) -> String {
+    for key in ["command", "file_path", "path", "pattern", "url", "description"] {
+        if let Some(s) = input.get(key).and_then(|v| v.as_str()) {
+            return clip(s, 200);
+        }
+    }
+    String::new()
+}
+
+/// Front-clip to at most `max` characters, on a char boundary.
+fn clip(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        let mut out: String = s.chars().take(max).collect();
+        out.push('…');
+        out
+    }
+}
+
+/// The text blocks of an assistant message, concatenated.
+fn assistant_text(v: &Value) -> String {
+    let mut text = String::new();
+    if let Some(blocks) = v["message"]["content"].as_array() {
+        for b in blocks {
+            if b["type"] == "text" {
+                if let Some(t) = b["text"].as_str() {
+                    if !text.is_empty() {
+                        text.push('\n');
+                    }
+                    text.push_str(t);
+                }
+            }
+        }
+    }
+    text
+}
+
+/// One pass over the out.ndjson tail. Unparseable lines (including the
+/// partial first line a byte-count tail can produce) are skipped; so are the
+/// line types that say nothing about where the *conversation* stands —
+/// per-token `stream_event` deltas, and `control_response` acks, which a mere
+/// re-attach appends (initialize) and which must not flip a finished agent
+/// back to working.
+fn read_tail(out_tail: &str) -> TailRead {
+    let mut sig = Sig::None;
+    let mut last_assistant = String::new();
+    for line in out_tail.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+        match v["type"].as_str() {
+            Some("assistant") => {
+                let text = assistant_text(&v);
+                if !text.is_empty() {
+                    last_assistant = text;
+                }
+                sig = Sig::Activity;
+            }
+            Some("user") | Some("system") => sig = Sig::Activity,
+            Some("result") => {
+                sig = Sig::Result {
+                    is_error: v["is_error"].as_bool().unwrap_or(false)
+                        || v["subtype"].as_str().is_some_and(|s| s != "success"),
+                    text: v["result"].as_str().unwrap_or_default().to_string(),
+                }
+            }
+            Some("control_request") => {
+                if v["request"]["subtype"] == "can_use_tool" {
+                    sig = Sig::Permission {
+                        tool: v["request"]["tool_name"].as_str().unwrap_or("tool").to_string(),
+                        command: tool_hint(&v["request"]["input"]),
+                    };
+                } else {
+                    sig = Sig::Activity;
+                }
+            }
+            // stream_event, control_response, control_cancel_request, unknown:
+            // not a statement about the conversation's position.
+            _ => {}
+        }
+    }
+    TailRead { sig, last_assistant }
+}
+
+/// The last non-empty stderr line, verbatim — the error card's headline.
+fn last_stderr_line(err_tail: &str) -> Option<String> {
+    err_tail.lines().rev().map(str::trim).find(|l| !l.is_empty()).map(str::to_string)
+}
+
+/// Derive the state and its detail. Liveness outranks the transcript: a dead
+/// process can no longer wait on anyone or work, however its stream ends —
+/// only a closing result (finished) or an error survives death, everything
+/// else is `exited` ("process gone — transcript kept").
+fn derive_state(live: bool, snap: &DirSnapshot) -> (&'static str, Value) {
+    let tail = read_tail(&snap.out_tail);
+    if live {
+        match tail.sig {
+            Sig::Permission { tool, command } => (
+                "waiting-on-you",
+                json!({ "reason": "permission", "tool": tool, "command": command }),
+            ),
+            Sig::Result { is_error: true, text } => ("error", error_detail(text, snap)),
+            Sig::Result { is_error: false, text } => {
+                if tail.last_assistant.trim_end().ends_with('?') {
+                    (
+                        "waiting-on-you",
+                        json!({ "reason": "question", "question": clip(&tail.last_assistant, 500) }),
+                    )
+                } else {
+                    let summary = if text.is_empty() { tail.last_assistant } else { text };
+                    ("finished", json!({ "summary": clip(&summary, 500) }))
+                }
+            }
+            Sig::Activity | Sig::None => ("working", Value::Null),
+        }
+    } else {
+        match tail.sig {
+            Sig::Result { is_error: false, text } => {
+                let summary = if text.is_empty() { tail.last_assistant } else { text };
+                ("finished", json!({ "summary": clip(&summary, 500) }))
+            }
+            Sig::Result { is_error: true, text } => ("error", error_detail(text, snap)),
+            _ => match last_stderr_line(&snap.err_tail) {
+                Some(line) => ("error", json!({ "message": line })),
+                None => ("exited", json!({ "note": "process gone — transcript kept" })),
+            },
+        }
+    }
+}
+
+/// The error card's message: the result's own text when it has one, else the
+/// last stderr line, else a generic note.
+fn error_detail(result_text: String, snap: &DirSnapshot) -> Value {
+    let message = if !result_text.is_empty() {
+        clip(&result_text, 500)
+    } else {
+        last_stderr_line(&snap.err_tail).unwrap_or_else(|| "agent reported an error".into())
+    };
+    json!({ "message": message })
+}
+
+/// Stamp one agents_list entry with its derived state. Without a snapshot
+/// (a host that answered the listing but not the tails) the state is coarse —
+/// live is working, dead is exited — and the heartbeat falls back to the
+/// stream's mtime, which is the last moment the agent demonstrably wrote.
+fn enrich_entry(e: &mut Value, snap: Option<&DirSnapshot>) {
+    let live = e["live"].as_bool().unwrap_or(false);
+    let mtime = e["mtime"].as_u64().unwrap_or(0);
+    let (state, detail, heartbeat) = match snap {
+        Some(s) => {
+            let (state, detail) = derive_state(live, s);
+            (state, detail, s.heartbeat.unwrap_or(mtime))
+        }
+        None if live => ("working", Value::Null, mtime),
+        None => ("exited", json!({ "note": "process gone — transcript kept" }), mtime),
+    };
+    if let Some(o) = e.as_object_mut() {
+        o.insert("state".into(), Value::String(state.into()));
+        o.insert("stateDetail".into(), detail);
+        o.insert("processGone".into(), Value::Bool(!live));
+        o.insert("lastHeartbeat".into(), Value::from(heartbeat));
+    }
+}
+
+// --- snapshots: local dir reads and the SSH tail script ----------------------
+
+/// Read the tail of `path`, at most `cap` bytes, lossily. A missing file is an
+/// empty tail — err.log may not exist yet, and absence is not an error here.
+fn read_tail_of(path: &Path, cap: u64) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(path) else { return String::new() };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    if len > cap {
+        let _ = f.seek(SeekFrom::Start(len - cap));
+    }
+    let mut buf = Vec::new();
+    let _ = f.take(cap).read_to_end(&mut buf);
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+/// Snapshot one local agent dir for derivation.
+fn local_snapshot(dir: &Path) -> Option<DirSnapshot> {
+    if !dir.is_dir() {
+        return None;
+    }
+    let heartbeat = std::fs::read_to_string(dir.join("heartbeat"))
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok());
+    Some(DirSnapshot {
+        out_tail: read_tail_of(&dir.join("out.ndjson"), OUT_TAIL_CAP),
+        err_tail: read_tail_of(&dir.join("err.log"), ERR_TAIL_CAP),
+        heartbeat,
+    })
+}
+
+/// The id shape agents.rs enforces, re-checked before an id is interpolated
+/// into a shell script here. Same rule, deliberately: anything else must not
+/// reach a path expression.
+fn safe_id(id: &str) -> bool {
+    id.starts_with("ag_")
+        && id.len() <= 64
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// One script that prints every listed agent's derivation inputs, framed and
+/// base64-armored so arbitrary transcript bytes survive the shell round trip:
+///   HUT_AGENT <id> / HUT_HB <secs?> / HUT_OUT <b64> / HUT_ERR <b64>
+/// `base64` is in POSIX-adjacent coreutils on macOS and Linux both; GNU wraps
+/// its output, hence the `tr -d '\n'`.
+fn snapshot_script(ids: &[String]) -> String {
+    let list = ids.iter().map(|i| crate::agents::q(i)).collect::<Vec<_>>().join(" ");
+    format!(
+        r#"root="$HOME/.term-hut/agents"
+for id in {list}; do
+  d="$root/$id"
+  [ -d "$d" ] || continue
+  printf 'HUT_AGENT %s\n' "$id"
+  printf 'HUT_HB %s\n' "$(cat "$d/heartbeat" 2>/dev/null | tr -cd '0-9')"
+  printf 'HUT_OUT '
+  tail -c {out_cap} "$d/out.ndjson" 2>/dev/null | base64 | tr -d '\n'
+  printf '\nHUT_ERR '
+  tail -c {err_cap} "$d/err.log" 2>/dev/null | base64 | tr -d '\n'
+  printf '\n'
+done
+"#,
+        out_cap = OUT_TAIL_CAP,
+        err_cap = ERR_TAIL_CAP,
+    )
+}
+
+/// Parse snapshot_script output back into per-agent snapshots.
+fn parse_snapshots(out: &str) -> HashMap<String, DirSnapshot> {
+    fn b64(s: &str) -> String {
+        base64::engine::general_purpose::STANDARD
+            .decode(s.trim())
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .unwrap_or_default()
+    }
+    let mut snaps = HashMap::new();
+    let mut current: Option<(String, DirSnapshot)> = None;
+    for line in out.lines() {
+        if let Some(id) = line.strip_prefix("HUT_AGENT ") {
+            if let Some((id, snap)) = current.take() {
+                snaps.insert(id, snap);
+            }
+            current = Some((id.trim().to_string(), DirSnapshot::default()));
+        } else if let Some((_, snap)) = current.as_mut() {
+            if let Some(hb) = line.strip_prefix("HUT_HB ") {
+                snap.heartbeat = hb.trim().parse::<u64>().ok();
+            } else if let Some(b) = line.strip_prefix("HUT_OUT ") {
+                snap.out_tail = b64(b);
+            } else if let Some(b) = line.strip_prefix("HUT_ERR ") {
+                snap.err_tail = b64(b);
+            }
+        }
+    }
+    if let Some((id, snap)) = current.take() {
+        snaps.insert(id, snap);
+    }
+    snaps
+}
+
 // --- production legs ---------------------------------------------------------
 
 /// One host's agents over the real transports. Local and SSH go through
@@ -257,11 +574,24 @@ fn merge(reports: Vec<HostReport>) -> Value {
 /// forwarded command honors.
 fn fetch_host(app: &tauri::AppHandle, spec: &HostSpec) -> Result<Vec<Value>, String> {
     match spec.kind {
-        HostKind::Local => crate::agents::agents_list(app.state(), None),
+        HostKind::Local => {
+            let mut agents = crate::agents::agents_list(app.state(), None)?;
+            let home = std::env::var("HOME").unwrap_or_default();
+            for e in &mut agents {
+                let snap = e["id"]
+                    .as_str()
+                    .filter(|id| safe_id(id))
+                    .and_then(|id| {
+                        local_snapshot(Path::new(&format!("{home}/.term-hut/agents/{id}")))
+                    });
+                enrich_entry(e, snap.as_ref());
+            }
+            Ok(agents)
+        }
         HostKind::Ssh => {
             let conn: SshConn = serde_json::from_value(spec.conn.clone())
                 .map_err(|e| format!("bad ssh conn for {}: {e}", spec.tag))?;
-            crate::agents::agents_list(app.state(), Some(conn))
+            fetch_ssh(app, &conn)
         }
         HostKind::Peer => {
             let peer_id = spec.conn["id"].as_str().ok_or("peer spec carries no id")?;
@@ -270,17 +600,52 @@ fn fetch_host(app: &tauri::AppHandle, spec: &HostSpec) -> Result<Vec<Value>, Str
     }
 }
 
-/// Forward `agents_list` to a paired peer; on a degraded link, run the same
-/// command over the pairing's bootstrap SSH anchor instead — the fleet must
-/// keep seeing that machine's agents across a version-skewed upgrade.
+/// One SSH host: the listing, then one bounded exec for the derivation tails.
+/// A host that answers the listing but stalls (or errors) on the tails still
+/// yields its agents with coarse states — the second exec is an upgrade, not
+/// a dependency.
+fn fetch_ssh(app: &tauri::AppHandle, conn: &SshConn) -> Result<Vec<Value>, String> {
+    let ssh_mgr = app.state::<crate::ssh::SshManager>();
+    let mut agents = crate::agents::agents_list(app.state(), Some(conn.clone()))?;
+    let ids: Vec<String> = agents
+        .iter()
+        .filter_map(|e| e["id"].as_str())
+        .filter(|id| safe_id(id))
+        .map(str::to_string)
+        .collect();
+    let snaps = if ids.is_empty() {
+        HashMap::new()
+    } else {
+        let cmd = format!("\"$SHELL\" -lc {}", crate::agents::q(&snapshot_script(&ids)));
+        match ssh_mgr.exec_deadline(conn, &cmd, SNAPSHOT_TIMEOUT) {
+            Ok(Some((out, _, _))) => parse_snapshots(&out),
+            _ => HashMap::new(),
+        }
+    };
+    for e in &mut agents {
+        let snap = e["id"].as_str().and_then(|id| snaps.get(id));
+        enrich_entry(e, snap);
+    }
+    Ok(agents)
+}
+
+/// One paired peer. Preferred: forward `fleet_list {scope:"local"}` — the peer
+/// derives its own states from its own dirs and can never recurse into *its*
+/// peers. A daemon too old to know the command gets a plain `agents_list`
+/// forward (coarse states); a degraded link falls back to the pairing's
+/// bootstrap SSH anchor, the same contract every forwarded command honors.
 fn fetch_peer(app: &tauri::AppHandle, peer_id: &str, tag: &str) -> Result<Vec<Value>, String> {
-    let forwarded =
-        crate::peer::route::forward(app, peer_id, "agents_list", json!({ "conn": Value::Null }));
+    let forwarded = crate::peer::route::forward(
+        app,
+        peer_id,
+        "fleet_list",
+        json!({ "scope": "local", "conn": Value::Null }),
+    );
     match forwarded {
-        Ok(v) => v
+        Ok(v) => v["agents"]
             .as_array()
             .cloned()
-            .ok_or_else(|| format!("{tag}: agents_list returned a non-list")),
+            .ok_or_else(|| format!("{tag}: fleet_list returned no agents array")),
         Err(e) if e.starts_with(crate::peer::route::DEGRADED_PREFIX) => {
             let reason = e
                 .strip_prefix(crate::peer::route::DEGRADED_PREFIX)
@@ -290,7 +655,26 @@ fn fetch_peer(app: &tauri::AppHandle, peer_id: &str, tag: &str) -> Result<Vec<Va
                 .map_err(|f| format!("peer unavailable ({reason}); SSH fallback unavailable ({f})"))?;
             let conn: SshConn = serde_json::from_value(ssh)
                 .map_err(|f| format!("peer unavailable ({reason}); fallback conn unreadable ({f})"))?;
-            crate::agents::agents_list(app.state(), Some(conn))
+            fetch_ssh(app, &conn)
+        }
+        Err(e) if e.contains("unknown command") => {
+            // Version skew the healthy way around: the link is fine, the peer
+            // just predates fleet_list. Its plain listing still merges, with
+            // coarse states.
+            let v = crate::peer::route::forward(
+                app,
+                peer_id,
+                "agents_list",
+                json!({ "conn": Value::Null }),
+            )?;
+            let mut agents = v
+                .as_array()
+                .cloned()
+                .ok_or_else(|| format!("{tag}: agents_list returned a non-list"))?;
+            for e in &mut agents {
+                enrich_entry(e, None);
+            }
+            Ok(agents)
         }
         Err(e) => Err(e),
     }
@@ -521,5 +905,311 @@ mod merge_tests {
             "the legs overlapped: {:?}",
             started.elapsed()
         );
+    }
+}
+
+#[cfg(test)]
+mod state_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    /// A scratch agent dir, unique per test, shaped like agents.rs makes them.
+    fn fixture_dir(test: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "hut_fleet_{}_{}_{}",
+            test,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn write_out(dir: &Path, lines: &[Value]) {
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(dir.join("out.ndjson"), text).unwrap();
+    }
+
+    fn derive_dir(dir: &Path, live: bool) -> (String, Value) {
+        let snap = local_snapshot(dir).expect("fixture dir snapshots");
+        let (state, detail) = derive_state(live, &snap);
+        let _ = std::fs::remove_dir_all(dir);
+        (state.to_string(), detail)
+    }
+
+    fn assistant(text: &str) -> Value {
+        json!({ "type": "assistant", "message": { "role": "assistant",
+            "content": [ { "type": "text", "text": text } ] } })
+    }
+
+    fn tool_use() -> Value {
+        json!({ "type": "assistant", "message": { "role": "assistant",
+            "content": [ { "type": "tool_use", "name": "Bash",
+                           "input": { "command": "git log --oneline" } } ] } })
+    }
+
+    fn result_ok(text: &str) -> Value {
+        json!({ "type": "result", "subtype": "success", "is_error": false, "result": text })
+    }
+
+    // --- the five states, from fixture dirs ---------------------------------
+
+    #[test]
+    fn mid_turn_activity_is_working() {
+        let d = fixture_dir("working");
+        write_out(&d, &[
+            json!({ "type": "system", "subtype": "init", "session_id": "s1" }),
+            assistant("Reading the release history first."),
+            tool_use(),
+            json!({ "type": "user", "message": { "role": "user",
+                "content": [ { "type": "tool_result", "content": "ok" } ] } }),
+        ]);
+        let (state, detail) = derive_dir(&d, true);
+        assert_eq!(state, "working");
+        assert_eq!(detail, Value::Null);
+    }
+
+    #[test]
+    fn an_unanswered_permission_request_is_waiting_on_you_with_tool_and_command() {
+        let d = fixture_dir("perm");
+        write_out(&d, &[
+            assistant("Applying the migration next."),
+            json!({ "type": "control_request", "request_id": 7, "request": {
+                "subtype": "can_use_tool", "tool_name": "Bash",
+                "input": { "command": "cargo sqlx migrate run" } } }),
+        ]);
+        let (state, detail) = derive_dir(&d, true);
+        assert_eq!(state, "waiting-on-you");
+        assert_eq!(detail["reason"], "permission");
+        // The palette sub-row composes exactly these two fields:
+        // "Bash cargo sqlx migrate run is waiting for permission".
+        assert_eq!(detail["tool"], "Bash");
+        assert_eq!(detail["command"], "cargo sqlx migrate run");
+    }
+
+    #[test]
+    fn an_answered_permission_request_is_no_longer_waiting() {
+        // The answer rides stdin (invisible here), but the tool's execution is
+        // not: any activity after the request means it was dealt with.
+        let d = fixture_dir("perm_answered");
+        write_out(&d, &[
+            json!({ "type": "control_request", "request_id": 7, "request": {
+                "subtype": "can_use_tool", "tool_name": "Bash",
+                "input": { "command": "cargo sqlx migrate run" } } }),
+            json!({ "type": "user", "message": { "role": "user",
+                "content": [ { "type": "tool_result", "content": "20 rows" } ] } }),
+        ]);
+        let (state, _) = derive_dir(&d, true);
+        assert_eq!(state, "working");
+    }
+
+    #[test]
+    fn a_closing_question_is_waiting_on_you_as_a_question() {
+        let d = fixture_dir("question");
+        let q = "Rotate the prod-shaped fixtures too, or staging only?";
+        write_out(&d, &[assistant(q), result_ok(q)]);
+        let (state, detail) = derive_dir(&d, true);
+        assert_eq!(state, "waiting-on-you");
+        assert_eq!(detail["reason"], "question");
+        assert_eq!(detail["question"], q);
+    }
+
+    #[test]
+    fn a_closing_summary_is_finished() {
+        let d = fixture_dir("finished");
+        let summary = "Deduped the overnight crash reports into 3 findings.";
+        write_out(&d, &[assistant(summary), result_ok(summary)]);
+        let (state, detail) = derive_dir(&d, true);
+        assert_eq!(state, "finished");
+        assert_eq!(detail["summary"], summary);
+    }
+
+    #[test]
+    fn an_error_result_is_error_with_its_text() {
+        let d = fixture_dir("err_result");
+        write_out(&d, &[
+            assistant("Running shard 3."),
+            json!({ "type": "result", "subtype": "error_during_execution",
+                    "is_error": true, "result": "stopped on an error in shard 3" }),
+        ]);
+        let (state, detail) = derive_dir(&d, true);
+        assert_eq!(state, "error");
+        assert_eq!(detail["message"], "stopped on an error in shard 3");
+    }
+
+    #[test]
+    fn a_dead_agent_with_stderr_is_error_with_the_last_line_verbatim() {
+        let d = fixture_dir("err_stderr");
+        write_out(&d, &[assistant("Launching the eval."), tool_use()]);
+        std::fs::write(
+            d.join("err.log"),
+            "warning: something benign\nCUDA error: out of memory (allocating 4.2 GiB on device 0)\n",
+        )
+        .unwrap();
+        let (state, detail) = derive_dir(&d, false);
+        assert_eq!(state, "error");
+        assert_eq!(
+            detail["message"],
+            "CUDA error: out of memory (allocating 4.2 GiB on device 0)",
+            "the last stderr line, verbatim"
+        );
+    }
+
+    #[test]
+    fn a_dead_agent_with_a_clean_transcript_is_exited_not_alarming() {
+        let d = fixture_dir("exited");
+        write_out(&d, &[assistant("Editing the webhooks guide."), tool_use()]);
+        let (state, detail) = derive_dir(&d, false);
+        assert_eq!(state, "exited");
+        assert_eq!(detail["note"], "process gone — transcript kept");
+    }
+
+    #[test]
+    fn a_dead_agent_that_finished_stays_finished() {
+        // The process exiting after its closing summary is the happy path of
+        // a one-shot agent, not an "exited" alarm.
+        let d = fixture_dir("dead_finished");
+        write_out(&d, &[result_ok("All 41 files triaged.")]);
+        let (state, detail) = derive_dir(&d, false);
+        assert_eq!(state, "finished");
+        assert_eq!(detail["summary"], "All 41 files triaged.");
+    }
+
+    #[test]
+    fn a_dead_agent_cannot_be_waiting_on_you() {
+        // A pending permission on a dead process can never be answered;
+        // showing "waiting on you" would invite a click that goes nowhere.
+        let d = fixture_dir("dead_perm");
+        write_out(&d, &[
+            json!({ "type": "control_request", "request_id": 3, "request": {
+                "subtype": "can_use_tool", "tool_name": "Bash",
+                "input": { "command": "rm -rf build" } } }),
+        ]);
+        let (state, _) = derive_dir(&d, false);
+        assert_eq!(state, "exited");
+    }
+
+    // --- robustness ----------------------------------------------------------
+
+    #[test]
+    fn a_reattach_control_response_does_not_flip_finished_back_to_working() {
+        // Re-attaching sends initialize; the CLI's control_response ack lands
+        // in out.ndjson AFTER the closing result. It is not conversation.
+        let d = fixture_dir("ctrl_resp");
+        write_out(&d, &[
+            result_ok("Done."),
+            json!({ "type": "control_response", "response": {
+                "subtype": "success", "request_id": 1, "response": {} } }),
+        ]);
+        let (state, _) = derive_dir(&d, true);
+        assert_eq!(state, "finished");
+    }
+
+    #[test]
+    fn a_tail_cut_mid_line_still_derives() {
+        let d = fixture_dir("cut");
+        let mut text = String::from(r#"ge","content":[{"type":"text","te"#);
+        text.push('\n');
+        text.push_str(&format!("{}\n", result_ok("Survived the cut.")));
+        std::fs::write(d.join("out.ndjson"), text).unwrap();
+        let (state, detail) = derive_dir(&d, true);
+        assert_eq!(state, "finished");
+        assert_eq!(detail["summary"], "Survived the cut.");
+    }
+
+    #[test]
+    fn an_empty_or_missing_stream_is_working_while_live() {
+        // Freshly spawned: the dir exists, out.ndjson is empty.
+        let d = fixture_dir("fresh");
+        std::fs::write(d.join("out.ndjson"), "").unwrap();
+        let (state, _) = derive_dir(&d, true);
+        assert_eq!(state, "working");
+    }
+
+    #[test]
+    fn permission_hint_falls_back_through_the_tool_input_keys() {
+        assert_eq!(tool_hint(&json!({ "command": "cargo test" })), "cargo test");
+        assert_eq!(tool_hint(&json!({ "file_path": "src/main.rs" })), "src/main.rs");
+        assert_eq!(tool_hint(&json!({ "questions": [] })), "", "unknown shapes stay empty");
+    }
+
+    // --- heartbeat liveness ---------------------------------------------------
+
+    #[test]
+    fn the_heartbeat_file_wins_and_mtime_is_the_fallback() {
+        let d = fixture_dir("hb");
+        write_out(&d, &[assistant("hi")]);
+        std::fs::write(d.join("heartbeat"), "1755300000\n").unwrap();
+        let snap = local_snapshot(&d).expect("snapshot");
+        assert_eq!(snap.heartbeat, Some(1755300000));
+
+        let mut e = json!({ "id": "ag_hb", "live": false, "mtime": 1700000000 });
+        enrich_entry(&mut e, Some(&snap));
+        assert_eq!(e["lastHeartbeat"], 1755300000, "the recorded heartbeat wins");
+        assert_eq!(e["processGone"], true);
+
+        let mut e2 = json!({ "id": "ag_hb2", "live": true, "mtime": 1700000000 });
+        let no_hb = DirSnapshot { heartbeat: None, ..local_snapshot(&d).unwrap() };
+        enrich_entry(&mut e2, Some(&no_hb));
+        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(e2["lastHeartbeat"], 1700000000, "no heartbeat file: the stream's mtime");
+        assert_eq!(e2["processGone"], false);
+    }
+
+    #[test]
+    fn coarse_enrichment_without_a_snapshot_maps_liveness_only() {
+        let mut live = json!({ "id": "ag_c1", "live": true, "mtime": 5 });
+        enrich_entry(&mut live, None);
+        assert_eq!(live["state"], "working");
+        assert_eq!(live["stateDetail"], Value::Null);
+
+        let mut dead = json!({ "id": "ag_c2", "live": false, "mtime": 5 });
+        enrich_entry(&mut dead, None);
+        assert_eq!(dead["state"], "exited");
+        assert_eq!(dead["stateDetail"]["note"], "process gone — transcript kept");
+        assert_eq!(dead["lastHeartbeat"], 5);
+    }
+
+    // --- the SSH snapshot round trip -----------------------------------------
+
+    #[test]
+    fn the_snapshot_script_round_trips_through_a_real_shell() {
+        // Run the actual script under a scratch $HOME, exactly as the SSH leg
+        // would on the remote, and parse what comes back.
+        let home = fixture_dir("script_home");
+        let d = home.join(".term-hut/agents/ag_rt1");
+        std::fs::create_dir_all(&d).unwrap();
+        write_out(&d, &[result_ok("Round-tripped — naïve UTF-8 too. ✓")]);
+        std::fs::write(d.join("err.log"), "boom: last line\n").unwrap();
+        std::fs::write(d.join("heartbeat"), "1755301234\n").unwrap();
+
+        let out = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(snapshot_script(&["ag_rt1".into(), "ag_missing".into()]))
+            .env("HOME", &home)
+            .output()
+            .expect("run snapshot script");
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        let snaps = parse_snapshots(&stdout);
+        let _ = std::fs::remove_dir_all(&home);
+
+        assert_eq!(snaps.len(), 1, "a missing dir contributes nothing: {stdout:?}");
+        let snap = snaps.get("ag_rt1").expect("ag_rt1 snapshot");
+        assert_eq!(snap.heartbeat, Some(1755301234));
+        assert_eq!(last_stderr_line(&snap.err_tail).as_deref(), Some("boom: last line"));
+        let (state, detail) = derive_state(false, snap);
+        assert_eq!(state, "finished");
+        assert_eq!(detail["summary"], "Round-tripped — naïve UTF-8 too. ✓");
+    }
+
+    #[test]
+    fn only_safe_ids_reach_the_script() {
+        assert!(safe_id("ag_x2c81mfq0d"));
+        assert!(!safe_id("ag_$(reboot)"));
+        assert!(!safe_id("notagent"));
+        assert!(!safe_id(&format!("ag_{}", "a".repeat(80))));
     }
 }
