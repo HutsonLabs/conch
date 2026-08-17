@@ -55,7 +55,7 @@ fn scan_worktrees(repo: &str) -> Vec<serde_json::Value> {
 
 /// Parse `git worktree list --porcelain`: blank-line-separated blocks, each
 /// with a `worktree <path>` line and optionally `branch refs/heads/<name>`.
-fn parse_worktree_list(out: &str) -> Vec<(String, Option<String>)> {
+pub(crate) fn parse_worktree_list(out: &str) -> Vec<(String, Option<String>)> {
     let mut res = vec![];
     let mut path: Option<String> = None;
     let mut branch: Option<String> = None;

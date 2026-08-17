@@ -7,6 +7,17 @@ import {
   dirtyChipText,
   isUncommitted,
   worktreeTip,
+  tildify,
+  rowKey,
+  preChecked,
+  groupLeftovers,
+  rowWhat,
+  metaString,
+  drawerDirtyText,
+  rowLink,
+  headCounts,
+  dirtyCount,
+  broomTip,
 } from "../src/housekeeping.js";
 
 const WT = { repo: "/Users/x/code/term.hut", name: "triage-0816", path: "/x/.claude/worktrees/triage-0816" };
@@ -52,4 +63,88 @@ test("worktree glyph tooltip names the worktree", () => {
   expect(worktreeTip("release-notes-0816")).toBe(
     "worktree .claude/worktrees/release-notes-0816",
   );
+});
+
+// --- broom drawer (E11.3) ----------------------------------------------------
+// The mockup's five leftovers, verbatim.
+const ROWS = [
+  { kind: "wt", repo: "/Users/x/code/term.hut", host: null, name: "release-notes-0812",
+    path: "/Users/x/code/term.hut/.claude/worktrees/release-notes-0812",
+    branch: "claude/release-notes-0812", dirty: false, added: 0, deleted: 0,
+    merged: true, ahead: 0, ageDays: 6, safe: true },
+  { kind: "br", repo: "/Users/x/code/term.hut", host: null, name: null, path: null,
+    branch: "claude/fix-ws-reconnect", dirty: false, added: 0, deleted: 0,
+    merged: true, ahead: 0, ageDays: 12, safe: true },
+  { kind: "wt", repo: "/Users/x/code/qflow", host: null, name: "schema-v9",
+    path: "/Users/x/code/qflow/.claude/worktrees/schema-v9", branch: "migrate-v9",
+    dirty: true, added: 183, deleted: 42, merged: false, ahead: 0, ageDays: 2, safe: false },
+  { kind: "wt", repo: "/Users/x/code/qflow", host: null, name: "fixtures-2",
+    path: "/Users/x/code/qflow/.claude/worktrees/fixtures-2", branch: "claude/fixtures-2",
+    dirty: false, added: 0, deleted: 0, merged: false, ahead: 2, ageDays: 4, safe: false },
+  { kind: "wt", repo: "/home/u/work/qflow-docs", host: "deck.local", name: "docs-sweep-0714",
+    path: "/home/u/work/qflow-docs/.claude/worktrees/docs-sweep-0714",
+    branch: "claude/docs-sweep", dirty: false, added: 0, deleted: 0,
+    merged: true, ahead: 0, ageDays: 33, safe: true },
+];
+
+test("grouping is by host+repo, locals first, hosts after", () => {
+  const groups = groupLeftovers(ROWS);
+  expect(groups.map((g) => [g.host, g.repo])).toEqual([
+    [null, "/Users/x/code/qflow"],
+    [null, "/Users/x/code/term.hut"],
+    ["deck.local", "/home/u/work/qflow-docs"],
+  ]);
+  expect(groups[0].rows).toHaveLength(2);
+});
+
+test("safe rows pre-check; dirty rows never do", () => {
+  expect(ROWS.map(preChecked)).toEqual([true, true, false, false, true]);
+  // Belt and braces: even a row wrongly marked safe stays unchecked if dirty.
+  expect(preChecked({ safe: true, dirty: true })).toBe(false);
+});
+
+test("meta strings match the mockup's triage vocabulary", () => {
+  expect(metaString(ROWS[0])).toBe("clean · merged · 6d");
+  expect(metaString(ROWS[1])).toBe("merged · 12d");
+  expect(metaString(ROWS[3])).toBe("clean · ahead 2");
+  expect(metaString(ROWS[2])).toBeNull(); // dirty rows wear the chip instead
+  expect(drawerDirtyText(ROWS[2])).toBe("+183 -42");
+});
+
+test("row targets and badges", () => {
+  expect(rowWhat(ROWS[0])).toBe("release-notes-0812 · claude/release-notes-0812");
+  expect(rowWhat(ROWS[1])).toBe("claude/fix-ws-reconnect");
+  expect(ROWS.map((r) => r.kind)).toEqual(["wt", "br", "wt", "wt", "wt"]);
+});
+
+test("action links: dirty reviews, clean-unmerged makes a PR, safe has none", () => {
+  expect(rowLink(ROWS[2])).toEqual({ act: "review", label: "review →" });
+  expect(rowLink(ROWS[3])).toEqual({ act: "pr", label: "make PR →" });
+  expect(rowLink(ROWS[0])).toBeNull();
+  expect(rowLink(ROWS[1])).toBeNull();
+});
+
+test("head counts span rows, repos and hosts (local is one host)", () => {
+  expect(headCounts(ROWS)).toBe("5 leftovers · 3 repos · 2 hosts");
+  expect(headCounts([ROWS[0]])).toBe("1 leftover · 1 repo · 1 host");
+  expect(headCounts([])).toBe("0 leftovers · 0 repos · 0 hosts");
+});
+
+test("broom tooltip counts leftovers and calls out dirty ones", () => {
+  expect(broomTip(ROWS)).toBe("Housekeeping — 5 leftovers, 1 with uncommitted changes");
+  expect(broomTip(ROWS.filter((r) => !r.dirty))).toBe("Housekeeping — 4 leftovers");
+  expect(broomTip([])).toBe("Housekeeping — no leftovers");
+  expect(dirtyCount(ROWS)).toBe(1);
+});
+
+test("row keys are stable and distinct", () => {
+  const keys = ROWS.map(rowKey);
+  expect(new Set(keys).size).toBe(ROWS.length);
+  expect(rowKey(ROWS[0])).toBe(rowKey({ ...ROWS[0] }));
+});
+
+test("tildify shortens home-rooted paths on both platforms", () => {
+  expect(tildify("/Users/x/code/term.hut")).toBe("~/code/term.hut");
+  expect(tildify("/home/u/work/qflow-docs")).toBe("~/work/qflow-docs");
+  expect(tildify("/opt/srv")).toBe("/opt/srv");
 });

@@ -577,6 +577,236 @@ mod session_tree_tests {
     }
 }
 
+// --- #59: the broom drawer's inventory --------------------------------------
+//
+// Every leftover worktree and branch across repos and hosts, each triaged:
+// dirty?, merged?, ahead-count, age. The read is agent-dir-free on purpose —
+// `git worktree list` on each repo (through the same conn seam worktrees.rs
+// routes) is the source of truth, so leftovers from runs the app never saw
+// still show up. Triage policy (mockup header): clean+merged = safe,
+// pre-checked for one-click removal; clean+unmerged = keep or make a PR;
+// dirty = never auto-removed, review first.
+
+/// One repo to sweep. `host` is the display label for grouping ("deck.local");
+/// None = local. `conn` routes git exactly like every worktrees.rs command.
+#[derive(serde::Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanTarget {
+    pub repo: String,
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub conn: Option<SshConn>,
+}
+
+/// One leftover: a Claude worktree (`kind: "wt"`) or a stranded agent branch
+/// (`kind: "br"`).
+#[derive(Serialize, Debug, PartialEq, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Leftover {
+    pub kind: String,
+    pub repo: String,
+    pub host: Option<String>,
+    /// Worktree name + path (wt rows only).
+    pub name: Option<String>,
+    pub path: Option<String>,
+    pub branch: Option<String>,
+    pub dirty: bool,
+    pub added: u64,
+    pub deleted: u64,
+    pub merged: bool,
+    pub ahead: u64,
+    pub age_days: u64,
+    pub safe: bool,
+}
+
+/// The triage rule, in one place: "safe" = clean AND fully merged. Dirty is
+/// never safe, unmerged is never safe — everything else in E11 (pre-checking,
+/// removal, auto-clean) builds on this single predicate.
+pub(crate) fn is_safe(dirty: bool, merged: bool) -> bool {
+    !dirty && merged
+}
+
+/// Whole days between a last-activity timestamp and now, clamped at zero.
+pub(crate) fn age_days(now_secs: u64, activity_secs: u64) -> u64 {
+    now_secs.saturating_sub(activity_secs) / 86_400
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+// Last activity on a branch: the newest reflog entry (the last time the ref
+// moved — covers "worktree created 6 days ago off an old commit"), falling
+// back to the tip commit's own time where the reflog is absent or pruned.
+fn branch_activity(mgr: &SshManager, conn: &Option<SshConn>, repo: &str, branch: &str) -> u64 {
+    let parse = |out: String| out.trim().parse::<u64>().ok();
+    worktrees::git_raw(mgr, conn, repo, &["log", "-g", "-1", "--format=%ct", branch])
+        .ok()
+        .filter(|(_, _, ok)| *ok)
+        .and_then(|(o, _, _)| parse(o))
+        .or_else(|| {
+            worktrees::git_raw(mgr, conn, repo, &["log", "-1", "--format=%ct", branch, "--"])
+                .ok()
+                .filter(|(_, _, ok)| *ok)
+                .and_then(|(o, _, _)| parse(o))
+        })
+        .unwrap_or(0)
+}
+
+// Is `branch` fully merged into the repo root's HEAD? merge-base
+// --is-ancestor answers with its exit status; a git failure reads as NOT
+// merged — the conservative side (a branch we can't vouch for is not safe).
+fn branch_merged(mgr: &SshManager, conn: &Option<SshConn>, repo: &str, branch: &str) -> bool {
+    worktrees::git_raw(mgr, conn, repo, &["merge-base", "--is-ancestor", branch, "HEAD"])
+        .map(|(_, _, ok)| ok)
+        .unwrap_or(false)
+}
+
+// Commits on `branch` that HEAD doesn't have.
+fn branch_ahead(mgr: &SshManager, conn: &Option<SshConn>, repo: &str, branch: &str) -> u64 {
+    let range = format!("HEAD..{branch}");
+    worktrees::git_raw(mgr, conn, repo, &["rev-list", "--count", &range])
+        .ok()
+        .filter(|(_, _, ok)| *ok)
+        .and_then(|(o, _, _)| o.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// The branch namespaces an agent leaves behind: the app's own worktree
+/// branches (`hut/`, see worktrees.rs create_worktree) and Claude's
+/// (`claude/`). User branches are never inventoried, let alone deleted.
+const AGENT_BRANCH_NS: [&str; 2] = ["hut/", "claude/"];
+
+/// Sweep one repo for leftovers. `exclude_paths` are the worktrees of
+/// still-running agents (the caller knows liveness; a live run's worktree is
+/// not a leftover). Branches checked out by ANY worktree are not `br` rows —
+/// they belong to that worktree's row or to the user.
+pub(crate) fn scan_repo(
+    mgr: &SshManager,
+    conn: &Option<SshConn>,
+    repo: &str,
+    host: &Option<String>,
+    exclude_paths: &[String],
+    now: u64,
+) -> Result<Vec<Leftover>, String> {
+    let listed = worktrees::git_out(mgr, conn, repo, &["worktree", "list", "--porcelain"])?;
+    let entries = worktrees::parse_worktree_list(&listed);
+    // git prints RESOLVED paths (on macOS /var/... becomes /private/var/...),
+    // so a caller's exclude path also joins the set canonicalized — otherwise
+    // a live agent's worktree sneaks back in as a "leftover" through the
+    // symlinked spelling. Remote paths stay string-compared: there is no
+    // local filesystem to resolve them against.
+    let mut exclude: Vec<String> = exclude_paths.to_vec();
+    if conn.is_none() {
+        for e in exclude_paths {
+            if let Ok(c) = std::fs::canonicalize(e) {
+                exclude.push(c.to_string_lossy().into_owned());
+            }
+        }
+    }
+    let mut rows = vec![];
+    let mut checked_out: Vec<String> = vec![];
+    for (path, branch) in &entries {
+        if let Some(b) = branch {
+            checked_out.push(b.clone());
+        }
+        if !path.contains("/.claude/worktrees/") || exclude.iter().any(|e| e == path) {
+            continue;
+        }
+        let name = path.rsplit('/').next().unwrap_or(path).to_string();
+        // An unreadable worktree must not read as clean: a failed stat counts
+        // as dirty-with-unknown-counts, which keeps it out of "safe".
+        let (dirty, added, deleted) = worktree_dirty_stat(mgr, conn, path).unwrap_or((true, 0, 0));
+        let merged = branch.as_deref().is_some_and(|b| branch_merged(mgr, conn, repo, b));
+        let ahead = branch.as_deref().map_or(0, |b| branch_ahead(mgr, conn, repo, b));
+        let activity = match branch.as_deref() {
+            Some(b) => branch_activity(mgr, conn, repo, b),
+            None => 0,
+        };
+        rows.push(Leftover {
+            kind: "wt".into(),
+            repo: repo.to_string(),
+            host: host.clone(),
+            name: Some(name),
+            path: Some(path.clone()),
+            branch: branch.clone(),
+            dirty,
+            added,
+            deleted,
+            merged,
+            ahead,
+            age_days: age_days(now, activity),
+            safe: is_safe(dirty, merged),
+        });
+    }
+
+    // Stranded agent branches: hut/ and claude/ refs no worktree holds.
+    let (out, _, ok) = worktrees::git_raw(
+        mgr,
+        conn,
+        repo,
+        &["for-each-ref", "--format=%(refname:short)", "refs/heads/hut", "refs/heads/claude"],
+    )?;
+    if ok {
+        for b in out.lines().map(str::trim).filter(|b| !b.is_empty()) {
+            if !AGENT_BRANCH_NS.iter().any(|ns| b.starts_with(ns)) {
+                continue;
+            }
+            if checked_out.iter().any(|c| c == b) {
+                continue;
+            }
+            let merged = branch_merged(mgr, conn, repo, b);
+            rows.push(Leftover {
+                kind: "br".into(),
+                repo: repo.to_string(),
+                host: host.clone(),
+                name: None,
+                path: None,
+                branch: Some(b.to_string()),
+                dirty: false,
+                added: 0,
+                deleted: 0,
+                merged,
+                ahead: branch_ahead(mgr, conn, repo, b),
+                age_days: age_days(now, branch_activity(mgr, conn, repo, b)),
+                safe: is_safe(false, merged),
+            });
+        }
+    }
+    Ok(rows)
+}
+
+/// Sweep every target repo (local and remote alike) and return
+/// { rows: [Leftover…], errors: [{repo, host, error}…] }. A repo that fails
+/// contributes an error entry, never sinks the whole sweep.
+#[tauri::command(async)]
+pub fn housekeep_scan(
+    ssh_mgr: State<'_, SshManager>,
+    targets: Vec<ScanTarget>,
+    exclude_paths: Option<Vec<String>>,
+) -> serde_json::Value {
+    let mgr = ssh_mgr.inner();
+    let exclude = exclude_paths.unwrap_or_default();
+    let now = now_secs();
+    let mut rows: Vec<Leftover> = vec![];
+    let mut errors: Vec<serde_json::Value> = vec![];
+    for t in &targets {
+        match scan_repo(mgr, &t.conn, &t.repo, &t.host, &exclude, now) {
+            Ok(mut r) => rows.append(&mut r),
+            Err(e) => errors.push(serde_json::json!({
+                "repo": t.repo, "host": t.host, "error": e,
+            })),
+        }
+    }
+    serde_json::json!({ "rows": rows, "errors": errors })
+}
+
+// ---------------------------------------------------------------------------
+
 // Shared fixture plumbing for the on-disk tests: real temp git repos with
 // real worktrees, exercised through the same SshManager::default() seam the
 // commands use (conn = None → the exact local git the app runs).
@@ -689,5 +919,125 @@ mod footprint_tests {
         let err = worktree_dirty_stat(&SshManager::default(), &None, dir.to_str().unwrap());
         let _ = std::fs::remove_dir_all(&dir);
         assert!(err.is_err(), "a non-repo must error, not report clean");
+    }
+}
+
+#[cfg(test)]
+mod scan_tests {
+    use super::fixtures::*;
+    use super::*;
+
+    const NOW: u64 = 2_000_000_000;
+
+    fn scan(repo: &std::path::Path, exclude: &[String]) -> Vec<Leftover> {
+        scan_repo(
+            &SshManager::default(),
+            &None,
+            repo.to_str().unwrap(),
+            &Some("h1".into()),
+            exclude,
+            now_secs(), // real now: the fixtures' reflogs carry real times
+        )
+        .expect("scan runs")
+    }
+
+    fn row<'a>(rows: &'a [Leftover], pred: impl Fn(&&Leftover) -> bool) -> &'a Leftover {
+        rows.iter().find(|r| pred(r)).expect("row present")
+    }
+
+    #[test]
+    fn safe_is_clean_and_merged_only() {
+        assert!(is_safe(false, true));
+        assert!(!is_safe(true, true), "dirty is never safe, merged or not");
+        assert!(!is_safe(false, false), "unmerged work is never safe");
+        assert!(!is_safe(true, false));
+    }
+
+    #[test]
+    fn age_days_floors_and_clamps() {
+        assert_eq!(age_days(NOW, NOW - 6 * 86_400), 6);
+        assert_eq!(age_days(NOW, NOW - 86_399), 0);
+        assert_eq!(age_days(NOW, NOW + 500), 0, "clock skew clamps, not underflows");
+    }
+
+    #[test]
+    fn triage_covers_safe_ahead_and_dirty_worktrees() {
+        let repo = temp_repo("scan");
+        // Safe: a clean worktree whose branch never left HEAD.
+        add_worktree(&repo, "done", "hut/done");
+        // Ahead: a clean worktree with an unmerged commit.
+        let wt2 = add_worktree(&repo, "wip", "claude/wip");
+        std::fs::write(wt2.join("b.txt"), "new\n").unwrap();
+        git(&wt2, &["add", "."]);
+        git(&wt2, &["commit", "-qm", "wip"]);
+        // Dirty: uncommitted changes in the tree.
+        let wt3 = add_worktree(&repo, "mess", "claude/mess");
+        std::fs::write(wt3.join("a.txt"), "one\nedited\n").unwrap();
+
+        let rows = scan(&repo, &[]);
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().all(|r| r.kind == "wt" && r.host.as_deref() == Some("h1")));
+
+        let done = row(&rows, |r| r.name.as_deref() == Some("done"));
+        assert!(done.merged && !done.dirty && done.safe);
+        assert_eq!(done.ahead, 0);
+        assert_eq!(done.branch.as_deref(), Some("hut/done"));
+        assert_eq!(done.age_days, 0, "a fresh worktree is 0 days old, not commit-age old");
+
+        let wip = row(&rows, |r| r.name.as_deref() == Some("wip"));
+        assert!(!wip.merged && !wip.dirty && !wip.safe, "clean+unmerged: keep or PR, not safe");
+        assert_eq!(wip.ahead, 1);
+
+        let mess = row(&rows, |r| r.name.as_deref() == Some("mess"));
+        assert!(mess.dirty && !mess.safe, "dirty is never safe");
+        assert_eq!((mess.added, mess.deleted), (1, 1));
+        // Its branch never left HEAD, so it is merged — and STILL not safe.
+        assert!(mess.merged);
+
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn stranded_agent_branches_show_up_but_user_and_checked_out_ones_do_not() {
+        let repo = temp_repo("branches");
+        git(&repo, &["branch", "claude/fix-ws-reconnect"]); // stranded, merged
+        git(&repo, &["branch", "hut/old-task"]); // stranded, merged
+        git(&repo, &["branch", "feature/mine"]); // user branch: invisible
+        add_worktree(&repo, "live", "claude/live"); // checked out: a wt row, not a br row
+
+        let rows = scan(&repo, &[]);
+        let brs: Vec<_> = rows.iter().filter(|r| r.kind == "br").collect();
+        let names: Vec<_> = brs.iter().map(|r| r.branch.as_deref().unwrap()).collect();
+        assert!(names.contains(&"claude/fix-ws-reconnect"));
+        assert!(names.contains(&"hut/old-task"));
+        assert!(!names.contains(&"feature/mine"), "user branches are never inventoried");
+        assert!(!names.contains(&"claude/live"), "a checked-out branch is its worktree's row");
+        for b in &brs {
+            assert!(b.merged && b.safe && !b.dirty);
+            assert!(b.path.is_none() && b.name.is_none());
+        }
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn excluded_live_worktrees_are_not_leftovers() {
+        let repo = temp_repo("exclude");
+        let wt = add_worktree(&repo, "running", "hut/running");
+        add_worktree(&repo, "finished", "hut/finished");
+        let rows = scan(&repo, &[wt.to_string_lossy().into_owned()]);
+        let names: Vec<_> =
+            rows.iter().filter_map(|r| r.name.as_deref()).collect();
+        assert!(!names.contains(&"running"), "a live agent's worktree is not a leftover");
+        assert!(names.contains(&"finished"));
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn a_broken_repo_errors_instead_of_reporting_empty() {
+        let dir = std::env::temp_dir().join(format!("hut-hk-scan-norepo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let r = scan_repo(&SshManager::default(), &None, dir.to_str().unwrap(), &None, &[], NOW);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(r.is_err(), "the command surfaces this per-target, never batch-fatally");
     }
 }

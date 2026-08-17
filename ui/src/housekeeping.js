@@ -31,6 +31,106 @@ export function worktreeTip(name) {
   return `worktree .claude/worktrees/${name}`;
 }
 
+// --- #59: the broom drawer ---------------------------------------------------
+// Every leftover worktree and branch across repos and hosts (the Rust
+// housekeep_scan rows), grouped and triaged. The policy in one sentence:
+// safe = clean AND fully merged, pre-checked for one-click removal; clean but
+// unmerged = keep or make a PR; dirty = never pre-checked, review first.
+
+/// Shorten a home-rooted path for group labels ("/Users/x/code/y" → "~/code/y").
+export function tildify(p) {
+  return p ? p.replace(/^\/(?:Users|home)\/[^/]+/, "~") : "";
+}
+
+/// Stable row identity across re-renders and over the remove round-trip.
+export function rowKey(row) {
+  return `${row.host ?? "local"}\0${row.repo}\0${row.kind}\0${row.path ?? row.branch ?? ""}`;
+}
+
+/// Pre-check rule: safe rows start checked, dirty rows NEVER do — belt and
+/// braces on top of safe already excluding dirty, so a triage bug upstream
+/// still cannot pre-check an uncommitted tree.
+export function preChecked(row) {
+  return !!row.safe && !row.dirty;
+}
+
+/// Group rows by host+repo: local repos first (path order), then remote hosts
+/// (host order, repos within). Shape: { host, repo, rows }.
+export function groupLeftovers(rows) {
+  const groups = new Map();
+  for (const r of rows ?? []) {
+    const key = `${r.host ?? ""}\0${r.repo}`;
+    if (!groups.has(key)) groups.set(key, { host: r.host ?? null, repo: r.repo, rows: [] });
+    groups.get(key).rows.push(r);
+  }
+  return [...groups.values()].sort((a, b) => {
+    if (!a.host !== !b.host) return a.host ? 1 : -1; // locals first
+    const h = (a.host ?? "").localeCompare(b.host ?? "");
+    return h !== 0 ? h : a.repo.localeCompare(b.repo);
+  });
+}
+
+/// The row's target column: `name · branch` for a worktree, the branch for a
+/// stranded branch.
+export function rowWhat(row) {
+  if (row.kind === "wt") {
+    return row.branch ? `${row.name} · ${row.branch}` : row.name;
+  }
+  return row.branch ?? "";
+}
+
+/// The quiet meta string — `clean · merged · 6d`, `merged · 12d`,
+/// `clean · ahead 2` — or null for dirty rows (they wear the chip instead).
+export function metaString(row) {
+  if (row.dirty) return null;
+  const parts = [];
+  if (row.kind === "wt") parts.push("clean");
+  if (row.merged) {
+    parts.push("merged", `${row.ageDays ?? 0}d`);
+  } else if ((row.ahead ?? 0) > 0) {
+    parts.push(`ahead ${row.ahead}`);
+  } else {
+    parts.push(`${row.ageDays ?? 0}d`);
+  }
+  return parts.join(" · ");
+}
+
+/// The drawer chip for a dirty row (`+183 -42` — no word; the card chip owns
+/// the long form).
+export function drawerDirtyText(row) {
+  return `+${row.added ?? 0} -${row.deleted ?? 0}`;
+}
+
+/// The row's action link: dirty → review, clean-but-unmerged → make a PR,
+/// safe → none (the checkbox is the action).
+export function rowLink(row) {
+  if (row.dirty) return { act: "review", label: "review →" };
+  if (!row.merged && (row.ahead ?? 0) > 0) return { act: "pr", label: "make PR →" };
+  return null;
+}
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+/// Drawer head counts: `5 leftovers · 3 repos · 2 hosts` (local counts as one
+/// host — the drawer spans machines, and "hosts" answers "how many places").
+export function headCounts(rows) {
+  const repos = new Set((rows ?? []).map((r) => `${r.host ?? ""}\0${r.repo}`));
+  const hosts = new Set((rows ?? []).map((r) => r.host ?? ""));
+  return `${plural(rows?.length ?? 0, "leftover")} · ${plural(repos.size, "repo")} · ${plural(hosts.size, "host")}`;
+}
+
+export const dirtyCount = (rows) => (rows ?? []).filter((r) => r.dirty).length;
+
+/// Broom-button tooltip: `Housekeeping — 5 leftovers, 1 with uncommitted
+/// changes` (the dirty clause only when it applies).
+export function broomTip(rows) {
+  const n = rows?.length ?? 0;
+  if (!n) return "Housekeeping — no leftovers";
+  const d = dirtyCount(rows);
+  const tail = d ? `, ${d} with uncommitted changes` : "";
+  return `Housekeeping — ${plural(n, "leftover")}${tail}`;
+}
+
 // --- DOM skin ---------------------------------------------------------------
 
 function el(tag, cls, text) {
@@ -69,4 +169,78 @@ export function renderDirtyChip(fp) {
   const span = el("span", "dirty tip tb", text);
   span.dataset.tip = DIRTY_TIP;
   return span;
+}
+
+// --- drawer DOM --------------------------------------------------------------
+
+function drawerRow(row, checked, onToggle, opts) {
+  const line = el("div", "hk-row");
+  const cb = el("span", "cb");
+  const paint = () => {
+    const on = checked.has(rowKey(row));
+    cb.className = on ? "cb on" : "cb";
+    cb.textContent = on ? "✓" : "";
+  };
+  paint();
+  cb.addEventListener("click", () => {
+    const key = rowKey(row);
+    if (checked.has(key)) checked.delete(key);
+    else checked.add(key);
+    paint();
+    onToggle?.();
+  });
+  line.appendChild(cb);
+  line.appendChild(el("span", "k", row.kind));
+  line.appendChild(el("span", "what", rowWhat(row)));
+  const meta = metaString(row);
+  if (meta != null) {
+    line.appendChild(el("span", "meta", meta));
+  } else {
+    line.appendChild(el("span", "dirty", drawerDirtyText(row)));
+  }
+  const link = rowLink(row);
+  if (link) {
+    const go = el("span", "go", link.label);
+    go.addEventListener("click", () => {
+      if (link.act === "review") opts?.onReview?.(row);
+      else opts?.onMakePr?.(row);
+    });
+    line.appendChild(go);
+  }
+  return line;
+}
+
+/// Build the housekeeping drawer (`.hk`) from scan rows. Returns
+/// { el, checked, checkedRows } — `checked` is the live Set of row keys
+/// (safe rows pre-checked, dirty rows never), `checkedRows()` resolves it
+/// back to rows. opts: { onClose, onToggle, onReview, onMakePr }; later
+/// issues extend the footer (remove-safe, the auto-clean line).
+export function renderDrawer(rows, opts = {}) {
+  const checked = new Set((rows ?? []).filter(preChecked).map(rowKey));
+  const root = el("div", "hk");
+
+  const head = el("div", "hk-head");
+  head.appendChild(el("span", "t", "housekeeping"));
+  head.appendChild(el("span", "s", headCounts(rows)));
+  const x = el("span", "x", "esc ✕");
+  x.addEventListener("click", () => opts.onClose?.());
+  head.appendChild(x);
+  root.appendChild(head);
+
+  const body = el("div", "hk-body");
+  for (const g of groupLeftovers(rows)) {
+    const sect = el("div", "hk-sect");
+    if (g.host) {
+      sect.appendChild(el("span", "host-chip", "ssh"));
+      sect.appendChild(document.createTextNode(` ${g.host} ${tildify(g.repo)}`));
+    } else {
+      sect.textContent = tildify(g.repo);
+    }
+    body.appendChild(sect);
+    for (const r of g.rows) body.appendChild(drawerRow(r, checked, opts.onToggle, opts));
+  }
+  root.appendChild(body);
+
+  const checkedRows = () => (rows ?? []).filter((r) => checked.has(rowKey(r)));
+  return { el: root, checked, checkedRows };
 }
