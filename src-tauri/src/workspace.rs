@@ -47,7 +47,11 @@
 //   `~/.term.hut/web/token` between machines) the serve-web docs describe. That
 //   copy step is what pairing exists to abolish, but nothing here breaks for an
 //   install that hasn't paired: the frames, the port and the LWW rule are
-//   identical on both tiers.
+//   identical on both tiers. The one thing this tier is *not* is a fallback
+//   for a paired name — `choose_tier` refuses the token dial when the store
+//   knows the name but no advertisement proves the key, because a TXT record
+//   is unauthenticated and "the paired peer, minus its key" is what a squatter
+//   on the name looks like.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -397,24 +401,31 @@ pub fn workspace_subscribe(
         let mut backoff = Duration::from_secs(1);
         while !stop.load(Ordering::SeqCst) {
             // Re-resolve on every attempt: the peer may have moved addresses
-            // between announcements.
-            let addr = {
+            // between announcements. EVERY record advertising the name is
+            // collected, not whichever the map yields first — several can
+            // carry it at once (a moved laptop's stale record, or an attacker
+            // squatting on the name), and the tier choice below has to see
+            // them all to prefer the one that can prove a pairing.
+            let candidates: Vec<(String, u16, String)> = {
                 let st = app.state::<WorkspaceState>();
                 let peers = st.peers.lock().unwrap();
                 peers
                     .values()
-                    .find(|p| p.name == name)
+                    .filter(|p| p.name == name)
                     .map(|p| (p.ip.clone(), p.port, p.fingerprint.clone()))
+                    .collect()
             };
-            if let Some((ip, port, fingerprint)) = addr {
-                // Tier choice, made from the advertised fingerprint before a
-                // packet is sent: a device we have paired with gets pinned
-                // mTLS, everyone else gets the legacy token dial they always
-                // got. Losing the pairing (or talking to an older build) simply
-                // falls back — it never fails the subscription.
-                let paired = !fingerprint.is_empty()
-                    && crate::peer::store::by_fingerprint(&fingerprint).is_some();
-                let outcome = if paired {
+            // Tier choice, made before a packet is sent, and re-made from the
+            // live store on every attempt so a pairing added or revoked
+            // mid-subscription takes effect on the next dial.
+            let tier = choose_tier(
+                candidates,
+                &|fp| crate::peer::store::by_fingerprint(fp).is_some(),
+                pairing_named(&name),
+            );
+            let outcome = match tier {
+                None => Ok(()),
+                Some(Tier::Paired { ip, port, fingerprint }) => {
                     match connect_peer_tls(&ip, port, &fingerprint).await {
                         Ok(ws) => {
                             backoff = Duration::from_secs(1);
@@ -423,7 +434,8 @@ pub fn workspace_subscribe(
                         }
                         Err(e) => Err(e),
                     }
-                } else {
+                }
+                Some(Tier::Legacy { ip, port }) => {
                     match connect_peer(&ip, port, &send_token).await {
                         Ok(ws) => {
                             backoff = Duration::from_secs(1);
@@ -432,10 +444,11 @@ pub fn workspace_subscribe(
                         }
                         Err(e) => Err(e),
                     }
-                };
-                if let Err(e) = outcome {
-                    eprintln!("workspace: connect to {name} failed: {e}");
                 }
+                Some(Tier::Refused(reason)) => Err(reason),
+            };
+            if let Err(e) = outcome {
+                eprintln!("workspace: connect to {name} failed: {e}");
             }
             if stop.load(Ordering::SeqCst) {
                 break;
@@ -445,6 +458,67 @@ pub fn workspace_subscribe(
         }
     });
     Ok(())
+}
+
+/// What one subscription attempt is allowed to do on the wire.
+enum Tier {
+    /// Pinned mTLS to this address; the record advertised a paired key.
+    Paired { ip: String, port: u16, fingerprint: String },
+    /// The legacy token dial — permitted only for a name no pairing is known
+    /// for, because it presents our bearer token to whoever answers.
+    Legacy { ip: String, port: u16 },
+    /// A pairing is known for this name but no current advertisement proves
+    /// it. Refusing is the point: TXT records are unauthenticated, so "the
+    /// paired peer, minus its fingerprint" is exactly what an attacker
+    /// squatting on the name looks like, and downgrading would hand it the
+    /// token that pairing exists to retire. The real peer re-announcing its
+    /// key ends the refusal by itself.
+    Refused(String),
+}
+
+/// The tier decision, pure so the downgrade refusal is testable: `candidates`
+/// is every discovered record advertising the target name, `is_paired` wraps
+/// the pairings store, `name_is_paired` says whether the store knows a peer by
+/// this name at all (see `pairing_named`).
+fn choose_tier(
+    candidates: Vec<(String, u16, String)>,
+    is_paired: &dyn Fn(&str) -> bool,
+    name_is_paired: bool,
+) -> Option<Tier> {
+    // A record that can prove a pairing wins outright, whatever else is
+    // advertised alongside it — this is also what makes the pick among
+    // same-named records deterministic instead of map-order.
+    if let Some((ip, port, fp)) =
+        candidates.iter().find(|(_, _, fp)| !fp.is_empty() && is_paired(fp))
+    {
+        return Some(Tier::Paired { ip: ip.clone(), port: *port, fingerprint: fp.clone() });
+    }
+    if candidates.is_empty() {
+        return None;
+    }
+    if name_is_paired {
+        return Some(Tier::Refused(format!(
+            "this is a paired workstation but {} advertises no paired key — refusing to fall \
+             back to the token dial (unpair it to allow that)",
+            candidates.first().map(|(ip, _, _)| ip.as_str()).unwrap_or_default()
+        )));
+    }
+    let (ip, port, _) = candidates.into_iter().next().expect("checked non-empty");
+    Some(Tier::Legacy { ip, port })
+}
+
+/// Whether the pairings store knows a peer by this advertised name. Best
+/// effort by nature: `display_name` is set from the remote's `hostname -s` at
+/// pairing time and the mDNS instance name defaults to the same, so in the
+/// common case they agree — but the name is a label, renameable and never
+/// authenticated, so a miss here only means the downgrade refusal cannot
+/// trigger, never that anything is granted. An unreadable store reads as "no
+/// pairings", the same direction store.rs's own shorthands take.
+fn pairing_named(name: &str) -> bool {
+    crate::peer::PairingStore::load()
+        .and_then(|s| s.list())
+        .map(|list| list.iter().any(|p| p.display_name == name))
+        .unwrap_or(false)
 }
 
 // --- init -------------------------------------------------------------------
@@ -990,5 +1064,74 @@ mod tests {
         let peer = peer_from_info(&info).expect("still a peer");
         assert_eq!(peer.fingerprint, "", "which never matches a pairing → token tier");
         assert_eq!(peer.name, "old-box");
+    }
+
+    // --- the tier decision ---
+    //
+    // The scenario these pin: mDNS TXT records are unauthenticated, so
+    // whoever answers a legacy dial receives our bearer token. The tier
+    // choice is therefore the last line between a LAN attacker squatting on a
+    // paired name and that token.
+
+    fn rec(ip: &str, fp: &str) -> (String, u16, String) {
+        (ip.to_string(), 6768, fp.to_string())
+    }
+
+    #[test]
+    fn a_record_proving_a_pairing_wins_over_a_squatter_on_the_same_name() {
+        let paired_fp = "aa".repeat(32);
+        let is_paired = |fp: &str| fp == paired_fp;
+        // Attacker first in iteration order, to show the pick is by proof,
+        // not position.
+        let got = choose_tier(
+            vec![rec("192.168.1.66", ""), rec("192.168.1.20", &paired_fp)],
+            &is_paired,
+            true,
+        );
+        match got {
+            Some(Tier::Paired { ip, fingerprint, .. }) => {
+                assert_eq!(ip, "192.168.1.20", "the proving record's address, not the squatter's");
+                assert_eq!(fingerprint, paired_fp);
+            }
+            _ => panic!("a paired advertisement must select the mTLS tier"),
+        }
+    }
+
+    #[test]
+    fn a_paired_name_without_a_proving_record_is_refused_not_downgraded() {
+        // The attack: the victim's name, no `fp` TXT (or a wrong one), our
+        // pairing store knowing the name. The token must not go out.
+        let is_paired = |_: &str| false;
+        for squat in [
+            vec![rec("192.168.1.66", "")],
+            vec![rec("192.168.1.66", &"ff".repeat(32))], // attacker's own key
+        ] {
+            match choose_tier(squat, &is_paired, true) {
+                Some(Tier::Refused(reason)) => {
+                    assert!(reason.contains("refusing"), "named as a refusal: {reason}")
+                }
+                _ => panic!("a paired name must never fall back to the token dial"),
+            }
+        }
+    }
+
+    #[test]
+    fn an_unpaired_name_keeps_the_legacy_tier_it_always_had() {
+        // Nothing paired anywhere: the shared-token setup the serve-web docs
+        // describe still works, byte for byte.
+        let is_paired = |_: &str| false;
+        match choose_tier(vec![rec("192.168.1.21", "")], &is_paired, false) {
+            Some(Tier::Legacy { ip, port }) => assert_eq!((ip.as_str(), port), ("192.168.1.21", 6768)),
+            _ => panic!("no pairing anywhere means the legacy dial, unchanged"),
+        }
+        // An advertised-but-unpaired key changes nothing either.
+        match choose_tier(vec![rec("192.168.1.22", &"cd".repeat(32))], &is_paired, false) {
+            Some(Tier::Legacy { .. }) => {}
+            _ => panic!("an unknown key is the token tier, exactly as before"),
+        }
+        assert!(
+            choose_tier(vec![], &is_paired, true).is_none(),
+            "no record at all is a quiet retry, not a refusal"
+        );
     }
 }

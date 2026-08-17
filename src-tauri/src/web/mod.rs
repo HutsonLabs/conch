@@ -594,8 +594,10 @@ pub fn start(app: AppHandle, opts: WebOpts) -> Result<(), String> {
     };
 
     // Paired peers get their own listener off the same Ctx (see the peer RPC
-    // section). Best effort: no device identity or no pairings yet just means
-    // no peer surface, which is the normal state for an unpaired install.
+    // section). It comes up even on an unpaired install — the pin set is
+    // resolved per accepted connection, so the first pairing made while we
+    // serve is honored without a restart, and until one exists every
+    // handshake is refused (an empty pin set accepts nothing).
     let peer_shutdown = start_peer_listener(&ctx);
 
     if let Some((listener, sock)) = unix_listener {
@@ -717,17 +719,15 @@ type PeerTlsStream = tokio_rustls::server::TlsStream<tokio::net::TcpStream>;
 
 /// Bring up the peer listener, or explain once why there isn't one. Returns the
 /// trigger `stop_serving` shuts the accept loop down with.
+///
+/// Deliberately no TLS config here: the pin set is read from the pairings
+/// store per accepted connection (`peer_acceptor`), so pairings made — or
+/// revoked — while we serve take effect on the very next handshake. Binding
+/// unconditionally is safe for the same reason: with no pairings yet the
+/// per-connection acceptor refuses everyone, and a bound-but-refusing port is
+/// exactly what lets a pairing completed mid-serve start working without a
+/// restart.
 fn start_peer_listener(ctx: &Ctx) -> Option<tokio::sync::oneshot::Sender<()>> {
-    // Our device cert plus a verifier that only accepts client certs pinned in
-    // the pairings store. `Err` is the ordinary "no identity or no pairings
-    // yet" state of an unpaired install, not a fault.
-    let cfg = match crate::peer::route::server_tls() {
-        Ok(cfg) => cfg,
-        Err(e) => {
-            eprintln!("hut web: peer RPC off ({e})");
-            return None;
-        }
-    };
     // Fixed port, unlike the browser listener's fall-back-to-random: a peer
     // that can't find us is a peer we can't be reached on at all, and silently
     // moving would make that look like a pairing problem.
@@ -753,18 +753,27 @@ fn start_peer_listener(ctx: &Ctx) -> Option<tokio::sync::oneshot::Sender<()>> {
                 return;
             }
         };
-        let acceptor = tokio_rustls::TlsAcceptor::from(cfg);
         loop {
             let accepted = tokio::select! {
                 a = listener.accept() => a,
                 _ = &mut stop_rx => break,
             };
             let Ok((tcp, _addr)) = accepted else { break };
-            let (ctx, acceptor) = (ctx.clone(), acceptor.clone());
-            tokio::spawn(async move { serve_peer(ctx, acceptor, tcp).await });
+            let ctx = ctx.clone();
+            tokio::spawn(async move { serve_peer(ctx, tcp).await });
         }
     });
     Some(stop_tx)
+}
+
+/// The mTLS acceptor for one inbound peer, built per accepted connection
+/// rather than once at bind (workspace.rs::peer_acceptor, same reasoning): a
+/// pairing completed a minute ago must be honored, and one revoked a minute
+/// ago refused, without restarting the serve. `Err` is the ordinary "no
+/// identity or no pairings yet" state of an unpaired install, not a fault —
+/// the connection is refused, the listener stays up.
+fn peer_acceptor() -> Result<tokio_rustls::TlsAcceptor, String> {
+    Ok(tokio_rustls::TlsAcceptor::from(crate::peer::route::server_tls()?))
 }
 
 /// TLS → identity → WebSocket, in that order, for one inbound peer.
@@ -773,8 +782,15 @@ fn start_peer_listener(ctx: &Ctx) -> Option<tokio::sync::oneshot::Sender<()>> {
 /// until the handshake has told us who it is. `presented_fingerprint` reads the
 /// cert the peer proved possession of, and that value — never the hello's
 /// self-declaration — is what resolves the pairing.
-async fn serve_peer(ctx: Ctx, acceptor: tokio_rustls::TlsAcceptor, tcp: tokio::net::TcpStream) {
+async fn serve_peer(ctx: Ctx, tcp: tokio::net::TcpStream) {
     let _ = tcp.set_nodelay(true);
+    let acceptor = match peer_acceptor() {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("hut web: peer refused: {e}");
+            return;
+        }
+    };
     let setup = tokio::time::timeout(PEER_HANDSHAKE_TIMEOUT, async {
         let tls = acceptor.accept(tcp).await.map_err(|e| format!("peer TLS refused: {e}"))?;
         // get_ref().1 is the ServerConnection; it derefs to the CommonState
@@ -829,6 +845,22 @@ fn bind_peer_identity(tls_fingerprint: &str, greeting: &Value) -> Result<String,
     Ok(tls_fingerprint.to_string())
 }
 
+/// A forwarded frame arrives with `conn: null` — the peer nulls it before
+/// sending, because the machine that owns the files runs the command locally.
+/// Enforce it here as well, for ANY non-null shape, because each shape a conn
+/// could take is its own defect: a peer-shaped one would have us forward the
+/// frame onward, and A→B→A is a loop neither side can see; an SSH-shaped one
+/// would run the command over *our* russh pool — a peer must never borrow this
+/// machine's SSH keys to reach a third one. A missing or already-null conn is
+/// left untouched, so the honest case pays one probe and no write.
+fn force_local_conn(args: &mut Value) {
+    if let Some(obj) = args.as_object_mut() {
+        if obj.get("conn").is_some_and(|c| !c.is_null()) {
+            obj.insert("conn".into(), Value::Null);
+        }
+    }
+}
+
 /// One paired peer's bridge. Deliberately `client_loop`'s shape — hello, one
 /// writer task, an event pump, invoke frames dispatched concurrently — with the
 /// capability handshake in front of it and the peer's pairing id standing in
@@ -868,6 +900,7 @@ async fn peer_loop(
         eprintln!("hut web: peer {fingerprint} is not in the pairings store");
         return;
     };
+    crate::peer::store::touch(&fingerprint); // identity proven: stamp last_seen
     let Ok(hello) = crate::peer::route::local_hello() else { return };
     if sink.send(WsMessage::text(hello.to_string())).await.is_err() {
         return;
@@ -904,17 +937,7 @@ async fn peer_loop(
                 let id = v.get("id").cloned().unwrap_or(Value::Null);
                 let cmd = v.get("cmd").and_then(|c| c.as_str()).unwrap_or("").to_string();
                 let mut args = v.get("args").cloned().unwrap_or_else(|| json!({}));
-                // A forwarded frame arrives with `conn: null` — the peer nulls
-                // it before sending, because the machine that owns the files
-                // runs the command locally. Enforce it here as well: a peer
-                // that (bug or malice) left a peer conn in place would
-                // otherwise have us forward it onward, and A→B→A is a loop
-                // neither side can see.
-                if let Some(obj) = args.as_object_mut() {
-                    if obj.get("conn").is_some_and(|c| c.get("kind").is_some()) {
-                        obj.insert("conn".into(), Value::Null);
-                    }
-                }
+                force_local_conn(&mut args);
                 let app = app.clone();
                 let tx = tx.clone();
                 let client = client_id.clone();
@@ -1453,6 +1476,115 @@ mod tests {
     fn a_bound_identity_still_requires_a_usable_hello() {
         let fp = "d".repeat(64);
         assert!(bind_peer_identity(&fp, &json!({ "type": "invoke" })).is_err());
+    }
+
+    /// A frame off the peer socket executes locally, whatever conn it claims.
+    /// The peer-shaped case is the forwarding loop; the SSH-shaped case is the
+    /// one that matters most — a peer must never reach a third machine on this
+    /// machine's SSH keys — and it is exactly the shape `Option<SshConn>`
+    /// WOULD deserialize, so nothing downstream catches it if this doesn't.
+    #[test]
+    fn a_peers_invoke_conn_is_forced_local_whatever_its_shape() {
+        for conn in [
+            json!({ "kind": "peer", "id": "p1" }),
+            json!({ "host": "third-box", "user": "hutson", "port": 22 }),
+        ] {
+            let mut args = json!({ "conn": conn, "path": "/repo" });
+            force_local_conn(&mut args);
+            assert_eq!(args["conn"], Value::Null, "every non-null conn is nulled");
+            assert_eq!(args["path"], json!("/repo"), "the rest of the frame rides verbatim");
+        }
+
+        // The honest cases are left exactly as they arrived: null stays null,
+        // and a missing key is not conjured into an explicit one.
+        let mut nulled = json!({ "conn": Value::Null, "path": "/repo" });
+        force_local_conn(&mut nulled);
+        assert_eq!(nulled, json!({ "conn": Value::Null, "path": "/repo" }));
+        let mut absent = json!({ "path": "/repo" });
+        force_local_conn(&mut absent);
+        assert_eq!(absent, json!({ "path": "/repo" }));
+    }
+
+    /// The pairing-lifecycle property of the peer listener: the pin set is
+    /// resolved from the store per accepted connection, so a pairing added
+    /// after the listener came up is honored by the next handshake. The store
+    /// path is injected (`server_tls` hardwires `~/.term.hut`), so this drives
+    /// the same construction `peer_acceptor` performs — `server_config` over
+    /// `store.fingerprints()` — at the same moment it performs it: accept
+    /// time, not bind time. The bind-time config is kept and re-tried to prove
+    /// it is the rebuild that admits the peer, not anything about the store
+    /// object itself.
+    /// A temp dir no other test can ever share: process id for cross-run
+    /// uniqueness, a sequence number for uniqueness *within* the run. Tag-only
+    /// naming is how tests in different modules collide — two helpers pick the
+    /// same tag, and whichever finishes first `remove_dir_all`s the identity
+    /// the other is still writing.
+    fn unique_tmpdir(tag: &str) -> std::path::PathBuf {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "termhut-web-{tag}-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("tmpdir");
+        dir
+    }
+
+    #[test]
+    fn a_pairing_added_after_the_listener_came_up_is_honored_per_accept() {
+        use crate::peer::{identity, tls, Pairing, PairingStore};
+
+        let dir = unique_tmpdir("peer-accept");
+        std::fs::create_dir_all(dir.join("srv")).expect("tmpdir");
+        std::fs::create_dir_all(dir.join("cli")).expect("tmpdir");
+        let server = identity::load_or_create_at(&dir.join("srv")).expect("server identity");
+        let client = identity::load_or_create_at(&dir.join("cli")).expect("client identity");
+        let store = PairingStore::load_from(dir.join("pairings.json")).expect("store");
+
+        // "Listener start": no pairings yet. The listener still binds; the
+        // config of this moment pins nothing and must refuse everyone.
+        let at_bind = Arc::new(
+            tls::server_config(&server, &store.fingerprints().expect("fps")).expect("config"),
+        );
+
+        // The pairing lands while we serve.
+        store
+            .add(Pairing::new("laptop", client.fingerprint(), None))
+            .expect("pair mid-serve");
+
+        // "Accept": the config is rebuilt from the store for this connection.
+        let per_accept = Arc::new(
+            tls::server_config(&server, &store.fingerprints().expect("fps")).expect("config"),
+        );
+
+        let dial = |cfg: Arc<tokio_rustls::rustls::ServerConfig>| {
+            let c_cfg = Arc::new(
+                tls::client_config(&client, &[server.fingerprint().to_string()])
+                    .expect("client config"),
+            );
+            tauri::async_runtime::block_on(async move {
+                let (a, b) = tokio::io::duplex(64 * 1024);
+                let accept = tokio_rustls::TlsAcceptor::from(cfg).accept(a);
+                let connect = async {
+                    let name = rustls_pki_types::ServerName::try_from(tls::PEER_SERVER_NAME)
+                        .expect("name");
+                    tokio_rustls::TlsConnector::from(c_cfg).connect(name, b).await
+                };
+                let (accepted, _connected) = tokio::join!(accept, connect);
+                accepted.map(|tls| {
+                    tls::presented_fingerprint(tls.get_ref().1).expect("client identity")
+                })
+            })
+        };
+
+        let seen = dial(per_accept).expect("a pairing made mid-serve admits its peer");
+        assert_eq!(seen, client.fingerprint(), "and it is that peer the handshake proves");
+        assert!(
+            dial(at_bind).is_err(),
+            "the bind-time pin set refuses the same peer — per-accept rebuild is the fix"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A failed *fresh* spawn unwinds its claim; a failed respawn must not

@@ -553,11 +553,15 @@ pub fn peer_list(app: AppHandle) -> Result<Vec<PeerRow>, String> {
     rows(&app)
 }
 
-/// Revoke a pairing. Dropping the entry is what actually revokes access —
-/// tls.rs pins exactly this list — so there is no second channel to update.
+/// Revoke a pairing. Dropping the entry is what revokes new access — the
+/// accept path re-reads this list per connection — but a pooled outbound
+/// socket carries yesterday's trust, so it is evicted here too. An inbound
+/// bridge the revoked peer already holds survives until its socket drops;
+/// its next connection is refused.
 #[tauri::command(async)]
 pub fn peer_unpair(app: AppHandle, id: String) -> Result<(), String> {
     PairingStore::load()?.remove(&id)?;
+    crate::peer::route::evict(&id);
     announce_change(&app);
     Ok(())
 }
