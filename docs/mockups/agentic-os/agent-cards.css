@@ -93,6 +93,9 @@
 /* keep the START of the branch: plain end-ellipsis */
 .ac-path .branch{flex:0 1 auto;max-width:8rem;overflow:hidden;text-overflow:ellipsis;color:var(--text-alt)}
 .ac-path .status-diff{flex:none;margin-left:0}
+/* the diff chip rides at header level — cards carry no path/branch text,
+   so it sits after the ac-path spacer, before the verbs */
+.ac-head>.status-diff{flex:none;font-size:0.65rem}
 .ac-new{flex:none;display:inline-flex;align-items:center;
   border:1px solid var(--border);border-radius:0.4375rem;
   padding:0.2185rem 0.4375rem;color:var(--subtext)}
