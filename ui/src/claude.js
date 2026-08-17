@@ -104,7 +104,7 @@ import { openPaneKeys, terminalSelection, lastFailedCommand } from "./terminals.
 // Selection → chat (#6): the composer's own doors onto the same three
 // handoffs the editor's and the terminal's menus offer, so the gesture is
 // reachable from whichever pane the user happens to be looking at.
-import { mentionOpenFile, canMentionOpenFile, editorSelectionSpan } from "./editor.js";
+import { mentionOpenFile, canMentionOpenFile, editorSelectionSpan, openInEditor } from "./editor.js";
 import { terminalSelectionBlock, failedCommandBlock } from "./handoff.js";
 import { initChatLinks } from "./chatLinks.js";
 import { ensureWorktreeTrust } from "./claudeTrust.js";
@@ -115,6 +115,10 @@ import {
 import { runReattachPass, makeReattachScheduler, markUnsent, isReattachTarget } from "./reattach.js";
 import { routeEvent, beginAttach, settleAttach, adoptState, resetReplayState } from "./genGate.js";
 import { slashQuery, makeDebouncedSearch, normalizeCommands } from "./typeahead.js";
+// The "/" popup's testable half (#63): badges, footer, key dispatch, ⌘↵.
+import { srcBadge, slashFooter, popKeyAction, openSkillDoc } from "./slashPop.js";
+import { homeOf } from "./pathDetect.js";
+import { fileExists } from "./termLinks.js";
 
 const input = document.getElementById("chat-input");
 const sendBtn = document.getElementById("chat-send");
@@ -749,12 +753,17 @@ function retractMessages(conv, uuids) {
   append(conv, div("sys-line", `model fallback — ${uuids.length} message${uuids.length === 1 ? "" : "s"} retracted`));
 }
 
-// Record CLI-supplied command descriptions (normalizeCommands output) on the
-// conversation. Non-empty descriptions only — a bare name must not blank out
-// a description an earlier message already provided.
+// Record CLI-supplied command metadata (normalizeCommands output) on the
+// conversation: {desc, src} per name, for the "/" popup's rows and their
+// source badges. Merged half-by-half — the init message's bare names carry
+// neither, the handshake's objects carry both — so a later message missing
+// one half must not blank out what an earlier one provided.
 function mergeCommandDescs(conv, cmds) {
   for (const c of cmds) {
-    if (c.desc) conv.slashDescs.set(c.name, c.desc);
+    const prev = conv.slashDescs.get(c.name);
+    const desc = c.desc || prev?.desc || "";
+    const src = c.src ?? prev?.src ?? null;
+    if (desc || src) conv.slashDescs.set(c.name, { desc, src });
   }
 }
 
@@ -1917,6 +1926,7 @@ function toggleComposerExpand() {
 const pop = document.getElementById("composer-pop");
 let popItems = [];
 let popSel = 0;
+let popSlash = false; // "/" mode: rows carry source badges, the hint footer shows
 
 // Local commands act on the panel; `send: true` entries pass through to the
 // CLI, which executes them and reflects the output as <local-command-stdout>.
@@ -1955,15 +1965,19 @@ const CLI_DESC = {
 function slashList() {
   const conv = getCurrent();
   const cli = (conv?.slashCommands ?? ["compact", "context", "cost", "status", "usage", "todos"])
-    .map((name) => ({
-      cmd: "/" + name,
-      desc: conv?.slashDescs.get(name) || CLI_DESC[name] || "",
-      send: true,
-      group: "Slash Commands",
-    }));
+    .map((name) => {
+      const meta = conv?.slashDescs.get(name);
+      return {
+        cmd: "/" + name,
+        desc: meta?.desc || CLI_DESC[name] || "",
+        src: meta?.src ?? null,
+        send: true,
+        group: "Slash Commands",
+      };
+    });
   const seen = new Set(SLASH.map((s) => s.cmd));
   return [
-    ...SLASH.map((s) => ({ ...s, group: "Panel" })),
+    ...SLASH.map((s) => ({ ...s, src: "panel", group: "Panel" })),
     ...cli.filter((s) => !seen.has(s.cmd)),
   ];
 }
@@ -1972,6 +1986,7 @@ function closePop() {
   pop.classList.remove("open");
   pop.textContent = "";
   popItems = [];
+  popSlash = false;
 }
 
 function renderPop() {
@@ -1984,6 +1999,10 @@ function renderPop() {
     }
     const item = div("pop-item" + (i === popSel ? " sel" : ""), it.label);
     if (it.desc) item.appendChild(el("span", "pdesc", it.desc));
+    // Source badge (mockup 03-skills): where the command comes from, when the
+    // CLI's description marker (or the panel's own list) said so.
+    const badge = srcBadge(it.src);
+    if (badge) item.appendChild(badge);
     item.addEventListener("mousedown", (ev) => {
       ev.preventDefault();
       it.apply();
@@ -1991,6 +2010,9 @@ function renderPop() {
     pop.appendChild(item);
     if (i === popSel) item.scrollIntoView({ block: "nearest" });
   });
+  // The "/" popup carries the mockup's hint footer (↹ / ↵ / ⌘↵ / esc, plus
+  // the provenance note); the @-file popup does not.
+  if (popSlash && popItems.length) pop.appendChild(slashFooter());
   pop.classList.toggle("open", popItems.length > 0);
 }
 
@@ -2013,10 +2035,13 @@ function updatePop() {
   if (slashM) {
     fileSearch.cancel();
     popSel = 0;
+    popSlash = true;
     const q = slashM.query.toLowerCase();
     popItems = slashList().filter((s) => s.cmd.slice(1).startsWith(q)).map((s) => ({
       label: s.cmd,
       desc: s.desc,
+      src: s.src,
+      name: s.cmd.slice(1),
       group: s.group,
       apply: () => {
         closePop();
@@ -2031,6 +2056,13 @@ function updatePop() {
           runSlash(s.cmd);
         }
       },
+      // ↹: complete the token in place, never dispatch (mockup: ↹ complete ·
+      // ↵ run). The popup re-derives from the completed text, so ↵ can still
+      // run it — the TUI's own tab-then-enter rhythm.
+      complete: () => {
+        insertAt(slashM.lineStart, slashM.lineEnd, s.cmd);
+        updatePop();
+      },
     }));
     renderPop();
   } else if (atM) {
@@ -2038,6 +2070,7 @@ function updatePop() {
     const atStart = before.lastIndexOf("@");
     fileSearch(q, (files) => {
       popSel = 0;
+      popSlash = false;
       popItems = files.map((f) => ({
         label: f,
         apply: () => {
@@ -2060,6 +2093,33 @@ function insertAt(start, end, text) {
   input.setSelectionRange(pos, pos);
   input.focus();
   sizeInput();
+}
+
+// ⌘↵ with the popup open: open the selected command's SKILL.md in the editor
+// pane. Resolution is slashPop.openSkillDoc (skillDocTarget's candidates,
+// then the plugin-cache fs_search); existence probe and open go to the
+// workspace's own filesystem, same destination as the transcript's file
+// links (chatLinks.js). No resolvable target → no-op.
+function openSelectedSkillDoc() {
+  const it = popItems[popSel];
+  if (!it?.name) return;
+  const conn = activeConn();
+  const cwd = activePath() ?? getCurrent()?.projectCwd;
+  openSkillDoc(
+    { name: it.name, src: it.src },
+    {
+      cwd,
+      home: homeOf(cwd ?? ""),
+      exists: (p) => fileExists(p, conn),
+      open: async (p) => {
+        closePop();
+        window.dispatchEvent(new CustomEvent("show-panel", { detail: "editor" }));
+        await openInEditor(p);
+      },
+      search: ({ root, query }) =>
+        invoke("fs_search", { root, query, conn }).catch(() => []),
+    },
+  ).catch(() => {});
 }
 
 /// Switch a conversation's permission mode: conv state, anchor persistence,
@@ -2874,26 +2934,30 @@ export function initClaudePanel() {
 
   input.addEventListener("keydown", (e) => {
     if (pop.classList.contains("open") && popItems.length) {
-      if (e.key === "ArrowDown") {
+      // keydown → action is slashPop.popKeyAction (pinned): ↹ completes the
+      // token without running, ↵ runs, ⌘↵ opens the command's SKILL.md in
+      // the editor, esc dismisses. Unowned keys fall through to the composer.
+      const act = popKeyAction(e);
+      if (act) {
         e.preventDefault();
-        popSel = (popSel + 1) % popItems.length;
-        renderPop();
-        return;
-      }
-      if (e.key === "ArrowUp") {
-        e.preventDefault();
-        popSel = (popSel - 1 + popItems.length) % popItems.length;
-        renderPop();
-        return;
-      }
-      if (e.key === "Enter" || e.key === "Tab") {
-        e.preventDefault();
-        popItems[popSel].apply();
-        return;
-      }
-      if (e.key === "Escape") {
-        e.preventDefault();
-        closePop();
+        const it = popItems[popSel];
+        if (act === "next") {
+          popSel = (popSel + 1) % popItems.length;
+          renderPop();
+        } else if (act === "prev") {
+          popSel = (popSel - 1 + popItems.length) % popItems.length;
+          renderPop();
+        } else if (act === "dismiss") {
+          closePop();
+        } else if (act === "complete") {
+          // The @-file popup has no complete/run split — inserting the
+          // mention is its only apply, on either key.
+          (it.complete ?? it.apply)();
+        } else if (act === "open-doc") {
+          openSelectedSkillDoc();
+        } else {
+          it.apply();
+        }
         return;
       }
     }

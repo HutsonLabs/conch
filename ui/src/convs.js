@@ -80,8 +80,9 @@ export function makeConv(key, anchorId, cwd) {
     projectCwd: cwd ?? null, // for @-file search + welcome/header
     model: null,
     slashCommands: null, // names the CLI advertised in the system init message
-    // Command descriptions the CLI supplied (initialize handshake, or a
-    // future init message carrying objects), keyed by name. Custom commands
+    // Command metadata the CLI supplied (initialize handshake, or a future
+    // init message carrying objects), keyed by name: {desc, src} — src being
+    // the popup badge's provenance (typeahead.commandSource). Custom commands
     // (.claude/commands/*) only ever get their description from here.
     slashDescs: new Map(),
     // Every creation path overwrites this with the user's default / the

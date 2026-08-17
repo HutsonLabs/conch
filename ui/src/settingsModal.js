@@ -6,7 +6,7 @@
 // settings.js. Every control writes through setSettings on input, which
 // applies live — hence Done rather than Save, and a Reset that repaints the
 // open form from the shipped defaults.
-import { div, el, mkBtn } from "./dom.js";
+import { div, el, mkBtn, timeAgo } from "./dom.js";
 import { asDialog } from "./a11y.js";
 import {
   DEFAULTS,
@@ -23,10 +23,26 @@ import { runInNewTab } from "./terminals.js";
 import { MODELS } from "./claude.js";
 import { invoke } from "./tauri.js";
 import { BUILTIN_THEMES } from "./themes.js";
+import { peerBadge, ensurePeerStyles } from "./peerPair.js";
+import { confirmDialog, toast } from "./toast.js";
+import { unbindAnchorPeer } from "./anchors.js";
 
 // Fallback only — the real hint comes from zmx_probe, so Rust owns the one
 // string a user might paste. Used when the probe itself fails to answer.
 const ZMX_HINT = "brew install neurosnap/tap/zmx";
+
+// "3m ago" for a peer we can't see right now. The backend timestamps are
+// tolerated in either unit and as an ISO string, because a wrong-by-1000
+// reading here ("2d ago" for something last seen a minute back) reads as the
+// pairing having gone stale, which is exactly the wrong impression.
+function lastSeenLabel(lastSeen) {
+  if (lastSeen == null) return "";
+  const ms = typeof lastSeen === "number"
+    ? (lastSeen > 1e11 ? lastSeen : lastSeen * 1000)
+    : Date.parse(lastSeen);
+  if (!Number.isFinite(ms)) return "";
+  return timeAgo(Math.max(0, (Date.now() - ms) / 1000));
+}
 
 // The model list itself comes from the composer's chip, so the two pickers
 // can't drift; only the spelled-out labels live here. "" = let the CLI decide.
@@ -177,6 +193,15 @@ const SECTIONS = [
     ],
   },
   {
+    title: "Paired workstations",
+    fields: [
+      { key: "peers", type: "peers", label: "Paired",
+        hint: "Machines whose device key this Mac has pinned, and which have pinned " +
+          "this one back. Pairing happens from a workspace's connection dialog; " +
+          "unpairing here drops the key on this side." },
+    ],
+  },
+  {
     title: "hut CLI",
     fields: [
       { key: "cliLink", type: "cli", label: "Shell command",
@@ -258,6 +283,7 @@ class SettingsModal {
           f.type === "cli" ? this.cliRow(f)
           : f.type === "zmx" ? this.zmxRow(f)
           : f.type === "updates" ? this.updatesRow(f)
+          : f.type === "peers" ? this.peersRow(f)
           : this.row(f));
     }
   }
@@ -450,6 +476,90 @@ class SettingsModal {
     return wrap;
   }
 
+  /// The paired workstations, one row each. Not a stored setting either — the
+  /// pairing store lives in the daemon, and this is a view of it plus the one
+  /// destructive action it offers.
+  ///
+  /// There is deliberately no "Pair…" button here. Pairing requires a live SSH
+  /// connection to a specific workspace (docs/plans/peer-pairing.md, "Trust
+  /// model"), and settings has no workspace in hand — a button here could only
+  /// lead to a picker in front of a gate. The entry point stays where the
+  /// connection is actually proven: the workspace's connection dialog.
+  peersRow(f) {
+    ensurePeerStyles();
+    const wrap = div("settings-field");
+    const list = div("peer-list");
+    const status = div("settings-hint", f.hint);
+    wrap.append(list, status);
+
+    const paint = (list_, err) => {
+      list.replaceChildren();
+      if (err) {
+        status.className = "settings-warn";
+        status.textContent = err;
+        return;
+      }
+      status.className = "settings-hint";
+      status.textContent = f.hint;
+      if (!list_?.length) {
+        list.appendChild(div("peer-empty", "No paired workstations yet."));
+        return;
+      }
+      for (const p of list_) list.appendChild(this.peerRow(p, refresh));
+    };
+    const refresh = () =>
+      invoke("peer_list")
+        .then((l) => paint(l))
+        .catch((e) => paint(null, `Paired workstations couldn't be read: ${e}`));
+    paint([]);
+    refresh();
+    return wrap;
+  }
+
+  peerRow(p, refresh) {
+    const row = div("peer-row");
+    const name = el("span", "peer-name", p.displayName || p.fingerprint || p.id);
+    // The fingerprint is the identity that was actually verified during
+    // pairing, so it stays reachable — in the tooltip, where it doesn't
+    // compete with the name for a row this narrow.
+    name.title =
+      `Device fingerprint: ${p.fingerprint ?? "unknown"}` +
+      // pairedAt is Unix *seconds* (what store.rs persists); Date wants ms.
+      (p.pairedAt ? `\nPaired ${new Date(p.pairedAt * 1000).toLocaleString()}` : "");
+    row.appendChild(name);
+
+    // Degraded outranks offline in the badge: it's the state that has a fix,
+    // and the tooltip is where that fix is spelled out.
+    const badge = peerBadge(p);
+    const dot = el("span", badge.cls, badge.label);
+    dot.title = badge.title;
+    row.appendChild(dot);
+
+    row.appendChild(el("span", "peer-when", p.online ? "now" : lastSeenLabel(p.lastSeen)));
+
+    row.appendChild(
+      mkBtn("Unpair", "modal-btn", async () => {
+        const ok = await confirmDialog({
+          title: `Unpair ${p.displayName || p.fingerprint || "this workstation"}?`,
+          body:
+            "The pinned key is dropped on this side. Workspaces on that machine " +
+            "keep working over SSH, and pairing again means comparing six words again.",
+          confirmLabel: "Unpair",
+          danger: true,
+        });
+        if (!ok) return;
+        try {
+          await invoke("peer_unpair", { id: p.id });
+        } catch (e) {
+          return toast(`Couldn't unpair: ${e}`, "err");
+        }
+        unbindAnchorPeer(p.id);
+        refresh();
+      }),
+    );
+    return row;
+  }
+
   // --- One builder per control type. Each writes through on input. ---
 
   text(f) {
@@ -522,12 +632,12 @@ class SettingsModal {
 }
 
 // A field whose default is missing from DEFAULTS would render as `undefined`
-// and persist that; catch it at load rather than in the UI. The cli, zmx and
-// updates rows are exempt — none is a stored value itself; each reports on
-// something outside the app and acts on it.
+// and persist that; catch it at load rather than in the UI. The cli, zmx,
+// updates and peers rows are exempt — none is a stored value itself; each
+// reports on something outside the app and acts on it.
 for (const s of SECTIONS) {
   for (const f of s.fields) {
-    if (!["cli", "zmx", "updates"].includes(f.type) && !(f.key in DEFAULTS)) {
+    if (!["cli", "zmx", "updates", "peers"].includes(f.type) && !(f.key in DEFAULTS)) {
       console.warn(`settings: no default for "${f.key}"`);
     }
   }
