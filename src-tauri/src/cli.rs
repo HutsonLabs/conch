@@ -29,6 +29,50 @@ enum Cmd {
     },
     /// Device pairing with another term.hut machine.
     Peer(PeerCmd),
+    /// Detached Claude agents from a shell (cron's entrypoint).
+    Agent(AgentCmd),
+}
+
+/// The unattended half of the agent story: `hut agent run` spawns a detached
+/// agent and exits — the app never runs. The agent dir it writes
+/// (~/.term-hut/agents/<id>/) is what any device discovers, so a cron-spawned
+/// run shows up in ⌘⇧A exactly like an agent started by hand.
+#[derive(Args)]
+struct AgentCmd {
+    #[command(subcommand)]
+    action: AgentAction,
+}
+
+#[derive(Subcommand)]
+enum AgentAction {
+    /// Spawn a detached agent with an opening prompt; it outlives this process.
+    Run(AgentRunOpts),
+}
+
+#[derive(Args, Debug)]
+#[command(group = clap::ArgGroup::new("prompt_src").required(true).multiple(false))]
+struct AgentRunOpts {
+    /// Working directory for the agent (defaults to the current directory).
+    #[arg(long)]
+    cwd: Option<String>,
+    /// The opening prompt, inline.
+    #[arg(long, group = "prompt_src")]
+    prompt: Option<String>,
+    /// Read the opening prompt from a file.
+    #[arg(long, group = "prompt_src")]
+    prompt_file: Option<String>,
+    /// Label shown on agent pills and cards.
+    #[arg(long)]
+    label: Option<String>,
+    /// acceptEdits | default | plan | bypassPermissions
+    #[arg(long)]
+    permission_mode: Option<String>,
+    /// Model override (omit for the CLI's own default).
+    #[arg(long)]
+    model: Option<String>,
+    /// Reasoning effort override.
+    #[arg(long)]
+    effort: Option<String>,
 }
 
 /// The remote half of pairing. These are what `peer::bootstrap` runs over SSH
@@ -193,7 +237,7 @@ pub fn parse() -> Launch {
     let first = std::env::args().nth(1).unwrap_or_default();
     if !matches!(
         first.as_str(),
-        "web" | "install-cli" | "peer" | "--help" | "-h" | "--version" | "-V"
+        "web" | "install-cli" | "peer" | "agent" | "--help" | "-h" | "--version" | "-V"
     ) {
         return Launch::Gui;
     }
@@ -232,7 +276,157 @@ pub fn parse() -> Launch {
                 exit_report(print_line(crate::peer::commands::approve_json(&json)))
             }
         },
+        Cmd::Agent(agent) => match agent.action {
+            AgentAction::Run(opts) => exit_report(agent_run(&opts)),
+        },
     }
+}
+
+// --- `hut agent run` --------------------------------------------------------
+// The whole scheduler for unattended agents is cron (or any shell) calling
+// this: spawn detached, hand over the opening prompt, print where the agent
+// lives, exit. The spawned process is nohup'd behind its FIFO by
+// agents::spawn_with, so it outlives this CLI process by construction.
+
+fn agent_run(opts: &AgentRunOpts) -> Result<(), String> {
+    let home = std::env::var("HOME").map_err(|_| "no HOME".to_string())?;
+    let claude_bin = crate::claude::find_claude()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default(); // empty = resolve from PATH in the spawn script
+    let (agent_id, pid) =
+        agent_run_at(opts, Path::new(&home), &claude_bin, crate::agents::run_local)?;
+    for line in spawn_report(&agent_id, pid) {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+/// Everything of `hut agent run` that isn't stdout: resolve the prompt and
+/// cwd, mint an id, spawn through `run`, deliver the opening prompt into the
+/// agent's FIFO. `home` is where ~/.term-hut lives for the FIFO write — the
+/// spawn script itself resolves $HOME from the runner's environment, so tests
+/// pass a runner that pins both to the same scratch dir.
+fn agent_run_at(
+    opts: &AgentRunOpts,
+    home: &Path,
+    claude_bin: &str,
+    run: impl FnOnce(&str) -> Result<(String, String), String>,
+) -> Result<(String, u32), String> {
+    let prompt = match (&opts.prompt, &opts.prompt_file) {
+        (Some(p), None) => p.clone(),
+        (None, Some(f)) => std::fs::read_to_string(f)
+            .map_err(|e| format!("cannot read --prompt-file {f}: {e}"))?,
+        // clap's ArgGroup enforces exactly-one; this arm is unreachable from
+        // parse() but keeps the function total for direct callers.
+        _ => return Err("exactly one of --prompt/--prompt-file is required".into()),
+    };
+    if prompt.trim().is_empty() {
+        return Err("the prompt is empty — the agent would sit idle forever".into());
+    }
+    // Fail on a missing cwd now, at spawn time, where cron's mail can carry
+    // the error: the launcher script's `cd || true` would otherwise start the
+    // agent in $HOME and let it work on the wrong tree all night.
+    let cwd = match &opts.cwd {
+        Some(c) => {
+            let p = std::fs::canonicalize(c).map_err(|e| format!("--cwd {c}: {e}"))?;
+            p.to_string_lossy().into_owned()
+        }
+        None => std::env::current_dir()
+            .map_err(|e| e.to_string())?
+            .to_string_lossy()
+            .into_owned(),
+    };
+
+    let agent_id = crate::agents::mint_agent_id();
+    let params = crate::agents::SpawnParams {
+        agent_id: agent_id.clone(),
+        cwd,
+        permission_mode: opts.permission_mode.clone(),
+        model: opts.model.clone(),
+        effort: opts.effort.clone(),
+        label: opts.label.clone(),
+        claude_bin: claude_bin.into(),
+        ..Default::default()
+    };
+    let pid = crate::agents::spawn_with(&params, run)?;
+    deliver_prompt(home, &agent_id, &prompt)?;
+    Ok((agent_id, pid))
+}
+
+/// Write the opening user turn into the agent's FIFO, one NDJSON line — the
+/// same wire shape agent_send uses, minus `origin`: only a human-typed prompt
+/// may claim `{"kind":"human"}`, and an unattended spawn's prompt is exactly
+/// the turn that isn't. Unclassified only forgoes the human-gated prompt
+/// expansions (ultracode, peer @mentions), which have no business firing
+/// overnight anyway.
+fn deliver_prompt(home: &Path, agent_id: &str, prompt: &str) -> Result<(), String> {
+    use std::io::Write;
+    let fifo = home.join(".term-hut/agents").join(agent_id).join("in");
+    let msg = serde_json::json!({
+        "type": "user",
+        "message": { "role": "user", "content": prompt },
+        "parent_tool_use_id": null,
+    });
+    let line = format!("{msg}\n");
+
+    // NOT the GUI's rw open: a FIFO's buffered bytes die with its last open
+    // descriptor, and this process exits right after the write — a prompt
+    // written before the agent's own `exec 0<>` open would silently vanish,
+    // which for cron means an agent that sits idle all night. A write-only
+    // open can't race that way (it only succeeds once a reader holds the
+    // other end, and that reader — the agent — then keeps the pipe alive),
+    // but a plain O_WRONLY open *blocks* until the reader appears, and an
+    // agent that died at birth would wedge the CLI forever. So: nonblocking
+    // write-only, polled against a deadline — ENXIO means "no reader yet".
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut f = loop {
+        use std::os::unix::fs::OpenOptionsExt;
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&fifo)
+        {
+            Ok(f) => break f,
+            Err(e) => {
+                if std::time::Instant::now() >= deadline {
+                    return Err(format!(
+                        "agent started but never opened its input — prompt not delivered: {e}"
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+    };
+    // The fd stays O_NONBLOCK, so a prompt larger than the pipe buffer polls
+    // in bounded steps instead of parking forever on an agent that stopped
+    // draining (same shape as agents.rs's Writer::write_line).
+    let bytes = line.as_bytes();
+    let mut off = 0;
+    while off < bytes.len() {
+        match f.write(&bytes[off..]) {
+            Ok(0) => return Err("agent input closed before the prompt was delivered".into()),
+            Ok(n) => off += n,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                if std::time::Instant::now() >= deadline {
+                    return Err("agent stopped reading its input — prompt not delivered".into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(format!("prompt could not be delivered: {e}")),
+        }
+    }
+    Ok(())
+}
+
+/// The two lines `hut agent run` prints — exactly the mockup's shape
+/// (docs/mockups/agentic-os/04-unattended.html): where the agent lives, then
+/// the one fact that matters, that this shell is now free to go away.
+fn spawn_report(agent_id: &str, pid: u32) -> [String; 2] {
+    [
+        format!("{agent_id} · spawned · pid {pid} · ~/.term-hut/agents/{agent_id}/"),
+        "✓ detached — attach from any device with ⌘⇧A".into(),
+    ]
 }
 
 fn peer_identity(json: bool) -> Result<(), String> {
@@ -1178,5 +1372,225 @@ mod tests {
         let got = launch_paths_from(&[".".to_string()], &dir);
         assert_eq!(got.len(), 1, "`hut .` anchors the folder");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // --- `hut agent run` ---
+    // The cron line in the README is an argv contract like the peer ones: a
+    // flag that stops parsing is a nightly job that silently mails a usage
+    // error instead of running.
+
+    fn parsed_run(argv: &[&str]) -> AgentRunOpts {
+        match Cli::try_parse_from(argv).unwrap_or_else(|e| panic!("{argv:?}: {e}")).cmd {
+            Cmd::Agent(AgentCmd { action: AgentAction::Run(o) }) => o,
+            _ => panic!("expected `agent run`"),
+        }
+    }
+
+    #[test]
+    fn agent_run_parses_the_readme_cron_line_verbatim() {
+        let o = parsed_run(&[
+            "hut", "agent", "run",
+            "--cwd", "/work/term.hut",
+            "--prompt-file", "/prompts/nightly-triage.md",
+            "--permission-mode", "acceptEdits",
+            "--label", "nightly triage",
+        ]);
+        assert_eq!(o.cwd.as_deref(), Some("/work/term.hut"));
+        assert_eq!(o.prompt_file.as_deref(), Some("/prompts/nightly-triage.md"));
+        assert_eq!(o.permission_mode.as_deref(), Some("acceptEdits"));
+        assert_eq!(o.label.as_deref(), Some("nightly triage"));
+        assert!(o.prompt.is_none());
+    }
+
+    #[test]
+    fn agent_run_parses_every_flag() {
+        let o = parsed_run(&[
+            "hut", "agent", "run",
+            "--prompt", "rotate the fixtures",
+            "--model", "opus",
+            "--effort", "high",
+        ]);
+        assert_eq!(o.prompt.as_deref(), Some("rotate the fixtures"));
+        assert_eq!(o.model.as_deref(), Some("opus"));
+        assert_eq!(o.effort.as_deref(), Some("high"));
+    }
+
+    #[test]
+    fn agent_run_requires_exactly_one_prompt_source() {
+        // Neither: an agent with no opening turn would sit idle forever.
+        assert!(Cli::try_parse_from(["hut", "agent", "run"]).is_err());
+        // Both: ambiguous — refuse rather than pick one.
+        assert!(Cli::try_parse_from([
+            "hut", "agent", "run", "--prompt", "a", "--prompt-file", "b"
+        ])
+        .is_err());
+        // The error clap prints must name the flags so a cron author can act.
+        let err = Cli::try_parse_from(["hut", "agent", "run"])
+            .err()
+            .expect("must not parse")
+            .to_string();
+        assert!(err.contains("--prompt"), "unhelpful error: {err}");
+    }
+
+    #[test]
+    fn agent_needs_a_subcommand() {
+        assert!(Cli::try_parse_from(["hut", "agent"]).is_err());
+    }
+
+    #[test]
+    fn the_spawn_report_is_exactly_the_mockup_shape() {
+        // 04-unattended.html, character for character (middle dots, the em
+        // dash, ⌘⇧A) — any drift here is a mockup that lied.
+        let [l1, l2] = spawn_report("ag_m1kv38q2h4", 4821);
+        assert_eq!(l1, "ag_m1kv38q2h4 · spawned · pid 4821 · ~/.term-hut/agents/ag_m1kv38q2h4/");
+        assert_eq!(l2, "✓ detached — attach from any device with ⌘⇧A");
+    }
+
+    // A scratch $HOME plus the runner that pins the spawn script to it.
+    fn agent_temp_home(tag: &str) -> PathBuf {
+        let h = std::env::temp_dir().join(format!(
+            "hut_cli_agent_{tag}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&h).unwrap();
+        h
+    }
+
+    fn home_runner(home: &Path) -> impl FnOnce(&str) -> Result<(String, String), String> + '_ {
+        move |script: &str| {
+            let out = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(script)
+                .env("HOME", home)
+                .output()
+                .map_err(|e| e.to_string())?;
+            Ok((
+                String::from_utf8_lossy(&out.stdout).into_owned(),
+                String::from_utf8_lossy(&out.stderr).into_owned(),
+            ))
+        }
+    }
+
+    // A claude stand-in that echoes each stdin line to stdout *unbuffered*
+    // (sh `read`/`printf` flush per line, where /bin/cat would block-buffer
+    // and hold the line hostage until an EOF that never comes).
+    fn stub_claude(home: &Path) -> String {
+        let p = home.join("claude-stub");
+        std::fs::write(&p, "#!/bin/sh\nwhile IFS= read -r l; do printf '%s\\n' \"$l\"; done\n")
+            .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn agent_run_spawns_detached_and_delivers_the_prompt() {
+        // End to end under a scratch HOME, with a stub standing in for
+        // claude: it reads the FIFO and appends to out.ndjson, so the
+        // delivered prompt becoming visible there proves the whole path —
+        // spawn, FIFO, delivery — without the real CLI.
+        let home = agent_temp_home("spawn");
+        let opts = AgentRunOpts {
+            cwd: Some("/".into()),
+            prompt: Some("rotate the staging fixtures".into()),
+            prompt_file: None,
+            label: Some("fixtures".into()),
+            permission_mode: Some("acceptEdits".into()),
+            model: None,
+            effort: None,
+        };
+        let stub = stub_claude(&home);
+        let (id, pid) = agent_run_at(&opts, &home, &stub, home_runner(&home)).expect("spawn");
+        let d = home.join(".term-hut/agents").join(&id);
+        assert!(d.is_dir(), "agent dir must exist for any device to discover");
+        // The CLI process (this test) did not exit, but the runner closure
+        // has: the agent must be alive on its own.
+        assert_eq!(unsafe { libc::kill(pid as i32, 0) }, 0, "agent must be running detached");
+        // The opening prompt must reach the agent: cat echoes it to
+        // out.ndjson within a moment.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut seen = String::new();
+        while std::time::Instant::now() < deadline {
+            seen = std::fs::read_to_string(d.join("out.ndjson")).unwrap_or_default();
+            if !seen.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        let _ = std::fs::remove_dir_all(&home);
+        let turn: serde_json::Value =
+            serde_json::from_str(seen.lines().next().unwrap_or_else(|| {
+                panic!("prompt never reached the agent's stdin; out.ndjson empty")
+            }))
+            .expect("delivered prompt must be one NDJSON line");
+        assert_eq!(turn["type"], "user");
+        assert_eq!(turn["message"]["content"], "rotate the staging fixtures");
+        assert!(
+            turn.get("origin").is_none(),
+            "an unattended prompt must not claim a human origin"
+        );
+    }
+
+    #[test]
+    fn agent_run_reads_the_prompt_file_and_rejects_a_missing_one() {
+        let home = agent_temp_home("pfile");
+        let pf = home.join("nightly.md");
+        std::fs::write(&pf, "triage the failures\n").unwrap();
+        let opts = AgentRunOpts {
+            cwd: Some("/".into()),
+            prompt: None,
+            prompt_file: Some(pf.to_string_lossy().into_owned()),
+            label: None,
+            permission_mode: None,
+            model: None,
+            effort: None,
+        };
+        let stub = stub_claude(&home);
+        let (id, pid) = agent_run_at(&opts, &home, &stub, home_runner(&home)).expect("spawn");
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        assert!(home.join(".term-hut/agents").join(&id).is_dir());
+
+        // A missing file must fail before anything spawns — cron's mail is
+        // the only place the error can land.
+        let missing = AgentRunOpts {
+            prompt_file: Some(home.join("nope.md").to_string_lossy().into_owned()),
+            prompt: None,
+            cwd: Some("/".into()),
+            label: None,
+            permission_mode: None,
+            model: None,
+            effort: None,
+        };
+        let err = agent_run_at(&missing, &home, "/bin/cat", |_| {
+            panic!("nothing may spawn when the prompt file is unreadable")
+        })
+        .unwrap_err();
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(err.contains("nope.md"), "error must name the file: {err}");
+    }
+
+    #[test]
+    fn agent_run_rejects_a_missing_cwd_before_spawning() {
+        let home = agent_temp_home("badcwd");
+        let opts = AgentRunOpts {
+            cwd: Some(home.join("gone").to_string_lossy().into_owned()),
+            prompt: Some("x".into()),
+            prompt_file: None,
+            label: None,
+            permission_mode: None,
+            model: None,
+            effort: None,
+        };
+        let err = agent_run_at(&opts, &home, "/bin/cat", |_| {
+            panic!("nothing may spawn into a cwd that does not exist")
+        })
+        .unwrap_err();
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(err.contains("--cwd"), "error must name the flag: {err}");
     }
 }
