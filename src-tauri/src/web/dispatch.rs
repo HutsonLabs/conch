@@ -693,6 +693,10 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             arg(&a, "conn")?,
         )?),
         "agents_list" => j(crate::agents::agents_list(app.state(), arg(&a, "conn")?)?),
+        // The peer leg of fleet_list forwards {scope:"local"} here, so a paired
+        // daemon answers with full state derivation instead of the coarse
+        // agents_list shape. scope:"local" also makes re-forwarding impossible.
+        "fleet_list" => j(crate::fleet::fleet_list(app.clone(), arg(&a, "scope")?)?),
         "agent_send" => j(crate::agents::agent_send(
             app.state(),
             app.state(),
