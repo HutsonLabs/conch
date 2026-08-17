@@ -3,6 +3,7 @@
 mod agent_context;
 mod agents;
 mod anchors;
+mod answers;
 mod claude;
 mod cli;
 mod fleet;
@@ -3132,6 +3133,8 @@ fn main() {
             agents::agent_meta_patch,
             agents::agents_list,
             fleet::fleet_list,
+            answers::agent_answer_permission,
+            answers::agent_answer_text,
             agents::agent_send,
             agents::agent_control,
             ssh::ssh_probe,
