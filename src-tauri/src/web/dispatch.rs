@@ -8,10 +8,13 @@
 // one of those, so each call runs on a blocking worker; only the lsp_*
 // commands are genuine async fns and are awaited in place.
 //
-// One command shape never reaches the match below: a `conn` naming a paired
-// peer. See `peer_target` — the whole frame is forwarded to that peer's daemon,
-// which runs it locally. Everything else (`conn: null`, `conn: {host,…}`) is
-// exactly as it always was.
+// One command shape never reaches the match below as itself: a `conn` naming a
+// paired peer. See `peer_target` — the whole frame is forwarded to that peer's
+// daemon, which runs it locally. When the peer link is *degraded* (version
+// skew, dead transport), the frame is instead rewritten onto the pairing's
+// bootstrap SSH anchor and falls through to the ordinary SSH arms — the plan's
+// silent-fallback contract. Everything else (`conn: null`, `conn: {host,…}`)
+// is exactly as it always was.
 
 use base64::Engine;
 use serde_json::{json, Value};
@@ -58,6 +61,29 @@ fn local_conn(mut a: Value) -> Value {
     a
 }
 
+/// Rewrite a degraded peer frame onto the pairing's bootstrap SSH connection.
+///
+/// `degraded` is the DEGRADED_PREFIX-shaped error the forward came back with;
+/// `resolved` is `ssh_fallback_conn`'s answer. On a resolvable fallback the
+/// frame's `conn` becomes the anchor's `{host,…}` and the caller lets it fall
+/// through to the ordinary SSH arms — the command runs exactly as it did
+/// before pairing existed, which is the plan's whole degradation contract.
+/// When there is nothing to fall back to, the error names BOTH halves: the
+/// user must learn why the peer path failed and why SSH could not step in, or
+/// the visible failure is whichever half happened to be reported.
+fn fallback_args(mut args: Value, degraded: &str, resolved: Result<Value, String>) -> Result<Value, String> {
+    let reason = degraded.strip_prefix(crate::peer::route::DEGRADED_PREFIX).unwrap_or(degraded);
+    match resolved {
+        Ok(ssh) => {
+            if let Some(obj) = args.as_object_mut() {
+                obj.insert("conn".into(), ssh);
+            }
+            Ok(args)
+        }
+        Err(f) => Err(format!("peer unavailable ({reason}); SSH fallback unavailable ({f})")),
+    }
+}
+
 /// Pull one named argument out of the invoke payload. A missing key becomes
 /// `Null`, which deserializes to `None` for `Option<T>` params and — exactly
 /// as Tauri's own IPC would — errors for required ones like `String` or `u16`.
@@ -84,14 +110,28 @@ pub async fn dispatch(
     // everything else, and a peer's language server has to run where its files
     // are). Forwarding rides the same blocking worker the sync commands use —
     // `forward` is sync, like every other command-path helper here.
+    let mut args = args;
     if let Some(peer_id) = peer_target(&args)? {
-        let (app, cmd) = (app.clone(), cmd.to_string());
-        let args = local_conn(args);
-        return tauri::async_runtime::spawn_blocking(move || {
-            crate::peer::route::forward(&app, &peer_id, &cmd, args)
+        let (fwd_app, fwd_cmd, fwd_peer) = (app.clone(), cmd.to_string(), peer_id.clone());
+        let frame = local_conn(args.clone());
+        let forwarded = tauri::async_runtime::spawn_blocking(move || {
+            crate::peer::route::forward(&fwd_app, &fwd_peer, &fwd_cmd, frame)
         })
         .await
         .map_err(|e| format!("dispatch task failed: {e}"))?;
+        match forwarded {
+            // A degradation is the one failure that is not an answer: the plan
+            // promises version skew and dead peers degrade to SSH, silently.
+            // Rewrite the frame onto the pairing's bootstrap anchor and fall
+            // THROUGH — the arms below run it as the plain SSH command it was
+            // before pairing existed. route.rs has already said why, once.
+            // (No loop: the rewritten conn is `{host,…}`, a shape peer_target
+            // never intercepts.)
+            Err(e) if e.starts_with(crate::peer::route::DEGRADED_PREFIX) => {
+                args = fallback_args(args, &e, crate::peer::route::ssh_fallback_conn(app, &peer_id))?;
+            }
+            done => return done,
+        }
     }
 
     // The genuinely-async commands: they await the language server over a
@@ -832,6 +872,49 @@ mod tests {
             peer_target(&sent),
             Ok(None),
             "the forwarded frame can never be forwarded again"
+        );
+    }
+
+    /// The degradation contract, sender side: a degraded forward is rewritten
+    /// onto the pairing's SSH connection and re-enters the ordinary arms — the
+    /// command runs as it did before pairing existed, with every other arg
+    /// untouched. The rewritten frame must also be un-interceptable, or the
+    /// fallback would forward itself back to the peer that just failed.
+    #[test]
+    fn a_degraded_forward_falls_back_onto_the_anchors_ssh_conn() {
+        let args = json!({
+            "conn": { "kind": "peer", "id": "p1" },
+            "path": "/repo",
+            "includeIgnored": true,
+        });
+        let ssh = json!({ "host": "studio.local", "user": "hutson", "port": 22 });
+        let out = fallback_args(args, "peer-degraded: peer protocol 2 vs 1", Ok(ssh.clone()))
+            .expect("a resolvable fallback rewrites, not errors");
+        assert_eq!(out["conn"], ssh, "the frame now names the bootstrap SSH connection");
+        assert_eq!(out["path"], json!("/repo"), "every other arg rides untouched");
+        assert_eq!(out["includeIgnored"], json!(true));
+        assert_eq!(peer_target(&out), Ok(None), "the fallback frame can never be re-forwarded");
+        let parsed = arg::<Option<SshConn>>(&out, "conn").expect("the SSH arms can read it");
+        assert_eq!(parsed.expect("Some").host, "studio.local");
+    }
+
+    /// When there is nothing to fall back to, the user must learn BOTH halves
+    /// — why the peer path failed and why SSH could not step in — or the
+    /// visible failure is whichever half happened to be reported.
+    #[test]
+    fn an_unresolvable_fallback_names_both_failures() {
+        let args = json!({ "conn": { "kind": "peer", "id": "p1" }, "path": "/repo" });
+        let err = fallback_args(
+            args,
+            "peer-degraded: peer p1 did not answer within 10s",
+            Err("this pairing was not bootstrapped over an SSH anchor".into()),
+        )
+        .expect_err("no fallback is an error, not a silent local run");
+        assert!(err.contains("did not answer"), "names the peer failure: {err}");
+        assert!(err.contains("not bootstrapped"), "and names the missing fallback: {err}");
+        assert!(
+            !err.contains("peer-degraded: "),
+            "the marker prefix is stripped — it is routing metadata, not user copy: {err}"
         );
     }
 

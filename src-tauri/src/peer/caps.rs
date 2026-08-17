@@ -131,6 +131,31 @@ pub fn negotiate(local: &PeerHello, remote: &PeerHello) -> Result<Negotiated, Mi
     })
 }
 
+/// The cap a command needs beyond bare frame forwarding, by family prefix.
+///
+/// Only the families with a cap string are gated; everything else (`git_*`,
+/// `sessions_*`, `content_search`, …) rides on `dispatch/1` alone, which the
+/// handshake already refused to proceed without. The gate exists so a peer
+/// that dropped a cap fails at forward time with a degradation the caller can
+/// fall back on — not three frames into a session, where the SSH path can no
+/// longer transparently take over.
+pub fn required_cap(cmd: &str) -> Option<&'static str> {
+    // Longest-prefix concerns don't arise: no gated family's prefix is a
+    // prefix of another's.
+    for (prefix, cap) in [
+        ("fs_", CAP_FS),
+        ("pty_", CAP_PTY),
+        ("lsp_", CAP_LSP),
+        ("agent_", CAP_AGENTS),
+        ("agents_", CAP_AGENTS),
+    ] {
+        if cmd.starts_with(prefix) {
+            return Some(cap);
+        }
+    }
+    None
+}
+
 // What the connection actually does after the handshake. The plan's rule is
 // "log once and silently degrade", and a bool would not survive contact with
 // the status UI — the user is entitled to know *why* their peer link is a
@@ -274,6 +299,24 @@ mod tests {
         let d = Degradation::from_negotiation(&Ok(n));
         assert!(!d.is_full());
         assert!(d.reason().unwrap().contains(CAP_DISPATCH));
+    }
+
+    // The gate maps command *families*, and only the families that have a cap
+    // string at all — an unknown command still needs dispatch/1 and nothing
+    // else, or a new command added on one side would refuse to forward until
+    // both fleets upgrade, recreating the atomic-upgrade problem caps exist to
+    // avoid.
+    #[test]
+    fn commands_map_to_the_cap_of_their_family_or_to_none() {
+        assert_eq!(required_cap("fs_list"), Some(CAP_FS));
+        assert_eq!(required_cap("fs_write_text"), Some(CAP_FS));
+        assert_eq!(required_cap("pty_spawn"), Some(CAP_PTY));
+        assert_eq!(required_cap("lsp_definition"), Some(CAP_LSP));
+        assert_eq!(required_cap("agent_spawn"), Some(CAP_AGENTS));
+        assert_eq!(required_cap("agents_list"), Some(CAP_AGENTS));
+        for ungated in ["git_status", "content_search", "sessions_list", "workspace_load", "never_heard_of_it"] {
+            assert_eq!(required_cap(ungated), None, "{ungated} needs only dispatch/1");
+        }
     }
 
     #[test]
