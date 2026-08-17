@@ -2917,6 +2917,42 @@ export function initClaudePanel() {
   onAnchorChange(switchTo);
   window.addEventListener("anchor-removed", (e) => stopConv(e.detail));
 
+  // ⌘⇧A fleet palette hand-off. The palette activates a covering anchor
+  // itself; this finishes the two cases switchTo can't: re-attaching when the
+  // workspace's conversation already exists (restore only attaches on first
+  // land), and an agent with no covering anchor, which gets its own tab bound
+  // to the agent's host and cwd rather than borrowing the workspace's — a
+  // conversation that silently talked to a different host would be exactly
+  // the context drift the anchor model exists to prevent.
+  window.addEventListener("fleet-attach", async (e) => {
+    const d = e.detail ?? {};
+    if (!d.agentId) return;
+    await Promise.resolve(); // the palette's setActiveAnchor already ran; settle its microtasks
+    let conv = getCurrent();
+    if (conv?.agentId === d.agentId) return; // restore already attached this one
+    if (d.anchorId) {
+      if (!conv || conv.anchorId !== d.anchorId) return; // switch didn't land — don't hijack
+    } else {
+      if (!baseKey) return;
+      let n = 2;
+      while (convs.has(`${baseKey}#${n}`)) n++;
+      conv = makeConv(`${baseKey}#${n}`, null, d.cwd ?? null);
+      conv.conn = d.conn ?? null;
+      conv.permModeVal = permDefault();
+      conv.modelVal = modelDefault();
+      conv.effortVal = "medium";
+      conv.resumeAttempted = true; // attaching below — nothing to resume
+      if (d.label) conv.title = d.label;
+      convs.set(conv.key, conv);
+      showConv(conv);
+    }
+    try {
+      await attachAgent(conv, d.agentId);
+    } catch (err) {
+      append(conv, div("err-line", String(err)));
+    }
+  });
+
   // Single ticker keeps the visible "working" elapsed counter live — and the
   // running list's per-item ages, which outlast the turn when shells are alive.
   setInterval(() => {
