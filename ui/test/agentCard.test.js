@@ -169,6 +169,7 @@ const {
   clampPct, fmtTok, ctxTip, windowTip, effortTip, permTip,
   TAIL_LINES, tailWindow,
   renderAgentDetails, openAgentDetails,
+  renderAgentListRow, quickAction, dirDisplay, LRM,
 } = await import("../src/agentCard.js");
 
 const CSS = readFileSync(new URL("../agent-cards.css", import.meta.url), "utf8");
@@ -793,6 +794,132 @@ test("opening the workspace from the overlay is the explicit button, never a sid
   fire(host.querySelector(".ovl-ask").querySelector("button.ac-open"), "click");
   expect(seen).toEqual(["open-workspace"]);
   close();
+});
+
+// ---- list rows --------------------------------------------------------------
+
+test("quick action maps state → one verb; working and exited rows carry none", () => {
+  expect(quickAction("needs-permission")).toEqual({ label: "allow once", action: "allow-once", primary: true });
+  expect(quickAction("needs-question")).toEqual({ label: "reply", action: "reply" });
+  expect(quickAction("error")).toEqual({ label: "try again", action: "try-again" });
+  expect(quickAction("finished")).toEqual({ label: "review diff", action: "review-diff", primary: true });
+  expect(quickAction("working")).toBeNull();
+  expect(quickAction("exited")).toBeNull();
+});
+
+test("row cells sit in the table's order, right cells fixed by class", () => {
+  const row = renderAgentListRow(AGENTS["needs-permission"]);
+  expect(row.classList.contains("lrow")).toBe(true);
+  expect(row.classList.contains("is-needs")).toBe(true);
+  expect(row.children.map((c) => c.className.split(" ")[0])).toEqual([
+    "abadge", "l-label", "l-place", "l-act", "ac-btn", "l-ctx",
+    "l-model", "l-state", "r-time", "ac-new", "ac-open",
+  ]);
+  // working rows: the same order, minus the quick action
+  const plain = renderAgentListRow(AGENTS["working"]);
+  expect(plain.children.map((c) => c.className.split(" ")[0])).toEqual([
+    "abadge", "l-label", "l-place", "l-act", "l-ctx",
+    "l-model", "l-state", "r-time", "ac-new", "ac-open",
+  ]);
+});
+
+test("row identity: badge, label, place with lrm-guarded dir and branch, diff chip", () => {
+  const row = renderAgentListRow(AGENTS["needs-permission"]);
+  expect(row.querySelector(".abadge").classList.contains("abadge-needs-input")).toBe(true);
+  expect(row.querySelector(".l-label").textContent).toBe("schema migration");
+  const place = row.querySelector(".l-place");
+  // dir keeps its END via the CSS rtl trick; the lrm guards stop the
+  // punctuation from migrating
+  expect(dirDisplay("~/code/qflow")).toBe("‎~/code/qflow‎");
+  expect(LRM).toBe("‎");
+  const dir = place.querySelector(".dir");
+  expect(dir.textContent.startsWith(LRM)).toBe(true);
+  expect(dir.textContent.endsWith(LRM)).toBe(true);
+  expect(dir.textContent.slice(1, -1)).toBe("~/code/term.hut");
+  expect(place.querySelector(".branch").textContent).toBe("main");
+  expect(place.querySelector(".status-diff").querySelector(".dadd").textContent).toBe("+24");
+});
+
+test("remote rows carry the broadcast glyph inside the place cell", () => {
+  const row = renderAgentListRow(AGENTS["needs-question"]);
+  const rmt = row.querySelector(".l-place").querySelector(".rmt");
+  expect(rmt.getAttribute("data-tip")).toBe("remote · ssh deck.local");
+  expect(renderAgentListRow(AGENTS["working"]).querySelector(".rmt")).toBeNull();
+});
+
+test("the activity cell folds the card's window to its last line, per state", () => {
+  const perm = renderAgentListRow(AGENTS["needs-permission"]).querySelector(".l-act");
+  expect(perm.querySelector(".txt").textContent).toBe("Bash wants to run cargo sqlx migrate run");
+  expect(perm.querySelector(".txt").querySelector(".chip")).not.toBeNull();
+  const q = renderAgentListRow(AGENTS["needs-question"]).querySelector(".l-act");
+  expect(q.querySelector(".txt").textContent).toBe("Rotate the prod-shaped fixtures too, or staging only?");
+  const err = renderAgentListRow(AGENTS["error"]).querySelector(".l-act");
+  expect(err.querySelector(".err").textContent)
+    .toBe("CUDA error: out of memory (allocating 4.2 GiB on device 0)");
+  const work = renderAgentListRow(AGENTS["working"]).querySelector(".l-act");
+  expect(work.querySelector(".tdot").classList.contains("run")).toBe(true);
+  expect(work.querySelector(".tname").textContent).toBe("Write");
+  expect(work.querySelector(".targ").textContent).toBe("docs/release-notes/26.8.37.md");
+  const dead = renderAgentListRow(AGENTS["exited"]).querySelector(".l-act");
+  expect(dead.querySelector(".txt").textContent)
+    .toBe("process gone — transcript kept · last heartbeat Thu 11:42 pm — the host went down");
+});
+
+test("quick action buttons: label, primary-ness, and the mapped action", () => {
+  const cases = [
+    ["needs-permission", "allow once", true, "allow-once"],
+    ["needs-question", "reply", false, "reply"],
+    ["error", "try again", false, "try-again"],
+    ["finished", "review diff", true, "review-diff"],
+  ];
+  for (const [state, label, primary, action] of cases) {
+    const seen = [];
+    const row = renderAgentListRow(AGENTS[state], { onAction: (a) => seen.push(a) });
+    const btn = row.querySelector("button.l-quick");
+    expect(btn.textContent).toBe(label);
+    expect(btn.classList.contains("primary")).toBe(primary);
+    fire(btn, "click");
+    expect(seen).toEqual([action]); // and never a stray details
+  }
+  expect(renderAgentListRow(AGENTS["working"]).querySelector("button.l-quick")).toBeNull();
+  expect(renderAgentListRow(AGENTS["exited"]).querySelector("button.l-quick")).toBeNull();
+});
+
+test("context cell: ring + percent on the face, full numbers in the tooltip", () => {
+  const row = renderAgentListRow(AGENTS["working"]);
+  const ctx = row.querySelector(".l-ctx");
+  expect(ctx.getAttribute("data-tip")).toBe("ctx 42% · 84k / 200k · run 12.8k tok");
+  expect(ctx.querySelector(".ring").style.getPropertyValue("--p")).toBe("42");
+  expect(ctx.textContent).toBe("42%");
+  expect(row.querySelector(".l-model").querySelector(".model-chip").textContent).toBe("fable-5");
+  const chip = row.querySelector(".l-state").querySelector(".state-chip");
+  expect(chip.classList.contains("st-working")).toBe(true);
+  expect(chip.textContent).toBe("working");
+  expect(row.querySelector(".r-time").textContent).toBe("2m");
+});
+
+test("row click opens details; the verbs emit their own actions", () => {
+  const seen = [];
+  const row = renderAgentListRow(AGENTS["finished"], { onAction: (a) => seen.push(a) });
+  fire(row, "click");
+  fire(row.querySelector("button.ac-new"), "click");
+  fire(row.querySelector("button.ac-open"), "click");
+  expect(seen).toEqual(["details", "new-session", "open-workspace"]);
+});
+
+test("list-row tooltips open downward, flipping upward on the space-constrained edge", () => {
+  expect(CSS).toContain(".lrow .tip::after{bottom:auto;top:calc(100% + 0.4375rem)}");
+  expect(CSS).toContain(".lrow:last-child .tip::after{top:auto;bottom:calc(100% + 0.4375rem)}");
+});
+
+test("fixed-width right cells so twenty agents scan like a table", () => {
+  expect(CSS.match(/\.l-label\{[^}]*\}/s)[0]).toContain("width:8.25rem");
+  expect(CSS.match(/\.l-ctx\{[^}]*\}/s)[0]).toContain("width:3.5rem");
+  expect(CSS.match(/\.l-model\{[^}]*\}/s)[0]).toContain("width:3.75rem");
+  expect(CSS.match(/\.l-state\{[^}]*\}/s)[0]).toContain("width:6.75rem");
+  expect(CSS.match(/\.lrow \.r-time\{[^}]*\}/s)[0]).toContain("width:3.25rem");
+  // and the row itself never clips — tooltips must sit on top of it
+  expect(CSS.match(/\.lrow\{[^}]*\}/s)[0]).not.toContain("overflow");
 });
 
 // ---- stylesheet invariants --------------------------------------------------

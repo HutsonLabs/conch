@@ -390,6 +390,131 @@ function vitalsRow(agent) {
   return row;
 }
 
+// ---- the list row -----------------------------------------------------------
+// The dashboard's list mode: the same agent on one line — same left border,
+// same badge, same click-for-overlay, the composer's context ring, and the
+// same verbs. The right-side cells are fixed-width (CSS) so twenty agents
+// scan like a table.
+
+/// The one quick action a row carries where the state wants one. Working and
+/// exited rows carry none — nothing is waiting on the user.
+export function quickAction(state) {
+  switch (state) {
+    case "needs-permission": return { label: "allow once", action: "allow-once", primary: true };
+    case "needs-question": return { label: "reply", action: "reply" };
+    case "error": return { label: "try again", action: "try-again" };
+    case "finished": return { label: "review diff", action: "review-diff", primary: true };
+    default: return null;
+  }
+}
+
+// The dir cell keeps the END of the path via the CSS rtl-ellipsis trick;
+// these LRM guards stop the leading ~/. punctuation from migrating to the
+// wrong side under the flipped direction (the markup's &lrm; entities).
+export const LRM = "\u200E";
+export function dirDisplay(dir) {
+  return dir ? LRM + dir + LRM : "";
+}
+
+/// The card's activity window folded to its last line.
+function listActivity(agent) {
+  const act = el("span", "l-act");
+  switch (agent.state) {
+    case "needs-permission": {
+      const a = agent.ask ?? {};
+      const txt = el("span", "txt");
+      if (a.command != null) {
+        txt.append(`${a.tool ?? "Tool"} wants to run `);
+        txt.appendChild(el("span", "chip", a.command));
+      } else {
+        txt.append(`${a.tool ?? "Tool"} is waiting for permission`);
+      }
+      act.appendChild(txt);
+      break;
+    }
+    case "needs-question":
+      act.appendChild(el("span", "txt", agent.question?.text ?? ""));
+      break;
+    case "finished":
+      act.appendChild(el("span", "txt", agent.summary?.text ?? ""));
+      break;
+    case "error":
+      act.appendChild(el("span", "err", agent.error?.stderr ?? agent.error?.say ?? ""));
+      break;
+    case "exited": {
+      const sub = agent.exited?.sub ??
+        (agent.heartbeat ? `last heartbeat ${agent.heartbeat}` : "");
+      act.appendChild(el("span", "txt",
+        "process gone — transcript kept" + (sub ? ` · ${sub}` : "")));
+      break;
+    }
+    default: {
+      const last = tailWindow(agent.tail, 1)[0];
+      if (last) {
+        act.appendChild(el("span", "tdot " + (last.running ? "run" : "ok")));
+        act.appendChild(el("span", "tname", last.tool ?? ""));
+        act.appendChild(el("span", "targ", last.arg ?? ""));
+      }
+    }
+  }
+  return act;
+}
+
+/// Render one list row. Same action set as the card, plus the state-mapped
+/// quick action; clicking the row opens the details overlay ("details").
+export function renderAgentListRow(agent, opts = {}) {
+  const meta = stateMeta(agent.state);
+  const row = div("lrow " + meta.cls);
+  row.appendChild(el("span", "abadge " + meta.badge));
+  row.appendChild(el("span", "l-label", agent.label ?? ""));
+
+  const place = el("span", "l-place");
+  if (agent.host) place.appendChild(remoteMark(agent.host));
+  place.appendChild(el("span", "dir", dirDisplay(agent.cwd)));
+  if (agent.branch) place.appendChild(el("span", "branch", agent.branch));
+  const diff = diffChip(agent.diffstat);
+  if (diff) place.appendChild(diff);
+  row.appendChild(place);
+
+  row.appendChild(listActivity(agent));
+
+  const qa = quickAction(agent.state);
+  if (qa) {
+    row.appendChild(
+      mkBtn(qa.label, "ac-btn" + (qa.primary ? " primary" : "") + " l-quick", (e) => {
+        e.stopPropagation?.();
+        emit(row, opts, qa.action, agent);
+      })
+    );
+  }
+
+  const ctx = el("span", "l-ctx tip");
+  ctx.setAttribute("data-tip", "ctx " + ctxTip(agent.usage?.ctx));
+  ctx.appendChild(ringEl(agent.usage?.ctx?.percent));
+  ctx.append(`${clampPct(agent.usage?.ctx?.percent)}%`);
+  row.appendChild(ctx);
+
+  const model = el("span", "l-model");
+  if (agent.model) model.appendChild(el("span", "model-chip", agent.model));
+  row.appendChild(model);
+
+  const state = el("span", "l-state");
+  state.appendChild(el("span", "state-chip " + meta.chip, meta.label));
+  row.appendChild(state);
+
+  row.appendChild(el("span", "r-time", agent.time ?? ""));
+  row.appendChild(
+    svgBtn("ac-new tip", "new session here", NEW_SESSION_SVG, () =>
+      emit(row, opts, "new-session", agent))
+  );
+  row.appendChild(
+    svgBtn("ac-open tip tr", "open workspace", OPEN_WORKSPACE_SVG, () =>
+      emit(row, opts, "open-workspace", agent))
+  );
+  row.addEventListener("click", () => emit(row, opts, "details", agent));
+  return row;
+}
+
 // ---- the details overlay ----------------------------------------------------
 // Everything the fixed-size card trims lands here: the pending ask with room
 // to explain itself, full usage numbers, the untruncated path and branch,

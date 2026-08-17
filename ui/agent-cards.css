@@ -279,3 +279,62 @@ input.ac-reply{font:0.6875rem var(--font-ui);color:var(--text);outline:none;min-
   font-size:0.625rem;color:var(--ctp-overlay1)}
 .ovl-foot b{color:var(--ctp-overlay2);font-weight:500}
 .ovl-foot .right{margin-left:auto}
+
+/* ---- the list row -------------------------------------------------------- */
+/* The dashboard's list mode (07-dashboard-list.html): the card folded to a
+   line without losing the decisions — state border and badge, where it is,
+   what just happened, one quick action where the state wants one, the
+   context ring, and the two verbs. Soft columns: identity flexes, the
+   right-side cells are fixed-width so twenty agents scan like a table.
+   Nothing shrinks below its line — a row is one line by construction. */
+.lrow{display:flex;align-items:center;gap:0.5625rem;
+  background:var(--surface);border:1px solid var(--border);
+  border-left-width:0.1875rem;border-radius:0.5rem;
+  padding:0.4375rem 0.5rem 0.4375rem 0.75rem;font-size:0.75rem;cursor:default}
+.lrow+.lrow{margin-top:0.4375rem}
+/* No overflow:hidden on the row — tooltips must sit on top of it; every
+   text cell truncates itself. Tooltips open downward over the next row
+   (positioned, so they paint above it): upward they'd clip against the
+   scroll container's top edge on the first rows. The last row flips back
+   upward — the space-constrained edge. */
+.lrow .tip::after{bottom:auto;top:calc(100% + 0.4375rem)}
+.lrow .tip::before{bottom:auto;top:calc(100% + 0.25rem);
+  border:0;border-left:1px solid var(--border);border-top:1px solid var(--border)}
+.lrow:last-child .tip::after{top:auto;bottom:calc(100% + 0.4375rem)}
+.lrow:last-child .tip::before{top:auto;bottom:calc(100% + 0.25rem);
+  border:0;border-right:1px solid var(--border);border-bottom:1px solid var(--border)}
+.lrow:hover{border-color:var(--border-strong);border-left-color:inherit}
+.lrow.is-working{border-left-color:var(--green)}
+.lrow.is-needs{border-left-color:var(--accent);
+  border-top-color:color-mix(in srgb,var(--accent) 30%,var(--border));
+  border-right-color:color-mix(in srgb,var(--accent) 30%,var(--border));
+  border-bottom-color:color-mix(in srgb,var(--accent) 30%,var(--border))}
+.lrow.is-done{border-left-color:var(--green)}
+.lrow.is-error{border-left-color:var(--red)}
+.lrow.is-dead{border-left-color:var(--border-strong)}
+.lrow .abadge{flex:none;width:0.5rem;height:0.5rem}
+.l-label{flex:none;width:8.25rem;font-weight:600;color:var(--text);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.l-place{flex:0 1 15rem;min-width:6rem;display:flex;align-items:center;gap:0.4375rem;
+  font-family:var(--font-mono);font-size:0.65rem;color:var(--subtext);white-space:nowrap}
+.l-place .dir{flex:1 1 auto;min-width:2.5rem;overflow:hidden;text-overflow:ellipsis;
+  direction:rtl;text-align:left}
+.l-place .branch{flex:0 1 auto;max-width:6.5rem;overflow:hidden;text-overflow:ellipsis;color:var(--text-alt)}
+.l-place .status-diff{flex:none;margin-left:0}
+/* the card's activity window folded to its last line */
+.l-act{flex:1 1 0;min-width:4rem;display:flex;align-items:center;gap:0.4375rem;
+  color:var(--subtext);font-size:0.6875rem;white-space:nowrap;overflow:hidden}
+.l-act .txt{overflow:hidden;text-overflow:ellipsis}
+.lrow.is-needs .l-act .txt{color:var(--text)}
+.l-act .tname{font-weight:600;color:var(--text-alt);flex:none}
+.l-act .targ{font-family:var(--font-mono);font-size:0.65rem;overflow:hidden;text-overflow:ellipsis}
+.l-act .err{font-family:var(--font-mono);font-size:0.65rem;color:var(--red);
+  overflow:hidden;text-overflow:ellipsis}
+.l-quick{flex:none}
+.l-ctx{flex:none;width:3.5rem;display:inline-flex;align-items:center;gap:0.25rem;
+  font-family:var(--font-mono);font-size:0.625rem;color:var(--ctp-overlay1)}
+.l-ctx .ring{width:0.75rem;height:0.75rem}
+.l-model{flex:none;width:3.75rem;display:flex}
+.l-state{flex:none;width:6.75rem;display:flex;justify-content:flex-start}
+.lrow .r-time{flex:none;width:3.25rem;text-align:right}
+.lrow .ac-new,.lrow .ac-open{padding:0.125rem 0.4375rem}
