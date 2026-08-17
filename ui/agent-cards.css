@@ -1,0 +1,340 @@
+/* Agent fleet cards — the unit of the fleet dashboard, rendered by
+   ui/src/agentCard.js. Ported from docs/mockups/agentic-os/agent-cards.css
+   (the approved spec, written against the app's real tokens — lifted, not
+   reinterpreted). The card echoes shipped patterns wherever one exists:
+   .toast's state-tinted left border, .chat-input-box's surface-on-mantle
+   depth, and the composer's context row — model chip, ring gauges, effort
+   and permission icons, in the composer's order — so the dashboard and the
+   composer read as one system. */
+
+/* ---- shell classes the cards assume ------------------------------------- */
+/* Brought along from the mockup shell (docs/mockups/agentic-os/shell.css)
+   because the app has no standalone versions: its .abadge variants live
+   scoped under .agent-pill/.anchor-chip/.agent-item, its .trow under
+   .tool-run, and its diff chip is the #status-diff id. Where a global class
+   would collide with an existing app rule (a bare .trow/.tname would tie
+   with .tool-run's rules and win or lose on stylesheet order; a global
+   .abadge-working would set the sessions drawer's quiet dots breathing),
+   the bring-along is scoped to the card surfaces: .acard/.acr/.lrow/.ovl.
+   The badge keyframes (badge-breathe, pill-pulse) already exist in
+   index.html's stylesheet and are not redefined here. */
+.acard .abadge, .acr .abadge, .lrow .abadge, .ovl .abadge{
+  width:0.4375rem;height:0.4375rem;border-radius:50%;flex:none}
+.acard .abadge-working, .acr .abadge-working, .lrow .abadge-working, .ovl .abadge-working{
+  background:var(--green);animation:badge-breathe 1.6s ease-in-out infinite}
+.acard .abadge-needs-input, .acr .abadge-needs-input, .lrow .abadge-needs-input, .ovl .abadge-needs-input{
+  background:var(--accent);animation:pill-pulse 1.2s ease-in-out infinite}
+.acard .abadge-done, .acr .abadge-done, .lrow .abadge-done, .ovl .abadge-done{background:var(--green)}
+.acard .abadge-error, .acr .abadge-error, .lrow .abadge-error, .ovl .abadge-error{background:var(--red)}
+.acard .abadge-dead, .acr .abadge-dead, .lrow .abadge-dead, .ovl .abadge-dead{background:var(--border-strong)}
+@media (prefers-reduced-motion:reduce){
+  .acard .abadge-working, .acr .abadge-working, .lrow .abadge-working, .ovl .abadge-working,
+  .acard .abadge-needs-input, .acr .abadge-needs-input, .lrow .abadge-needs-input, .ovl .abadge-needs-input{
+    animation:none}
+}
+/* state chips (shell.css proposal), tinted like .agent-pill.needs-input:
+   working = green (the app's working color), blocked = accent, done = green
+   wash, dead = border-strong. Worn by the overlay head and list rows. */
+.state-chip{flex:none;align-self:center;padding:1px 0.4375rem;border-radius:999px;font-size:0.625rem;line-height:1.5}
+.st-working{background:color-mix(in srgb,var(--green) 15%,transparent);color:var(--green)}
+.st-wait{background:color-mix(in srgb,var(--accent) 18%,transparent);color:var(--text)}
+.st-done{background:color-mix(in srgb,var(--green) 15%,transparent);color:var(--green)}
+.st-dead{background:color-mix(in srgb,var(--border-strong) 20%,transparent);color:var(--ctp-overlay1)}
+/* diff chip as a class — the app's is the #status-diff id (titlebar) */
+.status-diff{display:inline-flex;gap:0.25rem;margin-left:0.125rem;flex:none;
+  font-family:var(--font-mono);font-variant-numeric:tabular-nums}
+.status-diff .dadd{color:var(--green)}
+.status-diff .ddel{color:var(--red)}
+/* inline code chip (shell.css .chip): --code-chip-bg behind --ctp-yellow
+   text, scoped because the app has no bare .chip and shouldn't gain one */
+.acard .chip, .acr .chip, .lrow .chip, .ovl .chip{
+  font-family:var(--font-mono);font-size:0.92em;background:var(--code-chip-bg);
+  color:var(--ctp-yellow);padding:1px 5px;border-radius:5px}
+/* quiet one-line tool rows (shell.css .trow), scoped: a bare .trow would tie
+   with the chat's .tool-run .trow rules on specificity */
+.acard .trow, .ovl .trow{display:flex;align-items:center;gap:0.4375rem;
+  padding:0.0625rem 0.5rem 0.0625rem 0;font-size:0.75rem;color:var(--subtext)}
+.acard .tdot, .ovl .tdot, .lrow .tdot{width:0.375rem;height:0.375rem;border-radius:50%;flex:none}
+.acard .tdot.ok, .ovl .tdot.ok, .lrow .tdot.ok{background:var(--dot-success,hsl(115,54%,62%))}
+.acard .tdot.run, .ovl .tdot.run, .lrow .tdot.run{
+  background:var(--accent);animation:badge-breathe 1.6s ease-in-out infinite}
+.acard .tname, .ovl .tname{font-weight:600;color:var(--text-alt)}
+.acard .targ, .ovl .targ{font-family:var(--font-mono);font-size:0.6875rem;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* ---- shared glyphs, copied from the composer's context row -------------- */
+/* ring gauge: the composer's circular percent meter, green like its rings */
+.ring{width:0.875rem;height:0.875rem;border-radius:50%;flex:none;
+  background:conic-gradient(var(--green) calc(var(--p)*1%),var(--ctp-surface1) 0);
+  -webkit-mask:radial-gradient(farthest-side,transparent calc(100% - 0.1875rem),#000 calc(100% - 0.125rem));
+  mask:radial-gradient(farthest-side,transparent calc(100% - 0.1875rem),#000 calc(100% - 0.125rem))}
+/* model chip: the composer's `opus[1m]` chip */
+.model-chip{font-family:var(--font-mono);font-size:0.625rem;color:var(--text);
+  background:var(--bg-alt);border-radius:0.3125rem;padding:0.0625rem 0.375rem;white-space:nowrap}
+/* icon-only chips: effort dial and permission pencil, composer icons */
+.vico{display:inline-flex;align-items:center;color:var(--subtext)}
+.vico:hover{color:var(--text)}
+.vico svg{width:0.8125rem;height:0.8125rem;flex:none}
+/* subtle remote marker: a dim broadcast glyph at the head of the path.
+   The host's name lives in the tooltip and the overlay, not on the card
+   face — remote-ness is a property, not a grouping. */
+.rmt{display:inline-flex;align-items:center;flex:none;color:var(--ctp-overlay1)}
+.rmt:hover{color:var(--text)}
+.rmt svg{width:0.6875rem;height:0.6875rem}
+/* ring + tiny label pair */
+.m{display:inline-flex;align-items:center;gap:0.3125rem}
+.m .ml{font-family:var(--font-mono);font-size:0.625rem;color:var(--subtext)}
+
+/* styled tooltip: the numbers live here, not on the card face. The bubble
+   is the .pop shell shrunk to a line; .show forces one open (debug aid). */
+.tip{position:relative}
+.tip::after{content:attr(data-tip);position:absolute;left:50%;bottom:calc(100% + 0.4375rem);
+  transform:translateX(-50%);
+  background:var(--bg-alt-2);border:1px solid var(--border);border-radius:0.4375rem;
+  padding:0.25rem 0.5625rem;font:0.625rem var(--font-mono);color:var(--text-alt);
+  white-space:nowrap;box-shadow:0 0.5rem 1.5rem hsla(240,23%,4%,0.5);
+  opacity:0;pointer-events:none;transition:opacity .12s;z-index:5}
+.tip::before{content:"";position:absolute;left:50%;bottom:calc(100% + 0.25rem);
+  transform:translateX(-50%) rotate(45deg);width:0.4375rem;height:0.4375rem;
+  background:var(--bg-alt-2);border-right:1px solid var(--border);border-bottom:1px solid var(--border);
+  opacity:0;pointer-events:none;transition:opacity .12s;z-index:6}
+.tip:hover::after,.tip:hover::before,.tip.show::after,.tip.show::before{opacity:1}
+/* right-edge variant keeps the bubble inside the card */
+.tip.tr::after{left:auto;right:-0.25rem;transform:none}
+.tip.tr::before{left:auto;right:0.375rem;transform:rotate(45deg)}
+/* below variant for elements at the top of a pane */
+.tip.tb::after{bottom:auto;top:calc(100% + 0.4375rem)}
+.tip.tb::before{bottom:auto;top:calc(100% + 0.25rem);
+  border:0;border-left:1px solid var(--border);border-top:1px solid var(--border)}
+
+/* ---- the agent card ----------------------------------------------------- */
+/* Every card is the same size, whatever its state. State is carried by the
+   badge and a .toast-style tinted left border, never by layout. Clicking
+   the card opens the details overlay; the header verbs are new-session and
+   open-workspace, icon-only. Minimum width 20.5rem; when squeezed, the
+   path truncates from the front (the end of a path is the name that
+   matters) and the branch truncates from the back. */
+/* No overflow:hidden on the card itself: the tooltips are absolutely
+   positioned children and must escape the card box; inner clipping is done
+   by .ac-body/.ac-tail, and every text line truncates itself. */
+.acard{
+  display:flex;flex-direction:column;height:12.25rem;min-width:20.5rem;
+  background:var(--surface);border:1px solid var(--border);
+  border-left-width:0.1875rem;border-radius:0.625rem;
+  font-size:0.75rem;cursor:default;
+}
+.acard:hover{border-color:var(--border-strong);border-left-color:inherit}
+.acard.is-working{border-left-color:var(--green)}
+.acard.is-needs{border-left-color:var(--accent);
+  border-top-color:color-mix(in srgb,var(--accent) 30%,var(--border));
+  border-right-color:color-mix(in srgb,var(--accent) 30%,var(--border));
+  border-bottom-color:color-mix(in srgb,var(--accent) 30%,var(--border))}
+.acard.is-done{border-left-color:var(--green)}
+.acard.is-error{border-left-color:var(--red)}
+.acard.is-dead{border-left-color:var(--border-strong)}
+
+/* header: everything about identity and place on one line —
+   badge · label · path/branch/diff · verbs · recency */
+.ac-head{flex:none;display:flex;align-items:center;gap:0.4375rem;padding:0.5rem 0.625rem 0.4375rem 0.75rem}
+.ac-head .abadge{width:0.5rem;height:0.5rem}
+.ac-label{flex:none;max-width:38%;min-width:0;font-size:0.8125rem;font-weight:600;color:var(--text);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ac-head .host-chip{flex:none}
+.ac-path{flex:1;min-width:0;display:flex;align-items:center;gap:0.4375rem;
+  font-family:var(--font-mono);font-size:0.65rem;color:var(--subtext);white-space:nowrap}
+/* keep the END of the path: rtl-ellipsis trick, &lrm; guards in the markup
+   stop the punctuation from migrating */
+.ac-path .dir{flex:1 1 auto;min-width:2.5rem;overflow:hidden;text-overflow:ellipsis;
+  direction:rtl;text-align:left}
+/* keep the START of the branch: plain end-ellipsis */
+.ac-path .branch{flex:0 1 auto;max-width:8rem;overflow:hidden;text-overflow:ellipsis;color:var(--text-alt)}
+.ac-path .status-diff{flex:none;margin-left:0}
+/* the diff chip rides at header level — cards carry no path/branch text,
+   so it sits after the ac-path spacer, before the verbs */
+.ac-head>.status-diff{flex:none;font-size:0.65rem}
+.ac-new{flex:none;display:inline-flex;align-items:center;
+  border:1px solid var(--border);border-radius:0.4375rem;
+  padding:0.2185rem 0.4375rem;color:var(--subtext)}
+.ac-new:hover{background:var(--bg-alt);color:var(--text)}
+.ac-new svg{width:0.75rem;height:0.75rem}
+.ac-open{flex:none;display:inline-flex;align-items:center;
+  border:1px solid color-mix(in srgb,var(--accent) 45%,var(--border));border-radius:0.4375rem;
+  padding:0.2185rem 0.4375rem;color:var(--accent)}
+.ac-open:hover{background:color-mix(in srgb,var(--accent) 18%,transparent);color:var(--text)}
+.ac-open svg{width:0.75rem;height:0.75rem}
+.ac-time{flex:none;font-family:var(--font-mono);font-size:0.625rem;color:var(--ctp-overlay1)}
+/* header tooltips open downward over the card body — upward they'd clip
+   against the top edge of the dashboard's scroll container on the first
+   grid row. Vitals tooltips keep the upward default: the card above them
+   is their headroom. */
+.ac-head .tip::after{bottom:auto;top:calc(100% + 0.4375rem)}
+.ac-head .tip::before{bottom:auto;top:calc(100% + 0.25rem);
+  border:0;border-left:1px solid var(--border);border-top:1px solid var(--border)}
+
+/* activity: a five-line window onto what happened most recently; anything
+   older lives in the overlay. The tail is bottom-anchored like a log: when
+   content is too tall, whole old lines slide out the top under a short
+   fade. Nothing in the body may ever shrink (flex:none) — lines are drawn
+   whole or not at all — and the action row sits outside the clipped
+   region, so it is always fully visible. */
+.ac-body{flex:1;min-height:0;border-top:1px solid var(--border);padding:0.4375rem 0.75rem;
+  display:flex;flex-direction:column;gap:0.3125rem;overflow:hidden}
+.ac-tail{flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column;
+  justify-content:flex-end;gap:0.125rem;
+  -webkit-mask-image:linear-gradient(to bottom,transparent 0,#000 0.75rem);
+  mask-image:linear-gradient(to bottom,transparent 0,#000 0.75rem)}
+.ac-tail>*{flex:none}
+.ac-body .trow{padding-right:0}
+.ac-say{color:var(--text);font-size:0.75rem;line-height:1.5;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.ac-say .chip{font-size:0.9em}
+/* the exited face's headline is quiet, never alarming (the mockup carried
+   this as an inline style on the specimen) */
+.acard.is-dead .ac-say{color:var(--subtext)}
+.ac-sub{color:var(--subtext);font-size:0.6875rem;line-height:1.45;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ac-err{font-family:var(--font-mono);font-size:0.65rem;line-height:1.5;color:var(--red);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ac-actions{flex:none;display:flex;align-items:center;gap:0.375rem}
+.ac-btn{background:var(--bg-alt);border:1px solid var(--border);border-radius:0.4375rem;
+  padding:0.125rem 0.5625rem;font-size:0.6875rem;color:var(--text-alt)}
+.ac-btn:hover{background:var(--bg-alt-2);color:var(--text)}
+.ac-btn.primary{background:var(--accent);border-color:transparent;color:var(--bg);font-weight:600}
+.ac-reply{flex:none;display:flex;align-items:center;
+  background:var(--bg-alt);border:1px solid var(--border);border-radius:0.4375rem;
+  padding:0.1875rem 0.5rem;font-size:0.6875rem;color:var(--ctp-overlay1)}
+/* in the app the quick reply is a real input; the mockup's static box
+   carried the placeholder as its text */
+input.ac-reply{font:0.6875rem var(--font-ui);color:var(--text);outline:none;min-width:0}
+.ac-reply::placeholder{color:var(--ctp-overlay1)}
+
+/* vitals: the composer's context row on one line, in the composer's order —
+   model chip, rings, then icons. Only labels on the face; the numbers,
+   resets, and token counts are in the tooltips. */
+.ac-vitals{flex:none;display:flex;align-items:center;gap:0.75rem;
+  border-top:1px solid var(--border);padding:0.375rem 0.75rem 0.4375rem}
+.ac-vitals .vgroup{display:inline-flex;align-items:center;gap:0.5625rem;margin-left:0.125rem}
+.ac-vitals .hint{margin-left:auto;font-size:0.625rem;color:var(--ctp-overlay0)}
+
+/* ---- compact row variant ------------------------------------------------- */
+/* Same agent, one line, same left border and the same open affordance —
+   the dashboard's list mode, and what collapsed host groups fold into. */
+.acr{display:flex;align-items:center;gap:0.5rem;
+  background:var(--surface);border:1px solid var(--border);
+  border-left-width:0.1875rem;border-radius:0.5rem;
+  padding:0.375rem 0.5rem 0.375rem 0.625rem;font-size:0.75rem}
+.acr+.acr{margin-top:0.5rem}
+.acr .abadge{flex:none}
+.acr .name{flex:none;font-weight:600;color:var(--text);white-space:nowrap}
+.acr .dir{flex:1;min-width:0;font-family:var(--font-mono);font-size:0.65rem;color:var(--subtext);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.acr .pct{flex:none;display:inline-flex;align-items:center;gap:0.25rem;
+  font-family:var(--font-mono);font-size:0.625rem;color:var(--ctp-overlay1)}
+.acr .pct .ring{width:0.75rem;height:0.75rem}
+.acr .r-time{flex:none}
+.acr .ac-open{padding:0.125rem 0.4375rem}
+/* error state chip, sibling to the st-working/st-wait/st-done/st-dead set */
+.st-err{background:color-mix(in srgb,var(--red) 15%,transparent);color:var(--red)}
+
+/* ---- the details overlay ------------------------------------------------- */
+/* The card's click target: the qopen/.pop card shell over a scrim, fixed
+   height, body scrolls. Everything the fixed-size card trims lands here —
+   the pending prompt with room to explain itself, full usage numbers, the
+   untruncated path and branch, the run's provenance, and the transcript
+   tail. Still a read of the agent dir: opening the workspace is the
+   explicit button, never a side effect of clicking around. The wrapper is
+   the app's .modal-overlay pattern (fixed, full-window scrim) rather than
+   the mockup sheet's specimen stage. */
+.ovl-wrap{position:fixed;inset:0;z-index:100;background:var(--scrim)}
+.ovl{position:absolute;left:50%;top:1.25rem;transform:translateX(-50%);
+  width:29rem;max-width:92%;bottom:1.25rem;display:flex;flex-direction:column;
+  background:var(--bg-alt);border:1px solid var(--border);border-radius:0.75rem;
+  box-shadow:0 0.75rem 2rem hsla(240,21%,4%,0.5);overflow:hidden}
+.ovl-head{flex:none;display:flex;align-items:center;gap:0.4375rem;
+  padding:0.625rem 0.875rem;border-bottom:1px solid var(--border)}
+.ovl-head .abadge{width:0.5rem;height:0.5rem}
+.ovl-head .t{font-size:0.8125rem;font-weight:600;color:var(--text)}
+.ovl-head .x{margin-left:auto;color:var(--subtext);font-size:0.8125rem}
+.ovl-head .x:hover{color:var(--text)}
+.ovl-body{flex:1;min-height:0;overflow-y:auto;padding:0.25rem 0 0.5rem}
+.ovl-sect{display:flex;align-items:center;gap:0.375rem;padding:0.5625rem 0.875rem 0.1875rem;
+  font-size:0.625rem;letter-spacing:0.04em;text-transform:uppercase;color:var(--ctp-overlay2)}
+.ovl-row{display:flex;align-items:center;gap:0.5rem;padding:0.1875rem 0.875rem;font-size:0.75rem}
+.ovl-row .k{flex:none;width:7.5rem;font-family:var(--font-mono);font-size:0.65rem;color:var(--ctp-overlay1)}
+.ovl-row .v{flex:1;min-width:0;display:flex;align-items:center;gap:0.375rem;
+  font-family:var(--font-mono);font-size:0.6875rem;color:var(--subtext);
+  white-space:nowrap;overflow:hidden}
+.ovl-row .v b{color:var(--text-alt);font-weight:500}
+.ovl .msg.user{margin:0.25rem 0.875rem 0.5rem;font-size:0.75rem}
+.ovl .trow{padding-left:0.875rem}
+.ovl-ask{margin:0.375rem 0.875rem 0;padding:0.5rem 0.625rem;
+  background:var(--surface);border:1px solid color-mix(in srgb,var(--accent) 35%,var(--border));
+  border-radius:0.5rem}
+/* the ask block's explicit exit (the mockup carried margin-left:auto inline) */
+.ovl-ask .ac-open{margin-left:auto;padding:0.1875rem 0.5625rem;gap:0.3125rem;
+  font-size:0.6875rem;font-weight:600}
+.ovl-ask .ac-reply{flex:1;min-width:0}
+.ovl-foot{flex:none;display:flex;align-items:center;gap:1rem;
+  padding:0.5rem 0.875rem;border-top:1px solid var(--border);
+  font-size:0.625rem;color:var(--ctp-overlay1)}
+.ovl-foot b{color:var(--ctp-overlay2);font-weight:500}
+.ovl-foot .right{margin-left:auto}
+
+/* ---- the list row -------------------------------------------------------- */
+/* The dashboard's list mode (07-dashboard-list.html): the card folded to a
+   line without losing the decisions — state border and badge, where it is,
+   what just happened, one quick action where the state wants one, the
+   context ring, and the two verbs. Soft columns: identity flexes, the
+   right-side cells are fixed-width so twenty agents scan like a table.
+   Nothing shrinks below its line — a row is one line by construction. */
+.lrow{display:flex;align-items:center;gap:0.5625rem;
+  background:var(--surface);border:1px solid var(--border);
+  border-left-width:0.1875rem;border-radius:0.5rem;
+  padding:0.4375rem 0.5rem 0.4375rem 0.75rem;font-size:0.75rem;cursor:default}
+.lrow+.lrow{margin-top:0.4375rem}
+/* No overflow:hidden on the row — tooltips must sit on top of it; every
+   text cell truncates itself. Tooltips open downward over the next row
+   (positioned, so they paint above it): upward they'd clip against the
+   scroll container's top edge on the first rows. The last row flips back
+   upward — the space-constrained edge. */
+.lrow .tip::after{bottom:auto;top:calc(100% + 0.4375rem)}
+.lrow .tip::before{bottom:auto;top:calc(100% + 0.25rem);
+  border:0;border-left:1px solid var(--border);border-top:1px solid var(--border)}
+.lrow:last-child .tip::after{top:auto;bottom:calc(100% + 0.4375rem)}
+.lrow:last-child .tip::before{top:auto;bottom:calc(100% + 0.25rem);
+  border:0;border-right:1px solid var(--border);border-bottom:1px solid var(--border)}
+.lrow:hover{border-color:var(--border-strong);border-left-color:inherit}
+.lrow.is-working{border-left-color:var(--green)}
+.lrow.is-needs{border-left-color:var(--accent);
+  border-top-color:color-mix(in srgb,var(--accent) 30%,var(--border));
+  border-right-color:color-mix(in srgb,var(--accent) 30%,var(--border));
+  border-bottom-color:color-mix(in srgb,var(--accent) 30%,var(--border))}
+.lrow.is-done{border-left-color:var(--green)}
+.lrow.is-error{border-left-color:var(--red)}
+.lrow.is-dead{border-left-color:var(--border-strong)}
+.lrow .abadge{flex:none;width:0.5rem;height:0.5rem}
+.l-label{flex:none;width:8.25rem;font-weight:600;color:var(--text);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.l-place{flex:0 1 15rem;min-width:6rem;display:flex;align-items:center;gap:0.4375rem;
+  font-family:var(--font-mono);font-size:0.65rem;color:var(--subtext);white-space:nowrap}
+.l-place .dir{flex:1 1 auto;min-width:2.5rem;overflow:hidden;text-overflow:ellipsis;
+  direction:rtl;text-align:left}
+.l-place .branch{flex:0 1 auto;max-width:6.5rem;overflow:hidden;text-overflow:ellipsis;color:var(--text-alt)}
+.l-place .status-diff{flex:none;margin-left:0}
+/* the card's activity window folded to its last line */
+.l-act{flex:1 1 0;min-width:4rem;display:flex;align-items:center;gap:0.4375rem;
+  color:var(--subtext);font-size:0.6875rem;white-space:nowrap;overflow:hidden}
+.l-act .txt{overflow:hidden;text-overflow:ellipsis}
+.lrow.is-needs .l-act .txt{color:var(--text)}
+.l-act .tname{font-weight:600;color:var(--text-alt);flex:none}
+.l-act .targ{font-family:var(--font-mono);font-size:0.65rem;overflow:hidden;text-overflow:ellipsis}
+.l-act .err{font-family:var(--font-mono);font-size:0.65rem;color:var(--red);
+  overflow:hidden;text-overflow:ellipsis}
+.l-quick{flex:none}
+.l-ctx{flex:none;width:3.5rem;display:inline-flex;align-items:center;gap:0.25rem;
+  font-family:var(--font-mono);font-size:0.625rem;color:var(--ctp-overlay1)}
+.l-ctx .ring{width:0.75rem;height:0.75rem}
+.l-model{flex:none;width:3.75rem;display:flex}
+.l-state{flex:none;width:6.75rem;display:flex;justify-content:flex-start}
+.lrow .r-time{flex:none;width:3.25rem;text-align:right}
+.lrow .ac-new,.lrow .ac-open{padding:0.125rem 0.4375rem}
