@@ -693,6 +693,19 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             arg(&a, "conn")?,
         )?),
         "agents_list" => j(crate::agents::agents_list(app.state(), arg(&a, "conn")?)?),
+        // The new-agent dialog's launch seam (E10). Peer-shaped conns were
+        // intercepted above; this is also the arm a *forwarding* peer lands
+        // in (its frame arrives with conn nulled), which is what lets the
+        // dialog spawn onto a paired machine.
+        "new_agent_launch" => j(crate::new_agent::new_agent_launch(
+            app.clone(),
+            app.state(),
+            arg(&a, "command")?,
+            arg(&a, "prompt")?,
+            arg(&a, "promptPath")?,
+            arg(&a, "writeOnly")?,
+            arg(&a, "conn")?,
+        )?),
         // The peer leg of fleet_list forwards {scope:"local"} here, so a paired
         // daemon answers with full state derivation instead of the coarse
         // agents_list shape. scope:"local" also makes re-forwarding impossible.

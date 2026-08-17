@@ -13,6 +13,7 @@ mod housekeep;
 mod ide;
 mod lsp;
 mod nav;
+mod new_agent;
 mod peer;
 mod shells;
 mod ssh;
@@ -3135,6 +3136,7 @@ fn main() {
             agents::agent_meta_patch,
             agents::agents_list,
             fleet::fleet_list,
+            new_agent::new_agent_launch,
             answers::agent_answer_permission,
             answers::agent_answer_text,
             agents::agent_send,
