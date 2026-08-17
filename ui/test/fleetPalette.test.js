@@ -1,0 +1,545 @@
+// The ⌘⇧A fleet palette (ui/src/fleetPalette.js) against the mockup spec
+// (docs/mockups/agentic-os/01-fleet.html): grouping order (this mac → ssh
+// hosts → peers), the exact state-chip vocabulary, live filtering over
+// label/cwd/host, the selected waiting row's permission sub-row, stale
+// dimming, and the keyboard (↑/↓, ↵ attach, ⌘↵ attach + anchor, esc).
+//
+// bun has no DOM and no Tauri. The palette touches `document` only at call
+// time, so the agentCard-style element stub works — plus a `window.__TAURI__`
+// shim installed *before* the module graph is imported (the peerPair.test.js
+// precedent), which is how tauri.js's webview branch gets taken with an
+// invoke we control. The anchors half of ⌘↵ goes through the palette's
+// injectable seam (_setAnchorsForTest), so the heavy anchors.js graph never
+// loads here and the anchor verbs are asserted directly.
+import { test, expect, beforeAll, beforeEach } from "bun:test";
+
+// ---- DOM stub ---------------------------------------------------------------
+
+class FakeText {
+  constructor(t) {
+    this.text = String(t);
+    this.parentNode = null;
+  }
+  get textContent() {
+    return this.text;
+  }
+}
+
+class FakeElement {
+  constructor(tag) {
+    this.tagName = String(tag).toUpperCase();
+    this.childNodes = [];
+    this.parentNode = null;
+    this._classes = new Set();
+    this.attrs = {};
+    this._listeners = {};
+    this._html = "";
+    this.value = "";
+    this.hidden = false;
+  }
+  get className() {
+    return [...this._classes].join(" ");
+  }
+  set className(v) {
+    this._classes = new Set(String(v).split(/\s+/).filter(Boolean));
+  }
+  get classList() {
+    const cs = this._classes;
+    return { add: (...a) => a.forEach((c) => cs.add(c)), contains: (c) => cs.has(c),
+      remove: (...a) => a.forEach((c) => cs.delete(c)) };
+  }
+  get children() {
+    return this.childNodes.filter((c) => c instanceof FakeElement);
+  }
+  appendChild(n) {
+    if (typeof n === "string") n = new FakeText(n);
+    n.parentNode = this;
+    this.childNodes.push(n);
+    return n;
+  }
+  append(...ns) {
+    ns.forEach((n) => this.appendChild(n));
+  }
+  replaceChildren(...ns) {
+    this.childNodes = [];
+    this.append(...ns);
+  }
+  remove() {
+    const p = this.parentNode;
+    if (!p) return;
+    p.childNodes = p.childNodes.filter((c) => c !== this);
+    this.parentNode = null;
+  }
+  setAttribute(k, v) {
+    this.attrs[k] = String(v);
+  }
+  getAttribute(k) {
+    return this.attrs[k] ?? null;
+  }
+  get textContent() {
+    return this.childNodes.map((c) => c.textContent).join("");
+  }
+  set textContent(v) {
+    this.childNodes = [];
+    if (v != null && v !== "") this.appendChild(new FakeText(v));
+  }
+  get innerHTML() {
+    return this._html;
+  }
+  set innerHTML(v) {
+    this._html = String(v);
+  }
+  addEventListener(t, fn) {
+    (this._listeners[t] ??= []).push(fn);
+  }
+  removeEventListener(t, fn) {
+    this._listeners[t] = (this._listeners[t] ?? []).filter((f) => f !== fn);
+  }
+  focus() {}
+  matches(sel) {
+    const m = sel.match(/^([a-zA-Z]*)((?:\.[\w-]+)*)$/);
+    if (!m) return false;
+    if (m[1] && this.tagName !== m[1].toUpperCase()) return false;
+    const classes = m[2] ? m[2].slice(1).split(".") : [];
+    return classes.every((c) => this._classes.has(c));
+  }
+  querySelectorAll(sel) {
+    const out = [];
+    const walk = (n) => {
+      for (const c of n.children) {
+        if (c.matches(sel)) out.push(c);
+        walk(c);
+      }
+    };
+    walk(this);
+    return out;
+  }
+  querySelector(sel) {
+    return this.querySelectorAll(sel)[0] ?? null;
+  }
+}
+
+/// Fire a listener-registered event on a node (keydown, input, mousedown).
+const fire = (node, type, extra = {}) => {
+  for (const fn of [...(node._listeners[type] ?? [])]) {
+    fn({ type, target: node, stopPropagation() {}, preventDefault() {}, ...extra });
+  }
+};
+
+// ---- environment, installed before the module graph loads -------------------
+
+let fleetReply = null; // what the injected fleet fetcher resolves to
+let fetchCount = 0;
+let winEvents = []; // CustomEvents dispatched on window
+
+const doc = {
+  body: new FakeElement("body"),
+  head: new FakeElement("head"),
+  activeElement: null,
+  createElement: (t) => new FakeElement(t),
+  createTextNode: (t) => new FakeText(t),
+  getElementById: () => null,
+  addEventListener() {},
+  removeEventListener() {},
+  querySelector: (sel) => doc.body.querySelector(sel),
+  querySelectorAll: (sel) => doc.body.querySelectorAll(sel),
+};
+
+// ---- fake anchors module (the palette's injectable ⌘↵ seam) -----------------
+
+let anchorState = []; // [{ id, path, agentId, connection, peerId }]
+let anchorCalls = []; // [verb, ...args] in order
+let nextAnchorId = 1;
+
+const fakeAnchors = {
+  allAnchors: () => anchorState.slice(),
+  connKey: (c) => `${c.user ?? ""}@${c.host}:${c.port ?? 0}`,
+  anchorFolder: async (path) => {
+    anchorCalls.push(["anchorFolder", path]);
+    const a = { id: `anc${nextAnchorId++}`, path, agentId: null, connection: null };
+    anchorState.push(a);
+    return a.id;
+  },
+  setActiveAnchor: (id) => anchorCalls.push(["setActiveAnchor", id]),
+  updateAnchor: (id, patch) => {
+    anchorCalls.push(["updateAnchor", id, patch]);
+    const a = anchorState.find((x) => x.id === id);
+    if (a) Object.assign(a, patch);
+  },
+};
+
+let mod;
+
+beforeAll(async () => {
+  // tauri.js may already be in the suite's shared module registry with another
+  // file's invoke stub — or not loaded at all, in which case it needs a window
+  // to exist. Either way the palette's seams take over both legs below.
+  globalThis.window ??= {
+    __TAURI__: { core: { invoke: () => Promise.resolve() }, event: { listen: async () => () => {} } },
+  };
+  globalThis.window.dispatchEvent = (e) => winEvents.push(e);
+  globalThis.document = doc;
+  mod = await import("../src/fleetPalette.js");
+  mod._setAnchorsForTest(fakeAnchors);
+  mod._setFleetFetchForTest(() => {
+    fetchCount++;
+    return Promise.resolve(fleetReply);
+  });
+});
+
+// ---- fixtures ---------------------------------------------------------------
+
+const NOW = Math.floor(Date.now() / 1000);
+
+const HOSTS = [
+  // Deliberately shuffled: peers and ssh ahead of local, so the mockup's
+  // order (this mac → ssh → peers) is proven to come from grouping, not from
+  // the wire.
+  { key: "peer:p1", tag: "studio", kind: "peer", conn: { kind: "peer", id: "p1" },
+    ok: true, stale: false },
+  { key: "ssh:@gpu-box:0", tag: "ssh gpu-box", kind: "ssh", conn: { host: "gpu-box" },
+    ok: false, stale: true },
+  { key: "ssh:@deck.local:0", tag: "ssh deck.local", kind: "ssh", conn: { host: "deck.local" },
+    ok: true, stale: false },
+  { key: "local", tag: "this mac", kind: "local", conn: null, ok: true, stale: false },
+  // Present but silent — must not render a header.
+  { key: "ssh:@empty:0", tag: "ssh empty", kind: "ssh", conn: { host: "empty" },
+    ok: true, stale: false },
+];
+
+const agent = (id, hostKey, host, hostKind, extra = {}) => ({
+  id, live: true, pid: 100, bytes: 2048, mtime: NOW - 120,
+  hostKey, host, hostKind, stale: false, conn: null,
+  state: "working", stateDetail: null, meta: {},
+  ...extra,
+});
+
+const AGENTS = [
+  agent("a1", "local", "this mac", "local", {
+    meta: { label: "release notes", cwd: "/Users/hutson/code/term.hut" },
+  }),
+  agent("a2", "local", "this mac", "local", {
+    state: "waiting-on-you",
+    stateDetail: { reason: "permission", tool: "Bash", command: "cargo sqlx migrate run" },
+    mtime: NOW - 38 * 60,
+    meta: { label: "schema migration", cwd: "/Users/hutson/code/qflow" },
+  }),
+  agent("a3", "ssh:@deck.local:0", "ssh deck.local", "ssh", {
+    state: "finished", stateDetail: { summary: "done" },
+    conn: { host: "deck.local" }, live: false, mtime: NOW - 4 * 3600,
+    meta: { label: "nightly triage", cwd: "/home/hut/work/term.hut" },
+  }),
+  agent("a4", "ssh:@deck.local:0", "ssh deck.local", "ssh", {
+    conn: { host: "deck.local" }, mtime: NOW - 72 * 60,
+    meta: { label: "docs sweep", cwd: "/home/hut/work/qflow-docs" },
+  }),
+  agent("a5", "ssh:@gpu-box:0", "ssh gpu-box", "ssh", {
+    state: "exited", stateDetail: { note: "process gone — transcript kept" },
+    conn: { host: "gpu-box" }, live: false, stale: true, mtime: NOW - 2 * 86400,
+    meta: { label: "eval run", cwd: "/home/hut/exp/evals" },
+  }),
+  agent("a6", "peer:p1", "studio", "peer", {
+    state: "error", stateDetail: { message: "boom" },
+    conn: { kind: "peer", id: "p1" }, live: false,
+    meta: { label: "bench", cwd: "/srv/bench" },
+  }),
+];
+
+const FLEET = { hosts: HOSTS, agents: AGENTS };
+
+/// Let every already-resolved promise in the open/refresh chain settle.
+const settle = async () => {
+  for (let i = 0; i < 12; i++) await Promise.resolve();
+};
+
+const pal = () => doc.body.querySelector(".fleet-palette");
+const input = () => pal().querySelector(".qopen-input");
+const rows = () => pal().querySelectorAll(".qopen-item");
+const agentRows = () => rows().filter((r) => r.querySelector(".qopen-name"));
+const groups = () => pal().querySelectorAll(".qopen-group");
+
+async function open() {
+  fleetReply = FLEET;
+  mod.openFleetPalette();
+  await settle();
+  return pal();
+}
+
+beforeEach(() => {
+  mod.closeFleetPalette();
+  fleetReply = null;
+  fetchCount = 0;
+  winEvents = [];
+  anchorState = [];
+  anchorCalls = [];
+  doc.body.childNodes = [];
+});
+
+// ---- state-chip mapping ------------------------------------------------------
+
+test("the wire states map to the mockup's exact chip labels and classes", () => {
+  const want = {
+    "working": ["st-working", "working"],
+    "waiting-on-you": ["st-wait", "waiting on you"],
+    "finished": ["st-done", "finished"],
+    "error": ["st-err", "error"],
+    "exited": ["st-dead", "exited"],
+  };
+  for (const [state, [chip, label]] of Object.entries(want)) {
+    expect(mod.fleetStateMeta(state).chip).toBe(chip);
+    expect(mod.fleetStateMeta(state).label).toBe(label);
+  }
+});
+
+test("unknown states render as exited — quiet, never alarming", () => {
+  expect(mod.fleetStateMeta("wat")).toBe(mod.FLEET_STATE_META.exited);
+  expect(mod.fleetStateMeta(undefined).chip).toBe("st-dead");
+});
+
+// ---- recency ----------------------------------------------------------------
+
+test("recency is relative while recent", () => {
+  const now = Date.UTC(2026, 7, 16, 23, 0, 0);
+  const at = (ms) => Math.floor(ms / 1000);
+  expect(mod.fleetTime(at(now - 30e3), now)).toBe("now");
+  expect(mod.fleetTime(at(now - 2 * 60e3), now)).toBe("2m");
+  expect(mod.fleetTime(at(now - 38 * 60e3), now)).toBe("38m");
+  expect(mod.fleetTime(at(now - 72 * 60e3), now)).toBe("1h 12m");
+  expect(mod.fleetTime(at(now - 2 * 3600e3), now)).toBe("2h");
+});
+
+test("recency is clock time for earlier today, whole days beyond", () => {
+  // Local-time constructions, since fleetTime renders local clock time.
+  const now = new Date(2026, 7, 16, 23, 0, 0).getTime();
+  const morning = new Date(2026, 7, 16, 6, 12, 0).getTime() / 1000;
+  expect(mod.fleetTime(morning, now)).toBe("6:12 am");
+  const afternoon = new Date(2026, 7, 16, 13, 5, 0).getTime() / 1000;
+  expect(mod.fleetTime(afternoon, now)).toBe("1:05 pm");
+  const twoDays = new Date(2026, 7, 14, 9, 0, 0).getTime() / 1000;
+  expect(mod.fleetTime(twoDays, now)).toBe("2d");
+  // Older than the relative window but across midnight: never "0d".
+  const lateYesterday = new Date(2026, 7, 15, 23, 30, 0).getTime() / 1000;
+  const earlyToday = new Date(2026, 7, 16, 3, 0, 0).getTime();
+  expect(mod.fleetTime(lateYesterday, earlyToday)).toBe("1d");
+});
+
+// ---- filtering --------------------------------------------------------------
+
+test("filter matches label, cwd, and host", () => {
+  expect(mod.filterFleet(AGENTS, "release").map((a) => a.id)).toEqual(["a1"]);
+  expect(mod.filterFleet(AGENTS, "qflow").map((a) => a.id)).toEqual(["a2", "a4"]);
+  expect(mod.filterFleet(AGENTS, "deck").map((a) => a.id)).toEqual(["a3", "a4"]);
+  expect(mod.filterFleet(AGENTS, "studio").map((a) => a.id)).toEqual(["a6"]);
+});
+
+test("filter matches the ~-shortened cwd and requires every term", () => {
+  expect(mod.filterFleet(AGENTS, "~/code").map((a) => a.id)).toEqual(["a1", "a2"]);
+  expect(mod.filterFleet(AGENTS, "deck qflow").map((a) => a.id)).toEqual(["a4"]);
+  expect(mod.filterFleet(AGENTS, "zzz")).toEqual([]);
+  expect(mod.filterFleet(AGENTS, "  ")).toBe(AGENTS);
+});
+
+// ---- grouping ---------------------------------------------------------------
+
+test("groups order this mac first, then ssh hosts, then peers", () => {
+  const g = mod.groupFleet(FLEET);
+  expect(g.map((x) => x.tag)).toEqual(["this mac", "ssh gpu-box", "ssh deck.local", "studio"]);
+  expect(g[0].agents.map((a) => a.id)).toEqual(["a1", "a2"]);
+});
+
+test("hosts with nothing to show render no group; staleness rides the host leg", () => {
+  const g = mod.groupFleet(FLEET);
+  expect(g.find((x) => x.tag === "ssh empty")).toBeUndefined();
+  expect(g.find((x) => x.tag === "ssh gpu-box").stale).toBe(true);
+  expect(g.find((x) => x.tag === "this mac").stale).toBe(false);
+});
+
+// ---- the open palette -------------------------------------------------------
+
+test("open shows the exact placeholder and fetches the fleet", async () => {
+  await open();
+  expect(input().placeholder).toBe("agents everywhere — filter by label, cwd, or host");
+  expect(fetchCount).toBe(1);
+});
+
+test("group headers follow the mockup: plain `this mac`, host-chip `ssh` prefix", async () => {
+  await open();
+  expect(groups().map((g) => g.textContent)).toEqual(
+    ["this mac", "sshgpu-box", "sshdeck.local", "studio"]);
+  const ssh = groups()[1];
+  expect(ssh.querySelector(".host-chip").textContent).toBe("ssh");
+  expect(groups()[0].querySelector(".host-chip")).toBeNull();
+});
+
+test("rows carry badge · label · cwd · state chip · recency", async () => {
+  await open();
+  const row = agentRows()[0];
+  expect(row.querySelector(".abadge").className).toContain("abadge-working");
+  expect(row.querySelector(".qopen-name").textContent).toBe("release notes");
+  expect(row.querySelector(".qopen-dir").textContent).toBe("~/code/term.hut");
+  expect(row.querySelector(".state-chip").textContent).toBe("working");
+  expect(row.querySelector(".state-chip").className).toContain("st-working");
+  expect(row.querySelector(".r-time").textContent).toBe("2m");
+  // One badge per state down the list (group order: a1 a2 · a5 · a3 a4 · a6).
+  const badges = agentRows().map((r) => r.querySelector(".abadge").className);
+  expect(badges[1]).toContain("abadge-needs-input");
+  expect(badges[2]).toContain("abadge-dead");
+  expect(badges[3]).toContain("abadge-done");
+  expect(badges[5]).toContain("abadge-error");
+});
+
+test("state chips down the list wear the exact vocabulary", async () => {
+  await open();
+  const chips = agentRows().map((r) => r.querySelector(".state-chip"));
+  // group order: a1 a2 (local) · a5 (gpu-box) · a3 a4 (deck) · a6 (peer)
+  expect(chips.map((c) => c.textContent)).toEqual(
+    ["working", "waiting on you", "exited", "finished", "working", "error"]);
+  expect(chips[1].className).toContain("st-wait");
+  expect(chips[2].className).toContain("st-dead");
+  expect(chips[3].className).toContain("st-done");
+  expect(chips[5].className).toContain("st-err");
+});
+
+test("footer hints are the mockup's, with the right-aligned provenance note", async () => {
+  await open();
+  const foot = pal().querySelector(".qopen-foot");
+  const spans = foot.children;
+  expect(spans[0].textContent).toBe("↵ attach");
+  expect(spans[1].textContent).toBe("⌘↵ attach + anchor");
+  expect(spans[2].textContent).toBe("esc close");
+  const note = foot.querySelector(".qf-note");
+  expect(note.textContent).toBe("status from ~/.term-hut/agents — no attach needed");
+});
+
+test("a stale host renders dimmed — group header and rows", async () => {
+  await open();
+  const gpu = groups()[1];
+  expect(gpu.className).toContain("stale");
+  const evalRow = agentRows()[2]; // a5, the gpu-box agent
+  expect(evalRow.querySelector(".qopen-name").textContent).toBe("eval run");
+  expect(evalRow.className).toContain("stale");
+  expect(agentRows()[0].className).not.toContain("stale");
+});
+
+// ---- the waiting sub-row ----------------------------------------------------
+
+test("selecting the waiting row expands the pending-permission sub-row", async () => {
+  await open();
+  expect(pal().querySelector(".subrow")).toBeNull(); // a1 selected, no sub-row
+  fire(input(), "keydown", { key: "ArrowDown" });
+  const sub = pal().querySelector(".subrow");
+  expect(sub).not.toBeNull();
+  expect(sub.querySelector(".chip").textContent).toBe("cargo sqlx migrate run");
+  expect(sub.textContent).toBe(
+    "Bash cargo sqlx migrate run is waiting for permission — ↵ attaches and shows the prompt");
+  // …and it collapses again when the selection moves on.
+  fire(input(), "keydown", { key: "ArrowDown" });
+  expect(pal().querySelector(".subrow")).toBeNull();
+});
+
+// ---- keyboard ---------------------------------------------------------------
+
+test("↑/↓ move the selection and wrap", async () => {
+  await open();
+  expect(agentRows()[0].className).toContain("sel");
+  fire(input(), "keydown", { key: "ArrowUp" }); // wraps to the last row
+  expect(agentRows()[5].className).toContain("sel");
+  fire(input(), "keydown", { key: "ArrowDown" }); // wraps back to the first
+  expect(agentRows()[0].className).toContain("sel");
+});
+
+test("typing filters live and re-selects the first hit", async () => {
+  await open();
+  input().value = "deck";
+  fire(input(), "input");
+  expect(agentRows().map((r) => r.querySelector(".qopen-name").textContent)).toEqual(
+    ["nightly triage", "docs sweep"]);
+  expect(groups().map((g) => g.textContent)).toEqual(["sshdeck.local"]);
+  expect(agentRows()[0].className).toContain("sel");
+  input().value = "zzz";
+  fire(input(), "input");
+  expect(agentRows()).toEqual([]);
+  expect(pal().querySelector(".qopen-empty").hidden).toBe(false);
+});
+
+test("esc closes the palette", async () => {
+  await open();
+  fire(input(), "keydown", { key: "Escape" });
+  expect(pal()).toBeNull();
+});
+
+test("↵ attaches: closes, surfaces the chat panel, broadcasts fleet-attach", async () => {
+  await open();
+  fire(input(), "keydown", { key: "Enter" });
+  await settle();
+  expect(pal()).toBeNull();
+  expect(winEvents.map((e) => e.type)).toEqual(["show-panel", "fleet-attach"]);
+  expect(winEvents[0].detail).toBe("claude");
+  const d = winEvents[1].detail;
+  expect(d.agentId).toBe("a1");
+  expect(d.conn).toBeNull();
+  expect(d.cwd).toBe("/Users/hutson/code/term.hut");
+  expect(d.anchored).toBe(false);
+  // No anchor covered this agent and plain ↵ never creates or rebinds one.
+  expect(d.anchorId).toBeNull();
+  expect(anchorCalls).toEqual([]);
+});
+
+test("⌘↵ attaches AND anchors: creates the local anchor for the agent's cwd", async () => {
+  await open();
+  fire(input(), "keydown", { key: "Enter", metaKey: true });
+  await settle();
+  // Create the anchor, bind the agent to it (so the anchor's own restore
+  // path re-attaches from here on), and make it active.
+  expect(anchorCalls[0]).toEqual(["anchorFolder", "/Users/hutson/code/term.hut"]);
+  const id = anchorCalls[1][1];
+  expect(anchorCalls[1]).toEqual(["updateAnchor", id, { agentId: "a1" }]);
+  expect(anchorCalls[2]).toEqual(["setActiveAnchor", id]);
+  const d = winEvents.find((e) => e.type === "fleet-attach").detail;
+  expect(d.anchored).toBe(true);
+  expect(d.anchorId).toBe(id);
+});
+
+test("⌘↵ on a remote agent never mints an SSH anchor silently", async () => {
+  await open();
+  fire(input(), "keydown", { key: "ArrowUp" }); // wrap to a6, the peer agent
+  fire(input(), "keydown", { key: "Enter", metaKey: true });
+  await settle();
+  expect(anchorCalls).toEqual([]); // no anchor to activate, none created
+  const d = winEvents.find((e) => e.type === "fleet-attach").detail;
+  expect(d.agentId).toBe("a6");
+  expect(d.anchored).toBe(true);
+  expect(d.anchorId).toBeNull();
+});
+
+test("↵ on an agent whose workspace is already anchored activates that anchor", async () => {
+  anchorState = [
+    { id: "aX", path: "/Users/hutson/code/term.hut", agentId: "a1", connection: null },
+  ];
+  await open();
+  fire(input(), "keydown", { key: "Enter" });
+  await settle();
+  expect(anchorCalls).toEqual([["setActiveAnchor", "aX"]]);
+  const d = winEvents.find((e) => e.type === "fleet-attach").detail;
+  expect(d.agentId).toBe("a1");
+  expect(d.anchorId).toBe("aX");
+});
+
+test("an SSH agent finds its anchor by cwd + connection identity", async () => {
+  anchorState = [
+    // Same path on the wrong host must not match…
+    { id: "aWrong", path: "/home/hut/work/term.hut", agentId: null,
+      connection: { host: "gpu-box" } },
+    // …the deck.local anchor does.
+    { id: "aDeck", path: "/home/hut/work/term.hut", agentId: null,
+      connection: { host: "deck.local" } },
+  ];
+  await open();
+  for (let i = 0; i < 3; i++) fire(input(), "keydown", { key: "ArrowDown" }); // to a3
+  fire(input(), "keydown", { key: "Enter", metaKey: true });
+  await settle();
+  expect(anchorCalls).toEqual([
+    ["updateAnchor", "aDeck", { agentId: "a3" }],
+    ["setActiveAnchor", "aDeck"],
+  ]);
+});

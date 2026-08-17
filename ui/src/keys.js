@@ -13,6 +13,7 @@
 import { settings, setSettings, DEFAULTS } from "./settings.js";
 import { div, el } from "./dom.js";
 import { asDialog } from "./a11y.js";
+import { openFleetPalette } from "./fleetPalette.js";
 
 const ZOOM_MIN = 50;
 const ZOOM_MAX = 200;
@@ -94,6 +95,11 @@ const KEYMAP = [
       { keys: "⌘B", label: "Toggle the file sidebar", on: ["b"],
         run: () => document.getElementById("files-toggle").click() },
       { keys: "⌘P", label: "Quick open a file", on: ["p"], run: () => api.quickOpen() },
+      // Bound on the capital, like ⌘⇧F below. Imported directly rather than
+      // routed through main.js's action table: the palette owns its whole
+      // surface and opens over whatever panel is up.
+      { keys: "⌘⇧A", label: "Agents everywhere — the fleet palette", on: ["A"],
+        run: () => openFleetPalette() },
       // Bound on the capital: with ⇧ held, e.key is "F", which is what lets
       // this coexist with plain ⌘F below (see the shiftKey bail in onKey).
       { keys: "⌘⇧F", label: "Search in project files", on: ["F"],
