@@ -15,20 +15,43 @@
 // bump rev to max(local, highest rev ever seen)+1 and stamp our origin, so a
 // write always outranks everything we've observed.
 //
-// Discovery is mDNS (`_termhut._tcp.local.`); transport is a plain WebSocket
-// on `--sync-port` that both sides speak the same single frame over:
+// Discovery is mDNS (`_termhut._tcp.local.`). The TXT record carries `name`,
+// the workspace name `ws`, the doc `rev`, our device `fp` (SPKI fingerprint)
+// and `peerport` — the fingerprint is there so a discovered instance can be
+// matched against the pairings store *before* any connection is attempted,
+// which is what lets the transport below be chosen rather than negotiated.
+//
+// Both sides speak one frame over `--sync-port`:
 //   {"type":"doc","rev":N,"origin":"…","doc":{…}}
 // Either side sends its doc on connect and whenever the doc changes. Applying
 // a frame that doesn't change the local doc broadcasts nothing — that's what
 // keeps two live peers from ping-ponging the same doc forever.
 //
-// Auth: peers present the same token scheme as serve-web — header
-// `x-hut-token` must equal our `crate::cli::load_or_mint_token()` value
-// (unless we were started `--no-token`, in which case anything is accepted).
-// Two machines of the same user normally have *different* tokens, so
-// `workspace_subscribe` takes an optional token to present to the target;
-// when omitted we send our own, which covers the shared-token setup (copy
-// `~/.term.hut/web/token` between machines) the serve-web docs describe.
+// Transport and auth, two tiers on the one port:
+//
+// * PAIRED (the model to prefer). The instance's advertised `fp` matches a
+//   pairing, so we dial mutual TLS with both certs pinned, and the sync frames
+//   ride inside it. Authentication IS the pinned key exchange — no bearer token
+//   is presented or expected, because a token that both machines must be told
+//   is exactly the thing pairing replaces. Inbound, the accept loop tells the
+//   two tiers apart by peeking one byte (0x16 = a TLS handshake record; a plain
+//   WebSocket upgrade begins with an HTTP method letter), so the port keeps
+//   speaking both without a second listener or a flag day.
+//
+// * UNPAIRED (legacy, unchanged, still works). A plain WebSocket, authenticated
+//   by header `x-hut-token` equal to our `crate::cli::load_or_mint_token()`
+//   value — unless we were started `--no-token`, in which case anything is
+//   accepted. Two machines of the same user normally have *different* tokens,
+//   so `workspace_subscribe` takes an optional token to present to the target;
+//   when omitted we send our own, which is the shared-token setup (copy
+//   `~/.term.hut/web/token` between machines) the serve-web docs describe. That
+//   copy step is what pairing exists to abolish, but nothing here breaks for an
+//   install that hasn't paired: the frames, the port and the LWW rule are
+//   identical on both tiers. The one thing this tier is *not* is a fallback
+//   for a paired name — `choose_tier` refuses the token dial when the store
+//   knows the name but no advertisement proves the key, because a TXT record
+//   is unauthenticated and "the paired peer, minus its key" is what a squatter
+//   on the name looks like.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -59,6 +82,11 @@ struct Cfg {
     instance: String,
     /// Expected `x-hut-token`; None means `--no-token` (accept anything).
     token: Option<String>,
+    /// Our device SPKI fingerprint, advertised in TXT so peers can match us
+    /// against their pairings store before dialing. None on an install with no
+    /// device identity yet — that instance simply advertises no `fp` and is
+    /// only reachable on the legacy token tier.
+    fingerprint: Option<String>,
 }
 
 /// A peer discovered via mDNS, keyed in the map by mDNS fullname.
@@ -68,6 +96,12 @@ struct Peer {
     ip: String,
     port: u16,
     ws: String,
+    /// The device fingerprint it advertises; empty for an instance too old (or
+    /// too unconfigured) to have one. Empty never matches a pairing, which is
+    /// precisely the "fall back to the token tier" signal.
+    fingerprint: String,
+    /// Where its peer RPC listener is (web::PEER_PORT unless it says otherwise).
+    peer_port: u16,
     last_seen: u64,
 }
 
@@ -78,9 +112,24 @@ impl Peer {
             "ip": self.ip,
             "port": self.port,
             "ws": self.ws,
+            "fingerprint": self.fingerprint,
+            "peerPort": self.peer_port,
             "lastSeen": self.last_seen,
         })
     }
+}
+
+/// Where to reach a paired device's *RPC* listener (peer/route.rs dials this),
+/// resolved from what mDNS has actually seen rather than from anything stored:
+/// a laptop changes address between announcements, and the pairing is an
+/// identity, not a location.
+pub fn peer_addr_for_fingerprint(app: &AppHandle, fingerprint: &str) -> Option<(String, u16)> {
+    let state = app.state::<WorkspaceState>();
+    let peers = state.peers.lock().unwrap();
+    peers
+        .values()
+        .find(|p| !p.fingerprint.is_empty() && p.fingerprint == fingerprint)
+        .map(|p| (p.ip.clone(), p.peer_port))
 }
 
 /// Advertising handle, kept so a doc change can refresh the TXT `rev`.
@@ -352,20 +401,54 @@ pub fn workspace_subscribe(
         let mut backoff = Duration::from_secs(1);
         while !stop.load(Ordering::SeqCst) {
             // Re-resolve on every attempt: the peer may have moved addresses
-            // between announcements.
-            let addr = {
+            // between announcements. EVERY record advertising the name is
+            // collected, not whichever the map yields first — several can
+            // carry it at once (a moved laptop's stale record, or an attacker
+            // squatting on the name), and the tier choice below has to see
+            // them all to prefer the one that can prove a pairing.
+            let candidates: Vec<(String, u16, String)> = {
                 let st = app.state::<WorkspaceState>();
                 let peers = st.peers.lock().unwrap();
-                peers.values().find(|p| p.name == name).map(|p| (p.ip.clone(), p.port))
+                peers
+                    .values()
+                    .filter(|p| p.name == name)
+                    .map(|p| (p.ip.clone(), p.port, p.fingerprint.clone()))
+                    .collect()
             };
-            if let Some((ip, port)) = addr {
-                match connect_peer(&ip, port, &send_token).await {
-                    Ok(ws) => {
-                        backoff = Duration::from_secs(1);
-                        run_conn(app.clone(), ws).await;
+            // Tier choice, made before a packet is sent, and re-made from the
+            // live store on every attempt so a pairing added or revoked
+            // mid-subscription takes effect on the next dial.
+            let tier = choose_tier(
+                candidates,
+                &|fp| crate::peer::store::by_fingerprint(fp).is_some(),
+                pairing_named(&name),
+            );
+            let outcome = match tier {
+                None => Ok(()),
+                Some(Tier::Paired { ip, port, fingerprint }) => {
+                    match connect_peer_tls(&ip, port, &fingerprint).await {
+                        Ok(ws) => {
+                            backoff = Duration::from_secs(1);
+                            run_conn(app.clone(), ws).await;
+                            Ok(())
+                        }
+                        Err(e) => Err(e),
                     }
-                    Err(e) => eprintln!("workspace: connect to {name} failed: {e}"),
                 }
+                Some(Tier::Legacy { ip, port }) => {
+                    match connect_peer(&ip, port, &send_token).await {
+                        Ok(ws) => {
+                            backoff = Duration::from_secs(1);
+                            run_conn(app.clone(), ws).await;
+                            Ok(())
+                        }
+                        Err(e) => Err(e),
+                    }
+                }
+                Some(Tier::Refused(reason)) => Err(reason),
+            };
+            if let Err(e) = outcome {
+                eprintln!("workspace: connect to {name} failed: {e}");
             }
             if stop.load(Ordering::SeqCst) {
                 break;
@@ -375,6 +458,67 @@ pub fn workspace_subscribe(
         }
     });
     Ok(())
+}
+
+/// What one subscription attempt is allowed to do on the wire.
+enum Tier {
+    /// Pinned mTLS to this address; the record advertised a paired key.
+    Paired { ip: String, port: u16, fingerprint: String },
+    /// The legacy token dial — permitted only for a name no pairing is known
+    /// for, because it presents our bearer token to whoever answers.
+    Legacy { ip: String, port: u16 },
+    /// A pairing is known for this name but no current advertisement proves
+    /// it. Refusing is the point: TXT records are unauthenticated, so "the
+    /// paired peer, minus its fingerprint" is exactly what an attacker
+    /// squatting on the name looks like, and downgrading would hand it the
+    /// token that pairing exists to retire. The real peer re-announcing its
+    /// key ends the refusal by itself.
+    Refused(String),
+}
+
+/// The tier decision, pure so the downgrade refusal is testable: `candidates`
+/// is every discovered record advertising the target name, `is_paired` wraps
+/// the pairings store, `name_is_paired` says whether the store knows a peer by
+/// this name at all (see `pairing_named`).
+fn choose_tier(
+    candidates: Vec<(String, u16, String)>,
+    is_paired: &dyn Fn(&str) -> bool,
+    name_is_paired: bool,
+) -> Option<Tier> {
+    // A record that can prove a pairing wins outright, whatever else is
+    // advertised alongside it — this is also what makes the pick among
+    // same-named records deterministic instead of map-order.
+    if let Some((ip, port, fp)) =
+        candidates.iter().find(|(_, _, fp)| !fp.is_empty() && is_paired(fp))
+    {
+        return Some(Tier::Paired { ip: ip.clone(), port: *port, fingerprint: fp.clone() });
+    }
+    if candidates.is_empty() {
+        return None;
+    }
+    if name_is_paired {
+        return Some(Tier::Refused(format!(
+            "this is a paired workstation but {} advertises no paired key — refusing to fall \
+             back to the token dial (unpair it to allow that)",
+            candidates.first().map(|(ip, _, _)| ip.as_str()).unwrap_or_default()
+        )));
+    }
+    let (ip, port, _) = candidates.into_iter().next().expect("checked non-empty");
+    Some(Tier::Legacy { ip, port })
+}
+
+/// Whether the pairings store knows a peer by this advertised name. Best
+/// effort by nature: `display_name` is set from the remote's `hostname -s` at
+/// pairing time and the mDNS instance name defaults to the same, so in the
+/// common case they agree — but the name is a label, renameable and never
+/// authenticated, so a miss here only means the downgrade refusal cannot
+/// trigger, never that anything is granted. An unreadable store reads as "no
+/// pairings", the same direction store.rs's own shorthands take.
+fn pairing_named(name: &str) -> bool {
+    crate::peer::PairingStore::load()
+        .and_then(|s| s.list())
+        .map(|list| list.iter().any(|p| p.display_name == name))
+        .unwrap_or(false)
 }
 
 // --- init -------------------------------------------------------------------
@@ -439,6 +583,10 @@ pub fn init(app: AppHandle, opts: &crate::cli::WebOpts) {
         path: path.clone(),
         instance: instance.clone(),
         token: token.clone(),
+        // Resolved once, at init: the device identity is long-lived, and an
+        // install that has none simply advertises no `fp` and stays on the
+        // legacy token tier.
+        fingerprint: crate::peer::route::local_fingerprint().ok(),
     });
 
     if let Some(p) = path {
@@ -510,6 +658,56 @@ fn mdns_label(s: &str) -> String {
     if out.is_empty() { "term-hut".into() } else { out }
 }
 
+/// The TXT record, from one place so the initial registration and every
+/// re-announce carry the same key set. `fp`/`peerport` are what make a
+/// discovered instance *pairable*: a browser of the peer list can match `fp`
+/// against the pairings store and dial the RPC port, all before a single packet
+/// of the peer protocol is sent. Omitting `fp` (no device identity yet) is a
+/// legal, legacy-tier advertisement, not a broken one.
+fn mdns_props(
+    instance: &str,
+    ws_name: &str,
+    rev: u64,
+    fingerprint: Option<&str>,
+) -> Vec<(String, String)> {
+    let mut props = vec![
+        ("name".to_string(), instance.to_string()),
+        ("ws".to_string(), ws_name.to_string()),
+        ("rev".to_string(), rev.to_string()),
+        ("peerport".to_string(), crate::web::PEER_PORT.to_string()),
+    ];
+    if let Some(fp) = fingerprint {
+        props.push(("fp".to_string(), fp.to_string()));
+    }
+    props
+}
+
+/// Read one resolved service back into a Peer — the inverse of `mdns_props`,
+/// and the only place TXT keys are interpreted. A record without an address is
+/// not yet usable (mdns-sd resolves those separately), which is the one None.
+fn peer_from_info(info: &mdns_sd::ServiceInfo) -> Option<Peer> {
+    let ip = info.get_addresses_v4().into_iter().next().map(|a| a.to_string())?;
+    let name = info.get_property_val_str("name").map(String::from).unwrap_or_else(|| {
+        info.get_fullname().trim_end_matches(&format!(".{SERVICE_TYPE}")).to_string()
+    });
+    Some(Peer {
+        name,
+        ip,
+        port: info.get_port(),
+        ws: info.get_property_val_str("ws").unwrap_or("").to_string(),
+        fingerprint: info.get_property_val_str("fp").unwrap_or("").to_string(),
+        // An instance from before peer RPC advertises no port; assume the
+        // default rather than dropping it — it is still a perfectly good sync
+        // peer on the legacy tier, and a wrong guess only costs one refused
+        // dial that degrades to SSH.
+        peer_port: info
+            .get_property_val_str("peerport")
+            .and_then(|p| p.parse().ok())
+            .unwrap_or(crate::web::PEER_PORT),
+        last_seen: now_secs(),
+    })
+}
+
 fn start_mdns(app: &AppHandle, state: &WorkspaceState, port: u16, instance: &str) {
     let daemon = match mdns_sd::ServiceDaemon::new() {
         Ok(d) => d,
@@ -531,11 +729,8 @@ fn start_mdns(app: &AppHandle, state: &WorkspaceState, port: u16, instance: &str
     let label = mdns_label(&ws_name);
     let host = format!("{}.local.", mdns_label(instance));
     let rev = state.inner.lock().unwrap().as_ref().map(doc_rev).unwrap_or(0);
-    let props = [
-        ("name", instance.to_string()),
-        ("ws", ws_name.clone()),
-        ("rev", rev.to_string()),
-    ];
+    let fingerprint = state.cfg.lock().unwrap().as_ref().and_then(|c| c.fingerprint.clone());
+    let props = mdns_props(instance, &ws_name, rev, fingerprint.as_deref());
     let info = match mdns_sd::ServiceInfo::new(SERVICE_TYPE, &label, &host, "", port, &props[..]) {
         Ok(i) => i.enable_addr_auto(),
         Err(e) => {
@@ -567,26 +762,7 @@ fn start_mdns(app: &AppHandle, state: &WorkspaceState, port: u16, instance: &str
                     if info.get_fullname() == fullname {
                         continue; // ourselves
                     }
-                    let Some(ip) =
-                        info.get_addresses_v4().into_iter().next().map(|a| a.to_string())
-                    else {
-                        continue;
-                    };
-                    let name = info
-                        .get_property_val_str("name")
-                        .map(String::from)
-                        .unwrap_or_else(|| {
-                            info.get_fullname()
-                                .trim_end_matches(&format!(".{SERVICE_TYPE}"))
-                                .to_string()
-                        });
-                    let peer = Peer {
-                        name,
-                        ip,
-                        port: info.get_port(),
-                        ws: info.get_property_val_str("ws").unwrap_or("").to_string(),
-                        last_seen: now_secs(),
-                    };
+                    let Some(peer) = peer_from_info(&info) else { continue };
                     let st = app.state::<WorkspaceState>();
                     st.peers.lock().unwrap().insert(info.get_fullname().to_string(), peer);
                     emit_peers(&app);
@@ -611,14 +787,11 @@ fn refresh_mdns(state: &WorkspaceState, doc: &Value) {
     let Some(m) = guard.as_ref() else { return };
     let cfg = state.cfg.lock().unwrap();
     let instance = cfg.as_ref().map(|c| c.instance.clone()).unwrap_or_default();
+    let fingerprint = cfg.as_ref().and_then(|c| c.fingerprint.clone());
     drop(cfg);
     let ws_name =
         doc.get("name").and_then(|n| n.as_str()).unwrap_or(&instance).to_string();
-    let props = [
-        ("name", instance),
-        ("ws", ws_name),
-        ("rev", doc_rev(doc).to_string()),
-    ];
+    let props = mdns_props(&instance, &ws_name, doc_rev(doc), fingerprint.as_deref());
     if let Ok(info) =
         mdns_sd::ServiceInfo::new(SERVICE_TYPE, &m.instance, &m.host, "", m.port, &props[..])
     {
@@ -666,6 +839,24 @@ fn start_server(app: AppHandle, port: u16, token: Option<String>) {
                 let app = app.clone();
                 let expected = token.clone();
                 tokio::spawn(async move {
+                    // Which tier is this? One peeked byte decides: 0x16 is a
+                    // TLS handshake record, and the legacy tier's first bytes
+                    // are an HTTP request line ("GET …"), so the two can share
+                    // the port with no flag day and no second listener. A peek
+                    // (not a read) leaves the byte in place for whichever
+                    // handshake actually runs.
+                    let mut first = [0u8; 1];
+                    if matches!(stream.peek(&mut first).await, Ok(1)) && first[0] == 0x16 {
+                        // Paired tier: the pinned mTLS handshake IS the
+                        // authentication — rustls refuses any client cert not
+                        // in the pairings store, so there is no token to check
+                        // and deliberately none accepted.
+                        let Some(acceptor) = peer_acceptor() else { return };
+                        let Ok(tls) = acceptor.accept(stream).await else { return };
+                        let Ok(ws) = tokio_tungstenite::accept_async(tls).await else { return };
+                        run_conn(app, ws).await;
+                        return;
+                    }
                     let check_auth = |req: &Request, resp: Response| {
                         // --no-token (expected None) accepts anything, same as
                         // serve-web's HTTP side.
@@ -695,7 +886,40 @@ fn start_server(app: AppHandle, port: u16, token: Option<String>) {
     });
 }
 
-/// Dial a peer's sync port, presenting `token` as `x-hut-token`.
+/// A TLS acceptor for the paired tier, built per connection rather than once at
+/// startup: a pairing completed a minute ago must be honored without restarting
+/// the sync server. None when this install has no identity or no pairings yet —
+/// then the paired tier does not exist and a stray TLS dial is simply dropped.
+fn peer_acceptor() -> Option<tokio_rustls::TlsAcceptor> {
+    crate::peer::route::server_tls().ok().map(tokio_rustls::TlsAcceptor::from)
+}
+
+/// Dial a *paired* peer's sync port over mutual TLS, both certs pinned. No
+/// token rides this connection: possession of the pinned key is the whole
+/// claim, which is the point of pairing.
+async fn connect_peer_tls(
+    ip: &str,
+    port: u16,
+    fingerprint: &str,
+) -> Result<WebSocketStream<tokio_rustls::client::TlsStream<tokio::net::TcpStream>>, String> {
+    let id = crate::peer::identity::load_or_create()?;
+    let cfg = Arc::new(crate::peer::tls::client_config(&id, &[fingerprint.to_string()])?);
+    let tcp = tokio::net::TcpStream::connect((ip, port)).await.map_err(|e| e.to_string())?;
+    // The pinned verifier authenticates the key, not the name; rustls still
+    // wants a syntactically valid one (peer/route.rs presents the same).
+    let name = rustls_pki_types::ServerName::try_from(crate::peer::tls::PEER_SERVER_NAME)
+        .map_err(|e| e.to_string())?;
+    let tls = tokio_rustls::TlsConnector::from(cfg)
+        .connect(name, tcp)
+        .await
+        .map_err(|e| format!("peer TLS refused: {e}"))?;
+    let (ws, _) = tokio_tungstenite::client_async(format!("ws://{ip}:{port}/"), tls)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(ws)
+}
+
+/// Dial an unpaired peer's sync port, presenting `token` as `x-hut-token`.
 async fn connect_peer(
     ip: &str,
     port: u16,
@@ -779,4 +1003,135 @@ fn handle_frame(app: &AppHandle, text: &str) {
     doc["rev"] = v.get("rev").cloned().unwrap_or_else(|| json!(0));
     doc["origin"] = v.get("origin").cloned().unwrap_or_else(|| json!(""));
     apply_incoming(app, &doc, true);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Build a service record the way `start_mdns` does, then read it back the
+    /// way the browse loop does. The fingerprint is the load-bearing key: a
+    /// discovered instance is matched against the pairings store on TXT alone,
+    /// before any connection is attempted, so a key that doesn't survive the
+    /// round trip silently demotes every paired peer to the legacy tier.
+    #[test]
+    fn the_txt_record_round_trips_the_device_fingerprint() {
+        let props = mdns_props("studio", "team-workspace", 42, Some("ab:cd:ef"));
+        let info = mdns_sd::ServiceInfo::new(
+            SERVICE_TYPE,
+            "studio",
+            "studio.local.",
+            "192.168.1.20",
+            6768,
+            &props[..],
+        )
+        .expect("service info");
+
+        let peer = peer_from_info(&info).expect("a record with an address resolves");
+        assert_eq!(peer.fingerprint, "ab:cd:ef", "the pairing match key survives mDNS");
+        assert_eq!(peer.peer_port, crate::web::PEER_PORT, "and the RPC port is advertised");
+        assert_eq!(peer.name, "studio");
+        assert_eq!(peer.ws, "team-workspace");
+        assert_eq!(peer.port, 6768, "the sync port is still the service port");
+        assert_eq!(peer.ip, "192.168.1.20");
+        assert_eq!(info.get_property_val_str("rev"), Some("42"), "rev is untouched");
+
+        // And the JSON the frontend sees carries both new fields.
+        let j = peer.to_json();
+        assert_eq!(j["fingerprint"], json!("ab:cd:ef"));
+        assert_eq!(j["peerPort"], json!(crate::web::PEER_PORT));
+    }
+
+    /// An instance with no device identity — or one from before peer pairing —
+    /// advertises no `fp`. It must still resolve to a usable sync peer on the
+    /// legacy tier, with an empty fingerprint that can never match a pairing.
+    #[test]
+    fn an_unpaired_instance_still_advertises_a_usable_peer() {
+        let props = mdns_props("old-box", "ws", 1, None);
+        assert!(
+            !props.iter().any(|(k, _)| k == "fp"),
+            "no identity means no fingerprint claim, not an empty one"
+        );
+        let info = mdns_sd::ServiceInfo::new(
+            SERVICE_TYPE,
+            "old-box",
+            "old-box.local.",
+            "192.168.1.21",
+            6768,
+            &props[..],
+        )
+        .expect("service info");
+        let peer = peer_from_info(&info).expect("still a peer");
+        assert_eq!(peer.fingerprint, "", "which never matches a pairing → token tier");
+        assert_eq!(peer.name, "old-box");
+    }
+
+    // --- the tier decision ---
+    //
+    // The scenario these pin: mDNS TXT records are unauthenticated, so
+    // whoever answers a legacy dial receives our bearer token. The tier
+    // choice is therefore the last line between a LAN attacker squatting on a
+    // paired name and that token.
+
+    fn rec(ip: &str, fp: &str) -> (String, u16, String) {
+        (ip.to_string(), 6768, fp.to_string())
+    }
+
+    #[test]
+    fn a_record_proving_a_pairing_wins_over_a_squatter_on_the_same_name() {
+        let paired_fp = "aa".repeat(32);
+        let is_paired = |fp: &str| fp == paired_fp;
+        // Attacker first in iteration order, to show the pick is by proof,
+        // not position.
+        let got = choose_tier(
+            vec![rec("192.168.1.66", ""), rec("192.168.1.20", &paired_fp)],
+            &is_paired,
+            true,
+        );
+        match got {
+            Some(Tier::Paired { ip, fingerprint, .. }) => {
+                assert_eq!(ip, "192.168.1.20", "the proving record's address, not the squatter's");
+                assert_eq!(fingerprint, paired_fp);
+            }
+            _ => panic!("a paired advertisement must select the mTLS tier"),
+        }
+    }
+
+    #[test]
+    fn a_paired_name_without_a_proving_record_is_refused_not_downgraded() {
+        // The attack: the victim's name, no `fp` TXT (or a wrong one), our
+        // pairing store knowing the name. The token must not go out.
+        let is_paired = |_: &str| false;
+        for squat in [
+            vec![rec("192.168.1.66", "")],
+            vec![rec("192.168.1.66", &"ff".repeat(32))], // attacker's own key
+        ] {
+            match choose_tier(squat, &is_paired, true) {
+                Some(Tier::Refused(reason)) => {
+                    assert!(reason.contains("refusing"), "named as a refusal: {reason}")
+                }
+                _ => panic!("a paired name must never fall back to the token dial"),
+            }
+        }
+    }
+
+    #[test]
+    fn an_unpaired_name_keeps_the_legacy_tier_it_always_had() {
+        // Nothing paired anywhere: the shared-token setup the serve-web docs
+        // describe still works, byte for byte.
+        let is_paired = |_: &str| false;
+        match choose_tier(vec![rec("192.168.1.21", "")], &is_paired, false) {
+            Some(Tier::Legacy { ip, port }) => assert_eq!((ip.as_str(), port), ("192.168.1.21", 6768)),
+            _ => panic!("no pairing anywhere means the legacy dial, unchanged"),
+        }
+        // An advertised-but-unpaired key changes nothing either.
+        match choose_tier(vec![rec("192.168.1.22", &"cd".repeat(32))], &is_paired, false) {
+            Some(Tier::Legacy { .. }) => {}
+            _ => panic!("an unknown key is the token tier, exactly as before"),
+        }
+        assert!(
+            choose_tier(vec![], &is_paired, true).is_none(),
+            "no record at all is a quiet retry, not a refusal"
+        );
+    }
 }
