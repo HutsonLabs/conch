@@ -2826,6 +2826,34 @@ export function initClaudePanel() {
       if (conv.anchorId === from) conv.anchorId = to;
     }
   });
+  // The bell's `attach →` on an unattended agent (notify.js, E7). Already
+  // streaming somewhere? Just show that conversation. Otherwise attach into
+  // the current workspace — an idle conversation is reused, a busy or
+  // already-attached one gets a fresh tab (the sessions drawer's onAttach
+  // precedent, minus clobbering live work).
+  window.addEventListener("unattended-attach", async (e) => {
+    const agentId = e.detail?.agentId;
+    if (!agentId) return;
+    window.dispatchEvent(new CustomEvent("show-panel", { detail: "claude" }));
+    let conv = [...convs.values()].find((c) => c.agentId === agentId && c.started);
+    if (conv) {
+      showConv(conv);
+      return;
+    }
+    conv = getCurrent();
+    if (conv && (conv.busy || conv.started)) {
+      newChatTab();
+      conv = getCurrent();
+    }
+    if (!conv) return;
+    // announce.rs watches this machine's agents dir; the agent is local.
+    conv.conn = null;
+    try {
+      await attachAgent(conv, agentId);
+    } catch (err) {
+      append(conv, div("err-line", String(err)));
+    }
+  });
   // Rewind's two capabilities that live here (import cycle otherwise): the
   // correlated control_request writer and the fork flow (notes §5).
   initRewind({
