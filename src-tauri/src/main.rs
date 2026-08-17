@@ -1,10 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agent_context;
 mod agents;
 mod anchors;
 mod claude;
 mod cli;
 mod fonts;
+mod housekeep;
 mod ide;
 mod lsp;
 mod nav;
@@ -3067,6 +3069,12 @@ fn main() {
             session_delete,
             session_transcript,
             claude_processes,
+            agent_context::agent_context,
+            housekeep::housekeep_session_tree,
+            housekeep::housekeep_footprint,
+            housekeep::housekeep_scan,
+            housekeep::housekeep_remove,
+            housekeep::housekeep_autoclean,
             anchors::anchors_load,
             anchors::anchors_apply,
             anchors::resolve_local_dir,

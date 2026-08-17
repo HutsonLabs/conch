@@ -2,10 +2,19 @@
 // must fire for a command token at the start of any composer line (not only
 // when it is the entire input), the @-typeahead's debounced search must
 // coalesce keystrokes into one call and never apply a stale response out of
-// order, and the CLI's advertised-command lists must normalize from either
-// wire shape (bare names, or objects with descriptions).
+// order, the CLI's advertised-command lists must normalize from either wire
+// shape (bare names, or objects with descriptions), the provenance marker the
+// CLI embeds in descriptions must map to the popup's source badges, and ⌘↵
+// must resolve each source to the place its SKILL.md actually lives.
 import { test, expect } from "bun:test";
-import { slashQuery, makeDebouncedSearch, normalizeCommands } from "../src/typeahead.js";
+import {
+  slashQuery,
+  makeDebouncedSearch,
+  normalizeCommands,
+  commandSource,
+  skillDocTarget,
+  SLASH_FOOTER,
+} from "../src/typeahead.js";
 
 // --- slashQuery -------------------------------------------------------------
 
@@ -166,8 +175,8 @@ test("debounce: a run after cancel works normally", async () => {
 
 test("normalize: bare name strings (today's init message) pass through", () => {
   expect(normalizeCommands(["compact", "review"])).toEqual([
-    { name: "compact", desc: "" },
-    { name: "review", desc: "" },
+    { name: "compact", desc: "", src: null },
+    { name: "review", desc: "", src: null },
   ]);
 });
 
@@ -178,8 +187,8 @@ test("normalize: objects keep their description; argumentHint is the fallback", 
       { name: "review", argumentHint: "[pr-number]" },
     ]),
   ).toEqual([
-    { name: "deploy", desc: "Ship the current branch" },
-    { name: "review", desc: "[pr-number]" },
+    { name: "deploy", desc: "Ship the current branch", src: null },
+    { name: "review", desc: "[pr-number]", src: null },
   ]);
 });
 
@@ -192,10 +201,151 @@ test("normalize: non-user-invocable and malformed entries are dropped", () => {
       42,
       { name: "ok" },
     ]),
-  ).toEqual([{ name: "ok", desc: "" }]);
+  ).toEqual([{ name: "ok", desc: "", src: null }]);
 });
 
 test("normalize: a non-array is an empty list", () => {
   expect(normalizeCommands(undefined)).toEqual([]);
   expect(normalizeCommands("compact")).toEqual([]);
+});
+
+test("normalize: the description's provenance marker splits into src", () => {
+  expect(
+    normalizeCommands([
+      { name: "release", description: "cut a term.hut release (project)" },
+      { name: "simplify", description: "reuse and simplification cleanups (user)" },
+      { name: "impeccable", description: "(Impeccable) design-pass the frontend" },
+    ]),
+  ).toEqual([
+    { name: "release", desc: "cut a term.hut release", src: "project" },
+    { name: "simplify", desc: "reuse and simplification cleanups", src: "user" },
+    { name: "impeccable", desc: "design-pass the frontend", src: "plugin", plugin: "Impeccable" },
+  ]);
+});
+
+// --- commandSource (badge mapping) ------------------------------------------
+
+test("source: each CLI trailing marker maps to its badge, stripped from desc", () => {
+  expect(commandSource("cut a release (project)")).toEqual({ src: "project", desc: "cut a release" });
+  expect(commandSource("review the diff (user)")).toEqual({ src: "user", desc: "review the diff" });
+  expect(commandSource("scheduled agents (plugin)")).toEqual({ src: "plugin", desc: "scheduled agents" });
+});
+
+test("source: gitignored-local and claude.ai-synced fold into project/user", () => {
+  expect(commandSource("local override (project, gitignored)")).toEqual({
+    src: "project",
+    desc: "local override",
+  });
+  expect(commandSource("from my account (claude.ai sync)")).toEqual({
+    src: "user",
+    desc: "from my account",
+  });
+});
+
+test("source: a manifest plugin's name prefix badges plugin and is kept", () => {
+  expect(commandSource("(Impeccable) design-pass the frontend")).toEqual({
+    src: "plugin",
+    desc: "design-pass the frontend",
+    plugin: "Impeccable",
+  });
+});
+
+test("source: an empty description with a bare marker still badges", () => {
+  // A skill without a description: the CLI serializes just " (user)".
+  expect(commandSource(" (user)")).toEqual({ src: "user", desc: "" });
+});
+
+test("source: unrecognized parentheticals are prose and pass through", () => {
+  expect(commandSource("review a pull request (pr-number)")).toEqual({
+    src: null,
+    desc: "review a pull request (pr-number)",
+  });
+  // Markers with no badge keep their provenance visible instead of vanishing.
+  expect(commandSource("policy command (managed)")).toEqual({
+    src: null,
+    desc: "policy command (managed)",
+  });
+  expect(commandSource("flag command (cli flag)")).toEqual({
+    src: null,
+    desc: "flag command (cli flag)",
+  });
+});
+
+test("source: plain, empty, and missing descriptions have no source", () => {
+  expect(commandSource("Compact conversation history")).toEqual({
+    src: null,
+    desc: "Compact conversation history",
+  });
+  expect(commandSource("")).toEqual({ src: null, desc: "" });
+  expect(commandSource(undefined)).toEqual({ src: null, desc: "" });
+});
+
+// --- skillDocTarget (⌘↵ resolution) -----------------------------------------
+
+const ROOTS = { cwd: "/repo", home: "/Users/hutson" };
+
+test("cmd-enter: a project command resolves inside the anchor's repo", () => {
+  expect(skillDocTarget({ name: "release", src: "project" }, ROOTS)).toEqual({
+    candidates: ["/repo/.claude/skills/release/SKILL.md", "/repo/.claude/commands/release.md"],
+    search: null,
+  });
+});
+
+test("cmd-enter: a user command resolves under ~/.claude", () => {
+  expect(skillDocTarget({ name: "simplify", src: "user" }, ROOTS)).toEqual({
+    candidates: [
+      "/Users/hutson/.claude/skills/simplify/SKILL.md",
+      "/Users/hutson/.claude/commands/simplify.md",
+    ],
+    search: null,
+  });
+});
+
+test("cmd-enter: a directory-scoped project name resolves inside its scope", () => {
+  expect(skillDocTarget({ name: "apps/web:deploy", src: "project" }, ROOTS)).toEqual({
+    candidates: [
+      "/repo/apps/web/.claude/skills/deploy/SKILL.md",
+      "/repo/apps/web/.claude/commands/deploy.md",
+    ],
+    search: null,
+  });
+});
+
+test("cmd-enter: a plugin command has no static path — it yields a search", () => {
+  // Plugin skills live in versioned cache dirs (…/cache/<mkt>/<plugin>/<ver>/
+  // skills/<name>/SKILL.md); the version is not on the wire, so the caller
+  // runs this fs_search instead of guessing a path.
+  expect(skillDocTarget({ name: "schedule", src: "plugin" }, ROOTS)).toEqual({
+    candidates: [],
+    search: { root: "/Users/hutson/.claude/plugins/cache", query: "schedule/SKILL.md" },
+  });
+});
+
+test("cmd-enter: panel and unsourced commands have nothing to open", () => {
+  expect(skillDocTarget({ name: "btw", src: "panel" }, ROOTS)).toBe(null);
+  expect(skillDocTarget({ name: "compact", src: null }, ROOTS)).toBe(null);
+  expect(skillDocTarget({}, ROOTS)).toBe(null);
+});
+
+test("cmd-enter: a missing root makes the source unresolvable, not wrong", () => {
+  expect(skillDocTarget({ name: "release", src: "project" }, { home: "/Users/hutson" })).toBe(null);
+  expect(skillDocTarget({ name: "simplify", src: "user" }, { cwd: "/repo" })).toBe(null);
+  expect(skillDocTarget({ name: "schedule", src: "plugin" }, { cwd: "/repo" })).toBe(null);
+});
+
+test("cmd-enter: trailing slashes on roots don't double up", () => {
+  const t = skillDocTarget({ name: "release", src: "project" }, { cwd: "/repo/" });
+  expect(t.candidates[0]).toBe("/repo/.claude/skills/release/SKILL.md");
+});
+
+// --- SLASH_FOOTER -----------------------------------------------------------
+
+test("footer: hints and provenance note match the 03-skills mockup", () => {
+  expect(SLASH_FOOTER.hints).toEqual([
+    ["↹", "complete"],
+    ["↵", "run"],
+    ["⌘↵", "open SKILL.md"],
+    ["esc", "dismiss"],
+  ]);
+  expect(SLASH_FOOTER.note).toBe("from the CLI init message — the TUI's own list");
 });

@@ -55,7 +55,7 @@ fn scan_worktrees(repo: &str) -> Vec<serde_json::Value> {
 
 /// Parse `git worktree list --porcelain`: blank-line-separated blocks, each
 /// with a `worktree <path>` line and optionally `branch refs/heads/<name>`.
-fn parse_worktree_list(out: &str) -> Vec<(String, Option<String>)> {
+pub(crate) fn parse_worktree_list(out: &str) -> Vec<(String, Option<String>)> {
     let mut res = vec![];
     let mut path: Option<String> = None;
     let mut branch: Option<String> = None;
@@ -258,7 +258,9 @@ fn git_timeout(args: &[&str]) -> std::time::Duration {
 /// polls repos every few seconds, and an optional-lock status run rewrites
 /// the index — contending with the user's own git (index.lock) for a refresh
 /// nobody asked to persist.
-fn git_raw(
+/// pub(crate): housekeep.rs (E11) reuses this exact conn-routed runner so a
+/// leftover worktree on an ssh host answers the same way a local one does.
+pub(crate) fn git_raw(
     mgr: &SshManager,
     conn: &Option<SshConn>,
     path: &str,
@@ -334,7 +336,7 @@ fn git_raw(
 
 /// Run git in `path` and return trimmed-stderr errors, raw stdout on success.
 /// conn-aware (`None` = local, `Some` = remote); the same parser consumes both.
-fn git_out(
+pub(crate) fn git_out(
     mgr: &SshManager,
     conn: &Option<SshConn>,
     path: &str,
@@ -619,7 +621,7 @@ fn parse_wc_lines(out: &str, n: usize) -> Vec<u64> {
 }
 
 /// Untracked paths (verbatim — `-z`, so quotePath never mangles them).
-fn untracked_list(mgr: &SshManager, conn: &Option<SshConn>, path: &str) -> Vec<String> {
+pub(crate) fn untracked_list(mgr: &SshManager, conn: &Option<SshConn>, path: &str) -> Vec<String> {
     git_raw(mgr, conn, path, &["ls-files", "--others", "--exclude-standard", "-z"])
         .ok()
         .filter(|(_, _, ok)| *ok)
@@ -632,7 +634,7 @@ fn untracked_list(mgr: &SshManager, conn: &Option<SshConn>, path: &str) -> Vec<S
 /// untracked line counts (local reads / one remote shell line — never a git
 /// subprocess per file). Lenient: a non-repo or unborn HEAD reads as
 /// "nothing changed" rather than erroring a poll tick.
-fn diff_stats(
+pub(crate) fn diff_stats(
     mgr: &SshManager,
     conn: &Option<SshConn>,
     path: &str,
