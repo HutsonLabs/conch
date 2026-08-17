@@ -922,6 +922,67 @@ test("fixed-width right cells so twenty agents scan like a table", () => {
   expect(CSS.match(/\.lrow\{[^}]*\}/s)[0]).not.toContain("overflow");
 });
 
+// ---- truncation rules -------------------------------------------------------
+// 20.5rem is the minimum card. With the path and branch off the face, the
+// label is the only text that can overflow — it keeps its BEGINNING and the
+// ellipsis eats the tail, all in CSS: the renderer never clips text itself,
+// so the full label stays one click away in the overlay.
+
+test("cards never go below 20.5rem", () => {
+  expect(CSS.match(/\.acard\{[^}]*\}/s)[0]).toContain("min-width:20.5rem");
+});
+
+test("the label is capped at 38% and end-ellipsized — beginning kept, in CSS only", () => {
+  const rule = CSS.match(/\.ac-label\{[^}]*\}/s)[0];
+  expect(rule).toContain("max-width:38%");
+  expect(rule).toContain("white-space:nowrap");
+  expect(rule).toContain("text-overflow:ellipsis");
+  expect(rule).not.toContain("direction:rtl"); // ltr ellipsis eats the tail
+  // the demo label: the DOM carries the whole string, untouched
+  const card = renderAgentCard(base("working", { label: "billing invoice ledger rollup" }));
+  expect(card.querySelector(".ac-label").textContent).toBe("billing invoice ledger rollup");
+});
+
+test("dir cells keep their end (rtl trick), branch cells keep their start", () => {
+  for (const scope of ["ac-path", "l-place"]) {
+    const dir = CSS.match(new RegExp(`\\.${scope} \\.dir\\{[^}]*\\}`, "s"))[0];
+    expect(dir).toContain("direction:rtl");
+    expect(dir).toContain("text-align:left");
+    expect(dir).toContain("text-overflow:ellipsis");
+    const branch = CSS.match(new RegExp(`\\.${scope} \\.branch\\{[^}]*\\}`, "s"))[0];
+    expect(branch).toContain("text-overflow:ellipsis");
+    expect(branch).not.toContain("direction:rtl");
+    expect(branch).toContain("max-width");
+  }
+});
+
+test("rtl-truncated dir text always ships its lrm guards", () => {
+  const row = renderAgentListRow(base("working", { cwd: "~/deep/nest/repo" }));
+  const dir = row.querySelector(".l-place").querySelector(".dir");
+  expect(dir.textContent).toBe(`${LRM}~/deep/nest/repo${LRM}`);
+  expect(dirDisplay("")).toBe("");
+  expect(dirDisplay(null)).toBe("");
+});
+
+test("the card face carries no path or branch text — those live in the overlay", () => {
+  const agent = base("working", {
+    label: "billing invoice ledger rollup",
+    host: "deck.local",
+    cwd: "~/code/billing",
+    branch: "ledger-rollup-and-a-very-long-branch",
+  });
+  const card = renderAgentCard(agent);
+  const path = card.querySelector(".ac-path");
+  expect(path.textContent).toBe(""); // icon-only marks
+  expect(path.querySelector(".dir")).toBeNull();
+  expect(path.querySelector(".branch")).toBeNull();
+  // one click away, untruncated
+  const ovl = renderAgentDetails(agent);
+  expect(ovl.querySelector(".t").textContent).toBe("billing invoice ledger rollup");
+  expect(rowByKey(ovl, "location").querySelector(".v").textContent)
+    .toBe("ssh deck.local · ~/code/billing · ledger-rollup-and-a-very-long-branch+24-6");
+});
+
 // ---- stylesheet invariants --------------------------------------------------
 
 test("the ported stylesheet keeps the card unclipped — tooltips must escape", () => {
