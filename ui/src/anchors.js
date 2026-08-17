@@ -211,8 +211,20 @@ function renderStrip() {
       (b === "needs-input" ? "Needs your input — " : "") +
       (act ? `${act} — ${a.path}` : a.path);
     pill.addEventListener("click", () => {
+      // First click jumps to the anchor's chat; a click on the pill of the
+      // anchor you are already looking at asks the other question the pill
+      // can answer — "what does this agent know?" (mockup 02-context).
+      const already = state.activeAnchorId === a.id;
       setActiveAnchor(a.id);
       window.dispatchEvent(new CustomEvent("show-panel", { detail: "claude" }));
+      if (already) {
+        import("./agentContextCard.js").then((m) => m.toggleAgentContextCard());
+      }
+    });
+    pill.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      setActiveAnchor(a.id);
+      import("./agentContextCard.js").then((m) => m.toggleAgentContextCard());
     });
     strip.appendChild(pill);
   }
