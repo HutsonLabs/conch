@@ -697,6 +697,21 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         // daemon answers with full state derivation instead of the coarse
         // agents_list shape. scope:"local" also makes re-forwarding impossible.
         "fleet_list" => j(crate::fleet::fleet_list(app.clone(), arg(&a, "scope")?)?),
+        // Unattached answers from web/peer viewers. Peer-shaped conns were
+        // already intercepted above, so these arms only ever see local or SSH.
+        "agent_answer_permission" => j(crate::answers::agent_answer_permission(
+            app.state(),
+            arg(&a, "agentId")?,
+            arg(&a, "decision")?,
+            arg(&a, "requestId")?,
+            arg(&a, "conn")?,
+        )?),
+        "agent_answer_text" => j(crate::answers::agent_answer_text(
+            app.state(),
+            arg(&a, "agentId")?,
+            arg(&a, "text")?,
+            arg(&a, "conn")?,
+        )?),
         "agent_send" => j(crate::agents::agent_send(
             app.state(),
             app.state(),
