@@ -287,6 +287,112 @@ pub fn housekeep_session_tree(
     Ok(derive_session_tree(label.as_deref().unwrap_or(""), &transcript, live))
 }
 
+// --- #58: worktree marker + a dirty readout that outlives the run ----------
+//
+// An agent whose cwd sits under some repo's `.claude/worktrees/` wears a
+// worktree glyph on its card, and a finished run's uncommitted changes must
+// keep showing: the process is gone, but the leftover worktree still holds
+// the diff — so the chip is DERIVED at read time from the tree on disk, never
+// from run-time state that dies with the agent.
+
+use crate::worktrees;
+
+/// The worktree an agent cwd lives in: `<repo>/.claude/worktrees/<name>`.
+#[derive(Serialize, Debug, PartialEq, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeMark {
+    /// The owning repo root (everything before `/.claude/worktrees/`).
+    pub repo: String,
+    pub name: String,
+    /// The worktree root itself — the cwd may be deeper inside it.
+    pub path: String,
+}
+
+/// Pure: which Claude worktree (if any) a cwd sits in. Follows the same
+/// path convention worktrees.rs scans (`<repo>/.claude/worktrees/<name>`).
+pub(crate) fn worktree_of_cwd(cwd: &str) -> Option<WorktreeMark> {
+    const SEG: &str = "/.claude/worktrees/";
+    let cwd = cwd.trim_end_matches('/');
+    let at = cwd.find(SEG)?;
+    let repo = &cwd[..at];
+    let rest = &cwd[at + SEG.len()..];
+    let name = rest.split('/').next().filter(|s| !s.is_empty())?;
+    if repo.is_empty() {
+        return None;
+    }
+    Some(WorktreeMark {
+        repo: repo.to_string(),
+        name: name.to_string(),
+        path: format!("{repo}{SEG}{name}"),
+    })
+}
+
+/// Dirty flag + line counts for a worktree, read from the tree on disk right
+/// now (which is what lets the chip outlive the run). Errors propagate — a
+/// broken repo must not render as clean.
+pub(crate) fn worktree_dirty_stat(
+    mgr: &SshManager,
+    conn: &Option<SshConn>,
+    wt_path: &str,
+) -> Result<(bool, u64, u64), String> {
+    let status = worktrees::git_out(mgr, conn, wt_path, &["status", "--porcelain", "-z"])?;
+    if status.is_empty() {
+        return Ok((false, 0, 0));
+    }
+    let untracked = worktrees::untracked_list(mgr, conn, wt_path);
+    let stats = worktrees::diff_stats(mgr, conn, wt_path, &untracked);
+    Ok((
+        true,
+        stats["added"].as_u64().unwrap_or(0),
+        stats["deleted"].as_u64().unwrap_or(0),
+    ))
+}
+
+// Does the worktree still exist on its host? A cleaned-up worktree means the
+// marks disappear rather than erroring the card.
+fn dir_exists(mgr: &SshManager, conn: &Option<SshConn>, path: &str) -> bool {
+    match conn {
+        None => std::path::Path::new(path).is_dir(),
+        Some(c) => {
+            let cmd = format!("test -d {}", shq(path));
+            mgr.exec(c, &cmd).map(|(_, _, code)| code == 0).unwrap_or(false)
+        }
+    }
+}
+
+// Single-quote for a POSIX shell (same shape agents.rs/worktrees.rs use).
+fn shq(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// The card's footprint for one agent cwd:
+/// { worktree: {repo,name,path}|null, exists, dirty, added, deleted }.
+/// Callable during the run and after it — the answer comes from the leftover
+/// worktree, so a finished-but-uncommitted run keeps its chip until the tree
+/// is committed or cleaned.
+#[tauri::command(async)]
+pub fn housekeep_footprint(
+    ssh_mgr: State<'_, SshManager>,
+    cwd: String,
+    conn: Option<SshConn>,
+) -> Result<serde_json::Value, String> {
+    let Some(mark) = worktree_of_cwd(&cwd) else {
+        return Ok(serde_json::json!({
+            "worktree": null, "exists": false, "dirty": false, "added": 0, "deleted": 0,
+        }));
+    };
+    let mgr = ssh_mgr.inner();
+    if !dir_exists(mgr, &conn, &mark.path) {
+        return Ok(serde_json::json!({
+            "worktree": mark, "exists": false, "dirty": false, "added": 0, "deleted": 0,
+        }));
+    }
+    let (dirty, added, deleted) = worktree_dirty_stat(mgr, &conn, &mark.path)?;
+    Ok(serde_json::json!({
+        "worktree": mark, "exists": true, "dirty": dirty, "added": added, "deleted": deleted,
+    }))
+}
+
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
@@ -468,5 +574,120 @@ mod session_tree_tests {
         assert_eq!(drop_partial_first_line("ial line\nwhole line", true), "whole line");
         assert_eq!(drop_partial_first_line("no newline at all", true), "");
         assert_eq!(drop_partial_first_line("kept\nwhole", false), "kept\nwhole");
+    }
+}
+
+// Shared fixture plumbing for the on-disk tests: real temp git repos with
+// real worktrees, exercised through the same SshManager::default() seam the
+// commands use (conn = None → the exact local git the app runs).
+#[cfg(test)]
+pub(crate) mod fixtures {
+    pub(crate) fn git(dir: &std::path::Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// A fresh repo on `main` with one commit, in a unique temp dir.
+    pub(crate) fn temp_repo(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "hut-hk-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        git(&dir, &["config", "user.email", "t@t"]);
+        git(&dir, &["config", "user.name", "t"]);
+        std::fs::write(dir.join("a.txt"), "one\ntwo\n").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "init"]);
+        dir
+    }
+
+    /// Add a Claude worktree `<repo>/.claude/worktrees/<name>` on `branch`.
+    pub(crate) fn add_worktree(
+        repo: &std::path::Path,
+        name: &str,
+        branch: &str,
+    ) -> std::path::PathBuf {
+        let wt = repo.join(".claude/worktrees").join(name);
+        std::fs::create_dir_all(wt.parent().unwrap()).unwrap();
+        git(repo, &["worktree", "add", "-q", "-b", branch, wt.to_str().unwrap(), "HEAD"]);
+        wt
+    }
+}
+
+#[cfg(test)]
+mod footprint_tests {
+    use super::fixtures::*;
+    use super::*;
+
+    #[test]
+    fn worktree_of_cwd_parses_the_claude_convention() {
+        let m = worktree_of_cwd("/Users/x/code/term.hut/.claude/worktrees/release-notes-0816")
+            .expect("a worktree cwd");
+        assert_eq!(m.repo, "/Users/x/code/term.hut");
+        assert_eq!(m.name, "release-notes-0816");
+        assert_eq!(m.path, "/Users/x/code/term.hut/.claude/worktrees/release-notes-0816");
+    }
+
+    #[test]
+    fn worktree_of_cwd_maps_deep_cwds_to_the_worktree_root() {
+        let m = worktree_of_cwd("/r/.claude/worktrees/wt/src/deep/dir/").unwrap();
+        assert_eq!(m.path, "/r/.claude/worktrees/wt");
+        assert_eq!(m.name, "wt");
+    }
+
+    #[test]
+    fn worktree_of_cwd_rejects_plain_and_degenerate_paths() {
+        assert_eq!(worktree_of_cwd("/Users/x/code/term.hut"), None);
+        assert_eq!(worktree_of_cwd("/r/.claude/worktrees/"), None);
+        assert_eq!(worktree_of_cwd("/.claude/worktrees/wt"), None, "empty repo root");
+        assert_eq!(worktree_of_cwd(""), None);
+    }
+
+    #[test]
+    fn dirty_stat_reads_the_leftover_tree_clean_and_dirty() {
+        let repo = temp_repo("dirtystat");
+        let wt = add_worktree(&repo, "wt1", "hut/wt1");
+        let mgr = SshManager::default();
+
+        let (dirty, a, d) = worktree_dirty_stat(&mgr, &None, wt.to_str().unwrap()).unwrap();
+        assert!(!dirty, "a fresh worktree is clean");
+        assert_eq!((a, d), (0, 0));
+
+        // Dirty it the way a run does: edit tracked, drop an untracked file.
+        std::fs::write(wt.join("a.txt"), "one\nchanged\nplus\n").unwrap();
+        std::fs::write(wt.join("new.txt"), "x\ny\n").unwrap();
+        let (dirty, a, d) = worktree_dirty_stat(&mgr, &None, wt.to_str().unwrap()).unwrap();
+        assert!(dirty);
+        assert_eq!(a, 4, "2 tracked additions + 2 untracked lines");
+        assert_eq!(d, 1, "the replaced tracked line");
+
+        // The chip's whole point: the numbers are derivable with no process
+        // state at all — this very call IS the after-the-run read.
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn dirty_stat_errors_on_a_broken_repo_instead_of_reading_clean() {
+        let dir = std::env::temp_dir().join(format!("hut-hk-norepo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let err = worktree_dirty_stat(&SshManager::default(), &None, dir.to_str().unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(err.is_err(), "a non-repo must error, not report clean");
     }
 }
