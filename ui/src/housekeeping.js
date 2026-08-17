@@ -109,6 +109,18 @@ export function rowLink(row) {
   return null;
 }
 
+// --- #60: remove-safe --------------------------------------------------------
+
+/// Footer line one, exact copy: what "safe" means and what removal runs.
+/// (The renderer styles `safe` and the command; this is the flat text.)
+export const SAFE_FOOTER_TEXT =
+  "safe = clean and fully merged — removed with git worktree remove + branch delete";
+
+/// The primary button's label: `remove 3 safe`, counting the CHECKED rows.
+export function removeButtonLabel(n) {
+  return `remove ${n} safe`;
+}
+
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 /// Drawer head counts: `5 leftovers · 3 repos · 2 hosts` (local counts as one
@@ -213,8 +225,11 @@ function drawerRow(row, checked, onToggle, opts) {
 /// Build the housekeeping drawer (`.hk`) from scan rows. Returns
 /// { el, checked, checkedRows } — `checked` is the live Set of row keys
 /// (safe rows pre-checked, dirty rows never), `checkedRows()` resolves it
-/// back to rows. opts: { onClose, onToggle, onReview, onMakePr }; later
-/// issues extend the footer (remove-safe, the auto-clean line).
+/// back to rows. opts: { onClose, onToggle, onReview, onMakePr, onRemove };
+/// `onRemove(rows)` receives the checked rows when the footer's primary
+/// button fires — the host invokes housekeep_remove, then re-scans and
+/// re-renders (results are per-row, so a stubborn leftover surfaces on its
+/// own row, not as a dead batch).
 export function renderDrawer(rows, opts = {}) {
   const checked = new Set((rows ?? []).filter(preChecked).map(rowKey));
   const root = el("div", "hk");
@@ -227,6 +242,17 @@ export function renderDrawer(rows, opts = {}) {
   head.appendChild(x);
   root.appendChild(head);
 
+  // The remove button rides the checked set, so every toggle repaints it.
+  const removeBtn = el("button", "hk-clean");
+  const paintRemove = () => {
+    removeBtn.textContent = removeButtonLabel(checked.size);
+    removeBtn.disabled = checked.size === 0;
+  };
+  const onToggle = () => {
+    paintRemove();
+    opts.onToggle?.();
+  };
+
   const body = el("div", "hk-body");
   for (const g of groupLeftovers(rows)) {
     const sect = el("div", "hk-sect");
@@ -237,10 +263,27 @@ export function renderDrawer(rows, opts = {}) {
       sect.textContent = tildify(g.repo);
     }
     body.appendChild(sect);
-    for (const r of g.rows) body.appendChild(drawerRow(r, checked, opts.onToggle, opts));
+    for (const r of g.rows) body.appendChild(drawerRow(r, checked, onToggle, opts));
   }
   root.appendChild(body);
 
   const checkedRows = () => (rows ?? []).filter((r) => checked.has(rowKey(r)));
+
+  const foot = el("div", "hk-foot");
+  const line1 = el("div", "row");
+  const legend = el("span");
+  legend.appendChild(el("b", null, "safe"));
+  legend.appendChild(document.createTextNode(" = clean and fully merged — removed with "));
+  legend.appendChild(el("span", "chip", "git worktree remove"));
+  legend.appendChild(document.createTextNode(" + branch delete"));
+  line1.appendChild(legend);
+  paintRemove();
+  removeBtn.addEventListener("click", () => {
+    if (checked.size) opts.onRemove?.(checkedRows());
+  });
+  line1.appendChild(removeBtn);
+  foot.appendChild(line1);
+  root.appendChild(foot);
+
   return { el: root, checked, checkedRows };
 }

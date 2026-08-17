@@ -18,6 +18,8 @@ import {
   headCounts,
   dirtyCount,
   broomTip,
+  SAFE_FOOTER_TEXT,
+  removeButtonLabel,
 } from "../src/housekeeping.js";
 
 const WT = { repo: "/Users/x/code/term.hut", name: "triage-0816", path: "/x/.claude/worktrees/triage-0816" };
@@ -147,4 +149,17 @@ test("tildify shortens home-rooted paths on both platforms", () => {
   expect(tildify("/Users/x/code/term.hut")).toBe("~/code/term.hut");
   expect(tildify("/home/u/work/qflow-docs")).toBe("~/work/qflow-docs");
   expect(tildify("/opt/srv")).toBe("/opt/srv");
+});
+
+// --- remove-safe (E11.4) -----------------------------------------------------
+
+test("footer legend text is exact", () => {
+  expect(SAFE_FOOTER_TEXT).toBe(
+    "safe = clean and fully merged — removed with git worktree remove + branch delete",
+  );
+});
+
+test("the primary button counts the checked rows", () => {
+  expect(removeButtonLabel(3)).toBe("remove 3 safe");
+  expect(removeButtonLabel(0)).toBe("remove 0 safe");
 });

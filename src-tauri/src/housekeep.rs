@@ -805,6 +805,107 @@ pub fn housekeep_scan(
     serde_json::json!({ "rows": rows, "errors": errors })
 }
 
+// --- #60: remove-safe --------------------------------------------------------
+//
+// Removal is `git worktree remove` (NEVER --force — there is no force
+// parameter to even pass) + `git branch -d` (never -D). A dirty worktree is
+// re-checked at removal time and refused regardless of what the caller
+// claims about it; -d refuses unmerged branches on its own. Errors are
+// per-row: one stubborn leftover must not sink the rest of the batch.
+
+/// One checked drawer row to remove.
+#[derive(serde::Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveItem {
+    pub kind: String,
+    pub repo: String,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub conn: Option<SshConn>,
+}
+
+/// Remove one leftover. Worktrees: refuse dirty (re-checked NOW, not trusted
+/// from the scan), `worktree remove` without --force, prune, then `branch -d`
+/// on its branch — merged is what -d enforces, so a branch that gained
+/// commits since the scan survives (reported, not fatal). Stranded branches:
+/// `branch -d`, and only inside the agent namespaces the scan inventories —
+/// a forged call cannot reach user branches through this door.
+pub(crate) fn remove_leftover(
+    mgr: &SshManager,
+    item: &RemoveItem,
+) -> Result<serde_json::Value, String> {
+    let conn = &item.conn;
+    match item.kind.as_str() {
+        "wt" => {
+            let path = item.path.as_deref().ok_or("worktree row without a path")?;
+            let (dirty, added, deleted) = worktree_dirty_stat(mgr, conn, path)?;
+            if dirty {
+                return Err(format!(
+                    "refusing to remove {path}: +{added} -{deleted} uncommitted — review or commit first"
+                ));
+            }
+            worktrees::git_out(mgr, conn, &item.repo, &["worktree", "remove", "--", path])?;
+            let _ = worktrees::git_raw(mgr, conn, &item.repo, &["worktree", "prune"]);
+            let branch_deleted = match item.branch.as_deref() {
+                Some(b) => worktrees::git_raw(mgr, conn, &item.repo, &["branch", "-d", "--", b])
+                    .map(|(_, _, ok)| ok)
+                    .unwrap_or(false),
+                None => false,
+            };
+            Ok(serde_json::json!({ "removed": path, "branchDeleted": branch_deleted }))
+        }
+        "br" => {
+            let b = item.branch.as_deref().ok_or("branch row without a branch")?;
+            if !AGENT_BRANCH_NS.iter().any(|ns| b.starts_with(ns)) {
+                return Err(format!("refusing to delete non-agent branch {b}"));
+            }
+            worktrees::git_out(mgr, conn, &item.repo, &["branch", "-d", "--", b])?;
+            Ok(serde_json::json!({ "removed": b, "branchDeleted": true }))
+        }
+        k => Err(format!("unknown leftover kind: {k}")),
+    }
+}
+
+/// Remove the checked rows. Returns one result per item, in order:
+/// { ok, kind, repo, path?, branch?, error? | removed?, branchDeleted? } —
+/// per-row errors, never batch-fatal, so the drawer can refresh and show
+/// exactly which rows resisted.
+#[tauri::command(async)]
+pub fn housekeep_remove(
+    ssh_mgr: State<'_, SshManager>,
+    items: Vec<RemoveItem>,
+) -> Vec<serde_json::Value> {
+    let mgr = ssh_mgr.inner();
+    items
+        .iter()
+        .map(|item| {
+            let base = serde_json::json!({
+                "kind": item.kind, "repo": item.repo,
+                "path": item.path, "branch": item.branch,
+            });
+            let mut v = base;
+            match remove_leftover(mgr, item) {
+                Ok(r) => {
+                    v["ok"] = serde_json::json!(true);
+                    if let Some(obj) = r.as_object() {
+                        for (k, val) in obj {
+                            v[k.as_str()] = val.clone();
+                        }
+                    }
+                }
+                Err(e) => {
+                    v["ok"] = serde_json::json!(false);
+                    v["error"] = serde_json::json!(e);
+                }
+            }
+            v
+        })
+        .collect()
+}
+
 // ---------------------------------------------------------------------------
 
 // Shared fixture plumbing for the on-disk tests: real temp git repos with
@@ -1039,5 +1140,121 @@ mod scan_tests {
         let r = scan_repo(&SshManager::default(), &None, dir.to_str().unwrap(), &None, &[], NOW);
         let _ = std::fs::remove_dir_all(&dir);
         assert!(r.is_err(), "the command surfaces this per-target, never batch-fatally");
+    }
+}
+
+#[cfg(test)]
+mod remove_tests {
+    use super::fixtures::*;
+    use super::*;
+
+    fn item(kind: &str, repo: &std::path::Path, path: Option<&std::path::Path>, branch: Option<&str>) -> RemoveItem {
+        RemoveItem {
+            kind: kind.into(),
+            repo: repo.to_string_lossy().into_owned(),
+            path: path.map(|p| p.to_string_lossy().into_owned()),
+            branch: branch.map(String::from),
+            conn: None,
+        }
+    }
+
+    fn branch_exists(repo: &std::path::Path, b: &str) -> bool {
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(["rev-parse", "--verify", "--quiet", &format!("refs/heads/{b}")])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+
+    #[test]
+    fn safe_worktree_removal_deletes_tree_and_branch() {
+        let repo = temp_repo("rm_safe");
+        let wt = add_worktree(&repo, "done", "claude/done");
+        let mgr = SshManager::default();
+        let r = remove_leftover(&mgr, &item("wt", &repo, Some(&wt), Some("claude/done")))
+            .expect("safe removal succeeds");
+        assert!(!wt.exists(), "the worktree directory is gone");
+        assert!(!branch_exists(&repo, "claude/done"), "the branch is deleted");
+        assert_eq!(r["branchDeleted"], true);
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn dirty_worktree_is_refused_and_left_intact() {
+        let repo = temp_repo("rm_dirty");
+        let wt = add_worktree(&repo, "mess", "claude/mess");
+        std::fs::write(wt.join("a.txt"), "one\nedited\n").unwrap();
+        let err = remove_leftover(
+            &SshManager::default(),
+            &item("wt", &repo, Some(&wt), Some("claude/mess")),
+        )
+        .expect_err("a dirty worktree must be refused — there is no force flag to pass");
+        assert!(err.contains("uncommitted"), "the refusal explains itself: {err}");
+        assert!(wt.exists(), "the tree is untouched");
+        assert!(branch_exists(&repo, "claude/mess"), "the branch is untouched");
+        assert!(wt.join("a.txt").exists());
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn unmerged_branch_delete_propagates_gits_refusal() {
+        let repo = temp_repo("rm_ahead");
+        let wt = add_worktree(&repo, "wip", "claude/wip");
+        std::fs::write(wt.join("b.txt"), "x\n").unwrap();
+        git(&wt, &["add", "."]);
+        git(&wt, &["commit", "-qm", "wip"]);
+        git(&repo, &["worktree", "remove", "--force", wt.to_str().unwrap()]);
+        let err = remove_leftover(
+            &SshManager::default(),
+            &item("br", &repo, None, Some("claude/wip")),
+        )
+        .expect_err("-d refuses unmerged branches");
+        assert!(err.contains("claude/wip"), "git's own error names the branch: {err}");
+        assert!(branch_exists(&repo, "claude/wip"));
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn branch_rows_outside_agent_namespaces_are_refused() {
+        let repo = temp_repo("rm_ns");
+        git(&repo, &["branch", "feature/mine"]);
+        let err = remove_leftover(
+            &SshManager::default(),
+            &item("br", &repo, None, Some("feature/mine")),
+        )
+        .expect_err("user branches are not reachable through this door");
+        assert!(err.contains("non-agent"), "{err}");
+        assert!(branch_exists(&repo, "feature/mine"));
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn batch_errors_are_per_row_not_fatal() {
+        let repo = temp_repo("rm_batch");
+        let ok1 = add_worktree(&repo, "safe1", "claude/safe1");
+        let dirty = add_worktree(&repo, "mess", "claude/mess");
+        std::fs::write(dirty.join("a.txt"), "one\nedited\n").unwrap();
+        let ok2 = add_worktree(&repo, "safe2", "hut/safe2");
+
+        let mgr = SshManager::default();
+        let items = vec![
+            item("wt", &repo, Some(&ok1), Some("claude/safe1")),
+            item("wt", &repo, Some(&dirty), Some("claude/mess")),
+            item("wt", &repo, Some(&ok2), Some("hut/safe2")),
+        ];
+        let results: Vec<serde_json::Value> =
+            items.iter().map(|i| match remove_leftover(&mgr, i) {
+                Ok(_) => serde_json::json!({ "ok": true }),
+                Err(e) => serde_json::json!({ "ok": false, "error": e }),
+            }).collect();
+
+        assert_eq!(results[0]["ok"], true);
+        assert_eq!(results[1]["ok"], false, "the dirty row errors…");
+        assert_eq!(results[2]["ok"], true, "…without sinking the rows after it");
+        assert!(!ok1.exists() && !ok2.exists());
+        assert!(dirty.exists(), "the dirty tree survives the batch");
+        let _ = std::fs::remove_dir_all(&repo);
     }
 }
