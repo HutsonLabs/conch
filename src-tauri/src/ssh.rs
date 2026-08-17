@@ -1017,6 +1017,18 @@ impl SshManager {
         })
     }
 
+    /// Whether this anchor has a live SSH connection *right now*, without
+    /// dialing one. Peer pairing is only offered where SSH already works (the
+    /// fallback is what makes a peer link safe to degrade), and answering that
+    /// question by connecting would turn merely rendering the pairing UI into
+    /// an authentication event on every anchor. Reuses `pooled`, so a
+    /// connection that died since the last command is evicted and announced
+    /// here exactly as it would be on the command path.
+    #[allow(dead_code)] // consumed by peer::bootstrap once `mod peer` lands
+    pub fn is_live(&self, conn: &SshConn) -> bool {
+        self.pooled(&conn.key()).is_some()
+    }
+
     // --- Internals ---
 
     // Get (or lazily establish) the pooled handle for a connection.
@@ -1632,6 +1644,14 @@ fn emit_lines(
 // out of the command (closes the quote, escapes the literal ', reopens).
 fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+// The same quoting for modules that build their own remote commands (peer
+// bootstrap sends JSON payloads as single arguments). Re-exported rather than
+// making `shell_quote` public so every call site still reads as ssh's rule.
+#[allow(dead_code)] // consumed by peer::bootstrap once `mod peer` lands
+pub(crate) fn quote_arg(s: &str) -> String {
+    shell_quote(s)
 }
 
 // --- Connect-modal commands ------------------------------------------------

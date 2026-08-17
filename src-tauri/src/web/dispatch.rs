@@ -7,12 +7,82 @@
 // SSH round trips or git subprocesses. The WS read loop must never wait behind
 // one of those, so each call runs on a blocking worker; only the lsp_*
 // commands are genuine async fns and are awaited in place.
+//
+// One command shape never reaches the match below as itself: a `conn` naming a
+// paired peer. See `peer_target` — the whole frame is forwarded to that peer's
+// daemon, which runs it locally. When the peer link is *degraded* (version
+// skew, dead transport), the frame is instead rewritten onto the pairing's
+// bootstrap SSH anchor and falls through to the ordinary SSH arms — the plan's
+// silent-fallback contract. Everything else (`conn: null`, `conn: {host,…}`)
+// is exactly as it always was.
 
 use base64::Engine;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
 use crate::ssh::SshConn;
+
+/// THE KEYSTONE. Peer routing happens here, at the dispatch layer, and nowhere
+/// else in the type system: the tempting `Conn::Local | Conn::Ssh | Conn::Peer`
+/// refactor would touch 30+ command signatures across main.rs, while this one
+/// interception point gives every existing command (`fs_list`, `pty_spawn`,
+/// `content_search`, `lsp_*`, …) peer support for free.
+///
+/// The three `conn` shapes on the wire, all still deserialized by the arms
+/// below exactly as before except the third, which never gets that far:
+///   null / absent          → local        (`Option<SshConn>` → None)
+///   {host,user?,port?}     → SSH          (`Option<SshConn>` → Some)
+///   {kind:"peer",id:"…"}   → forwarded    (this function)
+///
+/// Hot path: `Value::get` on the args object and a string compare, no lock, no
+/// allocation, no state lookup — the local and SSH paths pay one map probe that
+/// misses. A peer `conn` is a shape `Option<SshConn>` could never deserialize
+/// (no `host`), so intercepting it takes nothing away from anyone.
+fn peer_target(a: &Value) -> Result<Option<String>, String> {
+    let conn = a.get("conn").filter(|c| !c.is_null());
+    let Some(conn) = conn else { return Ok(None) };
+    if conn.get("kind").and_then(|k| k.as_str()) != Some("peer") {
+        return Ok(None);
+    }
+    match conn.get("id").and_then(|i| i.as_str()) {
+        Some(id) if !id.is_empty() => Ok(Some(id.to_string())),
+        _ => Err("peer conn carries no id".into()),
+    }
+}
+
+/// What the peer actually executes: the frame verbatim, with `conn` nulled. The
+/// peer owns the files, so "local to the peer" is the correct meaning of the
+/// command there — and nulling it here (rather than trusting the receiver to
+/// strip it) is also what makes a forwarding loop impossible to express.
+fn local_conn(mut a: Value) -> Value {
+    if let Some(obj) = a.as_object_mut() {
+        obj.insert("conn".into(), Value::Null);
+    }
+    a
+}
+
+/// Rewrite a degraded peer frame onto the pairing's bootstrap SSH connection.
+///
+/// `degraded` is the DEGRADED_PREFIX-shaped error the forward came back with;
+/// `resolved` is `ssh_fallback_conn`'s answer. On a resolvable fallback the
+/// frame's `conn` becomes the anchor's `{host,…}` and the caller lets it fall
+/// through to the ordinary SSH arms — the command runs exactly as it did
+/// before pairing existed, which is the plan's whole degradation contract.
+/// When there is nothing to fall back to, the error names BOTH halves: the
+/// user must learn why the peer path failed and why SSH could not step in, or
+/// the visible failure is whichever half happened to be reported.
+fn fallback_args(mut args: Value, degraded: &str, resolved: Result<Value, String>) -> Result<Value, String> {
+    let reason = degraded.strip_prefix(crate::peer::route::DEGRADED_PREFIX).unwrap_or(degraded);
+    match resolved {
+        Ok(ssh) => {
+            if let Some(obj) = args.as_object_mut() {
+                obj.insert("conn".into(), ssh);
+            }
+            Ok(args)
+        }
+        Err(f) => Err(format!("peer unavailable ({reason}); SSH fallback unavailable ({f})")),
+    }
+}
 
 /// Pull one named argument out of the invoke payload. A missing key becomes
 /// `Null`, which deserializes to `None` for `Option<T>` params and — exactly
@@ -35,6 +105,35 @@ pub async fn dispatch(
     cmd: &str,
     args: Value,
 ) -> Result<Value, String> {
+    // Peer interception, BEFORE the lsp branch and before the per-command
+    // match: one point covers both paths (the lsp commands take a `conn` like
+    // everything else, and a peer's language server has to run where its files
+    // are). Forwarding rides the same blocking worker the sync commands use —
+    // `forward` is sync, like every other command-path helper here.
+    let mut args = args;
+    if let Some(peer_id) = peer_target(&args)? {
+        let (fwd_app, fwd_cmd, fwd_peer) = (app.clone(), cmd.to_string(), peer_id.clone());
+        let frame = local_conn(args.clone());
+        let forwarded = tauri::async_runtime::spawn_blocking(move || {
+            crate::peer::route::forward(&fwd_app, &fwd_peer, &fwd_cmd, frame)
+        })
+        .await
+        .map_err(|e| format!("dispatch task failed: {e}"))?;
+        match forwarded {
+            // A degradation is the one failure that is not an answer: the plan
+            // promises version skew and dead peers degrade to SSH, silently.
+            // Rewrite the frame onto the pairing's bootstrap anchor and fall
+            // THROUGH — the arms below run it as the plain SSH command it was
+            // before pairing existed. route.rs has already said why, once.
+            // (No loop: the rewritten conn is `{host,…}`, a shape peer_target
+            // never intercepts.)
+            Err(e) if e.starts_with(crate::peer::route::DEGRADED_PREFIX) => {
+                args = fallback_args(args, &e, crate::peer::route::ssh_fallback_conn(app, &peer_id))?;
+            }
+            done => return done,
+        }
+    }
+
     // The genuinely-async commands: they await the language server over a
     // channel rather than blocking a thread, so they run right here. All three
     // share one positional signature.
@@ -699,6 +798,133 @@ mod tests {
         claim_anchor, claim_term, is_web_anchor, is_web_owned, release_anchor, release_term,
         replay,
     };
+
+    /// The backward-compatibility contract of the keystone, pinned shape by
+    /// shape: peer routing is an EXTENSION of `conn`, not a replacement. The
+    /// two shapes that exist today must still reach the per-command match with
+    /// the exact `Option<SshConn>` they always produced.
+    #[test]
+    fn the_three_conn_shapes_route_where_they_always_did() {
+        // null / absent: local. Both spellings, because a missing key and an
+        // explicit null are the same thing to `arg()`.
+        for a in [json!({ "path": "/tmp" }), json!({ "path": "/tmp", "conn": null })] {
+            assert_eq!(peer_target(&a), Ok(None), "a local conn is not a peer conn");
+            assert_eq!(
+                arg::<Option<SshConn>>(&a, "conn"),
+                Ok(None),
+                "and still deserializes to None for every command arm"
+            );
+        }
+
+        // SSH: unchanged, fields and all.
+        let ssh = json!({ "conn": { "host": "box", "user": "hutson", "port": 2222 } });
+        assert_eq!(peer_target(&ssh), Ok(None), "an SSH conn must never be intercepted");
+        let parsed = arg::<Option<SshConn>>(&ssh, "conn").expect("SshConn still deserializes");
+        let parsed = parsed.expect("Some, as always");
+        assert_eq!((parsed.host.as_str(), parsed.port), ("box", Some(2222)));
+
+        // Peer: the new shape, intercepted.
+        let peer = json!({ "conn": { "kind": "peer", "id": "dev-7f3a" } });
+        assert_eq!(peer_target(&peer), Ok(Some("dev-7f3a".to_string())));
+    }
+
+    /// A peer frame must be forwarded, never executed here — including for a
+    /// command this daemon does not even have. If interception ever slipped
+    /// below the match, THIS is what would happen: the local arm would answer
+    /// (or refuse) a question that was addressed to another machine.
+    #[test]
+    fn a_peer_conn_is_decided_before_the_command_match() {
+        for cmd_args in [
+            json!({ "conn": { "kind": "peer", "id": "p1" }, "path": "/repo" }),
+            json!({ "conn": { "kind": "peer", "id": "p1" }, "root": "/repo", "langId": "rust" }),
+        ] {
+            assert_eq!(
+                peer_target(&cmd_args),
+                Ok(Some("p1".to_string())),
+                "both the sync and the lsp arg shapes route on conn alone — the \
+                 command name is never consulted"
+            );
+            // …and the per-command match could not have run it anyway: a peer
+            // conn is a shape `Option<SshConn>` refuses outright.
+            assert!(
+                arg::<Option<SshConn>>(&cmd_args, "conn").is_err(),
+                "a peer conn reaching an arm would be a hard error, which is \
+                 exactly why interception has to happen above them"
+            );
+        }
+    }
+
+    /// The peer executes with `conn: null` — locally, on the machine that owns
+    /// the files. Nulling it on the SENDING side is also what makes a
+    /// forwarding loop unexpressible.
+    #[test]
+    fn a_forwarded_frame_carries_a_local_conn_and_nothing_else_changes() {
+        let a = json!({
+            "conn": { "kind": "peer", "id": "p1" },
+            "path": "/repo",
+            "includeIgnored": true,
+        });
+        let sent = local_conn(a);
+        assert_eq!(sent["conn"], Value::Null, "the peer runs it locally");
+        assert_eq!(sent["path"], json!("/repo"), "every other arg rides verbatim");
+        assert_eq!(sent["includeIgnored"], json!(true));
+        assert_eq!(
+            peer_target(&sent),
+            Ok(None),
+            "the forwarded frame can never be forwarded again"
+        );
+    }
+
+    /// The degradation contract, sender side: a degraded forward is rewritten
+    /// onto the pairing's SSH connection and re-enters the ordinary arms — the
+    /// command runs as it did before pairing existed, with every other arg
+    /// untouched. The rewritten frame must also be un-interceptable, or the
+    /// fallback would forward itself back to the peer that just failed.
+    #[test]
+    fn a_degraded_forward_falls_back_onto_the_anchors_ssh_conn() {
+        let args = json!({
+            "conn": { "kind": "peer", "id": "p1" },
+            "path": "/repo",
+            "includeIgnored": true,
+        });
+        let ssh = json!({ "host": "studio.local", "user": "hutson", "port": 22 });
+        let out = fallback_args(args, "peer-degraded: peer protocol 2 vs 1", Ok(ssh.clone()))
+            .expect("a resolvable fallback rewrites, not errors");
+        assert_eq!(out["conn"], ssh, "the frame now names the bootstrap SSH connection");
+        assert_eq!(out["path"], json!("/repo"), "every other arg rides untouched");
+        assert_eq!(out["includeIgnored"], json!(true));
+        assert_eq!(peer_target(&out), Ok(None), "the fallback frame can never be re-forwarded");
+        let parsed = arg::<Option<SshConn>>(&out, "conn").expect("the SSH arms can read it");
+        assert_eq!(parsed.expect("Some").host, "studio.local");
+    }
+
+    /// When there is nothing to fall back to, the user must learn BOTH halves
+    /// — why the peer path failed and why SSH could not step in — or the
+    /// visible failure is whichever half happened to be reported.
+    #[test]
+    fn an_unresolvable_fallback_names_both_failures() {
+        let args = json!({ "conn": { "kind": "peer", "id": "p1" }, "path": "/repo" });
+        let err = fallback_args(
+            args,
+            "peer-degraded: peer p1 did not answer within 10s",
+            Err("this pairing was not bootstrapped over an SSH anchor".into()),
+        )
+        .expect_err("no fallback is an error, not a silent local run");
+        assert!(err.contains("did not answer"), "names the peer failure: {err}");
+        assert!(err.contains("not bootstrapped"), "and names the missing fallback: {err}");
+        assert!(
+            !err.contains("peer-degraded: "),
+            "the marker prefix is stripped — it is routing metadata, not user copy: {err}"
+        );
+    }
+
+    /// A peer conn without an id is a caller bug, not a local command: it must
+    /// fail loudly rather than fall through to the match and be run HERE.
+    #[test]
+    fn a_peer_conn_without_an_id_is_refused_not_run_locally() {
+        assert!(peer_target(&json!({ "conn": { "kind": "peer" } })).is_err());
+        assert!(peer_target(&json!({ "conn": { "kind": "peer", "id": "" } })).is_err());
+    }
 
     /// Pins the lost-race unwind hazard: `fresh_claim` and losing the spawn
     /// race are NOT mutually exclusive. A brand-new tab's slow dial can lose

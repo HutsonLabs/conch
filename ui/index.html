@@ -2839,6 +2839,18 @@
       .pop-item.sel, .pop-item:hover { background: var(--bg-alt); color: var(--text); }
       .pop-item .pdesc { color: var(--subtext);
         font-family: var(--font-ui); font-size: 0.6875rem; }
+      /* "/" popup: source badges + hint footer (mockup 03-skills.html). */
+      .pop-item .src-tag { margin-left: auto; }
+      .src-tag { flex: none; align-self: center; padding: 1px 0.4375rem; border-radius: 999px;
+        font-size: 0.625rem; line-height: 1.5; font-family: var(--font-ui); }
+      .src-project { background: color-mix(in srgb, var(--green) 15%, transparent); color: var(--green); }
+      .src-user { background: color-mix(in srgb, var(--blue) 15%, transparent); color: var(--blue); }
+      .src-plugin { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--text); }
+      .src-panel { background: color-mix(in srgb, var(--ctp-peach) 15%, transparent); color: var(--ctp-peach); }
+      .qopen-foot { display: flex; gap: 1rem; padding: 0.4375rem 0.875rem; border-top: 1px solid var(--border);
+        font-size: 0.625rem; color: var(--ctp-overlay1); font-family: var(--font-ui); white-space: nowrap; }
+      .qopen-foot b { color: var(--ctp-overlay2); font-weight: 500; }
+      .qopen-foot .qf-note { margin-left: auto; overflow: hidden; text-overflow: ellipsis; }
     </style>
   </head>
   <body data-terminal="on">
