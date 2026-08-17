@@ -204,18 +204,51 @@ fn collect(
         .collect()
 }
 
+// --- last-known cache --------------------------------------------------------
+//
+// Per-host snapshot of the last successful answer, so a host that stops
+// answering — asleep, unplugged, mid-reboot — keeps showing its last-known
+// agents, tagged stale for the UI to dim, instead of vanishing or erroring.
+// "Vitals are last-known" is the cards' contract; this is where last-known
+// lives. In-memory only: after an app restart the first fleet_list simply has
+// nothing cached, which renders as a silent host — the same honest answer.
+
+struct CachedHost {
+    agents: Vec<Value>,
+    /// When this answer was fresh (unix seconds) — the `asOf` a stale entry
+    /// carries so the UI can say how old "last-known" is.
+    at: u64,
+}
+
+fn cache() -> &'static std::sync::Mutex<HashMap<String, CachedHost>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<String, CachedHost>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+fn record_success(key: &str, agents: &[Value], at: u64) {
+    cache()
+        .lock()
+        .unwrap()
+        .insert(key.to_string(), CachedHost { agents: agents.to_vec(), at });
+}
+
+fn last_known(key: &str) -> Option<(Vec<Value>, u64)> {
+    cache().lock().unwrap().get(key).map(|c| (c.agents.clone(), c.at))
+}
+
 // --- merge -------------------------------------------------------------------
 
 /// Stamp one agents_list entry with its host's identity. Overwrites any
 /// same-named fields the entry arrived with: a peer answering for itself says
 /// `this mac`, and re-tagging is what turns that into *our* name for it.
-fn tag_entry(mut e: Value, spec: &HostSpec, as_of: u64) -> Value {
+fn tag_entry(mut e: Value, spec: &HostSpec, stale: bool, as_of: u64) -> Value {
     if let Some(o) = e.as_object_mut() {
         o.insert("host".into(), Value::String(spec.tag.clone()));
         o.insert("hostKind".into(), serde_json::to_value(spec.kind).unwrap_or(Value::Null));
         o.insert("hostKey".into(), Value::String(spec.key.clone()));
         o.insert("conn".into(), spec.conn.clone());
-        o.insert("stale".into(), Value::Bool(false));
+        o.insert("stale".into(), Value::Bool(stale));
         o.insert("asOf".into(), Value::from(as_of));
     }
     e
@@ -232,6 +265,12 @@ fn now_secs() -> u64 {
 /// `{ hosts: [...], agents: [...] }` — `agents` is the one flat list, newest
 /// activity first across all hosts; `hosts` says which legs answered, so the
 /// UI can render a host that is present-but-silent instead of losing it.
+///
+/// This is also where staleness is decided: a fresh answer replaces the
+/// host's cached snapshot; a failure serves the snapshot back, every entry
+/// tagged `stale:true` with the `asOf` of the answer it came from. Either
+/// way the merge succeeds — an unreachable host is a dimmed group, never an
+/// error dialog.
 fn merge(reports: Vec<HostReport>) -> Value {
     let now = now_secs();
     let mut hosts = Vec::new();
@@ -240,20 +279,31 @@ fn merge(reports: Vec<HostReport>) -> Value {
         let spec = report.spec;
         match report.outcome {
             Ok(list) => {
+                record_success(&spec.key, &list, now);
                 hosts.push(json!({
                     "key": spec.key, "tag": spec.tag, "kind": spec.kind,
                     "conn": spec.conn, "ok": true, "stale": false,
                     "error": Value::Null, "asOf": now,
                 }));
-                agents.extend(list.into_iter().map(|e| tag_entry(e, &spec, now)));
+                agents.extend(list.into_iter().map(|e| tag_entry(e, &spec, false, now)));
             }
-            Err(why) => {
-                hosts.push(json!({
-                    "key": spec.key, "tag": spec.tag, "kind": spec.kind,
-                    "conn": spec.conn, "ok": false, "stale": false,
-                    "error": why, "asOf": Value::Null,
-                }));
-            }
+            Err(why) => match last_known(&spec.key) {
+                Some((list, at)) => {
+                    hosts.push(json!({
+                        "key": spec.key, "tag": spec.tag, "kind": spec.kind,
+                        "conn": spec.conn, "ok": false, "stale": true,
+                        "error": why, "asOf": at,
+                    }));
+                    agents.extend(list.into_iter().map(|e| tag_entry(e, &spec, true, at)));
+                }
+                None => {
+                    hosts.push(json!({
+                        "key": spec.key, "tag": spec.tag, "kind": spec.kind,
+                        "conn": spec.conn, "ok": false, "stale": false,
+                        "error": why, "asOf": Value::Null,
+                    }));
+                }
+            },
         }
     }
     agents.sort_by_key(|a| std::cmp::Reverse(a["mtime"].as_u64().unwrap_or(0)));
@@ -804,7 +854,7 @@ mod merge_tests {
         e["host"] = json!("this mac");
         e["conn"] = Value::Null;
         let spec = studio_peer();
-        let tagged = tag_entry(e, &spec, 123);
+        let tagged = tag_entry(e, &spec, false, 123);
         assert_eq!(tagged["host"], "studio");
         assert_eq!(tagged["conn"]["kind"], "peer");
         assert_eq!(tagged["asOf"], 123);
@@ -812,15 +862,19 @@ mod merge_tests {
 
     #[test]
     fn a_failed_host_never_blocks_or_fails_the_merged_list() {
+        // A host name no other test succeeds against: the cache is
+        // process-global, and this test is about the no-cache failure path.
+        let down_spec =
+            ssh_spec(&SshConn { host: "downbox.local".into(), user: None, port: None });
         let reports = vec![
             HostReport { spec: local_spec(), outcome: Ok(vec![agent("ag_a", 1)]) },
-            HostReport { spec: deck(), outcome: Err("dial timed out".into()) },
+            HostReport { spec: down_spec, outcome: Err("dial timed out".into()) },
         ];
         let v = merge(reports);
         assert_eq!(v["agents"].as_array().map(Vec::len), Some(1), "the healthy host answers");
         let hosts = v["hosts"].as_array().expect("hosts");
         assert_eq!(hosts.len(), 2, "the silent host is still reported, not lost");
-        let down = hosts.iter().find(|h| h["tag"] == "ssh deck.local").expect("deck row");
+        let down = hosts.iter().find(|h| h["tag"] == "ssh downbox.local").expect("down row");
         assert_eq!(down["ok"], false);
         assert_eq!(down["error"], "dial timed out");
         let up = hosts.iter().find(|h| h["tag"] == "this mac").expect("local row");
@@ -1211,5 +1265,149 @@ mod state_tests {
         assert!(!safe_id("ag_$(reboot)"));
         assert!(!safe_id("notagent"));
         assert!(!safe_id(&format!("ag_{}", "a".repeat(80))));
+    }
+}
+
+#[cfg(test)]
+mod stale_tests {
+    use super::*;
+
+    // The cache is process-global and the test binary is parallel: every test
+    // here fans out against host names no other test uses.
+
+    fn agent(id: &str, mtime: u64) -> Value {
+        json!({ "id": id, "live": true, "pid": 1, "bytes": 2, "mtime": mtime,
+                "meta": { "agent_id": id } })
+    }
+
+    fn host(name: &str) -> HostSpec {
+        ssh_spec(&SshConn { host: name.into(), user: Some("hutson".into()), port: None })
+    }
+
+    #[test]
+    fn an_unreachable_host_serves_its_last_known_agents_tagged_stale() {
+        let spec = host("stale-one.local");
+
+        // Round 1: the host answers; the merge records its snapshot.
+        let fresh = merge(vec![HostReport {
+            spec: spec.clone(),
+            outcome: Ok(vec![agent("ag_s1", 100), agent("ag_s2", 90)]),
+        }]);
+        assert!(fresh["agents"].as_array().unwrap().iter().all(|a| a["stale"] == false));
+        let fresh_as_of = fresh["agents"][0]["asOf"].as_u64().expect("asOf stamped");
+
+        // Round 2: the host is gone. Its agents must still be there — dimmed,
+        // never an error.
+        let v = merge(vec![HostReport {
+            spec: spec.clone(),
+            outcome: Err("stale-one.local did not answer within 10s".into()),
+        }]);
+        let agents = v["agents"].as_array().expect("merged list still produced");
+        assert_eq!(agents.len(), 2, "last-known entries are served, not dropped");
+        for a in agents {
+            assert_eq!(a["stale"], true, "every served entry is tagged for dimming: {a}");
+            assert_eq!(a["host"], "ssh stale-one.local");
+            assert_eq!(
+                a["asOf"].as_u64(),
+                Some(fresh_as_of),
+                "asOf says when last-known was actually known"
+            );
+        }
+        let h = &v["hosts"][0];
+        assert_eq!(h["ok"], false);
+        assert_eq!(h["stale"], true);
+        assert!(
+            h["error"].as_str().unwrap_or_default().contains("did not answer"),
+            "the reason is reported, quietly, on the host row: {h}"
+        );
+    }
+
+    #[test]
+    fn an_unreachable_host_with_no_history_is_silent_not_an_error() {
+        let spec = host("never-seen.local");
+        let v = merge(vec![HostReport {
+            spec,
+            outcome: Err("connection refused".into()),
+        }]);
+        assert_eq!(v["agents"].as_array().map(Vec::len), Some(0));
+        let h = &v["hosts"][0];
+        assert_eq!(h["ok"], false);
+        assert_eq!(h["stale"], false, "nothing cached means nothing to dim");
+        assert_eq!(h["asOf"], Value::Null);
+    }
+
+    #[test]
+    fn a_recovered_host_replaces_its_snapshot_and_sheds_the_stale_tag() {
+        let spec = host("flappy.local");
+        let _ = merge(vec![HostReport {
+            spec: spec.clone(),
+            outcome: Ok(vec![agent("ag_old", 10)]),
+        }]);
+        let _ = merge(vec![HostReport {
+            spec: spec.clone(),
+            outcome: Err("asleep".into()),
+        }]);
+        // The host wakes with a different roster; the fresh answer wins whole.
+        let v = merge(vec![HostReport {
+            spec: spec.clone(),
+            outcome: Ok(vec![agent("ag_new", 20)]),
+        }]);
+        let agents = v["agents"].as_array().unwrap();
+        assert_eq!(agents.len(), 1);
+        assert_eq!(agents[0]["id"], "ag_new");
+        assert_eq!(agents[0]["stale"], false);
+        // …and the next failure serves the NEW snapshot, not the old one.
+        let v = merge(vec![HostReport { spec, outcome: Err("asleep again".into()) }]);
+        let agents = v["agents"].as_array().unwrap();
+        assert_eq!(agents.len(), 1);
+        assert_eq!(agents[0]["id"], "ag_new", "last-known means the latest success");
+        assert_eq!(agents[0]["stale"], true);
+    }
+
+    #[test]
+    fn one_dead_host_dims_only_itself_in_a_mixed_fleet() {
+        let up = host("mixed-up.local");
+        let down = host("mixed-down.local");
+        let _ = merge(vec![HostReport {
+            spec: down.clone(),
+            outcome: Ok(vec![agent("ag_d", 50)]),
+        }]);
+
+        let v = merge(vec![
+            HostReport { spec: up, outcome: Ok(vec![agent("ag_u", 99)]) },
+            HostReport { spec: down, outcome: Err("powered off".into()) },
+        ]);
+        let agents = v["agents"].as_array().unwrap();
+        assert_eq!(agents.len(), 2, "the merged list carries both hosts");
+        let by_id = |id: &str| agents.iter().find(|a| a["id"] == id).expect(id);
+        assert_eq!(by_id("ag_u")["stale"], false, "the live host is untouched");
+        assert_eq!(by_id("ag_d")["stale"], true, "only the dead host's entries dim");
+    }
+
+    #[test]
+    fn the_whole_fan_out_stays_bounded_and_stale_through_collect() {
+        // End to end through the seam: a host that hangs past the deadline is
+        // cut off by collect and served from cache by merge — the acceptance
+        // path of an unreachable host, minus only the real transport.
+        let spec = host("wedged.local");
+        let _ = merge(vec![HostReport {
+            spec: spec.clone(),
+            outcome: Ok(vec![agent("ag_w", 7)]),
+        }]);
+
+        let reports = collect(
+            vec![spec],
+            |_| {
+                std::thread::sleep(Duration::from_secs(5));
+                Ok(vec![])
+            },
+            Duration::from_millis(150),
+        );
+        let v = merge(reports);
+        let agents = v["agents"].as_array().unwrap();
+        assert_eq!(agents.len(), 1, "the wedged host serves last-known");
+        assert_eq!(agents[0]["id"], "ag_w");
+        assert_eq!(agents[0]["stale"], true);
+        assert_eq!(v["hosts"][0]["ok"], false);
     }
 }
