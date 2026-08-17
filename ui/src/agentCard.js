@@ -25,7 +25,10 @@
 //     tail: [{tool, arg, running}],     // recent tool calls, oldest first
 //     time,                             // preformatted recency ("2m")
 //     model, effort, permissionMode,
-//     usage: {...},                     // see the vitals row (E8.2)
+//     usage: { ctx: {percent, used, limit, runTokens},
+//              fiveHour: {percent, resets, resetsLong},
+//              week: {percent, resets, resetsLong},
+//              tokens: {total, input, output, cacheRead} },
 //     prompt, activity, started, turn, cliVersion, agentDir }  // overlay
 import { div, el, mkBtn } from "./dom.js";
 
@@ -61,6 +64,11 @@ export const OPEN_WORKSPACE_SVG =
 export const REMOTE_SVG =
   SVG_ATTRS + '<path d="M12 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/>' +
   '<path d="M16.24 7.76a6 6 0 0 1 0 8.49"/><path d="M7.76 16.25a6 6 0 0 1 0 -8.49"/></svg>';
+export const EFFORT_SVG =
+  SVG_ATTRS + '<path d="M3.34 19a10 10 0 1 1 17.32 0"/><path d="M12 13l4 -4"/></svg>';
+export const PERMISSION_SVG =
+  SVG_ATTRS + '<path d="M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4"/>' +
+  '<path d="M13.5 6.5l4 4"/></svg>';
 
 /// Fan an action out to the caller: the callback first, then a bubbling
 /// CustomEvent from the card/row/overlay root for delegated listeners.
@@ -278,10 +286,93 @@ function quickReply(root, opts, agent) {
   return input;
 }
 
-// ---- vitals (E8.2) ----------------------------------------------------------
+// ---- vitals -----------------------------------------------------------------
+// The composer's context row on one line, in the composer's order: model
+// chip, ctx/5h/wk rings, effort dial, permission pencil. Only labels on the
+// face; the numbers, resets, and token totals live in the tooltips.
 
-/// The composer's context row as vitals. Filled in by E8.2; the strip itself
-/// is part of the card's fixed three-row layout.
+/// Clamp a percentage the way usage.js paints its rings: 0–100, rounded;
+/// anything unknown reads as 0 (the exited card's vitals are last-known, so
+/// a record with numbers keeps them).
+export function clampPct(p) {
+  if (typeof p !== "number" || !Number.isFinite(p)) return 0;
+  return Math.round(Math.max(0, Math.min(100, p)));
+}
+
+/// Token counts the way the mockup writes them: 84k, 12.8k, 143.2k, 612k.
+/// Strings pass through untouched, so preformatted records keep their text.
+export function fmtTok(n) {
+  if (n == null) return "";
+  if (typeof n === "string") return n;
+  if (!Number.isFinite(n)) return "";
+  if (Math.abs(n) < 1000) return String(n);
+  const one = (v) => {
+    const r = Math.round(v * 10) / 10;
+    return Number.isInteger(r) ? String(r) : r.toFixed(1);
+  };
+  const k = n / 1000;
+  return Math.abs(k) < 1000 ? `${one(k)}k` : `${one(k / 1000)}M`;
+}
+
+/// Context-ring tooltip: `42% · 84k / 200k · run 12.8k tok`. Parts the
+/// record doesn't carry are simply absent.
+export function ctxTip(c = {}) {
+  const parts = [`${clampPct(c.percent)}%`];
+  if (c.used != null && c.limit != null) parts.push(`${fmtTok(c.used)} / ${fmtTok(c.limit)}`);
+  if (c.runTokens != null) parts.push(`run ${fmtTok(c.runTokens)} tok`);
+  return parts.join(" · ");
+}
+
+/// Rolling-window tooltip: `34% · resets 1h 12m`.
+export function windowTip(w = {}) {
+  const parts = [`${clampPct(w.percent)}%`];
+  if (w.resets) parts.push(`resets ${w.resets}`);
+  return parts.join(" · ");
+}
+
+export const effortTip = (effort) => `effort · ${effort ?? "—"}`;
+export const permTip = (mode) => `permission · ${mode ?? "—"}`;
+
+/// The composer's conic ring, percent carried as the --p custom property.
+function ringEl(percent) {
+  const r = el("span", "ring");
+  r.style.setProperty("--p", String(clampPct(percent)));
+  return r;
+}
+
+/// Ring + tiny label pair, numbers in the tooltip.
+function meter(label, tip, percent) {
+  const m = el("span", "m tip");
+  m.setAttribute("data-tip", tip);
+  m.appendChild(ringEl(percent));
+  m.appendChild(el("span", "ml", label));
+  return m;
+}
+
+function vicoEl(cls, tip, svg) {
+  const s = el("span", cls);
+  s.setAttribute("data-tip", tip);
+  s.innerHTML = svg;
+  return s;
+}
+
 function vitalsRow(agent) {
-  return div("ac-vitals");
+  const row = div("ac-vitals");
+  if (agent.model) row.appendChild(el("span", "model-chip", agent.model));
+  const u = agent.usage;
+  if (u) {
+    row.appendChild(meter("ctx", ctxTip(u.ctx), u.ctx?.percent));
+    row.appendChild(meter("5h", windowTip(u.fiveHour), u.fiveHour?.percent));
+    row.appendChild(meter("wk", windowTip(u.week), u.week?.percent));
+  }
+  const group = el("span", "vgroup");
+  if (agent.effort != null) {
+    group.appendChild(vicoEl("vico tip", effortTip(agent.effort), EFFORT_SVG));
+  }
+  if (agent.permissionMode != null) {
+    group.appendChild(vicoEl("vico tip tr", permTip(agent.permissionMode), PERMISSION_SVG));
+  }
+  if (group.children.length) row.appendChild(group);
+  row.appendChild(el("span", "hint", "click for details"));
+  return row;
 }

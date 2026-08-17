@@ -164,8 +164,10 @@ const docFire = (type, extra = {}) => {
   for (const fn of [...(docListeners[type] ?? [])]) fn(ev);
 };
 
-const { renderAgentCard, STATE_META, stateMeta, QUICK_REPLY_PLACEHOLDER } =
-  await import("../src/agentCard.js");
+const {
+  renderAgentCard, STATE_META, stateMeta, QUICK_REPLY_PLACEHOLDER,
+  clampPct, fmtTok, ctxTip, windowTip, effortTip, permTip,
+} = await import("../src/agentCard.js");
 
 const CSS = readFileSync(new URL("../agent-cards.css", import.meta.url), "utf8");
 
@@ -179,6 +181,12 @@ const TAIL = [
   { tool: "Write", arg: "docs/release-notes/26.8.37.md", running: true },
 ];
 
+const USAGE = {
+  ctx: { percent: 42, used: 84000, limit: 200000, runTokens: 12800 },
+  fiveHour: { percent: 34, resets: "1h 12m" },
+  week: { percent: 72, resets: "Thu 9am" },
+};
+
 const base = (state, extra = {}) => ({
   label: "release notes",
   state,
@@ -187,6 +195,10 @@ const base = (state, extra = {}) => ({
   diffstat: { add: 24, del: 6 },
   time: "2m",
   tail: TAIL,
+  model: "fable-5",
+  effort: "medium",
+  permissionMode: "acceptEdits",
+  usage: USAGE,
   ...extra,
 });
 
@@ -448,6 +460,94 @@ test("actions also surface as a bubbling agent-card-action CustomEvent", () => {
   expect(seen.length).toBe(1);
   expect(seen[0].action).toBe("try-again");
   expect(seen[0].agent).toBe(agent);
+});
+
+// ---- vitals -----------------------------------------------------------------
+
+test("token counts format the way the mockup writes them", () => {
+  expect(fmtTok(84000)).toBe("84k");
+  expect(fmtTok(200000)).toBe("200k");
+  expect(fmtTok(12800)).toBe("12.8k");
+  expect(fmtTok(81400)).toBe("81.4k");
+  expect(fmtTok(143200)).toBe("143.2k");
+  expect(fmtTok(612000)).toBe("612k");
+  expect(fmtTok(950)).toBe("950");
+  expect(fmtTok(1_200_000)).toBe("1.2M");
+  expect(fmtTok("84k")).toBe("84k"); // preformatted records pass through
+  expect(fmtTok(null)).toBe("");
+});
+
+test("ring percent mapping clamps to 0–100 and rounds, like usage.js", () => {
+  expect(clampPct(42)).toBe(42);
+  expect(clampPct(61.4)).toBe(61);
+  expect(clampPct(150)).toBe(100);
+  expect(clampPct(-5)).toBe(0);
+  expect(clampPct(null)).toBe(0);
+  expect(clampPct(NaN)).toBe(0);
+});
+
+test("tooltip text matches the mockup exactly", () => {
+  expect(ctxTip({ percent: 42, used: 84000, limit: 200000, runTokens: 12800 }))
+    .toBe("42% · 84k / 200k · run 12.8k tok");
+  expect(ctxTip({ percent: 61, used: 122000, limit: 200000, runTokens: 81400 }))
+    .toBe("61% · 122k / 200k · run 81.4k tok");
+  expect(windowTip({ percent: 34, resets: "1h 12m" })).toBe("34% · resets 1h 12m");
+  expect(windowTip({ percent: 72, resets: "Thu 9am" })).toBe("72% · resets Thu 9am");
+  expect(effortTip("high")).toBe("effort · high");
+  expect(permTip("acceptEdits")).toBe("permission · acceptEdits");
+});
+
+test("tooltips drop the parts the record doesn't carry", () => {
+  expect(ctxTip({ percent: 42 })).toBe("42%");
+  expect(ctxTip({ percent: 42, runTokens: 12800 })).toBe("42% · run 12.8k tok");
+  expect(windowTip({ percent: 34 })).toBe("34%");
+  expect(ctxTip()).toBe("0%");
+});
+
+test("vitals row keeps the composer's order — chip, ctx/5h/wk, icons, hint", () => {
+  const card = renderAgentCard(AGENTS["working"]);
+  const vitals = card.children[2];
+  expect(vitals.children.map((c) => c.className.split(" ")[0])).toEqual([
+    "model-chip", "m", "m", "m", "vgroup", "hint",
+  ]);
+  expect(vitals.children[0].textContent).toBe("fable-5");
+  const meters = vitals.querySelectorAll(".m");
+  expect(meters.map((m) => m.querySelector(".ml").textContent)).toEqual(["ctx", "5h", "wk"]);
+  expect(meters.map((m) => m.getAttribute("data-tip"))).toEqual([
+    "42% · 84k / 200k · run 12.8k tok",
+    "34% · resets 1h 12m",
+    "72% · resets Thu 9am",
+  ]);
+  expect(vitals.querySelector(".hint").textContent).toBe("click for details");
+});
+
+test("rings carry their percent as --p", () => {
+  const card = renderAgentCard(AGENTS["working"]);
+  const rings = card.querySelectorAll(".ring");
+  expect(rings.length).toBe(3);
+  expect(rings.map((r) => r.style.getPropertyValue("--p"))).toEqual(["42", "34", "72"]);
+});
+
+test("effort and permission icons sit in the vgroup, numbers in tooltips only", () => {
+  const card = renderAgentCard(AGENTS["needs-permission"]);
+  const group = card.querySelector(".vgroup");
+  const icons = group.querySelectorAll(".vico");
+  expect(icons.length).toBe(2);
+  expect(icons[0].getAttribute("data-tip")).toBe("effort · medium");
+  expect(icons[0].innerHTML).toContain("<svg");
+  expect(icons[1].getAttribute("data-tip")).toBe("permission · acceptEdits");
+  // the right-edge icon keeps its tooltip inside the card
+  expect(icons[1].classList.contains("tr")).toBe(true);
+  // labels only on the face — the numbers never appear as text
+  expect(group.textContent).toBe("");
+});
+
+test("a record with no usage still renders the strip — layout, not data, is fixed", () => {
+  const card = renderAgentCard(base("working", { usage: null, model: null, effort: null, permissionMode: null }));
+  const vitals = card.children[2];
+  expect(vitals.classList.contains("ac-vitals")).toBe(true);
+  expect(vitals.querySelectorAll(".ring").length).toBe(0);
+  expect(vitals.querySelector(".hint").textContent).toBe("click for details");
 });
 
 // ---- stylesheet invariants --------------------------------------------------
