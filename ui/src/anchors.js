@@ -21,10 +21,12 @@ import { asButton } from "./a11y.js";
 import { toast } from "./toast.js";
 import { showMenu } from "./menu.js";
 import { offerTrust, grantTrust } from "./claudeTrust.js";
+import { peerBadge, ensurePeerStyles } from "./peerPair.js";
 import { adoptDoc, shouldAdopt, mergeAliases, resolveAlias } from "./anchorsSync.js";
 
 // Anchor { id, path, lastSessionId, agentId, permMode, parentId?,
-//          connection? { host, user?, port? } }  // connection absent ⇒ local
+//          connection? { host, user?, port? },  // connection absent ⇒ local
+//          peerId? }                            // set once that host is paired
 //
 // `agentId` is the detached agent this workspace is bound to. It survives app
 // restarts on purpose: the process it names is still running on its host, and
@@ -54,6 +56,12 @@ const badges = new Map();
 const activity = new Map();
 // Transient per-anchor git readout: id -> { branch, dirty }.
 const gitInfo = new Map();
+// Paired workstations by peer id, as last reported by peer_list. Transient:
+// online/degraded are facts about right now, and an anchor's own persisted
+// state must never claim a link is up. A paired anchor whose peer is missing
+// here (or offline) still renders as an SSH anchor, because that is what it is
+// actually running over.
+const peers = new Map();
 
 const container = () => document.getElementById("path-menu");
 const chipFor = (id) => container()?.querySelector(`.anchor-chip[data-id="${id}"]`);
@@ -241,6 +249,48 @@ async function refreshGit(anchor) {
   } catch {
     // not a repo / git unavailable
   }
+}
+
+/// Refresh the paired-workstation table and repaint the chips that depend on
+/// it. Cheap and local (the daemon already holds the pairing store), so it is
+/// simply re-run whenever the backend says something changed rather than
+/// diffed. Failure leaves the table as it was: a peer list we couldn't fetch
+/// must not silently downgrade every chip to "not paired" mid-session.
+async function refreshPeers() {
+  let list;
+  try {
+    list = await invoke("peer_list");
+  } catch {
+    return; // no peer support in this backend, or the store is unreadable
+  }
+  peers.clear();
+  for (const p of list ?? []) peers.set(p.id, p);
+  render();
+}
+
+/// Bind a just-paired workstation to the anchor it was paired from, matched on
+/// the device fingerprint the six-word approval covered. `peer_confirm` answers
+/// whether it paired, not *which* pairing, and the fingerprint is the identity
+/// the user actually verified — so it is the only safe thing to match on.
+/// Persisted with the anchor, so the chip still reads `peer` next launch.
+export async function bindAnchorPeer(anchorId, fingerprint) {
+  await refreshPeers();
+  const peer = [...peers.values()].find((p) => p.fingerprint === fingerprint);
+  if (!peer) return null;
+  updateAnchor(resolveId(anchorId), { peerId: peer.id });
+  render();
+  return peer.id;
+}
+
+/// Forget a pairing everywhere it is referenced. Called after peer_unpair:
+/// leaving the id on the anchor would keep it pointing at a pairing the daemon
+/// no longer has, and the chip would go on claiming a link that isn't there.
+export function unbindAnchorPeer(peerId) {
+  peers.delete(peerId);
+  for (const a of state.anchors.filter((x) => x.peerId === peerId)) {
+    updateAnchor(a.id, { peerId: null });
+  }
+  render();
 }
 
 function paintGit(chip, id) {
@@ -547,9 +597,22 @@ function renderChip(a, depth) {
 
   // Same `ssh` marker the titlebar wears, so a remote workspace reads as remote
   // in the switcher too — with the destination in the tooltip.
+  //
+  // A paired workspace says `peer` instead. That is not decoration: it names
+  // which wire the files are actually moving over, and the two are not
+  // equivalent — `peer` is the pinned-certificate direct link, `ssh` is the
+  // bootstrap and fallback. A peer that is offline or degraded is running over
+  // SSH right now, so it says so rather than claiming a link it hasn't got.
   if (a.connection) {
-    const conn = el("span", "aconn", "ssh");
-    conn.title = connLabel(a.connection);
+    const peer = a.peerId ? peers.get(a.peerId) : null;
+    if (peer) ensurePeerStyles();
+    const badge = peerBadge(peer);
+    const live = peer?.online && !peer?.degraded;
+    const conn = el("span", "aconn" + (peer ? " peer" : ""), live ? "peer" : "ssh");
+    if (peer && !live) conn.classList.add(peer.degraded ? "degraded" : "offline");
+    conn.title = peer
+      ? `${peer.displayName ?? connLabel(a.connection)} — ${badge.label}\n${badge.title}`
+      : connLabel(a.connection);
     chip.appendChild(conn);
   }
 
@@ -581,6 +644,13 @@ function renderChip(a, depth) {
     e.preventDefault();
     e.stopPropagation();
     showMenu(e.clientX, e.clientY, [
+      // Only for a remote workspace: it's the SSH modal reopened over an
+      // anchor that already exists, which is where a *verified* connection
+      // offers pairing. A local workspace has neither a connection to check
+      // nor another machine to pair with.
+      ...(a.connection
+        ? [{ label: "Connection & pairing…", run: () => openSshModal({ anchor: a }) }]
+        : []),
       {
         label: "Trust folder for Claude",
         run: async () => {
@@ -738,6 +808,12 @@ export async function initAnchors() {
   // anchor owns that root. The active anchor's root is always watched
   // (tree.js), so its chip tracks branch switches and dirtiness with zero
   // extra round trips; other clients' watches feed background chips too.
+  // Pairings change from three directions — this window, another client, and
+  // the other machine going up or down — so the chips follow one broadcast
+  // rather than polling. The initial fetch is deferred with the rest below:
+  // a chip that reads "ssh" for one frame before the peer table lands is
+  // honest, and it keeps the window off a round trip at launch.
+  listen("peer://changed", () => refreshPeers());
   listen("git://status", (e) => {
     const { root, snapshot } = e.payload ?? {};
     if (!root) return;
@@ -764,5 +840,6 @@ export async function initAnchors() {
     Promise.all(Array.from({ length: 3 }, lane)).catch(() => {});
     for (const a of state.anchors.filter((x) => !x.parentId)) registerWorktreeWatch(a);
     healTildePaths();
+    refreshPeers();
   });
 }
