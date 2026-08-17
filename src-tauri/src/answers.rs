@@ -228,38 +228,211 @@ fn validate_text(text: &str) -> Result<&str, String> {
     }
 }
 
-// --- phase 2: write the frame into the control FIFO --------------------------
+// --- the claim guard ---------------------------------------------------------
+//
+// Two viewers can see the same "waiting on you" card and click within the same
+// second — from two devices, against an agent on a third machine. The CLI
+// consumes a permission answer exactly once; a second control_response (or a
+// doubled reply) is at best noise and at worst answers a DIFFERENT prompt that
+// arrived in between. The guard is an atomic claim file in the agent dir on
+// the agent's OWN host — the one filesystem every answering viewer already
+// routes through — keyed by the pending request's identity, taken *before*
+// any FIFO write:
+//
+//   answered.<key>   created O_CREAT|O_EXCL (shell noclobber), content
+//                    {"host","at","state"} — "claiming" while the write is in
+//                    flight, rewritten to "answered" the moment it lands.
+//
+// The loser of the race reads the winner's claim back and gets a clean
+// structured "already answered from <host>" result — never a second write. A
+// NEW prompt has a new request id, hence a new claim file: answering it is
+// never blocked by history. A claimer that crashed between claim and write
+// leaves a "claiming" file behind; those expire on mtime after a generous
+// TTL. "answered" claims never expire — they are the durable record that this
+// prompt was dealt with.
+//
+// Expiry itself must not race: two viewers both seeing a stale claim, both
+// removing it, can interleave so one removes the other's FRESH replacement
+// (stat → rm is not atomic). The removal is therefore serialized through a
+// mkdir lock (`answered.<key>.expire`) and the staleness re-checked inside
+// it; the lock has its own short TTL so a claimer that dies holding it cannot
+// wedge the prompt forever.
 
-/// Liveness-gate, then write one frame into the agent's FIFO. The gate runs on
-/// the agent's own host, in the same script as the write, so the probe→write
-/// window is as small as a round trip allows. The FIFO is opened read-write
-/// (`1<>`) exactly like agent_attach opens it: an rw open never blocks waiting
-/// for a reader, so a dead-agent race costs a swallowed frame, never a hung
-/// shell — and the gate in front makes that race milliseconds wide. A missing
-/// FIFO must fail loudly rather than let the redirect silently create a
+/// How long a "claiming" claim may sit before a crashed claimer is assumed.
+/// Generous: the claim-to-write window is milliseconds, so ten minutes of
+/// "claiming" means the claimer is gone — while a viewer who lost a race sees
+/// the truthful "already answered" for as long as the answer is fresh.
+const CLAIM_TTL_SECS: u64 = 600;
+/// TTL for the expiry serialization lock — held for one stat + rm.
+const CLAIM_LOCK_TTL_SECS: u64 = 60;
+
+/// FNV-1a, for deterministic key digests: the same claim key must map to the
+/// same file name from every viewer, every build, every platform (std's
+/// DefaultHasher promises none of that).
+fn fnv1a(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+/// A claim key as a filesystem-safe name fragment: [A-Za-z0-9-] pass through,
+/// every other byte becomes `_xx` hex — injectively, so distinct request ids
+/// can never share a claim file — and long keys are capped with a digest.
+/// Dots are escaped too: the expiry lock lives at `<claim>.expire`, and a key
+/// ending in a literal ".expire" must not be able to collide with it.
+fn sanitize_key(key: &str) -> String {
+    let mut out = String::new();
+    for &b in key.as_bytes() {
+        match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' => out.push(b as char),
+            _ => out.push_str(&format!("_{b:02x}")),
+        }
+    }
+    if out.len() > 100 {
+        format!("{}-{:016x}", &out[..64], fnv1a(key))
+    } else {
+        out
+    }
+}
+
+fn claim_file_name(key: &str) -> String {
+    format!("answered.{}", sanitize_key(key))
+}
+
+/// Who answered, for the loser's "already answered from <host>" — the
+/// hostname of the machine that ran the answer command. (Through a peer
+/// daemon that is the daemon's own name: still the honest answer to "which
+/// host wrote this".)
+fn local_host() -> String {
+    let mut buf = [0u8; 256];
+    let ok = unsafe { libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf.len()) } == 0;
+    if ok {
+        buf[buf.len() - 1] = 0;
+        let s = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr() as *const libc::c_char) };
+        let s = s.to_string_lossy().trim().to_string();
+        if !s.is_empty() {
+            return s;
+        }
+    }
+    "unknown-host".into()
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// "just now" / "42s ago" / "3m ago" — the loser's message, coarse on purpose.
+fn ago(d: u64) -> String {
+    if d < 10 {
+        "just now".into()
+    } else if d < 90 {
+        format!("{d}s ago")
+    } else if d < 90 * 60 {
+        format!("{}m ago", d / 60)
+    } else if d < 36 * 3600 {
+        format!("{}h ago", d / 3600)
+    } else {
+        format!("{}d ago", d / 86400)
+    }
+}
+
+/// The two claim-file bodies one answer attempt can write.
+struct Claim {
+    file: String,
+    claiming: String,
+    answered: String,
+}
+
+fn claim_for(key: &str) -> Claim {
+    let host = local_host();
+    let at = now_secs();
+    Claim {
+        file: claim_file_name(key),
+        claiming: json!({ "host": host, "at": at, "state": "claiming" }).to_string(),
+        answered: json!({ "host": host, "at": at, "state": "answered" }).to_string(),
+    }
+}
+
+// --- phase 2: claim, then write the frame into the control FIFO ---------------
+
+/// Liveness-gate, claim, then write one frame into the agent's FIFO — all in
+/// one script on the agent's own host, so the probe→claim→write window is as
+/// small as a round trip allows and the claim is atomic on the filesystem
+/// every answering viewer routes through. The FIFO is opened read-write
+/// (`1<>`) exactly like agent_attach opens it: an rw open never blocks
+/// waiting for a reader, so a dead-agent race costs a swallowed frame, never
+/// a hung shell. A missing FIFO must fail loudly (before the claim — a broken
+/// agent must not consume it) rather than let the redirect silently create a
 /// regular file nobody reads.
-fn deliver_script(id: &str, frame: &str) -> String {
+fn deliver_script(id: &str, frame: &str, claim: &Claim) -> String {
     format!(
         r#"{fns}AGDIR="$HOME/.term-hut/agents/{id}"
 [ -d "$AGDIR" ] || {{ echo HUT_MISSING; exit 0; }}
 if ! hut_alive "$AGDIR"; then echo 'HUT_ALIVE false'; exit 0; fi
 echo 'HUT_ALIVE true'
 [ -p "$AGDIR/in" ] || {{ echo HUT_NOPIPE; exit 0; }}
+claim="$AGDIR/{file}"
+hut_mt() {{ stat -f %m "$1" 2>/dev/null || stat -c %Y "$1" 2>/dev/null; }}
+hut_take() {{ ( set -C; printf '%s\n' {claiming} > "$claim" ) 2>/dev/null; }}
+hut_answered() {{ grep -q '"state":"answered"' "$claim" 2>/dev/null; }}
+if ! hut_take; then
+  now=$(date +%s); mt=$(hut_mt "$claim"); [ -n "$mt" ] || mt=$now
+  if [ $((now - mt)) -gt {ttl} ] && ! hut_answered; then
+    lock="$claim.expire"
+    lmt=$(hut_mt "$lock")
+    if [ -n "$lmt" ] && [ $((now - lmt)) -gt {lock_ttl} ]; then rm -rf "$lock" 2>/dev/null; fi
+    if mkdir "$lock" 2>/dev/null; then
+      now2=$(date +%s); mt2=$(hut_mt "$claim"); [ -n "$mt2" ] || mt2=$now2
+      if [ $((now2 - mt2)) -gt {ttl} ] && ! hut_answered; then rm -f "$claim"; fi
+      rmdir "$lock" 2>/dev/null
+    fi
+  fi
+  if ! hut_take; then
+    printf 'HUT_TAKEN %s\n' "$(cat "$claim" 2>/dev/null)"
+    exit 0
+  fi
+fi
 printf '%s\n' {frame} 1<> "$AGDIR/in"
+printf '%s\n' {answered} > "$claim"
 echo HUT_SENT
 "#,
         fns = LIVENESS_FNS,
+        file = claim.file,
+        claiming = q(&claim.claiming),
+        answered = q(&claim.answered),
         frame = q(frame),
+        ttl = CLAIM_TTL_SECS,
+        lock_ttl = CLAIM_LOCK_TTL_SECS,
     )
 }
 
-/// Map deliver_script output to the command result. A dead agent is an error
-/// with the same honesty agent_send gives it — the frame was NOT written, so
-/// the prompt is still answerable once the agent (or a resumed successor)
-/// isn't.
+/// Map deliver_script output to the command result. Losing the claim is NOT
+/// an error — it is the structured answer "somebody already did this", with
+/// who and when. A dead agent is an error with the same honesty agent_send
+/// gives it: the frame was not written, and no claim was consumed.
 fn parse_deliver(out: &str, err: &str) -> Result<Value, String> {
     for line in out.lines() {
-        match line.trim() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("HUT_TAKEN") {
+            let info: Value = serde_json::from_str(rest.trim()).unwrap_or(json!({}));
+            let host = info["host"].as_str().unwrap_or("another viewer").to_string();
+            let at = info["at"].as_u64();
+            let when = at
+                .map(|t| format!(" {}", ago(now_secs().saturating_sub(t))))
+                .unwrap_or_default();
+            return Ok(json!({
+                "sent": false,
+                "alreadyAnswered": { "host": host, "at": at, "state": info["state"] },
+                "message": format!("already answered from {host}{when}"),
+            }));
+        }
+        match line {
             "HUT_SENT" => return Ok(json!({ "sent": true })),
             "HUT_MISSING" => return Err("agent not found".into()),
             "HUT_ALIVE false" => {
@@ -275,15 +448,62 @@ fn parse_deliver(out: &str, err: &str) -> Result<Value, String> {
     Err(if err.is_empty() { "answer failed".into() } else { err.to_string() })
 }
 
-/// Deliver one frame to an unattached agent on whichever host owns it.
+/// Deliver one frame to an unattached agent on whichever host owns it, through
+/// the claim guard: `claim_key` names the specific pending prompt this frame
+/// answers, and exactly one delivery per key ever reaches the FIFO.
 fn deliver(
     ssh_mgr: &ssh::SshManager,
     conn: Option<&SshConn>,
     agent_id: &str,
+    claim_key: &str,
     frame: &str,
 ) -> Result<Value, String> {
-    let (out, err) = run_on_host(ssh_mgr, conn, &deliver_script(agent_id, frame))?;
+    let claim = claim_for(claim_key);
+    let (out, err) = run_on_host(ssh_mgr, conn, &deliver_script(agent_id, frame, &claim))?;
     parse_deliver(&out, &err)
+}
+
+// --- claim keys --------------------------------------------------------------
+
+/// The claim key for a permission answer: the pending request's id, rendered
+/// the way the CLI minted it (a number and the string of that number are the
+/// same request on the wire, and must be the same claim).
+fn request_id_key(rid: &Value) -> String {
+    match rid {
+        Value::String(s) => format!("req-{s}"),
+        Value::Number(n) => format!("req-{n}"),
+        other => format!("req-{other}"),
+    }
+}
+
+/// The claim key for a free-text reply: the identity of the prompt being
+/// answered — the last conversation-position line of the tail (for a question
+/// face that is the closing `result`). Two viewers reading the same stalled
+/// transcript derive the same key and race one claim; once the reply lands,
+/// the stream grows and the next question keys differently. Preference order:
+/// the line's own uuid, the assistant message id, else a digest of the line —
+/// all deterministic across viewers.
+fn text_claim_key(tail: &str) -> String {
+    let mut last: Option<String> = None;
+    for line in tail.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+        match v["type"].as_str() {
+            Some("assistant") | Some("user") | Some("system") | Some("result")
+            | Some("control_request") => {
+                let id = v["uuid"]
+                    .as_str()
+                    .map(str::to_string)
+                    .or_else(|| v["message"]["id"].as_str().map(str::to_string))
+                    .unwrap_or_else(|| format!("h{:016x}", fnv1a(line)));
+                last = Some(id);
+            }
+            _ => {}
+        }
+    }
+    match last {
+        Some(id) => format!("txt-{id}"),
+        None => "txt-empty".into(),
+    }
 }
 
 // --- commands ----------------------------------------------------------------
@@ -317,7 +537,8 @@ pub fn agent_answer_permission(
         }
     }
     let frame = permission_frame(&pending, &decision)?;
-    let mut result = deliver(&ssh_mgr, conn.as_ref(), &agent_id, &frame)?;
+    let key = request_id_key(&pending.request_id);
+    let mut result = deliver(&ssh_mgr, conn.as_ref(), &agent_id, &key, &frame)?;
     if let Some(o) = result.as_object_mut() {
         o.insert("requestId".into(), pending.request_id.clone());
         o.insert("tool".into(), Value::String(pending.tool_name.clone()));
@@ -330,6 +551,9 @@ pub fn agent_answer_permission(
 /// face's `reply — ↵ sends without opening`. Same addressing and transports
 /// as agent_answer_permission; the frame is the same user turn agent_send
 /// writes, so the CLI treats the couch reply exactly like a composer turn.
+/// The claim is keyed on the question being answered (the tail's identity),
+/// so two viewers replying to the same stalled question race one claim while
+/// a later, different question is freely answerable.
 #[tauri::command(async)]
 pub fn agent_answer_text(
     ssh_mgr: State<'_, ssh::SshManager>,
@@ -339,7 +563,9 @@ pub fn agent_answer_text(
 ) -> Result<Value, String> {
     check_id(&agent_id)?;
     let frame = text_frame(validate_text(&text)?);
-    deliver(&ssh_mgr, conn.as_ref(), &agent_id, &frame)
+    let (out, _) = run_on_host(&ssh_mgr, conn.as_ref(), &tail_script(&agent_id))?;
+    let key = text_claim_key(&parse_tail(&out)?);
+    deliver(&ssh_mgr, conn.as_ref(), &agent_id, &key, &frame)
 }
 
 // --- tests -------------------------------------------------------------------
@@ -608,7 +834,7 @@ mod fifo_tests {
 
     // A scratch $HOME with one populated agent dir, unique per test — the
     // fixture pattern agents.rs's own tests use.
-    fn temp_home(test: &str) -> PathBuf {
+    pub(super) fn temp_home(test: &str) -> PathBuf {
         let h = std::env::temp_dir().join(format!(
             "hut_answers_{}_{}_{}",
             test,
@@ -622,7 +848,7 @@ mod fifo_tests {
         h
     }
 
-    fn sh_home(home: &Path, script: &str) -> (String, String) {
+    pub(super) fn sh_home(home: &Path, script: &str) -> (String, String) {
         let out = Command::new("/bin/sh")
             .arg("-c")
             .arg(script)
@@ -735,7 +961,7 @@ mod fifo_tests {
             permission_suggestions: None,
         };
         let frame = permission_frame(&p, "allow").unwrap();
-        let (out, err) = sh_home(&home, &deliver_script("ag_e2e1", &frame));
+        let (out, err) = sh_home(&home, &deliver_script("ag_e2e1", &frame, &claim_for("req-7")));
         let got = wait_got(&d, &mut reader, 8);
         let _ = live.kill();
         let _ = live.wait();
@@ -768,7 +994,7 @@ mod fifo_tests {
             "deny",
         )
         .unwrap();
-        let (out, err) = sh_home(&home, &deliver_script("ag_dead1", &frame));
+        let (out, err) = sh_home(&home, &deliver_script("ag_dead1", &frame, &claim_for("req-1")));
         // The FIFO must be empty: open it read-write (never blocks), flip it
         // non-blocking, and expect the read to find nothing at all.
         let leftovers = {
@@ -806,7 +1032,7 @@ mod fifo_tests {
         let home = temp_home("e2e_nopipe");
         let (d, mut live) = live_agent_dir(&home, "ag_nopipe1");
         std::fs::remove_file(d.join("in")).unwrap();
-        let (out, err) = sh_home(&home, &deliver_script("ag_nopipe1", "{\"x\":1}"));
+        let (out, err) = sh_home(&home, &deliver_script("ag_nopipe1", "{\"x\":1}", &claim_for("req-1")));
         let verdict = parse_deliver(&out, &err).unwrap_err();
         let debris = d.join("in").exists();
         let _ = live.kill();
@@ -832,7 +1058,7 @@ mod fifo_tests {
         let (d, mut live) = live_agent_dir(&home, "ag_e2e2");
         let mut reader = fifo_reader(&d);
         let frame = text_frame("staging only — don't touch the prod-shaped set");
-        let (out, err) = sh_home(&home, &deliver_script("ag_e2e2", &frame));
+        let (out, err) = sh_home(&home, &deliver_script("ag_e2e2", &frame, &claim_for("txt-q1")));
         let got = wait_got(&d, &mut reader, 8);
         let _ = live.kill();
         let _ = live.wait();
@@ -850,7 +1076,7 @@ mod fifo_tests {
         let (d, mut live) = live_agent_dir(&home, "ag_quote1");
         let mut reader = fifo_reader(&d);
         let frame = text_frame(r#"yes — run `rm -rf "$TMP"` and it's fine \o/ '"#);
-        let (out, err) = sh_home(&home, &deliver_script("ag_quote1", &frame));
+        let (out, err) = sh_home(&home, &deliver_script("ag_quote1", &frame, &claim_for("txt-q1")));
         let got = wait_got(&d, &mut reader, 8);
         let _ = live.kill();
         let _ = live.wait();
@@ -867,5 +1093,355 @@ mod fifo_tests {
         assert!(check_id("ag_$(reboot)").is_err());
         assert!(check_id("notagent").is_err());
         assert!(check_id(&format!("ag_{}", "a".repeat(80))).is_err());
+    }
+}
+
+// The claim guard is the part most likely to be subtly wrong, so it is tested
+// hardest: real threads racing real /bin/sh runs of the real script against
+// one fixture agent dir — the same syscalls production makes, minus only the
+// transport.
+#[cfg(test)]
+mod claim_tests {
+    use super::fifo_tests::{live_agent_dir, sh_home, temp_home};
+    use super::*;
+    use std::path::Path;
+    use std::process::Command;
+    use std::sync::{Arc, Barrier};
+
+    /// Backdate a claim file or expiry-lock dir far past every TTL.
+    fn backdate(path: &Path) {
+        assert!(
+            Command::new("touch")
+                .args(["-t", "202001010000"])
+                .arg(path)
+                .status()
+                .unwrap()
+                .success(),
+            "backdate {path:?}"
+        );
+    }
+
+    fn claim_path(dir: &Path, key: &str) -> std::path::PathBuf {
+        dir.join(claim_file_name(key))
+    }
+
+    #[test]
+    fn exactly_one_of_many_racing_answers_wins_the_claim() {
+        // Eight threads, one barrier, one claim key: exactly one HUT_SENT,
+        // seven structured losers, and the claim file records the answer.
+        let home = temp_home("race");
+        let (d, mut live) = live_agent_dir(&home, "ag_race1");
+        let script = deliver_script("ag_race1", r#"{"type":"user"}"#, &claim_for("req-42"));
+        let barrier = Arc::new(Barrier::new(8));
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let home = home.clone();
+            let script = script.clone();
+            let barrier = barrier.clone();
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                sh_home(&home, &script)
+            }));
+        }
+        let outcomes: Vec<Value> = handles
+            .into_iter()
+            .map(|h| {
+                let (out, err) = h.join().expect("racer thread");
+                parse_deliver(&out, &err).expect("every racer gets a clean result")
+            })
+            .collect();
+        let claim = std::fs::read_to_string(claim_path(&d, "req-42")).unwrap_or_default();
+        let _ = live.kill();
+        let _ = live.wait();
+        let _ = std::fs::remove_dir_all(&home);
+        let sent = outcomes.iter().filter(|o| o["sent"] == true).count();
+        assert_eq!(sent, 1, "exactly one racer may write the FIFO: {outcomes:?}");
+        for loser in outcomes.iter().filter(|o| o["sent"] == false) {
+            assert!(
+                loser["message"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .starts_with("already answered from "),
+                "the loser's result is a clean story, not an error: {loser}"
+            );
+            assert!(loser["alreadyAnswered"]["host"].is_string());
+        }
+        assert!(
+            claim.contains(r#""state":"answered""#),
+            "the winner must upgrade the claim to the durable answered record: {claim}"
+        );
+    }
+
+    #[test]
+    fn a_second_answer_loses_cleanly_with_the_winners_identity() {
+        let home = temp_home("second");
+        let (d, mut live) = live_agent_dir(&home, "ag_sec1");
+        let (out, err) = sh_home(&home, &deliver_script("ag_sec1", "{}", &claim_for("req-7")));
+        assert_eq!(parse_deliver(&out, &err).unwrap()["sent"], true);
+        let (out, err) = sh_home(&home, &deliver_script("ag_sec1", "{}", &claim_for("req-7")));
+        let second = parse_deliver(&out, &err).expect("losing is not an error");
+        let _ = live.kill();
+        let _ = live.wait();
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&home);
+        assert_eq!(second["sent"], false);
+        assert_eq!(second["alreadyAnswered"]["host"], local_host());
+        assert_eq!(second["alreadyAnswered"]["state"], "answered");
+        assert!(second["alreadyAnswered"]["at"].is_u64());
+        let msg = second["message"].as_str().unwrap();
+        assert!(
+            msg.starts_with(&format!("already answered from {}", local_host())),
+            "got {msg}"
+        );
+    }
+
+    #[test]
+    fn a_fresh_claiming_claim_blocks_it_is_being_answered_right_now() {
+        // Another viewer took the claim milliseconds ago and its write is in
+        // flight. That is not stale; the loser must not barge in.
+        let home = temp_home("fresh_claiming");
+        let (d, mut live) = live_agent_dir(&home, "ag_fresh1");
+        std::fs::write(
+            claim_path(&d, "req-9"),
+            format!("{}\n", json!({ "host": "deck.local", "at": now_secs(), "state": "claiming" })),
+        )
+        .unwrap();
+        let (out, err) = sh_home(&home, &deliver_script("ag_fresh1", "{}", &claim_for("req-9")));
+        let result = parse_deliver(&out, &err).unwrap();
+        let _ = live.kill();
+        let _ = live.wait();
+        let _ = std::fs::remove_dir_all(&home);
+        assert_eq!(result["sent"], false);
+        assert_eq!(result["alreadyAnswered"]["host"], "deck.local");
+    }
+
+    #[test]
+    fn a_crashed_claimer_expires_and_the_prompt_is_answerable_again() {
+        // claim-then-crash: a "claiming" file older than the TTL is a corpse,
+        // not an answer. The next viewer takes over and delivers.
+        let home = temp_home("crash_expiry");
+        let (d, mut live) = live_agent_dir(&home, "ag_crash1");
+        let p = claim_path(&d, "req-11");
+        std::fs::write(
+            &p,
+            format!("{}\n", json!({ "host": "deck.local", "at": 1700000000u64, "state": "claiming" })),
+        )
+        .unwrap();
+        backdate(&p);
+        let (out, err) = sh_home(&home, &deliver_script("ag_crash1", "{}", &claim_for("req-11")));
+        let result = parse_deliver(&out, &err).expect("takeover succeeds");
+        let claim = std::fs::read_to_string(&p).unwrap_or_default();
+        let _ = live.kill();
+        let _ = live.wait();
+        let _ = std::fs::remove_dir_all(&home);
+        assert_eq!(result["sent"], true, "answer-after-expiry must deliver");
+        assert!(
+            claim.contains(r#""state":"answered""#) && claim.contains(&local_host()),
+            "the takeover leaves the new answered record: {claim}"
+        );
+    }
+
+    #[test]
+    fn an_answered_claim_never_expires_however_old() {
+        // The answered record is durable: a prompt answered an hour (or a
+        // week) ago stays answered — mtime age alone must never reopen it.
+        let home = temp_home("answered_stays");
+        let (d, mut live) = live_agent_dir(&home, "ag_ans1");
+        let p = claim_path(&d, "req-13");
+        std::fs::write(
+            &p,
+            format!("{}\n", json!({ "host": "deck.local", "at": 1700000000u64, "state": "answered" })),
+        )
+        .unwrap();
+        backdate(&p);
+        let (out, err) = sh_home(&home, &deliver_script("ag_ans1", "{}", &claim_for("req-13")));
+        let result = parse_deliver(&out, &err).unwrap();
+        let _ = live.kill();
+        let _ = live.wait();
+        let _ = std::fs::remove_dir_all(&home);
+        assert_eq!(result["sent"], false, "an old ANSWER is not a stale CLAIM");
+        assert_eq!(result["alreadyAnswered"]["host"], "deck.local");
+    }
+
+    #[test]
+    fn distinct_request_ids_claim_independently() {
+        // A new prompt (new request id) is answerable regardless of what
+        // happened to the old one — and the old one stays answered.
+        let home = temp_home("independent");
+        let (d, mut live) = live_agent_dir(&home, "ag_ind1");
+        let (out, err) = sh_home(&home, &deliver_script("ag_ind1", "{}", &claim_for("req-1")));
+        assert_eq!(parse_deliver(&out, &err).unwrap()["sent"], true);
+        let (out, err) = sh_home(&home, &deliver_script("ag_ind1", "{}", &claim_for("req-2")));
+        let second = parse_deliver(&out, &err).unwrap();
+        let (out, err) = sh_home(&home, &deliver_script("ag_ind1", "{}", &claim_for("req-1")));
+        let replay = parse_deliver(&out, &err).unwrap();
+        let _ = live.kill();
+        let _ = live.wait();
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&home);
+        assert_eq!(second["sent"], true, "a NEW prompt is a new claim");
+        assert_eq!(replay["sent"], false, "the old prompt stays answered");
+    }
+
+    #[test]
+    fn a_stale_expiry_lock_cannot_wedge_a_prompt_forever() {
+        // A claimer that died holding the expiry lock must not make the stale
+        // claim under it permanent: the lock has its own TTL and is broken.
+        let home = temp_home("stale_lock");
+        let (d, mut live) = live_agent_dir(&home, "ag_lock1");
+        let p = claim_path(&d, "req-17");
+        std::fs::write(
+            &p,
+            format!("{}\n", json!({ "host": "gone.local", "at": 1700000000u64, "state": "claiming" })),
+        )
+        .unwrap();
+        backdate(&p);
+        let lock = d.join(format!("{}.expire", claim_file_name("req-17")));
+        std::fs::create_dir(&lock).unwrap();
+        backdate(&lock);
+        let (out, err) = sh_home(&home, &deliver_script("ag_lock1", "{}", &claim_for("req-17")));
+        let result = parse_deliver(&out, &err).unwrap();
+        let _ = live.kill();
+        let _ = live.wait();
+        let _ = std::fs::remove_dir_all(&home);
+        assert_eq!(result["sent"], true, "the dead claimer's lock must be broken");
+    }
+
+    #[test]
+    fn a_live_expiry_lock_defers_instead_of_double_answering() {
+        // Someone else is mid-expiry on this claim right now. Backing off to
+        // "already answered" is the safe loss: the alternative — barging past
+        // the lock — is exactly the stat/rm interleaving that double-writes.
+        let home = temp_home("live_lock");
+        let (d, mut live) = live_agent_dir(&home, "ag_lock2");
+        let p = claim_path(&d, "req-19");
+        std::fs::write(
+            &p,
+            format!("{}\n", json!({ "host": "deck.local", "at": 1700000000u64, "state": "claiming" })),
+        )
+        .unwrap();
+        backdate(&p);
+        std::fs::create_dir(d.join(format!("{}.expire", claim_file_name("req-19")))).unwrap();
+        let (out, err) = sh_home(&home, &deliver_script("ag_lock2", "{}", &claim_for("req-19")));
+        let result = parse_deliver(&out, &err).unwrap();
+        let _ = live.kill();
+        let _ = live.wait();
+        let _ = std::fs::remove_dir_all(&home);
+        assert_eq!(result["sent"], false, "never write past a live expiry lock");
+    }
+
+    #[test]
+    fn racing_takeovers_of_one_stale_claim_still_pick_exactly_one_winner() {
+        // The expiry interleaving the mkdir lock exists for: several viewers
+        // find the same crashed claim at once. However their stat/rm/create
+        // steps interleave, one delivery — never two.
+        let home = temp_home("race_expiry");
+        let (d, mut live) = live_agent_dir(&home, "ag_race2");
+        let p = claim_path(&d, "req-23");
+        std::fs::write(
+            &p,
+            format!("{}\n", json!({ "host": "gone.local", "at": 1700000000u64, "state": "claiming" })),
+        )
+        .unwrap();
+        backdate(&p);
+        let script = deliver_script("ag_race2", "{}", &claim_for("req-23"));
+        let barrier = Arc::new(Barrier::new(6));
+        let mut handles = Vec::new();
+        for _ in 0..6 {
+            let home = home.clone();
+            let script = script.clone();
+            let barrier = barrier.clone();
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                sh_home(&home, &script)
+            }));
+        }
+        let outcomes: Vec<Value> = handles
+            .into_iter()
+            .map(|h| {
+                let (out, err) = h.join().expect("racer");
+                parse_deliver(&out, &err).expect("clean result either way")
+            })
+            .collect();
+        let _ = live.kill();
+        let _ = live.wait();
+        let _ = std::fs::remove_dir_all(&home);
+        let sent = outcomes.iter().filter(|o| o["sent"] == true).count();
+        assert!(
+            sent <= 1,
+            "two takeovers of one stale claim is the double-answer bug: {outcomes:?}"
+        );
+        assert_eq!(sent, 1, "somebody must win the takeover: {outcomes:?}");
+    }
+
+    // --- key derivation and file naming --------------------------------------
+
+    #[test]
+    fn claim_files_are_keyed_by_the_request_id_shell_safely() {
+        assert_eq!(request_id_key(&json!(7)), "req-7");
+        assert_eq!(request_id_key(&json!("req_7")), "req-req_7");
+        assert_eq!(claim_file_name("req-7"), "answered.req-7");
+        // Hostile bytes cannot escape the agent dir or the claim namespace.
+        let evil = claim_file_name("../../../etc/passwd");
+        assert!(!evil.contains('/') && !evil.contains(".."), "got {evil}");
+        // Dots are escaped so no key can collide with a lock's ".expire".
+        let dotty = claim_file_name("x.expire");
+        assert!(!dotty[9..].contains('.'), "got {dotty}");
+        // Injective: escaping cannot fold two distinct ids together.
+        assert_ne!(claim_file_name("a_b"), claim_file_name("a_5fb"));
+        assert_ne!(claim_file_name("a b"), claim_file_name("a_20b"));
+    }
+
+    #[test]
+    fn long_keys_cap_deterministically_without_colliding() {
+        let a = claim_file_name(&"a".repeat(300));
+        let b = claim_file_name(&format!("{}b", "a".repeat(299)));
+        assert_eq!(a, claim_file_name(&"a".repeat(300)), "same key, same file, every time");
+        assert_ne!(a, b, "the digest keeps distinct long keys distinct");
+        assert!(a.len() < 128, "claim names stay well under filename limits: {}", a.len());
+    }
+
+    #[test]
+    fn text_claims_key_on_the_question_being_answered() {
+        let q1 = json!({ "type": "result", "subtype": "success", "is_error": false,
+            "result": "Rotate the prod-shaped fixtures too?", "uuid": "res-uuid-1" });
+        let tail = format!("{q1}\n");
+        // Deterministic across viewers: both derive the same key from the
+        // same stalled transcript.
+        assert_eq!(text_claim_key(&tail), text_claim_key(&tail));
+        assert_eq!(text_claim_key(&tail), "txt-res-uuid-1", "the uuid is the identity");
+        // A later, different question keys differently — answerable again.
+        let q2 = json!({ "type": "result", "subtype": "success", "is_error": false,
+            "result": "And staging?", "uuid": "res-uuid-2" });
+        assert_eq!(text_claim_key(&format!("{q1}\n{q2}\n")), "txt-res-uuid-2");
+        // No uuid: the assistant message id, then a stable digest.
+        let a = json!({ "type": "assistant",
+            "message": { "id": "msg_01", "role": "assistant", "content": [] } });
+        assert_eq!(text_claim_key(&format!("{a}\n")), "txt-msg_01");
+        let bare = json!({ "type": "result", "subtype": "success", "result": "?" });
+        let k = text_claim_key(&format!("{bare}\n"));
+        assert!(k.starts_with("txt-h"), "digest fallback: {k}");
+        assert_eq!(k, text_claim_key(&format!("{bare}\n")), "digest is stable");
+        // Token deltas and acks after the question do not move the key.
+        let noise = json!({ "type": "stream_event", "event": {} });
+        assert_eq!(text_claim_key(&format!("{q1}\n{noise}\n")), "txt-res-uuid-1");
+        assert_eq!(text_claim_key(""), "txt-empty");
+    }
+
+    #[test]
+    fn the_loser_result_survives_a_corrupt_claim_file() {
+        let got = parse_deliver("HUT_ALIVE true\nHUT_TAKEN not json\n", "").unwrap();
+        assert_eq!(got["sent"], false);
+        assert_eq!(got["alreadyAnswered"]["host"], "another viewer");
+        assert_eq!(got["message"], "already answered from another viewer");
+    }
+
+    #[test]
+    fn ago_speaks_coarse_human_time() {
+        assert_eq!(ago(3), "just now");
+        assert_eq!(ago(42), "42s ago");
+        assert_eq!(ago(600), "10m ago");
+        assert_eq!(ago(7200), "2h ago");
+        assert_eq!(ago(200000), "2d ago");
     }
 }
