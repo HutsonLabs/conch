@@ -257,6 +257,12 @@ fn path_expr(id: &str, sub: &str) -> String {
 // Create the agent dir + FIFO, write the launcher, and nohup it. Echoes
 // "HUT_PID <pid>" on success. `claude_bin` is an absolute path when we already
 // resolved one (local); empty means "resolve it from PATH on the host".
+//
+// The host provenance patch is appended by the script, not baked into `meta`
+// in Rust, because the two run on different machines for an ssh spawn: the
+// agent's host is wherever this script executes, and the GUI machine's
+// hostname would be a lie. `tr -cd` clamps it to JSON-safe characters so a
+// hostile hostname cannot corrupt meta.jsonl.
 fn spawn_script(
     id: &str,
     cwd: &str,
@@ -280,6 +286,8 @@ mkdir -p "$AGDIR"
 : >> "$AGDIR/out.ndjson"
 : >> "$AGDIR/err.log"
 printf '%s\n' {meta} >> "$AGDIR/meta.jsonl"
+HUT_HOST=$(hostname -s 2>/dev/null || uname -n 2>/dev/null || echo unknown)
+printf '{{"host":"%s"}}\n' "$(printf '%s' "$HUT_HOST" | tr -cd 'A-Za-z0-9._-')" >> "$AGDIR/meta.jsonl"
 if [ -z "$HUT_CLAUDE" ]; then HUT_CLAUDE=$(command -v claude || true); fi
 if [ -z "$HUT_CLAUDE" ]; then echo "claude CLI not found on PATH" >&2; exit 1; fi
 cat > "$AGDIR/run.sh" <<'HUT_RUN_EOF'
@@ -555,6 +563,12 @@ pub struct SpawnParams {
     pub claude_bin: String,
     /// Extra env exported to the agent for its lifetime (IDE integration).
     pub env: Vec<(String, String)>,
+    /// Run provenance: who initiated this spawn — `"user"` (someone in the
+    /// GUI or at a shell) or `"cron"` (an unattended scheduler; the CLI's
+    /// heuristic decides, see cli.rs detect_started_by). Written into the
+    /// spawn-time meta so any device can render "started by cron" without
+    /// attaching.
+    pub started_by: String,
 }
 
 impl Default for SpawnParams {
@@ -571,6 +585,7 @@ impl Default for SpawnParams {
             cross_session_inbound: None,
             claude_bin: String::new(),
             env: Vec::new(),
+            started_by: "user".into(),
         }
     }
 }
@@ -677,7 +692,9 @@ fn spawn_args(p: &SpawnParams) -> Result<Vec<String>, String> {
 }
 
 // The meta.jsonl line written at spawn — the identity any device reads
-// without attaching.
+// without attaching. `started_by` + `started_at` here and the host patch the
+// spawn script appends (spawn_script) are the run's provenance: enough for a
+// card to say "started by cron · ran 22m" from the directory alone.
 fn spawn_meta(p: &SpawnParams) -> String {
     serde_json::json!({
         "agent_id": p.agent_id,
@@ -685,6 +702,7 @@ fn spawn_meta(p: &SpawnParams) -> String {
         "label": p.label.clone().unwrap_or_default(),
         "permission_mode": p.permission_mode.clone().unwrap_or_else(|| "default".into()),
         "model": p.model.clone().unwrap_or_default(),
+        "started_by": p.started_by,
         "started_at": std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
@@ -770,6 +788,9 @@ pub fn agent_spawn(
         cross_session_inbound,
         claude_bin,
         env,
+        // A GUI spawn is always someone at the app: provenance is "user".
+        // Only the CLI path can be cron, and it decides for itself.
+        started_by: "user".into(),
     };
     spawn_with(&params, |s| run_script(&ssh_mgr, conn.as_ref(), s))
 }
@@ -1733,6 +1754,64 @@ mod headless_spawn_tests {
     }
 
     #[test]
+    fn provenance_roundtrips_from_spawn_to_an_unattached_reader() {
+        // The #24 contract end to end: spawn writes started_by/started_at in
+        // meta and the script appends the executing host's name; list_script
+        // + merge_meta — the exact path agents_list serves cards from — must
+        // hand all three back without anyone ever attaching.
+        let home = temp_home("prov");
+        let p = SpawnParams {
+            agent_id: "ag_prov1".into(),
+            cwd: "/".into(),
+            claude_bin: stub_claude(&home),
+            started_by: "cron".into(),
+            ..Default::default()
+        };
+        let pid = spawn_with(&p, home_runner(&home)).expect("spawn");
+        let (out, err) = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(list_script())
+            .env("HOME", &home)
+            .output()
+            .map(|o| {
+                (
+                    String::from_utf8_lossy(&o.stdout).into_owned(),
+                    String::from_utf8_lossy(&o.stderr).into_owned(),
+                )
+            })
+            .unwrap();
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        let _ = std::fs::remove_dir_all(&home);
+        let row: serde_json::Value = serde_json::from_str(
+            out.lines()
+                .find(|l| l.contains("ag_prov1"))
+                .unwrap_or_else(|| panic!("no list row; out={out:?} err={err:?}")),
+        )
+        .unwrap();
+        let meta = merge_meta(row.get("meta"));
+        assert_eq!(meta["started_by"], "cron", "provenance must survive the list: {meta}");
+        assert!(meta["started_at"].as_u64().unwrap() > 0);
+        let host = meta["host"].as_str().unwrap_or_default();
+        assert!(
+            !host.is_empty(),
+            "the spawn script must record the executing host's name: {meta}"
+        );
+        assert!(
+            host.chars().all(|c| c.is_ascii_alphanumeric() || ".-_".contains(c)),
+            "host must be clamped to JSON-safe characters: {host:?}"
+        );
+    }
+
+    #[test]
+    fn a_gui_shaped_spawn_defaults_its_provenance_to_user() {
+        // agent_spawn pins "user" explicitly; the default agrees, so no
+        // as-yet-unlabeled caller can accidentally claim cron.
+        let p = SpawnParams::default();
+        assert_eq!(p.started_by, "user");
+        assert!(spawn_meta(&p).contains(r#""started_by":"user""#));
+    }
+
+    #[test]
     fn minted_ids_pass_the_shell_safety_gate_and_do_not_collide() {
         let a = mint_agent_id();
         let b = mint_agent_id();
@@ -1864,26 +1943,30 @@ pub fn agents_list(
         let Ok(mut v) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
         };
-        let merged = v
-            .get("meta")
-            .and_then(|m| m.as_array())
-            .map(|patches| {
-                let mut acc = serde_json::Map::new();
-                for p in patches {
-                    if let Some(obj) = p.as_object() {
-                        for (k, val) in obj {
-                            acc.insert(k.clone(), val.clone());
-                        }
-                    }
-                }
-                serde_json::Value::Object(acc)
-            })
-            .unwrap_or_else(|| serde_json::json!({}));
-        v["meta"] = merged;
+        v["meta"] = merge_meta(v.get("meta"));
         agents.push(v);
     }
     agents.sort_by_key(|a| std::cmp::Reverse(a["mtime"].as_u64().unwrap_or(0)));
     Ok(agents)
+}
+
+// Last-wins merge of one agent's meta.jsonl patch array into the single meta
+// object the frontend renders. This is how the spawn-time provenance line and
+// the script-appended host patch become one record without anyone attaching.
+fn merge_meta(meta: Option<&serde_json::Value>) -> serde_json::Value {
+    meta.and_then(|m| m.as_array())
+        .map(|patches| {
+            let mut acc = serde_json::Map::new();
+            for p in patches {
+                if let Some(obj) = p.as_object() {
+                    for (k, val) in obj {
+                        acc.insert(k.clone(), val.clone());
+                    }
+                }
+            }
+            serde_json::Value::Object(acc)
+        })
+        .unwrap_or_else(|| serde_json::json!({}))
 }
 
 /// The attached agent's id, host, and writer, cloned out so the caller works

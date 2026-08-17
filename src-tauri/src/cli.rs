@@ -293,12 +293,54 @@ fn agent_run(opts: &AgentRunOpts) -> Result<(), String> {
     let claude_bin = crate::claude::find_claude()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default(); // empty = resolve from PATH in the spawn script
-    let (agent_id, pid) =
-        agent_run_at(opts, Path::new(&home), &claude_bin, crate::agents::run_local)?;
+    let (agent_id, pid) = agent_run_at(
+        opts,
+        Path::new(&home),
+        &claude_bin,
+        started_by_now(),
+        crate::agents::run_local,
+    )?;
     for line in spawn_report(&agent_id, pid) {
         println!("{line}");
     }
     Ok(())
+}
+
+/// Who started this spawn, for the run provenance in the agent's meta
+/// ("started by cron · ran 22m" on cards). Cron does not announce itself, so
+/// this is a heuristic, decided from three observations:
+///
+///  - **No controlling terminal.** A cron child's stdin/stdout/stderr are
+///    never TTYs (they are pipes to the MTA, or /dev/null). A person running
+///    `hut agent run` in a shell has at least one of the three on the tty
+///    even when piping or redirecting some of them.
+///  - **No $TERM.** Cron (vixie, cronie, launchd's cron shim) starts jobs
+///    with a bare environment that never includes TERM; every interactive
+///    shell exports it, and it survives `nohup`/redirection — so "no TTY but
+///    TERM is set" still reads as a person (a user script under nohup).
+///  - **An explicit CRON-ish variable.** Nothing standard marks cron
+///    children, but wrappers and crontab authors commonly `CRON=1`; honor it
+///    outright when present.
+///
+/// Ties break toward "user": mislabeling a person as cron hides their run
+/// among the scheduled ones, while a mislabeled cron run merely looks
+/// hand-started — so cron requires BOTH no-TTY and no-TERM.
+pub(crate) fn detect_started_by(any_tty: bool, term_set: bool, cron_env: bool) -> &'static str {
+    if cron_env || (!any_tty && !term_set) {
+        "cron"
+    } else {
+        "user"
+    }
+}
+
+/// [`detect_started_by`] over this process's real fds and environment.
+fn started_by_now() -> &'static str {
+    let any_tty = unsafe {
+        libc::isatty(0) == 1 || libc::isatty(1) == 1 || libc::isatty(2) == 1
+    };
+    let term_set = std::env::var("TERM").map(|t| !t.is_empty()).unwrap_or(false);
+    let cron_env = std::env::var_os("CRON").is_some();
+    detect_started_by(any_tty, term_set, cron_env)
 }
 
 /// Everything of `hut agent run` that isn't stdout: resolve the prompt and
@@ -310,6 +352,7 @@ fn agent_run_at(
     opts: &AgentRunOpts,
     home: &Path,
     claude_bin: &str,
+    started_by: &str,
     run: impl FnOnce(&str) -> Result<(String, String), String>,
 ) -> Result<(String, u32), String> {
     let prompt = match (&opts.prompt, &opts.prompt_file) {
@@ -346,6 +389,7 @@ fn agent_run_at(
         effort: opts.effort.clone(),
         label: opts.label.clone(),
         claude_bin: claude_bin.into(),
+        started_by: started_by.into(),
         ..Default::default()
     };
     let pid = crate::agents::spawn_with(&params, run)?;
@@ -1504,7 +1548,8 @@ mod tests {
             effort: None,
         };
         let stub = stub_claude(&home);
-        let (id, pid) = agent_run_at(&opts, &home, &stub, home_runner(&home)).expect("spawn");
+        let (id, pid) =
+            agent_run_at(&opts, &home, &stub, "cron", home_runner(&home)).expect("spawn");
         let d = home.join(".term-hut/agents").join(&id);
         assert!(d.is_dir(), "agent dir must exist for any device to discover");
         // The CLI process (this test) did not exit, but the runner closure
@@ -1522,7 +1567,13 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        // Provenance the CLI passed must land in the spawn-time meta (#24).
+        let meta = std::fs::read_to_string(d.join("meta.jsonl")).unwrap_or_default();
         let _ = std::fs::remove_dir_all(&home);
+        assert!(
+            meta.contains(r#""started_by":"cron""#),
+            "CLI-detected provenance must be written at spawn: {meta}"
+        );
         let turn: serde_json::Value =
             serde_json::from_str(seen.lines().next().unwrap_or_else(|| {
                 panic!("prompt never reached the agent's stdin; out.ndjson empty")
@@ -1551,7 +1602,8 @@ mod tests {
             effort: None,
         };
         let stub = stub_claude(&home);
-        let (id, pid) = agent_run_at(&opts, &home, &stub, home_runner(&home)).expect("spawn");
+        let (id, pid) =
+            agent_run_at(&opts, &home, &stub, "user", home_runner(&home)).expect("spawn");
         unsafe { libc::kill(pid as i32, libc::SIGKILL) };
         assert!(home.join(".term-hut/agents").join(&id).is_dir());
 
@@ -1566,12 +1618,41 @@ mod tests {
             model: None,
             effort: None,
         };
-        let err = agent_run_at(&missing, &home, "/bin/cat", |_| {
+        let err = agent_run_at(&missing, &home, "/bin/cat", "user", |_| {
             panic!("nothing may spawn when the prompt file is unreadable")
         })
         .unwrap_err();
         let _ = std::fs::remove_dir_all(&home);
         assert!(err.contains("nope.md"), "error must name the file: {err}");
+    }
+
+    // --- cron/user detection (#24) ---
+    // The pure seam behind started_by_now: (any_tty, term_set, cron_env).
+
+    #[test]
+    fn a_cron_environment_reads_as_cron() {
+        // No controlling TTY, no TERM — exactly what vixie/cronie children see.
+        assert_eq!(detect_started_by(false, false, false), "cron");
+    }
+
+    #[test]
+    fn an_interactive_shell_reads_as_user() {
+        assert_eq!(detect_started_by(true, true, false), "user");
+    }
+
+    #[test]
+    fn ties_break_toward_user() {
+        // nohup'd / fully-redirected by a person: no TTY but TERM survives.
+        assert_eq!(detect_started_by(false, true, false), "user");
+        // A TTY with a stripped environment is still a person at a terminal.
+        assert_eq!(detect_started_by(true, false, false), "user");
+    }
+
+    #[test]
+    fn an_explicit_cron_marker_wins_outright() {
+        // A wrapper that exports CRON=1 is believed even from a TTY-ish env
+        // (e.g. a scheduler running jobs under a pty).
+        assert_eq!(detect_started_by(true, true, true), "cron");
     }
 
     #[test]
@@ -1586,7 +1667,7 @@ mod tests {
             model: None,
             effort: None,
         };
-        let err = agent_run_at(&opts, &home, "/bin/cat", |_| {
+        let err = agent_run_at(&opts, &home, "/bin/cat", "user", |_| {
             panic!("nothing may spawn into a cwd that does not exist")
         })
         .unwrap_err();
