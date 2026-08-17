@@ -14,6 +14,7 @@ import { settings, setSettings, DEFAULTS } from "./settings.js";
 import { div, el } from "./dom.js";
 import { asDialog } from "./a11y.js";
 import { openFleetPalette } from "./fleetPalette.js";
+import { toggleDashboard } from "./dashboard.js";
 
 const ZOOM_MIN = 50;
 const ZOOM_MAX = 200;
@@ -100,6 +101,12 @@ const KEYMAP = [
       // surface and opens over whatever panel is up.
       { keys: "⌘⇧A", label: "Agents everywhere — the fleet palette", on: ["A"],
         run: () => openFleetPalette() },
+      // The fleet dashboard spans every workspace, so its toggle is global —
+      // no guard, like the ⌘-digit panel chords. Imported directly, the
+      // openFleetPalette precedent. (shell.html assigns ⌘⇧D here; the
+      // terminal's split-down moved to ⌘⇧S below.)
+      { keys: "⌘⇧D", label: "Fleet dashboard — every agent, one panel", on: ["D"],
+        run: () => toggleDashboard() },
       // Bound on the capital: with ⇧ held, e.key is "F", which is what lets
       // this coexist with plain ⌘F below (see the shiftKey bail in onKey).
       { keys: "⌘⇧F", label: "Search in project files", on: ["F"],
@@ -148,7 +155,10 @@ const KEYMAP = [
       { keys: "⌘D", label: "Split the terminal right", on: ["d"],
         guard: () => !typing() && !treeFocused(),
         run: () => api.splitTerminal("row") },
-      { keys: "⌘⇧D", label: "Split the terminal down", on: ["D"],
+      // Was ⌘⇧D, which now belongs to the fleet dashboard (shell.html) — a
+      // chord advertised in the titlebar has to work everywhere, including a
+      // focused terminal, so the split yields rather than sharing on a guard.
+      { keys: "⌘⇧S", label: "Split the terminal down", on: ["S"],
         guard: () => !typing() && !treeFocused(),
         run: () => api.splitTerminal("col") },
       // Handled ahead of the table (⌘⌥ arrow chords, shared with the pane

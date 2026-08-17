@@ -12,6 +12,7 @@ import {
 import { initTree } from "./tree.js";
 import { initDnd } from "./dnd.js";
 import { initUsage } from "./usage.js";
+import { initDashboard } from "./dashboard.js";
 import { initAnchors, onAnchorChange } from "./anchors.js";
 import {
   initTerminals,
@@ -409,6 +410,7 @@ async function bootstrap() {
   onAnchorChange(followWorkspacePanels); // panel set follows the active workspace
   initClaudePanel(); // registers its onAnchorChange listener synchronously
   initTitlebar(); // path/branch/bell dropdowns; registers its listener too
+  initDashboard(); // wires #dashboard-btn / #more-btn; ⌘⇧D works even without this
   initUpdate(); // update pill left of ⌘P; a no-op in the browser
   nudgeMonoFont(); // after initTitlebar, so the bell is there to paint into
   initUsage(); // usage rings; polls the plan limits on its own timer

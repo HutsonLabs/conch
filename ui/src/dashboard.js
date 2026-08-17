@@ -1,0 +1,1111 @@
+// The fleet dashboard panel (E9): every agent on every known host, one pane
+// (mockups: docs/mockups/agentic-os/06-dashboard.html, 07-dashboard-list.html;
+// titlebar delta: shell.html). Opened from the titlebar's dedicated dashboard
+// button or ⌘⇧D — the dashboard spans every workspace, so it is NOT one of the
+// per-workspace panels (terminal / editor / claude): it opens OVER them,
+// leaving their on/off set untouched, and closing it restores exactly the
+// arrangement that was on screen before.
+//
+// Data is `fleet_list` — the Rust fan-out across this machine, every paired
+// peer, and every live pooled SSH connection — polled lightly while the panel
+// is visible and read entirely from the agent dirs (~/.term-hut/agents): the
+// footer says so, and nothing here attaches.
+//
+// index.html is coordinator-owned. The pane mount (#dashboard-pane), the
+// titlebar dashboard button (#dashboard-btn) and the ellipsis More… button
+// (#more-btn) are applied at integration time; this module tolerates their
+// absence (it creates its own pane mount) so ⌘⇧D works either way. Styles
+// ride along in an injected module stylesheet (the agentContextCard.js
+// precedent), reusing the shipped agent-cards.css for everything card-shaped.
+import { invoke } from "./tauri.js";
+import { div, el, tildify } from "./dom.js";
+import { toast } from "./toast.js";
+import { getUiState, saveUiState } from "./uistate.js";
+import { settings } from "./settings.js";
+import { filterFleet, fleetTime } from "./fleetPalette.js";
+import { renderAgentCard, renderAgentListRow, openAgentDetails } from "./agentCard.js";
+import {
+  isUncommitted,
+  renderDrawer,
+  broomTip,
+  renderWorktreeGlyph,
+  renderDirtyChip,
+} from "./housekeeping.js";
+import { sessionGlyph, mountSessionTree } from "./sessionTree.js";
+
+// The data leg, seamed like fleetPalette.js: bun's suite shares one module
+// registry, so tests inject their own invoke instead of fighting over the
+// tauri.js stub. Every backend call in this module goes through `call`.
+let call = (cmd, args) => invoke(cmd, args);
+export function _setInvokeForTest(fn) {
+  call = fn;
+}
+
+/// How often the visible dashboard re-reads the fleet. Each tick is one
+/// fleet_list, served per-host from the backend's snapshot cache.
+export const POLL_MS = 4000;
+
+/// Account rings re-fetch cadence (usage.js polls the same undocumented
+/// endpoint at the same pace) and the worktree-footprint cache TTL — a
+/// footprint is a git status on the agent's host, so it must not ride every
+/// 4s fleet tick.
+const USAGE_MS = 60_000;
+const FOOTPRINT_TTL = 30_000;
+
+/// Filter placeholder — exact copy (issue #51 / 06-dashboard.html).
+export const FILTER_PLACEHOLDER = "filter — label, cwd, host";
+
+/// The toast behind `new agent` until E10's dialog registers a listener that
+/// preventDefault()s the event.
+export const NEW_AGENT_TOAST =
+  "the new-agent dialog isn't wired yet (E10) — start one from a workspace composer meanwhile";
+
+// Footer hints — exact copy from the spec (issue #50 / 06-dashboard.html).
+export const FOOT_HINTS = [
+  ["↵", "open workspace"],
+  ["n", "new session"],
+  ["click", "card details"],
+  ["⌘⇧A", "palette"],
+];
+export const FOOT_NOTE_PRE = "status from ";
+export const FOOT_NOTE_PATH = "~/.term-hut/agents";
+export const FOOT_NOTE_POST = " — no attach needed";
+export const FOOT_NOTE = FOOT_NOTE_PRE + FOOT_NOTE_PATH + FOOT_NOTE_POST;
+
+// The workspace panels main.js owns. The dashboard opens over them; a
+// show-panel for any of them closes the dashboard again.
+const PANELS = ["terminal", "editor", "claude"];
+
+// --- module state ------------------------------------------------------------
+
+let pane = null; // the #dashboard-pane section, once ensured
+let contentEl = null; // .dash-grid / .dash-list host inside .dash-scroll
+let wired = false; // window listeners registered once
+let pollTimer = null;
+let seq = 0; // fetch generation — a slow reply can't overwrite a fast one
+
+let fleet = { hosts: [], agents: [] };
+let query = ""; // the filter field's live text
+let chip = "all"; // the active state chip
+let view = null; // "grid" | "list"; resolved lazily from the persisted pref
+const dismissed = new Set(); // "dismiss"ed agent ids, session-scoped
+
+// toolbar DOM, built once by buildBar
+let filterInput = null;
+let chipsEl = null;
+let ringEls = null; // { "5h": el, wk: el }
+let gridBtn = null;
+let listBtn = null;
+let broomBtn = null;
+let broomBadge = null;
+
+// enrichment caches
+const footprints = new Map(); // hostKey|cwd -> { at, fp }
+const trees = new Map(); // agent id -> { mtime, tree } (housekeep_session_tree)
+let usageAt = 0;
+let hkRows = null; // last housekeep_scan rows (with conns re-attached)
+let drawerEl = null; // the open housekeeping drawer, if any
+let overlayClose = null; // the open details overlay's close fn, if any
+
+export const dashboardOpen = () => document.body?.dataset?.dashboard === "on";
+
+/// Test hook: back to a cold module (data and caches, not the built pane).
+export function _resetForTest() {
+  fleet = { hosts: [], agents: [] };
+  query = "";
+  chip = "all";
+  view = null;
+  dismissed.clear();
+  footprints.clear();
+  trees.clear();
+  usageAt = 0;
+  hkRows = null;
+  closeHousekeeping();
+  overlayClose?.();
+  overlayClose = null;
+  if (filterInput) filterInput.value = "";
+}
+
+// --- the ellipsis (More…) menu ----------------------------------------------
+// Panel switching and the app actions fold in here per shell.html: a panels
+// section (Terminal ⌘1 / Editor ⌘2 / Claude ⌘3 / Fleet dashboard ⌘⇧D) and an
+// app section (Settings… ⌘, / About term.hut). The model is pure — the
+// coordinator (or a test) can render its own surface from it — and this
+// module also ships the default popover renderer for the titlebar button.
+
+/// Which panels are on screen right now, straight from the body flags
+/// main.js paints. Injectable for tests and for callers with their own state.
+export function panelStates() {
+  const ds = document.body?.dataset ?? {};
+  return {
+    terminal: ds.terminal === "on",
+    editor: ds.editor === "on",
+    claude: ds.claude === "on",
+    dashboard: ds.dashboard === "on",
+  };
+}
+
+/// The menu as data: sections of { label, kbd?, action, checked? }.
+export function moreMenuModel(state = panelStates()) {
+  return [
+    {
+      title: "panels",
+      items: [
+        { label: "Terminal", kbd: "⌘1", action: "panel:terminal", checked: !!state.terminal },
+        { label: "Editor", kbd: "⌘2", action: "panel:editor", checked: !!state.editor },
+        { label: "Claude", kbd: "⌘3", action: "panel:claude", checked: !!state.claude },
+        { label: "Fleet dashboard", kbd: "⌘⇧D", action: "dashboard", checked: !!state.dashboard },
+      ],
+    },
+    {
+      title: "app",
+      items: [
+        { label: "Settings…", kbd: "⌘,", action: "settings" },
+        { label: "About term.hut", action: "about" },
+      ],
+    },
+  ];
+}
+
+/// Run one menu action. Panel rows go through the same "show-panel" event the
+/// tree and IDE use (main.js listens), which also closes the dashboard;
+/// settings rides the titlebar gear so the modal keeps its one entry point.
+export function runMenuAction(action) {
+  if (action.startsWith("panel:")) {
+    window.dispatchEvent(new CustomEvent("show-panel", { detail: action.slice(6) }));
+    return;
+  }
+  if (action === "dashboard") {
+    toggleDashboard();
+    return;
+  }
+  if (action === "settings") {
+    const btn = document.getElementById("settings-btn");
+    if (btn) btn.click();
+    else toast("settings are unavailable here", "info");
+    return;
+  }
+  if (action === "about") {
+    const v = window.__TAURI__?.app?.getVersion?.();
+    Promise.resolve(v)
+      .then((ver) => toast(ver ? `term.hut ${ver}` : "term.hut", "info"))
+      .catch(() => toast("term.hut", "info"));
+  }
+}
+
+let menuEl = null; // non-null exactly while the More… menu is open
+
+export function closeMoreMenu() {
+  menuEl?.remove();
+  menuEl = null;
+}
+
+/// Build the popover from the model. Pure DOM — positioning and dismissal
+/// belong to toggleMoreMenu.
+export function renderMoreMenu(model = moreMenuModel(), onAction = runMenuAction) {
+  const pop = div("pop dash-menu");
+  for (const sect of model) {
+    pop.appendChild(div("pop-sect", sect.title));
+    for (const it of sect.items) {
+      const row = div("pop-row");
+      row.appendChild(el("span", "lbl", it.label));
+      if (it.checked) row.appendChild(el("span", "ck", "✓"));
+      if (it.kbd) row.appendChild(el("kbd", null, it.kbd));
+      row.addEventListener("click", () => {
+        closeMoreMenu();
+        onAction(it.action);
+      });
+      pop.appendChild(row);
+    }
+  }
+  return pop;
+}
+
+/// Toggle the menu under its titlebar button (right-aligned, the bell-menu
+/// convention). A click anywhere else closes it.
+export function toggleMoreMenu(anchorBtn) {
+  if (menuEl) {
+    closeMoreMenu();
+    return;
+  }
+  ensureStyles();
+  menuEl = renderMoreMenu();
+  document.body.appendChild(menuEl);
+  const r = anchorBtn?.getBoundingClientRect?.();
+  if (r) {
+    const mw = menuEl.getBoundingClientRect?.()?.width || 220;
+    menuEl.style.left = Math.max(6, Math.min(r.right - mw, window.innerWidth - mw - 6)) + "px";
+    menuEl.style.top = r.bottom + 6 + "px";
+  }
+  const dismiss = (e) => {
+    if (anchorBtn && (e.target === anchorBtn || anchorBtn.contains?.(e.target))) return;
+    if (menuEl && !menuEl.contains?.(e.target)) closeMoreMenu();
+    if (!menuEl) window.removeEventListener("mousedown", dismiss, true);
+  };
+  window.addEventListener("mousedown", dismiss, true);
+}
+
+// --- pure toolbar helpers ----------------------------------------------------
+
+/// The bare host name for a fleet entry: null for local, "deck.local" for
+/// `ssh deck.local`, a peer by its display name.
+export function hostName(a) {
+  if (!a || a.hostKind === "local" || !a.host) return null;
+  return a.host.startsWith("ssh ") ? a.host.slice(4) : a.host;
+}
+
+/// The state chips with their live counts (06-dashboard.html: `all 7 ·
+/// needs you 2 · working 2 · finished 1`, plus 09's `uncommitted` chip fed
+/// by housekeeping's dirty detection).
+export function chipModel(agents, uncommittedIds = new Set()) {
+  const n = (f) => agents.filter(f).length;
+  return [
+    { id: "all", label: "all", count: agents.length },
+    { id: "needs", label: "needs you", count: n((a) => a.state === "waiting-on-you") },
+    { id: "working", label: "working", count: n((a) => a.state === "working") },
+    { id: "finished", label: "finished", count: n((a) => a.state === "finished") },
+    { id: "uncommitted", label: "uncommitted", count: n((a) => uncommittedIds.has(a.id)) },
+  ];
+}
+
+/// Filter the fleet by the active chip.
+export function applyChip(agents, chipId, uncommittedIds = new Set()) {
+  switch (chipId) {
+    case "needs": return agents.filter((a) => a.state === "waiting-on-you");
+    case "working": return agents.filter((a) => a.state === "working");
+    case "finished": return agents.filter((a) => a.state === "finished");
+    case "uncommitted": return agents.filter((a) => uncommittedIds.has(a.id));
+    default: return agents;
+  }
+}
+
+/// The persisted grid/list choice ("grid" until someone picks list).
+export function viewPref(state = getUiState()) {
+  return state?.dashView === "list" ? "list" : "grid";
+}
+
+/// Reset phrasing for the account-ring tooltips, the mockup's three shapes:
+/// "34m", "1h 12m", and "Thu 9am" beyond two days out.
+export function fmtReset(iso, nowMs = Date.now()) {
+  if (!iso) return null;
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return null;
+  const mins = Math.round((t - nowMs) / 60000);
+  if (mins <= 0) return "now";
+  if (mins < 60) return `${mins}m`;
+  if (mins < 48 * 60) {
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    return m ? `${h}h ${m}m` : `${h}h`;
+  }
+  const d = new Date(t);
+  const wd = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d.getDay()];
+  const h12 = d.getHours() % 12 || 12;
+  const mm = d.getMinutes();
+  return `${wd} ${h12}${mm ? ":" + String(mm).padStart(2, "0") : ""}${d.getHours() < 12 ? "am" : "pm"}`;
+}
+
+/// Account-ring tooltip: `account 5h window · 34% · resets 1h 12m`. Failures
+/// of the undocumented usage endpoint read as "no data", never as an error
+/// (the usage.js posture).
+export function accountTip(kind, w, nowMs = Date.now()) {
+  const base = kind === "wk" ? "account weekly" : "account 5h window";
+  const p = w?.percent;
+  if (typeof p !== "number" || !Number.isFinite(p)) return `${base} · no data`;
+  const pct = Math.round(Math.max(0, Math.min(100, p)));
+  const reset = fmtReset(w.resetsAt, nowMs);
+  return `${base} · ${pct}%` + (reset ? ` · resets ${reset}` : "");
+}
+
+/// The repos worth sweeping for the broom, derived from the fleet itself:
+/// one target per host+repo an agent lives in (the footprint's worktree
+/// repo when known — the agent cwd IS the worktree, not the repo — else the
+/// cwd). Peer hosts are skipped: housekeep_scan speaks Option<SshConn>, and
+/// a peer-shaped conn is not one; stale hosts are skipped as unreachable.
+export function scanTargets(agents, fpLookup = fpOf) {
+  const out = new Map();
+  for (const a of agents ?? []) {
+    const cwd = a.meta?.cwd;
+    if (!cwd || a.hostKind === "peer" || a.stale) continue;
+    const repo = fpLookup(a)?.worktree?.repo ?? cwd;
+    const host = hostName(a);
+    const key = `${host ?? ""}|${repo}`;
+    if (!out.has(key)) out.set(key, { repo, host, conn: a.conn ?? null });
+  }
+  return [...out.values()];
+}
+
+// --- fleet entry → card record -----------------------------------------------
+
+/// The display label, the palette's rule: meta label, else the cwd's last
+/// segment, else the id.
+export function agentLabel(a) {
+  const cwd = a.meta?.cwd ?? "";
+  return a.meta?.label || tildify(cwd).split("/").pop() || a.id || "";
+}
+
+/// The flat sort (06-dashboard.html): needs-you first — longest-stalled at
+/// the top, that is what most needs a human — then everyone else by recency.
+export function sortFleet(agents) {
+  const needs = (a) => (a.state === "waiting-on-you" ? 1 : 0);
+  return [...agents].sort((x, y) => {
+    const n = needs(y) - needs(x);
+    if (n) return n;
+    if (needs(x)) return (x.mtime ?? 0) - (y.mtime ?? 0);
+    return (y.mtime ?? 0) - (x.mtime ?? 0);
+  });
+}
+
+/// One fleet_list entry as the agent record agentCard.js renders — the wire
+/// states (fleet.rs derive_state) split into the card's six faces, the host
+/// tag reduced to the bare name the remote glyph's tooltip wants, and the
+/// worktree footprint folded in as the diff chip. `_fleet` keeps the raw
+/// entry so the verbs can reach id + verbatim conn.
+export function toCardRecord(a, opts = {}) {
+  const now = opts.now ?? Date.now();
+  const d = a.stateDetail ?? {};
+  const rec = {
+    id: a.id,
+    label: agentLabel(a),
+    host: hostName(a),
+    cwd: tildify(a.meta?.cwd ?? ""),
+    state: a.state,
+    time: fleetTime(a.mtime, now),
+    model: a.meta?.model || undefined,
+    permissionMode: a.meta?.permission_mode || undefined,
+    agentDir: `~/.term-hut/agents/${a.id}`,
+    stale: !!a.stale,
+    _fleet: a,
+  };
+  if (a.meta?.started_by) rec.started = { by: `started by ${a.meta.started_by}` };
+  switch (a.state) {
+    case "waiting-on-you":
+      if (d.reason === "question") {
+        rec.state = "needs-question";
+        rec.question = { text: d.question ?? "" };
+      } else {
+        rec.state = "needs-permission";
+        rec.ask = { tool: d.tool ?? "Tool", command: d.command ?? null };
+      }
+      break;
+    case "finished":
+      rec.summary = { text: d.summary ?? "" };
+      break;
+    case "error":
+      rec.error = { say: "stopped on an error", stderr: d.message ?? "" };
+      break;
+    case "exited":
+      rec.exited = {
+        sub: a.lastHeartbeat ? `last heartbeat ${fleetTime(a.lastHeartbeat, now)}` : "",
+      };
+      break;
+  }
+  const fp = opts.footprint;
+  if (fp?.exists && (fp.dirty || (fp.added ?? 0) > 0 || (fp.deleted ?? 0) > 0)) {
+    rec.diffstat = { add: fp.added ?? 0, del: fp.deleted ?? 0 };
+  }
+  return rec;
+}
+
+// --- enrichment: footprints, usage, the broom scan ---------------------------
+
+const fpKeyOf = (a) => `${a.hostKey ?? ""}|${a.meta?.cwd ?? ""}`;
+
+function fpOf(a) {
+  return footprints.get(fpKeyOf(a))?.fp ?? null;
+}
+
+/// Refresh one agent's worktree footprint if its cache entry is stale. The
+/// claim is written before the await so a burst of ticks can't stack calls.
+async function ensureFootprint(a, now) {
+  const cwd = a.meta?.cwd;
+  if (!cwd || a.hostKind === "peer" || a.stale) return;
+  const key = fpKeyOf(a);
+  const hit = footprints.get(key);
+  if (hit && now - hit.at < FOOTPRINT_TTL) return;
+  footprints.set(key, { at: now, fp: hit?.fp ?? null });
+  const args = { cwd };
+  if (a.conn) args.conn = a.conn;
+  const fp = await call("housekeep_footprint", args).catch(() => null);
+  const cur = footprints.get(key);
+  if (cur && fp) cur.fp = fp;
+}
+
+function uncommittedIds(agents) {
+  return new Set(agents.filter((a) => isUncommitted(fpOf(a))).map((a) => a.id));
+}
+
+function treeOf(a) {
+  return trees.get(a.id)?.tree ?? null;
+}
+
+/// Refresh one agent's session tree when its stream moved (mtime is the
+/// stream's own clock, so an idle agent costs nothing per tick). Peers are
+/// skipped for the same Option<SshConn> reason as the footprints.
+async function ensureTree(a, _now) {
+  if (a.hostKind === "peer" || a.stale) return;
+  const hit = trees.get(a.id);
+  if (hit && hit.mtime === a.mtime) return;
+  trees.set(a.id, { mtime: a.mtime, tree: hit?.tree ?? null });
+  const args = { agentId: a.id, label: agentLabel(a), live: !a.processGone };
+  if (a.conn) args.conn = a.conn;
+  const tree = await call("housekeep_session_tree", args).catch(() => null);
+  const cur = trees.get(a.id);
+  if (cur && tree) cur.tree = tree;
+}
+
+async function maybeUsage() {
+  if (Date.now() - usageAt < USAGE_MS) return;
+  usageAt = Date.now();
+  const u = await call("usage_fetch", {}).catch(() => null);
+  paintRings(u);
+}
+
+function paintRings(u) {
+  if (!ringEls) return;
+  for (const [kind, key] of [["5h", "fiveHour"], ["wk", "week"]]) {
+    const m = ringEls[kind];
+    const w = u?.[key];
+    m.setAttribute("data-tip", accountTip(kind, w));
+    const p = typeof w?.percent === "number" && Number.isFinite(w.percent)
+      ? Math.round(Math.max(0, Math.min(100, w.percent))) : 0;
+    m.querySelector(".ring")?.style.setProperty("--p", String(p));
+  }
+}
+
+/// Sweep the fleet's repos for leftovers and repaint the broom badge. Rows
+/// get their host's conn re-attached (housekeep_scan reports only the host
+/// label), which removal and review need back.
+async function scanLeftovers() {
+  const targets = scanTargets(fleet.agents ?? []);
+  const res = targets.length
+    ? await call("housekeep_scan", { targets }).catch(() => null)
+    : { rows: [] };
+  hkRows = res?.rows ?? [];
+  const connOf = new Map(targets.map((t) => [t.host ?? "", t.conn]));
+  for (const r of hkRows) r.conn = connOf.get(r.host ?? "") ?? null;
+  paintBroom();
+}
+
+function paintBroom() {
+  if (!broomBtn) return;
+  const n = hkRows?.length ?? 0;
+  broomBtn.setAttribute("title", broomTip(hkRows ?? []));
+  broomBadge.hidden = n === 0;
+  broomBadge.textContent = n ? String(n) : "";
+}
+
+// --- the housekeeping drawer -------------------------------------------------
+
+function closeHousekeeping() {
+  if (!drawerEl) return;
+  document.removeEventListener("keydown", onDrawerKey, true);
+  drawerEl.remove();
+  drawerEl = null;
+}
+
+function onDrawerKey(e) {
+  if (e.key !== "Escape") return;
+  e.preventDefault?.();
+  e.stopPropagation?.();
+  closeHousekeeping();
+}
+
+/// The broom's drawer over the pane: every leftover worktree and branch,
+/// housekeeping.js's renderDrawer skinned by the .hk styles index.html
+/// already carries. Opening rescans, so the drawer never shows a stale sweep.
+export async function openHousekeeping() {
+  ensurePane();
+  closeHousekeeping();
+  await scanLeftovers();
+  const { el: drawer } = renderDrawer(hkRows ?? [], {
+    autoClean: { enabled: settings().hkAutoClean, days: settings().hkAutoCleanDays },
+    onClose: closeHousekeeping,
+    // TODO(E9): a per-row review surface (open the leftover worktree in a
+    // workspace) needs an anchor hand-off that has no event contract yet.
+    onReview: (row) => toast(`review ${row.path ?? row.branch} in its workspace`, "info"),
+    // TODO(E9): PR creation has no backend command yet.
+    onMakePr: () => toast("make PR isn't wired yet", "info"),
+    onRemove: async (rows) => {
+      const items = rows.map((r) => ({
+        kind: r.kind,
+        repo: r.repo,
+        path: r.path ?? null,
+        branch: r.branch ?? null,
+        conn: r.conn ?? null,
+      }));
+      const res = await call("housekeep_remove", { items }).catch((e) => {
+        toast(String(e), "err");
+        return null;
+      });
+      const failed = Array.isArray(res) ? res.filter((r) => !r.ok) : [];
+      for (const f of failed) toast(`${f.path ?? f.branch}: ${f.error}`, "err");
+      footprints.clear(); // removed trees change the dirty chips too
+      await openHousekeeping(); // rescan + re-render the drawer
+      refreshDashboard();
+    },
+  });
+  drawerEl = drawer;
+  pane.appendChild(drawer);
+  document.addEventListener("keydown", onDrawerKey, true);
+}
+
+// --- the new-agent hand-off --------------------------------------------------
+
+/// Dispatch the `new-agent-open` contract (E10's dialog listens and
+/// preventDefault()s once it exists). Unhandled, it says so instead of
+/// silently doing nothing.
+export function openNewAgent(detail = {}) {
+  const ev = new CustomEvent("new-agent-open", { detail, cancelable: true });
+  const unhandled = window.dispatchEvent(ev);
+  if (unhandled) toast(NEW_AGENT_TOAST, "info");
+}
+
+// --- the pane ----------------------------------------------------------------
+
+function footRow() {
+  const foot = div("dash-foot");
+  for (const [k, label] of FOOT_HINTS) {
+    const s = el("span");
+    s.appendChild(el("b", null, k));
+    s.append(` ${label}`);
+    foot.appendChild(s);
+  }
+  const note = el("span", "df-note");
+  note.append(FOOT_NOTE_PRE);
+  note.appendChild(el("b", null, FOOT_NOTE_PATH));
+  note.append(FOOT_NOTE_POST);
+  foot.appendChild(note);
+  return foot;
+}
+
+/// Find or create the pane mount, and build the .dash scaffolding into it
+/// once. index.html's coordinator-applied `<section id="dashboard-pane">`
+/// wins when present; without it the section is created next to the other
+/// panes so the module works before integration (and under tests).
+function ensurePane() {
+  if (pane) return pane;
+  ensureStyles();
+  pane = document.getElementById("dashboard-pane");
+  if (!pane) {
+    pane = document.createElement("section");
+    pane.id = "dashboard-pane";
+    pane.setAttribute("aria-label", "Fleet dashboard");
+    (document.getElementById("panes") ?? document.body).appendChild(pane);
+  }
+  const dash = div("dash");
+  dash.appendChild(buildBar());
+  const scroll = div("dash-scroll");
+  contentEl = div("dash-grid");
+  scroll.appendChild(contentEl);
+  dash.appendChild(scroll);
+  dash.appendChild(footRow());
+  pane.appendChild(dash);
+  return pane;
+}
+
+// Icon-only toolbar marks, straight from the mockup (safe static markup, set
+// via innerHTML — the dom.js CHECK_SVG precedent).
+const SVG15 =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" ' +
+  'stroke-linecap="round" stroke-linejoin="round">';
+const SEARCH_SVG =
+  SVG15 + '<path d="M10 10m-7 0a7 7 0 1 0 14 0a7 7 0 1 0 -14 0"/><path d="M21 21l-6 -6"/></svg>';
+const GRID_SVG =
+  SVG15 + '<path d="M4 4h6v6H4z"/><path d="M14 4h6v6h-6z"/><path d="M4 14h6v6H4z"/>' +
+  '<path d="M14 14h6v6h-6z"/></svg>';
+const LIST_SVG = SVG15 + '<path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/></svg>';
+const BROOM_SVG =
+  SVG15 + '<path d="M19 3l-8.5 8.5"/><path d="M10 11l3 3"/>' +
+  '<path d="M5 21c3.5 -1 5.5 -3 6.5 -6l-3 -3c-3 1 -5 3 -6 6.5z"/></svg>';
+
+export const currentView = () => view ?? (view = viewPref());
+
+function setView(v) {
+  if (v !== "grid" && v !== "list") return;
+  view = v;
+  saveUiState({ dashView: v });
+  paintViewButtons();
+  render();
+}
+
+function paintViewButtons() {
+  gridBtn?.classList.toggle("active", currentView() === "grid");
+  listBtn?.classList.toggle("active", currentView() === "list");
+}
+
+function dtool(title, svg, onClick) {
+  const b = el("button", "dtool");
+  b.setAttribute("title", title);
+  b.innerHTML = svg;
+  b.addEventListener("click", (e) => {
+    e.stopPropagation?.();
+    onClick();
+  });
+  return b;
+}
+
+function meterEl(kind) {
+  const m = el("span", "m tip tb");
+  m.setAttribute("data-tip", accountTip(kind, null));
+  const ring = el("span", "ring");
+  ring.style.setProperty("--p", "0");
+  m.appendChild(ring);
+  m.appendChild(el("span", "ml", kind));
+  return m;
+}
+
+/// The toolbar (06-dashboard.html): filter · state chips · account rings ·
+/// grid/list toggle · broom · the accent new-agent CTA.
+function buildBar() {
+  const bar = div("dash-bar");
+
+  const wrap = div("dash-filter");
+  const icon = el("span", "df-icon");
+  icon.innerHTML = SEARCH_SVG;
+  filterInput = document.createElement("input");
+  filterInput.className = "df-input";
+  filterInput.type = "text";
+  filterInput.spellcheck = false;
+  filterInput.setAttribute("placeholder", FILTER_PLACEHOLDER);
+  filterInput.addEventListener("input", () => {
+    query = filterInput.value ?? "";
+    render();
+  });
+  wrap.append(icon, filterInput);
+  bar.appendChild(wrap);
+
+  chipsEl = div("dash-chips"); // display:contents — the chips sit in the bar's flow
+  bar.appendChild(chipsEl);
+
+  const right = div("dash-right");
+  ringEls = { "5h": meterEl("5h"), wk: meterEl("wk") };
+  right.appendChild(ringEls["5h"]);
+  right.appendChild(ringEls.wk);
+  right.appendChild(el("span", "vsep"));
+  gridBtn = dtool("Grid view", GRID_SVG, () => setView("grid"));
+  listBtn = dtool("List view", LIST_SVG, () => setView("list"));
+  right.appendChild(gridBtn);
+  right.appendChild(listBtn);
+  broomBtn = dtool("Housekeeping", BROOM_SVG, () => {
+    openHousekeeping();
+  });
+  broomBadge = el("span", "hk-count");
+  broomBadge.hidden = true;
+  broomBtn.appendChild(broomBadge);
+  right.appendChild(broomBtn);
+  const newBtn = el("button", "dash-new", "new agent");
+  newBtn.addEventListener("click", () => openNewAgent());
+  right.appendChild(newBtn);
+  bar.appendChild(right);
+
+  paintViewButtons();
+  return bar;
+}
+
+function paintChips(model) {
+  if (!chipsEl) return;
+  const btns = model.map((c) => {
+    const b = el("button", "fchip" + (chip === c.id ? " active" : ""), c.label + " ");
+    // Zero-count chips wear the bare label (09's `needs you`); `all` always
+    // carries its count.
+    if (c.count > 0 || c.id === "all") b.appendChild(el("b", null, String(c.count)));
+    else b.textContent = c.label;
+    b.dataset && (b.dataset.chip = c.id);
+    b.addEventListener("click", () => {
+      chip = chip === c.id ? "all" : c.id; // re-click returns to all
+      render();
+    });
+    return b;
+  });
+  chipsEl.replaceChildren(...btns);
+}
+
+/// The agents the current filter + chip leave on screen, in render order:
+/// needs-you first, then recency — the same list feeds both views.
+export function visibleAgents() {
+  const base = (fleet.agents ?? []).filter((a) => !dismissed.has(a.id));
+  const un = uncommittedIds(base);
+  return sortFleet(applyChip(filterFleet(base, query), chip, un));
+}
+
+// Render the pane from current state: chips with live counts, then the
+// grid/list content.
+function render() {
+  if (!pane) return;
+  const base = (fleet.agents ?? []).filter((a) => !dismissed.has(a.id));
+  paintChips(chipModel(base, uncommittedIds(base)));
+  renderContent(visibleAgents());
+}
+
+// --- the views ---------------------------------------------------------------
+
+/// Both views, one flat sequence — no host grouping: remoteness is the dim
+/// broadcast glyph agentCard.js already renders from `record.host`, and a
+/// stale host's cards dim to last-known values.
+function renderContent(list) {
+  if (!contentEl) return;
+  // Never yank a half-typed quick reply out from under the user: skip this
+  // repaint while the caret sits in a reply box holding text. The next tick
+  // repaints once the reply is sent or abandoned.
+  const at = document.activeElement;
+  if (at && at.classList?.contains?.("ac-reply") && at.value && pane.contains?.(at)) return;
+  const grid = currentView() === "grid";
+  contentEl.className = grid ? "dash-grid" : "dash-list";
+  if (!list.length) {
+    contentEl.replaceChildren(div("dash-empty", "no matching agents"));
+    return;
+  }
+  const nodes = list.map((a) => {
+    const fp = fpOf(a);
+    const rec = toCardRecord(a, { footprint: fp });
+    const node = grid
+      ? renderAgentCard(rec, { onAction })
+      : renderAgentListRow(rec, { onAction });
+    if (a.stale) node.classList.add("stale");
+    decorate(node, a, fp, grid);
+    return node;
+  });
+  contentEl.replaceChildren(...nodes);
+}
+
+/// The E11 marks on top of the plain card/row: the subagent glyph by the
+/// label (click → session-tree popover), the worktree glyph in the path
+/// slot, and — cards only, a row has no room for the long form — the yellow
+/// uncommitted chip that outlives the run.
+function decorate(node, a, fp, grid) {
+  const glyph = sessionGlyph(treeOf(a), (t) => openTreePop(node, t));
+  if (glyph) {
+    const anchor = node.querySelector(grid ? ".ac-path" : ".l-place");
+    anchor?.parentNode?.insertBefore(glyph, anchor);
+  }
+  const wtg = renderWorktreeGlyph(fp);
+  if (wtg) {
+    if (grid) node.querySelector(".ac-path")?.appendChild(wtg);
+    else {
+      const place = node.querySelector(".l-place");
+      place?.insertBefore(wtg, place.querySelector(".dir"));
+    }
+  }
+  if (grid) {
+    const chipEl = renderDirtyChip(fp);
+    if (chipEl) {
+      const newBtn = node.querySelector(".ac-new");
+      newBtn?.parentNode?.insertBefore(chipEl, newBtn);
+    }
+  }
+}
+
+function closeTreePops() {
+  pane?.querySelectorAll?.(".st-pop")?.forEach((p) => p.remove());
+}
+
+function openTreePop(node, tree) {
+  closeTreePops();
+  const pop = mountSessionTree(node, tree);
+  // Clicks inside the popover must not fall through to the card's
+  // click-for-details; the next click anywhere else dismisses it.
+  pop.addEventListener?.("click", (e) => e.stopPropagation?.());
+  document.addEventListener("mousedown", closeTreePops, { once: true, capture: true });
+}
+
+// --- the verbs ---------------------------------------------------------------
+// Answers ride the unattached answers.rs commands with the entry's verbatim
+// conn (fleet_list's stateDetail carries no request id, so the backend's own
+// pending-request re-read is the guard; an alreadyAnswered result surfaces
+// as a toast). The attach-ish verbs ride the palette's fleet-attach +
+// show-panel contract — opening the workspace is always this explicit verb,
+// never a side effect of clicking around a card.
+
+function onAction(action, rec, value) {
+  const a = rec._fleet ?? rec;
+  switch (action) {
+    case "details":
+      closeTreePops();
+      overlayClose?.();
+      overlayClose = openAgentDetails(rec, {
+        onAction,
+        host: pane,
+        onClose: () => (overlayClose = null),
+      });
+      break;
+    case "allow-once":
+      answerPermission(a, "allow");
+      break;
+    case "allow-always":
+      answerPermission(a, "always");
+      break;
+    case "deny":
+      answerPermission(a, "deny");
+      break;
+    case "reply":
+      // The list row's bare `reply` button carries no text — that face's
+      // one-liner lives on the card/overlay, so open the overlay to type it.
+      if (value) answerText(a, value);
+      else onAction("details", rec);
+      break;
+    case "open-workspace":
+    // TODO(E9): review-diff should land in the session diff inbox once an
+    // event contract for it exists; the workspace is the review surface today.
+    case "review-diff":
+    // TODO(E9): try-again wants a real unattached restart verb (backend);
+    // attaching puts the composer one keystroke from a retry meanwhile.
+    case "try-again":
+    // TODO(E9): start-again means respawning a dead agent — E10's
+    // `hut agent run` surface; attaching shows the kept transcript meanwhile.
+    case "start-again":
+      attachWorkspace(a, rec);
+      break;
+    case "new-session":
+      openNewAgent({ cwd: a.meta?.cwd ?? null, host: a.host ?? null, conn: a.conn ?? null });
+      break;
+    case "dismiss":
+      // Session-scoped: the card leaves this dashboard, the agent dir (and
+      // any other viewer) keeps it. Cleaning the dir up is the broom's job.
+      dismissed.add(a.id);
+      render();
+      break;
+    case "clean-up":
+      openHousekeeping();
+      break;
+  }
+}
+
+async function answerPermission(a, decision) {
+  try {
+    const args = { agentId: a.id, decision };
+    if (a.conn) args.conn = a.conn;
+    const r = await call("agent_answer_permission", args);
+    if (r?.alreadyAnswered) toast(r.message ?? "already answered", "info");
+  } catch (e) {
+    toast(String(e), "err");
+  }
+  refreshDashboard();
+}
+
+async function answerText(a, text) {
+  try {
+    const args = { agentId: a.id, text };
+    if (a.conn) args.conn = a.conn;
+    const r = await call("agent_answer_text", args);
+    if (r?.alreadyAnswered) toast(r.message ?? "already answered", "info");
+  } catch (e) {
+    toast(String(e), "err");
+  }
+  refreshDashboard();
+}
+
+/// The palette's hand-off, verbatim: surface the chat panel (which also
+/// dismisses this dashboard) and broadcast fleet-attach with the agent's id
+/// and untouched conn — claude.js attaches the conversation that already
+/// exists on the agent's host.
+function attachWorkspace(a, rec) {
+  overlayClose?.();
+  overlayClose = null;
+  window.dispatchEvent(new CustomEvent("show-panel", { detail: "claude" }));
+  window.dispatchEvent(
+    new CustomEvent("fleet-attach", {
+      detail: {
+        agentId: a.id,
+        conn: a.conn ?? null,
+        cwd: a.meta?.cwd ?? null,
+        label: rec?.label ?? agentLabel(a),
+        host: a.host ?? null,
+        anchorId: null,
+        anchored: false,
+      },
+    })
+  );
+}
+
+// --- data --------------------------------------------------------------------
+
+/// One fleet_list round trip plus the enrichment the toolbar and cards read
+/// (worktree footprints, account rings); keeps the last good answer on
+/// failure. Public so verbs can force a refresh right after acting.
+export async function refreshDashboard() {
+  const gen = ++seq;
+  maybeUsage();
+  const data = await call("fleet_list", {}).catch(() => null);
+  if (gen !== seq || !dashboardOpen()) return;
+  if (data) fleet = data;
+  const now = Date.now();
+  await Promise.all(
+    (fleet.agents ?? []).flatMap((a) => [ensureFootprint(a, now), ensureTree(a, now)])
+  );
+  if (gen !== seq || !dashboardOpen()) return;
+  render();
+}
+
+// --- open / close ------------------------------------------------------------
+
+function paintButton(on) {
+  const btn = document.getElementById("dashboard-btn");
+  if (!btn) return;
+  btn.classList.toggle("active", on);
+  btn.setAttribute("aria-pressed", on ? "true" : "false");
+}
+
+export function openDashboard() {
+  ensureWired();
+  ensurePane();
+  if (dashboardOpen()) return;
+  document.body.dataset.dashboard = "on";
+  paintButton(true);
+  refreshDashboard().then(() => scanLeftovers().catch(() => {}));
+  if (!pollTimer) pollTimer = setInterval(refreshDashboard, POLL_MS);
+}
+
+export function closeDashboard() {
+  if (pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+  seq++; // orphan any in-flight fetch
+  if (!dashboardOpen()) return;
+  document.body.dataset.dashboard = "off";
+  paintButton(false);
+  // The workspace panels come back from display:none — let xterm and the
+  // editor re-measure in case the window changed size underneath them.
+  if (typeof Event === "function") window.dispatchEvent(new Event("resize"));
+}
+
+/// ⌘⇧D, the titlebar button, and the menu row all land here.
+export function toggleDashboard() {
+  dashboardOpen() ? closeDashboard() : openDashboard();
+}
+
+/// Window listeners, once: surfacing any workspace panel (the tree opening a
+/// file, the palette attaching a conversation) dismisses the dashboard —
+/// it covers those panels, and "show me the editor" means see it.
+function ensureWired() {
+  if (wired) return;
+  wired = true;
+  window.addEventListener("show-panel", (e) => {
+    if (PANELS.includes(e.detail)) closeDashboard();
+    else if (e.detail === "dashboard") openDashboard();
+  });
+}
+
+/// Coordinator entry point (main.js bootstrap): wire the titlebar buttons.
+/// Idempotent, and optional — ⌘⇧D self-initializes through toggleDashboard.
+export function initDashboard() {
+  ensureWired();
+  ensureStyles(); // the titlebar buttons wear this stylesheet from launch
+  const dashBtn = document.getElementById("dashboard-btn");
+  dashBtn?.addEventListener("click", () => toggleDashboard());
+  const moreBtn = document.getElementById("more-btn");
+  moreBtn?.addEventListener("click", (e) => {
+    e.stopPropagation?.();
+    toggleMoreMenu(moreBtn);
+  });
+  paintButton(dashboardOpen());
+}
+
+// --- styles ------------------------------------------------------------------
+// index.html is coordinator-owned, so the dashboard chrome rides along here
+// (the agentContextCard.js precedent). Cards, rows, chips, rings, tooltips
+// and the details overlay all come from the shipped agent-cards.css; the
+// .hk drawer and .st-pop session-tree skins are already in index.html. This
+// block adds only the pane scaffolding (mockup 06/07), the cover rules that
+// float the dashboard over the workspace panels, and the More… popover.
+const CSS = `
+/* the pane: a mantle card like the other panes, shown over them */
+#dashboard-pane{min-width:0;min-height:0;position:relative;display:none;
+  flex-direction:column;background:var(--bg-alt);border-radius:1rem;
+  box-sizing:border-box;overflow:hidden}
+body[data-dashboard="on"] #dashboard-pane{display:flex;flex:1}
+/* the dashboard spans every workspace, so this one's panels and file tree
+   step aside while it is up (their on/off flags are untouched) */
+body[data-dashboard="on"] #panes{display:flex}
+body[data-dashboard="on"] #panes > *:not(#dashboard-pane){display:none !important}
+body[data-dashboard="on"] #sidebar,
+body[data-dashboard="on"] #sidebar-gutter{display:none !important}
+
+.dash{flex:1;display:flex;flex-direction:column;min-height:0}
+.dash-bar{flex:none;display:flex;align-items:center;gap:0.4375rem;
+  padding:0.625rem 0.75rem 0.5625rem}
+
+/* toolbar: filter, state chips, then the account's windows and the panel
+   verbs — matching the composer's right-to-left weight (mockup 06/07/09) */
+.dash-filter{display:flex;align-items:center;gap:0.4375rem;flex:0 1 15rem;min-width:8rem;
+  background:var(--surface);border:1px solid var(--border);border-radius:0.4375rem;
+  padding:0.25rem 0.5625rem}
+.dash-filter .df-icon{display:inline-flex;flex:none;color:var(--subtext)}
+.dash-filter .df-icon svg{width:0.8125rem;height:0.8125rem}
+.dash-filter .df-input{flex:1;min-width:0;border:0;background:transparent;outline:none;
+  font-family:inherit;font-size:0.6875rem;color:var(--text)}
+.dash-filter .df-input::placeholder{color:var(--ctp-overlay1)}
+.dash-chips{display:contents}
+.fchip{border:1px solid var(--border);background:transparent;border-radius:999px;
+  padding:0.125rem 0.625rem;font-size:0.6875rem;color:var(--subtext);white-space:nowrap;
+  font-family:inherit;cursor:pointer}
+.fchip b{font-weight:600;color:var(--text-alt)}
+.fchip:hover{color:var(--text);background:var(--bg)}
+.fchip.active{background:color-mix(in srgb,var(--accent) 18%,transparent);
+  border-color:color-mix(in srgb,var(--accent) 45%,var(--border));color:var(--text)}
+.dash-right{margin-left:auto;display:flex;align-items:center;gap:0.625rem}
+.dash-right .vsep{width:1px;height:1rem;background:var(--border)}
+.dtool{position:relative;display:flex;align-items:center;color:var(--subtext);
+  padding:0.1875rem;border-radius:0.3125rem;border:0;background:transparent;cursor:pointer}
+.dtool:hover{color:var(--text)}
+.dtool.active{color:var(--text)}
+.dtool svg{width:0.9375rem;height:0.9375rem;display:block}
+.dtool .hk-count[hidden]{display:none}
+.dash-new{background:var(--accent);color:var(--bg);font-weight:600;border:0;cursor:pointer;
+  border-radius:0.4375rem;padding:0.25rem 0.6875rem;font-size:0.6875rem;white-space:nowrap;
+  font-family:inherit}
+.dash-scroll{flex:1;min-height:0;overflow-y:auto;padding:0.125rem 0.75rem 0.75rem}
+.dash-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(20.5rem,1fr));gap:0.625rem}
+.dash-list{display:block}
+.dash-empty{padding:1.5rem;font-size:0.6875rem;color:var(--subtext);text-align:center}
+/* stale hosts dim to last-known values, the palette's rule */
+.dash .acard.stale,.dash .lrow.stale{opacity:0.45}
+/* the session-tree popover anchors to its card/row (index.html positions
+   .st-pop; the .pop base visual isn't in index.html, so it rides here) */
+.dash .acard,.dash .lrow{position:relative}
+.dash .pop{position:absolute;background:var(--bg-alt);border:1px solid var(--border);
+  border-radius:0.75rem;overflow:hidden;box-shadow:0 0.75rem 2rem hsla(240,21%,4%,0.5)}
+.dash .pop-head{display:flex;align-items:baseline;gap:0.5rem;
+  padding:0.625rem 0.875rem;border-bottom:1px solid var(--border)}
+.dash .pop-head .t{font-weight:600;font-size:0.75rem;color:var(--text)}
+.dash .pop-head .s{font-size:0.625rem;color:var(--subtext);font-family:var(--font-mono)}
+.dash .pop-foot{padding:0.4375rem 0.875rem 0.625rem;border-top:1px solid var(--border);
+  font-size:0.625rem;line-height:1.45;color:var(--subtext)}
+.dash-foot{flex:none;display:flex;gap:1rem;padding:0.4375rem 0.875rem;
+  border-top:1px solid var(--border);font-size:0.625rem;color:var(--ctp-overlay1)}
+.dash-foot b{color:var(--ctp-overlay2);font-weight:500}
+.dash-foot .df-note{margin-left:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* the two coordinator-added titlebar buttons (the #settings-btn recipe), so
+   index.html only needs their markup */
+#dashboard-btn,#more-btn{-webkit-app-region:no-drag;border:0;background:transparent;
+  color:var(--subtext);padding:4px;cursor:pointer;position:relative;
+  display:flex;align-items:center}
+#dashboard-btn:hover,#more-btn:hover,#dashboard-btn.active{color:var(--text)}
+#dashboard-btn svg,#more-btn svg{width:0.9375rem;height:0.9375rem;display:block}
+
+/* the More… popover (shell.html's ellipsis menu) */
+.dash-menu{position:fixed;z-index:40;width:13.75rem;padding-bottom:0.375rem;
+  background:var(--bg-alt);border:1px solid var(--border);border-radius:0.75rem;
+  overflow:hidden;box-shadow:0 0.75rem 2rem hsla(240,21%,4%,0.5)}
+.dash-menu .pop-sect{display:flex;align-items:center;gap:0.375rem;
+  padding:0.5625rem 0.875rem 0.125rem;font-size:0.625rem;letter-spacing:0.04em;
+  text-transform:uppercase;color:var(--ctp-overlay2)}
+.dash-menu .pop-row{display:flex;align-items:center;gap:0.5rem;
+  padding:0.3125rem 0.625rem;margin:0 0.25rem;border-radius:0.375rem;cursor:default}
+.dash-menu .pop-row:hover{background:var(--surface)}
+.dash-menu .pop-row .lbl{flex:1;font-size:0.75rem;color:var(--text)}
+.dash-menu .pop-row .ck{color:var(--green);font-size:0.6875rem}
+.dash-menu kbd{font-family:var(--font-mono);font-size:0.625rem;
+  border:1px solid var(--border);border-radius:0.25rem;padding:0 0.25rem;
+  color:var(--subtext)}
+`;
+
+function ensureStyles() {
+  if (document.getElementById?.("dashboard-style")) return;
+  const s = document.createElement("style");
+  s.id = "dashboard-style";
+  s.textContent = CSS;
+  document.head.appendChild(s);
+}
