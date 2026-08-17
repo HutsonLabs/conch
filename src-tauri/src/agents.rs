@@ -257,6 +257,12 @@ fn path_expr(id: &str, sub: &str) -> String {
 // Create the agent dir + FIFO, write the launcher, and nohup it. Echoes
 // "HUT_PID <pid>" on success. `claude_bin` is an absolute path when we already
 // resolved one (local); empty means "resolve it from PATH on the host".
+//
+// The host provenance patch is appended by the script, not baked into `meta`
+// in Rust, because the two run on different machines for an ssh spawn: the
+// agent's host is wherever this script executes, and the GUI machine's
+// hostname would be a lie. `tr -cd` clamps it to JSON-safe characters so a
+// hostile hostname cannot corrupt meta.jsonl.
 fn spawn_script(
     id: &str,
     cwd: &str,
@@ -280,6 +286,8 @@ mkdir -p "$AGDIR"
 : >> "$AGDIR/out.ndjson"
 : >> "$AGDIR/err.log"
 printf '%s\n' {meta} >> "$AGDIR/meta.jsonl"
+HUT_HOST=$(hostname -s 2>/dev/null || uname -n 2>/dev/null || echo unknown)
+printf '{{"host":"%s"}}\n' "$(printf '%s' "$HUT_HOST" | tr -cd 'A-Za-z0-9._-')" >> "$AGDIR/meta.jsonl"
 if [ -z "$HUT_CLAUDE" ]; then HUT_CLAUDE=$(command -v claude || true); fi
 if [ -z "$HUT_CLAUDE" ]; then echo "claude CLI not found on PATH" >&2; exit 1; fi
 cat > "$AGDIR/run.sh" <<'HUT_RUN_EOF'
@@ -480,18 +488,22 @@ fn run_script(
             let (out, err, _) = ssh_mgr.exec(c, &format!("\"$SHELL\" -lc {}", q(script)))?;
             Ok((out, err))
         }
-        None => {
-            let out = Command::new("/bin/sh")
-                .arg("-c")
-                .arg(script)
-                .output()
-                .map_err(|e| e.to_string())?;
-            Ok((
-                String::from_utf8_lossy(&out.stdout).into_owned(),
-                String::from_utf8_lossy(&out.stderr).into_owned(),
-            ))
-        }
+        None => run_local(script),
     }
+}
+
+/// The local arm of [`run_script`] on its own: no SshManager, no Tauri — the
+/// runner `hut agent run` hands to [`spawn_with`] when the app never starts.
+pub fn run_local(script: &str) -> Result<(String, String), String> {
+    let out = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(script)
+        .output()
+        .map_err(|e| e.to_string())?;
+    Ok((
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    ))
 }
 
 // --- Event payloads ---------------------------------------------------------
@@ -527,28 +539,97 @@ pub(crate) fn exit_payload(anchor_id: &str, agent_id: &str, gen: u64) -> serde_j
     serde_json::json!({ "anchorId": anchor_id, "agentId": agent_id, "gen": gen })
 }
 
-// --- Commands --------------------------------------------------------------
+// --- Headless spawn --------------------------------------------------------
+// Everything between a spawn request and a running detached agent, with no
+// Tauri app and no SshManager in sight: `hut agent run` (cron's entrypoint)
+// builds a SpawnParams and hands spawn_with a plain local runner, while the
+// GUI's agent_spawn command below wraps the same function around run_script's
+// two transports. One arg contract, one meta shape, one script — factored so
+// the two paths cannot drift.
 
-/// Spawn a detached agent. Returns its pid. The caller mints `agent_id` (it
-/// needs a handle before the CLI reports a session_id) and attaches separately.
-#[tauri::command(async)]
-#[allow(clippy::too_many_arguments)]
-pub fn agent_spawn(
-    ssh_mgr: State<'_, ssh::SshManager>,
-    agent_id: String,
-    cwd: Option<String>,
-    permission_mode: Option<String>,
-    model: Option<String>,
-    effort: Option<String>,
-    resume: Option<String>,
-    fork: Option<bool>,
-    label: Option<String>,
-    cross_session_inbound: Option<String>,
-    conn: Option<SshConn>,
-) -> Result<u32, String> {
-    check_id(&agent_id)?;
+/// Everything a spawn needs, free of Tauri types.
+pub struct SpawnParams {
+    pub agent_id: String,
+    pub cwd: String,
+    pub permission_mode: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub resume: Option<String>,
+    pub fork: bool,
+    pub label: Option<String>,
+    pub cross_session_inbound: Option<String>,
+    /// Absolute path when the caller already resolved one; empty means
+    /// "resolve from PATH on the host" (the spawn script's `command -v`).
+    pub claude_bin: String,
+    /// Extra env exported to the agent for its lifetime (IDE integration).
+    pub env: Vec<(String, String)>,
+    /// Run provenance: who initiated this spawn — `"user"` (someone in the
+    /// GUI or at a shell) or `"cron"` (an unattended scheduler; the CLI's
+    /// heuristic decides, see cli.rs detect_started_by). Written into the
+    /// spawn-time meta so any device can render "started by cron" without
+    /// attaching.
+    pub started_by: String,
+}
 
-    // The exact CLI arg contract, identical on both transports.
+impl Default for SpawnParams {
+    fn default() -> Self {
+        SpawnParams {
+            agent_id: String::new(),
+            cwd: String::new(),
+            permission_mode: None,
+            model: None,
+            effort: None,
+            resume: None,
+            fork: false,
+            label: None,
+            cross_session_inbound: None,
+            claude_bin: String::new(),
+            env: Vec::new(),
+            started_by: "user".into(),
+        }
+    }
+}
+
+/// Mint a fresh agent id, same shape as the frontend's (ui/src/agents.js):
+/// `ag_` + millis in base36 + 6 random base36 chars. The CLI needs a handle
+/// before the spawned CLI ever reports a session_id, exactly like the GUI.
+pub fn mint_agent_id() -> String {
+    fn base36(mut n: u128) -> String {
+        const D: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+        if n == 0 {
+            return "0".into();
+        }
+        let mut s = Vec::new();
+        while n > 0 {
+            s.push(D[(n % 36) as usize]);
+            n /= 36;
+        }
+        s.reverse();
+        String::from_utf8(s).unwrap()
+    }
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    // Entropy from the same well the web token uses; nanos as a last resort.
+    let rand = crate::cli::random_hex()
+        .ok()
+        .and_then(|h| u128::from_str_radix(&h[..16], 16).ok())
+        .unwrap_or_else(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.subsec_nanos() as u128)
+                .unwrap_or(0)
+        });
+    let mut tail = base36(rand);
+    tail.truncate(6);
+    format!("ag_{}{}", base36(ms), tail)
+}
+
+// The exact `claude` argv for a spawn, identical on every transport and every
+// caller. Errors are the pre-flight validations that must fail before any
+// script reaches a shell.
+fn spawn_args(p: &SpawnParams) -> Result<Vec<String>, String> {
     let mut args: Vec<String> = vec![
         "-p".into(),
         "--input-format".into(),
@@ -570,15 +651,15 @@ pub fn agent_spawn(
         // conversation too.
         "--replay-user-messages".into(),
         "--permission-mode".into(),
-        permission_mode.as_deref().unwrap_or("default").into(),
+        p.permission_mode.as_deref().unwrap_or("default").into(),
     ];
     // Empty string = "whatever the CLI would pick on its own", so the picker's
     // default option stays a true passthrough rather than pinning a model.
-    if let Some(m) = model.as_deref().filter(|s| !s.is_empty()) {
+    if let Some(m) = p.model.as_deref().filter(|s| !s.is_empty()) {
         args.push("--model".into());
         args.push(m.into());
     }
-    if let Some(e) = effort.as_deref().filter(|s| !s.is_empty()) {
+    if let Some(e) = p.effort.as_deref().filter(|s| !s.is_empty()) {
         args.push("--effort".into());
         args.push(e.into());
     }
@@ -588,7 +669,7 @@ pub fn agent_spawn(
     // picked a policy it rides `--settings` (flagSettings), which outranks the
     // CLI's mode-parity default. Values are pinned to the CLI's enum: they are
     // interpolated into JSON that a shell later carries.
-    if let Some(v) = cross_session_inbound.as_deref().filter(|s| !s.is_empty()) {
+    if let Some(v) = p.cross_session_inbound.as_deref().filter(|s| !s.is_empty()) {
         if !matches!(v, "accept" | "hold" | "refuse") {
             return Err(format!("bad crossSessionInbound value: {v}"));
         }
@@ -600,27 +681,82 @@ pub fn agent_spawn(
     // inline. Without this flag the CLI resolves permissions locally.
     args.push("--permission-prompt-tool".into());
     args.push("stdio".into());
-    if let Some(id) = resume.as_deref().filter(|s| !s.is_empty()) {
+    if let Some(id) = p.resume.as_deref().filter(|s| !s.is_empty()) {
         args.push("--resume".into());
         args.push(id.into());
-        if fork == Some(true) {
+        if p.fork {
             args.push("--fork-session".into());
         }
     }
+    Ok(args)
+}
 
-    let cwd = cwd.unwrap_or_default();
-    let meta = serde_json::json!({
-        "agent_id": agent_id,
-        "cwd": cwd,
-        "label": label.unwrap_or_default(),
-        "permission_mode": permission_mode.unwrap_or_else(|| "default".into()),
-        "model": model.unwrap_or_default(),
+// The meta.jsonl line written at spawn — the identity any device reads
+// without attaching. `started_by` + `started_at` here and the host patch the
+// spawn script appends (spawn_script) are the run's provenance: enough for a
+// card to say "started by cron · ran 22m" from the directory alone.
+fn spawn_meta(p: &SpawnParams) -> String {
+    serde_json::json!({
+        "agent_id": p.agent_id,
+        "cwd": p.cwd,
+        "label": p.label.clone().unwrap_or_default(),
+        "permission_mode": p.permission_mode.clone().unwrap_or_else(|| "default".into()),
+        "model": p.model.clone().unwrap_or_default(),
+        "started_by": p.started_by,
         "started_at": std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0),
     })
-    .to_string();
+    .to_string()
+}
+
+/// Spawn a detached agent through `run` (a script runner for whatever host the
+/// agent should live on — [`run_local`] for the CLI, run_script's transports
+/// for the GUI). Returns the agent's pid. The whole spawn path lives here so a
+/// headless caller and the tauri command below cannot diverge.
+pub fn spawn_with(
+    p: &SpawnParams,
+    run: impl FnOnce(&str) -> Result<(String, String), String>,
+) -> Result<u32, String> {
+    check_id(&p.agent_id)?;
+    let args = spawn_args(p)?;
+    let script = spawn_script(&p.agent_id, &p.cwd, &p.claude_bin, &args, &spawn_meta(p), &p.env);
+    let (out, err) = run(&script)?;
+    let pid = out
+        .lines()
+        .find_map(|l| l.strip_prefix("HUT_PID "))
+        .and_then(|p| p.trim().parse::<u32>().ok());
+    match pid {
+        Some(p) if p > 0 => Ok(p),
+        _ => Err(if err.trim().is_empty() {
+            "agent failed to start".into()
+        } else {
+            err.trim().to_string()
+        }),
+    }
+}
+
+// --- Commands --------------------------------------------------------------
+
+/// Spawn a detached agent. Returns its pid. The caller mints `agent_id` (it
+/// needs a handle before the CLI reports a session_id) and attaches separately.
+#[tauri::command(async)]
+#[allow(clippy::too_many_arguments)]
+pub fn agent_spawn(
+    ssh_mgr: State<'_, ssh::SshManager>,
+    agent_id: String,
+    cwd: Option<String>,
+    permission_mode: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
+    resume: Option<String>,
+    fork: Option<bool>,
+    label: Option<String>,
+    cross_session_inbound: Option<String>,
+    conn: Option<SshConn>,
+) -> Result<u32, String> {
+    check_id(&agent_id)?;
 
     // IDE integration: the env is exported at spawn so the agent gets
     // mcp__ide__* tools for the life of this attachment. Both the local port
@@ -640,20 +776,23 @@ pub fn agent_spawn(
             .unwrap_or_default(),
     };
 
-    let script = spawn_script(&agent_id, &cwd, &claude_bin, &args, &meta, &env);
-    let (out, err) = run_script(&ssh_mgr, conn.as_ref(), &script)?;
-    let pid = out
-        .lines()
-        .find_map(|l| l.strip_prefix("HUT_PID "))
-        .and_then(|p| p.trim().parse::<u32>().ok());
-    match pid {
-        Some(p) if p > 0 => Ok(p),
-        _ => Err(if err.trim().is_empty() {
-            "agent failed to start".into()
-        } else {
-            err.trim().to_string()
-        }),
-    }
+    let params = SpawnParams {
+        agent_id,
+        cwd: cwd.unwrap_or_default(),
+        permission_mode,
+        model,
+        effort,
+        resume,
+        fork: fork == Some(true),
+        label,
+        cross_session_inbound,
+        claude_bin,
+        env,
+        // A GUI spawn is always someone at the app: provenance is "user".
+        // Only the CLI path can be cron, and it decides for itself.
+        started_by: "user".into(),
+    };
+    spawn_with(&params, |s| run_script(&ssh_mgr, conn.as_ref(), s))
 }
 
 /// What an attach won. `gen` tags every event this attach's reader emits, so
@@ -1422,6 +1561,266 @@ mod liveness_tests {
     }
 }
 
+// The headless spawn path: spawn_with + a plain runner must produce the exact
+// agent-dir contract the GUI path produces, with no Tauri app anywhere. These
+// run under a scratch $HOME (the runner closure pins it), so they never touch
+// the real ~/.term-hut.
+#[cfg(test)]
+mod headless_spawn_tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+
+    fn temp_home(test: &str) -> PathBuf {
+        let h = std::env::temp_dir().join(format!(
+            "hut_headless_{}_{}_{}",
+            test,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&h).unwrap();
+        h
+    }
+
+    // A runner with $HOME pinned — exactly run_local plus the env override.
+    fn home_runner(home: &Path) -> impl FnOnce(&str) -> Result<(String, String), String> + '_ {
+        move |script: &str| {
+            let out = Command::new("/bin/sh")
+                .arg("-c")
+                .arg(script)
+                .env("HOME", home)
+                .output()
+                .map_err(|e| e.to_string())?;
+            Ok((
+                String::from_utf8_lossy(&out.stdout).into_owned(),
+                String::from_utf8_lossy(&out.stderr).into_owned(),
+            ))
+        }
+    }
+
+    // A claude stand-in that swallows the real argv (a bare /bin/cat would
+    // die on `-p`) and then blocks on the FIFO exactly like the CLI does.
+    fn stub_claude(home: &Path) -> String {
+        let p = home.join("claude-stub");
+        std::fs::write(&p, "#!/bin/sh\nexec /bin/cat\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn spawn_with_builds_the_full_agent_dir_and_a_live_detached_process() {
+        let home = temp_home("dir");
+        let p = SpawnParams {
+            agent_id: "ag_headless1".into(),
+            cwd: "/".into(),
+            label: Some("nightly triage".into()),
+            permission_mode: Some("acceptEdits".into()),
+            claude_bin: stub_claude(&home),
+            ..Default::default()
+        };
+        let pid = spawn_with(&p, home_runner(&home)).expect("headless spawn");
+        let d = home.join(".term-hut/agents/ag_headless1");
+        // Same layout the GUI attach path expects: FIFO in, out.ndjson,
+        // err.log, meta.jsonl, pid, fp.
+        use std::os::unix::fs::FileTypeExt;
+        let fifo = std::fs::metadata(d.join("in")).expect("in exists");
+        assert!(fifo.file_type().is_fifo(), "in must be a FIFO");
+        assert!(d.join("out.ndjson").exists());
+        assert!(d.join("err.log").exists());
+        let recorded: u32 = std::fs::read_to_string(d.join("pid"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert_eq!(recorded, pid, "returned pid must be the recorded one");
+        assert!(
+            !std::fs::read_to_string(d.join("fp")).unwrap().trim().is_empty(),
+            "spawn must fingerprint the process"
+        );
+        // The runner has long returned; the agent is nohup'd and still alive.
+        assert_eq!(unsafe { libc::kill(pid as i32, 0) }, 0, "agent must outlive the spawn call");
+        // Meta written at spawn, readable without attaching.
+        let meta: serde_json::Value = serde_json::from_str(
+            std::fs::read_to_string(d.join("meta.jsonl")).unwrap().lines().next().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(meta["agent_id"], "ag_headless1");
+        assert_eq!(meta["label"], "nightly triage");
+        assert_eq!(meta["permission_mode"], "acceptEdits");
+        assert!(meta["started_at"].as_u64().unwrap() > 0);
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn spawn_args_pins_the_cli_contract() {
+        // The wire argv the GUI path has always produced, now shared with the
+        // CLI: any drift here changes what an unattended agent can do.
+        let p = SpawnParams { agent_id: "ag_args1".into(), ..Default::default() };
+        let args = spawn_args(&p).unwrap();
+        let expected: Vec<String> = [
+            "-p",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--include-partial-messages",
+            "--verbose",
+            "--forward-subagent-text",
+            "--replay-user-messages",
+            "--permission-mode",
+            "default",
+            "--permission-prompt-tool",
+            "stdio",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(args, expected);
+    }
+
+    #[test]
+    fn spawn_args_carries_mode_model_effort_and_resume() {
+        let p = SpawnParams {
+            agent_id: "ag_args2".into(),
+            permission_mode: Some("acceptEdits".into()),
+            model: Some("opus".into()),
+            effort: Some("high".into()),
+            resume: Some("sess-1".into()),
+            fork: true,
+            ..Default::default()
+        };
+        let args = spawn_args(&p).unwrap();
+        let has_pair = |k: &str, v: &str| {
+            args.windows(2).any(|w| w[0] == k && w[1] == v)
+        };
+        assert!(has_pair("--permission-mode", "acceptEdits"));
+        assert!(has_pair("--model", "opus"));
+        assert!(has_pair("--effort", "high"));
+        assert!(has_pair("--resume", "sess-1"));
+        assert!(args.contains(&"--fork-session".to_string()));
+    }
+
+    #[test]
+    fn spawn_with_validates_before_any_script_runs() {
+        // A bad id or a bad cross-session policy must fail in Rust, never
+        // reach a shell. The runner panics if called to prove it.
+        let never = |_: &str| -> Result<(String, String), String> {
+            panic!("validation must reject before the runner is invoked")
+        };
+        let bad_id = SpawnParams { agent_id: "no-prefix".into(), ..Default::default() };
+        assert!(spawn_with(&bad_id, never).unwrap_err().contains("bad agent id"));
+        let bad_csi = SpawnParams {
+            agent_id: "ag_ok1".into(),
+            cross_session_inbound: Some("maybe".into()),
+            ..Default::default()
+        };
+        assert!(spawn_with(&bad_csi, never)
+            .unwrap_err()
+            .contains("crossSessionInbound"));
+    }
+
+    #[test]
+    fn spawn_with_reports_the_scripts_stderr_on_failure() {
+        // No claude on PATH and no resolved binary: the script's own error
+        // must reach the caller, not a generic "failed to start".
+        let home = temp_home("nobin");
+        let p = SpawnParams {
+            agent_id: "ag_nobin1".into(),
+            cwd: "/".into(),
+            ..Default::default()
+        };
+        let err = spawn_with(&p, |script| {
+            let out = Command::new("/bin/sh")
+                .arg("-c")
+                .arg(script)
+                .env("HOME", &home)
+                // Core utils but no claude (it lives in ~/.local/bin,
+                // /usr/local/bin or /opt/homebrew/bin, never /bin:/usr/bin).
+                .env("PATH", "/usr/bin:/bin")
+                .output()
+                .map_err(|e| e.to_string())?;
+            Ok((
+                String::from_utf8_lossy(&out.stdout).into_owned(),
+                String::from_utf8_lossy(&out.stderr).into_owned(),
+            ))
+        })
+        .unwrap_err();
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(err.contains("claude CLI not found"), "got: {err}");
+    }
+
+    #[test]
+    fn provenance_roundtrips_from_spawn_to_an_unattached_reader() {
+        // The #24 contract end to end: spawn writes started_by/started_at in
+        // meta and the script appends the executing host's name; list_script
+        // + merge_meta — the exact path agents_list serves cards from — must
+        // hand all three back without anyone ever attaching.
+        let home = temp_home("prov");
+        let p = SpawnParams {
+            agent_id: "ag_prov1".into(),
+            cwd: "/".into(),
+            claude_bin: stub_claude(&home),
+            started_by: "cron".into(),
+            ..Default::default()
+        };
+        let pid = spawn_with(&p, home_runner(&home)).expect("spawn");
+        let (out, err) = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(list_script())
+            .env("HOME", &home)
+            .output()
+            .map(|o| {
+                (
+                    String::from_utf8_lossy(&o.stdout).into_owned(),
+                    String::from_utf8_lossy(&o.stderr).into_owned(),
+                )
+            })
+            .unwrap();
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        let _ = std::fs::remove_dir_all(&home);
+        let row: serde_json::Value = serde_json::from_str(
+            out.lines()
+                .find(|l| l.contains("ag_prov1"))
+                .unwrap_or_else(|| panic!("no list row; out={out:?} err={err:?}")),
+        )
+        .unwrap();
+        let meta = merge_meta(row.get("meta"));
+        assert_eq!(meta["started_by"], "cron", "provenance must survive the list: {meta}");
+        assert!(meta["started_at"].as_u64().unwrap() > 0);
+        let host = meta["host"].as_str().unwrap_or_default();
+        assert!(
+            !host.is_empty(),
+            "the spawn script must record the executing host's name: {meta}"
+        );
+        assert!(
+            host.chars().all(|c| c.is_ascii_alphanumeric() || ".-_".contains(c)),
+            "host must be clamped to JSON-safe characters: {host:?}"
+        );
+    }
+
+    #[test]
+    fn a_gui_shaped_spawn_defaults_its_provenance_to_user() {
+        // agent_spawn pins "user" explicitly; the default agrees, so no
+        // as-yet-unlabeled caller can accidentally claim cron.
+        let p = SpawnParams::default();
+        assert_eq!(p.started_by, "user");
+        assert!(spawn_meta(&p).contains(r#""started_by":"user""#));
+    }
+
+    #[test]
+    fn minted_ids_pass_the_shell_safety_gate_and_do_not_collide() {
+        let a = mint_agent_id();
+        let b = mint_agent_id();
+        assert!(check_id(&a).is_ok(), "minted id must be spawnable: {a}");
+        assert!(a.starts_with("ag_"));
+        assert_ne!(a, b, "two mints in a row must differ");
+    }
+}
+
 /// Kill an agent's process, then detach. Only ever user-initiated.
 #[tauri::command(async)]
 pub fn agent_stop(
@@ -1544,26 +1943,30 @@ pub fn agents_list(
         let Ok(mut v) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
         };
-        let merged = v
-            .get("meta")
-            .and_then(|m| m.as_array())
-            .map(|patches| {
-                let mut acc = serde_json::Map::new();
-                for p in patches {
-                    if let Some(obj) = p.as_object() {
-                        for (k, val) in obj {
-                            acc.insert(k.clone(), val.clone());
-                        }
-                    }
-                }
-                serde_json::Value::Object(acc)
-            })
-            .unwrap_or_else(|| serde_json::json!({}));
-        v["meta"] = merged;
+        v["meta"] = merge_meta(v.get("meta"));
         agents.push(v);
     }
     agents.sort_by_key(|a| std::cmp::Reverse(a["mtime"].as_u64().unwrap_or(0)));
     Ok(agents)
+}
+
+// Last-wins merge of one agent's meta.jsonl patch array into the single meta
+// object the frontend renders. This is how the spawn-time provenance line and
+// the script-appended host patch become one record without anyone attaching.
+fn merge_meta(meta: Option<&serde_json::Value>) -> serde_json::Value {
+    meta.and_then(|m| m.as_array())
+        .map(|patches| {
+            let mut acc = serde_json::Map::new();
+            for p in patches {
+                if let Some(obj) = p.as_object() {
+                    for (k, val) in obj {
+                        acc.insert(k.clone(), val.clone());
+                    }
+                }
+            }
+            serde_json::Value::Object(acc)
+        })
+        .unwrap_or_else(|| serde_json::json!({}))
 }
 
 /// The attached agent's id, host, and writer, cloned out so the caller works

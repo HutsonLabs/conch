@@ -48,6 +48,36 @@ claude -p --input-format stream-json --output-format stream-json \
   [docs/claude-2.1.228-protocol-notes.md](docs/claude-2.1.228-protocol-notes.md) §8.
   The panel is resizable by its top edge (persisted; double-click to reset).
 
+## Unattended agents (cron)
+
+Detached agents make the scheduling story almost embarrassingly small: the
+whole scheduler is cron on the host calling the spawn entrypoint.
+
+```
+30 5 * * *  hut agent run --cwd ~/work/term.hut \
+              --prompt-file ~/.term-hut/prompts/nightly-triage.md \
+              --permission-mode acceptEdits --label "nightly triage"
+```
+
+The app never runs. `hut agent run` spawns the agent `nohup`'d behind its
+FIFO, prints where it lives, and exits:
+
+```
+ag_m1kv38q2h4 · spawned · pid 4821 · ~/.term-hut/agents/ag_m1kv38q2h4/
+✓ detached — attach from any device with ⌘⇧A
+```
+
+The agent dir it writes is what any device discovers — open term.hut the next
+morning (on that machine, or another one over ssh) and the run is in ⌘⇧A and
+the bell menu like any other agent, because it *is* any other agent, with its
+meta recording that cron started it and when.
+
+Unattended runs want `--permission-mode acceptEdits` so no permission prompt
+stalls them overnight — there is nobody attached to answer one. An agent that
+stalls anyway shows as **waiting on you** in ⌘⇧A. For finer gating than a
+mode, use `~/.claude/settings.json` allow/deny rules or `PreToolUse` hooks;
+they apply to spawned agents like any other `claude` session.
+
 ## Drawings (`.excalidraw`)
 
 An `.excalidraw` file opens in the editor pane **as the drawing**, with the
