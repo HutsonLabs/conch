@@ -168,6 +168,7 @@ const {
   renderAgentCard, STATE_META, stateMeta, QUICK_REPLY_PLACEHOLDER,
   clampPct, fmtTok, ctxTip, windowTip, effortTip, permTip,
   TAIL_LINES, tailWindow,
+  renderAgentDetails, openAgentDetails,
 } = await import("../src/agentCard.js");
 
 const CSS = readFileSync(new URL("../agent-cards.css", import.meta.url), "utf8");
@@ -591,6 +592,207 @@ test("a record with no usage still renders the strip — layout, not data, is fi
   expect(vitals.classList.contains("ac-vitals")).toBe(true);
   expect(vitals.querySelectorAll(".ring").length).toBe(0);
   expect(vitals.querySelector(".hint").textContent).toBe("click for details");
+});
+
+// ---- details overlay --------------------------------------------------------
+
+// The mockup's schema-migration overlay, field for field.
+const OVL_AGENT = {
+  label: "schema migration",
+  state: "needs-permission",
+  cwd: "~/code/qflow",
+  branch: "migrate-v9",
+  diffstat: { add: 183, del: 42 },
+  ask: {
+    tool: "Bash",
+    command: "cargo sqlx migrate run",
+    sub: "against the staging database in .env — stalled 38m",
+  },
+  model: "fable-5",
+  effort: "high",
+  permissionMode: "acceptEdits",
+  usage: {
+    ctx: { percent: 61, used: 122000, limit: 200000, runTokens: 81400 },
+    fiveHour: { percent: 34, resets: "1h 12m", resetsLong: "in 1h 12m (3:47 pm)" },
+    week: { percent: 72, resets: "Thu 9am", resetsLong: "Thu 9am (in 3d)" },
+    tokens: { total: 81400, input: 48100, output: 33300, cacheRead: 612000 },
+  },
+  started: { at: "9:41 am", by: "by you, from this mac" },
+  turn: 12,
+  cliVersion: "2.1.233",
+  agentDir: "~/.term-hut/agents/ag_x2c81mfq0d/",
+  prompt: "apply the v9 schema migration to staging and verify the seed data still loads",
+  activity: [
+    { tool: "Read", arg: "migrations/0009_orders_split.sql" },
+    { tool: "Edit", arg: "migrations/0009_orders_split.sql" },
+    { tool: "Bash", arg: "cargo sqlx prepare --check" },
+    { tool: "Bash", arg: "cargo sqlx migrate run — waiting for permission", running: true },
+  ],
+};
+
+const rowByKey = (root, key) =>
+  root.querySelectorAll(".ovl-row").find((r) => r.querySelector(".k").textContent === key);
+
+test("overlay head: badge · label · state chip · esc ✕", () => {
+  const ovl = renderAgentDetails(OVL_AGENT);
+  expect(ovl.classList.contains("ovl-wrap")).toBe(true);
+  const head = ovl.querySelector(".ovl-head");
+  expect(head.querySelector(".abadge").classList.contains("abadge-needs-input")).toBe(true);
+  expect(head.querySelector(".t").textContent).toBe("schema migration");
+  const chip = head.querySelector(".state-chip");
+  expect(chip.classList.contains("st-wait")).toBe(true);
+  expect(chip.textContent).toBe("waiting on you");
+  expect(head.querySelector("button.x").textContent).toBe("esc ✕");
+});
+
+test("pending-ask block: the CLI's prompt, its choices, and the explicit exit", () => {
+  const ovl = renderAgentDetails(OVL_AGENT);
+  const ask = ovl.querySelector(".ovl-ask");
+  expect(ask.querySelector(".ac-say").textContent).toBe("Bash wants to run cargo sqlx migrate run");
+  expect(ask.querySelector(".ac-sub").textContent)
+    .toBe("against the staging database in .env — stalled 38m");
+  expect(ask.querySelectorAll("button.ac-btn").map((b) => b.textContent))
+    .toEqual(["allow once", "always", "deny"]);
+  const open = ask.querySelector("button.ac-open");
+  expect(open.innerHTML).toContain("open workspace");
+});
+
+test("a question overlay carries the quick reply in its ask block", () => {
+  const seen = [];
+  const ovl = renderAgentDetails(AGENTS["needs-question"], {
+    onAction: (a, _agent, v) => seen.push([a, v]),
+  });
+  const input = ovl.querySelector(".ovl-ask").querySelector("input.ac-reply");
+  expect(input.getAttribute("placeholder")).toBe(QUICK_REPLY_PLACEHOLDER);
+  input.value = "staging only";
+  fire(input, "keydown", { key: "Enter" });
+  expect(seen).toEqual([["reply", "staging only"]]);
+});
+
+test("overlay omits the ask block outside the needs-input states", () => {
+  expect(renderAgentDetails(AGENTS["working"]).querySelector(".ovl-ask")).toBeNull();
+  expect(renderAgentDetails(AGENTS["finished"]).querySelector(".ovl-ask")).toBeNull();
+});
+
+test("usage section: context, both windows with long resets, token breakdown", () => {
+  const ovl = renderAgentDetails(OVL_AGENT);
+  expect(rowByKey(ovl, "context").querySelector(".v").textContent).toBe("61% · 122k / 200k");
+  expect(rowByKey(ovl, "5h window").querySelector(".v").textContent)
+    .toBe("34% · resets in 1h 12m (3:47 pm)");
+  expect(rowByKey(ovl, "weekly").querySelector(".v").textContent)
+    .toBe("72% · resets Thu 9am (in 3d)");
+  expect(rowByKey(ovl, "tokens").querySelector(".v").textContent)
+    .toBe("81.4k total · 48.1k in · 33.3k out · 612k cache-read");
+  // the percent rows carry rings like the card face
+  expect(rowByKey(ovl, "context").querySelector(".ring").style.getPropertyValue("--p")).toBe("61");
+});
+
+test("run section: model+effort, permission, location, provenance, cli, agent dir", () => {
+  const ovl = renderAgentDetails(OVL_AGENT);
+  expect(rowByKey(ovl, "model").querySelector(".v").textContent).toBe("fable-5 high effort");
+  expect(rowByKey(ovl, "model").querySelector(".model-chip").textContent).toBe("fable-5");
+  expect(rowByKey(ovl, "permission mode").querySelector(".v").textContent).toBe("acceptEdits");
+  const loc = rowByKey(ovl, "location");
+  expect(loc.querySelector(".v").textContent).toBe("this mac · ~/code/qflow · migrate-v9+183-42");
+  expect(loc.querySelector(".status-diff").querySelector(".dadd").textContent).toBe("+183");
+  expect(rowByKey(ovl, "started").querySelector(".v").textContent)
+    .toBe("9:41 am · by you, from this mac · turn 12");
+  expect(rowByKey(ovl, "cli").querySelector(".v").textContent).toBe("Claude Code v2.1.233");
+  expect(rowByKey(ovl, "agent dir").querySelector(".v").textContent)
+    .toBe("~/.term-hut/agents/ag_x2c81mfq0d/");
+});
+
+test("a remote agent's location leads with its ssh host", () => {
+  const ovl = renderAgentDetails(AGENTS["needs-question"]);
+  expect(rowByKey(ovl, "location").querySelector(".v").textContent)
+    .toBe("ssh deck.local · ~/code/term.hut · main");
+});
+
+test("recent activity: the original ask, then the transcript's tool rows", () => {
+  const ovl = renderAgentDetails(OVL_AGENT);
+  const sects = ovl.querySelectorAll(".ovl-sect").map((s) => s.textContent);
+  expect(sects).toEqual(["usage", "run", "recent activity"]);
+  const msg = ovl.querySelector(".msg.user");
+  expect(msg.textContent)
+    .toBe("apply the v9 schema migration to staging and verify the seed data still loads");
+  const rows = ovl.querySelector(".ovl-body").querySelectorAll(".trow");
+  expect(rows.length).toBe(4);
+  expect(rows[3].querySelector(".tdot").classList.contains("run")).toBe(true);
+  expect(rows[3].querySelector(".targ").textContent)
+    .toBe("cargo sqlx migrate run — waiting for permission");
+});
+
+test("footer exact: keys on the left, the not-attached note on the right", () => {
+  const foot = renderAgentDetails(OVL_AGENT).querySelector(".ovl-foot");
+  expect(foot.children.map((c) => c.textContent)).toEqual([
+    "↵ allow once", "o open workspace", "n new session", "esc close",
+    "read from the agent dir — still not attached",
+  ]);
+  expect(foot.children[4].classList.contains("right")).toBe(true);
+  // no pending answer, no ↵ hint
+  const plain = renderAgentDetails(AGENTS["working"]).querySelector(".ovl-foot");
+  expect(plain.children.map((c) => c.textContent)).toEqual([
+    "o open workspace", "n new session", "esc close",
+    "read from the agent dir — still not attached",
+  ]);
+});
+
+test("openAgentDetails mounts, esc closes, and the key listener is released", () => {
+  const host = new FakeElement("div");
+  let closed = 0;
+  openAgentDetails(OVL_AGENT, { host, onClose: () => closed++ });
+  expect(host.querySelector(".ovl")).not.toBeNull();
+  docFire("keydown", { key: "Escape" });
+  expect(host.querySelector(".ovl")).toBeNull();
+  expect(closed).toBe(1);
+  docFire("keydown", { key: "Escape" });
+  expect(closed).toBe(1); // listener removed with the overlay
+});
+
+test("x button and scrim click close; clicks inside the card do not", () => {
+  const host = new FakeElement("div");
+  let closed = 0;
+  openAgentDetails(OVL_AGENT, { host, onClose: () => closed++ });
+  fire(host.querySelector(".ovl-body"), "click");
+  expect(closed).toBe(0);
+  fire(host.querySelector("button.x"), "click");
+  expect(closed).toBe(1);
+  openAgentDetails(OVL_AGENT, { host, onClose: () => closed++ });
+  fire(host.querySelector(".ovl-wrap"), "click"); // target is the scrim itself
+  expect(closed).toBe(2);
+});
+
+test("overlay keys: o and n emit their verbs, ↵ answers a pending ask — never while typing", () => {
+  const host = new FakeElement("div");
+  const seen = [];
+  const close = openAgentDetails(OVL_AGENT, { host, onAction: (a) => seen.push(a) });
+  docFire("keydown", { key: "o" });
+  docFire("keydown", { key: "n" });
+  docFire("keydown", { key: "Enter" });
+  expect(seen).toEqual(["open-workspace", "new-session", "allow-once"]);
+  seen.length = 0;
+  docFire("keydown", { key: "o", target: { tagName: "INPUT" } });
+  docFire("keydown", { key: "Enter", target: { tagName: "INPUT" } });
+  expect(seen).toEqual([]);
+  close();
+  // ↵ only answers when there is a pending permission ask
+  const seen2 = [];
+  const close2 = openAgentDetails(AGENTS["working"], { host, onAction: (a) => seen2.push(a) });
+  docFire("keydown", { key: "Enter" });
+  expect(seen2).toEqual([]);
+  close2();
+});
+
+test("opening the workspace from the overlay is the explicit button, never a side effect", () => {
+  const host = new FakeElement("div");
+  const seen = [];
+  const close = openAgentDetails(OVL_AGENT, { host, onAction: (a) => seen.push(a) });
+  fire(host.querySelector(".ovl-body"), "click");
+  fire(rowByKey(host, "location"), "click");
+  expect(seen).toEqual([]);
+  fire(host.querySelector(".ovl-ask").querySelector("button.ac-open"), "click");
+  expect(seen).toEqual(["open-workspace"]);
+  close();
 });
 
 // ---- stylesheet invariants --------------------------------------------------

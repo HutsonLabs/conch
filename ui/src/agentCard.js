@@ -389,3 +389,202 @@ function vitalsRow(agent) {
   row.appendChild(el("span", "hint", "click for details"));
   return row;
 }
+
+// ---- the details overlay ----------------------------------------------------
+// Everything the fixed-size card trims lands here: the pending ask with room
+// to explain itself, full usage numbers, the untruncated path and branch,
+// the run's provenance, and the transcript tail. Still a pure read of the
+// agent dir — opening the workspace is the explicit button, never a side
+// effect of clicking around.
+
+/// A key · value overlay row. Value parts may be strings or elements;
+/// null/undefined parts are dropped.
+function ovlRow(key, ...parts) {
+  const row = div("ovl-row");
+  row.appendChild(el("span", "k", key));
+  const v = el("span", "v");
+  for (const p of parts) if (p != null) v.append(p);
+  row.appendChild(v);
+  return row;
+}
+
+const bold = (text) => el("b", null, text);
+
+/// The ask block's explicit exit: a labeled open-workspace button (static
+/// markup + static label, set via innerHTML like the icon verbs).
+function openWorkspaceBtn(root, opts, agent) {
+  const b = el("button", "ac-open");
+  b.innerHTML = "open workspace " + OPEN_WORKSPACE_SVG;
+  b.addEventListener("click", (e) => {
+    e.stopPropagation?.();
+    emit(root, opts, "open-workspace", agent);
+  });
+  return b;
+}
+
+/// The pending-ask block for the two needs-input states: the face's own
+/// say/sub lines, the answer verbs (or the quick reply), and the explicit
+/// open-workspace exit.
+function ovlAsk(agent, opts, root) {
+  const box = div("ovl-ask");
+  for (const line of faceLines(agent)) box.appendChild(line);
+  const actions = div("ac-actions");
+  if (agent.state === "needs-permission") {
+    for (const [label, action, primary] of [
+      ["allow once", "allow-once", true],
+      ["always", "allow-always"],
+      ["deny", "deny"],
+    ]) {
+      actions.appendChild(
+        mkBtn(label, "ac-btn" + (primary ? " primary" : ""), (e) => {
+          e.stopPropagation?.();
+          emit(root, opts, action, agent);
+        })
+      );
+    }
+  } else {
+    actions.appendChild(quickReply(root, opts, agent));
+  }
+  actions.appendChild(openWorkspaceBtn(root, opts, agent));
+  box.appendChild(actions);
+  return box;
+}
+
+function ovlUsage(agent, body) {
+  const u = agent.usage;
+  if (!u) return;
+  body.appendChild(div("ovl-sect", "usage"));
+  if (u.ctx) {
+    const extra = u.ctx.used != null && u.ctx.limit != null
+      ? ` · ${fmtTok(u.ctx.used)} / ${fmtTok(u.ctx.limit)}` : null;
+    body.appendChild(ovlRow("context", ringEl(u.ctx.percent), bold(`${clampPct(u.ctx.percent)}%`), extra));
+  }
+  const windowRow = (key, w) => {
+    if (!w) return;
+    const resets = w.resetsLong ?? w.resets;
+    body.appendChild(ovlRow(key, ringEl(w.percent), bold(`${clampPct(w.percent)}%`),
+      resets ? ` · resets ${resets}` : null));
+  };
+  windowRow("5h window", u.fiveHour);
+  windowRow("weekly", u.week);
+  if (u.tokens) {
+    const t = u.tokens;
+    const parts = [];
+    if (t.input != null) parts.push(`${fmtTok(t.input)} in`);
+    if (t.output != null) parts.push(`${fmtTok(t.output)} out`);
+    if (t.cacheRead != null) parts.push(`${fmtTok(t.cacheRead)} cache-read`);
+    body.appendChild(ovlRow("tokens", bold(fmtTok(t.total)),
+      " total" + (parts.length ? " · " + parts.join(" · ") : "")));
+  }
+}
+
+function ovlRun(agent, body) {
+  body.appendChild(div("ovl-sect", "run"));
+  if (agent.model) {
+    body.appendChild(ovlRow("model", el("span", "model-chip", agent.model),
+      agent.effort ? ` ${agent.effort} effort` : null));
+  }
+  if (agent.permissionMode) {
+    body.appendChild(ovlRow("permission mode",
+      vicoEl("vico", permTip(agent.permissionMode), PERMISSION_SVG), agent.permissionMode));
+  }
+  const place = [agent.host ? `ssh ${agent.host}` : "this mac", agent.cwd, agent.branch]
+    .filter(Boolean).join(" · ");
+  body.appendChild(ovlRow("location", place, diffChip(agent.diffstat)));
+  const started = [agent.started?.at, agent.started?.by,
+    agent.turn != null ? `turn ${agent.turn}` : null].filter(Boolean).join(" · ");
+  if (started) body.appendChild(ovlRow("started", started));
+  if (agent.cliVersion) body.appendChild(ovlRow("cli", `Claude Code v${agent.cliVersion}`));
+  if (agent.agentDir) body.appendChild(ovlRow("agent dir", agent.agentDir));
+}
+
+function ovlActivity(agent, body) {
+  body.appendChild(div("ovl-sect", "recent activity"));
+  if (agent.prompt) body.appendChild(div("msg user", agent.prompt));
+  for (const t of agent.activity ?? agent.tail ?? []) body.appendChild(toolRow(t));
+}
+
+function ovlFoot(agent) {
+  const foot = div("ovl-foot");
+  const kb = (key, label) => {
+    const s = el("span");
+    s.appendChild(bold(key));
+    s.append(` ${label}`);
+    return s;
+  };
+  // ↵ maps to the state's pending answer; only the permission overlay has one.
+  if (agent.state === "needs-permission") foot.appendChild(kb("↵", "allow once"));
+  foot.appendChild(kb("o", "open workspace"));
+  foot.appendChild(kb("n", "new session"));
+  foot.appendChild(kb("esc", "close"));
+  foot.appendChild(el("span", "right", "read from the agent dir — still not attached"));
+  return foot;
+}
+
+/// Render the details overlay: a full-window scrim wrapping the fixed-height
+/// .ovl card. Emits "close" (x button, scrim click) alongside the card's
+/// action set; openAgentDetails handles the mounting and the keys.
+export function renderAgentDetails(agent, opts = {}) {
+  const meta = stateMeta(agent.state);
+  const wrap = div("ovl-wrap");
+  const ovl = div("ovl");
+
+  const head = div("ovl-head");
+  head.appendChild(el("span", "abadge " + meta.badge));
+  head.appendChild(el("span", "t", agent.label ?? ""));
+  head.appendChild(el("span", "state-chip " + meta.chip, meta.label));
+  head.appendChild(mkBtn("esc ✕", "x", (e) => {
+    e.stopPropagation?.();
+    emit(wrap, opts, "close", agent);
+  }));
+  ovl.appendChild(head);
+
+  const body = div("ovl-body");
+  if (agent.state === "needs-permission" || agent.state === "needs-question") {
+    body.appendChild(ovlAsk(agent, opts, wrap));
+  }
+  ovlUsage(agent, body);
+  ovlRun(agent, body);
+  ovlActivity(agent, body);
+  ovl.appendChild(body);
+
+  ovl.appendChild(ovlFoot(agent));
+  wrap.appendChild(ovl);
+  // Clicking the scrim (the wrap itself, never its children) closes.
+  wrap.addEventListener("click", (e) => {
+    if (e.target === wrap) emit(wrap, opts, "close", agent);
+  });
+  return wrap;
+}
+
+/// Mount the overlay and wire its keys: esc closes, o opens the workspace,
+/// n starts a new session, ↵ answers a pending permission ask — all inert
+/// while typing in the quick reply. Returns the close function.
+export function openAgentDetails(agent, opts = {}) {
+  const mount = opts.host ?? document.body;
+  const wrap = renderAgentDetails(agent, opts);
+  const close = () => {
+    document.removeEventListener("keydown", onKey);
+    wrap.remove();
+    opts.onClose?.();
+  };
+  const onKey = (e) => {
+    if (e.key === "Escape") {
+      close();
+      return;
+    }
+    const tag = e.target?.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA") return;
+    if (e.key === "o") emit(wrap, opts, "open-workspace", agent);
+    else if (e.key === "n") emit(wrap, opts, "new-session", agent);
+    else if (e.key === "Enter" && agent.state === "needs-permission") {
+      emit(wrap, opts, "allow-once", agent);
+    }
+  };
+  wrap.addEventListener("agent-card-action", (ev) => {
+    if (ev.detail?.action === "close") close();
+  });
+  document.addEventListener("keydown", onKey);
+  mount.appendChild(wrap);
+  return close;
+}
