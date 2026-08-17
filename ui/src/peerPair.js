@@ -236,6 +236,19 @@ class PeerPairModal {
       ),
     );
 
+    // A version-skewed pair still pairs, but it will run over the SSH fallback
+    // from the first command. The approval screen is where that has to be
+    // said — discovering it later reads as "pairing is broken".
+    if (o.degraded) {
+      const note = div(
+        "peer-degraded-note",
+        `This pair will run over the SSH fallback${
+          o.degradationReason ? ` (${o.degradationReason})` : ""
+        }. Pairing still pins the keys; the direct link starts working once both machines run the same term.hut.`,
+      );
+      this.body.appendChild(note);
+    }
+
     // Present, but deliberately small and last: they are evidence for a later
     // audit, not something a human verifies in the moment.
     const fps = [
@@ -375,6 +388,9 @@ export function ensurePeerStyles() {
   .peer-compare { font-size: 0.75rem; line-height: 1.5; color: var(--text-alt);
     padding: 0.5rem 0.625rem; border-radius: 0.375rem; background: var(--surface);
     border-left: 0.125rem solid var(--yellow); }
+  .peer-degraded-note { margin-top: 0.625rem; font-size: 0.6875rem; line-height: 1.5;
+    color: var(--yellow); padding: 0.5rem 0.625rem; border-radius: 0.375rem;
+    background: var(--surface); border: 1px solid var(--yellow); }
   .peer-fp { margin-top: 0.625rem; font: 0.5625rem var(--font-mono);
     color: var(--subtext); white-space: pre-wrap; word-break: break-all; }
   /* Approve is a plain button next to an accented Reject — the visual weight

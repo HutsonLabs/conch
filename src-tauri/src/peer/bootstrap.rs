@@ -36,7 +36,7 @@
 //     -> {"ok":true}
 //     approved:false is a decline — the remote drops the pending offer.
 
-use crate::peer::caps::{self, Degradation, Negotiated, PeerHello};
+use crate::peer::caps::{self, Degradation, PeerHello};
 use crate::ssh::{quote_arg, SshConn, SshManager};
 
 // The first build shipping `hut peer …`. Older remotes fail the probe with a
@@ -79,9 +79,10 @@ pub struct PairingOffer {
     pub sas: Vec<String>,
     // Recorded, not enforced. A version-skewed pair still pairs — it just runs
     // over SSH until one side upgrades, at which point the pinned certs are
-    // already in place.
+    // already in place. Surfaced on the approval screen via `OpenOffer`;
+    // steady-state renegotiation happens per-connect in `route.rs`, so no
+    // negotiated-caps snapshot is kept here.
     pub degradation: Degradation,
-    pub negotiated: Option<Negotiated>,
     // The anchor we bootstrapped over, recorded on the pairing so the peer
     // transport knows which SSH link to fall back to.
     pub ssh_anchor_id: Option<String>,
@@ -177,7 +178,6 @@ pub fn exchange(
         nonce,
         sas,
         degradation,
-        negotiated: negotiation.ok(),
         ssh_anchor_id,
     })
 }

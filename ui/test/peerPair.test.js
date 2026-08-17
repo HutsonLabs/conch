@@ -269,6 +269,28 @@ test("the words are numbered so two people can read them out in step", async () 
     .toEqual(["1", "2", "3", "4", "5", "6"]);
 });
 
+test("a version-skewed offer says on the approval screen that it will run degraded", async () => {
+  // The SSH fallback is silent by design at run time, which is exactly why the
+  // approval screen must be loud about it: this is the user's one chance to
+  // learn the pair starts degraded rather than diagnosing it later.
+  replies.peer_can_pair = true;
+  replies.peer_probe = { fingerprint: "SHA256:bbbb", port: 7421, version: "26.9.0", hostname: "studio.local" };
+  replies.peer_begin = { ...OFFER, degraded: true, degradationReason: "peer protocol 2 vs 1" };
+  peerPair.openPeerPair(ANCHOR);
+  await settle();
+  button("Show the words").click();
+  await settle();
+  const note = modal().querySelector(".peer-degraded-note");
+  expect(note).not.toBeNull();
+  expect(note.textContent).toContain("SSH fallback");
+  expect(note.textContent).toContain("peer protocol 2 vs 1");
+});
+
+test("a full-strength offer carries no degradation note", async () => {
+  await toSasStep();
+  expect(modal().querySelector(".peer-degraded-note")).toBeNull();
+});
+
 test("rejecting is the focused answer, and approving is not the primary button", async () => {
   await toSasStep();
   const reject = button("They don't match");

@@ -415,6 +415,11 @@ pub struct OpenOffer {
     local_fingerprint: String,
     remote_fingerprint: String,
     remote_hostname: String,
+    /// A version-skewed pair still pairs — it just runs over SSH until one
+    /// side upgrades. The approval screen must say so up front rather than
+    /// letting the first command discover it.
+    degraded: bool,
+    degradation_reason: Option<String>,
 }
 
 /// The answer to `peer_confirm`. `id` is carried alongside `paired` so the UI
@@ -505,6 +510,8 @@ pub fn peer_begin(
         local_fingerprint: offer.local_fingerprint.clone(),
         remote_fingerprint: offer.remote_fingerprint.clone(),
         remote_hostname: offer.remote.hostname.clone(),
+        degraded: !offer.degradation.is_full(),
+        degradation_reason: offer.degradation.reason().map(String::from),
     };
     hold_offer(offer);
     Ok(view)
@@ -880,12 +887,16 @@ mod tests {
             local_fingerprint: OURS.into(),
             remote_fingerprint: THEIRS.into(),
             remote_hostname: "studio".into(),
+            degraded: true,
+            degradation_reason: Some("peer protocol 2 vs 1".into()),
         };
         let v = serde_json::to_value(&offer).expect("offer");
         assert_eq!(v["offerId"], json!("n1"));
         assert_eq!(v["sas"].as_array().expect("sas").len(), 6);
         assert!(v["localFingerprint"].is_string() && v["remoteFingerprint"].is_string());
         assert_eq!(v["remoteHostname"], json!("studio"));
+        assert_eq!(v["degraded"], json!(true));
+        assert_eq!(v["degradationReason"], json!("peer protocol 2 vs 1"));
 
         let row = PeerRow {
             id: "peer-aa11bb22cc33dd44".into(),
