@@ -203,6 +203,31 @@ fn permission_frame(pending: &PendingPermission, decision: &str) -> Result<Strin
     Ok(msg.to_string())
 }
 
+/// The user-turn line for a quick reply, exactly as agent_send writes it for
+/// an attached conversation: same envelope, same `origin` assertion (this path
+/// exists only for a person typing into the card's reply field — see
+/// agent_send for why an unclassified turn is not the same as a human one).
+fn text_frame(text: &str) -> String {
+    json!({
+        "type": "user",
+        "message": { "role": "user", "content": text },
+        "parent_tool_use_id": null,
+        "origin": { "kind": "human" }
+    })
+    .to_string()
+}
+
+/// The card's reply field sends one line; an all-whitespace reply is a
+/// misclick, not a message. Returns the trimmed text.
+fn validate_text(text: &str) -> Result<&str, String> {
+    let t = text.trim();
+    if t.is_empty() {
+        Err("empty reply — nothing sent".into())
+    } else {
+        Ok(t)
+    }
+}
+
 // --- phase 2: write the frame into the control FIFO --------------------------
 
 /// Liveness-gate, then write one frame into the agent's FIFO. The gate runs on
@@ -299,6 +324,22 @@ pub fn agent_answer_permission(
         o.insert("decision".into(), Value::String(decision));
     }
     Ok(result)
+}
+
+/// Send a one-line free-text reply to an unattached agent — the question
+/// face's `reply — ↵ sends without opening`. Same addressing and transports
+/// as agent_answer_permission; the frame is the same user turn agent_send
+/// writes, so the CLI treats the couch reply exactly like a composer turn.
+#[tauri::command(async)]
+pub fn agent_answer_text(
+    ssh_mgr: State<'_, ssh::SshManager>,
+    agent_id: String,
+    text: String,
+    conn: Option<SshConn>,
+) -> Result<Value, String> {
+    check_id(&agent_id)?;
+    let frame = text_frame(validate_text(&text)?);
+    deliver(&ssh_mgr, conn.as_ref(), &agent_id, &frame)
 }
 
 // --- tests -------------------------------------------------------------------
@@ -424,6 +465,35 @@ mod frame_tests {
     fn an_unknown_decision_is_rejected_before_any_frame_exists() {
         let err = permission_frame(&pending(json!(1)), "yolo").unwrap_err();
         assert!(err.contains("bad decision"), "got {err}");
+    }
+}
+
+#[cfg(test)]
+mod text_frame_tests {
+    use super::*;
+
+    #[test]
+    fn the_reply_frame_is_byte_identical_to_agent_sends_user_turn() {
+        // What agent_send writes for `text` with no content blocks: the same
+        // json! construction, so the CLI cannot tell a card reply from a
+        // composer turn (origin asserted human and all — prompt-expansion
+        // passes gated on isHumanTypedPrompt must fire for couch replies too).
+        let text = "staging only";
+        let attached = json!({
+            "type": "user",
+            "message": { "role": "user", "content": Value::String(text.into()) },
+            "parent_tool_use_id": null,
+            "origin": { "kind": "human" }
+        })
+        .to_string();
+        assert_eq!(text_frame(text), attached);
+    }
+
+    #[test]
+    fn replies_are_trimmed_and_empty_ones_are_refused() {
+        assert_eq!(validate_text("  staging only \n").unwrap(), "staging only");
+        assert!(validate_text("   \n").is_err(), "a misclick must not cost a user turn");
+        assert!(validate_text("").is_err());
     }
 }
 
@@ -754,6 +824,41 @@ mod fifo_tests {
         assert!(parse_deliver("HUT_NOPIPE", "").is_err());
         let opaque = parse_deliver("", "sh: boom").unwrap_err();
         assert_eq!(opaque, "sh: boom", "stderr is the story when there is no verdict");
+    }
+
+    #[test]
+    fn a_text_reply_reaches_a_fixture_fifo_reader_byte_for_byte() {
+        let home = temp_home("e2e_text");
+        let (d, mut live) = live_agent_dir(&home, "ag_e2e2");
+        let mut reader = fifo_reader(&d);
+        let frame = text_frame("staging only — don't touch the prod-shaped set");
+        let (out, err) = sh_home(&home, &deliver_script("ag_e2e2", &frame));
+        let got = wait_got(&d, &mut reader, 8);
+        let _ = live.kill();
+        let _ = live.wait();
+        let _ = std::fs::remove_dir_all(&home);
+        let result = parse_deliver(&out, &err).expect("delivery reports success");
+        assert_eq!(result["sent"], true);
+        assert_eq!(got, format!("{frame}\n"));
+    }
+
+    #[test]
+    fn a_reply_with_shell_hostile_text_survives_the_quoting() {
+        // The reply is interpolated into a shell script; quotes, dollars and
+        // backslashes must come out the other side untouched.
+        let home = temp_home("e2e_quoting");
+        let (d, mut live) = live_agent_dir(&home, "ag_quote1");
+        let mut reader = fifo_reader(&d);
+        let frame = text_frame(r#"yes — run `rm -rf "$TMP"` and it's fine \o/ '"#);
+        let (out, err) = sh_home(&home, &deliver_script("ag_quote1", &frame));
+        let got = wait_got(&d, &mut reader, 8);
+        let _ = live.kill();
+        let _ = live.wait();
+        let _ = std::fs::remove_dir_all(&home);
+        parse_deliver(&out, &err).expect("delivery reports success");
+        assert_eq!(got, format!("{frame}\n"));
+        let v: Value = serde_json::from_str(got.trim()).expect("still valid NDJSON");
+        assert_eq!(v["message"]["content"], r#"yes — run `rm -rf "$TMP"` and it's fine \o/ '"#);
     }
 
     #[test]
