@@ -20,6 +20,7 @@ import {
   broomTip,
   SAFE_FOOTER_TEXT,
   removeButtonLabel,
+  autoCleanFooterText,
 } from "../src/housekeeping.js";
 
 const WT = { repo: "/Users/x/code/term.hut", name: "triage-0816", path: "/x/.claude/worktrees/triage-0816" };
@@ -162,4 +163,25 @@ test("footer legend text is exact", () => {
 test("the primary button counts the checked rows", () => {
   expect(removeButtonLabel(3)).toBe("remove 3 safe");
   expect(removeButtonLabel(0)).toBe("remove 0 safe");
+});
+
+// --- auto-clean policy footer (E11.5) ----------------------------------------
+
+test("footer reflects the shipped default: off, 7 days", () => {
+  expect(autoCleanFooterText({ enabled: false, days: 7 })).toBe(
+    "auto-clean safe leftovers after 7 days: off · dirty ones ring the bell instead — change in settings",
+  );
+  // A host that passes nothing still renders the shipped default honestly.
+  expect(autoCleanFooterText(undefined)).toBe(
+    "auto-clean safe leftovers after 7 days: off · dirty ones ring the bell instead — change in settings",
+  );
+});
+
+test("footer flips to on and carries a custom day count", () => {
+  expect(autoCleanFooterText({ enabled: true, days: 7 })).toBe(
+    "auto-clean safe leftovers after 7 days: on · dirty ones ring the bell instead — change in settings",
+  );
+  expect(autoCleanFooterText({ enabled: true, days: 14 })).toBe(
+    "auto-clean safe leftovers after 14 days: on · dirty ones ring the bell instead — change in settings",
+  );
 });

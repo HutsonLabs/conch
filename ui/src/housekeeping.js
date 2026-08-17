@@ -121,6 +121,21 @@ export function removeButtonLabel(n) {
   return `remove ${n} safe`;
 }
 
+// --- #61: the auto-clean policy line -----------------------------------------
+
+/// Footer line two, reflecting the LIVE settings state (ui/src/settings.js
+/// `hkAutoClean` / `hkAutoCleanDays` — shipped off / 7):
+/// `auto-clean safe leftovers after 7 days: off · dirty ones ring the bell
+/// instead — change in settings`.
+export function autoCleanFooterText(policy) {
+  const days = policy?.days ?? 7;
+  const state = policy?.enabled ? "on" : "off";
+  return (
+    `auto-clean safe leftovers after ${days} days: ${state} · ` +
+    "dirty ones ring the bell instead — change in settings"
+  );
+}
+
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 /// Drawer head counts: `5 leftovers · 3 repos · 2 hosts` (local counts as one
@@ -283,6 +298,13 @@ export function renderDrawer(rows, opts = {}) {
   });
   line1.appendChild(removeBtn);
   foot.appendChild(line1);
+
+  // Line two mirrors the live policy (opts.autoClean = { enabled, days },
+  // read from settings by the host). Rendered even when off — OFF is the
+  // shipped default, and saying so is the point.
+  const line2 = el("div", "row");
+  line2.appendChild(el("span", null, autoCleanFooterText(opts.autoClean)));
+  foot.appendChild(line2);
   root.appendChild(foot);
 
   return { el: root, checked, checkedRows };

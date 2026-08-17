@@ -166,6 +166,17 @@ const SECTIONS = [
     ],
   },
   {
+    title: "Housekeeping",
+    fields: [
+      { key: "hkAutoClean", type: "toggle", label: "Auto-clean safe leftovers",
+        hint: "Removes agent worktrees and branches that are clean AND fully merged " +
+          "once they've sat for the days below. Anything with uncommitted changes " +
+          "only ever rings the bell — it is never auto-removed." },
+      { key: "hkAutoCleanDays", type: "number", label: "After", min: 1, max: 90,
+        unit: "days" },
+    ],
+  },
+  {
     title: "hut CLI",
     fields: [
       { key: "cliLink", type: "cli", label: "Shell command",

@@ -906,6 +906,132 @@ pub fn housekeep_remove(
         .collect()
 }
 
+// --- #61: auto-clean policy — DEFAULT OFF ------------------------------------
+//
+// Auto-clean SAFE leftovers after N days. The toggle ships OFF: destructive-
+// by-default on a user's git repo is not acceptable for v1, so nothing is
+// ever removed until the user flips it in settings. Dirty leftovers ring the
+// bell instead — under EVERY setting; they are never candidates, and the
+// removal layer (#60) re-refuses them independently even if the selection
+// ever regressed.
+
+/// The settings-backed policy. Deserialized leniently so a missing/partial
+/// settings blob lands on the shipped defaults: enabled=false, days=7.
+#[derive(serde::Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoCleanPolicy {
+    #[serde(default)] // bool::default() == false — the shipping default
+    pub enabled: bool,
+    #[serde(default = "default_autoclean_days")]
+    pub days: u64,
+}
+
+fn default_autoclean_days() -> u64 {
+    7
+}
+
+impl Default for AutoCleanPolicy {
+    fn default() -> Self {
+        Self { enabled: false, days: default_autoclean_days() }
+    }
+}
+
+/// Split scanned rows into (to_remove, to_bell). A row is stale once it has
+/// sat for at least `days` days.
+/// - to_remove: policy ON, safe (clean AND merged), stale. OFF = always empty.
+/// - to_bell: dirty and stale, REGARDLESS of the toggle — the bell is a
+///   notification, not a destruction, and a dirty leftover deserves it
+///   whether or not auto-clean is running for the safe ones.
+pub(crate) fn autoclean_pick<'a>(
+    rows: &'a [Leftover],
+    policy: &AutoCleanPolicy,
+) -> (Vec<&'a Leftover>, Vec<&'a Leftover>) {
+    let stale = |r: &Leftover| r.age_days >= policy.days;
+    let to_bell: Vec<&Leftover> = rows.iter().filter(|r| r.dirty && stale(r)).collect();
+    if !policy.enabled {
+        return (vec![], to_bell);
+    }
+    let to_remove: Vec<&Leftover> =
+        rows.iter().filter(|r| r.safe && !r.dirty && stale(r)).collect();
+    (to_remove, to_bell)
+}
+
+// A scanned row back into a removable item, with the conn of the target it
+// came from (Leftover carries the display host; the conn lives on the target).
+fn remove_item_for(row: &Leftover, targets: &[ScanTarget]) -> RemoveItem {
+    let conn = targets
+        .iter()
+        .find(|t| t.repo == row.repo && t.host == row.host)
+        .and_then(|t| t.conn.clone());
+    RemoveItem {
+        kind: row.kind.clone(),
+        repo: row.repo.clone(),
+        path: row.path.clone(),
+        branch: row.branch.clone(),
+        conn,
+    }
+}
+
+/// Apply the policy to already-scanned rows: remove the stale safe ones (when
+/// ON), report the stale dirty ones for the bell. Returns
+/// { removed: [per-row results], belled: [rows] }.
+pub(crate) fn autoclean_sweep(
+    mgr: &SshManager,
+    rows: &[Leftover],
+    targets: &[ScanTarget],
+    policy: &AutoCleanPolicy,
+) -> serde_json::Value {
+    let (to_remove, to_bell) = autoclean_pick(rows, policy);
+    let removed: Vec<serde_json::Value> = to_remove
+        .iter()
+        .map(|row| {
+            let item = remove_item_for(row, targets);
+            match remove_leftover(mgr, &item) {
+                Ok(r) => serde_json::json!({
+                    "ok": true, "repo": row.repo, "host": row.host,
+                    "path": row.path, "branch": row.branch,
+                    "branchDeleted": r["branchDeleted"],
+                }),
+                Err(e) => serde_json::json!({
+                    "ok": false, "repo": row.repo, "host": row.host,
+                    "path": row.path, "branch": row.branch, "error": e,
+                }),
+            }
+        })
+        .collect();
+    serde_json::json!({ "removed": removed, "belled": to_bell })
+}
+
+/// The periodic sweep: scan every target, then apply the policy. With the
+/// policy OFF (the shipped default) this removes NOTHING under any staleness
+/// — it only reports the stale dirty leftovers so the host can ring the bell.
+/// Returns { removed, belled, errors }.
+#[tauri::command(async)]
+pub fn housekeep_autoclean(
+    ssh_mgr: State<'_, SshManager>,
+    targets: Vec<ScanTarget>,
+    exclude_paths: Option<Vec<String>>,
+    policy: Option<AutoCleanPolicy>,
+) -> serde_json::Value {
+    let mgr = ssh_mgr.inner();
+    let exclude = exclude_paths.unwrap_or_default();
+    let policy = policy.unwrap_or_default();
+    let now = now_secs();
+    let mut rows: Vec<Leftover> = vec![];
+    let mut errors: Vec<serde_json::Value> = vec![];
+    for t in &targets {
+        match scan_repo(mgr, &t.conn, &t.repo, &t.host, &exclude, now) {
+            Ok(mut r) => rows.append(&mut r),
+            Err(e) => errors.push(serde_json::json!({
+                "repo": t.repo, "host": t.host, "error": e,
+            })),
+        }
+    }
+    let mut out = autoclean_sweep(mgr, &rows, &targets, &policy);
+    out["errors"] = serde_json::json!(errors);
+    out
+}
+
 // ---------------------------------------------------------------------------
 
 // Shared fixture plumbing for the on-disk tests: real temp git repos with
@@ -1255,6 +1381,104 @@ mod remove_tests {
         assert_eq!(results[2]["ok"], true, "…without sinking the rows after it");
         assert!(!ok1.exists() && !ok2.exists());
         assert!(dirty.exists(), "the dirty tree survives the batch");
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+}
+
+#[cfg(test)]
+mod autoclean_tests {
+    use super::fixtures::*;
+    use super::*;
+
+    fn lo(kind: &str, dirty: bool, merged: bool, age: u64) -> Leftover {
+        Leftover {
+            kind: kind.into(),
+            repo: "/r".into(),
+            host: None,
+            name: Some("wt".into()),
+            path: Some("/r/.claude/worktrees/wt".into()),
+            branch: Some("claude/wt".into()),
+            dirty,
+            added: if dirty { 5 } else { 0 },
+            deleted: 0,
+            merged,
+            ahead: 0,
+            age_days: age,
+            safe: is_safe(dirty, merged),
+        }
+    }
+
+    #[test]
+    fn the_shipped_default_is_off_and_seven_days() {
+        assert_eq!(AutoCleanPolicy::default(), AutoCleanPolicy { enabled: false, days: 7 });
+        // A missing/partial settings blob lands on the same defaults.
+        let p: AutoCleanPolicy = serde_json::from_str("{}").unwrap();
+        assert_eq!(p, AutoCleanPolicy::default());
+        let p: AutoCleanPolicy = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
+        assert_eq!(p, AutoCleanPolicy { enabled: true, days: 7 });
+    }
+
+    #[test]
+    fn policy_off_removes_nothing_even_when_stale() {
+        let rows = vec![lo("wt", false, true, 40), lo("br", false, true, 400)];
+        let (rm, _) = autoclean_pick(&rows, &AutoCleanPolicy::default());
+        assert!(rm.is_empty(), "off means OFF, staleness notwithstanding");
+    }
+
+    #[test]
+    fn policy_on_picks_only_stale_safe_rows() {
+        let on = AutoCleanPolicy { enabled: true, days: 7 };
+        let rows = vec![
+            lo("wt", false, true, 8),  // stale + safe: picked
+            lo("wt", false, true, 2),  // safe but fresh: kept
+            lo("wt", false, false, 30), // stale but unmerged: kept
+            lo("wt", true, true, 30),  // stale but dirty: NEVER picked
+        ];
+        let (rm, bell) = autoclean_pick(&rows, &on);
+        assert_eq!(rm.len(), 1);
+        assert_eq!(rm[0].age_days, 8);
+        assert_eq!(bell.len(), 1, "the stale dirty one rings the bell instead");
+        assert!(bell[0].dirty);
+    }
+
+    #[test]
+    fn dirty_rows_bell_even_when_the_policy_is_off() {
+        let rows = vec![lo("wt", true, true, 30), lo("wt", true, true, 1)];
+        let (rm, bell) = autoclean_pick(&rows, &AutoCleanPolicy::default());
+        assert!(rm.is_empty());
+        assert_eq!(bell.len(), 1, "stale dirty leftovers bell under any setting");
+        assert_eq!(bell[0].age_days, 30);
+    }
+
+    #[test]
+    fn sweep_on_a_real_repo_removes_safe_and_never_touches_dirty() {
+        let repo = temp_repo("ac_sweep");
+        add_worktree(&repo, "done", "claude/done");
+        let dirty = add_worktree(&repo, "mess", "claude/mess");
+        std::fs::write(dirty.join("a.txt"), "one\nedited\n").unwrap();
+
+        let mgr = SshManager::default();
+        let targets = vec![ScanTarget { repo: repo.to_string_lossy().into_owned(), host: None, conn: None }];
+        let rows = scan_repo(&mgr, &None, targets[0].repo.as_str(), &None, &[], now_secs()).unwrap();
+        // days: 0 — everything counts as stale, so the gate under test is
+        // purely the dirty/safe split.
+        let on = AutoCleanPolicy { enabled: true, days: 0 };
+        let out = autoclean_sweep(&mgr, &rows, &targets, &on);
+
+        let removed = out["removed"].as_array().unwrap();
+        assert_eq!(removed.len(), 1);
+        assert_eq!(removed[0]["ok"], true);
+        assert!(!repo.join(".claude/worktrees/done").exists());
+        assert!(dirty.exists(), "the dirty worktree survives an ON sweep");
+        let belled = out["belled"].as_array().unwrap();
+        assert_eq!(belled.len(), 1);
+        assert_eq!(belled[0]["dirty"], true);
+
+        // The same sweep with the shipped default: nothing at all is removed.
+        let rows = scan_repo(&mgr, &None, targets[0].repo.as_str(), &None, &[], now_secs()).unwrap();
+        let out = autoclean_sweep(&mgr, &rows, &targets, &AutoCleanPolicy::default());
+        assert!(out["removed"].as_array().unwrap().is_empty());
+        assert!(dirty.exists());
         let _ = std::fs::remove_dir_all(&repo);
     }
 }
