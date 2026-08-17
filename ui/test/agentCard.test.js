@@ -167,6 +167,7 @@ const docFire = (type, extra = {}) => {
 const {
   renderAgentCard, STATE_META, stateMeta, QUICK_REPLY_PLACEHOLDER,
   clampPct, fmtTok, ctxTip, windowTip, effortTip, permTip,
+  TAIL_LINES, tailWindow,
 } = await import("../src/agentCard.js");
 
 const CSS = readFileSync(new URL("../agent-cards.css", import.meta.url), "utf8");
@@ -460,6 +461,48 @@ test("actions also surface as a bubbling agent-card-action CustomEvent", () => {
   expect(seen.length).toBe(1);
   expect(seen[0].action).toBe("try-again");
   expect(seen[0].agent).toBe(agent);
+});
+
+// ---- activity zone ----------------------------------------------------------
+
+test("tailWindow keeps the last five entries, oldest first", () => {
+  const long = Array.from({ length: 9 }, (_, i) => ({ tool: "Bash", arg: `cmd ${i}` }));
+  expect(TAIL_LINES).toBe(5);
+  const win = tailWindow(long);
+  expect(win.length).toBe(5);
+  expect(win.map((t) => t.arg)).toEqual(["cmd 4", "cmd 5", "cmd 6", "cmd 7", "cmd 8"]);
+  expect(tailWindow(long.slice(0, 3)).length).toBe(3);
+  expect(tailWindow([])).toEqual([]);
+  expect(tailWindow(null)).toEqual([]);
+});
+
+test("a card with a long tail draws exactly the five-line window", () => {
+  const long = Array.from({ length: 12 }, (_, i) => ({ tool: "Read", arg: `file-${i}.rs` }));
+  const card = renderAgentCard(base("working", { tail: long }));
+  const rows = card.querySelectorAll(".trow");
+  expect(rows.length).toBe(5);
+  expect(rows[0].querySelector(".targ").textContent).toBe("file-7.rs");
+  expect(rows[4].querySelector(".targ").textContent).toBe("file-11.rs");
+});
+
+test("the running row wears the run dot; settled rows the ok dot", () => {
+  const card = renderAgentCard(AGENTS["working"]);
+  const dots = card.querySelectorAll(".tdot");
+  expect(dots.slice(0, 4).every((d) => d.classList.contains("ok"))).toBe(true);
+  const last = dots[4];
+  expect(last.classList.contains("run")).toBe(true);
+  expect(last.classList.contains("ok")).toBe(false);
+  // and the row carries the name + mono argument the mockup shows
+  const row = card.querySelectorAll(".trow")[4];
+  expect(row.querySelector(".tname").textContent).toBe("Write");
+  expect(row.querySelector(".targ").textContent).toBe("docs/release-notes/26.8.37.md");
+});
+
+test("the tail window is bottom-anchored and clipped by the stylesheet", () => {
+  const block = CSS.match(/\.ac-tail\{[^}]*\}/s)?.[0] ?? "";
+  expect(block).toContain("overflow:hidden");
+  expect(block).toContain("justify-content:flex-end");
+  expect(block).toContain("mask-image");
 });
 
 // ---- vitals -----------------------------------------------------------------

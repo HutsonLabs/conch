@@ -111,6 +111,19 @@ function remoteMark(host) {
   return r;
 }
 
+// The activity zone is a five-line window onto the most recent tool tail —
+// enough to see what an agent has been up to without opening anything.
+// Anything older lives in the overlay. The window is enforced here as well
+// as by the CSS clip: the card never builds DOM it will never show, and the
+// tail is read from the agent dir without attaching.
+export const TAIL_LINES = 5;
+
+/// The last `n` entries of a tool tail (oldest first in, oldest first out).
+export function tailWindow(tail, n = TAIL_LINES) {
+  if (!Array.isArray(tail) || tail.length === 0) return [];
+  return tail.slice(-n);
+}
+
 /// One quiet tool line: status dot, tool name, mono argument.
 function toolRow(t) {
   const row = div("trow");
@@ -167,7 +180,7 @@ function cardHead(agent, opts, root) {
 function cardBody(agent, opts, root) {
   const body = div("ac-body");
   const tail = div("ac-tail");
-  const rows = (agent.tail ?? []).map(toolRow);
+  const rows = tailWindow(agent.tail).map(toolRow);
   const extras = faceLines(agent);
   // The finished face leads with the agent's own closing summary; every
   // other face keeps the log order — rows first, the ask/question/error
