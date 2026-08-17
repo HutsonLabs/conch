@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agent_context;
 mod agents;
 mod anchors;
 mod claude;
@@ -3067,6 +3068,7 @@ fn main() {
             session_delete,
             session_transcript,
             claude_processes,
+            agent_context::agent_context,
             anchors::anchors_load,
             anchors::anchors_apply,
             anchors::resolve_local_dir,
