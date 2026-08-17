@@ -5,9 +5,13 @@
 // app window is unfocused (they alt-tabbed away). Anchorless (__global__)
 // conversations have no chip.
 import { setAnchorBadge, setAnchorActivity } from "./anchors.js";
-import { notifyBell } from "./titlebar.js";
-import { getCurrent } from "./convs.js";
+import { notifyBell, setBellFooter } from "./titlebar.js";
+import { getCurrent, convs } from "./convs.js";
 import { getSetting } from "./settings.js";
+import { listen } from "./tauri.js";
+import {
+  handleAnnounce, isOwnAgent, renderUnattendedFooter, UNATTENDED_CSS,
+} from "./unattended.js";
 
 let notifyGranted = false;
 // Whether the app window currently has focus. When it doesn't, even the active
@@ -32,6 +36,8 @@ export async function initNotifications() {
   window.addEventListener("blur", () => {
     appFocused = false;
   });
+
+  initUnattended();
 
   const n = window.__TAURI__?.notification;
   if (!n) return;
@@ -98,4 +104,37 @@ export function badge(conv, state) {
 // background agent's current step is visible without switching to it.
 export function activityLabel(conv, text) {
   if (conv.anchorId) setAnchorActivity(conv.anchorId, text);
+}
+
+// --- Unattended agents (E7) --------------------------------------------------
+// The bell's rows for agents nobody is watching, from the backend's
+// announce://event feed (src-tauri/src/announce.rs). The rendering and the
+// event → row derivation live in unattended.js (standalone, bun-tested in
+// ui/test/notify.test.js); this is the wiring — the subscription, the
+// own-agent filter over convs, the OS banner + bell entry, the popover
+// footer, and the injected row styles.
+function initUnattended() {
+  ensureUnattendedStyles();
+  setBellFooter(renderUnattendedFooter);
+  listen("announce://event", (e) =>
+    handleAnnounce(e.payload, {
+      // Agents this GUI's own conversations spawned/attached stay quiet:
+      // their turns already notify through notify()/badge() above, and a
+      // second banner for the same completion would be noise.
+      isOwn: (agentId) => isOwnAgent(agentId, convs.values()),
+      notify: (title, body, onClick, row) => {
+        osNotify(title, body);
+        notifyBell(null, title, body, onClick, row);
+      },
+    })
+  );
+}
+
+// Injected once rather than living in index.html — the popover chrome there
+// predates these rows. Tokens only.
+let unattendedStyle = null;
+function ensureUnattendedStyles() {
+  if (unattendedStyle || typeof document === "undefined" || !document.head) return;
+  unattendedStyle = document.head.appendChild(document.createElement("style"));
+  unattendedStyle.textContent = UNATTENDED_CSS;
 }

@@ -3,6 +3,7 @@
 mod agent_context;
 mod agents;
 mod anchors;
+mod announce;
 mod answers;
 mod claude;
 mod cli;
@@ -2981,6 +2982,7 @@ fn main() {
             app.state::<ssh::SshManager>().set_app(app.handle().clone());
             app.manage(TreeWatch::default());
             app.manage(agents::AgentState::default());
+            announce::start(app.handle().clone());
             app.manage(worktrees::WatchState::default());
             app.manage(ide::IdePending::default());
             app.manage(lsp::LspState::default());

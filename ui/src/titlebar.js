@@ -509,10 +509,23 @@ const BELL_RINGING_SVG =
 /// A notice that isn't about a conversation (anchorId null — the missing-font
 /// nudge) passes an onClick instead, since jumping to the chat panel would make
 /// no sense for it.
-export function notifyBell(anchorId, title, body, onClick) {
-  notifs.unshift({ anchorId, title, body, onClick, time: Date.now() });
+/// `row` (optional) builds the whole menu row itself — the unattended agents'
+/// rich rows (notify.js renderUnattendedRow); the dismiss × and the click
+/// behavior are still added here so every entry clears the same way.
+export function notifyBell(anchorId, title, body, onClick, row) {
+  notifs.unshift({ anchorId, title, body, onClick, row, time: Date.now() });
   if (notifs.length > 50) notifs.length = 50;
   paintBell();
+}
+
+// The menu's footer (the unattended agents' acceptEdits note). A builder
+// rather than an element so every re-render gets a fresh node.
+let bellFooter = null;
+
+/// Install the bell menu's footer builder (notify.js). Rendered on every
+/// paint, even when there are no notifications.
+export function setBellFooter(builder) {
+  bellFooter = builder;
 }
 
 // Sessions currently blocked on user input (from the agent strip's broadcast).
@@ -543,6 +556,7 @@ function renderBellMenu() {
   menu.textContent = "";
   if (!notifs.length) {
     menu.appendChild(div("title-menu-empty", "no notifications"));
+    if (bellFooter) menu.appendChild(bellFooter());
     return;
   }
   menu.appendChild(mkBtn("clear all", "bell-clear", (e) => {
@@ -552,11 +566,15 @@ function renderBellMenu() {
     renderBellMenu();
   }));
   for (const n of notifs) {
-    const item = div("bell-item");
-    const text = div("btext");
-    text.appendChild(div("btitle", n.title));
-    text.appendChild(div("bmeta", `${n.body ?? ""} · ${timeAgo((Date.now() - n.time) / 1000)}`));
-    item.appendChild(text);
+    // A rich entry brings its own row (badge / headline / provenance /
+    // attach); the plain ones keep the title · body · age layout.
+    const item = n.row ? n.row() : div("bell-item");
+    if (!n.row) {
+      const text = div("btext");
+      text.appendChild(div("btitle", n.title));
+      text.appendChild(div("bmeta", `${n.body ?? ""} · ${timeAgo((Date.now() - n.time) / 1000)}`));
+      item.appendChild(text);
+    }
     const x = mkBtn("×", "bell-dismiss", (e) => {
       e.stopPropagation();
       notifs = notifs.filter((v) => v !== n);
@@ -574,9 +592,10 @@ function renderBellMenu() {
       if (n.anchorId) setActiveAnchor(n.anchorId);
       window.dispatchEvent(new CustomEvent("show-panel", { detail: "claude" }));
     });
-    asButton(item, { label: `${n.title} — go to this conversation` });
+    asButton(item, { label: n.row ? n.title : `${n.title} — go to this conversation` });
     menu.appendChild(item);
   }
+  if (bellFooter) menu.appendChild(bellFooter());
 }
 
 function openBellMenu() {
