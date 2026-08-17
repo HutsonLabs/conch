@@ -5,6 +5,7 @@ mod agents;
 mod anchors;
 mod claude;
 mod cli;
+mod fleet;
 mod fonts;
 mod housekeep;
 mod ide;
@@ -3130,6 +3131,7 @@ fn main() {
             agents::agents_clear_all,
             agents::agent_meta_patch,
             agents::agents_list,
+            fleet::fleet_list,
             agents::agent_send,
             agents::agent_control,
             ssh::ssh_probe,
