@@ -144,12 +144,10 @@ function focusPanel(name) {
   else if (name === "terminal") focusTerminal();
 }
 
-/// Reflect a panel's on/off state in the DOM (body flag + toggle button).
+/// Reflect a panel's on/off state in the DOM. The More… menu reads the body
+/// flags when it opens, so there is no button state to keep in step.
 function paintPanel(name, on) {
   document.body.dataset[name] = on ? "on" : "off";
-  const btn = document.querySelector(`#view-toggle button[data-view="${name}"]`);
-  btn?.classList.toggle("active", on);
-  setPressed(btn, on);
 }
 
 function setPanel(name, on) {
@@ -277,18 +275,10 @@ function initSettings() {
   });
 }
 
-function initViewToggle() {
-  document.querySelectorAll("#view-toggle button").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const name = btn.dataset.view;
-      const willOpen = !panelOn(name);
-      setPanel(name, willOpen);
-      if (willOpen) focusPanel(name);
-    });
-  });
-  // The X at the right end of every pane header — the same close the titlebar
-  // toggle performs. CSS hides these when only one panel is left, which is the
-  // one case setPanel refuses.
+function initPanelChrome() {
+  // The X at the right end of every pane header — the same close the More…
+  // menu's panel rows perform. CSS hides these when only one panel is left,
+  // which is the one case setPanel refuses.
   document.querySelectorAll(".pane-close").forEach((btn) => {
     btn.addEventListener("click", () => setPanel(btn.dataset.pane, false));
   });
@@ -369,7 +359,7 @@ async function bootstrap() {
   initLinks(); // delegated <a> handler — every panel's links open externally
   restoreLayout(); // apply the saved panel on/off flags before anything paints
   initLayout(); // then arrange them: order, sizes, stacking preset (layout.js)
-  initViewToggle();
+  initPanelChrome();
   initSettings(); // gear / cmd+, / native menu item, plus live terminal prefs
   initTerminals(); // tab strip + xterm stack; the first tab waits for the anchor
   initFind(); // ⌘F bars for the terminal and the chat log
