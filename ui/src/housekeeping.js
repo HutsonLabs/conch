@@ -148,6 +148,23 @@ export function headCounts(rows) {
 
 export const dirtyCount = (rows) => (rows ?? []).filter((r) => r.dirty).length;
 
+/// What an empty sweep says. "No rows" is the common, healthy answer — a
+/// blank drawer reads as broken, so it states what was swept and what counts
+/// as a leftover. `repos`/`hosts` describe the sweep, not the findings.
+export function emptyText(scan = {}) {
+  const n = scan.repos ?? 0;
+  const where = n
+    ? `swept ${plural(n, "repo")} on ${plural(scan.hosts ?? 1, "host")}`
+    : "nothing to sweep — no agent is running in a repo right now";
+  return `${where} · no leftover worktrees or agent branches`;
+}
+
+/// The second line of the empty state: the scan's own definition, so "it
+/// never finds anything" is answerable without reading the Rust.
+export const EMPTY_SCOPE =
+  "a leftover is a worktree under .claude/worktrees/ or a hut/ or claude/ " +
+  "branch no worktree holds";
+
 /// Broom-button tooltip: `Housekeeping — 5 leftovers, 1 with uncommitted
 /// changes` (the dirty clause only when it applies).
 export function broomTip(rows) {
@@ -240,7 +257,10 @@ function drawerRow(row, checked, onToggle, opts) {
 /// Build the housekeeping drawer (`.hk`) from scan rows. Returns
 /// { el, checked, checkedRows } — `checked` is the live Set of row keys
 /// (safe rows pre-checked, dirty rows never), `checkedRows()` resolves it
-/// back to rows. opts: { onClose, onToggle, onReview, onMakePr, onRemove };
+/// back to rows. opts: { scan, errors, onClose, onToggle, onReview, onMakePr,
+/// onRemove } — `scan` ({ repos, hosts }) and `errors` describe the sweep
+/// that produced `rows`, so a zero-row drawer can say where it looked and
+/// which repos it couldn't read;
 /// `onRemove(rows)` receives the checked rows when the footer's primary
 /// button fires — the host invokes housekeep_remove, then re-scans and
 /// re-renders (results are per-row, so a stubborn leftover surfaces on its
@@ -269,6 +289,23 @@ export function renderDrawer(rows, opts = {}) {
   };
 
   const body = el("div", "hk-body");
+  // A sweep that found nothing must SAY it found nothing, and say where it
+  // looked: an empty box is indistinguishable from a broken one.
+  if (!(rows ?? []).length) {
+    const empty = el("div", "hk-empty");
+    empty.appendChild(el("div", "t", emptyText(opts.scan)));
+    empty.appendChild(el("div", "s", EMPTY_SCOPE));
+    body.appendChild(empty);
+  }
+  // Repos the sweep couldn't read at all — otherwise a host that fails every
+  // git call looks exactly like a tidy one.
+  for (const e of opts.errors ?? []) {
+    const line = el("div", "hk-err");
+    line.appendChild(el("span", "k", "error"));
+    line.appendChild(el("span", "what", `${e.host ? `${e.host} ` : ""}${tildify(e.repo ?? "")}`));
+    line.appendChild(el("span", "meta", e.error ?? "sweep failed"));
+    body.appendChild(line);
+  }
   for (const g of groupLeftovers(rows)) {
     const sect = el("div", "hk-sect");
     if (g.host) {

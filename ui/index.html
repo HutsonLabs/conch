@@ -2891,6 +2891,21 @@
       .hk-row .meta { flex: none; font-family: var(--font-mono); font-size: 0.625rem; color: var(--ctp-overlay1); }
       .hk-row .go { flex: none; font-size: 0.625rem; color: var(--subtext); }
       .hk-row .go:hover { color: var(--text); }
+      /* a sweep that found nothing says so, and says what it looked for */
+      .hk-empty { padding: 1.125rem 0.875rem 1rem; text-align: center; }
+      .hk-empty .t { font-size: 0.6875rem; color: var(--subtext); }
+      .hk-empty .s { margin-top: 0.3125rem; font-size: 0.625rem; line-height: 1.5;
+        color: var(--ctp-overlay1); }
+      /* a repo the sweep couldn't read — never silently absent */
+      .hk-err { display: flex; align-items: center; gap: 0.4375rem; padding: 0.25rem 0.875rem;
+        font-size: 0.6875rem; }
+      .hk-err .k { flex: none; font-family: var(--font-mono); font-size: 0.575rem;
+        letter-spacing: 0.04em; text-transform: uppercase; color: var(--red);
+        border: 1px solid color-mix(in srgb, var(--red) 45%, var(--border));
+        border-radius: 0.1875rem; padding: 0 0.25rem; }
+      .hk-err .what { flex: none; font-family: var(--font-mono); font-size: 0.65rem; color: var(--text); }
+      .hk-err .meta { flex: 1; min-width: 0; font-size: 0.625rem; color: var(--ctp-overlay1);
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .hk-foot { flex: none; display: flex; flex-direction: column; gap: 0.375rem;
         padding: 0.5625rem 0.875rem; border-top: 1px solid var(--border);
         font-size: 0.625rem; line-height: 1.5; color: var(--ctp-overlay1); }

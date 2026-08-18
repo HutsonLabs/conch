@@ -19,7 +19,7 @@
 // precedent), reusing the shipped agent-cards.css for everything card-shaped.
 import { invoke } from "./tauri.js";
 import { div, el, tildify } from "./dom.js";
-import { toast } from "./toast.js";
+import { toast, confirmDialog } from "./toast.js";
 import { getUiState, saveUiState } from "./uistate.js";
 import { settings } from "./settings.js";
 import { filterFleet, fleetTime } from "./fleetPalette.js";
@@ -39,6 +39,14 @@ import { sessionGlyph, mountSessionTree } from "./sessionTree.js";
 let call = (cmd, args) => invoke(cmd, args);
 export function _setInvokeForTest(fn) {
   call = fn;
+}
+
+// Deleting agents is irreversible, so it goes through the app's confirm
+// modal — seamed for the same reason `call` is: the suite's document stub
+// doesn't run a real modal.
+let confirmFn = (opts) => confirmDialog(opts);
+export function _setConfirmForTest(fn) {
+  confirmFn = fn;
 }
 
 /// How often the visible dashboard re-reads the fleet. Each tick is one
@@ -88,7 +96,6 @@ let fleet = { hosts: [], agents: [] };
 let query = ""; // the filter field's live text
 let chip = "all"; // the active state chip
 let view = null; // "grid" | "list"; resolved lazily from the persisted pref
-const dismissed = new Set(); // "dismiss"ed agent ids, session-scoped
 
 // toolbar DOM, built once by buildBar
 let filterInput = null;
@@ -98,12 +105,15 @@ let gridBtn = null;
 let listBtn = null;
 let broomBtn = null;
 let broomBadge = null;
+let clearBtn = null; // the bulk "clear N finished" button
+let clearArmed = false; // second click confirms; any repaint disarms
 
 // enrichment caches
 const footprints = new Map(); // hostKey|cwd -> { at, fp }
 const trees = new Map(); // agent id -> { mtime, tree } (housekeep_session_tree)
 let usageAt = 0;
 let hkRows = null; // last housekeep_scan rows (with conns re-attached)
+let hkScan = null; // what that sweep covered: { repos, hosts, errors }
 let drawerEl = null; // the open housekeeping drawer, if any
 let overlayClose = null; // the open details overlay's close fn, if any
 
@@ -115,11 +125,12 @@ export function _resetForTest() {
   query = "";
   chip = "all";
   view = null;
-  dismissed.clear();
+  clearArmed = false;
   footprints.clear();
   trees.clear();
   usageAt = 0;
   hkRows = null;
+  hkScan = null;
   closeHousekeeping();
   overlayClose?.();
   overlayClose = null;
@@ -375,6 +386,9 @@ export function toCardRecord(a, opts = {}) {
     permissionMode: a.meta?.permission_mode || undefined,
     agentDir: `~/.term-hut/agents/${a.id}`,
     stale: !!a.stale,
+    // The recent tool calls fleet_list reads out of the same out.ndjson tail
+    // it derives the state from — the card's activity window, no attach.
+    tail: Array.isArray(a.toolTail) ? a.toolTail : [],
     _fleet: a,
   };
   if (a.meta?.started_by) rec.started = { by: `started by ${a.meta.started_by}` };
@@ -479,12 +493,31 @@ function paintRings(u) {
 async function scanLeftovers() {
   const targets = scanTargets(fleet.agents ?? []);
   const res = targets.length
-    ? await call("housekeep_scan", { targets }).catch(() => null)
-    : { rows: [] };
+    ? await call("housekeep_scan", { targets, excludePaths: livePaths() }).catch((e) => ({
+        rows: [],
+        errors: [{ repo: "", host: null, error: String(e) }],
+      }))
+    : { rows: [], errors: [] };
   hkRows = res?.rows ?? [];
+  // What the sweep covered, so an empty result can describe itself instead
+  // of rendering as a blank box.
+  hkScan = {
+    repos: targets.length,
+    hosts: new Set(targets.map((t) => t.host ?? "")).size,
+    errors: res?.errors ?? [],
+  };
   const connOf = new Map(targets.map((t) => [t.host ?? "", t.conn]));
   for (const r of hkRows) r.conn = connOf.get(r.host ?? "") ?? null;
   paintBroom();
+}
+
+/// The worktrees of agents that are still alive: a running agent's tree is
+/// its workspace, not a leftover, and the scan takes the exclusions from the
+/// only side that knows liveness.
+function livePaths() {
+  return (fleet.agents ?? [])
+    .filter((a) => !a.processGone && !a.stale && a.meta?.cwd)
+    .map((a) => a.meta.cwd);
 }
 
 function paintBroom() {
@@ -520,6 +553,8 @@ export async function openHousekeeping() {
   await scanLeftovers();
   const { el: drawer } = renderDrawer(hkRows ?? [], {
     autoClean: { enabled: settings().hkAutoClean, days: settings().hkAutoCleanDays },
+    scan: hkScan ?? {},
+    errors: hkScan?.errors ?? [],
     onClose: closeHousekeeping,
     // TODO(E9): a per-row review surface (open the leftover worktree in a
     // workspace) needs an anchor hand-off that has no event contract yet.
@@ -679,6 +714,15 @@ function buildBar() {
   bar.appendChild(chipsEl);
 
   const right = div("dash-right");
+  // The bulk clear sits with the chips it answers to (the `finished` count),
+  // not with the panel verbs: it acts on the list, not on the panel.
+  clearBtn = el("button", "dash-clear");
+  clearBtn.hidden = true;
+  clearBtn.addEventListener("click", (e) => {
+    e.stopPropagation?.();
+    onClearClick();
+  });
+  right.appendChild(clearBtn);
   ringEls = { "5h": meterEl("5h"), wk: meterEl("wk") };
   right.appendChild(ringEls["5h"]);
   right.appendChild(ringEls.wk);
@@ -724,7 +768,7 @@ function paintChips(model) {
 /// The agents the current filter + chip leave on screen, in render order:
 /// needs-you first, then recency — the same list feeds both views.
 export function visibleAgents() {
-  const base = (fleet.agents ?? []).filter((a) => !dismissed.has(a.id));
+  const base = fleet.agents ?? [];
   const un = uncommittedIds(base);
   return sortFleet(applyChip(filterFleet(base, query), chip, un));
 }
@@ -733,9 +777,11 @@ export function visibleAgents() {
 // grid/list content.
 function render() {
   if (!pane) return;
-  const base = (fleet.agents ?? []).filter((a) => !dismissed.has(a.id));
+  const base = fleet.agents ?? [];
   paintChips(chipModel(base, uncommittedIds(base)));
-  renderContent(visibleAgents());
+  const list = visibleAgents();
+  paintClearButton(list);
+  renderContent(list);
 }
 
 // --- the views ---------------------------------------------------------------
@@ -859,14 +905,11 @@ function onAction(action, rec, value) {
     case "new-session":
       openNewAgent({ cwd: a.meta?.cwd ?? null, host: a.host ?? null, conn: a.conn ?? null });
       break;
-    case "dismiss":
-      // Session-scoped: the card leaves this dashboard, the agent dir (and
-      // any other viewer) keeps it. Cleaning the dir up is the broom's job.
-      dismissed.add(a.id);
-      render();
-      break;
-    case "clean-up":
-      openHousekeeping();
+    case "forget":
+      // For real: kill whatever is still alive and delete the agent dir. The
+      // dashboard has no hide-it-here state, so a card leaves only when the
+      // thing behind it is gone — on this host and on every other viewer.
+      confirmForget([a], rec?.label ?? agentLabel(a));
       break;
   }
 }
@@ -916,6 +959,102 @@ function attachWorkspace(a, rec) {
       },
     })
   );
+}
+
+/// The fleet entries a bulk clear would take: the finished ones the current
+/// filter and chip leave on screen. Narrowing the filter narrows the blast
+/// radius, which is the point — `clear` never reaches past what you can see.
+export function clearableAgents(list) {
+  return (list ?? []).filter((a) => a.state === "finished");
+}
+
+/// The bulk button's label — `clear 3 finished`, or its armed second-click
+/// form. Zero clearable agents means no button at all (paintClearButton).
+export function clearLabel(n, armed = false) {
+  return armed ? `delete ${n} — click to confirm` : `clear ${n} finished`;
+}
+
+/// Delete agents for real, one round trip per host: agents_clear_all kills
+/// whatever is alive and removes the dirs. Peer-hosted agents are skipped
+/// out loud — the agent commands speak SSH conns, and a peer conn is not one
+/// (the same limit the footprints and the broom already carry).
+export async function forgetAgents(entries) {
+  const list = (entries ?? []).filter(Boolean);
+  const peers = list.filter((a) => a.hostKind === "peer");
+  if (peers.length) {
+    toast(`${peers.length} agent(s) on paired peers can't be cleared from here yet`, "info");
+  }
+  const reachable = list.filter((a) => a.hostKind !== "peer");
+  if (!reachable.length) return 0;
+  const byHost = new Map(); // conn identity -> { conn, ids }
+  for (const a of reachable) {
+    const key = JSON.stringify(a.conn ?? null);
+    if (!byHost.has(key)) byHost.set(key, { conn: a.conn ?? null, ids: [] });
+    byHost.get(key).ids.push(a.id);
+  }
+  let gone = 0;
+  for (const { conn, ids } of byHost.values()) {
+    try {
+      await call("agents_clear_all", { agentIds: ids, conn });
+      gone += ids.length;
+    } catch (e) {
+      toast(String(e), "err");
+    }
+  }
+  if (gone) toast(gone === 1 ? "agent deleted" : `${gone} agents deleted`, "info");
+  // The dirs are gone, so every cache keyed on them is stale.
+  for (const a of reachable) trees.delete(a.id);
+  await refreshDashboard();
+  return gone;
+}
+
+/// One card's delete, behind the app's confirm modal — the transcript goes
+/// with the dir, and nothing here can put it back.
+async function confirmForget(entries, label) {
+  const ok = await confirmFn({
+    title: "Delete this agent?",
+    body:
+      `${label} — its directory in ~/.term-hut/agents, transcript and all, ` +
+      "is removed. A running agent is stopped first. This can't be undone.",
+    confirmLabel: "delete",
+    danger: true,
+  });
+  if (ok) await forgetAgents(entries);
+}
+
+/// The toolbar's bulk clear. First click arms, second deletes — a modal for
+/// every stray finished run would be the thing that stops you tidying up.
+function paintClearButton(list) {
+  if (!clearBtn) return;
+  const n = clearableAgents(list).length;
+  clearBtn.hidden = n === 0;
+  if (!n) {
+    clearArmed = false;
+    return;
+  }
+  clearBtn.textContent = clearLabel(n, clearArmed);
+  clearBtn.classList.toggle("armed", clearArmed);
+  clearBtn.setAttribute(
+    "title",
+    `delete ${n} finished agent(s) — their dirs in ~/.term-hut/agents go too`
+  );
+}
+
+async function onClearClick() {
+  const targets = clearableAgents(visibleAgents());
+  if (!targets.length) return;
+  if (!clearArmed) {
+    clearArmed = true;
+    paintClearButton(visibleAgents());
+    setTimeout(() => {
+      if (!clearArmed) return;
+      clearArmed = false;
+      paintClearButton(visibleAgents());
+    }, 4000);
+    return;
+  }
+  clearArmed = false;
+  await forgetAgents(targets);
 }
 
 // --- data --------------------------------------------------------------------
@@ -1052,6 +1191,15 @@ body[data-dashboard="on"] #sidebar-gutter{display:none !important}
 .dtool.active{color:var(--text)}
 .dtool svg{width:0.9375rem;height:0.9375rem;display:block}
 .dtool .hk-count[hidden]{display:none}
+.dash-clear{border:1px solid var(--border);background:transparent;border-radius:0.4375rem;
+  padding:0.1875rem 0.5625rem;font-size:0.6875rem;color:var(--subtext);white-space:nowrap;
+  font-family:inherit;cursor:pointer}
+.dash-clear:hover{color:var(--text);border-color:var(--border-strong)}
+/* armed = one more click deletes; the colour is the warning, the label says
+   so in words */
+.dash-clear.armed{color:var(--red);border-color:color-mix(in srgb,var(--red) 55%,var(--border));
+  background:color-mix(in srgb,var(--red) 12%,transparent)}
+.dash-clear[hidden]{display:none}
 .dash-new{background:var(--accent);color:var(--bg);font-weight:600;border:0;cursor:pointer;
   border-radius:0.4375rem;padding:0.25rem 0.6875rem;font-size:0.6875rem;white-space:nowrap;
   font-family:inherit}

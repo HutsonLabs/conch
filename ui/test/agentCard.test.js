@@ -368,7 +368,7 @@ test("question face: one-line quick reply with the exact placeholder", () => {
   expect(card.querySelector(".ac-actions")).toBeNull();
 });
 
-test("finished face: closing summary leads, then review diff / dismiss", () => {
+test("finished face: closing summary leads, then review diff / delete", () => {
   const card = renderAgentCard(AGENTS["finished"]);
   const tail = card.querySelector(".ac-tail");
   expect(tail.children[0].classList.contains("ac-say")).toBe(true);
@@ -377,7 +377,7 @@ test("finished face: closing summary leads, then review diff / dismiss", () => {
   // Only the most recent tool row rides under the summary.
   expect(card.querySelectorAll(".trow").length).toBe(1);
   expect(card.querySelector(".targ").textContent).toBe("docs/release-notes/26.8.37.md");
-  expect(btnLabels(card)).toEqual(["review diff", "dismiss"]);
+  expect(btnLabels(card)).toEqual(["review diff", "delete"]);
   expect(card.querySelector("button.ac-btn.primary").textContent).toBe("review diff");
 });
 
@@ -395,7 +395,7 @@ test("exited face: quiet, never alarming — and no primary verb", () => {
   expect(card.querySelector(".ac-say").textContent).toBe("process gone — transcript kept");
   expect(card.querySelector(".ac-sub").textContent)
     .toBe("last heartbeat Thu 11:42 pm — the host went down");
-  expect(btnLabels(card)).toEqual(["start again", "clean up"]);
+  expect(btnLabels(card)).toEqual(["start again", "delete"]);
   expect(card.querySelector("button.ac-btn.primary")).toBeNull();
 });
 
@@ -426,9 +426,9 @@ test("permission verbs map to allow-once / allow-always / deny", () => {
 
 test("terminal-state verbs map per face", () => {
   const cases = [
-    ["finished", ["review-diff", "dismiss"]],
+    ["finished", ["review-diff", "forget"]],
     ["error", ["try-again"]],
-    ["exited", ["start-again", "clean-up"]],
+    ["exited", ["start-again", "forget"]],
   ];
   for (const [state, actions] of cases) {
     const seen = [];

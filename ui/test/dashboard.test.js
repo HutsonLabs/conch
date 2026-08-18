@@ -174,6 +174,8 @@ const fire = (node, type, extra = {}) => {
 
 let invokes = []; // [cmd, args] in call order
 let replies = {}; // cmd -> value | (args) => value
+let confirms = []; // the confirm-modal options each destructive verb raised
+let confirmAnswer = true; // what the stubbed modal answers
 let winEvents = []; // CustomEvents dispatched on window
 let winListeners = {}; // type -> [fn]
 
@@ -253,6 +255,12 @@ beforeAll(async () => {
 beforeEach(() => {
   invokes = [];
   replies = {};
+  confirms = [];
+  mod._setConfirmForTest((o) => {
+    confirms.push(o);
+    return Promise.resolve(confirmAnswer);
+  });
+  confirmAnswer = true;
   winEvents = [];
   mod.closeDashboard();
   mod._resetForTest();
@@ -604,6 +612,42 @@ test("the broom wears the leftover count and opens the drawer", async () => {
   mod.closeDashboard();
 });
 
+test("an empty sweep says what it swept, and a failed repo is never silent", async () => {
+  replies.fleet_list = { hosts: [], agents: sevenAgents() };
+  replies.housekeep_scan = {
+    rows: [],
+    errors: [{ repo: "/Users/u/code/app", host: null, error: "not a git repository" }],
+  };
+  mod.openDashboard();
+  await settle(40);
+  const broom = pane().querySelectorAll(".dtool")[2];
+  expect(broom.querySelector(".hk-count").hidden).toBe(true);
+  fire(broom, "click");
+  await settle(40);
+  const drawer = pane().querySelector(".hk");
+  // seven agents in seven cwds across the fixture's three hosts
+  const empty = drawer.querySelector(".hk-empty");
+  expect(empty.querySelector(".t").textContent).toBe(
+    "swept 7 repos on 3 hosts · no leftover worktrees or agent branches"
+  );
+  expect(empty.querySelector(".s").textContent).toContain(".claude/worktrees/");
+  expect(drawer.querySelector(".hk-err").querySelector(".meta").textContent)
+    .toBe("not a git repository");
+  mod.closeDashboard();
+});
+
+test("the sweep excludes the worktrees of agents that are still alive", async () => {
+  replies.fleet_list = { hosts: [], agents: sevenAgents() };
+  replies.housekeep_scan = { rows: [], errors: [] };
+  mod.openDashboard();
+  await settle(40);
+  const scan = invokes.find(([c]) => c === "housekeep_scan");
+  // the exited one's tree is fair game; every live agent's is its workspace
+  expect(scan[1].excludePaths).not.toContain("/Users/u/code/ag_gone");
+  expect(scan[1].excludePaths).toContain("/Users/u/code/ag_triage");
+  mod.closeDashboard();
+});
+
 test("remove-safe routes the checked rows through housekeep_remove and rescans", async () => {
   replies.fleet_list = { hosts: [], agents: sevenAgents() };
   replies.housekeep_scan = { rows: LEFTOVERS.map((r) => ({ ...r })) };
@@ -846,17 +890,124 @@ test("review diff / try again / start again open the workspace (their real verbs
   mod.closeDashboard();
 });
 
-test("dismiss hides the card for this session and the counts follow", async () => {
-  replies.fleet_list = { hosts: [], agents: sevenAgents() };
+test("delete confirms, clears the agent for real, and the counts follow", async () => {
+  let agents = sevenAgents();
+  replies.fleet_list = () => ({ hosts: [], agents });
+  replies.agents_clear_all = (args) => {
+    agents = agents.filter((a) => !args.agentIds.includes(a.id));
+    return null;
+  };
   mod.openDashboard();
   await settle(40);
   const doneCard = content().querySelectorAll(".acard")[5]; // ag_triage, finished
-  const dismiss = doneCard.querySelector(".ac-actions").querySelectorAll("button")
-    .find((b) => b.textContent === "dismiss");
-  fire(dismiss, "click");
+  const del = doneCard.querySelector(".ac-actions").querySelectorAll("button")
+    .find((b) => b.textContent === "delete");
+  fire(del, "click");
+  await settle(60);
+  expect(confirms.length).toBe(1);
+  expect(confirms[0].danger).toBe(true);
+  const clear = invokes.find(([c]) => c === "agents_clear_all");
+  expect(clear[1]).toEqual({ agentIds: ["ag_triage"], conn: null });
+  // The card is gone because the agent dir is gone — not because the
+  // dashboard is hiding it.
   expect(content().querySelectorAll(".acard").length).toBe(6);
   expect(pane().querySelectorAll(".fchip")[0].textContent).toBe("all 6");
   expect(pane().querySelectorAll(".fchip")[3].textContent).toBe("finished");
+  mod.closeDashboard();
+});
+
+test("a declined confirm deletes nothing", async () => {
+  replies.fleet_list = { hosts: [], agents: sevenAgents() };
+  mod.openDashboard();
+  await settle(40);
+  confirmAnswer = false;
+  const doneCard = content().querySelectorAll(".acard")[5];
+  fire(doneCard.querySelector(".ac-actions").querySelectorAll("button")
+    .find((b) => b.textContent === "delete"), "click");
+  await settle(40);
+  expect(invokes.some(([c]) => c === "agents_clear_all")).toBe(false);
+  expect(content().querySelectorAll(".acard").length).toBe(7);
+  mod.closeDashboard();
+});
+
+test("the bulk clear arms first, then deletes exactly the visible finished agents", async () => {
+  let agents = [...sevenAgents(), ag("ag_other", "finished", { meta: { cwd: "/Users/u/code/zzz" } })];
+  replies.fleet_list = () => ({ hosts: [], agents });
+  replies.agents_clear_all = (args) => {
+    agents = agents.filter((a) => !args.agentIds.includes(a.id));
+    return null;
+  };
+  mod.openDashboard();
+  await settle(40);
+  const clearBtn = () => pane().querySelector(".dash-clear");
+  expect(clearBtn().hidden).toBe(false);
+  expect(clearBtn().textContent).toBe("clear 2 finished");
+
+  // the filter narrows the blast radius: only ag_triage is on screen
+  const input = pane().querySelector(".df-input");
+  input.value = "triage";
+  fire(input, "input");
+  expect(clearBtn().textContent).toBe("clear 1 finished");
+
+  fire(clearBtn(), "click"); // arms, deletes nothing
+  expect(clearBtn().textContent).toBe("delete 1 — click to confirm");
+  expect(invokes.some(([c]) => c === "agents_clear_all")).toBe(false);
+
+  fire(clearBtn(), "click");
+  await settle(60);
+  const clear = invokes.find(([c]) => c === "agents_clear_all");
+  expect(clear[1]).toEqual({ agentIds: ["ag_triage"], conn: null });
+  expect(agents.some((a) => a.id === "ag_other")).toBe(true); // filtered out, untouched
+  mod.closeDashboard();
+});
+
+test("the bulk clear groups by host, one round trip each, and skips peers", async () => {
+  const agents = [
+    ag("ag_a", "finished"),
+    ag("ag_b", "finished", { host: "ssh deck.local", hostKind: "ssh", hostKey: "ssh:deck",
+                             conn: { host: "deck.local" } }),
+    ag("ag_c", "finished", { host: "studio", hostKind: "peer", hostKey: "peer:1",
+                             conn: { kind: "peer", id: "1" } }),
+  ];
+  replies.fleet_list = { hosts: [], agents };
+  replies.agents_clear_all = null;
+  mod.openDashboard();
+  await settle(40);
+  fire(pane().querySelector(".dash-clear"), "click");
+  fire(pane().querySelector(".dash-clear"), "click");
+  await settle(60);
+  const calls = invokes.filter(([c]) => c === "agents_clear_all").map(([, a]) => a);
+  expect(calls).toEqual([
+    { agentIds: ["ag_a"], conn: null },
+    { agentIds: ["ag_b"], conn: { host: "deck.local" } },
+  ]);
+  mod.closeDashboard();
+});
+
+test("the card's activity window draws fleet_list's tool tail", async () => {
+  const agents = sevenAgents();
+  agents[0].toolTail = [
+    { tool: "Read", arg: "src/fleet.rs", running: false },
+    { tool: "Bash", arg: "cargo test", running: true },
+  ];
+  replies.fleet_list = { hosts: [], agents };
+  mod.openDashboard();
+  await settle(40);
+  // needs-you sorts first, and ag_migrate is the longest-stalled of the two
+  const card = content().querySelectorAll(".acard")[0];
+  const rows = card.querySelectorAll(".trow");
+  expect(rows.length).toBe(2);
+  expect(rows[0].querySelector(".tname").textContent).toBe("Read");
+  expect(rows[0].querySelector(".targ").textContent).toBe("src/fleet.rs");
+  expect(rows[1].querySelector(".tdot").className).toContain("run");
+  mod.closeDashboard();
+});
+
+test("an entry with no tool tail still renders (the field is optional on the wire)", async () => {
+  replies.fleet_list = { hosts: [], agents: sevenAgents() };
+  mod.openDashboard();
+  await settle(40);
+  expect(content().querySelectorAll(".acard")[0].querySelectorAll(".trow").length).toBe(0);
   mod.closeDashboard();
 });
 

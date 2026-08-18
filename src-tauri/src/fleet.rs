@@ -343,13 +343,30 @@ enum Sig {
     Permission { tool: String, command: String },
 }
 
-/// What one pass over the tail yields: the last significant line's class and
-/// the last assistant text seen anywhere in the window (the question / summary
-/// candidate).
+/// What one pass over the tail yields: the last significant line's class, the
+/// last assistant text seen anywhere in the window (the question / summary
+/// candidate), and the recent tool calls the card's activity window draws.
 struct TailRead {
     sig: Sig,
     last_assistant: String,
+    tools: Vec<ToolCall>,
 }
+
+/// One tool call seen in the window: what was called, its one-line gist, and
+/// whether its result had come back by the end of the tail. `id` is the
+/// stream's own tool_use id, kept only long enough to match the result.
+#[derive(Debug, Clone, PartialEq)]
+struct ToolCall {
+    id: String,
+    tool: String,
+    arg: String,
+    running: bool,
+}
+
+/// How many recent tool calls ride along on a fleet entry — the card's
+/// activity window is five lines (agentCard.js TAIL_LINES), and the overlay
+/// reads the agent dir itself for anything older.
+const TOOL_TAIL_LINES: usize = 5;
 
 /// The one-line gist of a tool input, mirroring the frontend's `toolHint` so
 /// the palette sub-row and the chat's tool chips describe a call identically.
@@ -400,6 +417,7 @@ fn assistant_text(v: &Value) -> String {
 fn read_tail(out_tail: &str) -> TailRead {
     let mut sig = Sig::None;
     let mut last_assistant = String::new();
+    let mut tools: Vec<ToolCall> = vec![];
     for line in out_tail.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
         match v["type"].as_str() {
@@ -408,10 +426,20 @@ fn read_tail(out_tail: &str) -> TailRead {
                 if !text.is_empty() {
                     last_assistant = text;
                 }
+                collect_tool_uses(&v, &mut tools);
                 sig = Sig::Activity;
             }
-            Some("user") | Some("system") => sig = Sig::Activity,
+            Some("user") => {
+                settle_tool_results(&v, &mut tools);
+                sig = Sig::Activity;
+            }
+            Some("system") => sig = Sig::Activity,
             Some("result") => {
+                // The turn is over: nothing can still be in flight, whatever
+                // the stream did or didn't say about the last result block.
+                for t in tools.iter_mut() {
+                    t.running = false;
+                }
                 sig = Sig::Result {
                     is_error: v["is_error"].as_bool().unwrap_or(false)
                         || v["subtype"].as_str().is_some_and(|s| s != "success"),
@@ -433,7 +461,44 @@ fn read_tail(out_tail: &str) -> TailRead {
             _ => {}
         }
     }
-    TailRead { sig, last_assistant }
+    if tools.len() > TOOL_TAIL_LINES {
+        tools.drain(..tools.len() - TOOL_TAIL_LINES);
+    }
+    TailRead { sig, last_assistant, tools }
+}
+
+/// Append the tool_use blocks of one assistant message, oldest first. A call
+/// starts out running: the tail is read forwards, so the result that settles
+/// it (if any) is still ahead of us.
+fn collect_tool_uses(v: &Value, tools: &mut Vec<ToolCall>) {
+    let Some(blocks) = v["message"]["content"].as_array() else { return };
+    for b in blocks {
+        if b["type"] != "tool_use" {
+            continue;
+        }
+        tools.push(ToolCall {
+            id: b["id"].as_str().unwrap_or_default().to_string(),
+            tool: b["name"].as_str().unwrap_or("tool").to_string(),
+            arg: tool_hint(&b["input"]),
+            running: true,
+        });
+    }
+}
+
+/// Settle the calls a user message carries results for. A result whose
+/// tool_use landed before the window starts has nothing to settle — the id
+/// simply doesn't match, and the line is dropped.
+fn settle_tool_results(v: &Value, tools: &mut [ToolCall]) {
+    let Some(blocks) = v["message"]["content"].as_array() else { return };
+    for b in blocks {
+        if b["type"] != "tool_result" {
+            continue;
+        }
+        let Some(id) = b["tool_use_id"].as_str() else { continue };
+        for t in tools.iter_mut().filter(|t| t.id == id) {
+            t.running = false;
+        }
+    }
 }
 
 /// The last non-empty stderr line, verbatim — the error card's headline.
@@ -445,8 +510,7 @@ fn last_stderr_line(err_tail: &str) -> Option<String> {
 /// process can no longer wait on anyone or work, however its stream ends —
 /// only a closing result (finished) or an error survives death, everything
 /// else is `exited` ("process gone — transcript kept").
-fn derive_state(live: bool, snap: &DirSnapshot) -> (&'static str, Value) {
-    let tail = read_tail(&snap.out_tail);
+fn derive_state(live: bool, snap: &DirSnapshot, tail: TailRead) -> (&'static str, Value) {
     if live {
         match tail.sig {
             Sig::Permission { tool, command } => (
@@ -500,20 +564,40 @@ fn error_detail(result_text: String, snap: &DirSnapshot) -> Value {
 fn enrich_entry(e: &mut Value, snap: Option<&DirSnapshot>) {
     let live = e["live"].as_bool().unwrap_or(false);
     let mtime = e["mtime"].as_u64().unwrap_or(0);
-    let (state, detail, heartbeat) = match snap {
+    let (state, detail, heartbeat, tools) = match snap {
         Some(s) => {
-            let (state, detail) = derive_state(live, s);
-            (state, detail, s.heartbeat.unwrap_or(mtime))
+            let tail = read_tail(&s.out_tail);
+            let tools = tool_tail_json(&tail.tools);
+            let (state, detail) = derive_state(live, s, tail);
+            (state, detail, s.heartbeat.unwrap_or(mtime), tools)
         }
-        None if live => ("working", Value::Null, mtime),
-        None => ("exited", json!({ "note": "process gone — transcript kept" }), mtime),
+        None if live => ("working", Value::Null, mtime, Value::Array(vec![])),
+        None => (
+            "exited",
+            json!({ "note": "process gone — transcript kept" }),
+            mtime,
+            Value::Array(vec![]),
+        ),
     };
     if let Some(o) = e.as_object_mut() {
         o.insert("state".into(), Value::String(state.into()));
         o.insert("stateDetail".into(), detail);
         o.insert("processGone".into(), Value::Bool(!live));
         o.insert("lastHeartbeat".into(), Value::from(heartbeat));
+        o.insert("toolTail".into(), tools);
     }
+}
+
+/// The tool tail as the card reads it: `[{tool, arg, running}…]`, oldest
+/// first. The stream's tool_use ids stay on this side of the wire — the card
+/// has no use for them.
+fn tool_tail_json(tools: &[ToolCall]) -> Value {
+    Value::Array(
+        tools
+            .iter()
+            .map(|t| json!({ "tool": t.tool, "arg": t.arg, "running": t.running }))
+            .collect(),
+    )
 }
 
 // --- snapshots: local dir reads and the SSH tail script ----------------------
@@ -989,7 +1073,7 @@ mod state_tests {
 
     fn derive_dir(dir: &Path, live: bool) -> (String, Value) {
         let snap = local_snapshot(dir).expect("fixture dir snapshots");
-        let (state, detail) = derive_state(live, &snap);
+        let (state, detail) = derive_state(live, &snap, read_tail(&snap.out_tail));
         let _ = std::fs::remove_dir_all(dir);
         (state.to_string(), detail)
     }
@@ -1007,6 +1091,51 @@ mod state_tests {
 
     fn result_ok(text: &str) -> Value {
         json!({ "type": "result", "subtype": "success", "is_error": false, "result": text })
+    }
+
+    // --- the tool tail the card's activity window draws ---------------------
+
+    fn tool_call(id: &str, name: &str, cmd: &str) -> Value {
+        json!({ "type": "assistant", "message": { "role": "assistant",
+            "content": [ { "type": "tool_use", "id": id, "name": name,
+                           "input": { "command": cmd } } ] } })
+    }
+
+    fn tool_done(id: &str) -> Value {
+        json!({ "type": "user", "message": { "role": "user",
+            "content": [ { "type": "tool_result", "tool_use_id": id, "content": "ok" } ] } })
+    }
+
+    #[test]
+    fn the_tool_tail_carries_the_gist_of_each_call_and_marks_the_unsettled_one() {
+        let lines = [tool_call("t1", "Bash", "cargo test"), tool_done("t1"),
+                     tool_call("t2", "Bash", "cargo clippy")];
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        let tail = read_tail(&text);
+        assert_eq!(tail.tools.len(), 2);
+        assert_eq!(tail.tools[0].tool, "Bash");
+        assert_eq!(tail.tools[0].arg, "cargo test");
+        assert!(!tail.tools[0].running, "a settled call is not running");
+        assert!(tail.tools[1].running, "the call with no result is still in flight");
+    }
+
+    #[test]
+    fn a_closing_result_settles_every_call_and_the_tail_keeps_only_the_last_five() {
+        let mut lines: Vec<Value> =
+            (0..8).map(|i| tool_call(&format!("t{i}"), "Read", &format!("f{i}.rs"))).collect();
+        lines.push(result_ok("done"));
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        let tail = read_tail(&text);
+        assert_eq!(tail.tools.len(), TOOL_TAIL_LINES);
+        assert_eq!(tail.tools[0].arg, "f3.rs", "oldest lines slide out the top");
+        assert!(tail.tools.iter().all(|t| !t.running), "a finished turn has nothing in flight");
+    }
+
+    #[test]
+    fn an_entry_without_a_snapshot_still_carries_an_empty_tool_tail() {
+        let mut e = json!({ "id": "ag_x", "live": true, "mtime": 5 });
+        enrich_entry(&mut e, None);
+        assert_eq!(e["toolTail"], json!([]), "the card reads toolTail unconditionally");
     }
 
     // --- the five states, from fixture dirs ---------------------------------
@@ -1254,7 +1383,7 @@ mod state_tests {
         let snap = snaps.get("ag_rt1").expect("ag_rt1 snapshot");
         assert_eq!(snap.heartbeat, Some(1755301234));
         assert_eq!(last_stderr_line(&snap.err_tail).as_deref(), Some("boom: last line"));
-        let (state, detail) = derive_state(false, snap);
+        let (state, detail) = derive_state(false, snap, read_tail(&snap.out_tail));
         assert_eq!(state, "finished");
         assert_eq!(detail["summary"], "Round-tripped — naïve UTF-8 too. ✓");
     }

@@ -21,6 +21,8 @@ import {
   SAFE_FOOTER_TEXT,
   removeButtonLabel,
   autoCleanFooterText,
+  emptyText,
+  EMPTY_SCOPE,
 } from "../src/housekeeping.js";
 
 const WT = { repo: "/Users/x/code/term.hut", name: "triage-0816", path: "/x/.claude/worktrees/triage-0816" };
@@ -183,5 +185,31 @@ test("footer flips to on and carries a custom day count", () => {
   );
   expect(autoCleanFooterText({ enabled: true, days: 14 })).toBe(
     "auto-clean safe leftovers after 14 days: on · dirty ones ring the bell instead — change in settings",
+  );
+});
+
+// --- the empty sweep ---------------------------------------------------------
+// The common answer is "nothing to clean", and it must not look like a bug.
+
+test("an empty sweep says where it looked", () => {
+  expect(emptyText({ repos: 3, hosts: 2 })).toBe(
+    "swept 3 repos on 2 hosts · no leftover worktrees or agent branches",
+  );
+  expect(emptyText({ repos: 1, hosts: 1 })).toBe(
+    "swept 1 repo on 1 host · no leftover worktrees or agent branches",
+  );
+});
+
+test("a sweep with no targets at all says so instead of claiming a clean bill", () => {
+  expect(emptyText({ repos: 0, hosts: 0 })).toBe(
+    "nothing to sweep — no agent is running in a repo right now · " +
+      "no leftover worktrees or agent branches",
+  );
+  expect(emptyText()).toContain("nothing to sweep");
+});
+
+test("the empty state defines what would have counted", () => {
+  expect(EMPTY_SCOPE).toBe(
+    "a leftover is a worktree under .claude/worktrees/ or a hut/ or claude/ branch no worktree holds",
   );
 });

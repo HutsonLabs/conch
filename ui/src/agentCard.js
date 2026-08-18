@@ -137,8 +137,12 @@ function toolRow(t) {
 
 /// Render one agent card. `opts.onAction(action, agent, value)` receives:
 /// details, new-session, open-workspace, allow-once, allow-always, deny,
-/// reply (value = the typed text), review-diff, dismiss, try-again,
-/// start-again, clean-up.
+/// reply (value = the typed text), review-diff, forget, try-again,
+/// start-again.
+///
+/// `forget` is a deletion, not a hide: the terminal faces have no "hide it
+/// here" verb, because a card that outlives what it describes is how a fleet
+/// stops being trustworthy. The host confirms and does the removing.
 export function renderAgentCard(agent, opts = {}) {
   const card = div("acard " + stateMeta(agent.state).cls);
   card.appendChild(cardHead(agent, opts, card));
@@ -254,14 +258,14 @@ function faceActions(agent, opts, root) {
     case "finished":
       return actionRow(root, opts, agent, [
         ["review diff", "review-diff", true],
-        ["dismiss", "dismiss"],
+        ["delete", "forget"],
       ]);
     case "error":
       return actionRow(root, opts, agent, [["try again", "try-again", true]]);
     case "exited":
       return actionRow(root, opts, agent, [
         ["start again", "start-again"],
-        ["clean up", "clean-up"],
+        ["delete", "forget"],
       ]);
     default:
       return null;
