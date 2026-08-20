@@ -32,6 +32,8 @@ import {
   renderDirtyChip,
 } from "./housekeeping.js";
 import { sessionGlyph, mountSessionTree } from "./sessionTree.js";
+import { externalSessions } from "./sessionsList.js";
+import { renderExternalSessions } from "./agents.js";
 
 // The data leg, seamed like fleetPalette.js: bun's suite shares one module
 // registry, so tests inject their own invoke instead of fighting over the
@@ -58,6 +60,11 @@ export const POLL_MS = 4000;
 /// footprint is a git status on the agent's host, so it must not ride every
 /// 4s fleet tick.
 const USAGE_MS = 60_000;
+
+/// The "outside term.hut" strip's refresh cadence. `claude agents --json`
+/// boots the CLI on every call, so it must not ride the 4s fleet tick the
+/// way the dir-read fleet_list does.
+export const EXTERNAL_MS = 20_000;
 const FOOTPRINT_TTL = 30_000;
 
 /// Filter placeholder — exact copy (issue #51 / 06-dashboard.html).
@@ -112,6 +119,9 @@ let clearArmed = false; // second click confirms; any repaint disarms
 const footprints = new Map(); // hostKey|cwd -> { at, fp }
 const trees = new Map(); // agent id -> { mtime, tree } (housekeep_session_tree)
 let usageAt = 0;
+let externalEl = null; // the strip below the grid, built by ensurePane
+let externalRows = []; // last good `claude agents --json` rows, pre-filtered
+let externalAt = 0;
 let hkRows = null; // last housekeep_scan rows (with conns re-attached)
 let hkScan = null; // what that sweep covered: { repos, hosts, errors }
 let drawerEl = null; // the open housekeeping drawer, if any
@@ -129,6 +139,8 @@ export function _resetForTest() {
   footprints.clear();
   trees.clear();
   usageAt = 0;
+  externalRows = [];
+  externalAt = 0;
   hkRows = null;
   hkScan = null;
   closeHousekeeping();
@@ -468,6 +480,33 @@ async function ensureTree(a, _now) {
   if (cur && tree) cur.tree = tree;
 }
 
+/// The CLI's own registry, for sessions term.hut didn't spawn — same source
+/// and ownership filter as the drawer's "other sessions" group (claude.js),
+/// but local-host only: the registry rows carry no host tag, so a remote
+/// row would be indistinguishable from a local one here. 2.1.237 registries
+/// add `status`/`state` per row, which is what makes the strip worth its
+/// place on a dashboard — "exists" alone was drawer material. Err (CLI
+/// predates the registry) keeps the last good rows; an empty answer clears.
+async function maybeExternal() {
+  const now = Date.now();
+  if (now - externalAt < EXTERNAL_MS) return;
+  externalAt = now;
+  const registry = await call("claude_agents_registry", { conn: null }).catch(() => null);
+  if (registry == null) return;
+  const local = (fleet.agents ?? []).filter((a) => !hostName(a));
+  externalRows = externalSessions(registry, {
+    sessionIds: local.map((a) => a.meta?.session_id),
+    pids: local.map((a) => a.pid),
+  });
+  renderExternalStrip();
+}
+
+function renderExternalStrip() {
+  if (!externalEl) return;
+  externalEl.textContent = "";
+  renderExternalSessions(externalEl, externalRows);
+}
+
 async function maybeUsage() {
   if (Date.now() - usageAt < USAGE_MS) return;
   usageAt = Date.now();
@@ -633,6 +672,8 @@ function ensurePane() {
   const scroll = div("dash-scroll");
   contentEl = div("dash-grid");
   scroll.appendChild(contentEl);
+  externalEl = div("dash-external");
+  scroll.appendChild(externalEl);
   dash.appendChild(scroll);
   dash.appendChild(footRow());
   pane.appendChild(dash);
@@ -782,6 +823,7 @@ function render() {
   const list = visibleAgents();
   paintClearButton(list);
   renderContent(list);
+  renderExternalStrip();
 }
 
 // --- the views ---------------------------------------------------------------
@@ -1068,6 +1110,7 @@ export async function refreshDashboard() {
   const data = await call("fleet_list", {}).catch(() => null);
   if (gen !== seq || !dashboardOpen()) return;
   if (data) fleet = data;
+  maybeExternal(); // fire-and-forget, like maybeUsage: paints its own strip
   const now = Date.now();
   await Promise.all(
     (fleet.agents ?? []).flatMap((a) => [ensureFootprint(a, now), ensureTree(a, now)])
@@ -1207,6 +1250,10 @@ body[data-dashboard="on"] #sidebar-gutter{display:none !important}
 .dash-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(20.5rem,1fr));gap:0.625rem}
 .dash-list{display:block}
 .dash-empty{padding:1.5rem;font-size:0.6875rem;color:var(--subtext);text-align:center}
+/* the "outside term.hut" strip: drawer-styled rows (agents.js renders them)
+   under the grid, capped so a busy machine can't drown the fleet */
+.dash-external{margin-top:0.75rem;max-width:34rem}
+.dash-external:empty{display:none}
 /* stale hosts dim to last-known values, the palette's rule */
 .dash .acard.stale,.dash .lrow.stale{opacity:0.45}
 /* the session-tree popover anchors to its card/row (index.html positions

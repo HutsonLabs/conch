@@ -263,6 +263,13 @@ fn path_expr(id: &str, sub: &str) -> String {
 // agent's host is wherever this script executes, and the GUI machine's
 // hostname would be a lie. `tr -cd` clamps it to JSON-safe characters so a
 // hostile hostname cannot corrupt meta.jsonl.
+//
+// CLAUDE_CODE_ENABLE_TODO_TOOLS: CLI 2.1.233 withdrew TodoWrite/Task* from
+// Opus 4.8 / Sonnet 5 / Fable 5 and newer models by default, which would
+// silently blank the inline checklist and the docked todo strip for agents on
+// those models. The variable is the CLI's own opt-back-in and a no-op on
+// older CLIs and models, so it is exported unconditionally
+// (claude-2.1.237-protocol-notes.md §2).
 fn spawn_script(
     id: &str,
     cwd: &str,
@@ -296,6 +303,7 @@ exec 0<>"$AGDIR/in"
 exec "$HUT_CLAUDE" "$@" >>"$AGDIR/out.ndjson" 2>>"$AGDIR/err.log"
 HUT_RUN_EOF
 export AGDIR HUT_CWD HUT_CLAUDE
+export CLAUDE_CODE_ENABLE_TODO_TOOLS=1
 {exports}nohup sh "$AGDIR/run.sh" {argv} >/dev/null 2>&1 &
 printf '%s\n' "$!" > "$AGDIR/pid"
 hut_fp "$!" > "$AGDIR/fp"
@@ -1680,6 +1688,18 @@ mod headless_spawn_tests {
         .map(|s| s.to_string())
         .collect();
         assert_eq!(args, expected);
+    }
+
+    #[test]
+    fn spawn_script_reenables_todo_tools() {
+        // CLI 2.1.233 turned TodoWrite/Task* off on newer models; the strip
+        // and inline checklist die without this export. Pinned so a template
+        // rewrite can't drop it silently.
+        let s = spawn_script("ag_todo1", "/", "/bin/true", &[], "{}", &[]);
+        assert!(
+            s.contains("export CLAUDE_CODE_ENABLE_TODO_TOOLS=1"),
+            "spawn script must opt agents back into todo/task tools"
+        );
     }
 
     #[test]

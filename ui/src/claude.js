@@ -61,6 +61,7 @@ import {
   renderReplayUser, peerMessageCard,
 } from "./stream.js";
 import { parsePeerMessage } from "./peerMsg.js";
+import { contextFromUsage, renderContextCard } from "./contextCard.js";
 import { renderMarkdown } from "./markdown.js";
 import { initRewind, noteUserBubble, bindUserEcho } from "./rewind.js";
 import { truncateIndex, messageExcerpt } from "./rewindProto.js";
@@ -68,6 +69,7 @@ import {
   initSideQuestion, openSideQuestions, clearSideQuestions, refreshSideQuestions,
 } from "./sideQuestion.js";
 import { handleControlRequest } from "./permCard.js";
+import { announce, ensureTurnHeading } from "./a11y.js";
 import { renderElicitCard, renderDialogCard } from "./elicitCard.js";
 import { SUPPORTED_DIALOG_KINDS } from "./elicitProto.js";
 import {
@@ -721,6 +723,10 @@ function processMessage(conv, m) {
       // unfocused). Watching it live just clears the badge.
       if (!isBackground(conv)) {
         badge(conv, "idle");
+        // Screen-reader parity with the VS Code transcript (its 2.1.236
+        // pass): the watched conversation's turn end is spoken. Background
+        // conversations already speak through their toasts (toast.js).
+        announce(m.is_error ? "Claude errored" : "Claude replied");
       } else if (m.is_error) {
         badge(conv, "error");
         notify(conv, `${anchorName(conv.anchorId)} errored`, m.result || m.subtype || "error");
@@ -1790,14 +1796,19 @@ function shortModelName(m) {
 }
 
 // Claude Code CLI version for the context row, fetched once per launch.
-// CLI_BASELINE is the protocol level this panel was written against
-// (docs/claude-2.1.223-protocol-notes.md); an older CLI still works, but the
-// context row nudges — quietly — toward updating it.
-const CLI_BASELINE = "2.1.223";
+// CLI_BASELINE is the newest CLI whose behaviour this panel leans on — an
+// older CLI still works, but the context row nudges — quietly — toward
+// updating it. 2.1.233 because that release withdrew the todo/task tools the
+// strip renders (spawns re-enable them, agents.rs) and its registry line
+// starts the status fields the fleet surfaces read
+// (docs/claude-2.1.237-protocol-notes.md).
+const CLI_BASELINE = "2.1.233";
 // The newest CLI build verified against this panel (docs/claude-<ver>-
-// protocol-notes.md is the audit trail). Unlike the baseline nudge above,
-// this one is a hard floor: chat will not open on an older CLI — a session
-// started there could hit protocol surfaces we know changed since.
+// protocol-notes.md is the audit trail; earlier notes live at git e4df9d8^).
+// Unlike the baseline nudge above, this one is a hard floor: chat will not
+// open on an older CLI — a session started there could hit protocol surfaces
+// we know changed since. Left at 2.1.226 through the 2.1.237 audit: no
+// surface the panel touches has broken since.
 const CLI_VERIFIED = "2.1.226";
 let cliVersion = null;
 invoke("claude_version")
@@ -2233,6 +2244,7 @@ async function resetSession() {
 function userBubble(text, atts) {
   // A typed slash command reads as a command pill, not a prose bubble.
   const bubble = div("msg user" + (text.startsWith("/") ? " cmd" : ""));
+  ensureTurnHeading(bubble, "You"); // queued/unsent rows are turns too
   for (const a of atts) {
     if (a.kind === "image") {
       const thumb = document.createElement("img");
@@ -2393,6 +2405,33 @@ async function send() {
     closePop();
     openSideQuestions(btw[1] ?? "");
     return;
+  }
+  // `/context` prefers the structured `get_context_usage` control request
+  // over sending the slash command as a turn: same channel the side questions
+  // ride, so it answers even mid-turn, and the response carries what the
+  // rendered legend can't — rawMaxTokens (the window actually measured
+  // against) and overLimit's hard_limit/compaction_window distinction
+  // (claude-2.1.237-protocol-notes.md §4). Any failure — older CLI, dead
+  // agent, unusable payload — falls through to the text path below, whose
+  // card slashResultCard still parses. No echo will come for the bubble, so
+  // it is never noted as a rewind target.
+  if (text === "/context" && !atts.length && conv.started && !conv.replaying) {
+    const resp = await sendControlRequest(conv, { subtype: "get_context_usage" }, 6_000).catch(
+      () => null
+    );
+    const parsed = resp && contextFromUsage(resp, conv.model ?? "");
+    if (parsed) {
+      pushHistory(conv, text);
+      saveDraftNow(conv.key, "");
+      input.value = "";
+      sizeInput();
+      closePop();
+      clearWelcome(conv);
+      append(conv, userBubble(text, []));
+      conv.contextHead = parsed.head; // the context bar reads this (contextBar.js)
+      append(conv, renderContextCard(parsed));
+      return;
+    }
   }
   // `/rename` typed straight into the composer is the same rename the tab's
   // menu performs — and it's the only way to reach one when a lone chat keeps

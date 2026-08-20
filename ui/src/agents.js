@@ -7,6 +7,7 @@
 import { invoke } from "./tauri.js";
 import { div, el, mkBtn, sectionHeader, timeAgo, tildify } from "./dom.js";
 import { asButton } from "./a11y.js";
+import { externalStateMeta } from "./sessionsList.js";
 
 // Agent ids are minted here, not by the CLI: we need a handle before the CLI
 // has reported a session_id. The shape is validated again in Rust before it
@@ -140,14 +141,17 @@ export function renderExternalSessions(host, entries) {
   host.appendChild(head);
   for (const s of entries) {
     const item = div("agent-item external");
-    item.appendChild(el("span", "abadge abadge-working"));
+    // 2.1.237 registries say whether the session is mid-turn; older ones
+    // don't, and get the pre-status rendering (externalStateMeta).
+    const st = externalStateMeta(s);
+    item.appendChild(el("span", `abadge ${st.cls}`));
     const body = div("abody");
     body.appendChild(div("stitle ext-name", s.name || s.sessionId || String(s.pid ?? "?")));
-    const bits = [tildify(s.cwd ?? "")];
+    const bits = [st.word, tildify(s.cwd ?? "")];
     if (s.startedAt) bits.push(timeAgo((Date.now() - s.startedAt) / 1000));
     body.appendChild(div("smeta", bits.filter(Boolean).join(" · ")));
     item.appendChild(body);
-    item.appendChild(el("span", "ext-pill", "external"));
+    item.appendChild(el("span", "ext-pill", s.kind === "background" ? "background" : "external"));
     host.appendChild(item);
   }
 }

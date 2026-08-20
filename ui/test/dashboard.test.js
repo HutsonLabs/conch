@@ -1055,3 +1055,57 @@ test("the subagent glyph opens the session-tree popover on the card", async () =
   expect(pop.querySelectorAll(".st-row").length).toBe(3); // main + 2 subagents
   mod.closeDashboard();
 });
+
+// ---- the "outside term.hut" strip (claude agents --json, 2.1.237 fields) ----
+
+test("the external strip lists registry rows term.hut doesn't own, with status", async () => {
+  replies.fleet_list = {
+    hosts: [],
+    agents: [ag("ag_mine", "working", { pid: 11, meta: { session_id: "s-mine" } })],
+  };
+  replies.claude_agents_registry = [
+    // owned: matches ag_mine's recorded session id → filtered out
+    { pid: 11, cwd: "/w", kind: "interactive", startedAt: 1, sessionId: "s-mine", name: "mine" },
+    // an interactive TUI mid-turn, with the 2.1.237 status/state fields
+    { pid: 22, cwd: "/w/app", kind: "interactive", startedAt: 3, sessionId: "s-tui",
+      name: "app-fix", status: "busy", state: "working" },
+    // an idle background job
+    { pid: 33, id: "abcd1234", cwd: "/w/job", kind: "background", startedAt: 2,
+      sessionId: "s-job", name: "nightly triage", status: "idle" },
+  ];
+  mod.openDashboard();
+  await settle(60);
+  const strip = pane().querySelector(".dash-external");
+  expect(strip).not.toBeNull();
+  const rows = strip.querySelectorAll(".agent-item");
+  expect(rows.length).toBe(2);
+  // newest-started first: the busy TUI, then the idle job
+  expect(rows[0].querySelector(".stitle").textContent).toBe("app-fix");
+  expect(rows[0].querySelector(".abadge").className).toContain("abadge-working");
+  expect(rows[0].querySelector(".smeta").textContent).toContain("working");
+  expect(rows[0].querySelector(".ext-pill").textContent).toBe("external");
+  expect(rows[1].querySelector(".abadge").className).toContain("abadge-idle");
+  expect(rows[1].querySelector(".smeta").textContent).toContain("idle");
+  expect(rows[1].querySelector(".ext-pill").textContent).toBe("background");
+  mod.closeDashboard();
+});
+
+test("the registry is polled on its own slow cadence, not every fleet tick", async () => {
+  replies.fleet_list = { hosts: [], agents: [] };
+  replies.claude_agents_registry = [];
+  mod.openDashboard();
+  await settle(30);
+  await mod.refreshDashboard(); // a second tick inside EXTERNAL_MS
+  await settle(30);
+  expect(invokes.filter(([c]) => c === "claude_agents_registry").length).toBe(1);
+  mod.closeDashboard();
+});
+
+test("a registry error (old CLI) renders no strip and breaks nothing", async () => {
+  replies.fleet_list = { hosts: [], agents: [] };
+  replies.claude_agents_registry = () => Promise.reject(new Error("unknown command agents"));
+  mod.openDashboard();
+  await settle(30);
+  expect(pane().querySelectorAll(".dash-external .agent-item").length).toBe(0);
+  mod.closeDashboard();
+});

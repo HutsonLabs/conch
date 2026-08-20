@@ -6,6 +6,7 @@
 // an import cycle — sending a correlated control_request and the fork flow —
 // via initRewind.
 import { div, mkBtn } from "./dom.js";
+import { ensureTurnHeading } from "./a11y.js";
 import { append } from "./convs.js";
 import { rewindSummary, fileList, messageExcerpt, matchEcho, parseCommandEcho } from "./rewindProto.js";
 
@@ -46,6 +47,7 @@ const bubbleText = new WeakMap();
 /// here — live sends via bindUserEcho, replayed echoes and resumed transcripts
 /// directly.
 export function decorateUserBubble(conv, el, uuid, text = null) {
+  ensureTurnHeading(el, "You"); // rotor stop even when the uuid guard bails
   if (!uuid || el.dataset.uuid) return;
   el.dataset.uuid = uuid;
   conv.msgEls.set(uuid, el);

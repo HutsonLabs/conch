@@ -75,6 +75,22 @@ export function filterExternal(entries, query) {
   return entries.filter((r) => matchesFilter(query, [r.name, r.cwd, r.sessionId]));
 }
 
+/// Badge + status word for one registry row. CLI 2.1.233→2.1.237 grew the
+/// rows optional `status` ("busy" while a turn runs, "idle" between turns),
+/// `state`, `kind` ("background" for headless jobs) and a short `id`
+/// (claude-2.1.237-protocol-notes.md §3). Pre-237 registries carry none of
+/// them, so absence keeps the old rendering: a green dot and no word — the
+/// row said only "this process exists", and for an old CLI that is still all
+/// we know. `state` refines a busy row's word when present ("working"), but
+/// never invents activity for a row whose status is missing.
+export function externalStateMeta(row) {
+  const status = typeof row?.status === "string" ? row.status : "";
+  const state = typeof row?.state === "string" ? row.state : "";
+  if (status === "idle") return { cls: "abadge-idle", word: "idle" };
+  if (status === "busy") return { cls: "abadge-working", word: state || "busy" };
+  return { cls: "abadge-working", word: "" };
+}
+
 /// Move the keyboard highlight by `delta` over `count` visible rows. -1 means
 /// nothing highlighted; the first press in either direction lands on an end
 /// rather than skipping past it, and movement clamps at the ends (no wrap —

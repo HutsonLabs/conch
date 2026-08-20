@@ -28,7 +28,9 @@ claude -p --input-format stream-json --output-format stream-json \
   `nohup`'d behind a FIFO in `~/.term-hut/agents/<id>/` on whichever host it
   belongs to, appending its stream to `out.ndjson`. Closing term.hut *detaches*;
   reopening (or another device over ssh) *re-attaches*, replaying the stream and
-  then following it. See [docs/detached-agents.md](docs/detached-agents.md).
+  then following it. (The detached-agents design doc was retired in the
+  `e4df9d8` docs cleanup — recover it with
+  `git show e4df9d8^:docs/detached-agents.md`.)
 - **Conversation tabs can be renamed** (right-click or double-click a chat tab).
   The name goes through the CLI's own `/rename`, which appends a `custom-title`
   record to the session transcript — so it survives a restart, and `claude
@@ -45,7 +47,9 @@ claude -p --input-format stream-json --output-format stream-json \
   *while* a turn runs. It answers in its own panel over the composer and never
   enters the transcript. Same `side_question` control request (and the same
   command name) the CLI's own TUI uses; see
-  [docs/claude-2.1.228-protocol-notes.md](docs/claude-2.1.228-protocol-notes.md) §8.
+  [docs/claude-2.1.237-protocol-notes.md](docs/claude-2.1.237-protocol-notes.md)
+  (earlier per-release notes, including the 2.1.228 set that introduced
+  side questions, live at `git show e4df9d8^:docs/claude-2.1.228-protocol-notes.md`).
   The panel is resizable by its top edge (persisted; double-click to reset).
 
 ## Unattended agents (cron)

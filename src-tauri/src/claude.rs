@@ -318,7 +318,9 @@ fn registry_local() -> Result<(String, String, i32), String> {
 
 /// The CLI's own agent registry, passed through verbatim: the parsed output
 /// of `claude agents --json` (observed 2.1.226: a top-level array of
-/// `{ pid, cwd, kind, startedAt (epoch ms), sessionId, name }`). This sees
+/// `{ pid, cwd, kind, startedAt (epoch ms), sessionId, name }`; 2.1.237 adds
+/// optional `status` ("busy"/"idle"), `state`, and a short `id` on background
+/// jobs — claude-2.1.237-protocol-notes.md §3). This sees
 /// every running claude on the machine — term.hut's drawer only knows the
 /// sessions it spawned. `--json` has no TTY/trust gate (protocol notes §1).
 /// Remote arm runs through a login shell (same PATH resolution as agent

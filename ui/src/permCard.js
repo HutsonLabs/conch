@@ -9,12 +9,23 @@ import { renderQuestionCard } from "./questionCard.js";
 import { renderPlanCard } from "./planCard.js";
 import { append } from "./convs.js";
 import { refreshFold } from "./focusFold.js";
+import { announce } from "./a11y.js";
 import { toolHint } from "./stream.js";
 import { setClippedText, PERM_DETAIL_CLIP } from "./clip.js";
 
 export function handleControlRequest(conv, m) {
   const req = m.request ?? {};
   if (req.subtype !== "can_use_tool") return;
+  // Spoken only for the conversation on screen (the todo strip's mount rule):
+  // a background session's request announces through its badge/notification
+  // path, and naming a tool with no visible card would just confuse.
+  if (conv.logEl?.isConnected) {
+    announce(
+      req.tool_name === "ExitPlanMode"
+        ? "Claude asks to approve the plan"
+        : `Claude asks to use ${req.tool_name ?? "a tool"}`
+    );
+  }
   // ExitPlanMode is the plan-approval prompt: a dedicated card with the plan
   // rendered as markdown and the extension's three buttons (planCard.js,
   // protocol notes §2).

@@ -17,7 +17,7 @@ import { refreshFold } from "./focusFold.js";
 import { decorateUserBubble } from "./rewind.js";
 import { parseCommandEcho } from "./rewindProto.js";
 import { parsePeerMessage } from "./peerMsg.js";
-import { asButton } from "./a11y.js";
+import { asButton, ensureTurnHeading } from "./a11y.js";
 import { copyButton } from "./codeBlocks.js";
 import {
   placeShellRun,
@@ -391,6 +391,7 @@ export function finalizeLive(conv) {
 function ensureLiveMsg(conv) {
   if (!conv.liveMsg) {
     conv.liveMsg = div("msg assistant");
+    ensureTurnHeading(conv.liveMsg, "Claude");
     append(conv, conv.liveMsg);
   }
   return conv.liveMsg;
@@ -731,6 +732,7 @@ export function userText(content) {
 function renderAssistantHistory(conv, content) {
   if (!Array.isArray(content)) return;
   const msg = div("msg assistant");
+  ensureTurnHeading(msg, "Claude");
   let has = false;
   for (const b of content) {
     if (!b || typeof b !== "object") continue;

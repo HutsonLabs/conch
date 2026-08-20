@@ -12,6 +12,7 @@ import {
   moveHighlight,
   externalSessions,
   filterExternal,
+  externalStateMeta,
 } from "../src/sessionsList.js";
 
 const S = (id, title, cwd, mtime) => ({ id, title, cwd, mtime });
@@ -173,4 +174,29 @@ test("filterExternal matches name, cwd and session id, case-insensitively", () =
   expect(filterExternal(rows, "s-abc")).toHaveLength(1);
   expect(filterExternal(rows, "zzz")).toHaveLength(0);
   expect(filterExternal(rows, "")).toHaveLength(1);
+});
+
+// --- externalStateMeta -------------------------------------------------------
+// The 2.1.237 registry's optional status/state fields, mapped to the drawer
+// row's badge and status word. Absence must reproduce the pre-status
+// rendering exactly (green dot, no word) — that's what an old CLI's rows
+// looked like, and it is still all we know about them.
+
+test("a busy row gets the working badge and its state as the word", () => {
+  expect(externalStateMeta({ status: "busy", state: "working" }))
+    .toEqual({ cls: "abadge-working", word: "working" });
+  expect(externalStateMeta({ status: "busy" }))
+    .toEqual({ cls: "abadge-working", word: "busy" });
+});
+
+test("an idle row gets the idle badge; state never overrides idleness", () => {
+  expect(externalStateMeta({ status: "idle", state: "working" }))
+    .toEqual({ cls: "abadge-idle", word: "idle" });
+});
+
+test("no status (pre-2.1.237 registry) keeps the old green-dot-no-word look", () => {
+  expect(externalStateMeta({})).toEqual({ cls: "abadge-working", word: "" });
+  expect(externalStateMeta(null)).toEqual({ cls: "abadge-working", word: "" });
+  expect(externalStateMeta({ status: 7, state: ["x"] }))
+    .toEqual({ cls: "abadge-working", word: "" });
 });

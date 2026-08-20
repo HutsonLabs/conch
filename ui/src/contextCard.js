@@ -48,6 +48,60 @@ export function parseContextOutput(text) {
   return cats.length ? { head, cats } : null;
 }
 
+/// "29215 → 29.2k" — the same shorthand the CLI's own legend prints, so a
+/// structured card reads identically to a parsed one.
+export function fmtTokens(n) {
+  if (!Number.isFinite(n) || n < 0) return "0";
+  if (n < 1000) return String(n);
+  const k = Math.round(n / 100) / 10; // one decimal at any size ("182.7k")
+  return `${Number.isInteger(k) ? k : k.toFixed(1)}k`;
+}
+
+/// The `get_context_usage` control response (CLI 2.1.232+, verified against
+/// 2.1.237 — claude-2.1.237-protocol-notes.md §4) mapped to the exact
+/// {head, cats} shape renderContextCard draws, so both sources share one
+/// renderer. Returns null when the payload isn't usable, which sends the
+/// caller down the old /context-text path instead of drawing a wrong card.
+///
+/// `rawMaxTokens` is the window the CLI measures against (the autocompact
+/// window, not always the model's limit); `overLimit`, present only when
+/// over, says WHICH ceiling was crossed: "hard_limit" is the API refusing,
+/// "compaction_window" is a compaction-policy line. The card keeps those two
+/// messages distinct — they call for different user action.
+export function contextFromUsage(resp, model = "") {
+  const cats0 = Array.isArray(resp?.categories) ? resp.categories : null;
+  const max = resp?.rawMaxTokens ?? resp?.maxTokens;
+  if (!cats0 || !Number.isFinite(max) || max <= 0) return null;
+  const cats = [];
+  for (const c of cats0) {
+    if (!c || typeof c.name !== "string" || !Number.isFinite(c.tokens)) continue;
+    cats.push({
+      name: c.name,
+      tokens: fmtTokens(c.tokens),
+      pct: Math.round((c.tokens / max) * 1000) / 10,
+    });
+  }
+  if (!cats.length) return null;
+  const total = Number.isFinite(resp.totalTokens) ? resp.totalTokens : 0;
+  const head = {
+    model: model || "",
+    used: fmtTokens(total),
+    limit: fmtTokens(max),
+    pct: Number.isFinite(resp.percentage)
+      ? resp.percentage
+      : Math.round((total / max) * 100),
+  };
+  const ol = resp.overLimit;
+  const over =
+    ol && Number.isFinite(ol.tokensOver ?? ol.tokens_over)
+      ? {
+          tokens: fmtTokens(ol.tokensOver ?? ol.tokens_over),
+          kind: ol.kind === "hard_limit" ? "hard_limit" : "compaction_window",
+        }
+      : null;
+  return { head, cats, over };
+}
+
 const CTX_COLORS = [
   "var(--accent)",
   "var(--blue)",
@@ -90,5 +144,15 @@ export function renderContextCard(parsed) {
   }
   card.appendChild(bar);
   card.appendChild(rows);
+  if (parsed.over) {
+    card.appendChild(
+      div(
+        "ctx-over",
+        parsed.over.kind === "hard_limit"
+          ? `${parsed.over.tokens} tokens over the model's hard limit — the API will refuse until the conversation shrinks`
+          : `${parsed.over.tokens} tokens past the compaction window — auto-compact will trim the conversation`
+      )
+    );
+  }
   return card;
 }
