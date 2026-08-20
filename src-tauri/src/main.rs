@@ -7,6 +7,7 @@ mod announce;
 mod answers;
 mod claude;
 mod cli;
+mod disclaim;
 mod fleet;
 mod fonts;
 mod housekeep;
@@ -301,7 +302,7 @@ fn pty_spawn(
                 // the boundary where a string becomes an argv.
                 shells::check_session(name)?;
                 let bin = shells::zmx_path().ok_or("zmx is not installed")?;
-                let mut cmd = CommandBuilder::new(bin.as_os_str());
+                let mut cmd = disclaim::session_command(bin.as_os_str());
                 cmd.args(["attach", name]);
                 // See shells::zmx_cmd — a user's ZMX_SESSION_PREFIX would
                 // rename our session out from under reconciliation.
@@ -310,7 +311,7 @@ fn pty_spawn(
             }
             None => {
                 let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-                let mut cmd = CommandBuilder::new(shell);
+                let mut cmd = disclaim::session_command(std::ffi::OsStr::new(&shell));
                 cmd.args(["-l"]);
                 cmd
             }
@@ -2887,6 +2888,11 @@ async fn update_install(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 fn main() {
+    // Trampoline re-invocation for pane spawns (see disclaim.rs). Must be
+    // first: everything below is dead weight on a path that runs per pane,
+    // and cli::parse would read `__disclaim` as a file to open.
+    disclaim::maybe_exec_trampoline();
+
     // rustls 0.23 picks a crypto backend automatically only when exactly one is
     // compiled in. Ours has two — `aws-lc-rs` from russh, `ring` pulled in via
     // rustls-webpki by reqwest's chain under tauri-plugin-updater — so it
