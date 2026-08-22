@@ -134,6 +134,20 @@ export function clearActiveTerm() {
   focusedPaneOf(active)?.term.clear();
 }
 
+// How far the pointer must travel for a click to count as an attempted
+// selection drag, so a slightly-shaky click never trips the hint.
+const SELECT_DRAG_PX = 8;
+// The hint is once per run: a user who has read it is now dragging with the
+// modifier held, and repeating it on every stray drag would be the nag the
+// paste dialog just stopped being.
+let mouseSelectionHinted = false;
+function hintMouseSelection() {
+  if (mouseSelectionHinted) return;
+  mouseSelectionHinted = true;
+  const key = navigator.platform?.startsWith("Mac") ? "⌥" : "Shift";
+  toast(`This program is reading the mouse — hold ${key} to select text`, "info");
+}
+
 // --- Copy / paste ---
 // Every paste path — right-click menu, ⌘V via keys.js, the native Edit-menu /
 // browser paste event — funnels through pasteToPane, so the safety gate
@@ -145,7 +159,14 @@ export function clearActiveTerm() {
 /// pty_write, so the confirmation wraps *before* the write.
 async function pasteToPane(pane, text) {
   if (!text) return;
-  const { confirm, lineCount } = needsConfirm(text, pane.pasteUnguarded);
+  // The receiver's own bracketed-paste mode is the gate's main input: when it
+  // is on, term.paste() wraps the text in \e[200~ … \e[201~ and the program
+  // inserts it instead of running it, so there is nothing to warn about.
+  const bracketed = !!pane.term.modes?.bracketedPasteMode;
+  const { confirm, lineCount } = needsConfirm(text, {
+    sessionOverride: pane.pasteUnguarded,
+    bracketed,
+  });
   if (confirm) {
     const { ok, dontAsk } = await confirmPaste(text, lineCount);
     if (!ok) return;
@@ -418,6 +439,13 @@ function makePane(tab, { id, n }) {
     cursorStyle: settings().termCursorStyle,
     cursorBlink: settings().termCursorBlink,
     macOptionIsMeta: true,
+    // Full-screen TUIs (Claude's included) turn mouse reporting on, which hands
+    // every drag to the program and leaves no way to highlight text. xterm's
+    // escape hatch on macOS is Option+drag, and *only* when this is set — its
+    // shouldForceSelection ignores Shift on a Mac — so without it a Mac user
+    // under a mouse-tracking TUI cannot select at all. iTerm2 spells the same
+    // gesture the same way.
+    macOptionClickForcesSelection: true,
     scrollback: settings().termScrollback,
     theme: terminalTheme(),
   });
@@ -514,6 +542,22 @@ function makePane(tab, { id, n }) {
     if (reply == null) return false;
     invoke("pty_write", { termId: id, data: reply });
     return true;
+  });
+
+  // A drag that selected nothing under a mouse-reporting TUI looks like the
+  // terminal is broken — the program ate the drag and xterm drew no highlight.
+  // Say so once per run, naming the gesture that does work, rather than
+  // letting the user conclude selection is impossible here (it was, before
+  // macOptionClickForcesSelection above).
+  host.addEventListener("mousedown", (ev) => {
+    if (ev.button !== 0 || ev.altKey || ev.shiftKey) return;
+    if (term.modes?.mouseTrackingMode === "none") return;
+    const { clientX: x0, clientY: y0 } = ev;
+    const onUp = (up) => {
+      const moved = Math.hypot(up.clientX - x0, up.clientY - y0) > SELECT_DRAG_PX;
+      if (moved && !term.hasSelection()) hintMouseSelection();
+    };
+    window.addEventListener("mouseup", onUp, { once: true });
   });
 
   // Clicking anywhere in a split makes it the focused one — the split ⌘F/⌘K/
