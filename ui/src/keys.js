@@ -142,9 +142,15 @@ const KEYMAP = [
       // Declines when the clipboard can't be read — `hut web` over plain http
       // has no async clipboard at all, and consuming ⌘V there would suppress
       // the browser's own paste (the only way in) and paste nothing.
-      { keys: "⌘V", label: "Paste (asks before multi-line)", on: ["v"],
+      { keys: "⌘V", label: "Paste (asks only when the program can't bracket it)",
+        on: ["v"],
         guard: () => terminalFocused() && api.termCanPaste(),
         run: () => api.termPaste() },
+      // Documentation only — the gesture is xterm's own
+      // (macOptionClickForcesSelection, set in terminals.js). Worth listing
+      // because a full-screen TUI takes the plain drag for itself and the
+      // failure is silent.
+      { keys: "⌥drag", label: "Select text while a program is reading the mouse" },
       // Needs OSC 133 marks (shell integration); a no-op without them. Only
       // while the terminal has focus — ⌘↑/⌘↓ mean line-start/end and history
       // elsewhere, and those owners must keep them.

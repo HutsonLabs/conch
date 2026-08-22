@@ -3,7 +3,9 @@
 // about them. The dangerous shapes: any newline (a shell executes each one the
 // moment it arrives — a trailing newline runs the command with no chance to
 // look at it), and a huge single line (usually a mis-copy). The per-shell
-// "don't ask again" suppresses the stop but must not blind the diagnosis.
+// "don't ask again" suppresses the stop but must not blind the diagnosis — and
+// so does the receiver's bracketed-paste mode, which is a promise that the
+// newlines will be inserted rather than run.
 import { test, expect } from "bun:test";
 import { needsConfirm, PASTE_CONFIRM_CHARS } from "../src/pasteGate.js";
 
@@ -69,14 +71,40 @@ test("multiline outranks long as the reason", () => {
 // --- The per-shell override ---
 
 test("the session override suppresses the stop but keeps the diagnosis", () => {
-  const r = needsConfirm("echo a\necho b\n", true);
+  const r = needsConfirm("echo a\necho b\n", { sessionOverride: true });
   expect(r.confirm).toBe(false);
   expect(r.reason).toBe("multiline");
   expect(r.lineCount).toBe(3);
 });
 
 test("the override doesn't invent a stop for a safe paste", () => {
-  expect(needsConfirm("ls", true).confirm).toBe(false);
+  expect(needsConfirm("ls", { sessionOverride: true }).confirm).toBe(false);
+});
+
+test("a bare boolean is still read as the session override", () => {
+  expect(needsConfirm("echo a\necho b", true).confirm).toBe(false);
+});
+
+// --- Bracketed paste ---
+// DECSET 2004 is the receiving program's promise that it will insert the text,
+// not act on it. Every modern line editor and full-screen TUI sets it, and
+// those are exactly the pastes the dialog used to interrupt for nothing.
+
+test("bracketed paste lets a multi-line paste through", () => {
+  const r = needsConfirm("echo a\necho b\n", { bracketed: true });
+  expect(r.confirm).toBe(false);
+  expect(r.reason).toBe("multiline");
+  expect(r.lineCount).toBe(3);
+});
+
+test("bracketed paste lets a long single line through too", () => {
+  const r = needsConfirm("x".repeat(PASTE_CONFIRM_CHARS + 1), { bracketed: true });
+  expect(r.confirm).toBe(false);
+  expect(r.reason).toBe("long");
+});
+
+test("without bracketed paste the stop still happens", () => {
+  expect(needsConfirm("echo a\necho b", { bracketed: false }).confirm).toBe(true);
 });
 
 // --- Defensive input handling ---
