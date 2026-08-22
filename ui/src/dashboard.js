@@ -384,6 +384,11 @@ export function sortFleet(agents) {
 /// tag reduced to the bare name the remote glyph's tooltip wants, and the
 /// worktree footprint folded in as the diff chip. `_fleet` keeps the raw
 /// entry so the verbs can reach id + verbatim conn.
+///
+/// `runtime` and `capabilities` ride through verbatim: this is the one place
+/// a wire entry becomes a card record, so a field dropped here is a field the
+/// card can never see. Both are passed on exactly as the adapter stamped them
+/// — including their absence, which agentCard.js reads as Claude Code.
 export function toCardRecord(a, opts = {}) {
   const now = opts.now ?? Date.now();
   const d = a.stateDetail ?? {};
@@ -394,6 +399,8 @@ export function toCardRecord(a, opts = {}) {
     cwd: tildify(a.meta?.cwd ?? ""),
     state: a.state,
     time: fleetTime(a.mtime, now),
+    runtime: a.runtime || undefined,
+    capabilities: a.capabilities || undefined,
     model: a.meta?.model || undefined,
     permissionMode: a.meta?.permission_mode || undefined,
     agentDir: `~/.term-hut/agents/${a.id}`,

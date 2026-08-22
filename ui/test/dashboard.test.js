@@ -724,6 +724,21 @@ test("toCardRecord splits the wire states into the card's faces", () => {
   expect(x.agentDir).toBe("~/.term-hut/agents/ag_docs");
 });
 
+test("toCardRecord carries the runtime and its capabilities to the card", () => {
+  // The one place a wire entry becomes a card record: what it drops here, the
+  // card can never see. Both fields ride through exactly as the adapter
+  // stamped them (fleet.rs enrich_entry).
+  const caps = { answerPermission: false, reply: false, usage: false, toolTail: false };
+  const rec = mod.toCardRecord(ag("ag_g", "working", { runtime: "codex", capabilities: caps }));
+  expect(rec.runtime).toBe("codex");
+  expect(rec.capabilities).toEqual(caps);
+  // An entry from a backend that predates the fields guesses at neither —
+  // agentCard.js is where absent turns back into Claude Code.
+  const old = mod.toCardRecord(ag("ag_a", "working"));
+  expect(old.runtime).toBeUndefined();
+  expect(old.capabilities).toBeUndefined();
+});
+
 test("toCardRecord folds the worktree footprint in as the diff chip", () => {
   const fp = { worktree: { repo: "/r", name: "x", path: "/r/.claude/worktrees/x" },
     exists: true, dirty: true, added: 183, deleted: 42 };
