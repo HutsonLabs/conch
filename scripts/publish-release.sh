@@ -4,11 +4,11 @@
 # Run after the release commit is tagged and pushed (see .claude/skills/release):
 # the release attaches to tag v<version>, which must already exist on origin.
 #
-# The source repo (HutsonLabs/term.hut) is private, so its release assets can't
-# be downloaded without auth. Everything users fetch — the updater tarball, the
-# dmg, the deb — lives on the public stub instead; it holds assets only, no
-# source. The minisign signature inside latest.json is what clients trust;
-# GitHub is just dumb hosting.
+# Everything users fetch — the updater tarball, the dmg, the deb — lives on the
+# releases repo, not the source repo: the updater endpoint and every published
+# download URL point there, and installed clients keep fetching from it. The
+# minisign signature inside latest.json is what clients trust; GitHub is just
+# dumb hosting.
 #
 # Auth: GITHUB_TOKEN env var if set, else the github.com entry in the macOS git
 # credential store (populated by `gh auth setup-git`).
@@ -83,7 +83,10 @@ GH_BODY="### Downloads
 - **Container** (web mode) — \`docker pull ghcr.io/hutsonlabs/term.hut:${VERSION}\`
 
 The in-place updater fetches \`latest.json\` and the signed \`.app.tar.gz\` from
-this release; neither is meant to be downloaded by hand."
+this release; neither is meant to be downloaded by hand.
+
+Licensed under the [PolyForm Noncommercial License 1.0.0](https://github.com/HutsonLabs/term.hut/blob/main/LICENSE) —
+free for personal, research, educational, and nonprofit use; commercial use needs a license from Hutson Labs."
 curl -sf "${GH_AUTH[@]}" -X PATCH -H 'Content-Type: application/json' \
   -d "$(jq -n --arg body "$GH_BODY" '{body: $body}')" \
   "$GH_API/releases/$GH_REL_ID" >/dev/null \

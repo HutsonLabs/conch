@@ -91,7 +91,7 @@ dropped on the floor. Wire it or cut it, but don't merge it dead.
 | Question | Answer |
 |---|---|
 | Scope | **All nine mockups, one release.** |
-| Tracker | **GitHub issues** on `HutsonLabs/term.hut` (private). Label every issue `board:term.hut` + `list:Backlog`. No milestones exist; don't create any. |
+| Tracker | **GitHub issues** on `HutsonLabs/term.hut`. Label every issue `board:term.hut` + `list:Backlog`. No milestones exist; don't create any. |
 | Team shape | **Parallel agents in git worktrees.** Tasks are file-granular with explicit ownership. |
 | `hut agent run` | **In scope, it's the backbone.** Full flag set. |
 | Acting without attaching | **Full: approve *and* free-text reply**, written straight to the agent's control FIFO from an unattached card. Needs a guard so two viewers can't answer the same prompt twice. |

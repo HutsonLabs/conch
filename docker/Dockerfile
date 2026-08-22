@@ -10,6 +10,17 @@
 # is ever created — the framebuffer exists purely to satisfy gtk_init.
 FROM debian:bookworm-slim
 
+# Source/license metadata ghcr reads off the manifest: `source` links the
+# package page to the public source repo (README, LICENSE), `licenses` is the
+# SPDX id of the PolyForm Noncommercial terms the image ships under. Version
+# is stamped by the workflow (--label org.opencontainers.image.version).
+LABEL org.opencontainers.image.title="term.hut" \
+      org.opencontainers.image.description="term.hut in web mode (hut web): a local, agent-aware terminal served to the browser" \
+      org.opencontainers.image.source="https://github.com/HutsonLabs/term.hut" \
+      org.opencontainers.image.url="https://github.com/HutsonLabs/term.hut-releases" \
+      org.opencontainers.image.vendor="Hutson Labs" \
+      org.opencontainers.image.licenses="PolyForm-Noncommercial-1.0.0"
+
 # Version of the release to install, e.g. 26.8.19 (no leading v).
 ARG VERSION
 RUN test -n "$VERSION" || { echo "--build-arg VERSION=<x.y.z> is required" >&2; exit 1; }

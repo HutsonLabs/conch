@@ -164,7 +164,8 @@ jobs:
             | jq -r '"uploaded \(.name) (\(.size) bytes)"'
 
   # Web-mode container image from the just-published deb (docker/Dockerfile
-  # ADDs it from the public mirror, hence needs: deb), pushed to ghcr.io.
+  # ADDs it from the public mirror, hence needs: deb), pushed to the public
+  # ghcr.io package.
   container:
     needs: [release, deb]
     runs-on: [self-hosted, web-container]
@@ -182,7 +183,6 @@ jobs:
           IMAGE=ghcr.io/hutsonlabs/term.hut
           echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker build --build-arg VERSION="$VERSION" \
-            --label org.opencontainers.image.source=https://github.com/HutsonLabs/term.hut-releases \
             --label org.opencontainers.image.version="$VERSION" \
             -t "$IMAGE:$VERSION" -t "$IMAGE:latest" docker
           docker push "$IMAGE:$VERSION"

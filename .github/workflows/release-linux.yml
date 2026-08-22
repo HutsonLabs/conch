@@ -7,10 +7,11 @@
 # The recipe mirrors scripts/build-linux.sh (the manual/local fallback) — if a
 # dependency changes, change both.
 #
-# This repo (HutsonLabs/term.hut) is private, so its own release assets aren't
-# publicly downloadable. Everything users fetch lives on the public stub
-# HutsonLabs/term.hut-releases — assets only, no source. Cross-repo uploads need
-# a PAT (secret RELEASES_TOKEN); the built-in GITHUB_TOKEN can't reach it.
+# Release assets live on HutsonLabs/term.hut-releases, not here: the updater
+# endpoint and every published download URL point at that repo (it predates
+# this one going public, and moving them would strand installed clients), so it
+# stays the one place users fetch from. Cross-repo uploads need a PAT (secret
+# RELEASES_TOKEN); the built-in GITHUB_TOKEN can't reach it.
 name: linux-deb
 on:
   push:
@@ -132,7 +133,8 @@ jobs:
 
   # Build the web-mode container image from the just-published deb and push it
   # to ghcr.io. The package lives under this repo's org, so the built-in
-  # GITHUB_TOKEN can push it — no PAT needed here.
+  # GITHUB_TOKEN can push it — no PAT needed here. The package is public
+  # (set in its ghcr settings, not here): `docker pull` needs no login.
   docker-image:
     runs-on: ubuntu-latest
     needs: deb
@@ -141,7 +143,7 @@ jobs:
     if: always() && (needs.deb.result == 'success' || github.event_name == 'workflow_dispatch')
     permissions:
       # contents:read is NOT implied — naming any permission drops every scope
-      # not listed, and checkout of this private repo then 404s.
+      # not listed, and checkout then fails.
       contents: read
       packages: write
     steps:
@@ -158,7 +160,6 @@ jobs:
           IMAGE=ghcr.io/hutsonlabs/term.hut
           echo "$TOKEN" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
           docker build --build-arg VERSION="$VERSION" \
-            --label org.opencontainers.image.source=https://github.com/${RELEASES_REPO} \
             --label org.opencontainers.image.version="$VERSION" \
             -t "$IMAGE:$VERSION" -t "$IMAGE:latest" docker
           docker push "$IMAGE:$VERSION"

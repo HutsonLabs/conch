@@ -169,6 +169,19 @@ cargo install tauri-cli --locked   # once
 cd src-tauri && cargo tauri dev
 ```
 
+### Container (web mode)
+
+The `hut web` image is public on ghcr — no login needed. The startup log
+prints the token URL to open in a browser:
+
+```sh
+docker run -d --init -p 6767:6767 ghcr.io/hutsonlabs/term.hut:latest
+docker logs -f <container>
+```
+
+Or `docker compose up -d` from `docker/`, which also persists `/home/hut`.
+Tags: `:latest` and `:<version>`, one per release.
+
 ## Build a .app / .dmg
 
 Generate icons once (`cargo tauri icon path/to/icon.png`), then:
@@ -184,3 +197,12 @@ cd src-tauri && cargo tauri build
 - Capture per-command output spans in Rust (mirror the byte stream) and expose
   them to an agent via a command like `get_last_command_output`.
 - OSC 633 (VS Code-style, carries the command line itself) is worth adopting.
+
+## License
+
+term.hut is source-available under the [PolyForm Noncommercial License
+1.0.0](LICENSE). You may use, modify, and share it for personal, research,
+educational, nonprofit, and other noncommercial purposes. **Commercial use —
+including use inside or on behalf of a for-profit business — requires a
+separate commercial license** from Hutson Labs; open an issue to ask. The
+container image and release binaries ship under the same terms.

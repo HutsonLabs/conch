@@ -28,6 +28,7 @@
   },
   "bundle": {
     "active": true,
+    "license": "PolyForm-Noncommercial-1.0.0",
     "icon": ["icons/icon.png"],
     "targets": ["app", "dmg"],
     "createUpdaterArtifacts": true,
