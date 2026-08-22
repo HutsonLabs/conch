@@ -170,6 +170,7 @@ const {
   TAIL_LINES, tailWindow,
   renderAgentDetails, openAgentDetails,
   renderAgentListRow, quickAction, dirDisplay, LRM,
+  caps, runtimeLabel,
 } = await import("../src/agentCard.js");
 
 const CSS = readFileSync(new URL("../agent-cards.css", import.meta.url), "utf8");
@@ -1001,4 +1002,169 @@ test("state tints ride the left border, badge classes exist for all six faces", 
   for (const b of ["working", "needs-input", "done", "error", "dead"]) {
     expect(CSS).toContain(`.abadge-${b}`);
   }
+});
+
+// ---- capability gating ------------------------------------------------------
+// The fleet stamps `capabilities` on every entry (fleet.rs enrich_entry) and
+// the card treats each flag as a REMOVAL rule: a runtime that cannot be
+// answered renders no answer, rather than a button that would do nothing.
+// Records with no capabilities read as capable, because everything written
+// before the field existed is Claude Code.
+
+const NO_CAPS = { answerPermission: false, reply: false, usage: false, toolTail: false };
+
+test("caps: every missing flag reads as capable; false flags are honored", () => {
+  expect(caps()).toEqual({ answerPermission: true, reply: true, usage: true, toolTail: true });
+  expect(caps({})).toEqual({ answerPermission: true, reply: true, usage: true, toolTail: true });
+  expect(caps({ capabilities: {} }))
+    .toEqual({ answerPermission: true, reply: true, usage: true, toolTail: true });
+  expect(caps({ capabilities: NO_CAPS })).toEqual(NO_CAPS);
+  expect(caps({ capabilities: { usage: false } }))
+    .toEqual({ answerPermission: true, reply: true, usage: false, toolTail: true });
+});
+
+test("no answerPermission: the ask still shows, the allow/deny row is absent", () => {
+  const agent = { ...AGENTS["needs-permission"], capabilities: NO_CAPS };
+  const card = renderAgentCard(agent);
+  // The state is still worth saying — what's gone is the claim we can answer.
+  expect(card.querySelector(".ac-say").textContent).toContain("wants to run");
+  expect(card.querySelector(".abadge").classList.contains("abadge-needs-input")).toBe(true);
+  expect(card.querySelector(".ac-actions")).toBeNull();
+  expect(btnLabels(card)).toEqual([]);
+});
+
+test("no reply capability: the question face carries no reply box", () => {
+  const agent = { ...AGENTS["needs-question"], capabilities: NO_CAPS };
+  const card = renderAgentCard(agent);
+  expect(card.querySelector(".ac-say").textContent)
+    .toBe("Rotate the prod-shaped fixtures too, or staging only?");
+  expect(card.querySelector(".ac-reply")).toBeNull();
+});
+
+test("terminal-state verbs are not capability-gated — they act on the dir, not the runtime", () => {
+  for (const [state, labels] of [
+    ["finished", ["review diff", "delete"]],
+    ["error", ["try again"]],
+    ["exited", ["start again", "delete"]],
+  ]) {
+    const card = renderAgentCard({ ...AGENTS[state], capabilities: NO_CAPS });
+    expect(btnLabels(card)).toEqual(labels);
+  }
+});
+
+test("no usage: the vitals row keeps its shape but grows no rings", () => {
+  const card = renderAgentCard(base("working", { capabilities: NO_CAPS }));
+  const vitals = card.querySelector(".ac-vitals");
+  expect(vitals).not.toBeNull();
+  expect(vitals.querySelector(".model-chip").textContent).toBe("fable-5"); // still a choice
+  expect(vitals.querySelectorAll(".m").length).toBe(0);
+  expect(vitals.querySelectorAll(".ring").length).toBe(0);
+  expect(vitals.querySelector(".hint").textContent).toBe("click for details");
+});
+
+test("no toolTail: the activity window draws no tool rows", () => {
+  const card = renderAgentCard(base("working", { capabilities: NO_CAPS }));
+  expect(card.querySelectorAll(".trow").length).toBe(0);
+  const row = renderAgentListRow(base("working", { capabilities: NO_CAPS }));
+  expect(row.querySelector(".l-act").querySelector(".tname")).toBeNull();
+});
+
+test("the runtime rides beside the host mark, on the card and the row", () => {
+  const agent = base("working", { runtime: "codex", host: "deck.local" });
+  const chip = renderAgentCard(agent).querySelector(".ac-path").querySelector(".rt-chip");
+  expect(chip.textContent).toBe("codex");
+  expect(chip.attrs["data-tip"]).toBe("runtime · codex");
+  expect(renderAgentListRow(agent).querySelector(".l-place").querySelector(".rt-chip").textContent)
+    .toBe("codex");
+  // A record that predates the field guesses at nothing.
+  expect(renderAgentCard(base("working")).querySelector(".rt-chip")).toBeNull();
+});
+
+test("list rows: the quick action and the ctx ring follow the capabilities", () => {
+  expect(quickAction("needs-permission").action).toBe("allow-once");
+  expect(quickAction("needs-permission", caps({ capabilities: NO_CAPS }))).toBeNull();
+  expect(quickAction("needs-question", caps({ capabilities: NO_CAPS }))).toBeNull();
+  // Not runtime business: these act on the agent dir.
+  expect(quickAction("finished", caps({ capabilities: NO_CAPS })).action).toBe("review-diff");
+
+  const row = renderAgentListRow(base("working", { capabilities: NO_CAPS }));
+  const ctx = row.querySelector(".l-ctx");
+  expect(ctx).not.toBeNull(); // the column stays, so twenty rows still line up
+  expect(ctx.textContent).toBe("");
+  expect(ctx.querySelector(".ring")).toBeNull();
+});
+
+test("overlay: no usage section, and the ask keeps its way out to the workspace", () => {
+  const ovl = renderAgentDetails({ ...OVL_AGENT, capabilities: NO_CAPS });
+  expect(ovl.querySelectorAll(".ovl-sect").map((n) => n.textContent))
+    .toEqual(["run", "recent activity"]);
+  expect(rowByKey(ovl, "context")).toBeUndefined();
+  expect(rowByKey(ovl, "tokens")).toBeUndefined();
+  const ask = ovl.querySelector(".ovl-ask");
+  expect(ask.querySelector(".ac-say").textContent).toContain("wants to run");
+  expect(btnLabels(ask)).toEqual([]);
+  expect(ask.querySelector("button.ac-open")).not.toBeNull(); // label is innerHTML
+});
+
+test("overlay footer only promises keys the overlay actually binds", () => {
+  const hints = (a) => renderAgentDetails(a).querySelector(".ovl-foot").textContent;
+  expect(hints(OVL_AGENT)).toContain("↵ allow once");
+  expect(hints({ ...OVL_AGENT, capabilities: NO_CAPS })).not.toContain("allow once");
+});
+
+test("↵ answers nothing on a runtime that can't be told", () => {
+  const seen = [];
+  const close = openAgentDetails({ ...OVL_AGENT, capabilities: NO_CAPS }, {
+    host: document.body,
+    onAction: (action) => seen.push(action),
+  });
+  docFire("keydown", { key: "Enter" });
+  expect(seen).toEqual([]);
+  close();
+});
+
+test("the overlay names the runtime, and the cli line is the runtime's own", () => {
+  expect(runtimeLabel("claude")).toBe("Claude Code");
+  expect(runtimeLabel()).toBe("Claude Code"); // absent means claude, as the fleet says
+  expect(runtimeLabel("codex")).toBe("codex");
+  const ovl = renderAgentDetails({ ...OVL_AGENT, runtime: "codex", cliVersion: "0.4.1" });
+  expect(rowByKey(ovl, "runtime").querySelector(".rt-chip").textContent).toBe("codex");
+  expect(rowByKey(ovl, "cli").querySelector(".v").textContent).toBe("codex v0.4.1");
+});
+
+// ---- read-only rows ---------------------------------------------------------
+// A session term.hut only watches (the CLI's own registry) has no agent dir
+// behind it, so every verb is absent — including the ones a capable runtime
+// would otherwise earn.
+
+test("a read-only row wears the external pill and carries no verbs", () => {
+  const agent = base("working", { readOnly: true, external: true, runtime: "claude" });
+  const card = renderAgentCard(agent);
+  expect(card.querySelector(".ext-pill").textContent).toBe("external");
+  expect(card.querySelector(".ac-new")).toBeNull();
+  expect(card.querySelector(".ac-open")).toBeNull();
+  const row = renderAgentListRow(agent);
+  expect(row.querySelector(".ext-pill").textContent).toBe("external");
+  expect(row.querySelector(".ac-new")).toBeNull();
+  expect(row.querySelector(".ac-open")).toBeNull();
+});
+
+test("read-only outranks the state's own verbs and the overlay's keys", () => {
+  const agent = { ...AGENTS["finished"], readOnly: true };
+  expect(btnLabels(renderAgentCard(agent))).toEqual([]);
+  expect(renderAgentListRow(agent).querySelector(".ac-btn.l-quick")).toBeNull();
+  const seen = [];
+  const close = openAgentDetails({ ...OVL_AGENT, readOnly: true }, {
+    host: document.body,
+    onAction: (action) => seen.push(action),
+  });
+  for (const key of ["o", "n", "Enter"]) docFire("keydown", { key });
+  expect(seen).toEqual([]);
+  close();
+});
+
+test("the runtime chip is a quieter thing than the model chip", () => {
+  const block = CSS.match(/\.rt-chip\{[^}]*\}/s)?.[0] ?? "";
+  expect(block).toContain("color:var(--subtext)");
+  expect(block).toContain("font-family:var(--font-mono)");
 });
