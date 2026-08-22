@@ -23,7 +23,7 @@ import { toast, confirmDialog } from "./toast.js";
 import { getUiState, saveUiState } from "./uistate.js";
 import { settings } from "./settings.js";
 import { filterFleet, fleetTime } from "./fleetPalette.js";
-import { renderAgentCard, renderAgentListRow, openAgentDetails } from "./agentCard.js";
+import { caps, renderAgentCard, renderAgentListRow, openAgentDetails } from "./agentCard.js";
 import {
   isUncommitted,
   renderDrawer,
@@ -119,6 +119,9 @@ let clearArmed = false; // second click confirms; any repaint disarms
 const footprints = new Map(); // hostKey|cwd -> { at, fp }
 const trees = new Map(); // agent id -> { mtime, tree } (housekeep_session_tree)
 let usageAt = 0;
+// Last tick's state per agent id, so the bell rings on transitions. Null
+// until the first poll of an open fleet — see fleetBellEvents.
+let bellStates = null;
 let externalEl = null; // the strip below the grid, built by ensurePane
 let externalRows = []; // last good `claude agents --json` rows, pre-filtered
 let externalAt = 0;
@@ -139,6 +142,7 @@ export function _resetForTest() {
   footprints.clear();
   trees.clear();
   usageAt = 0;
+  bellStates = null;
   externalRows = [];
   externalAt = 0;
   hkRows = null;
@@ -379,6 +383,14 @@ export function sortFleet(agents) {
   });
 }
 
+/// The card face a wire entry wears: fleet.rs's `waiting-on-you` splits by
+/// its detail's reason, every other state passes through. Shared by the card
+/// record and the bell, which must agree about what a transition even is.
+export function cardState(a) {
+  if (a?.state !== "waiting-on-you") return a?.state;
+  return a.stateDetail?.reason === "question" ? "needs-question" : "needs-permission";
+}
+
 /// One fleet_list entry as the agent record agentCard.js renders — the wire
 /// states (fleet.rs derive_state) split into the card's six faces, the host
 /// tag reduced to the bare name the remote glyph's tooltip wants, and the
@@ -413,13 +425,9 @@ export function toCardRecord(a, opts = {}) {
   if (a.meta?.started_by) rec.started = { by: `started by ${a.meta.started_by}` };
   switch (a.state) {
     case "waiting-on-you":
-      if (d.reason === "question") {
-        rec.state = "needs-question";
-        rec.question = { text: d.question ?? "" };
-      } else {
-        rec.state = "needs-permission";
-        rec.ask = { tool: d.tool ?? "Tool", command: d.command ?? null };
-      }
+      rec.state = cardState(a);
+      if (rec.state === "needs-question") rec.question = { text: d.question ?? "" };
+      else rec.ask = { tool: d.tool ?? "Tool", command: d.command ?? null };
       break;
     case "finished":
       rec.summary = { text: d.summary ?? "" };
@@ -438,6 +446,108 @@ export function toCardRecord(a, opts = {}) {
     rec.diffstat = { add: fp.added ?? 0, del: fp.deleted ?? 0 };
   }
   return rec;
+}
+
+// --- the bell ---------------------------------------------------------------
+// The titlebar bell's source is this poll. It used to be the chat panel,
+// which meant it only ever knew about sessions the panel was attached to —
+// one conversation at a time, and nothing at all about the rest of the
+// fleet. Every agent on every known host now feeds it, on one rule: a card
+// ENTERING a state that wants a human rings once, on the transition, not on
+// every tick that finds it still there.
+//
+// The delivery is a `fleet-notify` window event that titlebar.js listens for
+// (its `agents-blocked` precedent) rather than an import: titlebar.js pulls
+// in terminals.js, quickopen.js and menu.js, and this module has to keep
+// running under bun's document stub. Bell only, no OS banner — unattended
+// agents already get one from announce.rs (unattended.js), and a second one
+// for the same completion is noise.
+//
+// The limit worth stating: the poll runs only while the fleet is on screen,
+// so an interactive agent that finishes while the fleet is closed rings
+// nothing. Unattended agents are unaffected — announce://event is not this
+// poll — and phase 3 (the fleet becoming a panel) narrows the rest.
+
+/// The states worth a notice: something is waiting on the user, or the run
+/// is over. `working` and `exited` never ring — nothing there is news a
+/// person has to act on.
+export const BELL_STATES = ["needs-permission", "needs-question", "error", "finished"];
+
+/// What one entering agent says on the bell.
+function bellNotice(a, state) {
+  const label = agentLabel(a);
+  const d = a.stateDetail ?? {};
+  switch (state) {
+    case "needs-permission":
+      return {
+        title: `${label} needs permission`,
+        body: d.command ? `${d.tool ?? "Tool"} wants to run ${d.command}`
+                        : `${d.tool ?? "Tool"} is waiting for permission`,
+      };
+    case "needs-question":
+      return { title: `${label} has a question`, body: d.question ?? "" };
+    case "error":
+      return { title: `${label} stopped on an error`, body: d.message ?? "" };
+    default:
+      return { title: `${label} finished`, body: d.summary ?? "" };
+  }
+}
+
+/// The notices this tick earns, plus the state map the next tick compares
+/// against. Pure — `prev` null means "first look", which seeds silently.
+///
+/// An agent id we have never seen also seeds silently, for the same reason:
+/// a host coming back online hands us a pile of agents whose states are
+/// hours old, and a bell that rings for them is a bell about our own
+/// reconnect. Only a state we watched change is news.
+///
+/// The two waiting-on-you notices are gated on the runtime's capability. A
+/// runtime that can't be asked for permission never emits the state at all
+/// (adapters/generic.rs), so this is a belt — but it is the same belt the
+/// card wears, and the two must not disagree about what is answerable.
+///
+/// The terminal states are skipped for LOCAL agents, because announce.rs
+/// already watches the local agents dir and reports every run that ends
+/// (kind "finished", `isError` and all) — with a richer bell row, and
+/// without needing the fleet to be on screen. Remote hosts are outside that
+/// watcher entirely, so their endings ring from here or from nowhere.
+export function fleetBellEvents(prev, agents) {
+  const states = new Map();
+  const notices = [];
+  for (const a of agents ?? []) {
+    if (!a?.id) continue;
+    const state = cardState(a);
+    states.set(a.id, state);
+    if (!prev || !prev.has(a.id) || prev.get(a.id) === state) continue;
+    if (!BELL_STATES.includes(state)) continue;
+    const c = caps(a);
+    if (state === "needs-permission" && !c.answerPermission) continue;
+    if (state === "needs-question" && !c.reply) continue;
+    if ((state === "finished" || state === "error") && a.hostKind === "local") continue;
+    notices.push({ id: a.id, state, ...bellNotice(a, state) });
+  }
+  return { notices, states };
+}
+
+/// Ring for whatever this tick turned up. Clicking a notice opens that
+/// agent's details overlay — the card is where the answer lives.
+function ringBell(agents) {
+  const { notices, states } = fleetBellEvents(bellStates, agents);
+  bellStates = states;
+  if (typeof CustomEvent !== "function") return notices;
+  for (const n of notices) {
+    window.dispatchEvent(new CustomEvent("fleet-notify", {
+      detail: { ...n, onClick: () => openDetailsById(n.id) },
+    }));
+  }
+  return notices;
+}
+
+/// Bring the fleet up on the agent a notice named, if it is still there.
+function openDetailsById(id) {
+  openDashboard();
+  const a = (fleet.agents ?? []).find((x) => x.id === id);
+  if (a) onAction("details", toCardRecord(a, { footprint: fpOf(a) }));
 }
 
 // --- enrichment: footprints, usage, the broom scan ---------------------------
@@ -1117,6 +1227,7 @@ export async function refreshDashboard() {
   const data = await call("fleet_list", {}).catch(() => null);
   if (gen !== seq || !dashboardOpen()) return;
   if (data) fleet = data;
+  ringBell(fleet.agents ?? []);
   maybeExternal(); // fire-and-forget, like maybeUsage: paints its own strip
   const now = Date.now();
   await Promise.all(
@@ -1151,6 +1262,9 @@ export function closeDashboard() {
     pollTimer = null;
   }
   seq++; // orphan any in-flight fetch
+  // Forget the bell's baseline: whatever happened while the fleet was closed
+  // is history by the time it reopens, and history is not a notification.
+  bellStates = null;
   if (!dashboardOpen()) return;
   document.body.dataset.dashboard = "off";
   paintButton(false);

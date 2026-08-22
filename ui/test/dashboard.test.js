@@ -724,6 +724,130 @@ test("toCardRecord splits the wire states into the card's faces", () => {
   expect(x.agentDir).toBe("~/.term-hut/agents/ag_docs");
 });
 
+// ---- the bell ---------------------------------------------------------------
+// The titlebar bell's source is this poll now, not the chat panel: every
+// agent on every known host, ringing on the TRANSITION into a state that
+// wants a human.
+
+const NO_CAPS = { answerPermission: false, reply: false, usage: false, toolTail: false };
+const remote = (over = {}) =>
+  ({ host: "ssh deck.local", hostKind: "ssh", hostKey: "ssh:@deck.local:0", ...over });
+const states = (pairs) => new Map(pairs);
+
+test("the bell rings on the transition, never on the tick that finds it again", () => {
+  const working = [ag("ag_a", "working")];
+  const done = [ag("ag_a", "finished", remote({ stateDetail: { summary: "3 findings" } }))];
+
+  // First look seeds silently: a fleet full of finished agents is history.
+  const first = mod.fleetBellEvents(null, done);
+  expect(first.notices).toEqual([]);
+  expect(first.states).toEqual(states([["ag_a", "finished"]]));
+
+  const entered = mod.fleetBellEvents(states([["ag_a", "working"]]), done);
+  expect(entered.notices.map((n) => [n.id, n.state, n.title, n.body]))
+    .toEqual([["ag_a", "finished", "ag_a finished", "3 findings"]]);
+  // Still finished on the next tick — the news already broke.
+  expect(mod.fleetBellEvents(entered.states, done).notices).toEqual([]);
+  // And back to working rings nothing: that is not a state anyone must act on.
+  expect(mod.fleetBellEvents(entered.states, working).notices).toEqual([]);
+});
+
+test("an agent we have never seen seeds silently — a reconnect is not news", () => {
+  // A host coming back hands us agents whose states are hours old.
+  const fresh = [ag("ag_new", "finished", remote({ stateDetail: { summary: "done" } }))];
+  const got = mod.fleetBellEvents(states([["ag_other", "working"]]), fresh);
+  expect(got.notices).toEqual([]);
+  expect(got.states.get("ag_new")).toBe("finished");
+});
+
+test("the four bell states say what happened; working and exited say nothing", () => {
+  const from = (over) => {
+    const a = ag("ag_x", "working");
+    const b = ag("ag_x", over.state, remote(over));
+    return mod.fleetBellEvents(mod.fleetBellEvents(null, [a]).states, [b]).notices;
+  };
+  expect(mod.BELL_STATES)
+    .toEqual(["needs-permission", "needs-question", "error", "finished"]);
+  expect(from({
+    state: "waiting-on-you",
+    stateDetail: { reason: "permission", tool: "Bash", command: "cargo sqlx migrate run" },
+  })[0]).toMatchObject({
+    state: "needs-permission",
+    title: "ag_x needs permission",
+    body: "Bash wants to run cargo sqlx migrate run",
+  });
+  expect(from({ state: "waiting-on-you", stateDetail: { reason: "question", question: "staging only?" } })[0])
+    .toMatchObject({ state: "needs-question", title: "ag_x has a question", body: "staging only?" });
+  expect(from({ state: "error", stateDetail: { message: "CUDA error" } })[0])
+    .toMatchObject({ state: "error", title: "ag_x stopped on an error", body: "CUDA error" });
+  expect(from({ state: "exited" })).toEqual([]);
+});
+
+test("a runtime that can't be answered rings no waiting-on-you notice", () => {
+  const seed = states([["ag_g", "working"]]);
+  const asking = (over) => [ag("ag_g", "waiting-on-you", remote({
+    capabilities: NO_CAPS, ...over,
+  }))];
+  expect(mod.fleetBellEvents(seed, asking({
+    stateDetail: { reason: "permission", tool: "Bash" },
+  })).notices).toEqual([]);
+  expect(mod.fleetBellEvents(seed, asking({
+    stateDetail: { reason: "question", question: "which?" },
+  })).notices).toEqual([]);
+  // The same states from a capable runtime do ring.
+  expect(mod.fleetBellEvents(seed, [ag("ag_g", "waiting-on-you", remote({
+    stateDetail: { reason: "question", question: "which?" },
+  }))]).notices.length).toBe(1);
+});
+
+test("local endings stay with announce.rs; remote endings ring from here", () => {
+  const seed = states([["ag_l", "working"], ["ag_r", "working"]]);
+  const ended = (id, over) => ag(id, "finished", { stateDetail: { summary: "s" }, ...over });
+  // announce.rs watches the local agents dir and already reports these, with
+  // a richer row and without needing the fleet on screen.
+  expect(mod.fleetBellEvents(seed, [ended("ag_l")]).notices).toEqual([]);
+  expect(mod.fleetBellEvents(seed, [ag("ag_l", "error", { stateDetail: { message: "boom" } })]).notices)
+    .toEqual([]);
+  // Its watcher never leaves this machine, so a remote ending rings or nothing does.
+  expect(mod.fleetBellEvents(seed, [ended("ag_r", remote())]).notices.map((n) => n.id))
+    .toEqual(["ag_r"]);
+});
+
+test("the poll fans its notices out as fleet-notify window events", async () => {
+  replies.fleet_list = { hosts: [], agents: [ag("ag_a", "working")] };
+  mod.openDashboard();
+  await settle();
+  winEvents.length = 0;
+  replies.fleet_list = { hosts: [], agents: [
+    ag("ag_a", "waiting-on-you", {
+      stateDetail: { reason: "permission", tool: "Bash", command: "rm -rf build" },
+    }),
+  ] };
+  await mod.refreshDashboard();
+  const fired = winEvents.filter((e) => e.type === "fleet-notify");
+  expect(fired.length).toBe(1);
+  expect(fired[0].detail.title).toBe("ag_a needs permission");
+  expect(fired[0].detail.body).toBe("Bash wants to run rm -rf build");
+  // The fleet knows how to get back to the agent; the bell only holds the notice.
+  expect(typeof fired[0].detail.onClick).toBe("function");
+  fired[0].detail.onClick();
+  expect(pane().querySelector(".ovl-wrap")).not.toBeNull();
+});
+
+test("closing the fleet forgets the baseline, so reopening rings for no history", async () => {
+  replies.fleet_list = { hosts: [], agents: [ag("ag_a", "working")] };
+  mod.openDashboard();
+  await settle();
+  mod.closeDashboard();
+  replies.fleet_list = { hosts: [], agents: [ag("ag_a", "finished", remote({
+    stateDetail: { summary: "landed while you were away" },
+  }))] };
+  mod.openDashboard();
+  winEvents.length = 0;
+  await mod.refreshDashboard();
+  expect(winEvents.filter((e) => e.type === "fleet-notify")).toEqual([]);
+});
+
 test("toCardRecord carries the runtime and its capabilities to the card", () => {
   // The one place a wire entry becomes a card record: what it drops here, the
   // card can never see. Both fields ride through exactly as the adapter
