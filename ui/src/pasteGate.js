@@ -16,6 +16,18 @@
 // opted in — a bare `cat`, a password prompt, a REPL, a shell whose line
 // editor is off — where term.paste() falls back to sending \n→\r raw and the
 // receiver really does execute each line as it arrives.
+//
+// With one exception, and it is the whole reason this file still has teeth:
+// the bracket is only a promise if the pasted bytes cannot end it early. xterm
+// wraps the text in \e[200~ … \e[201~ and does not filter what is inside
+// (vendor/xterm/xterm.js: `t?"\x1b[200~"+e+"\x1b[201~":e`), so a clipboard
+// carrying its own \e[201~ closes the bracket mid-paste and everything after
+// it arrives as ordinary keystrokes — a \r among them runs. That is
+// pastejacking, and the clipboard is exactly where it comes from: a crafted
+// "copy this command" button on a web page. So an ESC anywhere in the text
+// revokes the trust and the dialog comes back. Pasting escape sequences is
+// rare enough (colored log output, mostly) that the stop is cheap, and the
+// user sees the payload in the preview either way.
 
 /// A single line longer than this is treated as suspicious even without a
 /// newline in it.
@@ -26,7 +38,9 @@ export const PASTE_CONFIRM_CHARS = 1000;
 /// `opts.sessionOverride` is the per-shell "don't ask again" flag and
 /// `opts.bracketed` is whether the foreground program has bracketed paste on.
 /// Both suppress the stop but neither blinds the diagnosis, so callers can
-/// still see what it was. A bare boolean is read as `sessionOverride`.
+/// still see what it was — and `bracketed` is ignored outright for text
+/// carrying an ESC, which could close the bracket itself. A bare boolean is
+/// read as `sessionOverride`.
 ///
 /// Returns { confirm, reason, lineCount } — reason is "multiline", "long" or
 /// null, and lineCount counts what a non-bracketed receiver would see (a
@@ -39,5 +53,7 @@ export function needsConfirm(text, opts = {}) {
   const lineCount = (breaks?.length ?? 0) + 1;
   const reason =
     lineCount > 1 ? "multiline" : s.length > PASTE_CONFIRM_CHARS ? "long" : null;
-  return { confirm: !!reason && !sessionOverride && !bracketed, reason, lineCount };
+  // \x1b[201~ is the breakout; any ESC is the cheap, unambiguous test for it.
+  const trusted = bracketed && !s.includes("\x1b");
+  return { confirm: !!reason && !sessionOverride && !trusted, reason, lineCount };
 }
