@@ -22,6 +22,7 @@
 //     summary: {text, sub},             // finished
 //     error: {say, stderr},             // error — stderr verbatim, mono
 //     heartbeat, exited: {sub},         // exited
+//     note,                             // one line for a face with no other
 //     tail: [{tool, arg, running}],     // recent tool calls, oldest first
 //     time,                             // preformatted recency ("2m")
 //     model, effort, permissionMode,
@@ -32,7 +33,8 @@
 //     prompt, activity, started, turn, cliVersion, agentDir,   // overlay
 //     runtime,                  // the declared agent runtime ("claude")
 //     capabilities: { answerPermission, reply, usage, toolTail },
-//     readOnly, external }      // a row nobody here owns (see below)
+//     readOnly, external }      // a row nobody here owns (see below);
+//                               // `external` may name the kind for its pill
 //
 // `capabilities` is what keeps a card honest across runtimes: each flag is a
 // removal rule, so a runtime that cannot be asked for permission renders no
@@ -155,8 +157,9 @@ export function runtimeLabel(runtime) {
 
 /// The "we only watch this one" pill: a session from the CLI's own registry,
 /// running in a terminal somewhere on this machine. No agent dir, no verbs.
-function externalPill() {
-  return el("span", "ext-pill", "external");
+/// The record may name the kind ("background"); `true` reads as "external".
+function externalPill(external) {
+  return el("span", "ext-pill", typeof external === "string" ? external : "external");
 }
 
 /// The dim broadcast glyph marking a remote agent; the host's name lives in
@@ -227,7 +230,7 @@ function cardHead(agent, opts, root) {
   head.appendChild(path);
   const diff = diffChip(agent.diffstat);
   if (diff) head.appendChild(diff);
-  if (agent.external) head.appendChild(externalPill());
+  if (agent.external) head.appendChild(externalPill(agent.external));
   if (!agent.readOnly) {
     head.appendChild(
       svgBtn("ac-new tip", "new session here", NEW_SESSION_SVG, () =>
@@ -303,7 +306,11 @@ function faceLines(agent) {
       return out;
     }
     default:
-      return [];
+      // Working is the only face with no line of its own, so a runtime that
+      // names no tool calls (or a session we only watch) would render an
+      // empty window. `note` is what such a record says instead — supplied
+      // by the caller, never invented here.
+      return agent.note ? [div("ac-say", agent.note)] : [];
   }
 }
 
@@ -539,6 +546,8 @@ function listActivity(agent) {
         act.appendChild(el("span", "tdot " + (last.running ? "run" : "ok")));
         act.appendChild(el("span", "tname", last.tool ?? ""));
         act.appendChild(el("span", "targ", last.arg ?? ""));
+      } else if (agent.note) {
+        act.appendChild(el("span", "txt", agent.note));
       }
     }
   }
@@ -561,7 +570,7 @@ export function renderAgentListRow(agent, opts = {}) {
   if (agent.branch) place.appendChild(el("span", "branch", agent.branch));
   const diff = diffChip(agent.diffstat);
   if (diff) place.appendChild(diff);
-  if (agent.external) place.appendChild(externalPill());
+  if (agent.external) place.appendChild(externalPill(agent.external));
   row.appendChild(place);
 
   row.appendChild(listActivity(agent));

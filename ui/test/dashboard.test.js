@@ -1195,9 +1195,14 @@ test("the subagent glyph opens the session-tree popover on the card", async () =
   mod.closeDashboard();
 });
 
-// ---- the "outside term.hut" strip (claude agents --json, 2.1.237 fields) ----
+// ---- sessions term.hut only watches (claude agents --json, 2.1.237 fields) --
+// Promoted from a strip below the grid to fleet rows: a TUI session someone
+// started in a terminal tab is an agent working in a directory on this
+// machine, and belongs in the same list as everything else. What makes it
+// different is that we cannot speak to it — so the row is read-only, its
+// capabilities are all false, and it wears no host tag.
 
-test("the external strip lists registry rows term.hut doesn't own, with status", async () => {
+test("registry rows term.hut doesn't own become read-only fleet rows", async () => {
   replies.fleet_list = {
     hosts: [],
     agents: [ag("ag_mine", "working", { pid: 11, meta: { session_id: "s-mine" } })],
@@ -1206,27 +1211,70 @@ test("the external strip lists registry rows term.hut doesn't own, with status",
     // owned: matches ag_mine's recorded session id → filtered out
     { pid: 11, cwd: "/w", kind: "interactive", startedAt: 1, sessionId: "s-mine", name: "mine" },
     // an interactive TUI mid-turn, with the 2.1.237 status/state fields
-    { pid: 22, cwd: "/w/app", kind: "interactive", startedAt: 3, sessionId: "s-tui",
-      name: "app-fix", status: "busy", state: "working" },
+    { pid: 22, cwd: "/w/app", kind: "interactive", startedAt: NOW * 1000 - 60_000,
+      sessionId: "s-tui", name: "app-fix", status: "busy", state: "working" },
     // an idle background job
-    { pid: 33, id: "abcd1234", cwd: "/w/job", kind: "background", startedAt: 2,
-      sessionId: "s-job", name: "nightly triage", status: "idle" },
+    { pid: 33, id: "abcd1234", cwd: "/w/job", kind: "background",
+      startedAt: NOW * 1000 - 120_000, sessionId: "s-job", name: "nightly triage",
+      status: "idle" },
   ];
   mod.openDashboard();
   await settle(60);
-  const strip = pane().querySelector(".dash-external");
-  expect(strip).not.toBeNull();
-  const rows = strip.querySelectorAll(".agent-item");
-  expect(rows.length).toBe(2);
-  // newest-started first: the busy TUI, then the idle job
-  expect(rows[0].querySelector(".stitle").textContent).toBe("app-fix");
-  expect(rows[0].querySelector(".abadge").className).toContain("abadge-working");
-  expect(rows[0].querySelector(".smeta").textContent).toContain("working");
-  expect(rows[0].querySelector(".ext-pill").textContent).toBe("external");
-  expect(rows[1].querySelector(".abadge").className).toContain("abadge-idle");
-  expect(rows[1].querySelector(".smeta").textContent).toContain("idle");
-  expect(rows[1].querySelector(".ext-pill").textContent).toBe("background");
+  const cards = content().querySelectorAll(".acard");
+  // One list, not two: the agent dir and the two sessions we only watch.
+  // Sorted by recency with everything else — not parked at the bottom.
+  expect(cards.map((c) => c.querySelector(".ac-label").textContent))
+    .toEqual(["app-fix", "ag_mine", "nightly triage"]);
+  const tui = cards[0];
+  expect(tui.querySelector(".ext-pill").textContent).toBe("external");
+  expect(cards[2].querySelector(".ext-pill").textContent).toBe("background");
+  // Read-only: no verbs at all, and the runtime is the CLI's own.
+  expect(tui.querySelector(".ac-new")).toBeNull();
+  expect(tui.querySelector(".ac-open")).toBeNull();
+  expect(tui.querySelector(".rt-chip").textContent).toBe("claude");
+  // No host tag — the registry is read on this machine only.
+  expect(tui.querySelector(".rmt")).toBeNull();
+  // What the registry does say, on the row's one line.
+  expect(tui.querySelector(".ac-say").textContent).toBe("working · started 1m ago");
+  expect(cards[2].querySelector(".ac-say").textContent).toBe("idle · started 2m ago");
+  // Nothing we can't do is offered: no rings, no answers.
+  expect(tui.querySelectorAll(".ac-vitals .m").length).toBe(0);
   mod.closeDashboard();
+});
+
+test("watched sessions count in the chips and answer the filter like any row", async () => {
+  replies.fleet_list = { hosts: [], agents: [ag("ag_mine", "finished")] };
+  replies.claude_agents_registry = [
+    { pid: 22, cwd: "/w/app", kind: "interactive", startedAt: NOW * 1000,
+      sessionId: "s-tui", name: "app-fix", status: "busy" },
+  ];
+  mod.openDashboard();
+  await settle(60);
+  const chips = pane().querySelectorAll(".fchip").map((c) => c.textContent);
+  expect(chips[0]).toBe("all 2");
+  expect(chips.find((t) => t.startsWith("working"))).toBe("working 1");
+  expect(chips.find((t) => t.startsWith("finished"))).toBe("finished 1");
+  // The bulk clear is about agent dirs; a session we only watch is not one.
+  expect(mod.clearableAgents(mod.visibleAgents()).map((a) => a.id)).toEqual(["ag_mine"]);
+  mod.closeDashboard();
+});
+
+test("externalEntries: fleet-shaped, honest about what it isn't", () => {
+  const rows = [{ pid: 22, cwd: "/w/app", kind: "interactive", startedAt: NOW * 1000 - 60_000,
+    sessionId: "s-tui", name: "app-fix", status: "busy", state: "working" }];
+  const [e] = mod.externalEntries(rows, { now: NOW * 1000 });
+  expect(e.id).toBe("ext:s-tui"); // cannot collide with an agent dir's id
+  expect(e.state).toBe("working"); // the registry never says a run ended
+  expect(e.mtime).toBe(NOW - 60); // startedAt is millis, the fleet's clock is seconds
+  expect(e.readOnly).toBe(true);
+  expect(e.capabilities)
+    .toEqual({ answerPermission: false, reply: false, usage: false, toolTail: false });
+  expect(e.runtime).toBe("claude");
+  expect(e.meta.cwd).toBe("/w/app");
+  expect(mod.externalEntries([])).toEqual([]);
+  // A pre-2.1.237 registry says only that the process exists.
+  const [old] = mod.externalEntries([{ pid: 9, cwd: "/w", sessionId: "s", startedAt: 0 }]);
+  expect(old.note).toBe("");
 });
 
 test("the registry is polled on its own slow cadence, not every fleet tick", async () => {
@@ -1240,11 +1288,12 @@ test("the registry is polled on its own slow cadence, not every fleet tick", asy
   mod.closeDashboard();
 });
 
-test("a registry error (old CLI) renders no strip and breaks nothing", async () => {
-  replies.fleet_list = { hosts: [], agents: [] };
+test("a registry error (old CLI) adds no rows and breaks nothing", async () => {
+  replies.fleet_list = { hosts: [], agents: [ag("ag_mine", "working")] };
   replies.claude_agents_registry = () => Promise.reject(new Error("unknown command agents"));
   mod.openDashboard();
   await settle(30);
-  expect(pane().querySelectorAll(".dash-external .agent-item").length).toBe(0);
+  expect(content().querySelectorAll(".acard").length).toBe(1);
+  expect(content().querySelectorAll(".ext-pill").length).toBe(0);
   mod.closeDashboard();
 });

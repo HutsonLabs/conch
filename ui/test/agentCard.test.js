@@ -1163,6 +1163,30 @@ test("read-only outranks the state's own verbs and the overlay's keys", () => {
   close();
 });
 
+test("note is the one line a face with nothing else to show gets", () => {
+  // A runtime that names no tool calls — or a session we only watch — would
+  // otherwise render an empty activity window.
+  const agent = base("working", { capabilities: NO_CAPS, note: "idle · started 2m ago" });
+  expect(renderAgentCard(agent).querySelector(".ac-say").textContent)
+    .toBe("idle · started 2m ago");
+  expect(renderAgentListRow(agent).querySelector(".l-act").textContent)
+    .toBe("idle · started 2m ago");
+  // Never invented: a record without one still shows nothing.
+  expect(renderAgentCard(base("working", { capabilities: NO_CAPS })).querySelector(".ac-say"))
+    .toBeNull();
+  // The tool tail keeps the row where it has one; the note is the card's.
+  expect(renderAgentListRow(base("working", { note: "n" })).querySelector(".l-act").textContent)
+    .toContain("Write");
+});
+
+test("the external pill names the kind the record gives it", () => {
+  const pill = (external) =>
+    renderAgentCard(base("working", { readOnly: true, external })).querySelector(".ext-pill");
+  expect(pill(true).textContent).toBe("external");
+  expect(pill("background").textContent).toBe("background");
+  expect(pill(undefined)).toBeNull();
+});
+
 test("the runtime chip is a quieter thing than the model chip", () => {
   const block = CSS.match(/\.rt-chip\{[^}]*\}/s)?.[0] ?? "";
   expect(block).toContain("color:var(--subtext)");

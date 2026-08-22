@@ -32,8 +32,7 @@ import {
   renderDirtyChip,
 } from "./housekeeping.js";
 import { sessionGlyph, mountSessionTree } from "./sessionTree.js";
-import { externalSessions } from "./sessionsList.js";
-import { renderExternalSessions } from "./agents.js";
+import { externalSessions, externalStateMeta } from "./sessionsList.js";
 
 // The data leg, seamed like fleetPalette.js: bun's suite shares one module
 // registry, so tests inject their own invoke instead of fighting over the
@@ -122,7 +121,6 @@ let usageAt = 0;
 // Last tick's state per agent id, so the bell rings on transitions. Null
 // until the first poll of an open fleet — see fleetBellEvents.
 let bellStates = null;
-let externalEl = null; // the strip below the grid, built by ensurePane
 let externalRows = []; // last good `claude agents --json` rows, pre-filtered
 let externalAt = 0;
 let hkRows = null; // last housekeep_scan rows (with conns re-attached)
@@ -413,6 +411,9 @@ export function toCardRecord(a, opts = {}) {
     time: fleetTime(a.mtime, now),
     runtime: a.runtime || undefined,
     capabilities: a.capabilities || undefined,
+    readOnly: a.readOnly || undefined,
+    external: a.external || undefined,
+    note: a.note || undefined,
     model: a.meta?.model || undefined,
     permissionMode: a.meta?.permission_mode || undefined,
     agentDir: `~/.term-hut/agents/${a.id}`,
@@ -601,7 +602,7 @@ async function ensureTree(a, _now) {
 /// and ownership filter as the drawer's "other sessions" group (claude.js),
 /// but local-host only: the registry rows carry no host tag, so a remote
 /// row would be indistinguishable from a local one here. 2.1.237 registries
-/// add `status`/`state` per row, which is what makes the strip worth its
+/// add `status`/`state` per row, which is what makes these rows worth a
 /// place on a dashboard — "exists" alone was drawer material. Err (CLI
 /// predates the registry) keeps the last good rows; an empty answer clears.
 async function maybeExternal() {
@@ -615,13 +616,72 @@ async function maybeExternal() {
     sessionIds: local.map((a) => a.meta?.session_id),
     pids: local.map((a) => a.pid),
   });
-  renderExternalStrip();
+  render();
 }
 
-function renderExternalStrip() {
-  if (!externalEl) return;
-  externalEl.textContent = "";
-  renderExternalSessions(externalEl, externalRows);
+// --- sessions term.hut only watches ------------------------------------------
+// A TUI session a user started in a terminal tab is exactly what the fleet
+// should show: it is an agent working in a directory on this machine, and the
+// only thing that makes it different from the rows beside it is that term.hut
+// did not spawn it and cannot speak to it. So it becomes a fleet row rather
+// than a strip underneath one — a second list beside the first was the shape
+// this had while chat owned the agent surfaces, and it is not how you read a
+// fleet.
+//
+// The honesty is kept in three places: the row is `readOnly` (no verb here
+// acts on an agent dir, because there isn't one), its capabilities are all
+// false (we are not attached and cannot answer anything), and it carries no
+// host tag — the registry is read on this machine only, so a remote row would
+// be indistinguishable from a local one.
+
+/// Registry rows as fleet-shaped entries. The `ext:` id prefix cannot collide
+/// with an agent dir's, `startedAt` is epoch millis where the fleet's mtime is
+/// seconds, and the state is only ever `working`: the registry says whether a
+/// process exists and whether it is mid-turn, never that a run ended. What it
+/// does say lands in `note`, which is the row's only line — there is no tool
+/// tail to read without attaching.
+export function externalEntries(rows, opts = {}) {
+  const now = opts.now ?? Date.now();
+  return (rows ?? []).map((r) => {
+    const st = externalStateMeta(r);
+    // startedAt is epoch millis; fleetTime reads seconds against a millis now.
+    const age = r.startedAt ? fleetTime(Math.floor(r.startedAt / 1000), now) : "";
+    const started = age ? (age === "now" ? "just started" : `started ${age} ago`) : "";
+    return {
+      id: `ext:${r.sessionId || r.pid || ""}`,
+      state: "working",
+      // `idle` is a real word the registry says and the six card states have
+      // no face for. The badge means alive, which is true; the note carries
+      // the distinction rather than inventing a seventh state for it.
+      note: [st.word, started].filter(Boolean).join(" · "),
+      runtime: "claude",
+      capabilities: { answerPermission: false, reply: false, usage: false, toolTail: false },
+      readOnly: true,
+      external: r.kind === "background" ? "background" : "external",
+      host: "this mac",
+      hostKind: "local",
+      hostKey: "local",
+      conn: null,
+      stale: false,
+      processGone: false,
+      pid: r.pid,
+      mtime: r.startedAt ? Math.floor(r.startedAt / 1000) : 0,
+      stateDetail: null,
+      meta: {
+        label: r.name || r.sessionId || String(r.pid ?? "?"),
+        cwd: r.cwd ?? "",
+        session_id: r.sessionId,
+      },
+    };
+  });
+}
+
+/// Every row the fleet shows: the agent dirs, plus the sessions it only
+/// watches. Enrichment (footprints, session trees, the broom, clearing) runs
+/// over `fleet.agents` alone — none of it has anything to read for a row with
+/// no agent dir behind it.
+function allEntries() {
+  return [...(fleet.agents ?? []), ...externalEntries(externalRows)];
 }
 
 async function maybeUsage() {
@@ -789,8 +849,6 @@ function ensurePane() {
   const scroll = div("dash-scroll");
   contentEl = div("dash-grid");
   scroll.appendChild(contentEl);
-  externalEl = div("dash-external");
-  scroll.appendChild(externalEl);
   dash.appendChild(scroll);
   dash.appendChild(footRow());
   pane.appendChild(dash);
@@ -926,7 +984,7 @@ function paintChips(model) {
 /// The agents the current filter + chip leave on screen, in render order:
 /// needs-you first, then recency — the same list feeds both views.
 export function visibleAgents() {
-  const base = fleet.agents ?? [];
+  const base = allEntries();
   const un = uncommittedIds(base);
   return sortFleet(applyChip(filterFleet(base, query), chip, un));
 }
@@ -935,12 +993,11 @@ export function visibleAgents() {
 // grid/list content.
 function render() {
   if (!pane) return;
-  const base = fleet.agents ?? [];
+  const base = allEntries();
   paintChips(chipModel(base, uncommittedIds(base)));
   const list = visibleAgents();
   paintClearButton(list);
   renderContent(list);
-  renderExternalStrip();
 }
 
 // --- the views ---------------------------------------------------------------
@@ -1024,6 +1081,9 @@ function openTreePop(node, tree) {
 
 function onAction(action, rec, value) {
   const a = rec._fleet ?? rec;
+  // A session we only watch has no agent dir to act on. The card renders no
+  // verb for it; this is the belt for the ones that arrive by key or event.
+  if (rec.readOnly && action !== "details" && action !== "close") return;
   switch (action) {
     case "details":
       closeTreePops();
@@ -1124,7 +1184,7 @@ function attachWorkspace(a, rec) {
 /// filter and chip leave on screen. Narrowing the filter narrows the blast
 /// radius, which is the point — `clear` never reaches past what you can see.
 export function clearableAgents(list) {
-  return (list ?? []).filter((a) => a.state === "finished");
+  return (list ?? []).filter((a) => a.state === "finished" && !a.external);
 }
 
 /// The bulk button's label — `clear 3 finished`, or its armed second-click
@@ -1373,8 +1433,6 @@ body[data-dashboard="on"] #sidebar-gutter{display:none !important}
 .dash-empty{padding:1.5rem;font-size:0.6875rem;color:var(--subtext);text-align:center}
 /* the "outside term.hut" strip: drawer-styled rows (agents.js renders them)
    under the grid, capped so a busy machine can't drown the fleet */
-.dash-external{margin-top:0.75rem;max-width:34rem}
-.dash-external:empty{display:none}
 /* stale hosts dim to last-known values, the palette's rule */
 .dash .acard.stale,.dash .lrow.stale{opacity:0.45}
 /* the session-tree popover anchors to its card/row (index.html positions
