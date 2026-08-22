@@ -1,4 +1,10 @@
-// Detached Claude agents. See docs/detached-agents.md for the full design.
+// Detached agents. See docs/detached-agents.md for the full design.
+//
+// The spawn/list/stop/prune half of this file is runtime-neutral — an agent is
+// a process in a directory — and every dir declares which runtime it is in its
+// meta.jsonl (`{"runtime":"claude"}`), so a reader knows how to interpret its
+// output without attaching (adapters/). The attach/replay/follow half below is
+// still Claude-specific: it speaks the CLI's stream-json and control protocol.
 //
 // A `claude` process no longer lives or dies with the app. It runs `nohup`'d
 // behind a FIFO in $HOME/.term-hut/agents/<agent_id>/, writing its NDJSON
@@ -577,6 +583,11 @@ pub struct SpawnParams {
     /// spawn-time meta so any device can render "started by cron" without
     /// attaching.
     pub started_by: String,
+    /// Which runtime this agent runs — the name an adapter is chosen by when
+    /// the fleet reads the dir later (adapters::adapter_for). Empty is
+    /// `claude`, which is also what every dir written before the field
+    /// existed means.
+    pub runtime: String,
 }
 
 impl Default for SpawnParams {
@@ -594,6 +605,7 @@ impl Default for SpawnParams {
             claude_bin: String::new(),
             env: Vec::new(),
             started_by: "user".into(),
+            runtime: crate::adapters::DEFAULT_RUNTIME.into(),
         }
     }
 }
@@ -711,6 +723,12 @@ fn spawn_meta(p: &SpawnParams) -> String {
         "permission_mode": p.permission_mode.clone().unwrap_or_else(|| "default".into()),
         "model": p.model.clone().unwrap_or_default(),
         "started_by": p.started_by,
+        // Declared at spawn so no later reader has to guess from the bytes.
+        "runtime": if p.runtime.trim().is_empty() {
+            crate::adapters::DEFAULT_RUNTIME
+        } else {
+            p.runtime.trim()
+        },
         "started_at": std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
@@ -799,6 +817,9 @@ pub fn agent_spawn(
         // A GUI spawn is always someone at the app: provenance is "user".
         // Only the CLI path can be cron, and it decides for itself.
         started_by: "user".into(),
+        // Every GUI spawn is still a Claude session; the runtime picker that
+        // makes this a choice lands with `hut agent run --runtime`.
+        runtime: crate::adapters::DEFAULT_RUNTIME.into(),
     };
     spawn_with(&params, |s| run_script(&ssh_mgr, conn.as_ref(), s))
 }
