@@ -1,18 +1,11 @@
 import { invoke, listen } from "./tauri.js";
-import {
-  initClaudePanel,
-  newChatTab,
-  closeActiveChatTab,
-  cycleChatTab,
-  selectChatTabIndex,
-  toggleFocusView,
-  foldNav,
-  foldToggle,
-} from "./claude.js";
+// The chat panel keeps its own tab strip and its + button; what it no longer
+// has is a seat at the ⌘T / ⌃⇥ table (see TAB_ACTIONS).
+import { initClaudePanel, toggleFocusView, foldNav, foldToggle } from "./claude.js";
 import { initTree } from "./tree.js";
 import { initDnd } from "./dnd.js";
 import { initUsage } from "./usage.js";
-import { initDashboard, focusFleetFilter } from "./dashboard.js";
+import { initDashboard, focusFleetFilter, openNewAgent } from "./dashboard.js";
 import { initNewAgent } from "./newAgent.js";
 import { initAnchors, onAnchorChange } from "./anchors.js";
 import {
@@ -187,11 +180,16 @@ export function showPanel(name) {
 }
 
 // --- Tab shortcuts ---
-// Every panel holds tabs now, so ⌘T / ⌘⇧W / ⌃⇥ / ⌘⌥n act on the panel the
-// caret is in. With focus outside the panes — the sidebar, the titlebar — the
-// terminal is the sensible default, which is also where these keys used to go.
-// "New tab" means a new shell, a file picker, and a new conversation
-// respectively: the natural way to fill a fresh tab in each pane.
+// ⌘T / ⌘⇧W / ⌃⇥ / ⌘⌥n act on the panel the caret is in. With focus outside the
+// panes — the sidebar, the titlebar — the terminal is the sensible default,
+// which is also where these keys used to go.
+//
+// "New tab" means whatever filling a fresh one means in that pane: a new
+// shell, a file picker, and — in the fleet — a new agent, which is the same
+// verb one level up. The fleet is the one panel that isn't a tab strip, so it
+// binds `open` and nothing else: it has host chips and view modes, not tabs,
+// and a cycle key that silently did nothing would be worse than an unbound
+// one. Every lookup below is optional for exactly that reason.
 
 const TAB_ACTIONS = {
   terminal: { open: newTab, close: closeActiveTab, cycle: cycleTab, select: selectTabIndex },
@@ -201,17 +199,12 @@ const TAB_ACTIONS = {
     cycle: cycleEditorTab,
     select: selectEditorTabIndex,
   },
-  claude: {
-    open: newChatTab,
-    close: closeActiveChatTab,
-    cycle: cycleChatTab,
-    select: selectChatTabIndex,
-  },
+  fleet: { open: openNewAgent },
 };
 
 function focusedPane() {
   const at = document.activeElement;
-  return PANELS.find((p) => document.getElementById(`${p}-pane`).contains(at)) ?? "terminal";
+  return PANELS.find((p) => document.getElementById(`${p}-pane`)?.contains(at)) ?? "terminal";
 }
 
 /// Run a tab action on the focused panel, bringing it on screen first —
@@ -220,7 +213,7 @@ function focusedPane() {
 function tabAction(kind, arg) {
   const name = focusedPane();
   setPanel(name, true);
-  TAB_ACTIONS[name][kind](arg);
+  TAB_ACTIONS[name]?.[kind]?.(arg);
 }
 
 /// ⌘R — restart whatever the caret is in. The file sidebar isn't one of the
