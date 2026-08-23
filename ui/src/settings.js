@@ -83,7 +83,23 @@ export const DEFAULTS = {
   // the Rust removal path).
   hkAutoClean: false,
   hkAutoCleanDays: 7,
+  // Experiments — surfaces that are built but not yet good enough to be on for
+  // everyone. Both ship OFF, and every entry point checks its flag rather than
+  // the feature being merely hidden: a keyboard shortcut, a menu item and a
+  // titlebar button are three doors into the same room, and a flag that only
+  // dims one of them is not a flag. See expEnabled() and the Experiments pane
+  // in settingsModal.js.
+  //
+  // The fleet dashboard: every agent on every paired host in one panel (⌘3).
+  // The data is real; the panel it is poured into isn't earning its space yet.
+  expFleet: false,
+  // Notifications: the titlebar bell and the OS banners that accompany it.
+  expNotifications: false,
 };
+
+/// Is an experiment switched on? The one reader every gate goes through, so
+/// "which flag guards this?" has a single answer per surface.
+export const expEnabled = (name) => getSetting(`exp${name}`) === true;
 
 // The legacy top-level keys, and where each one now lives.
 const LEGACY = {

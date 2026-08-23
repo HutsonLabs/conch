@@ -15,6 +15,7 @@ import { div, el } from "./dom.js";
 import { asDialog } from "./a11y.js";
 import { openFleetPalette } from "./fleetPalette.js";
 import { toggleDashboard, focusFleetFilter } from "./dashboard.js";
+import { expEnabled } from "./settings.js";
 
 const ZOOM_MIN = 50;
 const ZOOM_MAX = 200;
@@ -102,7 +103,13 @@ const KEYMAP = [
   {
     title: "Panels",
     items: [
-      { keys: "⌘1 ⌘2 ⌘3", label: "Terminal / editor / fleet", on: ["1", "2", "3"],
+      // ⌘3 stays bound either way — main.js paintPanel is what refuses the
+      // fleet when its experiment is off, so the key is inert rather than
+      // special-cased here. The sheet is what has to tell the truth, so both
+      // halves of this row are computed at render time.
+      { keys: () => (expEnabled("Fleet") ? "⌘1 ⌘2 ⌘3" : "⌘1 ⌘2"),
+        label: () => (expEnabled("Fleet") ? "Terminal / editor / fleet" : "Terminal / editor"),
+        on: ["1", "2", "3"],
         run: (e) => api.showPanel(["terminal", "editor", "fleet"][+e.key - 1]) },
       { keys: "⌘⌥← ⌘⌥→", label: "Previous / next open pane" },
       { keys: "⌘B", label: "Toggle the file sidebar", on: ["b"],
@@ -119,6 +126,7 @@ const KEYMAP = [
       // openFleetPalette precedent. (shell.html assigns ⌘⇧D here; the
       // terminal's split-down moved to ⌘⇧S below.)
       { keys: "⌘⇧D", label: "Toggle the fleet panel", on: ["D"],
+        hide: () => !expEnabled("Fleet"),
         run: () => toggleDashboard() },
       // Bound on the capital: with ⇧ held, e.key is "F", which is what lets
       // this coexist with plain ⌘F below (see the shiftKey bail in onKey).
@@ -261,8 +269,15 @@ function openCheatSheet() {
   for (const section of KEYMAP) {
     panel.appendChild(div("keys-section", section.title));
     for (const it of section.items) {
+      // A shortcut for a switched-off experiment is not a shortcut. `keys` and
+      // `label` may be functions for the rows that only change shape rather
+      // than disappear (⌘1 ⌘2 ⌘3 loses its third chord, not its row).
+      if (it.hide?.()) continue;
       const row = div("keys-row");
-      row.append(div("keys-combo", it.keys), div("keys-label", it.label));
+      row.append(
+        div("keys-combo", typeof it.keys === "function" ? it.keys() : it.keys),
+        div("keys-label", typeof it.label === "function" ? it.label() : it.label),
+      );
       panel.appendChild(row);
     }
   }

@@ -20,7 +20,7 @@ const bell = []; // [title, body, hasClick, hasRow]
 const banners = []; // [title, body] the Tauri notification API was handed
 let footer = null; // the builder titlebar.js was handed
 let announce = null; // the announce://event handler notify.js registered
-let settings = { agentNotify: true };
+let settings = { agentNotify: true, expNotifications: true };
 
 beforeAll(async () => {
   globalThis.document = {
@@ -51,6 +51,11 @@ beforeAll(async () => {
   }));
   mock.module("../src/settings.js", () => ({
     getSetting: (k) => settings[k],
+    // Notifications are an experiment now (Settings ▸ Experiments). The suite
+    // runs with it ON, because what these tests are about is the feed's
+    // behavior once it is switched on; the switch itself is pinned separately
+    // below, on the one path that can be re-entered after beforeAll.
+    expEnabled: (name) => settings[`exp${name}`] === true,
   }));
   const mod = await import("../src/notify.js");
   globalThis.notify = mod;
@@ -73,6 +78,18 @@ const FINISHED = {
 test("init subscribes to the announce feed and installs the popover footer", () => {
   expect(typeof announce).toBe("function");
   expect(typeof footer).toBe("function");
+});
+
+test("the notifications experiment gates even the raw banner", () => {
+  banners.length = 0;
+  bell.length = 0;
+  settings.expNotifications = false;
+  // terminals.js's long-command notice goes through sendOsNotification without
+  // touching the agentNotify opt-out, so if the experiment did not cover this
+  // path a switched-off feature would still be raising banners.
+  notify.sendOsNotification("Command finished", "build — 2m");
+  expect(banners).toEqual([]);
+  settings.expNotifications = true;
 });
 
 test("the raw OS banner fires for a caller that owns no panel and no bell", () => {

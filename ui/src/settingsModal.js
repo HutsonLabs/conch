@@ -121,6 +121,9 @@ const ICONS = {
   peers: icon("M1.4 2.6h3.6v3H1.4z", "M7 6.4h3.6v3H7z", "M3.2 5.6v1.4a1 1 0 0 0 1 1h1.4"),
   cli: icon("M2.2 3.4l2.2 2.2-2.2 2.2", "M6.4 8.6h3.4"),
   updates: icon("M6 1.8v5.4", "M3.6 5.2L6 7.6l2.4-2.4", "M2 10.2h8"),
+  // A conical flask: the one pane whose contents may change shape or leave.
+  experiments: icon("M4.8 1.6v3L2.4 9.2a1 1 0 0 0 .9 1.5h5.4a1 1 0 0 0 .9-1.5L7.2 4.6v-3",
+    "M4.2 1.6h3.6", "M3.5 7.4h5"),
 };
 
 // One entry per pane. `id` is what a deep link names and what uistate
@@ -185,7 +188,9 @@ const SECTIONS = [
       { key: "agentEffort", type: "select", label: "Effort", options: effortOptions },
       { key: "agentNotify", type: "toggle", label: "System notifications",
         hint: "Banners for agents that appear, finish or need you. The titlebar bell " +
-          "collects everything either way." },
+          "collects everything either way \u2014 both of them only once " +
+          "Notifications is switched on under Experiments, which is the master " +
+          "switch this one sits beneath." },
     ],
   },
   {
@@ -268,6 +273,28 @@ const SECTIONS = [
         fields: [{ key: "updates", type: "updates", label: "Version" }],
       }]
     : []),
+  {
+    // Last on the rail on purpose: nothing here is load-bearing, and a pane
+    // full of switches that change what the app *has* should not sit above the
+    // panes that change how it behaves.
+    id: "experiments",
+    title: "Experiments",
+    icon: ICONS.experiments,
+    blurb:
+      "Half-built surfaces, off by default. They work, but they haven't earned " +
+      "their keyboard shortcut yet \u2014 expect them to change shape, or to leave.",
+    fields: [
+      { key: "expFleet", type: "toggle", label: "Fleet dashboard",
+        hint: "A panel (\u23183) listing every agent on this machine and on every " +
+          "paired device. The data behind it is sound; the panel is not pulling " +
+          "its weight yet. Off, \u23183 stays on the editor and the fleet palette " +
+          "(\u2318\u21e7A) is the way to reach an agent anywhere." },
+      { key: "expNotifications", type: "toggle", label: "Notifications",
+        hint: "The titlebar bell and its OS banners \u2014 agents appearing, finishing " +
+          "or waiting on you. Off, nothing interrupts and the bell is hidden; " +
+          "agents are unaffected, and the fleet palette still shows what they are doing." },
+    ],
+  },
 ];
 
 /// The preferences a section owns — what "Reset this section" puts back, and
@@ -458,6 +485,9 @@ class SettingsModal {
     pane.el.setAttribute("aria-labelledby", `set-tab-${section.id}`);
     pane.el.tabIndex = 0;
     pane.el.appendChild(div("settings-section", section.title));
+    // Optional pane-level preamble. Only Experiments carries one so far: what
+    // the whole pane means is not a fact about any single switch in it.
+    if (section.blurb) pane.el.appendChild(div("settings-pane-blurb", section.blurb));
     this.painting = pane; // where row() files its warning painters
     for (const f of section.fields) {
       const node =

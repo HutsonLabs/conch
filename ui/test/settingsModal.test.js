@@ -371,6 +371,36 @@ test("search marks the matching rows in the open pane and clears them again", ()
   });
 });
 
+// ---- experiments ------------------------------------------------------------
+
+test("the Experiments pane is last on the rail and ships both switches off", () => {
+  withModal("experiments", () => {
+    expect(openPane().id).toBe("set-pane-experiments");
+    // Last, deliberately: nothing in it is load-bearing, so it sits below the
+    // panes that change how the app behaves.
+    expect(shownTabs().at(-1).id).toBe("set-tab-experiments");
+    const boxes = [...openPane().querySelectorAll(".settings-check")].map((w) => w.querySelector("input"));
+    expect(boxes.length).toBe(2);
+    // Off by default is the whole point of the pane — an experiment that
+    // shipped on would just be a feature with a disclaimer.
+    expect(boxes.map((b) => b.checked)).toEqual([false, false]);
+    expect(settingsMod.DEFAULTS.expFleet).toBe(false);
+    expect(settingsMod.DEFAULTS.expNotifications).toBe(false);
+  });
+});
+
+test("the pane carries a preamble, and a flag flip is readable through expEnabled", () => {
+  withModal("experiments", () => {
+    expect(openPane().querySelector(".settings-pane-blurb")?.textContent)
+      .toContain("off by default");
+  });
+  expect(settingsMod.expEnabled("Fleet")).toBe(false);
+  settingsMod.setSettings({ expFleet: true });
+  expect(settingsMod.expEnabled("Fleet")).toBe(true);
+  settingsMod.setSettings({ expFleet: false });
+  expect(settingsMod.expEnabled("Fleet")).toBe(false);
+});
+
 // ---- deep links and the remembered pane -------------------------------------
 
 test("openSettings(id) deep-links straight to that pane", () => {

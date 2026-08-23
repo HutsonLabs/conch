@@ -46,6 +46,7 @@ import { getUiState, saveUiState } from "./uistate.js";
 import {
   settings,
   onSettingsChange,
+  expEnabled,
   applyCssSettings,
   termFontPx,
   monoStack,
@@ -150,6 +151,40 @@ function focusPanel(name) {
   else if (name === "fleet") focusFleetFilter();
 }
 
+// --- Experiments ---
+// Panels that exist only while their flag is on (Settings ▸ Experiments). The
+// value is the suffix expEnabled() looks up, so the map is the whole
+// registration — adding a gated panel is one line here.
+const EXPERIMENTAL_PANELS = { fleet: "Fleet" };
+
+const panelAllowed = (name) =>
+  !EXPERIMENTAL_PANELS[name] || expEnabled(EXPERIMENTAL_PANELS[name]);
+
+/// Mirror the experiment flags onto <body> as data-exp-*, the way panel
+/// visibility is already mirrored. Two readers need them somewhere neither has
+/// to import settings.js to reach: the stylesheet (which hides the titlebar's
+/// fleet button and the bell) and dashboard.js's pure moreMenuModel, which
+/// stays injectable for its tests by taking the flag through panelStates()
+/// rather than reading a module global.
+function paintExperimentFlags() {
+  const ds = document.body.dataset;
+  ds.expFleet = expEnabled("Fleet") ? "on" : "off";
+  ds.expNotifications = expEnabled("Notifications") ? "on" : "off";
+}
+
+/// Turning an experiment off mid-session has to take its surface away with it,
+/// or the flag reads as a lie until the next launch. Closing the fleet may mean
+/// opening the terminal first — setPanel refuses to close the last panel, and
+/// that rule outranks this one.
+function followExperiments(changed) {
+  if (!("expFleet" in changed) && !("expNotifications" in changed)) return;
+  paintExperimentFlags();
+  if (changed.expFleet === false && panelOn("fleet")) {
+    if (openPanels().length === 1) setPanel("terminal", true);
+    setPanel("fleet", false);
+  }
+}
+
 /// Reflect a panel's on/off state in the DOM. The More… menu reads the body
 /// flags when it opens, so there is no button state to keep in step.
 ///
@@ -158,6 +193,12 @@ function focusPanel(name) {
 /// the single place the flag is written, so every path (a toggle, a workspace
 /// switch, launch restore) reports through it and none of them can forget.
 function paintPanel(name, on) {
+  // An experiment that is off has no panel, whatever the caller believed. This
+  // is the one place the body flag is written, so gating here covers every
+  // route in at once — launch restore, a workspace switch, ⌘3, the More… row,
+  // the titlebar button — instead of leaving one of them as the door that was
+  // forgotten.
+  if (on && !panelAllowed(name)) on = false;
   const next = on ? "on" : "off";
   if (document.body.dataset[name] === next) return;
   document.body.dataset[name] = next;
@@ -286,6 +327,7 @@ function initSettings() {
     if ("termScrollback" in changed) applyTermOptions({ scrollback: all.termScrollback });
     // A font or scale change re-measures the cell grid, which resizes the PTY.
     if ("fontMono" in changed || "termFontSize" in changed || "uiScale" in changed) scheduleFit();
+    followExperiments(changed);
   });
 }
 
@@ -384,6 +426,7 @@ async function bootstrap() {
   );
   initNativeMenuGuard(); // keep the webview's Reload out of every right-click
   initLinks(); // delegated <a> handler — every panel's links open externally
+  paintExperimentFlags(); // before restoreLayout: it asks paintPanel, which asks these
   restoreLayout(); // apply the saved panel on/off flags before anything paints
   initLayout(); // then arrange them: order, sizes, stacking preset (layout.js)
   initPanelChrome();

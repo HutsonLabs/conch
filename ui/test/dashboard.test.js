@@ -461,6 +461,31 @@ test("menu panel rows route through show-panel, the fleet's row included", () =>
   expect(ev?.detail).toBe("fleet");
 });
 
+test("the fleet row leaves the menu when its experiment is off", () => {
+  // Settings ▸ Experiments ▸ Fleet dashboard, off. ⌘3 is inert in that state
+  // (main.js paintPanel refuses the panel), so a row that stayed would be the
+  // menu offering something the app declines to do.
+  const off = mod.moreMenuModel({ terminal: true, editor: true, fleet: false, fleetEnabled: false });
+  expect(off[0].items.map((i) => i.label)).toEqual(["Terminal", "Editor"]);
+  // The app section is untouched — the experiment gates one panel, not the menu.
+  expect(off[1].items.map((i) => i.label)).toEqual(["Settings…", "About term.hut"]);
+  // Explicitly on, and absent (a caller with its own state, or no body flags),
+  // both keep the row: only a definite "off" removes it.
+  for (const state of [{ fleetEnabled: true }, {}]) {
+    expect(mod.moreMenuModel(state)[0].items.map((i) => i.label))
+      .toEqual(["Terminal", "Editor", "Fleet"]);
+  }
+});
+
+test("panelStates reads the fleet experiment off the body flag main.js paints", () => {
+  document.body.dataset.expFleet = "off";
+  expect(mod.panelStates().fleetEnabled).toBe(false);
+  document.body.dataset.expFleet = "on";
+  expect(mod.panelStates().fleetEnabled).toBe(true);
+  delete document.body.dataset.expFleet;
+  expect(mod.panelStates().fleetEnabled).toBe(true); // absent means on
+});
+
 test("open panels wear the checkmark in the rendered menu", () => {
   const menu = mod.renderMoreMenu(mod.moreMenuModel({ terminal: true, editor: false, fleet: true }));
   const rows = menu.querySelectorAll(".pop-row");

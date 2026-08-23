@@ -13,7 +13,7 @@
 // instead (dashboard.js fleetBellEvents → the `fleet-notify` event), which sees
 // every agent on every host.
 import { notifyBell, setBellFooter } from "./titlebar.js";
-import { getSetting } from "./settings.js";
+import { getSetting, expEnabled } from "./settings.js";
 import { listen } from "./tauri.js";
 import {
   handleAnnounce, renderUnattendedFooter, UNATTENDED_CSS,
@@ -22,6 +22,14 @@ import {
 let notifyGranted = false;
 
 export async function initNotifications() {
+  // Notifications are an experiment (Settings ▸ Experiments), off by default.
+  // Off means the feed is never subscribed to in the first place, not that its
+  // rows are hidden after the fact: nothing should be collected for a bell the
+  // titlebar isn't showing, and asking macOS for banner permission on behalf of
+  // a switched-off feature is exactly the interruption the switch is for.
+  // Flipping it on takes a reload — a subscription is not a repaint, and this
+  // runs once at boot.
+  if (!expEnabled("Notifications")) return;
   initUnattended();
 
   const n = window.__TAURI__?.notification;
@@ -44,6 +52,10 @@ function osNotify(title, body) {
 /// raise their own notices (terminals.js's long-command completions).
 /// Best-effort everywhere.
 export function sendOsNotification(title, body) {
+  // Covers the callers that raise their own banners without going through
+  // osNotify — terminals.js's long-command completions. The experiment gates
+  // every OS banner this app can produce, not just the agent feed's.
+  if (!expEnabled("Notifications")) return;
   if (window.__TAURI__) {
     if (!notifyGranted) return;
     try {

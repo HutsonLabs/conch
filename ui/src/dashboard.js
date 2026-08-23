@@ -186,6 +186,12 @@ export function panelStates() {
     terminal: ds.terminal === "on",
     editor: ds.editor === "on",
     fleet: ds.fleet === "on",
+    // Settings ▸ Experiments, mirrored onto <body> by main.js. Read here rather
+    // than from settings.js so moreMenuModel stays a pure function of the state
+    // handed to it. Absent means on: a caller supplying its own state (a test,
+    // or a surface with no body flags) gets the full menu, and only an explicit
+    // "off" removes the row.
+    fleetEnabled: ds.expFleet !== "off",
   };
 }
 
@@ -197,7 +203,13 @@ export function moreMenuModel(state = panelStates()) {
       items: [
         { label: "Terminal", kbd: "⌘1", action: "panel:terminal", checked: !!state.terminal },
         { label: "Editor", kbd: "⌘2", action: "panel:editor", checked: !!state.editor },
-        { label: "Fleet", kbd: "⌘3", action: "panel:fleet", checked: !!state.fleet },
+        // The fleet is an experiment (Settings ▸ Experiments): with it off the
+        // row goes, rather than staying as a control that does nothing. ⌘3 is
+        // inert in the same state — main.js paintPanel refuses the panel — so a
+        // listed row would be the menu promising what the key won't do.
+        ...(state.fleetEnabled === false
+          ? []
+          : [{ label: "Fleet", kbd: "⌘3", action: "panel:fleet", checked: !!state.fleet }]),
       ],
     },
     {

@@ -14,6 +14,7 @@ import { showMenu } from "./menu.js";
 import { openQuickOpen } from "./quickopen.js";
 import { activeTermId, activeOsc7 } from "./terminals.js";
 import { asButton } from "./a11y.js";
+import { expEnabled } from "./settings.js";
 
 const pathBtn = () => document.getElementById("status-path");
 const pathText = () => document.getElementById("status-path-text");
@@ -522,6 +523,11 @@ const BELL_RINGING_SVG =
 /// rows (notify.js renderUnattendedRow); the dismiss × and the click behavior
 /// are still added here so every entry clears the same way.
 export function notifyBell(title, body, onClick, row) {
+  // The bell is part of the notifications experiment (Settings ▸ Experiments).
+  // With it off the button is hidden, so a row recorded here would be a notice
+  // nobody can ever read — and a backlog that appears all at once, timestamped
+  // hours ago, the moment someone switches the experiment on.
+  if (!expEnabled("Notifications")) return;
   notifs.unshift({ title, body, onClick, row, time: Date.now() });
   if (notifs.length > 50) notifs.length = 50;
   paintBell();
