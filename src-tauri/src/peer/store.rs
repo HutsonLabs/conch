@@ -85,17 +85,21 @@ pub struct Pairing {
     /// Unix seconds.
     pub paired_at: u64,
     pub last_seen: u64,
-    /// The SSH anchor this pairing was bootstrapped over, kept so we can fall
-    /// back to SSH when the peer's daemon is a version we cannot speak to.
+    /// The last address this device was reached at, recorded at pairing time.
+    ///
+    /// Location, not identity — a laptop moves, and mDNS is the authority
+    /// whenever it has an answer. This is what makes a device on a tailnet or
+    /// a VPN reachable at all, since multicast does not travel there and the
+    /// discovery map will never hold it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ssh_anchor_id: Option<String>,
+    pub address: Option<String>,
 }
 
 impl Pairing {
     /// A new pairing, stamped now. `id` is derived from the fingerprint rather
     /// than randomly so re-pairing the same machine reuses the same handle and
     /// the UI does not accumulate ghosts.
-    pub fn new(display_name: &str, fingerprint: &str, ssh_anchor_id: Option<String>) -> Self {
+    pub fn new(display_name: &str, fingerprint: &str, address: Option<String>) -> Self {
         let fingerprint = super::identity::normalize_fingerprint(fingerprint);
         let now = now_secs();
         Self {
@@ -104,7 +108,7 @@ impl Pairing {
             fingerprint,
             paired_at: now,
             last_seen: now,
-            ssh_anchor_id,
+            address,
         }
     }
 }

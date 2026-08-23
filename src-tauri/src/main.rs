@@ -2688,6 +2688,28 @@ fn take_pending_opens(state: State<PendingOpen>) -> Vec<serde_json::Value> {
 /// entry in tauri.conf.json so `hut web` can run headless with the same
 /// binary, and so a GUI launch while a headless server runs just adds a
 /// window to it.
+/// The GUI's door into peer routing.
+///
+/// `invoke` in a Tauri webview calls a registered command directly, which is
+/// the *only* path in the app that does not pass through `web::dispatch` — and
+/// dispatch is where a `conn: {kind:"peer"}` frame is intercepted and forwarded
+/// (see its KEYSTONE note). So without this, every command that takes a `conn`
+/// would try to deserialize a peer conn as an `SshConn` and fail, and paired
+/// devices would work from a browser client but not from the app itself.
+///
+/// The frontend routes exactly the peer-shaped calls here (ui/src/tauri.js), so
+/// the local and SSH paths keep going straight to their commands with no extra
+/// hop. `client` is a constant because it only labels *local* work, and a frame
+/// that reaches this function is by definition not going to be run locally.
+#[tauri::command(async)]
+async fn peer_invoke(
+    app: tauri::AppHandle,
+    cmd: String,
+    args: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    web::dispatch::dispatch(&app, "gui", &cmd, args).await
+}
+
 fn create_main_window(app: &tauri::AppHandle) {
     use tauri_plugin_window_state::{StateFlags, WindowExt};
     // Every path that puts a GUI on screen funnels through here — including a
@@ -3143,11 +3165,15 @@ fn main() {
             ssh::ssh_install_key,
             ssh::ssh_forget_host_key,
             ssh::ssh_config_hosts,
-            peer::commands::peer_can_pair,
-            peer::commands::peer_probe,
-            peer::commands::peer_begin,
-            peer::commands::peer_confirm,
+            peer_invoke,
             peer::commands::peer_list,
+            peer::commands::peer_discovered,
+            peer::commands::peer_arm,
+            peer::commands::peer_disarm,
+            peer::commands::peer_armed,
+            peer::commands::peer_pair_start,
+            peer::commands::peer_pair_answer,
+            peer::commands::peer_sessions,
             peer::commands::peer_unpair,
             ide::ide_tool_result,
             fonts::font_faces,

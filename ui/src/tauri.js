@@ -179,5 +179,20 @@ if (!T) {
   }, 20000);
 }
 
-export const invoke = T ? T.core.invoke : wsInvoke;
+/// A frame aimed at a paired device, in the one shape dispatch intercepts.
+const forPeer = (args) => args?.conn?.kind === "peer";
+
+/// In the webview, `invoke` reaches a registered Tauri command directly — the
+/// only path in the app that skips `web::dispatch`, which is where peer
+/// forwarding lives. So a peer-shaped call takes one hop through `peer_invoke`
+/// and rejoins the same dispatch every other client uses; everything else goes
+/// straight through, unchanged and un-wrapped.
+///
+/// The WebSocket transport needs none of this: its frames already land in
+/// dispatch, which is why the browser client had peer support and the app did
+/// not.
+const nativeInvoke = (cmd, args) =>
+  forPeer(args) ? T.core.invoke("peer_invoke", { cmd, args }) : T.core.invoke(cmd, args);
+
+export const invoke = T ? nativeInvoke : wsInvoke;
 export const listen = T ? T.event.listen : wsListen;

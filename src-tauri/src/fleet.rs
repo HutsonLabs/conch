@@ -122,36 +122,35 @@ fn peer_spec(p: &Pairing) -> HostSpec {
 }
 
 /// The SSH legs worth asking, deduped by connection identity and minus every
-/// connection a peer pairing was bootstrapped over: that host answers through
-/// its peer daemon (or through this very connection as the peer's *fallback*),
-/// and listing it twice would show every one of its agents twice.
+/// host a peer pairing already speaks for: that machine answers through its
+/// peer daemon, and listing it twice would show every one of its agents twice.
 fn ssh_specs_excluding(conns: Vec<SshConn>, claimed: &HashSet<String>) -> Vec<HostSpec> {
     let mut seen = HashSet::new();
     conns
         .into_iter()
         .filter(|c| {
-            let key = ssh_key(c);
-            !claimed.contains(&key) && seen.insert(key)
+            let host = c.host.trim().trim_end_matches('.').to_ascii_lowercase();
+            !claimed.contains(&host) && seen.insert(ssh_key(c))
         })
         .map(|c| ssh_spec(&c))
         .collect()
 }
 
-/// The SSH connection keys claimed by peer pairings — each pairing's bootstrap
-/// anchor connection, resolved against the anchors document.
-fn peer_claimed_keys(pairings: &[Pairing], anchors: &Value) -> HashSet<String> {
-    let empty = Vec::new();
-    let list = anchors["anchors"].as_array().unwrap_or(&empty);
+/// The SSH hosts a peer pairing already speaks for, so one machine reachable
+/// both ways is listed once.
+///
+/// Best effort, and deliberately so. A pairing is an identity; an SSH anchor is
+/// an address; nothing links them now that pairing no longer bootstraps over
+/// SSH. What we have is the address the device was last reached at, so that is
+/// what is matched — and being wrong here shows a machine twice, which is
+/// visibly odd but harmless, whereas a stricter guess that hid a host would
+/// lose agents from the fleet.
+fn peer_claimed_hosts(pairings: &[Pairing]) -> HashSet<String> {
     pairings
         .iter()
-        .filter_map(|p| p.ssh_anchor_id.as_deref())
-        .filter_map(|aid| {
-            list.iter()
-                .find(|a| a["id"].as_str() == Some(aid))
-                .and_then(|a| a.get("connection"))
-                .and_then(|c| serde_json::from_value::<SshConn>(c.clone()).ok())
-        })
-        .map(|c| ssh_key(&c))
+        .filter_map(|p| p.address.as_deref())
+        .map(|a| a.trim().trim_end_matches('.').to_ascii_lowercase())
+        .filter(|a| !a.is_empty())
         .collect()
 }
 
@@ -601,8 +600,8 @@ fn fetch_ssh(app: &tauri::AppHandle, conn: &SshConn) -> Result<Vec<Value>, Strin
 /// One paired peer. Preferred: forward `fleet_list {scope:"local"}` — the peer
 /// derives its own states from its own dirs and can never recurse into *its*
 /// peers. A daemon too old to know the command gets a plain `agents_list`
-/// forward (coarse states); a degraded link falls back to the pairing's
-/// bootstrap SSH anchor, the same contract every forwarded command honors.
+/// forward (coarse states). A device that cannot be reached contributes no
+/// agents and says why, which is what `HostReport` is for.
 fn fetch_peer(app: &tauri::AppHandle, peer_id: &str, tag: &str) -> Result<Vec<Value>, String> {
     let forwarded = crate::peer::route::forward(
         app,
@@ -615,17 +614,6 @@ fn fetch_peer(app: &tauri::AppHandle, peer_id: &str, tag: &str) -> Result<Vec<Va
             .as_array()
             .cloned()
             .ok_or_else(|| format!("{tag}: fleet_list returned no agents array")),
-        Err(e) if e.starts_with(crate::peer::route::DEGRADED_PREFIX) => {
-            let reason = e
-                .strip_prefix(crate::peer::route::DEGRADED_PREFIX)
-                .unwrap_or(&e)
-                .to_string();
-            let ssh = crate::peer::route::ssh_fallback_conn(app, peer_id)
-                .map_err(|f| format!("peer unavailable ({reason}); SSH fallback unavailable ({f})"))?;
-            let conn: SshConn = serde_json::from_value(ssh)
-                .map_err(|f| format!("peer unavailable ({reason}); fallback conn unreadable ({f})"))?;
-            fetch_ssh(app, &conn)
-        }
         Err(e) if e.contains("unknown command") => {
             // Version skew the healthy way around: the link is fine, the peer
             // just predates fleet_list. Its plain listing still merges, with
@@ -661,7 +649,7 @@ fn enumerate_hosts(app: &tauri::AppHandle) -> Vec<HostSpec> {
         .and_then(|s| s.list())
         .unwrap_or_default();
     let anchors = crate::anchors::anchors_load(app.clone()).unwrap_or(Value::Null);
-    let claimed = peer_claimed_keys(&pairings, &anchors);
+    let claimed = peer_claimed_hosts(&pairings);
     specs.extend(pairings.iter().map(peer_spec));
 
     let ssh_mgr = app.state::<crate::ssh::SshManager>();
@@ -804,7 +792,7 @@ mod merge_tests {
     fn ssh_legs_dedupe_and_yield_to_peer_claimed_connections() {
         let deck = SshConn { host: "deck.local".into(), user: Some("hutson".into()), port: None };
         let gpu = SshConn { host: "gpu-box".into(), user: None, port: Some(2222) };
-        let claimed: HashSet<String> = [ssh_key(&deck)].into_iter().collect();
+        let claimed: HashSet<String> = [deck.host.to_ascii_lowercase()].into_iter().collect();
         let specs = ssh_specs_excluding(
             vec![deck.clone(), gpu.clone(), gpu.clone(), deck],
             &claimed,
@@ -818,20 +806,16 @@ mod merge_tests {
     }
 
     #[test]
-    fn claimed_keys_resolve_pairings_through_the_anchors_doc() {
-        let mut p = Pairing::new("studio", &"ef".repeat(32), Some("anchor-9".into()));
-        p.id = "peer-ef".into();
-        let anchors = json!({ "anchors": [
-            { "id": "anchor-9", "connection": { "host": "studio.local", "user": "hutson" } },
-            { "id": "anchor-2", "connection": { "host": "other.local" } },
-        ]});
-        let keys = peer_claimed_keys(&[p], &anchors);
-        assert_eq!(keys.len(), 1);
-        assert!(keys.contains("hutson@studio.local:0"), "got {keys:?}");
-        // A pairing without an anchor, or an anchor without a connection,
-        // claims nothing.
-        let orphan = Pairing::new("floaty", &"01".repeat(32), Some("gone".into()));
-        assert!(peer_claimed_keys(&[orphan], &anchors).is_empty());
+    fn a_paired_device_claims_the_ssh_host_it_was_last_reached_at() {
+        let studio = Pairing::new("studio", &"ef".repeat(32), Some("Studio.local.".into()));
+        let claimed = peer_claimed_hosts(&[studio]);
+        // Case and the trailing mDNS dot are noise: the same machine typed
+        // three ways must not become three fleet hosts.
+        assert!(claimed.contains("studio.local"), "got {claimed:?}");
+        // A pairing with no recorded address claims nothing — it cannot, and
+        // guessing would hide a host the fleet should ask.
+        let floaty = Pairing::new("floaty", &"01".repeat(32), None);
+        assert!(peer_claimed_hosts(&[floaty]).is_empty());
     }
 
     #[test]

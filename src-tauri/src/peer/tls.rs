@@ -202,6 +202,154 @@ impl ClientCertVerifier for PinnedVerifier {
     }
 }
 
+// --- the pairing tier -------------------------------------------------------
+
+/// Accepts any single self-signed end-entity certificate, in either direction,
+/// and asserts nothing whatsoever about whose it is.
+///
+/// This exists for exactly one connection in the app's life: the one that
+/// carries a pairing handshake between two machines that have never met. There
+/// is no pin set to check against yet — establishing one is the point of the
+/// conversation — so TLS here provides confidentiality and proof-of-possession
+/// and nothing else. The identity question is answered *above* it, by the six
+/// words both users compare, derived from `presented_fingerprint` on each side.
+/// That is why this verifier is safe despite accepting everyone: nothing
+/// downstream of it treats "the handshake completed" as evidence of identity.
+///
+/// It still refuses chains and still verifies the handshake signature. A cert
+/// whose key the sender does not hold would let an attacker replay someone
+/// else's public key into a SAS derivation, which is the one attack the words
+/// are supposed to catch.
+#[derive(Debug)]
+pub struct OpenVerifier {
+    provider: Arc<CryptoProvider>,
+}
+
+impl OpenVerifier {
+    pub fn new() -> Self {
+        Self { provider: crypto_provider() }
+    }
+
+    fn check(&self, intermediates: &[CertificateDer<'_>]) -> Result<(), Error> {
+        if !intermediates.is_empty() {
+            return Err(Error::InvalidCertificate(CertificateError::ApplicationVerificationFailure));
+        }
+        Ok(())
+    }
+
+    fn schemes(&self) -> Vec<SignatureScheme> {
+        self.provider.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+impl Default for OpenVerifier {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ServerCertVerifier for OpenVerifier {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, Error> {
+        self.check(intermediates)?;
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        tokio_rustls::rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        tokio_rustls::rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.schemes()
+    }
+}
+
+impl ClientCertVerifier for OpenVerifier {
+    fn root_hint_subjects(&self) -> &[DistinguishedName] {
+        &[]
+    }
+
+    /// Mandatory, even here. The responder derives its half of the SAS from the
+    /// initiator's key, so a client that presents no certificate has nothing to
+    /// be compared *to* — the words would be a function of one identity and a
+    /// nonce, and would agree with anyone.
+    fn client_auth_mandatory(&self) -> bool {
+        true
+    }
+
+    fn verify_client_cert(
+        &self,
+        _end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        _now: UnixTime,
+    ) -> Result<ClientCertVerified, Error> {
+        self.check(intermediates)?;
+        Ok(ClientCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        tokio_rustls::rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        tokio_rustls::rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.schemes()
+    }
+}
+
 // --- who actually connected --------------------------------------------------
 
 /// The SPKI fingerprint of the certificate the other end proved possession of
@@ -249,6 +397,30 @@ pub fn server_config(id: &DeviceIdentity, pinned: &[String]) -> Result<ServerCon
         .with_client_cert_verifier(Arc::new(PinnedVerifier::new(pinned)))
         .with_single_cert(vec![id.cert_der()], id.key_der())
         .map_err(|e| format!("peer server tls: {e}"))
+}
+
+/// Client side of the pairing handshake: present our device cert so the far end
+/// can fingerprint it, and pin nothing, because there is nothing to pin yet.
+pub fn pairing_client_config(id: &DeviceIdentity) -> Result<ClientConfig, String> {
+    ClientConfig::builder_with_provider(crypto_provider())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| e.to_string())?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(OpenVerifier::new()))
+        .with_client_auth_cert(vec![id.cert_der()], id.key_der())
+        .map_err(|e| format!("pairing client tls: {e}"))
+}
+
+/// Server side of the pairing handshake. Only ever installed on the listener
+/// that exists while a user is actively waiting to pair (see
+/// `peer::invite::arm`) — never on the RPC port, which pins.
+pub fn pairing_server_config(id: &DeviceIdentity) -> Result<ServerConfig, String> {
+    ServerConfig::builder_with_provider(crypto_provider())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| e.to_string())?
+        .with_client_cert_verifier(Arc::new(OpenVerifier::new()))
+        .with_single_cert(vec![id.cert_der()], id.key_der())
+        .map_err(|e| format!("pairing server tls: {e}"))
 }
 
 #[cfg(test)]

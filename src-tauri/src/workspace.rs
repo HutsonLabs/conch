@@ -132,6 +132,16 @@ pub fn peer_addr_for_fingerprint(app: &AppHandle, fingerprint: &str) -> Option<(
         .map(|p| (p.ip.clone(), p.peer_port))
 }
 
+/// Everything mDNS has seen, as JSON. The device pane's source for "what else
+/// is on this network", and deliberately the same rows `workspace_peers`
+/// serves — one discovery map, two readers, no chance of them disagreeing
+/// about what is out there.
+pub fn discovered(app: &AppHandle) -> Vec<Value> {
+    let state = app.state::<WorkspaceState>();
+    let peers = state.peers.lock().unwrap();
+    peers.values().map(Peer::to_json).collect()
+}
+
 /// Advertising handle, kept so a doc change can refresh the TXT `rev`.
 struct Mdns {
     daemon: mdns_sd::ServiceDaemon,

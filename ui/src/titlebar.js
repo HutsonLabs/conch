@@ -93,11 +93,15 @@ function paintConn() {
   chip.hidden = !c;
   const down = !!c && downConns.has(connKey(c));
   chip.classList.toggle("lost", down);
-  chip.textContent = down ? "offline" : "ssh";
+  // The chip names the transport, not merely "remote": which wire a workspace
+  // is on is the distinction the whole peer feature exists to make.
+  chip.textContent = down ? "offline" : c?.kind === "peer" ? "remote" : "ssh";
   pathBtn().title = c
     ? down
       ? `Disconnected from ${connLabel(c)} — reconnect from this menu`
-      : `Workspace folder — ssh ${connLabel(c)}`
+      : c.kind === "peer"
+        ? `Workspace folder on ${connLabel(c)}`
+        : `Workspace folder — ssh ${connLabel(c)}`
     : "Workspace folder";
 }
 

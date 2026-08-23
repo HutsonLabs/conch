@@ -20,16 +20,20 @@ import { copyText } from "./clipboard.js";
 import { div, el, mkBtn } from "./dom.js";
 import { confirmDialog } from "./toast.js";
 import { asDialog } from "./a11y.js";
-import { openPeerPair } from "./peerPair.js";
 
 // Resolves to { host, user, port, path } once a probe succeeds, or null if the
 // user backs out. Only one modal exists at a time.
 //
 // `anchor` switches the modal from "create a workspace" to "check this
-// workspace's connection": the fields start filled in, a successful probe no
-// longer resolves-and-closes (there is nothing to hand back — the anchor
-// already exists), and the modal instead offers the one thing a *verified*
-// SSH connection unlocks, which is pairing. Resolves null in that mode.
+// workspace's connection": the fields start filled in and a successful probe no
+// longer resolves-and-closes, because there is nothing to hand back — the
+// anchor already exists. Resolves null in that mode.
+//
+// This modal used to also be the app's only door to device pairing, on the
+// reasoning that a just-verified SSH connection was the trust root pairing
+// needed. It isn't one (docs/plans/peer-pairing-v2.md), and tying the two
+// together meant you could not pair without first building an SSH connection
+// you did not want. Pairing now lives in Settings ▸ Devices, where devices do.
 export function openSshModal({ anchor = null } = {}) {
   return new Promise((resolve) => new SshModal(resolve, anchor).open());
 }
@@ -223,8 +227,8 @@ class SshModal {
   async state_ok(d) {
     this.result.appendChild(this.note("ok", `Connected using ${d.method}.`));
     // Checking an existing workspace: nothing to resolve and nothing to hand
-    // back, so stay open and offer pairing instead of closing on success.
-    if (this.anchor) return this.offerPairing();
+    // back, so the note above is the whole answer and the modal stays open.
+    if (this.anchor) return;
     const conn = this.conn();
     const typed = this.pathInput.value.trim() || "~";
     this.setBusy(true, "Resolving path…");
@@ -238,32 +242,6 @@ class SshModal {
     }
     this.setBusy(false);
     this.close({ ...conn, path });
-  }
-
-  /// The pairing entry point, and the only one in the app.
-  ///
-  /// It exists here and nowhere else because this is the one place that has
-  /// just *proved* the SSH connection works — a probe returned ok a moment
-  /// ago. Rendering it anywhere the connection is merely remembered would put
-  /// a button in front of a gate that is going to refuse it. `peer_can_pair`
-  /// is still asked (the backend is the authority, and it also knows whether
-  /// the far side runs a daemon at all); a false answer just means no button,
-  /// not an error — nothing is broken, this host simply can't be paired.
-  async offerPairing() {
-    let can = false;
-    try {
-      can = await invoke("peer_can_pair", { anchorId: this.anchor.id });
-    } catch {
-      // Older backend, or the check itself failed: fall through to no button.
-    }
-    if (!can) return;
-    this.result.appendChild(
-      div("ssh-hint", "Pairing pins both machines' device keys, so file and terminal " +
-        "traffic stops relying on SSH alone. SSH stays as the fallback."),
-    );
-    this.fix("Pair this workstation…", async () => {
-      if (await openPeerPair(this.anchor)) this.close(null);
-    });
   }
 
   state_tcp(d) {

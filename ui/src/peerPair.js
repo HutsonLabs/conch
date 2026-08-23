@@ -1,92 +1,108 @@
 // The peer pairing wizard.
 //
-// Pairing swaps a copied bearer token for two pinned device certificates, and
-// the only thing between that and a machine-in-the-middle is a person reading
-// six words off one screen and finding them on another. Everything here is
-// arranged around that one act: the words are the largest thing in the modal,
-// the instruction to compare them is above the buttons rather than after them,
-// and saying no is the focused, one-key answer.
+// Pairing swaps nothing but two device certificates, and the only thing between
+// that and a machine-in-the-middle is a person reading six words off one screen
+// and finding them on another. Everything here is arranged around that one act:
+// the words are the largest thing in the modal, the instruction to compare them
+// is above the buttons rather than after them, and saying no is the focused,
+// one-key answer.
 //
-// The flow is a straight line with one hard stop:
+// The flow is a straight line with no gates:
 //
-//   can-pair gate → probe → six-word approval → paired
+//   dial (or answer a dial) → six-word approval → paired
 //
-// The gate is not advisory. SSH is both the bootstrap channel and the permanent
-// fallback (docs/plans/peer-pairing.md, "Trust model"): by the time an anchor
-// has a live SSH connection, ssh.rs has already checked known_hosts and
-// authenticated with a key, and *that* is what makes the fingerprint exchange
-// worth anything. With no SSH connection there is no trust root to bootstrap
-// from, so there is no "pair anyway" button — only a way back to the SSH modal.
-//
-// Structure follows sshModal.js: one overlay + panel, a body that each step
-// replaces in place, and a fixed action row at the bottom.
+// There used to be a hard stop in front of it — pairing required a live SSH
+// connection to a workspace, because SSH was the channel the fingerprints rode
+// on. It no longer is (see docs/plans/peer-pairing-v2.md): the words themselves
+// are the authentication, derived on both machines from the keys each actually
+// proved it holds. So this module talks to devices, not workspaces, and the two
+// entry points below are the same screen seen from its two ends.
 import { invoke } from "./tauri.js";
 import { div, el, mkBtn } from "./dom.js";
 import { asDialog, announce } from "./a11y.js";
 import { toast } from "./toast.js";
 
-/// Said out loud and shown in the gate. One constant because sshModal.js hides
-/// its own entry point on the same condition — the two must agree on what the
-/// requirement actually is.
-export const GATE_MESSAGE =
-  "Pairing requires a working SSH connection to this workspace.";
-
-/// Why a peer is running degraded, spelled out wherever the badge appears.
-/// Degraded means the two daemons disagreed on protocol version or capabilities
-/// and fell back to the SSH path — everything still works, just without the
-/// direct encrypted link, and the fix is on the *other* machine.
+/// Why a device is not usable right now, spelled out wherever the badge
+/// appears. `degraded` means the two daemons disagreed on protocol version or
+/// capabilities — nothing runs over that link until the older machine is
+/// updated, which is the one action the message names.
 export const DEGRADED_TIP =
-  "Running over the SSH fallback: this machine and that one are on different " +
-  "term.hut versions. Update the other machine to restore the direct link.";
+  "This device is on a different term.hut version and cannot run commands for " +
+  "this one. Update the older machine.";
 
-/// How a peer's transport reads, as a badge. Shared by the settings list and
-/// the workspace switcher so the two surfaces can't drift on what "degraded"
-/// means — the word is a security-relevant claim about which transport your
-/// files are moving over, and it has to say the same thing in both places.
+/// How a device reads, as a badge. Shared by the settings list and the
+/// workspace switcher so the two surfaces can't drift on what a word means —
+/// each is a claim about whether your commands will actually run over there.
 /// Returns null for "nothing to say".
 export function peerBadge(peer) {
   if (!peer) return null;
   if (peer.degraded) {
-    return { label: "degraded", cls: "peer-badge degraded", title: DEGRADED_TIP };
+    return {
+      label: "needs update",
+      cls: "peer-badge degraded",
+      title: peer.degradedReason || DEGRADED_TIP,
+    };
   }
   if (!peer.online) {
     return {
       label: "offline",
       cls: "peer-badge offline",
-      title: "Not seen on this network right now. Work still goes over SSH.",
+      title:
+        "Not reachable right now — asleep, or on another network. Nothing " +
+        "falls back: commands wait for the device to come back.",
     };
   }
   return {
-    label: "direct",
+    label: "remote",
     cls: "peer-badge online",
     title: "Paired and reachable — encrypted direct link, both certificates pinned.",
   };
 }
 
-/// Open the wizard for one anchor. Resolves true only if the pair completed.
-/// Resolves false for every other ending, including a reject — so callers can
-/// treat "did not pair" as one case.
-export function openPeerPair(anchor) {
-  return new Promise((resolve) => new PeerPairModal(anchor, resolve).open());
+/// Start pairing with a device at `host` (a discovered address, or one the user
+/// typed for a machine on a tailnet). Resolves true only if the pair completed.
+export function openPeerPair(target) {
+  return new Promise((resolve) => new PeerPairModal({ target }, resolve).open());
 }
 
+/// Show a session somebody else opened against this machine. Same screen, same
+/// words, arrived at without the user pressing anything — which is the only
+/// difference the copy makes.
+export function openPeerOffer(session) {
+  return new Promise((resolve) => new PeerPairModal({ session }, resolve).open());
+}
+
+/// Subscribe to incoming pairing sessions, once, for the life of the window.
+/// Also drains whatever is already open: a browser client that connects mid
+/// handshake missed the event, and the other machine is standing there waiting.
+export function watchPeerOffers(listen) {
+  if (watching) return;
+  watching = true;
+  listen("peer://offer", (e) => {
+    if (e?.payload?.sessionId) openPeerOffer(e.payload);
+  });
+  invoke("peer_sessions")
+    .then((open) => (open ?? []).forEach((s) => openPeerOffer(s)))
+    .catch(() => {});
+}
+
+let watching = false;
+
 class PeerPairModal {
-  constructor(anchor, done) {
-    this.anchor = anchor;
+  constructor({ target = null, session = null }, done) {
+    this.target = target;
+    this.session = session;
     this.done = done;
-    // True while a peer_confirm answer is on the wire. The answer cannot be
-    // retracted once sent, so while it is in flight every further input — the
-    // second click of a double-click (which lands on whatever occupies the
-    // button's position by then), Escape, the backdrop — is a no-op, and the
-    // wizard resolves with what the backend actually did.
+    // True while an answer is on the wire. The answer cannot be retracted once
+    // sent, so while it is in flight every further input — the second click of
+    // a double-click (which lands on whatever occupies the button's position by
+    // then), Escape, the backdrop — is a no-op, and the wizard resolves with
+    // what the backend actually did.
     this.busy = false;
     // Set once close() has run. Every async step checks it on resume: a step
     // that resolves after the modal is gone must not paint into detached DOM,
-    // and an offer that arrives late must be declined, not stranded.
+    // and a session that opens late must be declined, not stranded.
     this.closed = false;
-    // Set once peer_begin has an offer open on both machines. While it is set,
-    // *any* exit from this modal has to answer the offer — see close().
-    this.offer = null;
   }
 
   open() {
@@ -95,7 +111,9 @@ class PeerPairModal {
     this.panel = div("modal peer-modal");
     this.overlay.appendChild(this.panel);
 
-    this.panel.appendChild(el("h2", "modal-title", "Pair this workstation"));
+    this.panel.appendChild(
+      el("h2", "modal-title", this.session ? "A device wants to pair" : "Pair a device"),
+    );
     this.body = div("peer-body");
     this.panel.appendChild(this.body);
 
@@ -103,7 +121,7 @@ class PeerPairModal {
     this.panel.appendChild(this.actions);
 
     // Escape closes, and a backdrop click closes — but neither may leave a
-    // half-open offer behind, so both go through close(), which rejects it.
+    // half-open session behind, so both go through close(), which declines it.
     this.onKey = (e) => {
       if (document.querySelector(".confirm-overlay")) return;
       if (e.key === "Escape") {
@@ -119,129 +137,56 @@ class PeerPairModal {
     document.body.appendChild(this.overlay);
     this.releaseDialog = asDialog(this.overlay, this.panel);
     this.panel.focus();
-    this.runGate();
+    if (this.session) this.renderSas();
+    else this.runStart();
   }
 
-  // --- The straight line ---
-
-  /// The hard stop. `peer_can_pair` is true only while the anchor has a live
-  /// SSH connection, so this is asked every time the wizard opens rather than
-  /// cached from whatever was true when the entry point was rendered.
-  async runGate() {
-    this.step("Checking the SSH connection…");
-    let ok = false;
+  /// The initiator's one network step. A device that is not expecting anyone
+  /// refuses the connection, and `peer_pair_start` says so in those words —
+  /// "not accepting pairing right now" is the true and actionable version of
+  /// "connection refused".
+  async runStart() {
+    this.step(`Reaching ${this.target?.name || this.target?.host || "the device"}…`);
+    let session;
     try {
-      ok = await invoke("peer_can_pair", { anchorId: this.anchor?.id });
-    } catch (e) {
-      if (this.closed) return;
-      // A gate that failed to answer is a gate that did not open. Erring
-      // toward "cannot pair" is the only safe direction here.
-      return this.blocked(String(e));
-    }
-    if (this.closed) return;
-    if (!ok) return this.blocked(null);
-    this.runProbe();
-  }
-
-  /// The one dead end in the wizard. No retry-in-place: fixing SSH is the SSH
-  /// modal's whole job and it is a self-correcting loop, so hand the user to it
-  /// rather than growing a second, worse copy of it here.
-  blocked(detail) {
-    this.body.replaceChildren();
-    this.body.appendChild(this.note("bad", GATE_MESSAGE, detail));
-    this.body.appendChild(
-      div(
-        "peer-hint",
-        "The SSH connection is what proves who the other machine is before any " +
-          "key is pinned. Get it working there, then pair from here.",
-      ),
-    );
-    announce(GATE_MESSAGE, true);
-    const fix = mkBtn("Set up SSH…", "modal-btn primary", () => {
-      // Imported lazily: sshModal.js opens this wizard, so a static import
-      // would close a cycle between the two modules. Hand over the anchor:
-      // this is "fix this workspace's connection", so the SSH modal opens in
-      // its repair mode with the fields already carrying where the workspace
-      // lives — not the create-a-new-workspace form, whose result would have
-      // no taker here anyway.
-      this.close(false);
-      import("./sshModal.js").then((m) => m.openSshModal({ anchor: this.anchor }));
-    });
-    this.setActions([mkBtn("Close", "modal-btn", () => this.close(false)), fix], fix);
-  }
-
-  /// What we can learn about the other daemon before anyone commits to
-  /// anything. Shown before the offer opens, because peer_begin puts a prompt
-  /// on the *other* machine's screen — the user should know who they are about
-  /// to interrupt.
-  async runProbe() {
-    this.step("Looking for the paired daemon…");
-    try {
-      this.probe = await invoke("peer_probe", { anchorId: this.anchor?.id });
+      session = await invoke("peer_pair_start", {
+        host: this.target?.host,
+        port: this.target?.port ?? null,
+      });
     } catch (e) {
       if (this.closed) return;
       return this.failed(String(e));
     }
-    if (this.closed) return;
-    const p = this.probe ?? {};
-    this.body.replaceChildren();
-    this.body.appendChild(
-      this.note(
-        "ok",
-        `Found term.hut on ${p.hostname ?? "the remote host"}.`,
-        [
-          p.version ? `Version: ${p.version}` : null,
-          p.port ? `Port: ${p.port}` : null,
-          p.fingerprint ? `Device fingerprint: ${p.fingerprint}` : null,
-        ]
-          .filter(Boolean)
-          .join("\n"),
-      ),
-    );
-    this.body.appendChild(
-      div(
-        "peer-hint",
-        "Pairing shows six words here and the same six words on that machine. " +
-          "Someone needs to be at that keyboard to compare them with you.",
-      ),
-    );
-    const go = mkBtn("Show the words", "modal-btn primary", () => this.runBegin());
-    this.setActions([mkBtn("Cancel", "modal-btn", () => this.close(false)), go], go);
-  }
-
-  async runBegin() {
-    this.step("Opening the offer on both machines…");
-    let offer;
-    try {
-      offer = await invoke("peer_begin", { anchorId: this.anchor?.id });
-    } catch (e) {
-      if (this.closed) return;
-      return this.failed(String(e));
-    }
-    // The user may have cancelled while the invoke was in flight. The offer is
-    // real regardless — it holds a prompt on the other machine's screen — so a
-    // wizard that has already closed declines it here, the one place that
-    // knows it exists. close() ran before `this.offer` was assigned, so this
-    // is the only decline that will ever be sent for it.
-    if (this.closed) return this.declineOffer(offer);
-    this.offer = offer;
+    // The user may have cancelled while the invoke was in flight. The session
+    // is real regardless — it holds a prompt on the other machine's screen —
+    // so a wizard that has already closed declines it here, the one place that
+    // knows it exists.
+    if (this.closed) return declineSession(session);
+    this.session = session;
     this.renderSas();
   }
 
   /// The step the whole feature rests on.
   ///
   /// The words come first and biggest, the instruction that they must match
-  /// sits directly under them, and the fingerprints — which nobody compares by
-  /// eye and which a MITM can forge into looking plausible — are demoted to a
+  /// sits directly under them, and the fingerprint — which nobody compares by
+  /// eye and which a MITM can forge into looking plausible — is demoted to a
   /// footnote. Reject is the focused, accented button: a user who mashes Enter
   /// or Escape must land on "no", because "yes" is the answer that pins a key.
   renderSas() {
-    const o = this.offer ?? {};
+    const o = this.session ?? {};
     const words = Array.isArray(o.sas) ? o.sas : [];
     this.body.replaceChildren();
 
-    const host = o.remoteHostname ?? this.probe?.hostname ?? "the other machine";
-    this.body.appendChild(div("peer-lead", `Compare these six words with ${host}.`));
+    const host = o.remoteName || "the other machine";
+    this.body.appendChild(
+      div(
+        "peer-lead",
+        o.initiated
+          ? `Compare these six words with ${host}.`
+          : `${host} is asking to pair. Compare these six words with it.`,
+      ),
+    );
 
     const grid = div("peer-sas");
     grid.setAttribute("role", "group");
@@ -262,59 +207,50 @@ class PeerPairModal {
       ),
     );
 
-    // A version-skewed pair still pairs, but it will run over the SSH fallback
-    // from the first command. The approval screen is where that has to be
-    // said — discovering it later reads as "pairing is broken".
-    if (o.degraded) {
-      const note = div(
-        "peer-degraded-note",
-        `This pair will run over the SSH fallback${
-          o.degradationReason ? ` (${o.degradationReason})` : ""
-        }. Pairing still pins the keys; the direct link starts working once both machines run the same term.hut.`,
-      );
-      this.body.appendChild(note);
-    }
+    this.body.appendChild(
+      div(
+        "peer-hint",
+        "Pairing pins both devices' keys. From then on this machine can open " +
+          "folders and run commands there over a direct encrypted link — no SSH " +
+          "involved, and nothing falls back to it.",
+      ),
+    );
 
-    // Present, but deliberately small and last: they are evidence for a later
-    // audit, not something a human verifies in the moment.
-    const fps = [
-      o.localFingerprint ? `this Mac: ${o.localFingerprint}` : null,
-      o.remoteFingerprint ? `${host}: ${o.remoteFingerprint}` : null,
-    ].filter(Boolean);
-    if (fps.length) this.body.appendChild(div("peer-fp", fps.join("\n")));
+    // Present, but deliberately small and last: evidence for a later audit,
+    // not something a human verifies in the moment.
+    if (o.remoteFingerprint) {
+      this.body.appendChild(div("peer-fp", `${host}: ${o.remoteFingerprint}`));
+    }
 
     // Screen-reader users get no benefit from the type size, so the words are
     // read out with the same instruction the sighted layout carries.
     announce(`Compare these six words with ${host}: ${words.join(", ")}`, true);
 
-    const reject = mkBtn("They don't match", "modal-btn primary", () => this.confirm(false));
-    const approve = mkBtn("They match — pair", "modal-btn peer-approve", () => this.confirm(true));
+    const reject = mkBtn("They don't match", "modal-btn primary", () => this.answer(false));
+    const approve = mkBtn("They match — pair", "modal-btn peer-approve", () => this.answer(true));
     // Approve last in the DOM but *not* focused: the reading order still ends
     // on the affirmative where a user expects it, while the keyboard default
     // stays on the safe answer.
     this.setActions([reject, approve], reject);
   }
 
-  async confirm(approved) {
-    // One answer per offer. The second click of a double-click lands on
+  async answer(approved) {
+    // One answer per session. The second click of a double-click lands on
     // whatever occupies the button's position after the first one repaints —
     // possibly a different button — so re-entry is refused here rather than
     // trusted to the action row having been cleared in time.
-    if (this.busy || this.closed || !this.offer) return;
+    if (this.busy || this.closed || !this.session) return;
     this.busy = true;
-    const offerId = this.offer.offerId;
-    // The fingerprint the six words covered, kept before the offer is dropped:
-    // it is what the anchor gets bound to on success.
-    const fingerprint = this.offer.remoteFingerprint ?? this.probe?.fingerprint;
-    this.offer = null; // answered exactly once, whatever happens next
-    this.step(approved ? "Pairing…" : "Rejecting…");
+    const { sessionId, remoteName } = this.session;
+    this.session = null; // answered exactly once, whatever happens next
+    this.step(approved ? "Waiting for the other machine…" : "Declining…");
     // No Cancel while the answer is on the wire: it was sent the moment the
-    // user clicked, and a button that cannot actually retract it would only
-    // let the wizard resolve with a lie.
+    // user clicked, and a button that cannot actually retract it would only let
+    // the wizard resolve with a lie.
     this.setActions([]);
     let res;
     try {
-      res = await invoke("peer_confirm", { offerId, approved });
+      res = await invoke("peer_pair_answer", { sessionId, approved });
     } catch (e) {
       this.busy = false;
       return this.failed(String(e));
@@ -326,23 +262,9 @@ class PeerPairModal {
       return this.close(false);
     }
     if (!res?.paired) {
-      // Approved here, but the offer did not complete — the other side said no,
-      // or it timed out. Say which way it failed rather than "error".
-      return this.failed(
-        `${this.probe?.hostname ?? "The other machine"} did not complete the pairing.`,
-      );
+      return this.failed(res?.reason || `${remoteName || "The other machine"} did not confirm.`);
     }
-    // Remember which workstation this workspace was paired with, keyed on the
-    // fingerprint the six words just covered. Lazily imported for the same
-    // reason as sshModal above — anchors.js renders this module's badge.
-    // Fire-and-forget: the pairing itself is done and stored on the backend,
-    // and the binding is only how the chip labels itself.
-    if (fingerprint && this.anchor?.id) {
-      import("./anchors.js")
-        .then((m) => m.bindAnchorPeer(this.anchor.id, fingerprint))
-        .catch(() => {});
-    }
-    toast(`Paired with ${this.probe?.hostname ?? "the other machine"}`, "ok");
+    toast(`Paired with ${remoteName || "the other machine"}`, "ok");
     this.close(true);
   }
 
@@ -361,8 +283,6 @@ class PeerPairModal {
     this.setActions([close], close);
   }
 
-  /// Same cause block as the SSH modal, so the two read as one flow — the user
-  /// arrives here straight out of that one.
   note(tone, title, detail) {
     const box = div(`ssh-note ssh-${tone}`);
     box.appendChild(div("ssh-note-title", title));
@@ -375,33 +295,32 @@ class PeerPairModal {
     focus?.focus();
   }
 
-  /// Every exit runs through here, including Escape and the backdrop, because
-  /// an offer left open holds a prompt on the other machine's screen. Closing
+  /// Every exit runs through here, including Escape and the backdrop, because a
+  /// session left open holds a prompt on the other machine's screen. Closing
   /// the window *is* declining, and it is sent as one.
   ///
-  /// Idempotent: the wizard resolves exactly once, and a second exit — from
-  /// any path — changes nothing. While a confirm answer is on the wire the
-  /// exit is refused instead, so the wizard stays up to report what the
-  /// backend actually did (see confirm()).
+  /// Idempotent: the wizard resolves exactly once, and a second exit — from any
+  /// path — changes nothing. While an answer is on the wire the exit is refused
+  /// instead, so the wizard stays up to report what the backend actually did.
   close(paired) {
     if (this.closed || this.busy) return;
     this.closed = true;
-    this.declineOffer(this.offer);
-    this.offer = null;
+    declineSession(this.session);
+    this.session = null;
     document.removeEventListener("keydown", this.onKey, true);
     this.releaseDialog?.();
     this.overlay.remove();
     this.done(!!paired);
   }
+}
 
-  /// Fire-and-forget decline of an open offer. One code path for both callers
-  /// — close() for an offer the wizard holds, runBegin() for one that resolved
-  /// after the wizard was gone — so an offer is declined exactly once by
-  /// whichever of them ends up owning it.
-  declineOffer(offer) {
-    if (!offer?.offerId) return;
-    invoke("peer_confirm", { offerId: offer.offerId, approved: false }).catch(() => {});
-  }
+/// Fire-and-forget decline of an open session. One code path for both callers —
+/// close() for a session the wizard holds, runStart() for one that resolved
+/// after the wizard was gone — so a session is declined exactly once by
+/// whichever of them ends up owning it.
+function declineSession(session) {
+  if (!session?.sessionId) return;
+  invoke("peer_pair_answer", { sessionId: session.sessionId, approved: false }).catch(() => {});
 }
 
 // --- Presentation -----------------------------------------------------------
@@ -448,8 +367,8 @@ export function ensurePeerStyles() {
   /* Approve is a plain button next to an accented Reject — the visual weight
      follows the safe answer, not the affirmative one. */
   .peer-approve { border-color: var(--border); }
-  /* Paired-workstation rows (settingsModal.js) and the chip marker
-     (anchors.js) share one badge vocabulary. */
+  /* Paired-device rows (settingsModal.js) and the chip marker (anchors.js)
+     share one badge vocabulary. */
   .peer-badge { flex: none; font-size: 0.5625rem; text-transform: uppercase;
     letter-spacing: 0.06em; border-radius: 0.25rem; padding: 0.0625rem 0.25rem;
     border: 1px solid var(--border); color: var(--subtext); }
@@ -462,9 +381,17 @@ export function ensurePeerStyles() {
     white-space: nowrap; }
   .peer-row .peer-when { flex: none; font-size: 0.625rem; color: var(--subtext); }
   .peer-empty { font-size: 0.625rem; color: var(--subtext); line-height: 1.4; }
+  /* The device pane's own headings are each the first child of their block, so
+     the settings pane's :first-child rule would flatten them against whatever
+     sits above. */
+  .peer-found .settings-section, .peer-manual .settings-section { margin-top: 0.875rem; }
+  /* The typed-address field takes the control column's width, like every other
+     input in settings, so the Pair button lines up with the column of buttons
+     above it. */
+  .peer-row .peer-addr { flex: 1; min-width: 0; width: auto; }
   /* The switcher's transport marker. Same shape as .aconn's "ssh" pill, in a
      different color, because "which wire is this workspace on" is exactly the
-     distinction it has to carry. */
+     distinction it has to carry — and the two are not interchangeable. */
   .anchor-chip .aconn.peer { background: var(--green); }
   .anchor-chip .aconn.peer.degraded { background: var(--yellow); }
   .anchor-chip .aconn.peer.offline { background: var(--surface); color: var(--subtext); }

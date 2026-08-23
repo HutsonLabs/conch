@@ -1,3 +1,10 @@
+> **Superseded by [peer-pairing-v2.md](peer-pairing-v2.md).** This document
+> describes the SSH-bootstrapped design: pairing offered from a workspace's
+> connection dialog, and SSH kept as the permanent fallback. Both are gone.
+> Kept for the parts v2 did not change — the SAS derivation, the pinned-mTLS
+> transport, and the keystone decision that peers forward whole dispatch
+> frames.
+
 # Encrypted LAN peer pairing + versioned remote RPC
 
 Branch: `peer-pairing`. Worktree: `.claude/worktrees/peer-pairing`.

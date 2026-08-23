@@ -3,12 +3,15 @@
 //
 // The peer link carries our `dispatch` frames verbatim (see the plan's keystone
 // decision), so two daemons on different builds can disagree about what a
-// command *means* — a failure mode SSH does not have, because SSH carries shell
-// commands the remote's own `hut` interprets. That is the whole reason this
-// module exists: both sides send `{proto, build, caps[]}` on connect, and a
-// disagreement must degrade to the SSH path rather than surface as a broken
-// session. Otherwise `brew upgrade` on one machine bricks the pair until the
-// other catches up, which would make upgrading a fleet an atomic operation.
+// command *means*. That is the whole reason this module exists: both sides send
+// `{proto, build, caps[]}` on connect, and the intersection decides what the
+// link can carry.
+//
+// A disagreement is reported, not worked around. An earlier design re-routed a
+// skewed pair over SSH, which made a version mismatch invisible — the user's
+// files moved to a different transport and a different trust model and nothing
+// said so. Now the mismatch is a message naming the machine to update, which is
+// the only action that actually fixes it.
 //
 // So `negotiate` is deliberately total in the useful direction: same `proto`
 // means proceed with the *intersection* of caps (a peer that lacks `lsp/1`
@@ -27,7 +30,7 @@ use std::sync::Mutex;
 pub const PROTO_VERSION: u32 = 1;
 
 // The one cap that is not optional: without frame forwarding there is no peer
-// link at all, only an SSH fallback wearing a peer's name.
+// link at all, only a socket that agrees on the weather.
 pub const CAP_DISPATCH: &str = "dispatch/1";
 pub const CAP_FS: &str = "fs/1";
 pub const CAP_PTY: &str = "pty/1";
@@ -96,7 +99,7 @@ impl Mismatch {
             format!("local ({})", self.local_build)
         };
         format!(
-            "peer protocol {} vs {} — upgrade {} to pair; using SSH",
+            "peer protocol {} vs {} — update {} before these two can work together",
             self.local_proto, self.remote_proto, older
         )
     }
@@ -136,9 +139,9 @@ pub fn negotiate(local: &PeerHello, remote: &PeerHello) -> Result<Negotiated, Mi
 /// Only the families with a cap string are gated; everything else (`git_*`,
 /// `sessions_*`, `content_search`, …) rides on `dispatch/1` alone, which the
 /// handshake already refused to proceed without. The gate exists so a peer
-/// that dropped a cap fails at forward time with a degradation the caller can
-/// fall back on — not three frames into a session, where the SSH path can no
-/// longer transparently take over.
+/// that dropped a cap fails at forward time, with a message naming the version
+/// to update — not three frames into a session, where the same mismatch
+/// surfaces as whatever the remote happened to say.
 pub fn required_cap(cmd: &str) -> Option<&'static str> {
     // Longest-prefix concerns don't arise: no gated family's prefix is a
     // prefix of another's.
@@ -156,27 +159,27 @@ pub fn required_cap(cmd: &str) -> Option<&'static str> {
     None
 }
 
-// What the connection actually does after the handshake. The plan's rule is
-// "log once and silently degrade", and a bool would not survive contact with
-// the status UI — the user is entitled to know *why* their peer link is a
-// tunnel today.
+// What the connection actually does after the handshake. A bool would not
+// survive contact with the status UI — the user is entitled to know *why* a
+// paired device is not usable right now, since the two reasons ("it is asleep"
+// and "it is on an older build") have completely different fixes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Degradation {
     Full,
-    SshFallback { reason: String },
+    Unavailable { reason: String },
 }
 
 impl Degradation {
-    // Decide from a negotiation result. A proto mismatch degrades, and so does
+    // Decide from a negotiation result. A proto mismatch is unusable, and so is
     // a successful negotiation that lost `dispatch/1`: an intersection with no
     // frame forwarding cannot carry a single command, so calling it Full would
     // only move the failure to the first fs_list.
     pub fn from_negotiation(result: &Result<Negotiated, Mismatch>) -> Self {
         match result {
-            Err(m) => Degradation::SshFallback { reason: m.reason() },
-            Ok(n) if !n.has(CAP_DISPATCH) => Degradation::SshFallback {
+            Err(m) => Degradation::Unavailable { reason: m.reason() },
+            Ok(n) if !n.has(CAP_DISPATCH) => Degradation::Unavailable {
                 reason: format!(
-                    "peer ({}) does not offer {CAP_DISPATCH} — using SSH",
+                    "the paired device is on {} and cannot run commands for this one — update it",
                     n.peer_build
                 ),
             },
@@ -193,7 +196,7 @@ impl Degradation {
     pub fn reason(&self) -> Option<&str> {
         match self {
             Degradation::Full => None,
-            Degradation::SshFallback { reason } => Some(reason),
+            Degradation::Unavailable { reason } => Some(reason),
         }
     }
 }
@@ -273,11 +276,11 @@ mod tests {
         assert_eq!((m.local_proto, m.remote_proto), (2, 1));
         let d = Degradation::from_negotiation(&Err(m));
         assert!(!d.is_full());
-        let reason = d.reason().expect("a fallback must explain itself");
-        // The reason has to name the older side and the fallback, or the user
-        // is left staring at a degraded link with no action to take.
+        let reason = d.reason().expect("an unusable link must explain itself");
+        // The reason has to name the older side, or the user is left staring at
+        // an unusable device with no action to take.
         assert!(reason.contains("remote (26.8.0)"), "{reason}");
-        assert!(reason.contains("SSH"), "{reason}");
+        assert!(reason.contains("update"), "{reason}");
     }
 
     #[test]
@@ -288,7 +291,7 @@ mod tests {
     }
 
     // An intersection without frame forwarding is not a working peer link, so
-    // it must degrade at handshake time rather than at the first command.
+    // it must be caught at handshake time rather than at the first command.
     #[test]
     fn losing_the_dispatch_cap_degrades_even_on_a_matching_proto() {
         let n = negotiate(
@@ -298,7 +301,11 @@ mod tests {
         .unwrap();
         let d = Degradation::from_negotiation(&Ok(n));
         assert!(!d.is_full());
-        assert!(d.reason().unwrap().contains(CAP_DISPATCH));
+        // The reason is written for the person who has to fix it, so it names
+        // the build to update rather than the cap string that went missing.
+        let reason = d.reason().unwrap();
+        assert!(reason.contains("26.9.0-fork"), "{reason}");
+        assert!(reason.contains("update"), "{reason}");
     }
 
     // The gate maps command *families*, and only the families that have a cap
@@ -321,10 +328,10 @@ mod tests {
 
     #[test]
     fn a_repeated_degradation_is_announced_once_per_peer_and_reason() {
-        let d = Degradation::SshFallback {
+        let d = Degradation::Unavailable {
             reason: "test reason A".into(),
         };
-        let other = Degradation::SshFallback {
+        let other = Degradation::Unavailable {
             reason: "test reason B".into(),
         };
         assert!(log_once("fp-once-test", &d));

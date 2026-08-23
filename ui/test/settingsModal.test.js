@@ -430,6 +430,22 @@ test("reset this section repaints its own controls from the restored values", ()
   });
 });
 
+test("the devices pane offers a way into pairing, not just a list of what is paired", () => {
+  // The regression this pins: pairing used to be reachable only from a
+  // workspace's SSH dialog, so a user who did not want an SSH connection had
+  // no way to pair at all.
+  withModal("peers", () => {
+    const heads = openPane().querySelectorAll(".settings-section").map((n) => n.textContent);
+    expect(heads).toContain("Devices on this network");
+    expect(heads).toContain("Or pair by address");
+    // Both halves of pairing are here: letting this Mac be paired with, and
+    // pairing with something else. One without the other is unusable, since
+    // pairing needs a window open on both machines.
+    const labels = openPane().querySelectorAll("button").map((b) => b.textContent);
+    expect(labels).toContain("Allow pairing");
+  });
+});
+
 test("the panes with nothing stored — peers, the CLI link, updates — offer no reset", () => {
   withModal("peers", () => {
     expect(openPane().querySelector(".settings-pane-foot")).toBe(null);

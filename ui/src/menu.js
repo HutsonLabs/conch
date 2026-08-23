@@ -2,14 +2,22 @@
 // One menu at a time; any click, blur, or Escape dismisses it.
 
 let openMenuEl = null;
+// Called if the open menu goes away without a row being chosen. A caller that
+// is *waiting* on the answer (anchors.js picks a device this way) would
+// otherwise wait forever on a menu the user dismissed with Escape.
+let onDismiss = null;
 
 export function closeMenu() {
   openMenuEl?.remove();
   openMenuEl = null;
+  const dismissed = onDismiss;
+  onDismiss = null;
+  dismissed?.();
 }
 
-export function showMenu(x, y, entries) {
+export function showMenu(x, y, entries, dismissed = null) {
   closeMenu();
+  onDismiss = dismissed;
   const menu = document.createElement("div");
   menu.className = "tree-menu";
   for (const entry of entries) {
@@ -35,6 +43,7 @@ export function showMenu(x, y, entries) {
       if (entry.check.title) chk.title = entry.check.title;
       chk.addEventListener("click", (ev) => {
         ev.stopPropagation();
+        onDismiss = null;
         closeMenu();
         entry.check.run();
       });
@@ -42,7 +51,13 @@ export function showMenu(x, y, entries) {
     } else {
       b.textContent = entry.label;
     }
-    b.addEventListener("click", () => { closeMenu(); entry.run(); });
+    b.addEventListener("click", () => {
+      // Chosen, not dismissed: drop the cancel callback before closeMenu runs
+      // it, or picking a row would answer the caller twice.
+      onDismiss = null;
+      closeMenu();
+      entry.run();
+    });
     menu.appendChild(b);
   }
   menu.style.visibility = "hidden";

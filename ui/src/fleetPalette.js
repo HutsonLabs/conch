@@ -156,7 +156,10 @@ function findAnchorFor(A, a) {
   const hit = anchors.find((x) => {
     if (x.path !== cwd) return false;
     if (!conn) return !x.connection;
-    if (conn.kind === "peer") return x.peerId === conn.id;
+    // Peer conns are matched by connKey too — it keys them on the pairing —
+    // with the legacy shape (a peerId decorating an SSH anchor) still honored
+    // so a workspace made before peer conns existed still finds its agents.
+    if (conn.kind === "peer" && x.peerId === conn.id) return true;
     return !!x.connection && A.connKey(x.connection) === A.connKey(conn);
   });
   return hit?.id ?? null;

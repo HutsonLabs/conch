@@ -75,12 +75,15 @@ struct AgentRunOpts {
     effort: Option<String>,
 }
 
-/// The remote half of pairing. These are what `peer::bootstrap` runs over SSH
-/// on the *other* machine (`ssh host 'hut peer offer …'`), so their JSON is a
-/// wire contract, not a display format: each prints exactly one line on stdout
-/// because the caller takes the last non-empty line and cannot parse a
-/// pretty-printed document. Running them by hand is supported and is how the
-/// remote user reads the six words (they go to stderr, see peer::commands).
+/// What this machine is, as a device.
+///
+/// `offer` and `approve` used to live here too: pairing was driven by one
+/// machine running `hut peer …` over SSH on the other. Pairing now happens
+/// between two running daemons on the network, where both users can see the
+/// words at the same time, so there is nothing left for a one-shot process to
+/// do. What remains is the identity readout, which is a genuinely useful thing
+/// to be able to print — `--json` keeps the one-line contract so a script can
+/// read it.
 #[derive(Args)]
 struct PeerCmd {
     #[command(subcommand)]
@@ -93,18 +96,6 @@ enum PeerAction {
     Identity {
         #[arg(long)]
         json: bool,
-    },
-    /// Record an incoming pairing offer and answer with our hello.
-    Offer {
-        /// `{"proto":…,"build":…,"caps":[…],"fingerprint":…,"nonce":…}`
-        #[arg(long)]
-        json: String,
-    },
-    /// Commit (or decline) a recorded offer.
-    Approve {
-        /// `{"nonce":…,"fingerprint":…,"approved":<bool>}`
-        #[arg(long)]
-        json: String,
     },
 }
 
@@ -266,15 +257,6 @@ pub fn parse() -> Launch {
         },
         Cmd::Peer(peer) => match peer.action {
             PeerAction::Identity { json } => exit_report(peer_identity(json)),
-            PeerAction::Offer { json } => {
-                exit_report(print_line(crate::peer::commands::offer_json(&json)))
-            }
-            // A refusal is `{"ok":false,"error":…}` on stdout and exit 0, not a
-            // non-zero exit: the caller reports the reason it carries, whereas
-            // a failed exit reaches the user as an anonymous "(1)".
-            PeerAction::Approve { json } => {
-                exit_report(print_line(crate::peer::commands::approve_json(&json)))
-            }
         },
         Cmd::Agent(agent) => match agent.action {
             AgentAction::Run(opts) => exit_report(agent_run(&opts)),
@@ -1295,41 +1277,23 @@ mod tests {
     }
 
     // --- `hut peer …` ---
-    // bootstrap.rs builds these argv strings on the *other* machine, so a
-    // renamed flag or a subcommand that stopped parsing is a pairing that fails
-    // with a shell usage error nobody can act on.
+    // `hut peer identity --json` is a wire contract for anything scripting
+    // against a device's fingerprint, so a renamed flag is a breakage.
 
     #[test]
-    fn the_pairing_subcommands_parse_exactly_as_bootstrap_invokes_them() {
-        let payload = r#"{"proto":1,"fingerprint":"aa","nonce":"beef"}"#;
-        let cases: Vec<Vec<&str>> = vec![
-            vec!["hut", "peer", "identity", "--json"],
-            vec!["hut", "peer", "offer", "--json", payload],
-            vec!["hut", "peer", "approve", "--json", payload],
-        ];
-        for argv in cases {
-            let cli = Cli::try_parse_from(&argv).unwrap_or_else(|e| panic!("{argv:?}: {e}"));
-            assert!(matches!(cli.cmd, Cmd::Peer(_)), "{argv:?}");
-        }
+    fn the_identity_readout_parses_as_documented() {
+        let cli = Cli::try_parse_from(["hut", "peer", "identity", "--json"]).expect("parse");
+        assert!(matches!(cli.cmd, Cmd::Peer(_)));
     }
 
     #[test]
-    fn the_offer_payload_reaches_the_handler_verbatim() {
-        // Quoting is the caller's (ssh.rs::quote_arg) job; clap must not
-        // reinterpret the JSON it hands over.
-        let payload = r#"{"caps":["dispatch/1"],"nonce":"a b"}"#;
-        let cli = Cli::try_parse_from(["hut", "peer", "offer", "--json", payload]).expect("parse");
-        match cli.cmd {
-            Cmd::Peer(PeerCmd { action: PeerAction::Offer { json } }) => assert_eq!(json, payload),
-            _ => panic!("expected `peer offer`"),
-        }
-    }
-
-    #[test]
-    fn peer_needs_a_subcommand_and_json_needs_a_value() {
+    fn peer_needs_a_subcommand() {
         assert!(Cli::try_parse_from(["hut", "peer"]).is_err());
-        assert!(Cli::try_parse_from(["hut", "peer", "offer"]).is_err());
-        assert!(Cli::try_parse_from(["hut", "peer", "approve"]).is_err());
+        // The two that drove SSH-bootstrapped pairing are gone, not renamed:
+        // a script still calling them must fail loudly rather than parse into
+        // something that quietly does nothing.
+        assert!(Cli::try_parse_from(["hut", "peer", "offer", "--json", "{}"]).is_err());
+        assert!(Cli::try_parse_from(["hut", "peer", "approve", "--json", "{}"]).is_err());
     }
 
     #[test]

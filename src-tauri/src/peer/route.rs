@@ -14,13 +14,14 @@
 // Deliberately the same pattern — a second connection-reuse idiom in this
 // codebase would be one more thing to get subtly wrong.
 //
-// Failure is *degradation*, not an error. The peer speaks our dispatch
-// protocol, so a version-skewed daemon pair breaks in ways SSH never would; a
-// handshake mismatch or a dead transport records `Degradation::SshFallback` and
-// returns an error string carrying DEGRADED_PREFIX, which is dispatch's cue to
-// re-route the frame over the pairing's bootstrap SSH anchor (`ssh_fallback_conn`)
-// instead of showing the user a failure. That is what makes upgrading two
-// machines non-atomic.
+// Failure is a failure. An earlier design re-routed a dead or version-skewed
+// peer over the SSH connection it was paired from, which quietly moved the
+// user's files onto a different transport and a different trust model without
+// saying so. A peer link is the feature; SSH is a separate feature. So a peer
+// that cannot be dialed, or whose daemon speaks a protocol this one does not,
+// records `Degradation::Unavailable` and returns a plain error naming the fix
+// ("the device is offline", "update the older machine"). Nothing substitutes
+// itself.
 //
 // The degradation record doubles as a negative cache: a peer that just failed
 // to dial is not re-dialed until REDIAL_BACKOFF has passed, because the dials
@@ -43,11 +44,6 @@ use crate::peer::caps::{negotiate, Degradation, Negotiated, PeerHello};
 use crate::peer::identity::load_or_create;
 use crate::peer::store::PairingStore;
 use crate::peer::tls::PEER_SERVER_NAME;
-
-/// Marker on the error string a degraded peer call returns. The peer path is
-/// optional by construction — callers that can fall back to SSH match on this
-/// prefix instead of surfacing "connection refused" to the user.
-pub const DEGRADED_PREFIX: &str = "peer-degraded: ";
 
 /// The path the peer server (web/mod.rs) mounts its WebSocket on.
 pub const PEER_WS_PATH: &str = "/peer/ws";
@@ -172,18 +168,18 @@ fn evict_exact(peer_id: &str, closed: &Arc<AtomicBool>) {
     }
 }
 
-/// Record that this peer has fallen back to SSH, and shape the error string
-/// callers detect it by. The "say it once" rule lives in `caps::log_once`,
-/// keyed by (peer, reason), so a peer that is down for a hundred commands
-/// prints one line — and a *different* failure on the same peer still speaks.
+/// Record that this peer is unusable, and hand back the reason as the error
+/// the caller reports. The "say it once" rule lives in `caps::log_once`, keyed
+/// by (peer, reason), so a peer that is down for a hundred commands prints one
+/// line — and a *different* failure on the same peer still speaks.
 fn degrade(peer_id: &str, why: String) -> String {
-    let d = Degradation::SshFallback { reason: why.clone() };
+    let d = Degradation::Unavailable { reason: why.clone() };
     crate::peer::caps::log_once(peer_id, &d);
     pool().degraded.lock().unwrap().insert(
         peer_id.to_string(),
         Down { degradation: d, retry_at: Instant::now() + REDIAL_BACKOFF },
     );
-    format!("{DEGRADED_PREFIX}{why}")
+    why
 }
 
 /// The negative-cache read: the recorded reason, while the retry deadline
@@ -206,54 +202,23 @@ pub fn degradation(peer_id: &str) -> Option<Degradation> {
     pool().degraded.lock().unwrap().get(peer_id).map(|d| d.degradation.clone())
 }
 
-/// The `conn` value dispatch substitutes when this peer's link degrades: the
-/// SSH connection of the anchor the pairing was bootstrapped over. Returned as
-/// the raw JSON the anchor stores, because that is exactly the shape every
-/// command arm already deserializes — the fallback is "run it the way it ran
-/// before pairing existed", not a new path.
-///
-/// Every miss is an error naming what is missing, because the caller composes
-/// this with the degradation reason into one message: the user must learn both
-/// why the peer path failed AND why SSH could not step in, or the visible
-/// failure is whichever half happened to be reported.
-pub(crate) fn ssh_fallback_conn(app: &AppHandle, peer_id: &str) -> Result<Value, String> {
-    let pairing = crate::peer::store::get(peer_id)
-        .ok_or_else(|| format!("{peer_id} is not a paired peer"))?;
-    let anchor_id = pairing
-        .ssh_anchor_id
-        .ok_or("this pairing was not bootstrapped over an SSH anchor")?;
-    let doc = crate::anchors::anchors_load(app.clone())?;
-    let anchor = doc["anchors"]
-        .as_array()
-        .and_then(|list| list.iter().find(|a| a["id"].as_str() == Some(anchor_id.as_str())))
-        .ok_or_else(|| format!("fallback anchor {anchor_id} no longer exists"))?;
-    let conn = anchor
-        .get("connection")
-        .filter(|c| !c.is_null())
-        .cloned()
-        .ok_or_else(|| format!("fallback anchor {anchor_id} has no SSH connection"))?;
-    // Validate the shape here, where "the anchor's connection is unreadable"
-    // can still be said; handed through unchecked, the same defect surfaces as
-    // a per-command "bad arg conn" with no hint it came from a fallback.
-    serde_json::from_value::<crate::ssh::SshConn>(conn.clone())
-        .map_err(|e| format!("fallback anchor {anchor_id} has an unreadable connection: {e}"))?;
-    Ok(conn)
-}
-
 /// The per-command cap gate: `Some(refusal)` when this link's negotiation lost
-/// the cap the command's family needs. Degradation-shaped so dispatch falls
-/// back to SSH, but deliberately NOT recorded in the degraded map — the link
-/// is healthy for every other family, and a map entry would fail-fast (and
-/// flag in the UI) commands the peer serves perfectly well.
+/// the cap the command's family needs. Deliberately NOT recorded in the
+/// degraded map — the link is healthy for every other family, and a map entry
+/// would fail-fast (and flag in the UI) commands the peer serves perfectly
+/// well. The refusal names the machine to update, because that is the only
+/// thing the user can do about it.
 fn missing_cap(peer_id: &str, negotiated: &Negotiated, cmd: &str) -> Option<String> {
     let cap = crate::peer::caps::required_cap(cmd)?;
     if negotiated.has(cap) {
         return None;
     }
-    let reason =
-        format!("peer ({}) does not offer {cap}, needed by {cmd} — using SSH", negotiated.peer_build);
-    crate::peer::caps::log_once(peer_id, &Degradation::SshFallback { reason: reason.clone() });
-    Some(format!("{DEGRADED_PREFIX}{reason}"))
+    let reason = format!(
+        "the paired device is on {} and cannot run {cmd} — update it to match this machine",
+        negotiated.peer_build
+    );
+    crate::peer::caps::log_once(peer_id, &Degradation::Unavailable { reason: reason.clone() });
+    Some(reason)
 }
 
 // --- identity + handshake ---------------------------------------------------
@@ -351,8 +316,8 @@ async fn forward_async(
 ) -> Result<Value, String> {
     let conn = connection(app, peer_id).await?;
     // Gate on the negotiated caps before the frame leaves: a family the peer
-    // dropped is refused here, degradation-shaped, so dispatch's SSH fallback
-    // catches it instead of the peer failing it mid-session.
+    // dropped is refused here, with the version to fix, instead of failing
+    // halfway through someone's command with whatever the remote said.
     if let Some(refusal) = missing_cap(peer_id, &conn.negotiated, cmd) {
         return Err(refusal);
     }
@@ -371,8 +336,8 @@ async fn forward_async(
 
     match tokio::time::timeout(REPLY_TIMEOUT, rx).await {
         // Includes the dead-socket case: the reader's exit path resolves every
-        // waiter with a degradation-shaped error (see `reader_exited`), so it
-        // arrives here as an ordinary reply and carries the fallback cue.
+        // waiter with the degradation reason (see `reader_exited`), so it
+        // arrives here as an ordinary reply.
         Ok(Ok(reply)) => reply,
         // The waiter was dropped without an answer — the reader panicked
         // between removing the entry and sending. Belt-and-braces: degrade.
@@ -390,11 +355,10 @@ async fn forward_async(
     }
 }
 
-/// Get (or lazily establish) the pooled connection for a peer. `Err` is always
-/// DEGRADED_PREFIX-shaped: every way of not having a connection is a reason to
-/// fall back to SSH, and shaping it here keeps the recording (which must
+/// Get (or lazily establish) the pooled connection for a peer. Every `Err` is
+/// a recorded degradation: shaping it here keeps the recording — which must
 /// happen under the gate, or the queued dialers race past the fresh record and
-/// each pay their own DIAL_TIMEOUT) next to the failure that caused it.
+/// each pay their own DIAL_TIMEOUT — next to the failure that caused it.
 async fn connection(app: &AppHandle, peer_id: &str) -> Result<Arc<Conn>, String> {
     if let Some(c) = pooled(peer_id) {
         return Ok(c);
@@ -402,7 +366,7 @@ async fn connection(app: &AppHandle, peer_id: &str) -> Result<Arc<Conn>, String>
     // Fail fast on a peer that just failed: the dials below are serialized, so
     // without this a burst of commands at a down peer stalls cumulatively.
     if let Some(reason) = recently_degraded(peer_id) {
-        return Err(format!("{DEGRADED_PREFIX}{reason}"));
+        return Err(reason);
     }
     // Only one dial per peer at a time; everyone else queues here and finds the
     // finished connection on the re-check below.
@@ -421,7 +385,7 @@ async fn connection(app: &AppHandle, peer_id: &str) -> Result<Arc<Conn>, String>
     // record is already in the map and this is the fail-fast path, not a
     // second dial.
     if let Some(reason) = recently_degraded(peer_id) {
-        return Err(format!("{DEGRADED_PREFIX}{reason}"));
+        return Err(reason);
     }
     match establish(app, peer_id).await {
         Ok(conn) => {
@@ -484,8 +448,8 @@ async fn establish(app: &AppHandle, peer_id: &str) -> Result<Conn, String> {
 
     let (mut write, mut read) = ws.split();
     // Capability handshake before a single command rides this socket: a
-    // version-skewed daemon must degrade us to SSH here, not halfway through
-    // someone's `git_commit`.
+    // version-skewed daemon must be caught here, not halfway through someone's
+    // `git_commit`.
     write
         .send(Message::text(local_hello()?.to_string()))
         .await
@@ -614,7 +578,7 @@ mod tests {
         let peer = "peer-degrade-test";
         assert!(degradation(peer).is_none(), "an unknown peer is not degraded");
         let first = degrade(peer, "transport failure".into());
-        assert!(first.starts_with(DEGRADED_PREFIX), "callers detect fallback by this prefix");
+        assert_eq!(first, "transport failure", "the caller reports the reason verbatim");
         assert!(degradation(peer).is_some());
         degrade(peer, "transport failure".into());
         pool().degraded.lock().unwrap().remove(peer);
@@ -675,12 +639,12 @@ mod tests {
         assert!(check_hello(&json!({ "type": "hello" })).is_err(), "no fingerprint");
     }
 
-    /// In-flight calls on a dying socket must resolve degradation-shaped: the
-    /// reader's exit path is what turns "the peer vanished mid-fs_list" into
-    /// the same fallback cue a failed dial produces, so dispatch re-routes the
-    /// command over SSH instead of showing the user a dead-socket error.
+    /// In-flight calls on a dying socket must resolve as errors rather than
+    /// hang: the reader's exit path is what turns "the peer vanished
+    /// mid-fs_list" into an answer for every waiter, and records the peer down
+    /// so the next command fails fast instead of dialing a corpse.
     #[test]
-    fn a_dying_connection_fails_its_waiters_degradation_shaped() {
+    fn a_dying_connection_fails_its_waiters_and_records_the_peer_down() {
         let peer = "peer-reader-exit-test";
         let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
         let closed = Arc::new(AtomicBool::new(false));
@@ -690,7 +654,7 @@ mod tests {
         reader_exited(peer, &pending, &closed);
 
         let err = rx.blocking_recv().expect("waiter resolved").expect_err("with an error");
-        assert!(err.starts_with(DEGRADED_PREFIX), "the fallback cue rides the reply: {err}");
+        assert!(!err.is_empty(), "the waiter is told why: {err}");
         assert!(pending.lock().unwrap().is_empty());
         assert!(closed.load(Ordering::SeqCst), "the conn is marked dead for `pooled()`");
         assert!(degradation(peer).is_some(), "and the peer is recorded down for fail-fast");
@@ -698,8 +662,8 @@ mod tests {
     }
 
     /// The per-command cap gate: a family the peer dropped is refused up
-    /// front, degradation-shaped, WITHOUT branding the whole link degraded —
-    /// the peer still serves every family it negotiated.
+    /// front WITHOUT branding the whole link degraded — the peer still serves
+    /// every family it negotiated.
     #[test]
     fn a_command_whose_cap_the_peer_lost_is_refused_without_degrading_the_link() {
         use crate::peer::caps::{CAP_DISPATCH, CAP_FS};
@@ -708,8 +672,10 @@ mod tests {
 
         let refusal = missing_cap(peer, &conn.negotiated, "lsp_definition")
             .expect("a family outside the negotiation is refused");
-        assert!(refusal.starts_with(DEGRADED_PREFIX), "shaped so dispatch falls back: {refusal}");
-        assert!(refusal.contains("lsp/1"), "the refusal names the missing cap: {refusal}");
+        assert!(
+            refusal.contains("update it"),
+            "the refusal names the only thing the user can do: {refusal}"
+        );
 
         assert!(missing_cap(peer, &conn.negotiated, "fs_list").is_none(), "a negotiated cap passes");
         assert!(

@@ -438,6 +438,12 @@ async function bootstrap() {
   // which must override — not race — the active anchor initAnchors just
   // restored.
   initOpenWith();
+  // A device on the network can open a pairing prompt on this machine, and it
+  // is only ever opened while a user here has explicitly allowed it. Subscribed
+  // last, and unconditionally: the prompt has to be able to appear no matter
+  // which surface the user is looking at, since the person at the *other*
+  // keyboard is standing there waiting to compare six words.
+  import("./peerPair.js").then((m) => m.watchPeerOffers(listen)).catch(() => {});
 }
 
 bootstrap();

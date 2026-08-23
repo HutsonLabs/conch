@@ -1,11 +1,11 @@
 // The pairing wizard's safety properties (ui/src/peerPair.js).
 //
 // Everything pinned here is load-bearing for the trust model in
-// docs/plans/peer-pairing.md: SSH is the bootstrap channel *and* the permanent
-// fallback, so an anchor without a live SSH connection has no trust root to
-// pair from — and the six words are the only thing that upgrades TOFU to
-// verified, so they have to reach the screen intact and the safe answer has to
-// be the easy one.
+// docs/plans/peer-pairing-v2.md. There is no SSH in it and no channel that was
+// trusted in advance: the six words ARE the authentication, so they have to
+// reach the screen intact, they have to be answerable exactly once, and the
+// safe answer has to be the easy one. A session left open holds a prompt on
+// somebody else's screen, so every exit must answer it.
 //
 // bun has no DOM and no Tauri. The wizard only touches `document` at call time,
 // so the same minimal-stub approach the markdown/codeBlocks tests use works
@@ -170,14 +170,14 @@ beforeEach(() => {
   doc.activeElement = null;
 });
 
-const ANCHOR = { id: "a1", path: "/srv/app", connection: { host: "studio.local", user: "hut" } };
+const TARGET = { host: "10.0.0.7", name: "studio" };
 
-const OFFER = {
-  offerId: "o1",
+const SESSION = {
+  sessionId: "s1",
   sas: ["anchor", "bramble", "cinder", "dovetail", "ember", "fathom"],
-  localFingerprint: "SHA256:aaaa",
-  remoteFingerprint: "SHA256:bbbb",
-  remoteHostname: "studio.local",
+  remoteName: "studio",
+  remoteFingerprint: "aabbcc",
+  initiated: true,
 };
 
 /// Let every already-resolved promise in the wizard's chain settle. The steps
@@ -192,73 +192,58 @@ const buttons = () => modal().querySelectorAll("button");
 const button = (label) => buttons().find((b) => b.textContent === label) ?? null;
 const bodyText = () => modal().textContent;
 
-/// Open the wizard and run it to the six-word step.
-async function toSasStep() {
-  replies.peer_can_pair = true;
-  replies.peer_probe = { fingerprint: "SHA256:bbbb", port: 7421, version: "26.8.37", hostname: "studio.local" };
-  replies.peer_begin = OFFER;
-  const done = peerPair.openPeerPair(ANCHOR);
-  await settle();
-  button("Show the words").click();
+/// Open the wizard as the initiator and run it to the six-word step.
+async function toSasStep(session = SESSION) {
+  replies.peer_pair_start = session;
+  const done = peerPair.openPeerPair(TARGET);
   await settle();
   // Wrapped: an async function would await a bare promise return, and this one
   // stays pending until the user answers.
   return { done };
 }
 
-// --- The hard gate ---------------------------------------------------------
+// --- Reaching the words ----------------------------------------------------
 
-test("a workspace with no working SSH connection cannot be paired", async () => {
-  replies.peer_can_pair = false;
-  const done = peerPair.openPeerPair(ANCHOR);
+test("pairing dials the address it was given, with no gate in front of it", async () => {
+  // The whole point of v2: no SSH connection is consulted, nothing is asked
+  // about a workspace, and the first thing that happens is the dial.
+  await toSasStep();
+  expect(argsFor("peer_pair_start")).toEqual([{ host: "10.0.0.7", port: null }]);
+  expect(argsFor("peer_can_pair")).toHaveLength(0);
+});
+
+test("a device that is not expecting anyone is a dead end, not a retry loop", async () => {
+  replies.peer_pair_start = new Error("10.0.0.7 is not accepting pairing right now");
+  const done = peerPair.openPeerPair(TARGET);
   await settle();
-  expect(bodyText()).toContain(peerPair.GATE_MESSAGE);
-  // The gate is a dead end, not a warning: nothing that could start a pairing
-  // was reached, and no button offers to try anyway.
-  expect(argsFor("peer_probe")).toHaveLength(0);
-  expect(argsFor("peer_begin")).toHaveLength(0);
-  expect(buttons().map((b) => b.textContent).sort()).toEqual(["Close", "Set up SSH…"]);
+  expect(bodyText()).toContain("not accepting pairing");
+  // Nothing on screen offers to force it: the other machine has to open its
+  // own window, and no button here can do that.
+  expect(buttons().map((b) => b.textContent)).toEqual(["Close"]);
   button("Close").click();
   expect(await done).toBe(false);
 });
 
-test("the gate asks the backend every time rather than trusting the caller", async () => {
-  replies.peer_can_pair = false;
-  peerPair.openPeerPair(ANCHOR);
+test("an incoming session shows the same words without anyone pressing anything", async () => {
+  const done = peerPair.openPeerOffer({ ...SESSION, initiated: false });
   await settle();
-  expect(argsFor("peer_can_pair")).toEqual([{ anchorId: "a1" }]);
-});
-
-test("a gate that fails to answer blocks too", async () => {
-  // Erring toward "cannot pair" is the only safe direction: an unanswered gate
-  // is not an open one.
-  replies.peer_can_pair = new Error("ssh channel closed");
-  peerPair.openPeerPair(ANCHOR);
+  // No dial: this side is the one that was dialed.
+  expect(argsFor("peer_pair_start")).toHaveLength(0);
+  expect(modal().querySelectorAll(".peer-word-t").map((w) => w.textContent)).toEqual(SESSION.sas);
+  expect(bodyText()).toContain("asking to pair");
+  replies.peer_pair_answer = { paired: false };
+  button("They don't match").click();
   await settle();
-  expect(bodyText()).toContain(peerPair.GATE_MESSAGE);
-  expect(bodyText()).toContain("ssh channel closed");
-  expect(argsFor("peer_begin")).toHaveLength(0);
-});
-
-test("a passed gate goes on to probe, and probing alone opens no offer", async () => {
-  replies.peer_can_pair = true;
-  replies.peer_probe = { hostname: "studio.local", version: "26.8.37", port: 7421, fingerprint: "SHA256:bbbb" };
-  peerPair.openPeerPair(ANCHOR);
-  await settle();
-  expect(bodyText()).toContain("studio.local");
-  // peer_begin puts a prompt on the other machine's screen — it waits for an
-  // explicit "show the words".
-  expect(argsFor("peer_begin")).toHaveLength(0);
-  expect(button("Show the words")).not.toBeNull();
+  expect(await done).toBe(false);
 });
 
 // --- The six words ---------------------------------------------------------
 
-test("all six words render, in order, with the host to compare them against", async () => {
+test("all six words render, in order, with the device to compare them against", async () => {
   await toSasStep();
   const words = modal().querySelectorAll(".peer-word-t").map((w) => w.textContent);
-  expect(words).toEqual(OFFER.sas);
-  expect(bodyText()).toContain("studio.local");
+  expect(words).toEqual(SESSION.sas);
+  expect(bodyText()).toContain("studio");
   // The instruction to compare is on screen with the words, not behind an OK.
   expect(modal().querySelector(".peer-compare").textContent).toContain("same words");
 });
@@ -269,26 +254,12 @@ test("the words are numbered so two people can read them out in step", async () 
     .toEqual(["1", "2", "3", "4", "5", "6"]);
 });
 
-test("a version-skewed offer says on the approval screen that it will run degraded", async () => {
-  // The SSH fallback is silent by design at run time, which is exactly why the
-  // approval screen must be loud about it: this is the user's one chance to
-  // learn the pair starts degraded rather than diagnosing it later.
-  replies.peer_can_pair = true;
-  replies.peer_probe = { fingerprint: "SHA256:bbbb", port: 7421, version: "26.9.0", hostname: "studio.local" };
-  replies.peer_begin = { ...OFFER, degraded: true, degradationReason: "peer protocol 2 vs 1" };
-  peerPair.openPeerPair(ANCHOR);
-  await settle();
-  button("Show the words").click();
-  await settle();
-  const note = modal().querySelector(".peer-degraded-note");
-  expect(note).not.toBeNull();
-  expect(note.textContent).toContain("SSH fallback");
-  expect(note.textContent).toContain("peer protocol 2 vs 1");
-});
-
-test("a full-strength offer carries no degradation note", async () => {
+test("the approval screen promises a direct link, not an SSH one", async () => {
+  // The copy is a claim about which wire the user's files will move over.
+  // Pairing no longer implies SSH in any state, and saying otherwise here
+  // would be the one place a user could reasonably form that belief.
   await toSasStep();
-  expect(modal().querySelector(".peer-degraded-note")).toBeNull();
+  expect(bodyText()).toContain("no SSH involved");
 });
 
 test("rejecting is the focused answer, and approving is not the primary button", async () => {
@@ -300,86 +271,82 @@ test("rejecting is the focused answer, and approving is not the primary button",
   expect(approve.classes).not.toContain("primary");
 });
 
-// --- Answering the offer ---------------------------------------------------
+// --- Answering ---------------------------------------------------------------
 
-test("reject sends peer_confirm with approved:false and pairs nothing", async () => {
-  replies.peer_confirm = { paired: false };
+test("reject answers the session with approved:false and pairs nothing", async () => {
+  replies.peer_pair_answer = { paired: false };
   const { done } = await toSasStep();
   button("They don't match").click();
   await settle();
-  expect(argsFor("peer_confirm")).toEqual([{ offerId: "o1", approved: false }]);
+  expect(argsFor("peer_pair_answer")).toEqual([{ sessionId: "s1", approved: false }]);
   expect(await done).toBe(false);
-  expect(modal()).toBeNull(); // the modal is gone, not sitting on an answered offer
+  expect(modal()).toBeNull(); // gone, not sitting on an answered session
 });
 
-test("closing the modal on an open offer declines it rather than leaving it up", async () => {
-  // The offer holds a prompt on the *other* machine's screen; walking away is
-  // an answer, and it is sent as one.
-  replies.peer_confirm = { paired: false };
+test("closing the modal on an open session declines it rather than leaving it up", async () => {
+  // The session holds a prompt on the *other* machine's screen; walking away
+  // is an answer, and it is sent as one.
+  replies.peer_pair_answer = { paired: false };
   const { done } = await toSasStep();
   pressKey("Escape");
   await settle();
-  expect(argsFor("peer_confirm")).toEqual([{ offerId: "o1", approved: false }]);
+  expect(argsFor("peer_pair_answer")).toEqual([{ sessionId: "s1", approved: false }]);
   expect(await done).toBe(false);
 });
 
 test("approve pairs, and only then does the wizard report success", async () => {
-  replies.peer_confirm = { paired: true };
+  replies.peer_pair_answer = { paired: true, id: "peer-aabbcc" };
   const { done } = await toSasStep();
   button("They match — pair").click();
   await settle();
-  expect(argsFor("peer_confirm")).toEqual([{ offerId: "o1", approved: true }]);
+  expect(argsFor("peer_pair_answer")).toEqual([{ sessionId: "s1", approved: true }]);
   expect(await done).toBe(true);
 });
 
-test("an approval the other side never completed is not a pairing", async () => {
-  replies.peer_confirm = { paired: false };
+test("an approval the other side declined is not a pairing, and says whose no it was", async () => {
+  replies.peer_pair_answer = { paired: false, reason: "studio declined the pairing" };
   await toSasStep();
   button("They match — pair").click();
   await settle();
   // The modal deliberately stays up saying which way it failed — approving a
   // pairing that silently didn't happen is the outcome worth being loud about.
   expect(bodyText()).toContain("did not complete");
-  expect(bodyText()).toContain("studio.local");
+  expect(bodyText()).toContain("studio declined");
 });
 
 // --- Mid-flight exits and re-entry ------------------------------------------
 
-test("cancelling while the offer is opening declines it the moment it arrives", async () => {
-  // peer_begin has already put a prompt on the other machine's screen by the
-  // time it resolves. If the user walked away first, the late offer must be
-  // declined right then — exactly once — not painted into a dead modal and
-  // left holding that prompt up until a backend timeout.
-  replies.peer_can_pair = true;
-  replies.peer_probe = { fingerprint: "SHA256:bbbb", port: 7421, version: "26.8.37", hostname: "studio.local" };
-  let releaseBegin;
-  replies.peer_begin = () => new Promise((r) => { releaseBegin = r; });
-  replies.peer_confirm = { paired: false };
-  const done = peerPair.openPeerPair(ANCHOR);
-  await settle();
-  button("Show the words").click();
+test("cancelling while the dial is in flight declines the session the moment it lands", async () => {
+  // By the time peer_pair_start resolves it has already put a prompt on the
+  // other machine's screen. If the user walked away first, the late session
+  // must be declined right then — exactly once — not painted into a dead modal
+  // and left holding that prompt up until a backend timeout.
+  let releaseStart;
+  replies.peer_pair_start = () => new Promise((r) => { releaseStart = r; });
+  replies.peer_pair_answer = { paired: false };
+  const done = peerPair.openPeerPair(TARGET);
   await settle();
   button("Cancel").click();
   expect(await done).toBe(false);
   expect(modal()).toBeNull();
-  // Nothing declined yet: at the moment of cancel, no offer existed.
-  expect(argsFor("peer_confirm")).toHaveLength(0);
-  releaseBegin(OFFER);
+  // Nothing declined yet: at the moment of cancel, no session existed.
+  expect(argsFor("peer_pair_answer")).toHaveLength(0);
+  releaseStart(SESSION);
   await settle();
-  // The stranded offer is declined exactly once, and no six words ever
+  // The stranded session is declined exactly once, and no six words ever
   // rendered — there is nobody left to compare them.
-  expect(argsFor("peer_confirm")).toEqual([{ offerId: "o1", approved: false }]);
+  expect(argsFor("peer_pair_answer")).toEqual([{ sessionId: "s1", approved: false }]);
   expect(doc.body.querySelectorAll(".peer-word")).toHaveLength(0);
 });
 
-test("a second click while the approval is on the wire changes nothing", async () => {
+test("a second click while the answer is on the wire changes nothing", async () => {
   // The second click of a double-click lands after the first repaints the
   // action row, so it hits whatever occupies that spot by then — drive it at
   // the original button (still wired, just detached), at every button the
   // modal now shows, and at Escape. None of it may retract or re-send the
   // answer, and the wizard must resolve with the backend's outcome.
-  let releaseConfirm;
-  replies.peer_confirm = () => new Promise((r) => { releaseConfirm = r; });
+  let releaseAnswer;
+  replies.peer_pair_answer = () => new Promise((r) => { releaseAnswer = r; });
   const { done } = await toSasStep();
   const approve = button("They match — pair");
   approve.click();
@@ -388,50 +355,35 @@ test("a second click while the approval is on the wire changes nothing", async (
   pressKey("Escape");
   await settle();
   expect(modal()).not.toBeNull(); // still up, still waiting on the backend
-  releaseConfirm({ paired: true });
+  releaseAnswer({ paired: true });
   await settle();
-  expect(argsFor("peer_confirm")).toEqual([{ offerId: "o1", approved: true }]);
+  expect(argsFor("peer_pair_answer")).toEqual([{ sessionId: "s1", approved: true }]);
   expect(await done).toBe(true);
-});
-
-test("the blocked state's SSH hand-off opens this workspace's connection, not a blank form", async () => {
-  // "Set up SSH…" exists to fix the connection the gate just refused, so it
-  // must open the SSH modal in its repair mode over this anchor — fields
-  // already carrying where the workspace lives — not the create-a-new-
-  // workspace form, whose resolved result would have no taker here.
-  replies.peer_can_pair = false;
-  replies.ssh_config_hosts = [];
-  const done = peerPair.openPeerPair(ANCHOR);
-  await settle();
-  button("Set up SSH…").click();
-  expect(await done).toBe(false);
-  // The SSH modal arrives via dynamic import — give it a real tick, not just
-  // microtasks.
-  await new Promise((r) => setTimeout(r, 10));
-  await settle();
-  const ssh = doc.querySelector(".ssh-modal");
-  expect(ssh).not.toBeNull();
-  expect(ssh.querySelector(".modal-title").textContent).toBe("Workspace connection");
-  const values = ssh.querySelectorAll("input").map((i) => i.value);
-  expect(values).toContain(ANCHOR.connection.host);
-  expect(values).toContain(ANCHOR.path);
 });
 
 // --- The badge shared with settings and the switcher -----------------------
 
-test("degraded outranks offline and names the fix on the other machine", () => {
+test("a version-skewed device outranks offline and names the fix on the other machine", () => {
   const b = peerPair.peerBadge({ online: true, degraded: true });
-  expect(b.label).toBe("degraded");
+  expect(b.label).toBe("needs update");
   expect(b.cls).toContain("degraded");
-  expect(b.title).toContain("SSH fallback");
-  expect(b.title).toContain("Update the other machine");
-  // A degraded peer that is also offline still reads as degraded: that is the
+  expect(b.title).toContain("Update the older machine");
+  // The backend's own reason wins when it has one: it names the version.
+  expect(peerPair.peerBadge({ degraded: true, degradedReason: "on 26.8.1" }).title)
+    .toBe("on 26.8.1");
+  // A skewed device that is also offline still reads as skewed: that is the
   // state with something to do about it.
-  expect(peerPair.peerBadge({ online: false, degraded: true }).label).toBe("degraded");
+  expect(peerPair.peerBadge({ online: false, degraded: true }).label).toBe("needs update");
 });
 
-test("online and offline peers read as themselves, and a missing peer says nothing", () => {
-  expect(peerPair.peerBadge({ online: true, degraded: false }).label).toBe("direct");
-  expect(peerPair.peerBadge({ online: false, degraded: false }).label).toBe("offline");
+test("a reachable device reads as remote, and nothing claims an SSH fallback", () => {
+  const online = peerPair.peerBadge({ online: true, degraded: false });
+  expect(online.label).toBe("remote");
+  const offline = peerPair.peerBadge({ online: false, degraded: false });
+  expect(offline.label).toBe("offline");
+  // The old copy told the user their work would keep flowing over SSH. It
+  // won't, and a badge that says so would be the app lying about which wire
+  // the files are on.
+  expect(`${online.title} ${offline.title}`).not.toContain("SSH");
   expect(peerPair.peerBadge(null)).toBeNull();
 });

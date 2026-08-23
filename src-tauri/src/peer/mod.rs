@@ -2,33 +2,35 @@
 // and the short authenticator string that turns trust-on-first-use into
 // verified trust.
 //
-// The three submodules are layered: `identity` mints and holds this machine's
+// The submodules are layered: `identity` mints and holds this machine's
 // keypair, `store` records which other machines we trust, and `tls` combines
 // the two into rustls configs that accept exactly those machines and nothing
-// else. Nothing here opens a socket — the transport and the pairing handshake
-// live in `peer::bootstrap` and `web::dispatch`.
+// else. Nothing here opens a socket — the pairing handshake lives in
+// `peer::invite`, the RPC transport in `peer::route` and `web::mod`.
 //
 // # The short authenticator string
 //
-// Pairing is bootstrapped over SSH, which is already authenticated, so the
-// fingerprint exchange is not the weak point. The weak point is that a user
-// cannot tell an authentic exchange from one a compromised intermediary
-// rewrote. The SAS closes that: both machines hash *both* fingerprints plus a
-// session nonce down to six words and show them, and each user confirms the
-// other's screen matches. An attacker who substituted their own fingerprint on
-// one side changes that side's input, so the two screens disagree, and the
-// only way to make them agree is to find a second preimage over ~48 bits
-// within the seconds the dialog is open.
+// Pairing rides a connection with nothing pinned in either direction, because
+// there is nothing to pin until it finishes. The SAS is what makes that safe:
+// both machines hash *both* fingerprints plus a session nonce down to six words
+// and show them, and each user confirms the other's screen matches. An attacker
+// who substituted their own fingerprint on one side changes that side's input,
+// so the two screens disagree, and the only way to make them agree is to find a
+// second preimage over ~48 bits within the seconds the dialog is open.
+//
+// Both inputs are taken from the TLS session — the key each end proved it holds
+// — never from a JSON field either side typed. That is the difference between
+// words that authenticate the connection and words that merely decorate it.
 //
 // The derivation is symmetric by construction — the two fingerprints are
 // sorted before hashing — because the alternative, ordering them by who
 // initiated, is a bug that only shows up in the direction nobody tested. There
 // is no "our" and "their" input here; there is a set of two.
 
-pub mod bootstrap;
 pub mod caps;
 pub mod commands;
 pub mod identity;
+pub mod invite;
 pub mod route;
 pub mod store;
 pub mod tls;

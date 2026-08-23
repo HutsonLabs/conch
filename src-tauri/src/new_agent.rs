@@ -287,20 +287,12 @@ pub fn new_agent_launch(
             "command": command, "prompt": prompt, "promptPath": prompt_path,
             "writeOnly": write_only, "conn": Value::Null,
         });
+        // A device that cannot be reached is reported, not routed around: an
+        // agent launched somewhere other than where the user pointed is worse
+        // than one that did not launch.
         return match crate::peer::route::forward(&app, &peer_id, "new_agent_launch", frame) {
             Ok(v) => serde_json::from_value(v)
                 .map_err(|e| format!("peer answered with an unreadable launch report: {e}")),
-            Err(e) if e.starts_with(crate::peer::route::DEGRADED_PREFIX) => {
-                let reason =
-                    e.strip_prefix(crate::peer::route::DEGRADED_PREFIX).unwrap_or(&e).to_string();
-                let ssh = crate::peer::route::ssh_fallback_conn(&app, &peer_id).map_err(|f| {
-                    format!("peer unavailable ({reason}); SSH fallback unavailable ({f})")
-                })?;
-                let sc: SshConn = serde_json::from_value(ssh).map_err(|f| {
-                    format!("peer unavailable ({reason}); fallback conn unreadable ({f})")
-                })?;
-                launch_ssh(&ssh_mgr, &sc, &command, &prompt, &prompt_path, write_only)
-            }
             Err(e) => Err(e),
         };
     }

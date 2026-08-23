@@ -14,7 +14,7 @@
 // and lands in the same `dispatch()` and the same claim bookkeeping — a peer is
 // just another client id.
 
-mod dispatch;
+pub(crate) mod dispatch;
 pub mod replay;
 
 use std::sync::atomic::{AtomicUsize, Ordering};

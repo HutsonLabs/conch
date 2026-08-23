@@ -95,9 +95,15 @@ export function activeConn() {
   return activeAnchor()?.connection ?? null;
 }
 
-/// `user@host:port` for an SSH descriptor, omitting the parts it doesn't carry.
-/// The one rendering of a connection, shared by the titlebar and the switcher.
+/// How a connection reads to a human. `user@host:port` for SSH, omitting the
+/// parts it doesn't carry; the device's name for a paired one. The one
+/// rendering of a connection, shared by the titlebar and the switcher.
+///
+/// A peer whose pairing we can't resolve still gets a label rather than
+/// `undefined`: the pairing table is fetched asynchronously, so a chip drawn in
+/// the first frames of a launch legitimately has nothing to look up yet.
 export function connLabel(c) {
+  if (c.kind === "peer") return peers.get(c.id)?.displayName || "paired device";
   return `${c.user ? `${c.user}@` : ""}${c.host}${c.port ? `:${c.port}` : ""}`;
 }
 
@@ -106,6 +112,10 @@ export function connLabel(c) {
 /// the workspace it's about, and unlike connLabel it spells out the defaults
 /// rather than omitting them.
 export function connKey(c) {
+  // A peer is identified by its pairing, not an address: the same device moves
+  // between networks and keeps being the same device, which is the whole
+  // difference between pairing and connecting.
+  if (c.kind === "peer") return `peer:${c.id}`;
   return `${c.user ?? ""}@${c.host}:${c.port ?? 0}`;
 }
 
@@ -157,23 +167,13 @@ async function refreshPeers() {
   render();
 }
 
-/// Bind a just-paired workstation to the anchor it was paired from, matched on
-/// the device fingerprint the six-word approval covered. `peer_confirm` answers
-/// whether it paired, not *which* pairing, and the fingerprint is the identity
-/// the user actually verified — so it is the only safe thing to match on.
-/// Persisted with the anchor, so the chip still reads `peer` next launch.
-export async function bindAnchorPeer(anchorId, fingerprint) {
-  await refreshPeers();
-  const peer = [...peers.values()].find((p) => p.fingerprint === fingerprint);
-  if (!peer) return null;
-  updateAnchor(resolveId(anchorId), { peerId: peer.id });
-  render();
-  return peer.id;
-}
-
 /// Forget a pairing everywhere it is referenced. Called after peer_unpair:
-/// leaving the id on the anchor would keep it pointing at a pairing the daemon
-/// no longer has, and the chip would go on claiming a link that isn't there.
+/// leaving the id on a chip would keep it claiming a link that isn't there.
+///
+/// Workspaces *on* that device are deliberately left in place. They are not
+/// broken so much as unreachable, and the fix is to pair again — deleting them
+/// would turn "I revoked a key" into "I lost my workspaces", which is not what
+/// anyone means by unpair. Their chip reads offline until the device is back.
 export function unbindAnchorPeer(peerId) {
   peers.delete(peerId);
   for (const a of state.anchors.filter((x) => x.peerId === peerId)) {
@@ -416,6 +416,70 @@ async function addSshFolder() {
   offerTrust(anchor.path, anchor.connection);
 }
 
+/// Open a folder that lives on a paired device.
+///
+/// The anchor's `connection` IS the pairing — `{kind:"peer", id}` — so every
+/// command the workspace runs (the file tree, terminals, git, search) is
+/// forwarded to that device and executes there. No SSH is involved at any point
+/// and none is arranged as a backstop: if the device is not reachable, the
+/// workspace says so rather than quietly running somewhere else.
+///
+/// The path is resolved *on the device*, which is why this asks it rather than
+/// validating locally — `~` means that machine's home, and a path that doesn't
+/// exist has to fail while there is still a dialog to correct it in.
+async function addPeerFolder() {
+  const online = [...peers.values()];
+  if (!online.length) {
+    return toast("No paired devices yet — pair one in Settings ▸ Devices", "err");
+  }
+  const peer = online.length === 1 ? online[0] : await pickPeer(online);
+  if (!peer) return;
+
+  const typed = window.prompt(`Folder on ${peer.displayName}`, "~")?.trim();
+  if (!typed) return; // cancelled
+  const connection = { kind: "peer", id: peer.id };
+  let path;
+  try {
+    path = await invoke("resolve_local_dir", { path: typed, conn: connection });
+  } catch (e) {
+    return toast(`Cannot open "${typed}" on ${peer.displayName}: ${e}`, "err");
+  }
+
+  // Matched on path *and* device: the same path on two machines is two
+  // workspaces, and collapsing them would silently move someone's work.
+  const existing = state.anchors.find(
+    (a) => a.path === path && a.connection?.kind === "peer" && a.connection.id === peer.id,
+  );
+  if (existing) return setActiveAnchor(existing.id);
+
+  const anchor = makeAnchor(path, { connection });
+  anchor.peerId = peer.id;
+  state.anchors.push(anchor);
+  state.activeAnchorId = anchor.id;
+  render();
+  emitChange();
+  await apply([{ op: "upsert", anchor }, { op: "setActive", id: anchor.id }]);
+  offerTrust(anchor.path, connection);
+}
+
+/// Which device, when there is more than one. A menu rather than a modal: the
+/// question is one word long and the answer is a name from a short list.
+function pickPeer(list) {
+  return new Promise((resolve) => {
+    const btn = container()?.querySelector(".anchor-add-peer");
+    const box = btn?.getBoundingClientRect?.();
+    showMenu(
+      box ? box.left : 0,
+      box ? box.bottom : 0,
+      list.map((p) => ({
+        label: p.online ? p.displayName : `${p.displayName} (offline)`,
+        run: () => resolve(p),
+      })),
+      () => resolve(null),
+    );
+  });
+}
+
 /// Patch an anchor in place (e.g. lastSessionId, permMode) and persist. Does
 /// not emit a change / re-render — the label and identity are unaffected.
 export function updateAnchor(id, patch) {
@@ -476,23 +540,30 @@ function renderChip(a, depth) {
   chip.style.paddingLeft = 8 + depth * 14 + "px";
   chip.dataset.id = a.id;
 
-  // Same `ssh` marker the titlebar wears, so a remote workspace reads as remote
-  // in the switcher too — with the destination in the tooltip.
-  //
-  // A paired workspace says `peer` instead. That is not decoration: it names
-  // which wire the files are actually moving over, and the two are not
-  // equivalent — `peer` is the pinned-certificate direct link, `ssh` is the
-  // bootstrap and fallback. A peer that is offline or degraded is running over
-  // SSH right now, so it says so rather than claiming a link it hasn't got.
+  // The marker names which wire this workspace's commands actually travel
+  // over, and the two are not interchangeable: `remote` is the pinned-
+  // certificate direct link to a paired device, `ssh` is an SSH session.
+  // Neither is a fallback for the other, so a device that is asleep or on a
+  // build we can't speak to says *that* rather than borrowing the other's
+  // label.
   if (a.connection) {
-    const peer = a.peerId ? peers.get(a.peerId) : null;
-    if (peer) ensurePeerStyles();
+    const isPeer = a.connection.kind === "peer";
+    // The legacy shape: an SSH anchor decorated with the device it was paired
+    // from, back when pairing was a property of a workspace. It still renders,
+    // but it is still an SSH workspace and says so.
+    const peer = isPeer ? peers.get(a.connection.id) : null;
+    if (isPeer) ensurePeerStyles();
     const badge = peerBadge(peer);
-    const live = peer?.online && !peer?.degraded;
-    const conn = el("span", "aconn" + (peer ? " peer" : ""), live ? "peer" : "ssh");
-    if (peer && !live) conn.classList.add(peer.degraded ? "degraded" : "offline");
-    conn.title = peer
-      ? `${peer.displayName ?? connLabel(a.connection)} — ${badge.label}\n${badge.title}`
+    const conn = el(
+      "span",
+      "aconn" + (isPeer ? " peer" : ""),
+      isPeer ? badge?.label ?? "remote" : "ssh",
+    );
+    if (isPeer && peer && !(peer.online && !peer.degraded)) {
+      conn.classList.add(peer.degraded ? "degraded" : "offline");
+    }
+    conn.title = isPeer
+      ? `${connLabel(a.connection)}${badge ? ` — ${badge.title}` : " — pairing not found"}`
       : connLabel(a.connection);
     chip.appendChild(conn);
   }
@@ -531,12 +602,12 @@ function renderChip(a, depth) {
           import("./agentContextCard.js").then((m) => m.toggleAgentContextCard());
         },
       },
-      // Only for a remote workspace: it's the SSH modal reopened over an
-      // anchor that already exists, which is where a *verified* connection
-      // offers pairing. A local workspace has neither a connection to check
-      // nor another machine to pair with.
-      ...(a.connection
-        ? [{ label: "Connection & pairing…", run: () => openSshModal({ anchor: a }) }]
+      // Only for an SSH workspace: the SSH modal reopened over an anchor that
+      // already exists, to diagnose a connection that has stopped working.
+      // A workspace on a paired device has no SSH connection to check — it
+      // never had one — and a local folder has nothing to connect to at all.
+      ...(a.connection && a.connection.kind !== "peer"
+        ? [{ label: "Connection…", run: () => openSshModal({ anchor: a }) }]
         : []),
       {
         label: "Trust folder for Claude",
@@ -578,6 +649,12 @@ function render() {
   }
   root.appendChild(mkBtn("+ Add folder", "anchor-add", addFolder));
   root.appendChild(mkBtn("Connect over SSH…", "anchor-add", addSshFolder));
+  // Only once there is a device to open a folder on. Before that the button
+  // could do nothing but explain itself, and the place that explains pairing
+  // is the pane that performs it.
+  if (peers.size) {
+    root.appendChild(mkBtn("Folder on a device…", "anchor-add anchor-add-peer", addPeerFolder));
+  }
 }
 
 /// Rewrite `~`-relative paths on SSH anchors to their absolute remote form.
