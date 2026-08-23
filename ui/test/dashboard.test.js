@@ -262,12 +262,23 @@ beforeEach(() => {
   });
   confirmAnswer = true;
   winEvents = [];
-  mod.closeDashboard();
+  closeFleet();
   mod._resetForTest();
-  doc.body.dataset.dashboard = "off";
 });
 
-const pane = () => doc.getElementById("dashboard-pane");
+/// The fleet is an ordinary panel now: main.js paints the body flag and
+/// dashboard.js follows it. These do main.js's half, so the tests drive the
+/// panel the same way the app does.
+function openFleet() {
+  doc.body.dataset.fleet = "on";
+  mod.syncFleetPanel();
+}
+function closeFleet() {
+  doc.body.dataset.fleet = "off";
+  mod.syncFleetPanel();
+}
+
+const pane = () => doc.getElementById("fleet-pane");
 
 /// Let a chain of awaits inside the module settle.
 const settle = async (n = 20) => {
@@ -345,37 +356,59 @@ function sevenAgents() {
 
 // ---- #50: the panel shell ---------------------------------------------------
 
-test("toggleDashboard opens the pane over the panels and closes it again", async () => {
-  expect(doc.body.dataset.dashboard).toBe("off");
-  mod.toggleDashboard();
-  expect(doc.body.dataset.dashboard).toBe("on");
+test("the panel becoming visible builds the pane once and keeps it", () => {
+  expect(doc.body.dataset.fleet).toBe("off");
+  openFleet();
   const p = pane();
   expect(p).not.toBeNull();
   expect(p.querySelector(".dash")).not.toBeNull();
   expect(p.querySelector(".dash-bar")).not.toBeNull();
   expect(p.querySelector(".dash-scroll")).not.toBeNull();
-  mod.toggleDashboard();
-  expect(doc.body.dataset.dashboard).toBe("off");
+  closeFleet();
   // The pane is kept, only hidden by the body flag — no rebuild on re-open.
+  openFleet();
   expect(pane()).toBe(p);
+  closeFleet();
+});
+
+test("⌘⇧D and the titlebar button ask main.js for the panel, they don't paint it", () => {
+  // The alias owns no flag of its own: it dispatches, and main.js decides —
+  // including the refusal to close the last open panel.
+  winEvents = [];
+  mod.toggleDashboard();
+  expect(winEvents.map((e) => [e.type, e.detail])).toEqual([["toggle-panel", "fleet"]]);
+  expect(doc.body.dataset.fleet).toBe("off");
+});
+
+test("a panel-visibility event for the fleet starts and stops the poll", async () => {
+  replies.fleet_list = { hosts: [], agents: [] };
+  doc.body.dataset.fleet = "on";
+  window.dispatchEvent(new CustomEvent("panel-visibility", { detail: { name: "fleet", on: true } }));
+  await settle();
+  expect(invokes.filter(([c]) => c === "fleet_list").length).toBe(1);
+  // Another panel's visibility is none of this module's business.
+  invokes = [];
+  window.dispatchEvent(new CustomEvent("panel-visibility", { detail: { name: "editor", on: false } }));
+  await settle();
+  expect(invokes.length).toBe(0);
+  closeFleet();
 });
 
 test("opening fetches the fleet and closing stops caring about the reply", async () => {
   replies.fleet_list = { hosts: [], agents: [] };
-  mod.openDashboard();
+  openFleet();
   await Promise.resolve();
   expect(invokes.filter(([c]) => c === "fleet_list").length).toBe(1);
-  mod.closeDashboard();
+  closeFleet();
 });
 
-test("show-panel for a workspace panel dismisses the dashboard; 'dashboard' opens it", () => {
-  mod.openDashboard();
-  expect(doc.body.dataset.dashboard).toBe("on");
-  window.dispatchEvent(new CustomEvent("show-panel", { detail: "claude" }));
-  expect(doc.body.dataset.dashboard).toBe("off");
-  window.dispatchEvent(new CustomEvent("show-panel", { detail: "dashboard" }));
-  expect(doc.body.dataset.dashboard).toBe("on");
-  mod.closeDashboard();
+test("another panel coming forward leaves the fleet alone", () => {
+  // It used to be a cover, so every show-panel dismissed it. It is a peer of
+  // those panels now: opening the editor beside it changes nothing here.
+  openFleet();
+  window.dispatchEvent(new CustomEvent("show-panel", { detail: "editor" }));
+  expect(doc.body.dataset.fleet).toBe("on");
+  closeFleet();
 });
 
 test("footer hints are the exact spec copy", () => {
@@ -386,69 +419,56 @@ test("footer hints are the exact spec copy", () => {
     ["⌘⇧A", "palette"],
   ]);
   expect(mod.FOOT_NOTE).toBe("status from ~/.term-hut/agents — no attach needed");
-  mod.openDashboard();
+  openFleet();
   const foot = pane().querySelector(".dash-foot");
   expect(foot.textContent).toBe(
     "↵ open workspacen new sessionclick card details⌘⇧A palette" +
       "status from ~/.term-hut/agents — no attach needed"
   );
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("moreMenuModel carries shell.html's sections, order and chords", () => {
-  const m = mod.moreMenuModel({ terminal: true, editor: false, claude: false, dashboard: true });
+  const m = mod.moreMenuModel({ terminal: true, editor: false, fleet: true });
   expect(m.map((s) => s.title)).toEqual(["panels", "app"]);
+  // Three panel rows, not four: the fleet is a panel now, so a separate
+  // "Fleet dashboard" row would list the same thing twice.
   expect(m[0].items.map((i) => [i.label, i.kbd ?? null])).toEqual([
     ["Terminal", "⌘1"],
     ["Editor", "⌘2"],
-    ["Claude", "⌘3"],
-    ["Fleet dashboard", "⌘⇧D"],
+    ["Fleet", "⌘3"],
   ]);
   expect(m[1].items.map((i) => [i.label, i.kbd ?? null])).toEqual([
     ["Settings…", "⌘,"],
     ["About term.hut", null],
   ]);
-  expect(m[0].items.map((i) => !!i.checked)).toEqual([true, false, false, true]);
+  expect(m[0].items.map((i) => !!i.checked)).toEqual([true, false, true]);
 });
 
-test("menu panel rows route through show-panel, which also dismisses the dashboard", () => {
-  mod.openDashboard();
-  const menu = mod.renderMoreMenu(
-    mod.moreMenuModel({ terminal: true, editor: false, claude: false, dashboard: true })
-  );
+test("menu panel rows route through show-panel, the fleet's row included", () => {
+  const menu = mod.renderMoreMenu(mod.moreMenuModel({ terminal: true, editor: false, fleet: false }));
   const rows = menu.querySelectorAll(".pop-row");
-  expect(rows.length).toBe(6);
-  fire(rows[2], "click"); // Claude
+  expect(rows.length).toBe(5);
+  fire(rows[2], "click"); // Fleet
   const ev = winEvents.find((e) => e.type === "show-panel");
-  expect(ev?.detail).toBe("claude");
-  expect(doc.body.dataset.dashboard).toBe("off");
-});
-
-test("the menu row for the dashboard toggles it", () => {
-  expect(doc.body.dataset.dashboard).toBe("off");
-  mod.runMenuAction("dashboard");
-  expect(doc.body.dataset.dashboard).toBe("on");
-  mod.runMenuAction("dashboard");
-  expect(doc.body.dataset.dashboard).toBe("off");
+  expect(ev?.detail).toBe("fleet");
 });
 
 test("open panels wear the checkmark in the rendered menu", () => {
-  const menu = mod.renderMoreMenu(
-    mod.moreMenuModel({ terminal: true, editor: false, claude: true, dashboard: false })
-  );
+  const menu = mod.renderMoreMenu(mod.moreMenuModel({ terminal: true, editor: false, fleet: true }));
   const rows = menu.querySelectorAll(".pop-row");
   const hasCheck = (r) => !!r.querySelector(".ck");
-  expect(rows.map(hasCheck)).toEqual([true, false, true, false, false, false]);
+  expect(rows.map(hasCheck)).toEqual([true, false, true, false, false]);
 });
 
 // ---- #51: the toolbar -------------------------------------------------------
 
 test("the filter field wears the exact placeholder", async () => {
   expect(mod.FILTER_PLACEHOLDER).toBe("filter — label, cwd, host");
-  mod.openDashboard();
+  openFleet();
   const input = pane().querySelector(".df-input");
   expect(input.getAttribute("placeholder")).toBe("filter — label, cwd, host");
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("chipModel counts the live fleet", () => {
@@ -464,7 +484,7 @@ test("chipModel counts the live fleet", () => {
 
 test("chips render live counts; zero-count chips wear the bare label", async () => {
   replies.fleet_list = { hosts: [], agents: sevenAgents() };
-  mod.openDashboard();
+  openFleet();
   await settle();
   const chips = pane().querySelectorAll(".fchip");
   expect(chips.map((c) => c.textContent)).toEqual([
@@ -475,24 +495,24 @@ test("chips render live counts; zero-count chips wear the bare label", async () 
     "uncommitted", // no dirty worktrees — label only, like 09's `needs you`
   ]);
   expect(chips[0].classList.contains("active")).toBe(true);
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("clicking a chip filters; re-clicking it returns to all", async () => {
   replies.fleet_list = { hosts: [], agents: sevenAgents() };
-  mod.openDashboard();
+  openFleet();
   await settle();
   const working = pane().querySelectorAll(".fchip")[2];
   fire(working, "click");
   expect(mod.visibleAgents().map((a) => a.id)).toEqual(["ag_notes", "ag_bench"]);
   fire(pane().querySelectorAll(".fchip")[2], "click");
   expect(mod.visibleAgents().length).toBe(7);
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("typing in the filter narrows over label, cwd and host", async () => {
   replies.fleet_list = { hosts: [], agents: sevenAgents() };
-  mod.openDashboard();
+  openFleet();
   await settle();
   const input = pane().querySelector(".df-input");
   input.value = "gpu-box";
@@ -501,7 +521,7 @@ test("typing in the filter narrows over label, cwd and host", async () => {
   input.value = "code/ag_notes";
   fire(input, "input");
   expect(mod.visibleAgents().map((a) => a.id)).toEqual(["ag_notes"]);
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("the uncommitted chip is fed by housekeeping's dirty detection", async () => {
@@ -511,19 +531,19 @@ test("the uncommitted chip is fed by housekeeping's dirty detection", async () =
       ? { worktree: { repo: "/Users/u/code", name: "t", path: args.cwd }, exists: true,
           dirty: true, added: 102, deleted: 38 }
       : { worktree: null, exists: false, dirty: false, added: 0, deleted: 0 };
-  mod.openDashboard();
+  openFleet();
   await settle();
   const chips = pane().querySelectorAll(".fchip");
   expect(chips[4].textContent).toBe("uncommitted 1");
   fire(chips[4], "click");
   expect(mod.visibleAgents().map((a) => a.id)).toEqual(["ag_triage"]);
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("grid/list choice persists across restarts via the ui-state blob", async () => {
   expect(mod.viewPref({})).toBe("grid");
   expect(mod.viewPref({ dashView: "list" })).toBe("list");
-  mod.openDashboard();
+  openFleet();
   const [gridBtn, listBtn] = pane().querySelectorAll(".dtool");
   expect(gridBtn.classList.contains("active")).toBe(true);
   fire(listBtn, "click");
@@ -534,7 +554,7 @@ test("grid/list choice persists across restarts via the ui-state blob", async ()
   expect(gridBtn.classList.contains("active")).toBe(false);
   fire(gridBtn, "click");
   expect(getUiState().dashView).toBe("grid");
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("account rings carry usage.js's window data in their tooltips", async () => {
@@ -545,13 +565,13 @@ test("account rings carry usage.js's window data in their tooltips", async () =>
     week: { percent: 72, resetsAt: thu.toISOString() },
   };
   replies.fleet_list = { hosts: [], agents: [] };
-  mod.openDashboard();
+  openFleet();
   await settle();
   const ms = pane().querySelector(".dash-right").querySelectorAll(".m");
   expect(ms[0].getAttribute("data-tip")).toBe("account 5h window · 34% · resets 1h 12m");
   expect(ms[1].getAttribute("data-tip")).toContain("account weekly · 72% · resets ");
   expect(ms[0].querySelector(".ring").style["--p"]).toBe("34");
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("fmtReset speaks the mockup's three shapes", () => {
@@ -568,7 +588,7 @@ test("fmtReset speaks the mockup's three shapes", () => {
 });
 
 test("new agent dispatches the E10 contract and says so while nothing listens", async () => {
-  mod.openDashboard();
+  openFleet();
   const newBtn = pane().querySelector(".dash-new");
   fire(newBtn, "click");
   const ev = winEvents.find((e) => e.type === "new-agent-open");
@@ -581,7 +601,7 @@ test("new agent dispatches the E10 contract and says so while nothing listens", 
   fire(newBtn, "click");
   expect(doc.body.querySelector(".toast")).toBeNull();
   delete winListeners["new-agent-open"];
-  mod.closeDashboard();
+  closeFleet();
 });
 
 const LEFTOVERS = [
@@ -596,7 +616,7 @@ const LEFTOVERS = [
 test("the broom wears the leftover count and opens the drawer", async () => {
   replies.fleet_list = { hosts: [], agents: sevenAgents() };
   replies.housekeep_scan = { rows: LEFTOVERS.map((r) => ({ ...r })) };
-  mod.openDashboard();
+  openFleet();
   await settle(40);
   const broom = pane().querySelectorAll(".dtool")[2];
   expect(broom.querySelector(".hk-count").textContent).toBe("2");
@@ -609,7 +629,7 @@ test("the broom wears the leftover count and opens the drawer", async () => {
   expect(drawer).not.toBeNull();
   // safe rows pre-checked, dirty never — housekeeping.js's rule, live here
   expect(drawer.querySelector(".hk-clean").textContent).toBe("remove 1 safe");
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("an empty sweep says what it swept, and a failed repo is never silent", async () => {
@@ -618,7 +638,7 @@ test("an empty sweep says what it swept, and a failed repo is never silent", asy
     rows: [],
     errors: [{ repo: "/Users/u/code/app", host: null, error: "not a git repository" }],
   };
-  mod.openDashboard();
+  openFleet();
   await settle(40);
   const broom = pane().querySelectorAll(".dtool")[2];
   expect(broom.querySelector(".hk-count").hidden).toBe(true);
@@ -633,26 +653,26 @@ test("an empty sweep says what it swept, and a failed repo is never silent", asy
   expect(empty.querySelector(".s").textContent).toContain(".claude/worktrees/");
   expect(drawer.querySelector(".hk-err").querySelector(".meta").textContent)
     .toBe("not a git repository");
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("the sweep excludes the worktrees of agents that are still alive", async () => {
   replies.fleet_list = { hosts: [], agents: sevenAgents() };
   replies.housekeep_scan = { rows: [], errors: [] };
-  mod.openDashboard();
+  openFleet();
   await settle(40);
   const scan = invokes.find(([c]) => c === "housekeep_scan");
   // the exited one's tree is fair game; every live agent's is its workspace
   expect(scan[1].excludePaths).not.toContain("/Users/u/code/ag_gone");
   expect(scan[1].excludePaths).toContain("/Users/u/code/ag_triage");
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("remove-safe routes the checked rows through housekeep_remove and rescans", async () => {
   replies.fleet_list = { hosts: [], agents: sevenAgents() };
   replies.housekeep_scan = { rows: LEFTOVERS.map((r) => ({ ...r })) };
   replies.housekeep_remove = (args) => args.items.map((i) => ({ ...i, ok: true }));
-  mod.openDashboard();
+  openFleet();
   await settle(40);
   fire(pane().querySelectorAll(".dtool")[2], "click");
   await settle(40);
@@ -665,7 +685,7 @@ test("remove-safe routes the checked rows through housekeep_remove and rescans",
       branch: "e9", conn: null },
   ]);
   expect(invokes.filter(([c]) => c === "housekeep_scan").length).toBeGreaterThanOrEqual(2);
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("scanTargets sweeps one target per host+repo and skips peers and stale hosts", () => {
@@ -815,7 +835,7 @@ test("local endings stay with announce.rs; remote endings ring from here", () =>
 
 test("the poll fans its notices out as fleet-notify window events", async () => {
   replies.fleet_list = { hosts: [], agents: [ag("ag_a", "working")] };
-  mod.openDashboard();
+  openFleet();
   await settle();
   winEvents.length = 0;
   replies.fleet_list = { hosts: [], agents: [
@@ -836,13 +856,13 @@ test("the poll fans its notices out as fleet-notify window events", async () => 
 
 test("closing the fleet forgets the baseline, so reopening rings for no history", async () => {
   replies.fleet_list = { hosts: [], agents: [ag("ag_a", "working")] };
-  mod.openDashboard();
+  openFleet();
   await settle();
-  mod.closeDashboard();
+  closeFleet();
   replies.fleet_list = { hosts: [], agents: [ag("ag_a", "finished", remote({
     stateDetail: { summary: "landed while you were away" },
   }))] };
-  mod.openDashboard();
+  openFleet();
   winEvents.length = 0;
   await mod.refreshDashboard();
   expect(winEvents.filter((e) => e.type === "fleet-notify")).toEqual([]);
@@ -876,7 +896,7 @@ const content = () => pane().querySelector(".dash-scroll").children[0];
 
 test("the grid is one flat run of cards; remote agents wear the dim broadcast glyph", async () => {
   replies.fleet_list = { hosts: [], agents: sevenAgents() };
-  mod.openDashboard();
+  openFleet();
   await settle(40);
   expect(content().className).toContain("dash-grid");
   const cards = content().querySelectorAll(".acard");
@@ -885,25 +905,25 @@ test("the grid is one flat run of cards; remote agents wear the dim broadcast gl
   expect(withRmt.length).toBe(2); // deck.local + gpu-box, nobody else
   expect(withRmt[0].querySelector(".rmt").getAttribute("data-tip"))
     .toBe("remote · ssh deck.local");
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("stale hosts dim their cards to last-known values", async () => {
   const agents = sevenAgents();
   agents[3].stale = true; // gpu-box went quiet
   replies.fleet_list = { hosts: [], agents };
-  mod.openDashboard();
+  openFleet();
   await settle(40);
   const cards = content().querySelectorAll(".acard");
   expect(cards.map((c) => c.classList.contains("stale"))).toEqual(
     [false, false, false, true, false, false, false]
   );
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("list view renders the same data and sort as rows, and a view switch keeps the filter", async () => {
   replies.fleet_list = { hosts: [], agents: sevenAgents() };
-  mod.openDashboard();
+  openFleet();
   await settle(40);
   const input = pane().querySelector(".df-input");
   input.value = "deck";
@@ -922,13 +942,13 @@ test("list view renders the same data and sort as rows, and a view switch keeps 
   expect(content().querySelectorAll(".lrow").map((r) => r.querySelector(".l-label").textContent))
     .toEqual(["ag_perm", "ag_q", "ag_notes", "ag_bench", "ag_eval", "ag_triage", "ag_docs"]);
   fire(pane().querySelectorAll(".dtool")[0], "click"); // back to grid for the next tests
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("allow once / always / deny ride agent_answer_permission and refresh after", async () => {
   replies.fleet_list = { hosts: [], agents: sevenAgents() };
   replies.agent_answer_permission = { sent: true };
-  mod.openDashboard();
+  openFleet();
   await settle(40);
   const permCard = content().querySelectorAll(".acard")[0];
   const [allow, always, deny] = permCard.querySelector(".ac-actions").querySelectorAll("button");
@@ -946,13 +966,13 @@ test("allow once / always / deny ride agent_answer_permission and refresh after"
   await settle(40);
   sent = invokes.filter(([c]) => c === "agent_answer_permission");
   expect(sent[1][1].decision).toBe("deny");
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("the quick reply sends agent_answer_text with the verbatim conn", async () => {
   replies.fleet_list = { hosts: [], agents: sevenAgents() };
   replies.agent_answer_text = { sent: true };
-  mod.openDashboard();
+  openFleet();
   await settle(40);
   const qCard = content().querySelectorAll(".acard")[1]; // ag_q, remote
   const reply = qCard.querySelector(".ac-reply");
@@ -965,7 +985,7 @@ test("the quick reply sends agent_answer_text with the verbatim conn", async () 
     text: "staging only",
     conn: { host: "deck.local", user: null, port: null }, // untouched
   });
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("an alreadyAnswered result surfaces as a toast, then refreshes", async () => {
@@ -975,7 +995,7 @@ test("an alreadyAnswered result surfaces as a toast, then refreshes", async () =
     alreadyAnswered: { host: "deck.local", at: NOW - 120 },
     message: "already answered from deck.local 2m ago",
   };
-  mod.openDashboard();
+  openFleet();
   await settle(40);
   doc.body.querySelectorAll(".toast").forEach((t) => t.remove());
   const permCard = content().querySelectorAll(".acard")[0];
@@ -983,12 +1003,12 @@ test("an alreadyAnswered result surfaces as a toast, then refreshes", async () =
   await settle(40);
   expect(doc.body.querySelector(".toast")?.textContent)
     .toBe("already answered from deck.local 2m ago");
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("open workspace is the explicit fleet-attach + show-panel hand-off", async () => {
   replies.fleet_list = { hosts: [], agents: sevenAgents() };
-  mod.openDashboard();
+  openFleet();
   await settle(40);
   const qCard = content().querySelectorAll(".acard")[1]; // ag_q on deck.local
   winEvents = [];
@@ -1005,16 +1025,17 @@ test("open workspace is the explicit fleet-attach + show-panel hand-off", async 
     anchorId: null,
     anchored: false,
   });
-  // surfacing the chat panel dismissed the dashboard
-  expect(doc.body.dataset.dashboard).toBe("off");
+  // The hand-off surfaces the chat panel; the fleet stays where it is —
+  // it is a peer of that panel now, not a cover over it.
+  expect(doc.body.dataset.fleet).toBe("on");
 });
 
 test("review diff / try again / start again open the workspace (their real verbs are TODO)", async () => {
   replies.fleet_list = { hosts: [], agents: sevenAgents() };
-  mod.openDashboard();
+  openFleet();
   await settle(40);
   for (const [idx, label] of [[4, "try again"], [5, "review diff"], [6, "start again"]]) {
-    mod.openDashboard();
+    openFleet();
     await settle(40);
     const card = content().querySelectorAll(".acard")[idx];
     const btn = card.querySelector(".ac-actions").querySelectorAll("button")
@@ -1026,7 +1047,7 @@ test("review diff / try again / start again open the workspace (their real verbs
     expect(winEvents.map((e) => e.type).filter((t) => t !== "resize"))
       .toEqual(["show-panel", "fleet-attach"]);
   }
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("delete confirms, clears the agent for real, and the counts follow", async () => {
@@ -1036,7 +1057,7 @@ test("delete confirms, clears the agent for real, and the counts follow", async 
     agents = agents.filter((a) => !args.agentIds.includes(a.id));
     return null;
   };
-  mod.openDashboard();
+  openFleet();
   await settle(40);
   const doneCard = content().querySelectorAll(".acard")[5]; // ag_triage, finished
   const del = doneCard.querySelector(".ac-actions").querySelectorAll("button")
@@ -1052,12 +1073,12 @@ test("delete confirms, clears the agent for real, and the counts follow", async 
   expect(content().querySelectorAll(".acard").length).toBe(6);
   expect(pane().querySelectorAll(".fchip")[0].textContent).toBe("all 6");
   expect(pane().querySelectorAll(".fchip")[3].textContent).toBe("finished");
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("a declined confirm deletes nothing", async () => {
   replies.fleet_list = { hosts: [], agents: sevenAgents() };
-  mod.openDashboard();
+  openFleet();
   await settle(40);
   confirmAnswer = false;
   const doneCard = content().querySelectorAll(".acard")[5];
@@ -1066,7 +1087,7 @@ test("a declined confirm deletes nothing", async () => {
   await settle(40);
   expect(invokes.some(([c]) => c === "agents_clear_all")).toBe(false);
   expect(content().querySelectorAll(".acard").length).toBe(7);
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("the bulk clear arms first, then deletes exactly the visible finished agents", async () => {
@@ -1076,7 +1097,7 @@ test("the bulk clear arms first, then deletes exactly the visible finished agent
     agents = agents.filter((a) => !args.agentIds.includes(a.id));
     return null;
   };
-  mod.openDashboard();
+  openFleet();
   await settle(40);
   const clearBtn = () => pane().querySelector(".dash-clear");
   expect(clearBtn().hidden).toBe(false);
@@ -1097,7 +1118,7 @@ test("the bulk clear arms first, then deletes exactly the visible finished agent
   const clear = invokes.find(([c]) => c === "agents_clear_all");
   expect(clear[1]).toEqual({ agentIds: ["ag_triage"], conn: null });
   expect(agents.some((a) => a.id === "ag_other")).toBe(true); // filtered out, untouched
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("the bulk clear groups by host, one round trip each, and skips peers", async () => {
@@ -1110,7 +1131,7 @@ test("the bulk clear groups by host, one round trip each, and skips peers", asyn
   ];
   replies.fleet_list = { hosts: [], agents };
   replies.agents_clear_all = null;
-  mod.openDashboard();
+  openFleet();
   await settle(40);
   fire(pane().querySelector(".dash-clear"), "click");
   fire(pane().querySelector(".dash-clear"), "click");
@@ -1120,7 +1141,7 @@ test("the bulk clear groups by host, one round trip each, and skips peers", asyn
     { agentIds: ["ag_a"], conn: null },
     { agentIds: ["ag_b"], conn: { host: "deck.local" } },
   ]);
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("the card's activity window draws fleet_list's tool tail", async () => {
@@ -1130,7 +1151,7 @@ test("the card's activity window draws fleet_list's tool tail", async () => {
     { tool: "Bash", arg: "cargo test", running: true },
   ];
   replies.fleet_list = { hosts: [], agents };
-  mod.openDashboard();
+  openFleet();
   await settle(40);
   // needs-you sorts first, and ag_migrate is the longest-stalled of the two
   const card = content().querySelectorAll(".acard")[0];
@@ -1139,15 +1160,15 @@ test("the card's activity window draws fleet_list's tool tail", async () => {
   expect(rows[0].querySelector(".tname").textContent).toBe("Read");
   expect(rows[0].querySelector(".targ").textContent).toBe("src/fleet.rs");
   expect(rows[1].querySelector(".tdot").className).toContain("run");
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("an entry with no tool tail still renders (the field is optional on the wire)", async () => {
   replies.fleet_list = { hosts: [], agents: sevenAgents() };
-  mod.openDashboard();
+  openFleet();
   await settle(40);
   expect(content().querySelectorAll(".acard")[0].querySelectorAll(".trow").length).toBe(0);
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("worktree marker and dirty chip come from the housekeeping footprint", async () => {
@@ -1157,7 +1178,7 @@ test("worktree marker and dirty chip come from the housekeeping footprint", asyn
       ? { worktree: { repo: "/Users/u/code", name: "triage-0816", path: args.cwd },
           exists: true, dirty: true, added: 102, deleted: 38 }
       : { worktree: null, exists: false, dirty: false, added: 0, deleted: 0 };
-  mod.openDashboard();
+  openFleet();
   await settle(40);
   const card = content().querySelectorAll(".acard")[5]; // ag_triage
   expect(card.querySelector(".wtg").getAttribute("data-tip"))
@@ -1165,7 +1186,7 @@ test("worktree marker and dirty chip come from the housekeeping footprint", asyn
   expect(card.querySelector(".dirty").textContent).toBe("+102 -38 uncommitted");
   expect(card.querySelector(".status-diff").textContent).toBe("+102-38");
   expect(content().querySelectorAll(".acard")[0].querySelector(".wtg")).toBeNull();
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("the subagent glyph opens the session-tree popover on the card", async () => {
@@ -1179,7 +1200,7 @@ test("the subagent glyph opens the session-tree popover on the card", async () =
             { name: "diff review", live: false, tokens: 1200, isolated: true },
           ] }
       : { label: args.label, total: 1, live: 1, subagents: [] };
-  mod.openDashboard();
+  openFleet();
   await settle(60);
   const cards = content().querySelectorAll(".acard");
   const notes = cards[2]; // ag_notes
@@ -1192,7 +1213,7 @@ test("the subagent glyph opens the session-tree popover on the card", async () =
   const pop = notes.querySelector(".st-pop");
   expect(pop).not.toBeNull();
   expect(pop.querySelectorAll(".st-row").length).toBe(3); // main + 2 subagents
-  mod.closeDashboard();
+  closeFleet();
 });
 
 // ---- sessions term.hut only watches (claude agents --json, 2.1.237 fields) --
@@ -1218,7 +1239,7 @@ test("registry rows term.hut doesn't own become read-only fleet rows", async () 
       startedAt: NOW * 1000 - 120_000, sessionId: "s-job", name: "nightly triage",
       status: "idle" },
   ];
-  mod.openDashboard();
+  openFleet();
   await settle(60);
   const cards = content().querySelectorAll(".acard");
   // One list, not two: the agent dir and the two sessions we only watch.
@@ -1239,7 +1260,7 @@ test("registry rows term.hut doesn't own become read-only fleet rows", async () 
   expect(cards[2].querySelector(".ac-say").textContent).toBe("idle · started 2m ago");
   // Nothing we can't do is offered: no rings, no answers.
   expect(tui.querySelectorAll(".ac-vitals .m").length).toBe(0);
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("watched sessions count in the chips and answer the filter like any row", async () => {
@@ -1248,7 +1269,7 @@ test("watched sessions count in the chips and answer the filter like any row", a
     { pid: 22, cwd: "/w/app", kind: "interactive", startedAt: NOW * 1000,
       sessionId: "s-tui", name: "app-fix", status: "busy" },
   ];
-  mod.openDashboard();
+  openFleet();
   await settle(60);
   const chips = pane().querySelectorAll(".fchip").map((c) => c.textContent);
   expect(chips[0]).toBe("all 2");
@@ -1256,7 +1277,7 @@ test("watched sessions count in the chips and answer the filter like any row", a
   expect(chips.find((t) => t.startsWith("finished"))).toBe("finished 1");
   // The bulk clear is about agent dirs; a session we only watch is not one.
   expect(mod.clearableAgents(mod.visibleAgents()).map((a) => a.id)).toEqual(["ag_mine"]);
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("externalEntries: fleet-shaped, honest about what it isn't", () => {
@@ -1280,20 +1301,20 @@ test("externalEntries: fleet-shaped, honest about what it isn't", () => {
 test("the registry is polled on its own slow cadence, not every fleet tick", async () => {
   replies.fleet_list = { hosts: [], agents: [] };
   replies.claude_agents_registry = [];
-  mod.openDashboard();
+  openFleet();
   await settle(30);
   await mod.refreshDashboard(); // a second tick inside EXTERNAL_MS
   await settle(30);
   expect(invokes.filter(([c]) => c === "claude_agents_registry").length).toBe(1);
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("a registry error (old CLI) adds no rows and breaks nothing", async () => {
   replies.fleet_list = { hosts: [], agents: [ag("ag_mine", "working")] };
   replies.claude_agents_registry = () => Promise.reject(new Error("unknown command agents"));
-  mod.openDashboard();
+  openFleet();
   await settle(30);
   expect(content().querySelectorAll(".acard").length).toBe(1);
   expect(content().querySelectorAll(".ext-pill").length).toBe(0);
-  mod.closeDashboard();
+  closeFleet();
 });

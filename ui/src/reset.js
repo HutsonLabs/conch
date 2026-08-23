@@ -22,6 +22,7 @@ import { restartActiveTab, restartAllTabs } from "./terminals.js";
 import { restartChatStream } from "./claude.js";
 import { refreshTree } from "./tree.js";
 import { reloadActiveFile } from "./editor.js";
+import { refreshDashboard } from "./dashboard.js";
 import { toast } from "./toast.js";
 
 // One entry per surface a reset can target. `files` isn't a pane — it's the
@@ -31,6 +32,9 @@ const TARGETS = {
   terminal: { label: "Shell restarted", run: restartActiveTab },
   claude: { label: "Chat re-attached", run: restartChatStream },
   editor: { label: "File reloaded", run: reloadActiveFile },
+  // The fleet polls on its own, but "this is stale" is exactly what ⌘R means
+  // and a 4s wait is long enough to press it in.
+  fleet: { label: "Fleet refreshed", run: refreshDashboard },
   files: { label: "Files reloaded", run: refreshTree },
 };
 

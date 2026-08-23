@@ -12,7 +12,7 @@ import {
 import { initTree } from "./tree.js";
 import { initDnd } from "./dnd.js";
 import { initUsage } from "./usage.js";
-import { initDashboard } from "./dashboard.js";
+import { initDashboard, focusFleetFilter } from "./dashboard.js";
 import { initNewAgent } from "./newAgent.js";
 import { initAnchors, onAnchorChange } from "./anchors.js";
 import {
@@ -112,10 +112,10 @@ await Promise.all([ensureFontLoaded(monoStack()), ensureFontLoaded(uiStack())]);
 // "active tab" accessors rather than a single xterm this file owns.
 
 // --- Panels ---
-// Terminal / Editor / Claude are independent toggles: any combination can be
+// Terminal / Editor / Fleet are independent toggles: any combination can be
 // open at once; layout.js arranges the open ones (order, sizes, stacking)
-// beside the file explorer. All three sessions stay alive regardless of
-// visibility. At least one panel is always kept open.
+// beside the file explorer. All three stay alive regardless of visibility. At
+// least one panel is always kept open.
 //
 // Which panels are open is remembered per workspace (panelsByRoot in uistate,
 // keyed by anchor path, "" = no anchor) — switching anchors restores that
@@ -123,7 +123,14 @@ await Promise.all([ensureFontLoaded(monoStack()), ensureFontLoaded(uiStack())]);
 // `panels` key doubles as the launch snapshot (painted before anchors load)
 // and the fallback for workspaces with no entry yet. Layout geometry (order /
 // sizes / stacking) stays global — only visibility follows the workspace.
-const PANELS = ["terminal", "editor", "claude"];
+//
+// The fleet is the odd one: it spans every workspace, while this set is
+// per-workspace. That is not a contradiction to solve — the set records what
+// is on screen *here*, not what the panel is *about*, and a fleet left open in
+// one workspace and closed in another is exactly as intended as an editor
+// would be. dashboard.js polls whenever the pane is visible in the workspace
+// you are actually looking at.
+const PANELS = ["terminal", "editor", "fleet"];
 
 const panelOn = (name) => document.body.dataset[name] === "on";
 const openPanels = () => PANELS.filter(panelOn);
@@ -142,12 +149,23 @@ function focusPanel(name) {
   if (name === "claude") document.getElementById("chat-input")?.focus();
   else if (name === "editor") focusEditor();
   else if (name === "terminal") focusTerminal();
+  // The fleet's caret target is its filter box: the one field in the pane, and
+  // the one that makes ⌘3 followed by typing do something useful.
+  else if (name === "fleet") focusFleetFilter();
 }
 
 /// Reflect a panel's on/off state in the DOM. The More… menu reads the body
 /// flags when it opens, so there is no button state to keep in step.
+///
+/// A panel whose module has work to start and stop with its visibility — the
+/// fleet's poll timer — hears about it here, on the transition only. This is
+/// the single place the flag is written, so every path (a toggle, a workspace
+/// switch, launch restore) reports through it and none of them can forget.
 function paintPanel(name, on) {
-  document.body.dataset[name] = on ? "on" : "off";
+  const next = on ? "on" : "off";
+  if (document.body.dataset[name] === next) return;
+  document.body.dataset[name] = next;
+  window.dispatchEvent(new CustomEvent("panel-visibility", { detail: { name, on } }));
 }
 
 function setPanel(name, on) {
@@ -284,6 +302,14 @@ function initPanelChrome() {
   });
   // tree.js / ide.js ask us to bring a panel forward (e.g. open a file).
   window.addEventListener("show-panel", (e) => showPanel(e.detail));
+  // ⌘⇧D, the titlebar's fleet button and the More… row are aliases onto the
+  // fleet panel, and an alias for a panel has to be able to put it away again.
+  window.addEventListener("toggle-panel", (e) => {
+    const name = e.detail;
+    if (!PANELS.includes(name)) return;
+    if (panelOn(name)) setPanel(name, false);
+    else showPanel(name);
+  });
   // The editor's + button: its "new tab" is a file picker. Routed as an event
   // because quickopen.js imports editor.js, so editor.js can't import it back.
   window.addEventListener("quick-open", () => openQuickOpen());

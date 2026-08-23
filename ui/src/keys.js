@@ -90,8 +90,8 @@ const KEYMAP = [
   {
     title: "Panels",
     items: [
-      { keys: "⌘1 ⌘2 ⌘3", label: "Terminal / editor / chat", on: ["1", "2", "3"],
-        run: (e) => api.showPanel(["terminal", "editor", "claude"][+e.key - 1]) },
+      { keys: "⌘1 ⌘2 ⌘3", label: "Terminal / editor / fleet", on: ["1", "2", "3"],
+        run: (e) => api.showPanel(["terminal", "editor", "fleet"][+e.key - 1]) },
       { keys: "⌘⌥← ⌘⌥→", label: "Previous / next open pane" },
       { keys: "⌘B", label: "Toggle the file sidebar", on: ["b"],
         run: () => document.getElementById("files-toggle").click() },
@@ -101,11 +101,12 @@ const KEYMAP = [
       // surface and opens over whatever panel is up.
       { keys: "⌘⇧A", label: "Agents everywhere — the fleet palette", on: ["A"],
         run: () => openFleetPalette() },
-      // The fleet dashboard spans every workspace, so its toggle is global —
-      // no guard, like the ⌘-digit panel chords. Imported directly, the
+      // The fleet is ⌘3 now, and this is muscle memory kept as an alias onto
+      // it — with the toggle ⌘3 doesn't have, since a key whose whole job is
+      // the fleet should also put it away. Imported directly, the
       // openFleetPalette precedent. (shell.html assigns ⌘⇧D here; the
       // terminal's split-down moved to ⌘⇧S below.)
-      { keys: "⌘⇧D", label: "Fleet dashboard — every agent, one panel", on: ["D"],
+      { keys: "⌘⇧D", label: "Toggle the fleet panel", on: ["D"],
         run: () => toggleDashboard() },
       // Bound on the capital: with ⇧ held, e.key is "F", which is what lets
       // this coexist with plain ⌘F below (see the shiftKey bail in onKey).

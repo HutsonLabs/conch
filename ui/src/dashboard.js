@@ -1,17 +1,22 @@
-// The fleet dashboard panel (E9): every agent on every known host, one pane
-// (mockups: docs/mockups/agentic-os/06-dashboard.html, 07-dashboard-list.html;
-// titlebar delta: shell.html). Opened from the titlebar's dedicated dashboard
-// button or ⌘⇧D — the dashboard spans every workspace, so it is NOT one of the
-// per-workspace panels (terminal / editor / claude): it opens OVER them,
-// leaving their on/off set untouched, and closing it restores exactly the
-// arrangement that was on screen before.
+// The fleet panel (E9): every agent on every known host, one pane (mockups:
+// docs/mockups/agentic-os/06-dashboard.html, 07-dashboard-list.html; titlebar
+// delta: shell.html). It is an ordinary panel — ⌘3, the third slot beside the
+// terminal and the editor — so it sits in the layout rather than over it: the
+// file tree stays up beside it and Split composes it with a terminal like any
+// other pane. ⌘⇧D, the titlebar button and the More… row are aliases onto the
+// same panel, not a second way to show it.
+//
+// main.js owns panel visibility. This module learns about it from the
+// `panel-visibility` event and owns only what visibility costs: the poll timer
+// runs while the pane is on screen and stops when it isn't, and it dispatches
+// `toggle-panel` when one of its own aliases is pressed.
 //
 // Data is `fleet_list` — the Rust fan-out across this machine, every paired
 // peer, and every live pooled SSH connection — polled lightly while the panel
 // is visible and read entirely from the agent dirs (~/.term-hut/agents): the
 // footer says so, and nothing here attaches.
 //
-// index.html is coordinator-owned. The pane mount (#dashboard-pane), the
+// index.html is coordinator-owned. The pane mount (#fleet-pane), the
 // titlebar dashboard button (#dashboard-btn) and the ellipsis More… button
 // (#more-btn) are applied at integration time; this module tolerates their
 // absence (it creates its own pane mount) so ⌘⇧D works either way. Styles
@@ -86,13 +91,9 @@ export const FOOT_NOTE_PATH = "~/.term-hut/agents";
 export const FOOT_NOTE_POST = " — no attach needed";
 export const FOOT_NOTE = FOOT_NOTE_PRE + FOOT_NOTE_PATH + FOOT_NOTE_POST;
 
-// The workspace panels main.js owns. The dashboard opens over them; a
-// show-panel for any of them closes the dashboard again.
-const PANELS = ["terminal", "editor", "claude"];
-
 // --- module state ------------------------------------------------------------
 
-let pane = null; // the #dashboard-pane section, once ensured
+let pane = null; // the #fleet-pane section, once ensured
 let contentEl = null; // .dash-grid / .dash-list host inside .dash-scroll
 let wired = false; // window listeners registered once
 let pollTimer = null;
@@ -128,7 +129,9 @@ let hkScan = null; // what that sweep covered: { repos, hosts, errors }
 let drawerEl = null; // the open housekeeping drawer, if any
 let overlayClose = null; // the open details overlay's close fn, if any
 
-export const dashboardOpen = () => document.body?.dataset?.dashboard === "on";
+/// Is the fleet pane on screen? The body flag main.js paints for every panel
+/// — this module no longer has an open/closed state of its own.
+export const fleetOpen = () => document.body?.dataset?.fleet === "on";
 
 /// Test hook: back to a cold module (data and caches, not the built pane).
 export function _resetForTest() {
@@ -153,10 +156,14 @@ export function _resetForTest() {
 
 // --- the ellipsis (More…) menu ----------------------------------------------
 // Panel switching and the app actions fold in here per shell.html: a panels
-// section (Terminal ⌘1 / Editor ⌘2 / Claude ⌘3 / Fleet dashboard ⌘⇧D) and an
-// app section (Settings… ⌘, / About term.hut). The model is pure — the
-// coordinator (or a test) can render its own surface from it — and this
-// module also ships the default popover renderer for the titlebar button.
+// section (Terminal ⌘1 / Editor ⌘2 / Fleet ⌘3) and an app section (Settings…
+// ⌘, / About term.hut). The model is pure — the coordinator (or a test) can
+// render its own surface from it — and this module also ships the default
+// popover renderer for the titlebar button.
+//
+// The fleet has one row, not two: it is a panel now, so a separate "Fleet
+// dashboard ⌘⇧D" row would be the same panel listed twice. ⌘⇧D still works
+// and the cheat sheet still documents it.
 
 /// Which panels are on screen right now, straight from the body flags
 /// main.js paints. Injectable for tests and for callers with their own state.
@@ -165,8 +172,7 @@ export function panelStates() {
   return {
     terminal: ds.terminal === "on",
     editor: ds.editor === "on",
-    claude: ds.claude === "on",
-    dashboard: ds.dashboard === "on",
+    fleet: ds.fleet === "on",
   };
 }
 
@@ -178,8 +184,7 @@ export function moreMenuModel(state = panelStates()) {
       items: [
         { label: "Terminal", kbd: "⌘1", action: "panel:terminal", checked: !!state.terminal },
         { label: "Editor", kbd: "⌘2", action: "panel:editor", checked: !!state.editor },
-        { label: "Claude", kbd: "⌘3", action: "panel:claude", checked: !!state.claude },
-        { label: "Fleet dashboard", kbd: "⌘⇧D", action: "dashboard", checked: !!state.dashboard },
+        { label: "Fleet", kbd: "⌘3", action: "panel:fleet", checked: !!state.fleet },
       ],
     },
     {
@@ -193,15 +198,11 @@ export function moreMenuModel(state = panelStates()) {
 }
 
 /// Run one menu action. Panel rows go through the same "show-panel" event the
-/// tree and IDE use (main.js listens), which also closes the dashboard;
-/// settings rides the titlebar gear so the modal keeps its one entry point.
+/// tree and IDE use (main.js listens); settings rides the titlebar gear so the
+/// modal keeps its one entry point.
 export function runMenuAction(action) {
   if (action.startsWith("panel:")) {
     window.dispatchEvent(new CustomEvent("show-panel", { detail: action.slice(6) }));
-    return;
-  }
-  if (action === "dashboard") {
-    toggleDashboard();
     return;
   }
   if (action === "settings") {
@@ -546,7 +547,7 @@ function ringBell(agents) {
 
 /// Bring the fleet up on the agent a notice named, if it is still there.
 function openDetailsById(id) {
-  openDashboard();
+  window.dispatchEvent(new CustomEvent("show-panel", { detail: "fleet" }));
   const a = (fleet.agents ?? []).find((x) => x.id === id);
   if (a) onAction("details", toCardRecord(a, { footprint: fpOf(a) }));
 }
@@ -831,17 +832,17 @@ function footRow() {
 }
 
 /// Find or create the pane mount, and build the .dash scaffolding into it
-/// once. index.html's coordinator-applied `<section id="dashboard-pane">`
-/// wins when present; without it the section is created next to the other
-/// panes so the module works before integration (and under tests).
+/// once. index.html's coordinator-applied `<section id="fleet-pane">` wins
+/// when present; without it the section is created next to the other panes so
+/// the module works before integration (and under tests).
 function ensurePane() {
   if (pane) return pane;
   ensureStyles();
-  pane = document.getElementById("dashboard-pane");
+  pane = document.getElementById("fleet-pane");
   if (!pane) {
     pane = document.createElement("section");
-    pane.id = "dashboard-pane";
-    pane.setAttribute("aria-label", "Fleet dashboard");
+    pane.id = "fleet-pane";
+    pane.setAttribute("aria-label", "Fleet");
     (document.getElementById("panes") ?? document.body).appendChild(pane);
   }
   const dash = div("dash");
@@ -860,6 +861,12 @@ function ensurePane() {
 const SVG15 =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" ' +
   'stroke-linecap="round" stroke-linejoin="round">';
+// The pane-close X wears the other headers' stroke weight, not the toolbar's.
+const SVG_ATTRS2 =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
+  'stroke-linecap="round" stroke-linejoin="round">';
+const CLOSE_SVG =
+  SVG_ATTRS2 + '<path d="M18 6l-12 12"/><path d="M6 6l12 12"/></svg>';
 const SEARCH_SVG =
   SVG15 + '<path d="M10 10m-7 0a7 7 0 1 0 14 0a7 7 0 1 0 -14 0"/><path d="M21 21l-6 -6"/></svg>';
 const GRID_SVG =
@@ -957,6 +964,16 @@ function buildBar() {
   const newBtn = el("button", "dash-new", "new agent");
   newBtn.addEventListener("click", () => openNewAgent());
   right.appendChild(newBtn);
+  // The X every other pane wears in its header. This pane has a toolbar
+  // instead of a header, so it rides at the end of it — same class, same
+  // data-pane contract main.js binds (and the same CSS rule hides it when
+  // this is the last open panel).
+  const closeBtn = el("button", "pane-btn pane-close");
+  closeBtn.innerHTML = CLOSE_SVG;
+  closeBtn.dataset && (closeBtn.dataset.pane = "fleet");
+  closeBtn.setAttribute("title", "Close the fleet");
+  closeBtn.setAttribute("aria-label", "Close the fleet");
+  right.appendChild(closeBtn);
   bar.appendChild(right);
 
   paintViewButtons();
@@ -1285,7 +1302,7 @@ export async function refreshDashboard() {
   const gen = ++seq;
   maybeUsage();
   const data = await call("fleet_list", {}).catch(() => null);
-  if (gen !== seq || !dashboardOpen()) return;
+  if (gen !== seq || !fleetOpen()) return;
   if (data) fleet = data;
   ringBell(fleet.agents ?? []);
   maybeExternal(); // fire-and-forget, like maybeUsage: paints its own strip
@@ -1293,11 +1310,14 @@ export async function refreshDashboard() {
   await Promise.all(
     (fleet.agents ?? []).flatMap((a) => [ensureFootprint(a, now), ensureTree(a, now)])
   );
-  if (gen !== seq || !dashboardOpen()) return;
+  if (gen !== seq || !fleetOpen()) return;
   render();
 }
 
-// --- open / close ------------------------------------------------------------
+// --- visibility --------------------------------------------------------------
+// Everything opening and closing the fleet used to do beyond making the pane
+// visible — which is main.js's job now — happens here instead, hung off the
+// panel becoming visible or hidden.
 
 function paintButton(on) {
   const btn = document.getElementById("dashboard-btn");
@@ -1306,47 +1326,58 @@ function paintButton(on) {
   btn.setAttribute("aria-pressed", on ? "true" : "false");
 }
 
-export function openDashboard() {
-  ensureWired();
+/// The pane came on screen: build it if this is the first time, paint the
+/// titlebar button, and start polling. Idempotent — a repeated sync must not
+/// stack a second timer.
+function onFleetShown() {
   ensurePane();
-  if (dashboardOpen()) return;
-  document.body.dataset.dashboard = "on";
   paintButton(true);
   refreshDashboard().then(() => scanLeftovers().catch(() => {}));
   if (!pollTimer) pollTimer = setInterval(refreshDashboard, POLL_MS);
 }
 
-export function closeDashboard() {
+/// The pane went away. Stop the poll, orphan whatever fetch is in flight, and
+/// forget the bell's baseline: whatever happened while the fleet was off
+/// screen is history by the time it comes back, and history is not a
+/// notification.
+function onFleetHidden() {
   if (pollTimer) {
     clearInterval(pollTimer);
     pollTimer = null;
   }
-  seq++; // orphan any in-flight fetch
-  // Forget the bell's baseline: whatever happened while the fleet was closed
-  // is history by the time it reopens, and history is not a notification.
+  seq++;
   bellStates = null;
-  if (!dashboardOpen()) return;
-  document.body.dataset.dashboard = "off";
   paintButton(false);
-  // The workspace panels come back from display:none — let xterm and the
-  // editor re-measure in case the window changed size underneath them.
-  if (typeof Event === "function") window.dispatchEvent(new Event("resize"));
 }
 
-/// ⌘⇧D, the titlebar button, and the menu row all land here.
+/// Bring this module in step with the body flag, whatever painted it. Called
+/// on every panel-visibility event and once at init — main.js restores the
+/// panel set during bootstrap, which is before initDashboard has a listener.
+export function syncFleetPanel() {
+  ensureWired(); // whoever syncs us first also wants us following from then on
+  fleetOpen() ? onFleetShown() : onFleetHidden();
+}
+
+/// ⌘⇧D, the titlebar button and the More… row all land here. They are aliases
+/// onto the panel, so this asks main.js to toggle it — main.js owns the flag,
+/// the layout, and the rule that the last open panel never closes.
 export function toggleDashboard() {
-  dashboardOpen() ? closeDashboard() : openDashboard();
+  window.dispatchEvent(new CustomEvent("toggle-panel", { detail: "fleet" }));
 }
 
-/// Window listeners, once: surfacing any workspace panel (the tree opening a
-/// file, the palette attaching a conversation) dismisses the dashboard —
-/// it covers those panels, and "show me the editor" means see it.
+/// Move the caret into the filter box — focusPanel's fleet arm. The pane may
+/// not have been built yet the first time the panel is opened.
+export function focusFleetFilter() {
+  ensurePane();
+  filterInput?.focus?.();
+}
+
+/// Window listeners, once.
 function ensureWired() {
   if (wired) return;
   wired = true;
-  window.addEventListener("show-panel", (e) => {
-    if (PANELS.includes(e.detail)) closeDashboard();
-    else if (e.detail === "dashboard") openDashboard();
+  window.addEventListener("panel-visibility", (e) => {
+    if (e.detail?.name === "fleet") syncFleetPanel();
   });
 }
 
@@ -1362,29 +1393,21 @@ export function initDashboard() {
     e.stopPropagation?.();
     toggleMoreMenu(moreBtn);
   });
-  paintButton(dashboardOpen());
+  // restoreLayout paints the saved panel set before this runs, so the first
+  // sync is ours to make rather than an event's.
+  syncFleetPanel();
 }
 
 // --- styles ------------------------------------------------------------------
-// index.html is coordinator-owned, so the dashboard chrome rides along here
+// index.html is coordinator-owned, so the fleet's chrome rides along here
 // (the agentContextCard.js precedent). Cards, rows, chips, rings, tooltips
 // and the details overlay all come from the shipped agent-cards.css; the
 // .hk drawer and .st-pop session-tree skins are already in index.html. This
-// block adds only the pane scaffolding (mockup 06/07), the cover rules that
-// float the dashboard over the workspace panels, and the More… popover.
+// block adds the pane's contents (mockup 06/07) and the More… popover. The
+// #fleet-pane box itself sits in index.html beside its three siblings — a
+// panel's visibility stopped being this module's business when it stopped
+// being a cover over the workspace.
 const CSS = `
-/* the pane: a mantle card like the other panes, shown over them */
-#dashboard-pane{min-width:0;min-height:0;position:relative;display:none;
-  flex-direction:column;background:var(--bg-alt);border-radius:1rem;
-  box-sizing:border-box;overflow:hidden}
-body[data-dashboard="on"] #dashboard-pane{display:flex;flex:1}
-/* the dashboard spans every workspace, so this one's panels and file tree
-   step aside while it is up (their on/off flags are untouched) */
-body[data-dashboard="on"] #panes{display:flex}
-body[data-dashboard="on"] #panes > *:not(#dashboard-pane){display:none !important}
-body[data-dashboard="on"] #sidebar,
-body[data-dashboard="on"] #sidebar-gutter{display:none !important}
-
 .dash{flex:1;display:flex;flex-direction:column;min-height:0}
 .dash-bar{flex:none;display:flex;align-items:center;gap:0.4375rem;
   padding:0.625rem 0.75rem 0.5625rem}
