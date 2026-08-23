@@ -295,12 +295,6 @@ struct Serving {
     no_token: bool,
     tls: bool,
     socket_path: Option<String>,
-    /// The peer RPC listener, when one came up (see the peer RPC section). It
-    /// is shut down with the browser surface: peers reach `dispatch` and claim
-    /// terminals exactly like browsers, so leaving it listening past a
-    /// `hut web stop` would leave a live invoke bridge behind — the same defect
-    /// the serve generation closes for upgraded browser sockets.
-    peer_shutdown: Option<tokio::sync::oneshot::Sender<()>>,
     /// Per-serve control secret (see Ctx::control).
     control: String,
     /// The options this serve was started with — state.json is always
@@ -338,11 +332,12 @@ pub fn stop_serving(app: &AppHandle) -> bool {
     let Some(st) = app.try_state::<WebState>() else { return false };
     let Some(s) = st.inner.lock().unwrap().take() else { return false };
     end_serve_gen();
-    // Ends the accept loop; established peer bridges are severed by the serve
-    // generation above, exactly as upgraded browser sockets are.
-    if let Some(tx) = s.peer_shutdown {
-        let _ = tx.send(());
-    }
+    // The peer listener is deliberately NOT torn down here. It belongs to the
+    // process, not to the browser surface: a device stays paired, reachable and
+    // discoverable whether or not anyone is serving HTTP, and `hut web stop` on
+    // a GUI host must not silently un-pair the machine from its fleet. Peer
+    // bridges run on gen 0 for the same reason, so ending the serve generation
+    // above leaves them alone (see `ensure_peer_listener`).
     match s.shutdown {
         Shutdown::Tcp(h) => h.graceful_shutdown(Some(std::time::Duration::from_secs(1))),
         Shutdown::Unix(tx) => {
@@ -541,12 +536,14 @@ pub fn start(app: AppHandle, opts: WebOpts) -> Result<(), String> {
         Router::new().nest(&ctx.base_path, inner)
     };
 
-    // Paired peers get their own listener off the same Ctx (see the peer RPC
-    // section). It comes up even on an unpaired install — the pin set is
-    // resolved per accepted connection, so the first pairing made while we
-    // serve is honored without a restart, and until one exists every
-    // handshake is refused (an empty pin set accepts nothing).
-    let peer_shutdown = start_peer_listener(&ctx);
+    // Paired peers get their own listener (see the peer RPC section), which the
+    // GUI may already have brought up — it is a process-lifetime surface, not a
+    // per-serve one, so this only binds it if nobody has yet. It comes up even
+    // on an unpaired install: the pin set is resolved per accepted connection,
+    // so the first pairing made while we serve is honored without a restart,
+    // and until one exists every handshake is refused (an empty pin set accepts
+    // nothing).
+    ensure_peer_listener(&app);
 
     if let Some((listener, sock)) = unix_listener {
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
@@ -558,7 +555,6 @@ pub fn start(app: AppHandle, opts: WebOpts) -> Result<(), String> {
                 no_token: token.is_none(),
                 tls: false,
                 socket_path: Some(sock),
-                peer_shutdown,
                 control,
                 opts: opts.clone(),
                 shutdown: Shutdown::Unix(stop_tx),
@@ -586,7 +582,6 @@ pub fn start(app: AppHandle, opts: WebOpts) -> Result<(), String> {
             no_token: token.is_none(),
             tls,
             socket_path: None,
-            peer_shutdown,
             control,
             opts: opts.clone(),
             shutdown: Shutdown::Tcp(handle.clone()),
@@ -665,8 +660,7 @@ const PEER_HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_se
 
 type PeerTlsStream = tokio_rustls::server::TlsStream<tokio::net::TcpStream>;
 
-/// Bring up the peer listener, or explain once why there isn't one. Returns the
-/// trigger `stop_serving` shuts the accept loop down with.
+/// Bring up the peer listener, or explain once why there isn't one.
 ///
 /// Deliberately no TLS config here: the pin set is read from the pairings
 /// store per accepted connection (`peer_acceptor`), so pairings made — or
@@ -675,43 +669,64 @@ type PeerTlsStream = tokio_rustls::server::TlsStream<tokio::net::TcpStream>;
 /// per-connection acceptor refuses everyone, and a bound-but-refusing port is
 /// exactly what lets a pairing completed mid-serve start working without a
 /// restart.
-fn start_peer_listener(ctx: &Ctx) -> Option<tokio::sync::oneshot::Sender<()>> {
+///
+/// Idempotent, and independent of any serve: the first caller binds, everyone
+/// after is a no-op. That is the point. The peer surface used to come up only
+/// inside `web::start`, so an install that had never run `hut web` — a plain
+/// double-click of the .app, which is how most machines run — advertised
+/// nothing, browsed for nobody, and left port 6769 unbound. It could neither
+/// see another device nor be seen by one, and the symptom read as "pairing is
+/// broken" when in fact no pairing surface had ever been switched on. Presence
+/// belongs to the process, so it is started from both launch paths and torn
+/// down by neither.
+pub(crate) fn ensure_peer_listener(app: &AppHandle) {
+    static STARTED: OnceLock<()> = OnceLock::new();
+    if STARTED.set(()).is_err() {
+        return;
+    }
     // Fixed port, unlike the browser listener's fall-back-to-random: a peer
     // that can't find us is a peer we can't be reached on at all, and silently
     // moving would make that look like a pairing problem.
     let listener = match std::net::TcpListener::bind(("0.0.0.0", PEER_PORT)) {
         Ok(l) => l,
         Err(e) => {
-            eprintln!("hut web: peer port {PEER_PORT} unavailable: {e}");
-            return None;
+            eprintln!("hut: peer port {PEER_PORT} unavailable: {e}");
+            return;
         }
     };
     if let Err(e) = listener.set_nonblocking(true) {
-        eprintln!("hut web: peer listener: {e}");
-        return None;
+        eprintln!("hut: peer listener: {e}");
+        return;
     }
 
-    let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
-    let ctx = ctx.clone();
+    // A peer bridge is not part of any serve, so this Ctx carries none of a
+    // serve's identity: no token (a peer authenticates with its pinned
+    // certificate, never a bearer string), no base path, and gen 0 — the "no
+    // live generation" value, which is exactly right for a bridge that outlives
+    // `hut web stop` and predates `hut web start`. `control` is unread on this
+    // path (only the HTTP `/__hut/stop` route consults it) but is minted rather
+    // than left empty, so it can never compare equal to an absent query param.
+    let ctx = Ctx {
+        app: app.clone(),
+        token: None,
+        base_path: String::new(),
+        control: crate::cli::random_hex().unwrap_or_default(),
+        gen: 0,
+    };
     tauri::async_runtime::spawn(async move {
         let listener = match tokio::net::TcpListener::from_std(listener) {
             Ok(l) => l,
             Err(e) => {
-                eprintln!("hut web: peer listener: {e}");
+                eprintln!("hut: peer listener: {e}");
                 return;
             }
         };
         loop {
-            let accepted = tokio::select! {
-                a = listener.accept() => a,
-                _ = &mut stop_rx => break,
-            };
-            let Ok((tcp, _addr)) = accepted else { break };
+            let Ok((tcp, _addr)) = listener.accept().await else { break };
             let ctx = ctx.clone();
             tokio::spawn(async move { serve_peer(ctx, tcp).await });
         }
     });
-    Some(stop_tx)
 }
 
 /// The mTLS acceptor for one inbound peer, built per accepted connection
@@ -870,14 +885,12 @@ async fn peer_loop(
     // here streams back to it (its route.rs re-emits our events on its own bus).
     let pump = tokio::spawn(pump_events(events().subscribe(), tx.clone()));
 
-    let my_gen = ctx.gen;
-    let mut gen_rx = serve_gen_watch().subscribe();
-    while serve_gen_is_live(my_gen) {
-        let msg = tokio::select! {
-            m = stream.next() => m,
-            _ = wait_serve_gen_end(my_gen, &mut gen_rx) => break,
-        };
-        let Some(Ok(msg)) = msg else { break };
+    // No serve generation governs this bridge — `ensure_peer_listener` is its
+    // only source, and that listener belongs to the process. It ends when the
+    // socket does, which for a pinned peer is the only honest end condition:
+    // stopping the browser surface is not a statement about a paired device.
+    loop {
+        let Some(Ok(msg)) = stream.next().await else { break };
         let WsMessage::Text(text) = msg else { continue };
         let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
         match v.get("type").and_then(|t| t.as_str()) {

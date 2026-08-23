@@ -3078,6 +3078,17 @@ fn main() {
                     workspace::start_device_presence(&app.handle().clone(), opts);
                 }
                 None => {
+                    // A plain launch is still a device on the network. Pairing
+                    // has no relationship to serving HTTP — it is its own port,
+                    // its own auth, its own lifetime — but until now the whole
+                    // peer surface came up inside `web::start`, so a machine
+                    // that had never run `hut web` advertised nothing, browsed
+                    // for nobody, and left the peer port unbound. Two such
+                    // machines could not find each other, and the Devices pane
+                    // showed an empty list with no way to explain itself.
+                    let opts = cli::WebOpts::default_for_forwarded(&[]);
+                    workspace::start_device_presence(&app.handle().clone(), &opts);
+                    web::ensure_peer_listener(&app.handle().clone());
                     create_main_window(&app.handle().clone());
                     // `hut README.md`. Queued after the window exists so the
                     // frontend's startup drain is guaranteed to find it; a
