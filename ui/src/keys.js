@@ -149,13 +149,14 @@ const KEYMAP = [
       { keys: "⌘C", label: "Copy the selection", on: ["c"],
         guard: () => terminalFocused() && api.termHasSelection(),
         run: () => api.termCopy() },
-      // Declines when the clipboard can't be read — `hut web` over plain http
-      // has no async clipboard at all, and consuming ⌘V there would suppress
-      // the browser's own paste (the only way in) and paste nothing.
-      { keys: "⌘V", label: "Paste (asks only when the program can't bracket it)",
-        on: ["v"],
-        guard: () => terminalFocused() && api.termCanPaste(),
-        run: () => api.termPaste() },
+      // Documentation only — ⌘V is never taken here. Consuming it meant
+      // reading the clipboard through `navigator.clipboard.readText()`, and
+      // every engine makes that ask: a served page prompts for permission,
+      // and WKWebView puts up its own one-item "Paste" button that the user
+      // has to click before the text moves. Left alone, the keystroke is a
+      // real paste — WebKit's own — and arrives as a `paste` event on xterm's
+      // textarea, where terminals.js runs it through the same safety gate.
+      { keys: "⌘V", label: "Paste (asks only when the program can't bracket it)" },
       // Documentation only — the gesture is xterm's own
       // (macOptionClickForcesSelection, set in terminals.js). Worth listing
       // because a full-screen TUI takes the plain drag for itself and the

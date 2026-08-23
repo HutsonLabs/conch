@@ -178,31 +178,6 @@ export function copyTerminalSelection() {
   if (sel) copyText(sel);
 }
 
-/// Whether ⌘V should be handled in here at all — keys.js's other guard.
-///
-/// Only in the desktop app. A served page has a better paste than this one:
-/// the browser's own, which arrives as a `paste` event on xterm's textarea and
-/// goes through the same gate via makePane. Taking the key instead meant
-/// reading the clipboard through an API that doesn't exist over plain http
-/// (clipboard.js) — consuming the keystroke, reading nothing, pasting nothing,
-/// which is exactly the "can't paste into the terminal from the browser"
-/// report — and, over https, making Safari and Chrome ask permission for
-/// something the user just asked for.
-///
-/// The webview keeps the old path: there the keydown reaching the page is the
-/// only signal we get, and `readText()` there is unprompted and secure.
-export const canPasteIntoTerminal = () => !!window.__TAURI__ && canReadClipboard();
-
-/// ⌘V from keys.js: read the clipboard and paste through the gate. Only fires
-/// when the keydown reaches the page and is consumed there — which suppresses
-/// the native paste event — so it can't double up with the DOM-paste path
-/// wired in makePane.
-export async function pasteIntoTerminal() {
-  const pane = focusedPaneOf(active);
-  if (!pane) return;
-  await pasteToPane(pane, await readClipboard());
-}
-
 /// Apply an xterm option to every shell (a preference changed). Font and size
 /// changes re-measure the cell grid, so the caller refits after.
 export function applyTermOptions(patch) {
@@ -484,12 +459,14 @@ function makePane(tab, { id, n }) {
     if (sel) copyText(sel);
   });
 
-  // Native paste — ⌘V via the Edit menu in the webview, or the browser's own
-  // accelerator in a served page — lands as a `paste` event on xterm's hidden
-  // textarea. Capture it at the host, ahead of xterm's own handler, so this
-  // path goes through the same gate as every other. (When the keydown reaches
-  // the page instead, keys.js consumes it — which suppresses this event — and
-  // pastes through pasteIntoTerminal; exactly one of the two runs.)
+  // Native paste — ⌘V, ⌃V, the Edit menu, middle-click — lands as a `paste`
+  // event on xterm's hidden textarea. This is the ONLY way a paste enters a
+  // pane: keys.js deliberately leaves ⌘V alone in every context, because the
+  // alternative (taking the key and calling readText()) makes the engine ask
+  // for permission — a prompt in a served page, a floating one-item "Paste"
+  // button in WKWebView — for something the user just asked for by pressing
+  // ⌘V. Captured at the host, ahead of xterm's own handler, so it goes through
+  // the same safety gate as the drop and context-menu paths.
   host.addEventListener(
     "paste",
     (ev) => {

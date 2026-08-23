@@ -19,8 +19,6 @@ import {
   activeTerm,
   hasTerminalSelection,
   copyTerminalSelection,
-  pasteIntoTerminal,
-  canPasteIntoTerminal,
   jumpToPrompt,
   splitActive,
   moveSplitFocus,
@@ -402,8 +400,6 @@ async function bootstrap() {
     clearTerminal: clearActiveTerm,
     termHasSelection: hasTerminalSelection,
     termCopy: copyTerminalSelection,
-    termPaste: pasteIntoTerminal,
-    termCanPaste: canPasteIntoTerminal,
     jumpPrompt: jumpToPrompt,
     // ⌘D / ⌘⇧D — split the focused terminal. Bring the pane on screen first;
     // splitting a hidden terminal would look like nothing happened.
