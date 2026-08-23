@@ -1078,6 +1078,11 @@ export async function newTab(treeData = null, { seen } = {}) {
 /// where the worst case is the command landing a beat early and being echoed
 /// oddly rather than half-typed.
 export async function runInNewTab(command) {
+  // Spawning a tab into a closed panel runs the command where nobody can see
+  // it answer, prompt, or fail — so the panel comes forward first. Every
+  // caller of this wants the output; the ones that only want a PTY use
+  // newTab directly.
+  window.dispatchEvent(new CustomEvent("show-panel", { detail: "terminal" }));
   const tab = await newTab();
   const pane = focusedPaneOf(tab);
   if (!pane) {

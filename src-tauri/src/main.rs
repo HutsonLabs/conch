@@ -2950,6 +2950,10 @@ fn main() {
                     eprintln!("hut web: {e}");
                 } else {
                     workspace::init(app.clone(), &opts);
+                    // Paired devices find each other over mDNS, and `init`
+                    // only starts it when sync is on. Serving without it means
+                    // a peer listener nobody can locate.
+                    workspace::start_device_presence(&app.clone(), &opts);
                 }
             }
         } else {
@@ -3034,6 +3038,10 @@ fn main() {
                     web::start(app.handle().clone(), opts.clone())
                         .map_err(std::io::Error::other)?;
                     workspace::init(app.handle().clone(), opts);
+                    // See the single-instance arm above: without this a plain
+                    // `hut web` (how the launchd agent runs) advertises
+                    // nothing, and every paired device reads as offline.
+                    workspace::start_device_presence(&app.handle().clone(), opts);
                 }
                 None => {
                     create_main_window(&app.handle().clone());

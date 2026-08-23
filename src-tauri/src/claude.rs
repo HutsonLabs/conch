@@ -349,14 +349,95 @@ if [ -z "$c" ]; then echo "claude CLI not found on PATH" >&2; exit 127; fi
             err.trim().to_string()
         });
     }
-    serde_json::from_str(&out).map_err(|e| {
+    let mut parsed: Value = serde_json::from_str(&out).map_err(|e| {
         let stderr = err.trim();
         if stderr.is_empty() {
             format!("claude agents --json produced unparseable output: {e}")
         } else {
             format!("claude agents --json produced unparseable output: {e} (stderr: {stderr})")
         }
-    })
+    })?;
+    stamp_registry_liveness(&mut parsed, &ssh_mgr, conn.as_ref());
+    Ok(parsed)
+}
+
+/// Stamp each registry row with `live`, probed from its pid.
+///
+/// The registry is a file the CLI writes when a session starts; a session that
+/// crashed, was SIGKILLed, or died with the terminal it ran in leaves its row
+/// behind. term.hut only *watches* these sessions — there is no agent dir and
+/// no verb to clear one — so a row nobody prunes shows up in the fleet forever.
+/// Reading the pid is the only way to tell a running session from a headstone,
+/// and the frontend drops the ones that come back dead.
+///
+/// A row with no usable pid keeps `live: true`: an old CLI that reports no pid
+/// is telling us nothing, and "nothing" must not read as "dead" — better a row
+/// that lingers than a live session hidden from its own dashboard.
+fn stamp_registry_liveness(parsed: &mut Value, ssh_mgr: &SshManager, conn: Option<&SshConn>) {
+    let Some(rows) = parsed.as_array_mut() else { return };
+    let pids: Vec<i64> =
+        rows.iter().filter_map(|r| r.get("pid").and_then(Value::as_i64)).filter(|p| *p > 0).collect();
+    if pids.is_empty() {
+        return;
+    }
+    let dead = match conn {
+        None => pids.iter().copied().filter(|p| !pid_alive_local(*p)).collect::<Vec<_>>(),
+        Some(c) => match remote_dead_pids(ssh_mgr, c, &pids) {
+            Some(d) => d,
+            // The probe failed, so we know nothing new. Leave every row alone
+            // rather than guessing in either direction.
+            None => return,
+        },
+    };
+    apply_liveness(rows, &dead);
+}
+
+/// Write `live` onto every row, given the pids known to be gone. Split out so
+/// the marking rule is testable without a process or an SSH manager.
+fn apply_liveness(rows: &mut [Value], dead: &[i64]) {
+    for row in rows.iter_mut() {
+        let live = match row.get("pid").and_then(Value::as_i64) {
+            Some(p) if p > 0 => !dead.contains(&p),
+            _ => true,
+        };
+        if let Some(o) = row.as_object_mut() {
+            o.insert("live".into(), Value::Bool(live));
+        }
+    }
+}
+
+/// `kill(pid, 0)`: Ok means ours and alive, EPERM means alive but someone
+/// else's (a session started under another user), anything else means gone.
+fn pid_alive_local(pid: i64) -> bool {
+    if pid <= 0 || pid > i64::from(i32::MAX) {
+        return false;
+    }
+    // SAFETY: signal 0 sends nothing — it only runs the kernel's permission
+    // and existence checks — and pid is range-checked above.
+    if unsafe { libc::kill(pid as libc::pid_t, 0) } == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+/// The subset of `pids` that are gone on the far end. `None` when the probe
+/// itself failed — indistinguishable from "all alive" in the output, and the
+/// two must not be conflated.
+fn remote_dead_pids(ssh_mgr: &SshManager, conn: &SshConn, pids: &[i64]) -> Option<Vec<i64>> {
+    let list = pids.iter().map(i64::to_string).collect::<Vec<_>>().join(" ");
+    // Prints the pids that are *alive*; `kill -0` on a foreign process exits
+    // non-zero even when it exists, so ps is the belt for the EPERM case.
+    let script = format!(
+        "for p in {list}; do if kill -0 \"$p\" 2>/dev/null || ps -p \"$p\" >/dev/null 2>&1; \
+         then echo \"$p\"; fi; done"
+    );
+    let cmd = format!("\"$SHELL\" -lc {}", crate::agents::q(&script));
+    let (out, _err, code) = ssh_mgr.exec_deadline(conn, &cmd, REGISTRY_TIMEOUT).ok()??;
+    if code != 0 {
+        return None;
+    }
+    let alive: Vec<i64> = out.split_whitespace().filter_map(|s| s.parse().ok()).collect();
+    Some(pids.iter().copied().filter(|p| !alive.contains(p)).collect())
 }
 
 #[cfg(test)]
@@ -447,5 +528,68 @@ mod tests {
         // Root stays "/".
         assert_eq!(trust_key("/"), "/");
         assert_eq!(trust_key("///"), "/");
+    }
+}
+
+/// The registry liveness stamp: the fleet's only defence against a row the CLI
+/// never pruned. See `stamp_registry_liveness`.
+#[cfg(test)]
+mod registry_liveness_tests {
+    use super::*;
+
+    fn row(pid: Value) -> Value {
+        json!({ "pid": pid, "sessionId": "s", "cwd": "/w" })
+    }
+
+    #[test]
+    fn our_own_process_is_alive_and_a_reaped_child_is_not() {
+        assert!(pid_alive_local(i64::from(std::process::id() as u32)));
+
+        // A child we spawned and waited on is gone for certain — unlike a
+        // made-up pid, which could belong to anything.
+        let mut child = Command::new("/bin/sh").args(["-c", "exit 0"]).spawn().expect("spawn");
+        let dead = i64::from(child.id());
+        child.wait().expect("wait");
+        assert!(!pid_alive_local(dead), "a reaped child must not read as alive");
+    }
+
+    #[test]
+    fn nonsense_pids_are_dead_not_probed() {
+        // 0 is "every process in our group" to kill(2) and must never be sent
+        // signal 0 by accident; negatives are process groups for the same
+        // reason. Neither is a session we can resume.
+        assert!(!pid_alive_local(0));
+        assert!(!pid_alive_local(-1));
+        assert!(!pid_alive_local(i64::from(i32::MAX) + 1));
+    }
+
+    #[test]
+    fn rows_are_marked_from_the_dead_set() {
+        let mut rows = vec![row(json!(11)), row(json!(22))];
+        apply_liveness(&mut rows, &[22]);
+        assert_eq!(rows[0]["live"], json!(true));
+        assert_eq!(rows[1]["live"], json!(false), "a probed-dead pid marks its row");
+    }
+
+    #[test]
+    fn a_row_without_a_usable_pid_stays_live() {
+        // An old CLI reports no pid. "We know nothing" must not render as
+        // "dead" — that would hide a running session from its own dashboard.
+        let mut rows = vec![row(Value::Null), row(json!("x")), row(json!(0))];
+        apply_liveness(&mut rows, &[0]);
+        for r in &rows {
+            assert_eq!(r["live"], json!(true), "unknown liveness is not death: {r}");
+        }
+    }
+
+    #[test]
+    fn a_registry_that_is_not_an_array_is_left_alone() {
+        // `claude agents --json` is documented as an array; anything else is a
+        // shape we don't understand, and rewriting it would be worse than
+        // passing it through.
+        let mgr = SshManager::default();
+        let mut parsed = json!({ "error": "nope" });
+        stamp_registry_liveness(&mut parsed, &mgr, None);
+        assert_eq!(parsed, json!({ "error": "nope" }));
     }
 }

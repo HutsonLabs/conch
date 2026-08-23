@@ -125,7 +125,8 @@ fn rows(app: &AppHandle) -> Result<Vec<PeerRow>, String> {
         .map(|p| {
             let degradation = crate::peer::route::degradation(&p.id);
             PeerRow {
-                online: crate::workspace::peer_addr_for_fingerprint(app, &p.fingerprint).is_some(),
+                online: crate::workspace::peer_addr_for_fingerprint(app, &p.fingerprint).is_some()
+                    || reachable_at(p.address.as_deref()),
                 degraded: degradation.is_some(),
                 degraded_reason: degradation.and_then(|d| d.reason().map(str::to_string)),
                 id: p.id,
@@ -137,6 +138,42 @@ fn rows(app: &AppHandle) -> Result<Vec<PeerRow>, String> {
             }
         })
         .collect())
+}
+
+/// How long a row's address probe may take. Short on purpose: this runs per
+/// offline device on the liveness poller, and a device that needs longer than
+/// this to answer a TCP SYN is not one commands will reach in time either.
+const REACH_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// The second half of `online`, and the half that was missing: is the peer RPC
+/// port answering at the address this device was paired at?
+///
+/// `PeerRow::online` has always been documented as "advertising itself on the
+/// subnet right now (mDNS), **or** reachable at the address it was paired at",
+/// but only the mDNS half was implemented — so a device on a tailnet or a VPN,
+/// exactly where `peer_pair_start` invites you to type an address because
+/// multicast never arrives, could be pairable, dialable and perfectly healthy
+/// and still read offline forever.
+///
+/// mDNS stays the authority: this is only consulted when it has no answer.
+/// A bare connect is the whole test — whether the link is *usable* is what the
+/// mTLS handshake decides and what `degraded` already reports.
+fn reachable_at(address: Option<&str>) -> bool {
+    use std::net::ToSocketAddrs;
+    let Some(addr) = address.map(str::trim).filter(|a| !a.is_empty()) else { return false };
+    // A recorded address is usually a bare host. Split a `host:port` suffix,
+    // but not the colons inside a bare IPv6 literal.
+    let (host, port) = match addr.rsplit_once(':') {
+        Some((h, p)) if !h.contains(':') => match p.parse::<u16>() {
+            Ok(n) => (h, n),
+            Err(_) => (addr, crate::web::PEER_PORT),
+        },
+        _ => (addr, crate::web::PEER_PORT),
+    };
+    let Ok(candidates) = (host.trim_matches(['[', ']']), port).to_socket_addrs() else {
+        return false;
+    };
+    candidates.take(4).any(|sa| std::net::TcpStream::connect_timeout(&sa, REACH_TIMEOUT).is_ok())
 }
 
 /// Tell every client the device table changed. Goes through `web::emit_all` so
@@ -317,5 +354,55 @@ mod tests {
         assert!(!line.contains('\n'), "the contract is one line: {line}");
         let back: LocalProbe = serde_json::from_str(&line).expect("parse");
         assert_eq!(back, probe);
+    }
+}
+
+/// The address half of `online` (see `reachable_at`). The mDNS half needs an
+/// AppHandle and a live subnet; this half is just a socket, so it can be
+/// pinned properly.
+#[cfg(test)]
+mod reachable_tests {
+    use super::*;
+
+    #[test]
+    fn an_address_with_something_listening_is_reachable() {
+        let l = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let port = l.local_addr().expect("addr").port();
+        assert!(reachable_at(Some(&format!("127.0.0.1:{port}"))));
+        // Surrounding whitespace is a paste artifact, not a different address.
+        assert!(reachable_at(Some(&format!("  127.0.0.1:{port}  "))));
+    }
+
+    #[test]
+    fn a_closed_port_and_a_missing_address_are_both_offline() {
+        // Bound then dropped: nothing is listening, and the port is one the
+        // OS just confirmed is ours to name.
+        let l = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let port = l.local_addr().expect("addr").port();
+        drop(l);
+        assert!(!reachable_at(Some(&format!("127.0.0.1:{port}"))));
+        assert!(!reachable_at(None));
+        assert!(!reachable_at(Some("")));
+        assert!(!reachable_at(Some("   ")));
+    }
+
+    #[test]
+    fn a_bare_host_is_probed_on_the_peer_rpc_port() {
+        // The recorded address is usually just a host: the port it answers on
+        // is ours to know, not the pairing's to remember.
+        let l = std::net::TcpListener::bind(("127.0.0.1", crate::web::PEER_PORT));
+        match l {
+            Ok(_held) => assert!(reachable_at(Some("127.0.0.1"))),
+            // Something on this machine already owns the port (a running
+            // term.hut). Then the probe must succeed for that reason instead.
+            Err(_) => assert!(reachable_at(Some("127.0.0.1"))),
+        }
+    }
+
+    #[test]
+    fn a_trailing_non_numeric_colon_field_is_not_a_port() {
+        // "host:notaport" must not silently become "host" on a default port
+        // *and* must not panic; it simply fails to resolve.
+        assert!(!reachable_at(Some("127.0.0.1:notaport")));
     }
 }

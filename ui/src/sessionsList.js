@@ -10,12 +10,21 @@
 /// session id yet. Rows without a
 /// sessionId are unmatchable, so they're kept — better a duplicate than a
 /// hidden session. Not-an-array (old CLI, Err) → empty; newest first.
+///
+/// Rows the backend probed and found dead (`live: false`, stamped from the
+/// pid by claude_agents_registry) are dropped. The registry keeps a row for
+/// any session that didn't shut down cleanly, and these rows are watch-only —
+/// no agent dir, no verbs, nothing to clear them with — so a crashed session
+/// otherwise sat in the fleet reading `working` forever. Only an explicit
+/// `false` prunes: a CLI too old to report a pid stamps nothing, and silence
+/// is not evidence of death.
 export function externalSessions(registry, { sessionIds = [], pids = [] } = {}) {
   if (!Array.isArray(registry)) return [];
   const sids = new Set(sessionIds.filter(Boolean));
   const known = new Set(pids.filter((p) => p != null));
   return registry
     .filter((r) => r && typeof r === "object")
+    .filter((r) => r.live !== false)
     .filter((r) => !(r.sessionId && sids.has(r.sessionId)) && !known.has(r.pid))
     .sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0));
 }

@@ -295,8 +295,14 @@ function initPanelChrome() {
   // The X at the right end of every pane header — the same close the More…
   // menu's panel rows perform. CSS hides these when only one panel is left,
   // which is the one case setPanel refuses.
-  document.querySelectorAll(".pane-close").forEach((btn) => {
-    btn.addEventListener("click", () => setPanel(btn.dataset.pane, false));
+  //
+  // Delegated from #panes rather than bound per button: the fleet's X is built
+  // by dashboard.js when its bar is first rendered, which is after this runs,
+  // so a querySelectorAll pass here would wire the terminal and editor and
+  // silently leave the fleet's X dead.
+  document.getElementById("panes")?.addEventListener("click", (e) => {
+    const btn = e.target?.closest?.(".pane-close");
+    if (btn?.dataset?.pane) setPanel(btn.dataset.pane, false);
   });
   // tree.js / ide.js ask us to bring a panel forward (e.g. open a file).
   window.addEventListener("show-panel", (e) => showPanel(e.detail));

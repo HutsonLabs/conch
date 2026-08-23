@@ -1012,8 +1012,13 @@ function buildBar() {
   right.appendChild(ringEls["5h"]);
   right.appendChild(ringEls.wk);
   right.appendChild(el("span", "vsep"));
+  // .dview marks the pair a narrow panel sheds first — the view is a
+  // remembered preference, so losing the toggle costs nothing you can't get
+  // back by widening the pane.
   gridBtn = dtool("Grid view", GRID_SVG, () => setView("grid"));
   listBtn = dtool("List view", LIST_SVG, () => setView("list"));
+  gridBtn.classList.add("dview");
+  listBtn.classList.add("dview");
   right.appendChild(gridBtn);
   right.appendChild(listBtn);
   broomBtn = dtool("Housekeeping", BROOM_SVG, () => {
@@ -1249,7 +1254,42 @@ async function openInTerminal(a, rec) {
   }
   overlayClose?.();
   overlayClose = null;
+  // An agent usually lives in a repo that isn't the one on screen, so follow
+  // it: anchor its directory before the tab spawns, and the file tree, the
+  // git chip and the new tab's cwd all land on the agent's work instead of on
+  // whatever happened to be open. Its cwd, not the footprint's parent repo —
+  // a worktree agent's edits are in the worktree, which is also exactly where
+  // the resume line cd's to, so the tree and the terminal agree.
+  await followRepo(cwd);
   await runTab(line);
+}
+
+/// Point the app at `dir` when it isn't already there. Local anchors only:
+/// this path is never reached for a remote agent (that arm copies the command
+/// instead), and anchorFolder only speaks local.
+///
+/// Behind the same seam as `call` and `runTab`, and for a sharper reason:
+/// anchoring mutates anchors.js module state, bun's suite shares one module
+/// registry across files, so a test that resumed an agent would leave a real
+/// anchor behind for whatever ran next.
+let anchorRepo = async (dir) => {
+  const { anchorFolder, activePath } = await import("./anchors.js");
+  if (activePath() === dir) return;
+  await anchorFolder(dir);
+};
+export function _setAnchorRepoForTest(fn) {
+  anchorRepo = fn;
+}
+
+/// Best effort — a repo that can't be anchored must not swallow the resume.
+async function followRepo(dir) {
+  if (!dir) return;
+  try {
+    await anchorRepo(dir);
+  } catch (e) {
+    // The tab still spawns and still cd's — only the tree stayed put.
+    console.warn("fleet: could not anchor", dir, e);
+  }
 }
 
 /// Single-quote a path for /bin/sh. Agent cwds come from meta.jsonl, not from
@@ -1526,9 +1566,13 @@ export function initDashboard() {
 // panel's visibility stopped being this module's business when it stopped
 // being a cover over the workspace.
 const CSS = `
-.dash{flex:1;display:flex;flex-direction:column;min-height:0}
-.dash-bar{flex:none;display:flex;align-items:center;gap:0.4375rem;
-  padding:0.625rem 0.75rem 0.5625rem}
+.dash{flex:1;display:flex;flex-direction:column;min-height:0;container-type:inline-size}
+/* The bar wraps rather than overflowing: this is a panel, so its width is
+   whatever the split leaves it, and an unwrapped row pushed the verbs on the
+   right — the close X last of all — off the edge where nothing could reach
+   them. row-gap keeps the wrapped lines from touching. */
+.dash-bar{flex:none;display:flex;flex-wrap:wrap;align-items:center;
+  gap:0.4375rem;row-gap:0.375rem;padding:0.625rem 0.75rem 0.5625rem}
 
 /* toolbar: filter, state chips, then the account's windows and the panel
    verbs — right-to-left by weight (mockup 06/07/09) */
@@ -1548,8 +1592,25 @@ const CSS = `
 .fchip:hover{color:var(--text);background:var(--bg)}
 .fchip.active{background:color-mix(in srgb,var(--accent) 18%,transparent);
   border-color:color-mix(in srgb,var(--accent) 45%,var(--border));color:var(--text)}
-.dash-right{margin-left:auto;display:flex;align-items:center;gap:0.625rem}
+/* The verbs stay one unbroken cluster — they wrap as a block, never mid-way,
+   so the close X never ends up orphaned on a line of its own. */
+.dash-right{margin-left:auto;display:flex;flex-wrap:nowrap;align-items:center;
+  gap:0.625rem}
 .dash-right .vsep{width:1px;height:1rem;background:var(--border)}
+/* Narrow panels shed the bar in priority order. The filter and the close X
+   are never shed: one is how you find an agent in a long list, the other is
+   how you put the panel away. Container queries, not media queries — the
+   fleet is a pane in a split, so the viewport says nothing useful about it. */
+@container (max-width: 34rem){
+  .dash-right .m,.dash-right .vsep{display:none}
+}
+@container (max-width: 26rem){
+  .dash-right .dtool.dview{display:none}
+  .dash-filter{flex-basis:100%}
+}
+@container (max-width: 20rem){
+  .dash-new{padding:0.25rem 0.5rem;font-size:0.625rem}
+}
 .dtool{position:relative;display:flex;align-items:center;color:var(--subtext);
   padding:0.1875rem;border-radius:0.3125rem;border:0;background:transparent;cursor:pointer}
 .dtool:hover{color:var(--text)}

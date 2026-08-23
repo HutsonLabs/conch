@@ -177,6 +177,7 @@ let replies = {}; // cmd -> value | (args) => value
 let confirms = []; // the confirm-modal options each destructive verb raised
 let confirmAnswer = true; // what the stubbed modal answers
 let winEvents = []; // CustomEvents dispatched on window
+let anchored = []; // repos "open in terminal" pointed the app at
 let winListeners = {}; // type -> [fn]
 
 function findById(n, id) {
@@ -262,6 +263,12 @@ beforeEach(async () => {
   });
   confirmAnswer = true;
   winEvents = [];
+  // Stubbed for every test, not just the ones that assert it: the real one
+  // mutates anchors.js module state, and bun shares one module registry
+  // across files — a stray anchor here surfaces as a phantom recent pill in
+  // newAgent.test.js.
+  anchored = [];
+  mod._setAnchorRepoForTest(async (dir) => void anchored.push(dir));
   closeFleet();
   mod._resetForTest();
 });
@@ -1052,6 +1059,34 @@ test("open in terminal spawns the runtime's own resume line, in the agent's cwd"
   fire(content().querySelectorAll(".acard")[0].querySelector(".ac-term"), "click");
   await settle(40);
   expect(ran).toEqual(["cd '/Users/u/code/ag_notes' && claude --resume 5f2c-9a"]);
+  // and it followed the agent into its own repo rather than resuming it
+  // against whatever workspace happened to be on screen.
+  expect(anchored).toEqual(["/Users/u/code/ag_notes"]);
+  closeFleet();
+});
+
+test("a remote agent's resume anchors nothing — there is no local repo to open", async () => {
+  // The command goes to the clipboard for the other machine to run; pointing
+  // this one at a path that only exists over there would be a lie.
+  mod._setRunInNewTabForTest(async () => {});
+  global.navigator = { clipboard: { writeText: () => Promise.resolve() } };
+  replies.fleet_list = {
+    hosts: [],
+    agents: [
+      ag("ag_far", "working", {
+        host: "ssh gpu-box",
+        hostKind: "ssh",
+        hostKey: "ssh:@gpu-box:0",
+        conn: { host: "gpu-box", user: null, port: null },
+        resumeCommand: "claude --resume 77b1",
+      }),
+    ],
+  };
+  openFleet();
+  await settle(40);
+  fire(content().querySelectorAll(".acard")[0].querySelector(".ac-term"), "click");
+  await settle(40);
+  expect(anchored).toEqual([]);
   closeFleet();
 });
 

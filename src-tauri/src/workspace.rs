@@ -608,6 +608,53 @@ pub fn init(app: AppHandle, opts: &crate::cli::WebOpts) {
     }
 }
 
+/// Advertise this device on the subnet and listen for others, whether or not
+/// workspace sync is on.
+///
+/// mDNS is the *only* thing that resolves a pairing to an address:
+/// `peer_addr_for_fingerprint` looks a pinned fingerprint up in the discovery
+/// map this fills, and `peer_list` reports a device with no entry as offline.
+/// Until now the map was filled only by `init`'s sync arm — and `sync_enabled`
+/// is false unless `--sync`/`--workspace` is passed, which the way the app
+/// actually runs (a plain `hut web` under launchd) never is. So `init` returned
+/// at its first line, nothing was ever advertised or browsed, and two devices
+/// that had just paired successfully each showed the other as permanently
+/// offline. Pairing was fine; there was simply nobody looking.
+///
+/// Presence is not sync. No doc is loaded, no file is watched, and no sync
+/// server is bound — this only publishes who this device is (`fp`) and where
+/// its peer RPC listener is (`peerport`), which is all the peer layer reads.
+/// The advertised *service* port is still the sync port, because that is what
+/// the record means; in presence-only mode nothing is listening on it, so a
+/// legacy token-tier subscriber that dials it fails, exactly as it would have
+/// against an install with sync switched off.
+///
+/// Idempotent, and a no-op when `init`'s sync arm already registered — one
+/// mDNS daemon per process, whichever path got there first.
+pub fn start_device_presence(app: &AppHandle, opts: &crate::cli::WebOpts) {
+    let state = app.state::<WorkspaceState>();
+    if state.mdns.lock().unwrap().is_some() {
+        return; // sync already advertises us
+    }
+    let instance = opts.instance_name();
+    {
+        // `init` fills this in when it runs; in presence-only mode it bailed
+        // before doing so, and `start_mdns` reads the fingerprint from here.
+        // Nothing else is populated: a path would start a watcher, and a token
+        // belongs to a sync server that isn't running.
+        let mut cfg = state.cfg.lock().unwrap();
+        if cfg.is_none() {
+            *cfg = Some(Cfg {
+                path: None,
+                instance: instance.clone(),
+                token: None,
+                fingerprint: crate::peer::route::local_fingerprint().ok(),
+            });
+        }
+    }
+    start_mdns(app, &state, opts.sync_port, &instance);
+}
+
 // --- file watcher -----------------------------------------------------------
 
 /// Watch the doc's directory so an external edit — the user in a text editor,

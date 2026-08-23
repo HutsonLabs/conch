@@ -65,3 +65,21 @@ test("no status (pre-2.1.237 registry) keeps the old green-dot-no-word look", ()
   expect(externalStateMeta({ status: 7, state: ["x"] }))
     .toEqual({ cls: "abadge-working", word: "" });
 });
+
+// --- dead rows ---------------------------------------------------------------
+// claude_agents_registry stamps `live` from the row's pid. The registry keeps
+// a row for any session that didn't shut down cleanly, and these rows are
+// watch-only — no agent dir, no verbs — so a crashed session used to sit in
+// the fleet reading `working` with no way to clear it.
+
+test("a row the backend probed and found dead is pruned", () => {
+  const reg = [{ ...R(1, "s1", "alive"), live: true }, { ...R(2, "s2", "gone"), live: false }];
+  expect(externalSessions(reg, {}).map((r) => r.sessionId)).toEqual(["s1"]);
+});
+
+test("only an explicit false prunes — an unstamped row is not evidence of death", () => {
+  // A CLI too old to report a pid gets no stamp at all; silence must not read
+  // as "dead" and hide a live session from its own dashboard.
+  const reg = [R(1, "s1", "unstamped"), { ...R(2, "s2", "null"), live: null }];
+  expect(externalSessions(reg, {}).map((r) => r.sessionId)).toEqual(["s1", "s2"]);
+});
