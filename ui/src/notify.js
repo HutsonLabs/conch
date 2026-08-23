@@ -36,7 +36,7 @@ export async function initNotifications() {
 
 function osNotify(title, body) {
   // The bell always records; only the OS banner is opt-out (Settings ▸ Agents).
-  if (!getSetting("claudeNotify")) return;
+  if (!getSetting("agentNotify")) return;
   sendOsNotification(title, body);
 }
 

@@ -362,7 +362,7 @@ function nudgeMonoFont() {
   notifyBell(
     `${MONO_FAMILY} isn't installed`,
     `Install it with: ${MONO_INSTALL_HINT}`,
-    () => openSettings(), // the hint, and the font fields, live there
+    () => openSettings("appearance"), // the hint, and the font fields, live there
   );
 }
 

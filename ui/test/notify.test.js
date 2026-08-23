@@ -20,7 +20,7 @@ const bell = []; // [title, body, hasClick, hasRow]
 const banners = []; // [title, body] the Tauri notification API was handed
 let footer = null; // the builder titlebar.js was handed
 let announce = null; // the announce://event handler notify.js registered
-let settings = { claudeNotify: true };
+let settings = { agentNotify: true };
 
 beforeAll(async () => {
   globalThis.document = {
@@ -88,12 +88,12 @@ test("the raw OS banner fires for a caller that owns no panel and no bell", () =
 test("the opt-out silences the banner but never the bell", () => {
   banners.length = 0;
   bell.length = 0;
-  settings.claudeNotify = false;
+  settings.agentNotify = false;
   announce({ payload: FINISHED });
   expect(banners).toEqual([]);
   expect(bell.length).toBe(1);
   expect(bell[0][0]).toBe("nightly triage finished");
-  settings.claudeNotify = true;
+  settings.agentNotify = true;
 });
 
 test("an announced agent reaches the bell with a click and a rich row", () => {

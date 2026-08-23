@@ -35,12 +35,20 @@ export const DEFAULTS = {
   // (every switch kills the outgoing shells).
   termRetainAnchors: 3,
   // Agents
+  // What the new-agent dialog (newAgent.js) opens on. These are launch
+  // defaults, not a policy: the dialog shows all three as chips and any launch
+  // can pick something else, so the setting only decides where the picker
+  // starts. The vocabularies are newAgent.js's MODELS / PERM_MODES / EFFORTS —
+  // the flags `hut agent run` actually takes.
+  agentModel: "", // "" = omit --model and let the CLI pick
+  // acceptEdits, because nobody is watching: an agent spawned from here is
+  // detached, and "default" (ask) parks it at its first tool call.
+  agentPermMode: "acceptEdits",
+  agentEffort: "medium",
   // OS notification banners for agent news — the unattended agents' announce
   // feed (notify.js) and the fleet's own notices. The titlebar bell collects
-  // everything either way; this is only the banner. The key keeps its old
-  // spelling because it is on disk in every user's uistate — renaming it needs
-  // a migration, which belongs with the settings rebuild, not here.
-  claudeNotify: true,
+  // everything either way; this is only the banner.
+  agentNotify: true,
   // ⌘F find bar toggles (find.js). Persisted like any other preference so the
   // bar reopens the way it was left.
   findRegex: false,
@@ -125,6 +133,30 @@ function dropImportedThemes() {
   saveUiState({ settings: rest });
 }
 dropImportedThemes();
+
+// The chat panel's three keys, rehomed. `claudeModel` and `claudePermMode`
+// were what a new *conversation* opened with; with the panel gone the only
+// thing left that opens on a model and a permission mode is the new-agent
+// dialog, so the values move there rather than being dropped — a user who
+// picked sonnet, or picked "ask" deliberately, keeps that choice. Same
+// vocabulary on both sides (newAgent.js owns it), so the move is a rename.
+// `claudeNotify` is a straight rename: the banner was never Claude-specific,
+// and the fleet it now reports on is runtime-agnostic.
+function adoptChatKeys() {
+  const stored = getUiState().settings;
+  if (!stored) return;
+  const { claudeModel, claudePermMode, claudeNotify, ...rest } = stored;
+  if (claudeModel === undefined && claudePermMode === undefined && claudeNotify === undefined) {
+    return;
+  }
+  // An explicit new-shape value wins: this runs once, but a blob that somehow
+  // carries both spellings must not have the newer one overwritten.
+  if (claudeModel !== undefined) rest.agentModel ??= claudeModel;
+  if (claudePermMode !== undefined) rest.agentPermMode ??= claudePermMode;
+  if (claudeNotify !== undefined) rest.agentNotify ??= claudeNotify;
+  saveUiState({ settings: rest });
+}
+adoptChatKeys();
 
 let cache = { ...DEFAULTS, ...(getUiState().settings || {}) };
 const listeners = new Set();
