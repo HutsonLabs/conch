@@ -1,14 +1,15 @@
-// Pane layout engine. The three panels (terminal / editor / claude) are grid
-// items in #panes; this module computes the grid tracks from three pieces of
-// persisted state — pane order, a stacking preset, and drag-adjusted sizes —
-// and owns the interactions that change them: gutter drags (resize) and the
-// grip pill at each pane's top-center (drag to a snap zone to reorder or
-// stack). Panes are placed with grid-area, never reparented, so the xterm
-// WebGL canvas and the CodeMirror view are undisturbed by layout changes.
+// Pane layout engine. The panels (terminal / editor / fleet, plus the legacy
+// chat panel while it is still switched on) are grid items in #panes; this
+// module computes the grid tracks from three pieces of persisted state — pane
+// order, a stacking preset, and drag-adjusted sizes — and owns the
+// interactions that change them: gutter drags (resize) and the grip pill at
+// each pane's top-center (drag to a snap zone to reorder or stack). Panes are
+// placed with grid-area, never reparented, so the xterm WebGL canvas and the
+// CodeMirror view are undisturbed by layout changes.
 //
-// Presets: "row" (side by side), "column" (stacked), and with three panes
-// open, four "main" arrangements where the first pane in the order gets a
-// whole side to itself and the other two share the rest — "main-left" /
+// Presets: "row" (side by side), "column" (stacked), and with exactly three
+// panes open, four "main" arrangements where the first pane in the order gets
+// a whole side to itself and the other two share the rest — "main-left" /
 // "main-right" (main runs full height on that side, the pair stacks beside
 // it) and "main-top" / "main-bottom" (main runs full width there, the pair
 // sits side by side). Presets are never picked from a menu — they fall out of
@@ -18,7 +19,12 @@
 // that whole side as the main pane.
 import { getUiState, saveUiState } from "./uistate.js";
 
-const PANELS = ["terminal", "editor", "claude"];
+// Every pane that can exist, not the ones currently in main.js's rotation:
+// this list is about DOM identity (#<name>-pane) and persisted geometry, so a
+// panel switched off elsewhere keeps its slot and its weight rather than
+// having them reassigned behind its back. `claude` is the legacy chat panel,
+// which is off by default and goes entirely in phase 4.
+const PANELS = ["terminal", "editor", "claude", "fleet"];
 const PRESETS = ["row", "column", "main-left", "main-right", "main-top", "main-bottom"];
 // The presets whose main pane spans the top or the bottom — the ones that
 // degrade to a plain column when only two panes are open.
@@ -33,7 +39,8 @@ const SIDEBAR_MAX = 480;
 // --- Persisted state (uistate "layout" key) ---
 let order = [...PANELS];
 let preset = "row";
-let weights = { terminal: 1, editor: 1, claude: 1 }; // row/column track shares
+// row/column track shares, one per pane
+let weights = Object.fromEntries(PANELS.map((p) => [p, 1]));
 let mainRatio = 0.5; // main pane's share of its axis in the main-* presets
 let stackRatio = 0.5; // the first paired pane's share of the other axis
 let sidebarWidth = SIDEBAR_DEFAULT;
@@ -53,9 +60,15 @@ function save() {
 function load() {
   const s = getUiState().layout;
   if (!s) return;
-  // Validate the order list — it must be a permutation of PANELS.
-  if (Array.isArray(s.order) && [...s.order].sort().join() === [...PANELS].sort().join())
-    order = [...s.order];
+  // Migrate rather than validate: a saved order from a build with fewer
+  // panels is still a real arrangement, so keep the panes it names in the
+  // order it names them and append whatever it has never heard of. Rejecting
+  // it outright would silently reset a layout every user of the previous
+  // release has.
+  if (Array.isArray(s.order)) {
+    const kept = s.order.filter((p, i) => PANELS.includes(p) && s.order.indexOf(p) === i);
+    order = [...kept, ...PANELS.filter((p) => !kept.includes(p))];
+  }
   if (PRESETS.includes(s.preset)) preset = s.preset;
   for (const p of PANELS) {
     const w = s.weights?.[p];
@@ -88,6 +101,10 @@ function effectivePreset(count, w, h) {
   if (count < 2) return "row";
   let p = preset;
   if (count === 2) p = VERTICAL.includes(p) ? "column" : "row";
+  // The main-* presets place exactly three panes (a main and a pair). With a
+  // fourth pane open there is no slot for it, so they degrade along the axis
+  // they already lean towards.
+  if (count > 3) p = VERTICAL.includes(p) ? "column" : "row";
   // Nothing laid out yet (boot, or every panel closed) — nothing to measure,
   // and a zero box would read as "fits nowhere".
   if (!w || !h) return p;
@@ -108,13 +125,15 @@ function effectivePreset(count, w, h) {
 }
 
 // --- Gutters ---
-// A fixed pool of two dividers (the most any preset needs), reconfigured on
-// every applyLayout. Each carries a `spec` describing what its drag adjusts.
+// A fixed pool of dividers — one fewer than there are panes, which is the most
+// any preset needs (a row of all of them; the main-* presets need two) —
+// reconfigured on every applyLayout. Each carries a `spec` describing what its
+// drag adjusts.
 const gutters = [];
 
 function makeGutters() {
   const host = panesEl();
-  for (let i = 0; i < 2; i++) {
+  for (let i = 0; i < PANELS.length - 1; i++) {
     const g = document.createElement("div");
     g.className = "pane-gutter";
     g.title = "Drag to resize · double-click to reset";
