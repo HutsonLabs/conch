@@ -95,3 +95,54 @@ every command taking a `conn` would have tried to read a peer conn as an
 routes exactly the peer-shaped calls through it. That is what makes a workspace
 whose `connection` is a pairing actually run its file tree, terminals, git and
 search on the other machine.
+
+## Syncing the workspace list
+
+Two paired devices show each other's workspaces. The rule is one owner per
+folder: a device publishes only the folders that are *local to it*, and the
+other side stores those as ordinary anchors whose `connection` is the pairing,
+stamped `origin: <peerId>`. Opening one runs its tree, terminals, git and
+search over there, because that is what a peer connection already means.
+
+What does not cross, and why:
+
+* **Its SSH workspaces.** They name a host this machine may have no route to.
+  A mirrored one would be a chip that cannot open.
+* **Its own mirrors.** Somebody else's news, twice removed. Excluded for free,
+  since a mirror has a connection and only local folders are published — which
+  is also what makes the whole thing loop-free.
+* **Its worktree children.** Re-derived here from the repo.
+
+Reconciliation is by path: anchor ids are minted per-document and mean nothing
+in another one. A folder the owner stops listing loses its mirror; unpairing
+drops every mirror from that device, while workspaces the user opened there by
+hand stay, because deleting those would turn "I revoked a key" into "I lost my
+workspaces". The rules are pure and live in `anchorsSync.mirrorOps`.
+
+Adding a folder on a paired device from here creates it in *that device's*
+list and lets it arrive back as a mirror, rather than minting a peer anchor
+only this machine knows about. Same act as walking over and adding it there, so
+the two lists cannot disagree about a folder they can both open.
+
+Delivery is a push plus a poll. The push is the owner's own `anchors://changed`
+crossing the link; the poll (every 30s, and at launch) is the backstop, because
+a device only pushes to peers that currently hold a connection to it and a
+connection is only opened when something is forwarded. A failed poll changes
+nothing: a device that is asleep is the ordinary case, and dropping its
+workspaces would make an offline laptop look like an unpaired one.
+
+### The event relay is a security boundary
+
+Making the push work meant looking at how peer events reach the local bus, and
+finding that they all did, verbatim. An event bus is a machine describing
+*itself*, and most of those sentences are false when repeated by someone else —
+sharpest for `anchors://changed`, which carries a whole workspace document that
+the frontend's adopter keys on rev+epoch. A live peer connection could
+therefore have replaced the user's workspace list with the peer's.
+
+`peer::route::relay_target` is now an allowlist, because a denylist means every
+event added later leaks by default. Four families cross verbatim — `pty://`,
+`lsp://`, `fs://`, `git://` — all keyed by an id or path the *asking* side
+minted, so a foreign one is ignored rather than misread. `anchors://changed`
+crosses re-labelled as `peer://anchors` and tagged with the device it describes,
+which is what keeps it from being mistaken for our own. Everything else stops.

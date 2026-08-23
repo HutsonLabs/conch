@@ -221,6 +221,55 @@ fn missing_cap(peer_id: &str, negotiated: &Negotiated, cmd: &str) -> Option<Stri
     Some(reason)
 }
 
+/// What a peer's event bus is allowed to say on ours.
+///
+/// The first version of this re-emitted every event verbatim, which is right
+/// for a remote shell's output and wrong for everything else — an event bus is
+/// a machine describing *itself*, and most of those sentences are false when
+/// repeated by someone else. The sharpest case: a peer's `anchors://changed`
+/// carries that machine's whole workspace document, and the frontend's adopter
+/// keys on rev+epoch, so a peer's doc would be adopted as OUR workspace list.
+/// A live peer connection could silently replace the user's workspaces.
+///
+/// So: an allowlist, because a denylist means every event added later leaks by
+/// default. Three families cross verbatim, all keyed by an id or path that the
+/// *asking* side minted, so a foreign one is ignored rather than misread:
+///
+///   pty://    terminal output and exit, for shells we spawned over there
+///   lsp://    diagnostics and edits for files we opened over there
+///   fs://     watch notifications for a tree we are showing
+///   git://    status for a workspace we are showing
+///
+/// One event crosses re-labelled: the peer's workspace document, as
+/// `peer://anchors` tagged with which device it describes. That is the sync
+/// feed, and tagging is what keeps it from being mistaken for our own.
+/// Everything else — pairing state, update checks, that machine's SSH pool,
+/// its agent announcements — stops here.
+fn relay_event(app: &AppHandle, peer_id: &str, event: &str, payload: Value) {
+    match relay_target(event) {
+        Some(name) if name == event => crate::web::emit_all(app, event, payload),
+        Some(name) => {
+            crate::web::emit_all(app, name, json!({ "peerId": peer_id, "doc": payload }))
+        }
+        None => {}
+    }
+}
+
+/// The decision alone, so it can be asserted without an event bus. `Some(name)`
+/// is the local event to raise — the same name means verbatim, a different one
+/// means re-labelled and tagged with the device it describes.
+fn relay_target(event: &str) -> Option<&str> {
+    const VERBATIM: [&str; 4] = ["pty://", "lsp://", "fs://", "git://"];
+    if VERBATIM.iter().any(|p| event.starts_with(p)) {
+        return Some(event);
+    }
+    (event == "anchors://changed").then_some(PEER_ANCHORS_EVENT)
+}
+
+/// A paired device's workspace document, tagged with whose it is. The frontend
+/// mirrors the local workspaces it names as workspaces *on that device*.
+pub const PEER_ANCHORS_EVENT: &str = "peer://anchors";
+
 // --- identity + handshake ---------------------------------------------------
 //
 // Every assumption about the identity/caps modules is funnelled through the
@@ -507,13 +556,12 @@ async fn establish(app: &AppHandle, peer_id: &str) -> Result<Conn, String> {
         while let Some(Ok(msg)) = read.next().await {
             let Message::Text(text) = msg else { continue };
             let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
-            // An event frame is the peer's side of emit_all: re-emit it here so
-            // a remote shell's output reaches this machine's clients through
-            // the same bus a local one uses.
+            // An event frame is the peer's side of emit_all. What crosses is
+            // filtered, not forwarded wholesale — see `relay_event`.
             if v.get("type").and_then(|t| t.as_str()) == Some("event") {
                 if let Some(event) = v.get("event").and_then(|e| e.as_str()) {
                     let payload = v.get("payload").cloned().unwrap_or(Value::Null);
-                    crate::web::emit_all(&app, event, payload);
+                    relay_event(&app, &peer, event, payload);
                 }
                 continue;
             }
@@ -659,6 +707,38 @@ mod tests {
         assert!(closed.load(Ordering::SeqCst), "the conn is marked dead for `pooled()`");
         assert!(degradation(peer).is_some(), "and the peer is recorded down for fail-fast");
         pool().degraded.lock().unwrap().remove(peer);
+    }
+
+    /// The event filter is a security boundary, not a tidiness one: a peer's
+    /// `anchors://changed` carries its whole workspace document, and the
+    /// frontend's adopter would take it for ours.
+    #[test]
+    fn a_peers_workspace_document_never_arrives_as_our_own() {
+        assert_eq!(relay_target("anchors://changed"), Some(PEER_ANCHORS_EVENT));
+        // Device-local state, all of it false when said by another machine.
+        for blocked in [
+            "peer://changed",
+            "peer://offer",
+            "peer://armed",
+            "update://available",
+            "announce://event",
+            "ssh://state",
+            "workspace://changed",
+            "worktree://changed",
+            "file://open",
+        ] {
+            assert_eq!(relay_target(blocked), None, "{blocked} must not cross");
+        }
+        // And the ones that must, or a remote shell would never print.
+        for allowed in [
+            "pty://output/t1",
+            "pty://exit/t1",
+            "lsp://diagnostics",
+            "fs://changed",
+            "git://status",
+        ] {
+            assert_eq!(relay_target(allowed), Some(allowed), "{allowed} must cross");
+        }
     }
 
     /// The per-command cap gate: a family the peer dropped is refused up

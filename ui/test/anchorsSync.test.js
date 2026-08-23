@@ -4,7 +4,7 @@
 // list, and the active anchor staying per-client view state so one client's
 // switch never yanks another's window.
 import { test, expect } from "bun:test";
-import { adoptDoc, shouldAdopt, mergeAliases, resolveAlias } from "../src/anchorsSync.js";
+import { adoptDoc, shouldAdopt, mergeAliases, mirrorOps, resolveAlias } from "../src/anchorsSync.js";
 
 const a = (id, extra = {}) => ({ id, path: `/w/${id}`, ...extra });
 
@@ -86,4 +86,89 @@ test("a healed path or changed connection on the active anchor re-broadcasts", (
     rev: 2,
   };
   expect(adoptDoc(local, patched).activeChanged).toBe(false);
+});
+
+// --- mirroring a paired device's workspaces --------------------------------
+//
+// Two paired machines show each other's folders. Each publishes only what it
+// owns, and the other stores those as workspaces *on that device*. The rules
+// below are what keep the two lists from fighting over the same folder or
+// deleting each other's.
+
+let minted = 0;
+const mint = (path) => ({ id: `m${++minted}`, path, connection: { kind: "peer", id: "peer-a" } });
+const docOf = (...anchors) => ({ anchors });
+
+test("only the device's own local, top-level folders cross", () => {
+  minted = 0;
+  const { added } = mirrorOps(
+    [],
+    "peer-a",
+    docOf(
+      { id: "1", path: "/work/api" },
+      // Its SSH workspace: this machine may have no route to that host, so an
+      // anchor for it would be a chip that cannot open.
+      { id: "2", path: "/srv/app", connection: { host: "build.local" } },
+      // Its own mirror of a third device — somebody else's news twice removed.
+      { id: "3", path: "/work/web", connection: { kind: "peer", id: "peer-c" } },
+      // A worktree child; this side re-derives those from the repo itself.
+      { id: "4", path: "/work/api/.claude/worktrees/x", parentId: "1" },
+    ),
+    mint,
+  );
+  expect(added.map((a) => a.path)).toEqual(["/work/api"]);
+  expect(added[0].connection).toEqual({ kind: "peer", id: "peer-a" });
+});
+
+test("every mirror is stamped with the device it came from", () => {
+  // Unstamped, a mirror is indistinguishable from a workspace the user opened
+  // by hand — and unpairing would take theirs along with it.
+  minted = 0;
+  const { added } = mirrorOps([], "peer-a", docOf({ id: "1", path: "/work/api" }), mint);
+  expect(added[0].origin).toBe("peer-a");
+});
+
+test("a folder the device stopped listing loses its mirror, and only its mirror", () => {
+  const mirrored = { id: "m1", path: "/work/api", origin: "peer-a" };
+  const otherDevice = { id: "m2", path: "/work/api", origin: "peer-b" };
+  const byHand = { id: "h1", path: "/work/api", connection: { kind: "peer", id: "peer-a" } };
+  const local = { id: "l1", path: "/work/api" };
+  const { ops, anchors } = mirrorOps(
+    [mirrored, otherDevice, byHand, local],
+    "peer-a",
+    docOf(),
+    mint,
+  );
+  expect(ops).toEqual([{ op: "remove", id: "m1" }]);
+  expect(anchors.map((a) => a.id)).toEqual(["m2", "h1", "l1"]);
+});
+
+test("re-running against an unchanged document is a no-op", () => {
+  // The poll runs every 30s forever; a mirror that churned would rewrite the
+  // anchors file — and every client's view of it — twice a minute.
+  const have = [{ id: "m1", path: "/work/api", origin: "peer-a" }];
+  const doc = docOf({ id: "1", path: "/work/api" });
+  const { ops, anchors } = mirrorOps(have, "peer-a", doc, mint);
+  expect(ops).toEqual([]);
+  expect(anchors).toEqual(have);
+});
+
+test("a document listing one path twice mirrors it once", () => {
+  minted = 0;
+  const { added } = mirrorOps(
+    [],
+    "peer-a",
+    docOf({ id: "1", path: "/work/api" }, { id: "2", path: "/work/api" }),
+    mint,
+  );
+  expect(added).toHaveLength(1);
+});
+
+test("an empty or unreadable document removes nothing it was never told about", () => {
+  // mirrorFrom only calls this with an answer it actually got; a device that
+  // is asleep never gets here. But a device that legitimately has no folders
+  // must still be able to say so.
+  const have = [{ id: "m1", path: "/work/api", origin: "peer-a" }];
+  expect(mirrorOps(have, "peer-a", null, mint).ops).toEqual([{ op: "remove", id: "m1" }]);
+  expect(mirrorOps(have, "peer-b", null, mint).ops).toEqual([]);
 });
