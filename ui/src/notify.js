@@ -4,6 +4,14 @@
 // conversation — either it's a background anchor, or it's the active one but the
 // app window is unfocused (they alt-tabbed away). Anchorless (__global__)
 // conversations have no chip.
+//
+// This is no longer the bell's main source. Agent notices come from the fleet
+// poll now (dashboard.js fleetBellEvents → the `fleet-notify` event), which
+// sees every agent on every host rather than the one conversation a panel
+// happens to be attached to. What stays here is chat-scoped: the anchor chips'
+// badges, the OS banners for those conversations, and the unattended agents'
+// announce feed below — the one notification path that does not depend on any
+// panel or poll being open.
 import { setAnchorBadge, setAnchorActivity } from "./anchors.js";
 import { notifyBell, setBellFooter } from "./titlebar.js";
 import { getCurrent, convs } from "./convs.js";

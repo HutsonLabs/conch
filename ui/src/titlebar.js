@@ -504,11 +504,17 @@ const BELL_RINGING_SVG =
   '<path d="M3 6.727a11.05 11.05 0 0 1 2.792 -3.727" />' +
   "</svg>";
 
-/// Record a Claude notification on the bell. Called by claude.js alongside its
-/// OS notifications (turn finished / errored / needs input while unwatched).
-/// A notice that isn't about a conversation (anchorId null — the missing-font
-/// nudge) passes an onClick instead, since jumping to the chat panel would make
-/// no sense for it.
+/// Record a notification on the bell. Three callers, none of which owns the
+/// bell's meaning:
+///   - the fleet poll (dashboard.js fleetBellEvents), via the `fleet-notify`
+///     window event below — an agent entering a state that wants a human.
+///     This is the bell's main source: every agent on every known host,
+///     where it once knew only the sessions the chat panel was attached to.
+///   - notify.js, for the chat panel's own conversations and the unattended
+///     agents' announce feed, alongside their OS banners.
+///   - main.js, for the missing-mono-font nudge.
+/// A notice that isn't about a conversation (anchorId null) passes an onClick
+/// instead, since jumping to a chat session would make no sense for it.
 /// `row` (optional) builds the whole menu row itself — the unattended agents'
 /// rich rows (notify.js renderUnattendedRow); the dismiss × and the click
 /// behavior are still added here so every entry clears the same way.
@@ -547,9 +553,10 @@ function paintBell() {
       : "No notifications";
 }
 
-/// Bell menu: pending Claude notifications. Clicking one jumps to that chat
-/// session (activates the anchor + brings the Claude panel forward) and marks
-/// it read. Each row has a dismiss ×, and a "clear all" sits above the list;
+/// Bell menu: pending agent notifications. Clicking one runs its own onClick
+/// (the fleet's notices open that agent's card) or, for a notice bound to a
+/// chat conversation, jumps to it — activating the anchor and bringing the
+/// Claude panel forward — and marks it read. Each row has a dismiss ×, and a "clear all" sits above the list;
 /// both repaint the open menu in place.
 function renderBellMenu() {
   const menu = bellMenu();
@@ -661,6 +668,16 @@ export function initTitlebar() {
     activeSnapRoot = root;
     lastCwd = root;
     paintGitReadout(snapshot);
+  });
+  // Agent notices from the fleet poll (dashboard.js). Listened for rather
+  // than imported: dashboard.js must keep running under bun's document stub,
+  // and this module's graph (terminals, quickopen, menu) would not survive
+  // there. The detail carries its own onClick — the fleet knows how to get
+  // back to the agent, the bell only knows how to hold the notice.
+  window.addEventListener("fleet-notify", (e) => {
+    const { title, body, onClick } = e.detail ?? {};
+    if (!title) return;
+    notifyBell(null, title, body, onClick);
   });
   // Blocked-session count from anchors.js: number the bell and the dock icon.
   window.addEventListener("agents-blocked", (e) => {

@@ -22,6 +22,7 @@
 //     summary: {text, sub},             // finished
 //     error: {say, stderr},             // error — stderr verbatim, mono
 //     heartbeat, exited: {sub},         // exited
+//     note,                             // one line for a face with no other
 //     tail: [{tool, arg, running}],     // recent tool calls, oldest first
 //     time,                             // preformatted recency ("2m")
 //     model, effort, permissionMode,
@@ -29,7 +30,33 @@
 //              fiveHour: {percent, resets, resetsLong},
 //              week: {percent, resets, resetsLong},
 //              tokens: {total, input, output, cacheRead} },
-//     prompt, activity, started, turn, cliVersion, agentDir }  // overlay
+//     prompt, activity, started, turn, cliVersion, agentDir,   // overlay
+//     runtime,                  // the declared agent runtime ("claude")
+//     capabilities: { answerPermission, reply, usage, toolTail },
+//     resumeCommand,            // how this runtime picks the session back up
+//                               // in a terminal; absent = no such verb
+//     readOnly, external }      // a row nobody here owns (see below);
+//                               // `external` may name the kind for its pill
+//
+// `capabilities` is what keeps a card honest across runtimes: each flag is a
+// removal rule, so a runtime that cannot be asked for permission renders no
+// allow/deny row at all rather than a dead one. A record that carries no
+// capabilities (or omits a flag) reads as capable — absent means unknown, and
+// unknown means Claude, the same default fleet.rs applies to an agent dir
+// written before the field existed.
+//
+// `resumeCommand` is the same idea for a verb whose whole content is a command
+// line: fleet.rs asks the runtime's adapter how it resumes and stamps the
+// answer, so a runtime with no `--resume` (or an agent that has not reported a
+// session id yet) simply has no "open in terminal" button. Nothing here parses
+// it — the string is the host's to run, and the face only shows it in the
+// tooltip so nobody has to guess what the button will do.
+//
+// `readOnly` is the frontend's own flag, not a backend capability: it marks a
+// row term.hut is only observing (a TUI session from the CLI's registry), and
+// drops every verb — there is no agent dir here to act on. `external` is what
+// such a row wears on its face, so it never reads as an agent that lost its
+// buttons.
 import { div, el, mkBtn } from "./dom.js";
 
 // State → presentation. Everything a face varies by state that isn't content:
@@ -48,7 +75,36 @@ export function stateMeta(state) {
   return STATE_META[state] ?? STATE_META.exited;
 }
 
+/// A record's capabilities, with every missing flag reading as true. The
+/// fleet stamps all four on every entry (fleet.rs enrich_entry), so a gap
+/// here means a caller that predates the field — and everything that
+/// predates the field is Claude Code, which can do all four.
+export function caps(agent) {
+  const c = agent?.capabilities ?? {};
+  const on = (v) => v !== false;
+  return {
+    answerPermission: on(c.answerPermission),
+    reply: on(c.reply),
+    usage: on(c.usage),
+    toolTail: on(c.toolTail),
+  };
+}
+
 export const QUICK_REPLY_PLACEHOLDER = "reply — ↵ sends without opening";
+
+/// Does this record get an "open in terminal" verb, and what does its tooltip
+/// promise? Null for a read-only row (there is no agent dir here to act on,
+/// and a TUI session the fleet is only watching is already open in a terminal
+/// somewhere) and for a runtime that cannot be resumed.
+///
+/// A remote agent's tooltip says `copy` rather than `open`: the tab would be
+/// spawned on this machine, and the session is on another one. The dashboard
+/// makes that true — this only has to stop the face from promising otherwise.
+export function resumeTip(agent) {
+  const cmd = agent?.resumeCommand;
+  if (!cmd || agent?.readOnly) return null;
+  return agent.host ? `copy — ${cmd} on ${agent.host}` : `open in terminal — ${cmd}`;
+}
 
 // Icon-only verbs and marks, straight from the mockup (safe static markup,
 // set via innerHTML — the dom.js CHECK_SVG precedent).
@@ -61,6 +117,8 @@ export const NEW_SESSION_SVG =
   '<path d="M16 19h6"/><path d="M19 16v6"/></svg>';
 export const OPEN_WORKSPACE_SVG =
   SVG_ATTRS + '<path d="M7 17l10-10"/><path d="M8 7h9v9"/></svg>';
+export const OPEN_TERMINAL_SVG =
+  SVG_ATTRS + '<path d="M5 7l5 5l-5 5"/><path d="M13 17h6"/></svg>';
 export const REMOTE_SVG =
   SVG_ATTRS + '<path d="M12 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/>' +
   '<path d="M16.24 7.76a6 6 0 0 1 0 8.49"/><path d="M7.76 16.25a6 6 0 0 1 0 -8.49"/></svg>';
@@ -102,6 +160,33 @@ function diffChip(d) {
   return c;
 }
 
+/// The runtime the agent declares, worn beside the host mark: the fleet is
+/// no longer all one program, and which one wrote these bytes decides what
+/// the rest of the card is allowed to offer. Absent on records that predate
+/// the field rather than guessed at.
+function runtimeChip(runtime) {
+  if (!runtime) return null;
+  const c = el("span", "rt-chip tip", runtime);
+  c.setAttribute("data-tip", `runtime · ${runtime}`);
+  return c;
+}
+
+/// The runtime's proper name, for the places that write it out in full.
+/// Only Claude Code has one worth spelling; every other runtime is known by
+/// exactly the name it declared, and an undeclared one is Claude (the
+/// DEFAULT_RUNTIME the fleet applies to dirs written before the field).
+export function runtimeLabel(runtime) {
+  if (!runtime || runtime === "claude") return "Claude Code";
+  return runtime;
+}
+
+/// The "we only watch this one" pill: a session from the CLI's own registry,
+/// running in a terminal somewhere on this machine. No agent dir, no verbs.
+/// The record may name the kind ("background"); `true` reads as "external".
+function externalPill(external) {
+  return el("span", "ext-pill", typeof external === "string" ? external : "external");
+}
+
 /// The dim broadcast glyph marking a remote agent; the host's name lives in
 /// the tooltip, not on the face — remote-ness is a property, not a grouping.
 function remoteMark(host) {
@@ -136,9 +221,9 @@ function toolRow(t) {
 // ---- the card ---------------------------------------------------------------
 
 /// Render one agent card. `opts.onAction(action, agent, value)` receives:
-/// details, new-session, open-workspace, allow-once, allow-always, deny,
-/// reply (value = the typed text), review-diff, forget, try-again,
-/// start-again.
+/// details, new-session, open-workspace, open-terminal, allow-once,
+/// allow-always, deny, reply (value = the typed text), review-diff, forget,
+/// try-again, start-again.
 ///
 /// `forget` is a deletion, not a hide: the terminal faces have no "hide it
 /// here" verb, because a card that outlives what it describes is how a fleet
@@ -154,26 +239,40 @@ export function renderAgentCard(agent, opts = {}) {
   return card;
 }
 
-/// Header: badge · label · icon-only place marks · diff chip · the two verbs
-/// (new session, open workspace) · recency. The full path and branch live in
-/// the tooltips and the overlay, never on the face.
+/// Header: badge · label · icon-only place marks (remote glyph, runtime
+/// chip) · diff chip · the verbs (open in terminal where the runtime can be
+/// resumed, new session, open workspace) · recency. The full path and branch
+/// live in the tooltips and the overlay, never on the face. A read-only row
+/// carries none of the verbs — they all act on an agent dir it does not have.
 function cardHead(agent, opts, root) {
   const head = div("ac-head");
   head.appendChild(el("span", "abadge " + stateMeta(agent.state).badge));
   head.appendChild(el("span", "ac-label", agent.label ?? ""));
   const path = el("span", "ac-path");
   if (agent.host) path.appendChild(remoteMark(agent.host));
+  const rt = runtimeChip(agent.runtime);
+  if (rt) path.appendChild(rt);
   head.appendChild(path);
   const diff = diffChip(agent.diffstat);
   if (diff) head.appendChild(diff);
-  head.appendChild(
-    svgBtn("ac-new tip", "new session here", NEW_SESSION_SVG, () =>
-      emit(root, opts, "new-session", agent))
-  );
-  head.appendChild(
-    svgBtn("ac-open tip tr", "open workspace", OPEN_WORKSPACE_SVG, () =>
-      emit(root, opts, "open-workspace", agent))
-  );
+  if (agent.external) head.appendChild(externalPill(agent.external));
+  const tip = resumeTip(agent);
+  if (!agent.readOnly) {
+    if (tip) {
+      head.appendChild(
+        svgBtn("ac-term tip", tip, OPEN_TERMINAL_SVG, () =>
+          emit(root, opts, "open-terminal", agent))
+      );
+    }
+    head.appendChild(
+      svgBtn("ac-new tip", "new session here", NEW_SESSION_SVG, () =>
+        emit(root, opts, "new-session", agent))
+    );
+    head.appendChild(
+      svgBtn("ac-open tip tr", "open workspace", OPEN_WORKSPACE_SVG, () =>
+        emit(root, opts, "open-workspace", agent))
+    );
+  }
   head.appendChild(el("span", "ac-time", agent.time ?? ""));
   return head;
 }
@@ -184,7 +283,9 @@ function cardHead(agent, opts, root) {
 function cardBody(agent, opts, root) {
   const body = div("ac-body");
   const tail = div("ac-tail");
-  const rows = tailWindow(agent.tail).map(toolRow);
+  // A runtime that doesn't name its tool calls has no tail to window — the
+  // adapter sends none, and the card invents none from raw output.
+  const rows = caps(agent).toolTail ? tailWindow(agent.tail).map(toolRow) : [];
   const extras = faceLines(agent);
   // The finished face leads with the agent's own closing summary; every
   // other face keeps the log order — rows first, the ask/question/error
@@ -237,7 +338,11 @@ function faceLines(agent) {
       return out;
     }
     default:
-      return [];
+      // Working is the only face with no line of its own, so a runtime that
+      // names no tool calls (or a session we only watch) would render an
+      // empty window. `note` is what such a record says instead — supplied
+      // by the caller, never invented here.
+      return agent.note ? [div("ac-say", agent.note)] : [];
   }
 }
 
@@ -245,16 +350,25 @@ function faceLines(agent) {
 /// quick reply for a question (most answers are one line — longer ones go
 /// through the workspace composer), and the wrap-up verbs for the terminal
 /// states. Working has none.
+///
+/// Gated on the runtime's capabilities, and gated by *absence*: a runtime
+/// that cannot be answered shows no allow/deny row and one that cannot be
+/// replied to shows no reply box, rather than either wearing a button that
+/// would do nothing. The state still renders — what the agent is waiting on
+/// is worth saying even where only its own terminal can answer it.
 function faceActions(agent, opts, root) {
+  if (agent.readOnly) return null;
+  const c = caps(agent);
   switch (agent.state) {
     case "needs-permission":
+      if (!c.answerPermission) return null;
       return actionRow(root, opts, agent, [
         ["allow once", "allow-once", true],
         ["always", "allow-always"],
         ["deny", "deny"],
       ]);
     case "needs-question":
-      return quickReply(root, opts, agent);
+      return c.reply ? quickReply(root, opts, agent) : null;
     case "finished":
       return actionRow(root, opts, agent, [
         ["review diff", "review-diff", true],
@@ -376,7 +490,9 @@ function vicoEl(cls, tip, svg) {
 function vitalsRow(agent) {
   const row = div("ac-vitals");
   if (agent.model) row.appendChild(el("span", "model-chip", agent.model));
-  const u = agent.usage;
+  // No usage capability, no rings: three dials reading 0% would be a claim
+  // about the run rather than an admission that nobody counted.
+  const u = caps(agent).usage ? agent.usage : null;
   if (u) {
     row.appendChild(meter("ctx", ctxTip(u.ctx), u.ctx?.percent));
     row.appendChild(meter("5h", windowTip(u.fiveHour), u.fiveHour?.percent));
@@ -401,11 +517,15 @@ function vitalsRow(agent) {
 // scan like a table.
 
 /// The one quick action a row carries where the state wants one. Working and
-/// exited rows carry none — nothing is waiting on the user.
-export function quickAction(state) {
+/// exited rows carry none — nothing is waiting on the user. The two
+/// waiting-on-you actions are gated the same way the card's are: a runtime
+/// that cannot be answered from here offers no button for it.
+export function quickAction(state, c = caps()) {
   switch (state) {
-    case "needs-permission": return { label: "allow once", action: "allow-once", primary: true };
-    case "needs-question": return { label: "reply", action: "reply" };
+    case "needs-permission":
+      return c.answerPermission
+        ? { label: "allow once", action: "allow-once", primary: true } : null;
+    case "needs-question": return c.reply ? { label: "reply", action: "reply" } : null;
     case "error": return { label: "try again", action: "try-again" };
     case "finished": return { label: "review diff", action: "review-diff", primary: true };
     default: return null;
@@ -453,11 +573,13 @@ function listActivity(agent) {
       break;
     }
     default: {
-      const last = tailWindow(agent.tail, 1)[0];
+      const last = caps(agent).toolTail ? tailWindow(agent.tail, 1)[0] : null;
       if (last) {
         act.appendChild(el("span", "tdot " + (last.running ? "run" : "ok")));
         act.appendChild(el("span", "tname", last.tool ?? ""));
         act.appendChild(el("span", "targ", last.arg ?? ""));
+      } else if (agent.note) {
+        act.appendChild(el("span", "txt", agent.note));
       }
     }
   }
@@ -474,15 +596,18 @@ export function renderAgentListRow(agent, opts = {}) {
 
   const place = el("span", "l-place");
   if (agent.host) place.appendChild(remoteMark(agent.host));
+  const rt = runtimeChip(agent.runtime);
+  if (rt) place.appendChild(rt);
   place.appendChild(el("span", "dir", dirDisplay(agent.cwd)));
   if (agent.branch) place.appendChild(el("span", "branch", agent.branch));
   const diff = diffChip(agent.diffstat);
   if (diff) place.appendChild(diff);
+  if (agent.external) place.appendChild(externalPill(agent.external));
   row.appendChild(place);
 
   row.appendChild(listActivity(agent));
 
-  const qa = quickAction(agent.state);
+  const qa = agent.readOnly ? null : quickAction(agent.state, caps(agent));
   if (qa) {
     row.appendChild(
       mkBtn(qa.label, "ac-btn" + (qa.primary ? " primary" : "") + " l-quick", (e) => {
@@ -492,10 +617,15 @@ export function renderAgentListRow(agent, opts = {}) {
     );
   }
 
+  // The row's one ring, on the same terms as the card's three: absent
+  // rather than printing 0% for a runtime that reports no tokens. The cell
+  // itself stays, so the fixed-width columns still line up.
   const ctx = el("span", "l-ctx tip");
-  ctx.setAttribute("data-tip", "ctx " + ctxTip(agent.usage?.ctx));
-  ctx.appendChild(ringEl(agent.usage?.ctx?.percent));
-  ctx.append(`${clampPct(agent.usage?.ctx?.percent)}%`);
+  if (caps(agent).usage) {
+    ctx.setAttribute("data-tip", "ctx " + ctxTip(agent.usage?.ctx));
+    ctx.appendChild(ringEl(agent.usage?.ctx?.percent));
+    ctx.append(`${clampPct(agent.usage?.ctx?.percent)}%`);
+  }
   row.appendChild(ctx);
 
   const model = el("span", "l-model");
@@ -507,14 +637,23 @@ export function renderAgentListRow(agent, opts = {}) {
   row.appendChild(state);
 
   row.appendChild(el("span", "r-time", agent.time ?? ""));
-  row.appendChild(
-    svgBtn("ac-new tip", "new session here", NEW_SESSION_SVG, () =>
-      emit(row, opts, "new-session", agent))
-  );
-  row.appendChild(
-    svgBtn("ac-open tip tr", "open workspace", OPEN_WORKSPACE_SVG, () =>
-      emit(row, opts, "open-workspace", agent))
-  );
+  const rtip = resumeTip(agent);
+  if (!agent.readOnly) {
+    if (rtip) {
+      row.appendChild(
+        svgBtn("ac-term tip", rtip, OPEN_TERMINAL_SVG, () =>
+          emit(row, opts, "open-terminal", agent))
+      );
+    }
+    row.appendChild(
+      svgBtn("ac-new tip", "new session here", NEW_SESSION_SVG, () =>
+        emit(row, opts, "new-session", agent))
+    );
+    row.appendChild(
+      svgBtn("ac-open tip tr", "open workspace", OPEN_WORKSPACE_SVG, () =>
+        emit(row, opts, "open-workspace", agent))
+    );
+  }
   row.addEventListener("click", () => emit(row, opts, "details", agent));
   return row;
 }
@@ -553,34 +692,41 @@ function openWorkspaceBtn(root, opts, agent) {
 
 /// The pending-ask block for the two needs-input states: the face's own
 /// say/sub lines, the answer verbs (or the quick reply), and the explicit
-/// open-workspace exit.
+/// open-workspace exit. The answering half is capability-gated exactly as
+/// the card's is; what remains is the ask itself and the way out to the
+/// workspace, which is where an unanswerable ask has to be answered.
 function ovlAsk(agent, opts, root) {
   const box = div("ovl-ask");
   for (const line of faceLines(agent)) box.appendChild(line);
+  const c = caps(agent);
   const actions = div("ac-actions");
   if (agent.state === "needs-permission") {
-    for (const [label, action, primary] of [
-      ["allow once", "allow-once", true],
-      ["always", "allow-always"],
-      ["deny", "deny"],
-    ]) {
-      actions.appendChild(
-        mkBtn(label, "ac-btn" + (primary ? " primary" : ""), (e) => {
-          e.stopPropagation?.();
-          emit(root, opts, action, agent);
-        })
-      );
+    if (c.answerPermission) {
+      for (const [label, action, primary] of [
+        ["allow once", "allow-once", true],
+        ["always", "allow-always"],
+        ["deny", "deny"],
+      ]) {
+        actions.appendChild(
+          mkBtn(label, "ac-btn" + (primary ? " primary" : ""), (e) => {
+            e.stopPropagation?.();
+            emit(root, opts, action, agent);
+          })
+        );
+      }
     }
-  } else {
+  } else if (c.reply) {
     actions.appendChild(quickReply(root, opts, agent));
   }
-  actions.appendChild(openWorkspaceBtn(root, opts, agent));
-  box.appendChild(actions);
+  if (!agent.readOnly) actions.appendChild(openWorkspaceBtn(root, opts, agent));
+  if (actions.children.length) box.appendChild(actions);
   return box;
 }
 
 function ovlUsage(agent, body) {
-  const u = agent.usage;
+  // Same rule as the vitals row: a runtime that counts no tokens gets no
+  // usage section at all, not a section full of zeroes.
+  const u = caps(agent).usage ? agent.usage : null;
   if (!u) return;
   body.appendChild(div("ovl-sect", "usage"));
   if (u.ctx) {
@@ -607,7 +753,7 @@ function ovlUsage(agent, body) {
   }
 }
 
-function ovlRun(agent, body) {
+function ovlRun(agent, body, opts, root) {
   body.appendChild(div("ovl-sect", "run"));
   if (agent.model) {
     body.appendChild(ovlRow("model", el("span", "model-chip", agent.model),
@@ -623,8 +769,26 @@ function ovlRun(agent, body) {
   const started = [agent.started?.at, agent.started?.by,
     agent.turn != null ? `turn ${agent.turn}` : null].filter(Boolean).join(" · ");
   if (started) body.appendChild(ovlRow("started", started));
-  if (agent.cliVersion) body.appendChild(ovlRow("cli", `Claude Code v${agent.cliVersion}`));
+  if (agent.runtime) {
+    body.appendChild(ovlRow("runtime", el("span", "rt-chip", agent.runtime)));
+  }
+  if (agent.cliVersion) {
+    body.appendChild(ovlRow("cli", `${runtimeLabel(agent.runtime)} v${agent.cliVersion}`));
+  }
   if (agent.agentDir) body.appendChild(ovlRow("agent dir", agent.agentDir));
+  const tip = resumeTip(agent);
+  if (tip) {
+    // The command in full, with the button that runs it — the one place the
+    // face is allowed to be verbose about what "open in terminal" means.
+    const b = el("button", "ac-open");
+    b.innerHTML = (agent.host ? "copy resume command " : "open in terminal ") + OPEN_TERMINAL_SVG;
+    b.setAttribute("title", tip);
+    b.addEventListener("click", (e) => {
+      e.stopPropagation?.();
+      emit(root, opts, "open-terminal", agent);
+    });
+    body.appendChild(ovlRow("resume", el("code", "ovl-cmd", agent.resumeCommand), b));
+  }
 }
 
 function ovlActivity(agent, body) {
@@ -641,10 +805,17 @@ function ovlFoot(agent) {
     s.append(` ${label}`);
     return s;
   };
-  // ↵ maps to the state's pending answer; only the permission overlay has one.
-  if (agent.state === "needs-permission") foot.appendChild(kb("↵", "allow once"));
-  foot.appendChild(kb("o", "open workspace"));
-  foot.appendChild(kb("n", "new session"));
+  // ↵ maps to the state's pending answer; only the permission overlay has
+  // one, and only where the runtime can be told. The hints are the keys
+  // openAgentDetails actually binds — never a key that would do nothing.
+  if (agent.state === "needs-permission" && !agent.readOnly && caps(agent).answerPermission) {
+    foot.appendChild(kb("↵", "allow once"));
+  }
+  if (!agent.readOnly) {
+    foot.appendChild(kb("o", "open workspace"));
+    foot.appendChild(kb("n", "new session"));
+    if (resumeTip(agent)) foot.appendChild(kb("t", agent.host ? "copy resume" : "in terminal"));
+  }
   foot.appendChild(kb("esc", "close"));
   foot.appendChild(el("span", "right", "read from the agent dir — still not attached"));
   return foot;
@@ -673,7 +844,7 @@ export function renderAgentDetails(agent, opts = {}) {
     body.appendChild(ovlAsk(agent, opts, wrap));
   }
   ovlUsage(agent, body);
-  ovlRun(agent, body);
+  ovlRun(agent, body, opts, wrap);
   ovlActivity(agent, body);
   ovl.appendChild(body);
 
@@ -687,8 +858,10 @@ export function renderAgentDetails(agent, opts = {}) {
 }
 
 /// Mount the overlay and wire its keys: esc closes, o opens the workspace,
-/// n starts a new session, ↵ answers a pending permission ask — all inert
-/// while typing in the quick reply. Returns the close function.
+/// n starts a new session, t picks the session up in a terminal where the
+/// runtime can be resumed, ↵ answers a pending permission ask — all inert
+/// while typing in the quick reply, and all but esc inert on a read-only
+/// row or a runtime that can't be answered. Returns the close function.
 export function openAgentDetails(agent, opts = {}) {
   const mount = opts.host ?? document.body;
   const wrap = renderAgentDetails(agent, opts);
@@ -704,9 +877,12 @@ export function openAgentDetails(agent, opts = {}) {
     }
     const tag = e.target?.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA") return;
+    if (agent.readOnly) return; // nothing here to open, start or answer
     if (e.key === "o") emit(wrap, opts, "open-workspace", agent);
     else if (e.key === "n") emit(wrap, opts, "new-session", agent);
-    else if (e.key === "Enter" && agent.state === "needs-permission") {
+    else if (e.key === "t" && resumeTip(agent)) emit(wrap, opts, "open-terminal", agent);
+    else if (e.key === "Enter" && agent.state === "needs-permission" &&
+             caps(agent).answerPermission) {
       emit(wrap, opts, "allow-once", agent);
     }
   };

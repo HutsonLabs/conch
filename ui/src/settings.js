@@ -48,6 +48,13 @@ export const DEFAULTS = {
   // to approve a held peer message — it parks and silently expires — so a
   // user who wants peer messaging picks accept (or refuse) explicitly here.
   claudeCrossSessionInbound: "",
+  // The built-in chat panel, retired in favour of running the CLI's own TUI in
+  // a terminal tab. Off means it is not in the panel rotation at all — no ⌘3,
+  // no More… row, and a workspace that remembered it open before the upgrade
+  // comes back without it. On restores it, minus the keybinding. Nothing on
+  // disk is touched either way: the conversations are still there, and this is
+  // the switch that brings them back into view for as long as the panel ships.
+  claudeLegacyPanel: false,
   // ⌘F find bar toggles (find.js). Persisted like any other preference so the
   // bar reopens the way it was left; shared by the terminal and chat bars.
   findRegex: false,

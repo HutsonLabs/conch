@@ -252,7 +252,7 @@ beforeAll(async () => {
   });
 });
 
-beforeEach(() => {
+beforeEach(async () => {
   invokes = [];
   replies = {};
   confirms = [];
@@ -262,12 +262,31 @@ beforeEach(() => {
   });
   confirmAnswer = true;
   winEvents = [];
-  mod.closeDashboard();
+  closeFleet();
   mod._resetForTest();
-  doc.body.dataset.dashboard = "off";
+  await legacyChat(false); // the shipped default, whatever the last test did
 });
 
-const pane = () => doc.getElementById("dashboard-pane");
+/// The fleet is an ordinary panel now: main.js paints the body flag and
+/// dashboard.js follows it. These do main.js's half, so the tests drive the
+/// panel the same way the app does.
+function openFleet() {
+  doc.body.dataset.fleet = "on";
+  mod.syncFleetPanel();
+}
+function closeFleet() {
+  doc.body.dataset.fleet = "off";
+  mod.syncFleetPanel();
+}
+
+/// Flip the legacy chat panel setting for one test (beforeEach puts it back).
+/// Imported lazily so this file keeps its "stub the DOM first" import order.
+async function legacyChat(on) {
+  const { setSettings } = await import("../src/settings.js");
+  setSettings({ claudeLegacyPanel: on });
+}
+
+const pane = () => doc.getElementById("fleet-pane");
 
 /// Let a chain of awaits inside the module settle.
 const settle = async (n = 20) => {
@@ -345,37 +364,59 @@ function sevenAgents() {
 
 // ---- #50: the panel shell ---------------------------------------------------
 
-test("toggleDashboard opens the pane over the panels and closes it again", async () => {
-  expect(doc.body.dataset.dashboard).toBe("off");
-  mod.toggleDashboard();
-  expect(doc.body.dataset.dashboard).toBe("on");
+test("the panel becoming visible builds the pane once and keeps it", () => {
+  expect(doc.body.dataset.fleet).toBe("off");
+  openFleet();
   const p = pane();
   expect(p).not.toBeNull();
   expect(p.querySelector(".dash")).not.toBeNull();
   expect(p.querySelector(".dash-bar")).not.toBeNull();
   expect(p.querySelector(".dash-scroll")).not.toBeNull();
-  mod.toggleDashboard();
-  expect(doc.body.dataset.dashboard).toBe("off");
+  closeFleet();
   // The pane is kept, only hidden by the body flag — no rebuild on re-open.
+  openFleet();
   expect(pane()).toBe(p);
+  closeFleet();
+});
+
+test("⌘⇧D and the titlebar button ask main.js for the panel, they don't paint it", () => {
+  // The alias owns no flag of its own: it dispatches, and main.js decides —
+  // including the refusal to close the last open panel.
+  winEvents = [];
+  mod.toggleDashboard();
+  expect(winEvents.map((e) => [e.type, e.detail])).toEqual([["toggle-panel", "fleet"]]);
+  expect(doc.body.dataset.fleet).toBe("off");
+});
+
+test("a panel-visibility event for the fleet starts and stops the poll", async () => {
+  replies.fleet_list = { hosts: [], agents: [] };
+  doc.body.dataset.fleet = "on";
+  window.dispatchEvent(new CustomEvent("panel-visibility", { detail: { name: "fleet", on: true } }));
+  await settle();
+  expect(invokes.filter(([c]) => c === "fleet_list").length).toBe(1);
+  // Another panel's visibility is none of this module's business.
+  invokes = [];
+  window.dispatchEvent(new CustomEvent("panel-visibility", { detail: { name: "editor", on: false } }));
+  await settle();
+  expect(invokes.length).toBe(0);
+  closeFleet();
 });
 
 test("opening fetches the fleet and closing stops caring about the reply", async () => {
   replies.fleet_list = { hosts: [], agents: [] };
-  mod.openDashboard();
+  openFleet();
   await Promise.resolve();
   expect(invokes.filter(([c]) => c === "fleet_list").length).toBe(1);
-  mod.closeDashboard();
+  closeFleet();
 });
 
-test("show-panel for a workspace panel dismisses the dashboard; 'dashboard' opens it", () => {
-  mod.openDashboard();
-  expect(doc.body.dataset.dashboard).toBe("on");
-  window.dispatchEvent(new CustomEvent("show-panel", { detail: "claude" }));
-  expect(doc.body.dataset.dashboard).toBe("off");
-  window.dispatchEvent(new CustomEvent("show-panel", { detail: "dashboard" }));
-  expect(doc.body.dataset.dashboard).toBe("on");
-  mod.closeDashboard();
+test("another panel coming forward leaves the fleet alone", () => {
+  // It used to be a cover, so every show-panel dismissed it. It is a peer of
+  // those panels now: opening the editor beside it changes nothing here.
+  openFleet();
+  window.dispatchEvent(new CustomEvent("show-panel", { detail: "editor" }));
+  expect(doc.body.dataset.fleet).toBe("on");
+  closeFleet();
 });
 
 test("footer hints are the exact spec copy", () => {
@@ -386,69 +427,56 @@ test("footer hints are the exact spec copy", () => {
     ["⌘⇧A", "palette"],
   ]);
   expect(mod.FOOT_NOTE).toBe("status from ~/.term-hut/agents — no attach needed");
-  mod.openDashboard();
+  openFleet();
   const foot = pane().querySelector(".dash-foot");
   expect(foot.textContent).toBe(
     "↵ open workspacen new sessionclick card details⌘⇧A palette" +
       "status from ~/.term-hut/agents — no attach needed"
   );
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("moreMenuModel carries shell.html's sections, order and chords", () => {
-  const m = mod.moreMenuModel({ terminal: true, editor: false, claude: false, dashboard: true });
+  const m = mod.moreMenuModel({ terminal: true, editor: false, fleet: true });
   expect(m.map((s) => s.title)).toEqual(["panels", "app"]);
+  // Three panel rows, not four: the fleet is a panel now, so a separate
+  // "Fleet dashboard" row would list the same thing twice.
   expect(m[0].items.map((i) => [i.label, i.kbd ?? null])).toEqual([
     ["Terminal", "⌘1"],
     ["Editor", "⌘2"],
-    ["Claude", "⌘3"],
-    ["Fleet dashboard", "⌘⇧D"],
+    ["Fleet", "⌘3"],
   ]);
   expect(m[1].items.map((i) => [i.label, i.kbd ?? null])).toEqual([
     ["Settings…", "⌘,"],
     ["About term.hut", null],
   ]);
-  expect(m[0].items.map((i) => !!i.checked)).toEqual([true, false, false, true]);
+  expect(m[0].items.map((i) => !!i.checked)).toEqual([true, false, true]);
 });
 
-test("menu panel rows route through show-panel, which also dismisses the dashboard", () => {
-  mod.openDashboard();
-  const menu = mod.renderMoreMenu(
-    mod.moreMenuModel({ terminal: true, editor: false, claude: false, dashboard: true })
-  );
+test("menu panel rows route through show-panel, the fleet's row included", () => {
+  const menu = mod.renderMoreMenu(mod.moreMenuModel({ terminal: true, editor: false, fleet: false }));
   const rows = menu.querySelectorAll(".pop-row");
-  expect(rows.length).toBe(6);
-  fire(rows[2], "click"); // Claude
+  expect(rows.length).toBe(5);
+  fire(rows[2], "click"); // Fleet
   const ev = winEvents.find((e) => e.type === "show-panel");
-  expect(ev?.detail).toBe("claude");
-  expect(doc.body.dataset.dashboard).toBe("off");
-});
-
-test("the menu row for the dashboard toggles it", () => {
-  expect(doc.body.dataset.dashboard).toBe("off");
-  mod.runMenuAction("dashboard");
-  expect(doc.body.dataset.dashboard).toBe("on");
-  mod.runMenuAction("dashboard");
-  expect(doc.body.dataset.dashboard).toBe("off");
+  expect(ev?.detail).toBe("fleet");
 });
 
 test("open panels wear the checkmark in the rendered menu", () => {
-  const menu = mod.renderMoreMenu(
-    mod.moreMenuModel({ terminal: true, editor: false, claude: true, dashboard: false })
-  );
+  const menu = mod.renderMoreMenu(mod.moreMenuModel({ terminal: true, editor: false, fleet: true }));
   const rows = menu.querySelectorAll(".pop-row");
   const hasCheck = (r) => !!r.querySelector(".ck");
-  expect(rows.map(hasCheck)).toEqual([true, false, true, false, false, false]);
+  expect(rows.map(hasCheck)).toEqual([true, false, true, false, false]);
 });
 
 // ---- #51: the toolbar -------------------------------------------------------
 
 test("the filter field wears the exact placeholder", async () => {
   expect(mod.FILTER_PLACEHOLDER).toBe("filter — label, cwd, host");
-  mod.openDashboard();
+  openFleet();
   const input = pane().querySelector(".df-input");
   expect(input.getAttribute("placeholder")).toBe("filter — label, cwd, host");
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("chipModel counts the live fleet", () => {
@@ -464,7 +492,7 @@ test("chipModel counts the live fleet", () => {
 
 test("chips render live counts; zero-count chips wear the bare label", async () => {
   replies.fleet_list = { hosts: [], agents: sevenAgents() };
-  mod.openDashboard();
+  openFleet();
   await settle();
   const chips = pane().querySelectorAll(".fchip");
   expect(chips.map((c) => c.textContent)).toEqual([
@@ -475,24 +503,24 @@ test("chips render live counts; zero-count chips wear the bare label", async () 
     "uncommitted", // no dirty worktrees — label only, like 09's `needs you`
   ]);
   expect(chips[0].classList.contains("active")).toBe(true);
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("clicking a chip filters; re-clicking it returns to all", async () => {
   replies.fleet_list = { hosts: [], agents: sevenAgents() };
-  mod.openDashboard();
+  openFleet();
   await settle();
   const working = pane().querySelectorAll(".fchip")[2];
   fire(working, "click");
   expect(mod.visibleAgents().map((a) => a.id)).toEqual(["ag_notes", "ag_bench"]);
   fire(pane().querySelectorAll(".fchip")[2], "click");
   expect(mod.visibleAgents().length).toBe(7);
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("typing in the filter narrows over label, cwd and host", async () => {
   replies.fleet_list = { hosts: [], agents: sevenAgents() };
-  mod.openDashboard();
+  openFleet();
   await settle();
   const input = pane().querySelector(".df-input");
   input.value = "gpu-box";
@@ -501,7 +529,7 @@ test("typing in the filter narrows over label, cwd and host", async () => {
   input.value = "code/ag_notes";
   fire(input, "input");
   expect(mod.visibleAgents().map((a) => a.id)).toEqual(["ag_notes"]);
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("the uncommitted chip is fed by housekeeping's dirty detection", async () => {
@@ -511,19 +539,19 @@ test("the uncommitted chip is fed by housekeeping's dirty detection", async () =
       ? { worktree: { repo: "/Users/u/code", name: "t", path: args.cwd }, exists: true,
           dirty: true, added: 102, deleted: 38 }
       : { worktree: null, exists: false, dirty: false, added: 0, deleted: 0 };
-  mod.openDashboard();
+  openFleet();
   await settle();
   const chips = pane().querySelectorAll(".fchip");
   expect(chips[4].textContent).toBe("uncommitted 1");
   fire(chips[4], "click");
   expect(mod.visibleAgents().map((a) => a.id)).toEqual(["ag_triage"]);
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("grid/list choice persists across restarts via the ui-state blob", async () => {
   expect(mod.viewPref({})).toBe("grid");
   expect(mod.viewPref({ dashView: "list" })).toBe("list");
-  mod.openDashboard();
+  openFleet();
   const [gridBtn, listBtn] = pane().querySelectorAll(".dtool");
   expect(gridBtn.classList.contains("active")).toBe(true);
   fire(listBtn, "click");
@@ -534,7 +562,7 @@ test("grid/list choice persists across restarts via the ui-state blob", async ()
   expect(gridBtn.classList.contains("active")).toBe(false);
   fire(gridBtn, "click");
   expect(getUiState().dashView).toBe("grid");
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("account rings carry usage.js's window data in their tooltips", async () => {
@@ -545,13 +573,13 @@ test("account rings carry usage.js's window data in their tooltips", async () =>
     week: { percent: 72, resetsAt: thu.toISOString() },
   };
   replies.fleet_list = { hosts: [], agents: [] };
-  mod.openDashboard();
+  openFleet();
   await settle();
   const ms = pane().querySelector(".dash-right").querySelectorAll(".m");
   expect(ms[0].getAttribute("data-tip")).toBe("account 5h window · 34% · resets 1h 12m");
   expect(ms[1].getAttribute("data-tip")).toContain("account weekly · 72% · resets ");
   expect(ms[0].querySelector(".ring").style["--p"]).toBe("34");
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("fmtReset speaks the mockup's three shapes", () => {
@@ -568,7 +596,7 @@ test("fmtReset speaks the mockup's three shapes", () => {
 });
 
 test("new agent dispatches the E10 contract and says so while nothing listens", async () => {
-  mod.openDashboard();
+  openFleet();
   const newBtn = pane().querySelector(".dash-new");
   fire(newBtn, "click");
   const ev = winEvents.find((e) => e.type === "new-agent-open");
@@ -581,7 +609,7 @@ test("new agent dispatches the E10 contract and says so while nothing listens", 
   fire(newBtn, "click");
   expect(doc.body.querySelector(".toast")).toBeNull();
   delete winListeners["new-agent-open"];
-  mod.closeDashboard();
+  closeFleet();
 });
 
 const LEFTOVERS = [
@@ -596,7 +624,7 @@ const LEFTOVERS = [
 test("the broom wears the leftover count and opens the drawer", async () => {
   replies.fleet_list = { hosts: [], agents: sevenAgents() };
   replies.housekeep_scan = { rows: LEFTOVERS.map((r) => ({ ...r })) };
-  mod.openDashboard();
+  openFleet();
   await settle(40);
   const broom = pane().querySelectorAll(".dtool")[2];
   expect(broom.querySelector(".hk-count").textContent).toBe("2");
@@ -609,7 +637,7 @@ test("the broom wears the leftover count and opens the drawer", async () => {
   expect(drawer).not.toBeNull();
   // safe rows pre-checked, dirty never — housekeeping.js's rule, live here
   expect(drawer.querySelector(".hk-clean").textContent).toBe("remove 1 safe");
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("an empty sweep says what it swept, and a failed repo is never silent", async () => {
@@ -618,7 +646,7 @@ test("an empty sweep says what it swept, and a failed repo is never silent", asy
     rows: [],
     errors: [{ repo: "/Users/u/code/app", host: null, error: "not a git repository" }],
   };
-  mod.openDashboard();
+  openFleet();
   await settle(40);
   const broom = pane().querySelectorAll(".dtool")[2];
   expect(broom.querySelector(".hk-count").hidden).toBe(true);
@@ -633,26 +661,26 @@ test("an empty sweep says what it swept, and a failed repo is never silent", asy
   expect(empty.querySelector(".s").textContent).toContain(".claude/worktrees/");
   expect(drawer.querySelector(".hk-err").querySelector(".meta").textContent)
     .toBe("not a git repository");
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("the sweep excludes the worktrees of agents that are still alive", async () => {
   replies.fleet_list = { hosts: [], agents: sevenAgents() };
   replies.housekeep_scan = { rows: [], errors: [] };
-  mod.openDashboard();
+  openFleet();
   await settle(40);
   const scan = invokes.find(([c]) => c === "housekeep_scan");
   // the exited one's tree is fair game; every live agent's is its workspace
   expect(scan[1].excludePaths).not.toContain("/Users/u/code/ag_gone");
   expect(scan[1].excludePaths).toContain("/Users/u/code/ag_triage");
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("remove-safe routes the checked rows through housekeep_remove and rescans", async () => {
   replies.fleet_list = { hosts: [], agents: sevenAgents() };
   replies.housekeep_scan = { rows: LEFTOVERS.map((r) => ({ ...r })) };
   replies.housekeep_remove = (args) => args.items.map((i) => ({ ...i, ok: true }));
-  mod.openDashboard();
+  openFleet();
   await settle(40);
   fire(pane().querySelectorAll(".dtool")[2], "click");
   await settle(40);
@@ -665,7 +693,7 @@ test("remove-safe routes the checked rows through housekeep_remove and rescans",
       branch: "e9", conn: null },
   ]);
   expect(invokes.filter(([c]) => c === "housekeep_scan").length).toBeGreaterThanOrEqual(2);
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("scanTargets sweeps one target per host+repo and skips peers and stale hosts", () => {
@@ -724,6 +752,145 @@ test("toCardRecord splits the wire states into the card's faces", () => {
   expect(x.agentDir).toBe("~/.term-hut/agents/ag_docs");
 });
 
+// ---- the bell ---------------------------------------------------------------
+// The titlebar bell's source is this poll now, not the chat panel: every
+// agent on every known host, ringing on the TRANSITION into a state that
+// wants a human.
+
+const NO_CAPS = { answerPermission: false, reply: false, usage: false, toolTail: false };
+const remote = (over = {}) =>
+  ({ host: "ssh deck.local", hostKind: "ssh", hostKey: "ssh:@deck.local:0", ...over });
+const states = (pairs) => new Map(pairs);
+
+test("the bell rings on the transition, never on the tick that finds it again", () => {
+  const working = [ag("ag_a", "working")];
+  const done = [ag("ag_a", "finished", remote({ stateDetail: { summary: "3 findings" } }))];
+
+  // First look seeds silently: a fleet full of finished agents is history.
+  const first = mod.fleetBellEvents(null, done);
+  expect(first.notices).toEqual([]);
+  expect(first.states).toEqual(states([["ag_a", "finished"]]));
+
+  const entered = mod.fleetBellEvents(states([["ag_a", "working"]]), done);
+  expect(entered.notices.map((n) => [n.id, n.state, n.title, n.body]))
+    .toEqual([["ag_a", "finished", "ag_a finished", "3 findings"]]);
+  // Still finished on the next tick — the news already broke.
+  expect(mod.fleetBellEvents(entered.states, done).notices).toEqual([]);
+  // And back to working rings nothing: that is not a state anyone must act on.
+  expect(mod.fleetBellEvents(entered.states, working).notices).toEqual([]);
+});
+
+test("an agent we have never seen seeds silently — a reconnect is not news", () => {
+  // A host coming back hands us agents whose states are hours old.
+  const fresh = [ag("ag_new", "finished", remote({ stateDetail: { summary: "done" } }))];
+  const got = mod.fleetBellEvents(states([["ag_other", "working"]]), fresh);
+  expect(got.notices).toEqual([]);
+  expect(got.states.get("ag_new")).toBe("finished");
+});
+
+test("the four bell states say what happened; working and exited say nothing", () => {
+  const from = (over) => {
+    const a = ag("ag_x", "working");
+    const b = ag("ag_x", over.state, remote(over));
+    return mod.fleetBellEvents(mod.fleetBellEvents(null, [a]).states, [b]).notices;
+  };
+  expect(mod.BELL_STATES)
+    .toEqual(["needs-permission", "needs-question", "error", "finished"]);
+  expect(from({
+    state: "waiting-on-you",
+    stateDetail: { reason: "permission", tool: "Bash", command: "cargo sqlx migrate run" },
+  })[0]).toMatchObject({
+    state: "needs-permission",
+    title: "ag_x needs permission",
+    body: "Bash wants to run cargo sqlx migrate run",
+  });
+  expect(from({ state: "waiting-on-you", stateDetail: { reason: "question", question: "staging only?" } })[0])
+    .toMatchObject({ state: "needs-question", title: "ag_x has a question", body: "staging only?" });
+  expect(from({ state: "error", stateDetail: { message: "CUDA error" } })[0])
+    .toMatchObject({ state: "error", title: "ag_x stopped on an error", body: "CUDA error" });
+  expect(from({ state: "exited" })).toEqual([]);
+});
+
+test("a runtime that can't be answered rings no waiting-on-you notice", () => {
+  const seed = states([["ag_g", "working"]]);
+  const asking = (over) => [ag("ag_g", "waiting-on-you", remote({
+    capabilities: NO_CAPS, ...over,
+  }))];
+  expect(mod.fleetBellEvents(seed, asking({
+    stateDetail: { reason: "permission", tool: "Bash" },
+  })).notices).toEqual([]);
+  expect(mod.fleetBellEvents(seed, asking({
+    stateDetail: { reason: "question", question: "which?" },
+  })).notices).toEqual([]);
+  // The same states from a capable runtime do ring.
+  expect(mod.fleetBellEvents(seed, [ag("ag_g", "waiting-on-you", remote({
+    stateDetail: { reason: "question", question: "which?" },
+  }))]).notices.length).toBe(1);
+});
+
+test("local endings stay with announce.rs; remote endings ring from here", () => {
+  const seed = states([["ag_l", "working"], ["ag_r", "working"]]);
+  const ended = (id, over) => ag(id, "finished", { stateDetail: { summary: "s" }, ...over });
+  // announce.rs watches the local agents dir and already reports these, with
+  // a richer row and without needing the fleet on screen.
+  expect(mod.fleetBellEvents(seed, [ended("ag_l")]).notices).toEqual([]);
+  expect(mod.fleetBellEvents(seed, [ag("ag_l", "error", { stateDetail: { message: "boom" } })]).notices)
+    .toEqual([]);
+  // Its watcher never leaves this machine, so a remote ending rings or nothing does.
+  expect(mod.fleetBellEvents(seed, [ended("ag_r", remote())]).notices.map((n) => n.id))
+    .toEqual(["ag_r"]);
+});
+
+test("the poll fans its notices out as fleet-notify window events", async () => {
+  replies.fleet_list = { hosts: [], agents: [ag("ag_a", "working")] };
+  openFleet();
+  await settle();
+  winEvents.length = 0;
+  replies.fleet_list = { hosts: [], agents: [
+    ag("ag_a", "waiting-on-you", {
+      stateDetail: { reason: "permission", tool: "Bash", command: "rm -rf build" },
+    }),
+  ] };
+  await mod.refreshDashboard();
+  const fired = winEvents.filter((e) => e.type === "fleet-notify");
+  expect(fired.length).toBe(1);
+  expect(fired[0].detail.title).toBe("ag_a needs permission");
+  expect(fired[0].detail.body).toBe("Bash wants to run rm -rf build");
+  // The fleet knows how to get back to the agent; the bell only holds the notice.
+  expect(typeof fired[0].detail.onClick).toBe("function");
+  fired[0].detail.onClick();
+  expect(pane().querySelector(".ovl-wrap")).not.toBeNull();
+});
+
+test("closing the fleet forgets the baseline, so reopening rings for no history", async () => {
+  replies.fleet_list = { hosts: [], agents: [ag("ag_a", "working")] };
+  openFleet();
+  await settle();
+  closeFleet();
+  replies.fleet_list = { hosts: [], agents: [ag("ag_a", "finished", remote({
+    stateDetail: { summary: "landed while you were away" },
+  }))] };
+  openFleet();
+  winEvents.length = 0;
+  await mod.refreshDashboard();
+  expect(winEvents.filter((e) => e.type === "fleet-notify")).toEqual([]);
+});
+
+test("toCardRecord carries the runtime and its capabilities to the card", () => {
+  // The one place a wire entry becomes a card record: what it drops here, the
+  // card can never see. Both fields ride through exactly as the adapter
+  // stamped them (fleet.rs enrich_entry).
+  const caps = { answerPermission: false, reply: false, usage: false, toolTail: false };
+  const rec = mod.toCardRecord(ag("ag_g", "working", { runtime: "codex", capabilities: caps }));
+  expect(rec.runtime).toBe("codex");
+  expect(rec.capabilities).toEqual(caps);
+  // An entry from a backend that predates the fields guesses at neither —
+  // agentCard.js is where absent turns back into Claude Code.
+  const old = mod.toCardRecord(ag("ag_a", "working"));
+  expect(old.runtime).toBeUndefined();
+  expect(old.capabilities).toBeUndefined();
+});
+
 test("toCardRecord folds the worktree footprint in as the diff chip", () => {
   const fp = { worktree: { repo: "/r", name: "x", path: "/r/.claude/worktrees/x" },
     exists: true, dirty: true, added: 183, deleted: 42 };
@@ -737,7 +904,7 @@ const content = () => pane().querySelector(".dash-scroll").children[0];
 
 test("the grid is one flat run of cards; remote agents wear the dim broadcast glyph", async () => {
   replies.fleet_list = { hosts: [], agents: sevenAgents() };
-  mod.openDashboard();
+  openFleet();
   await settle(40);
   expect(content().className).toContain("dash-grid");
   const cards = content().querySelectorAll(".acard");
@@ -746,25 +913,25 @@ test("the grid is one flat run of cards; remote agents wear the dim broadcast gl
   expect(withRmt.length).toBe(2); // deck.local + gpu-box, nobody else
   expect(withRmt[0].querySelector(".rmt").getAttribute("data-tip"))
     .toBe("remote · ssh deck.local");
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("stale hosts dim their cards to last-known values", async () => {
   const agents = sevenAgents();
   agents[3].stale = true; // gpu-box went quiet
   replies.fleet_list = { hosts: [], agents };
-  mod.openDashboard();
+  openFleet();
   await settle(40);
   const cards = content().querySelectorAll(".acard");
   expect(cards.map((c) => c.classList.contains("stale"))).toEqual(
     [false, false, false, true, false, false, false]
   );
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("list view renders the same data and sort as rows, and a view switch keeps the filter", async () => {
   replies.fleet_list = { hosts: [], agents: sevenAgents() };
-  mod.openDashboard();
+  openFleet();
   await settle(40);
   const input = pane().querySelector(".df-input");
   input.value = "deck";
@@ -783,13 +950,13 @@ test("list view renders the same data and sort as rows, and a view switch keeps 
   expect(content().querySelectorAll(".lrow").map((r) => r.querySelector(".l-label").textContent))
     .toEqual(["ag_perm", "ag_q", "ag_notes", "ag_bench", "ag_eval", "ag_triage", "ag_docs"]);
   fire(pane().querySelectorAll(".dtool")[0], "click"); // back to grid for the next tests
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("allow once / always / deny ride agent_answer_permission and refresh after", async () => {
   replies.fleet_list = { hosts: [], agents: sevenAgents() };
   replies.agent_answer_permission = { sent: true };
-  mod.openDashboard();
+  openFleet();
   await settle(40);
   const permCard = content().querySelectorAll(".acard")[0];
   const [allow, always, deny] = permCard.querySelector(".ac-actions").querySelectorAll("button");
@@ -807,13 +974,13 @@ test("allow once / always / deny ride agent_answer_permission and refresh after"
   await settle(40);
   sent = invokes.filter(([c]) => c === "agent_answer_permission");
   expect(sent[1][1].decision).toBe("deny");
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("the quick reply sends agent_answer_text with the verbatim conn", async () => {
   replies.fleet_list = { hosts: [], agents: sevenAgents() };
   replies.agent_answer_text = { sent: true };
-  mod.openDashboard();
+  openFleet();
   await settle(40);
   const qCard = content().querySelectorAll(".acard")[1]; // ag_q, remote
   const reply = qCard.querySelector(".ac-reply");
@@ -826,7 +993,7 @@ test("the quick reply sends agent_answer_text with the verbatim conn", async () 
     text: "staging only",
     conn: { host: "deck.local", user: null, port: null }, // untouched
   });
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("an alreadyAnswered result surfaces as a toast, then refreshes", async () => {
@@ -836,7 +1003,7 @@ test("an alreadyAnswered result surfaces as a toast, then refreshes", async () =
     alreadyAnswered: { host: "deck.local", at: NOW - 120 },
     message: "already answered from deck.local 2m ago",
   };
-  mod.openDashboard();
+  openFleet();
   await settle(40);
   doc.body.querySelectorAll(".toast").forEach((t) => t.remove());
   const permCard = content().querySelectorAll(".acard")[0];
@@ -844,12 +1011,65 @@ test("an alreadyAnswered result surfaces as a toast, then refreshes", async () =
   await settle(40);
   expect(doc.body.querySelector(".toast")?.textContent)
     .toBe("already answered from deck.local 2m ago");
-  mod.closeDashboard();
+  closeFleet();
+});
+
+test("open in terminal spawns the runtime's own resume line, in the agent's cwd", async () => {
+  // The command comes from fleet.rs (the adapter spelled it); the cd is this
+  // module's, because runInNewTab spawns in the active workspace.
+  const ran = [];
+  mod._setRunInNewTabForTest(async (cmd) => ran.push(cmd));
+  replies.fleet_list = {
+    hosts: [],
+    agents: [ag("ag_notes", "working", { resumeCommand: "claude --resume 5f2c-9a" })],
+  };
+  openFleet();
+  await settle(40);
+  fire(content().querySelectorAll(".acard")[0].querySelector(".ac-term"), "click");
+  await settle(40);
+  expect(ran).toEqual(["cd '/Users/u/code/ag_notes' && claude --resume 5f2c-9a"]);
+  closeFleet();
+});
+
+test("a remote agent's resume is copied, not spawned into a local shell", async () => {
+  // There is no local tab that would be on deck.local, and the entry's conn
+  // may not even be an ssh target — so hand over the line to run there.
+  const ran = [];
+  mod._setRunInNewTabForTest(async (cmd) => ran.push(cmd));
+  const copied = [];
+  global.navigator = { clipboard: { writeText: (t) => (copied.push(t), Promise.resolve()) } };
+  replies.fleet_list = {
+    hosts: [],
+    agents: [
+      ag("ag_bench", "working", {
+        host: "ssh gpu-box",
+        hostKind: "ssh",
+        hostKey: "ssh:@gpu-box:0",
+        conn: { host: "gpu-box", user: null, port: null },
+        resumeCommand: "claude --resume 77b1",
+      }),
+    ],
+  };
+  openFleet();
+  await settle(40);
+  doc.body.querySelectorAll(".toast").forEach((t) => t.remove());
+  fire(content().querySelectorAll(".acard")[0].querySelector(".ac-term"), "click");
+  await settle(40);
+  expect(ran).toEqual([]);
+  expect(copied).toEqual(["cd '/Users/u/code/ag_bench' && claude --resume 77b1"]);
+  expect(doc.body.querySelector(".toast")?.textContent).toContain("run it on gpu-box");
+  closeFleet();
+});
+
+test("a cwd with a quote in it is still one argument", () => {
+  expect(mod.shellQuote("/Users/u/it's here")).toBe(`'/Users/u/it'\''s here'`);
 });
 
 test("open workspace is the explicit fleet-attach + show-panel hand-off", async () => {
+  // The chat hand-off exists only while the legacy panel does.
+  await legacyChat(true);
   replies.fleet_list = { hosts: [], agents: sevenAgents() };
-  mod.openDashboard();
+  openFleet();
   await settle(40);
   const qCard = content().querySelectorAll(".acard")[1]; // ag_q on deck.local
   winEvents = [];
@@ -866,28 +1086,71 @@ test("open workspace is the explicit fleet-attach + show-panel hand-off", async 
     anchorId: null,
     anchored: false,
   });
-  // surfacing the chat panel dismissed the dashboard
-  expect(doc.body.dataset.dashboard).toBe("off");
+  // The hand-off surfaces the chat panel; the fleet stays where it is —
+  // it is a peer of that panel now, not a cover over it.
+  expect(doc.body.dataset.fleet).toBe("on");
 });
 
 test("review diff / try again / start again open the workspace (their real verbs are TODO)", async () => {
+  await legacyChat(true);
   replies.fleet_list = { hosts: [], agents: sevenAgents() };
-  mod.openDashboard();
+  openFleet();
   await settle(40);
   for (const [idx, label] of [[4, "try again"], [5, "review diff"], [6, "start again"]]) {
-    mod.openDashboard();
+    openFleet();
     await settle(40);
     const card = content().querySelectorAll(".acard")[idx];
     const btn = card.querySelector(".ac-actions").querySelectorAll("button")
       .find((b) => b.textContent === label);
     winEvents = [];
     fire(btn, "click");
-    // (a resize rides along when show-panel closes the dashboard — the
-    // returning panels re-measure)
     expect(winEvents.map((e) => e.type).filter((t) => t !== "resize"))
       .toEqual(["show-panel", "fleet-attach"]);
   }
-  mod.closeDashboard();
+  closeFleet();
+});
+
+test("without the chat panel, open workspace becomes open in terminal", async () => {
+  // The default. There is no panel to attach to, so the verb lands where the
+  // work actually is — and says so plainly when the runtime can't be resumed.
+  const ran = [];
+  mod._setRunInNewTabForTest(async (cmd) => ran.push(cmd));
+  replies.fleet_list = {
+    hosts: [],
+    agents: [ag("ag_notes", "working", { resumeCommand: "claude --resume 5f2c-9a" })],
+  };
+  openFleet();
+  await settle(40);
+  winEvents = [];
+  fire(content().querySelectorAll(".acard")[0].querySelector(".ac-open"), "click");
+  await settle(40);
+  expect(winEvents.map((e) => e.type).filter((t) => t !== "resize")).toEqual([]);
+  expect(ran).toEqual(["cd '/Users/u/code/ag_notes' && claude --resume 5f2c-9a"]);
+  closeFleet();
+});
+
+test("an agent with nothing to resume says so instead of doing nothing", async () => {
+  const ran = [];
+  mod._setRunInNewTabForTest(async (cmd) => ran.push(cmd));
+  replies.fleet_list = { hosts: [], agents: [ag("ag_notes", "working")] };
+  openFleet();
+  await settle(40);
+  doc.body.querySelectorAll(".toast").forEach((t) => t.remove());
+  fire(content().querySelectorAll(".acard")[0].querySelector(".ac-open"), "click");
+  await settle(40);
+  expect(ran).toEqual([]);
+  expect(doc.body.querySelector(".toast")?.textContent).toContain("can't be resumed");
+  closeFleet();
+});
+
+test("the legacy chat panel earns a More… row only while it is switched on", async () => {
+  expect(mod.moreMenuModel({}).at(0).items.map((i) => i.label))
+    .toEqual(["Terminal", "Editor", "Fleet"]);
+  await legacyChat(true);
+  const items = mod.moreMenuModel({ claude: true }).at(0).items;
+  // Last, and with no chord to show: ⌘3 belongs to the fleet now.
+  expect(items.map((i) => [i.label, i.kbd ?? null]).at(-1)).toEqual(["Claude (legacy)", null]);
+  expect(items.at(-1).checked).toBe(true);
 });
 
 test("delete confirms, clears the agent for real, and the counts follow", async () => {
@@ -897,7 +1160,7 @@ test("delete confirms, clears the agent for real, and the counts follow", async 
     agents = agents.filter((a) => !args.agentIds.includes(a.id));
     return null;
   };
-  mod.openDashboard();
+  openFleet();
   await settle(40);
   const doneCard = content().querySelectorAll(".acard")[5]; // ag_triage, finished
   const del = doneCard.querySelector(".ac-actions").querySelectorAll("button")
@@ -913,12 +1176,12 @@ test("delete confirms, clears the agent for real, and the counts follow", async 
   expect(content().querySelectorAll(".acard").length).toBe(6);
   expect(pane().querySelectorAll(".fchip")[0].textContent).toBe("all 6");
   expect(pane().querySelectorAll(".fchip")[3].textContent).toBe("finished");
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("a declined confirm deletes nothing", async () => {
   replies.fleet_list = { hosts: [], agents: sevenAgents() };
-  mod.openDashboard();
+  openFleet();
   await settle(40);
   confirmAnswer = false;
   const doneCard = content().querySelectorAll(".acard")[5];
@@ -927,7 +1190,7 @@ test("a declined confirm deletes nothing", async () => {
   await settle(40);
   expect(invokes.some(([c]) => c === "agents_clear_all")).toBe(false);
   expect(content().querySelectorAll(".acard").length).toBe(7);
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("the bulk clear arms first, then deletes exactly the visible finished agents", async () => {
@@ -937,7 +1200,7 @@ test("the bulk clear arms first, then deletes exactly the visible finished agent
     agents = agents.filter((a) => !args.agentIds.includes(a.id));
     return null;
   };
-  mod.openDashboard();
+  openFleet();
   await settle(40);
   const clearBtn = () => pane().querySelector(".dash-clear");
   expect(clearBtn().hidden).toBe(false);
@@ -958,7 +1221,7 @@ test("the bulk clear arms first, then deletes exactly the visible finished agent
   const clear = invokes.find(([c]) => c === "agents_clear_all");
   expect(clear[1]).toEqual({ agentIds: ["ag_triage"], conn: null });
   expect(agents.some((a) => a.id === "ag_other")).toBe(true); // filtered out, untouched
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("the bulk clear groups by host, one round trip each, and skips peers", async () => {
@@ -971,7 +1234,7 @@ test("the bulk clear groups by host, one round trip each, and skips peers", asyn
   ];
   replies.fleet_list = { hosts: [], agents };
   replies.agents_clear_all = null;
-  mod.openDashboard();
+  openFleet();
   await settle(40);
   fire(pane().querySelector(".dash-clear"), "click");
   fire(pane().querySelector(".dash-clear"), "click");
@@ -981,7 +1244,7 @@ test("the bulk clear groups by host, one round trip each, and skips peers", asyn
     { agentIds: ["ag_a"], conn: null },
     { agentIds: ["ag_b"], conn: { host: "deck.local" } },
   ]);
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("the card's activity window draws fleet_list's tool tail", async () => {
@@ -991,7 +1254,7 @@ test("the card's activity window draws fleet_list's tool tail", async () => {
     { tool: "Bash", arg: "cargo test", running: true },
   ];
   replies.fleet_list = { hosts: [], agents };
-  mod.openDashboard();
+  openFleet();
   await settle(40);
   // needs-you sorts first, and ag_migrate is the longest-stalled of the two
   const card = content().querySelectorAll(".acard")[0];
@@ -1000,15 +1263,15 @@ test("the card's activity window draws fleet_list's tool tail", async () => {
   expect(rows[0].querySelector(".tname").textContent).toBe("Read");
   expect(rows[0].querySelector(".targ").textContent).toBe("src/fleet.rs");
   expect(rows[1].querySelector(".tdot").className).toContain("run");
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("an entry with no tool tail still renders (the field is optional on the wire)", async () => {
   replies.fleet_list = { hosts: [], agents: sevenAgents() };
-  mod.openDashboard();
+  openFleet();
   await settle(40);
   expect(content().querySelectorAll(".acard")[0].querySelectorAll(".trow").length).toBe(0);
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("worktree marker and dirty chip come from the housekeeping footprint", async () => {
@@ -1018,7 +1281,7 @@ test("worktree marker and dirty chip come from the housekeeping footprint", asyn
       ? { worktree: { repo: "/Users/u/code", name: "triage-0816", path: args.cwd },
           exists: true, dirty: true, added: 102, deleted: 38 }
       : { worktree: null, exists: false, dirty: false, added: 0, deleted: 0 };
-  mod.openDashboard();
+  openFleet();
   await settle(40);
   const card = content().querySelectorAll(".acard")[5]; // ag_triage
   expect(card.querySelector(".wtg").getAttribute("data-tip"))
@@ -1026,7 +1289,7 @@ test("worktree marker and dirty chip come from the housekeeping footprint", asyn
   expect(card.querySelector(".dirty").textContent).toBe("+102 -38 uncommitted");
   expect(card.querySelector(".status-diff").textContent).toBe("+102-38");
   expect(content().querySelectorAll(".acard")[0].querySelector(".wtg")).toBeNull();
-  mod.closeDashboard();
+  closeFleet();
 });
 
 test("the subagent glyph opens the session-tree popover on the card", async () => {
@@ -1040,7 +1303,7 @@ test("the subagent glyph opens the session-tree popover on the card", async () =
             { name: "diff review", live: false, tokens: 1200, isolated: true },
           ] }
       : { label: args.label, total: 1, live: 1, subagents: [] };
-  mod.openDashboard();
+  openFleet();
   await settle(60);
   const cards = content().querySelectorAll(".acard");
   const notes = cards[2]; // ag_notes
@@ -1053,12 +1316,17 @@ test("the subagent glyph opens the session-tree popover on the card", async () =
   const pop = notes.querySelector(".st-pop");
   expect(pop).not.toBeNull();
   expect(pop.querySelectorAll(".st-row").length).toBe(3); // main + 2 subagents
-  mod.closeDashboard();
+  closeFleet();
 });
 
-// ---- the "outside term.hut" strip (claude agents --json, 2.1.237 fields) ----
+// ---- sessions term.hut only watches (claude agents --json, 2.1.237 fields) --
+// Promoted from a strip below the grid to fleet rows: a TUI session someone
+// started in a terminal tab is an agent working in a directory on this
+// machine, and belongs in the same list as everything else. What makes it
+// different is that we cannot speak to it — so the row is read-only, its
+// capabilities are all false, and it wears no host tag.
 
-test("the external strip lists registry rows term.hut doesn't own, with status", async () => {
+test("registry rows term.hut doesn't own become read-only fleet rows", async () => {
   replies.fleet_list = {
     hosts: [],
     agents: [ag("ag_mine", "working", { pid: 11, meta: { session_id: "s-mine" } })],
@@ -1067,45 +1335,89 @@ test("the external strip lists registry rows term.hut doesn't own, with status",
     // owned: matches ag_mine's recorded session id → filtered out
     { pid: 11, cwd: "/w", kind: "interactive", startedAt: 1, sessionId: "s-mine", name: "mine" },
     // an interactive TUI mid-turn, with the 2.1.237 status/state fields
-    { pid: 22, cwd: "/w/app", kind: "interactive", startedAt: 3, sessionId: "s-tui",
-      name: "app-fix", status: "busy", state: "working" },
+    { pid: 22, cwd: "/w/app", kind: "interactive", startedAt: NOW * 1000 - 60_000,
+      sessionId: "s-tui", name: "app-fix", status: "busy", state: "working" },
     // an idle background job
-    { pid: 33, id: "abcd1234", cwd: "/w/job", kind: "background", startedAt: 2,
-      sessionId: "s-job", name: "nightly triage", status: "idle" },
+    { pid: 33, id: "abcd1234", cwd: "/w/job", kind: "background",
+      startedAt: NOW * 1000 - 120_000, sessionId: "s-job", name: "nightly triage",
+      status: "idle" },
   ];
-  mod.openDashboard();
+  openFleet();
   await settle(60);
-  const strip = pane().querySelector(".dash-external");
-  expect(strip).not.toBeNull();
-  const rows = strip.querySelectorAll(".agent-item");
-  expect(rows.length).toBe(2);
-  // newest-started first: the busy TUI, then the idle job
-  expect(rows[0].querySelector(".stitle").textContent).toBe("app-fix");
-  expect(rows[0].querySelector(".abadge").className).toContain("abadge-working");
-  expect(rows[0].querySelector(".smeta").textContent).toContain("working");
-  expect(rows[0].querySelector(".ext-pill").textContent).toBe("external");
-  expect(rows[1].querySelector(".abadge").className).toContain("abadge-idle");
-  expect(rows[1].querySelector(".smeta").textContent).toContain("idle");
-  expect(rows[1].querySelector(".ext-pill").textContent).toBe("background");
-  mod.closeDashboard();
+  const cards = content().querySelectorAll(".acard");
+  // One list, not two: the agent dir and the two sessions we only watch.
+  // Sorted by recency with everything else — not parked at the bottom.
+  expect(cards.map((c) => c.querySelector(".ac-label").textContent))
+    .toEqual(["app-fix", "ag_mine", "nightly triage"]);
+  const tui = cards[0];
+  expect(tui.querySelector(".ext-pill").textContent).toBe("external");
+  expect(cards[2].querySelector(".ext-pill").textContent).toBe("background");
+  // Read-only: no verbs at all, and the runtime is the CLI's own.
+  expect(tui.querySelector(".ac-new")).toBeNull();
+  expect(tui.querySelector(".ac-open")).toBeNull();
+  expect(tui.querySelector(".rt-chip").textContent).toBe("claude");
+  // No host tag — the registry is read on this machine only.
+  expect(tui.querySelector(".rmt")).toBeNull();
+  // What the registry does say, on the row's one line.
+  expect(tui.querySelector(".ac-say").textContent).toBe("working · started 1m ago");
+  expect(cards[2].querySelector(".ac-say").textContent).toBe("idle · started 2m ago");
+  // Nothing we can't do is offered: no rings, no answers.
+  expect(tui.querySelectorAll(".ac-vitals .m").length).toBe(0);
+  closeFleet();
+});
+
+test("watched sessions count in the chips and answer the filter like any row", async () => {
+  replies.fleet_list = { hosts: [], agents: [ag("ag_mine", "finished")] };
+  replies.claude_agents_registry = [
+    { pid: 22, cwd: "/w/app", kind: "interactive", startedAt: NOW * 1000,
+      sessionId: "s-tui", name: "app-fix", status: "busy" },
+  ];
+  openFleet();
+  await settle(60);
+  const chips = pane().querySelectorAll(".fchip").map((c) => c.textContent);
+  expect(chips[0]).toBe("all 2");
+  expect(chips.find((t) => t.startsWith("working"))).toBe("working 1");
+  expect(chips.find((t) => t.startsWith("finished"))).toBe("finished 1");
+  // The bulk clear is about agent dirs; a session we only watch is not one.
+  expect(mod.clearableAgents(mod.visibleAgents()).map((a) => a.id)).toEqual(["ag_mine"]);
+  closeFleet();
+});
+
+test("externalEntries: fleet-shaped, honest about what it isn't", () => {
+  const rows = [{ pid: 22, cwd: "/w/app", kind: "interactive", startedAt: NOW * 1000 - 60_000,
+    sessionId: "s-tui", name: "app-fix", status: "busy", state: "working" }];
+  const [e] = mod.externalEntries(rows, { now: NOW * 1000 });
+  expect(e.id).toBe("ext:s-tui"); // cannot collide with an agent dir's id
+  expect(e.state).toBe("working"); // the registry never says a run ended
+  expect(e.mtime).toBe(NOW - 60); // startedAt is millis, the fleet's clock is seconds
+  expect(e.readOnly).toBe(true);
+  expect(e.capabilities)
+    .toEqual({ answerPermission: false, reply: false, usage: false, toolTail: false });
+  expect(e.runtime).toBe("claude");
+  expect(e.meta.cwd).toBe("/w/app");
+  expect(mod.externalEntries([])).toEqual([]);
+  // A pre-2.1.237 registry says only that the process exists.
+  const [old] = mod.externalEntries([{ pid: 9, cwd: "/w", sessionId: "s", startedAt: 0 }]);
+  expect(old.note).toBe("");
 });
 
 test("the registry is polled on its own slow cadence, not every fleet tick", async () => {
   replies.fleet_list = { hosts: [], agents: [] };
   replies.claude_agents_registry = [];
-  mod.openDashboard();
+  openFleet();
   await settle(30);
   await mod.refreshDashboard(); // a second tick inside EXTERNAL_MS
   await settle(30);
   expect(invokes.filter(([c]) => c === "claude_agents_registry").length).toBe(1);
-  mod.closeDashboard();
+  closeFleet();
 });
 
-test("a registry error (old CLI) renders no strip and breaks nothing", async () => {
-  replies.fleet_list = { hosts: [], agents: [] };
+test("a registry error (old CLI) adds no rows and breaks nothing", async () => {
+  replies.fleet_list = { hosts: [], agents: [ag("ag_mine", "working")] };
   replies.claude_agents_registry = () => Promise.reject(new Error("unknown command agents"));
-  mod.openDashboard();
+  openFleet();
   await settle(30);
-  expect(pane().querySelectorAll(".dash-external .agent-item").length).toBe(0);
-  mod.closeDashboard();
+  expect(content().querySelectorAll(".acard").length).toBe(1);
+  expect(content().querySelectorAll(".ext-pill").length).toBe(0);
+  closeFleet();
 });

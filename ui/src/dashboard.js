@@ -1,17 +1,22 @@
-// The fleet dashboard panel (E9): every agent on every known host, one pane
-// (mockups: docs/mockups/agentic-os/06-dashboard.html, 07-dashboard-list.html;
-// titlebar delta: shell.html). Opened from the titlebar's dedicated dashboard
-// button or ⌘⇧D — the dashboard spans every workspace, so it is NOT one of the
-// per-workspace panels (terminal / editor / claude): it opens OVER them,
-// leaving their on/off set untouched, and closing it restores exactly the
-// arrangement that was on screen before.
+// The fleet panel (E9): every agent on every known host, one pane (mockups:
+// docs/mockups/agentic-os/06-dashboard.html, 07-dashboard-list.html; titlebar
+// delta: shell.html). It is an ordinary panel — ⌘3, the third slot beside the
+// terminal and the editor — so it sits in the layout rather than over it: the
+// file tree stays up beside it and Split composes it with a terminal like any
+// other pane. ⌘⇧D, the titlebar button and the More… row are aliases onto the
+// same panel, not a second way to show it.
+//
+// main.js owns panel visibility. This module learns about it from the
+// `panel-visibility` event and owns only what visibility costs: the poll timer
+// runs while the pane is on screen and stops when it isn't, and it dispatches
+// `toggle-panel` when one of its own aliases is pressed.
 //
 // Data is `fleet_list` — the Rust fan-out across this machine, every paired
 // peer, and every live pooled SSH connection — polled lightly while the panel
 // is visible and read entirely from the agent dirs (~/.term-hut/agents): the
 // footer says so, and nothing here attaches.
 //
-// index.html is coordinator-owned. The pane mount (#dashboard-pane), the
+// index.html is coordinator-owned. The pane mount (#fleet-pane), the
 // titlebar dashboard button (#dashboard-btn) and the ellipsis More… button
 // (#more-btn) are applied at integration time; this module tolerates their
 // absence (it creates its own pane mount) so ⌘⇧D works either way. Styles
@@ -20,10 +25,11 @@
 import { invoke } from "./tauri.js";
 import { div, el, tildify } from "./dom.js";
 import { toast, confirmDialog } from "./toast.js";
+import { copyText } from "./clipboard.js";
 import { getUiState, saveUiState } from "./uistate.js";
 import { settings } from "./settings.js";
 import { filterFleet, fleetTime } from "./fleetPalette.js";
-import { renderAgentCard, renderAgentListRow, openAgentDetails } from "./agentCard.js";
+import { caps, renderAgentCard, renderAgentListRow, openAgentDetails } from "./agentCard.js";
 import {
   isUncommitted,
   renderDrawer,
@@ -32,8 +38,7 @@ import {
   renderDirtyChip,
 } from "./housekeeping.js";
 import { sessionGlyph, mountSessionTree } from "./sessionTree.js";
-import { externalSessions } from "./sessionsList.js";
-import { renderExternalSessions } from "./agents.js";
+import { externalSessions, externalStateMeta } from "./sessionsList.js";
 
 // The data leg, seamed like fleetPalette.js: bun's suite shares one module
 // registry, so tests inject their own invoke instead of fighting over the
@@ -41,6 +46,16 @@ import { renderExternalSessions } from "./agents.js";
 let call = (cmd, args) => invoke(cmd, args);
 export function _setInvokeForTest(fn) {
   call = fn;
+}
+
+// Running a resume command means a PTY tab, which means terminals.js — a
+// module whose import graph (xterm, the shell integration, the anchor's
+// spawn) has no business loading just because a fleet card was rendered. So
+// it arrives on demand, behind the same kind of seam as `call`: the tests own
+// no terminal to spawn into either.
+let runTab = async (command) => (await import("./terminals.js")).runInNewTab(command);
+export function _setRunInNewTabForTest(fn) {
+  runTab = fn;
 }
 
 // Deleting agents is irreversible, so it goes through the app's confirm
@@ -87,13 +102,9 @@ export const FOOT_NOTE_PATH = "~/.term-hut/agents";
 export const FOOT_NOTE_POST = " — no attach needed";
 export const FOOT_NOTE = FOOT_NOTE_PRE + FOOT_NOTE_PATH + FOOT_NOTE_POST;
 
-// The workspace panels main.js owns. The dashboard opens over them; a
-// show-panel for any of them closes the dashboard again.
-const PANELS = ["terminal", "editor", "claude"];
-
 // --- module state ------------------------------------------------------------
 
-let pane = null; // the #dashboard-pane section, once ensured
+let pane = null; // the #fleet-pane section, once ensured
 let contentEl = null; // .dash-grid / .dash-list host inside .dash-scroll
 let wired = false; // window listeners registered once
 let pollTimer = null;
@@ -119,7 +130,9 @@ let clearArmed = false; // second click confirms; any repaint disarms
 const footprints = new Map(); // hostKey|cwd -> { at, fp }
 const trees = new Map(); // agent id -> { mtime, tree } (housekeep_session_tree)
 let usageAt = 0;
-let externalEl = null; // the strip below the grid, built by ensurePane
+// Last tick's state per agent id, so the bell rings on transitions. Null
+// until the first poll of an open fleet — see fleetBellEvents.
+let bellStates = null;
 let externalRows = []; // last good `claude agents --json` rows, pre-filtered
 let externalAt = 0;
 let hkRows = null; // last housekeep_scan rows (with conns re-attached)
@@ -127,7 +140,9 @@ let hkScan = null; // what that sweep covered: { repos, hosts, errors }
 let drawerEl = null; // the open housekeeping drawer, if any
 let overlayClose = null; // the open details overlay's close fn, if any
 
-export const dashboardOpen = () => document.body?.dataset?.dashboard === "on";
+/// Is the fleet pane on screen? The body flag main.js paints for every panel
+/// — this module no longer has an open/closed state of its own.
+export const fleetOpen = () => document.body?.dataset?.fleet === "on";
 
 /// Test hook: back to a cold module (data and caches, not the built pane).
 export function _resetForTest() {
@@ -139,6 +154,7 @@ export function _resetForTest() {
   footprints.clear();
   trees.clear();
   usageAt = 0;
+  bellStates = null;
   externalRows = [];
   externalAt = 0;
   hkRows = null;
@@ -151,10 +167,22 @@ export function _resetForTest() {
 
 // --- the ellipsis (More…) menu ----------------------------------------------
 // Panel switching and the app actions fold in here per shell.html: a panels
-// section (Terminal ⌘1 / Editor ⌘2 / Claude ⌘3 / Fleet dashboard ⌘⇧D) and an
-// app section (Settings… ⌘, / About term.hut). The model is pure — the
-// coordinator (or a test) can render its own surface from it — and this
-// module also ships the default popover renderer for the titlebar button.
+// section (Terminal ⌘1 / Editor ⌘2 / Fleet ⌘3) and an app section (Settings…
+// ⌘, / About term.hut). The model is pure — the coordinator (or a test) can
+// render its own surface from it — and this module also ships the default
+// popover renderer for the titlebar button.
+//
+// The fleet has one row, not two: it is a panel now, so a separate "Fleet
+// dashboard ⌘⇧D" row would be the same panel listed twice. ⌘⇧D still works
+// and the cheat sheet still documents it.
+//
+// The legacy chat panel appears last and only while its setting is on, with no
+// chord to show — this menu is then the only way to bring it back on screen,
+// which is the point of keeping a row for it at all.
+
+/// Is the retired chat panel switched back on? main.js owns the rotation; this
+/// module only needs to know whether to offer a row for it.
+export const legacyChatPanel = () => settings().claudeLegacyPanel === true;
 
 /// Which panels are on screen right now, straight from the body flags
 /// main.js paints. Injectable for tests and for callers with their own state.
@@ -163,8 +191,8 @@ export function panelStates() {
   return {
     terminal: ds.terminal === "on",
     editor: ds.editor === "on",
+    fleet: ds.fleet === "on",
     claude: ds.claude === "on",
-    dashboard: ds.dashboard === "on",
   };
 }
 
@@ -176,8 +204,10 @@ export function moreMenuModel(state = panelStates()) {
       items: [
         { label: "Terminal", kbd: "⌘1", action: "panel:terminal", checked: !!state.terminal },
         { label: "Editor", kbd: "⌘2", action: "panel:editor", checked: !!state.editor },
-        { label: "Claude", kbd: "⌘3", action: "panel:claude", checked: !!state.claude },
-        { label: "Fleet dashboard", kbd: "⌘⇧D", action: "dashboard", checked: !!state.dashboard },
+        { label: "Fleet", kbd: "⌘3", action: "panel:fleet", checked: !!state.fleet },
+        ...(legacyChatPanel()
+          ? [{ label: "Claude (legacy)", action: "panel:claude", checked: !!state.claude }]
+          : []),
       ],
     },
     {
@@ -191,15 +221,11 @@ export function moreMenuModel(state = panelStates()) {
 }
 
 /// Run one menu action. Panel rows go through the same "show-panel" event the
-/// tree and IDE use (main.js listens), which also closes the dashboard;
-/// settings rides the titlebar gear so the modal keeps its one entry point.
+/// tree and IDE use (main.js listens); settings rides the titlebar gear so the
+/// modal keeps its one entry point.
 export function runMenuAction(action) {
   if (action.startsWith("panel:")) {
     window.dispatchEvent(new CustomEvent("show-panel", { detail: action.slice(6) }));
-    return;
-  }
-  if (action === "dashboard") {
-    toggleDashboard();
     return;
   }
   if (action === "settings") {
@@ -379,11 +405,24 @@ export function sortFleet(agents) {
   });
 }
 
+/// The card face a wire entry wears: fleet.rs's `waiting-on-you` splits by
+/// its detail's reason, every other state passes through. Shared by the card
+/// record and the bell, which must agree about what a transition even is.
+export function cardState(a) {
+  if (a?.state !== "waiting-on-you") return a?.state;
+  return a.stateDetail?.reason === "question" ? "needs-question" : "needs-permission";
+}
+
 /// One fleet_list entry as the agent record agentCard.js renders — the wire
 /// states (fleet.rs derive_state) split into the card's six faces, the host
 /// tag reduced to the bare name the remote glyph's tooltip wants, and the
 /// worktree footprint folded in as the diff chip. `_fleet` keeps the raw
 /// entry so the verbs can reach id + verbatim conn.
+///
+/// `runtime` and `capabilities` ride through verbatim: this is the one place
+/// a wire entry becomes a card record, so a field dropped here is a field the
+/// card can never see. Both are passed on exactly as the adapter stamped them
+/// — including their absence, which agentCard.js reads as Claude Code.
 export function toCardRecord(a, opts = {}) {
   const now = opts.now ?? Date.now();
   const d = a.stateDetail ?? {};
@@ -394,6 +433,12 @@ export function toCardRecord(a, opts = {}) {
     cwd: tildify(a.meta?.cwd ?? ""),
     state: a.state,
     time: fleetTime(a.mtime, now),
+    runtime: a.runtime || undefined,
+    capabilities: a.capabilities || undefined,
+    resumeCommand: a.resumeCommand || undefined,
+    readOnly: a.readOnly || undefined,
+    external: a.external || undefined,
+    note: a.note || undefined,
     model: a.meta?.model || undefined,
     permissionMode: a.meta?.permission_mode || undefined,
     agentDir: `~/.term-hut/agents/${a.id}`,
@@ -406,13 +451,9 @@ export function toCardRecord(a, opts = {}) {
   if (a.meta?.started_by) rec.started = { by: `started by ${a.meta.started_by}` };
   switch (a.state) {
     case "waiting-on-you":
-      if (d.reason === "question") {
-        rec.state = "needs-question";
-        rec.question = { text: d.question ?? "" };
-      } else {
-        rec.state = "needs-permission";
-        rec.ask = { tool: d.tool ?? "Tool", command: d.command ?? null };
-      }
+      rec.state = cardState(a);
+      if (rec.state === "needs-question") rec.question = { text: d.question ?? "" };
+      else rec.ask = { tool: d.tool ?? "Tool", command: d.command ?? null };
       break;
     case "finished":
       rec.summary = { text: d.summary ?? "" };
@@ -431,6 +472,108 @@ export function toCardRecord(a, opts = {}) {
     rec.diffstat = { add: fp.added ?? 0, del: fp.deleted ?? 0 };
   }
   return rec;
+}
+
+// --- the bell ---------------------------------------------------------------
+// The titlebar bell's source is this poll. It used to be the chat panel,
+// which meant it only ever knew about sessions the panel was attached to —
+// one conversation at a time, and nothing at all about the rest of the
+// fleet. Every agent on every known host now feeds it, on one rule: a card
+// ENTERING a state that wants a human rings once, on the transition, not on
+// every tick that finds it still there.
+//
+// The delivery is a `fleet-notify` window event that titlebar.js listens for
+// (its `agents-blocked` precedent) rather than an import: titlebar.js pulls
+// in terminals.js, quickopen.js and menu.js, and this module has to keep
+// running under bun's document stub. Bell only, no OS banner — unattended
+// agents already get one from announce.rs (unattended.js), and a second one
+// for the same completion is noise.
+//
+// The limit worth stating: the poll runs only while the fleet is on screen,
+// so an interactive agent that finishes while the fleet is closed rings
+// nothing. Unattended agents are unaffected — announce://event is not this
+// poll — and phase 3 (the fleet becoming a panel) narrows the rest.
+
+/// The states worth a notice: something is waiting on the user, or the run
+/// is over. `working` and `exited` never ring — nothing there is news a
+/// person has to act on.
+export const BELL_STATES = ["needs-permission", "needs-question", "error", "finished"];
+
+/// What one entering agent says on the bell.
+function bellNotice(a, state) {
+  const label = agentLabel(a);
+  const d = a.stateDetail ?? {};
+  switch (state) {
+    case "needs-permission":
+      return {
+        title: `${label} needs permission`,
+        body: d.command ? `${d.tool ?? "Tool"} wants to run ${d.command}`
+                        : `${d.tool ?? "Tool"} is waiting for permission`,
+      };
+    case "needs-question":
+      return { title: `${label} has a question`, body: d.question ?? "" };
+    case "error":
+      return { title: `${label} stopped on an error`, body: d.message ?? "" };
+    default:
+      return { title: `${label} finished`, body: d.summary ?? "" };
+  }
+}
+
+/// The notices this tick earns, plus the state map the next tick compares
+/// against. Pure — `prev` null means "first look", which seeds silently.
+///
+/// An agent id we have never seen also seeds silently, for the same reason:
+/// a host coming back online hands us a pile of agents whose states are
+/// hours old, and a bell that rings for them is a bell about our own
+/// reconnect. Only a state we watched change is news.
+///
+/// The two waiting-on-you notices are gated on the runtime's capability. A
+/// runtime that can't be asked for permission never emits the state at all
+/// (adapters/generic.rs), so this is a belt — but it is the same belt the
+/// card wears, and the two must not disagree about what is answerable.
+///
+/// The terminal states are skipped for LOCAL agents, because announce.rs
+/// already watches the local agents dir and reports every run that ends
+/// (kind "finished", `isError` and all) — with a richer bell row, and
+/// without needing the fleet to be on screen. Remote hosts are outside that
+/// watcher entirely, so their endings ring from here or from nowhere.
+export function fleetBellEvents(prev, agents) {
+  const states = new Map();
+  const notices = [];
+  for (const a of agents ?? []) {
+    if (!a?.id) continue;
+    const state = cardState(a);
+    states.set(a.id, state);
+    if (!prev || !prev.has(a.id) || prev.get(a.id) === state) continue;
+    if (!BELL_STATES.includes(state)) continue;
+    const c = caps(a);
+    if (state === "needs-permission" && !c.answerPermission) continue;
+    if (state === "needs-question" && !c.reply) continue;
+    if ((state === "finished" || state === "error") && a.hostKind === "local") continue;
+    notices.push({ id: a.id, state, ...bellNotice(a, state) });
+  }
+  return { notices, states };
+}
+
+/// Ring for whatever this tick turned up. Clicking a notice opens that
+/// agent's details overlay — the card is where the answer lives.
+function ringBell(agents) {
+  const { notices, states } = fleetBellEvents(bellStates, agents);
+  bellStates = states;
+  if (typeof CustomEvent !== "function") return notices;
+  for (const n of notices) {
+    window.dispatchEvent(new CustomEvent("fleet-notify", {
+      detail: { ...n, onClick: () => openDetailsById(n.id) },
+    }));
+  }
+  return notices;
+}
+
+/// Bring the fleet up on the agent a notice named, if it is still there.
+function openDetailsById(id) {
+  window.dispatchEvent(new CustomEvent("show-panel", { detail: "fleet" }));
+  const a = (fleet.agents ?? []).find((x) => x.id === id);
+  if (a) onAction("details", toCardRecord(a, { footprint: fpOf(a) }));
 }
 
 // --- enrichment: footprints, usage, the broom scan ---------------------------
@@ -484,7 +627,7 @@ async function ensureTree(a, _now) {
 /// and ownership filter as the drawer's "other sessions" group (claude.js),
 /// but local-host only: the registry rows carry no host tag, so a remote
 /// row would be indistinguishable from a local one here. 2.1.237 registries
-/// add `status`/`state` per row, which is what makes the strip worth its
+/// add `status`/`state` per row, which is what makes these rows worth a
 /// place on a dashboard — "exists" alone was drawer material. Err (CLI
 /// predates the registry) keeps the last good rows; an empty answer clears.
 async function maybeExternal() {
@@ -498,13 +641,72 @@ async function maybeExternal() {
     sessionIds: local.map((a) => a.meta?.session_id),
     pids: local.map((a) => a.pid),
   });
-  renderExternalStrip();
+  render();
 }
 
-function renderExternalStrip() {
-  if (!externalEl) return;
-  externalEl.textContent = "";
-  renderExternalSessions(externalEl, externalRows);
+// --- sessions term.hut only watches ------------------------------------------
+// A TUI session a user started in a terminal tab is exactly what the fleet
+// should show: it is an agent working in a directory on this machine, and the
+// only thing that makes it different from the rows beside it is that term.hut
+// did not spawn it and cannot speak to it. So it becomes a fleet row rather
+// than a strip underneath one — a second list beside the first was the shape
+// this had while chat owned the agent surfaces, and it is not how you read a
+// fleet.
+//
+// The honesty is kept in three places: the row is `readOnly` (no verb here
+// acts on an agent dir, because there isn't one), its capabilities are all
+// false (we are not attached and cannot answer anything), and it carries no
+// host tag — the registry is read on this machine only, so a remote row would
+// be indistinguishable from a local one.
+
+/// Registry rows as fleet-shaped entries. The `ext:` id prefix cannot collide
+/// with an agent dir's, `startedAt` is epoch millis where the fleet's mtime is
+/// seconds, and the state is only ever `working`: the registry says whether a
+/// process exists and whether it is mid-turn, never that a run ended. What it
+/// does say lands in `note`, which is the row's only line — there is no tool
+/// tail to read without attaching.
+export function externalEntries(rows, opts = {}) {
+  const now = opts.now ?? Date.now();
+  return (rows ?? []).map((r) => {
+    const st = externalStateMeta(r);
+    // startedAt is epoch millis; fleetTime reads seconds against a millis now.
+    const age = r.startedAt ? fleetTime(Math.floor(r.startedAt / 1000), now) : "";
+    const started = age ? (age === "now" ? "just started" : `started ${age} ago`) : "";
+    return {
+      id: `ext:${r.sessionId || r.pid || ""}`,
+      state: "working",
+      // `idle` is a real word the registry says and the six card states have
+      // no face for. The badge means alive, which is true; the note carries
+      // the distinction rather than inventing a seventh state for it.
+      note: [st.word, started].filter(Boolean).join(" · "),
+      runtime: "claude",
+      capabilities: { answerPermission: false, reply: false, usage: false, toolTail: false },
+      readOnly: true,
+      external: r.kind === "background" ? "background" : "external",
+      host: "this mac",
+      hostKind: "local",
+      hostKey: "local",
+      conn: null,
+      stale: false,
+      processGone: false,
+      pid: r.pid,
+      mtime: r.startedAt ? Math.floor(r.startedAt / 1000) : 0,
+      stateDetail: null,
+      meta: {
+        label: r.name || r.sessionId || String(r.pid ?? "?"),
+        cwd: r.cwd ?? "",
+        session_id: r.sessionId,
+      },
+    };
+  });
+}
+
+/// Every row the fleet shows: the agent dirs, plus the sessions it only
+/// watches. Enrichment (footprints, session trees, the broom, clearing) runs
+/// over `fleet.agents` alone — none of it has anything to read for a row with
+/// no agent dir behind it.
+function allEntries() {
+  return [...(fleet.agents ?? []), ...externalEntries(externalRows)];
 }
 
 async function maybeUsage() {
@@ -654,17 +856,17 @@ function footRow() {
 }
 
 /// Find or create the pane mount, and build the .dash scaffolding into it
-/// once. index.html's coordinator-applied `<section id="dashboard-pane">`
-/// wins when present; without it the section is created next to the other
-/// panes so the module works before integration (and under tests).
+/// once. index.html's coordinator-applied `<section id="fleet-pane">` wins
+/// when present; without it the section is created next to the other panes so
+/// the module works before integration (and under tests).
 function ensurePane() {
   if (pane) return pane;
   ensureStyles();
-  pane = document.getElementById("dashboard-pane");
+  pane = document.getElementById("fleet-pane");
   if (!pane) {
     pane = document.createElement("section");
-    pane.id = "dashboard-pane";
-    pane.setAttribute("aria-label", "Fleet dashboard");
+    pane.id = "fleet-pane";
+    pane.setAttribute("aria-label", "Fleet");
     (document.getElementById("panes") ?? document.body).appendChild(pane);
   }
   const dash = div("dash");
@@ -672,8 +874,6 @@ function ensurePane() {
   const scroll = div("dash-scroll");
   contentEl = div("dash-grid");
   scroll.appendChild(contentEl);
-  externalEl = div("dash-external");
-  scroll.appendChild(externalEl);
   dash.appendChild(scroll);
   dash.appendChild(footRow());
   pane.appendChild(dash);
@@ -685,6 +885,12 @@ function ensurePane() {
 const SVG15 =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" ' +
   'stroke-linecap="round" stroke-linejoin="round">';
+// The pane-close X wears the other headers' stroke weight, not the toolbar's.
+const SVG_ATTRS2 =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
+  'stroke-linecap="round" stroke-linejoin="round">';
+const CLOSE_SVG =
+  SVG_ATTRS2 + '<path d="M18 6l-12 12"/><path d="M6 6l12 12"/></svg>';
 const SEARCH_SVG =
   SVG15 + '<path d="M10 10m-7 0a7 7 0 1 0 14 0a7 7 0 1 0 -14 0"/><path d="M21 21l-6 -6"/></svg>';
 const GRID_SVG =
@@ -782,6 +988,16 @@ function buildBar() {
   const newBtn = el("button", "dash-new", "new agent");
   newBtn.addEventListener("click", () => openNewAgent());
   right.appendChild(newBtn);
+  // The X every other pane wears in its header. This pane has a toolbar
+  // instead of a header, so it rides at the end of it — same class, same
+  // data-pane contract main.js binds (and the same CSS rule hides it when
+  // this is the last open panel).
+  const closeBtn = el("button", "pane-btn pane-close");
+  closeBtn.innerHTML = CLOSE_SVG;
+  closeBtn.dataset && (closeBtn.dataset.pane = "fleet");
+  closeBtn.setAttribute("title", "Close the fleet");
+  closeBtn.setAttribute("aria-label", "Close the fleet");
+  right.appendChild(closeBtn);
   bar.appendChild(right);
 
   paintViewButtons();
@@ -809,7 +1025,7 @@ function paintChips(model) {
 /// The agents the current filter + chip leave on screen, in render order:
 /// needs-you first, then recency — the same list feeds both views.
 export function visibleAgents() {
-  const base = fleet.agents ?? [];
+  const base = allEntries();
   const un = uncommittedIds(base);
   return sortFleet(applyChip(filterFleet(base, query), chip, un));
 }
@@ -818,12 +1034,11 @@ export function visibleAgents() {
 // grid/list content.
 function render() {
   if (!pane) return;
-  const base = fleet.agents ?? [];
+  const base = allEntries();
   paintChips(chipModel(base, uncommittedIds(base)));
   const list = visibleAgents();
   paintClearButton(list);
   renderContent(list);
-  renderExternalStrip();
 }
 
 // --- the views ---------------------------------------------------------------
@@ -898,6 +1113,8 @@ function openTreePop(node, tree) {
 }
 
 // --- the verbs ---------------------------------------------------------------
+// "Open in terminal" is the one that replaces attaching: it spawns the tab the
+// runtime says resumes this session. Everything else is unchanged.
 // Answers ride the unattached answers.rs commands with the entry's verbatim
 // conn (fleet_list's stateDetail carries no request id, so the backend's own
 // pending-request re-read is the guard; an alreadyAnswered result surfaces
@@ -907,6 +1124,9 @@ function openTreePop(node, tree) {
 
 function onAction(action, rec, value) {
   const a = rec._fleet ?? rec;
+  // A session we only watch has no agent dir to act on. The card renders no
+  // verb for it; this is the belt for the ones that arrive by key or event.
+  if (rec.readOnly && action !== "details" && action !== "close") return;
   switch (action) {
     case "details":
       closeTreePops();
@@ -944,6 +1164,9 @@ function onAction(action, rec, value) {
     case "start-again":
       attachWorkspace(a, rec);
       break;
+    case "open-terminal":
+      openInTerminal(a, rec);
+      break;
     case "new-session":
       openNewAgent({ cwd: a.meta?.cwd ?? null, host: a.host ?? null, conn: a.conn ?? null });
       break;
@@ -954,6 +1177,41 @@ function onAction(action, rec, value) {
       confirmForget([a], rec?.label ?? agentLabel(a));
       break;
   }
+}
+
+/// Pick an agent's session up in a real terminal — the replacement for
+/// attaching to it, and the reason the chat panel can go.
+///
+/// The command is the runtime's, stamped onto the entry by fleet.rs; nothing
+/// here knows what `--resume` is. The cwd is prepended because runInNewTab
+/// spawns in the *active workspace*, which is very often not this agent's —
+/// a resume in the wrong directory is a worse answer than no button.
+///
+/// A remote agent gets the command on the clipboard instead. newTab has no
+/// remote-host parameter, and the entry's conn may be a paired peer rather
+/// than an ssh target, so there is no honest local tab to spawn: handing over
+/// the exact line to run over there is the true version of this verb.
+async function openInTerminal(a, rec) {
+  const cmd = a.resumeCommand ?? rec?.resumeCommand;
+  if (!cmd) return;
+  const cwd = a.meta?.cwd ?? "";
+  const line = cwd ? `cd ${shellQuote(cwd)} && ${cmd}` : cmd;
+  const host = hostName(a);
+  if (host) {
+    const ok = await copyText(line);
+    toast(ok ? `copied — run it on ${host}: ${line}` : `run it on ${host}: ${line}`, "info");
+    return;
+  }
+  overlayClose?.();
+  overlayClose = null;
+  await runTab(line);
+}
+
+/// Single-quote a path for /bin/sh. Agent cwds come from meta.jsonl, not from
+/// a prompt, but a path with a space in it is ordinary and one with a quote in
+/// it must still not become two arguments.
+export function shellQuote(s) {
+  return `'${String(s ?? "").replace(/'/g, `'\''`)}'`;
 }
 
 async function answerPermission(a, decision) {
@@ -980,11 +1238,25 @@ async function answerText(a, text) {
   refreshDashboard();
 }
 
-/// The palette's hand-off, verbatim: surface the chat panel (which also
-/// dismisses this dashboard) and broadcast fleet-attach with the agent's id
-/// and untouched conn — claude.js attaches the conversation that already
-/// exists on the agent's host.
+/// Open the agent's work where a human can act on it — the exit from a card
+/// for open-workspace and the three verbs that borrow it.
+///
+/// With the legacy chat panel on, this is the palette's hand-off verbatim:
+/// surface the panel and broadcast fleet-attach with the agent's id and
+/// untouched conn, and claude.js attaches the conversation that already exists
+/// on the agent's host.
+///
+/// With it off — the default, and what phase 4 makes permanent — there is no
+/// panel to attach: the agent's own TUI is the surface, so the verb becomes
+/// "open in terminal". A runtime that can't be resumed has neither, and says
+/// so rather than doing nothing.
 function attachWorkspace(a, rec) {
+  if (!legacyChatPanel()) {
+    if (a.resumeCommand ?? rec?.resumeCommand) return void openInTerminal(a, rec);
+    toast(`${rec?.label ?? agentLabel(a)} can't be resumed from here — its dir is ${
+      `~/.term-hut/agents/${a.id}`}`, "info");
+    return;
+  }
   overlayClose?.();
   overlayClose = null;
   window.dispatchEvent(new CustomEvent("show-panel", { detail: "claude" }));
@@ -1007,7 +1279,7 @@ function attachWorkspace(a, rec) {
 /// filter and chip leave on screen. Narrowing the filter narrows the blast
 /// radius, which is the point — `clear` never reaches past what you can see.
 export function clearableAgents(list) {
-  return (list ?? []).filter((a) => a.state === "finished");
+  return (list ?? []).filter((a) => a.state === "finished" && !a.external);
 }
 
 /// The bulk button's label — `clear 3 finished`, or its armed second-click
@@ -1108,18 +1380,22 @@ export async function refreshDashboard() {
   const gen = ++seq;
   maybeUsage();
   const data = await call("fleet_list", {}).catch(() => null);
-  if (gen !== seq || !dashboardOpen()) return;
+  if (gen !== seq || !fleetOpen()) return;
   if (data) fleet = data;
+  ringBell(fleet.agents ?? []);
   maybeExternal(); // fire-and-forget, like maybeUsage: paints its own strip
   const now = Date.now();
   await Promise.all(
     (fleet.agents ?? []).flatMap((a) => [ensureFootprint(a, now), ensureTree(a, now)])
   );
-  if (gen !== seq || !dashboardOpen()) return;
+  if (gen !== seq || !fleetOpen()) return;
   render();
 }
 
-// --- open / close ------------------------------------------------------------
+// --- visibility --------------------------------------------------------------
+// Everything opening and closing the fleet used to do beyond making the pane
+// visible — which is main.js's job now — happens here instead, hung off the
+// panel becoming visible or hidden.
 
 function paintButton(on) {
   const btn = document.getElementById("dashboard-btn");
@@ -1128,44 +1404,58 @@ function paintButton(on) {
   btn.setAttribute("aria-pressed", on ? "true" : "false");
 }
 
-export function openDashboard() {
-  ensureWired();
+/// The pane came on screen: build it if this is the first time, paint the
+/// titlebar button, and start polling. Idempotent — a repeated sync must not
+/// stack a second timer.
+function onFleetShown() {
   ensurePane();
-  if (dashboardOpen()) return;
-  document.body.dataset.dashboard = "on";
   paintButton(true);
   refreshDashboard().then(() => scanLeftovers().catch(() => {}));
   if (!pollTimer) pollTimer = setInterval(refreshDashboard, POLL_MS);
 }
 
-export function closeDashboard() {
+/// The pane went away. Stop the poll, orphan whatever fetch is in flight, and
+/// forget the bell's baseline: whatever happened while the fleet was off
+/// screen is history by the time it comes back, and history is not a
+/// notification.
+function onFleetHidden() {
   if (pollTimer) {
     clearInterval(pollTimer);
     pollTimer = null;
   }
-  seq++; // orphan any in-flight fetch
-  if (!dashboardOpen()) return;
-  document.body.dataset.dashboard = "off";
+  seq++;
+  bellStates = null;
   paintButton(false);
-  // The workspace panels come back from display:none — let xterm and the
-  // editor re-measure in case the window changed size underneath them.
-  if (typeof Event === "function") window.dispatchEvent(new Event("resize"));
 }
 
-/// ⌘⇧D, the titlebar button, and the menu row all land here.
+/// Bring this module in step with the body flag, whatever painted it. Called
+/// on every panel-visibility event and once at init — main.js restores the
+/// panel set during bootstrap, which is before initDashboard has a listener.
+export function syncFleetPanel() {
+  ensureWired(); // whoever syncs us first also wants us following from then on
+  fleetOpen() ? onFleetShown() : onFleetHidden();
+}
+
+/// ⌘⇧D, the titlebar button and the More… row all land here. They are aliases
+/// onto the panel, so this asks main.js to toggle it — main.js owns the flag,
+/// the layout, and the rule that the last open panel never closes.
 export function toggleDashboard() {
-  dashboardOpen() ? closeDashboard() : openDashboard();
+  window.dispatchEvent(new CustomEvent("toggle-panel", { detail: "fleet" }));
 }
 
-/// Window listeners, once: surfacing any workspace panel (the tree opening a
-/// file, the palette attaching a conversation) dismisses the dashboard —
-/// it covers those panels, and "show me the editor" means see it.
+/// Move the caret into the filter box — focusPanel's fleet arm. The pane may
+/// not have been built yet the first time the panel is opened.
+export function focusFleetFilter() {
+  ensurePane();
+  filterInput?.focus?.();
+}
+
+/// Window listeners, once.
 function ensureWired() {
   if (wired) return;
   wired = true;
-  window.addEventListener("show-panel", (e) => {
-    if (PANELS.includes(e.detail)) closeDashboard();
-    else if (e.detail === "dashboard") openDashboard();
+  window.addEventListener("panel-visibility", (e) => {
+    if (e.detail?.name === "fleet") syncFleetPanel();
   });
 }
 
@@ -1181,29 +1471,21 @@ export function initDashboard() {
     e.stopPropagation?.();
     toggleMoreMenu(moreBtn);
   });
-  paintButton(dashboardOpen());
+  // restoreLayout paints the saved panel set before this runs, so the first
+  // sync is ours to make rather than an event's.
+  syncFleetPanel();
 }
 
 // --- styles ------------------------------------------------------------------
-// index.html is coordinator-owned, so the dashboard chrome rides along here
+// index.html is coordinator-owned, so the fleet's chrome rides along here
 // (the agentContextCard.js precedent). Cards, rows, chips, rings, tooltips
 // and the details overlay all come from the shipped agent-cards.css; the
 // .hk drawer and .st-pop session-tree skins are already in index.html. This
-// block adds only the pane scaffolding (mockup 06/07), the cover rules that
-// float the dashboard over the workspace panels, and the More… popover.
+// block adds the pane's contents (mockup 06/07) and the More… popover. The
+// #fleet-pane box itself sits in index.html beside its three siblings — a
+// panel's visibility stopped being this module's business when it stopped
+// being a cover over the workspace.
 const CSS = `
-/* the pane: a mantle card like the other panes, shown over them */
-#dashboard-pane{min-width:0;min-height:0;position:relative;display:none;
-  flex-direction:column;background:var(--bg-alt);border-radius:1rem;
-  box-sizing:border-box;overflow:hidden}
-body[data-dashboard="on"] #dashboard-pane{display:flex;flex:1}
-/* the dashboard spans every workspace, so this one's panels and file tree
-   step aside while it is up (their on/off flags are untouched) */
-body[data-dashboard="on"] #panes{display:flex}
-body[data-dashboard="on"] #panes > *:not(#dashboard-pane){display:none !important}
-body[data-dashboard="on"] #sidebar,
-body[data-dashboard="on"] #sidebar-gutter{display:none !important}
-
 .dash{flex:1;display:flex;flex-direction:column;min-height:0}
 .dash-bar{flex:none;display:flex;align-items:center;gap:0.4375rem;
   padding:0.625rem 0.75rem 0.5625rem}
@@ -1252,8 +1534,6 @@ body[data-dashboard="on"] #sidebar-gutter{display:none !important}
 .dash-empty{padding:1.5rem;font-size:0.6875rem;color:var(--subtext);text-align:center}
 /* the "outside term.hut" strip: drawer-styled rows (agents.js renders them)
    under the grid, capped so a busy machine can't drown the fleet */
-.dash-external{margin-top:0.75rem;max-width:34rem}
-.dash-external:empty{display:none}
 /* stale hosts dim to last-known values, the palette's rule */
 .dash .acard.stale,.dash .lrow.stale{opacity:0.45}
 /* the session-tree popover anchors to its card/row (index.html positions

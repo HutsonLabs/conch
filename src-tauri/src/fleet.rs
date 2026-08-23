@@ -332,6 +332,7 @@ fn enrich_entry(e: &mut Value, snap: Option<&DirSnapshot>) {
     let mtime = e["mtime"].as_u64().unwrap_or(0);
     let runtime = runtime_of(e);
     let adapter = adapter_for(&runtime);
+    let session_id = session_id_of(e);
     let (state, detail, heartbeat, tools) = match snap {
         Some(s) => {
             let got = adapter.derive(live, s);
@@ -355,8 +356,28 @@ fn enrich_entry(e: &mut Value, snap: Option<&DirSnapshot>) {
         o.insert("toolTail".into(), tools);
         o.insert("runtime".into(), Value::String(runtime));
         o.insert("capabilities".into(), adapter.capabilities().json());
+        // The card's "open in terminal", spelled by the runtime and absent
+        // both when the runtime can't be resumed and until the agent has
+        // reported a session id — a resume with nothing to resume is not a
+        // verb worth showing.
+        if let Some(cmd) = session_id.as_deref().and_then(|id| adapter.resume_command(id)) {
+            o.insert("resumeCommand".into(), Value::String(cmd));
+        }
     }
 }
+
+/// The session id an entry's merged meta records, if it is one we would be
+/// willing to put on a command line: bare id characters only. Anything else
+/// is dropped rather than escaped — the id is minted by the runtime, so a
+/// surprising one means something is wrong, not that it needs quoting.
+fn session_id_of(e: &Value) -> Option<String> {
+    let id = e["meta"]["session_id"].as_str()?.trim();
+    let ok = !id.is_empty()
+        && id.len() <= 64
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    ok.then(|| id.to_string())
+}
+
 
 /// The runtime an entry declares in its merged meta. Absent, empty or
 /// whitespace means `claude`: every agent dir written before the field
@@ -933,6 +954,30 @@ mod state_tests {
         assert_eq!(other["runtime"], "codex", "the entry reports what was declared");
         assert_eq!(other["capabilities"]["answerPermission"], false);
         assert_eq!(other["toolTail"], json!([]));
+    }
+
+    #[test]
+    fn the_resume_command_comes_from_the_runtime_and_needs_a_session_id() {
+        let mut claude = entry("ag_r", true, json!({ "session_id": "5f2c-9a", "runtime": "claude" }));
+        enrich_entry(&mut claude, None);
+        assert_eq!(claude["resumeCommand"], "claude --resume 5f2c-9a");
+
+        // Nothing to resume yet: the agent has not reported an id, so the
+        // card gets no verb rather than a command with a hole in it.
+        let mut fresh = entry("ag_f", true, json!({ "runtime": "claude" }));
+        enrich_entry(&mut fresh, None);
+        assert!(fresh.get("resumeCommand").is_none());
+
+        // A runtime that can't be resumed says so by having no command, even
+        // with a session id sitting right there.
+        let mut other = entry("ag_o", true, json!({ "session_id": "5f2c-9a", "runtime": "codex" }));
+        enrich_entry(&mut other, None);
+        assert!(other.get("resumeCommand").is_none());
+
+        // An id we would have to escape is an id something is wrong with.
+        let mut hostile = entry("ag_h", true, json!({ "session_id": "a; rm -rf ~" }));
+        enrich_entry(&mut hostile, None);
+        assert!(hostile.get("resumeCommand").is_none());
     }
 
     #[test]

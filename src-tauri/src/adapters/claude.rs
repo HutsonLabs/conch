@@ -35,6 +35,14 @@ impl AgentAdapter for ClaudeAdapter {
         let (state, detail) = derive_state(live, snap, tail);
         AgentSnapshot { state, detail, tools }
     }
+
+    /// The CLI's own resume flag. The id is not quoted here — fleet.rs only
+    /// ever passes one it has already checked is a bare session id, and a
+    /// command line that needs quoting is a command line that needs escaping
+    /// rules this doesn't want to own.
+    fn resume_command(&self, session_id: &str) -> Option<String> {
+        Some(format!("claude --resume {session_id}"))
+    }
 }
 
 /// The classification of the last significant line of out.ndjson.
