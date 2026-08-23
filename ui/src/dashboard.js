@@ -25,6 +25,7 @@
 import { invoke } from "./tauri.js";
 import { div, el, tildify } from "./dom.js";
 import { toast, confirmDialog } from "./toast.js";
+import { copyText } from "./clipboard.js";
 import { getUiState, saveUiState } from "./uistate.js";
 import { settings } from "./settings.js";
 import { filterFleet, fleetTime } from "./fleetPalette.js";
@@ -45,6 +46,16 @@ import { externalSessions, externalStateMeta } from "./sessionsList.js";
 let call = (cmd, args) => invoke(cmd, args);
 export function _setInvokeForTest(fn) {
   call = fn;
+}
+
+// Running a resume command means a PTY tab, which means terminals.js — a
+// module whose import graph (xterm, the shell integration, the anchor's
+// spawn) has no business loading just because a fleet card was rendered. So
+// it arrives on demand, behind the same kind of seam as `call`: the tests own
+// no terminal to spawn into either.
+let runTab = async (command) => (await import("./terminals.js")).runInNewTab(command);
+export function _setRunInNewTabForTest(fn) {
+  runTab = fn;
 }
 
 // Deleting agents is irreversible, so it goes through the app's confirm
@@ -412,6 +423,7 @@ export function toCardRecord(a, opts = {}) {
     time: fleetTime(a.mtime, now),
     runtime: a.runtime || undefined,
     capabilities: a.capabilities || undefined,
+    resumeCommand: a.resumeCommand || undefined,
     readOnly: a.readOnly || undefined,
     external: a.external || undefined,
     note: a.note || undefined,
@@ -1089,6 +1101,8 @@ function openTreePop(node, tree) {
 }
 
 // --- the verbs ---------------------------------------------------------------
+// "Open in terminal" is the one that replaces attaching: it spawns the tab the
+// runtime says resumes this session. Everything else is unchanged.
 // Answers ride the unattached answers.rs commands with the entry's verbatim
 // conn (fleet_list's stateDetail carries no request id, so the backend's own
 // pending-request re-read is the guard; an alreadyAnswered result surfaces
@@ -1138,6 +1152,9 @@ function onAction(action, rec, value) {
     case "start-again":
       attachWorkspace(a, rec);
       break;
+    case "open-terminal":
+      openInTerminal(a, rec);
+      break;
     case "new-session":
       openNewAgent({ cwd: a.meta?.cwd ?? null, host: a.host ?? null, conn: a.conn ?? null });
       break;
@@ -1148,6 +1165,41 @@ function onAction(action, rec, value) {
       confirmForget([a], rec?.label ?? agentLabel(a));
       break;
   }
+}
+
+/// Pick an agent's session up in a real terminal — the replacement for
+/// attaching to it, and the reason the chat panel can go.
+///
+/// The command is the runtime's, stamped onto the entry by fleet.rs; nothing
+/// here knows what `--resume` is. The cwd is prepended because runInNewTab
+/// spawns in the *active workspace*, which is very often not this agent's —
+/// a resume in the wrong directory is a worse answer than no button.
+///
+/// A remote agent gets the command on the clipboard instead. newTab has no
+/// remote-host parameter, and the entry's conn may be a paired peer rather
+/// than an ssh target, so there is no honest local tab to spawn: handing over
+/// the exact line to run over there is the true version of this verb.
+async function openInTerminal(a, rec) {
+  const cmd = a.resumeCommand ?? rec?.resumeCommand;
+  if (!cmd) return;
+  const cwd = a.meta?.cwd ?? "";
+  const line = cwd ? `cd ${shellQuote(cwd)} && ${cmd}` : cmd;
+  const host = hostName(a);
+  if (host) {
+    const ok = await copyText(line);
+    toast(ok ? `copied — run it on ${host}: ${line}` : `run it on ${host}: ${line}`, "info");
+    return;
+  }
+  overlayClose?.();
+  overlayClose = null;
+  await runTab(line);
+}
+
+/// Single-quote a path for /bin/sh. Agent cwds come from meta.jsonl, not from
+/// a prompt, but a path with a space in it is ordinary and one with a quote in
+/// it must still not become two arguments.
+export function shellQuote(s) {
+  return `'${String(s ?? "").replace(/'/g, `'\''`)}'`;
 }
 
 async function answerPermission(a, decision) {

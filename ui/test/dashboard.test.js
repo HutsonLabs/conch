@@ -1006,6 +1006,57 @@ test("an alreadyAnswered result surfaces as a toast, then refreshes", async () =
   closeFleet();
 });
 
+test("open in terminal spawns the runtime's own resume line, in the agent's cwd", async () => {
+  // The command comes from fleet.rs (the adapter spelled it); the cd is this
+  // module's, because runInNewTab spawns in the active workspace.
+  const ran = [];
+  mod._setRunInNewTabForTest(async (cmd) => ran.push(cmd));
+  replies.fleet_list = {
+    hosts: [],
+    agents: [ag("ag_notes", "working", { resumeCommand: "claude --resume 5f2c-9a" })],
+  };
+  openFleet();
+  await settle(40);
+  fire(content().querySelectorAll(".acard")[0].querySelector(".ac-term"), "click");
+  await settle(40);
+  expect(ran).toEqual(["cd '/Users/u/code/ag_notes' && claude --resume 5f2c-9a"]);
+  closeFleet();
+});
+
+test("a remote agent's resume is copied, not spawned into a local shell", async () => {
+  // There is no local tab that would be on deck.local, and the entry's conn
+  // may not even be an ssh target — so hand over the line to run there.
+  const ran = [];
+  mod._setRunInNewTabForTest(async (cmd) => ran.push(cmd));
+  const copied = [];
+  global.navigator = { clipboard: { writeText: (t) => (copied.push(t), Promise.resolve()) } };
+  replies.fleet_list = {
+    hosts: [],
+    agents: [
+      ag("ag_bench", "working", {
+        host: "ssh gpu-box",
+        hostKind: "ssh",
+        hostKey: "ssh:@gpu-box:0",
+        conn: { host: "gpu-box", user: null, port: null },
+        resumeCommand: "claude --resume 77b1",
+      }),
+    ],
+  };
+  openFleet();
+  await settle(40);
+  doc.body.querySelectorAll(".toast").forEach((t) => t.remove());
+  fire(content().querySelectorAll(".acard")[0].querySelector(".ac-term"), "click");
+  await settle(40);
+  expect(ran).toEqual([]);
+  expect(copied).toEqual(["cd '/Users/u/code/ag_bench' && claude --resume 77b1"]);
+  expect(doc.body.querySelector(".toast")?.textContent).toContain("run it on gpu-box");
+  closeFleet();
+});
+
+test("a cwd with a quote in it is still one argument", () => {
+  expect(mod.shellQuote("/Users/u/it's here")).toBe(`'/Users/u/it'\''s here'`);
+});
+
 test("open workspace is the explicit fleet-attach + show-panel hand-off", async () => {
   replies.fleet_list = { hosts: [], agents: sevenAgents() };
   openFleet();

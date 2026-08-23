@@ -92,6 +92,18 @@ pub(crate) struct AgentSnapshot {
 pub(crate) trait AgentAdapter: Sync {
     fn capabilities(&self) -> Caps;
     fn derive(&self, live: bool, snap: &DirSnapshot) -> AgentSnapshot;
+
+    /// The command line that picks this agent's session back up in a terminal,
+    /// given the session id its meta records — the card's "open in terminal".
+    ///
+    /// It belongs to the runtime and to nobody else: `--resume` is one CLI's
+    /// spelling, and a runtime that cannot be resumed at all (the generic
+    /// floor, whose agent may have been a shell script) says so by returning
+    /// None, which is what removes the verb from the card rather than leaving
+    /// it there to fail.
+    fn resume_command(&self, _session_id: &str) -> Option<String> {
+        None
+    }
 }
 
 /// The adapter for a declared runtime. Absent/empty is `claude` (every dir
@@ -155,6 +167,18 @@ mod tests {
         assert_eq!(adapter_for("claude").derive(true, &snap).state, "waiting-on-you");
         assert_eq!(adapter_for("codex").derive(true, &snap).state, "working");
         assert!(!adapter_for("codex").capabilities().answer_permission);
+    }
+
+    #[test]
+    fn only_a_runtime_that_can_be_resumed_offers_a_command() {
+        assert_eq!(
+            adapter_for("claude").resume_command("abc-123"),
+            Some("claude --resume abc-123".to_string())
+        );
+        // The generic floor knows how to watch a process, not how to restart
+        // a conversation inside it.
+        assert_eq!(adapter_for("generic").resume_command("abc-123"), None);
+        assert_eq!(adapter_for("codex").resume_command("abc-123"), None);
     }
 
     #[test]

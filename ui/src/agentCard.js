@@ -33,6 +33,8 @@
 //     prompt, activity, started, turn, cliVersion, agentDir,   // overlay
 //     runtime,                  // the declared agent runtime ("claude")
 //     capabilities: { answerPermission, reply, usage, toolTail },
+//     resumeCommand,            // how this runtime picks the session back up
+//                               // in a terminal; absent = no such verb
 //     readOnly, external }      // a row nobody here owns (see below);
 //                               // `external` may name the kind for its pill
 //
@@ -42,6 +44,13 @@
 // capabilities (or omits a flag) reads as capable — absent means unknown, and
 // unknown means Claude, the same default fleet.rs applies to an agent dir
 // written before the field existed.
+//
+// `resumeCommand` is the same idea for a verb whose whole content is a command
+// line: fleet.rs asks the runtime's adapter how it resumes and stamps the
+// answer, so a runtime with no `--resume` (or an agent that has not reported a
+// session id yet) simply has no "open in terminal" button. Nothing here parses
+// it — the string is the host's to run, and the face only shows it in the
+// tooltip so nobody has to guess what the button will do.
 //
 // `readOnly` is the frontend's own flag, not a backend capability: it marks a
 // row term.hut is only observing (a TUI session from the CLI's registry), and
@@ -83,6 +92,20 @@ export function caps(agent) {
 
 export const QUICK_REPLY_PLACEHOLDER = "reply — ↵ sends without opening";
 
+/// Does this record get an "open in terminal" verb, and what does its tooltip
+/// promise? Null for a read-only row (there is no agent dir here to act on,
+/// and a TUI session the fleet is only watching is already open in a terminal
+/// somewhere) and for a runtime that cannot be resumed.
+///
+/// A remote agent's tooltip says `copy` rather than `open`: the tab would be
+/// spawned on this machine, and the session is on another one. The dashboard
+/// makes that true — this only has to stop the face from promising otherwise.
+export function resumeTip(agent) {
+  const cmd = agent?.resumeCommand;
+  if (!cmd || agent?.readOnly) return null;
+  return agent.host ? `copy — ${cmd} on ${agent.host}` : `open in terminal — ${cmd}`;
+}
+
 // Icon-only verbs and marks, straight from the mockup (safe static markup,
 // set via innerHTML — the dom.js CHECK_SVG precedent).
 const SVG_ATTRS =
@@ -94,6 +117,8 @@ export const NEW_SESSION_SVG =
   '<path d="M16 19h6"/><path d="M19 16v6"/></svg>';
 export const OPEN_WORKSPACE_SVG =
   SVG_ATTRS + '<path d="M7 17l10-10"/><path d="M8 7h9v9"/></svg>';
+export const OPEN_TERMINAL_SVG =
+  SVG_ATTRS + '<path d="M5 7l5 5l-5 5"/><path d="M13 17h6"/></svg>';
 export const REMOTE_SVG =
   SVG_ATTRS + '<path d="M12 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/>' +
   '<path d="M16.24 7.76a6 6 0 0 1 0 8.49"/><path d="M7.76 16.25a6 6 0 0 1 0 -8.49"/></svg>';
@@ -196,9 +221,9 @@ function toolRow(t) {
 // ---- the card ---------------------------------------------------------------
 
 /// Render one agent card. `opts.onAction(action, agent, value)` receives:
-/// details, new-session, open-workspace, allow-once, allow-always, deny,
-/// reply (value = the typed text), review-diff, forget, try-again,
-/// start-again.
+/// details, new-session, open-workspace, open-terminal, allow-once,
+/// allow-always, deny, reply (value = the typed text), review-diff, forget,
+/// try-again, start-again.
 ///
 /// `forget` is a deletion, not a hide: the terminal faces have no "hide it
 /// here" verb, because a card that outlives what it describes is how a fleet
@@ -215,10 +240,10 @@ export function renderAgentCard(agent, opts = {}) {
 }
 
 /// Header: badge · label · icon-only place marks (remote glyph, runtime
-/// chip) · diff chip · the two verbs (new session, open workspace) ·
-/// recency. The full path and branch live in the tooltips and the overlay,
-/// never on the face. A read-only row carries neither verb — both act on an
-/// agent dir it does not have.
+/// chip) · diff chip · the verbs (open in terminal where the runtime can be
+/// resumed, new session, open workspace) · recency. The full path and branch
+/// live in the tooltips and the overlay, never on the face. A read-only row
+/// carries none of the verbs — they all act on an agent dir it does not have.
 function cardHead(agent, opts, root) {
   const head = div("ac-head");
   head.appendChild(el("span", "abadge " + stateMeta(agent.state).badge));
@@ -231,7 +256,14 @@ function cardHead(agent, opts, root) {
   const diff = diffChip(agent.diffstat);
   if (diff) head.appendChild(diff);
   if (agent.external) head.appendChild(externalPill(agent.external));
+  const tip = resumeTip(agent);
   if (!agent.readOnly) {
+    if (tip) {
+      head.appendChild(
+        svgBtn("ac-term tip", tip, OPEN_TERMINAL_SVG, () =>
+          emit(root, opts, "open-terminal", agent))
+      );
+    }
     head.appendChild(
       svgBtn("ac-new tip", "new session here", NEW_SESSION_SVG, () =>
         emit(root, opts, "new-session", agent))
@@ -605,7 +637,14 @@ export function renderAgentListRow(agent, opts = {}) {
   row.appendChild(state);
 
   row.appendChild(el("span", "r-time", agent.time ?? ""));
+  const rtip = resumeTip(agent);
   if (!agent.readOnly) {
+    if (rtip) {
+      row.appendChild(
+        svgBtn("ac-term tip", rtip, OPEN_TERMINAL_SVG, () =>
+          emit(row, opts, "open-terminal", agent))
+      );
+    }
     row.appendChild(
       svgBtn("ac-new tip", "new session here", NEW_SESSION_SVG, () =>
         emit(row, opts, "new-session", agent))
@@ -714,7 +753,7 @@ function ovlUsage(agent, body) {
   }
 }
 
-function ovlRun(agent, body) {
+function ovlRun(agent, body, opts, root) {
   body.appendChild(div("ovl-sect", "run"));
   if (agent.model) {
     body.appendChild(ovlRow("model", el("span", "model-chip", agent.model),
@@ -737,6 +776,19 @@ function ovlRun(agent, body) {
     body.appendChild(ovlRow("cli", `${runtimeLabel(agent.runtime)} v${agent.cliVersion}`));
   }
   if (agent.agentDir) body.appendChild(ovlRow("agent dir", agent.agentDir));
+  const tip = resumeTip(agent);
+  if (tip) {
+    // The command in full, with the button that runs it — the one place the
+    // face is allowed to be verbose about what "open in terminal" means.
+    const b = el("button", "ac-open");
+    b.innerHTML = (agent.host ? "copy resume command " : "open in terminal ") + OPEN_TERMINAL_SVG;
+    b.setAttribute("title", tip);
+    b.addEventListener("click", (e) => {
+      e.stopPropagation?.();
+      emit(root, opts, "open-terminal", agent);
+    });
+    body.appendChild(ovlRow("resume", el("code", "ovl-cmd", agent.resumeCommand), b));
+  }
 }
 
 function ovlActivity(agent, body) {
@@ -762,6 +814,7 @@ function ovlFoot(agent) {
   if (!agent.readOnly) {
     foot.appendChild(kb("o", "open workspace"));
     foot.appendChild(kb("n", "new session"));
+    if (resumeTip(agent)) foot.appendChild(kb("t", agent.host ? "copy resume" : "in terminal"));
   }
   foot.appendChild(kb("esc", "close"));
   foot.appendChild(el("span", "right", "read from the agent dir — still not attached"));
@@ -791,7 +844,7 @@ export function renderAgentDetails(agent, opts = {}) {
     body.appendChild(ovlAsk(agent, opts, wrap));
   }
   ovlUsage(agent, body);
-  ovlRun(agent, body);
+  ovlRun(agent, body, opts, wrap);
   ovlActivity(agent, body);
   ovl.appendChild(body);
 
@@ -805,7 +858,8 @@ export function renderAgentDetails(agent, opts = {}) {
 }
 
 /// Mount the overlay and wire its keys: esc closes, o opens the workspace,
-/// n starts a new session, ↵ answers a pending permission ask — all inert
+/// n starts a new session, t picks the session up in a terminal where the
+/// runtime can be resumed, ↵ answers a pending permission ask — all inert
 /// while typing in the quick reply, and all but esc inert on a read-only
 /// row or a runtime that can't be answered. Returns the close function.
 export function openAgentDetails(agent, opts = {}) {
@@ -826,6 +880,7 @@ export function openAgentDetails(agent, opts = {}) {
     if (agent.readOnly) return; // nothing here to open, start or answer
     if (e.key === "o") emit(wrap, opts, "open-workspace", agent);
     else if (e.key === "n") emit(wrap, opts, "new-session", agent);
+    else if (e.key === "t" && resumeTip(agent)) emit(wrap, opts, "open-terminal", agent);
     else if (e.key === "Enter" && agent.state === "needs-permission" &&
              caps(agent).answerPermission) {
       emit(wrap, opts, "allow-once", agent);

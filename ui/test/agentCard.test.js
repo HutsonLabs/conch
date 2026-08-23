@@ -170,7 +170,7 @@ const {
   TAIL_LINES, tailWindow,
   renderAgentDetails, openAgentDetails,
   renderAgentListRow, quickAction, dirDisplay, LRM,
-  caps, runtimeLabel,
+  caps, runtimeLabel, resumeTip,
 } = await import("../src/agentCard.js");
 
 const CSS = readFileSync(new URL("../agent-cards.css", import.meta.url), "utf8");
@@ -1132,6 +1132,65 @@ test("the overlay names the runtime, and the cli line is the runtime's own", () 
   expect(rowByKey(ovl, "cli").querySelector(".v").textContent).toBe("codex v0.4.1");
 });
 
+// ---- open in terminal -------------------------------------------------------
+// The verb whose whole content is a command line the runtime spelled. No
+// command on the record — a runtime with no resume, or an agent that hasn't
+// reported a session id — means no button anywhere.
+
+const RESUMABLE = { resumeCommand: "claude --resume 5f2c-9a" };
+
+test("open in terminal appears only where the runtime says it can be resumed", () => {
+  const card = renderAgentCard(base("working", RESUMABLE));
+  const btn = card.querySelector(".ac-term");
+  expect(btn).not.toBeNull();
+  expect(btn.getAttribute("data-tip")).toBe("open in terminal — claude --resume 5f2c-9a");
+  expect(renderAgentListRow(base("working", RESUMABLE)).querySelector(".ac-term")).not.toBeNull();
+  // A generic runtime, or one that hasn't reported a session yet.
+  expect(renderAgentCard(base("working")).querySelector(".ac-term")).toBeNull();
+  expect(renderAgentListRow(base("working")).querySelector(".ac-term")).toBeNull();
+});
+
+test("a remote agent's button promises a copy, because that is what it does", () => {
+  // The tab would be spawned on this machine and the session is on another —
+  // the face must not say "open".
+  const agent = base("working", { ...RESUMABLE, host: "deck.local" });
+  const tip = renderAgentCard(agent).querySelector(".ac-term").getAttribute("data-tip");
+  expect(tip).toBe("copy — claude --resume 5f2c-9a on deck.local");
+  expect(resumeTip({ ...RESUMABLE, readOnly: true })).toBeNull();
+  expect(resumeTip({})).toBeNull();
+});
+
+test("the verb emits open-terminal from the card, the row and the overlay's t", () => {
+  const seen = [];
+  const opts = { onAction: (action) => seen.push(action) };
+  fire(renderAgentCard(base("working", RESUMABLE), opts).querySelector(".ac-term"), "click");
+  fire(renderAgentListRow(base("working", RESUMABLE), opts).querySelector(".ac-term"), "click");
+  const close = openAgentDetails({ ...OVL_AGENT, ...RESUMABLE }, { host: document.body, ...opts });
+  docFire("keydown", { key: "t" });
+  close();
+  expect(seen).toEqual(["open-terminal", "open-terminal", "open-terminal"]);
+  // …and never where there is nothing to resume.
+  const seen2 = [];
+  const close2 = openAgentDetails(OVL_AGENT, {
+    host: document.body,
+    onAction: (a) => seen2.push(a),
+  });
+  docFire("keydown", { key: "t" });
+  close2();
+  expect(seen2).toEqual([]);
+});
+
+test("the overlay spells the command out, with the key hint to match", () => {
+  const ovl = renderAgentDetails({ ...OVL_AGENT, ...RESUMABLE });
+  expect(rowByKey(ovl, "resume").querySelector(".ovl-cmd").textContent)
+    .toBe("claude --resume 5f2c-9a");
+  expect(ovl.querySelector(".ovl-foot").textContent).toContain("t in terminal");
+  const remote = renderAgentDetails({ ...OVL_AGENT, ...RESUMABLE, host: "deck.local" });
+  expect(remote.querySelector(".ovl-foot").textContent).toContain("t copy resume");
+  expect(renderAgentDetails(OVL_AGENT).querySelector(".ovl-foot").textContent)
+    .not.toContain("in terminal");
+});
+
 // ---- read-only rows ---------------------------------------------------------
 // A session term.hut only watches (the CLI's own registry) has no agent dir
 // behind it, so every verb is absent — including the ones a capable runtime
@@ -1143,6 +1202,7 @@ test("a read-only row wears the external pill and carries no verbs", () => {
   expect(card.querySelector(".ext-pill").textContent).toBe("external");
   expect(card.querySelector(".ac-new")).toBeNull();
   expect(card.querySelector(".ac-open")).toBeNull();
+  expect(card.querySelector(".ac-term")).toBeNull();
   const row = renderAgentListRow(agent);
   expect(row.querySelector(".ext-pill").textContent).toBe("external");
   expect(row.querySelector(".ac-new")).toBeNull();
