@@ -19,9 +19,11 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VERSION="${1:?usage: scripts/publish-release.sh <version>}"
 TAG="v$VERSION"
-# The dmg is built locally and must be staged; the deb normally arrives on the
-# release from CI (.github/workflows/release-linux.yml), so it is only uploaded
-# from here when a manual build-linux.sh run staged one.
+# The dmg is built locally and must be staged; the linux artifacts (both debs
+# and both Flatpak bundles) normally arrive on the release from CI
+# (.github/workflows/release-linux.yml), so a deb is only uploaded from here
+# when a manual build-linux.sh run staged one. Flatpaks are never built here —
+# flatpak-builder is linux-only.
 ASSETS=("$ROOT/releases/term.hut_${VERSION}_aarch64.dmg")
 [[ -f "${ASSETS[0]}" ]] || { echo "artifact not found: ${ASSETS[0]}" >&2; exit 1; }
 # In-place-update artifacts (tauri-plugin-updater downloads these; release.sh
@@ -79,7 +81,9 @@ fi
 GH_BODY="### Downloads
 
 - **macOS** (Apple silicon) — \`term.hut_${VERSION}_aarch64.dmg\`
-- **Linux** (amd64, Debian 12+ / Ubuntu 22.04+) — \`term.hut_${VERSION}_amd64.deb\`
+- **Linux deb** (Debian 12+ / Ubuntu 22.04+) — \`term.hut_${VERSION}_amd64.deb\`, \`term.hut_${VERSION}_arm64.deb\`
+- **Linux Flatpak** (any distro) — \`term.hut_${VERSION}_x86_64.flatpak\`, \`term.hut_${VERSION}_aarch64.flatpak\`
+  (\`flatpak install --user ./term.hut_${VERSION}_x86_64.flatpak\`)
 - **Container** (web mode) — \`docker pull ghcr.io/hutsonlabs/term.hut:${VERSION}\`
 
 The in-place updater fetches \`latest.json\` and the signed \`.app.tar.gz\` from

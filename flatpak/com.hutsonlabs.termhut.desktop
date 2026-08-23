@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=term.hut
+GenericName=Terminal
+Comment=A local, agent-aware terminal
+# The deb's own desktop file ships an empty Categories=, which fails appstream
+# validation; this one is installed in its place.
+Categories=System;TerminalEmulator;Development;
+Keywords=terminal;shell;agent;claude;ssh;
+Exec=term-hut %F
+# Matches the binary name, which is what the webview reports as its WM class.
+StartupWMClass=term-hut
+Icon=com.hutsonlabs.termhut
+Terminal=false

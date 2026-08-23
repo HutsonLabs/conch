@@ -11,6 +11,7 @@ mod cli;
 mod disclaim;
 mod fleet;
 mod fonts;
+mod hostspawn;
 mod housekeep;
 mod ide;
 mod lsp;
@@ -218,7 +219,17 @@ impl PtySession {
     /// the channel makes the remote sshd hang up the far shell itself.
     fn hangup(&self) {
         let PtyKind::Local { master, shell_pid, hangup, .. } = &self.kind else { return };
-        let fg = master.process_group_leader();
+        // Under Flatpak the session runs in a parallel PID namespace, so the
+        // pty's foreground pgid names a *host* group — signalling it here
+        // would land on whatever unrelated process holds that number in our
+        // namespace. The shell_pid ladder below still reaches the session:
+        // flatpak-spawn forwards the signal, and --watch-bus catches the kill
+        // it can't forward.
+        let fg = if hostspawn::sessions_run_on_host() {
+            None
+        } else {
+            master.process_group_leader()
+        };
         if let Some(pg) = fg {
             unsafe { libc::killpg(pg, libc::SIGHUP) };
         }
@@ -331,6 +342,12 @@ fn pty_spawn(
         } else if let Some(home) = std::env::var_os("HOME") {
             cmd.cwd(home);
         }
+
+        // Flatpak: the shell has to be the user's, on the host, not the
+        // runtime's /bin/bash — see hostspawn. Applied here, after cwd and env
+        // are set, because those have to be translated into flags. Identity
+        // everywhere else.
+        let cmd = hostspawn::wrap_session(cmd);
 
         let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
         let shell_pid = child.process_id();

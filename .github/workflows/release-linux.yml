@@ -35,7 +35,23 @@ env:
 
 jobs:
   deb:
-    runs-on: ubuntu-latest
+    # One deb per architecture. amd64 is the historical artifact (and the only
+    # one the container image consumes); arm64 exists because Flatpak users on
+    # aarch64 need a native binary — there is no emulation in this pipeline.
+    # The arm64 runner is a GitHub-hosted standard runner, free-tier eligible in
+    # private repos since Jan 2026; if that ever regresses, the fallback is a
+    # self-hosted linux/arm64 runner (see docs/plans/flatpak.md).
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+            uname: x86_64
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            uname: aarch64
+    runs-on: ${{ matrix.runner }}
     if: github.event_name == 'push'
     # Build inside bookworm, NOT on the bare runner. The binary links against
     # the build host's glibc, and the runner image (ubuntu-24.04, glibc 2.39)
@@ -45,10 +61,11 @@ jobs:
     container:
       image: rust:1-bookworm
     steps:
-      # The deb must be amd64; fail loudly if the job ever moves to an arm64
-      # runner rather than shipping a mislabeled artifact.
-      - name: runner is amd64
-        run: test "$(uname -m)" = x86_64
+      # Each matrix leg must land on the machine it claims: a mislabeled deb
+      # is worse than a missing one, and it would poison the Flatpak built
+      # from it.
+      - name: runner matches arch
+        run: test "$(uname -m)" = "${{ matrix.uname }}"
 
       # v5+ of the JS actions run on the node24 runtime, which the runner mounts
       # into this container from its own externals. That binary needs glibc 2.28+
@@ -86,8 +103,8 @@ jobs:
             /usr/local/cargo/registry
             /usr/local/cargo/git
             src-tauri/target
-          key: cargo-bookworm-${{ hashFiles('src-tauri/Cargo.lock') }}
-          restore-keys: cargo-bookworm-
+          key: cargo-bookworm-${{ matrix.arch }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: cargo-bookworm-${{ matrix.arch }}-
 
       - name: build deb
         working-directory: src-tauri
@@ -106,7 +123,7 @@ jobs:
           TOKEN: ${{ secrets.RELEASES_TOKEN }}
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          DEB="src-tauri/target/release/bundle/deb/term.hut_${VERSION}_amd64.deb"
+          DEB="src-tauri/target/release/bundle/deb/term.hut_${VERSION}_${{ matrix.arch }}.deb"
           test -f "$DEB"
           API="https://api.github.com/repos/${RELEASES_REPO}"
           AUTH="Authorization: token $TOKEN"
@@ -128,6 +145,85 @@ jobs:
           fi
           curl -sf -H "$AUTH" -H 'Content-Type: application/octet-stream' \
             --data-binary "@$DEB" \
+            "https://uploads.github.com/repos/${RELEASES_REPO}/releases/$REL_ID/assets?name=$NAME" \
+            | jq -r '"uploaded \(.name) (\(.size) bytes)"'
+
+      # Hand the deb to the flatpak job directly rather than making it
+      # re-download from the release: same bytes, no dependency on the asset
+      # being visible yet, and it still works when the upload above short-
+      # circuited on an idempotent re-run.
+      - name: stash deb for flatpak
+        uses: actions/upload-artifact@v4
+        with:
+          name: deb-${{ matrix.arch }}
+          path: src-tauri/target/release/bundle/deb/*.deb
+          retention-days: 1
+
+  # Wrap each deb in a Flatpak and attach the single-file bundle to the same
+  # release. Runs on the bare runner, not in a container: flatpak-builder needs
+  # user namespaces and a working bwrap, which the rust:1-bookworm container
+  # does not give us.
+  #
+  # This is a second *packaging* of the deb, not a second build — the binary
+  # inside the bundle is byte-identical to the one in the deb, which is why the
+  # bookworm glibc floor still governs it.
+  flatpak:
+    needs: deb
+    if: github.event_name == 'push'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+
+      # flatpak-builder pulls org.gnome.{Platform,Sdk} on first run (~1.5GB).
+      # Uncached on purpose for now: it is a few minutes against a 25-minute
+      # deb job, and caching an ostree repo correctly is its own project.
+      - name: flatpak tooling
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq flatpak flatpak-builder >/dev/null
+
+      # scripts/build-flatpak.sh prefers a staged deb in releases/ and only
+      # falls back to downloading from the mirror.
+      - uses: actions/download-artifact@v4
+        with:
+          name: deb-${{ matrix.arch }}
+          path: releases
+
+      - name: build bundle
+        run: scripts/build-flatpak.sh "${GITHUB_REF_NAME#v}" "${{ matrix.arch }}"
+
+      # Same get-or-create-then-upload shape as the deb job above; by now the
+      # release certainly exists, but the lookup keeps this job runnable on its
+      # own.
+      - name: attach bundle to release
+        env:
+          TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        run: |
+          BUNDLE="$(ls releases/*.flatpak)"
+          API="https://api.github.com/repos/${RELEASES_REPO}"
+          AUTH="Authorization: token $TOKEN"
+          REL_ID="$(curl -s -H "$AUTH" "$API/releases/tags/$GITHUB_REF_NAME" | jq -r '.id // empty')"
+          if [ -z "$REL_ID" ]; then
+            REL_ID="$(curl -sf -H "$AUTH" -H 'Content-Type: application/json' \
+              -d "{\"tag_name\":\"$GITHUB_REF_NAME\",\"name\":\"$GITHUB_REF_NAME\"}" \
+              "$API/releases" | jq -r .id)"
+          fi
+          NAME="$(basename "$BUNDLE")"
+          if curl -s -H "$AUTH" "$API/releases/$REL_ID/assets" \
+               | jq -e --arg n "$NAME" 'any(.[]; .name == $n)' >/dev/null; then
+            echo "$NAME already uploaded — nothing to do"
+            exit 0
+          fi
+          curl -sf -H "$AUTH" -H 'Content-Type: application/octet-stream' \
+            --data-binary "@$BUNDLE" \
             "https://uploads.github.com/repos/${RELEASES_REPO}/releases/$REL_ID/assets?name=$NAME" \
             | jq -r '"uploaded \(.name) (\(.size) bytes)"'
 

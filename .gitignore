@@ -13,3 +13,9 @@ scratchpad.md
 .claude/
 .impeccable
 prompt.md
+flatpak/deb/
+flatpak/build/
+flatpak/.flatpak-builder/
+flatpak/repo/
+flatpak/com.hutsonlabs.termhut.metainfo.xml
+*.flatpak

@@ -1,0 +1,82 @@
+# Flatpak manifest for term.hut.
+#
+# Built from the released amd64/arm64 .deb rather than from source: the deb is
+# already the shipped Linux artifact (.github/workflows/release-linux.yml), and
+# a cargo build in here would duplicate 25 minutes of CI for the same bytes.
+# Tauri has no `flatpak` bundle target — this is the route its own docs take.
+#
+#   scripts/build-flatpak.sh 26.8.47      # stages the deb, builds, bundles
+#
+# The deb is staged by that script at flatpak/deb/term.hut.deb, so the source
+# below is a local path and there is no sha256 to keep in sync with a release.
+# Flathub does NOT allow local sources — a submission has to switch this to a
+# `type: file` with `url:` + `sha256:` per arch (see docs/plans/flatpak.md).
+#
+# Bookworm-built binary inside a much newer runtime is fine: glibc is
+# backward-compatible, so a 2.36-linked binary runs against the runtime's
+# 2.39+. The deb's two Depends — libwebkit2gtk-4.1-0 and libgtk-3-0 — are both
+# in org.gnome.Platform, which is the whole reason this runtime and not the
+# freedesktop one.
+id: com.hutsonlabs.termhut
+runtime: org.gnome.Platform
+# Bump deliberately, and re-check that the runtime still carries the
+# webkit2gtk-4.1 ABI (not just WebKitGTK 6.0) when you do — Tauri links 4.1.
+runtime-version: '48'
+sdk: org.gnome.Sdk
+command: term-hut
+
+finish-args:
+  # Display, GPU, and the IPC the webview needs.
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --share=ipc
+
+  # Network: the updater is off on Linux, but `hut web` serves on 6767/6768 and
+  # peer pairing discovers over mDNS multicast. Both need this.
+  - --share=network
+
+  # THE sandbox escape. term.hut runs the user's shell, their git, their
+  # `claude`, their language servers — none of which exist inside the runtime.
+  # This grants org.freedesktop.Flatpak, i.e. the ability to run arbitrary host
+  # commands via flatpak-spawn --host (src-tauri/src/hostspawn.rs). It is the
+  # same bargain Ptyxis, Konsole and VSCodium make, and it means the app is not
+  # meaningfully sandboxed. Flathub will label it so, and that label is honest.
+  - --talk-name=org.freedesktop.Flatpak
+
+  # Even with host-spawn doing the executing, the app itself reads and writes
+  # the user's files directly: anchors, worktrees, agent meta.jsonl, the
+  # editor. Home is the floor, and :ro on /run/host lets font discovery
+  # (src-tauri/src/fonts.rs) see host-installed faces.
+  - --filesystem=home
+  - --filesystem=/run/host/usr/share/fonts:ro
+
+  # ssh.rs talks to the agent for key auth rather than reading private keys.
+  - --socket=ssh-auth
+
+modules:
+  - name: term-hut
+    buildsystem: simple
+    sources:
+      - type: file
+        path: deb/term.hut.deb
+      - type: file
+        path: com.hutsonlabs.termhut.desktop
+      - type: file
+        path: com.hutsonlabs.termhut.metainfo.xml
+    build-commands:
+      # The deb lays down /usr/bin/term-hut, the 512px icon, and its own
+      # desktop file. Flatpak wants everything under /app, and Flathub requires
+      # the desktop file, icon and metainfo to be named for the app id — so the
+      # deb's term-hut.png / term.hut.desktop are renamed here rather than
+      # copied. The deb's desktop file is dropped entirely: it ships an empty
+      # `Categories=`, which fails appstream validation.
+      - ar x term.hut.deb
+      - tar -xf data.tar.gz || tar -xf data.tar.xz
+      - install -Dm755 usr/bin/term-hut /app/bin/term-hut
+      - install -Dm644 usr/share/icons/hicolor/512x512/apps/term-hut.png
+          /app/share/icons/hicolor/512x512/apps/com.hutsonlabs.termhut.png
+      - install -Dm644 com.hutsonlabs.termhut.desktop
+          /app/share/applications/com.hutsonlabs.termhut.desktop
+      - install -Dm644 com.hutsonlabs.termhut.metainfo.xml
+          /app/share/metainfo/com.hutsonlabs.termhut.metainfo.xml

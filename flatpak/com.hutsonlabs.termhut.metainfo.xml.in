@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  AppStream metadata. Rendered to com.hutsonlabs.termhut.metainfo.xml by
+  scripts/build-flatpak.sh, which substitutes @VERSION@ and @DATE@ — the
+  rendered file is generated, not committed.
+
+  Flathub additionally requires at least one <screenshot> with a publicly
+  reachable https URL and a <developer> whose domain is verified. Both are
+  deferred until a submission is actually on the table: the source repo is
+  private, so there is nowhere to host the image from yet.
+-->
+<component type="desktop-application">
+  <id>com.hutsonlabs.termhut</id>
+  <launchable type="desktop-id">com.hutsonlabs.termhut.desktop</launchable>
+
+  <name>term.hut</name>
+  <summary>A local, agent-aware terminal</summary>
+
+  <developer id="com.hutsonlabs">
+    <name>Hutson Labs</name>
+  </developer>
+
+  <!-- The metadata itself is freely licensed; the app is not. PolyForm
+       Noncommercial is not OSI-approved, so Flathub would list this as
+       proprietary. -->
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>PolyForm-Noncommercial-1.0.0</project_license>
+
+  <description>
+    <p>
+      term.hut is a terminal that knows what your agents are doing: a Tauri
+      shell over a Rust PTY backend and xterm.js, with a fleet view of every
+      agent running on every host you use.
+    </p>
+    <p>
+      Toggle between Terminal, Editor, and Fleet; split any two. The session
+      stays alive across every view. An agent here is a long-running process in
+      a directory doing work on a repo — term.hut reads its state from the
+      bytes it leaves behind, and a card only offers what that runtime can
+      actually deliver.
+    </p>
+    <p>
+      This Flatpak runs your commands on the host rather than inside the
+      sandbox, so your shell, dotfiles, toolchain and installed CLIs are the
+      ones you already have. That means it is not meaningfully sandboxed — the
+      same trade every full-featured terminal on Flathub makes.
+    </p>
+  </description>
+
+  <url type="homepage">https://termhut.hutsonlabs.com</url>
+
+  <content_rating type="oars-1.1" />
+
+  <releases>
+    <release version="@VERSION@" date="@DATE@" />
+  </releases>
+</component>
