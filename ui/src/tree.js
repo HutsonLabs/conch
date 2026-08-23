@@ -1,8 +1,6 @@
 // File tree sidebar. Lazy-loads directories via the Rust fs_list command.
-// Clicking a file opens it in the editor immediately; double-clicking inserts
-// an @-mention into the chat input (the second click upgrades the gesture —
-// opening is idempotent). The IDE server can also ask us to reveal a file
-// (openFile tool).
+// Clicking a file opens it in the editor immediately. The IDE server can also
+// ask us to reveal a file (openFile tool).
 //
 // The root is the active anchor (anchors.js), not the shell's cwd — the tree
 // follows explicit anchor selection, never `cd`.
@@ -24,7 +22,7 @@ import { activePath, activeConn, connKey, onAnchorChange, addFolder } from "./an
 import { openInEditor, openDiffInEditor } from "./editor.js";
 import { fileIcon, folderIcon, iconsReady } from "./icons.js";
 import { showMenu, showMenuBelow } from "./menu.js";
-import { el, mentionInComposer } from "./dom.js";
+import { el } from "./dom.js";
 import { toast, confirmDialog, choiceDialog } from "./toast.js";
 import { setPressed, asDialog } from "./a11y.js";
 import { refPills, commitTitle, relDate } from "./gitFormat.js";
@@ -959,7 +957,7 @@ function initCommitBox() {
   });
   // The draft takes 5-25s, so the button streams instead of stalling: it turns
   // into a spinner you can click again to cancel, and the message lands in the
-  // composer a token at a time (git://draft, below).
+  // commit box a token at a time (git://draft, below).
   commitDraftBtn.addEventListener("click", async () => {
     if (drafting) {
       invoke("git_commit_message_cancel").catch(() => {});
@@ -1020,8 +1018,6 @@ const parentOf = (p) => p.slice(0, p.lastIndexOf("/")) || "/";
 const baseOf = (p) => p.slice(p.lastIndexOf("/") + 1);
 /// Root-relative form of an absolute path under the root, else null.
 const relOf = (p) => (rootPath && p.startsWith(rootPath + "/") ? p.slice(rootPath.length + 1) : null);
-/// The form @-mentions use: root-relative when possible, absolute otherwise.
-const mentionForm = (p) => relOf(p) ?? p;
 
 // --- Persisted view state ---------------------------------------------------
 // Expanded directories (root-relative, per anchor root), the per-root sort
@@ -1236,16 +1232,6 @@ async function deleteSelection(row) {
   selApply(makeSelection());
   await Promise.all([...parents].filter((d) => dirContainers.has(d)).map(reloadDir));
   pokeGit();
-}
-
-/// @-mention: the whole selection when the row is part of a multi-selection,
-/// otherwise the row itself (files only — a lone dir dblclick is just the
-/// second toggle of its expand).
-function mentionRows(row) {
-  const paths = sel.set.size > 1 && sel.set.has(row.dataset.path)
-    ? topLevelOnly(selectionOr(row))
-    : row.classList.contains("dir") ? [] : [row.dataset.path];
-  for (const p of paths) mentionInComposer(mentionForm(p));
 }
 
 // --- Inline name entry ---------------------------------------------------
@@ -1672,9 +1658,6 @@ function menuForItem(ev, item) {
   showMenu(ev.clientX, ev.clientY, [
     { label: "New file", run: () => startCreate(dir, false) },
     { label: "New folder", run: () => startCreate(dir, true) },
-    "-",
-    { label: many ? `Mention ${many} items in Claude` : "Mention in Claude (double-click)",
-      run: () => (many ? mentionRows(item) : mentionInComposer(mentionForm(path))) },
     "-",
     { label: n("Cut"), run: () => setClip("cut", item) },
     { label: n("Copy"), run: () => setClip("copy", item) },
@@ -2117,15 +2100,9 @@ export function initTree() {
     if (row.classList.contains("dir")) {
       row._setOpen?.(row.nextElementSibling?.style.display === "none");
     } else {
-      // Immediately — no dblclick-disambiguation delay (#44). The dblclick
-      // below upgrades the gesture to an @-mention; opening twice is a no-op.
+      // Immediately — no dblclick-disambiguation delay (#44).
       openFileInEditor(row.dataset.path);
     }
-  });
-  rootEl.addEventListener("dblclick", (e) => {
-    if (e.target.closest("input, button")) return;
-    const row = e.target.closest(".tree-item[data-path]");
-    if (row) mentionRows(row);
   });
   rootEl.addEventListener("contextmenu", (ev) => {
     const row = ev.target.closest(".tree-item[data-path]");

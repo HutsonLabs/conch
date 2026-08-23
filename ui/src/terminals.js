@@ -40,8 +40,7 @@ import { openExternal } from "./links.js";
 import { attachPathLinks } from "./termLinks.js";
 import { xtversionReply } from "./xtversion.js";
 import { cleanTitle } from "./termTitle.js";
-import { el, mkBtn, blockInComposer } from "./dom.js";
-import { terminalSelectionBlock, failedCommandBlock } from "./handoff.js";
+import { el, mkBtn } from "./dom.js";
 import { toast } from "./toast.js";
 import { TabStrip } from "./tabstrip.js";
 import { showMenu } from "./menu.js";
@@ -102,15 +101,6 @@ function* allTabs() {
   yield* tabs;
   for (const e of retained.values()) yield* e.tabs;
 }
-
-/// Pane keys the app currently has open, parked workspaces included — what
-/// the drawer's shells group uses to tell "this session belongs to a pane on
-/// screen" from "this one is waiting in a workspace you haven't opened".
-export const openPaneKeys = () => {
-  const keys = new Set();
-  for (const tab of allTabs()) for (const id of tab.panes.keys()) keys.add(id);
-  return keys;
-};
 
 const stackEl = () => document.getElementById("terminal-stack");
 
@@ -597,21 +587,6 @@ function makePane(tab, { id, n }) {
             },
           }]
         : []),
-      // Selection → chat (#6). Both rows are offered only when they'd carry
-      // something: a menu entry that sends an empty block is a lie about what
-      // the composer is about to receive.
-      ...(sel
-        ? [{
-            label: "Send selection to chat",
-            run: () => sendToChat(terminalSelectionBlock(sel)),
-          }]
-        : []),
-      ...(pane.spans.lastFailed()
-        ? [{
-            label: "Send last failed command to chat",
-            run: () => sendToChat(failedCommandBlock(failedCommandOf(pane))),
-          }]
-        : []),
       "-",
       { label: "Split right (⌘D)", disabled: full, run: () => splitActive("row") },
       { label: "Split down (⌘⇧D)", disabled: full, run: () => splitActive("col") },
@@ -694,8 +669,8 @@ function fmtDur(ms) {
 
 /// An inclusive [start, end] buffer-line range read back as text. Wrapped rows
 /// are joined into their logical line; trailing blank lines are dropped. The
-/// one place that turns a cmdSpans range into a string — every caller below
-/// (copy last output, send the last failure to chat) reads rows through it.
+/// one place that turns a cmdSpans range into a string — the context menu's
+/// "copy output of last command" reads rows through it.
 function rowsText(pane, start, end) {
   const buf = pane.term.buffer.active;
   const lines = [];
@@ -715,46 +690,6 @@ function rowsText(pane, start, end) {
 function lastOutputText(pane) {
   const r = pane.spans.lastOutput();
   return r ? rowsText(pane, r.start, r.end) : null;
-}
-
-// --- Selection → chat (#6) -------------------------------------------------
-// Two handoffs into the composer, both reading the same buffer the user is
-// looking at. Only the focused split of the active tab participates: that is
-// the terminal the gesture was aimed at, and a background tab's selection is
-// not on screen to have been aimed at.
-
-/// Put a composed block in the chat composer and bring the pane forward. The
-/// panel switch goes through the same `show-panel` event the terminal's file
-/// links use, so terminals.js keeps knowing nothing about the chat module.
-function sendToChat(text) {
-  if (!text) return;
-  window.dispatchEvent(new CustomEvent("show-panel", { detail: "claude" }));
-  blockInComposer(text);
-}
-
-/// The focused shell's selection, or "" — the guard behind both the terminal's
-/// own menu entry and the composer's "+" row.
-export function terminalSelection() {
-  return focusedPaneOf(active)?.term.getSelection() ?? "";
-}
-
-/// One pane's most recent failed command, as `{ command, output, exit }`, or
-/// null when OSC 133 has recorded no failure still in its buffer. Needs shell
-/// integration, exactly like the exit badges and the prompt jumps — without it
-/// there are no spans to search.
-function failedCommandOf(pane) {
-  const r = pane?.spans.lastFailed();
-  if (!r) return null;
-  // A degenerate command range (the prompt marker gone and the output starting
-  // on line 0) reads as no command text; the caller drops the handoff rather
-  // than sending a block with nothing in it.
-  const command = r.cmd.end >= r.cmd.start ? rowsText(pane, r.cmd.start, r.cmd.end) : "";
-  return { command, output: r.out ? rowsText(pane, r.out.start, r.out.end) : "", exit: r.exit };
-}
-
-/// The same, for the shell the user is in — the composer's "+" menu asks this.
-export function lastFailedCommand() {
-  return failedCommandOf(focusedPaneOf(active));
 }
 
 /// ⌘↑ / ⌘↓ — scroll the active terminal to the previous / next prompt marker.
@@ -788,52 +723,6 @@ function parseOsc7(data) {
 /// titlebar.js prefers this over the lsof poll — it is the shell's own word,
 /// and it works for remote shells where lsof can see nothing.
 export const activeOsc7 = () => focusedPaneOf(active)?.osc7 ?? null;
-
-/// Everything the context bar (#9) needs to reason about the front shell in
-/// one read: where it says it is, which machine that is, and whether it is in
-/// a state where a command could safely be typed into it.
-///
-///   path/host   — the shell's own OSC 7 report (null before the first one)
-///   connection  — the workspace this shell was spawned on, so a path from it
-///                 is only ever compared against paths on the same filesystem
-///   integrated  — any OSC 133 has ever arrived, i.e. we can tell prompt from
-///                 command at all
-///   busy        — a command is executing right now (C seen, D not yet)
-export function focusedShellInfo() {
-  const pane = focusedPaneOf(active);
-  if (!pane) return null;
-  return {
-    termId: pane.id,
-    path: pane.osc7?.path ?? null,
-    host: pane.osc7?.host ?? "",
-    connection: anchor?.connection ?? null,
-    integrated: !!pane.spans.seen,
-    busy: !!pane.spans.running(),
-  };
-}
-
-/// Type a command into the FRONT shell — the one narrow case where that is the
-/// point (the context bar's "cd to workspace" reconcile, which is about this
-/// shell, so runInNewTab's "open a fresh tab instead" would fix nothing).
-///
-/// Refuses unless the shell is demonstrably sitting at a prompt. runInNewTab
-/// can afford to wait-with-a-timeout because its tab is brand new and empty;
-/// here the shell may be inside vim, at a `sudo` password prompt, or halfway
-/// through a build, and "usually buffered" is not a standard to type an Enter
-/// against. So: no shell integration ⇒ we cannot know ⇒ we don't type. A
-/// running command ⇒ we know, and we don't type. Returns a reason string on
-/// refusal, null on success, so the caller can say why.
-export async function runInFocusedShell(command) {
-  const info = focusedShellInfo();
-  if (!info) return "no shell is open";
-  if (!info.integrated) {
-    return "this shell has no shell integration, so there is no way to tell whether it is at a prompt";
-  }
-  if (info.busy) return "that shell is running a command";
-  await invoke("pty_write", { termId: info.termId, data: `${command}\r` });
-  if (isVisible()) focusedPaneOf(active)?.term.focus();
-  return null;
-}
 
 // --- Shell-integration hint ---
 // If no OSC 133 has arrived a while after boot, offer the zsh snippet once —

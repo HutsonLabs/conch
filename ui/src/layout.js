@@ -1,9 +1,8 @@
-// Pane layout engine. The panels (terminal / editor / fleet, plus the legacy
-// chat panel while it is still switched on) are grid items in #panes; this
-// module computes the grid tracks from three pieces of persisted state — pane
-// order, a stacking preset, and drag-adjusted sizes — and owns the
-// interactions that change them: gutter drags (resize) and the grip pill at
-// each pane's top-center (drag to a snap zone to reorder or stack). Panes are
+// Pane layout engine. The panels (terminal / editor / fleet) are grid items in
+// #panes; this module computes the grid tracks from three pieces of persisted
+// state — pane order, a stacking preset, and drag-adjusted sizes — and owns
+// the interactions that change them: gutter drags (resize) and the grip pill
+// at each pane's top-center (drag to a snap zone to reorder or stack). Panes are
 // placed with grid-area, never reparented, so the xterm WebGL canvas and the
 // CodeMirror view are undisturbed by layout changes.
 //
@@ -19,12 +18,10 @@
 // that whole side as the main pane.
 import { getUiState, saveUiState } from "./uistate.js";
 
-// Every pane that can exist, not the ones currently in main.js's rotation:
-// this list is about DOM identity (#<name>-pane) and persisted geometry, so a
-// panel switched off elsewhere keeps its slot and its weight rather than
-// having them reassigned behind its back. `claude` is the legacy chat panel,
-// which is off by default and goes entirely in phase 4.
-const PANELS = ["terminal", "editor", "claude", "fleet"];
+// Every pane that can exist. This list is about DOM identity (#<name>-pane)
+// and persisted geometry, so a panel switched off elsewhere keeps its slot and
+// its weight rather than having them reassigned behind its back.
+const PANELS = ["terminal", "editor", "fleet"];
 const PRESETS = ["row", "column", "main-left", "main-right", "main-top", "main-bottom"];
 // The presets whose main pane spans the top or the bottom — the ones that
 // degrade to a plain column when only two panes are open.
@@ -93,7 +90,7 @@ const fits = (px, count, min) => px >= count * min + (count - 1) * GUTTER;
 ///
 /// Size: three panes in a row inside a half-screen window are three 200px
 /// columns — a terminal too narrow to read a stack trace in, an editor showing
-/// half a line, a chat wrapping every other word. When one axis cannot hold
+/// half a line, a fleet card clipped to nothing. When one axis cannot hold
 /// the open panes at their minimum and the other can, the layout turns to face
 /// the other way. This is the one place the app changes an arrangement the
 /// user chose, and it does it only when their choice has stopped working.

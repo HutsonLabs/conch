@@ -3,7 +3,7 @@
 // in the tree — which means knowing where it lives.
 //
 // No new backend: this is the Rust fs_search command (the same bounded,
-// SSH-aware fuzzy walk behind the chat's @-mention typeahead) with a list in
+// SSH-aware fuzzy walk over the anchor's files) with a list in
 // front of it. An empty query lists the tree, shortest paths first, so the
 // palette is also a browse surface.
 import { invoke } from "./tauri.js";

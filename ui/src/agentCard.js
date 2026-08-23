@@ -347,9 +347,9 @@ function faceLines(agent) {
 }
 
 /// The face's verbs: the CLI's own choices for a permission ask, a one-line
-/// quick reply for a question (most answers are one line — longer ones go
-/// through the workspace composer), and the wrap-up verbs for the terminal
-/// states. Working has none.
+/// quick reply for a question (most answers are one line — a longer one wants
+/// the agent's own session, which ↗ opens), and the wrap-up verbs for the
+/// terminal states. Working has none.
 ///
 /// Gated on the runtime's capabilities, and gated by *absence*: a runtime
 /// that cannot be answered shows no allow/deny row and one that cannot be
@@ -418,9 +418,9 @@ function quickReply(root, opts, agent) {
 }
 
 // ---- vitals -----------------------------------------------------------------
-// The composer's context row on one line, in the composer's order: model
-// chip, ctx/5h/wk rings, effort dial, permission pencil. Only labels on the
-// face; the numbers, resets, and token totals live in the tooltips.
+// The card's context row on one line: model chip, ctx/5h/wk rings, effort
+// dial, permission pencil. Only labels on the face; the numbers, resets, and
+// token totals live in the tooltips.
 
 /// Clamp a percentage the way usage.js paints its rings: 0–100, rounded;
 /// anything unknown reads as 0 (the exited card's vitals are last-known, so
@@ -464,7 +464,7 @@ export function windowTip(w = {}) {
 export const effortTip = (effort) => `effort · ${effort ?? "—"}`;
 export const permTip = (mode) => `permission · ${mode ?? "—"}`;
 
-/// The composer's conic ring, percent carried as the --p custom property.
+/// The conic usage ring, percent carried as the --p custom property.
 function ringEl(percent) {
   const r = el("span", "ring");
   r.style.setProperty("--p", String(clampPct(percent)));
@@ -512,7 +512,7 @@ function vitalsRow(agent) {
 
 // ---- the list row -----------------------------------------------------------
 // The dashboard's list mode: the same agent on one line — same left border,
-// same badge, same click-for-overlay, the composer's context ring, and the
+// same badge, same click-for-overlay, the same context ring, and the
 // same verbs. The right-side cells are fixed-width (CSS) so twenty agents
 // scan like a table.
 

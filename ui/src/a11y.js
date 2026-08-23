@@ -183,33 +183,8 @@ export function announce(message, assertive = false) {
   });
 }
 
-/// A zero-size heading that gives one transcript turn a rotor stop, so a
-/// screen reader can jump turn-to-turn the way the VS Code extension's
-/// transcript allows (its 2.1.236 screen-reader pass). The accessible name
-/// comes from aria-label and the element holds no text on purpose: the
-/// transcript's textContent is load-bearing for echo matching and tests, and
-/// a visible-to-textContent "You"/"Claude" prefix would corrupt both.
-export function turnHeading(label) {
-  const h = document.createElement("span");
-  h.className = "sr-only";
-  h.setAttribute("role", "heading");
-  h.setAttribute("aria-level", "3");
-  h.setAttribute("aria-label", label);
-  return h;
-}
-
-/// Idempotent: a bubble reaches decoration twice on the live path (once when
-/// composed, again when its --replay-user-messages echo lands), and two rotor
-/// stops for one turn would double every jump.
-export function ensureTurnHeading(el, label) {
-  if (!el || el.__srTurn) return;
-  el.__srTurn = true;
-  el.insertBefore(turnHeading(label), el.firstChild ?? null);
-}
-
 /// Mark an element that updates in place as a live region. Used for the status
-/// readouts that change on their own: the chat's idle/working/error line and
-/// the editor's save state.
+/// readouts that change on their own: the editor's saved/editing status line.
 export function asStatus(el, assertive = false) {
   if (!el) return;
   el.setAttribute("role", "status");

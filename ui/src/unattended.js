@@ -2,12 +2,12 @@
 // rows for agents nobody is watching, fed by the backend's announce://event
 // stream (src-tauri/src/announce.rs). A cron-started run announces itself
 // when its dir appears; any unwatched run reports when it finishes — badge,
-// bold headline, detail line, mono provenance line, and an `attach →` that
-// joins the agent from the popover.
+// bold headline, detail line, mono provenance line, and an `open →` that
+// takes you to the agent's own session from the popover.
 //
 // Standalone like agentCard.js: everything renders from the plain event
 // payload, only dom.js is imported, so the module runs under bun's document
-// stub (ui/test/notify.test.js). notify.js owns the wiring — the event
+// stub (ui/test/unattended.test.js). notify.js owns the wiring — the event
 // subscription, the OS banner, the bell entry, the injected styles — through
 // handleAnnounce's deps seam.
 //
@@ -90,21 +90,22 @@ export function unattendedBadge(evt) {
   return "abadge-working";
 }
 
-/// Fan the attach out: the caller's hook first, then a window CustomEvent for
-/// the panel that owns conversations (claude.js attaches and shows the chat).
-function dispatchAttach(evt, opts = {}) {
-  opts.onAttach?.(evt);
+/// Fan the open out: the caller's hook first, then a window CustomEvent the
+/// fleet answers (dashboard.js resumes the agent's session in a terminal tab,
+/// or shows the fleet if it has nothing to resume).
+function dispatchOpen(evt, opts = {}) {
+  opts.onOpen?.(evt);
   window.dispatchEvent(
-    new CustomEvent("unattended-attach", {
+    new CustomEvent("agent-open", {
       detail: { agentId: evt.agentId, cwd: evt.cwd ?? null },
     })
   );
 }
 
 /// One notification row (mockup 04-unattended): badge · headline / detail /
-/// mono provenance · `attach →`. titlebar.js mounts it in the bell menu and
+/// mono provenance · `open →`. titlebar.js mounts it in the bell menu and
 /// adds the dismiss/click chrome. `opts.now` (unix secs) pins the relative
-/// time for tests; `opts.onAttach` observes the attach.
+/// time for tests; `opts.onOpen` observes the open.
 export function renderUnattendedRow(evt, opts = {}) {
   const row = div("bell-item unattended");
   row.appendChild(el("span", "abadge " + unattendedBadge(evt)));
@@ -114,11 +115,11 @@ export function renderUnattendedRow(evt, opts = {}) {
   if (detail) text.appendChild(el("span", "ndetail", detail));
   text.appendChild(el("span", "nprov", provenanceLine(evt, opts.now)));
   row.appendChild(text);
-  const go = el("button", "ngo", "attach →");
-  go.setAttribute("aria-label", `Attach to ${evt.label || evt.agentId}`);
+  const go = el("button", "ngo", "open →");
+  go.setAttribute("aria-label", `Open ${evt.label || evt.agentId}`);
   go.addEventListener("click", (e) => {
     e.stopPropagation?.();
-    dispatchAttach(evt, opts);
+    dispatchOpen(evt, opts);
   });
   row.appendChild(go);
   return row;
@@ -136,26 +137,16 @@ export function renderUnattendedFooter() {
   return foot;
 }
 
-/// Did this GUI spawn/attach the agent itself? Its conversations know their
-/// agent ids (conv.agentId); those completions already notify through the
-/// chat path, and a second banner for the same run would be noise.
-export function isOwnAgent(agentId, convList) {
-  for (const c of convList) if (c.agentId === agentId) return true;
-  return false;
-}
-
-/// One announce://event in. `deps.isOwn(agentId)` says whether this GUI
-/// already owns the agent; `deps.notify(title, body, onClick, row)` posts the
+/// One announce://event in. `deps.notify(title, body, onClick, row)` posts the
 /// banner + bell entry (notify.js binds osNotify + notifyBell). Both the bell
-/// entry's click and the row's own `attach →` dispatch the attach. Returns
-/// whether the event was surfaced.
+/// entry's click and the row's own `open →` dispatch the open. Returns whether
+/// the event was surfaced.
 export function handleAnnounce(evt, deps) {
   if (!evt || (evt.kind !== "appeared" && evt.kind !== "finished")) return false;
-  if (deps.isOwn?.(evt.agentId)) return false;
   deps.notify(
     unattendedHeadline(evt),
     unattendedDetail(evt),
-    () => dispatchAttach(evt),
+    () => dispatchOpen(evt),
     () => renderUnattendedRow(evt)
   );
   return true;

@@ -77,7 +77,7 @@ window.addEventListener("keydown", (ev) => { if (ev.key === "Escape") closeMenu(
 ///
 /// Where the native menu is genuinely useful it is left alone: an editable
 /// field (Cut/Copy/Paste/spelling) and any right-click over a selection
-/// (Copy, Look Up). That covers copying out of the chat log, the terminal and
+/// (Copy, Look Up). That covers copying out of the terminal and
 /// the editor — the reasons to want it — without keeping the footgun. The
 /// app's own menus (tree rows, tabs) preventDefault before this runs.
 function nativeMenuIsUseful(target) {

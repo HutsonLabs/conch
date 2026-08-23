@@ -5,12 +5,12 @@
 // repo-scoped allow rules — nothing errors, features are just inert. The
 // backend exposes claude_trust_status / claude_trust_grant (a safe
 // read-modify-write of ~/.claude.json on the anchor's host), and this module
-// owns the UX around them: a one-time offer when a workspace is anchored,
+// owns the UX around them: a one-time offer when a workspace is anchored, and
 // a per-(connection|path) memory of "no thanks" in uistate so an anchor never
-// nags twice, and the silent parent→worktree grant for background agents.
+// nags twice.
 //
 // Everything here is fire-and-forget from the caller's point of view: trust
-// is a nicety, and anchoring / spawning never waits on it.
+// is a nicety, and anchoring never waits on it.
 import { invoke } from "./tauri.js";
 import { toast, confirmDialog } from "./toast.js";
 import { getUiState, saveUiState } from "./uistate.js";
@@ -78,32 +78,4 @@ export async function offerTrust(path, conn) {
   });
   if (ok) await grantTrust(path, conn);
   else rememberTrustDecline(conn, path);
-}
-
-/// Worktree-agent spawn path. A fresh worktree inherits nothing from the
-/// parent repo's trust (the CLI keys ~/.claude.json entries by exact cwd), so
-/// the worktree dir itself is checked. When the parent repo is trusted —
-/// including "just granted a moment ago" via the anchor dialog — the worktree
-/// is granted silently, WITHOUT a second dialog: one consent covers the tree
-/// it spawned. Only an untrusted parent falls back to the (decline-aware)
-/// offer.
-export async function ensureWorktreeTrust(repoPath, wtPath, conn) {
-  let wt;
-  try {
-    wt = await invoke("claude_trust_status", { path: wtPath, conn: conn ?? null });
-  } catch {
-    return; // registry/CLI too old — degrade silently
-  }
-  if (!wt || wt.trusted) return;
-  let parent = null;
-  try {
-    parent = await invoke("claude_trust_status", { path: repoPath, conn: conn ?? null });
-  } catch {
-    // fall through to the explicit offer below
-  }
-  if (parent?.trusted) {
-    await grantTrust(wtPath, conn);
-    return;
-  }
-  await offerTrust(wtPath, conn);
 }

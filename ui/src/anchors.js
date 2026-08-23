@@ -1,8 +1,7 @@
 // Anchored-workspaces switcher. An anchor is a directory the user has pinned;
-// selecting one re-roots the file tree and scopes @-mentions to it. Later
-// phases bind each anchor to its own Claude session and terminal — this module
-// is the source of truth for the anchor list + which one is active, and it
-// broadcasts changes so the tree / chat can follow.
+// selecting one re-roots the file tree, the editor and the terminal onto it.
+// This module is the source of truth for the anchor list + which one is
+// active, and it broadcasts changes so every panel can follow.
 //
 // State is persisted through the Rust anchors_load / anchors_apply commands.
 // The backend owns anchors.json: mutations are sent as op batches (upsert /
@@ -43,17 +42,10 @@ let epoch = null;
 // Ids this client minted that the backend collapsed onto an already-existing
 // anchor for the same path + connection (another client registered it first).
 // Anything that stored the minted id before the response arrived — transient
-// maps here, conversation keys in claude.js — resolves through this map.
+// maps here, panels holding their own copies — resolves through this map.
 const aliases = new Map();
 const resolveId = (id) => resolveAlias(aliases, id);
 const changeListeners = [];
-// Transient per-anchor alert badge (idle | working | needs-input | done |
-// error), kept out of persisted state. Driven by claude.js from the event
-// stream and shown as a dot on the chip.
-const badges = new Map();
-// Transient per-anchor live-activity label (e.g. the running tool name), shown
-// on the chip so a background agent's current action is visible at a glance.
-const activity = new Map();
 // Transient per-anchor git readout: id -> { branch, dirty }.
 const gitInfo = new Map();
 // Paired workstations by peer id, as last reported by peer_list. Transient:
@@ -71,9 +63,9 @@ const chipFor = (id) => container()?.querySelector(`.anchor-chip[data-id="${id}"
 /// the rest of the blob; absent ⇒ a local workspace.
 ///
 /// `permMode` stays null until a session actually runs (or a caller passes
-/// one): a stored mode reads as "this workspace remembers its mode" and wins
-/// over the user's claudePermMode default, so baking one in at creation would
-/// pin every new workspace to that mode no matter what the setting says.
+/// one): it records the permission mode this workspace last used, persisted
+/// with the rest of the anchor. "Never ran one" and "ran one in the default
+/// mode" are different facts, which is why it is null rather than "default".
 function makeAnchor(path, { permMode = null, parentId = null, connection = null } = {}) {
   return {
     id: genId(),
@@ -86,8 +78,9 @@ function makeAnchor(path, { permMode = null, parentId = null, connection = null 
   };
 }
 
-/// Every anchor, in render order. Read-only view for the chat panel's
-/// launch-time sweep over background agents.
+/// Every anchor, in render order. Read-only view for the surfaces that need
+/// to resolve a path or a host to a workspace (the diff inbox, the new-agent
+/// dialog, the fleet palette).
 export function allAnchors() {
   return state.anchors.slice();
 }
@@ -120,126 +113,10 @@ export function activePath() {
   return activeAnchor()?.path ?? null;
 }
 
-/// The top-level repo anchor for the active anchor (walking up out of any nested
-/// worktree child). Null if nothing is anchored. Used when spawning a fresh
-/// worktree, which must branch off the real repo, not another worktree.
-export function activeRepoAnchor() {
-  let a = activeAnchor();
-  while (a?.parentId) a = state.anchors.find((x) => x.id === a.parentId) ?? null;
-  return a;
-}
-
-/// Eagerly register a worktree we just created as a child anchor under `parentId`
-/// and return its id, so a background session can be keyed to it immediately.
-/// De-dupes by path (the worktree watcher would otherwise add it too).
-export function addChildAnchor(parentId, path, opts = {}) {
-  parentId = resolveId(parentId);
-  const parent = state.anchors.find((a) => a.id === parentId);
-  if (!parent) return null;
-  const existing = state.anchors.find((a) => a.path === path);
-  if (existing) return existing.id;
-  const anchor = makeAnchor(path, {
-    permMode: opts.permMode ?? parent.permMode ?? null,
-    parentId,
-  });
-  state.anchors.push(anchor);
-  render();
-  apply([{ op: "upsert", anchor }]);
-  refreshGit(anchor);
-  return anchor.id;
-}
-
 /// Subscribe to active-anchor changes. Called immediately-ish via the initial
 /// load's emit, then on every switch / add / remove.
 export function onAnchorChange(fn) {
   changeListeners.push(fn);
-}
-
-/// Basename label for an anchor (for notifications / titles).
-export function anchorName(id) {
-  id = resolveId(id);
-  const a = state.anchors.find((x) => x.id === id);
-  return a ? baseName(a.path) : "workspace";
-}
-
-/// Set an anchor's alert badge. "idle" clears it. Only re-renders the dot.
-export function setAnchorBadge(id, badge) {
-  id = resolveId(id);
-  if (!badge || badge === "idle") badges.delete(id);
-  else badges.set(id, badge);
-  const chip = chipFor(id);
-  if (chip) paintBadge(chip, id);
-  renderStrip();
-}
-
-function paintBadge(chip, id) {
-  const dot = chip.querySelector(".abadge");
-  if (!dot) return;
-  const b = badges.get(id);
-  dot.className = "abadge" + (b ? " abadge-" + b : "");
-}
-
-/// Set an anchor's live-activity label (the running tool/action). Falsy clears
-/// it. Shown dimmed on the chip so background agents' work is legible.
-export function setAnchorActivity(id, text) {
-  id = resolveId(id);
-  if (!text) activity.delete(id);
-  else activity.set(id, text);
-  const chip = chipFor(id);
-  if (chip) paintActivity(chip, id);
-  renderStrip();
-}
-
-// --- Titlebar agent strip ---
-// One pill per anchor with a live/alerting conversation, always visible next
-// to the bell. needs-input is the loud state (the agent is blocked on the
-// user); working/done/error stay quiet. Clicking a pill jumps to that
-// anchor's chat. Also broadcasts the blocked count for the bell/dock badges.
-
-function renderStrip() {
-  const strip = document.getElementById("agent-strip");
-  if (!strip) return;
-  strip.textContent = "";
-  for (const a of state.anchors) {
-    const b = badges.get(a.id);
-    const act = activity.get(a.id);
-    if (!b && !act) continue; // nothing happening here — keep the strip quiet
-    const pill = el("button", "agent-pill" + (b === "needs-input" ? " needs-input" : ""));
-    pill.appendChild(el("span", "abadge" + (b ? " abadge-" + b : "")));
-    pill.appendChild(el("span", "alabel", baseName(a.path)));
-    pill.title =
-      (b === "needs-input" ? "Needs your input — " : "") +
-      (act ? `${act} — ${a.path}` : a.path);
-    pill.addEventListener("click", () => {
-      // First click jumps to the anchor's chat; a click on the pill of the
-      // anchor you are already looking at asks the other question the pill
-      // can answer — "what does this agent know?" (mockup 02-context).
-      const already = state.activeAnchorId === a.id;
-      setActiveAnchor(a.id);
-      window.dispatchEvent(new CustomEvent("show-panel", { detail: "claude" }));
-      if (already) {
-        import("./agentContextCard.js").then((m) => m.toggleAgentContextCard());
-      }
-    });
-    pill.addEventListener("contextmenu", (e) => {
-      e.preventDefault();
-      setActiveAnchor(a.id);
-      import("./agentContextCard.js").then((m) => m.toggleAgentContextCard());
-    });
-    strip.appendChild(pill);
-  }
-  const blocked = [...badges.values()].filter((b) => b === "needs-input").length;
-  window.dispatchEvent(new CustomEvent("agents-blocked", { detail: blocked }));
-}
-
-function paintActivity(chip, id) {
-  const el = chip.querySelector(".aactivity");
-  if (!el) return;
-  const a = activity.get(id);
-  el.textContent = a ?? "";
-  // The activity label crowds out the git branch while it's present.
-  const branch = chip.querySelector(".abranch");
-  if (branch) branch.style.display = a ? "none" : "";
 }
 
 // --- Git branch/dirty readout + Claude worktree following (Phase 5) ---
@@ -336,7 +213,6 @@ function reconcileWorktrees(anchorId, worktreeList) {
       ops.push({ op: "setActive", id: anchorId });
       emitChange();
     }
-    renderStrip();
   }
   for (const wt of worktreeList || []) {
     if (state.anchors.some((a) => a.path === wt.path)) continue;
@@ -422,14 +298,13 @@ function takeDoc(doc) {
   const res = adoptDoc(state, doc);
   state = res.state;
   render();
-  renderStrip();
   if (res.activeChanged) emitChange();
 }
 
 /// The backend collapsed ids we minted onto surviving anchors. Remap every
 /// local reference keyed by a dead id (transient maps, the active pointer)
-/// and broadcast `anchor-aliased` so modules holding their own copies
-/// (claude.js conversation anchorIds) can follow; from here on resolveId()
+/// and broadcast `anchor-aliased` so modules holding their own copies can
+/// follow; from here on resolveId()
 /// covers any straggler passed back into this module's API.
 function registerAliases(incoming) {
   if (!incoming || typeof incoming !== "object") return;
@@ -437,7 +312,7 @@ function registerAliases(incoming) {
   for (const from of Object.keys(incoming)) {
     const to = resolveId(from);
     if (to === from) continue;
-    for (const m of [badges, activity, gitInfo]) {
+    for (const m of [gitInfo]) {
       if (m.has(from) && !m.has(to)) m.set(to, m.get(from));
       m.delete(from);
     }
@@ -569,10 +444,8 @@ export function setActiveAnchor(id) {
 }
 
 /// Per-anchor teardown once it's out of `state.anchors`: transient maps,
-/// watcher, and the anchor-removed broadcast (chat/terminal cleanup).
+/// watcher, and the anchor-removed broadcast (terminals.js cleanup).
 function dropAnchorState(id) {
-  badges.delete(id);
-  activity.delete(id);
   gitInfo.delete(id);
   invoke("unwatch_worktrees", { anchorId: id }).catch(() => {});
   window.dispatchEvent(new CustomEvent("anchor-removed", { detail: id }));
@@ -590,7 +463,6 @@ async function removeAnchor(id) {
   render();
   emitChange(); // switches away first, so the current view is already the survivor
   for (const rid of removed) dropAnchorState(rid);
-  renderStrip(); // badges for the removed anchors are gone
   await apply([
     { op: "remove", ids: removed },
     { op: "setActive", id: state.activeAnchorId },
@@ -603,9 +475,6 @@ function renderChip(a, depth) {
   const chip = el("div", "anchor-chip" + (a.id === state.activeAnchorId ? " active" : ""));
   chip.style.paddingLeft = 8 + depth * 14 + "px";
   chip.dataset.id = a.id;
-
-  const b = badges.get(a.id);
-  chip.appendChild(el("span", "abadge" + (b ? " abadge-" + b : "")));
 
   // Same `ssh` marker the titlebar wears, so a remote workspace reads as remote
   // in the switcher too — with the destination in the tooltip.
@@ -632,14 +501,10 @@ function renderChip(a, depth) {
   name.title = a.connection ? `${connLabel(a.connection)}:${a.path}` : a.path;
   chip.appendChild(name);
 
-  chip.appendChild(el("span", "aactivity"));
-
   chip.appendChild(el("span", "abranch"));
 
-  // Re-apply the git readout + any live activity label (survives a re-render
-  // mid-task).
+  // Re-apply the git readout (it survives a re-render mid-task).
   paintGit(chip, a.id);
-  paintActivity(chip, a.id);
 
   const del = mkBtn("×", "anchor-del", (e) => {
     e.stopPropagation();
@@ -649,13 +514,23 @@ function renderChip(a, depth) {
   chip.appendChild(del);
 
   chip.addEventListener("click", () => setActiveAnchor(a.id));
-  // The chip had no context menu before this; it exists so a "not now" on the
-  // anchor-time trust prompt (claudeTrust.js) is recoverable — the offer never
-  // re-fires on its own once declined.
+  // The chip's context menu: the way into the context card, and the recovery
+  // path for a "not now" on the anchor-time trust prompt (claudeTrust.js,
+  // which never re-fires on its own once declined).
   chip.addEventListener("contextmenu", (e) => {
     e.preventDefault();
     e.stopPropagation();
     showMenu(e.clientX, e.clientY, [
+      // "What does the agent in this workspace actually read?" — memory, the
+      // CLAUDE.md chain, skills, hooks, MCP. The card reads the ACTIVE anchor,
+      // so activating first is part of the gesture, not a side effect of it.
+      {
+        label: "What this agent knows…",
+        run: () => {
+          setActiveAnchor(a.id);
+          import("./agentContextCard.js").then((m) => m.toggleAgentContextCard());
+        },
+      },
       // Only for a remote workspace: it's the SSH modal reopened over an
       // anchor that already exists, which is where a *verified* connection
       // offers pairing. A local workspace has neither a connection to check
@@ -750,8 +625,8 @@ async function healTildePaths() {
   }
   if (!ops.length) return;
   await apply(ops);
-  // The tree / terminal / chat were handed a `~` path a moment ago; tell them
-  // the real one.
+  // The tree / terminal / editor were handed a `~` path a moment ago; tell
+  // them the real one.
   render();
   emitChange();
 }
@@ -784,29 +659,11 @@ export async function initAnchors() {
   if (!state.anchors.some((a) => a.id === state.activeAnchorId)) {
     state.activeAnchorId = state.anchors[0]?.id ?? null;
   }
-  // makeAnchor used to bake permMode "default" in at creation, which shadowed
-  // the user's claudePermMode setting for the life of the workspace. A stored
-  // "default" on a workspace that never ran a session can only be that
-  // artifact — the mode is only ever confirmed by use — so unset it and let
-  // the setting apply again.
-  const scrubOps = [];
-  for (const a of state.anchors) {
-    if (a.permMode === "default" && !a.lastSessionId && !a.agentId) {
-      a.permMode = null;
-      scrubOps.push({ op: "patch", id: a.id, patch: { permMode: null } });
-    }
-  }
-  if (scrubOps.length) apply(scrubOps);
   // Paint and hand the active anchor to every panel *before* anything talks to
   // a remote host. Launch used to await an ssh round trip here, so a saved SSH
   // workspace held the window shut until its host answered.
   render();
   emitChange();
-  // The chat panel re-attaches to any agent still running on a *background*
-  // anchor's host, so their badges and notifications resume without the user
-  // visiting each workspace first.
-  window.dispatchEvent(new CustomEvent("anchors-loaded"));
-
   // Follow Claude's worktrees + fetch git readouts for every anchor. All of
   // this is deferred: none of it gates the window, and for a remote anchor
   // every call is a round trip. The *active* anchor goes first so the titlebar

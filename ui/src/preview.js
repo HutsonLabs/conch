@@ -5,7 +5,7 @@
 // Four views, in the order the editor reaches for them:
 //   image     png/jpg/gif/webp/… — the webview already decodes these
 //   media     mp4/webm/mp3/wav/… — same, through <video>/<audio>
-//   notebook  .ipynb, rendered from its JSON with the chat's markdown +
+//   notebook  .ipynb, rendered from its JSON with the app's markdown +
 //             highlighter, so a notebook reads instead of showing raw cells
 //   canvas    .excalidraw, drawn with Rough.js + perfect-freehand
 //             (excalidrawView.js) — a drawing, not its JSON

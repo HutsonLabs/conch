@@ -1,7 +1,7 @@
 // App preferences: the single source of truth behind the settings modal
 // (settingsModal.js) and the subsystems that read them — the terminal (font,
-// cursor, scrollback), the editor (font size, indent, wrap, follow), Claude
-// (default model / permission mode / notifications) and the LSP tier.
+// cursor, scrollback), the editor (font size, indent, wrap), the agent
+// notifications, and the LSP tier.
 //
 // Everything lives under one "settings" key in the same localStorage blob as
 // the layout state, so a preference survives a restart the way an open panel
@@ -9,10 +9,10 @@
 // subscriber, and each subsystem reconfigures itself in place — nothing here
 // needs a restart, and the modal has no Save button as a result.
 //
-// Three preferences predate this module (the editor's wrap/follow toggles and
-// Claude's default permission mode wrote their own top-level keys). migrate()
-// below folds those in once, so an existing install opens the modal already
-// showing what its toolbar buttons have been doing all along.
+// The editor's word-wrap toggle predates this module and wrote its own
+// top-level key. migrate() below folds it in once, so an existing install
+// opens the modal already showing what its toolbar button has been doing all
+// along.
 import { getUiState, saveUiState } from "./uistate.js";
 
 export const DEFAULTS = {
@@ -34,36 +34,21 @@ export const DEFAULTS = {
   // least-recently-used workspace's shells are hung up. 0 = old behavior
   // (every switch kills the outgoing shells).
   termRetainAnchors: 3,
-  // Claude
-  claudeModel: "", // "" = let the CLI decide
-  claudePermMode: "default", // "default" is itself a mode name (ask)
+  // Agents
+  // OS notification banners for agent news — the unattended agents' announce
+  // feed (notify.js) and the fleet's own notices. The titlebar bell collects
+  // everything either way; this is only the banner. The key keeps its old
+  // spelling because it is on disk in every user's uistate — renaming it needs
+  // a migration, which belongs with the settings rebuild, not here.
   claudeNotify: true,
-  // Focus view: show only prompts and final responses (protocol notes §1).
-  claudeFocusView: false,
-  // Per-turn cost on the result line. Off by default: the number is noise for
-  // subscription users and /cost remains one command away either way.
-  claudeShowCost: false,
-  // Cross-session inbound policy for spawned agents (2.1.224 notes §2–3).
-  // "" = the CLI's mode-parity default. A detached agent has no wire surface
-  // to approve a held peer message — it parks and silently expires — so a
-  // user who wants peer messaging picks accept (or refuse) explicitly here.
-  claudeCrossSessionInbound: "",
-  // The built-in chat panel, retired in favour of running the CLI's own TUI in
-  // a terminal tab. Off means it is not in the panel rotation at all — no ⌘3,
-  // no More… row, and a workspace that remembered it open before the upgrade
-  // comes back without it. On restores it, minus the keybinding. Nothing on
-  // disk is touched either way: the conversations are still there, and this is
-  // the switch that brings them back into view for as long as the panel ships.
-  claudeLegacyPanel: false,
   // ⌘F find bar toggles (find.js). Persisted like any other preference so the
-  // bar reopens the way it was left; shared by the terminal and chat bars.
+  // bar reopens the way it was left.
   findRegex: false,
   findCase: false,
   findWord: false,
   // Editor / LSP
   editorTabSize: 2,
   editorWrap: true,
-  editorFollow: true,
   // Pin the enclosing scope headers to the top of the buffer while scrolling
   // (stickyUi.js). Costs a little vertical space, so it's a preference.
   editorSticky: true,
@@ -95,8 +80,6 @@ export const DEFAULTS = {
 // The legacy top-level keys, and where each one now lives.
 const LEGACY = {
   editorWrap: "editorWrap",
-  editorFollow: "editorFollow",
-  permDefault: "claudePermMode",
 };
 
 function migrate() {

@@ -1,10 +1,6 @@
 import { invoke, listen } from "./tauri.js";
-// The chat panel keeps its own tab strip and its + button; what it no longer
-// has is a seat at the ⌘T / ⌃⇥ table (see TAB_ACTIONS).
-import { initClaudePanel, toggleFocusView, foldNav, foldToggle } from "./claude.js";
 import { initTree } from "./tree.js";
 import { initDnd } from "./dnd.js";
-import { initUsage } from "./usage.js";
 import { initDashboard, focusFleetFilter, openNewAgent } from "./dashboard.js";
 import { initNewAgent } from "./newAgent.js";
 import { initAnchors, onAnchorChange } from "./anchors.js";
@@ -29,6 +25,7 @@ import {
   splitActive,
   moveSplitFocus,
 } from "./terminals.js";
+import { initNotifications } from "./notify.js";
 import { initTitlebar, notifyBell } from "./titlebar.js";
 import { initUpdate } from "./update.js";
 import { initIde } from "./ide.js";
@@ -124,45 +121,31 @@ await Promise.all([ensureFontLoaded(monoStack()), ensureFontLoaded(uiStack())]);
 // would be. dashboard.js polls whenever the pane is visible in the workspace
 // you are actually looking at.
 //
-// The chat panel is a fourth pane that is no longer in the rotation. It still
-// ships, and Settings ▸ Claude ▸ "Legacy chat panel" puts it back — off, it
-// has no chord, no More… row, and no way in even from a workspace that had it
-// open before the upgrade. ALL_PANELS is every pane that exists (DOM identity
-// and stored geometry, matching layout.js); panels() is what is switchable
-// right now, and every rule below reads that one.
-const ALL_PANELS = ["terminal", "editor", "claude", "fleet"];
-const inRotation = (name) => name !== "claude" || settings().claudeLegacyPanel === true;
-const panels = () => ALL_PANELS.filter(inRotation);
+// PANELS is every pane that exists — DOM identity, stored geometry and the
+// switch rotation all at once, matching layout.js.
+const PANELS = ["terminal", "editor", "fleet"];
 
 const panelOn = (name) => document.body.dataset[name] === "on";
-const openPanels = () => panels().filter(panelOn);
+const openPanels = () => PANELS.filter(panelOn);
 
 let panelsRoot; // active workspace key; undefined until the first anchor emit
 
 /// Save the panel set, global and per-workspace.
-///
-/// A panel that isn't in the rotation keeps whatever was stored for it rather
-/// than being written off: someone who had chat open when they upgraded, and
-/// later switches the legacy panel back on, gets their arrangement back and
-/// not just the panel.
 function persistPanels() {
   const state = getUiState();
-  const keep = (stored) => (p) => [p, inRotation(p) ? panelOn(p) : !!stored?.[p]];
-  const set = Object.fromEntries(ALL_PANELS.map(keep(state.panels)));
+  const set = Object.fromEntries(PANELS.map((p) => [p, panelOn(p)]));
   const patch = { panels: set };
   if (panelsRoot !== undefined) {
-    const byRoot = state.panelsByRoot || {};
     patch.panelsByRoot = {
-      ...byRoot,
-      [panelsRoot]: Object.fromEntries(ALL_PANELS.map(keep(byRoot[panelsRoot]))),
+      ...(state.panelsByRoot || {}),
+      [panelsRoot]: set,
     };
   }
   saveUiState(patch);
 }
 
 function focusPanel(name) {
-  if (name === "claude") document.getElementById("chat-input")?.focus();
-  else if (name === "editor") focusEditor();
+  if (name === "editor") focusEditor();
   else if (name === "terminal") focusTerminal();
   // The fleet's caret target is its filter box: the one field in the pane, and
   // the one that makes ⌘3 followed by typing do something useful.
@@ -184,22 +167,10 @@ function paintPanel(name, on) {
 }
 
 function setPanel(name, on) {
-  if (!panels().includes(name)) return;
+  if (!PANELS.includes(name)) return;
   // Never close the last remaining panel — something must stay visible.
   if (!on && panelOn(name) && openPanels().length === 1) return;
   paintPanel(name, on);
-  applyLayout();
-  if (panelOn("terminal")) scheduleFit();
-  window.dispatchEvent(new Event("resize"));
-  persistPanels();
-}
-
-/// Put every panel that has left the rotation away, and make sure something is
-/// still on screen. persistPanels runs after the paint, so a panel that leaves
-/// keeps its stored flag rather than being remembered as closed.
-function applyPanelRotation() {
-  for (const p of ALL_PANELS) if (!inRotation(p)) paintPanel(p, false);
-  if (openPanels().length === 0) paintPanel("terminal", true);
   applyLayout();
   if (panelOn("terminal")) scheduleFit();
   window.dispatchEvent(new Event("resize"));
@@ -238,7 +209,7 @@ const TAB_ACTIONS = {
 
 function focusedPane() {
   const at = document.activeElement;
-  return panels().find((p) => document.getElementById(`${p}-pane`)?.contains(at)) ?? "terminal";
+  return PANELS.find((p) => document.getElementById(`${p}-pane`)?.contains(at)) ?? "terminal";
 }
 
 /// Run a tab action on the focused panel, bringing it on screen first —
@@ -312,9 +283,6 @@ function initSettings() {
     if ("uiScale" in changed) applyCssSettings();
     if ("termFontSize" in changed || "uiScale" in changed)
       applyTermOptions({ fontSize: termFontPx() });
-    // Switching the legacy chat panel off has to take it off screen too — it
-    // is not in the rotation any more, so nothing else would ever close it.
-    if ("claudeLegacyPanel" in changed) applyPanelRotation();
     if ("termCursorStyle" in changed) applyTermOptions({ cursorStyle: all.termCursorStyle });
     if ("termCursorBlink" in changed) applyTermOptions({ cursorBlink: all.termCursorBlink });
     if ("termScrollback" in changed) applyTermOptions({ scrollback: all.termScrollback });
@@ -336,7 +304,7 @@ function initPanelChrome() {
   // fleet panel, and an alias for a panel has to be able to put it away again.
   window.addEventListener("toggle-panel", (e) => {
     const name = e.detail;
-    if (!panels().includes(name)) return;
+    if (!PANELS.includes(name)) return;
     if (panelOn(name)) setPanel(name, false);
     else showPanel(name);
   });
@@ -358,11 +326,11 @@ function followWorkspacePanels(anchor) {
   let set = getUiState().panelsByRoot?.[key];
   if (set) set = { ...set };
   else {
-    set = Object.fromEntries(panels().map((p) => [p, panelOn(p)]));
+    set = Object.fromEntries(PANELS.map((p) => [p, panelOn(p)]));
     if (!first && !getUiState().editorFiles?.[key]?.file) set.editor = false;
   }
-  if (!panels().some((p) => set[p])) set.terminal = true; // never show nothing
-  for (const p of ALL_PANELS) paintPanel(p, inRotation(p) && !!set[p]);
+  if (!PANELS.some((p) => set[p])) set.terminal = true; // never show nothing
+  for (const p of PANELS) paintPanel(p, !!set[p]);
   applyLayout();
   // Synchronous, unlike everywhere else: terminals.js spawns from the active
   // tab's cols/rows, and its onAnchorChange listener runs right after this one
@@ -376,7 +344,7 @@ function followWorkspacePanels(anchor) {
 /// starts open (product decision).
 function restoreLayout() {
   const saved = getUiState().panels || { terminal: true };
-  for (const p of ALL_PANELS) paintPanel(p, inRotation(p) && !!saved[p]);
+  for (const p of PANELS) paintPanel(p, !!saved[p]);
   if (openPanels().length === 0) paintPanel("terminal", true); // never boot empty
   document.body.dataset.files = "on";
   const files = document.getElementById("files-toggle");
@@ -392,7 +360,6 @@ function nudgeMonoFont() {
   if (!monoFontMissing() || getUiState().monoFontNudged) return;
   saveUiState({ monoFontNudged: true });
   notifyBell(
-    null,
     `${MONO_FAMILY} isn't installed`,
     `Install it with: ${MONO_INSTALL_HINT}`,
     () => openSettings(), // the hint, and the font fields, live there
@@ -418,7 +385,7 @@ async function bootstrap() {
   initPanelChrome();
   initSettings(); // gear / cmd+, / native menu item, plus live terminal prefs
   initTerminals(); // tab strip + xterm stack; the first tab waits for the anchor
-  initFind(); // ⌘F bars for the terminal and the chat log
+  initFind(); // ⌘F bar for the terminal
   initKeys({
     showPanel,
     cyclePanel,
@@ -445,23 +412,17 @@ async function bootstrap() {
     selectTab: (n) => tabAction("select", n),
     resetFocused,
     reconnect: reconnectWorkspace,
-    toggleFocusView,
-    // Focus view's fold rows (⌃⌥↑/↓, ⌃⌥⏎). Both report whether they acted, so
-    // the key layer can decline the chord when there is no fold on screen.
-    foldNav,
-    foldToggle,
   });
   // The workspace menu's "Reconnect workspace" row (anchors.js sends this
   // rather than importing the restarts, which all import it back).
   window.addEventListener("reconnect-workspace", () => reconnectWorkspace());
   onAnchorChange(followWorkspacePanels); // panel set follows the active workspace
-  initClaudePanel(); // registers its onAnchorChange listener synchronously
   initTitlebar(); // path/branch/bell dropdowns; registers its listener too
   initDashboard(); // wires #dashboard-btn / #more-btn; ⌘⇧D works even without this
   initNewAgent(); // claims the dashboard's new-agent-open contract (E10)
   initUpdate(); // update pill left of ⌘P; a no-op in the browser
   nudgeMonoFont(); // after initTitlebar, so the bell is there to paint into
-  initUsage(); // usage rings; polls the plan limits on its own timer
+  initNotifications(); // OS banners + the unattended agents' announce feed
   initTree(); // registers its onAnchorChange listener synchronously
   initDnd(); // tree-row drags + Finder drops; needs the tree's DOM in place
   initEditor(); // registers its onAnchorChange listener; the first emit re-opens the workspace's last file

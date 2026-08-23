@@ -558,7 +558,7 @@ test("keyboard: esc closes; ↵ submits from a field; the textarea needs ⌘↵"
 
 test("run-with chips wear the composer's exact vocabularies", () => {
   const { panel } = openDialog();
-  // Model menu = claude.js MODELS, spelled the composer's way.
+  // Model menu = the CLI's own spellings (newAgent.js MODELS).
   fire(panel.querySelector(".opt-model"), "click");
   let items = doc.body.querySelector(".tree-menu").querySelectorAll("button")
     .map((b) => b.textContent.replace(/^[✓ ]+/, ""));

@@ -20,7 +20,6 @@ import {
 } from "./settings.js";
 import { userFamilies } from "./fontloader.js";
 import { runInNewTab } from "./terminals.js";
-import { MODELS } from "./claude.js";
 import { invoke } from "./tauri.js";
 import { BUILTIN_THEMES } from "./themes.js";
 import { peerBadge, ensurePeerStyles } from "./peerPair.js";
@@ -43,15 +42,6 @@ function lastSeenLabel(lastSeen) {
   if (!Number.isFinite(ms)) return "";
   return timeAgo(Math.max(0, (Date.now() - ms) / 1000));
 }
-
-// The model list itself comes from the composer's chip, so the two pickers
-// can't drift; only the spelled-out labels live here. "" = let the CLI decide.
-const MODEL_LABELS = {
-  "": "default",
-  "opus[1m]": "opus (1M context)",
-  "sonnet[1m]": "sonnet (1M context)",
-};
-const modelOptions = () => MODELS.map((m) => [m, MODEL_LABELS[m] ?? m]);
 
 // Nothing is bundled, so a font field can name a family the machine doesn't
 // have — say so rather than silently rendering the fallback. Blank means "use
@@ -84,14 +74,6 @@ const monoWarn = (value) => {
     : `${MONO_FAMILY} isn't installed. Get it with \`${MONO_INSTALL_HINT}\`, or name a family you have.`;
 };
 
-// The permission modes are authored once, in the composer's hidden <select>;
-// read them from there so the two pickers can never drift apart.
-function permModes() {
-  const sel = document.getElementById("perm-mode");
-  const opts = sel ? [...sel.options].map((o) => [o.value, o.textContent]) : [];
-  return opts.length ? opts : [["default", "ask"]];
-}
-
 // The shipped themes, in registry order — this dropdown is the only thing in
 // the app that changes its colors.
 const themeOptions = () => BUILTIN_THEMES.map((t) => [t.id, t.name]);
@@ -101,10 +83,10 @@ const SECTIONS = [
     title: "Appearance",
     fields: [
       { key: "theme", type: "select", label: "Theme", options: themeOptions(),
-        hint: "Terminal, editor and chat all follow it — live." },
+        hint: "Terminal, editor and the fleet all follow it — live." },
       { key: "fontUi", type: "text", label: "Interface font",
         placeholder: `${UI_FAMILY} (default)`,
-        hint: "The app's own chrome: labels, buttons, the composer. Any installed family.",
+        hint: "The app's own chrome: labels, buttons, menus. Any installed family.",
         warn: missingFont },
       { key: "fontMono", type: "text", label: "Mono font",
         placeholder: `${MONO_FAMILY} (default)`,
@@ -134,31 +116,11 @@ const SECTIONS = [
     ],
   },
   {
-    title: "Claude",
+    title: "Agents",
     fields: [
-      { key: "claudeModel", type: "select", label: "Model",
-        options: modelOptions,
-        hint: "Used for new conversations; a workspace that remembers its own model keeps it." },
-      { key: "claudePermMode", type: "select", label: "Permissions", options: permModes,
-        hint: "Used for new conversations; a workspace that remembers its own mode keeps it." },
-      { key: "claudeLegacyPanel", type: "toggle", label: "Legacy chat panel",
-        hint: "The built-in chat panel, replaced by running claude itself in a terminal tab " +
-          "(a fleet card's ↗ opens one on an agent). Off, it leaves the panel rotation; " +
-          "your conversations stay on disk either way." },
       { key: "claudeNotify", type: "toggle", label: "System notifications",
-        hint: "The titlebar bell still collects everything either way." },
-      { key: "claudeShowCost", type: "toggle", label: "Show per-turn cost",
-        hint: "Appends the API cost to each turn's result line. /cost still works regardless." },
-      { key: "claudeCrossSessionInbound", type: "select", label: "Peer messages",
-        options: [
-          ["", "mode parity (CLI default)"],
-          ["accept", "accept"],
-          ["hold", "hold for approval"],
-          ["refuse", "refuse"],
-        ],
-        hint: "Messages other Claude sessions send this one. Held messages can only be " +
-          "approved in a terminal-run claude — in an agent here they expire unseen, so " +
-          "pick accept or refuse if peers should reach your sessions." },
+        hint: "Banners for agents that appear, finish or need you. The titlebar bell " +
+          "collects everything either way." },
     ],
   },
   {
@@ -166,8 +128,6 @@ const SECTIONS = [
     fields: [
       { key: "editorTabSize", type: "number", label: "Indent width", min: 1, max: 8, unit: "spaces" },
       { key: "editorWrap", type: "toggle", label: "Word wrap" },
-      { key: "editorFollow", type: "toggle", label: "Follow Claude's edits",
-        hint: "Open whatever file the active conversation just edited." },
       { key: "editorSticky", type: "toggle", label: "Sticky scroll",
         hint: "Pin the enclosing function and block headers above the code." },
       { key: "editorOpenExternal", type: "select", label: "Files the editor can't show",

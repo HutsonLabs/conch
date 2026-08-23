@@ -134,38 +134,6 @@ export function createCmdSpans({ maxSpans = 200 } = {}) {
       return null;
     },
 
-    /// The most recent command that FAILED, as the two line ranges a reader
-    /// would copy: what was typed and what it printed ("send the last failure
-    /// to chat", #6). Null when nothing has failed, or when the failure's rows
-    /// have scrolled out of the buffer.
-    ///
-    /// Unlike lastOutput this keeps walking back past later successes — the
-    /// gesture is "the thing that just broke", and the user has almost always
-    /// run something else (ls, git status) since noticing.
-    ///
-    /// `cmd` spans the prompt line the command was typed on up to the line
-    /// before its output starts; a prompt whose marker is gone falls back to
-    /// the single line above the output. `out` is null for a command that
-    /// printed nothing — a silent failure is still worth sending.
-    /// An unknown exit (a span closed by the next prompt, D never seen) is not
-    /// a failure: it is an unknown, and claiming it failed would be a guess.
-    lastFailed() {
-      for (let i = spans.length - 1; i >= 0; i--) {
-        const s = spans[i];
-        if (!s.done || !s.execMark || !s.exit) continue;
-        const exec = lineOf(s.execMark);
-        if (exec == null) continue;
-        const cmdStart = lineOf(s.cmdMark) ?? lineOf(s.promptMark) ?? exec - 1;
-        const end = lineOf(s.endMark);
-        return {
-          cmd: { start: Math.max(0, Math.min(cmdStart, exec - 1)), end: exec - 1 },
-          out: end != null && end - 1 >= exec ? { start: exec, end: end - 1 } : null,
-          exit: s.exit,
-        };
-      }
-      return null;
-    },
-
     /// The span currently executing (C seen, D not yet), or null.
     running() {
       return cur && cur.execMark && !cur.done ? cur : null;

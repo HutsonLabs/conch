@@ -4,7 +4,7 @@
 // extension-keyed table as filenames (vendor bundle, BY_EXT), so "python"
 // must first normalize to "py", "c++" to "cpp", and so on — the spelled-out
 // names people (and Claude) actually write after the backticks. The vendor
-// bundle's markdown codeLanguages and the chat renderer share this table via
+// bundle's markdown codeLanguages and the markdown renderer share this table via
 // this module.
 export const FENCE_ALIASES = {
   python: "py", javascript: "js", typescript: "ts", rust: "rs", ruby: "rb",

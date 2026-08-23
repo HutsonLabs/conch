@@ -1,15 +1,13 @@
-// ⌘F find, for the two panes that scroll text the browser's own controls can't
-// reach: the terminal and the chat log. (The editor already has CodeMirror's
-// search panel via searchKeymap, so keys.js leaves ⌘F alone there.)
+// ⌘F find for the terminal — the one pane that scrolls text the browser's own
+// controls can't reach. (The editor already has CodeMirror's search panel via
+// searchKeymap, so keys.js leaves ⌘F alone there, and the fleet's ⌘F is its
+// own filter box.)
 //
-// One bar, two backends. The terminal's is @xterm/addon-search — vendored
-// rather than hand-rolled over term.buffer, because it brings match
-// decorations and a live result count that a buffer walk would not; the bar's
-// three toggles (case / regex / whole word) map straight onto the addon's own
-// options. The chat log's used to be window.find(), but WebKit's text search
-// can't do regex, so it's now a TreeWalker over #chat-log's text nodes driven
-// by the same compiled query (findQuery.js) — which also buys the chat bar a
-// real match count for free.
+// The backend is @xterm/addon-search — vendored rather than hand-rolled over
+// term.buffer, because it brings match decorations and a live result count
+// that a buffer walk would not; the bar's three toggles (case / regex / whole
+// word) map straight onto the addon's own options. The bar itself stays
+// generic (findQuery.js compiles the query) so a second pane could grow one.
 import { searchDecorations } from "./theme.js";
 import {
   activeSearch,
@@ -200,108 +198,11 @@ function terminalBackend(bar) {
   };
 }
 
-// --- Chat log backend ---
-// A regex walk over #chat-log's text nodes. Matches are recollected on every
-// call — the log grows live under the bar, and one exec pass over even a long
-// transcript is cheap next to rendering it. Matches can't span element
-// boundaries (window.find() could cross them), which for a chat log means a
-// query can't straddle e.g. a bold span — an acceptable trade for regex
-// support. The current match is painted with the native selection, same as
-// the window.find() approach painted it.
-
-function chatBackend(bar, log) {
-  let current = null; // {node, start, end} of the active match
-
-  const collect = (re) => {
-    const matches = [];
-    const walker = document.createTreeWalker(log, NodeFilter.SHOW_TEXT);
-    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-      const text = n.nodeValue;
-      if (!text) continue;
-      re.lastIndex = 0;
-      for (let m; (m = re.exec(text)); ) {
-        // A zero-length match (regex "a*") must not pin the loop in place.
-        if (!m[0]) {
-          re.lastIndex++;
-          continue;
-        }
-        matches.push({ node: n, start: m.index, end: m.index + m[0].length });
-      }
-    }
-    return matches;
-  };
-
-  // Document order of two matches; equal only for the same node + offset.
-  const cmp = (a, b) => {
-    if (a.node === b.node) return a.start - b.start;
-    return a.node.compareDocumentPosition(b.node) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1;
-  };
-
-  const inLog = () => {
-    const sel = window.getSelection();
-    return sel.rangeCount > 0 && log.contains(sel.getRangeAt(0).commonAncestorContainer);
-  };
-
-  const select = ({ node, start, end }) => {
-    const r = document.createRange();
-    r.setStart(node, start);
-    r.setEnd(node, end);
-    const sel = window.getSelection();
-    sel.removeAllRanges();
-    sel.addRange(r);
-    node.parentElement?.scrollIntoView({ block: "center" });
-  };
-
-  return {
-    find(q, dir, opts) {
-      const re = buildFindQuery(q, opts);
-      if (!re) return false; // the bar already painted the invalid-pattern UX
-      const matches = collect(re);
-      if (current && !log.contains(current.node)) current = null; // re-rendered away
-      if (!matches.length) {
-        this.clear();
-        return false;
-      }
-      let i;
-      if (!current) {
-        i = dir < 0 ? matches.length - 1 : 0;
-      } else if (dir === 0) {
-        // Incremental: stay on (or after) the match already found, so a
-        // still-growing query doesn't walk forward on every keystroke.
-        i = matches.findIndex((m) => cmp(m, current) >= 0);
-        if (i < 0) i = 0;
-      } else if (dir > 0) {
-        i = matches.findIndex((m) => cmp(m, current) > 0);
-        if (i < 0) i = 0; // wrap
-      } else {
-        i = matches.findLastIndex((m) => cmp(m, current) < 0);
-        if (i < 0) i = matches.length - 1; // wrap
-      }
-      current = matches[i];
-      select(current);
-      bar.setCount(`${i + 1}/${matches.length}`);
-      return true;
-    },
-    clear() {
-      current = null;
-      if (inLog()) window.getSelection().removeAllRanges();
-      bar.setCount("");
-    },
-    restoreFocus() {
-      document.getElementById("chat-input")?.focus();
-    },
-  };
-}
-
-/// Build both bars. Called once, from main.js.
+/// Build the bar. Called once, from main.js.
 export function initFind() {
   bars.set("terminal", new Bar(
     document.getElementById("terminal-pane"),
     (bar) => terminalBackend(bar),
-  ));
-  bars.set("chat", new Bar(
-    document.getElementById("claude-pane"),
-    (bar) => chatBackend(bar, document.getElementById("chat-log")),
   ));
   onSettingsChange((patch) => {
     if (!TOGGLES.some((t) => t.setting in patch)) return;
@@ -309,7 +210,7 @@ export function initFind() {
   });
 }
 
-/// Open (or re-focus) the find bar over `target` — "terminal" or "chat".
+/// Open (or re-focus) the find bar over `target` — "terminal".
 export function openFind(target) {
   bars.get(target)?.open();
 }

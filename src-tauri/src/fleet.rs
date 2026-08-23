@@ -63,8 +63,8 @@ enum HostKind {
 }
 
 /// One host the fan-out asks. `conn` is the exact value the UI passes back to
-/// the agent commands (`agent_attach`, `agent_send`, …) to reach an agent on
-/// this host: `null`, `{host,user?,port?}`, or `{kind:"peer",id}` — the three
+/// the agent commands (`agent_stop`, `agent_answer_permission`, …) to reach an
+/// agent on this host: `null`, `{host,user?,port?}`, or `{kind:"peer",id}` — the three
 /// shapes dispatch already routes.
 #[derive(Clone, Debug)]
 struct HostSpec {

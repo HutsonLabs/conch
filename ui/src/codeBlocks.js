@@ -1,4 +1,4 @@
-// Chat code blocks: syntax highlighting + copy affordances.
+// Rendered code blocks: syntax highlighting + copy affordances.
 //
 // Highlighting reuses the editor's vendored CodeMirror bundle: the fence tag
 // resolves through fenceLang.js → languageForFilename (the same table the

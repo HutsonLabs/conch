@@ -1,4 +1,4 @@
-// Pins the session diff inbox's pure half (ui/src/diffInbox.js): the edit-set
+// Pins the diff inbox's pure half (ui/src/diffInbox.js): the changed-file
 // model, the reviewed store, paging, and — hardest — the revert planner, which
 // is the only thing in this app that can destroy a user's work by being subtly
 // wrong. Every refusal it can make has a test here, and so does every way a
@@ -50,20 +50,20 @@ const edit = (path, over = {}) => ({
   root: "/repo",
   conn: null,
   hostKey: "local",
-  tool: "Edit",
+  status: "modified",
   at: 1000,
   ...over,
 });
 
-test("edits fold into one record per file, newest file first", () => {
+test("changed files fold into one record each, newest file first", () => {
   const set = createEditSet();
   set.note(edit("/repo/a.js"));
-  set.note(edit("/repo/b.js", { tool: "Write", at: 2000 }));
-  set.note(edit("/repo/a.js", { tool: "MultiEdit", at: 3000 }));
+  set.note(edit("/repo/b.js", { status: "added", at: 2000 }));
+  set.note(edit("/repo/a.js", { status: "untracked", at: 3000 }));
   const files = set.files();
   expect(files.map((f) => f.path)).toEqual(["/repo/a.js", "/repo/b.js"]);
-  expect(files[0].edits).toBe(2);
-  expect(files[0].tools).toEqual(["Edit", "MultiEdit"]);
+  // The latest reading of a file's status wins; the first sighting is kept.
+  expect(files[0].status).toBe("untracked");
   expect(files[0].first).toBe(1000);
   expect(files[0].last).toBe(3000);
   expect(set.size).toBe(2);
@@ -98,10 +98,10 @@ test("a path-less edit is ignored rather than filed under nothing", () => {
   expect(set.size).toBe(0);
 });
 
-test("the summary counts files and edits, singular where it should", () => {
+test("the summary counts files, singular where it should", () => {
   expect(editSetSummary([])).toBe("");
-  expect(editSetSummary([{ edits: 1 }])).toBe("1 file · 1 edit");
-  expect(editSetSummary([{ edits: 2 }, { edits: 3 }])).toBe("2 files · 5 edits");
+  expect(editSetSummary([{}])).toBe("1 file changed");
+  expect(editSetSummary([{}, {}])).toBe("2 files changed");
 });
 
 // --- Paging -----------------------------------------------------------------
@@ -123,24 +123,24 @@ test("the cap note says how many and why, or nothing at all", () => {
 
 // --- Reviewed state ---------------------------------------------------------
 
-test("reviewed marks nest conv → file → hunk and prune themselves away", () => {
+test("reviewed marks nest agent → file → hunk and prune themselves away", () => {
   let store = {};
-  store = withReviewed(store, "conv1", "local /a", "h1", true);
-  store = withReviewed(store, "conv1", "local /a", "h2", true);
-  expect(isReviewed(store, "conv1", "local /a", "h1")).toBe(true);
-  expect(isReviewed(store, "conv1", "local /b", "h1")).toBe(false);
-  expect(isReviewed(store, "conv2", "local /a", "h1")).toBe(false);
-  store = withReviewed(store, "conv1", "local /a", "h1", false);
-  store = withReviewed(store, "conv1", "local /a", "h2", false);
+  store = withReviewed(store, "ag_1", "local /a", "h1", true);
+  store = withReviewed(store, "ag_1", "local /a", "h2", true);
+  expect(isReviewed(store, "ag_1", "local /a", "h1")).toBe(true);
+  expect(isReviewed(store, "ag_1", "local /b", "h1")).toBe(false);
+  expect(isReviewed(store, "ag_2", "local /a", "h1")).toBe(false);
+  store = withReviewed(store, "ag_1", "local /a", "h1", false);
+  store = withReviewed(store, "ag_1", "local /a", "h2", false);
   expect(store).toEqual({}); // emptied branches are pruned, not left hollow
 });
 
-test("a missing conversation key leaves the store untouched", () => {
-  const store = { conv1: { "local /a": { h1: true } } };
+test("a missing agent id leaves the store untouched", () => {
+  const store = { ag_1: { "local /a": { h1: true } } };
   expect(withReviewed(store, "", "local /a", "h1", true)).toBe(store);
-  expect(withReviewed(store, "conv1", "local /a", "", true)).toBe(store);
-  expect(isReviewed(undefined, "conv1", "local /a", "h1")).toBe(false);
-  expect(isReviewed({ conv1: "junk" }, "conv1", "local /a", "h1")).toBe(false);
+  expect(withReviewed(store, "ag_1", "local /a", "", true)).toBe(store);
+  expect(isReviewed(undefined, "ag_1", "local /a", "h1")).toBe(false);
+  expect(isReviewed({ ag_1: "junk" }, "ag_1", "local /a", "h1")).toBe(false);
 });
 
 test("per-file review progress counts hunks by id", () => {
@@ -220,7 +220,7 @@ test("a hunk subset re-serializes into diff text that parses back", () => {
 
 const FILE_NOW = "one\ntwo\nTHREE\nfour\nfive\nsix\nseven\neight\nnine\nten\neleven\nELEVEN AND A HALF\ntwelve\nthirteen\n";
 
-test("a file Claude created is never hunk-reverted", () => {
+test("a file the agent created is never hunk-reverted", () => {
   const f = { header: ["--- /dev/null", "+++ b/new.txt"], hunks: [] };
   const h = { header: "@@ -0,0 +1,2 @@", lines: ["+a", "+b"] };
   expect(revertBlocker(f, h)).toMatch(/created this file/);

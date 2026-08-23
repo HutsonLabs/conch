@@ -1,13 +1,14 @@
-// Unattached answers: acting on an agent's pending prompt straight from a
-// fleet card (05-agent-cards.html), with no attach and no anchor.
+// Answering an agent: acting on its pending prompt straight from a fleet card
+// (05-agent-cards.html), addressed by agent id alone.
 //
-// The attached path answers a `can_use_tool` permission request by writing a
-// `control_response` frame into the agent's control FIFO (permCard.js builds
-// the payload, agent_control delivers it). These commands write the SAME
-// frames — byte for byte — but address the agent by id (+ optional conn)
-// instead of by an attachment: read the transcript tail to find the pending
-// request, build the frame the CLI expects, and write it into
-// $HOME/.term-hut/agents/<id>/in on whichever host owns the agent.
+// A `can_use_tool` permission request is answered by writing a
+// `control_response` frame into the agent's control FIFO. These commands
+// build that frame in Rust and address the agent by id (+ optional conn),
+// holding nothing open in between: read the transcript tail to find the
+// pending request, build the frame the CLI expects, and write it into
+// $HOME/.term-hut/agents/<id>/in on whichever host owns the agent. That is
+// the whole write path to a running agent — nothing else in the app speaks
+// the control protocol.
 //
 // Everything runs as short-lived shell snippets through the same two
 // transports agents.rs uses (`sh -c` locally, a login shell over the pooled

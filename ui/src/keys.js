@@ -14,7 +14,7 @@ import { settings, setSettings, DEFAULTS } from "./settings.js";
 import { div, el } from "./dom.js";
 import { asDialog } from "./a11y.js";
 import { openFleetPalette } from "./fleetPalette.js";
-import { toggleDashboard } from "./dashboard.js";
+import { toggleDashboard, focusFleetFilter } from "./dashboard.js";
 
 const ZOOM_MIN = 50;
 const ZOOM_MAX = 200;
@@ -25,8 +25,8 @@ let api = null;
 /// A modal owns the keyboard while it's up.
 const modalOpen = () => !!document.querySelector(".modal-overlay");
 
-/// Whether the caret is in a text-entry control (chat composer, commit box,
-/// inline rename field, CodeMirror). Only the shortcuts that would collide
+/// Whether the caret is in a text-entry control (the fleet's filter box, the
+/// commit box, an inline rename field, CodeMirror). Only the shortcuts that would collide
 /// with typing consult this — ⌘-digit chords are safe everywhere. xterm's
 /// offscreen input proxy is a textarea too, but a focused terminal is the one
 /// place these shortcuts most want to land.
@@ -63,15 +63,27 @@ const terminalFocused = () =>
 const treeFocused = () =>
   document.getElementById("tree-root")?.contains(document.activeElement) ?? false;
 
-/// Which pane ⌘F should search. Null in the editor — CodeMirror's own search
-/// panel is already bound there — and null when neither searchable pane is on.
+/// What ⌘F should search. Null in the editor — CodeMirror's own search panel
+/// is already bound there — and null when neither the terminal nor the fleet
+/// is on screen to search.
+///
+/// "fleet" isn't a find bar: the fleet already has a filter box that does the
+/// same job better than a text search over rendered cards would, so ⌘F puts
+/// the caret in it (openFind's own targets are find bars; runFind routes).
 function findTarget() {
   const at = document.activeElement;
   const pane = (id) => document.getElementById(id).contains(at);
   if (pane("editor-pane")) return null;
-  if (pane("claude-pane")) return "chat";
+  if (pane("fleet-pane")) return "fleet";
   if (document.body.dataset.terminal === "on") return "terminal";
-  return document.body.dataset.claude === "on" ? "chat" : null;
+  return document.body.dataset.fleet === "on" ? "fleet" : null;
+}
+
+/// ⌘F's action, once findTarget has named the surface.
+function runFind() {
+  const target = findTarget();
+  if (target === "fleet") focusFleetFilter();
+  else if (target) api.openFind(target);
 }
 
 // --- The keymap ----------------------------------------------------------
@@ -112,11 +124,8 @@ const KEYMAP = [
       // this coexist with plain ⌘F below (see the shiftKey bail in onKey).
       { keys: "⌘⇧F", label: "Search in project files", on: ["F"],
         run: () => api.projectSearch() },
-      { keys: "⌘F", label: "Find in the terminal or chat",
-        on: ["f"], guard: () => !!findTarget(), run: () => api.openFind(findTarget()) },
-      // Handled ahead of the table (a ⌃⌥ chord); mirrors the VS Code
-      // extension's ctrl+alt+f (protocol notes §1).
-      { keys: "⌃⌥F", label: "Toggle Focus view in the chat" },
+      { keys: "⌘F", label: "Find in the terminal",
+        on: ["f"], guard: () => !!findTarget(), run: () => runFind() },
       { keys: "⌘/", label: "This cheat sheet", on: ["/"], run: () => toggleCheatSheet() },
     ],
   },
@@ -175,29 +184,12 @@ const KEYMAP = [
     ],
   },
   {
-    // Focus view's fold rows (focusFold.js). All three chords are handled ahead
-    // of the table (⌃⌥) and decline when there are no folds — Focus view off,
-    // or a conversation that hasn't run a turn — so the chord falls through
-    // untouched instead of eating a keystroke silently. ⌥-click is listed
-    // because it is the only way to reach expand/collapse-all from the
-    // transcript itself (the composer's "+" menu has it too), and ⌘-click
-    // because a tool row's jump has no key form at all — it is owned by
-    // stream.js's row handler, not by this layer.
-    title: "Chat",
-    items: [
-      { keys: "⌃⌥↑ ⌃⌥↓", label: "Previous / next fold row" },
-      { keys: "⌃⌥⏎", label: "Expand or collapse the focused fold" },
-      { keys: "⌥-click", label: "Expand or collapse every fold" },
-      { keys: "⌘-click", label: "Open the file a tool call touched" },
-    ],
-  },
-  {
     // All four act on the panel the caret is in (main.js routes them).
     title: "Tabs",
     items: [
       // ⌘W belongs to the native Window menu (close the window), so the tab
       // close is the shifted one.
-      { keys: "⌘T", label: "New shell / file / conversation", on: ["t"], run: () => api.newTab() },
+      { keys: "⌘T", label: "New shell / file / agent", on: ["t"], run: () => api.newTab() },
       { keys: "⌘⇧W", label: "Close the tab", on: ["W"], run: () => api.closeTab() },
       { keys: "⌃⇥ ⌃⇧⇥", label: "Next / previous tab" },
       { keys: "⌘⌥1…9", label: "Jump to the nth tab" },
@@ -333,33 +325,6 @@ function onKey(e) {
   if (mod && e.altKey && /^Digit[1-9]$/.test(e.code)) {
     take();
     api.selectTab(+e.code.slice(5) - 1);
-    return;
-  }
-  // ⌃⌥F — toggle Focus view in the chat, the same action as the composer's
-  // "+"-menu entry (claude.js) and the VS Code extension's binding (notes §1).
-  // Matched on e.code: with ⌥ held, macOS hands us "ƒ", not "f". Skipped while
-  // the terminal has focus — ⌥ is Meta there, so ⌃⌥F is a chord the shell may
-  // own (the same convention that keeps ⌃⇧− out of a focused terminal).
-  if (e.ctrlKey && !e.metaKey && e.altKey && e.code === "KeyF") {
-    if (document.getElementById("terminal-pane").contains(document.activeElement)) return;
-    take();
-    api.toggleFocusView();
-    return;
-  }
-  // ⌃⌥↑ / ⌃⌥↓ / ⌃⌥⏎ — walk the chat's fold rows and toggle one (focusFold.js).
-  // Deliberately the same ⌃⌥ family as the Focus-view toggle above, since they
-  // only exist inside that view, and with the same terminal bail (⌥ is Meta
-  // there). Nothing else in the app binds ⌃⌥ arrows or ⌃⌥⏎: the arrow chords
-  // that are taken are ⌘⌥ (pane/split focus, handled above and requiring ⌘),
-  // and ⌘↑/⌘↓ (prompt jumps in a focused terminal). Each action declines when
-  // there is no fold to act on, and then the key is left alone.
-  if (e.ctrlKey && !e.metaKey && e.altKey && /^(Arrow(Up|Down)|Enter|NumpadEnter)$/.test(e.code)) {
-    if (document.getElementById("terminal-pane").contains(document.activeElement)) return;
-    const done = e.code.endsWith("Enter")
-      ? api.foldToggle()
-      : api.foldNav(e.code === "ArrowDown" ? 1 : -1);
-    if (!done) return;
-    take();
     return;
   }
   if (e.altKey) return; // ⌥ is Meta in the terminal — leave everything else alone

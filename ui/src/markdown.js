@@ -11,7 +11,7 @@ import { highlightInto, copyButton } from "./codeBlocks.js";
 // so `src/x.js#L42`, `./x`, `/abs/x` and `~/x` qualify while `mailto:` and
 // `javascript:` never can). The last group is what makes the extension's own
 // code-reference convention — `[editor.js:42](ui/src/editor.js#L42)` — render
-// as a link at all; chatLinks.js is what makes clicking one open the editor.
+// as a link at all; links.js is what decides where clicking one goes.
 const INLINE_RE =
   /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(__[^_\n]+__)|(\*[^*\n]+\*)|(_[^_\n]+_)|(~~[^~\n]+~~)|(\[[^\]\n]+\]\((?:https?:\/\/|#|[\w.~@$+%-]*\/)[^)\s]*\))/g;
 
@@ -277,9 +277,9 @@ function looksLikePartialFence(line) {
   return /^ {0,3}`+[^`]*$/.test(line);
 }
 
-// Exported for tests; only used while streaming (renderBlockFinal /
-// finalizeLive in stream.js re-render the complete text without this
-// holdback, so nothing withheld here can outlive the stream).
+// Exported for tests; only used while streaming (`streaming: true`). A
+// streaming caller re-renders the complete text once the source is done,
+// without this holdback, so nothing withheld here can outlive the stream.
 export function trimStreamingTail(text) {
   const lines = text.split("\n");
   let cut = lines.length;
@@ -306,8 +306,8 @@ export function trimStreamingTail(text) {
 }
 
 // --- Highlighted code blocks ---
-// renderMarkdown is stateless and re-renders from scratch — during streaming,
-// once per animation frame (stream.js). Re-parsing every completed code block
+// renderMarkdown is stateless and re-renders from scratch — a streaming
+// caller does so once per animation frame. Re-parsing every completed code block
 // on every frame would put grammar work on the repaint path, so highlighted
 // blocks are memoized: first completion pays one parse, every later frame
 // clones the finished DOM. Keyed by info+code — a delta inside an *open*
@@ -354,8 +354,8 @@ function renderCodeBlock(container, rawCode, info, complete) {
 
 export function renderMarkdown(container, text, streaming = false) {
   container.textContent = "";
-  // The raw markdown source, for the message-level copy affordance
-  // (stream.js). The full text, not the streaming-trimmed view.
+  // The raw markdown source, for a caller that wants a copy affordance over
+  // the whole block. The full text, not the streaming-trimmed view.
   container.__mdSource = text;
   if (streaming) text = trimStreamingTail(text);
   for (const seg of segmentFences(text)) {

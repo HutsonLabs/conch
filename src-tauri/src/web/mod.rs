@@ -55,12 +55,6 @@ const GRACE_SECS: u64 = 60;
 struct Clients {
     // clientId -> owned term_ids
     owned: HashMap<String, HashSet<String>>,
-    // clientId -> agent anchors this client is attached to. Unlike terminals,
-    // anchors are persistent workspace entities that several clients may view
-    // at once (one shared Attached streams to everyone via emit_all), so a
-    // claim marks interest, not exclusive ownership: the GUI's boot reap
-    // detaches only anchors NO web client claims.
-    anchors: HashMap<String, HashSet<String>>,
     live: HashSet<String>,
 }
 
@@ -95,43 +89,6 @@ pub fn is_web_owned(term_id: &str) -> bool {
     with_clients(|c| c.owned.values().any(|set| set.contains(term_id)))
 }
 
-/// Record that `client` is attached to (viewing) agent anchor `anchor_id`.
-/// Dispatch calls this on a successful web agent_attach.
-pub fn claim_anchor(client: &str, anchor_id: &str) {
-    with_clients(|c| {
-        c.anchors.entry(client.to_string()).or_default().insert(anchor_id.to_string());
-    });
-}
-
-/// Drop ONE client's claim on one anchor — the failed-attach unwind. A
-/// malformed attach from client A fails (check_id) before agent_attach's
-/// replace path touches the attachment at all, so client B's live stream on
-/// the same anchor is untouched and must keep B's claim (its reap shield).
-/// The attachment-is-gone paths (detach/stop) use release_anchor instead.
-pub fn unclaim_anchor(client: &str, anchor_id: &str) {
-    with_clients(|c| {
-        if let Some(set) = c.anchors.get_mut(client) {
-            set.remove(anchor_id);
-        }
-    });
-}
-
-/// The attachment under `anchor_id` is gone (web agent_detach/agent_stop):
-/// no client's claim on it means anything anymore.
-pub fn release_anchor(anchor_id: &str) {
-    with_clients(|c| {
-        for set in c.anchors.values_mut() {
-            set.remove(anchor_id);
-        }
-    });
-}
-
-/// True if a live (or grace-period) web client is attached to this anchor —
-/// the GUI's boot-time reap must leave its agent stream alone.
-pub fn is_web_anchor(anchor_id: &str) -> bool {
-    with_clients(|c| c.anchors.values().any(|set| set.contains(anchor_id)))
-}
-
 /// Server-side namespace for every id a WS client presents. All ownership
 /// bookkeeping and the tree-watch registry only ever see the result, so no
 /// browser-chosen id can collide with a server-reserved key (the GUI's
@@ -141,9 +98,9 @@ pub(crate) fn ws_client_id(raw: &str) -> String {
 }
 
 /// The same namespacing for a paired peer daemon. A peer IS just another
-/// client: it claims terminals and anchors through the very same map, so the
-/// arbitration that already stops two browsers driving one terminal stops a
-/// peer and a browser doing it too. The separate prefix is what keeps a peer's
+/// client: it claims terminals through the very same map, so the arbitration
+/// that already stops two browsers driving one terminal stops a peer and a
+/// browser doing it too. The separate prefix is what keeps a peer's
 /// id from ever colliding with a browser-chosen one (peer ids come from the
 /// pairing store, browser ids from `crypto.randomUUID` — different alphabets,
 /// but "different in practice" is not an invariant).
@@ -188,17 +145,12 @@ fn client_disconnected(app: &AppHandle, client: String) {
 /// Grace expiry for one departed client: `None` when the client reconnected
 /// during the grace window (it keeps everything). Otherwise returns the
 /// terminals to hang up — only ever ids that client claimed, so a browser
-/// leaving can never reap the GUI's (unclaimed) shells — and drops the
-/// client's anchor claims. Agent attachments themselves are deliberately NOT
-/// detached: anchors are shared (the GUI or another browser may be watching
-/// the same stream), and the agent process outlives us by design; an
-/// unclaimed attachment is simply fair game for the next GUI boot reap.
+/// leaving can never reap the GUI's (unclaimed) shells.
 fn expire_client(client: &str) -> Option<Vec<String>> {
     with_clients(|c| {
         if c.live.contains(client) {
             return None;
         }
-        c.anchors.remove(client);
         Some(c.owned.remove(client).map(|s| s.into_iter().collect()).unwrap_or_default())
     })
 }
@@ -404,10 +356,6 @@ pub fn stop_serving(app: &AppHandle) -> bool {
     // waiting out the disconnect grace period.
     let terms: Vec<String> = with_clients(|c| {
         c.live.clear();
-        // Anchor claims end with the server too: the attachments keep
-        // streaming (the GUI may be watching the same anchors) but are no
-        // longer web-protected from the next GUI boot reap.
-        c.anchors.clear();
         let all = c.owned.values().flatten().cloned().collect();
         c.owned.clear();
         all
@@ -831,7 +779,7 @@ fn peer_path_check(
 /// mTLS says "this caller holds *a* cert we pinned"; with more than one pairing
 /// that is not an identity. The hello's `fingerprint` is the peer's own claim
 /// about itself, so paired A could present A's cert and type B's fingerprint to
-/// inherit B's client id — and with it B's terminals and anchors. So the claim
+/// inherit B's client id — and with it B's terminals. So the claim
 /// is only ever compared against `tls_fingerprint`; a mismatch is an
 /// impersonation attempt, not a protocol hiccup, and is logged as one.
 fn bind_peer_identity(tls_fingerprint: &str, greeting: &Value) -> Result<String, String> {
@@ -1447,8 +1395,8 @@ mod tests {
 
     /// The impersonation the pairing store cannot see: paired peer A completes
     /// mTLS with A's own pinned cert, then types B's fingerprint into its
-    /// hello. Trusting the hello would hand A the client id B's terminals and
-    /// anchors are claimed under.
+    /// hello. Trusting the hello would hand A the client id B's terminals are
+    /// claimed under.
     #[test]
     fn a_peer_cannot_claim_a_fingerprint_its_certificate_does_not_carry() {
         let (cert_a, cert_b) = ("a".repeat(64), "b".repeat(64));
