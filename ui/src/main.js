@@ -123,18 +123,40 @@ await Promise.all([ensureFontLoaded(monoStack()), ensureFontLoaded(uiStack())]);
 // one workspace and closed in another is exactly as intended as an editor
 // would be. dashboard.js polls whenever the pane is visible in the workspace
 // you are actually looking at.
-const PANELS = ["terminal", "editor", "fleet"];
+//
+// The chat panel is a fourth pane that is no longer in the rotation. It still
+// ships, and Settings ▸ Claude ▸ "Legacy chat panel" puts it back — off, it
+// has no chord, no More… row, and no way in even from a workspace that had it
+// open before the upgrade. ALL_PANELS is every pane that exists (DOM identity
+// and stored geometry, matching layout.js); panels() is what is switchable
+// right now, and every rule below reads that one.
+const ALL_PANELS = ["terminal", "editor", "claude", "fleet"];
+const inRotation = (name) => name !== "claude" || settings().claudeLegacyPanel === true;
+const panels = () => ALL_PANELS.filter(inRotation);
 
 const panelOn = (name) => document.body.dataset[name] === "on";
-const openPanels = () => PANELS.filter(panelOn);
+const openPanels = () => panels().filter(panelOn);
 
 let panelsRoot; // active workspace key; undefined until the first anchor emit
 
+/// Save the panel set, global and per-workspace.
+///
+/// A panel that isn't in the rotation keeps whatever was stored for it rather
+/// than being written off: someone who had chat open when they upgraded, and
+/// later switches the legacy panel back on, gets their arrangement back and
+/// not just the panel.
 function persistPanels() {
-  const set = Object.fromEntries(PANELS.map((p) => [p, panelOn(p)]));
+  const state = getUiState();
+  const keep = (stored) => (p) => [p, inRotation(p) ? panelOn(p) : !!stored?.[p]];
+  const set = Object.fromEntries(ALL_PANELS.map(keep(state.panels)));
   const patch = { panels: set };
-  if (panelsRoot !== undefined)
-    patch.panelsByRoot = { ...(getUiState().panelsByRoot || {}), [panelsRoot]: set };
+  if (panelsRoot !== undefined) {
+    const byRoot = state.panelsByRoot || {};
+    patch.panelsByRoot = {
+      ...byRoot,
+      [panelsRoot]: Object.fromEntries(ALL_PANELS.map(keep(byRoot[panelsRoot]))),
+    };
+  }
   saveUiState(patch);
 }
 
@@ -162,10 +184,22 @@ function paintPanel(name, on) {
 }
 
 function setPanel(name, on) {
-  if (!PANELS.includes(name)) return;
+  if (!panels().includes(name)) return;
   // Never close the last remaining panel — something must stay visible.
   if (!on && panelOn(name) && openPanels().length === 1) return;
   paintPanel(name, on);
+  applyLayout();
+  if (panelOn("terminal")) scheduleFit();
+  window.dispatchEvent(new Event("resize"));
+  persistPanels();
+}
+
+/// Put every panel that has left the rotation away, and make sure something is
+/// still on screen. persistPanels runs after the paint, so a panel that leaves
+/// keeps its stored flag rather than being remembered as closed.
+function applyPanelRotation() {
+  for (const p of ALL_PANELS) if (!inRotation(p)) paintPanel(p, false);
+  if (openPanels().length === 0) paintPanel("terminal", true);
   applyLayout();
   if (panelOn("terminal")) scheduleFit();
   window.dispatchEvent(new Event("resize"));
@@ -204,7 +238,7 @@ const TAB_ACTIONS = {
 
 function focusedPane() {
   const at = document.activeElement;
-  return PANELS.find((p) => document.getElementById(`${p}-pane`)?.contains(at)) ?? "terminal";
+  return panels().find((p) => document.getElementById(`${p}-pane`)?.contains(at)) ?? "terminal";
 }
 
 /// Run a tab action on the focused panel, bringing it on screen first —
@@ -278,6 +312,9 @@ function initSettings() {
     if ("uiScale" in changed) applyCssSettings();
     if ("termFontSize" in changed || "uiScale" in changed)
       applyTermOptions({ fontSize: termFontPx() });
+    // Switching the legacy chat panel off has to take it off screen too — it
+    // is not in the rotation any more, so nothing else would ever close it.
+    if ("claudeLegacyPanel" in changed) applyPanelRotation();
     if ("termCursorStyle" in changed) applyTermOptions({ cursorStyle: all.termCursorStyle });
     if ("termCursorBlink" in changed) applyTermOptions({ cursorBlink: all.termCursorBlink });
     if ("termScrollback" in changed) applyTermOptions({ scrollback: all.termScrollback });
@@ -299,7 +336,7 @@ function initPanelChrome() {
   // fleet panel, and an alias for a panel has to be able to put it away again.
   window.addEventListener("toggle-panel", (e) => {
     const name = e.detail;
-    if (!PANELS.includes(name)) return;
+    if (!panels().includes(name)) return;
     if (panelOn(name)) setPanel(name, false);
     else showPanel(name);
   });
@@ -321,11 +358,11 @@ function followWorkspacePanels(anchor) {
   let set = getUiState().panelsByRoot?.[key];
   if (set) set = { ...set };
   else {
-    set = Object.fromEntries(PANELS.map((p) => [p, panelOn(p)]));
+    set = Object.fromEntries(panels().map((p) => [p, panelOn(p)]));
     if (!first && !getUiState().editorFiles?.[key]?.file) set.editor = false;
   }
-  if (!PANELS.some((p) => set[p])) set.terminal = true; // never show nothing
-  for (const p of PANELS) paintPanel(p, !!set[p]);
+  if (!panels().some((p) => set[p])) set.terminal = true; // never show nothing
+  for (const p of ALL_PANELS) paintPanel(p, inRotation(p) && !!set[p]);
   applyLayout();
   // Synchronous, unlike everywhere else: terminals.js spawns from the active
   // tab's cols/rows, and its onAnchorChange listener runs right after this one
@@ -338,8 +375,8 @@ function followWorkspacePanels(anchor) {
 /// Restore the persisted panel layout. The file explorer is exempt — it always
 /// starts open (product decision).
 function restoreLayout() {
-  const panels = getUiState().panels || { terminal: true };
-  for (const p of PANELS) paintPanel(p, !!panels[p]);
+  const saved = getUiState().panels || { terminal: true };
+  for (const p of ALL_PANELS) paintPanel(p, inRotation(p) && !!saved[p]);
   if (openPanels().length === 0) paintPanel("terminal", true); // never boot empty
   document.body.dataset.files = "on";
   const files = document.getElementById("files-toggle");

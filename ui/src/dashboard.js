@@ -175,6 +175,14 @@ export function _resetForTest() {
 // The fleet has one row, not two: it is a panel now, so a separate "Fleet
 // dashboard ⌘⇧D" row would be the same panel listed twice. ⌘⇧D still works
 // and the cheat sheet still documents it.
+//
+// The legacy chat panel appears last and only while its setting is on, with no
+// chord to show — this menu is then the only way to bring it back on screen,
+// which is the point of keeping a row for it at all.
+
+/// Is the retired chat panel switched back on? main.js owns the rotation; this
+/// module only needs to know whether to offer a row for it.
+export const legacyChatPanel = () => settings().claudeLegacyPanel === true;
 
 /// Which panels are on screen right now, straight from the body flags
 /// main.js paints. Injectable for tests and for callers with their own state.
@@ -184,6 +192,7 @@ export function panelStates() {
     terminal: ds.terminal === "on",
     editor: ds.editor === "on",
     fleet: ds.fleet === "on",
+    claude: ds.claude === "on",
   };
 }
 
@@ -196,6 +205,9 @@ export function moreMenuModel(state = panelStates()) {
         { label: "Terminal", kbd: "⌘1", action: "panel:terminal", checked: !!state.terminal },
         { label: "Editor", kbd: "⌘2", action: "panel:editor", checked: !!state.editor },
         { label: "Fleet", kbd: "⌘3", action: "panel:fleet", checked: !!state.fleet },
+        ...(legacyChatPanel()
+          ? [{ label: "Claude (legacy)", action: "panel:claude", checked: !!state.claude }]
+          : []),
       ],
     },
     {
@@ -1226,11 +1238,25 @@ async function answerText(a, text) {
   refreshDashboard();
 }
 
-/// The palette's hand-off, verbatim: surface the chat panel (which also
-/// dismisses this dashboard) and broadcast fleet-attach with the agent's id
-/// and untouched conn — claude.js attaches the conversation that already
-/// exists on the agent's host.
+/// Open the agent's work where a human can act on it — the exit from a card
+/// for open-workspace and the three verbs that borrow it.
+///
+/// With the legacy chat panel on, this is the palette's hand-off verbatim:
+/// surface the panel and broadcast fleet-attach with the agent's id and
+/// untouched conn, and claude.js attaches the conversation that already exists
+/// on the agent's host.
+///
+/// With it off — the default, and what phase 4 makes permanent — there is no
+/// panel to attach: the agent's own TUI is the surface, so the verb becomes
+/// "open in terminal". A runtime that can't be resumed has neither, and says
+/// so rather than doing nothing.
 function attachWorkspace(a, rec) {
+  if (!legacyChatPanel()) {
+    if (a.resumeCommand ?? rec?.resumeCommand) return void openInTerminal(a, rec);
+    toast(`${rec?.label ?? agentLabel(a)} can't be resumed from here — its dir is ${
+      `~/.term-hut/agents/${a.id}`}`, "info");
+    return;
+  }
   overlayClose?.();
   overlayClose = null;
   window.dispatchEvent(new CustomEvent("show-panel", { detail: "claude" }));

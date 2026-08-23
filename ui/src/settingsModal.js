@@ -141,6 +141,10 @@ const SECTIONS = [
         hint: "Used for new conversations; a workspace that remembers its own model keeps it." },
       { key: "claudePermMode", type: "select", label: "Permissions", options: permModes,
         hint: "Used for new conversations; a workspace that remembers its own mode keeps it." },
+      { key: "claudeLegacyPanel", type: "toggle", label: "Legacy chat panel",
+        hint: "The built-in chat panel, replaced by running claude itself in a terminal tab " +
+          "(a fleet card's ↗ opens one on an agent). Off, it leaves the panel rotation; " +
+          "your conversations stay on disk either way." },
       { key: "claudeNotify", type: "toggle", label: "System notifications",
         hint: "The titlebar bell still collects everything either way." },
       { key: "claudeShowCost", type: "toggle", label: "Show per-turn cost",

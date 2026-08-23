@@ -252,7 +252,7 @@ beforeAll(async () => {
   });
 });
 
-beforeEach(() => {
+beforeEach(async () => {
   invokes = [];
   replies = {};
   confirms = [];
@@ -264,6 +264,7 @@ beforeEach(() => {
   winEvents = [];
   closeFleet();
   mod._resetForTest();
+  await legacyChat(false); // the shipped default, whatever the last test did
 });
 
 /// The fleet is an ordinary panel now: main.js paints the body flag and
@@ -276,6 +277,13 @@ function openFleet() {
 function closeFleet() {
   doc.body.dataset.fleet = "off";
   mod.syncFleetPanel();
+}
+
+/// Flip the legacy chat panel setting for one test (beforeEach puts it back).
+/// Imported lazily so this file keeps its "stub the DOM first" import order.
+async function legacyChat(on) {
+  const { setSettings } = await import("../src/settings.js");
+  setSettings({ claudeLegacyPanel: on });
 }
 
 const pane = () => doc.getElementById("fleet-pane");
@@ -1058,6 +1066,8 @@ test("a cwd with a quote in it is still one argument", () => {
 });
 
 test("open workspace is the explicit fleet-attach + show-panel hand-off", async () => {
+  // The chat hand-off exists only while the legacy panel does.
+  await legacyChat(true);
   replies.fleet_list = { hosts: [], agents: sevenAgents() };
   openFleet();
   await settle(40);
@@ -1082,6 +1092,7 @@ test("open workspace is the explicit fleet-attach + show-panel hand-off", async 
 });
 
 test("review diff / try again / start again open the workspace (their real verbs are TODO)", async () => {
+  await legacyChat(true);
   replies.fleet_list = { hosts: [], agents: sevenAgents() };
   openFleet();
   await settle(40);
@@ -1093,12 +1104,53 @@ test("review diff / try again / start again open the workspace (their real verbs
       .find((b) => b.textContent === label);
     winEvents = [];
     fire(btn, "click");
-    // (a resize rides along when show-panel closes the dashboard — the
-    // returning panels re-measure)
     expect(winEvents.map((e) => e.type).filter((t) => t !== "resize"))
       .toEqual(["show-panel", "fleet-attach"]);
   }
   closeFleet();
+});
+
+test("without the chat panel, open workspace becomes open in terminal", async () => {
+  // The default. There is no panel to attach to, so the verb lands where the
+  // work actually is — and says so plainly when the runtime can't be resumed.
+  const ran = [];
+  mod._setRunInNewTabForTest(async (cmd) => ran.push(cmd));
+  replies.fleet_list = {
+    hosts: [],
+    agents: [ag("ag_notes", "working", { resumeCommand: "claude --resume 5f2c-9a" })],
+  };
+  openFleet();
+  await settle(40);
+  winEvents = [];
+  fire(content().querySelectorAll(".acard")[0].querySelector(".ac-open"), "click");
+  await settle(40);
+  expect(winEvents.map((e) => e.type).filter((t) => t !== "resize")).toEqual([]);
+  expect(ran).toEqual(["cd '/Users/u/code/ag_notes' && claude --resume 5f2c-9a"]);
+  closeFleet();
+});
+
+test("an agent with nothing to resume says so instead of doing nothing", async () => {
+  const ran = [];
+  mod._setRunInNewTabForTest(async (cmd) => ran.push(cmd));
+  replies.fleet_list = { hosts: [], agents: [ag("ag_notes", "working")] };
+  openFleet();
+  await settle(40);
+  doc.body.querySelectorAll(".toast").forEach((t) => t.remove());
+  fire(content().querySelectorAll(".acard")[0].querySelector(".ac-open"), "click");
+  await settle(40);
+  expect(ran).toEqual([]);
+  expect(doc.body.querySelector(".toast")?.textContent).toContain("can't be resumed");
+  closeFleet();
+});
+
+test("the legacy chat panel earns a More… row only while it is switched on", async () => {
+  expect(mod.moreMenuModel({}).at(0).items.map((i) => i.label))
+    .toEqual(["Terminal", "Editor", "Fleet"]);
+  await legacyChat(true);
+  const items = mod.moreMenuModel({ claude: true }).at(0).items;
+  // Last, and with no chord to show: ⌘3 belongs to the fleet now.
+  expect(items.map((i) => [i.label, i.kbd ?? null]).at(-1)).toEqual(["Claude (legacy)", null]);
+  expect(items.at(-1).checked).toBe(true);
 });
 
 test("delete confirms, clears the agent for real, and the counts follow", async () => {
