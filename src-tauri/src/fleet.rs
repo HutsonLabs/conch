@@ -28,9 +28,7 @@ use base64::Engine;
 use serde_json::{json, Value};
 use tauri::Manager;
 
-use crate::adapters::{
-    adapter_for, AgentAdapter, DirSnapshot, ToolCall, DEFAULT_RUNTIME, GONE_NOTE,
-};
+use crate::adapters::{adapter_for, DirSnapshot, ToolCall, DEFAULT_RUNTIME, GONE_NOTE};
 use crate::peer::store::{Pairing, PairingStore};
 use crate::ssh::SshConn;
 
@@ -358,7 +356,11 @@ fn enrich_entry(e: &mut Value, snap: Option<&DirSnapshot>) {
         o.insert("toolTail".into(), tools);
         o.insert("runtime".into(), Value::String(runtime));
         o.insert("capabilities".into(), adapter.capabilities().json());
-        if let Some(cmd) = resume_command(adapter, &session_id) {
+        // The card's "open in terminal", spelled by the runtime and absent
+        // both when the runtime can't be resumed and until the agent has
+        // reported a session id — a resume with nothing to resume is not a
+        // verb worth showing.
+        if let Some(cmd) = session_id.as_deref().and_then(|id| adapter.resume_command(id)) {
             o.insert("resumeCommand".into(), Value::String(cmd));
         }
     }
@@ -376,12 +378,6 @@ fn session_id_of(e: &Value) -> Option<String> {
     ok.then(|| id.to_string())
 }
 
-/// The card's "open in terminal", spelled by the runtime. Absent when the
-/// runtime can't be resumed, and absent until the agent has reported a
-/// session id — a resume with nothing to resume is not a verb worth showing.
-fn resume_command(adapter: &'static dyn AgentAdapter, session_id: &Option<String>) -> Option<String> {
-    adapter.resume_command(session_id.as_deref()?)
-}
 
 /// The runtime an entry declares in its merged meta. Absent, empty or
 /// whitespace means `claude`: every agent dir written before the field
