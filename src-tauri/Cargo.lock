@@ -5957,7 +5957,7 @@ dependencies = [
 
 [[package]]
 name = "term-hut"
-version = "26.8.44"
+version = "26.8.45"
 dependencies = [
  "axum",
  "axum-server",
