@@ -264,7 +264,6 @@ beforeEach(async () => {
   winEvents = [];
   closeFleet();
   mod._resetForTest();
-  await legacyChat(false); // the shipped default, whatever the last test did
 });
 
 /// The fleet is an ordinary panel now: main.js paints the body flag and
@@ -277,13 +276,6 @@ function openFleet() {
 function closeFleet() {
   doc.body.dataset.fleet = "off";
   mod.syncFleetPanel();
-}
-
-/// Flip the legacy chat panel setting for one test (beforeEach puts it back).
-/// Imported lazily so this file keeps its "stub the DOM first" import order.
-async function legacyChat(on) {
-  const { setSettings } = await import("../src/settings.js");
-  setSettings({ claudeLegacyPanel: on });
 }
 
 const pane = () => doc.getElementById("fleet-pane");
@@ -545,6 +537,38 @@ test("the uncommitted chip is fed by housekeeping's dirty detection", async () =
   expect(chips[4].textContent).toBe("uncommitted 1");
   fire(chips[4], "click");
   expect(mod.visibleAgents().map((a) => a.id)).toEqual(["ag_triage"]);
+  closeFleet();
+});
+
+test("the diff inbox is fed one git status per repo, and counts every file", async () => {
+  // Two agents in one worktree and one in another: the feed is keyed on the
+  // directory, so the shared repo is read once and both agents are told.
+  replies.fleet_list = {
+    hosts: [],
+    agents: [
+      ag("ag_a", "working", { meta: { cwd: "/Users/u/code/shared" } }),
+      ag("ag_b", "working", { meta: { cwd: "/Users/u/code/shared" } }),
+      ag("ag_c", "working", { meta: { cwd: "/Users/u/code/solo" } }),
+    ],
+  };
+  replies.git_changed_files = (args) =>
+    args.path === "/Users/u/code/shared"
+      ? [{ path: "src/a.rs", status: "M", conflicted: false }]
+      : [];
+  openFleet();
+  await settle(60);
+  const reads = invokes.filter(([c]) => c === "git_changed_files").map(([, a]) => a.path);
+  expect(reads).toEqual(["/Users/u/code/shared", "/Users/u/code/solo"]);
+  // One file each for the two agents sharing the repo; the third has none.
+  // Two toolbar badges wear .hk-count — the broom's, then the inbox's.
+  const inbox = pane().querySelectorAll(".hk-count").at(-1);
+  expect(inbox.hidden).toBe(false);
+  expect(inbox.textContent).toBe("2");
+  // A second tick inside the cache window re-reads nothing.
+  invokes.length = 0;
+  await mod.refreshDashboard();
+  await settle(60);
+  expect(invokes.filter(([c]) => c === "git_changed_files")).toEqual([]);
   closeFleet();
 });
 
@@ -1065,54 +1089,28 @@ test("a cwd with a quote in it is still one argument", () => {
   expect(mod.shellQuote("/Users/u/it's here")).toBe(`'/Users/u/it'\''s here'`);
 });
 
-test("open workspace is the explicit fleet-attach + show-panel hand-off", async () => {
-  // The chat hand-off exists only while the legacy panel does.
-  await legacyChat(true);
+test("review diff / try again / start again resume the session (their real verbs are TODO)", async () => {
+  const ran = [];
+  mod._setRunInNewTabForTest(async (cmd) => ran.push(cmd));
   replies.fleet_list = { hosts: [], agents: sevenAgents() };
-  openFleet();
-  await settle(40);
-  const qCard = content().querySelectorAll(".acard")[1]; // ag_q on deck.local
-  winEvents = [];
-  fire(qCard.querySelector(".ac-open"), "click");
-  const show = winEvents.find((e) => e.type === "show-panel");
-  expect(show?.detail).toBe("claude");
-  const att = winEvents.find((e) => e.type === "fleet-attach");
-  expect(att?.detail).toEqual({
-    agentId: "ag_q",
-    conn: { host: "deck.local", user: null, port: null },
-    cwd: "/Users/u/code/ag_q",
-    label: "ag_q",
-    host: "ssh deck.local",
-    anchorId: null,
-    anchored: false,
-  });
-  // The hand-off surfaces the chat panel; the fleet stays where it is —
-  // it is a peer of that panel now, not a cover over it.
-  expect(doc.body.dataset.fleet).toBe("on");
-});
-
-test("review diff / try again / start again open the workspace (their real verbs are TODO)", async () => {
-  await legacyChat(true);
-  replies.fleet_list = { hosts: [], agents: sevenAgents() };
-  openFleet();
-  await settle(40);
   for (const [idx, label] of [[4, "try again"], [5, "review diff"], [6, "start again"]]) {
     openFleet();
     await settle(40);
     const card = content().querySelectorAll(".acard")[idx];
     const btn = card.querySelector(".ac-actions").querySelectorAll("button")
       .find((b) => b.textContent === label);
-    winEvents = [];
+    ran.length = 0;
     fire(btn, "click");
-    expect(winEvents.map((e) => e.type).filter((t) => t !== "resize"))
-      .toEqual(["show-panel", "fleet-attach"]);
+    await settle(40);
+    expect(ran.length + (doc.body.querySelector(".toast") ? 1 : 0)).toBe(1);
+    doc.body.querySelectorAll(".toast").forEach((t) => t.remove());
   }
   closeFleet();
 });
 
-test("without the chat panel, open workspace becomes open in terminal", async () => {
-  // The default. There is no panel to attach to, so the verb lands where the
-  // work actually is — and says so plainly when the runtime can't be resumed.
+test("open workspace resumes the agent's own session in a terminal tab", async () => {
+  // There is nothing to attach to, so the verb lands where the work actually
+  // is — and says so plainly when the runtime can't be resumed.
   const ran = [];
   mod._setRunInNewTabForTest(async (cmd) => ran.push(cmd));
   replies.fleet_list = {
@@ -1143,14 +1141,9 @@ test("an agent with nothing to resume says so instead of doing nothing", async (
   closeFleet();
 });
 
-test("the legacy chat panel earns a More… row only while it is switched on", async () => {
-  expect(mod.moreMenuModel({}).at(0).items.map((i) => i.label))
-    .toEqual(["Terminal", "Editor", "Fleet"]);
-  await legacyChat(true);
-  const items = mod.moreMenuModel({ claude: true }).at(0).items;
-  // Last, and with no chord to show: ⌘3 belongs to the fleet now.
-  expect(items.map((i) => [i.label, i.kbd ?? null]).at(-1)).toEqual(["Claude (legacy)", null]);
-  expect(items.at(-1).checked).toBe(true);
+test("the panels section is exactly the three panels that exist", () => {
+  expect(mod.moreMenuModel({}).at(0).items.map((i) => [i.label, i.kbd]))
+    .toEqual([["Terminal", "⌘1"], ["Editor", "⌘2"], ["Fleet", "⌘3"]]);
 });
 
 test("delete confirms, clears the agent for real, and the counts follow", async () => {

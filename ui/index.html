@@ -22,7 +22,7 @@
          request would arrive cookie-less and come back 403. -->
     <link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="description" content="A local, agent-aware terminal — Rust PTY backend, xterm.js, built-in Claude Code panel." />
+    <meta name="description" content="A local, agent-aware terminal — Rust PTY backend, xterm.js, and a fleet view for the agents you run." />
     <!-- Tints the Android address bar / iOS status area to the titlebar's own
          color, so an installed window has no light seam above the chrome. -->
     <meta name="theme-color" content="hsl(240, 21%, 12%)" />
@@ -39,14 +39,14 @@
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="term.hut" />
     <meta property="og:title" content="term.hut" />
-    <meta property="og:description" content="A local, agent-aware terminal — Rust PTY backend, xterm.js, built-in Claude Code panel." />
+    <meta property="og:description" content="A local, agent-aware terminal — Rust PTY backend, xterm.js, and a fleet view for the agents you run." />
     <meta property="og:image" content="icons/og.png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
     <meta property="og:image:alt" content="The term.hut mark: a peach >_ prompt on a dark tile." />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="term.hut" />
-    <meta name="twitter:description" content="A local, agent-aware terminal — Rust PTY backend, xterm.js, built-in Claude Code panel." />
+    <meta name="twitter:description" content="A local, agent-aware terminal — Rust PTY backend, xterm.js, and a fleet view for the agents you run." />
     <meta name="twitter:image" content="icons/og.png" />
     <link rel="stylesheet" href="vendor/xterm/xterm.css" />
     <link rel="stylesheet" href="agent-cards.css" />
@@ -156,7 +156,7 @@
            glyphs nothing earlier in the stack has, which on macOS is nothing at
            all (Apple Color Emoji is a system font) and in a Linux container is
            every emoji — a bare Debian has no color emoji font, so without this
-           the terminal and chat render tofu. Served by the image, not bundled
+           the terminal renders tofu. Served by the image, not bundled
            (docker/fonts, ui/src/fontloader.js loadBundledFonts).
 
            All three are overridden on <html> by ui/src/settings.js when the user
@@ -204,18 +204,16 @@
       :focus-visible { outline: 0.125rem solid var(--accent); outline-offset: 0.125rem;
         border-radius: 0.25rem; }
       .cm-content:focus-visible, .xterm-helper-textarea:focus-visible,
-      #chat-input:focus-visible, #git-commit-msg:focus-visible,
+      #git-commit-msg:focus-visible,
       .settings-input:focus-visible, .ssh-field input:focus-visible,
       .tree-edit:focus-visible, .qopen-input:focus-visible,
       .find-input:focus-visible { outline: none; }
       /* Rows that are buttons in everything but tag name (src/a11y.js asButton,
          plus the tab strip's role=tab). They all sit inside a container that
-         clips its own overflow — a drawer, a dropdown, a popover, the chat log
-         — so the ring goes inside the row, the same way .tree-item's does. */
-      .pane-tab:focus-visible, .agent-item:focus-visible,
-      .session-item:focus-visible, .bell-item:focus-visible,
-      .anchor-chip:focus-visible, .run-item:focus-visible,
-      .tool-run .trow:focus-visible, .thinking-head:focus-visible {
+         clips its own overflow — a dropdown, a popover, the anchor switcher —
+         so the ring goes inside the row, the same way .tree-item's does. */
+      .pane-tab:focus-visible, .bell-item:focus-visible,
+      .anchor-chip:focus-visible {
         outline-offset: -0.125rem; }
 
       /* Controls that only appear on hover are still in the tab order, and a
@@ -225,7 +223,6 @@
          than :focus-visible on the button, so the control is visible while it
          is being reached, not only once it is reached. */
       .pane-tab:focus-within .tab-x,
-      .agent-item:focus-within .agent-act,
       .anchor-chip:focus-within .anchor-del { opacity: 1; }
       .bell-item:focus-within .bell-dismiss { visibility: visible; }
 
@@ -241,12 +238,11 @@
         padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
         border: 0; }
 
-      /* Reduced motion. The app runs several indefinite animations — the
-         breathing agent badge, the needs-input pulse, the running-tool dot —
-         and for someone who asked the system for less movement, three
-         perpetual loops in the chrome are exactly the problem. Every state
-         they signal is still legible without them: the badge stays its color,
-         the blocked pill keeps its tint, the running dot stays lit.
+      /* Reduced motion. The app runs indefinite animations — the breathing
+         agent badge and the needs-input pulse on the fleet's rows — and for
+         someone who asked the system for less movement, perpetual loops in
+         the chrome are exactly the problem. Every state they signal is still
+         legible without them: the badge keeps its color.
 
          The two spinners are deliberately left alone. They exist only while a
          git call or a request is in flight, and they're the only thing saying
@@ -368,41 +364,9 @@
       button:hover > .hut-tip, button:focus-visible > .hut-tip {
         opacity: 1; visibility: visible; transition-delay: 0.35s; }
 
-      /* Agent strip — always-visible pill per anchor with a live/alerting
-         conversation, so background sessions are legible without opening any
-         menu. Click jumps to that anchor's chat. Rendered by anchors.js.
-
-         `min-width: 0` is what lets the strip yield when the bar tightens —
-         without it the pills' nowrap content sets a floor the flex line cannot
-         go below, and the right cluster (⌘P, panel toggles, bell, gear) gets
-         pushed off the window edge instead. The cap is absolute as well as
-         proportional: 40vw of a 6K display is 81.25rem of status dots. */
-      #agent-strip { -webkit-app-region: no-drag; display: flex; align-items: center;
-        gap: 0.25rem; flex: 0 1 auto; min-width: 0; max-width: min(40vw, 20rem);
-        overflow: hidden; }
-      .agent-pill { display: flex; align-items: center; border: 0;
-        background: var(--surface); color: var(--text-alt); font: 0.6875rem var(--font-ui);
-        border-radius: 999px; padding: 0.125rem 0.4375rem; cursor: pointer;
-        white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .agent-pill:hover { color: var(--text); }
-      /* The text label stays tucked away and slides out on hover/focus, so the
-         resting strip is just the status dots. */
-      .agent-pill .alabel { max-width: 0; opacity: 0; overflow: hidden;
-        white-space: nowrap; margin-left: 0;
-        transition: max-width 0.25s ease, opacity 0.2s ease, margin-left 0.25s ease; }
-      .agent-pill:hover .alabel, .agent-pill:focus-visible .alabel {
-        max-width: 10rem; opacity: 1; margin-left: 0.3125rem; }
-      .agent-pill .abadge { width: 0.4375rem; height: 0.4375rem; border-radius: 50%; flex: none; }
-      /* Working = green breathing dot: something is actively running. */
-      .agent-pill .abadge-working { background: var(--green);
-        animation: badge-breathe 1.6s ease-in-out infinite; }
-      .agent-pill .abadge-needs-input { background: var(--accent);
-        animation: pill-pulse 1.2s ease-in-out infinite; }
-      .agent-pill .abadge-done { background: var(--green); }
-      .agent-pill .abadge-error { background: var(--red); }
-      /* Blocked-on-you is the loud state: the whole pill tints and pulses. */
-      .agent-pill.needs-input { background: color-mix(in srgb, var(--accent) 18%, transparent);
-        color: var(--text); }
+      /* The two agent-badge animations. The dots themselves are skinned by
+         the surfaces that render them (fleetPalette.js, unattended.js); the
+         keyframes are shared, so they live here. */
       @keyframes pill-pulse {
         0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent); }
         70% { box-shadow: 0 0 0 0.3125rem color-mix(in srgb, var(--accent) 0%, transparent); }
@@ -546,22 +510,11 @@
         border-radius: 0.375rem; cursor: pointer; color: var(--text-alt); overflow: hidden; }
       .anchor-chip:hover { background: var(--bg-alt); color: var(--text); }
       .anchor-chip.active { background: var(--bg-alt); color: var(--text); }
-      .anchor-chip .abadge { width: 0.4375rem; height: 0.4375rem; border-radius: 50%; flex: none;
-        background: transparent; }
-      .anchor-chip .abadge-working { background: var(--green);
-        animation: badge-breathe 1.6s ease-in-out infinite; }
-      .anchor-chip .abadge-needs-input { background: var(--accent);
-        box-shadow: 0 0 0 0.1875rem color-mix(in srgb, var(--accent) 25%, transparent); }
-      .anchor-chip .abadge-done { background: var(--green); }
-      .anchor-chip .abadge-error { background: var(--red); }
       .anchor-chip .aname { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden;
         text-overflow: ellipsis; font-size: 0.75rem; font-weight: 600; }
       .anchor-chip.active .aname { color: var(--accent); }
       .anchor-chip .abranch { flex: none; font-size: 0.625rem; color: var(--subtext);
         max-width: 5.625rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .anchor-chip .aactivity:not(:empty) { flex: none; font-size: 0.625rem; color: var(--green);
-        max-width: 6rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-        font-variant-numeric: tabular-nums; }
       .anchor-chip .anchor-del { border: 0; background: transparent; color: var(--subtext);
         font-size: 0.875rem; line-height: 1; padding: 0 0.125rem; cursor: pointer; opacity: 0;
         flex: none; }
@@ -725,6 +678,18 @@
       .dinbox-status[hidden] { display: none; }
       .dinbox-empty { padding: 1.75rem 1.25rem; text-align: center;
         font-size: 0.75rem; line-height: 1.6; color: var(--subtext); }
+      /* One agent's heading above its files. The list is grouped because a
+         path alone doesn't say whose work it is, and two agents can be in the
+         same repo. */
+      .dinbox-agent { display: flex; align-items: baseline; gap: 0.5rem;
+        padding: 0.625rem 0.5rem 0.25rem; overflow: hidden; }
+      .dinbox-agent:first-child { padding-top: 0.25rem; }
+      .dagent-name { flex: none; font-size: 0.75rem; font-weight: 600; color: var(--text); }
+      .dagent-dir { min-width: 0; overflow: hidden; text-overflow: ellipsis;
+        white-space: nowrap; font-size: 0.625rem; color: var(--subtext);
+        font-family: var(--font-mono); }
+      .dagent-count { flex: none; margin-left: auto; font-size: 0.625rem;
+        color: var(--subtext); font-variant-numeric: tabular-nums; }
       /* One file row. Baseline-aligned like the quick-open rows it borrows its
          name/dir spans from, so the two lists read as one family. */
       .dinbox-file { display: flex; align-items: baseline; gap: 0.5rem;
@@ -869,7 +834,7 @@
          focus ring above. */
       .tree-item.drop-target { background: var(--surface); outline: 1px solid var(--accent);
         outline-offset: -1px; }
-      #tree-root.drop-target, #terminal-pane.drop-target, #claude-pane.drop-target {
+      #tree-root.drop-target, #terminal-pane.drop-target {
         outline: 1px solid var(--accent); outline-offset: -0.125rem; border-radius: 0.3125rem; }
       /* The floating name chip that follows an internal drag. */
       #drag-ghost { position: fixed; z-index: 1000; pointer-events: none;
@@ -1175,107 +1140,8 @@
         font-family: inherit; }
       #git-banner .git-banner-x:hover { background: var(--surface); }
 
-      /* Sessions drawer */
-      #sessions-btn { border: 0; background: var(--surface); color: var(--subtext);
-        border-radius: 0.3125rem; padding: 0.125rem 0.3125rem; cursor: pointer;
-        display: inline-flex; align-items: center; }
-      #sessions-btn svg { width: 0.875rem; height: 0.875rem; }
-      #sessions-drawer { position: absolute; inset: 0; display: none;
-        flex-direction: column; background: var(--bg-alt); z-index: 5;
-        overflow-y: auto; padding: 0.5rem 0.625rem; border-radius: 0 0 1rem 1rem; }
-      #claude-pane { position: relative; }
-      #sessions-drawer.open { display: flex; }
-      .drawer-section { font-size: 0.625rem; text-transform: uppercase; letter-spacing: 0.5px;
-        color: var(--subtext); margin: 0.5rem 0.125rem 0.25rem; }
-      /* Section header with bulk actions ("stop all", "clear all"). The
-         actions stay visible — unlike the per-row ones, there is no row to
-         hover to discover them. */
-      .drawer-head { display: flex; align-items: center; gap: 0.5rem; }
-      .drawer-head .dhead-label { flex: 1; min-width: 0; overflow: hidden;
-        text-overflow: ellipsis; white-space: nowrap; }
-      .drawer-head .dhead-acts { display: flex; gap: 0.25rem; flex: none; }
-      .bulk-act { border: 1px solid var(--border); background: transparent;
-        color: var(--subtext); font: 0.625rem var(--font-ui); text-transform: none;
-        letter-spacing: 0; cursor: pointer; padding: 1px 0.375rem; border-radius: 0.3125rem; }
-      .bulk-act:hover { background: var(--surface); color: var(--text); }
-      .bulk-act.danger:hover { color: var(--red); border-color: var(--red); }
-      /* Filter bar at the top of the drawer; the list body re-renders under
-         it, so typing never loses the caret. The count only shows while a
-         filter is narrowing ("n of m"). */
-      .drawer-filter { display: flex; align-items: center; gap: 0.375rem; flex: none;
-        margin: 0 0.125rem 0.375rem; }
-      .drawer-filter input { flex: 1; min-width: 0; border: 1px solid var(--border);
-        background: var(--bg); color: var(--text); font: 0.75rem var(--font-ui);
-        padding: 0.25rem 0.5rem; border-radius: 0.4375rem; outline: none; }
-      .drawer-filter input:focus { border-color: var(--accent); }
-      .drawer-count { flex: none; font-size: 0.625rem; color: var(--subtext); }
-      .drawer-body { display: flex; flex-direction: column; flex: none; }
-      /* Collapsible project group headers in the recent-sessions section. */
-      .sgroup-head { display: flex; align-items: center; gap: 0.375rem;
-        padding: 0.25rem 0.5rem; border-radius: 0.4375rem; cursor: pointer;
-        font-size: 0.6875rem; color: var(--subtext); }
-      .sgroup-head:hover { background: var(--surface); color: var(--text); }
-      .sgroup-arrow { flex: none; width: 0.625rem; font-size: 0.625rem; }
-      .sgroup-name { min-width: 0; overflow: hidden; text-overflow: ellipsis;
-        white-space: nowrap; }
-      .sgroup-count { flex: none; font-size: 0.625rem; color: var(--subtext);
-        background: var(--surface); border-radius: 0.5rem; padding: 0 0.375rem; }
-      .session-item { display: flex; align-items: center; gap: 0.4375rem;
-        padding: 0.375rem 0.5rem; border-radius: 0.4375rem; cursor: pointer;
-        margin-bottom: 0.125rem; }
-      .session-item.grouped { margin-left: 0.875rem; }
-      .session-item:hover { background: var(--surface); }
-      .session-item .sbody { min-width: 0; flex: 1; }
-      .session-item .stitle { font-size: 0.75rem; color: var(--text); white-space: nowrap;
-        overflow: hidden; text-overflow: ellipsis; }
-      .session-item .smeta { font-size: 0.625rem; color: var(--subtext); white-space: nowrap;
-        overflow: hidden; text-overflow: ellipsis; }
-      /* Per-row delete with its inline two-step confirm. The armed state stays
-         visible without hover — it's mid-decision. */
-      .sess-acts { flex: none; display: flex; align-items: center; gap: 0.125rem; }
-      .session-item:hover .agent-act, .session-item.kb-sel .agent-act,
-      .sess-acts.armed .agent-act { opacity: 1; }
-      .sess-confirm { font-size: 0.625rem; color: var(--red); }
-      .sess-yes:hover { background: var(--bg); color: var(--red); }
-      /* Keyboard highlight (↑/↓ in the drawer) — same look as "attached", so
-         "this is the row Enter acts on" reads the same everywhere. */
-      .session-item.kb-sel, .agent-item.kb-sel { background: var(--surface);
-        box-shadow: inset 0.125rem 0 0 var(--accent); }
-      .proc-item { font-family: var(--font-mono); font-size: 0.6875rem;
-        color: var(--subtext); padding: 0.1875rem 0.5rem; white-space: nowrap; overflow: hidden;
-        text-overflow: ellipsis; }
-      /* Agents on the anchor's host (docs/detached-agents.md). The badge dot
-         reuses the anchor-chip states, so "live" reads the same everywhere. */
-      .agent-item { display: flex; align-items: center; gap: 0.4375rem; padding: 0.375rem 0.5rem;
-        border-radius: 0.4375rem; cursor: pointer; margin-bottom: 0.125rem; }
-      .agent-item:hover { background: var(--surface); }
-      .agent-item.attached { background: var(--surface);
-        box-shadow: inset 0.125rem 0 0 var(--accent); }
-      .agent-item .abadge { width: 0.4375rem; height: 0.4375rem; border-radius: 50%; flex: none;
-        background: var(--surface); }
-      .agent-item .abadge-working { background: var(--green); }
-      .agent-item .abadge-idle { background: var(--border); }
-      .agent-item .abody { min-width: 0; flex: 1; }
-      .agent-item .stitle { font-size: 0.75rem; color: var(--text); white-space: nowrap;
-        overflow: hidden; text-overflow: ellipsis; }
-      .agent-item .smeta { font-size: 0.625rem; color: var(--subtext); white-space: nowrap;
-        overflow: hidden; text-overflow: ellipsis; }
-      .agent-act { border: 0; background: transparent; color: var(--subtext);
-        font: 0.625rem var(--font-ui); cursor: pointer; padding: 0.125rem 0.3125rem; border-radius: 0.3125rem;
-        opacity: 0; }
-      .agent-item:hover .agent-act { opacity: 1; }
-      .agent-act:hover { background: var(--bg); color: var(--red); }
-      /* Registry-only sessions ("other sessions on this host"): read-only
-         rows, so no pointer affordance and no hover invite. */
-      .agent-item.external { cursor: default; }
-      .agent-item.external:hover { background: transparent; }
-      .agent-item.external .ext-name { font-family: var(--font-mono); }
-      .ext-pill { flex: none; font-size: 0.5625rem; text-transform: uppercase;
-        letter-spacing: 0.5px; color: var(--subtext); border: 1px solid var(--border);
-        border-radius: 0.5rem; padding: 0 0.375rem; }
-
       /* Pane area. The sidebar keeps its width (draggable via its gutter); the
-         open panels (terminal / editor / claude) live in a CSS grid whose
+         open panels (terminal / editor / fleet) live in a CSS grid whose
          tracks layout.js computes — side by side, stacked, or one main pane
          with the other two stacked beside it. Panels are independent toggles —
          any combination can be open at once. Grid placement (not DOM order)
@@ -1391,10 +1257,6 @@
          fading slider. */
       .xterm .xterm-viewport { background-color: transparent; overflow: hidden; }
       .xterm .xterm-scrollable-element > .scrollbar { background: transparent; }
-      #claude-pane { min-width: 0; min-height: 0; position: relative; display: none;
-        flex-direction: column; background: var(--bg-alt); padding: 0;
-        border-radius: 1rem; }
-      body[data-claude="on"] #claude-pane { display: flex; }
       /* The fleet pane. Its contents are built and skinned by dashboard.js;
          only the box the layout engine places belongs here, so it matches its
          three siblings exactly. */
@@ -1402,28 +1264,6 @@
         flex-direction: column; background: var(--bg-alt); border-radius: 1rem;
         box-sizing: border-box; overflow: hidden; }
       body[data-fleet="on"] #fleet-pane { display: flex; }
-      /* Everything below the header. The sessions drawer overlays this rather
-         than the whole pane, so opening it can't bury the close button. */
-      #chat-body { position: relative; flex: 1; min-height: 0;
-        display: flex; flex-direction: column; }
-
-      /* CLI version gate: chat stays closed below the verified build. The
-         card replaces the conversation; the composer row is inert underneath. */
-      #chat-gate { flex: 1; display: flex; align-items: center; justify-content: center; }
-      #chat-body.cli-gated > #chat-log-wrap,
-      #chat-body.cli-gated > #todo-strip,
-      #chat-body.cli-gated > #context-bar,
-      #chat-body.cli-gated > #chat-input-row { display: none; }
-      .chat-gate-card { max-width: 26rem; padding: 1.25rem 1.5rem; text-align: center;
-        background: var(--bg-alt); border: 1px solid var(--border); border-radius: 0.75rem; }
-      .chat-gate-title { font-weight: 600; margin-bottom: 0.5rem; }
-      .chat-gate-msg { color: var(--subtext); font-size: 0.8125rem; line-height: 1.5;
-        margin-bottom: 0.875rem; }
-      .chat-gate-recheck { padding: 0.3125rem 1rem; border-radius: 0.5rem;
-        border: 1px solid var(--border); background: var(--surface);
-        color: var(--text); cursor: pointer; }
-      .chat-gate-recheck:hover { background: var(--border); }
-
       /* Editor pane */
       #editor-pane { min-width: 0; min-height: 0; position: relative; display: none;
         flex-direction: column; background: var(--bg-alt); border-radius: 1rem;
@@ -1455,7 +1295,7 @@
         padding: 0.125rem 0.5rem; border-radius: 0.4375rem; cursor: grab; color: var(--subtext);
         opacity: 0; transition: opacity 0.15s ease, background 0.15s ease; }
       #terminal-pane:hover .pane-grip, #editor-pane:hover .pane-grip,
-      #claude-pane:hover .pane-grip, #fleet-pane:hover .pane-grip { opacity: 0.6; }
+      #fleet-pane:hover .pane-grip { opacity: 0.6; }
       .pane-grip:hover { opacity: 1 !important; background: var(--surface); }
       .pane-grip svg { display: block; width: 0.875rem; height: 0.875rem; }
       #panes[data-count="1"] .pane-grip { display: none; }
@@ -1465,8 +1305,8 @@
         border: 1.5px solid var(--accent); border-radius: 0.75rem;
         background: color-mix(in srgb, var(--accent) 14%, transparent); box-sizing: border-box;
         transition: top 0.1s ease, left 0.1s ease, width 0.1s ease, height 0.1s ease; }
-      /* ⌘F find bar (ui/src/find.js) — one per searchable pane (terminal,
-         chat log), floated at that pane's top-right corner. */
+      /* ⌘F find bar (ui/src/find.js) — the terminal's, floated at that pane's
+         top-right corner. */
       /* Clears the pane header, whose right end is the close button. */
       .find-bar { position: absolute; top: 2.5rem; right: 0.875rem; z-index: 20;
         display: none; align-items: center; gap: 0.25rem;
@@ -1610,13 +1450,6 @@
       #editor-wrap.on { color: var(--text); }
       #editor-render.on { color: var(--text); }
       #editor-render[hidden] { display: none; }
-      #editor-follow.on { color: var(--accent); }
-      /* The chat back-link chip (#7). Accent-coloured because it is a claim
-         about the buffer ("this isn't only yours any more"), not a toggle; it
-         appears and disappears on its own, so it never occupies space it isn't
-         earning. */
-      #editor-claude-edit { color: var(--accent); }
-      #editor-claude-edit[hidden] { display: none; }
       /* Language-server install hint (lsp.js) — slim bar under the header */
       #editor-hint { display: flex; align-items: center; gap: 0.5rem; flex: none;
         margin: 0 1rem 0.375rem; padding: 0.25rem 0.625rem; font-size: 0.6875rem;
@@ -1729,106 +1562,6 @@
         white-space: pre-wrap; color: var(--subtext); }
       .nb-img { max-width: 100%; }
 
-      /* Chat panel — session context lives in a single row at the top of the
-         composer (the old chat header) so the message list gets the space.
-         The row is a transparent bordered strip that the compose box overlaps
-         (negative margin on #chat-input-box), so it reads as a layer behind
-         the composer rather than a separate card. */
-      #chat-context-row { display: flex; align-items: center; gap: 0.5rem;
-        font-size: 0.6875rem; color: var(--subtext); background: transparent;
-        border: 1px solid var(--border); border-radius: 0.625rem;
-        padding: 0.375rem 0.625rem 1.125rem; }
-      #chat-new { border: 0; background: var(--surface); color: var(--subtext);
-        border-radius: 0.3125rem; padding: 0.125rem 0.3125rem; cursor: pointer;
-        display: inline-flex; align-items: center; }
-      #chat-new svg { width: 0.875rem; height: 0.875rem; }
-      /* Usage rings — session context, 5-hour window, weekly window.
-         The arc starts at 12 o'clock (rotate -90) and fills clockwise. */
-      #usage-rings { display: flex; align-items: center; gap: 0.4375rem; flex: none;
-        margin-left: 0.125rem; }
-      #usage-rings[hidden] { display: none; }
-      .uring { display: inline-flex; align-items: center; gap: 0.1875rem;
-        color: var(--subtext); font-size: 0.625rem; font-variant-numeric: tabular-nums; }
-      .uring svg { width: 0.8125rem; height: 0.8125rem; transform: rotate(-90deg);
-        flex: none; overflow: visible; }
-      .uring circle { fill: none; stroke-width: 2.5; }
-      .uring .utrack { stroke: var(--surface); }
-      .uring .ufill { stroke: var(--green); stroke-linecap: round;
-        stroke-dasharray: 37.699; stroke-dashoffset: 37.699;
-        transition: stroke-dashoffset 0.4s ease, stroke 0.4s ease; }
-      .uring.warn .ufill, .uring.warn .upct { stroke: var(--yellow); color: var(--yellow); }
-      .uring.crit .ufill, .uring.crit .upct { stroke: var(--red); color: var(--red); }
-      /* No reading yet. Dimmed, but the percentage still has to be legible —
-         0.4 left it at 2.7:1. */
-      .uring.unknown { opacity: 0.65; }
-
-      #chat-status { margin-left: auto; }
-      #chat-status.ok { color: var(--green); }
-      #chat-status.err { color: var(--red); }
-      #chat-status.clickable { cursor: pointer; }
-      /* Idle, but background shells are still running. */
-      #chat-status.shells { color: var(--subtext); display: inline-flex;
-        align-items: center; gap: 0.375rem; }
-      /* Log + chapter rail. The wrapper is the flex row; the log keeps every
-         property it had, plus min-width: 0 so a docked rail narrows it instead
-         of overflowing the pane while it is being resized. */
-      #chat-log-wrap { flex: 1; min-height: 0; display: flex; }
-      #chat-log { flex: 1; min-width: 0; overflow-y: auto; padding: 0.625rem 0.75rem;
-        font-size: 0.8125rem; line-height: 1.5; }
-
-      /* Chapter rail (turnRail.js) — one marker per turn, newest at the bottom.
-         Width tracks the pane: a quarter of it, floored at a bare tick column
-         and capped so it can never dominate a wide pane. The rail is its own
-         container, so the labels drop out on their own when the pane is
-         squeezed rather than being clipped mid-word. */
-      #chat-rail { flex: none; width: clamp(1.375rem, 24%, 10rem);
-        container-type: inline-size; overflow-y: auto; overscroll-behavior: contain;
-        display: flex; flex-direction: column; gap: 0.0625rem;
-        padding: 0.625rem 0.125rem 0.625rem 0.375rem;
-        border-right: 1px solid var(--border); }
-      #chat-rail[hidden] { display: none; }
-      .rail-mark { display: flex; align-items: center; gap: 0.375rem; width: 100%;
-        border: 0; background: transparent; color: var(--subtext); cursor: pointer;
-        font: inherit; font-size: 0.625rem; text-align: left; padding: 0.1875rem 0.25rem;
-        border-radius: 0.3125rem; min-height: 1rem; }
-      .rail-mark:hover { background: var(--surface); color: var(--text); }
-      .rail-mark:focus-visible { outline-offset: -0.125rem; }
-      .rail-tick { flex: none; width: 0.375rem; height: 0.375rem; border-radius: 50%;
-        background: var(--border-strong); }
-      .rail-mark.failed .rail-tick { background: var(--dot-failure); }
-      .rail-mark.live .rail-tick { background: var(--accent);
-        animation: railPulse 1.2s ease-in-out infinite; }
-      /* The turn you are reading. Colour alone would be a 3:1 cue at this size,
-         so the tick grows into a bar as well. */
-      .rail-mark.active { color: var(--text); }
-      .rail-mark.active .rail-tick { background: var(--accent); width: 0.5rem;
-        height: 0.5rem; }
-      .rail-label { display: none; overflow: hidden; text-overflow: ellipsis;
-        white-space: nowrap; }
-      @container (min-width: 5rem) { .rail-label { display: block; } }
-      @keyframes railPulse { 50% { opacity: 0.35; } }
-      .msg { margin-bottom: 0.75rem; word-break: break-word; }
-      /* model_refusal_fallback withdrew this message after it streamed. */
-      .msg.retracted { opacity: 0.4; }
-      .msg.user { background: var(--surface); border: 1px solid var(--border);
-        border-radius: 0.5rem; padding: 0.5rem 0.75rem; color: var(--subtext);
-        white-space: pre-wrap; max-width: 74ch; }
-      /* A cross-session peer message — another Claude session's SendMessage,
-         injected over the messaging socket. User-bubble shape, but dashed and
-         attributed, so an injected turn is never mistaken for one typed here. */
-      .msg.peer-msg { background: var(--surface); border: 1px dashed var(--border);
-        border-radius: 0.5rem; padding: 0.5rem 0.75rem; color: var(--subtext);
-        white-space: pre-wrap; max-width: 74ch; }
-      .msg.peer-msg .peer-from { font-size: 0.6875rem; color: var(--accent);
-        margin-bottom: 0.25rem; }
-      /* Measure cap for prose only. The chat pane is usually one of three and
-         sizes itself, but alone on a large display it is the full window: a
-         paragraph at 100rem runs past 230 characters, which is a wall, not a
-         reply. Direct children only, so tables, diffs and fenced code keep the
-         whole width — those are scanned in columns and a cap would wrap them. */
-      .text-block > p, .text-block > ul, .text-block > ol,
-      .text-block > blockquote, .text-block > h1, .text-block > h2,
-      .text-block > h3, .text-block > h4 { max-width: 74ch; }
       /* Rendered markdown blocks */
       .msg p { margin: 0 0 0.5rem; white-space: pre-wrap; }
       .msg h1, .msg h2, .msg h3, .msg h4, .msg h5, .msg h6 {
@@ -1906,550 +1639,6 @@
       pre .hl-strong { font-weight: 700; }
       pre .hl-em { font-style: italic; }
       pre .hl-link { color: var(--ctp-blue); text-decoration: underline; }
-      .tool-chip { display: block; font-family: var(--font-mono);
-        font-size: 0.6875rem; color: var(--subtext); background: var(--bg);
-        border-radius: 0.375rem; padding: 0.25rem 0.5rem;
-        margin: 0.25rem 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .tool-chip .tname { color: var(--yellow); }
-      /* Which subagent's turn a forwarded chip belongs to. */
-      .tool-chip .tvia { color: var(--subtext); background: var(--surface);
-        border-radius: 0.25rem; padding: 0 0.3125rem; margin-right: 0.375rem; font-size: 0.625rem; }
-      /* Forwarded subagent transcripts (stream.js): each Task tool_use
-         discloses the prose its subagent streamed. Collapsed by default; the
-         caret appears once content lands; the dot pulses while the subagent is
-         still talking. A top-level Task's body shares its tool-run's
-         expansion; nested Tasks carry the .sub-run shell. */
-      .sub-run { margin: 0.25rem 0; }
-      .sub-run > .tool-chip { cursor: pointer; margin: 0; }
-      .sub-run .scaret { display: inline-block; font-size: 0.5625rem;
-        color: var(--subtext); margin-right: 0.3125rem; visibility: hidden;
-        transition: transform 0.15s ease; }
-      .sub-run.has-sub > .tool-chip .scaret { visibility: visible; }
-      .sub-run.expanded > .tool-chip .scaret { transform: rotate(90deg); }
-      .sub-run .sdot { display: none; }
-      .sub-run.sub-live > .tool-chip .sdot { display: inline-block; width: 0.4375rem;
-        height: 0.4375rem; border-radius: 50%; background: var(--yellow);
-        margin-left: 0.375rem; vertical-align: middle;
-        animation: toolPulse 1.2s ease-in-out infinite; }
-      .sub-body { display: none; margin: 0.25rem 0 0 0.875rem; padding: 0.125rem 0 0.125rem 0.5625rem;
-        border-left: 0.125rem solid var(--border); font-size: 0.75rem; }
-      .sub-run.expanded > .sub-body,
-      .tool-run.expanded > .sub-body { display: block; }
-      .tool-run.has-sub .tcaret { visibility: visible; }
-      /* Tool runs: collapsed row with status dot; click to expand result */
-      .tool-run { margin: 0.375rem 0; font-size: 0.75rem; }
-      .tool-run .trow { display: flex; align-items: baseline; gap: 0.375rem;
-        cursor: pointer; white-space: nowrap; overflow: hidden; }
-      .tool-run .dot { flex: none; width: 0.5rem; height: 0.5rem; border-radius: 50%;
-        background: var(--yellow); align-self: center; }
-      .tool-run.done .dot { background: var(--green); }
-      .tool-run.error .dot { background: var(--red); }
-      .tool-run .tname { font-weight: 600; }
-      .tool-run .tsummary { color: var(--subtext); flex: 1; min-width: 0;
-        font-family: var(--font-mono); font-size: 0.6875rem;
-        overflow: hidden; text-overflow: ellipsis; }
-      /* Chevron appears once there's a result to expand; rotates when open. */
-      .tool-run .tcaret { flex: none; font-size: 0.5625rem; color: var(--subtext);
-        align-self: center; visibility: hidden;
-        transition: transform 0.15s ease; }
-      .tool-run.done .tcaret, .tool-run.error .tcaret { visibility: visible; }
-      .tool-run.expanded .tcaret { transform: rotate(90deg); }
-      .tool-run.running .dot { animation: toolPulse 1.2s ease-in-out infinite; }
-      @keyframes toolPulse { 50% { opacity: 0.3; } }
-      .tool-run .tresult { display: none; margin: 0.25rem 0 0 0.875rem; padding: 0.375rem 0.5625rem;
-        border-left: 0.125rem solid var(--border); color: var(--subtext);
-        font-family: var(--font-mono); font-size: 0.6875rem;
-        white-space: pre-wrap; word-break: break-word; max-height: 15rem;
-        overflow-y: auto; }
-      .tool-run.expanded .tresult { display: block; }
-      /* The "show N more characters" expander (src/clip.js): tool results and
-         permission details clip visibly instead of silently. Muted, inline
-         with the mono text it continues. */
-      .clip-more { display: block; border: 0; background: none; padding: 0;
-        margin-top: 0.25rem; color: var(--accent); cursor: pointer;
-        font: 0.6875rem var(--font-mono); }
-      .clip-more:hover { text-decoration: underline; }
-      /* Content-aware result folding (src/resultFold.js): a classified tool
-         result renders as sections — failures first, hunks, per-file match
-         groups, a JSON tree — instead of a wall of clipped characters. The
-         "raw" toggle in every header swaps the untouched text back in, so no
-         classification can put anything out of reach. Inherits .tresult's mono
-         face; pre-wrap is re-applied per line so the rows themselves can lay
-         out as flex. */
-      .rfold { white-space: normal; }
-      .rf-head { display: flex; align-items: baseline; gap: 0.375rem;
-        margin-bottom: 0.25rem; }
-      .rf-kind { flex: none; color: var(--accent); font-size: 0.5625rem;
-        text-transform: uppercase; letter-spacing: 0.04em; }
-      .rf-sum { flex: 1; min-width: 0; color: var(--text); overflow: hidden;
-        text-overflow: ellipsis; white-space: nowrap; }
-      .rf-raw { flex: none; border: 0; background: none; padding: 0;
-        color: var(--subtext); cursor: pointer; font: 0.5625rem var(--font-mono); }
-      .rf-raw:hover { color: var(--accent); text-decoration: underline; }
-      .rf-line { white-space: pre-wrap; word-break: break-word; }
-      .rf-line.fail { color: var(--red); }
-      .rf-line.pass { color: var(--green); }
-      .rf-line.rf-msg { color: var(--text); }
-      .rf-line.rf-muted { color: var(--subtext); font-style: italic; }
-      .rf-line.rf-sumline { color: var(--text); margin-top: 0.25rem; }
-      .rf-fail { margin-bottom: 0.375rem; }
-      .rf-detail { margin-left: 0.75rem; padding-left: 0.5rem;
-        border-left: 0.125rem solid var(--border); }
-      .rf-sechead { display: flex; align-items: baseline; gap: 0.3125rem;
-        cursor: pointer; color: var(--subtext); }
-      .rf-sechead:hover { color: var(--text); }
-      .rf-seclabel { min-width: 0; overflow: hidden; text-overflow: ellipsis;
-        white-space: nowrap; }
-      .rf-caret { flex: none; display: inline-block; font-size: 0.5625rem;
-        transition: transform 0.15s ease; }
-      .rf-sec.expanded > .rf-sechead .rf-caret { transform: rotate(90deg); }
-      .rf-secbody { display: none; margin-left: 0.6875rem; }
-      .rf-sec.expanded > .rf-secbody { display: block; }
-      .rf-hit { display: flex; gap: 0.5rem; }
-      .rf-hitno { flex: none; min-width: 3ch; text-align: right;
-        color: var(--subtext); }
-      .rf-hittext { min-width: 0; white-space: pre-wrap; word-break: break-word; }
-      .rf-rawbody { white-space: pre-wrap; word-break: break-word; }
-      /* Inline tool-result images (base64 data URIs — src/clip.js). Height-
-         constrained in the transcript; click opens the lightbox overlay. */
-      .tresult .tool-img { display: block; max-width: 100%; max-height: 12rem;
-        margin: 0.375rem 0; border: 1px solid var(--border);
-        border-radius: 0.375rem; cursor: zoom-in; }
-      .img-overlay { position: fixed; inset: 0; z-index: 100;
-        display: flex; align-items: center; justify-content: center;
-        background: hsla(0, 0%, 0%, 0.72); cursor: zoom-out; }
-      .img-overlay img { max-width: 92%; max-height: 92%;
-        border-radius: 0.375rem; }
-      /* Shell blocks (src/shellBlock.js): a run of adjacent Bash calls is one
-         disclosure whose body reads as a terminal transcript — a prompt glyph,
-         the command, a status badge — rather than a dozen tool rows. The lines
-         inside are the same .tool-run elements as anywhere else, so everything
-         above still applies to them; these rules only re-chrome them. */
-      .shell-block { margin: 0.375rem 0; border: 1px solid var(--border);
-        border-radius: 0.375rem; background: var(--bg); overflow: hidden; }
-      .shead { display: flex; align-items: center; gap: 0.375rem; cursor: pointer;
-        padding: 0.1875rem 0.5rem; font-size: 0.75rem; }
-      .shead .shcaret { flex: none; font-size: 0.5625rem; color: var(--subtext);
-        transition: transform 0.15s ease; }
-      .shell-block.expanded > .shead .shcaret { transform: rotate(90deg); }
-      .shead .shlabel { flex: 1; min-width: 0; color: var(--subtext);
-        font-family: var(--font-mono); font-size: 0.6875rem;
-        overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .shead .shdot { flex: none; width: 0.5rem; height: 0.5rem; border-radius: 50%;
-        background: var(--green); }
-      .shell-block.failed > .shead .shdot { background: var(--red); }
-      .shell-block.running > .shead .shdot { background: var(--yellow);
-        animation: toolPulse 1.2s ease-in-out infinite; }
-      .shcmds { display: none; padding: 0.125rem 0 0.25rem; }
-      .shell-block.expanded > .shcmds { display: block; }
-      /* One command per line. The dot goes: the badge already says what it
-         said, and a column of dots is the wall this feature exists to remove. */
-      .shcmds > .tool-run { margin: 0; }
-      .shcmds > .tool-run > .trow { padding: 0.0625rem 0.5rem; gap: 0.4375rem; }
-      .shcmds > .tool-run > .trow:hover { background: var(--surface); }
-      .shcmds > .tool-run > .trow > .dot { display: none; }
-      /* Bash is every line's name in a shell block; only the two shell-
-         inspecting tools earn one. */
-      .shcmds > .tool-run[data-shell="Bash"] > .trow > .tname { display: none; }
-      .shcmds > .tool-run > .trow > .tname { font-size: 0.625rem; color: var(--subtext);
-        font-weight: 500; }
-      .shcmds .tprompt { flex: none; color: var(--green); font-family: var(--font-mono);
-        font-size: 0.6875rem; user-select: none; }
-      .shcmds > .tool-run > .trow > .tsummary { color: var(--text); }
-      .shcmds .tbadge { flex: none; font-size: 0.5625rem; letter-spacing: 0.02em;
-        color: var(--subtext); }
-      .shcmds > .tool-run.done .tbadge { color: var(--green); }
-      .shcmds > .tool-run.error .tbadge { color: var(--red); }
-      .shcmds > .tool-run.running .tbadge { color: var(--yellow);
-        animation: toolPulse 1.2s ease-in-out infinite; }
-      /* Reveals on hover/focus only — an always-on run button next to twelve
-         commands reads as twelve invitations to run something. */
-      .shcmds .shrun { flex: none; border: 0; background: none; padding: 0 0.125rem;
-        color: var(--subtext); cursor: pointer; font-size: 0.5625rem;
-        opacity: 0; transition: opacity 0.12s ease; }
-      .shcmds > .tool-run > .trow:hover .shrun,
-      .shcmds .shrun:focus-visible { opacity: 1; }
-      .shcmds .shrun:hover { color: var(--accent); }
-      .shcmds > .tool-run > .tresult { margin: 0.125rem 0 0.25rem 1.375rem; }
-      /* A replayed chip has no result and no state; it just sits in the list. */
-      .shcmds > .tool-chip { margin: 0; background: none; }
-      .thinking { color: var(--subtext); font-style: italic;
-        white-space: pre-wrap; }
-      .result-line { font-size: 0.6875rem; color: var(--subtext);
-        padding-top: 0.25rem; margin-bottom: 0.875rem; }
-      /* A background task's full completion report, rendered as markdown under
-         its result-line. Attributed by the rule, not by a bubble — it reads
-         like an assistant message but came from a finished background agent. */
-      .msg.task-report { border-left: 0.125rem solid var(--border);
-        padding-left: 0.625rem; }
-      .sys-line { font-size: 0.6875rem; color: var(--subtext); margin-bottom: 0.625rem; }
-      /* A control_request auto-declined / cancelled / answered-unsupported on
-         the user's behalf (claude.js ← controlProto.declineNotice). Muted and
-         attributed — a refusal made for the user must not be invisible. */
-      .msg.declined-card { border: 1px dashed var(--border); border-radius: 0.5rem;
-        padding: 0.375rem 0.625rem; max-width: 74ch; }
-      .declined-card .dc-kind { font-size: 0.6875rem; font-weight: 600;
-        color: var(--subtext); }
-      .declined-card .dc-why { font-size: 0.6875rem; color: var(--subtext); }
-      /* Offered when an anchor's agent is gone: what the session was, and the
-         three ways back into it. Replaces the old silent auto-resume. */
-      .resume-card { border: 1px solid var(--surface); border-radius: 0.75rem;
-        padding: 0.625rem 0.75rem; margin-bottom: 0.75rem; background: var(--bg-alt); }
-      .resume-card .rc-title { font-size: 0.75rem; color: var(--text); }
-      .resume-card .rc-meta { font-size: 0.625rem; color: var(--subtext); margin-top: 0.125rem;
-        white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .resume-card .rc-actions { display: flex; gap: 0.375rem; margin-top: 0.5625rem;
-        flex-wrap: wrap; }
-      .rc-btn { border: 1px solid var(--surface); background: var(--surface);
-        color: var(--text); border-radius: 0.375rem; padding: 0.1875rem 0.5625rem; font: 0.6875rem var(--font-ui);
-        cursor: pointer; }
-      .rc-btn:hover { border-color: var(--accent); }
-      .rc-btn.primary { background: var(--accent); border-color: var(--accent);
-        color: var(--bg); }
-
-      /* Rich chat cards adapted from the Claude Code VS Code webview,
-         recolored to the panel palette. */
-      /* Typed slash command → command pill, not a prose bubble */
-      .msg.user.cmd { display: inline-block;
-        font-family: var(--font-mono); font-size: 0.75rem;
-        color: var(--accent); background: var(--bg); padding: 0.25rem 0.625rem; }
-      /* Slash-command output (<local-command-stdout>/<local-command-stderr>) */
-      .slash-result { font-family: var(--font-mono);
-        font-size: 0.6875rem; color: var(--text-alt); background: var(--bg-alt-2);
-        border: 1px solid var(--border); border-radius: 0.5rem; padding: 0.5rem 0.625rem;
-        margin: 0 0 0.75rem; white-space: pre-wrap; word-break: break-word;
-        max-height: 16.25rem; overflow-y: auto; }
-      .slash-result.error {
-        border-color: color-mix(in srgb, var(--red) 45%, var(--border));
-        color: var(--red); }
-      /* /context breakdown: stacked fill bar + swatch table (VSIX-style) */
-      .ctx-card { background: var(--bg-alt-2); border: 1px solid var(--border);
-        border-radius: 0.5rem; padding: 0.625rem 0.75rem; margin: 0 0 0.75rem;
-        font-family: var(--font-mono);
-        font-size: 0.6875rem; }
-      .ctx-head { display: flex; justify-content: space-between; gap: 0.5rem;
-        flex-wrap: wrap; margin-bottom: 0.5rem; color: var(--text-alt); }
-      .ctx-head .ctx-model { font-weight: 600; color: var(--text); }
-      .ctx-bar { display: flex; height: 0.5rem; border-radius: 0.25rem;
-        overflow: hidden; background: var(--bg); margin-bottom: 0.625rem; }
-      .ctx-seg { height: 100%; min-width: 0.125rem; }
-      .ctx-rows { display: flex; flex-direction: column; gap: 0.25rem; }
-      .ctx-row { display: grid; grid-template-columns: 0.625rem 1fr auto 3.25rem;
-        gap: 0.5rem; align-items: center; color: var(--text-alt); }
-      .ctx-row.free { color: var(--subtext); }
-      .ctx-swatch { width: 0.625rem; height: 0.625rem; border-radius: 0.1875rem;
-        border: 1px solid var(--border); box-sizing: border-box; }
-      .ctx-tok, .ctx-pct { text-align: right; color: var(--subtext); }
-      .ctx-over { margin-top: 0.5rem; color: var(--red); }
-      /* Message typed while a turn is in flight → dashed "queued" row */
-      .msg.user.queued { border-style: dashed; opacity: 0.75; }
-      .queue-tag { display: flex; align-items: center; gap: 0.375rem; margin-top: 0.25rem;
-        font-size: 0.625rem; text-transform: uppercase; letter-spacing: 0.05em;
-        color: var(--yellow); }
-      .queue-tag.unsent { color: var(--red); }
-      .queue-cancel { background: none; border: 0; padding: 0 0.125rem;
-        color: var(--subtext); cursor: pointer; font-size: 0.75rem; line-height: 1; }
-      .queue-cancel:hover { color: var(--red); }
-      /* TodoWrite checklist */
-      .todo-list { display: flex; flex-direction: column; gap: 0.3125rem; padding: 0.125rem 0;
-        font-family: var(--font-ui);
-        white-space: normal; }
-      .todo-item { display: flex; align-items: flex-start; gap: 0.5rem;
-        font-size: 0.75rem; color: var(--text-alt); }
-      .todo-item .todo-mark { flex: none; width: 0.8125rem; height: 0.8125rem;
-        border-radius: 0.25rem; border: 1.5px solid var(--subtext);
-        box-sizing: border-box; margin-top: 1.5px; display: flex;
-        align-items: center; justify-content: center; color: var(--bg); }
-      .todo-item .todo-mark svg { display: block; width: 0.5625rem; height: 0.5625rem; }
-      .todo-item.completed .todo-mark { background: var(--green);
-        border-color: var(--green); }
-      .todo-item.completed .todo-text { color: var(--subtext);
-        text-decoration: line-through; }
-      .todo-item.in_progress { color: var(--text); }
-      .todo-item.in_progress .todo-mark { border-color: var(--accent); }
-      .todo-item.in_progress .todo-mark::after { content: ""; width: 0.3125rem;
-        height: 0.3125rem; border-radius: 0.125rem; background: var(--accent); }
-      /* Docked todo strip (todoStrip.js) — the same checklist, promoted out of
-         the scrollback and pinned above the status bar. Shares .todo-item's
-         rules on purpose: the docked list and the inline card are the same
-         list, and should not read as two different things. */
-      #todo-strip { flex: none; margin: 0 0.625rem; padding: 0.375rem 0.5rem;
-        background: var(--bg-alt); border: 1px solid var(--border);
-        border-radius: 0.625rem; font-family: var(--font-ui);
-        max-height: 40%; overflow-y: auto; overscroll-behavior: contain; }
-      #todo-strip[hidden] { display: none; }
-      .todo-strip-head { display: flex; align-items: center; gap: 0.4375rem; width: 100%;
-        border: 0; background: transparent; color: var(--text); cursor: pointer;
-        font: inherit; font-size: 0.75rem; text-align: left; padding: 0; }
-      .todo-strip-head:focus-visible { outline-offset: 0.125rem; }
-      .ts-chevron { flex: none; font-size: 0.5625rem; color: var(--subtext);
-        transition: transform 0.12s ease; }
-      #todo-strip.expanded .ts-chevron { transform: rotate(90deg); }
-      .ts-dot { flex: none; width: 0.4375rem; height: 0.4375rem; border-radius: 50%;
-        background: var(--accent); }
-      /* Nothing is being worked on right now — the headline is "what's next",
-         so the dot stops claiming activity. */
-      #todo-strip[data-state="pending"] .ts-dot { background: var(--border-strong); }
-      #todo-strip[data-state="done"] .ts-dot { background: var(--green); }
-      #todo-strip[data-state="in_progress"] .ts-dot {
-        animation: railPulse 1.2s ease-in-out infinite; }
-      .ts-active { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
-        white-space: nowrap; }
-      .ts-count { flex: none; color: var(--subtext); font-size: 0.6875rem;
-        font-variant-numeric: tabular-nums; }
-      .todo-strip-list { margin-top: 0.375rem; display: flex; flex-direction: column;
-        gap: 0.3125rem; }
-      #todo-strip:not(.expanded) .todo-strip-list { display: none; }
-      /* An item whose work we can point at in the transcript. The ones we
-         cannot are still listed, just not pretending to be links. */
-      .todo-strip-list .todo-item.linked { cursor: pointer; border-radius: 0.25rem; }
-      .todo-strip-list .todo-item.linked:hover { background: var(--surface); }
-      .todo-strip-list .todo-item.linked:focus-visible { outline-offset: 0.125rem; }
-      /* Where a todo click landed, so a smooth scroll doesn't leave the reader
-         hunting for what moved. */
-      /* Both "you were taken here" flashes: the todo strip's click-through and
-         the editor's chat back-link (#7). One rule, so a reader who has seen
-         one recognises the other. */
-      .todo-jumped, .chat-jumped { box-shadow: 0 0 0 2px var(--accent-sel);
-        border-radius: 0.375rem; }
-      /* File paths in Claude's prose (#7, chatLinks.js). Deliberately quiet:
-         a transcript full of underlined tokens is unreadable, so the
-         affordance only shows under the pointer. */
-      .chat-path { cursor: pointer; text-underline-offset: 0.125rem; }
-      .chat-path:hover { color: var(--accent); text-decoration: underline dotted; }
-      /* Context-row toggles for the docked widgets. Same shape as
-         #chat-new / #sessions-btn — they are peers of those, not new furniture. */
-      #chat-todo-btn, #chat-rail-btn, #chat-ctx-btn, #chat-diff-btn {
-        border: 0; background: var(--surface);
-        color: var(--subtext); border-radius: 0.3125rem; padding: 0.125rem 0.3125rem;
-        cursor: pointer; display: inline-flex; align-items: center; gap: 0.25rem;
-        font: inherit; font-size: 0.625rem; }
-      #chat-todo-btn[hidden], #chat-rail-btn[hidden], #chat-ctx-btn[hidden],
-      #chat-diff-btn[hidden] { display: none; }
-      #chat-todo-btn svg, #chat-rail-btn svg, #chat-ctx-btn svg, #chat-diff-btn svg {
-        width: 0.875rem; height: 0.875rem; }
-      #chat-todo-btn:hover, #chat-rail-btn:hover, #chat-ctx-btn:hover,
-      #chat-diff-btn:hover { color: var(--text); }
-      #chat-todo-btn[aria-pressed="true"], #chat-rail-btn[aria-pressed="true"],
-      #chat-ctx-btn[aria-pressed="true"], #chat-diff-btn[aria-pressed="true"] {
-        color: var(--accent); }
-      #chat-diff-btn .dcount { font-variant-numeric: tabular-nums; }
-      #chat-todo-btn .tcount { font-variant-numeric: tabular-nums; }
-      #chat-todo-btn.all-done .tcount { color: var(--green); }
-      /* The drift dot. Absent unless something has diverged, and yellow only
-         for the divergences that opened the bar on their own — a branch note
-         is a fact, not an alarm. */
-      #chat-ctx-btn .cdot { display: none; width: 0.3125rem; height: 0.3125rem;
-        border-radius: 50%; background: var(--subtext); }
-      #chat-ctx-btn.drift .cdot { display: inline-block; }
-      #chat-ctx-btn.warn .cdot { background: var(--yellow); }
-
-      /* The shared context bar (#9). Same slab as the todo strip — it is the
-         other thing docked above the composer, and two different cards there
-         would read as two different apps. */
-      #context-bar { flex: none; margin: 0 0.625rem; padding: 0.375rem 0.5rem;
-        background: var(--bg-alt); border: 1px solid var(--border);
-        border-radius: 0.625rem; font-family: var(--font-ui); font-size: 0.6875rem;
-        display: flex; flex-direction: column; gap: 0.3125rem; }
-      #context-bar[hidden] { display: none; }
-      .cbar-row { display: flex; align-items: center; gap: 0.4375rem; }
-      .cb-dot { flex: none; width: 0.4375rem; height: 0.4375rem; border-radius: 50%;
-        background: var(--border-strong); }
-      .cbar-row.warn .cb-dot { background: var(--yellow); }
-      .cb-text { flex: 1; min-width: 0; display: flex; align-items: baseline;
-        gap: 0.375rem; overflow: hidden; }
-      .cb-what { color: var(--text); white-space: nowrap; }
-      .cb-detail { color: var(--subtext); font-family: var(--font-mono);
-        font-size: 0.625rem; overflow: hidden; text-overflow: ellipsis;
-        white-space: nowrap; }
-      /* Reconcile buttons. The primary one is tinted, never filled: it types
-         into a live shell or moves the workspace, and it should read as an
-         offer rather than as the obvious next step. */
-      .cb-act { flex: none; border: 1px solid var(--border); background: transparent;
-        color: var(--subtext); border-radius: 0.3125rem; padding: 0.0625rem 0.375rem;
-        cursor: pointer; font: inherit; font-size: 0.625rem; }
-      .cb-act:hover { color: var(--text); border-color: var(--border-strong); }
-      .cb-act.primary { color: var(--accent); border-color: var(--accent); }
-      .cb-act.primary:hover { background: var(--surface); }
-      /* The resting readout: five muted key/value chips, wrapping rather than
-         scrolling — this is a glance, not a table. */
-      .cbar-readout { display: flex; flex-wrap: wrap; align-items: baseline;
-        gap: 0.25rem 0.625rem; color: var(--subtext); }
-      .cbar-row + .cbar-readout { border-top: 1px solid var(--border);
-        padding-top: 0.3125rem; }
-      .cbar-chip { display: inline-flex; align-items: baseline; gap: 0.25rem;
-        min-width: 0; }
-      .cb-key { color: var(--subtext); opacity: 0.75; }
-      .cb-val { color: var(--text-alt); font-family: var(--font-mono);
-        font-size: 0.625rem; overflow: hidden; text-overflow: ellipsis;
-        white-space: nowrap; max-width: 18rem; }
-      /* Session-init chip row */
-      .session-line { display: flex; align-items: center; gap: 0.375rem;
-        flex-wrap: wrap; margin-bottom: 0.625rem; }
-      .session-line .spill { background: var(--surface); border-radius: 0.25rem;
-        padding: 1px 0.4375rem; font-size: 0.625rem; color: var(--text-alt);
-        font-family: var(--font-mono); }
-      .session-line .scwd { font-size: 0.625rem; color: var(--subtext); min-width: 0;
-        overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      /* Compaction boundary → centered labeled divider */
-      .compact-divider { display: flex; align-items: center; gap: 0.5rem;
-        color: var(--subtext); font-size: 0.625rem; text-transform: uppercase;
-        letter-spacing: 0.5px; margin: 0.75rem 0; }
-      .compact-divider::before, .compact-divider::after { content: "";
-        flex: 1; border-top: 1px solid var(--border); }
-      .err-line { font-size: 0.75rem; color: var(--red); margin-bottom: 0.625rem;
-        white-space: pre-wrap; }
-      /* Follow-up line under a rewritten error (resultErrors.js): what to do next. */
-      .err-hint { font-size: 0.75rem; color: var(--subtext); margin: -0.375rem 0 0.625rem;
-        white-space: pre-wrap; }
-      /* Degraded-but-working notices (failed MCP servers, …). */
-      .warn-line { font-size: 0.75rem; color: var(--yellow); margin-bottom: 0.625rem;
-        white-space: pre-wrap; }
-
-      /* Sits above the sessions drawer (z-index 5) so the context-row buttons
-         stay clickable while the drawer is open. */
-      #chat-input-row { padding: 0.5rem 0.625rem 0.625rem; position: relative; z-index: 6;
-        background: var(--bg-alt); border-radius: 0 0 1rem 1rem;
-        container-type: inline-size; }
-      /* Pulled up over the context strip's bottom edge to create the
-         overlapping-layers depth. position: relative (set below for
-         #composer-pop) also keeps it painting above the strip. */
-      #chat-input-box { background: var(--surface); border: 1px solid var(--border);
-        border-radius: 0.625rem; padding: 0.5rem 0.625rem 0.375rem; margin-top: -0.75rem; }
-      #chat-input-box:focus-within { border-color: var(--accent); }
-      /* Non-default permission modes tint the composer border so the mode
-         is visible at a glance (plan = blue, accept edits = foreground,
-         auto = green, don't ask = yellow, bypass = red). */
-      #chat-input-box[data-perm="acceptEdits"] {
-        border-color: color-mix(in srgb, var(--text) 45%, var(--border)); }
-      #chat-input-box[data-perm="acceptEdits"]:focus-within { border-color: var(--text); }
-      #chat-input-box[data-perm="plan"] {
-        border-color: color-mix(in srgb, var(--blue) 55%, var(--border)); }
-      #chat-input-box[data-perm="plan"]:focus-within { border-color: var(--blue); }
-      #chat-input-box[data-perm="auto"] {
-        border-color: color-mix(in srgb, var(--green) 55%, var(--border)); }
-      #chat-input-box[data-perm="auto"]:focus-within { border-color: var(--green); }
-      #chat-input-box[data-perm="dontAsk"] {
-        border-color: color-mix(in srgb, var(--yellow) 55%, var(--border)); }
-      #chat-input-box[data-perm="dontAsk"]:focus-within { border-color: var(--yellow); }
-      #chat-input-box[data-perm="bypassPermissions"] {
-        border-color: color-mix(in srgb, var(--red) 55%, var(--border)); }
-      #chat-input-box[data-perm="bypassPermissions"]:focus-within { border-color: var(--red); }
-      #chat-input { width: 100%; box-sizing: border-box; resize: none;
-        background: transparent; color: var(--text); border: 0; padding: 0;
-        font: 0.8125rem var(--font-ui);
-        outline: none;
-        max-height: 8.75rem; }
-      #chat-input-footer { display: flex; align-items: center; gap: 0.5rem;
-        margin-top: 0.375rem; }
-      #chat-input-footer select { background: transparent; color: var(--subtext);
-        border: 0; font-size: 0.6875rem; padding: 0; }
-      /* Composer left-side buttons: + (add content) and / (commands),
-         mirroring the VS Code extension's composer. */
-      #chat-plus, #chat-slash { border: 0; background: transparent;
-        color: var(--subtext); padding: 0.125rem; cursor: pointer;
-        display: inline-flex; align-items: center; border-radius: 0.3125rem; }
-      #chat-plus:hover, #chat-slash:hover { color: var(--text); }
-      #chat-plus svg, #chat-slash svg { width: 1rem; height: 1rem; }
-      /* Icon button opens the permission-mode menu; the icon swaps per mode
-         and is tinted to match the composer border so the active mode reads
-         at a glance. */
-      #perm-btn { border: 0; background: transparent; color: var(--subtext);
-        padding: 0.125rem; cursor: pointer; display: inline-flex; align-items: center;
-        border-radius: 0.3125rem; }
-      #perm-btn:hover { color: var(--text); }
-      #perm-btn svg { display: none; width: 1rem; height: 1rem; }
-      #chat-input-box[data-perm="default"] #perm-btn .p-default { display: block; }
-      #chat-input-box[data-perm="acceptEdits"] #perm-btn .p-acceptEdits { display: block; }
-      #chat-input-box[data-perm="plan"] #perm-btn .p-plan { display: block; }
-      #chat-input-box[data-perm="auto"] #perm-btn .p-auto { display: block; }
-      #chat-input-box[data-perm="dontAsk"] #perm-btn .p-dontAsk { display: block; }
-      #chat-input-box[data-perm="bypassPermissions"] #perm-btn .p-bypass { display: block; }
-      #chat-input-box[data-perm="acceptEdits"] #perm-btn { color: var(--text); }
-      #chat-input-box[data-perm="plan"] #perm-btn { color: var(--blue); }
-      #chat-input-box[data-perm="auto"] #perm-btn { color: var(--green); }
-      #chat-input-box[data-perm="dontAsk"] #perm-btn { color: var(--yellow); }
-      #chat-input-box[data-perm="bypassPermissions"] #perm-btn { color: var(--red); }
-      /* Effort icon button: antenna bars mirror the selected level. */
-      #effort-btn { border: 0; background: transparent; color: var(--subtext);
-        padding: 0.125rem; cursor: pointer; display: inline-flex; align-items: center;
-        border-radius: 0.3125rem; }
-      #effort-btn:hover { color: var(--text); }
-      #effort-btn svg { display: none; width: 1rem; height: 1rem; }
-      #effort-btn[data-effort="low"] .e-1 { display: block; }
-      #effort-btn[data-effort="medium"] .e-2 { display: block; }
-      #effort-btn[data-effort="high"] .e-3 { display: block; }
-      #effort-btn[data-effort="xhigh"] .e-4 { display: block; }
-      #effort-btn[data-effort="max"] .e-5 { display: block; }
-      #chat-input-box[data-perm="acceptEdits"] #effort-btn { color: var(--text); }
-      #chat-input-box[data-perm="plan"] #effort-btn { color: var(--blue); }
-      #chat-input-box[data-perm="auto"] #effort-btn { color: var(--green); }
-      #chat-input-box[data-perm="dontAsk"] #effort-btn { color: var(--yellow); }
-      #chat-input-box[data-perm="bypassPermissions"] #effort-btn { color: var(--red); }
-      #chat-bg { margin-left: auto; border: 1px solid var(--surface);
-        background: transparent; color: var(--subtext); border-radius: 0.4375rem;
-        padding: 0.1875rem 0.375rem; cursor: pointer; display: inline-flex; align-items: center; }
-      #chat-bg svg { width: 0.9375rem; height: 0.9375rem; }
-      #chat-bg:hover { color: var(--text); border-color: var(--accent); }
-      #chat-bg:disabled { opacity: 0.4; cursor: default; }
-      #chat-send { font: 0.8125rem var(--font-ui); border: 0; background: var(--accent);
-        color: var(--bg); font-weight: 600; border-radius: 0.4375rem; padding: 0.1875rem 0.75rem;
-        cursor: pointer; font-size: 0.75rem; }
-      #chat-send:disabled { opacity: 0.4; cursor: default; }
-      #chat-send.stop { background: var(--red); color: var(--bg); }
-      /* Narrow panel: drop the selector menus (least essential controls)
-         so bg/Send never get pushed out of view. Sized against
-         #chat-input-row (container-type: inline-size). */
-      @container (max-width: 25rem) {
-        #effort-btn { display: none; }
-      }
-      @container (max-width: 23.125rem) {
-        #perm-btn { display: none; }
-      }
-
-      /* Context row: model chip (click to pick) + cwd */
-      #chat-model { background: var(--surface); color: var(--text); border-radius: 0.3125rem;
-        padding: 1px 0.4375rem; font-size: 0.6875rem; cursor: pointer; }
-      #chat-model:hover { color: var(--accent); }
-      #chat-cwd { color: var(--subtext); font-size: 0.6875rem; overflow: hidden;
-        text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left;
-        flex: 1; min-width: 0; }
-      /* The CLI is older than the protocol level this build targets. */
-      #chat-cwd.outdated { color: var(--yellow); }
-
-      /* Activity indicator */
-      #chat-status.working { color: var(--yellow); display: inline-flex;
-        align-items: center; gap: 0.375rem; }
-      .spinner { width: 0.625rem; height: 0.625rem; border-radius: 50%;
-        border: 0.125rem solid var(--border); border-top-color: var(--accent);
-        animation: spin 0.7s linear infinite; flex: none; }
-      @keyframes spin { to { transform: rotate(360deg); } }
-      #chat-status .hint { color: var(--subtext); font-size: 0.625rem; }
-
-      /* Welcome / empty state */
-      #welcome { color: var(--subtext); padding: 1.25rem 0.25rem; }
-      #welcome h2 { font-size: 0.9375rem; color: var(--text); margin: 0 0 0.25rem;
-        font-weight: 600; }
-      #welcome .wpath { font-family: var(--font-mono);
-        font-size: 0.6875rem; margin-bottom: 1rem; word-break: break-all; }
-      .suggestion { display: block; width: 100%; text-align: left;
-        border: 1px solid var(--border); background: var(--bg-alt); color: var(--text);
-        border-radius: 0.5rem; padding: 0.5rem 0.625rem; margin-bottom: 0.375rem; cursor: pointer;
-        font-size: 0.75rem; font-family: inherit; }
-      .suggestion:hover { border-color: var(--accent); }
-
-      /* Thinking (collapsible) */
-      .thinking-run { margin: 0.375rem 0; }
-      .thinking-head { display: inline-flex; align-items: center; gap: 0.3125rem;
-        cursor: pointer; color: var(--subtext); font-size: 0.6875rem; font-style: italic; }
-      .thinking-head .think-icon { display: inline-flex; width: 0.625rem; height: 0.625rem; }
-      .thinking-head .think-icon svg { width: 100%; height: 100%; }
-      .think-icon rect { fill: currentColor; rx: 1px; }
-      .thinking-body { display: none; margin: 0.25rem 0 0 0.25rem; padding-left: 0.5rem;
-        border-left: 0.125rem solid var(--border); color: var(--subtext); font-style: italic;
-        white-space: pre-wrap; font-size: 0.75rem; }
-      .thinking-run.expanded .thinking-body { display: block; }
-
       /* Diff rendering for Edit/Write */
       .diff { font-family: var(--font-mono); font-size: 0.6875rem;
         border-radius: 0.375rem; overflow: hidden; margin: 0.25rem 0; border: 1px solid var(--border); }
@@ -2503,353 +1692,6 @@
         color: var(--text); font-size: 0.75rem; font-family: var(--font-ui);
         border-bottom: 1px solid var(--border); }
 
-      /* Permission request card */
-      .perm-card { border: 1px solid var(--accent); border-radius: 0.625rem;
-        padding: 0.625rem 0.75rem; margin: 0.5rem 0; background: var(--bg-alt); }
-      .perm-card .ptitle { font-size: 0.75rem; color: var(--text); margin-bottom: 0.375rem; }
-      .perm-card .ptool { color: var(--yellow);
-        font-family: var(--font-mono); }
-      .perm-card .pdetail { font-family: var(--font-mono);
-        font-size: 0.6875rem; color: var(--subtext); white-space: pre-wrap;
-        word-break: break-word; max-height: 10rem; overflow-y: auto;
-        margin: 0 0 0.5rem; padding: 0.375rem 0.5rem; background: var(--bg); border-radius: 0.375rem; }
-      .perm-actions { display: flex; gap: 0.375rem; flex-wrap: wrap; }
-      .perm-actions button { border: 0; border-radius: 0.375rem; padding: 0.25rem 0.75rem;
-        font-size: 0.75rem; cursor: pointer; font-family: inherit; }
-      .pallow { background: var(--green); color: var(--bg); font-weight: 600; }
-      .palways { background: var(--surface); color: var(--text); }
-      .pdeny { background: var(--red); color: var(--bg); font-weight: 600; }
-      .perm-card.resolved .perm-actions { display: none; }
-      .perm-verdict { font-size: 0.6875rem; margin-top: 0.375rem; color: var(--subtext); }
-
-      /* AskUserQuestion picker. A richer permission card: one tab per question,
-         radio/checkbox options with descriptions, and an "Other" free-text
-         escape hatch. Layout mirrors the VS Code extension, recolored to the
-         panel palette. */
-      .q-nav { display: flex; align-items: center; gap: 0.625rem; min-width: 0;
-        margin-bottom: 0.625rem; flex-wrap: wrap; }
-      .q-tab { color: var(--text-alt); cursor: pointer; background: none; border: 0;
-        border-bottom: 0.125rem solid transparent; padding: 0.1875rem 0.125rem; font: 500 0.75rem var(--font-ui);
-        max-width: 8.125rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .q-tab:hover { opacity: 0.8; }
-      .q-tab.active { border-bottom-color: var(--accent); color: var(--text); }
-      .q-tab.answered { color: var(--subtext); font-weight: 400; }
-      .q-tab.answered::after { content: " ✓"; color: var(--green); }
-      .q-container { max-height: 44vh; overflow-y: auto; margin: 0 -0.25rem;
-        padding: 0.125rem 0.25rem; }
-      .q-text { color: var(--text); font-size: 0.8125rem; font-weight: 500;
-        margin-bottom: 0.5rem; }
-      .q-options { display: flex; flex-direction: column; gap: 0.125rem; }
-      .q-option { display: flex; align-items: flex-start; gap: 0.625rem; padding: 0.375rem;
-        border-radius: 0.375rem; cursor: pointer; }
-      /* Hover is the only state that gets the bare background swap. Keyboard
-         focus keeps the app-wide ring: these rows carry tabindex and
-         role=radio/checkbox (src/questionCard.js), so they are reachable by
-         ⇥ — and `background: var(--surface)` against the card is far too faint
-         to be the sole signal of where the caret is. The offset is negative
-         because .q-container clips its own overflow. */
-      .q-option:hover { background: var(--surface); }
-      .q-option:focus-visible { background: var(--surface); outline-offset: -0.125rem; }
-      .q-option.confirming { animation: qConfirm 0.3s ease-out; }
-      @keyframes qConfirm { 0% { background: var(--accent); } 100% { background: transparent; } }
-      /* Unselected, this ring is the entire control — nothing else says the
-         option exists. It gets the stronger edge; the selected states below
-         paint themselves in the accent and don't need it. */
-      .q-mark { flex: none; align-self: center; width: 1rem; height: 1rem;
-        display: flex; align-items: center; justify-content: center;
-        border: 1.5px solid var(--border-strong); box-sizing: border-box; }
-      .q-mark.checkbox { border-radius: 0.1875rem; }
-      .q-mark.radio { border-radius: 50%; }
-      .q-option.sel .q-mark.checkbox { background: var(--accent); border-color: var(--accent);
-        color: var(--bg); }
-      .q-option.sel .q-mark.radio { border-color: var(--accent); }
-      .q-mark.radio .dot { width: 0.5rem; height: 0.5rem; border-radius: 50%;
-        background: var(--accent); }
-      .q-mark svg { display: block; }
-      .q-body { display: flex; flex-direction: column; min-width: 0; flex: 1; }
-      .q-label { color: var(--text); font-size: 0.75rem; font-weight: 500; }
-      .q-desc { color: var(--subtext); font-size: 0.6875rem; line-height: 1.4; }
-      /* Indent to the option labels: 0.375rem option padding + 1rem mark + 0.625rem gap. */
-      .q-other-input { width: calc(100% - 2rem); box-sizing: border-box;
-        margin: 0.125rem 0 0.125rem 2rem;
-        padding: 0.375rem 0.5rem; border: 1px solid var(--border-strong); border-radius: 0.25rem;
-        background: var(--bg); color: var(--text); font: 0.75rem var(--font-ui); outline: none; }
-      .q-other-input:focus { border-color: var(--accent); }
-      .q-footer { display: flex; align-items: center; gap: 0.5rem; margin-top: 0.625rem; }
-      .q-hint { color: var(--subtext); font-size: 0.625rem; margin-right: auto; }
-      .q-submit { border: 0; background: var(--accent); color: var(--bg); font-weight: 600;
-        border-radius: 0.375rem; padding: 0.25rem 0.875rem; font-size: 0.75rem; cursor: pointer;
-        font-family: inherit; }
-      .q-submit:disabled { opacity: 0.4; cursor: default; }
-      .perm-card.resolved .q-nav, .perm-card.resolved .q-footer { display: none; }
-      .perm-card.resolved .q-option,
-      .perm-card.resolved .q-other-input { cursor: default; pointer-events: none; }
-
-      /* Plan-approval card (ExitPlanMode — src/planCard.js). The plan body
-         reuses the .msg markdown styling; the feedback field only matters for
-         "No, keep planning" and folds away once the card resolves. */
-      .plan-card .plan-md { margin: 0.375rem 0 0.5rem; max-height: 44vh; overflow-y: auto;
-        padding: 0.375rem 0.5rem; background: var(--bg); border-radius: 0.375rem; }
-      .plan-card .plan-feedback { width: 100%; box-sizing: border-box; margin: 0 0 0.5rem;
-        padding: 0.3125rem 0.5rem; border: 1px solid var(--border); border-radius: 0.375rem;
-        background: var(--bg); color: var(--text); font: 0.75rem var(--font-ui);
-        resize: vertical; min-height: 1.75rem; outline: none; }
-      .plan-card .plan-feedback:focus { border-color: var(--accent); }
-      .perm-card.resolved .plan-feedback { display: none; }
-
-      /* Elicitation / user-dialog cards (src/elicitCard.js). Form mode
-         collects requested_schema fields; url mode shows the link with an
-         open-in-browser button; dialog cards are body + option buttons. */
-      .elicit-card .elicit-msg { font-size: 0.75rem; color: var(--text);
-        margin: 0 0 0.5rem; white-space: pre-wrap; word-break: break-word; }
-      .elicit-fields { display: flex; flex-direction: column; gap: 0.5rem;
-        margin: 0 0 0.5rem; max-height: 44vh; overflow-y: auto; }
-      .elicit-label { display: block; font-size: 0.75rem; font-weight: 500;
-        color: var(--text); margin-bottom: 0.125rem; }
-      .elicit-req { color: var(--red); }
-      .elicit-desc { font-size: 0.6875rem; color: var(--subtext); line-height: 1.4;
-        margin-bottom: 0.1875rem; }
-      .elicit-input { width: 100%; box-sizing: border-box; padding: 0.3125rem 0.5rem;
-        border: 1px solid var(--border-strong); border-radius: 0.25rem;
-        background: var(--bg); color: var(--text); font: 0.75rem var(--font-ui);
-        outline: none; }
-      .elicit-input:focus { border-color: var(--accent); }
-      .elicit-check { display: flex; align-items: center; gap: 0.25rem;
-        font-size: 0.75rem; color: var(--text); cursor: pointer; }
-      .elicit-check input { accent-color: var(--accent); }
-      .elicit-multi { display: flex; flex-direction: column; gap: 0.125rem; }
-      .elicit-err { font-size: 0.625rem; color: var(--red); }
-      .elicit-err:empty { display: none; }
-      .elicit-url { display: flex; align-items: center; gap: 0.5rem;
-        margin: 0 0 0.5rem; padding: 0.375rem 0.5rem; background: var(--bg);
-        border-radius: 0.375rem; }
-      .elicit-url-text { flex: 1; min-width: 0; font-family: var(--font-mono);
-        font-size: 0.6875rem; color: var(--subtext); overflow: hidden;
-        text-overflow: ellipsis; white-space: nowrap; }
-      .elicit-open, .pdismiss { background: var(--surface); color: var(--text); }
-      .elicit-open { border: 0; border-radius: 0.375rem; padding: 0.1875rem 0.625rem;
-        font-size: 0.6875rem; cursor: pointer; font-family: inherit; }
-      .elicit-open:hover { color: var(--accent); }
-      .perm-card.resolved .elicit-fields,
-      .perm-card.resolved .elicit-url { opacity: 0.6; pointer-events: none; }
-
-      /* Focus view (src/focusFold.js — protocol notes §1). Turn structure is
-         always in the DOM; the .focus class on the conversation root is what
-         folds it. Timeline geometry per the extension: 1.875rem pad, 0.4375rem dot on a
-         rail at 0.75rem; dot colors in hsl (house rule). */
-      .focusFoldRow { display: none; position: relative; align-items: baseline;
-        gap: 0.375rem; padding: 0.25rem 0.5rem 0.25rem 1.875rem; margin: 0.125rem 0 0.625rem; font-size: 0.75rem;
-        color: var(--subtext); border-radius: 0.375rem; cursor: pointer;
-        user-select: none; }
-      .focusFoldRow:hover { background: var(--surface); color: var(--text); }
-      .focusFoldRow:focus-visible { outline-offset: -0.125rem; }
-      .chat-conv.focus .focus-turn > .focusFoldRow { display: flex; }
-      .focusFoldRow::before { content: ""; position: absolute; left: 0.75rem;
-        top: 50%; margin-top: -0.2188rem; width: 0.4375rem; height: 0.4375rem; border-radius: 50%;
-        background: var(--dot-success); }
-      .focusFoldRow.dotFailure::before { background: var(--dot-failure); }
-      .focusFoldRow.dotProgress::before { background: var(--subtext);
-        animation: focusDotBlink 1s ease-in-out infinite; }
-      .focusFoldRow .fchevron { flex: none; font-size: 0.5625rem;
-        transition: transform 0.12s ease; }
-      .focus-turn.expanded > .focusFoldRow .fchevron { transform: rotate(90deg); }
-      .focusFoldRow .flive { color: var(--text-alt);
-        animation: focusLivePulse 1.6s ease-in-out infinite; }
-      .focusFoldRow.live .flabel { display: none; }
-      @keyframes focusDotBlink { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
-      @keyframes focusLivePulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
-      /* Expanded: a 1px rail down from the dot, body indented to the label. */
-      .chat-conv.focus .focus-turn.expanded { position: relative; }
-      .chat-conv.focus .focus-turn.expanded::before { content: ""; position: absolute;
-        left: 0.9375rem; top: 1.375rem; bottom: 0.25rem; width: 1px; background: var(--border); }
-      .chat-conv.focus .focus-turn.expanded > .turn-body { padding-left: 1.875rem; }
-      /* Collapsed: hide the turn's intermediates. Kept visible — the final
-         assistant text, pending/answerable permission cards, and compaction
-         markers; inside the kept final message tools/thinking still fold. */
-      .chat-conv.focus .focus-turn:not(.expanded) > .turn-body > * { display: none; }
-      .chat-conv.focus .focus-turn:not(.expanded) > .turn-body > .turn-final,
-      .chat-conv.focus .focus-turn:not(.expanded) > .turn-body > .perm-card,
-      .chat-conv.focus .focus-turn:not(.expanded) > .turn-body > .compact-divider {
-        display: block; }
-      .chat-conv.focus .focus-turn:not(.expanded) > .turn-body > .turn-final .tool-run,
-      .chat-conv.focus .focus-turn:not(.expanded) > .turn-body > .turn-final .thinking-run,
-      .chat-conv.focus .focus-turn:not(.expanded) > .turn-body > .turn-final .shell-block,
-      .chat-conv.focus .focus-turn:not(.expanded) > .turn-body > .turn-final .tool-chip {
-        display: none; }
-
-      /* Checkpoints / rewind (src/rewind.js — protocol notes §5). Hovering a
-         user message reveals two chip actions floating on its top edge; the
-         dry-run confirm renders as an inline card right under the bubble,
-         borrowing the permission-card chrome. */
-      .msg.user { position: relative; }
-      .msg.user .rw-actions { display: none; position: absolute; top: -0.5625rem;
-        right: 0.5rem; gap: 0.25rem; }
-      .msg.user:hover .rw-actions,
-      .msg.user .rw-actions:focus-within { display: inline-flex; }
-      .rw-btn { font: 0.625rem var(--font-ui); padding: 1px 0.4375rem; border-radius: 0.5625rem;
-        cursor: pointer; background: var(--surface); color: var(--subtext);
-        border: 1px solid var(--border); }
-      .rw-btn:hover:not(:disabled) { color: var(--text); border-color: var(--accent); }
-      .rw-btn:disabled { opacity: 0.45; cursor: default; }
-      .rewind-card { border: 1px solid var(--border); border-left: 0.125rem solid var(--accent);
-        border-radius: 0.5rem; padding: 0.5rem 0.75rem; margin: 0.375rem 0 0.75rem; font-size: 0.75rem;
-        background: var(--surface); max-width: 74ch; }
-      .rewind-card .rw-title { font-weight: 600; margin-bottom: 0.25rem; }
-      .rewind-card .rw-sum { color: var(--text); }
-      .rewind-card .rw-sum.err { color: var(--red); }
-      .rewind-card .rw-warn { color: var(--yellow); margin-top: 0.25rem; }
-      .rewind-card .rw-files-toggle { background: none; border: none; padding: 0;
-        margin-top: 0.25rem; font: 0.6875rem var(--font-ui); color: var(--subtext);
-        cursor: pointer; }
-      .rewind-card .rw-files-toggle:hover { color: var(--text); }
-      .rewind-card .rw-files { display: none; margin-top: 0.25rem; color: var(--subtext);
-        white-space: pre-wrap; word-break: break-all; max-height: 30vh;
-        overflow-y: auto; }
-      .rewind-card.files-open .rw-files { display: block; }
-      .rewind-card .rw-actions-row { display: flex; gap: 0.375rem; margin-top: 0.5rem; }
-      .rewind-card .rw-actions-row button { font: 0.75rem var(--font-ui);
-        padding: 0.1875rem 0.625rem; border-radius: 0.375rem; border: 1px solid var(--border);
-        cursor: pointer; background: var(--bg); color: var(--text); }
-      .rewind-card .rw-confirm { background: var(--accent); border-color: var(--accent);
-        color: var(--bg); }
-      .rewind-card button:disabled { opacity: 0.5; cursor: default; }
-
-      /* Pasted-image attachments (composer) */
-      #chat-attachments { display: none; flex-wrap: wrap; gap: 0.375rem; margin-bottom: 0.375rem; }
-      #chat-attachments.has-items { display: flex; }
-      .attach-chip { position: relative; width: 2.75rem; height: 2.75rem; border-radius: 0.375rem;
-        overflow: hidden; border: 1px solid var(--border); background: var(--bg); }
-      .attach-chip img { width: 100%; height: 100%; object-fit: cover; display: block; }
-      .attach-chip .attach-del { position: absolute; top: 1px; right: 1px; border: 0;
-        width: 0.9375rem; height: 0.9375rem; border-radius: 50%; background: hsla(0, 0%, 0%, 0.6);
-        color: var(--text); font-size: 0.625rem; line-height: 1; padding: 0; cursor: pointer;
-        display: flex; align-items: center; justify-content: center; }
-      .attach-chip .attach-del:hover { background: var(--red); color: var(--bg); }
-      /* Non-image attachments (PDF / text file) get a labeled chip instead of
-         a thumbnail — wider, with the kind tag and the filename. */
-      .attach-chip.file { width: auto; max-width: 13.75rem; height: auto;
-        display: flex; align-items: center; gap: 0.375rem;
-        padding: 0.25rem 1.25rem 0.25rem 0.5rem; }
-      .attach-chip.file .attach-kind { font-size: 0.5625rem; font-weight: 700;
-        color: var(--subtext); border: 1px solid var(--border); border-radius: 0.25rem;
-        padding: 0.0625rem 0.25rem; flex: none; }
-      .attach-chip.file .attach-name { font-size: 0.6875rem; color: var(--text);
-        overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      /* Thumbnail of a sent image inside the user message bubble */
-      .msg.user img.sent-image { display: block; max-width: 12.5rem; max-height: 8.75rem;
-        border-radius: 0.375rem; border: 1px solid var(--border); margin: 0.25rem 0; }
-      /* A sent non-image attachment inside the user bubble */
-      .msg.user .sent-file { font-size: 0.6875rem; color: var(--subtext);
-        border: 1px solid var(--border); border-radius: 0.375rem;
-        padding: 0.125rem 0.375rem; margin: 0.25rem 0; width: fit-content;
-        max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-      /* Composer autocomplete popup (@ files, / commands) */
-      #chat-input-box { position: relative; }
-      #composer-pop { position: absolute; left: 0; right: 0; bottom: calc(100% + 0.375rem);
-        background: var(--surface); border: 1px solid var(--border); border-radius: 0.5rem;
-        max-height: 18.75rem; overflow-y: auto; display: none; z-index: 10; padding: 0.25rem; }
-      #composer-pop.open { display: block; }
-
-      /* Running-work popover — everything in flight, opened from #chat-status.
-         Anchored to #chat-input-row so it floats over the log instead of
-         reflowing the composer every time a tool starts. */
-      #running-pop { position: absolute; right: 0.625rem; bottom: calc(100% - 0.125rem);
-        min-width: 16.25rem; max-width: min(27.5rem, calc(100% - 1.25rem));
-        max-height: 16.25rem; overflow-y: auto; z-index: 12; padding: 0.25rem;
-        background: var(--surface); border: 1px solid var(--border);
-        border-radius: 0.5rem; box-shadow: 0 0.375rem 1.25rem hsla(0, 0%, 0%, 0.35); }
-      #running-pop[hidden] { display: none; }
-      .run-item { display: flex; align-items: baseline; gap: 0.375rem; font-size: 0.75rem;
-        padding: 0.25rem 0.5rem; border-radius: 0.3125rem; }
-      .run-item.linked { cursor: pointer; }
-      .run-item.linked:hover { background: var(--bg); }
-      .run-item.child { padding-left: 1.25rem; }
-      .run-dot { flex: none; align-self: center; width: 0.5rem; height: 0.5rem;
-        border-radius: 50%; background: var(--yellow);
-        animation: toolPulse 1.2s ease-in-out infinite; }
-      .run-dot.shell { background: var(--blue); }
-      .run-dot.task { background: var(--green); }
-      .run-name { font-weight: 600; color: var(--text); flex: none; }
-      .run-sum { color: var(--subtext); flex: 1; min-width: 0; overflow: hidden;
-        text-overflow: ellipsis; white-space: nowrap; }
-      .run-age { flex: none; color: var(--subtext); font-size: 0.6875rem;
-        font-variant-numeric: tabular-nums; }
-      .run-drop { flex: none; border: 0; background: transparent; cursor: pointer;
-        color: var(--subtext); font-size: 0.8125rem; line-height: 1; padding: 0 0.125rem; }
-      .run-drop:hover { color: var(--red); }
-      /* Brief highlight on the block a running-list entry points at. */
-      .tool-run.flash { background: color-mix(in srgb, var(--accent) 18%, transparent);
-        border-radius: 0.375rem; }
-      /* Side questions (sideQuestion.js) — a thread of one-off asks that never
-         enter the transcript, laid over the composer like the running list. */
-      #sideq-pop { position: absolute; left: 0.625rem; right: 0.625rem;
-        bottom: calc(100% - 0.125rem); display: flex; flex-direction: column;
-        max-height: 22rem; z-index: 12; overflow: hidden;
-        background: var(--surface); border: 1px solid var(--border);
-        border-radius: 0.5rem; box-shadow: 0 0.375rem 1.25rem hsla(0, 0%, 0%, 0.35); }
-      #sideq-pop[hidden] { display: none; }
-      /* The panel's top edge is its resize grip (sideQuestion.js). It grows
-         upward, so this is the only edge that can move. */
-      .sideq-grip { flex: none; height: 0.5rem; cursor: ns-resize;
-        border-radius: 0.5rem 0.5rem 0 0; position: relative; }
-      .sideq-grip::after { content: ""; position: absolute; left: 50%; top: 50%;
-        width: 1.75rem; height: 0.125rem; transform: translate(-50%, -50%);
-        border-radius: 0.125rem; background: var(--border); }
-      .sideq-grip:hover::after, .sideq-grip.dragging::after,
-      .sideq-grip:focus-visible::after { background: var(--accent); }
-      .sideq-grip:focus-visible { outline: none; }
-      .sideq-header { display: flex; align-items: center; gap: 0.375rem; flex: none;
-        padding: 0.375rem 0.5rem; border-bottom: 1px solid var(--border); }
-      .sideq-spark { color: var(--accent); font-size: 0.75rem; line-height: 1; }
-      .sideq-title { flex: 1; font-size: 0.75rem; font-weight: 600; color: var(--text); }
-      .sideq-clear, .sideq-close { flex: none; border: 0; background: transparent;
-        cursor: pointer; color: var(--subtext); font-size: 0.6875rem; line-height: 1;
-        padding: 0.1875rem 0.375rem; border-radius: 0.3125rem; }
-      .sideq-clear:hover:not(:disabled), .sideq-close:hover { background: var(--bg);
-        color: var(--text); }
-      .sideq-clear:disabled { opacity: 0.4; cursor: default; }
-      .sideq-thread { flex: 1; min-height: 3rem; overflow-y: auto;
-        padding: 0.5rem; font-size: 0.8125rem; }
-      .sideq-exchange { margin-bottom: 0.625rem; }
-      .sideq-exchange:last-child { margin-bottom: 0; }
-      .sideq-question { color: var(--text); font-weight: 600; margin-bottom: 0.25rem;
-        overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .sideq-answer { color: var(--text); }
-      .sideq-note { color: var(--subtext); font-size: 0.75rem; line-height: 1.5; }
-      .sideq-note.err { color: var(--red); }
-      .sideq-pending { color: var(--accent); animation: toolPulse 1.2s ease-in-out infinite;
-        display: inline-block; }
-      .sideq-input-row { flex: none; display: flex; align-items: flex-end; gap: 0.375rem;
-        padding: 0.375rem 0.5rem 0.5rem; border-top: 1px solid var(--border); }
-      .sideq-input { flex: 1; resize: none; font: inherit; font-size: 0.8125rem;
-        padding: 0.375rem 0.5rem; border-radius: 0.375rem; color: var(--text);
-        background: var(--bg); border: 1px solid var(--border); }
-      .sideq-input:focus { outline: none; border-color: var(--accent); }
-      .sideq-send { flex: none; padding: 0.3125rem 0.75rem; border-radius: 0.375rem;
-        border: 1px solid var(--border); background: var(--bg-alt); color: var(--text);
-        font-size: 0.75rem; cursor: pointer; }
-      .sideq-send:hover:not(:disabled) { background: var(--border); }
-      .sideq-send:disabled { opacity: 0.4; cursor: default; }
-      .pop-group { padding: 0.375rem 0.5rem 0.1875rem; font-size: 0.6875rem; color: var(--subtext);
-        font-family: var(--font-ui); }
-      .pop-group:not(:first-child) { border-top: 1px solid var(--border);
-        margin-top: 0.25rem; }
-      .pop-item { padding: 0.25rem 0.5rem; border-radius: 0.3125rem; font-size: 0.75rem; cursor: pointer;
-        white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--subtext);
-        font-family: var(--font-mono);
-        display: flex; gap: 0.5rem; align-items: baseline; }
-      .pop-item.sel, .pop-item:hover { background: var(--bg-alt); color: var(--text); }
-      .pop-item .pdesc { color: var(--subtext);
-        font-family: var(--font-ui); font-size: 0.6875rem; }
-      /* "/" popup: source badges + hint footer (mockup 03-skills.html). */
-      .pop-item .src-tag { margin-left: auto; }
-      .src-tag { flex: none; align-self: center; padding: 1px 0.4375rem; border-radius: 999px;
-        font-size: 0.625rem; line-height: 1.5; font-family: var(--font-ui); }
-      .src-project { background: color-mix(in srgb, var(--green) 15%, transparent); color: var(--green); }
-      .src-user { background: color-mix(in srgb, var(--blue) 15%, transparent); color: var(--blue); }
-      .src-plugin { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--text); }
-      .src-panel { background: color-mix(in srgb, var(--ctp-peach) 15%, transparent); color: var(--ctp-peach); }
       .qopen-foot { display: flex; gap: 1rem; padding: 0.4375rem 0.875rem; border-top: 1px solid var(--border);
         font-size: 0.625rem; color: var(--ctp-overlay1); font-family: var(--font-ui); white-space: nowrap; }
       .qopen-foot b { color: var(--ctp-overlay2); font-weight: 500; }
@@ -2949,7 +1791,6 @@
           <span id="status-diff" hidden></span>
         </button>
       </div>
-      <div id="agent-strip"></div>
       <button id="update-btn" hidden aria-label="Install update and relaunch">
         <span id="update-btn-text"></span>
         <span class="hut-tip">Install &amp; relaunch</span>
@@ -3073,19 +1914,6 @@
           <span id="editor-diag" hidden></span>
           <span id="editor-status">no file open</span>
           <span id="editor-blame" hidden></span>
-          <!-- "Claude edited this file this session" (#7, editLinks.js):
-               hidden unless the open file has an edit whose message is still
-               in the visible transcript. Clicking jumps back to it. -->
-          <button id="editor-claude-edit" class="pane-btn" hidden
-            title="Claude edited this file — show the message">
-            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"
-              fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
-              stroke-linejoin="round" aria-hidden="true">
-              <path d="M4 20h4l10.5 -10.5a2.12 2.12 0 0 0 -3 -3l-10.5 10.5v3z" />
-              <path d="M13.5 6.5l4 4" />
-              <path d="M3 4.5h6" />
-            </svg>
-          </button>
           <button id="editor-wrap" class="pane-btn" title="Word wrap">
             <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path stroke="none" d="M0 0h24v24H0z" fill="none" />
@@ -3105,16 +1933,6 @@
               <path d="M3 6a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v12a3 3 0 0 1 -3 3h-12a3 3 0 0 1 -3 -3v-12z" />
               <path d="M3 16l5 -5c.928 -.893 2.072 -.893 3 0l5 5" />
               <path d="M14 14l1 -1c.928 -.893 2.072 -.893 3 0l3 3" />
-            </svg>
-          </button>
-          <button id="editor-chat" class="pane-btn"
-            title="Mention this file in chat (the selection, as a line range, when there is one)">
-            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
-              <path d="M0 0h24v24H0z" fill="none" />
-              <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5">
-                <path d="M12 3c-1.48 0-2.905.03-4.244.088c-2.44.105-3.66.157-4.626 1.13c-.965.972-1.007 2.159-1.09 4.532a64 64 0 0 0 0 4.5c.083 2.373.125 3.56 1.09 4.532c.965.973 2.186 1.025 4.626 1.13l.244.01v2.348a.73.73 0 0 0 1.205.554l2.18-1.869c.547-.47.821-.704 1.147-.828s.696-.131 1.437-.145q1.171-.023 2.275-.07c2.44-.105 3.66-.157 4.626-1.13c.965-.972 1.007-2.159 1.09-4.532a64 64 0 0 0 .032-3.25" />
-                <path d="M19 2s3 2.21 3 3s-3 3-3 3m2.5-3H15m-2.874 6H12m-3.876 0H8m4.25 0a.25.25 0 1 1-.5 0a.25.25 0 0 1 .5 0m-4 0a.25.25 0 1 1-.5 0a.25.25 0 0 1 .5 0" />
-              </g>
             </svg>
           </button>
           <button id="editor-new" class="pane-btn" title="Open a file in a new tab (⌘T)"
@@ -3150,304 +1968,6 @@
         <!-- Image / audio / video / notebook / hex viewers (src/preview.js):
              the files CodeMirror can't hold, rendered by the webview itself. -->
         <div id="preview-host" hidden></div>
-      </section>
-      <section id="claude-pane" aria-label="Claude">
-        <div class="pane-header">
-          <span class="pane-title">Claude</span>
-          <!-- Follow-mode lives here rather than in the editor header: it is a
-               property of what Claude is doing, and the editor header is the
-               busiest one in the app. It still drives the editor (editor.js). -->
-          <button id="editor-follow" class="pane-btn" title="Follow Claude's edits">
-            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
-              <path d="M0 0h24v24H0z" fill="none" />
-              <path fill="currentColor" d="M17 17.999c.361 0 .598.187.694.277c.116.11.198.25.269.391a1 1 0 0 0 .4.386c.133.073.257.142.364.256a1.01 1.01 0 0 1 0 1.38c-.107.114-.23.183-.365.256a1 1 0 0 0-.4.386c-.077.144-.147.276-.268.39a1.01 1.01 0 0 1-1.39 0c-.12-.113-.19-.247-.267-.39a1 1 0 0 0-.4-.386a1.3 1.3 0 0 1-.364-.256a1.01 1.01 0 0 1 .001-1.38a1.3 1.3 0 0 1 .364-.256a1 1 0 0 0 .4-.386c.076-.143.147-.277.267-.39a1 1 0 0 1 .695-.278m1.717-6.768l-9.091 9.091a1.5 1.5 0 0 1-.723.402L4.448 21.75a1 1 0 0 1-1.2-1.2l1.027-4.455c.064-.274.203-.524.402-.723l9.09-9.092zm-2.828-7.07a3 3 0 0 1 4.243 0l.707.706a3 3 0 0 1 0 4.243l-.707.707l-4.95-4.95zM6 .998a1 1 0 0 1 .946.677l.13.378c.3.879.99 1.57 1.87 1.87l.377.129a1 1 0 0 1 0 1.892l-.378.13c-.879.3-1.57.99-1.87 1.87l-.129.377a1 1 0 0 1-1.892 0l-.13-.378a3 3 0 0 0-1.87-1.87l-.377-.129a1 1 0 0 1 0-1.892l.378-.13c.879-.3 1.57-.99 1.87-1.87l.129-.377A1 1 0 0 1 6 .999" />
-            </svg>
-          </button>
-          <button id="chat-new-tab" class="pane-btn" title="New conversation tab (⌘T)"
-            aria-label="New conversation tab">
-            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path stroke="none" d="M0 0h24v24H0z" fill="none" />
-              <path d="M12 5l0 14" />
-              <path d="M5 12l14 0" />
-            </svg>
-          </button>
-          <button class="pane-btn pane-close" data-pane="claude" title="Close chat"
-            aria-label="Close chat">
-            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path stroke="none" d="M0 0h24v24H0z" fill="none" />
-              <path d="M18 6l-12 12" />
-              <path d="M6 6l12 12" />
-            </svg>
-          </button>
-        </div>
-        <div id="chat-body">
-          <div id="chat-gate" style="display:none" role="alert"></div>
-          <div id="sessions-drawer"></div>
-          <!-- The chapter rail (turnRail.js) is a flex sibling of the log, not
-               an overlay: the pane is resizable and the log must keep its own
-               scrollbar at the pane edge. Hidden until the conversation is long
-               enough and the user docks it. -->
-          <div id="chat-log-wrap">
-            <div id="chat-rail" hidden role="navigation" aria-label="Turns in this conversation"></div>
-            <div id="chat-log"></div>
-          </div>
-          <!-- The docked todo strip (todoStrip.js): current todo list, pinned
-               above the status bar. Hidden until a todo list exists and the
-               user docks it. -->
-          <div id="todo-strip" hidden role="group" aria-label="Todo list"></div>
-          <!-- The shared context bar (contextBar.js): what the agent and the
-               human are each pointed at, and what to do when those disagree.
-               Hidden at rest — it opens itself only for a divergence you can
-               act on, and otherwise only when the toggle asks for it. -->
-          <div id="context-bar" hidden role="group" aria-label="Session context"></div>
-          <div id="chat-input-row">
-            <div id="running-pop" hidden></div>
-            <div id="sideq-pop" hidden role="dialog" aria-label="Side question"></div>
-            <div id="chat-context-row">
-              <span id="chat-model" title="Model (applies to next session)">claude</span>
-              <span id="chat-cwd" title="Claude Code version"></span>
-              <div id="usage-rings" hidden>
-                <span class="uring" data-ring="session" title="Context used by this conversation">
-                  <svg viewBox="0 0 16 16" aria-hidden="true">
-                    <circle class="utrack" cx="8" cy="8" r="6" />
-                    <circle class="ufill" cx="8" cy="8" r="6" />
-                  </svg><span class="upct">–</span>
-                </span>
-                <span class="uring" data-ring="fiveHour" title="5-hour limit">
-                  <svg viewBox="0 0 16 16" aria-hidden="true">
-                    <circle class="utrack" cx="8" cy="8" r="6" />
-                    <circle class="ufill" cx="8" cy="8" r="6" />
-                  </svg><span class="upct">–</span>
-                </span>
-                <span class="uring" data-ring="week" title="Weekly limit">
-                  <svg viewBox="0 0 16 16" aria-hidden="true">
-                    <circle class="utrack" cx="8" cy="8" r="6" />
-                    <circle class="ufill" cx="8" cy="8" r="6" />
-                  </svg><span class="upct">–</span>
-                </span>
-              </div>
-              <!-- Both toggles stay hidden until their widget has something to
-                   show (a todo list / enough turns), so a fresh window is
-                   exactly as bare as it was before they existed. -->
-              <!-- Session context / drift (contextBar.js). Quiet — a plain
-                   crosshair — until something has actually diverged, when it
-                   wears a dot and the bar opens itself. -->
-              <button id="chat-ctx-btn" hidden aria-pressed="false"
-                title="Show session context" aria-label="Show session context">
-                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
-                  stroke="currentColor" stroke-width="2" stroke-linecap="round"
-                  stroke-linejoin="round" aria-hidden="true">
-                  <path d="M12 3l0 3" />
-                  <path d="M12 18l0 3" />
-                  <path d="M3 12l3 0" />
-                  <path d="M18 12l3 0" />
-                  <circle cx="12" cy="12" r="5" />
-                </svg><span class="cdot" aria-hidden="true"></span>
-              </button>
-              <button id="chat-todo-btn" hidden aria-pressed="false"
-                title="Dock the todo list" aria-label="Dock the todo list">
-                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
-                  stroke="currentColor" stroke-width="2" stroke-linecap="round"
-                  stroke-linejoin="round" aria-hidden="true">
-                  <path d="M3.5 5.5l1.5 1.5l2.5 -2.5" />
-                  <path d="M3.5 11.5l1.5 1.5l2.5 -2.5" />
-                  <path d="M3.5 17.5l1.5 1.5l2.5 -2.5" />
-                  <path d="M11 6l9 0" />
-                  <path d="M11 12l9 0" />
-                  <path d="M11 18l9 0" />
-                </svg><span class="tcount">0/0</span>
-              </button>
-              <!-- Session diff inbox (diffInboxPanel.js, #10). Hidden until
-                   this conversation has actually edited a file; the count is
-                   how many files it has touched. -->
-              <button id="chat-diff-btn" hidden aria-pressed="false"
-                aria-haspopup="dialog"
-                title="Review this session's edits" aria-label="Review this session's edits">
-                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
-                  stroke="currentColor" stroke-width="2" stroke-linecap="round"
-                  stroke-linejoin="round" aria-hidden="true">
-                  <path d="M6 4v6" />
-                  <path d="M3 7h6" />
-                  <path d="M15 17h6" />
-                  <path d="M4 20l4 -4" />
-                  <path d="M8 20l-4 -4" />
-                  <path d="M16 8l4 -4" />
-                  <path d="M20 8l-4 -4" />
-                </svg><span class="dcount">0</span>
-              </button>
-              <button id="chat-rail-btn" hidden aria-pressed="false"
-                title="Show the turn rail" aria-label="Show the turn rail">
-                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
-                  stroke="currentColor" stroke-width="2" stroke-linecap="round"
-                  stroke-linejoin="round" aria-hidden="true">
-                  <path d="M4 6l0 12" />
-                  <path d="M9 6l11 0" />
-                  <path d="M9 12l11 0" />
-                  <path d="M9 18l11 0" />
-                </svg>
-              </button>
-              <button id="chat-new" title="New session" aria-label="New session">
-                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
-                  stroke="currentColor" stroke-width="2" stroke-linecap="round"
-                  stroke-linejoin="round" aria-hidden="true">
-                  <path d="M8 9h8" />
-                  <path d="M8 13h6" />
-                  <path d="M12.01 18.594l-4.01 2.406v-3h-2a3 3 0 0 1 -3 -3v-8a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v5.5" />
-                  <path d="M16 19h6" />
-                  <path d="M19 16v6" />
-                </svg>
-              </button>
-              <button id="sessions-btn" title="Sessions" aria-label="Sessions">
-                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
-                  stroke="currentColor" stroke-width="2" stroke-linecap="round"
-                  stroke-linejoin="round" aria-hidden="true">
-                  <path d="M12 8l0 4l2 2" />
-                  <path d="M3.05 11a9 9 0 1 1 .5 4m-.5 5v-5h5" />
-                </svg>
-              </button>
-              <span id="chat-status">idle</span>
-            </div>
-            <div id="chat-input-box">
-              <div id="composer-pop"></div>
-              <div id="chat-attachments"></div>
-              <textarea id="chat-input" rows="1"
-                placeholder="Ask Claude… (@ for files, / for commands, Enter to send)"></textarea>
-              <div id="chat-input-footer">
-                <button id="chat-plus" title="Add content" aria-label="Add content">
-                  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
-                    stroke="currentColor" stroke-width="1.5" stroke-linecap="round"
-                    stroke-linejoin="round" aria-hidden="true">
-                    <path d="M12 5v14M5 12h14" />
-                  </svg>
-                </button>
-                <button id="chat-slash" title="Commands" aria-label="Commands">
-                  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
-                    stroke="currentColor" stroke-width="1.5" stroke-linecap="round"
-                    stroke-linejoin="round" aria-hidden="true">
-                    <rect x="4" y="4" width="16" height="16" rx="4" />
-                    <path d="M14 8l-4 8" />
-                  </svg>
-                </button>
-                <!-- accept list is set at init from attachKinds.FILE_ACCEPT -->
-                <input type="file" id="chat-file-input" multiple hidden>
-                <button id="perm-btn" title="Permission mode (applies to next session)"
-                  aria-label="Permission mode">
-                  <svg class="p-default" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
-                    <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5">
-                      <path d="M12 20.5c7.133 0 10-4.03 10-9s-1.867-9-10-9c-7.867 0-10 4.03-10 9c0 2.071.37 3.98 1.372 5.5c1.26 2 .62 3.833-.372 4.5c1.615 0 2.702-.514 3.392-1.023c.49-.362 1.115-.54 1.706-.396c1.109.272 2.401.419 3.902.419" />
-                      <path d="M10 9a2 2 0 1 1 3.363 1.463C12.757 11.028 12 11.672 12 12.5m.125 3.25H12m.25 0a.25.25 0 1 1-.5 0a.25.25 0 0 1 .5 0" />
-                    </g>
-                  </svg>
-                  <svg class="p-acceptEdits" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
-                    <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.5">
-                      <path d="M15 2.458A10 10 0 0 0 12 2C6.477 2 2 6.477 2 12s4.477 10 10 10s10-4.477 10-10a10 10 0 0 0-.458-3" />
-                      <path stroke-linejoin="round" d="M8.5 9.5L12 13l9-10" />
-                    </g>
-                  </svg>
-                  <svg class="p-plan" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
-                    <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5">
-                      <path d="M10.55 3c-3.852.007-5.87.102-7.159 1.39C2 5.783 2 8.022 2 12.5s0 6.717 1.391 8.109C4.783 22 7.021 22 11.501 22c4.478 0 6.717 0 8.108-1.391c1.29-1.29 1.384-3.307 1.391-7.16" />
-                      <path d="M11.056 13C10.332 3.866 16.802 1.276 21.98 2.164c.209 3.027-1.273 4.16-4.093 4.684c.545.57 1.507 1.286 1.403 2.18c-.074.638-.506.95-1.372 1.576c-1.896 1.37-4.093 2.234-6.863 2.396" />
-                      <path d="M9 17c2-5.5 3.96-7.364 6-9" />
-                    </g>
-                  </svg>
-                  <svg class="p-auto" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
-                    <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.5">
-                      <path stroke-linejoin="round" d="M15.398 4.41A3.601 3.601 0 0 1 21 7.405A3.6 3.6 0 0 1 17.625 11H17m-1.602-6.59a3.602 3.602 0 0 0-6.796 0m6.796 0a3.6 3.6 0 0 1 .089 2.093m-5.769-.9A3.6 3.6 0 0 0 8.602 4.41m0 0A3.601 3.601 0 0 0 3 7.405A3.6 3.6 0 0 0 6.375 11H7" />
-                      <path d="M17 14v-4M7 14v-4m11 4.5c-1.599-.622-3.7-1-6-1s-4.4.378-6 1M17 17a5 5 0 0 1-10 0" />
-                    </g>
-                  </svg>
-                  <svg class="p-dontAsk" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
-                    <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5">
-                      <circle cx="12" cy="12" r="9" />
-                      <path d="M21 3L3 21" />
-                    </g>
-                  </svg>
-                  <svg class="p-bypass" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
-                    <g fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="1.5">
-                      <path stroke-linecap="round" d="M10.5 2v2m3-2v2M8 6.5H6m2 3H6m12-3h-2m2 3h-2M13.333 4h-2.666C9.41 4 8.78 4 8.39 4.39C8 4.782 8 5.41 8 6.668v2.666c0 1.257 0 1.886.39 2.277c.391.39 1.02.39 2.277.39h2.666c1.257 0 1.886 0 2.277-.39c.39-.391.39-1.02.39-2.277V6.667c0-1.257 0-1.886-.39-2.276C15.219 4 14.59 4 13.333 4" />
-                      <path d="M3.617 21.924c.184.076.417.076.883.076s.699 0 .883-.076a1 1 0 0 0 .54-.541C6 21.199 6 20.966 6 20.5s0-.699-.076-.883a1 1 0 0 0-.541-.54C5.199 19 4.966 19 4.5 19s-.699 0-.883.076a1 1 0 0 0-.54.541C3 19.801 3 20.034 3 20.5s0 .699.076.883a1 1 0 0 0 .541.54Zm7.5 0c.184.076.417.076.883.076s.699 0 .883-.076a1 1 0 0 0 .54-.541c.077-.184.077-.417.077-.883s0-.699-.076-.883a1 1 0 0 0-.541-.54C12.699 19 12.466 19 12 19s-.699 0-.883.076a1 1 0 0 0-.54.541c-.077.184-.077.417-.077.883s0 .699.076.883a1 1 0 0 0 .541.54Z" />
-                      <path stroke-linecap="round" d="M12 19v-7m-7.5 7c0-1.404 0-2.107.337-2.611a2 2 0 0 1 .552-.552C5.893 15.5 6.596 15.5 8 15.5h8c1.404 0 2.107 0 2.611.337c.218.146.406.334.552.552c.337.504.337 1.207.337 2.611" />
-                      <path d="M18.617 21.924c.184.076.417.076.883.076s.699 0 .883-.076a1 1 0 0 0 .54-.541c.077-.184.077-.417.077-.883s0-.699-.076-.883a1 1 0 0 0-.541-.54C20.199 19 19.966 19 19.5 19s-.699 0-.883.076a1 1 0 0 0-.54.541c-.077.184-.077.417-.077.883s0 .699.076.883a1 1 0 0 0 .541.54Z" />
-                    </g>
-                  </svg>
-                </button>
-                <select id="perm-mode" hidden>
-                  <option value="default" selected>ask</option>
-                  <option value="acceptEdits">accept edits</option>
-                  <option value="plan">plan</option>
-                  <option value="auto">auto</option>
-                  <option value="dontAsk">don't ask</option>
-                  <option value="bypassPermissions">bypass permissions</option>
-                </select>
-                <button id="effort-btn" title="Reasoning effort (applies to next session)"
-                  aria-label="Reasoning effort">
-                  <svg class="e-1" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
-                    stroke="currentColor" stroke-width="2" stroke-linecap="round"
-                    stroke-linejoin="round" aria-hidden="true">
-                    <path d="M6 18l0 .01" />
-                    <path d="M10 18l0 .01" />
-                    <path d="M14 18l0 .01" />
-                    <path d="M18 18l0 .01" />
-                  </svg>
-                  <svg class="e-2" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
-                    stroke="currentColor" stroke-width="2" stroke-linecap="round"
-                    stroke-linejoin="round" aria-hidden="true">
-                    <path d="M6 18l0 -3" />
-                    <path d="M10 18l0 .01" />
-                    <path d="M14 18l0 .01" />
-                    <path d="M18 18l0 .01" />
-                  </svg>
-                  <svg class="e-3" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
-                    stroke="currentColor" stroke-width="2" stroke-linecap="round"
-                    stroke-linejoin="round" aria-hidden="true">
-                    <path d="M6 18l0 -3" />
-                    <path d="M10 18l0 -6" />
-                    <path d="M14 18l0 .01" />
-                    <path d="M18 18l0 .01" />
-                  </svg>
-                  <svg class="e-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
-                    stroke="currentColor" stroke-width="2" stroke-linecap="round"
-                    stroke-linejoin="round" aria-hidden="true">
-                    <path d="M6 18l0 -3" />
-                    <path d="M10 18l0 -6" />
-                    <path d="M14 18l0 -9" />
-                    <path d="M18 18l0 .01" />
-                  </svg>
-                  <svg class="e-5" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
-                    stroke="currentColor" stroke-width="2" stroke-linecap="round"
-                    stroke-linejoin="round" aria-hidden="true">
-                    <path d="M6 18l0 -3" />
-                    <path d="M10 18l0 -6" />
-                    <path d="M14 18l0 -9" />
-                    <path d="M18 18l0 -12" />
-                  </svg>
-                </button>
-                <select id="effort-pick" hidden>
-                  <option value="low">low</option>
-                  <option value="medium" selected>medium</option>
-                  <option value="high">high</option>
-                  <option value="xhigh">xhigh</option>
-                  <option value="max">max</option>
-                </select>
-                <button id="chat-bg" title="Run this prompt as an autonomous background agent in a fresh git worktree"
-                  aria-label="Run in background">
-                  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
-                    stroke="currentColor" stroke-width="2" stroke-linecap="round"
-                    stroke-linejoin="round" aria-hidden="true">
-                    <path d="M7.07 20l-4.84 -4.617a.79 .79 0 0 1 -.065 -1.041l2.835 -3.342" />
-                    <path d="M9 20h-5" />
-                    <path d="M6.398 8.063l-1.302 -.896a.95 .95 0 0 0 -1.318 .245l-.611 .889a.95 .95 0 0 0 .245 1.318l1.302 .896c1.041 .716 .635 3.505 2.735 4.949l4.551 -6.62c-2.067 -1.42 -4.559 -.065 -5.602 -.781" />
-                    <path d="M9 4h10a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-7" />
-                    <path d="M13 20h4" />
-                    <path d="M15 16v4" />
-                  </svg>
-                </button>
-                <button id="chat-send">Send</button>
-              </div>
-            </div>
-          </div>
-        </div>
       </section>
       <section id="fleet-pane" aria-label="Fleet"></section>
       </main>

@@ -6,34 +6,24 @@
 // terminals.js; restore spawns fresh shells into the remembered geometry),
 // and the editor's open file + cursor per
 // workspace (editorFiles, keyed by anchor path) — to localStorage, so the app
-// reopens the way you left it. The chat composer's per-conversation drafts
-// ride along under "chatDrafts" (keyed by conversation key, owned by
-// claude.js / composerDraft.js), so unfinished text survives a restart. The editor's full tab set (editorOpen) also
+// reopens the way you left it. The editor's full tab set (editorOpen) also
 // lives here but is session-scoped: editor.js clears it on launch so a restart
 // starts with fresh tabs. The user's preferences ride along under the
 // "settings" key, owned by settings.js. The file tree (tree.js) owns three
 // keys: "treeExpanded" (expanded directories as root-relative paths, keyed by
 // anchor root), "treeSort" (per-root sort mode) and "treeHideIgnored" (the
-// global hide-gitignored toggle). Focus view's expanded turns ride along under
-// "chatFolds" (conversation key → user-message uuid → true, owned by
-// focusFold.js) and are session-scoped like editorOpen: claude.js wipes them on
-// launch, so a restart starts folded but a re-attach/resume inside the running
-// app puts the user's opened turns back. The docked chat widgets — the todo
-// strip, the turn rail, and the shared context bar pinned open — keep their
-// open/closed state under
-// "chatChrome" (conversation key → widget → true, owned by chatChrome.js) on
-// exactly the same session-scoped terms, so a restart is uncluttered. The
-// session diff inbox's per-hunk sign-off ("diffInbox", conversation key → file
-// key → hunk id → true, owned by diffInboxPanel.js) is session-scoped for the
-// same reason: it refers to hunks of a transcript a restart has thrown away.
-// "claudeTrustDeclined" (owned by claudeTrust.js, keyed by
-// connection|path) remembers a declined
-// "trust this folder for Claude?" so an anchor never nags twice.
+// global hide-gitignored toggle). The diff inbox's per-hunk sign-off
+// ("diffInbox", agent id → file key → hunk id → true, owned by
+// diffInboxPanel.js) is session-scoped like editorOpen: the panel wipes it at
+// launch, so a restart starts with nothing signed off while a sign-off made
+// inside the running app survives a repaint. "claudeTrustDeclined" (owned by
+// claudeTrust.js, keyed by connection|path) remembers a declined "trust this
+// folder for Claude?" so an anchor never nags twice.
 //
 // Deliberately NOT persisted here: the file-explorer sidebar's open state (it
 // always starts open — a product decision) and the window's size/position
-// (handled natively by the Rust tauri-plugin-window-state). Claude session
-// continuity is owned by the anchors store.
+// (handled natively by the Rust tauri-plugin-window-state). Which agent an
+// anchor is bound to is owned by the anchors store.
 const KEY = "termhut.ui.v1";
 
 function read() {

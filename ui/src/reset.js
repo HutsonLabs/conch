@@ -4,12 +4,12 @@
 // responding, and it costs far more than it fixes: every workspace's shells
 // die, every scrollback is lost, and the backend is left holding the previous
 // page's terminal sessions (reap_orphans cleans those up on the way back in).
-// Nothing about a wedged chat stream needs the file tree rebuilt.
+// Nothing about a stale fleet listing needs the file tree rebuilt.
 //
 // Each surface already knows how to restart itself, because each one already
-// does it during normal operation: the chat re-attaches on every conversation
-// switch, a terminal tab respawns on every anchor switch, the tree re-lists on
-// every change. These are those same paths, aimed by hand.
+// does it during normal operation: a terminal tab respawns on every anchor
+// switch, the tree re-lists on every change, the fleet re-polls on a timer.
+// These are those same paths, aimed by hand.
 //
 // The one thing no pane can fix for itself is the connection underneath it. On
 // a remote workspace all of them ride the same pooled SSH handle, so when that
@@ -19,7 +19,6 @@
 import { invoke } from "./tauri.js";
 import { activeConn, connLabel } from "./anchors.js";
 import { restartActiveTab, restartAllTabs } from "./terminals.js";
-import { restartChatStream } from "./claude.js";
 import { refreshTree } from "./tree.js";
 import { reloadActiveFile } from "./editor.js";
 import { refreshDashboard } from "./dashboard.js";
@@ -30,7 +29,6 @@ import { toast } from "./toast.js";
 // its own target rather than being reachable only via a full reconnect.
 const TARGETS = {
   terminal: { label: "Shell restarted", run: restartActiveTab },
-  claude: { label: "Chat re-attached", run: restartChatStream },
   editor: { label: "File reloaded", run: reloadActiveFile },
   // The fleet polls on its own, but "this is stale" is exactly what ⌘R means
   // and a 4s wait is long enough to press it in.
@@ -65,14 +63,10 @@ export async function reconnectWorkspace() {
     // user telling us what we can't yet tell ourselves.
     await invoke("ssh_disconnect", { conn }).catch(() => {});
   }
-  // Chat first: it re-attaches to a process that has been running all along, so
-  // it's the one restart that can show you what you missed while the link was
-  // down. The shells are gone either way, and the tree is only a listing.
   // Each step is independent — a tree that won't list must not cost you the
   // terminals that would have come back fine.
   const failed = [];
   for (const [what, run] of [
-    ["chat", restartChatStream],
     ["terminals", restartAllTabs],
     ["files", refreshTree],
   ]) {

@@ -2,7 +2,7 @@
 // (docs/mockups/agentic-os/01-fleet.html): grouping order (this mac → ssh
 // hosts → peers), the exact state-chip vocabulary, live filtering over
 // label/cwd/host, the selected waiting row's permission sub-row, stale
-// dimming, and the keyboard (↑/↓, ↵ attach, ⌘↵ attach + anchor, esc).
+// dimming, and the keyboard (↑/↓, ↵ open, ⌘↵ open + anchor, esc).
 //
 // bun has no DOM and no Tauri. The palette touches `document` only at call
 // time, so the agentCard-style element stub works — plus a `window.__TAURI__`
@@ -404,8 +404,8 @@ test("footer hints are the mockup's, with the right-aligned provenance note", as
   await open();
   const foot = pal().querySelector(".qopen-foot");
   const spans = foot.children;
-  expect(spans[0].textContent).toBe("↵ attach");
-  expect(spans[1].textContent).toBe("⌘↵ attach + anchor");
+  expect(spans[0].textContent).toBe("↵ open");
+  expect(spans[1].textContent).toBe("⌘↵ open + anchor");
   expect(spans[2].textContent).toBe("esc close");
   const note = foot.querySelector(".qf-note");
   expect(note.textContent).toBe("status from ~/.term-hut/agents — no attach needed");
@@ -431,7 +431,7 @@ test("selecting the waiting row expands the pending-permission sub-row", async (
   expect(sub).not.toBeNull();
   expect(sub.querySelector(".chip").textContent).toBe("cargo sqlx migrate run");
   expect(sub.textContent).toBe(
-    "Bash cargo sqlx migrate run is waiting for permission — ↵ attaches and shows the prompt");
+    "Bash cargo sqlx migrate run is waiting for permission — ↵ opens the session to answer it");
   // …and it collapses again when the selection moves on.
   fire(input(), "keydown", { key: "ArrowDown" });
   expect(pal().querySelector(".subrow")).toBeNull();
@@ -468,15 +468,17 @@ test("esc closes the palette", async () => {
   expect(pal()).toBeNull();
 });
 
-test("↵ attaches: closes, surfaces the chat panel, broadcasts fleet-attach", async () => {
+test("↵ opens: closes the palette and broadcasts agent-open with the whole entry", async () => {
   await open();
   fire(input(), "keydown", { key: "Enter" });
   await settle();
   expect(pal()).toBeNull();
-  expect(winEvents.map((e) => e.type)).toEqual(["show-panel", "fleet-attach"]);
-  expect(winEvents[0].detail).toBe("claude");
-  const d = winEvents[1].detail;
+  expect(winEvents.map((e) => e.type)).toEqual(["agent-open"]);
+  const d = winEvents[0].detail;
   expect(d.agentId).toBe("a1");
+  // The entry rides along so the handler needs no snapshot of its own — the
+  // resume command lives on it.
+  expect(d.agent.id).toBe("a1");
   expect(d.conn).toBeNull();
   expect(d.cwd).toBe("/Users/hutson/code/term.hut");
   expect(d.anchored).toBe(false);
@@ -485,17 +487,17 @@ test("↵ attaches: closes, surfaces the chat panel, broadcasts fleet-attach", a
   expect(anchorCalls).toEqual([]);
 });
 
-test("⌘↵ attaches AND anchors: creates the local anchor for the agent's cwd", async () => {
+test("⌘↵ opens AND anchors: creates the local anchor for the agent's cwd", async () => {
   await open();
   fire(input(), "keydown", { key: "Enter", metaKey: true });
   await settle();
-  // Create the anchor, bind the agent to it (so the anchor's own restore
-  // path re-attaches from here on), and make it active.
+  // Create the anchor, bind the agent to it, and make it active, so the tree
+  // and the editor land on the repo the session opens in.
   expect(anchorCalls[0]).toEqual(["anchorFolder", "/Users/hutson/code/term.hut"]);
   const id = anchorCalls[1][1];
   expect(anchorCalls[1]).toEqual(["updateAnchor", id, { agentId: "a1" }]);
   expect(anchorCalls[2]).toEqual(["setActiveAnchor", id]);
-  const d = winEvents.find((e) => e.type === "fleet-attach").detail;
+  const d = winEvents.find((e) => e.type === "agent-open").detail;
   expect(d.anchored).toBe(true);
   expect(d.anchorId).toBe(id);
 });
@@ -506,7 +508,7 @@ test("⌘↵ on a remote agent never mints an SSH anchor silently", async () => 
   fire(input(), "keydown", { key: "Enter", metaKey: true });
   await settle();
   expect(anchorCalls).toEqual([]); // no anchor to activate, none created
-  const d = winEvents.find((e) => e.type === "fleet-attach").detail;
+  const d = winEvents.find((e) => e.type === "agent-open").detail;
   expect(d.agentId).toBe("a6");
   expect(d.anchored).toBe(true);
   expect(d.anchorId).toBeNull();
@@ -520,7 +522,7 @@ test("↵ on an agent whose workspace is already anchored activates that anchor"
   fire(input(), "keydown", { key: "Enter" });
   await settle();
   expect(anchorCalls).toEqual([["setActiveAnchor", "aX"]]);
-  const d = winEvents.find((e) => e.type === "fleet-attach").detail;
+  const d = winEvents.find((e) => e.type === "agent-open").detail;
   expect(d.agentId).toBe("a1");
   expect(d.anchorId).toBe("aX");
 });

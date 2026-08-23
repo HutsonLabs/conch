@@ -9,7 +9,7 @@
 //
 // Opening a file means opening its *workspace*: the backend resolves each path
 // to the enclosing git repo (or its parent directory) and we anchor that first,
-// so the tree, chat and LSP are looking at the same project as the editor
+// so the tree, the terminal and the LSP are looking at the same project as the editor
 // rather than at whatever was anchored an hour ago.
 import { invoke, listen } from "./tauri.js";
 import { openInEditor } from "./editor.js";

@@ -1,12 +1,12 @@
 // Titlebar controls: the workspace path dropdown (the anchor switcher —
 // anchors.js renders the chips into #path-menu, we own opening/closing it),
-// the git branch selector, and the Claude notification bell.
+// the git branch selector, and the agent notification bell.
 //
 // The path label prefers the active anchor's path; outside any anchor it falls
 // back to the shell's cwd polled from the Rust backend (session_info), same as
 // the old status readout.
 import { invoke, listen } from "./tauri.js";
-import { activePath, activeConn, connKey, connLabel, onAnchorChange, setActiveAnchor } from "./anchors.js";
+import { activePath, activeConn, connKey, connLabel, onAnchorChange } from "./anchors.js";
 import { aheadBehind } from "./gitSnapshot.js";
 import { div, el, mkBtn, timeAgo, tildify } from "./dom.js";
 import { toast, confirmDialog, choiceDialog } from "./toast.js";
@@ -32,7 +32,7 @@ const bellMenu = () => document.getElementById("bell-menu");
 let lastCwd = null;
 let lastBranch = null;
 
-// Bell notifications: newest first, capped. {anchorId, title, body, time}
+// Bell notifications: newest first, capped. {title, body, onClick, row, time}
 let notifs = [];
 
 function closeMenus() {
@@ -81,9 +81,9 @@ function toggleMenu(btn, menu, align = "left") {
 /// straight from the anchor (no backend round-trip), so it's right even while
 /// the git/cwd readout below is still resolving.
 // Pool keys the backend has told us are down (`ssh://state`). A dead SSH
-// connection used to be invisible: the terminal stopped echoing, the chat
-// stopped streaming and the tree stopped listing, all with nothing on screen
-// to connect the three — which is what made "reload the app" look like the
+// connection used to be invisible: the terminal stopped echoing, the editor
+// stopped saving and the tree stopped listing, all with nothing on screen to
+// connect the three — which is what made "reload the app" look like the
 // diagnosis. Now the chip says it, and the workspace menu offers the redial.
 const downConns = new Set();
 
@@ -508,18 +508,17 @@ const BELL_RINGING_SVG =
 /// bell's meaning:
 ///   - the fleet poll (dashboard.js fleetBellEvents), via the `fleet-notify`
 ///     window event below — an agent entering a state that wants a human.
-///     This is the bell's main source: every agent on every known host,
-///     where it once knew only the sessions the chat panel was attached to.
-///   - notify.js, for the chat panel's own conversations and the unattended
-///     agents' announce feed, alongside their OS banners.
+///     This is the bell's main source: every agent on every known host.
+///   - notify.js, for the unattended agents' announce feed, alongside their
+///     OS banners.
 ///   - main.js, for the missing-mono-font nudge.
-/// A notice that isn't about a conversation (anchorId null) passes an onClick
-/// instead, since jumping to a chat session would make no sense for it.
-/// `row` (optional) builds the whole menu row itself — the unattended agents'
-/// rich rows (notify.js renderUnattendedRow); the dismiss × and the click
-/// behavior are still added here so every entry clears the same way.
-export function notifyBell(anchorId, title, body, onClick, row) {
-  notifs.unshift({ anchorId, title, body, onClick, row, time: Date.now() });
+/// `onClick` (optional) is what the row does when clicked — the caller knows
+/// where its notice leads; the bell only knows how to hold it. `row`
+/// (optional) builds the whole menu row itself — the unattended agents' rich
+/// rows (notify.js renderUnattendedRow); the dismiss × and the click behavior
+/// are still added here so every entry clears the same way.
+export function notifyBell(title, body, onClick, row) {
+  notifs.unshift({ title, body, onClick, row, time: Date.now() });
   if (notifs.length > 50) notifs.length = 50;
   paintBell();
 }
@@ -554,10 +553,9 @@ function paintBell() {
 }
 
 /// Bell menu: pending agent notifications. Clicking one runs its own onClick
-/// (the fleet's notices open that agent's card) or, for a notice bound to a
-/// chat conversation, jumps to it — activating the anchor and bringing the
-/// Claude panel forward — and marks it read. Each row has a dismiss ×, and a "clear all" sits above the list;
-/// both repaint the open menu in place.
+/// (the fleet's notices open that agent's card) and marks it read. Each row
+/// has a dismiss ×, and a "clear all" sits above the list; both repaint the
+/// open menu in place.
 function renderBellMenu() {
   const menu = bellMenu();
   menu.textContent = "";
@@ -573,8 +571,8 @@ function renderBellMenu() {
     renderBellMenu();
   }));
   for (const n of notifs) {
-    // A rich entry brings its own row (badge / headline / provenance /
-    // attach); the plain ones keep the title · body · age layout.
+    // A rich entry brings its own row (badge / headline / provenance / open
+    // →); the plain ones keep the title · body · age layout.
     const item = n.row ? n.row() : div("bell-item");
     if (!n.row) {
       const text = div("btext");
@@ -595,11 +593,9 @@ function renderBellMenu() {
       closeMenus();
       notifs = notifs.filter((v) => v !== n);
       paintBell();
-      if (n.onClick) return n.onClick();
-      if (n.anchorId) setActiveAnchor(n.anchorId);
-      window.dispatchEvent(new CustomEvent("show-panel", { detail: "claude" }));
+      n.onClick?.();
     });
-    asButton(item, { label: n.row ? n.title : `${n.title} — go to this conversation` });
+    asButton(item, { label: n.title });
     menu.appendChild(item);
   }
   if (bellFooter) menu.appendChild(bellFooter());
@@ -644,16 +640,13 @@ export function initTitlebar() {
   window.addEventListener("click", (e) => {
     if (!e.target.closest(".title-menu")) closeMenus();
   });
-  // Follow the active anchor: viewing a workspace reads its bell entries, and
-  // a switch re-points the path/branch readout immediately. The cached
-  // snapshot belongs to the previous root, so it's dropped — the new root's
-  // watch (tree.js) answers with an immediate snapshot event.
-  onAnchorChange((a) => {
+  // Follow the active anchor: a switch re-points the path/branch readout
+  // immediately. The cached snapshot belongs to the previous root, so it's
+  // dropped — the new root's watch (tree.js) answers with an immediate
+  // snapshot event. Bell entries are not per-workspace: an agent's notice is
+  // about the agent, wherever you happen to be standing.
+  onAnchorChange(() => {
     closeMenus();
-    if (a) {
-      notifs = notifs.filter((n) => n.anchorId !== a.id);
-      paintBell();
-    }
     activeSnap = null;
     activeSnapRoot = null;
     refresh();
@@ -677,9 +670,10 @@ export function initTitlebar() {
   window.addEventListener("fleet-notify", (e) => {
     const { title, body, onClick } = e.detail ?? {};
     if (!title) return;
-    notifyBell(null, title, body, onClick);
+    notifyBell(title, body, onClick);
   });
-  // Blocked-session count from anchors.js: number the bell and the dock icon.
+  // Blocked-agent count from the fleet poll (dashboard.js ringBell): number
+  // the bell and the dock icon.
   window.addEventListener("agents-blocked", (e) => {
     const n = Number(e.detail) || 0;
     if (n === blockedCount) return;

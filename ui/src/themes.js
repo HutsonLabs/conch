@@ -31,7 +31,7 @@ export const SEMANTIC_KEYS = [
   "accent-sel", // shared selection tint (editor + terminal); imports carry their own
   "scroll-thumb", "scroll-thumb-hover", "scroll-thumb-active",
   "active-line", // editor's current-line wash
-  "row-stripe", // zebra rows: editor md tables + chat tables
+  "row-stripe", // zebra rows: rendered markdown tables
   "code-chip-bg", // inline-code chip behind --ctp-yellow text
   "swatch-border", // the color-literal swatch dot's edge
   "scrim", // modal backdrop

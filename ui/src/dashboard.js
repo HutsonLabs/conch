@@ -38,6 +38,7 @@ import {
   renderDirtyChip,
 } from "./housekeeping.js";
 import { sessionGlyph, mountSessionTree } from "./sessionTree.js";
+import { mountDiffInbox, noteAgentEdits, pruneAgentEdits } from "./diffInboxPanel.js";
 import { externalSessions, externalStateMeta } from "./sessionsList.js";
 
 // The data leg, seamed like fleetPalette.js: bun's suite shares one module
@@ -88,7 +89,7 @@ export const FILTER_PLACEHOLDER = "filter — label, cwd, host";
 /// The toast behind `new agent` until E10's dialog registers a listener that
 /// preventDefault()s the event.
 export const NEW_AGENT_TOAST =
-  "the new-agent dialog isn't wired yet (E10) — start one from a workspace composer meanwhile";
+  "the new-agent dialog isn't wired yet (E10) — run `hut agent run` meanwhile";
 
 // Footer hints — exact copy from the spec (issue #50 / 06-dashboard.html).
 export const FOOT_HINTS = [
@@ -152,6 +153,7 @@ export function _resetForTest() {
   view = null;
   clearArmed = false;
   footprints.clear();
+  changedAt.clear();
   trees.clear();
   usageAt = 0;
   bellStates = null;
@@ -175,14 +177,6 @@ export function _resetForTest() {
 // The fleet has one row, not two: it is a panel now, so a separate "Fleet
 // dashboard ⌘⇧D" row would be the same panel listed twice. ⌘⇧D still works
 // and the cheat sheet still documents it.
-//
-// The legacy chat panel appears last and only while its setting is on, with no
-// chord to show — this menu is then the only way to bring it back on screen,
-// which is the point of keeping a row for it at all.
-
-/// Is the retired chat panel switched back on? main.js owns the rotation; this
-/// module only needs to know whether to offer a row for it.
-export const legacyChatPanel = () => settings().claudeLegacyPanel === true;
 
 /// Which panels are on screen right now, straight from the body flags
 /// main.js paints. Injectable for tests and for callers with their own state.
@@ -192,7 +186,6 @@ export function panelStates() {
     terminal: ds.terminal === "on",
     editor: ds.editor === "on",
     fleet: ds.fleet === "on",
-    claude: ds.claude === "on",
   };
 }
 
@@ -205,9 +198,6 @@ export function moreMenuModel(state = panelStates()) {
         { label: "Terminal", kbd: "⌘1", action: "panel:terminal", checked: !!state.terminal },
         { label: "Editor", kbd: "⌘2", action: "panel:editor", checked: !!state.editor },
         { label: "Fleet", kbd: "⌘3", action: "panel:fleet", checked: !!state.fleet },
-        ...(legacyChatPanel()
-          ? [{ label: "Claude (legacy)", action: "panel:claude", checked: !!state.claude }]
-          : []),
       ],
     },
     {
@@ -475,10 +465,8 @@ export function toCardRecord(a, opts = {}) {
 }
 
 // --- the bell ---------------------------------------------------------------
-// The titlebar bell's source is this poll. It used to be the chat panel,
-// which meant it only ever knew about sessions the panel was attached to —
-// one conversation at a time, and nothing at all about the rest of the
-// fleet. Every agent on every known host now feeds it, on one rule: a card
+// The titlebar bell's source is this poll: every agent on every known host
+// feeds it, on one rule: a card
 // ENTERING a state that wants a human rings once, on the transition, not on
 // every tick that finds it still there.
 //
@@ -557,10 +545,18 @@ export function fleetBellEvents(prev, agents) {
 
 /// Ring for whatever this tick turned up. Clicking a notice opens that
 /// agent's details overlay — the card is where the answer lives.
+///
+/// The tick also republishes the blocked count, which numbers the bell and the
+/// dock icon (titlebar.js). It is a level, not an edge, so it is sent every
+/// tick rather than only on the transitions the notices ride: an agent that
+/// was already waiting when the poll started never crossed one.
 function ringBell(agents) {
   const { notices, states } = fleetBellEvents(bellStates, agents);
   bellStates = states;
   if (typeof CustomEvent !== "function") return notices;
+  const blocked = [...states.values()]
+    .filter((st) => st === "needs-permission" || st === "needs-question").length;
+  window.dispatchEvent(new CustomEvent("agents-blocked", { detail: blocked }));
   for (const n of notices) {
     window.dispatchEvent(new CustomEvent("fleet-notify", {
       detail: { ...n, onClick: () => openDetailsById(n.id) },
@@ -600,6 +596,41 @@ async function ensureFootprint(a, now) {
   if (cur && fp) cur.fp = fp;
 }
 
+// --- the diff inbox's feed ---------------------------------------------------
+// One `git status --porcelain` per (host, cwd) on the footprint cadence, handed
+// to diffInboxPanel.js. Deliberately keyed on the DIRECTORY, not the agent:
+// several agents can share a worktree and the answer is the same for all of
+// them, so the poll pays for it once. Peers and stale hosts are skipped for the
+// same reason the footprints skip them — the call is a round trip to a machine
+// we currently cannot reach.
+const changedAt = new Map(); // hostKey|cwd -> unix ms of the last read
+
+async function ensureChangedFiles(a, now) {
+  const cwd = a.meta?.cwd;
+  if (!cwd || a.hostKind === "peer" || a.stale) return;
+  const key = fpKeyOf(a);
+  const at = changedAt.get(key) ?? 0;
+  // Claim before the await, so a burst of ticks can't stack calls; agents
+  // sharing a cwd fall through on the same claim and are fed the same answer
+  // by the tick that made it.
+  if (now - at < FOOTPRINT_TTL) return;
+  changedAt.set(key, now);
+  const args = { path: cwd };
+  if (a.conn) args.conn = a.conn;
+  // A cwd that is not a repo (or a repo we cannot read) errors. That is not an
+  // empty inbox — it is no answer — so the agent's last known list stands
+  // rather than being cleared out from under a reader.
+  const entries = await call("git_changed_files", args).catch(() => null);
+  if (!entries) return;
+  for (const b of fleet.agents ?? []) {
+    if (fpKeyOf(b) !== key) continue;
+    noteAgentEdits(
+      { id: b.id, label: agentLabel(b), cwd, conn: b.conn ?? null, hostKey: b.hostKey ?? "local" },
+      entries
+    );
+  }
+}
+
 function uncommittedIds(agents) {
   return new Set(agents.filter((a) => isUncommitted(fpOf(a))).map((a) => a.id));
 }
@@ -623,9 +654,8 @@ async function ensureTree(a, _now) {
   if (cur && tree) cur.tree = tree;
 }
 
-/// The CLI's own registry, for sessions term.hut didn't spawn — same source
-/// and ownership filter as the drawer's "other sessions" group (claude.js),
-/// but local-host only: the registry rows carry no host tag, so a remote
+/// The CLI's own registry, for sessions term.hut didn't spawn. Local-host
+/// only: the registry rows carry no host tag, so a remote
 /// row would be indistinguishable from a local one here. 2.1.237 registries
 /// add `status`/`state` per row, which is what makes these rows worth a
 /// place on a dashboard — "exists" alone was drawer material. Err (CLI
@@ -649,9 +679,8 @@ async function maybeExternal() {
 // should show: it is an agent working in a directory on this machine, and the
 // only thing that makes it different from the rows beside it is that term.hut
 // did not spawn it and cannot speak to it. So it becomes a fleet row rather
-// than a strip underneath one — a second list beside the first was the shape
-// this had while chat owned the agent surfaces, and it is not how you read a
-// fleet.
+// than a strip underneath one — a second list beside the first is not how you
+// read a fleet.
 //
 // The honesty is kept in three places: the row is `readOnly` (no verb here
 // acts on an agent dir, because there isn't one), its capabilities are all
@@ -900,6 +929,11 @@ const LIST_SVG = SVG15 + '<path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h
 const BROOM_SVG =
   SVG15 + '<path d="M19 3l-8.5 8.5"/><path d="M10 11l3 3"/>' +
   '<path d="M5 21c3.5 -1 5.5 -3 6.5 -6l-3 -3c-3 1 -5 3 -6 6.5z"/></svg>';
+// A file with a pencil — the diff inbox's toggle.
+const INBOX_SVG =
+  SVG15 + '<path d="M14 3v4a1 1 0 0 0 1 1h4"/>' +
+  '<path d="M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2z"/>' +
+  '<path d="M9 15l3 0"/><path d="M9 11l6 0"/></svg>';
 
 export const currentView = () => view ?? (view = viewPref());
 
@@ -916,14 +950,18 @@ function paintViewButtons() {
   listBtn?.classList.toggle("active", currentView() === "list");
 }
 
+/// One toolbar icon button. `onClick` is optional — the diff inbox's toggle
+/// arrives here bare and has its own handler bound by the module that owns it.
 function dtool(title, svg, onClick) {
   const b = el("button", "dtool");
   b.setAttribute("title", title);
   b.innerHTML = svg;
-  b.addEventListener("click", (e) => {
-    e.stopPropagation?.();
-    onClick();
-  });
+  if (onClick) {
+    b.addEventListener("click", (e) => {
+      e.stopPropagation?.();
+      onClick();
+    });
+  }
   return b;
 }
 
@@ -985,6 +1023,14 @@ function buildBar() {
   broomBadge.hidden = true;
   broomBtn.appendChild(broomBadge);
   right.appendChild(broomBtn);
+  // The diff inbox. It lives here rather than on a card because the work it
+  // reviews spans agents, and because it must be reachable when the card that
+  // produced the edits has already finished and been cleared.
+  const inboxBtn = dtool("Uncommitted edits", INBOX_SVG);
+  inboxBtn.hidden = true;
+  inboxBtn.appendChild(Object.assign(el("span", "hk-count"), { hidden: true }));
+  mountDiffInbox(inboxBtn);
+  right.appendChild(inboxBtn);
   const newBtn = el("button", "dash-new", "new agent");
   newBtn.addEventListener("click", () => openNewAgent());
   right.appendChild(newBtn);
@@ -1118,9 +1164,8 @@ function openTreePop(node, tree) {
 // Answers ride the unattached answers.rs commands with the entry's verbatim
 // conn (fleet_list's stateDetail carries no request id, so the backend's own
 // pending-request re-read is the guard; an alreadyAnswered result surfaces
-// as a toast). The attach-ish verbs ride the palette's fleet-attach +
-// show-panel contract — opening the workspace is always this explicit verb,
-// never a side effect of clicking around a card.
+// as a toast). Opening an agent's work is always an explicit verb, never a
+// side effect of clicking around a card.
 
 function onAction(action, rec, value) {
   const a = rec._fleet ?? rec;
@@ -1153,16 +1198,16 @@ function onAction(action, rec, value) {
       else onAction("details", rec);
       break;
     case "open-workspace":
-    // TODO(E9): review-diff should land in the session diff inbox once an
-    // event contract for it exists; the workspace is the review surface today.
+    // TODO(E9): review-diff should land in the diff inbox once an event
+    // contract for it exists; the resumed session is the review surface today.
     case "review-diff":
     // TODO(E9): try-again wants a real unattached restart verb (backend);
-    // attaching puts the composer one keystroke from a retry meanwhile.
+    // resuming the session puts a retry one keystroke away meanwhile.
     case "try-again":
     // TODO(E9): start-again means respawning a dead agent — E10's
-    // `hut agent run` surface; attaching shows the kept transcript meanwhile.
+    // `hut agent run` surface; resuming shows the kept transcript meanwhile.
     case "start-again":
-      attachWorkspace(a, rec);
+      openAgentWork(a, rec);
       break;
     case "open-terminal":
       openInTerminal(a, rec);
@@ -1179,8 +1224,8 @@ function onAction(action, rec, value) {
   }
 }
 
-/// Pick an agent's session up in a real terminal — the replacement for
-/// attaching to it, and the reason the chat panel can go.
+/// Pick an agent's session up in a real terminal — the fleet's one way into
+/// an agent, and the reason nothing here ever attaches.
 ///
 /// The command is the runtime's, stamped onto the entry by fleet.rs; nothing
 /// here knows what `--resume` is. The cwd is prepended because runInNewTab
@@ -1241,38 +1286,13 @@ async function answerText(a, text) {
 /// Open the agent's work where a human can act on it — the exit from a card
 /// for open-workspace and the three verbs that borrow it.
 ///
-/// With the legacy chat panel on, this is the palette's hand-off verbatim:
-/// surface the panel and broadcast fleet-attach with the agent's id and
-/// untouched conn, and claude.js attaches the conversation that already exists
-/// on the agent's host.
-///
-/// With it off — the default, and what phase 4 makes permanent — there is no
-/// panel to attach: the agent's own TUI is the surface, so the verb becomes
-/// "open in terminal". A runtime that can't be resumed has neither, and says
-/// so rather than doing nothing.
-function attachWorkspace(a, rec) {
-  if (!legacyChatPanel()) {
-    if (a.resumeCommand ?? rec?.resumeCommand) return void openInTerminal(a, rec);
-    toast(`${rec?.label ?? agentLabel(a)} can't be resumed from here — its dir is ${
-      `~/.term-hut/agents/${a.id}`}`, "info");
-    return;
-  }
-  overlayClose?.();
-  overlayClose = null;
-  window.dispatchEvent(new CustomEvent("show-panel", { detail: "claude" }));
-  window.dispatchEvent(
-    new CustomEvent("fleet-attach", {
-      detail: {
-        agentId: a.id,
-        conn: a.conn ?? null,
-        cwd: a.meta?.cwd ?? null,
-        label: rec?.label ?? agentLabel(a),
-        host: a.host ?? null,
-        anchorId: null,
-        anchored: false,
-      },
-    })
-  );
+/// The agent's own TUI is the surface, so this is "open in terminal". A
+/// runtime that can't be resumed has no surface at all, and says so rather
+/// than doing nothing.
+function openAgentWork(a, rec) {
+  if (a.resumeCommand ?? rec?.resumeCommand) return void openInTerminal(a, rec);
+  toast(`${rec?.label ?? agentLabel(a)} can't be resumed from here — its dir is ${
+    `~/.term-hut/agents/${a.id}`}`, "info");
 }
 
 /// The fleet entries a bulk clear would take: the finished ones the current
@@ -1385,8 +1405,14 @@ export async function refreshDashboard() {
   ringBell(fleet.agents ?? []);
   maybeExternal(); // fire-and-forget, like maybeUsage: paints its own strip
   const now = Date.now();
+  // The inbox is pruned before the reads, not after: an agent that has left
+  // the fleet must lose its section on the tick that notices, whatever the
+  // in-flight git calls come back with.
+  pruneAgentEdits((fleet.agents ?? []).map((a) => a.id));
   await Promise.all(
-    (fleet.agents ?? []).flatMap((a) => [ensureFootprint(a, now), ensureTree(a, now)])
+    (fleet.agents ?? []).flatMap((a) => [
+      ensureFootprint(a, now), ensureTree(a, now), ensureChangedFiles(a, now),
+    ])
   );
   if (gen !== seq || !fleetOpen()) return;
   render();
@@ -1457,6 +1483,20 @@ function ensureWired() {
   window.addEventListener("panel-visibility", (e) => {
     if (e.detail?.name === "fleet") syncFleetPanel();
   });
+  // "Open this agent", from anywhere that names one: the bell's unattended
+  // rows (unattended.js, id only) and the ⌘⇧A palette (fleetPalette.js, which
+  // has the whole entry in hand). One handler because opening an agent is one
+  // decision — resume its session in a terminal tab — and openInTerminal is
+  // where the cwd prefix and the remote-host copy-out already live.
+  //
+  // An id we have never polled (a remote host, an agent announced seconds
+  // ago) has no command to run, so the fleet is the honest answer: that is
+  // where it will show up.
+  window.addEventListener("agent-open", (e) => {
+    const a = e.detail?.agent ?? (fleet.agents ?? []).find((x) => x.id === e.detail?.agentId);
+    if (a?.resumeCommand) void openInTerminal(a, null);
+    else window.dispatchEvent(new CustomEvent("show-panel", { detail: "fleet" }));
+  });
 }
 
 /// Coordinator entry point (main.js bootstrap): wire the titlebar buttons.
@@ -1491,7 +1531,7 @@ const CSS = `
   padding:0.625rem 0.75rem 0.5625rem}
 
 /* toolbar: filter, state chips, then the account's windows and the panel
-   verbs — matching the composer's right-to-left weight (mockup 06/07/09) */
+   verbs — right-to-left by weight (mockup 06/07/09) */
 .dash-filter{display:flex;align-items:center;gap:0.4375rem;flex:0 1 15rem;min-width:8rem;
   background:var(--surface);border:1px solid var(--border);border-radius:0.4375rem;
   padding:0.25rem 0.5625rem}
@@ -1515,6 +1555,9 @@ const CSS = `
 .dtool:hover{color:var(--text)}
 .dtool.active{color:var(--text)}
 .dtool svg{width:0.9375rem;height:0.9375rem;display:block}
+/* the display:flex above outranks the UA's [hidden] rule, so a tool that
+   hides itself (the diff inbox, until there is work) needs this */
+.dtool[hidden]{display:none}
 .dtool .hk-count[hidden]{display:none}
 .dash-clear{border:1px solid var(--border);background:transparent;border-radius:0.4375rem;
   padding:0.1875rem 0.5625rem;font-size:0.6875rem;color:var(--subtext);white-space:nowrap;
@@ -1532,8 +1575,6 @@ const CSS = `
 .dash-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(20.5rem,1fr));gap:0.625rem}
 .dash-list{display:block}
 .dash-empty{padding:1.5rem;font-size:0.6875rem;color:var(--subtext);text-align:center}
-/* the "outside term.hut" strip: drawer-styled rows (agents.js renders them)
-   under the grid, capped so a busy machine can't drown the fleet */
 /* stale hosts dim to last-known values, the palette's rule */
 .dash .acard.stale,.dash .lrow.stale{opacity:0.45}
 /* the session-tree popover anchors to its card/row (index.html positions

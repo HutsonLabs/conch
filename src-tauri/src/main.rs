@@ -481,20 +481,20 @@ fn kill_session(state: &AppState, term_id: &str) {
 /// listener that no longer exists. Nothing reaps them, because the map's only
 /// remover is a `pty_kill` from the page that is now gone.
 ///
-/// A booting page owns no terminals and no attached agents by definition, so
-/// every live one is by definition an orphan. Terminals are killed outright —
-/// a PTY isn't resumable, and the frontend is about to spawn its own. Agents
-/// are only *detached*: they're separate processes that outlive us on purpose,
-/// and the frontend re-attaches (with full replay) to the ones it still wants.
+/// A booting page owns no terminals by definition, so every live one is by
+/// definition an orphan. They are killed outright — a PTY isn't resumable, and
+/// the frontend is about to spawn its own. Agent processes are untouched:
+/// they're separate processes that outlive us on purpose, and every surface
+/// that shows them reads their directories fresh.
 #[tauri::command]
-fn reap_orphans(state: State<'_, AppState>, agents: State<'_, agents::AgentState>) {
-    reap_orphans_impl(&state, &agents);
+fn reap_orphans(state: State<'_, AppState>) {
+    reap_orphans_impl(&state);
 }
 
 /// The reap decision seam, testable without Tauri State wrappers: what a
 /// booting GUI webview may take down (its own previous run) vs what belongs
-/// to web clients and must survive (their terminals, their agent streams).
-fn reap_orphans_impl(state: &AppState, agents: &agents::AgentState) {
+/// to web clients and must survive (their terminals).
+fn reap_orphans_impl(state: &AppState) {
     // Sessions owned by a live (or in-grace) web client are not orphans — the
     // GUI webview rebooting must not take a browser's shells with it. The web
     // bridge reaps those itself when their client is truly gone.
@@ -506,13 +506,6 @@ fn reap_orphans_impl(state: &AppState, agents: &agents::AgentState) {
             false
         }
     });
-    // Same rule for agent streams: the previous webview's attachments are
-    // orphans (the reloaded page re-attaches to what it wants, with replay),
-    // but an anchor a web client claimed is that browser's live
-    // claude://message stream — severing it here (quietly, no claude://exit)
-    // was the reload-detach-all sev-4. The web bridge drops its claims when
-    // the client is truly gone, which is when a later reap may collect them.
-    agents::detach_unowned(agents, web::is_web_anchor);
 }
 
 /// True if any session — live, or a spawn still in flight (Pending) —
@@ -1849,9 +1842,9 @@ fn copy_recursive(src: &std::path::Path, dest: &std::path::Path) -> std::io::Res
     }
 }
 
-/// Raw bytes of a local file, for a Finder image dropped on the chat composer.
-/// Tauri's drag-drop hands the webview a path, not a File object, so the read
-/// has to come back through here. Returned as a raw-bytes IPC response (like
+/// Raw bytes of a local file, for a Finder drop onto the window. Tauri's
+/// drag-drop hands the webview a path, not a File object, so the read has to
+/// come back through here. Returned as a raw-bytes IPC response (like
 /// pty output), not a JSON number array.
 /// Also the source for the editor's image/media/hex previews, which is why it
 /// takes a conn: those open under whichever anchor owns the file.
@@ -2989,7 +2982,6 @@ fn main() {
             // So the manager can announce connect/disconnect on `ssh://state`.
             app.state::<ssh::SshManager>().set_app(app.handle().clone());
             app.manage(TreeWatch::default());
-            app.manage(agents::AgentState::default());
             announce::start(app.handle().clone());
             app.manage(worktrees::WatchState::default());
             app.manage(ide::IdePending::default());
@@ -3133,21 +3125,15 @@ fn main() {
             claude::claude_trust_status,
             claude::claude_trust_grant,
             claude::claude_agents_registry,
-            agents::agent_spawn,
-            agents::agent_attach,
-            agents::agent_detach,
             agents::agent_stop,
             agents::agent_forget,
             agents::agents_stop_all,
             agents::agents_clear_all,
-            agents::agent_meta_patch,
             agents::agents_list,
             fleet::fleet_list,
             new_agent::new_agent_launch,
             answers::agent_answer_permission,
             answers::agent_answer_text,
-            agents::agent_send,
-            agents::agent_control,
             ssh::ssh_probe,
             ssh::ssh_disconnect,
             ssh::ssh_realpath,
@@ -3249,12 +3235,6 @@ fn main() {
                 // Language servers are our children — don't leave orphans.
                 if let Some(state) = app.try_state::<lsp::LspState>() {
                     lsp::shutdown(&state);
-                }
-                // Agents are deliberately NOT ours to kill: let go of the
-                // streams and leave every session running for the next launch
-                // (or another device). See docs/detached-agents.md.
-                if let Some(state) = app.try_state::<agents::AgentState>() {
-                    agents::detach_all(&state);
                 }
             }
         });
@@ -3686,27 +3666,20 @@ mod reap_ownership_tests {
     }
 
     /// The sev-4 seam: a GUI webview reload reaps ONLY what the previous
-    /// webview run owned. A browser client's terminal already survives
-    /// (claim_term); its agent attachment/stream must survive the same way —
-    /// today detach_all drains the whole anchor map, quietly severing every
-    /// browser's claude://message stream.
+    /// webview run owned. A browser client's terminal is claimed (claim_term)
+    /// and must survive a reload it had no part in.
     #[test]
     fn gui_reload_reaps_only_gui_owned_resources() {
         let state = AppState::default();
-        let agents = agents::AgentState::default();
 
-        // The previous GUI run's leftovers: an unowned terminal, an unclaimed
-        // agent attachment.
+        // The previous GUI run's leftover: an unowned terminal.
         insert_session(&state, "t-reap-gui");
-        agents::testing::attach_dummy(&agents, "anchor-reap-gui");
 
-        // A browser client's live resources: claimed terminal, claimed anchor.
+        // A browser client's live terminal.
         web::claim_term("client-reap-web", "t-reap-web");
         insert_session(&state, "t-reap-web");
-        web::claim_anchor("client-reap-web", "anchor-reap-web");
-        agents::testing::attach_dummy(&agents, "anchor-reap-web");
 
-        reap_orphans_impl(&state, &agents);
+        reap_orphans_impl(&state);
 
         let sessions: Vec<String> = {
             let g = state.sessions.lock().unwrap();
@@ -3719,62 +3692,15 @@ mod reap_ownership_tests {
             vec!["t-reap-web".to_string()],
             "GUI reload kills its own terminals and no browser-owned ones"
         );
-        assert_eq!(
-            agents::testing::attached_anchors(&agents),
-            vec!["anchor-reap-web".to_string()],
-            "GUI reload detaches its own agent streams but must leave a web \
-             client's attachment (and its claude://message stream) untouched"
-        );
 
         web::release_term("t-reap-web");
-        web::release_anchor("anchor-reap-web");
-        agents::detach_all(&agents);
-    }
-
-    /// After the ownership-aware reap the reloaded GUI re-attaches to the
-    /// anchors it wants: agent_attach replaces any surviving attachment in
-    /// place (new generation, full replay), so a web-claimed anchor the GUI
-    /// also views keeps exactly one live attachment.
-    #[test]
-    fn a_second_attach_on_a_surviving_anchor_replaces_it_in_place() {
-        let agents = agents::AgentState::default();
-        web::claim_anchor("client-replace-web", "anchor-replace");
-        agents::testing::attach_dummy(&agents, "anchor-replace");
-
-        reap_orphans_impl(&AppState::default(), &agents);
-        assert_eq!(
-            agents::testing::attached_anchors(&agents),
-            vec!["anchor-replace".to_string()],
-            "the web-claimed attachment survives the GUI reload"
-        );
-
-        // The GUI re-attaching to the same anchor must land on the same
-        // single slot (replace, not duplicate, not error).
-        agents::testing::attach_dummy(&agents, "anchor-replace");
-        assert_eq!(
-            agents::testing::attached_anchors(&agents),
-            vec!["anchor-replace".to_string()],
-            "re-attach lands on the same slot"
-        );
-
-        web::release_anchor("anchor-replace");
-        agents::detach_all(&agents);
     }
 
     /// The inverse direction, confirmed not assumed: a browser client's grace
-    /// expiry hangs up only ITS terminals — never the GUI's unclaimed shells —
-    /// and leaves every agent attachment alone (anchors are shared; the GUI
-    /// may be watching the same stream). Its anchor claims are dropped so the
-    /// next GUI boot reap may collect a stream nobody watches.
+    /// expiry hangs up only ITS terminals, never the GUI's unclaimed shells.
     #[test]
     fn browser_disconnect_expiry_never_touches_gui_resources() {
-        let agents = agents::AgentState::default();
-
         web::claim_term("client-exp-web", "t-exp-web");
-        web::claim_anchor("client-exp-web", "anchor-exp-web");
-        agents::testing::attach_dummy(&agents, "anchor-exp-web");
-        // GUI-owned things exist too but are never claimed by any client.
-        agents::testing::attach_dummy(&agents, "anchor-exp-gui");
 
         let terms = web::expire_client_for_test("client-exp-web");
         assert_eq!(
@@ -3783,68 +3709,20 @@ mod reap_ownership_tests {
             "expiry returns only the departed client's terminals — the GUI's \
              unclaimed shells can never be reaped by a browser leaving"
         );
-        assert!(
-            !web::is_web_anchor("anchor-exp-web"),
-            "the departed client's anchor claims are dropped"
-        );
-        let mut expect = vec!["anchor-exp-gui".to_string(), "anchor-exp-web".to_string()];
-        expect.sort();
-        assert_eq!(
-            agents::testing::attached_anchors(&agents),
-            expect,
-            "expiry detaches no agent stream on either side (shared anchors)"
-        );
-
-        agents::detach_all(&agents);
-    }
-
-    /// Reconnect AFTER grace expiry (laptop sleep >60s): the expiry dropped
-    /// the client's anchor claims while the attachment kept streaming. The
-    /// page's ws://resync re-attach re-claims through dispatch, and only then
-    /// is the stream safe from the next GUI reload — this pins that a
-    /// re-claimed anchor survives the reap that would otherwise sever it.
-    #[test]
-    fn a_reattach_after_grace_expiry_reclaims_and_survives_the_next_reap() {
-        let agents = agents::AgentState::default();
-        web::claim_anchor("client-sleep", "anchor-sleep");
-        agents::testing::attach_dummy(&agents, "anchor-sleep");
-
-        // >60s WS gap: expiry drops the claim, the attachment keeps flowing.
-        web::expire_client_for_test("client-sleep");
-        assert!(!web::is_web_anchor("anchor-sleep"));
-
-        // The page reconnects (same clientId) and its resync re-attach runs:
-        // dispatch re-claims. (Without that re-claim, the reap below severs a
-        // live viewer's stream — the sev-4 recurrence.)
-        web::claim_anchor("client-sleep", "anchor-sleep");
-
-        reap_orphans_impl(&AppState::default(), &agents);
-        assert_eq!(
-            agents::testing::attached_anchors(&agents),
-            vec!["anchor-sleep".to_string()],
-            "a re-claimed anchor survives a GUI reload after the client's \
-             grace had expired"
-        );
-
-        web::release_anchor("anchor-sleep");
-        agents::detach_all(&agents);
     }
 
     /// A client that reconnected inside the grace window expires as a no-op:
-    /// keeps its terminals and its anchor claims.
+    /// it keeps its terminals.
     #[test]
     fn a_reconnected_client_survives_its_own_grace_expiry() {
         web::claim_term("client-back", "t-back");
-        web::claim_anchor("client-back", "anchor-back");
         web::mark_connected_for_test("client-back");
 
         assert!(web::expire_client_for_test("client-back").is_empty());
         assert!(web::is_web_owned("t-back"), "reconnected client keeps its terminals");
-        assert!(web::is_web_anchor("anchor-back"), "and its anchor claims");
 
         web::mark_disconnected_for_test("client-back");
         web::release_term("t-back");
-        web::release_anchor("anchor-back");
     }
 }
 

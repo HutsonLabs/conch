@@ -179,7 +179,7 @@ export class TabStrip {
     field.addEventListener("dblclick", (ev) => ev.stopPropagation());
     field.addEventListener("blur", () => close(field.value.trim()));
     field.addEventListener("keydown", (ev) => {
-      // Typing a name shouldn't reach the composer's shortcuts.
+      // Typing a name shouldn't reach the app's shortcuts.
       ev.stopPropagation();
       if (ev.key === "Enter") close(field.value.trim());
       else if (ev.key === "Escape") close(null);

@@ -6,14 +6,14 @@
 // and lightly polled while the palette is up. Status is read from the agent
 // dirs (~/.term-hut/agents) without attaching: the footer says so, and a
 // stalled permission prompt is one keystroke from unblocked (↵ on the
-// waiting row attaches and shows the prompt).
+// waiting row opens the session where you can answer it).
 //
-// ↵ attaches to the selected agent; ⌘↵ attaches AND anchors — it activates
-// (or, for a local agent, creates via anchorFolder) the anchor for that
-// agent's cwd + host and binds the agent to it, so the anchor machinery's
-// own restore path re-attaches from here on. Both fire a `fleet-attach`
-// CustomEvent on window carrying the agent's id and its verbatim `conn`, the
-// hook for the chat panel to attach a conversation that already exists.
+// ↵ opens the selected agent's own session in a terminal tab; ⌘↵ opens AND
+// anchors — it activates (or, for a local agent, creates via anchorFolder)
+// the anchor for that agent's cwd + host and binds the agent to it, so the
+// workspace follows the session you just opened. Both fire an `agent-open`
+// CustomEvent on window carrying the whole entry; dashboard.js owns the one
+// handler that turns it into a resumed tab (cwd prefix, remote copy-out).
 import { invoke } from "./tauri.js";
 import { div, el, tildify } from "./dom.js";
 
@@ -40,7 +40,7 @@ export function _setFleetFetchForTest(fn) {
 }
 
 export const PLACEHOLDER = "agents everywhere — filter by label, cwd, or host";
-export const WAIT_HINT = "is waiting for permission — ↵ attaches and shows the prompt";
+export const WAIT_HINT = "is waiting for permission — ↵ opens the session to answer it";
 
 /// How often the open palette re-reads the fleet. Light on purpose: each tick
 /// is one fleet_list, served per-host from the backend's snapshot cache.
@@ -141,7 +141,7 @@ export function groupFleet(data) {
     .sort((x, y) => (KIND_ORDER[x.kind] ?? 3) - (KIND_ORDER[y.kind] ?? 3)); // stable
 }
 
-// --- attach / anchor ---------------------------------------------------------
+// --- open / anchor -----------------------------------------------------------
 
 /// The anchor already covering this agent: bound to it outright, or sitting
 /// on the same cwd on the same host (local ⇔ no connection; ssh matched by
@@ -162,12 +162,12 @@ function findAnchorFor(A, a) {
   return hit?.id ?? null;
 }
 
-/// ↵ / ⌘↵. Both close the palette, surface the chat panel, and broadcast
-/// `fleet-attach` with the agent's id + verbatim conn. ⌘↵ additionally makes
+/// ↵ / ⌘↵. Both close the palette and broadcast `agent-open` with the whole
+/// entry, which dashboard.js resumes in a terminal tab. ⌘↵ additionally makes
 /// the agent's workspace the active anchor — creating it for a local cwd —
-/// and binds the agent to it (updateAnchor), so the anchor's own restore
-/// path attaches. Plain ↵ activates an anchor that already covers the agent
-/// but never creates or rebinds one.
+/// and binds the agent to it (updateAnchor), so the tree and the editor land
+/// on the same repo the session opens in. Plain ↵ activates an anchor that
+/// already covers the agent but never creates or rebinds one.
 async function choose(agent, { anchor = false } = {}) {
   if (!agent) return;
   closeFleetPalette();
@@ -184,10 +184,10 @@ async function choose(agent, { anchor = false } = {}) {
   } else if (A && anchorId) {
     A.setActiveAnchor(anchorId);
   }
-  window.dispatchEvent(new CustomEvent("show-panel", { detail: "claude" }));
   window.dispatchEvent(
-    new CustomEvent("fleet-attach", {
+    new CustomEvent("agent-open", {
       detail: {
+        agent,
         agentId: agent.id,
         conn: agent.conn ?? null,
         cwd: agent.meta?.cwd ?? null,
@@ -341,8 +341,8 @@ const SEARCH_SVG =
   '<path d="M10 10m-7 0a7 7 0 1 0 14 0a7 7 0 1 0 -14 0"/><path d="M21 21l-6 -6"/></svg>';
 
 const FOOT_HINTS = [
-  ["↵", "attach"],
-  ["⌘↵", "attach + anchor"],
+  ["↵", "open"],
+  ["⌘↵", "open + anchor"],
   ["esc", "close"],
 ];
 

@@ -139,22 +139,3 @@ export async function resetSession(paneKey) {
   bootLive.delete(paneKey);
   await invoke("zmx_kill", { sessions: [sessionName(paneKey)] }).catch(() => {});
 }
-
-/// Every `hut_` session on the host, with details, for the drawer's "shells"
-/// group. Empty when zmx is unavailable.
-export async function listShellSessions() {
-  if (!info.available) return [];
-  try {
-    const { parseSessions } = await import("./shellReconcile.js");
-    const rows = parseSessions(await invoke("zmx_list", { short: false }));
-    return rows.filter((r) => r.name.startsWith("hut_"));
-  } catch {
-    return [];
-  }
-}
-
-/// Kill sessions by name — the drawer's bulk action. Ids, never "everything".
-export function killSessions(names) {
-  if (!info.available || !names?.length) return Promise.resolve();
-  return invoke("zmx_kill", { sessions: names }).catch(() => {});
-}

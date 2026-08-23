@@ -1,26 +1,27 @@
-// The session diff inbox (#10), DOM half: one place to audit everything Claude
-// edited during a session, instead of scrolling back through an hour of
-// transcript to find out.
+// The diff inbox (#10), DOM half: one place to audit everything your agents
+// have changed and not committed, without opening each repo.
 //
-// The problem it solves: an agent run of any length leaves its edits scattered
-// across the log, interleaved with reads, greps and shell output. The chat
-// shows each edit at the moment it happened, which is the right thing for
-// following along and the wrong thing for reviewing — by the end nobody can
-// answer "what did this touch?" without scrolling. The inbox answers it in one
-// list, with the live diff of each file (not the tool call's claim about it),
-// per-hunk sign-off, and a link in each direction: back to the message that
-// caused the edit, forward into the editor at the changed line.
+// The problem it solves: an agent run of any length leaves its work spread
+// across a worktree, and the fleet card only ever says how much of it there is
+// (+412 −87). That number is enough to know something happened and useless for
+// deciding whether it was right. The inbox turns it into a list: every changed
+// file, the live diff of each (not a claim about it), per-hunk sign-off, and a
+// jump into the editor at the changed line.
 //
-// Three rules it lives by, matching the rest of the chat chrome:
-//   · Off until asked. The toggle is hidden until this conversation has edited
-//     something, and the panel itself is an overlay — it never takes space.
-//   · Current conversation only (todoStrip.js's rule, enforced the same way on
-//     `conv.logEl.isConnected`): a background agent's edits are not what is on
-//     screen and must not be reviewed as though they were.
-//   · Every read and every write carries the conn of the workspace the EDIT was
-//     made in, captured when it landed — never the active anchor's. A diff
-//     taken against whichever workspace happens to be in front later is a diff
-//     of the wrong repo, and a revert written there is a corruption.
+// Three rules it lives by:
+//   · Off until asked. The toggle on the fleet bar is hidden until some agent
+//     has uncommitted work, and the panel itself is an overlay.
+//   · The diff is the FILE's uncommitted diff, not "the agent's edits" — git
+//     cannot tell the two apart, and a hunk you typed yourself sits in the same
+//     list. The copy says so rather than implying an attribution git can't make.
+//   · Every read and every write carries the conn of the workspace the agent
+//     runs in, captured with the file — never the active anchor's. A diff taken
+//     against whichever workspace happens to be in front is a diff of the wrong
+//     repo, and a revert written there is a corruption.
+//
+// The feed is the fleet poll (dashboard.js): each tick hands this module one
+// agent's `git status` for its cwd. Nothing here polls, and nothing here knows
+// what a runtime is.
 //
 // The model, the review store and every revert decision are pure and live in
 // diffInbox.js (pinned by ui/test/diffInbox.test.js). Diff parsing is
@@ -30,13 +31,10 @@ import { invoke } from "./tauri.js";
 import { div, el, mkBtn } from "./dom.js";
 import { toast, confirmDialog } from "./toast.js";
 import { asDialog, setPressed } from "./a11y.js";
-import { allAnchors, activeConn } from "./anchors.js";
 import { parseUnifiedDiff } from "./gitHunks.js";
 import { renderHunkDiff } from "./diff.js";
-import { openInEditor, claudeEdited } from "./editor.js";
-import { editIndex, revealChatEdit } from "./editLinks.js";
 import { getUiState, saveUiState } from "./uistate.js";
-import { hostKey, normDir, displayPath, sameHost } from "./contextDrift.js";
+import { normDir, displayPath, sameHost } from "./hostPaths.js";
 import {
   createEditSet,
   editSetSummary,
@@ -55,103 +53,151 @@ import {
   HUNK_PAGE,
 } from "./diffInbox.js";
 
-// --- Session state ----------------------------------------------------------
+// The editor and the anchor list arrive lazily, behind seams the suite can
+// fill. Both are large graphs (CodeMirror; the SSH modal, menus and the trust
+// flow) and neither has any business loading because a toolbar button was
+// built — the editor is only needed once someone clicks Open, and the anchors
+// only to answer "is that file on the machine you are looking at?".
+//
+// Until anchors.js lands, that question answers "no", which disables an Open
+// button for the microtask it takes to arrive.
+let anchorsMod = null;
+let editorMod = null;
+export function _setAnchorsForTest(m) {
+  anchorsMod = m;
+}
+export function _setEditorForTest(m) {
+  editorMod = m;
+}
+const currentConn = () => anchorsMod?.activeConn?.() ?? null;
+const editorApi = async () => (editorMod ??= await import("./editor.js"));
 
-// The conversation the button is painting / the panel is showing. Same trick
-// todoStrip.js and contextBar.js use, so this module never imports convs.js.
-let shown = null;
+// --- What the inbox holds -----------------------------------------------------
+// One entry per agent that has uncommitted work, keyed by agent id: the id is
+// the only handle that survives a rename, a host switch and a restart, which
+// is what the review marks have to hang off.
+
+const inbox = new Map(); // agentId -> { id, label, root, conn, hostKey, set }
 
 let btnEl = null;
-const btn = () => (btnEl ??= document.getElementById("chat-diff-btn"));
 
-const editsOf = (conv) => (conv ? (conv.diffEdits ??= createEditSet()) : null);
-
-/// Review marks are session-scoped, on chatChrome's terms: uistate's
-/// "diffInbox", conversation key → file key → hunk id → true, wiped at launch
-/// by initClaudePanel. A restart starts with nothing signed off (the transcript
-/// it referred to is gone); a re-attach inside the running app keeps it.
-export function clearInboxReview() {
+/// Mount the toggle on the fleet bar. Called once, from dashboard.js buildBar.
+///
+/// Review marks are wiped here rather than migrated. They used to be keyed by
+/// conversation and are keyed by agent id now, so every mark on disk points at
+/// something this build cannot resolve — and a mark that silently attaches to
+/// the wrong file is worse than an empty inbox. One launch of unsigned hunks
+/// is the whole cost.
+export function mountDiffInbox(button) {
+  btnEl = button;
   saveUiState({ diffInbox: {} });
+  if (!anchorsMod) import("./anchors.js").then((m) => (anchorsMod ??= m)).catch(() => {});
+  button.addEventListener("click", () => openDiffInbox());
+  refreshDiffInbox();
 }
 
-const reviewed = (conv, fileKey, id) =>
-  isReviewed(getUiState().diffInbox, conv?.key, fileKey, id);
-
-function setReviewed(conv, fileKey, id, on) {
-  saveUiState({
-    diffInbox: withReviewed(getUiState().diffInbox, conv?.key, fileKey, id, on),
-  });
+/// The porcelain letter git_changed_files reports, as a word for the row.
+/// Anything unrecognised keeps its letter rather than being renamed "changed":
+/// a row that guesses is worse than one that quotes git.
+export function statusWord(entry) {
+  if (entry?.conflicted) return "conflicted";
+  switch (entry?.status) {
+    case "M": return "modified";
+    case "A": return "added";
+    case "D": return "deleted";
+    case "R": return "renamed";
+    case "U": return "untracked";
+    default: return String(entry?.status ?? "");
+  }
 }
 
-/// Where an edit happened, resolved ONCE as it lands. `conv.anchorId` names the
-/// workspace the agent is rooted at; its path and connection are what every
-/// later diff/read/write for this file must use. Resolving it lazily at render
-/// time would read whichever anchor is active then — a different repo, possibly
-/// a different machine.
-function placeEdit(conv, path) {
-  const anchor = allAnchors().find((a) => a.id === conv?.anchorId) ?? null;
-  const conn = anchor?.connection ?? null;
-  const host = hostKey(conn);
-  // A file outside the workspace has no root to run `git -C` in, so it is
-  // recorded without one and its row says the diff is unavailable rather than
-  // running git somewhere arbitrary.
-  //
-  // A LITERAL prefix, not contextDrift's isUnder: the relative path handed to
-  // `git -C <root> diff -- <rel>` is a slice of this string, and isUnder's
-  // normalisation (it folds macOS's /private aliases) can call a path "inside"
-  // a root that isn't a prefix of it — which would slice a nonsense rel and
-  // diff the wrong file, or nothing.
-  const r = normDir(anchor?.path ?? "");
-  const root = r && path.startsWith(r + "/") ? r : null;
-  return { root, conn, hostKey: host };
-}
-
-/// File one edit as it lands. Called from stream.js's attachToolResult, beside
-/// the existing claudeEdited()/noteChatEdit() hand-offs — one place decides an
-/// edit happened, and this is the third thing filed off that one decision.
-export function noteSessionEdit(conv, path, tool) {
-  if (!conv || !path) return;
-  const set = editsOf(conv);
-  const before = set.dropped;
-  set.note({ path, tool: tool ?? null, at: Date.now(), ...placeEdit(conv, path) });
+/// File one agent's uncommitted work, as the fleet poll last read it.
+///
+/// `entries` is git_changed_files' output for `agent.cwd` — repo-relative
+/// paths — so the set is REPLACED rather than added to: a file that has been
+/// committed or reverted since the last tick must leave the inbox, and the
+/// only thing that knows it has is git's answer this tick.
+export function noteAgentEdits(agent, entries) {
+  const id = agent?.id;
+  const root = normDir(agent?.cwd ?? "");
+  if (!id || !root) return;
+  const list = entries ?? [];
+  if (!list.length) {
+    inbox.delete(id);
+    refreshDiffInbox();
+    return;
+  }
+  const hit = inbox.get(id) ?? { set: createEditSet() };
+  const rec = {
+    id,
+    label: agent.label || id,
+    root,
+    conn: agent.conn ?? null,
+    hostKey: agent.hostKey ?? "local",
+    set: hit.set,
+  };
+  rec.set.clear();
+  const at = Date.now();
+  for (const e of list) {
+    if (!e?.path) continue;
+    rec.set.note({
+      path: `${root}/${e.path}`,
+      root,
+      conn: rec.conn,
+      hostKey: rec.hostKey,
+      status: statusWord(e),
+      at,
+    });
+  }
   // The cap is stated, never silent: a review surface that quietly forgets
   // files is worse than one that admits it can't hold them all.
-  if (set.dropped !== before) {
-    console.warn(`diff inbox: ${capNote("file", set.dropped)}`);
+  if (rec.set.dropped) console.warn(`diff inbox: ${capNote("file", rec.set.dropped)}`);
+  inbox.set(id, rec);
+  refreshDiffInbox();
+}
+
+/// Drop the agents the fleet no longer lists. An agent dir that has been
+/// deleted has no work to review, and a stale section would invite a revert
+/// against a repo nobody is watching any more.
+export function pruneAgentEdits(liveIds) {
+  const live = new Set(liveIds ?? []);
+  let gone = false;
+  for (const id of [...inbox.keys()]) {
+    if (live.has(id)) continue;
+    inbox.delete(id);
+    expandedFor(id).clear();
+    gone = true;
   }
-  refreshDiffInbox(conv); // repaints the open panel too
+  if (gone) refreshDiffInbox();
 }
 
-/// Forget a conversation's edits. Called where the transcript stops being the
-/// same session (a new session, a resume of a different one) — beside the same
-/// resetTodos() this mirrors. NOT on a re-attach: that is the same session
-/// replaying, and its edits are still this session's.
-export function resetSessionEdits(conv) {
-  if (!conv) return;
-  conv.diffEdits?.clear();
-  loaded.clear();
-  expanded.clear();
-  filePage = 1;
-  refreshDiffInbox(conv);
+/// Every agent with work, newest-touched first — the panel's render order and
+/// the toggle's count in one place.
+function sections() {
+  return [...inbox.values()]
+    .map((rec) => ({ rec, files: rec.set.files() }))
+    .filter((s) => s.files.length);
 }
 
-/// Repaint the toggle for `conv`. A no-op for any conversation whose log isn't
-/// mounted — exactly one is, so a background agent's edits can never repaint
-/// the visible button.
-export function refreshDiffInbox(conv) {
-  const b = btn();
-  if (!b) return;
-  if (!conv || !conv.logEl?.isConnected) return;
-  shown = conv;
-  const files = editsOf(conv).files();
-  b.hidden = !files.length;
-  const count = b.querySelector(".dcount");
-  if (count) count.textContent = String(files.length);
-  const summary = editSetSummary(files);
-  b.title = summary ? `Review this session's edits — ${summary}` : "Review this session's edits";
-  b.setAttribute("aria-label", b.title);
-  setPressed(b, !!overlay);
-  if (overlay && files.length) render();
+const totalFiles = (list) => list.reduce((n, s) => n + s.files.length, 0);
+
+/// Repaint the toggle, and the panel if it is open.
+function refreshDiffInbox() {
+  if (!btnEl) return;
+  const list = sections();
+  const n = totalFiles(list);
+  btnEl.hidden = !n;
+  const count = btnEl.querySelector(".hk-count");
+  if (count) {
+    count.hidden = !n;
+    count.textContent = String(n);
+  }
+  const who = list.length === 1 ? list[0].rec.label : `${list.length} agents`;
+  btnEl.title = n ? `Uncommitted edits — ${editSetSummary(new Array(n))} across ${who}`
+                  : "Uncommitted edits";
+  btnEl.setAttribute("aria-label", btnEl.title);
+  setPressed(btnEl, !!overlay);
+  if (overlay) render();
 }
 
 // --- The panel --------------------------------------------------------------
@@ -163,19 +209,33 @@ let releaseDialog = null;
 
 // Per-file view state, keyed by the edit set's file key. Kept OUTSIDE the
 // overlay so reopening the panel lands where the reader left it.
-const expanded = new Set();
+const expanded = new Map(); // agentId -> Set(fileKey)
 const loaded = new Map(); // fileKey -> { text, file, staged, error, page }
 let filePage = 1; // how many pages of the file list have been asked for
 
-export function closeDiffInbox() {
+const expandedFor = (id) => {
+  let s = expanded.get(id);
+  if (!s) expanded.set(id, (s = new Set()));
+  return s;
+};
+
+const reviewed = (agentId, fileKey, id) =>
+  isReviewed(getUiState().diffInbox, agentId, fileKey, id);
+
+function setReviewed(agentId, fileKey, id, on) {
+  saveUiState({
+    diffInbox: withReviewed(getUiState().diffInbox, agentId, fileKey, id, on),
+  });
+}
+
+function closeDiffInbox() {
   if (!overlay) return;
   releaseDialog?.();
   releaseDialog = null;
   overlay.remove();
   overlay = null;
   listEl = statusEl = null;
-  const b = btn();
-  if (b) setPressed(b, false);
+  if (btnEl) setPressed(btnEl, false);
 }
 
 /// Fetch one file's live diff. The unstaged diff is the truth about what is on
@@ -201,13 +261,14 @@ async function loadFile(rec) {
   }
 }
 
-async function toggleFile(rec) {
-  if (expanded.has(rec.key)) {
-    expanded.delete(rec.key);
+async function toggleFile(agentId, rec) {
+  const open = expandedFor(agentId);
+  if (open.has(rec.key)) {
+    open.delete(rec.key);
     render();
     return;
   }
-  expanded.add(rec.key);
+  open.add(rec.key);
   render();
   if (!loaded.has(rec.key)) {
     loaded.set(rec.key, await loadFile(rec));
@@ -220,9 +281,7 @@ async function toggleFile(rec) {
 /// status service should re-scan the repo.
 async function refetch(rec) {
   loaded.set(rec.key, await loadFile(rec));
-  // `follow` false: a revert is the user reading this panel, not an agent
-  // edit — it must refresh an open buffer but never steal the pane.
-  claudeEdited(rec.path, null, false).catch(() => {});
+  editorApi().then((m) => m.agentEdited(rec.path)).catch(() => {});
   invoke("git_status_poke", { root: rec.root, conn: rec.conn }).catch(() => {});
   if (overlay) render();
 }
@@ -322,12 +381,12 @@ async function revertFile(rec) {
 
 /// Jump into the editor at a line. Guarded on the file being on the SAME
 /// FILESYSTEM as the active workspace: the editor opens through the active
-/// anchor's connection, so opening a remote session's file while a local
+/// anchor's connection, so opening a remote agent's file while a local
 /// workspace is in front would read a local path that isn't the same file
-/// (contextDrift's rule 1 — a path comparison only means anything within one
+/// (hostPaths.js's rule — a path comparison only means anything within one
 /// filesystem).
 function openable(rec) {
-  return sameHost(rec.conn, activeConn());
+  return sameHost(rec.conn, currentConn());
 }
 
 function openAt(rec, line) {
@@ -337,30 +396,13 @@ function openAt(rec, line) {
   }
   closeDiffInbox();
   window.dispatchEvent(new CustomEvent("show-panel", { detail: "editor" }));
-  openInEditor(rec.path, undefined, line ? { line } : undefined);
+  editorApi()
+    .then((m) => m.openInEditor(rec.path, undefined, line ? { line } : undefined))
+    .catch((e) => toast(String(e), "err"));
 }
 
-/// Back to the message that made the edit. editLinks.js's index is the app's
-/// one path → message map (#7) — reused, never duplicated. It holds live DOM
-/// elements, so an entry that has left the log is simply absent and the button
-/// says why instead of scrolling nowhere.
-function chatButton(rec) {
-  const entry = editIndex.get(rec.path);
-  const b = mkBtn("Message", "dinbox-act", () => {
-    closeDiffInbox();
-    revealChatEdit(entry);
-  });
-  if (!entry) {
-    b.disabled = true;
-    b.title = "That message is no longer in the transcript";
-  } else {
-    b.title = "Scroll the chat to the message that made this edit";
-  }
-  return b;
-}
-
-function fileHeader(conv, rec) {
-  const open = expanded.has(rec.key);
+function fileHeader(agent, rec) {
+  const open = expandedFor(agent.id).has(rec.key);
   const st = loaded.get(rec.key);
   const head = div("dinbox-file" + (open ? " open" : ""));
   head.appendChild(el("span", "dcaret", "▸"));
@@ -372,10 +414,10 @@ function fileHeader(conv, rec) {
   // A remote workspace is named on the row: two rows can be the same path on
   // two machines, and only this says which is which.
   if (rec.conn) head.appendChild(el("span", "dinbox-host", rec.conn.host));
-  head.appendChild(el("span", "dinbox-count", `${rec.edits}×`));
+  if (rec.status) head.appendChild(el("span", "dinbox-count", rec.status));
   if (st?.staged) head.appendChild(el("span", "dinbox-tag", "staged"));
   if (st?.file) {
-    const p = reviewProgress(getUiState().diffInbox, conv?.key, rec.key, st.file.hunks);
+    const p = reviewProgress(getUiState().diffInbox, agent.id, rec.key, st.file.hunks);
     const badge = el("span", "dinbox-rev" + (p.done ? " done" : ""), `${p.reviewed}/${p.total}`);
     badge.title = "Hunks you have marked reviewed";
     head.appendChild(badge);
@@ -385,18 +427,17 @@ function fileHeader(conv, rec) {
   head.setAttribute("aria-expanded", String(open));
   const toggle = (ev) => {
     if (ev.target.closest(".dinbox-act")) return; // the row's own buttons
-    toggleFile(rec);
+    toggleFile(agent.id, rec);
   };
   head.addEventListener("click", toggle);
   head.addEventListener("keydown", (ev) => {
     if (ev.key === "Enter" || ev.key === " ") {
       ev.preventDefault();
-      toggleFile(rec);
+      toggleFile(agent.id, rec);
     }
   });
 
   const acts = div("dinbox-acts");
-  acts.appendChild(chatButton(rec));
   const openBtn = mkBtn("Open", "dinbox-act", () => openAt(rec, null));
   openBtn.title = openable(rec)
     ? "Open this file in the editor"
@@ -415,7 +456,7 @@ function fileHeader(conv, rec) {
 /// One file's hunks, paged. Only the hunks on screen are built: a 300-hunk
 /// file renders HUNK_PAGE of them and says how many are left, rather than
 /// laying out thousands of rows nobody scrolls to.
-function fileBody(conv, rec) {
+function fileBody(agent, rec) {
   const body = div("dinbox-body");
   const st = loaded.get(rec.key);
   if (!st) {
@@ -427,10 +468,13 @@ function fileBody(conv, rec) {
     return body;
   }
   if (!st.file) {
-    // The edit happened, but git sees nothing: it was reverted by hand, or
-    // committed, or the write made no net change.
+    // git listed the file but has no diff for it: an untracked file (git
+    // diffs nothing it has never seen), or it was committed between the poll
+    // and this click.
     body.appendChild(
-      div("dinbox-note", "no uncommitted changes — this edit was committed or already undone")
+      div("dinbox-note", rec.status === "untracked"
+        ? "untracked — git has no diff for a file it has never seen"
+        : "no uncommitted changes — this was committed or already undone")
     );
     return body;
   }
@@ -439,7 +483,7 @@ function fileBody(conv, rec) {
   renderHunkDiff(host, hunksAsDiff(st.file, page.items), {
     collapsible: true,
     foldContext: true,
-    actions: hunkActions(conv, rec, st),
+    actions: hunkActions(agent, rec, st),
   });
   body.appendChild(host);
   if (page.more) {
@@ -458,7 +502,7 @@ function fileBody(conv, rec) {
 
 /// The per-hunk buttons. renderHunkDiff hands each action the minimal patch for
 /// its hunk (buildHunkPatch), which is all three of these need.
-function hunkActions(conv, rec, st) {
+function hunkActions(agent, rec, st) {
   const acts = [
     {
       label: "Open",
@@ -477,7 +521,7 @@ function hunkActions(conv, rec, st) {
         const h = parseUnifiedDiff(patch)[0]?.hunks?.[0];
         if (!h) return;
         const id = hunkId(h);
-        setReviewed(conv, rec.key, id, !reviewed(conv, rec.key, id));
+        setReviewed(agent.id, rec.key, id, !reviewed(agent.id, rec.key, id));
         render();
       },
     },
@@ -495,16 +539,16 @@ function hunkActions(conv, rec, st) {
 }
 
 /// Paint reviewed hunks after the fact. renderHunkDiff owns the hunk bars, and
-/// teaching it about review state would push a chat-inbox concept into the
-/// shared diff renderer that the editor and the git pane also use. Instead the
-/// bars are walked in the same order as the hunks they came from — one pass,
-/// same list, no second source of truth.
-function markReviewed(conv, rec, host, hunks) {
+/// teaching it about review state would push an inbox concept into the shared
+/// diff renderer that the editor and the git pane also use. Instead the bars
+/// are walked in the same order as the hunks they came from — one pass, same
+/// list, no second source of truth.
+function markReviewed(agent, rec, host, hunks) {
   const bars = host.querySelectorAll(".dhunk");
   hunks.forEach((h, i) => {
     const bar = bars[i];
     if (!bar) return;
-    if (!reviewed(conv, rec.key, hunkId(h))) return;
+    if (!reviewed(agent.id, rec.key, hunkId(h))) return;
     bar.classList.add("dhunk-reviewed");
     const b = [...bar.querySelectorAll(".dhunk-act")].find((x) => x.textContent === "Reviewed");
     if (b) {
@@ -514,40 +558,64 @@ function markReviewed(conv, rec, host, hunks) {
   });
 }
 
+/// One agent's heading: who, where, and how much. The host is on the heading
+/// rather than every row when the whole section shares it.
+function agentHeader(agent, files) {
+  const head = div("dinbox-agent");
+  head.appendChild(el("span", "dagent-name", agent.label));
+  head.appendChild(el("span", "dagent-dir", displayPath(agent.root, {})));
+  head.appendChild(el("span", "dagent-count", editSetSummary(files)));
+  return head;
+}
+
 function render() {
   if (!listEl) return;
   const scroll = listEl.scrollTop;
-  const conv = shown;
-  const set = editsOf(conv);
-  const files = set ? set.files() : [];
+  const list = sections();
   listEl.textContent = "";
-  if (!files.length) {
+  if (!list.length) {
     listEl.appendChild(
       div(
         "dinbox-empty",
-        "No file edits in this session yet. Anything Claude writes with Edit, MultiEdit, " +
-          "Write or NotebookEdit shows up here for review."
+        "No agent has uncommitted work right now. Anything an agent changes in its " +
+          "worktree and hasn't committed shows up here for review."
       )
     );
     statusEl.textContent = "";
     statusEl.hidden = true;
     return;
   }
-  const page = pageSlice(files, filePage, INBOX_PAGE);
-  for (const rec of page.items) {
-    listEl.appendChild(fileHeader(conv, rec));
-    if (!expanded.has(rec.key)) continue;
-    const body = fileBody(conv, rec);
-    listEl.appendChild(body);
-    const st = loaded.get(rec.key);
-    const host = body.querySelector(".dinbox-diff");
-    if (st?.file && host) {
-      markReviewed(conv, rec, host, pageSlice(st.file.hunks, st.page ?? 1, HUNK_PAGE).items);
+  // One page across the whole inbox, not per agent: the cost being paged
+  // against is rows on screen, and a reader with forty files does not care
+  // which agent they came from.
+  let budget = pageSlice(new Array(totalFiles(list)), filePage, INBOX_PAGE).shown;
+  let more = 0;
+  let dropped = 0;
+  for (const { rec, files } of list) {
+    dropped += rec.set.dropped;
+    if (budget <= 0) {
+      more += files.length;
+      continue;
+    }
+    const show = files.slice(0, budget);
+    more += files.length - show.length;
+    budget -= show.length;
+    listEl.appendChild(agentHeader(rec, files));
+    for (const f of show) {
+      listEl.appendChild(fileHeader(rec, f));
+      if (!expandedFor(rec.id).has(f.key)) continue;
+      const body = fileBody(rec, f);
+      listEl.appendChild(body);
+      const st = loaded.get(f.key);
+      const host = body.querySelector(".dinbox-diff");
+      if (st?.file && host) {
+        markReviewed(rec, f, host, pageSlice(st.file.hunks, st.page ?? 1, HUNK_PAGE).items);
+      }
     }
   }
-  if (page.more) {
+  if (more) {
     listEl.appendChild(
-      mkBtn(`Show ${Math.min(page.more, INBOX_PAGE)} more files (${page.more} left)`, "dinbox-more", () => {
+      mkBtn(`Show ${Math.min(more, INBOX_PAGE)} more files (${more} left)`, "dinbox-more", () => {
         filePage++;
         render();
       })
@@ -555,10 +623,10 @@ function render() {
   }
   // Both counts are stated, never implied: what is on screen, and what the cap
   // has already thrown away (the same sentence the console got).
-  const parts = [editSetSummary(files)];
-  if (page.more) parts.push(`${page.shown} shown`);
-  const dropped = capNote("file", set.dropped);
-  if (dropped) parts.push(dropped);
+  const parts = [editSetSummary(new Array(totalFiles(list)))];
+  if (more) parts.push(`${totalFiles(list) - more} shown`);
+  const capped = capNote("file", dropped);
+  if (capped) parts.push(capped);
   statusEl.textContent = parts.filter(Boolean).join(" · ");
   statusEl.hidden = !statusEl.textContent;
   listEl.scrollTop = scroll;
@@ -569,11 +637,11 @@ export function openDiffInbox() {
   filePage = 1;
   overlay = div("modal-overlay dinbox-overlay");
   const panel = div("modal dinbox");
-  const title = el("h2", "modal-title", "Session edits");
+  const title = el("h2", "modal-title", "Uncommitted edits");
   const sub = el(
     "span",
     "dinbox-sub",
-    "Every file Claude edited in this conversation. Each shows the file's live " +
+    "Every file your agents have changed and not committed. Each shows the file's live " +
       "uncommitted diff — your own changes to the same file are in it too."
   );
   const head = div("dinbox-head");
@@ -595,14 +663,19 @@ export function openDiffInbox() {
     }
   });
   document.body.appendChild(overlay);
-  releaseDialog = asDialog(overlay, panel, { label: "Session edits" });
+  releaseDialog = asDialog(overlay, panel, { label: "Uncommitted edits" });
   panel.focus();
   render();
-  const b = btn();
-  if (b) setPressed(b, true);
+  if (btnEl) setPressed(btnEl, true);
 }
 
-/// Wire the context-row toggle. Called once from initClaudePanel.
-export function initDiffInbox() {
-  btn()?.addEventListener("click", () => openDiffInbox());
+/// Test seam: the module holds one inbox for the life of the page, and bun's
+/// suite shares a module registry.
+export function _resetForTest() {
+  inbox.clear();
+  expanded.clear();
+  loaded.clear();
+  filePage = 1;
+  btnEl = null;
+  closeDiffInbox();
 }

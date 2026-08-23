@@ -70,9 +70,8 @@ function connect() {
 
   ws.onopen = () => {
     // Backoff resets only once the connection has proven itself: every reopen
-    // triggers a full agent re-attach replay pass (claude.js ws://resync,
-    // reason "reopen" — deliberately not rate-limited there, because a reopen
-    // is a real gap). Resetting instantly would let a connect-then-die flap
+    // makes every subscriber replay what it missed (ws://resync, reason
+    // "reopen"). Resetting instantly would let a connect-then-die flap
     // reconnect (and replay) at ~1Hz forever; holding the reset keeps a flap
     // climbing toward the 8s cap, which spaces the replay passes too.
     const opened = ws;
@@ -85,7 +84,7 @@ function connect() {
     // gone from the wire. Terminals replay what they missed from the server's
     // ring buffer.
     // reason distinguishes a real gap (reopen: frames provably lost) from a
-    // server lag hint — claude.js rate-limits the latter's re-attach pass.
+    // server lag hint, which a subscriber may choose to rate-limit.
     if (everOpened) emitLocal("ws://resync", { reason: "reopen" });
     everOpened = true;
   };

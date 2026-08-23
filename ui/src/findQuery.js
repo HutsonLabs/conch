@@ -1,5 +1,5 @@
 // Query → RegExp for the find bar (ui/src/find.js). Pure — no DOM — so the
-// chat backend's semantics are pinned by ui/test/findQuery.test.js.
+// bar's semantics are pinned by ui/test/findQuery.test.js.
 //
 // The terminal backend doesn't search with this (the vendored search addon
 // compiles its own regex from the same three flags), but the bar still calls

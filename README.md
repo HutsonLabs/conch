@@ -1,56 +1,58 @@
 # term.hut
 
 A local, agent-aware terminal for macOS. Tauri v2 shell, Rust PTY backend
-(`portable-pty`), xterm.js frontend — plus a built-in Claude Code chat panel.
+(`portable-pty`), xterm.js frontend — plus a fleet view of every agent running
+on every host you use.
 
-## Claude chat panel
+## Agents and the fleet
 
-Toggle in the titlebar: **Terminal / Split / Claude**. The terminal session
-stays alive in every view.
+Toggle in the titlebar: **Terminal / Editor / Fleet**, and Split composes any
+two of them. The terminal session stays alive in every view.
 
-The panel drives the user's installed `claude` CLI over its public headless
-protocol — the same mechanism the official VS Code extension uses:
+An agent here is a long-running process in a directory doing work on a repo. It
+is `claude` by default, and nothing past the default assumes so: the runtime is
+recorded in the agent's `meta.jsonl` at spawn, and
+`src-tauri/src/adapters/` turns that directory's bytes into a state — the
+`claude` adapter by parsing the CLI's `stream-json`, the `generic` one from
+process liveness, exit code, output tail and `git status`. A card only offers
+what its runtime can actually deliver: no usage rings without token counts, no
+*answer* button where nothing speaks a control protocol. Absent, rather than
+present and dead.
 
-```
-claude -p --input-format stream-json --output-format stream-json \
-       --include-partial-messages --verbose --permission-mode <mode>
-```
-
-- Rust (`src-tauri/src/claude.rs`) spawns the CLI, keeps stdin open for
-  multi-turn NDJSON, and relays each stdout line to the webview
-  (`claude://message` / `claude://stderr` / `claude://exit`).
-- The panel (`ui/src/claude.js`, vanilla JS) renders token-level streaming
-  (`stream_event` text/thinking/tool_use deltas), tool-call chips, subagent
-  activity, and per-turn cost/duration from `result` messages.
+- **Interactive work happens in the TUI.** ⌘T in the fleet launches an agent;
+  **Open in terminal** on its card spawns a tab running `claude --resume
+  <session>` in that agent's cwd. term.hut used to render the headless stream
+  itself, and the CLI's own TUI is simply better at it — while term.hut already
+  has an excellent pane for running programs. Persistence is the tier every
+  other shell gets: with `zmx` installed (Settings ▸ Terminal ▸ Persistent
+  shells) a restart reattaches the live TUI; without it, scrollback replays.
+- **The fleet is where you watch and land the work.** ⌘3 (or ⌘⇧D) for the
+  panel, ⌘⇧A for the palette over whatever you're doing. Every agent on every
+  host, local and remote, with its state, branch, diffstat, tool tail and cost,
+  and the bell rings when one needs an answer, errors or finishes.
 - **Auth is inherited**: the spawned CLI reads its own keychain /
   `~/.claude` credentials, so term.hut has zero Anthropic auth code.
 - **Sessions outlive the app.** The CLI isn't a child process — it runs
   `nohup`'d behind a FIFO in `~/.term-hut/agents/<id>/` on whichever host it
-  belongs to, appending its stream to `out.ndjson`. Closing term.hut *detaches*;
-  reopening (or another device over ssh) *re-attaches*, replaying the stream and
-  then following it. (The detached-agents design doc was retired in the
-  `e4df9d8` docs cleanup — recover it with
-  `git show e4df9d8^:docs/detached-agents.md`.)
-- **Conversation tabs can be renamed** (right-click or double-click a chat tab).
-  The name goes through the CLI's own `/rename`, which appends a `custom-title`
-  record to the session transcript — so it survives a restart, and `claude
-  --resume` in a plain terminal shows the same name. Terminal and editor tabs
-  deliberately can't be renamed: the shell owns one title (OSC 0/2) and the
-  filesystem the other.
-- Permission mode is selectable per session (accept edits / default / plan /
-  bypass). Interactive per-tool approval uses the CLI's control protocol,
-  which is officially undocumented — deliberately not hand-rolled here;
+  belongs to, appending its stream to `out.ndjson`. Closing term.hut leaves the
+  agent running; the next time you open the app — on that machine or another one
+  over ssh — the run is in the fleet, because the directory is the contract.
+  (The detached-agents design doc was retired in the `e4df9d8` docs cleanup —
+  recover it with `git show e4df9d8^:docs/detached-agents.md`.)
+- Permission mode is selectable per agent at launch (accept edits / default /
+  plan / bypass). An interactive session answers its own per-tool prompts in the
+  TUI. Unattended agents have nobody at a TUI, so their cards answer over the
+  CLI's control protocol, which is officially undocumented — for finer gating,
   use permission modes + `~/.claude/settings.json` allow/deny rules or
-  `PreToolUse` hooks for finer gating.
-- **`/btw <question>` asks a side question** — a one-off, tool-less answer from
-  the live conversation's context that costs the turn nothing and can be asked
-  *while* a turn runs. It answers in its own panel over the composer and never
-  enters the transcript. Same `side_question` control request (and the same
-  command name) the CLI's own TUI uses; see
-  [docs/claude-2.1.237-protocol-notes.md](docs/claude-2.1.237-protocol-notes.md)
-  (earlier per-release notes, including the 2.1.228 set that introduced
-  side questions, live at `git show e4df9d8^:docs/claude-2.1.228-protocol-notes.md`).
-  The panel is resizable by its top edge (persisted; double-click to reset).
+  `PreToolUse` hooks.
+
+If you used the in-app chat panel, what went with it: `/btw` side questions, the
+turn rail, focus fold, the rewind UI, inline plan and permission cards for
+interactive sessions, renaming a chat tab through `/rename`, and dragging
+attachments onto a composer. The TUI has its own answers for most of them. The
+cards survive for unattended agents, where there is no TUI to prompt anyone. No
+agent was lost with the panel: the agent directory is untouched and `claude
+--resume` still reaches it.
 
 ## Unattended agents (cron)
 
@@ -152,7 +154,7 @@ hut src/main.rs                # a shell; `hut .` anchors a folder
 
 Each opens the file in the editor pane *and* anchors its workspace — the
 nearest enclosing git repo, or the containing folder outside one — so the tree,
-chat and LSP are pointed at the same project.
+editor and LSP are pointed at the same project.
 
 Nothing is grabbed on install: every type is registered as `Alternate` (or
 `None`), so term.hut appears in Open With but stays out of the way until you

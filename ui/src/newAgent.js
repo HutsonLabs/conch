@@ -36,21 +36,21 @@ export function _setInvokeForTest(fn) {
 }
 
 // --- vocabularies -------------------------------------------------------------
-// Pinned to the composer's exact spellings (ui/src/claude.js MODELS and
-// index.html's #perm-mode / #effort-pick options). Not imported from claude.js:
-// that module grabs its composer DOM at import time and cannot load outside
-// the full page, while these are five lines that a test in either file pins.
+// The CLI's own spellings for the three knobs `hut agent run` forwards. Kept
+// as plain lists here — this module is the app's only authority on them now,
+// and a `hut agent run --help` drift shows up as a test change, not a silent
+// mis-spelled flag.
 
-/// "" = let the CLI decide (claude.js MODELS, verbatim).
+/// "" = let the CLI decide.
 export const MODELS = ["", "opus", "opus[1m]", "sonnet", "sonnet[1m]", "haiku", "fable"];
 export const MODEL_LABELS = {
   "": "default",
   "opus[1m]": "opus (1M context)",
   "sonnet[1m]": "sonnet (1M context)",
 };
-/// #effort-pick, in the composer's order; "medium" is the composer's default.
+/// --effort, low to high; "medium" is the default.
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
-/// #perm-mode: [value, label] pairs in the composer's order.
+/// --permission-mode: [value, label] pairs, least to most permissive.
 export const PERM_MODES = [
   ["default", "ask"],
   ["acceptEdits", "accept edits"],

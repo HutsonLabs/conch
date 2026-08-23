@@ -73,9 +73,8 @@ pub struct RemotePty {
 
 // A remote shell that stops draining (Ctrl+S, a wedged foreground program)
 // exhausts the SSH channel window, and `data_bytes` then parks until it
-// reopens — same hazard RemoteWriter::write_line_timed guards against. Bound
-// the send so a stuck tab drops keystrokes with an error instead of parking
-// its worker thread forever.
+// reopens. Bound the send so a stuck tab drops keystrokes with an error
+// instead of parking its worker thread forever.
 const REMOTE_WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl RemotePty {
@@ -93,53 +92,6 @@ impl RemotePty {
     pub fn resize(&self, cols: u16, rows: u16) -> Result<(), String> {
         block_on(self.write.window_change(cols as u32, rows as u32, 0, 0))
             .map_err(|e| e.to_string())
-    }
-}
-
-// The writable end of a remote detached agent: a channel running
-// `cat > <agent>/in`, so every line we send lands in the agent's FIFO. The
-// agent itself is nohup'd and outlives this channel — closing it detaches, it
-// does not stop anything.
-pub struct RemoteWriter {
-    write: russh::ChannelWriteHalf<client::Msg>,
-}
-
-impl RemoteWriter {
-    // Write one already-newline-terminated NDJSON line to the agent's FIFO,
-    // giving up after `timeout`. The channel send backs up when the remote
-    // agent stops draining its FIFO (ssh flow control fills), which without a
-    // timeout would park this thread indefinitely. Ok(true) = written,
-    // Ok(false) = timed out, Err = channel failure.
-    pub fn write_line_timed(
-        &self,
-        line: &str,
-        timeout: std::time::Duration,
-    ) -> Result<bool, String> {
-        let fut = self.write.data_bytes(line.as_bytes().to_vec());
-        match block_on(tokio::time::timeout(timeout, fut)) {
-            Ok(Ok(())) => Ok(true),
-            Ok(Err(e)) => Err(e.to_string()),
-            Err(_) => Ok(false),
-        }
-    }
-}
-
-impl Drop for RemoteWriter {
-    fn drop(&mut self) {
-        let _ = block_on(self.write.close());
-    }
-}
-
-// The readable end: a channel running the attach script, whose stdout is the
-// agent's replayed + followed NDJSON. Closing it stops the stream and leaves
-// the agent running.
-pub struct RemoteReader {
-    write: russh::ChannelWriteHalf<client::Msg>,
-}
-
-impl RemoteReader {
-    pub fn close(&self) {
-        let _ = block_on(self.write.close());
     }
 }
 
@@ -459,9 +411,9 @@ impl SshManager {
     /// the TCP session (the server frees all its channels), and the next
     /// command redials cold — the same self-healing the user-facing
     /// "Reconnect workspace" relies on. The cost when the host was merely
-    /// slow, not sick: channels riding that connection (remote PTYs, agent
-    /// readers) are cut and their exit events fire; the attach machinery
-    /// re-attaches, and a genuinely stalled transport was doomed either way.
+    /// slow, not sick: channels riding that connection (remote PTYs, LSP
+    /// streams) are cut and their exit events fire; the frontend respawns
+    /// them, and a genuinely stalled transport was doomed either way.
     pub fn exec_deadline(
         &self,
         conn: &SshConn,
@@ -497,7 +449,7 @@ impl SshManager {
         ))
     }
 
-    // Long-lived stdio channel (LSP / claude in later phases). Caller drives it
+    // Long-lived stdio channel (LSP). Caller drives it
     // via `.wait()` / `.make_writer()` / `.into_stream()`.
     #[allow(dead_code)] // wired in a later phase
     pub fn exec_stream(
@@ -520,6 +472,7 @@ impl SshManager {
     // the local IdeServer, so a remote `claude` gets mcp__ide__* tools. Returns
     // the remote port to export as CLAUDE_CODE_SSE_PORT. Best-effort: None means
     // spawn without IDE integration rather than fail.
+    #[allow(dead_code)] // the remote-spawn path that exports the port is being rebuilt
     pub fn ide_forward(&self, conn: &SshConn) -> Option<u32> {
         if self.ide_port.load(Ordering::SeqCst) == 0 {
             return None;
@@ -527,83 +480,6 @@ impl SshManager {
         block_on(async {
             let handle = self.connection(conn).await.ok()?;
             handle.tcpip_forward("127.0.0.1", 0).await.ok()
-        })
-    }
-
-    // Attach to a detached remote agent: run the attach script on an exec
-    // channel and stream its stdout as claude://message, stderr as
-    // claude://stderr, ending with claude://exit keyed by generation. `quiet`
-    // suppresses that final exit when *we* tore the stream down (a deliberate
-    // detach is not the agent dying). Closing the returned handle detaches
-    // without touching the remote process.
-    pub fn agent_reader(
-        &self,
-        app: tauri::AppHandle,
-        conn: &SshConn,
-        cmd: &str,
-        anchor_id: String,
-        agent_id: String,
-        my_gen: u64,
-        quiet: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    ) -> Result<RemoteReader, String> {
-        block_on(async {
-            let handle = self.connection(conn).await?;
-            let channel = handle
-                .channel_open_session()
-                .await
-                .map_err(|e| e.to_string())?;
-            channel.exec(true, cmd).await.map_err(|e| e.to_string())?;
-
-            let (mut read, write) = channel.split();
-            tauri::async_runtime::spawn(async move {
-                let mut out_buf: Vec<u8> = Vec::new();
-                let mut err_buf: Vec<u8> = Vec::new();
-                loop {
-                    match read.wait().await {
-                        Some(ChannelMsg::Data { data }) => {
-                            out_buf.extend_from_slice(&data);
-                            emit_lines(&app, &anchor_id, &agent_id, my_gen, &mut out_buf, "claude://message", true);
-                        }
-                        Some(ChannelMsg::ExtendedData { data, .. }) => {
-                            err_buf.extend_from_slice(&data);
-                            emit_lines(&app, &anchor_id, &agent_id, my_gen, &mut err_buf, "claude://stderr", false);
-                        }
-                        Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => break,
-                        Some(_) => {}
-                    }
-                }
-                // Flush any trailing partial lines (no final newline).
-                out_buf.push(b'\n');
-                emit_lines(&app, &anchor_id, &agent_id, my_gen, &mut out_buf, "claude://message", true);
-                err_buf.push(b'\n');
-                emit_lines(&app, &anchor_id, &agent_id, my_gen, &mut err_buf, "claude://stderr", false);
-                if !quiet.load(Ordering::SeqCst) {
-                    let _ = crate::web::emit_all(&app,
-                        "claude://exit",
-                        crate::agents::exit_payload(&anchor_id, &agent_id, my_gen),
-                    );
-                }
-            });
-
-            Ok(RemoteReader { write })
-        })
-    }
-
-    // The write side of an attached remote agent: an exec channel running
-    // `cat > <agent>/in`. Its stdout/stderr are ignored — everything the agent
-    // says comes back through the reader's tail of out.ndjson.
-    pub fn agent_writer(&self, conn: &SshConn, cmd: &str) -> Result<RemoteWriter, String> {
-        block_on(async {
-            let handle = self.connection(conn).await?;
-            let channel = handle
-                .channel_open_session()
-                .await
-                .map_err(|e| e.to_string())?;
-            channel.exec(true, cmd).await.map_err(|e| e.to_string())?;
-            let (mut read, write) = channel.split();
-            // Drain the channel so the remote never blocks on an unread window.
-            tauri::async_runtime::spawn(async move { while read.wait().await.is_some() {} });
-            Ok(RemoteWriter { write })
         })
     }
 
@@ -1602,41 +1478,6 @@ fn join_posix(dir: &str, name: &str) -> String {
         format!("{dir}{name}")
     } else {
         format!("{dir}/{name}")
-    }
-}
-
-// Drain every complete '\n'-terminated line out of `buf` (leaving any trailing
-// partial for the next read) and emit each as an `event` carrying { anchorId,
-// agentId, gen, data }, mirroring the local child's line handling.
-// `skip_empty` drops blank lines for the stdout/message stream (the local path
-// only emits non-empty NDJSON lines); stderr emits every line verbatim.
-fn emit_lines(
-    app: &tauri::AppHandle,
-    anchor_id: &str,
-    agent_id: &str,
-    my_gen: u64,
-    buf: &mut Vec<u8>,
-    event: &str,
-    skip_empty: bool,
-) {
-    while let Some(nl) = buf.iter().position(|&b| b == b'\n') {
-        let mut line: Vec<u8> = buf.drain(..=nl).collect();
-        line.pop(); // drop '\n'
-        if line.last() == Some(&b'\r') {
-            line.pop(); // drop CRLF's '\r', matching std BufRead::lines
-        }
-        let text = String::from_utf8_lossy(&line);
-        if skip_empty && text.trim().is_empty() {
-            continue;
-        }
-        // Shared wire shape with the local reader (agents.rs) so the two
-        // transports cannot drift.
-        let payload = if event == "claude://stderr" {
-            crate::agents::stderr_payload(anchor_id, agent_id, my_gen, &text)
-        } else {
-            crate::agents::message_payload(anchor_id, agent_id, my_gen, &text)
-        };
-        let _ = crate::web::emit_all(&app, event, payload);
     }
 }
 

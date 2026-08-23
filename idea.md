@@ -5,13 +5,13 @@ ui/vendor is 2.4 MB: CodeMirror 1.2 MB, xterm 736 KB, Catppuccin icons 535 KB. Y
 
 ## Tier 1 — zero new dependencies, high value
 1. A real keyboard layer. Today the app has exactly one global shortcut: ⌘, (ui/src/main.js:188). Everything else — toggling panels, resizing, switching workspace — is mouse-only, in an app whose whole premise is a terminal. A ~60-line ui/src/keys.js registering on window (capture phase, bailing when settingsModal/sshModal is open, since those already capture at ui/src/settingsModal.js:167 and ui/src/sshModal.js:69) buys:
-  ⌘1/⌘2/⌘3 → showPanel("terminal"|"editor"|"claude") — setPanel already exists and persists (main.js:158)
+  ⌘1/⌘2/⌘3 → showPanel("terminal"|"editor"|"fleet") — setPanel already exists and persists (main.js:158)
   ⌘B → sidebar toggle (#files-toggle already wired)
   ⌘+ / ⌘- / ⌘0 → terminal font size. setSettings({termFontSize}) already re-measures and refits live (main.js:208–213) — this is a 6-line handler.
   ⌘K → term.clear()
   ⌘⌥→ / ⌘⌥← → cycle focus across open panes via the existing focusPanel (main.js:144)
 
-2. ⌘P quick-open. The editor holds exactly one file (openInEditor replaces it wholesale, editor.js:542) and the only way to reach another is clicking the tree. Meanwhile fs_search already exists in Rust (src-tauri/src/main.rs:531), is SSH-aware, and is already consumed by the chat's @-mention picker (claude.js:817–819). A palette is ~120 lines of JS reusing that command and the existing .title-menu / modal CSS — no new backend, no new bytes beyond the module. Highest value-per-byte item on this list.
+2. ⌘P quick-open. The editor holds exactly one file (openInEditor replaces it wholesale, editor.js:542) and the only way to reach another is clicking the tree. Meanwhile fs_search already exists in Rust (src-tauri/src/main.rs:531), is SSH-aware, and is already consumed by the agent surfaces' file pickers. A palette is ~120 lines of JS reusing that command and the existing .title-menu / modal CSS — no new backend, no new bytes beyond the module. Highest value-per-byte item on this list.
 
 3. Editor back/forward. jumpToDefinition (editor.js:452) and openHit will happily throw you three files deep with no way home. A [{path, cursor}] stack plus ⌃- / ⌃⇧- (or ⌘[ / ⌘]) is ~30 lines against the existing openInEditor(path, cursor) signature, which already takes a cursor offset.
 
@@ -19,7 +19,7 @@ ui/vendor is 2.4 MB: CodeMirror 1.2 MB, xterm 736 KB, Catppuccin icons 535 KB. Y
 
 Vendor @xterm/addon-search (UMD, tens of KB against the 736 KB of xterm you already ship) and get match decorations for free. This is what I'd do.
 Or hand-roll ~80 lines over term.buffer.active + term.select() + term.scrollToLine() for literally zero bytes, at the cost of no all-match highlighting.
-Either way the find bar itself is new markup in #terminal-pane, which currently contains nothing but the xterm host (index.html:1209). For the chat log, window.find() works in WKWebView — a ⌘F over #chat-log is nearly free.
+Either way the find bar itself is new markup in #terminal-pane, which currently contains nothing but the xterm host (index.html:1209).
 
 5. Stop using window.alert / window.confirm. Seven call sites in tree.js (:121, :132, :136, :141, :154, :463, :468) and one in sshModal.js:253. Native WebKit dialogs block the event loop, ignore your Catppuccin chrome, and — worse — the destructive ones ("Move to Trash", "Discard changes") are modal prompts where a toast with an undo window would be both faster and safer. You already have the toast pattern (tree.js:240 commitToast); promote it to an app-level toast() and add a small styled confirm reusing the modal CSS. ~80 lines, deletes eight bad interactions.
 

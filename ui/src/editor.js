@@ -9,11 +9,9 @@ import { invoke, listen } from "./tauri.js";
 import { copyText } from "./clipboard.js";
 import { saveUiState, getUiState } from "./uistate.js";
 import { getSetting, setSettings, onSettingsChange } from "./settings.js";
-import { activePath, activeConn, connKey, onAnchorChange } from "./anchors.js";
+import { activePath, activeConn, onAnchorChange } from "./anchors.js";
 import { showMenu } from "./menu.js";
-import { tildify, mentionInComposer, div } from "./dom.js";
-import { spanFromLines, mentionRef } from "./handoff.js";
-import { editIndex, editChipTitle, revealChatEdit } from "./editLinks.js";
+import { tildify, div } from "./dom.js";
 import { renderUnifiedDiff, renderHunkDiff, diffGutterRanges } from "./diff.js";
 import { formatBlame, commitTitle } from "./gitFormat.js";
 import { toast, choiceDialog } from "./toast.js";
@@ -414,7 +412,7 @@ function openSwatchPicker(view, el) {
     anchor: el.getBoundingClientRect(),
     color: match,
     onChange: (out) => {
-      // The buffer can change under an open picker (Claude edit reloading the
+      // The buffer can change under an open picker (an agent edit reloading the
       // file, a workspace switch). If the tracked span no longer holds the
       // literal we last wrote, stop instead of splicing into foreign text.
       if (view.state.sliceDoc(cur.from, cur.to) !== cur.text) return closeColorPicker();
@@ -563,27 +561,7 @@ function tabGitStatus(tab) {
   return entry.conflicted ? "C" : entry.status;
 }
 
-/// The file in front, with the connection it was opened under — the pair the
-/// context bar (#9) needs, since a path only means anything against the
-/// filesystem it came from (a tab keeps its conn for life; editorCore.js).
-/// Null when nothing with a path is in front (an empty pane, a rendered diff).
-export function openFileInfo() {
-  if (!currentPath) return null;
-  return { path: currentPath, connection: core.viewTab?.conn ?? activeConn() };
-}
-
-// "What the human is looking at" changed. Broadcast rather than called, so the
-// context bar can follow the editor without editor.js importing it (and so
-// nothing here has to know how many listeners there are). Fired from the tab
-// strip repaint — which every open, close, switch and clear already goes
-// through — and from each install path, since beginTab repaints the strip
-// before the incoming buffer is actually in front.
-function announceOpenFile() {
-  window.dispatchEvent(new Event("editor-file-changed"));
-}
-
 function renderTabs() {
-  announceOpenFile();
   strip?.render(
     tabs.map((t) => ({
       id: t.id,
@@ -850,8 +828,6 @@ const core = createEditorCore({
     paintBlame(null, null);
     if (lfsEl) lfsEl.hidden = true;
     paintRenderToggle();
-    paintClaudeEdit(); // no file owns the view; the chip belongs to none
-    announceOpenFile();
     if (tab.kind === "preview") {
       showPane("preview");
       loadPreview(tab);
@@ -904,8 +880,6 @@ const core = createEditorCore({
     scheduleBlame(true);
     updateLfsNotice();
     paintRenderToggle();
-    paintClaudeEdit(); // has Claude touched the incoming file this session?
-    announceOpenFile();
   },
 
   /// A read failed: the pane shows the error and the tab stays empty.
@@ -919,7 +893,6 @@ const core = createEditorCore({
     setGitMarks(null);
     paintBlame(null, null);
     if (lfsEl) lfsEl.hidden = true;
-    announceOpenFile();
     recoverFailedOpen(tab, e);
   },
 });
@@ -1398,8 +1371,8 @@ function relPath(p) {
 
 // Caret offset for freshly loaded text: a `{line, col}` locate (1-based, from
 // a terminal path link) lands on that position clamped to the document; a
-// string locate lands on its first occurrence (follow-mode's changed region);
-// otherwise `at` clamped to the text.
+// string locate lands on its first occurrence; otherwise `at` clamped to the
+// text.
 function resolveCaret(text, at, locate) {
   if (locate && typeof locate === "object") {
     const lines = text.split("\n");
@@ -1790,7 +1763,7 @@ function navSameFile(target) {
 // are lost on switch.
 // `cursor` (optional) restores a caret offset — used when reopening on launch.
 // `locate` (optional) places the caret at the first occurrence of that text
-// instead — used by follow-mode to land on the region Claude just changed.
+// instead — used by the diff inbox to land on the hunk it reviewed.
 // A path that previews (an image, a notebook) opens as a preview tab instead
 // of a buffer; one that reads both ways opens as source, and the header's
 // toggle flips it (toggleRendered).
@@ -1854,73 +1827,11 @@ export async function openDiffInEditor(title, text, meta = null) {
 
 }
 
-// --- Selection → chat (#6) -------------------------------------------------
-// The header's chat button mentions the open file. With a selection it mentions
-// the selected LINES instead — `@src/x.js#L12-40`, the form the official VS
-// Code extension inserts (handoff.js documents the provenance).
-
-const hostKey = (c) => (c ? connKey(c) : "local");
-
-/// The selection's line span, or null when the caret is collapsed (mention the
-/// whole file) or nothing is open. Line numbers come off CodeMirror rather than
-/// a materialised doc string — the buffer can be megabytes.
-export function editorSelectionSpan() {
-  if (!currentPath || !view) return null;
-  const sel = view.state.selection.main;
-  if (sel.empty) return null;
-  const doc = view.state.doc;
-  const endLine = doc.lineAt(sel.to);
-  return spanFromLines(doc.lineAt(sel.from).number, endLine.number, sel.to === endLine.from);
-}
-
-/// Whether there is anything to mention — the "+" menu's guard.
-export const canMentionOpenFile = () => !!currentPath;
-
-/// Mention the open file (or its selected lines) in the chat composer.
-/// Returns false when it declined, so callers can stay quiet.
-export function mentionOpenFile() {
-  if (!currentPath || !view) return false;
-  // A path only means anything against the filesystem the conversation runs
-  // on. A tab keeps the conn it was opened under for life (editorCore.js), so
-  // a buffer from another workspace names a file on a different host — the
-  // same refusal dnd.js makes for a local Finder path dropped on a remote
-  // workspace.
-  if (hostKey(core.viewTab?.conn ?? null) !== hostKey(activeConn())) {
-    toast("That file belongs to another workspace", "err");
-    return false;
-  }
-  window.dispatchEvent(new CustomEvent("show-panel", { detail: "claude" }));
-  mentionInComposer(mentionRef(relPath(currentPath) ?? currentPath, editorSelectionSpan()));
-  return true;
-}
-
-// --- Chat back-link (#7) ---------------------------------------------------
-// When Claude has edited the file in front of you this session, the header
-// says so and the mark jumps back to the message that did it (editLinks.js
-// owns the index and the reveal; this is only the paint).
-
-let claudeEditEl = null;
-
-function paintClaudeEdit() {
-  if (!claudeEditEl) return;
-  const entry = currentPath ? editIndex.get(currentPath) : null;
-  claudeEditEl.hidden = !entry;
-  if (entry) {
-    claudeEditEl.title = editChipTitle(entry);
-    claudeEditEl.setAttribute("aria-label", claudeEditEl.title);
-  }
-}
-
-// --- Claude edit tracking ---
-// claude.js calls claudeEdited() when an Edit/Write tool result lands on disk.
-// The open buffer always refreshes (it would otherwise be stale, and the next
-// autosave would silently overwrite Claude's change); with follow-mode on and
-// the edit coming from the conversation the user is watching, the editor also
-// jumps to the edited file, caret on the changed region.
-
-export function followEnabled() {
-  return getSetting("editorFollow");
-}
+// --- Agent edit tracking ---
+// diffInboxPanel.js calls agentEdited() when reviewing an agent's edit has
+// moved the file on disk. The open buffer always refreshes — it would
+// otherwise be stale, and the next autosave would silently overwrite the
+// agent's change; a background tab drops its stale buffer instead.
 
 // Reload the current buffer from disk, keeping the caret near where it was
 // (or on `locate` when given). With unsaved local edits it never clobbers the
@@ -1969,11 +1880,11 @@ export async function reloadActiveFile() {
   await reloadFromDisk(null);
 }
 
-// `follow` is whether this edit came from the conversation the user is
-// watching; background agents refresh the buffer but never steal the pane.
-export async function claudeEdited(path, locate, follow) {
+/// An agent changed `path` on disk. The pane is never stolen — the editor
+/// follows the user, not the agent.
+export async function agentEdited(path) {
   if (path === currentPath) {
-    await reloadFromDisk(follow ? locate : null);
+    await reloadFromDisk(null);
     return;
   }
   // Open in a background tab: its stored buffer is now behind the file on
@@ -1986,7 +1897,6 @@ export async function claudeEdited(path, locate, follow) {
     tab.state = null;
     tab.scrollTop = 0;
   }
-  if (follow && followEnabled()) await openInEditor(path, 0, locate);
 }
 
 // --- External changes (fs://file-changed) ---
@@ -2058,7 +1968,6 @@ function clearEditor() {
   sticky.clear();
   closeColorPicker();
   paintRenderToggle(); // no tab in front: the toggle has nothing to flip
-  paintClaudeEdit();
   if (!view) return; // nothing was ever opened
   showPane("editor");
   pathEl.textContent = "";
@@ -2236,17 +2145,12 @@ export function initEditor() {
     ]);
   });
 
-  // Word wrap and follow-mode toggles — both persisted preferences, on by
-  // default, and both also settable from the settings modal. The buttons only
-  // write; the onSettingsChange listener below is what paints them, so the two
-  // surfaces stay in step whichever one was used.
+  // The word-wrap toggle: a persisted preference, on by default, and also
+  // settable from the settings modal. The button only writes; the
+  // onSettingsChange listener below is what paints it, so the two surfaces
+  // stay in step whichever one was used.
   const wrapBtn = document.getElementById("editor-wrap");
   wrapBtn.addEventListener("click", () => setSettings({ editorWrap: !wrapEnabled() }));
-
-  // When on, the editor opens whatever file Claude just edited in the active
-  // conversation.
-  const followBtn = document.getElementById("editor-follow");
-  followBtn.addEventListener("click", () => setSettings({ editorFollow: !followEnabled() }));
 
   renderBtn = document.getElementById("editor-render");
   renderBtn.addEventListener("click", () => toggleRendered());
@@ -2254,14 +2158,12 @@ export function initEditor() {
 
   const paintToggles = () => {
     wrapBtn.classList.toggle("on", wrapEnabled());
-    followBtn.classList.toggle("on", followEnabled());
     setPressed(wrapBtn, wrapEnabled());
-    setPressed(followBtn, followEnabled());
   };
   paintToggles();
 
   onSettingsChange((changed) => {
-    if ("editorWrap" in changed || "editorFollow" in changed) paintToggles();
+    if ("editorWrap" in changed) paintToggles();
     if (!view) return;
     if ("editorWrap" in changed) {
       view.dispatch({
@@ -2278,26 +2180,6 @@ export function initEditor() {
       else sticky.clear();
     }
   });
-
-  // Mention the open file — or the selection, as a line range — in the chat
-  // composer (same @-mention the tree inserts).
-  document.getElementById("editor-chat").addEventListener("click", () => {
-    mentionOpenFile();
-  });
-
-  // The "Claude edited this" chip (#7): jumps back to the message that made
-  // the change. Hidden unless the open file has one still on screen.
-  claudeEditEl = document.getElementById("editor-claude-edit");
-  claudeEditEl?.addEventListener("click", () => {
-    const entry = editIndex.get(currentPath);
-    // The message can leave the log while the chip sits there (a re-attach, a
-    // resume, a rewind). Rather than doing nothing, the click retires the chip
-    // — the honest answer is "that message is gone", not a dead button.
-    if (entry) revealChatEdit(entry);
-    else paintClaudeEdit();
-  });
-  // Repaint it when the pane changes hands or the log is rebuilt under it.
-  window.addEventListener("chat-edits-changed", paintClaudeEdit);
 }
 
 

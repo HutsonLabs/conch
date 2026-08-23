@@ -1,7 +1,7 @@
 // Persistence for anchored workspaces. A single JSON blob in the app config
 // dir holds the anchor list + the active anchor id — including each anchor's
-// detached-agent binding (`agentId`), the only handle that can ever re-attach
-// to an agent process that outlives the app. That makes this file the one
+// detached-agent binding (`agentId`), the only handle that can ever find
+// again an agent process that outlives the app. That makes this file the one
 // piece of state whose loss orphans running processes, so the backend owns it:
 //
 //  - the doc lives in one in-process store (AnchorStore) behind a mutex, so
@@ -508,8 +508,8 @@ pub fn resolve_local_dir(path: String) -> Result<String, String> {
 }
 
 // These tests pin the durability contract for anchors.json — the file holding
-// every workspace and detached-agent binding, i.e. the only re-attach handle
-// for agent processes that keep running when the app is gone.
+// every workspace and detached-agent binding, i.e. the only way back to
+// agent processes that keep running when the app is gone.
 #[cfg(test)]
 mod tests {
     use super::*;

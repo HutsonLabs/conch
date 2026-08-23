@@ -13,12 +13,13 @@ not apply.
 
 ## Users
 
-macOS developers who live in a terminal and run Claude Code. They are working
-inside a repository — often several at once, some of them on remote hosts over
-SSH — moving between shell commands, reading and editing files, and delegating
-work to an agent. They are expected to be expert with terminals and with the
-Claude Code CLI; they are not expected to have seen term.hut's anchored-workspace
-model before.
+macOS developers who live in a terminal and run coding agents — Claude Code by
+default, though nothing in the app assumes it. They are working inside a
+repository — often several at once, some of them on remote hosts over SSH —
+moving between shell commands, reading and editing files, and delegating work to
+an agent. They are expected to be expert with terminals and with their agent's
+own CLI; they are not expected to have seen term.hut's anchored-workspace model
+before.
 
 Intended for general public distribution to that audience, not as a personal
 tool. First-run comprehension of the anchor model is therefore a real design
@@ -27,8 +28,9 @@ problem, not one that can be assumed away.
 ## Product Purpose
 
 A local, agent-aware terminal for macOS: PTY shell, file tree, code editor with
-LSP, and a Claude Code chat panel in one window, working identically against a
-local directory or a remote host over SSH.
+LSP, and a fleet of running agents in one window, working identically against a
+local directory or a remote host over SSH. The agent itself runs in its own real
+TUI, in an ordinary terminal tab.
 
 It exists because running an agent in a plain terminal loses the context the
 agent needs and the context the human needs — which directory, which branch,
@@ -43,16 +45,18 @@ running and still attached to the right place.
 Three claims together, none of which a neighboring terminal (Ghostty, iTerm,
 Warp) or the bare Claude Code CLI can truthfully make as a set:
 
-1. **Detached agents that outlive the app.** Claude sessions are not child
+1. **Detached agents that outlive the app.** Agent sessions are not child
    processes. They run `nohup`'d behind a FIFO in `~/.term-hut/agents/<id>/` on
-   whichever host owns them, appending to `out.ndjson`. Closing term.hut
-   *detaches*; reopening — or another device over SSH — *re-attaches*, replaying
-   the stream and then following it. The app is a viewer, not the owner.
-2. **Anchored workspaces.** An anchored directory binds its own Claude session,
+   whichever host owns them, appending to `out.ndjson`. Closing term.hut leaves
+   them running; reopening — or another device over SSH — finds them again. An
+   agent is a long-running process in a directory doing work on a repo, whatever
+   runtime it happens to be; the app is a viewer, not the owner.
+2. **Anchored workspaces.** An anchored directory binds its own agent session,
    terminal, editor, and git branch/worktree. Switching the anchor switches all
    of it at once, local or remote.
-3. **One surface.** Terminal, tree, LSP-backed editor, and agent chat share
-   state in a single window rather than in juggled apps and panes.
+3. **One surface.** Terminal, tree, LSP-backed editor, and the fleet share state
+   in a single window rather than in juggled apps and panes — with the agent
+   running in its own real TUI rather than a reimplementation of one.
 
 Auth is inherited, never re-implemented: the spawned CLI reads its own keychain
 and `~/.claude` credentials, so term.hut contains zero Anthropic auth code.
@@ -61,32 +65,36 @@ and `~/.claude` credentials, so term.hut contains zero Anthropic auth code.
 
 - The user's real day is inside a repo: run a command, read a diff, jump to a
   definition, hand a task to the agent, switch to another repo, come back.
-- Panels: **Terminal / Split / Claude**, toggled from the titlebar. The terminal
-  session stays alive in every view.
+- Panels: **Terminal / Editor / Fleet**, toggled from the titlebar; Split
+  composes them. The terminal session stays alive in every view.
+- Interactive agent work happens in the `claude` TUI running in an ordinary
+  terminal tab, in the anchor's cwd or worktree. Persistence is the tier every
+  other shell in the app gets: `zmx` reattaches the live TUI across a restart,
+  and replays scrollback where it isn't installed.
 - Multiple concurrent workspaces, some local and some remote over SSH; every
   file/process backend command takes an optional connection, and local behavior
   is unchanged when it is absent.
-- Conversation tabs are renameable through the CLI's own `/rename` (writes a
-  `custom-title` record into the session transcript, so the name survives a
-  restart and shows up in `claude --resume`). Terminal and editor tabs
-  deliberately are not renameable — the shell owns one title via OSC 0/2, the
-  filesystem owns the other.
+- Terminal and editor tabs deliberately are not renameable — the shell owns one
+  title via OSC 0/2, the filesystem owns the other. An agent is named by the
+  label it was launched with, which the fleet card shows.
 - Shell integration: OSC 133 markers are parsed and re-emitted as
   `shell-integration` DOM events — the hook agent-awareness builds on.
-- Permission mode is chosen per session (accept edits / default / plan /
-  bypass). Interactive per-tool approval rides the CLI's control protocol.
+- Permission mode is chosen when an agent is launched (accept edits / default /
+  plan / bypass). An interactive session answers its own per-tool prompts in the
+  TUI; for unattended agents, where nobody is at the TUI, the fleet card answers
+  them over the CLI's control protocol.
 
 ## Capabilities and Constraints
 
 Confirmed capabilities: PTY shell (`portable-pty`) rendered with xterm.js; file
 tree with git status; CodeMirror editor with LSP (definitions, references,
 diagnostics, hover, completion, signature help, code actions) and sticky
-scroll; project-wide search
-(`fs_search`, SSH-aware); Claude Code chat panel with token-level streaming,
-tool-call chips, subagent activity, and per-turn cost/duration; anchored
-workspaces with worktree creation (`create_worktree` → `hut/<slug>`); SSH remote
-workspaces; quick-open, terminal find, keyboard layer, toasts; read-only
-previews for the files the editor can't hold (images, audio/video, Jupyter
+scroll; project-wide search (`fs_search`, SSH-aware); a fleet of local and
+remote agents with per-agent state, tool tail, diffstat and per-turn cost where
+the runtime reports them; anchored workspaces with worktree creation
+(`create_worktree` → `hut/<slug>`); SSH remote workspaces; quick-open, terminal
+find, keyboard layer, toasts; read-only previews for the files the editor can't
+hold (images, audio/video, Jupyter
 notebooks, a hex dump, and the head of an oversized text file), with PDFs and
 unviewable binaries handed to the desktop app that owns the type.
 
@@ -147,7 +155,8 @@ pricing, licensing, or distribution terms have been established.
 3. **Remote is not a lesser mode.** An SSH workspace behaves exactly like a
    local one; local behavior is never degraded to accommodate it.
 4. **Inherit, don't reimplement.** Auth, session naming, permission modes, and
-   the agent protocol come from the Claude Code CLI. Prefer the official
+   the agent protocol come from the agent's own CLI, and interactive work goes
+   to that CLI's own TUI rather than a rendering of it. Prefer the official
    mechanism over a hand-rolled one, and say so when declining an undocumented
    surface.
 5. **Weight is a feature.** No build step, no framework, small bundle, instant
