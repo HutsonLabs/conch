@@ -26,6 +26,7 @@ import { asDialog } from "./a11y.js";
 import { showMenuBelow } from "./menu.js";
 import { copyText } from "./clipboard.js";
 import { allAnchors, activeAnchor } from "./anchors.js";
+import { getSetting } from "./settings.js";
 
 // The data leg, seamed like dashboard.js: bun's suite shares one module
 // registry, so tests inject their own invoke instead of fighting over the
@@ -255,11 +256,13 @@ class NewAgentDialog {
       tag: this.detail.host ?? tagForConn(this.detail.conn ?? null),
       conn: this.detail.conn ?? null,
     };
-    this.model = "";
-    this.effort = "medium";
-    // The unattended default the mockup's note argues for: no permission
-    // prompt may stall an agent nobody is watching.
-    this.perm = "acceptEdits";
+    // Where the three pickers start. Settings ▸ Agents owns the defaults —
+    // shipped as the mockup's note argues (acceptEdits: no permission prompt
+    // may stall an agent nobody is watching) — and this dialog is the only
+    // reader, because the choice is still per-launch.
+    this.model = getSetting("agentModel");
+    this.effort = getSetting("agentEffort");
+    this.perm = getSetting("agentPermMode");
     this.hosts = []; // fleet_list's host vocabulary, once it answers
   }
 

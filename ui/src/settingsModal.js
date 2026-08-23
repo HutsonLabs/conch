@@ -4,8 +4,17 @@
 // The form is generated from the SECTIONS schema below rather than hand-built
 // markup, so adding a preference is one entry here plus its default in
 // settings.js. Every control writes through setSettings on input, which
-// applies live — hence Done rather than Save, and a Reset that repaints the
-// open form from the shipped defaults.
+// applies live — hence Done rather than Save.
+//
+// The schema is also a router. Each section is a pane behind a rail item, and
+// **only the pane you are looking at is mounted**: a pane is built the first
+// time it is selected and cached from then on. That is not a rendering nicety
+// — four of these rows (peers, updates, the hut CLI symlink, zmx) probe the
+// backend to paint themselves, and a flat form fired all four the moment the
+// gear was clicked. Now the probe happens when you go looking for its answer.
+//
+// Deep links: openSettings("terminal") opens that pane, and a bare ⌘, reopens
+// whichever pane you left (uistate's `settingsPane`).
 import { div, el, mkBtn, timeAgo } from "./dom.js";
 import { asDialog } from "./a11y.js";
 import {
@@ -18,10 +27,12 @@ import {
   UI_FAMILY,
   MONO_INSTALL_HINT,
 } from "./settings.js";
+import { getUiState, saveUiState } from "./uistate.js";
 import { userFamilies } from "./fontloader.js";
 import { runInNewTab } from "./terminals.js";
 import { invoke } from "./tauri.js";
 import { BUILTIN_THEMES } from "./themes.js";
+import { MODELS, MODEL_LABELS, PERM_MODES, EFFORTS } from "./newAgent.js";
 import { peerBadge, ensurePeerStyles } from "./peerPair.js";
 import { confirmDialog, toast } from "./toast.js";
 import { unbindAnchorPeer } from "./anchors.js";
@@ -29,6 +40,11 @@ import { unbindAnchorPeer } from "./anchors.js";
 // Fallback only — the real hint comes from zmx_probe, so Rust owns the one
 // string a user might paste. Used when the probe itself fails to answer.
 const ZMX_HINT = "brew install neurosnap/tap/zmx";
+
+// The row types that are not a stored preference: each reports on something
+// outside the app (a symlink, a binary, a pairing store, the running version)
+// and acts on it, so neither the DEFAULTS check nor Reset applies to them.
+const UNSTORED = ["cli", "zmx", "updates", "peers"];
 
 // "3m ago" for a peer we can't see right now. The backend timestamps are
 // tolerated in either unit and as an ISO string, because a wrong-by-1000
@@ -78,9 +94,44 @@ const monoWarn = (value) => {
 // the app that changes its colors.
 const themeOptions = () => BUILTIN_THEMES.map((t) => [t.id, t.name]);
 
+// The new-agent dialog owns these vocabularies (they are the flags `hut agent
+// run` takes), so the pickers here can't drift from the ones the dialog shows.
+const modelOptions = () => MODELS.map((m) => [m, MODEL_LABELS[m] ?? m]);
+const effortOptions = () => EFFORTS.map((e) => [e, e]);
+
+// One 12×12 glyph per pane, static markup set via innerHTML (the CHECK_SVG
+// precedent in dom.js). Stroked in currentColor so a rail item's own state —
+// resting, hovered, selected — colors its icon with its label.
+const icon = (...paths) =>
+  '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" ' +
+  'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  paths.map((d) => `<path d="${d}"/>`).join("") +
+  "</svg>";
+
+const ICONS = {
+  appearance: icon("M6 1.2a4.8 4.8 0 1 0 0 9.6 4.8 4.8 0 1 0 0-9.6", "M6 1.2v9.6"),
+  terminal: icon("M1.2 2.4h9.6v7.2H1.2z", "M3.4 5l1.6 1.4-1.6 1.4", "M6.6 8.2h2.6"),
+  agents: icon("M3 4.2h6v4.4H3z", "M6 4.2V2.2", "M4.6 6.2h.01", "M7.4 6.2h.01"),
+  editor: icon("M2 10l.6-2.2 5.2-5.2 1.6 1.6-5.2 5.2z", "M7.4 3.2l1.6 1.6"),
+  lsp: icon(
+    "M4.4 1.6c-1.1 0-.9 1.8-.9 2.6 0 .9-.6 1.6-1.5 1.8.9.2 1.5.9 1.5 1.8 0 .8-.2 2.6.9 2.6",
+    "M7.6 1.6c1.1 0 .9 1.8.9 2.6 0 .9.6 1.6 1.5 1.8-.9.2-1.5.9-1.5 1.8 0 .8.2 2.6-.9 2.6",
+  ),
+  housekeeping: icon("M2.2 3.4h7.6", "M4.6 3.4V2.2h2.8v1.2", "M3.4 3.4l.5 6.4h4.2l.5-6.4"),
+  peers: icon("M1.4 2.6h3.6v3H1.4z", "M7 6.4h3.6v3H7z", "M3.2 5.6v1.4a1 1 0 0 0 1 1h1.4"),
+  cli: icon("M2.2 3.4l2.2 2.2-2.2 2.2", "M6.4 8.6h3.4"),
+  updates: icon("M6 1.8v5.4", "M3.6 5.2L6 7.6l2.4-2.4", "M2 10.2h8"),
+};
+
+// One entry per pane. `id` is what a deep link names and what uistate
+// remembers; `fields` is the pane's form. A section that outgrows a field list
+// can carry a `render(pane)` instead of (or beside) its fields — the escape
+// hatch the peers table will want when it grows filters and a pairing log.
 const SECTIONS = [
   {
+    id: "appearance",
     title: "Appearance",
+    icon: ICONS.appearance,
     fields: [
       { key: "theme", type: "select", label: "Theme", options: themeOptions(),
         hint: "Terminal, editor and the fleet all follow it — live." },
@@ -99,7 +150,9 @@ const SECTIONS = [
     ],
   },
   {
+    id: "terminal",
     title: "Terminal",
+    icon: ICONS.terminal,
     fields: [
       { key: "termCursorStyle", type: "select", label: "Cursor",
         options: [["block", "block"], ["bar", "bar"], ["underline", "underline"]] },
@@ -116,15 +169,29 @@ const SECTIONS = [
     ],
   },
   {
+    // The pane the retired chat panel's preferences came home to. It holds
+    // what a *launch* needs, because launching is the only thing this app now
+    // does to an agent that a setting can shape: the runtime's own TUI owns
+    // everything after that.
+    id: "agents",
     title: "Agents",
+    icon: ICONS.agents,
     fields: [
-      { key: "claudeNotify", type: "toggle", label: "System notifications",
+      { key: "agentModel", type: "select", label: "Model", options: modelOptions,
+        hint: "Where the new-agent dialog's model chip starts. Every launch can still pick another." },
+      { key: "agentPermMode", type: "select", label: "Permissions", options: PERM_MODES,
+        hint: "An agent launched here is detached, so nobody is at a keyboard to answer " +
+          "a prompt: \"ask\" parks it at its first tool call until you open it in a terminal." },
+      { key: "agentEffort", type: "select", label: "Effort", options: effortOptions },
+      { key: "agentNotify", type: "toggle", label: "System notifications",
         hint: "Banners for agents that appear, finish or need you. The titlebar bell " +
           "collects everything either way." },
     ],
   },
   {
-    title: "Editor & LSP",
+    id: "editor",
+    title: "Editor",
+    icon: ICONS.editor,
     fields: [
       { key: "editorTabSize", type: "number", label: "Indent width", min: 1, max: 8, unit: "spaces" },
       { key: "editorWrap", type: "toggle", label: "Word wrap" },
@@ -139,6 +206,13 @@ const SECTIONS = [
         hint: "PDFs and binaries. Images, audio, video and notebooks always preview " +
           "in the pane; anything with no viewer falls back to a hex dump. Remote and " +
           "browser sessions have no desktop app to hand off to, so they preview either way." },
+    ],
+  },
+  {
+    id: "lsp",
+    title: "LSP",
+    icon: ICONS.lsp,
+    fields: [
       { key: "lspEnabled", type: "toggle", label: "Use language servers",
         hint: "Off falls cmd+click back to the text-search tier." },
       { key: "lspSignatureHelp", type: "toggle", label: "Signature help",
@@ -146,7 +220,9 @@ const SECTIONS = [
     ],
   },
   {
+    id: "housekeeping",
     title: "Housekeeping",
+    icon: ICONS.housekeeping,
     fields: [
       { key: "hkAutoClean", type: "toggle", label: "Auto-clean safe leftovers",
         hint: "Removes agent worktrees and branches that are clean AND fully merged " +
@@ -157,7 +233,9 @@ const SECTIONS = [
     ],
   },
   {
-    title: "Paired workstations",
+    id: "peers",
+    title: "Peers",
+    icon: ICONS.peers,
     fields: [
       { key: "peers", type: "peers", label: "Paired",
         hint: "Machines whose device key this Mac has pinned, and which have pinned " +
@@ -166,7 +244,9 @@ const SECTIONS = [
     ],
   },
   {
+    id: "cli",
     title: "hut CLI",
+    icon: ICONS.cli,
     fields: [
       { key: "cliLink", type: "cli", label: "Shell command",
         hint: "Links hut into /usr/local/bin so any shell can drive the app." },
@@ -177,19 +257,41 @@ const SECTIONS = [
   // already settled at import time (withGlobalTauri injects before scripts).
   ...(window.__TAURI__
     ? [{
+        id: "updates",
         title: "Updates",
+        icon: ICONS.updates,
         fields: [{ key: "updates", type: "updates", label: "Version" }],
       }]
     : []),
 ];
 
+/// The preferences a section owns — what "Reset this section" puts back, and
+/// nothing else. The unstored rows have no default to restore.
+const storedKeys = (section) =>
+  section.fields.filter((f) => !UNSTORED.includes(f.type)).map((f) => f.key);
+
+/// Does a field answer the search box? Both halves count: "scrollback" finds
+/// the field by its label, "clipboard" finds copy-on-select by its hint alone.
+const fieldMatches = (f, term) =>
+  `${f.label} ${f.hint ?? ""}`.toLowerCase().includes(term);
+
+const sectionMatches = (section, term) =>
+  section.title.toLowerCase().includes(term) ||
+  section.fields.some((f) => fieldMatches(f, term));
+
 let openModal = null;
 
 /// Open the settings modal, or focus the one already up (cmd+, twice, or the
 /// gear while the menu item was used — only ever one).
-export function openSettings() {
-  if (openModal) return openModal.panel.focus();
-  openModal = new SettingsModal();
+///
+/// `pane` deep-links to a section id ("terminal", "agents", …); without one
+/// the modal reopens on the pane it was last left on.
+export function openSettings(pane) {
+  if (openModal) {
+    if (pane) openModal.showPane(pane);
+    return openModal.panel.focus();
+  }
+  openModal = new SettingsModal(pane);
   openModal.open();
 }
 
@@ -198,33 +300,63 @@ export function isSettingsOpen() {
 }
 
 class SettingsModal {
+  constructor(pane) {
+    this.want = pane;
+    this.panes = new Map(); // section id -> { el, section, rows, warnPainters }
+    this.tabs = new Map(); // section id -> rail button
+    this.active = null;
+    this.query = "";
+  }
+
   open() {
     this.overlay = div("modal-overlay");
     this.panel = div("modal settings-modal");
     this.panel.tabIndex = -1;
     this.overlay.appendChild(this.panel);
 
-    this.panel.appendChild(el("h2", "modal-title", "Settings"));
-    this.body = div("settings-body");
-    this.panel.appendChild(this.body);
-    this.build();
+    const head = div("settings-head");
+    head.append(el("h2", "modal-title", "Settings"), this.searchBox());
+    this.panel.appendChild(head);
+
+    const shell = div("settings-shell");
+    this.rail = div("settings-rail");
+    this.rail.setAttribute("role", "tablist");
+    this.rail.setAttribute("aria-orientation", "vertical");
+    this.rail.setAttribute("aria-label", "Settings sections");
+    this.rail.addEventListener("keydown", (e) => this.onRailKey(e));
+    for (const section of SECTIONS) this.rail.appendChild(this.railItem(section));
+    this.paneHost = div("settings-panes");
+    shell.append(this.rail, this.paneHost);
+    this.panel.appendChild(shell);
 
     const actions = div("modal-actions");
     actions.append(
-      mkBtn("Reset to defaults", "modal-btn", () => {
+      // The blunt instrument, kept but demoted: every pane's own Reset is the
+      // one that fits a single question, and this one is now the exception
+      // rather than the only way out.
+      mkBtn("Reset all settings", "modal-btn", () => {
         resetSettings();
-        this.build(); // repaint every control from the restored values
+        this.remount();
       }),
       mkBtn("Done", "modal-btn primary", () => this.close()),
     );
     this.panel.appendChild(actions);
 
+    this.showPane(this.want ?? getUiState().settingsPane);
+
     // Escape closes; so does a click on the backdrop, never inside the panel.
+    // ⌘F is the search box, the way it is the find bar everywhere else — and
+    // it has to be taken here, because keys.js stands down while a modal is up.
     this.onKey = (e) => {
       if (document.querySelector(".confirm-overlay")) return; // a dialog on top owns the keys
       if (e.key === "Escape") {
         e.stopPropagation();
         this.close();
+      } else if (e.key === "f" && e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        this.search.focus();
+        this.search.select?.();
       }
     };
     this.overlay.addEventListener("mousedown", (e) => {
@@ -237,18 +369,148 @@ class SettingsModal {
     this.panel.focus();
   }
 
-  build() {
-    this.body.replaceChildren();
-    this.warnPainters = [];
+  searchBox() {
+    const input = el("input", "settings-input settings-search");
+    input.type = "search";
+    input.spellcheck = false;
+    input.autocapitalize = "off";
+    input.placeholder = "Search settings (⌘F)";
+    input.setAttribute("aria-label", "Search settings");
+    input.addEventListener("input", () => this.filter(input.value));
+    this.search = input;
+    return input;
+  }
+
+  railItem(section) {
+    const btn = el("button", "settings-tab");
+    btn.type = "button";
+    btn.id = `set-tab-${section.id}`;
+    btn.setAttribute("role", "tab");
+    btn.setAttribute("aria-controls", `set-pane-${section.id}`);
+    btn.setAttribute("aria-selected", "false");
+    btn.tabIndex = -1;
+    const glyph = el("span", "settings-tab-ic");
+    glyph.innerHTML = section.icon;
+    btn.append(glyph, el("span", null, section.title));
+    btn.addEventListener("click", () => this.showPane(section.id, { focus: true }));
+    this.tabs.set(section.id, btn);
+    return btn;
+  }
+
+  /// ↑/↓ walk the rail, skipping whatever the search box has filtered out, and
+  /// select as they go — the WAI-ARIA automatic-activation pattern, which is
+  /// right here because selecting a pane costs nothing and shows the answer.
+  onRailKey(e) {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    e.preventDefault();
+    const shown = SECTIONS.filter((s) => !this.tabs.get(s.id).hidden);
+    if (!shown.length) return;
+    const at = shown.findIndex((s) => s.id === this.active);
+    const step = e.key === "ArrowDown" ? 1 : -1;
+    const next = shown[(at + step + shown.length) % shown.length];
+    this.showPane(next.id, { focus: true });
+  }
+
+  /// Show one pane, building it on first sight. An unknown id (a stale
+  /// remembered pane, a deep link naming a section that no longer exists, the
+  /// Updates pane outside the GUI) falls back to the first section rather than
+  /// leaving the modal blank.
+  showPane(id, { focus = false } = {}) {
+    const section = SECTIONS.find((s) => s.id === id) ?? SECTIONS[0];
+    if (!this.panes.has(section.id)) {
+      const pane = this.buildPane(section);
+      this.panes.set(section.id, pane);
+      this.paneHost.appendChild(pane.el);
+    }
+    this.active = section.id;
+    for (const [pid, pane] of this.panes) pane.el.hidden = pid !== section.id;
+    for (const [tid, tab] of this.tabs) {
+      const on = tid === section.id;
+      tab.setAttribute("aria-selected", String(on));
+      tab.tabIndex = on ? 0 : -1;
+    }
+    // Remembered for the next bare ⌘, — settings is a place you come back to,
+    // usually to the pane you were just in.
+    saveUiState({ settingsPane: section.id });
+    this.paintHits();
+    if (focus) this.tabs.get(section.id).focus();
+  }
+
+  buildPane(section) {
+    const pane = {
+      section,
+      el: div("settings-pane"),
+      rows: [], // [{ f, node }] — what the search highlights
+      warnPainters: [],
+    };
+    pane.el.id = `set-pane-${section.id}`;
+    pane.el.setAttribute("role", "tabpanel");
+    pane.el.setAttribute("aria-labelledby", `set-tab-${section.id}`);
+    pane.el.tabIndex = 0;
+    pane.el.appendChild(div("settings-section", section.title));
+    this.painting = pane; // where row() files its warning painters
+    for (const f of section.fields) {
+      const node =
+        f.type === "cli" ? this.cliRow(f)
+        : f.type === "zmx" ? this.zmxRow(f)
+        : f.type === "updates" ? this.updatesRow(f)
+        : f.type === "peers" ? this.peersRow(f)
+        : this.row(f);
+      pane.rows.push({ f, node });
+      pane.el.appendChild(node);
+    }
+    section.render?.(pane.el);
+    const keys = storedKeys(section);
+    if (keys.length) {
+      const foot = div("settings-pane-foot");
+      foot.appendChild(
+        mkBtn("Reset this section", "modal-btn", () => {
+          setSettings(Object.fromEntries(keys.map((k) => [k, DEFAULTS[k]])));
+          this.remount(section.id);
+        }),
+      );
+      pane.el.appendChild(foot);
+    }
+    return pane;
+  }
+
+  /// Throw built panes away so they repaint from the current values — what a
+  /// Reset needs, since every control read its value once at build time. With
+  /// an id, only that pane; without one, all of them. The active pane is
+  /// rebuilt immediately; the rest stay lazy, exactly as on first open.
+  remount(id) {
+    // "Reset this section" destroys the very button that was clicked, so the
+    // caret would land on <body> behind the dialog. Put it on the rail instead
+    // — but only when the thing that had focus is the thing being rebuilt.
+    const orphaned = this.paneHost.contains(document.activeElement);
+    for (const [pid, pane] of [...this.panes]) {
+      if (id && pid !== id) continue;
+      pane.el.remove();
+      this.panes.delete(pid);
+    }
+    this.showPane(this.active, { focus: orphaned });
+  }
+
+  /// Filter the rail to the sections that answer the query, and mark the
+  /// matching rows in the pane on screen. A query that leaves the current pane
+  /// with nothing to show moves to the first pane that has something.
+  filter(text) {
+    this.query = text.trim().toLowerCase();
+    let firstHit = null;
     for (const section of SECTIONS) {
-      this.body.appendChild(div("settings-section", section.title));
-      for (const f of section.fields)
-        this.body.appendChild(
-          f.type === "cli" ? this.cliRow(f)
-          : f.type === "zmx" ? this.zmxRow(f)
-          : f.type === "updates" ? this.updatesRow(f)
-          : f.type === "peers" ? this.peersRow(f)
-          : this.row(f));
+      const hit = !this.query || sectionMatches(section, this.query);
+      this.tabs.get(section.id).hidden = !hit;
+      if (hit && !firstHit) firstHit = section;
+    }
+    if (firstHit && this.tabs.get(this.active).hidden) this.showPane(firstHit.id);
+    else this.paintHits();
+  }
+
+  paintHits() {
+    const pane = this.panes.get(this.active);
+    if (!pane) return;
+    for (const { f, node } of pane.rows) {
+      node.classList.toggle("settings-hit", !!this.query && fieldMatches(f, this.query));
     }
   }
 
@@ -256,7 +518,9 @@ class SettingsModal {
   /// arrives after the form was built (the installed-font list) or a font the
   /// user just named finishes loading. Rebuilding would steal focus mid-typing.
   refreshWarnings() {
-    for (const paint of this.warnPainters ?? []) paint();
+    for (const pane of this.panes.values()) {
+      for (const paint of pane.warnPainters) paint();
+    }
   }
 
   row(f) {
@@ -284,7 +548,7 @@ class SettingsModal {
       };
       paint();
       focusable.addEventListener("input", paint);
-      this.warnPainters.push(paint);
+      this.painting.warnPainters.push(paint);
       wrap.append(warn);
     }
     return wrap;
@@ -596,12 +860,11 @@ class SettingsModal {
 }
 
 // A field whose default is missing from DEFAULTS would render as `undefined`
-// and persist that; catch it at load rather than in the UI. The cli, zmx,
-// updates and peers rows are exempt — none is a stored value itself; each
-// reports on something outside the app and acts on it.
+// and persist that; catch it at load rather than in the UI. The unstored rows
+// are exempt — none is a stored value itself.
 for (const s of SECTIONS) {
   for (const f of s.fields) {
-    if (!["cli", "zmx", "updates", "peers"].includes(f.type) && !(f.key in DEFAULTS)) {
+    if (!UNSTORED.includes(f.type) && !(f.key in DEFAULTS)) {
       console.warn(`settings: no default for "${f.key}"`);
     }
   }

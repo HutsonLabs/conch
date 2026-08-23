@@ -1,0 +1,501 @@
+// The settings modal's router (ui/src/settingsModal.js).
+//
+// What is pinned here is the behavior the rebuild exists for, not the field
+// list — the schema is meant to change, the router is not:
+//
+//   * a pane is built the FIRST time it is shown, so the four rows that probe
+//     the backend (peers, the hut CLI symlink, zmx, the version) do not fire
+//     four calls at whoever pressed ⌘,;
+//   * the search box filters the rail on label *and* hint, because half of
+//     what a person searches for is only in the explanation;
+//   * a deep link opens a named pane, and a bare open comes back to the pane
+//     you left;
+//   * "Reset this section" touches that section's keys and nobody else's;
+//   * ↑/↓ walk the rail, which is what makes the tablist a tablist.
+//
+// bun has no DOM and no Tauri: same minimal-stub approach as
+// newAgent.test.js — a FakeElement tree plus a window.__TAURI__ shim installed
+// before the module graph loads, so every invoke the modal makes is recorded
+// rather than sent.
+import { test, expect, beforeAll, beforeEach } from "bun:test";
+
+// ---- DOM stub ---------------------------------------------------------------
+
+class FakeText {
+  constructor(t) {
+    this.text = String(t);
+    this.parentNode = null;
+  }
+  get textContent() {
+    return this.text;
+  }
+}
+
+class FakeElement {
+  constructor(tag) {
+    this.tagName = String(tag).toUpperCase();
+    this.childNodes = [];
+    this.parentNode = null;
+    this._classes = new Set();
+    this.attrs = {};
+    this._listeners = {};
+    this._html = "";
+    this.value = "";
+    this.checked = false;
+    this.hidden = false;
+    this.disabled = false;
+    this.id = "";
+    this.tabIndex = 0;
+    this.dataset = {};
+    this.selectedIndex = 0;
+    const style = { setProperty: (k, v) => { style[k] = v; } };
+    this.style = style;
+  }
+  get className() {
+    return [...this._classes].join(" ");
+  }
+  set className(v) {
+    this._classes = new Set(String(v).split(/\s+/).filter(Boolean));
+  }
+  get classList() {
+    const cs = this._classes;
+    return {
+      add: (...a) => a.forEach((c) => cs.add(c)),
+      contains: (c) => cs.has(c),
+      remove: (...a) => a.forEach((c) => cs.delete(c)),
+      toggle: (c, on) => {
+        const want = on === undefined ? !cs.has(c) : !!on;
+        want ? cs.add(c) : cs.delete(c);
+      },
+    };
+  }
+  get children() {
+    return this.childNodes.filter((c) => c instanceof FakeElement);
+  }
+  get isConnected() {
+    let n = this;
+    while (n.parentNode) n = n.parentNode;
+    return n === doc.body;
+  }
+  appendChild(n) {
+    if (typeof n === "string") n = new FakeText(n);
+    n.parentNode = this;
+    this.childNodes.push(n);
+    return n;
+  }
+  append(...ns) {
+    ns.forEach((n) => this.appendChild(n));
+  }
+  replaceChildren(...ns) {
+    this.childNodes = [];
+    this.append(...ns);
+  }
+  remove() {
+    const p = this.parentNode;
+    if (!p) return;
+    p.childNodes = p.childNodes.filter((c) => c !== this);
+    this.parentNode = null;
+  }
+  contains(n) {
+    if (n === this) return true;
+    return this.children.some((c) => c.contains(n));
+  }
+  closest(sel) {
+    let n = this;
+    while (n) {
+      if (n.matches?.(sel)) return n;
+      n = n.parentNode;
+    }
+    return null;
+  }
+  setAttribute(k, v) {
+    this.attrs[k] = String(v);
+    if (k === "id") this.id = String(v);
+  }
+  getAttribute(k) {
+    return k in this.attrs ? this.attrs[k] : null;
+  }
+  hasAttribute(k) {
+    return k in this.attrs;
+  }
+  get textContent() {
+    return this.childNodes.map((c) => c.textContent).join("");
+  }
+  set textContent(v) {
+    this.childNodes = [];
+    if (v != null && v !== "") this.appendChild(new FakeText(v));
+  }
+  get innerHTML() {
+    return this._html;
+  }
+  set innerHTML(v) {
+    this._html = String(v);
+  }
+  addEventListener(t, fn) {
+    (this._listeners[t] ??= []).push(fn);
+  }
+  removeEventListener(t, fn) {
+    this._listeners[t] = (this._listeners[t] ?? []).filter((f) => f !== fn);
+  }
+  click() {
+    fire(this, "click");
+  }
+  focus() {
+    doc.activeElement = this;
+  }
+  select() {}
+  matches(sel) {
+    // Tag lists ("input, select") and class chains — all the modal and a11y.js
+    // ask of a selector.
+    return sel.split(",").some((one) => {
+      const m = one.trim().match(/^([a-zA-Z]*)((?:\.[\w-]+)*)$/);
+      if (!m) return false;
+      if (m[1] && this.tagName !== m[1].toUpperCase()) return false;
+      const classes = m[2] ? m[2].slice(1).split(".") : [];
+      return classes.every((c) => this._classes.has(c));
+    });
+  }
+  querySelectorAll(sel) {
+    const out = [];
+    const walk = (n) => {
+      for (const c of n.children) {
+        if (c.matches(sel)) out.push(c);
+        walk(c);
+      }
+    };
+    walk(this);
+    return out;
+  }
+  querySelector(sel) {
+    return this.querySelectorAll(sel)[0] ?? null;
+  }
+}
+
+const fire = (node, type, extra = {}) => {
+  for (const fn of [...(node._listeners[type] ?? [])]) {
+    fn({ type, target: node, stopPropagation() {}, preventDefault() {}, ...extra });
+  }
+};
+
+// ---- environment, installed before the module graph loads -------------------
+
+let invokes = []; // command names in call order
+let docListeners = {};
+
+const doc = {
+  body: new FakeElement("body"),
+  head: new FakeElement("head"),
+  documentElement: new FakeElement("html"),
+  activeElement: null,
+  createElement: (t) => {
+    const e = new FakeElement(t);
+    // theme.js and settings.js measure with a 2d context; neither answer
+    // matters here, but both must be askable.
+    if (t === "canvas") {
+      e.getContext = () => ({
+        fillStyle: "#000",
+        measureText: () => ({ width: 10 }),
+        createLinearGradient: () => "grad",
+        fillRect() {},
+        getImageData: () => ({ data: [0, 0, 0, 255] }),
+      });
+    }
+    return e;
+  },
+  createTextNode: (t) => new FakeText(t),
+  addEventListener: (t, fn) => (docListeners[t] ??= []).push(fn),
+  removeEventListener: (t, fn) => {
+    docListeners[t] = (docListeners[t] ?? []).filter((f) => f !== fn);
+  },
+  querySelector: (sel) => doc.body.querySelector(sel),
+  querySelectorAll: (sel) => doc.body.querySelectorAll(sel),
+};
+
+let mod;
+let settingsMod;
+let uistate;
+
+beforeAll(async () => {
+  globalThis.window ??= {};
+  const w = globalThis.window;
+  w.__TAURI__ = {
+    core: {
+      invoke: (cmd) => {
+        invokes.push(cmd);
+        // The two that answer with a list: the pairing store, and the font
+        // index the modal primes at import.
+        return Promise.resolve(["peer_list", "font_families"].includes(cmd) ? [] : null);
+      },
+    },
+    event: { listen: () => Promise.resolve(() => {}) },
+    app: { getVersion: () => Promise.resolve("26.8.0") },
+  };
+  // terminals.js destructures its xterm addons off window at import.
+  const addon = function () {};
+  w.Terminal = addon;
+  w.FitAddon = { FitAddon: addon };
+  w.WebglAddon = { WebglAddon: addon };
+  w.WebLinksAddon = { WebLinksAddon: addon };
+  w.SearchAddon = { SearchAddon: addon };
+  w.innerWidth = 1200;
+  w.innerHeight = 800;
+  w.addEventListener ??= () => {};
+  w.removeEventListener ??= () => {};
+  w.dispatchEvent ??= () => true;
+  w.matchMedia ??= () => ({ matches: true, addEventListener() {} });
+  globalThis.document = doc;
+  globalThis.requestAnimationFrame ??= (fn) => fn();
+  globalThis.getComputedStyle ??= () => ({ getPropertyValue: () => "" });
+  globalThis.ResizeObserver ??= class {
+    observe() {}
+    disconnect() {}
+  };
+  globalThis.localStorage ??= (() => {
+    const m = new Map();
+    return {
+      getItem: (k) => (m.has(k) ? m.get(k) : null),
+      setItem: (k, v) => m.set(k, String(v)),
+      removeItem: (k) => m.delete(k),
+    };
+  })();
+  settingsMod = await import("../src/settings.js");
+  uistate = await import("../src/uistate.js");
+  mod = await import("../src/settingsModal.js");
+});
+
+beforeEach(() => {
+  invokes = [];
+  doc.body.childNodes = [];
+  doc.activeElement = null;
+  docListeners = {};
+  uistate.saveUiState({ settingsPane: undefined });
+  settingsMod.resetSettings();
+});
+
+// ---- helpers ----------------------------------------------------------------
+
+const panel = () => doc.body.querySelector(".settings-modal");
+const tabs = () => panel().querySelectorAll(".settings-tab");
+const tab = (id) => tabs().find((t) => t.id === `set-tab-${id}`);
+const shownTabs = () => tabs().filter((t) => !t.hidden);
+const panes = () => panel().querySelectorAll(".settings-pane");
+const openPane = () => panes().find((p) => !p.hidden);
+const search = () => panel().querySelector(".settings-search");
+const done = () => panel().querySelectorAll(".modal-btn").at(-1);
+
+/// Open, run the body, close — every test leaves the module's one-modal state
+/// clean for the next.
+function withModal(pane, fn) {
+  mod.openSettings(pane);
+  try {
+    return fn();
+  } finally {
+    done().click();
+  }
+}
+
+const type = (text) => {
+  search().value = text;
+  fire(search(), "input");
+};
+
+// ---- lazy panes -------------------------------------------------------------
+
+test("opening the modal probes nothing — the panes that ask the backend are not mounted", () => {
+  withModal(undefined, () => {
+    expect(invokes).toEqual([]);
+    expect(panes().length).toBe(1); // only the pane on screen exists
+  });
+});
+
+test("a pane's backend probe runs when its pane is first opened, and only once", () => {
+  withModal(undefined, () => {
+    expect(invokes).not.toContain("peer_list");
+    tab("peers").click();
+    const asked = () => invokes.filter((c) => c === "peer_list").length;
+    expect(asked()).toBe(1);
+    // Away and back: the built pane is cached, so nobody probes twice.
+    tab("terminal").click();
+    tab("peers").click();
+    expect(asked()).toBe(1);
+  });
+});
+
+test("each probing pane asks only its own question", () => {
+  withModal(undefined, () => {
+    tab("cli").click();
+    expect(invokes).toEqual(["cli_status"]);
+    tab("terminal").click(); // the zmx row lives here
+    expect(invokes).toEqual(["cli_status", "zmx_probe"]);
+  });
+});
+
+// ---- search -----------------------------------------------------------------
+
+test("search filters the rail to the sections that have a matching field", () => {
+  withModal(undefined, () => {
+    expect(shownTabs().length).toBe(tabs().length);
+    type("scrollback");
+    expect(shownTabs().map((t) => t.id)).toEqual(["set-tab-terminal"]);
+    type("");
+    expect(shownTabs().length).toBe(tabs().length);
+  });
+});
+
+test("search matches a field's hint, not just its label", () => {
+  withModal(undefined, () => {
+    // "clipboard" appears nowhere in a label — only in copy-on-select's hint.
+    type("clipboard");
+    expect(shownTabs().map((t) => t.id)).toEqual(["set-tab-terminal"]);
+  });
+});
+
+test("a search that empties the open pane moves to the first pane that answers", () => {
+  withModal("appearance", () => {
+    type("scrollback");
+    expect(openPane().id).toBe("set-pane-terminal");
+  });
+});
+
+test("search marks the matching rows in the open pane and clears them again", () => {
+  withModal("terminal", () => {
+    type("parked");
+    const hits = openPane().querySelectorAll(".settings-hit");
+    expect(hits.length).toBe(1);
+    expect(hits[0].textContent).toContain("Parked workspaces");
+    // A word in three of this pane's hints lights all three rows.
+    type("scrollback");
+    expect(openPane().querySelectorAll(".settings-hit").length).toBe(3);
+    type("");
+    expect(openPane().querySelectorAll(".settings-hit").length).toBe(0);
+  });
+});
+
+// ---- deep links and the remembered pane -------------------------------------
+
+test("openSettings(id) deep-links straight to that pane", () => {
+  withModal("agents", () => {
+    expect(openPane().id).toBe("set-pane-agents");
+    expect(tab("agents").getAttribute("aria-selected")).toBe("true");
+  });
+});
+
+test("a pane named by nobody falls back to the first section rather than blank", () => {
+  withModal("no-such-pane", () => {
+    expect(openPane().id).toBe("set-pane-appearance");
+  });
+});
+
+test("a bare open comes back to the pane the last one was left on", () => {
+  withModal(undefined, () => {
+    tab("housekeeping").click();
+  });
+  expect(uistate.getUiState().settingsPane).toBe("housekeeping");
+  withModal(undefined, () => {
+    expect(openPane().id).toBe("set-pane-housekeeping");
+  });
+});
+
+test("a deep link to an already-open modal moves it to that pane", () => {
+  mod.openSettings("terminal");
+  mod.openSettings("lsp");
+  expect(panel().querySelectorAll(".settings-pane").find((p) => !p.hidden).id)
+    .toBe("set-pane-lsp");
+  done().click();
+});
+
+// ---- reset ------------------------------------------------------------------
+
+test("reset this section restores that section's keys and leaves the others alone", () => {
+  settingsMod.setSettings({ termScrollback: 500, editorTabSize: 8 });
+  withModal("terminal", () => {
+    const reset = openPane().querySelector(".settings-pane-foot").querySelector("button");
+    reset.click();
+    expect(settingsMod.getSetting("termScrollback")).toBe(settingsMod.DEFAULTS.termScrollback);
+    // A neighbouring pane's preference is not this button's business.
+    expect(settingsMod.getSetting("editorTabSize")).toBe(8);
+  });
+});
+
+test("reset this section repaints its own controls from the restored values", () => {
+  settingsMod.setSettings({ termScrollback: 500 });
+  withModal("terminal", () => {
+    const values = () => openPane().querySelectorAll("input").map((i) => String(i.value));
+    expect(values()).toContain("500");
+    openPane().querySelector(".settings-pane-foot").querySelector("button").click();
+    // Every control read its value once, at build time, so the pane has to be
+    // rebuilt for a reset to be visible rather than only stored.
+    expect(values()).not.toContain("500");
+    expect(values()).toContain(String(settingsMod.DEFAULTS.termScrollback));
+  });
+});
+
+test("the panes with nothing stored — peers, the CLI link, updates — offer no reset", () => {
+  withModal("peers", () => {
+    expect(openPane().querySelector(".settings-pane-foot")).toBe(null);
+  });
+});
+
+test("the footer's global reset restores every pane's keys at once", () => {
+  settingsMod.setSettings({ termScrollback: 500, editorTabSize: 8 });
+  withModal("terminal", () => {
+    panel().querySelectorAll(".modal-btn").find((b) => b.textContent === "Reset all settings").click();
+    expect(settingsMod.getSetting("termScrollback")).toBe(settingsMod.DEFAULTS.termScrollback);
+    expect(settingsMod.getSetting("editorTabSize")).toBe(settingsMod.DEFAULTS.editorTabSize);
+  });
+});
+
+// ---- accessibility ----------------------------------------------------------
+
+test("the rail is a tablist whose items point at the panels they open", () => {
+  withModal("terminal", () => {
+    const rail = panel().querySelector(".settings-rail");
+    expect(rail.getAttribute("role")).toBe("tablist");
+    expect(rail.getAttribute("aria-orientation")).toBe("vertical");
+    expect(tab("terminal").getAttribute("role")).toBe("tab");
+    expect(tab("terminal").getAttribute("aria-controls")).toBe("set-pane-terminal");
+    expect(openPane().getAttribute("role")).toBe("tabpanel");
+    expect(openPane().getAttribute("aria-labelledby")).toBe("set-tab-terminal");
+  });
+});
+
+test("only the selected rail item is in the tab order — a roving tabindex", () => {
+  withModal("terminal", () => {
+    expect(tab("terminal").tabIndex).toBe(0);
+    expect(tab("agents").tabIndex).toBe(-1);
+    tab("agents").click();
+    expect(tab("terminal").tabIndex).toBe(-1);
+    expect(tab("agents").tabIndex).toBe(0);
+  });
+});
+
+test("arrow down and up move to the next and previous section, wrapping", () => {
+  withModal("appearance", () => {
+    const rail = panel().querySelector(".settings-rail");
+    fire(rail, "keydown", { key: "ArrowDown" });
+    expect(openPane().id).toBe("set-pane-terminal");
+    fire(rail, "keydown", { key: "ArrowUp" });
+    expect(openPane().id).toBe("set-pane-appearance");
+    // Up from the first item lands on the last one.
+    fire(rail, "keydown", { key: "ArrowUp" });
+    expect(openPane().id).toBe(tabs().at(-1).id.replace("set-tab-", "set-pane-"));
+  });
+});
+
+test("the arrows walk only the sections search has left on the rail", () => {
+  withModal("appearance", () => {
+    type("font"); // appearance's two font fields, and nothing else
+    const rail = panel().querySelector(".settings-rail");
+    fire(rail, "keydown", { key: "ArrowDown" });
+    expect(openPane().id).toBe("set-pane-appearance");
+  });
+});
+
+test("⌘F puts the caret in the search box, since keys.js stands down for modals", () => {
+  withModal("terminal", () => {
+    for (const fn of docListeners.keydown ?? []) {
+      fn({ key: "f", metaKey: true, preventDefault() {}, stopPropagation() {} });
+    }
+    expect(doc.activeElement).toBe(search());
+  });
+});

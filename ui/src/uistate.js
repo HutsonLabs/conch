@@ -18,7 +18,9 @@
 // launch, so a restart starts with nothing signed off while a sign-off made
 // inside the running app survives a repaint. "claudeTrustDeclined" (owned by
 // claudeTrust.js, keyed by connection|path) remembers a declined "trust this
-// folder for Claude?" so an anchor never nags twice.
+// folder for Claude?" so an anchor never nags twice. The settings modal
+// (settingsModal.js) owns "settingsPane": the id of the section its rail was
+// last left on, so a bare ⌘, reopens the pane you were in.
 //
 // Deliberately NOT persisted here: the file-explorer sidebar's open state (it
 // always starts open — a product decision) and the window's size/position
