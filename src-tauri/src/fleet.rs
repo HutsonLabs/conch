@@ -332,22 +332,34 @@ fn enrich_entry(e: &mut Value, snap: Option<&DirSnapshot>) {
     let mtime = e["mtime"].as_u64().unwrap_or(0);
     let runtime = runtime_of(e);
     let adapter = adapter_for(&runtime);
-    let session_id = session_id_of(e);
-    let (state, detail, heartbeat, tools) = match snap {
+    let (state, detail, heartbeat, tools, lifted) = match snap {
         Some(s) => {
             let got = adapter.derive(live, s);
-            (got.state, got.detail, s.heartbeat.unwrap_or(mtime), tool_tail_json(&got.tools))
+            (
+                got.state,
+                got.detail,
+                s.heartbeat.unwrap_or(mtime),
+                tool_tail_json(&got.tools),
+                got.session_id,
+            )
         }
         // No tails: liveness is all anyone knows, and that reading is the
         // same whatever the runtime — so it needs no adapter.
-        None if live => ("working", Value::Null, mtime, Value::Array(vec![])),
+        None if live => ("working", Value::Null, mtime, Value::Array(vec![]), None),
         None => (
             "exited",
             json!({ "note": GONE_NOTE }),
             mtime,
             Value::Array(vec![]),
+            None,
         ),
     };
+    // The stream outranks meta: the transcript is where the id is minted, and
+    // it is the only witness for an agent nobody was attached to (cron, `hut
+    // agent run`). Meta stays the fallback rather than a second opinion — a
+    // live agent whose init line has scrolled out of the clipped tail must not
+    // lose the verb it had a moment ago.
+    let session_id = lifted.as_deref().and_then(bare_session_id).or_else(|| session_id_of(e));
     if let Some(o) = e.as_object_mut() {
         o.insert("state".into(), Value::String(state.into()));
         o.insert("stateDetail".into(), detail);
@@ -366,12 +378,20 @@ fn enrich_entry(e: &mut Value, snap: Option<&DirSnapshot>) {
     }
 }
 
-/// The session id an entry's merged meta records, if it is one we would be
-/// willing to put on a command line: bare id characters only. Anything else
-/// is dropped rather than escaped — the id is minted by the runtime, so a
-/// surprising one means something is wrong, not that it needs quoting.
+/// The session id an entry's merged meta records, if it passes the same check
+/// a lifted one does.
 fn session_id_of(e: &Value) -> Option<String> {
-    let id = e["meta"]["session_id"].as_str()?.trim();
+    bare_session_id(e["meta"]["session_id"].as_str()?)
+}
+
+/// An id we would be willing to put on a command line: bare id characters
+/// only. Anything else is dropped rather than escaped — the id is minted by
+/// the runtime, so a surprising one means something is wrong, not that it
+/// needs quoting. Lifting the id out of the stream instead of out of meta
+/// buys it no extra trust: both arrive from the same place by different
+/// routes, and both go through here.
+fn bare_session_id(id: &str) -> Option<String> {
+    let id = id.trim();
     let ok = !id.is_empty()
         && id.len() <= 64
         && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
@@ -978,6 +998,69 @@ mod state_tests {
         let mut hostile = entry("ag_h", true, json!({ "session_id": "a; rm -rf ~" }));
         enrich_entry(&mut hostile, None);
         assert!(hostile.get("resumeCommand").is_none());
+    }
+
+    #[test]
+    fn a_session_id_lifted_from_the_stream_gives_a_cron_agent_the_verb_it_never_had() {
+        // Nothing was ever attached to this agent to notice its init line, so
+        // its meta has no session_id and never will. The transcript has it.
+        let d = fixture_dir("lifted");
+        write_out(&d, &[
+            json!({ "type": "system", "subtype": "init", "session_id": "5f2c-9a" }),
+            result_ok("Nightly triage done."),
+        ]);
+        let snap = local_snapshot(&d).expect("fixture snapshots");
+        let _ = std::fs::remove_dir_all(&d);
+
+        let mut e = entry("ag_cron", false, json!({ "cwd": "/tmp" }));
+        enrich_entry(&mut e, Some(&snap));
+        assert_eq!(e["resumeCommand"], "claude --resume 5f2c-9a");
+    }
+
+    #[test]
+    fn the_stream_outranks_meta_but_a_clipped_window_keeps_metas_id() {
+        // A resumed agent's meta still names the session it started as; the
+        // stream names the one a resume would actually pick up.
+        let d = fixture_dir("lifted_wins");
+        write_out(&d, &[
+            json!({ "type": "system", "subtype": "init", "session_id": "resumed-id" }),
+        ]);
+        let snap = local_snapshot(&d).expect("fixture snapshots");
+        let _ = std::fs::remove_dir_all(&d);
+        let mut e = entry("ag_w", true, json!({ "session_id": "stale-id" }));
+        enrich_entry(&mut e, Some(&snap));
+        assert_eq!(e["resumeCommand"], "claude --resume resumed-id");
+
+        // The same agent an hour later, its init line long since clipped out
+        // of the tail: the verb it had a moment ago must not vanish.
+        let d2 = fixture_dir("clipped");
+        write_out(&d2, &[result_ok("still going")]);
+        let snap2 = local_snapshot(&d2).expect("fixture snapshots");
+        let _ = std::fs::remove_dir_all(&d2);
+        let mut e2 = entry("ag_c2", true, json!({ "session_id": "stale-id" }));
+        enrich_entry(&mut e2, Some(&snap2));
+        assert_eq!(e2["resumeCommand"], "claude --resume stale-id");
+    }
+
+    #[test]
+    fn a_hostile_id_is_dropped_whichever_route_it_arrived_by() {
+        // Lifting an id out of the stream instead of out of meta buys it no
+        // trust: the same check, or no verb.
+        let d = fixture_dir("hostile_lift");
+        write_out(&d, &[
+            json!({ "type": "system", "subtype": "init", "session_id": "a; rm -rf ~" }),
+        ]);
+        let snap = local_snapshot(&d).expect("fixture snapshots");
+        let _ = std::fs::remove_dir_all(&d);
+
+        let mut e = entry("ag_hl", true, json!({ "cwd": "/tmp" }));
+        enrich_entry(&mut e, Some(&snap));
+        assert!(e.get("resumeCommand").is_none());
+
+        // And it does not poison a meta id that is perfectly fine.
+        let mut with_meta = entry("ag_hl2", true, json!({ "session_id": "5f2c-9a" }));
+        enrich_entry(&mut with_meta, Some(&snap));
+        assert_eq!(with_meta["resumeCommand"], "claude --resume 5f2c-9a");
     }
 
     #[test]

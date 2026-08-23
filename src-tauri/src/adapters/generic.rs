@@ -58,7 +58,9 @@ impl AgentAdapter for GenericAdapter {
                 },
             }
         };
-        AgentSnapshot { state, detail, tools: vec![] }
+        // No protocol, no announced session: a generic agent's stdout is
+        // text, and an id invented from it would be a guess.
+        AgentSnapshot { state, detail, tools: vec![], session_id: None }
     }
 }
 
@@ -130,6 +132,15 @@ mod tests {
         let ask = r#"{"type":"control_request","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"rm -rf build"}}}"#;
         assert_eq!(GenericAdapter.derive(true, &snap(ask, "", None)).state, "working");
         assert_eq!(GenericAdapter.derive(false, &snap(ask, "", None)).state, "exited");
+    }
+
+    #[test]
+    fn a_generic_runtime_announces_no_session_id() {
+        // Even handed the exact line the CLI opens a session with: this
+        // adapter does not speak that protocol, and says nothing rather than
+        // lifting an id it has no grounds to believe.
+        let init = r#"{"type":"system","subtype":"init","session_id":"s-first"}"#;
+        assert_eq!(GenericAdapter.derive(true, &snap(init, "", None)).session_id, None);
     }
 
     #[test]
