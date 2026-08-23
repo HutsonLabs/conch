@@ -32,8 +32,9 @@ impl AgentAdapter for ClaudeAdapter {
     fn derive(&self, live: bool, snap: &DirSnapshot) -> AgentSnapshot {
         let tail = read_tail(&snap.out_tail);
         let tools = tail.tools.clone();
+        let session_id = tail.session_id.clone();
         let (state, detail) = derive_state(live, snap, tail);
-        AgentSnapshot { state, detail, tools }
+        AgentSnapshot { state, detail, tools, session_id }
     }
 
     /// The CLI's own resume flag. The id is not quoted here — fleet.rs only
@@ -59,11 +60,13 @@ enum Sig {
 
 /// What one pass over the tail yields: the last significant line's class, the
 /// last assistant text seen anywhere in the window (the question / summary
-/// candidate), and the recent tool calls the card's activity window draws.
+/// candidate), the recent tool calls the card's activity window draws, and the
+/// session id the stream announced.
 struct TailRead {
     sig: Sig,
     last_assistant: String,
     tools: Vec<ToolCall>,
+    session_id: Option<String>,
 }
 
 /// How many recent tool calls ride along on a fleet entry — the card's
@@ -110,6 +113,7 @@ fn read_tail(out_tail: &str) -> TailRead {
     let mut sig = Sig::None;
     let mut last_assistant = String::new();
     let mut tools: Vec<ToolCall> = vec![];
+    let mut session_id: Option<String> = None;
     for line in out_tail.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
         match v["type"].as_str() {
@@ -125,7 +129,19 @@ fn read_tail(out_tail: &str) -> TailRead {
                 settle_tool_results(&v, &mut tools);
                 sig = Sig::Activity;
             }
-            Some("system") => sig = Sig::Activity,
+            Some("system") => {
+                // `init` opens a session and names it. A *resumed* session
+                // opens a second one with a new id, so the last init line in
+                // the window is the id that would be resumed next — and a
+                // window that clipped every init line lifts nothing, which is
+                // a fallback for the caller, not a failure here.
+                if v["subtype"] == "init" {
+                    if let Some(id) = v["session_id"].as_str() {
+                        session_id = Some(id.to_string());
+                    }
+                }
+                sig = Sig::Activity;
+            }
             Some("result") => {
                 // The turn is over: nothing can still be in flight, whatever
                 // the stream did or didn't say about the last result block.
@@ -156,7 +172,7 @@ fn read_tail(out_tail: &str) -> TailRead {
     if tools.len() > TOOL_TAIL_LINES {
         tools.drain(..tools.len() - TOOL_TAIL_LINES);
     }
-    TailRead { sig, last_assistant, tools }
+    TailRead { sig, last_assistant, tools, session_id }
 }
 
 /// Append the tool_use blocks of one assistant message, oldest first. A call
@@ -328,6 +344,35 @@ mod tests {
         assert_eq!(tail.tools.len(), TOOL_TAIL_LINES);
         assert_eq!(tail.tools[0].arg, "f3.rs", "oldest lines slide out the top");
         assert!(tail.tools.iter().all(|t| !t.running), "a finished turn has nothing in flight");
+    }
+
+    // --- the session id the stream announces ---------------------------------
+
+    fn init(session_id: &str) -> Value {
+        json!({ "type": "system", "subtype": "init", "session_id": session_id })
+    }
+
+    #[test]
+    fn the_last_init_line_names_the_session_a_resume_would_pick_up() {
+        // Resuming opens a fresh session with a fresh id and says so in a
+        // second init line; the earlier id is spent.
+        let lines = [init("s-first"), assistant("working"), init("s-second")];
+        let snap = DirSnapshot {
+            out_tail: lines.iter().map(|l| format!("{l}\n")).collect(),
+            ..Default::default()
+        };
+        assert_eq!(ClaudeAdapter.derive(true, &snap).session_id.as_deref(), Some("s-second"));
+    }
+
+    #[test]
+    fn a_window_with_no_init_line_lifts_no_session_id_rather_than_guessing() {
+        // The tail is byte-clipped: a long-running agent's init line scrolled
+        // out hours ago. Nothing else in the stream names the session.
+        let snap = DirSnapshot {
+            out_tail: format!("{}\n{}\n", tool_use(), result_ok("done")),
+            ..Default::default()
+        };
+        assert_eq!(ClaudeAdapter.derive(true, &snap).session_id, None);
     }
 
     // --- the five states, from fixture dirs ---------------------------------

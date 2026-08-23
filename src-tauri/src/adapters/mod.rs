@@ -81,12 +81,21 @@ impl Caps {
     }
 }
 
-/// One derivation: the fleet state, its detail object, and the tool calls the
-/// card's activity window draws (empty for runtimes that don't name them).
+/// One derivation: the fleet state, its detail object, the tool calls the
+/// card's activity window draws (empty for runtimes that don't name them),
+/// and the session id the runtime's own stream announced, if it announces one
+/// at all.
+///
+/// The id is lifted here rather than recorded at spawn because only the
+/// runtime mints it, and only its transcript says what it is: an agent
+/// started by cron or `hut agent run` has nobody attached to notice. It is a
+/// best-effort read of a clipped tail — absent is normal, and the caller
+/// keeps whatever meta already knew.
 pub(crate) struct AgentSnapshot {
     pub(crate) state: &'static str,
     pub(crate) detail: Value,
     pub(crate) tools: Vec<ToolCall>,
+    pub(crate) session_id: Option<String>,
 }
 
 pub(crate) trait AgentAdapter: Sync {
