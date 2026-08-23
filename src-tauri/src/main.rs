@@ -289,7 +289,24 @@ fn pty_spawn(
         // spawn_pty emits the same per-tab output / exit events as the local
         // path.
         if let Some(conn) = conn {
-            let remote = ssh_mgr.spawn_pty(app, &conn, cwd, cols, rows, my_gen, &term_id)?;
+            // The remote ladder is the local one rebuilt on `ssh exec`: a
+            // session name here means `zmx attach` on the far host rather than
+            // a bare login shell, and None means that host hasn't got zmx (or
+            // the caller is a browser client, which never gets one). See
+            // shells::remote_attach_cmd.
+            if let Some(name) = session.as_deref() {
+                shells::check_session(name)?;
+            }
+            let remote = ssh_mgr.spawn_pty(
+                app,
+                &conn,
+                cwd,
+                cols,
+                rows,
+                my_gen,
+                &term_id,
+                session.as_deref(),
+            )?;
             return Ok(PtyKind::Remote(Arc::new(remote)));
         }
 
@@ -3082,6 +3099,10 @@ fn main() {
             shells::zmx_probe,
             shells::zmx_list,
             shells::zmx_kill,
+            shells::zmx_probe_remote,
+            shells::zmx_list_remote,
+            shells::zmx_kill_remote,
+            shells::install_id,
             shells::shell_snapshot_save,
             shells::shell_snapshot_load,
             shells::shell_snapshot_prune,

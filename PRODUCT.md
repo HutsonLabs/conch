@@ -70,7 +70,8 @@ and `~/.claude` credentials, so term.hut contains zero Anthropic auth code.
 - Interactive agent work happens in the `claude` TUI running in an ordinary
   terminal tab, in the anchor's cwd or worktree. Persistence is the tier every
   other shell in the app gets: `zmx` reattaches the live TUI across a restart,
-  and replays scrollback where it isn't installed.
+  and replays scrollback where it isn't installed — on a remote anchor as well
+  as a local one, with the daemon on whichever host owns the shell.
 - Multiple concurrent workspaces, some local and some remote over SSH; every
   file/process backend command takes an optional connection, and local behavior
   is unchanged when it is absent.

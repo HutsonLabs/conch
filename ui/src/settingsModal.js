@@ -665,7 +665,8 @@ class SettingsModal {
         status.className = "settings-hint";
         status.textContent =
           `zmx ${info.version} — shells, and the jobs in them, survive quitting term.hut. ` +
-          `New panes attach to their own session; closing a pane ends it.`;
+          `New panes attach to their own session; closing a pane ends it. ` +
+          `A remote workspace needs zmx on that host too, and is probed when you open it.`;
         return;
       }
       // Absent is not an error state — the app works, one rung lower — so

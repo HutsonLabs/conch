@@ -26,6 +26,10 @@ present and dead.
   has an excellent pane for running programs. Persistence is the tier every
   other shell gets: with `zmx` installed (Settings ▸ Terminal ▸ Persistent
   shells) a restart reattaches the live TUI; without it, scrollback replays.
+  That holds for remote anchors too — a host with `zmx` on it keeps its shells
+  and their jobs across a restart, the daemon simply being on the far side of
+  the SSH connection. Remote session names carry the id of the term.hut that
+  minted them, so two machines sharing a host never reap each other's shells.
 - **The fleet is where you watch and land the work.** ⌘3 (or ⌘⇧D) for the
   panel, ⌘⇧A for the palette over whatever you're doing. Every agent on every
   host, local and remote, with its state, branch, diffstat, tool tail and cost,

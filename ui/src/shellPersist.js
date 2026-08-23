@@ -8,6 +8,8 @@
 //   Tier 3a — zmx owns the shell in its own daemon. The process, its jobs and
 //             its real scrollback survive an app restart, a webview reload,
 //             and an LRU eviction. Optional: probed on PATH, never bundled.
+//             Applies to REMOTE anchors too — the same rung rebuilt on
+//             `ssh exec`, with the daemon on the far host (see hostReady).
 //   Tier 1  — a plain-text scrollback tail on disk, replayed above a fresh
 //             shell. No dependencies, so it is what catches the fall when
 //             zmx is absent, out of date, or the session simply died.
@@ -17,6 +19,7 @@
 // degrade to "an ordinary empty shell", which is precisely what the app did
 // before any of this existed.
 import { invoke } from "./tauri.js";
+import { connKey } from "./anchors.js";
 import { getUiState } from "./uistate.js";
 import { serializedLeafKeys } from "./splitTree.js";
 import { isPaneKey, sessionName } from "./shellKeys.js";
@@ -26,6 +29,23 @@ import { makeSnapshot, parseSnapshot } from "./shellRestore.js";
 let info = { available: false, install_hint: "brew install neurosnap/tap/zmx" };
 let bootLive = new Set(); // pane keys that had a session when we booted
 let readyPromise = null;
+let installId = null; // ours, for scoping remote session names — see shellKeys.js
+
+/// Per-host state for remote anchors, keyed by connKey.
+///
+/// Lazy, not part of boot. A remote probe is a round trip to a machine that
+/// may be asleep, unreachable, or behind a slow link, and the local boot path
+/// must not wait on any of that — so a host is reconciled the first time a
+/// workspace on it opens, and every later pane there awaits the same promise.
+///
+/// Two maps because the two questions have different shapes: `hostReady` is
+/// awaited (once per host, by everything that spawns there), while
+/// `sessionFor` is called synchronously inside the spawn it is answering for
+/// and must read a settled answer. `hostAvailable` is only ever written when
+/// a `hostReady` promise resolves, so a key present there is by construction
+/// a host whose reconcile has already finished.
+const hosts = new Map(); // connKey → Promise<{ available }>
+const hostAvailable = new Map(); // connKey → boolean, once settled
 
 /// What the settings panel shows: whether zmx is installed, which version,
 /// and what to run if it isn't.
@@ -57,6 +77,16 @@ export function initShellPersistence() {
     } catch {
       info = { available: false, install_hint: info.install_hint };
     }
+    // Ours for the whole run. Only remote names use it, but it is fetched
+    // here so a remote workspace opening later never has to wait for it.
+    try {
+      installId = await invoke("install_id");
+    } catch {
+      // Without an id we cannot mint a *scoped* name, and an unscoped one on
+      // a shared host is the sweep hazard rule 3 exists to prevent. So a
+      // failure here disables remote persistence rather than downgrading it.
+      installId = null;
+    }
     const wanted = persistedPaneKeys();
     // Prune snapshots even when zmx is unavailable — Tier 1 writes them
     // regardless, so the directory grows on every host.
@@ -80,12 +110,88 @@ export function initShellPersistence() {
 
 export const shellsReady = () => readyPromise ?? initShellPersistence();
 
+/// Is this connection one we can persist shells on?
+///
+/// A *peer* connection is deliberately excluded. A peer anchor's commands are
+/// forwarded to the paired device and run through its `web::dispatch`, which
+/// hands browser-shaped clients no session at all (see the long note there):
+/// the far device would reap the session on its own grace timer, and its GUI's
+/// boot sweep reconciles against split trees that never contain our pane keys.
+/// The replay ring is the continuity mechanism built for that path.
+const persistable = (conn) => !!conn && conn.kind !== "peer";
+
+/// Probe and reconcile one SSH host, once. Every pane on that host awaits the
+/// same promise, so the sweep cannot run twice and race itself — the same
+/// discipline `readyPromise` gives the local host.
+///
+/// Never throws and never rejects: an unreachable host resolves to
+/// "unavailable", which puts its panes on a plain login shell with Tier 1
+/// catching the fall. That is also what a host without zmx does, and the two
+/// are deliberately indistinguishable here — a probe is the wrong place to
+/// report a dead link, and the spawn that follows reports it properly.
+export function hostReady(conn) {
+  if (!persistable(conn)) return Promise.resolve({ available: false });
+  const key = connKey(conn);
+  if (!hosts.has(key)) {
+    const settle = (available) => {
+      hostAvailable.set(key, available);
+      return { available };
+    };
+    hosts.set(
+      key,
+      (async () => {
+        // The local probe owns `installId`, and a remote name is unsafe
+        // without one (rule 3), so the local side has to settle first.
+        await shellsReady();
+        if (!installId) return settle(false);
+        let probe;
+        try {
+          probe = await invoke("zmx_probe_remote", { conn });
+        } catch {
+          return settle(false);
+        }
+        if (!probe?.available) return settle(false);
+        try {
+          const sessions = parseSessionNames(
+            await invoke("zmx_list_remote", { conn, short: true }),
+          );
+          const wanted = persistedPaneKeys();
+          const { attach, orphans } = reconcileShells(wanted, sessions, installId);
+          // One shared `bootLive` across hosts: pane keys are globally unique,
+          // so a key can only ever belong to one host's session, and the set
+          // is only ever asked "was this pane live when we found it".
+          for (const k of attach) bootLive.add(k);
+          if (orphans.length) {
+            invoke("zmx_kill_remote", { conn, sessions: orphans }).catch(() => {});
+          }
+        } catch {
+          // Same rule as locally: a zmx we cannot understand is one we should
+          // not hand a live shell to.
+          return settle(false);
+        }
+        return settle(true);
+      })(),
+    );
+  }
+  return hosts.get(key);
+}
+
 /// The host session a pane should attach to, or null to spawn a plain login
-/// shell. Remote (SSH) anchors always get null: their PTY comes from
-/// ssh::spawn_pty, which never runs a local zmx — persisting those is Phase 3
-/// (zmosh) territory.
-export function sessionFor(paneKey, { remote = false } = {}) {
-  if (!info.available || remote || !isPaneKey(paneKey)) return null;
+/// shell.
+///
+/// `conn` is the pane's anchor connection — null for a local anchor, an SSH
+/// descriptor for a remote one. A remote pane gets a name only once
+/// `hostReady(conn)` has resolved available, so callers must await that first;
+/// unprobed, this answers null and the pane would spawn a fresh shell beside
+/// its own still-running session.
+export function sessionFor(paneKey, { conn = null } = {}) {
+  if (!isPaneKey(paneKey)) return null;
+  if (persistable(conn)) {
+    return hostAvailable.get(connKey(conn)) && installId
+      ? sessionName(paneKey, installId)
+      : null;
+  }
+  if (!info.available || conn) return null; // a peer conn falls through to here
   return sessionName(paneKey);
 }
 
@@ -117,15 +223,34 @@ export function saveSnapshot(paneKey, tail, meta) {
   }
 }
 
+/// Kill one pane's session, wherever it lives. The single place that decides
+/// local-vs-remote for a reap, so `dropShell` and `resetSession` cannot drift
+/// apart on it — killing the LOCAL `hut_<paneKey>` for a pane whose session is
+/// a scoped name on some SSH host would leave the real one running forever and,
+/// worse, could collide with a local pane that legitimately owns that name.
+///
+/// Returns a promise so `resetSession` can await it; `dropShell` doesn't.
+function killSession(paneKey, conn) {
+  if (persistable(conn)) {
+    if (!hostAvailable.get(connKey(conn)) || !installId) return Promise.resolve();
+    return invoke("zmx_kill_remote", {
+      conn,
+      sessions: [sessionName(paneKey, installId)],
+    }).catch(() => {});
+  }
+  if (!info.available || conn) return Promise.resolve();
+  return invoke("zmx_kill", { sessions: [sessionName(paneKey)] }).catch(() => {});
+}
+
 /// Forget a pane for good: kill its session and delete its snapshot. For a
 /// pane the USER closed — not one merely evicted from the retain LRU, whose
 /// whole point now is that it can be re-attached later.
-export function dropShell(paneKey) {
+export function dropShell(paneKey, conn = null) {
   if (!isPaneKey(paneKey)) return;
   bootLive.delete(paneKey);
-  if (info.available) {
-    invoke("zmx_kill", { sessions: [sessionName(paneKey)] }).catch(() => {});
-  }
+  killSession(paneKey, conn);
+  // Snapshots are Tier 1 and always local — a remote pane's scrollback tail is
+  // written on THIS machine, since it is our xterm that holds the buffer.
   invoke("shell_snapshot_prune", { keep: persistedPaneKeys().filter((k) => k !== paneKey) })
     .catch(() => {});
 }
@@ -134,8 +259,8 @@ export function dropShell(paneKey) {
 /// Re-attaching to a surviving session is the opposite of a restart, so the
 /// session has to go first; the snapshot stays because restart() has always
 /// replayed the old scrollback above the new shell.
-export async function resetSession(paneKey) {
-  if (!info.available || !isPaneKey(paneKey)) return;
+export async function resetSession(paneKey, conn = null) {
+  if (!isPaneKey(paneKey)) return;
   bootLive.delete(paneKey);
-  await invoke("zmx_kill", { sessions: [sessionName(paneKey)] }).catch(() => {});
+  await killSession(paneKey, conn);
 }

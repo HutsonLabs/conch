@@ -141,22 +141,23 @@ pub struct ZmxInfo {
 /// log_dir    <TAB><TAB>/Users/h/.local/state/zmx/logs
 /// ```
 pub fn parse_version(stdout: &str) -> (Option<String>, Option<String>) {
-    let mut version = None;
-    let mut socket_dir = None;
+    (parse_field(stdout, "zmx"), parse_field(stdout, "socket_dir"))
+}
+
+/// One `key<TAB>value` line out of the block above. Split on the FIRST tab and
+/// trim, so a key padded to two tabs reads the same as one padded to one.
+/// Also how the remote probe reports the absolute path it resolved, which is
+/// why this is a general reader rather than inlined into parse_version.
+fn parse_field(stdout: &str, want: &str) -> Option<String> {
     for line in stdout.lines() {
         let mut it = line.splitn(2, '\t');
         let key = it.next().unwrap_or("").trim();
         let val = it.next().unwrap_or("").trim();
-        if val.is_empty() {
-            continue;
-        }
-        match key {
-            "zmx" => version = Some(val.to_string()),
-            "socket_dir" => socket_dir = Some(val.to_string()),
-            _ => {}
+        if key == want && !val.is_empty() {
+            return Some(val.to_string());
         }
     }
-    (version, socket_dir)
+    None
 }
 
 pub const INSTALL_HINT: &str = "brew install neurosnap/tap/zmx";
@@ -217,6 +218,211 @@ pub fn zmx_kill(sessions: Vec<String>) -> Result<(), String> {
     // outcome we wanted anyway, so a failed sweep is not an error.
     let _ = run_zmx(&args);
     Ok(())
+}
+
+// --- Tier 3a, remote: zmx on the far side of an SSH connection -------------
+//
+// Everything above assumes the shell is a child of this process. A remote
+// anchor's shell is a russh channel instead, and the same ladder applies to
+// it — but every rung has to be rebuilt out of `ssh exec`, because there is no
+// filesystem and no PATH we can inspect from here.
+//
+// Two things are different from the local case and both are load-bearing:
+//
+// * **PATH.** `channel.exec` runs the user's shell NON-interactively and
+//   NON-login, so `~/.zshrc`/`~/.bash_profile` never run and PATH is whatever
+//   sshd handed down — typically `/usr/bin:/bin:/usr/sbin:/sbin`. A bare
+//   `zmx` would therefore be "not installed" on hosts that plainly have it,
+//   the same trap `extra_bin_dirs` exists to dodge locally. So every remote
+//   invocation resolves the binary itself, over the same prefix list.
+//
+// * **Ownership.** A remote host can be shared by several term.hut installs.
+//   Session names are scoped by the minting install's id (shellKeys.js) and
+//   the sweep is scoped with them; nothing here needs to know that beyond
+//   passing names through unread. What this DOES enforce is the `hut_`
+//   namespace, exactly as the local commands do.
+
+/// The prefix list, as a `sh` word list. Mirrors `extra_bin_dirs` — the same
+/// install methods put zmx in the same places on a Linux box as on this Mac —
+/// with `$PATH` itself searched first so a host that already resolves `zmx`
+/// wins immediately.
+const REMOTE_BIN_DIRS: &str = concat!(
+    "$(printf %s \"$PATH\" | tr : ' ') ",
+    "/opt/homebrew/bin /usr/local/bin /run/current-system/sw/bin ",
+    "\"$HOME/.nix-profile/bin\" \"$HOME/.local/share/mise/shims\" \"$HOME/.local/bin\"",
+);
+
+/// Wrap `body` in the preamble every remote zmx call needs: clear the session
+/// prefix (see `zmx_cmd` — a user's `ZMX_SESSION_PREFIX` would rename our
+/// sessions out from under reconciliation), resolve the binary into `$ZMXBIN`,
+/// and bail with a distinctive status when the host hasn't got one.
+///
+/// `unset` rather than `env -u`: this string is interpreted by whatever
+/// `/bin/sh`-alike the host runs, and `unset` is in every one of them.
+fn remote_zmx(body: &str) -> String {
+    format!(
+        "unset ZMX_SESSION_PREFIX; ZMXBIN=; \
+         for d in {dirs}; do \
+           if [ -x \"$d/zmx\" ]; then ZMXBIN=\"$d/zmx\"; break; fi; \
+         done; \
+         if [ -z \"$ZMXBIN\" ]; then echo 'zmx not installed' >&2; exit 127; fi; \
+         {body}",
+        dirs = REMOTE_BIN_DIRS,
+        body = body,
+    )
+}
+
+/// The remote spawn command: `cd` into the anchor, then hand the channel's PTY
+/// to `zmx attach`. `exec` so the session's client IS the channel's process —
+/// nothing sits between them to swallow a signal or an exit.
+///
+/// Public because ssh.rs builds the PTY, not this module; the string is built
+/// here so the namespace guard and the resolution logic stay in one file.
+/// Callers MUST have run `check_session` first — this interpolates the name.
+pub fn remote_attach_cmd(session: &str, cwd: Option<&str>) -> Result<String, String> {
+    check_session(session)?;
+    // check_session already limits the name to [A-Za-z0-9_], so it cannot
+    // carry a quote, a space, or a metacharacter. Quoted anyway: the guard is
+    // the reason this is safe, and the quotes are what make that obvious to
+    // the next reader who widens the guard.
+    let attach = format!("exec \"$ZMXBIN\" attach '{session}'");
+    let body = match cwd.filter(|s| !s.is_empty()) {
+        Some(dir) => format!("cd '{}' 2>/dev/null; {attach}", dir.replace('\'', "'\\''")),
+        None => attach,
+    };
+    Ok(remote_zmx(&body))
+}
+
+/// Is zmx installed on the remote, and where. Never an error for "no": a host
+/// without zmx is an ordinary host, and its panes ride Tier 1 exactly as a
+/// local host without zmx does. A host we cannot REACH is also reported as
+/// unavailable — a probe is not the place to surface a dead connection, and
+/// the spawn that follows will report it properly.
+#[tauri::command(async)]
+pub fn zmx_probe_remote(
+    ssh_mgr: tauri::State<'_, crate::ssh::SshManager>,
+    conn: crate::ssh::SshConn,
+) -> ZmxInfo {
+    let script = remote_zmx("printf 'zmx_bin\\t%s\\n' \"$ZMXBIN\"; \"$ZMXBIN\" version");
+    let Ok((out, _err, code)) = ssh_mgr.exec(&conn, &script) else {
+        return ZmxInfo { install_hint: INSTALL_HINT.into(), ..Default::default() };
+    };
+    if code != 0 {
+        return ZmxInfo { install_hint: INSTALL_HINT.into(), ..Default::default() };
+    }
+    let (version, socket_dir) = parse_version(&out);
+    ZmxInfo {
+        // Same rule as the local probe: a binary that will not name its
+        // version is one we should not hand a live shell to.
+        available: version.is_some(),
+        path: parse_field(&out, "zmx_bin"),
+        version,
+        socket_dir,
+        install_hint: INSTALL_HINT.into(),
+    }
+}
+
+/// `zmx ls` on the remote. Same output, same parser (shellReconcile.js) — the
+/// only difference is the transport.
+#[tauri::command(async)]
+pub fn zmx_list_remote(
+    ssh_mgr: tauri::State<'_, crate::ssh::SshManager>,
+    conn: crate::ssh::SshConn,
+    short: bool,
+) -> Result<String, String> {
+    let ls = if short { "\"$ZMXBIN\" ls --short" } else { "\"$ZMXBIN\" ls" };
+    let (out, err, code) = ssh_mgr.exec(&conn, &remote_zmx(ls))?;
+    if code != 0 {
+        let err = err.trim();
+        return Err(if err.is_empty() { "zmx ls failed".into() } else { err.to_string() });
+    }
+    Ok(out)
+}
+
+/// The remote orphan sweep and the remote half of closing a pane.
+///
+/// Names are re-checked against our namespace here for the same reason the
+/// local one does it — this is the boundary where a persisted string becomes
+/// an argv — and the check matters *more* remotely, since the argv is
+/// interpolated into a shell script rather than passed as an exec array.
+#[tauri::command(async)]
+pub fn zmx_kill_remote(
+    ssh_mgr: tauri::State<'_, crate::ssh::SshManager>,
+    conn: crate::ssh::SshConn,
+    sessions: Vec<String>,
+) -> Result<(), String> {
+    let names: Vec<String> = sessions
+        .into_iter()
+        .filter(|n| check_session(n).is_ok())
+        .collect();
+    if names.is_empty() {
+        return Ok(());
+    }
+    let quoted = names
+        .iter()
+        .map(|n| format!("'{n}'"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    // As locally: a name that has already gone away exits nonzero, and that is
+    // the state we were trying to reach anyway.
+    let _ = ssh_mgr.exec(&conn, &remote_zmx(&format!("\"$ZMXBIN\" kill {quoted} --force")));
+    Ok(())
+}
+
+// --- Install identity ------------------------------------------------------
+
+/// A short, stable id for this term.hut install, minted once and kept in
+/// `$HOME/.term-hut/install-id`.
+///
+/// It exists only so remote session names can say who minted them (rule 3 in
+/// shellReconcile.js). Deliberately NOT in uistate: localStorage is per
+/// webview and a served browser page keeps its own, so two clients of one
+/// install would claim different identities and sweep each other's sessions —
+/// the exact failure this is meant to prevent, moved one level down.
+///
+/// Lowercase alphanumeric, matching INSTALL_ID_RE in shellKeys.js.
+#[tauri::command(async)]
+pub fn install_id() -> Result<String, String> {
+    let home = std::env::var_os("HOME").ok_or("no HOME")?;
+    let dir = PathBuf::from(home).join(".term-hut");
+    let path = dir.join("install-id");
+    if let Ok(existing) = std::fs::read_to_string(&path) {
+        let id = existing.trim().to_string();
+        if is_install_id(&id) {
+            return Ok(id);
+        }
+    }
+    let id = mint_install_id();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    // Best-effort write: an id we could not persist still works for this run,
+    // and failing the call would take remote persistence down with it.
+    let _ = std::fs::write(&path, &id);
+    Ok(id)
+}
+
+fn is_install_id(id: &str) -> bool {
+    (4..=24).contains(&id.len()) && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+}
+
+/// 12 base-36 characters from the system clock and the process id. Not a
+/// cryptographic identity — it only has to differ between machines sharing a
+/// remote host, and a collision costs a swept session, not a security hole.
+fn mint_install_id() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let mixed = (nanos as u64) ^ ((std::process::id() as u64) << 32);
+    let mut n = mixed;
+    let mut out = String::new();
+    while out.len() < 12 {
+        out.push(char::from_digit((n % 36) as u32, 36).unwrap_or('0'));
+        n /= 36;
+        if n == 0 {
+            n = mixed.rotate_left(17) | 1;
+        }
+    }
+    out
 }
 
 // --- Tier 1: scrollback snapshots ------------------------------------------
@@ -341,6 +547,81 @@ mod tests {
         let (v, sock) = parse_version(out);
         assert_eq!(v.as_deref(), Some("0.7.0"));
         assert_eq!(sock.as_deref(), Some("/var/folders/kl/T/zmx-501"));
+    }
+
+    // --- Remote (SSH) half --------------------------------------------------
+
+    /// The remote spawn string is a SHELL SCRIPT, not an exec array, so the
+    /// namespace guard is doing more work here than it does locally: a name
+    /// that got past it would be interpolated straight into `sh`.
+    #[test]
+    fn remote_attach_refuses_anything_outside_the_namespace() {
+        assert!(remote_attach_cmd("dev", None).is_err());
+        assert!(remote_attach_cmd("hut_a;id", None).is_err());
+        assert!(remote_attach_cmd("hut_a$(id)", None).is_err());
+        assert!(remote_attach_cmd("hut_a b", None).is_err());
+        assert!(remote_attach_cmd("hut_a'b", None).is_err());
+        assert!(remote_attach_cmd("", None).is_err());
+    }
+
+    #[test]
+    fn remote_attach_execs_zmx_in_the_anchor_directory() {
+        let cmd = remote_attach_cmd("hut_k3f9x2m1p0qa_sh_abc123", Some("/srv/repo")).unwrap();
+        assert!(cmd.contains("cd '/srv/repo' 2>/dev/null"));
+        assert!(cmd.contains("exec \"$ZMXBIN\" attach 'hut_k3f9x2m1p0qa_sh_abc123'"));
+        // The two hazards the preamble exists for: a PATH that a
+        // non-login `exec` never populated, and a user's own session prefix
+        // renaming our session out from under reconciliation.
+        assert!(cmd.contains("unset ZMX_SESSION_PREFIX"));
+        assert!(cmd.contains("/opt/homebrew/bin"));
+        assert!(cmd.contains("$HOME/.local/bin"));
+        assert!(cmd.contains("exit 127"));
+    }
+
+    /// A cwd is user data — it comes from an anchor path — so unlike the
+    /// session name it can legitimately contain a quote.
+    #[test]
+    fn remote_attach_escapes_a_quote_in_the_path() {
+        let cmd = remote_attach_cmd("hut_sh_abc123", Some("/srv/it's here")).unwrap();
+        assert!(cmd.contains("cd '/srv/it'\\''s here'"));
+        assert!(!cmd.contains("it's here'"));
+    }
+
+    #[test]
+    fn remote_attach_without_a_cwd_just_attaches() {
+        let cmd = remote_attach_cmd("hut_sh_abc123", None).unwrap();
+        assert!(!cmd.contains("cd '"));
+        assert!(cmd.contains("exec \"$ZMXBIN\" attach 'hut_sh_abc123'"));
+        // An empty cwd is the same as none, not a `cd ''`.
+        let empty = remote_attach_cmd("hut_sh_abc123", Some("")).unwrap();
+        assert!(!empty.contains("cd '"));
+    }
+
+    /// Pins the shape shellKeys.js's INSTALL_ID_RE expects. A mismatch would
+    /// mean every remote name silently falls back to the unscoped shape,
+    /// which is the shared-host hazard the id exists to remove.
+    #[test]
+    fn minted_install_ids_match_the_frontends_shape() {
+        for _ in 0..64 {
+            let id = mint_install_id();
+            assert!(is_install_id(&id), "bad id: {id}");
+            assert_eq!(id.len(), 12);
+            assert!(id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()));
+        }
+        assert!(!is_install_id("abc")); // too short
+        assert!(!is_install_id("ABCDEF")); // uppercase
+        assert!(!is_install_id(&"a".repeat(25))); // too long
+        assert!(!is_install_id("ab-cdef")); // separator
+    }
+
+    /// The remote probe reports the path it resolved on a line of its own,
+    /// alongside zmx's own `version` block.
+    #[test]
+    fn parse_field_reads_the_probes_extra_line() {
+        let out = "zmx_bin\t/home/h/.local/bin/zmx\nzmx\t\t0.7.0\n";
+        assert_eq!(parse_field(out, "zmx_bin").as_deref(), Some("/home/h/.local/bin/zmx"));
+        assert_eq!(parse_version(out).0.as_deref(), Some("0.7.0"));
+        assert_eq!(parse_field(out, "nope"), None);
     }
 
     #[test]

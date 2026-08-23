@@ -112,3 +112,71 @@ test("a repeated pane key is reconciled once", () => {
   const r = reconcileShells(["sh_abc123", "sh_abc123"], ["hut_sh_abc123"]);
   expect(r.attach).toEqual(["sh_abc123"]);
 });
+
+// --- Rule 3: a remote host may be shared by several installs ---------------
+//
+// The local sweep is safe because a machine has exactly one term.hut on it.
+// A remote one is not: two machines anchored to the same box each reconcile
+// against their own localStorage, so machine A sees every one of machine B's
+// sessions as "ours, wanted by nobody". These pin that it can't happen.
+
+const MINE = "k3f9x2m1p0qa";
+const THEIRS = "z8w4v6n2r5tb";
+
+test("a remote sweep never reaps another install's sessions", () => {
+  const wanted = ["sh_aaa111"]; // the only pane THIS machine has on the host
+  const onHost = [
+    `hut_${MINE}_sh_aaa111`, // ours, still wanted → attach
+    `hut_${MINE}_sh_bbb222`, // ours, pane closed → orphan
+    `hut_${THEIRS}_sh_ccc333`, // another machine's live shell → hands off
+    `hut_${THEIRS}_sh_ddd444`,
+    "dev", // the user's own zmx session → hands off, as always
+  ];
+  const { attach, replay, orphans } = reconcileShells(wanted, onHost, MINE);
+  expect(attach).toEqual(["sh_aaa111"]);
+  expect(replay).toEqual([]);
+  expect(orphans).toEqual([`hut_${MINE}_sh_bbb222`]);
+});
+
+test("a remote sweep leaves unscoped legacy names alone", () => {
+  // On a remote host an unscoped `hut_sh_x` cannot be ours: this install has
+  // only ever minted scoped names there. It is some other machine's, and
+  // reaping it would be the same mistake one level down.
+  const { orphans } = reconcileShells([], ["hut_sh_abc123"], MINE);
+  expect(orphans).toEqual([]);
+});
+
+test("a remote pane with no session falls back to replay", () => {
+  const { attach, replay } = reconcileShells(["sh_aaa111"], [`hut_${THEIRS}_sh_aaa111`], MINE);
+  // Same pane key, different install — that session is not ours to attach to,
+  // so this pane gets a fresh shell with its snapshot replayed above it.
+  expect(attach).toEqual([]);
+  expect(replay).toEqual(["sh_aaa111"]);
+});
+
+test("the local sweep is unchanged and ignores scoped names", () => {
+  // No install id → the local host. Its own `hut_sh_x` reconciles exactly as
+  // before, and a scoped name (which a local pane never mints) is invisible.
+  const { attach, orphans } = reconcileShells(
+    ["sh_aaa111"],
+    ["hut_sh_aaa111", "hut_sh_bbb222", `hut_${MINE}_sh_ccc333`],
+  );
+  expect(attach).toEqual(["sh_aaa111"]);
+  expect(orphans).toEqual(["hut_sh_bbb222"]);
+});
+
+test("parseSessions resolves pane keys under the same scoping", () => {
+  const ls = ` name=hut_${MINE}_sh_abc123\tpid=1\tclients=1\n name=hut_${THEIRS}_sh_def456\tpid=2`;
+  const rows = parseSessions(ls, MINE);
+  expect(rows[0].paneKey).toBe("sh_abc123");
+  expect(rows[1].paneKey).toBe(null); // not ours
+});
+
+test("the local sweep spares scoped names — the localhost-over-SSH case", () => {
+  // An anchor pointed at this same machine over SSH reaches the SAME zmx
+  // socket dir the local panes use, so its scoped sessions are really in the
+  // local `zmx ls`. They are reconciled against that host's list, not this
+  // one, so the local sweep must leave them exactly where they are.
+  const { orphans } = reconcileShells([], [`hut_${MINE}_sh_ccc333`, "hut_sh_bbb222"]);
+  expect(orphans).toEqual(["hut_sh_bbb222"]);
+});

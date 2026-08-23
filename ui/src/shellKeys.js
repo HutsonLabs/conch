@@ -34,19 +34,72 @@ const PANE_KEY_RE = /^sh_[a-z0-9]{6,32}$/;
 
 export const isPaneKey = (k) => typeof k === "string" && PANE_KEY_RE.test(k);
 
+/// Install ids: the second half of shell identity, and only on remote hosts.
+///
+/// A local host has exactly one term.hut on it, so `hut_<paneKey>` is already
+/// unambiguous there. A *remote* host does not: two machines can be anchored
+/// to the same box over SSH, and both reconcile against their own
+/// localStorage. Machine A's split trees contain none of machine B's pane
+/// keys, so an unscoped orphan sweep from A reads every one of B's live
+/// sessions as "ours, wanted by nobody" and kills them — the user watches a
+/// working shell die on a host they were not even looking at.
+///
+/// So a remote session name carries the id of the install that minted it:
+/// `hut_<installId>_<paneKey>`. The sweep then only ever considers sessions
+/// bearing OUR id, and B's are as untouchable as a user's own `zmx attach
+/// dev`. Local names deliberately keep the older `hut_<paneKey>` shape —
+/// there is no ambiguity to resolve, and changing it would strand every
+/// session a previous version created.
+const INSTALL_ID_RE = /^[a-z0-9]{4,24}$/;
+
+export const isInstallId = (id) => typeof id === "string" && INSTALL_ID_RE.test(id);
+
 /// The host-side session name for a pane. One namespace (`hut_`) so boot
 /// reconciliation can tell our sessions apart from a user's own `zmx attach
 /// dev` — we must never adopt, resize, or reap one of those.
-export const sessionName = (paneKey) => `hut_${paneKey}`;
+///
+/// `installId` scopes the name to this install (see above). Passing a bogus
+/// one falls back to the unscoped shape rather than minting a name we could
+/// not parse back: the caller has already lost, and an unscoped name is at
+/// least still ours.
+export function sessionName(paneKey, installId = null) {
+  return isInstallId(installId) ? `hut_${installId}_${paneKey}` : `hut_${paneKey}`;
+}
 
 /// The pane key a `hut_` session belongs to, or null when the name isn't
 /// ours. The inverse of sessionName, used to intersect the host's session
 /// list with the panes we persisted.
-export function paneKeyOf(session) {
+///
+/// With `installId` given, ONLY names scoped to that install match; an
+/// unscoped name (or one carrying somebody else's id) returns null, which is
+/// what keeps another machine's sessions out of the sweep. Without it, only
+/// unscoped names match. The two modes cannot be confused for each other: a
+/// pane key always starts `sh_` and an install id never does, so an unscoped
+/// name can never look like a scoped one or the reverse.
+export function paneKeyOf(session, installId = null) {
   if (typeof session !== "string" || !session.startsWith("hut_")) return null;
-  const key = session.slice(4);
+  const rest = session.slice(4);
+  if (!isInstallId(installId)) {
+    return isPaneKey(rest) ? rest : null;
+  }
+  const want = `${installId}_`;
+  if (!rest.startsWith(want)) return null;
+  const key = rest.slice(want.length);
   return isPaneKey(key) ? key : null;
 }
+
+/// Does this name carry SOME install id — anyone's?
+///
+/// The local sweep needs this and it is not merely theoretical: an anchor to
+/// your own machine over SSH ("localhost", or a box that is both) reaches the
+/// same zmx socket dir as the local panes do, so scoped names genuinely do
+/// turn up in the local `zmx ls`. They are minted by the remote path and
+/// reconciled against a remote host's list, so the local sweep must treat
+/// them the way it treats a stranger's session: not mine, don't touch.
+const SCOPED_RE = /^hut_[a-z0-9]{4,24}_sh_[a-z0-9]{6,32}$/;
+
+export const isScopedSession = (name) =>
+  typeof name === "string" && SCOPED_RE.test(name);
 
 /// The guard that runs before a name reaches a shell — the same discipline
 /// agents.rs applies to `ag_` ids, and re-applied in Rust because a frontend

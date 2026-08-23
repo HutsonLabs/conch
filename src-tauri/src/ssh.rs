@@ -24,6 +24,8 @@ use russh::keys::known_hosts::{check_known_hosts, learn_known_hosts};
 use russh::keys::{load_secret_key, HashAlg, PrivateKeyWithHashAlg, PublicKey};
 use russh::{Channel, ChannelMsg, MethodKind};
 
+use crate::shells;
+
 // Every helper below crosses sync↔async with one `block_on`. *Where* that
 // blocking happens decides whether the app freezes: a plain `#[tauri::command]`
 // runs on the main thread, so blocking it stalls the whole window — which is
@@ -333,6 +335,7 @@ impl SshManager {
         rows: u16,
         my_gen: u64,
         term_id: &str,
+        session: Option<&str>,
     ) -> Result<RemotePty, String> {
         let out_event = format!("pty://output/{term_id}");
         let exit_event = format!("pty://exit/{term_id}");
@@ -350,12 +353,24 @@ impl SshManager {
             // `request_shell` so we can cd first; `exec` with a PTY attached is
             // still fully interactive. Single-quote the path (escaping embedded
             // quotes) so odd characters can't break out of the command.
-            let cmd = match cwd.as_deref().filter(|s| !s.is_empty()) {
-                Some(dir) => format!(
-                    "cd '{}' 2>/dev/null; exec \"$SHELL\" -l",
-                    dir.replace('\'', "'\\''")
-                ),
-                None => "exec \"$SHELL\" -l".to_string(),
+            //
+            // Persistent shell (Tier 3a, remote): with a session name, the
+            // channel's PTY goes to `zmx attach` on the far host instead, which
+            // owns the login shell in its own daemon there. The shape is
+            // identical from here — one process on one PTY whose bytes we
+            // forward — so generations, gates and replay are untouched, and a
+            // re-attach after a restart is just another spawn_pty. `session` is
+            // None whenever the remote hasn't got zmx, which is what puts the
+            // pane back on this plain login shell with Tier 1 catching the fall.
+            let cmd = match session {
+                Some(name) => shells::remote_attach_cmd(name, cwd.as_deref())?,
+                None => match cwd.as_deref().filter(|s| !s.is_empty()) {
+                    Some(dir) => format!(
+                        "cd '{}' 2>/dev/null; exec \"$SHELL\" -l",
+                        dir.replace('\'', "'\\''")
+                    ),
+                    None => "exec \"$SHELL\" -l".to_string(),
+                },
             };
             channel.exec(true, cmd).await.map_err(|e| e.to_string())?;
 
@@ -389,8 +404,8 @@ impl SshManager {
     }
 
     // One-shot command. Returns (stdout, stderr, exit_code). Used by the fs and
-    // git phases for their remote equivalents.
-    #[allow(dead_code)] // wired in a later phase
+    // git phases for their remote equivalents, and by the remote half of
+    // persistent shells (shells.rs) to probe, list and reap zmx sessions.
     pub fn exec(&self, conn: &SshConn, cmd: &str) -> Result<(String, String, i32), String> {
         block_on(self.exec_inner(conn, cmd))
     }

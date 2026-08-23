@@ -58,8 +58,8 @@ import {
 import { mintPaneKey } from "./shellKeys.js";
 import { buildPreamble } from "./shellRestore.js";
 import {
-  initShellPersistence, shellsReady, sessionFor, wasLiveAtBoot, loadSnapshot,
-  saveSnapshot, dropShell, resetSession,
+  initShellPersistence, shellsReady, hostReady, sessionFor, wasLiveAtBoot,
+  loadSnapshot, saveSnapshot, dropShell, resetSession,
 } from "./shellPersist.js";
 
 const MAX_SHELLS = 12; // a soft ceiling on shells (tabs + splits together)
@@ -880,7 +880,7 @@ async function spawn(pane, preamble = null) {
       // .onResize → pty_resize), which resizes the zmx client's PTY and so
       // the session behind it. That assumes we are the session's only
       // client; a second `zmx attach` from outside term.hut will fight it.
-      session: sessionFor(pane.id, { remote: !!anchor?.connection }),
+      session: sessionFor(pane.id, { conn: anchor?.connection ?? null }),
     });
     pane.gate.settle(token, gen);
   } catch (e) {
@@ -1111,7 +1111,7 @@ export async function runInNewTab(command) {
 ///     nothing but the xterm.
 function destroyPane(pane, { keepSession = false } = {}) {
   invoke("pty_kill", { termId: pane.id });
-  if (!keepSession) dropShell(pane.id);
+  if (!keepSession) dropShell(pane.id, anchor?.connection ?? null);
   pane.unlisten?.();
   pane.webgl?.dispose();
   pane.term.dispose();
@@ -1191,7 +1191,7 @@ async function restart(tab, pane) {
   // first, and the spawn below creates a fresh one under the same name. The
   // snapshot is deliberately left alone: restart has always replayed the old
   // scrollback above the new shell, and that is still what happens here.
-  await resetSession(pane.id);
+  await resetSession(pane.id, anchor?.connection ?? null);
   await spawn(pane, preamble);
 }
 
@@ -1242,6 +1242,13 @@ async function restoreTabs(epoch) {
   // still-running sessions — which the sweep would then not collect, because
   // its keys ARE in the persisted tree. One await turns that into a re-attach.
   await shellsReady();
+  if (epoch !== anchorEpoch) return;
+  // The same await for the workspace's own host, and for the same reason. It
+  // is separate because it is per-connection and lazy: a remote probe is a
+  // round trip, so it happens when a workspace on that host actually opens
+  // rather than on the launch path of every local one. Resolves to
+  // "unavailable" for an unreachable host, which is the Tier-1 path.
+  await hostReady(anchor?.connection ?? null);
   if (epoch !== anchorEpoch) return;
   const stored = getUiState().termSplits?.[treeKey()];
   const list = Array.isArray(stored) && stored.length ? stored : [null];
