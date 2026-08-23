@@ -7,7 +7,7 @@
 # The recipe mirrors scripts/build-linux.sh (the manual/local fallback) — if a
 # dependency changes, change both.
 #
-# Release assets live on HutsonLabs/term.hut-releases, not here: the updater
+# Release assets live on HutsonLabs/termhut.hutsonlabs.com, not here: the updater
 # endpoint and every published download URL point at that repo (it predates
 # this one going public, and moving them would strand installed clients), so it
 # stays the one place users fetch from. Cross-repo uploads need a PAT (secret
@@ -31,7 +31,7 @@ on:
         required: false
 
 env:
-  RELEASES_REPO: HutsonLabs/term.hut-releases
+  RELEASES_REPO: HutsonLabs/termhut.hutsonlabs.com
 
 jobs:
   deb:

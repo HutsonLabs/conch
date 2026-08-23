@@ -289,7 +289,7 @@ improvise the steps. In outline:
 - The tag fires `.github/workflows/release-linux.yml`. Watch it with
   `gh run watch --repo HutsonLabs/term.hut` and confirm the deb attaches.
 - `scripts/publish-release.sh <version>` uploads the dmg, the updater tarball,
-  and `latest.json` to the public mirror `HutsonLabs/term.hut-releases`. It is
+  and `latest.json` to the public mirror `HutsonLabs/termhut.hutsonlabs.com`. It is
   idempotent.
 
 ---

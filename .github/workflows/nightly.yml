@@ -31,7 +31,7 @@
 #   - The push to main fails if the branch moved mid-build or is protected
 #     against the token; the next night simply picks the commits up.
 #   - Secret RELEASES_TOKEN (same PAT release-linux.yml uses) uploads assets
-#     to the public mirror HutsonLabs/term.hut-releases.
+#     to the public mirror HutsonLabs/termhut.hutsonlabs.com.
 name: nightly
 on:
   schedule:
@@ -145,7 +145,7 @@ jobs:
         run: |
           DEB="releases/term.hut_${VERSION}_amd64.deb"
           test -f "$DEB"
-          API="https://api.github.com/repos/HutsonLabs/term.hut-releases"
+          API="https://api.github.com/repos/HutsonLabs/termhut.hutsonlabs.com"
           AUTH="Authorization: token $TOKEN"
           REL_ID="$(curl -s -H "$AUTH" "$API/releases/tags/v$VERSION" | jq -r '.id // empty')"
           # The mac job created the release before this job started; a missing
@@ -160,7 +160,7 @@ jobs:
           fi
           curl -sf -H "$AUTH" -H 'Content-Type: application/octet-stream' \
             --data-binary "@$DEB" \
-            "https://uploads.github.com/repos/HutsonLabs/term.hut-releases/releases/$REL_ID/assets?name=$NAME" \
+            "https://uploads.github.com/repos/HutsonLabs/termhut.hutsonlabs.com/releases/$REL_ID/assets?name=$NAME" \
             | jq -r '"uploaded \(.name) (\(.size) bytes)"'
 
   # Web-mode container image from the just-published deb (docker/Dockerfile

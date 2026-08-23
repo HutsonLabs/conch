@@ -17,7 +17,7 @@ FROM debian:bookworm-slim
 LABEL org.opencontainers.image.title="term.hut" \
       org.opencontainers.image.description="term.hut in web mode (hut web): a local, agent-aware terminal served to the browser" \
       org.opencontainers.image.source="https://github.com/HutsonLabs/term.hut" \
-      org.opencontainers.image.url="https://github.com/HutsonLabs/term.hut-releases" \
+      org.opencontainers.image.url="https://github.com/HutsonLabs/termhut.hutsonlabs.com" \
       org.opencontainers.image.vendor="Hutson Labs" \
       org.opencontainers.image.licenses="PolyForm-Noncommercial-1.0.0"
 
@@ -34,7 +34,7 @@ ARG DELTA_VERSION=0.19.2
 # glibc, so this costs nothing and needs no `locales` package.
 ENV LANG=C.UTF-8 LC_ALL=C.UTF-8
 
-ADD https://github.com/HutsonLabs/term.hut-releases/releases/download/v${VERSION}/term.hut_${VERSION}_amd64.deb /tmp/term.hut.deb
+ADD https://github.com/HutsonLabs/termhut.hutsonlabs.com/releases/download/v${VERSION}/term.hut_${VERSION}_amd64.deb /tmp/term.hut.deb
 RUN apt-get update -qq \
     && apt-get install -y -qq --no-install-recommends \
         /tmp/term.hut.deb xvfb ca-certificates zsh curl unzip git \

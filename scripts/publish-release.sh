@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Publish the staged artifacts (macOS dmg + linux deb) as release assets on the
-# public mirror, HutsonLabs/term.hut-releases.
+# public mirror, HutsonLabs/termhut.hutsonlabs.com.
 # Run after the release commit is tagged and pushed (see .claude/skills/release):
 # the release attaches to tag v<version>, which must already exist on origin.
 #
@@ -40,7 +40,7 @@ git -C "$ROOT" ls-remote --exit-code --tags origin "$TAG" >/dev/null \
 # --- publish to the public mirror ------------------------------------------
 # The app's updater endpoint (https://termhut.hutsonlabs.com/latest.json, a
 # Cloudflare redirect) points here.
-GH_REPO="HutsonLabs/term.hut-releases"
+GH_REPO="HutsonLabs/termhut.hutsonlabs.com"
 GH_TOKEN="${GITHUB_TOKEN:-$(printf 'protocol=https\nhost=github.com\n' | git credential fill | sed -n 's/^password=//p')}"
 GH_AUTH=(-H "Authorization: token $GH_TOKEN")
 GH_API="https://api.github.com/repos/$GH_REPO"
