@@ -26,13 +26,14 @@ import {
   MONO_FAMILY,
   UI_FAMILY,
   MONO_INSTALL_HINT,
+  expEnabled,
+  onSettingsChange,
 } from "./settings.js";
 import { getUiState, saveUiState } from "./uistate.js";
 import { userFamilies } from "./fontloader.js";
 import { runInNewTab } from "./terminals.js";
 import { invoke, listen } from "./tauri.js";
 import { BUILTIN_THEMES } from "./themes.js";
-import { MODELS, MODEL_LABELS, PERM_MODES, EFFORTS } from "./newAgent.js";
 import { peerBadge, ensurePeerStyles, openPeerPair } from "./peerPair.js";
 import { confirmDialog, toast } from "./toast.js";
 import { unbindAnchorPeer } from "./anchors.js";
@@ -94,11 +95,6 @@ const monoWarn = (value) => {
 // the app that changes its colors.
 const themeOptions = () => BUILTIN_THEMES.map((t) => [t.id, t.name]);
 
-// The new-agent dialog owns these vocabularies (they are the flags `hut agent
-// run` takes), so the pickers here can't drift from the ones the dialog shows.
-const modelOptions = () => MODELS.map((m) => [m, MODEL_LABELS[m] ?? m]);
-const effortOptions = () => EFFORTS.map((e) => [e, e]);
-
 // One 12×12 glyph per pane, static markup set via innerHTML (the CHECK_SVG
 // precedent in dom.js). Stroked in currentColor so a rail item's own state —
 // resting, hovered, selected — colors its icon with its label.
@@ -111,7 +107,6 @@ const icon = (...paths) =>
 const ICONS = {
   appearance: icon("M6 1.2a4.8 4.8 0 1 0 0 9.6 4.8 4.8 0 1 0 0-9.6", "M6 1.2v9.6"),
   terminal: icon("M1.2 2.4h9.6v7.2H1.2z", "M3.4 5l1.6 1.4-1.6 1.4", "M6.6 8.2h2.6"),
-  agents: icon("M3 4.2h6v4.4H3z", "M6 4.2V2.2", "M4.6 6.2h.01", "M7.4 6.2h.01"),
   editor: icon("M2 10l.6-2.2 5.2-5.2 1.6 1.6-5.2 5.2z", "M7.4 3.2l1.6 1.6"),
   lsp: icon(
     "M4.4 1.6c-1.1 0-.9 1.8-.9 2.6 0 .9-.6 1.6-1.5 1.8.9.2 1.5.9 1.5 1.8 0 .8-.2 2.6.9 2.6",
@@ -172,28 +167,6 @@ const SECTIONS = [
     ],
   },
   {
-    // The pane the retired chat panel's preferences came home to. It holds
-    // what a *launch* needs, because launching is the only thing this app now
-    // does to an agent that a setting can shape: the runtime's own TUI owns
-    // everything after that.
-    id: "agents",
-    title: "Agents",
-    icon: ICONS.agents,
-    fields: [
-      { key: "agentModel", type: "select", label: "Model", options: modelOptions,
-        hint: "Where the new-agent dialog's model chip starts. Every launch can still pick another." },
-      { key: "agentPermMode", type: "select", label: "Permissions", options: PERM_MODES,
-        hint: "An agent launched here is detached, so nobody is at a keyboard to answer " +
-          "a prompt: \"ask\" parks it at its first tool call until you open it in a terminal." },
-      { key: "agentEffort", type: "select", label: "Effort", options: effortOptions },
-      { key: "agentNotify", type: "toggle", label: "System notifications",
-        hint: "Banners for agents that appear, finish or need you. The titlebar bell " +
-          "collects everything either way \u2014 both of them only once " +
-          "Notifications is switched on under Experiments, which is the master " +
-          "switch this one sits beneath." },
-    ],
-  },
-  {
     id: "editor",
     title: "Editor",
     icon: ICONS.editor,
@@ -225,9 +198,15 @@ const SECTIONS = [
     ],
   },
   {
+    // Fleet-gated: every housekeeping surface — the broom drawer, its badge,
+    // the leftover scan itself — lives inside the fleet dashboard
+    // (dashboard.js), so with that experiment off these two switches steer a
+    // panel nobody can open. A preference for a feature you cannot reach is
+    // worse than no preference at all.
     id: "housekeeping",
     title: "Housekeeping",
     icon: ICONS.housekeeping,
+    when: () => expEnabled("Fleet"),
     fields: [
       { key: "hkAutoClean", type: "toggle", label: "Auto-clean safe leftovers",
         hint: "Removes agent worktrees and branches that are clean AND fully merged " +
@@ -293,14 +272,41 @@ const SECTIONS = [
         hint: "The titlebar bell and its OS banners \u2014 agents appearing, finishing " +
           "or waiting on you. Off, nothing interrupts and the bell is hidden; " +
           "agents are unaffected, and the fleet palette still shows what they are doing." },
+      // The banner half of the switch above, and the only survivor of the
+      // retired Agents pane: the bell records either way, so this decides
+      // whether macOS is told as well. It sits here rather than in a pane of
+      // its own because it is meaningless while Notifications is off.
+      { key: "agentNotify", type: "toggle", label: "System notifications",
+        when: () => expEnabled("Notifications"),
+        hint: "Within Notifications: banners for agents that appear, finish or need " +
+          "you. Off, the titlebar bell still collects everything \u2014 macOS just " +
+          "isn't told." },
     ],
   },
 ];
 
+/// Is this section or field on show right now? A `when` predicate ties a pane
+/// (or a single row) to something that can change under it — so far always an
+/// experiment flag. Everything without one is unconditional, which is nearly
+/// everything.
+const visible = (x) => !x.when || x.when();
+
+const shownSections = () => SECTIONS.filter(visible);
+const shownFields = (section) => section.fields.filter(visible);
+
 /// The preferences a section owns — what "Reset this section" puts back, and
-/// nothing else. The unstored rows have no default to restore.
+/// nothing else. The unstored rows have no default to restore. A row hidden
+/// behind a `when` still belongs to the section: Reset puts back what the pane
+/// owns, not merely what it is showing this second.
 const storedKeys = (section) =>
   section.fields.filter((f) => !UNSTORED.includes(f.type)).map((f) => f.key);
+
+/// What the rail and the open panes are showing, as one string. The modal
+/// re-reads it after every preference change and only rebuilds when it moved —
+/// a rebuild on each keystroke would take the caret out of the field being
+/// typed into.
+const visibilitySig = () =>
+  shownSections().map((s) => `${s.id}:${shownFields(s).map((f) => f.key).join(",")}`).join("|");
 
 /// Does a field answer the search box? Both halves count: "scrollback" finds
 /// the field by its label, "clipboard" finds copy-on-select by its hint alone.
@@ -309,7 +315,7 @@ const fieldMatches = (f, term) =>
 
 const sectionMatches = (section, term) =>
   section.title.toLowerCase().includes(term) ||
-  section.fields.some((f) => fieldMatches(f, term));
+  shownFields(section).some((f) => fieldMatches(f, term));
 
 let openModal = null;
 
@@ -361,7 +367,7 @@ class SettingsModal {
     this.rail.setAttribute("aria-orientation", "vertical");
     this.rail.setAttribute("aria-label", "Settings sections");
     this.rail.addEventListener("keydown", (e) => this.onRailKey(e));
-    for (const section of SECTIONS) this.rail.appendChild(this.railItem(section));
+    for (const section of shownSections()) this.rail.appendChild(this.railItem(section));
     this.paneHost = div("settings-panes");
     shell.append(this.rail, this.paneHost);
     this.panel.appendChild(shell);
@@ -400,6 +406,12 @@ class SettingsModal {
       if (e.target === this.overlay) this.close();
     });
     document.addEventListener("keydown", this.onKey, true);
+
+    // A flag flipped in the Experiments pane can take another pane off the rail
+    // (Housekeeping follows the fleet) or a row out of the pane you are looking
+    // at, and it has to happen under your hand rather than at the next open.
+    this.sig = visibilitySig();
+    this.offSettings = onSettingsChange(() => this.followVisibility());
 
     document.body.appendChild(this.overlay);
     this.releaseDialog = asDialog(this.overlay, this.panel);
@@ -440,7 +452,7 @@ class SettingsModal {
   onRailKey(e) {
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     e.preventDefault();
-    const shown = SECTIONS.filter((s) => !this.tabs.get(s.id).hidden);
+    const shown = shownSections().filter((s) => !this.tabs.get(s.id).hidden);
     if (!shown.length) return;
     const at = shown.findIndex((s) => s.id === this.active);
     const step = e.key === "ArrowDown" ? 1 : -1;
@@ -453,7 +465,8 @@ class SettingsModal {
   /// Updates pane outside the GUI) falls back to the first section rather than
   /// leaving the modal blank.
   showPane(id, { focus = false } = {}) {
-    const section = SECTIONS.find((s) => s.id === id) ?? SECTIONS[0];
+    const shown = shownSections();
+    const section = shown.find((s) => s.id === id) ?? shown[0];
     if (!this.panes.has(section.id)) {
       const pane = this.buildPane(section);
       this.panes.set(section.id, pane);
@@ -489,7 +502,7 @@ class SettingsModal {
     // the whole pane means is not a fact about any single switch in it.
     if (section.blurb) pane.el.appendChild(div("settings-pane-blurb", section.blurb));
     this.painting = pane; // where row() files its warning painters
-    for (const f of section.fields) {
+    for (const f of shownFields(section)) {
       const node =
         f.type === "cli" ? this.cliRow(f)
         : f.type === "zmx" ? this.zmxRow(f)
@@ -532,13 +545,39 @@ class SettingsModal {
     this.showPane(this.active, { focus: orphaned });
   }
 
+  /// Re-read what should be on the rail and in the panes after a preference
+  /// change, and rebuild only if it actually moved. The rail is torn down and
+  /// laid out again because a pane can come *back* (turn the fleet on and
+  /// Housekeeping returns to its place in the order), and the built panes are
+  /// thrown away so their row lists are rebuilt from the current answer.
+  followVisibility() {
+    const sig = visibilitySig();
+    if (sig === this.sig) return;
+    this.sig = sig;
+    const wasActive = this.active;
+    const focused = this.paneHost.contains(document.activeElement) ||
+      this.rail.contains(document.activeElement);
+
+    this.rail.textContent = "";
+    this.tabs.clear();
+    for (const section of shownSections()) this.rail.appendChild(this.railItem(section));
+    for (const [, pane] of this.panes) pane.el.remove();
+    this.panes.clear();
+
+    // The pane you were on may have just left; showPane falls back to the
+    // first one that is still there. Keep the caret inside the modal either
+    // way — the rail item it was on is a destroyed node now.
+    this.showPane(wasActive, { focus: focused });
+    if (this.query) this.filter(this.search.value);
+  }
+
   /// Filter the rail to the sections that answer the query, and mark the
   /// matching rows in the pane on screen. A query that leaves the current pane
   /// with nothing to show moves to the first pane that has something.
   filter(text) {
     this.query = text.trim().toLowerCase();
     let firstHit = null;
-    for (const section of SECTIONS) {
+    for (const section of shownSections()) {
       const hit = !this.query || sectionMatches(section, this.query);
       this.tabs.get(section.id).hidden = !hit;
       if (hit && !firstHit) firstHit = section;
@@ -1025,6 +1064,8 @@ class SettingsModal {
 
   close() {
     document.removeEventListener("keydown", this.onKey, true);
+    this.offSettings?.();
+    this.offSettings = null;
     for (const id of this.pollers) clearInterval(id);
     this.pollers = [];
     // Nulled before draining, so a subscription that resolves after this point

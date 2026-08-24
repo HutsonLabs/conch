@@ -225,6 +225,7 @@ const fireDoc = (type, extra = {}) => {
 };
 
 let mod;
+let settingsMod;
 
 beforeAll(async () => {
   globalThis.window ??= {};
@@ -265,6 +266,7 @@ beforeAll(async () => {
     };
   })();
   mod = await import("../src/newAgent.js");
+  settingsMod = await import("../src/settings.js");
   mod._setInvokeForTest((cmd, args) => {
     invokes.push([cmd, args]);
     const r = replies[cmd];
@@ -475,6 +477,24 @@ test("the printed command live-updates with every field", () => {
   const fable = menu.querySelectorAll("button").find((b) => b.textContent.includes("fable"));
   fire(fable, "click");
   expect(cmdText(panel)).toContain("--model fable");
+});
+
+test("the three chips are remembered: no pane owns them, the last launch does", async () => {
+  replies.new_agent_launch = { agentId: "ag_mem", pid: 3, report: [] };
+  const { panel } = openDialog({ cwd: "~/w" });
+  const p = promptEl(panel);
+  p.value = "remember me";
+  fire(p, "input");
+  fire(panel.querySelector(".opt-model"), "click");
+  const menu = doc.body.querySelector(".tree-menu");
+  fire(menu.querySelectorAll("button").find((b) => b.textContent.includes("fable")), "click");
+  fire(launchBtn(panel), "click");
+  await flush();
+  expect(settingsMod.getSetting("agentModel")).toBe("fable");
+  // And the next dialog opens on it.
+  const again = openDialog({ cwd: "~/w" });
+  expect(cmdText(again.panel)).toContain("--model fable");
+  again.panel.querySelector(".x")?.click?.();
 });
 
 test("launch executes exactly the printed string — read back off the screen", async () => {

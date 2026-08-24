@@ -401,12 +401,98 @@ test("the pane carries a preamble, and a flag flip is readable through expEnable
   expect(settingsMod.expEnabled("Fleet")).toBe(false);
 });
 
+// ---- panes that come and go -------------------------------------------------
+// A `when` predicate ties a pane (or a row) to a flag that can move under it.
+// Two live cases: Housekeeping follows the fleet, because every housekeeping
+// surface it steers lives inside that panel; the OS-banner switch follows
+// Notifications, because it is the finer half of it.
+
+test("the retired Agents pane is gone from the rail entirely", () => {
+  withModal(undefined, () => {
+    expect(tab("agents")).toBeUndefined();
+  });
+});
+
+test("Housekeeping is on the rail only while the fleet experiment is on", () => {
+  withModal(undefined, () => {
+    expect(tab("housekeeping")).toBeUndefined();
+  });
+  settingsMod.setSettings({ expFleet: true });
+  withModal(undefined, () => {
+    expect(tab("housekeeping")).toBeDefined();
+    // Back in its own place in the order, not appended at the end.
+    const ids = tabs().map((t) => t.id);
+    expect(ids.indexOf("set-tab-housekeeping")).toBe(ids.indexOf("set-tab-peers") - 1);
+  });
+});
+
+test("turning the fleet on and off moves Housekeeping under an open modal", () => {
+  withModal("experiments", () => {
+    expect(tab("housekeeping")).toBeUndefined();
+    settingsMod.setSettings({ expFleet: true });
+    expect(tab("housekeeping")).toBeDefined();
+    // The pane you were on survives the rebuild.
+    expect(openPane().id).toBe("set-pane-experiments");
+    settingsMod.setSettings({ expFleet: false });
+    expect(tab("housekeeping")).toBeUndefined();
+  });
+});
+
+test("switching the fleet off while standing in Housekeeping moves you out", () => {
+  settingsMod.setSettings({ expFleet: true });
+  withModal("housekeeping", () => {
+    expect(openPane().id).toBe("set-pane-housekeeping");
+    settingsMod.setSettings({ expFleet: false });
+    // Not blank, and not a pane that no longer exists.
+    expect(openPane().id).toBe("set-pane-appearance");
+  });
+});
+
+test("a deep link to a gated-off pane falls back rather than opening nothing", () => {
+  withModal("housekeeping", () => {
+    expect(openPane().id).toBe("set-pane-appearance");
+  });
+});
+
+test("search can't find a pane, or a row, the flags have taken away", () => {
+  withModal(undefined, () => {
+    type("auto-clean");
+    expect(shownTabs().length).toBe(0);
+  });
+  settingsMod.setSettings({ expFleet: true });
+  withModal(undefined, () => {
+    type("auto-clean");
+    expect(shownTabs().map((t) => t.id)).toEqual(["set-tab-housekeeping"]);
+  });
+});
+
+test("the OS-banner switch appears under Notifications, and only with it", () => {
+  const checks = () => [...openPane().querySelectorAll(".settings-check")];
+  withModal("experiments", () => {
+    expect(checks().length).toBe(2);
+    settingsMod.setSettings({ expNotifications: true });
+    // The master switch, then the banner half nested beneath it.
+    expect(checks().length).toBe(3);
+    settingsMod.setSettings({ expNotifications: false });
+    expect(checks().length).toBe(2);
+  });
+});
+
+test("Reset this section restores a key whose row is hidden right now", () => {
+  settingsMod.setSettings({ expFleet: true, hkAutoCleanDays: 42 });
+  withModal("housekeeping", () => {
+    panel().querySelectorAll(".modal-btn").find((b) => b.textContent === "Reset this section").click();
+  });
+  expect(settingsMod.getSetting("hkAutoCleanDays"))
+    .toBe(settingsMod.DEFAULTS.hkAutoCleanDays);
+});
+
 // ---- deep links and the remembered pane -------------------------------------
 
 test("openSettings(id) deep-links straight to that pane", () => {
-  withModal("agents", () => {
-    expect(openPane().id).toBe("set-pane-agents");
-    expect(tab("agents").getAttribute("aria-selected")).toBe("true");
+  withModal("lsp", () => {
+    expect(openPane().id).toBe("set-pane-lsp");
+    expect(tab("lsp").getAttribute("aria-selected")).toBe("true");
   });
 });
 
@@ -418,11 +504,11 @@ test("a pane named by nobody falls back to the first section rather than blank",
 
 test("a bare open comes back to the pane the last one was left on", () => {
   withModal(undefined, () => {
-    tab("housekeeping").click();
+    tab("editor").click();
   });
-  expect(uistate.getUiState().settingsPane).toBe("housekeeping");
+  expect(uistate.getUiState().settingsPane).toBe("editor");
   withModal(undefined, () => {
-    expect(openPane().id).toBe("set-pane-housekeeping");
+    expect(openPane().id).toBe("set-pane-editor");
   });
 });
 
@@ -508,10 +594,10 @@ test("the rail is a tablist whose items point at the panels they open", () => {
 test("only the selected rail item is in the tab order — a roving tabindex", () => {
   withModal("terminal", () => {
     expect(tab("terminal").tabIndex).toBe(0);
-    expect(tab("agents").tabIndex).toBe(-1);
-    tab("agents").click();
+    expect(tab("editor").tabIndex).toBe(-1);
+    tab("editor").click();
     expect(tab("terminal").tabIndex).toBe(-1);
-    expect(tab("agents").tabIndex).toBe(0);
+    expect(tab("editor").tabIndex).toBe(0);
   });
 });
 

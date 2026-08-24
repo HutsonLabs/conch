@@ -40,6 +40,10 @@ export const DEFAULTS = {
   // can pick something else, so the setting only decides where the picker
   // starts. The vocabularies are newAgent.js's MODELS / PERM_MODES / EFFORTS —
   // the flags `hut agent run` actually takes.
+  //
+  // No settings pane owns them: the dialog reads them on open and writes them
+  // back on launch, so "the default" is simply what you picked last time. The
+  // values below are only ever the first launch's.
   agentModel: "", // "" = omit --model and let the CLI pick
   // acceptEdits, because nobody is watching: an agent spawned from here is
   // detached, and "default" (ask) parks it at its first tool call.
@@ -47,7 +51,8 @@ export const DEFAULTS = {
   agentEffort: "medium",
   // OS notification banners for agent news — the unattended agents' announce
   // feed (notify.js) and the fleet's own notices. The titlebar bell collects
-  // everything either way; this is only the banner.
+  // everything either way; this is only the banner. Shown under Experiments,
+  // nested beneath expNotifications: it is the finer half of that switch.
   agentNotify: true,
   // ⌘F find bar toggles (find.js). Persisted like any other preference so the
   // bar reopens the way it was left.

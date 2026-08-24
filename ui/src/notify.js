@@ -43,7 +43,8 @@ export async function initNotifications() {
 }
 
 function osNotify(title, body) {
-  // The bell always records; only the OS banner is opt-out (Settings ▸ Agents).
+  // The bell always records; only the OS banner is opt-out (Settings ▸
+  // Experiments, beneath the Notifications switch this whole path hangs off).
   if (!getSetting("agentNotify")) return;
   sendOsNotification(title, body);
 }

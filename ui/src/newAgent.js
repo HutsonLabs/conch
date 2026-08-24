@@ -26,7 +26,7 @@ import { asDialog } from "./a11y.js";
 import { showMenuBelow } from "./menu.js";
 import { copyText } from "./clipboard.js";
 import { allAnchors, activeAnchor } from "./anchors.js";
-import { getSetting } from "./settings.js";
+import { getSetting, setSettings } from "./settings.js";
 
 // The data leg, seamed like dashboard.js: bun's suite shares one module
 // registry, so tests inject their own invoke instead of fighting over the
@@ -256,10 +256,12 @@ class NewAgentDialog {
       tag: this.detail.host ?? tagForConn(this.detail.conn ?? null),
       conn: this.detail.conn ?? null,
     };
-    // Where the three pickers start. Settings ▸ Agents owns the defaults —
-    // shipped as the mockup's note argues (acceptEdits: no permission prompt
-    // may stall an agent nobody is watching) — and this dialog is the only
-    // reader, because the choice is still per-launch.
+    // Where the three pickers start: whatever the last launch chose, or the
+    // shipped defaults on the first one (acceptEdits, as the mockup's note
+    // argues — no permission prompt may stall an agent nobody is watching).
+    // The dialog is the only reader AND the only writer of these three keys;
+    // there is no settings pane for them, because the honest default for a
+    // per-launch choice is the choice you made last time.
     this.model = getSetting("agentModel");
     this.effort = getSetting("agentEffort");
     this.perm = getSetting("agentPermMode");
@@ -637,6 +639,14 @@ class NewAgentDialog {
       return;
     }
     const { text, promptPath } = assembleCommand(this.fields());
+    // Remember the three chips for the next dialog. Done before the launch can
+    // fail: the picks are yours either way, and a rejected command is exactly
+    // when you least want to set them again.
+    setSettings({
+      agentModel: this.model,
+      agentEffort: this.effort,
+      agentPermMode: this.perm,
+    });
     const schedule = this.when === "schedule";
     if (schedule && !cronExprOk(this.cronEl.value)) {
       toast("the schedule needs 5 cron fields (m h dom mon dow)", "err");
