@@ -1,14 +1,14 @@
-// E10's launch seam: the new-agent dialog's printed `hut agent run …` line IS
+// E10's launch seam: the new-agent dialog's printed `th agent run …` line IS
 // what runs. One command — `new_agent_launch` — writes the opening prompt to
 // ~/.term-hut/prompts/<label-slug>.md on the target host, then executes the
 // command line the dialog printed:
 //
-//   - locally, by exec'ing this very binary (the app IS the `hut` CLI — see
+//   - locally, by exec'ing this very binary (the app IS the `th` CLI — see
 //     cli.rs — so the symlink on PATH and the running app are the same
 //     entrypoint) through `sh -c`, which is also what gives `~` and the quoted
 //     label their ordinary shell meaning;
 //   - over SSH, through the pooled connection's login shell (the same
-//     `"$SHELL" -lc` framing agents.rs uses), where `hut` resolves from the
+//     `"$SHELL" -lc` framing agents.rs uses), where `th` resolves from the
 //     remote PATH;
 //   - to a paired peer, by forwarding the whole frame over the peer link
 //     (dispatch's conn contract), degrading to the pairing's bootstrap SSH
@@ -18,7 +18,7 @@
 // the string: the preview renders it and this module executes it verbatim —
 // it never rebuilds the command, so the printed line and the executed one
 // cannot diverge. What it does do is refuse anything that is not a
-// `hut agent run` line built the way the assembler builds them: this is a
+// `th agent run` line built the way the assembler builds them: this is a
 // launch seam, not a shell (see `validate_command`).
 //
 // `writeOnly` is the scheduled path's half: cron needs the prompt file on the
@@ -44,7 +44,7 @@ pub const PROMPT_DIR: &str = ".term-hut/prompts";
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LaunchReport {
-    /// The spawned agent's id, parsed from `hut agent run`'s report line.
+    /// The spawned agent's id, parsed from `th agent run`'s report line.
     /// None on a write-only (scheduled) call.
     pub agent_id: Option<String>,
     pub pid: Option<u32>,
@@ -55,7 +55,7 @@ pub struct LaunchReport {
 // --- validation --------------------------------------------------------------
 
 /// Accept exactly the shapes ui/src/newAgent.js's assembler emits and nothing
-/// with more power: a `hut agent run` prefix, bare tokens from the assembler's
+/// with more power: a `th agent run` prefix, bare tokens from the assembler's
 /// bare set, and double-quoted strings whose `$ ` \` " \\` are backslash-escaped.
 /// Everything a shell would treat as structure — `;`, `|`, `&`, redirects,
 /// substitution, single quotes, newlines — is refused outside (and unescaped
@@ -63,8 +63,8 @@ pub struct LaunchReport {
 /// one command it prints as.
 pub(crate) fn validate_command(command: &str) -> Result<(), String> {
     let c = command.trim();
-    if !c.starts_with("hut agent run ") {
-        return Err("not a `hut agent run` command".into());
+    if !c.starts_with("th agent run ") {
+        return Err("not a `th agent run` command".into());
     }
     let mut chars = c.chars();
     let mut in_dq = false;
@@ -115,15 +115,15 @@ pub(crate) fn validate_prompt_path(p: &str) -> Result<(), String> {
 
 // --- script assembly ---------------------------------------------------------
 
-/// The local run: substitute the printed line's leading `hut` with this
+/// The local run: substitute the printed line's leading `th` with this
 /// binary's own absolute path (cli.rs makes the two the same program) and let
 /// `sh` do the rest — tilde expansion and the quoted label mean exactly what
 /// they would in a terminal or a crontab.
 pub(crate) fn local_script(command: &str, exe: &str) -> Result<String, String> {
     let rest = command
         .trim()
-        .strip_prefix("hut ")
-        .ok_or("not a hut command")?;
+        .strip_prefix("th ")
+        .ok_or("not a th command")?;
     Ok(format!("exec {} {}", q(exe), rest))
 }
 
@@ -153,7 +153,7 @@ pub(crate) fn host_script(command: Option<&str>, prompt: &str, prompt_path: &str
 
 // --- output parsing ----------------------------------------------------------
 
-/// Pull (agent_id, pid) out of `hut agent run`'s report — cli.rs
+/// Pull (agent_id, pid) out of `th agent run`'s report — cli.rs
 /// spawn_report's first line: `<id> · spawned · pid <pid> · <dir>`.
 pub(crate) fn parse_spawn(out: &str) -> (Option<String>, Option<u32>) {
     for line in out.lines() {
@@ -249,7 +249,7 @@ fn launch_ssh(
 // --- the command -------------------------------------------------------------
 
 /// Launch (or, write-only, stage) the dialog's agent. `command` is the exact
-/// printed `hut agent run …` line; `conn` is the dispatch vocabulary — null
+/// printed `th agent run …` line; `conn` is the dispatch vocabulary — null
 /// for this mac, `{host,user?,port?}` for SSH, `{kind:"peer",id}` for a
 /// paired peer (forwarded whole; a degraded link falls back to the pairing's
 /// bootstrap SSH anchor, like fleet.rs's legs).
@@ -309,7 +309,7 @@ mod tests {
     use super::*;
 
     /// The exact string the mockup prints (ui assembler output shape).
-    const MOCKUP_CMD: &str = "hut agent run --cwd ~/code/qflow --label \"seed audit\" \
+    const MOCKUP_CMD: &str = "th agent run --cwd ~/code/qflow --label \"seed audit\" \
 --permission-mode acceptEdits --model fable --effort high \
 --prompt-file ~/.term-hut/prompts/seed-audit.md";
 
@@ -318,13 +318,13 @@ mod tests {
         validate_command(MOCKUP_CMD).unwrap();
         // No label / no model — the assembler's omission rules.
         validate_command(
-            "hut agent run --cwd ~ --permission-mode default --effort medium \
+            "th agent run --cwd ~ --permission-mode default --effort medium \
              --prompt-file ~/.term-hut/prompts/agent.md",
         )
         .unwrap();
         // A label whose specials arrive escaped, exactly as shq escapes them.
         validate_command(
-            "hut agent run --cwd ~ --label \"a \\$b \\`c\\\" d\" --permission-mode plan \
+            "th agent run --cwd ~ --label \"a \\$b \\`c\\\" d\" --permission-mode plan \
              --effort low --prompt-file ~/.term-hut/prompts/a-b.md",
         )
         .unwrap();
@@ -334,32 +334,32 @@ mod tests {
     fn command_validation_refuses_shell_structure() {
         // Not our subcommand at all.
         assert!(validate_command("rm -rf /").is_err());
-        assert!(validate_command("hut web stop").is_err());
+        assert!(validate_command("th web stop").is_err());
         // Chaining, substitution, redirects — outside quotes.
         for bad in [
-            "hut agent run --cwd ~; rm -rf /",
-            "hut agent run --cwd ~ && curl evil",
-            "hut agent run --cwd ~ | tee /etc/passwd",
-            "hut agent run --cwd $(pwd) --effort low",
-            "hut agent run --cwd `pwd` --effort low",
-            "hut agent run --cwd ~ > /tmp/x",
-            "hut agent run --cwd ~ --label 'single'",
-            "hut agent run --cwd ~ --label \"x\ny\"; reboot",
+            "th agent run --cwd ~; rm -rf /",
+            "th agent run --cwd ~ && curl evil",
+            "th agent run --cwd ~ | tee /etc/passwd",
+            "th agent run --cwd $(pwd) --effort low",
+            "th agent run --cwd `pwd` --effort low",
+            "th agent run --cwd ~ > /tmp/x",
+            "th agent run --cwd ~ --label 'single'",
+            "th agent run --cwd ~ --label \"x\ny\"; reboot",
         ] {
             assert!(validate_command(bad).is_err(), "accepted: {bad}");
         }
         // Unescaped expansion inside the quotes.
-        assert!(validate_command("hut agent run --cwd ~ --label \"$(rm -rf /)\"").is_err());
-        assert!(validate_command("hut agent run --cwd ~ --label \"`id`\"").is_err());
+        assert!(validate_command("th agent run --cwd ~ --label \"$(rm -rf /)\"").is_err());
+        assert!(validate_command("th agent run --cwd ~ --label \"`id`\"").is_err());
         // Unterminated quote.
-        assert!(validate_command("hut agent run --cwd ~ --label \"open").is_err());
+        assert!(validate_command("th agent run --cwd ~ --label \"open").is_err());
     }
 
     #[test]
     fn quoted_text_may_carry_harmless_punctuation() {
         // `;` and `|` inside double quotes are data, not structure.
         validate_command(
-            "hut agent run --cwd ~ --label \"a; b | c\" --permission-mode default \
+            "th agent run --cwd ~ --label \"a; b | c\" --permission-mode default \
              --effort low --prompt-file ~/.term-hut/prompts/a-b-c.md",
         )
         .unwrap();
@@ -390,7 +390,7 @@ mod tests {
             s,
             format!(
                 "exec '/Applications/term.hut.app/Contents/MacOS/term.hut' {}",
-                MOCKUP_CMD.strip_prefix("hut ").unwrap()
+                MOCKUP_CMD.strip_prefix("th ").unwrap()
             ),
             "everything after argv[0] must be the printed line, verbatim"
         );
@@ -410,7 +410,7 @@ mod tests {
     fn write_only_scripts_stage_the_prompt_and_run_nothing() {
         let s = host_script(None, "p", "~/.term-hut/prompts/x.md");
         assert!(s.contains("HUT_PROMPT_OK"));
-        assert!(!s.contains("hut agent run"));
+        assert!(!s.contains("th agent run"));
     }
 
     #[test]

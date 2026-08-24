@@ -1,5 +1,5 @@
-// `hut` CLI surface. The same binary is both the GUI app and the CLI: with no
-// recognized subcommand it launches (or activates) the GUI; `hut web …` serves
+// `th` CLI surface. The same binary is both the GUI app and the CLI: with no
+// recognized subcommand it launches (or activates) the GUI; `th web …` serves
 // the ui/ frontend to browsers (see web.rs). The lifecycle subcommands
 // (status/stop/token/install-login) run and exit before Tauri ever starts.
 //
@@ -11,7 +11,7 @@ use clap::{Args, Parser, Subcommand};
 use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
-#[command(name = "hut", about = "term.hut — terminal workspace", version)]
+#[command(name = "th", bin_name = "th", about = "term.hut — terminal workspace", version)]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -21,11 +21,22 @@ struct Cli {
 enum Cmd {
     /// Serve the term.hut UI over HTTP + WebSocket to browsers.
     Web(WebCmd),
-    /// Symlink this app's binary onto PATH as `hut`.
+    /// Symlink this app's binary onto PATH as `th`.
     InstallCli {
         /// Where to put the symlink.
-        #[arg(long, default_value = "/usr/local/bin/hut")]
+        #[arg(long, default_value = "/usr/local/bin/th")]
         path: String,
+    },
+    /// Open files or folders: a file becomes an editor tab, a folder the workspace.
+    ///
+    /// The explicit spelling of the bare `th src/main.rs` — same queue, same
+    /// result. It exists because a bare path is a fallthrough, not a promise:
+    /// this is the form worth putting in a script or a git alias, and the one
+    /// that survives a first argument named like a subcommand (`th open web`).
+    Open {
+        /// Files or folders, relative to the shell's cwd.
+        #[arg(required = true)]
+        paths: Vec<String>,
     },
     /// Device pairing with another term.hut machine.
     Peer(PeerCmd),
@@ -33,7 +44,7 @@ enum Cmd {
     Agent(AgentCmd),
 }
 
-/// The unattended half of the agent story: `hut agent run` spawns a detached
+/// The unattended half of the agent story: `th agent run` spawns a detached
 /// agent and exits — the app never runs. The agent dir it writes
 /// (~/.term-hut/agents/<id>/) is what any device discovers, so a cron-spawned
 /// run shows up in ⌘⇧A exactly like an agent started by hand.
@@ -78,7 +89,7 @@ struct AgentRunOpts {
 /// What this machine is, as a device.
 ///
 /// `offer` and `approve` used to live here too: pairing was driven by one
-/// machine running `hut peer …` over SSH on the other. Pairing now happens
+/// machine running `th peer …` over SSH on the other. Pairing now happens
 /// between two running daemons on the network, where both users can see the
 /// words at the same time, so there is nothing left for a one-shot process to
 /// do. What remains is the identity readout, which is a genuinely useful thing
@@ -122,7 +133,7 @@ enum WebAction {
         #[arg(long)]
         regenerate: bool,
     },
-    /// Install a LaunchAgent that starts `hut web` at login.
+    /// Install a LaunchAgent that starts `th web` at login.
     InstallLogin {
         #[command(flatten)]
         opts: WebOpts,
@@ -131,7 +142,7 @@ enum WebAction {
     UninstallLogin,
 }
 
-/// Flags for `hut web` (and `hut web install-login`). Defaults follow the
+/// Flags for `th web` (and `th web install-login`). Defaults follow the
 /// spec: reachable on the LAN out of the box (0.0.0.0:6767, random fallback
 /// port if taken), token auth on unless explicitly disabled.
 #[derive(Args, Clone, Debug, Default)]
@@ -139,7 +150,7 @@ pub struct WebOpts {
     /// Bind address.
     #[arg(long, default_value = "0.0.0.0")]
     pub host: String,
-    /// Port; if taken, a random open port is used (see `hut web status`).
+    /// Port; if taken, a random open port is used (see `th web status`).
     #[arg(long, default_value_t = 6767)]
     pub port: u16,
     /// Serve on a Unix socket instead of TCP (for reverse proxies).
@@ -199,22 +210,38 @@ pub enum Launch {
     Serve(WebOpts),
 }
 
-/// File/folder arguments of a bare GUI launch (`hut src/main.rs`, `hut .`),
+/// File/folder arguments of a bare GUI launch (`th src/main.rs`, `th .`),
 /// absolutised against `cwd`. Anything that isn't an existing path — a flag, a
 /// typo, the `-psn_0_…` token macOS hands GUI launches — is dropped here, so a
 /// stray argument opens a plain window rather than an error.
 ///
-/// Note the deliberate absence of a subcommand: `parse()` sends every argv
-/// whose first token isn't a known subcommand straight to `Launch::Gui`, which
-/// is what lets `hut <path>` work without teaching clap about it (and without
-/// a path named `web` becoming ambiguous with the subcommand).
+/// Note the deliberate thinness of the subcommand handling: `parse()` sends
+/// every argv whose first token isn't a known subcommand straight to
+/// `Launch::Gui`, which is what lets `th <path>` work without teaching clap
+/// about it (and without a path named `web` becoming ambiguous with the
+/// subcommand). `th open <path>` lands here too — `Cmd::Open` returns
+/// `Launch::Gui` and [`strip_open_verb`] takes the verb back off, so both
+/// spellings reach the queue as the same list of paths.
 pub fn launch_paths_from(args: &[String], cwd: &Path) -> Vec<String> {
-    args.iter()
+    strip_open_verb(args)
+        .iter()
         .filter(|a| !a.starts_with('-'))
         .map(|a| cwd.join(a))
         .filter(|p| p.exists())
         .map(|p| p.to_string_lossy().into_owned())
         .collect()
+}
+
+/// Drop a leading `open` verb. Only the verb: `th open open` still opens the
+/// file named `open`, because a second token can only be a path. The one
+/// genuinely ambiguous case is `th open` alone against a file called `open` in
+/// the cwd — clap rejects that as a missing argument, and `th ./open` is the
+/// unambiguous spelling.
+pub fn strip_open_verb(args: &[String]) -> &[String] {
+    match args.first() {
+        Some(a) if a == "open" => &args[1..],
+        _ => args,
+    }
 }
 
 /// `launch_paths_from` for this process's own argv and cwd.
@@ -228,12 +255,16 @@ pub fn parse() -> Launch {
     let first = std::env::args().nth(1).unwrap_or_default();
     if !matches!(
         first.as_str(),
-        "web" | "install-cli" | "peer" | "agent" | "--help" | "-h" | "--version" | "-V"
+        "web" | "install-cli" | "open" | "peer" | "agent" | "--help" | "-h" | "--version" | "-V"
     ) {
         return Launch::Gui;
     }
     let cli = Cli::parse();
     match cli.cmd {
+        // Nothing to do here beyond letting clap check the shape: main.rs
+        // reads the paths back out of argv (launch_paths) and queues them for
+        // the window, which is the same road a bare `th <path>` travels.
+        Cmd::Open { .. } => Launch::Gui,
         Cmd::InstallCli { path } => {
             exit_report(install_cli(&path));
         }
@@ -264,7 +295,7 @@ pub fn parse() -> Launch {
     }
 }
 
-// --- `hut agent run` --------------------------------------------------------
+// --- `th agent run` --------------------------------------------------------
 // The whole scheduler for unattended agents is cron (or any shell) calling
 // this: spawn detached, hand over the opening prompt, print where the agent
 // lives, exit. The spawned process is nohup'd behind its FIFO by
@@ -294,7 +325,7 @@ fn agent_run(opts: &AgentRunOpts) -> Result<(), String> {
 ///
 ///  - **No controlling terminal.** A cron child's stdin/stdout/stderr are
 ///    never TTYs (they are pipes to the MTA, or /dev/null). A person running
-///    `hut agent run` in a shell has at least one of the three on the tty
+///    `th agent run` in a shell has at least one of the three on the tty
 ///    even when piping or redirecting some of them.
 ///  - **No $TERM.** Cron (vixie, cronie, launchd's cron shim) starts jobs
 ///    with a bare environment that never includes TERM; every interactive
@@ -325,7 +356,7 @@ fn started_by_now() -> &'static str {
     detect_started_by(any_tty, term_set, cron_env)
 }
 
-/// Everything of `hut agent run` that isn't stdout: resolve the prompt and
+/// Everything of `th agent run` that isn't stdout: resolve the prompt and
 /// cwd, mint an id, spawn through `run`, deliver the opening prompt into the
 /// agent's FIFO. `home` is where ~/.term-hut lives for the FIFO write — the
 /// spawn script itself resolves $HOME from the runner's environment, so tests
@@ -445,7 +476,7 @@ fn deliver_prompt(home: &Path, agent_id: &str, prompt: &str) -> Result<(), Strin
     Ok(())
 }
 
-/// The two lines `hut agent run` prints — exactly the mockup's shape
+/// The two lines `th agent run` prints — exactly the mockup's shape
 /// (docs/mockups/agentic-os/04-unattended.html): where the agent lives, then
 /// the one fact that matters, that this shell is now free to go away.
 fn spawn_report(agent_id: &str, pid: u32) -> [String; 2] {
@@ -602,7 +633,7 @@ fn mint_token(path: &PathBuf) -> Result<String, String> {
 
 fn read_state() -> Result<serde_json::Value, String> {
     let text = std::fs::read_to_string(state_path()?)
-        .map_err(|_| "no server state — is `hut web` running?".to_string())?;
+        .map_err(|_| "no server state — is `th web` running?".to_string())?;
     serde_json::from_str(&text).map_err(|e| e.to_string())
 }
 
@@ -647,7 +678,7 @@ fn status(json: bool) -> Result<(), String> {
         return Ok(());
     }
 
-    println!("hut web — running (pid {pid})");
+    println!("th web — running (pid {pid})");
     if let Some(name) = st.get("name").and_then(|n| n.as_str()) {
         println!("  name:    {name}");
     }
@@ -673,7 +704,7 @@ fn stop() -> Result<(), String> {
         Ok(text) => serde_json::from_str::<serde_json::Value>(&text)
             .map_err(|e| format!("state file unreadable: {e}"))?,
         Err(_) => {
-            println!("hut web: not running");
+            println!("th web: not running");
             return Ok(());
         }
     };
@@ -695,12 +726,12 @@ fn stop() -> Result<(), String> {
 
     match decide_stop(&facts) {
         StopAction::NotRunning => {
-            println!("hut web: not running");
+            println!("th web: not running");
             Ok(())
         }
         StopAction::GracefulDone => {
             // The server deletes state.json as it tears down; wait briefly so
-            // an immediate `hut web status` doesn't see a ghost, then make
+            // an immediate `th web status` doesn't see a ghost, then make
             // sure it's gone either way.
             for _ in 0..20 {
                 if !state_path()?.exists() {
@@ -714,7 +745,7 @@ fn stop() -> Result<(), String> {
         }
         StopAction::RemoveStale { pid } => {
             let _ = std::fs::remove_file(state_path()?);
-            println!("hut web: not running (removed stale state for pid {pid})");
+            println!("th web: not running (removed stale state for pid {pid})");
             Ok(())
         }
         StopAction::Terminate { pid } => {
@@ -729,7 +760,7 @@ fn stop() -> Result<(), String> {
             // The server is gone and an innocent process inherited the pid.
             let _ = std::fs::remove_file(state_path()?);
             println!(
-                "hut web: not running (pid {pid} now belongs to another program; removed stale state)"
+                "th web: not running (pid {pid} now belongs to another program; removed stale state)"
             );
             Ok(())
         }
@@ -818,12 +849,12 @@ fn control_stop_path(base: &str, ctl: &str) -> String {
 
 // --- stop decision seam ------------------------------------------------------
 //
-// Everything `hut web stop` observes about the world, gathered up front, and a
+// Everything `th web stop` observes about the world, gathered up front, and a
 // pure mapping from those facts to the one action taken. Kept side-effect-free
 // so the sev-4 class of bug (SIGTERMing the GUI that absorbed the server) is
 // pinned by unit tests rather than by running real processes.
 
-/// What `hut web stop` found out before acting.
+/// What `th web stop` found out before acting.
 pub(crate) struct StopFacts {
     /// state.json existed and parsed.
     pub state_exists: bool,
@@ -892,7 +923,7 @@ pub(crate) fn decide_stop(f: &StopFacts) -> StopAction {
 /// Does `pid` still belong to the executable recorded in state.json?
 /// Guards against pid reuse before any SIGTERM. Compares `ps -o comm=` (the
 /// full executable path on macOS) with the recorded path; falls back to the
-/// final path component so a symlinked `hut` and the .app binary still match.
+/// final path component so a symlinked `th` and the .app binary still match.
 pub(crate) fn process_exe_matches(pid: i32, expected_exe: &str) -> Option<bool> {
     if pid <= 0 || expected_exe.is_empty() {
         return None;
@@ -938,14 +969,14 @@ fn agent_plist_path() -> Result<PathBuf, String> {
 }
 
 /// Reproduce the exact flags on the login item: everything after `install-login`
-/// in argv is passed straight through to the agent's `hut web` invocation.
+/// in argv is passed straight through to the agent's `th web` invocation.
 fn install_login(opts: &WebOpts) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     // `Program` is what launchd execs; argv[0] is then free to be a display
     // name. That matters because this daemon can *become* the GUI through the
     // single-instance handoff, and AppKit names a non-bundle launch's menu
     // bar after argv[0]'s basename — a plist that put the binary path in
-    // ProgramArguments[0] is why the menu bar used to read "hut".
+    // ProgramArguments[0] is why the menu bar used to read "th".
     let mut args: Vec<String> = vec!["term.hut".into(), "web".into()];
     // argv after "install-login" is the flag set the user chose.
     let tail: Vec<String> = std::env::args().skip_while(|a| a != "install-login").skip(1).collect();
@@ -1041,7 +1072,7 @@ fn daemonize() -> Result<(), String> {
         });
     }
     let child = cmd.spawn().map_err(|e| e.to_string())?;
-    println!("hut web: daemon started (pid {})", child.id());
+    println!("th web: daemon started (pid {})", child.id());
     Ok(())
 }
 
@@ -1057,19 +1088,20 @@ fn redirect_logs(path: &str) {
     }
 }
 
-/// Best-effort, every boot: keep `/usr/local/bin/hut` pointing at the
+/// Best-effort, every boot: keep `/usr/local/bin/th` pointing at the
 /// installed app's binary, so installing (or updating) the .app is what
-/// installs the CLI — nobody should have to know `hut install-cli` exists.
+/// installs the CLI — nobody should have to know `th install-cli` exists.
 /// Only acts when running from inside an .app bundle: a dev build out of
 /// target/ must never hijack the symlink. Never clobbers a real file it
 /// didn't create, and stays silent on permission failure (the explicit
-/// `hut install-cli` path reports errors instead).
+/// `th install-cli` path reports errors instead).
 pub fn ensure_cli_symlink() {
     let Ok(exe) = std::env::current_exe() else { return };
     if !exe.to_string_lossy().contains(".app/Contents/MacOS") {
         return;
     }
-    let path = std::path::Path::new("/usr/local/bin/hut");
+    retire_legacy_cli_symlink(&exe);
+    let path = std::path::Path::new(CLI_PATH);
     match std::fs::read_link(path) {
         Ok(existing) if existing == exe => return,
         Ok(_) => {
@@ -1082,8 +1114,23 @@ pub fn ensure_cli_symlink() {
     let _ = std::os::unix::fs::symlink(&exe, path);
 }
 
+/// The CLI used to install itself as `hut`. Leaving that link behind would
+/// mean two names for one binary and a stale one the moment the app moves, so
+/// every boot retires it — but only when it is a symlink into an .app bundle,
+/// i.e. one *we* wrote. Anything else at that path (a real file, a link to
+/// something that isn't an app bundle) belongs to someone else and is left
+/// exactly as found.
+fn retire_legacy_cli_symlink(exe: &Path) {
+    let legacy = std::path::Path::new(LEGACY_CLI_PATH);
+    let Ok(target) = std::fs::read_link(legacy) else { return };
+    let ours = target == exe || target.to_string_lossy().contains(".app/Contents/MacOS");
+    if ours {
+        let _ = std::fs::remove_file(legacy);
+    }
+}
+
 /// The settings modal's view of the symlink. `state` describes what sits at
-/// /usr/local/bin/hut; `can_install` is false for dev builds outside an .app,
+/// /usr/local/bin/th; `can_install` is false for dev builds outside an .app,
 /// which must never take over the link (same rule as ensure_cli_symlink).
 #[derive(serde::Serialize)]
 pub struct CliStatus {
@@ -1093,7 +1140,9 @@ pub struct CliStatus {
     can_install: bool,
 }
 
-const CLI_PATH: &str = "/usr/local/bin/hut";
+const CLI_PATH: &str = "/usr/local/bin/th";
+/// Where releases before the `th` rename put the link.
+const LEGACY_CLI_PATH: &str = "/usr/local/bin/hut";
 
 #[tauri::command]
 pub fn cli_status() -> CliStatus {
@@ -1121,6 +1170,7 @@ pub fn cli_install() -> Result<(), String> {
     if !exe.to_string_lossy().contains(".app/Contents/MacOS") {
         return Err("dev build — only the installed app may own the link".into());
     }
+    retire_legacy_cli_symlink(&exe);
     let path = std::path::Path::new(CLI_PATH);
     match std::fs::read_link(path) {
         Ok(t) if t == exe => return Ok(()),
@@ -1276,24 +1326,24 @@ mod tests {
         assert_eq!(mode, 0o600, "pre-existing 0644 files must be clamped to 0600");
     }
 
-    // --- `hut peer …` ---
-    // `hut peer identity --json` is a wire contract for anything scripting
+    // --- `th peer …` ---
+    // `th peer identity --json` is a wire contract for anything scripting
     // against a device's fingerprint, so a renamed flag is a breakage.
 
     #[test]
     fn the_identity_readout_parses_as_documented() {
-        let cli = Cli::try_parse_from(["hut", "peer", "identity", "--json"]).expect("parse");
+        let cli = Cli::try_parse_from(["th", "peer", "identity", "--json"]).expect("parse");
         assert!(matches!(cli.cmd, Cmd::Peer(_)));
     }
 
     #[test]
     fn peer_needs_a_subcommand() {
-        assert!(Cli::try_parse_from(["hut", "peer"]).is_err());
+        assert!(Cli::try_parse_from(["th", "peer"]).is_err());
         // The two that drove SSH-bootstrapped pairing are gone, not renamed:
         // a script still calling them must fail loudly rather than parse into
         // something that quietly does nothing.
-        assert!(Cli::try_parse_from(["hut", "peer", "offer", "--json", "{}"]).is_err());
-        assert!(Cli::try_parse_from(["hut", "peer", "approve", "--json", "{}"]).is_err());
+        assert!(Cli::try_parse_from(["th", "peer", "offer", "--json", "{}"]).is_err());
+        assert!(Cli::try_parse_from(["th", "peer", "approve", "--json", "{}"]).is_err());
     }
 
     #[test]
@@ -1303,7 +1353,7 @@ mod tests {
         assert_eq!(control_stop_path("/hut/", "abc"), "/hut/__hut/stop?ctl=abc");
     }
 
-    // --- `hut <path>` argument extraction ---
+    // --- `th <path>` argument extraction ---
     // The filter is what keeps a GUI launch from turning stray argv into
     // errors, so each rejection below is load-bearing.
 
@@ -1321,6 +1371,38 @@ mod tests {
         let got = launch_paths_from(&["notes.md".to_string()], &dir);
         assert_eq!(got, vec![dir.join("notes.md").to_string_lossy().into_owned()]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `th open notes.md` and `th notes.md` are the same act, so they have to
+    /// produce the same queue — the verb is not a path and must not survive
+    /// into it.
+    #[test]
+    fn the_open_verb_is_dropped_and_its_paths_are_kept() {
+        let dir = open_temp("open-verb");
+        std::fs::write(dir.join("notes.md"), "x").unwrap();
+        let bare = launch_paths_from(&["notes.md".to_string()], &dir);
+        let verbed = launch_paths_from(&["open".to_string(), "notes.md".to_string()], &dir);
+        assert_eq!(bare, verbed);
+        assert_eq!(verbed.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Only the *first* token is the verb. A file called `open` is still a
+    /// file everywhere else in the line.
+    #[test]
+    fn only_a_leading_open_is_a_verb() {
+        let dir = open_temp("open-file");
+        std::fs::write(dir.join("open"), "x").unwrap();
+        let got = launch_paths_from(&["open".to_string(), "open".to_string()], &dir);
+        assert_eq!(got.len(), 1, "the second `open` is the file");
+        assert!(got[0].ends_with("open"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_needs_at_least_one_path() {
+        assert!(Cli::try_parse_from(["th", "open"]).is_err());
+        assert!(Cli::try_parse_from(["th", "open", "a.rs", "b.rs"]).is_ok());
     }
 
     #[test]
@@ -1373,16 +1455,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// `hut .` is a legitimate way to anchor a folder, so directories stay.
+    /// `th .` is a legitimate way to anchor a folder, so directories stay.
     #[test]
     fn a_directory_argument_survives() {
         let dir = open_temp("dot");
         let got = launch_paths_from(&[".".to_string()], &dir);
-        assert_eq!(got.len(), 1, "`hut .` anchors the folder");
+        assert_eq!(got.len(), 1, "`th .` anchors the folder");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // --- `hut agent run` ---
+    // --- `th agent run` ---
     // The cron line in the README is an argv contract like the peer ones: a
     // flag that stops parsing is a nightly job that silently mails a usage
     // error instead of running.
@@ -1397,7 +1479,7 @@ mod tests {
     #[test]
     fn agent_run_parses_the_readme_cron_line_verbatim() {
         let o = parsed_run(&[
-            "hut", "agent", "run",
+            "th", "agent", "run",
             "--cwd", "/work/term.hut",
             "--prompt-file", "/prompts/nightly-triage.md",
             "--permission-mode", "acceptEdits",
@@ -1413,7 +1495,7 @@ mod tests {
     #[test]
     fn agent_run_parses_every_flag() {
         let o = parsed_run(&[
-            "hut", "agent", "run",
+            "th", "agent", "run",
             "--prompt", "rotate the fixtures",
             "--model", "opus",
             "--effort", "high",
@@ -1426,14 +1508,14 @@ mod tests {
     #[test]
     fn agent_run_requires_exactly_one_prompt_source() {
         // Neither: an agent with no opening turn would sit idle forever.
-        assert!(Cli::try_parse_from(["hut", "agent", "run"]).is_err());
+        assert!(Cli::try_parse_from(["th", "agent", "run"]).is_err());
         // Both: ambiguous — refuse rather than pick one.
         assert!(Cli::try_parse_from([
-            "hut", "agent", "run", "--prompt", "a", "--prompt-file", "b"
+            "th", "agent", "run", "--prompt", "a", "--prompt-file", "b"
         ])
         .is_err());
         // The error clap prints must name the flags so a cron author can act.
-        let err = Cli::try_parse_from(["hut", "agent", "run"])
+        let err = Cli::try_parse_from(["th", "agent", "run"])
             .err()
             .expect("must not parse")
             .to_string();
@@ -1442,7 +1524,7 @@ mod tests {
 
     #[test]
     fn agent_needs_a_subcommand() {
-        assert!(Cli::try_parse_from(["hut", "agent"]).is_err());
+        assert!(Cli::try_parse_from(["th", "agent"]).is_err());
     }
 
     #[test]

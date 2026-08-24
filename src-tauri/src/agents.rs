@@ -262,7 +262,7 @@ fn run_script(
 }
 
 /// The local arm of [`run_script`] on its own: no SshManager, no Tauri — the
-/// runner `hut agent run` hands to [`spawn_with`] when the app never starts.
+/// runner `th agent run` hands to [`spawn_with`] when the app never starts.
 pub fn run_local(script: &str) -> Result<(String, String), String> {
     let out = Command::new("/bin/sh")
         .arg("-c")
@@ -277,7 +277,7 @@ pub fn run_local(script: &str) -> Result<(String, String), String> {
 
 // --- Headless spawn --------------------------------------------------------
 // Everything between a spawn request and a running detached agent, with no
-// Tauri app and no SshManager in sight: `hut agent run` (cron's entrypoint)
+// Tauri app and no SshManager in sight: `th agent run` (cron's entrypoint)
 // builds a SpawnParams and hands spawn_with a plain local runner, while the
 // GUI's agent_spawn command below wraps the same function around run_script's
 // two transports. One arg contract, one meta shape, one script — factored so

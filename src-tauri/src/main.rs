@@ -2654,7 +2654,7 @@ fn percent_decode(s: &str) -> String {
 // --- Opening files from outside the app ------------------------------------
 // Info.plist declares term.hut as a handler for text, source and (as a
 // non-default viewer) every other file type, so files arrive from Finder's
-// Open With / double-click, from `open -a term.hut`, and from `hut <path>`.
+// Open With / double-click, from `open -a term.hut`, and from `th <path>`.
 //
 // All three land here rather than in the frontend directly, because the
 // frontend may not exist yet: a cold Finder launch delivers the file before
@@ -2687,7 +2687,7 @@ fn queue_opens(app: &tauri::AppHandle, paths: Vec<String>) {
         .iter()
         .map(std::path::Path::new)
         .filter(|p| p.exists())
-        // `hut ./src/main.rs` must reach the frontend spelled the way the tree
+        // `th ./src/main.rs` must reach the frontend spelled the way the tree
         // would have spelled it, or it opens a second tab for a file that's
         // already in front and anchors a second copy of the same workspace.
         .map(anchors::lexical_abs)
@@ -2719,7 +2719,7 @@ fn take_pending_opens(state: State<PendingOpen>) -> Vec<serde_json::Value> {
 }
 
 /// Create (or focus) the main window. Built on demand from the `create: false`
-/// entry in tauri.conf.json so `hut web` can run headless with the same
+/// entry in tauri.conf.json so `th web` can run headless with the same
 /// binary, and so a GUI launch while a headless server runs just adds a
 /// window to it.
 /// The GUI's door into peer routing.
@@ -2747,7 +2747,7 @@ async fn peer_invoke(
 fn create_main_window(app: &tauri::AppHandle) {
     use tauri_plugin_window_state::{StateFlags, WindowExt};
     // Every path that puts a GUI on screen funnels through here — including a
-    // `hut web`-first process that gains its window later via the
+    // `th web`-first process that gains its window later via the
     // single-instance callback — so the update watcher starts here, not in
     // setup. Once per process: the swap keeps close-and-reopen from stacking
     // polling loops.
@@ -2773,7 +2773,7 @@ fn create_main_window(app: &tauri::AppHandle) {
         .expect("main window missing from tauri.conf.json")
         .clone();
     // Become a regular app (menu bar, dock icon, ⌘-tab) BEFORE the window
-    // exists. This process may be a launchd-spawned `hut web` daemon checked
+    // exists. This process may be a launchd-spawned `th web` daemon checked
     // in as a UIElement, gaining its GUI through the single-instance handoff;
     // transforming only after the build left the window owned by an accessory
     // process — created, but never on screen as far as the user could tell.
@@ -2787,8 +2787,8 @@ fn create_main_window(app: &tauri::AppHandle) {
             // will ever raise this window, so do it explicitly.
             let _ = w.show();
             let _ = w.set_focus();
-            // If this process is also serving `hut web`, record that a GUI now
-            // lives here so `hut web stop` never SIGTERMs it.
+            // If this process is also serving `th web`, record that a GUI now
+            // lives here so `th web stop` never SIGTERMs it.
             web::refresh_state_file(app);
         }
         Err(e) => eprintln!("window create failed: {e}"),
@@ -2947,7 +2947,7 @@ fn main() {
     // compiled in. Ours has two — `aws-lc-rs` from russh, `ring` pulled in via
     // rustls-webpki by reqwest's chain under tauri-plugin-updater — so it
     // refuses to choose and every bare `ServerConfig::builder()` panics. That
-    // made `hut web --tls-cert/--tls-key` a hard crash. Pin the backend russh
+    // made `th web --tls-cert/--tls-key` a hard crash. Pin the backend russh
     // already uses. `peer::tls` builds its configs with an explicit provider and
     // never depended on this; axum-server's `RustlsConfig::from_pem_file` does.
     // Ignoring the error is correct: it only fails if something already
@@ -2962,9 +2962,9 @@ fn main() {
 
     let builder = tauri::Builder::default();
 
-    // Must be first: a second `hut web`/GUI launch lands its argv here and the
+    // Must be first: a second `th web`/GUI launch lands its argv here and the
     // running instance absorbs it (open a window / start the server) instead of
-    // booting a second app. That handoff is what makes the `hut` CLI work at
+    // booting a second app. That handoff is what makes the `th` CLI work at
     // all — it ships one binary that is both the GUI and the server, and the
     // second invocation is a message to the first.
     //
@@ -2981,7 +2981,7 @@ fn main() {
                 // defaults; forwarded flags beyond defaults are best-effort.
                 let opts = cli::WebOpts::default_for_forwarded(&argv);
                 if let Err(e) = web::start(app.clone(), opts.clone()) {
-                    eprintln!("hut web: {e}");
+                    eprintln!("th web: {e}");
                 } else {
                     workspace::init(app.clone(), &opts);
                     // Paired devices find each other over mDNS, and `init`
@@ -2992,7 +2992,7 @@ fn main() {
             }
         } else {
             create_main_window(app);
-            // `hut somefile.rs` while the app is already running: the second
+            // `th somefile.rs` while the app is already running: the second
             // process forwards its argv here and exits, so this is the only
             // place that launch's paths are ever seen.
             // Relative paths belong to *that* process's cwd, not ours.
@@ -3063,7 +3063,7 @@ fn main() {
                 eprintln!("menu install failed: {e}");
             }
             match &serve_opts {
-                // `hut web`: no window, no dock icon — a server that happens
+                // `th web`: no window, no dock icon — a server that happens
                 // to be the same binary. A later plain launch (single-instance
                 // callback above) adds the window and flips the policy back.
                 Some(opts) => {
@@ -3073,7 +3073,7 @@ fn main() {
                         .map_err(std::io::Error::other)?;
                     workspace::init(app.handle().clone(), opts);
                     // See the single-instance arm above: without this a plain
-                    // `hut web` (how the launchd agent runs) advertises
+                    // `th web` (how the launchd agent runs) advertises
                     // nothing, and every paired device reads as offline.
                     workspace::start_device_presence(&app.handle().clone(), opts);
                 }
@@ -3082,7 +3082,7 @@ fn main() {
                     // has no relationship to serving HTTP — it is its own port,
                     // its own auth, its own lifetime — but until now the whole
                     // peer surface came up inside `web::start`, so a machine
-                    // that had never run `hut web` advertised nothing, browsed
+                    // that had never run `th web` advertised nothing, browsed
                     // for nobody, and left the peer port unbound. Two such
                     // machines could not find each other, and the Devices pane
                     // showed an empty list with no way to explain itself.
@@ -3090,7 +3090,7 @@ fn main() {
                     workspace::start_device_presence(&app.handle().clone(), &opts);
                     web::ensure_peer_listener(&app.handle().clone());
                     create_main_window(&app.handle().clone());
-                    // `hut README.md`. Queued after the window exists so the
+                    // `th README.md`. Queued after the window exists so the
                     // frontend's startup drain is guaranteed to find it; a
                     // Finder double-click arrives later instead, as an
                     // `Opened` run event (see the run loop below).
@@ -3267,7 +3267,7 @@ fn main() {
             // catch: LaunchServices recognizes this process AS the app (the
             // login LaunchAgent execs the bundle binary), just activates it,
             // and sends a reopen Apple event. This is the only signal a
-            // headless `hut web` process gets that the user wants a window.
+            // headless `th web` process gets that the user wants a window.
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { .. } = &event {
                 create_main_window(app);
@@ -3299,7 +3299,7 @@ fn main() {
                     let _ = std::fs::remove_file(&ide.lock_path);
                 }
                 // A serving instance owns the state file; a stale one would
-                // make `hut web status` report a dead server.
+                // make `th web status` report a dead server.
                 if web::is_serving(app) {
                     if let Ok(p) = cli::state_path() {
                         let _ = std::fs::remove_file(p);
@@ -3490,7 +3490,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// `hut ./notes.md` and `hut notes.md` must be the same file, or the
+    /// `th ./notes.md` and `th notes.md` must be the same file, or the
     /// second one opens a duplicate tab and a duplicate anchor.
     #[test]
     fn dot_components_are_normalized_away_before_anchoring() {
@@ -3503,7 +3503,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A directory is its own starting point, not its parent's child — `hut .`
+    /// A directory is its own starting point, not its parent's child — `th .`
     /// inside a repo must anchor the repo, and a plain folder anchors itself.
     #[test]
     fn a_directory_anchors_itself_or_its_repo() {
@@ -4174,7 +4174,7 @@ mod tree_watch_registry_tests {
         let _ = std::fs::remove_dir_all(&b);
         assert!(
             seen,
-            "hut web stop must not kill the GUI's tree watcher"
+            "th web stop must not kill the GUI's tree watcher"
         );
     }
 

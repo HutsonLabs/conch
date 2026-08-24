@@ -3,7 +3,7 @@
 // - In the app, tauri.conf.json sets `app.withGlobalTauri: true`, which exposes
 //   the JS API on `window.__TAURI__` — so the frontend needs no `@tauri-apps/api`
 //   npm package and this file is a thin re-export.
-// - In a plain browser (`hut web` serving this same ui/ over HTTP), there is no
+// - In a plain browser (`th web` serving this same ui/ over HTTP), there is no
 //   global, and invoke/listen ride a WebSocket to the server's bridge at
 //   <base>/ws (src-tauri/src/web/mod.rs). Frames:
 //     → { type:"hello", client }               once per (re)connect

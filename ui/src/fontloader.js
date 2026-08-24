@@ -10,7 +10,7 @@
 // Nothing is bundled *in the binary*. A family the user hasn't installed simply
 // never resolves, which is what lets the settings modal tell them so (and what
 // earns Maple Mono NF its install nudge at boot). The one exception is
-// server-side: `hut web` may serve fonts the image ships — see loadBundledFonts
+// server-side: `th web` may serve fonts the image ships — see loadBundledFonts
 // below, which is a different question with a different answer.
 import { invoke } from "./tauri.js";
 import { fontAvailable } from "./settings.js";
@@ -31,7 +31,7 @@ let familiesPromise = null;
 //
 // The userfont index above answers "what is installed on the machine running
 // the app", which is the right question in the desktop app and the wrong one
-// in `hut web`: the page renders in a browser on some other machine, and the
+// in `th web`: the page renders in a browser on some other machine, and the
 // container serving it has no ~/Library/Fonts and no reason to.
 //
 // So the image ships its own web fonts (docker/fonts → the server's

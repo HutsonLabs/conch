@@ -43,7 +43,7 @@ pub struct FontFace {
 /// through plain CSS already, and re-loading them as web fonts would be pure
 /// waste. Only ~/Library/Fonts needs the help.
 ///
-/// Linux: the whole set, system dirs included. This is `hut web`'s territory —
+/// Linux: the whole set, system dirs included. This is `th web`'s territory —
 /// the page is rendered by a browser on *another* machine, so "the system
 /// fonts resolve anyway" is not true of a single one of them. The container's
 /// fonts are the only ones the served UI can name (docker/Dockerfile installs

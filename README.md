@@ -64,12 +64,12 @@ Detached agents make the scheduling story almost embarrassingly small: the
 whole scheduler is cron on the host calling the spawn entrypoint.
 
 ```
-30 5 * * *  hut agent run --cwd ~/work/term.hut \
+30 5 * * *  th agent run --cwd ~/work/term.hut \
               --prompt-file ~/.term-hut/prompts/nightly-triage.md \
               --permission-mode acceptEdits --label "nightly triage"
 ```
 
-The app never runs. `hut agent run` spawns the agent `nohup`'d behind its
+The app never runs. `th agent run` spawns the agent `nohup`'d behind its
 FIFO, prints where it lives, and exits:
 
 ```
@@ -142,23 +142,29 @@ dependencies, zero fewer. The lean move is no toolchain at all (above).
 
 ## Opening files from outside the app
 
-term.hut registers as a handler for every text and source file — by UTI
-conformance rather than an extension list, so a `.md`, a `.rs` and a language
-nobody has taught macOS about are all covered — plus, as a listed-but-never-
-default viewer, for any file at all. See the commentary in
+term.hut registers as an editor for every text and source file — on macOS by
+UTI conformance rather than an extension list, so a `.md`, a `.rs` and a
+language nobody has taught macOS about are all covered — plus, as a
+listed-but-never-default viewer, for any file at all. See the commentary in
 [`src-tauri/Info.plist`](src-tauri/Info.plist) for why it takes three document
-types to say that.
+types to say that. Linux has no conformance matching, so the Flatpak's
+[`.desktop`](flatpak/com.hutsonlabs.termhut.desktop) enumerates the same world
+as an explicit `MimeType=` list.
 
-Three ways in, one destination:
+Four ways in, one destination:
 
 ```sh
 open -a term.hut src/main.rs   # or Finder: double-click / Open With
-hut src/main.rs                # a shell; `hut .` anchors a folder
+th open src/main.rs            # the explicit verb; takes several paths
+th src/main.rs                 # the same thing, spelled short
+th .                           # a folder anchors as the workspace
 ```
 
-Each opens the file in the editor pane *and* anchors its workspace — the
-nearest enclosing git repo, or the containing folder outside one — so the tree,
-editor and LSP are pointed at the same project.
+Each opens the file as a new tab in the editor pane *and* anchors its
+workspace — the nearest enclosing git repo, or the containing folder outside
+one — so the tree, editor and LSP are pointed at the same project. The editor
+pane appears beside whatever is already open rather than replacing it: a
+running shell keeps running, and its pane keeps its place.
 
 Nothing is grabbed on install: every type is registered as `Alternate` (or
 `None`), so term.hut appears in Open With but stays out of the way until you
@@ -177,7 +183,7 @@ cd src-tauri && cargo tauri dev
 
 ### Container (web mode)
 
-The `hut web` image is public on ghcr — no login needed. The startup log
+The `th web` image is public on ghcr — no login needed. The startup log
 prints the token URL to open in a browser:
 
 ```sh

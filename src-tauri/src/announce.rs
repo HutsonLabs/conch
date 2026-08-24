@@ -1,6 +1,6 @@
 // Agent lifecycle announcements (E7): the unattended surface's data source.
 //
-// A cron-started agent (or one spawned from a plain shell with `hut agent
+// A cron-started agent (or one spawned from a plain shell with `th agent
 // run`) never announces itself to any window — the agent dir it writes under
 // ~/.term-hut/agents is the announcement. This module watches that directory
 // and turns its changes into two events any client can render without

@@ -186,7 +186,7 @@ pub fn arm(app: &AppHandle) -> Result<u64, String> {
         let listener = match tokio::net::TcpListener::from_std(listener) {
             Ok(l) => l,
             Err(e) => {
-                eprintln!("hut peer: pairing listener: {e}");
+                eprintln!("th peer: pairing listener: {e}");
                 return;
             }
         };
@@ -212,7 +212,7 @@ pub fn arm(app: &AppHandle) -> Result<u64, String> {
             let id = identity.clone();
             tokio::spawn(async move {
                 if let Err(e) = accept_one(app, tcp, addr, id).await {
-                    eprintln!("hut peer: pairing refused: {e}");
+                    eprintln!("th peer: pairing refused: {e}");
                 }
             });
         }

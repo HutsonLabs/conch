@@ -1,4 +1,4 @@
-// `hut web` — serve the same ui/ the WKWebView runs, to any browser, and
+// `th web` — serve the same ui/ the WKWebView runs, to any browser, and
 // bridge its invoke()/listen() traffic over one WebSocket per client.
 //
 // Shape (deliberately the VS Code serve-web pattern, minus the version
@@ -280,10 +280,10 @@ pub(crate) async fn wait_serve_gen_end(
     }
 }
 
-/// Managed once `hut web` has served at least once in this process. The
+/// Managed once `th web` has served at least once in this process. The
 /// mutable inner Option is the live listener: Some while serving, None after
 /// a graceful stop — Tauri state can never be un-managed, and the same
-/// process may stop and later re-absorb `hut web`.
+/// process may stop and later re-absorb `th web`.
 pub struct WebState {
     inner: Mutex<Option<Serving>>,
     pub clients: AtomicUsize,
@@ -334,7 +334,7 @@ pub fn stop_serving(app: &AppHandle) -> bool {
     end_serve_gen();
     // The peer listener is deliberately NOT torn down here. It belongs to the
     // process, not to the browser surface: a device stays paired, reachable and
-    // discoverable whether or not anyone is serving HTTP, and `hut web stop` on
+    // discoverable whether or not anyone is serving HTTP, and `th web stop` on
     // a GUI host must not silently un-pair the machine from its fleet. Peer
     // bridges run on gen 0 for the same reason, so ending the serve generation
     // above leaves them alone (see `ensure_peer_listener`).
@@ -391,7 +391,7 @@ pub fn refresh_state_file(app: &AppHandle) {
         "sync": s.opts.sync_enabled(),
         "workspace": s.opts.workspace,
         "clients": st.clients.load(Ordering::Relaxed),
-        // Everything `hut web stop` needs to act safely: does this process
+        // Everything `th web stop` needs to act safely: does this process
         // also host GUI windows, which binary is it (pid-reuse check), how to
         // reach the graceful control endpoint.
         "gui": !app.webview_windows().is_empty(),
@@ -412,7 +412,7 @@ struct Ctx {
     base_path: String,
     /// Per-serve secret for the loopback control endpoint (`/__hut/stop`).
     /// Distinct from the browser token: a browser cookie must not be able to
-    /// stop the server, and a custom --token must not break `hut web stop`.
+    /// stop the server, and a custom --token must not break `th web stop`.
     control: String,
     /// This serve's generation; client loops die with it.
     gen: u64,
@@ -469,13 +469,13 @@ pub fn start(app: AppHandle, opts: WebOpts) -> Result<(), String> {
         _ => return Err("--tls-cert and --tls-key must be given together".into()),
     };
 
-    // Fresh secret per serve: `hut web stop` reads it from state.json (0600)
+    // Fresh secret per serve: `th web stop` reads it from state.json (0600)
     // and presents it on the control endpoint below.
     let control = crate::cli::random_hex()?;
 
     // Everything fallible happens BEFORE any serving state is published
     // (generation, WebState, state.json): a failed TLS config or bind must
-    // leave is_serving() false, or a later `hut web` could never re-absorb.
+    // leave is_serving() false, or a later `th web` could never re-absorb.
     let tls_cfg = match (&opts.tls_cert, &opts.tls_key) {
         (Some(c), Some(k)) => Some(load_tls_config(c, k)?),
         _ => None,
@@ -505,7 +505,7 @@ pub fn start(app: AppHandle, opts: WebOpts) -> Result<(), String> {
         l.set_nonblocking(true).map_err(|e| e.to_string())?;
         let port = l.local_addr().map_err(|e| e.to_string())?.port();
         if port != opts.port {
-            eprintln!("hut web: port {} taken, using {port}", opts.port);
+            eprintln!("th web: port {} taken, using {port}", opts.port);
         }
         Some((l, port))
     } else {
@@ -566,7 +566,7 @@ pub fn start(app: AppHandle, opts: WebOpts) -> Result<(), String> {
                 let _ = stop_rx.await;
             });
             if let Err(e) = served.await {
-                eprintln!("hut web: server error: {e}");
+                eprintln!("th web: server error: {e}");
             }
         });
         return Ok(());
@@ -603,7 +603,7 @@ pub fn start(app: AppHandle, opts: WebOpts) -> Result<(), String> {
                 .await
         };
         if let Err(e) = result {
-            eprintln!("hut web: server error: {e}");
+            eprintln!("th web: server error: {e}");
         }
     });
     Ok(())
@@ -672,7 +672,7 @@ type PeerTlsStream = tokio_rustls::server::TlsStream<tokio::net::TcpStream>;
 ///
 /// Idempotent, and independent of any serve: the first caller binds, everyone
 /// after is a no-op. That is the point. The peer surface used to come up only
-/// inside `web::start`, so an install that had never run `hut web` — a plain
+/// inside `web::start`, so an install that had never run `th web` — a plain
 /// double-click of the .app, which is how most machines run — advertised
 /// nothing, browsed for nobody, and left port 6769 unbound. It could neither
 /// see another device nor be seen by one, and the symptom read as "pairing is
@@ -703,7 +703,7 @@ pub(crate) fn ensure_peer_listener(app: &AppHandle) {
     // serve's identity: no token (a peer authenticates with its pinned
     // certificate, never a bearer string), no base path, and gen 0 — the "no
     // live generation" value, which is exactly right for a bridge that outlives
-    // `hut web stop` and predates `hut web start`. `control` is unread on this
+    // `th web stop` and predates `th web start`. `control` is unread on this
     // path (only the HTTP `/__hut/stop` route consults it) but is minted rather
     // than left empty, so it can never compare equal to an absent query param.
     let ctx = Ctx {
@@ -750,7 +750,7 @@ async fn serve_peer(ctx: Ctx, tcp: tokio::net::TcpStream) {
     let acceptor = match peer_acceptor() {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("hut web: peer refused: {e}");
+            eprintln!("th web: peer refused: {e}");
             return;
         }
     };
@@ -767,8 +767,8 @@ async fn serve_peer(ctx: Ctx, tcp: tokio::net::TcpStream) {
     .await;
     match setup {
         Ok(Ok((ws, fingerprint))) => peer_loop(ctx, ws, fingerprint).await,
-        Ok(Err(e)) => eprintln!("hut web: peer refused: {e}"),
-        Err(_) => eprintln!("hut web: peer refused: handshake timed out"),
+        Ok(Err(e)) => eprintln!("th web: peer refused: {e}"),
+        Err(_) => eprintln!("th web: peer refused: handshake timed out"),
     }
 }
 
@@ -852,7 +852,7 @@ async fn peer_loop(
     let fingerprint = match bind_peer_identity(&tls_fingerprint, &greeting) {
         Ok(fp) => fp,
         Err(e) => {
-            eprintln!("hut web: peer refused: {e}");
+            eprintln!("th web: peer refused: {e}");
             return;
         }
     };
@@ -860,7 +860,7 @@ async fn peer_loop(
     // what turns that into the stable pairing id everything downstream (claims,
     // logs, the UI) names it by.
     let Some(pairing) = crate::peer::store::by_fingerprint(&fingerprint) else {
-        eprintln!("hut web: peer {fingerprint} is not in the pairings store");
+        eprintln!("th web: peer {fingerprint} is not in the pairings store");
         return;
     };
     crate::peer::store::touch(&fingerprint); // identity proven: stamp last_seen
@@ -927,7 +927,7 @@ async fn peer_loop(
     client_disconnected(&app, client_id);
 }
 
-/// POST /__hut/stop?ctl=… — the graceful "stop web" `hut web stop` delivers
+/// POST /__hut/stop?ctl=… — the graceful "stop web" `th web stop` delivers
 /// instead of a blind SIGTERM. A windowless process exists for the server
 /// alone, so it exits; a GUI host sheds only its web surface and keeps every
 /// window and local terminal alive.
@@ -966,7 +966,7 @@ async fn control_stop(
 
 fn announce(opts: &WebOpts, port: u16, token: Option<&str>, tls: bool) {
     let scheme = if tls { "https" } else { "http" };
-    eprintln!("hut web: serving on {}:{port}", opts.host);
+    eprintln!("th web: serving on {}:{port}", opts.host);
     if let Ok(ifs) = if_addrs::get_if_addrs() {
         for i in ifs.into_iter().filter(|i| !i.is_loopback() && i.addr.ip().is_ipv4()) {
             match token {

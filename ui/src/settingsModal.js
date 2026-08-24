@@ -9,7 +9,7 @@
 // The schema is also a router. Each section is a pane behind a rail item, and
 // **only the pane you are looking at is mounted**: a pane is built the first
 // time it is selected and cached from then on. That is not a rendering nicety
-// — four of these rows (peers, updates, the hut CLI symlink, zmx) probe the
+// — four of these rows (peers, updates, the th symlink, zmx) probe the
 // backend to paint themselves, and a flat form fired all four the moment the
 // gear was clicked. Now the probe happens when you go looking for its answer.
 //
@@ -234,14 +234,14 @@ const SECTIONS = [
   },
   {
     id: "cli",
-    title: "hut CLI",
+    title: "CLI",
     icon: ICONS.cli,
     fields: [
       { key: "cliLink", type: "cli", label: "Shell command",
-        hint: "Links hut into /usr/local/bin so any shell can drive the app." },
+        hint: "Links th into /usr/local/bin so any shell can drive the app." },
     ],
   },
-  // GUI only: a browser page served by `hut web` can't swap the .app, and the
+  // GUI only: a browser page served by `th web` can't swap the .app, and the
   // app-menu entry point this mirrors doesn't exist there either. __TAURI__ is
   // already settled at import time (withGlobalTauri injects before scripts).
   ...(window.__TAURI__
@@ -634,7 +634,7 @@ class SettingsModal {
     return wrap;
   }
 
-  /// The one row that is not a stored setting: the /usr/local/bin/hut symlink.
+  /// The one row that is not a stored setting: the /usr/local/bin/th symlink.
   /// Fresh Macs have no writable /usr/local/bin, so the boot-time auto-link
   /// (cli.rs ensure_cli_symlink) silently can't act there — this button is the
   /// loud path, and may put up macOS's admin prompt via the backend.
@@ -665,7 +665,7 @@ class SettingsModal {
         status.textContent = "Dev build — only the installed app links the CLI.";
       } else if (s.state === "installed") {
         btn.textContent = "Installed";
-        status.textContent = `hut is linked at ${s.path}.`;
+        status.textContent = `th is linked at ${s.path}.`;
       } else if (s.state === "stale") {
         btn.textContent = "Repoint";
         btn.disabled = false;

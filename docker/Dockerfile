@@ -1,11 +1,11 @@
-# Web-mode term.hut (`hut web`) in a container. The image installs the
+# Web-mode term.hut (`th web`) in a container. The image installs the
 # released Linux deb from the public GitHub mirror rather than building from
 # source — the deb is the shipped artifact, and a source build here would
 # duplicate .github/workflows/release-linux.yml for 25 minutes of cargo.
 #
 #   docker build --build-arg VERSION=26.8.19 -t ghcr.io/hutsonlabs/term.hut .
 #
-# `hut web` runs the full Tauri app headless; on Linux GTK still insists on a
+# `th web` runs the full Tauri app headless; on Linux GTK still insists on a
 # display, so the entrypoint boots an Xvfb and points DISPLAY at it. No window
 # is ever created — the framebuffer exists purely to satisfy gtk_init.
 FROM debian:bookworm-slim
@@ -15,7 +15,7 @@ FROM debian:bookworm-slim
 # SPDX id of the PolyForm Noncommercial terms the image ships under. Version
 # is stamped by the workflow (--label org.opencontainers.image.version).
 LABEL org.opencontainers.image.title="term.hut" \
-      org.opencontainers.image.description="term.hut in web mode (hut web): a local, agent-aware terminal served to the browser" \
+      org.opencontainers.image.description="term.hut in web mode (th web): a local, agent-aware terminal served to the browser" \
       org.opencontainers.image.source="https://github.com/HutsonLabs/term.hut" \
       org.opencontainers.image.url="https://github.com/HutsonLabs/termhut.hutsonlabs.com" \
       org.opencontainers.image.vendor="Hutson Labs" \

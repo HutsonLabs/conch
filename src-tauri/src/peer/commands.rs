@@ -31,9 +31,9 @@ const CHANGED_EVENT: &str = "peer://changed";
 /// diff rather than left stale for the life of the window.
 const WATCH_INTERVAL_SECS: u64 = 10;
 
-// --- `hut peer identity` -----------------------------------------------------
+// --- `th peer identity` -----------------------------------------------------
 
-/// What this daemon says about itself, for a human running `hut peer identity`
+/// What this daemon says about itself, for a human running `th peer identity`
 /// and for anything that needs our fingerprint without loading the identity
 /// module itself.
 #[derive(serde::Deserialize, serde::Serialize, Clone, Debug, PartialEq, Eq)]
@@ -47,7 +47,7 @@ pub struct LocalProbe {
     pub hostname: String,
 }
 
-/// `hut peer identity --json`. One line of compact JSON — `to_string`, never
+/// `th peer identity --json`. One line of compact JSON — `to_string`, never
 /// `to_string_pretty`, since a caller takes the last non-empty line of stdout.
 pub fn identity_json() -> Result<String, String> {
     let identity = crate::peer::identity::load_or_create()?;

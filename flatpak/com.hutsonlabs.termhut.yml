@@ -48,7 +48,14 @@ finish-args:
   # the user's files directly: anchors, worktrees, agent meta.jsonl, the
   # editor. Home is the floor, and :ro on /run/host lets font discovery
   # (src-tauri/src/fonts.rs) see host-installed faces.
-  - --filesystem=home
+  #
+  # `host` rather than `home` because the desktop file registers term.hut as an
+  # editor for every text type (MimeType= in the .desktop): a file manager can
+  # hand it /etc/hosts or a path on a mounted volume, and an editor that opens
+  # those as "permission denied" is worse than one that never appeared in the
+  # menu. It widens nothing in practice — --talk-name=org.freedesktop.Flatpak
+  # above already grants arbitrary host execution.
+  - --filesystem=host
   - --filesystem=/run/host/usr/share/fonts:ro
 
   # ssh.rs talks to the agent for key auth rather than reading private keys.

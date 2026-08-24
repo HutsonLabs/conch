@@ -88,7 +88,7 @@ impl Caps {
 ///
 /// The id is lifted here rather than recorded at spawn because only the
 /// runtime mints it, and only its transcript says what it is: an agent
-/// started by cron or `hut agent run` has nobody attached to notice. It is a
+/// started by cron or `th agent run` has nobody attached to notice. It is a
 /// best-effort read of a clipped tail — absent is normal, and the caller
 /// keeps whatever meta already knew.
 pub(crate) struct AgentSnapshot {

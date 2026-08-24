@@ -9,7 +9,7 @@
 // authority on who we trust: `tls.rs` builds its pin set from
 // `fingerprints()`, so removing an entry here is what actually revokes access,
 // with no separate revocation channel to keep in sync. Second, writes must
-// never be observed half-done. The daemon writes it (a new pairing), `hut`
+// never be observed half-done. The daemon writes it (a new pairing), `th`
 // subcommands write it, and `last_seen` is touched on every connection, so a
 // plain truncate-and-write would eventually be interrupted and leave a
 // truncated JSON file — which reads back as "no pairings", i.e. silently
@@ -21,7 +21,7 @@
 // ordering matters: handles to this store are short-lived and plentiful (every
 // command path loads its own), so a mutation applied to a handle's possibly
 // stale snapshot and then saved whole would silently revert whatever another
-// handle — or another process; `hut` subcommands write this file too — had
+// handle — or another process; `th` subcommands write this file too — had
 // committed in between. A dropped pairing is a silently revoked (or worse, a
 // silently still-trusted) peer, so lost updates are not acceptable here the
 // way they might be for preferences. Every mutation therefore takes an
@@ -40,7 +40,7 @@ const FILE_NAME: &str = "pairings.json";
 const VERSION: u64 = 1;
 
 /// The one lock file for everything in the peer directory. One lock rather
-/// than one per document because `hut peer approve` mutates the offers table
+/// than one per document because `th peer approve` mutates the offers table
 /// and the pairings list as two steps of a single decision, and two locks
 /// would only add an ordering to get wrong.
 const LOCK_FILE: &str = ".peer.lock";
@@ -57,7 +57,7 @@ pub(crate) struct DirLock(#[allow(dead_code)] std::fs::File);
 /// Block until this process holds the directory's write lock. Writers at
 /// human speed hold it for one read-modify-write, so waiting (rather than
 /// erroring, as try_lock would) is the behavior that makes concurrent
-/// `hut peer` invocations simply serialize instead of flaking.
+/// `th peer` invocations simply serialize instead of flaking.
 pub(crate) fn lock_dir(dir: &Path) -> Result<DirLock, String> {
     use std::os::unix::fs::OpenOptionsExt;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;

@@ -1,6 +1,6 @@
 // Files handed to term.hut from outside it: a Finder double-click or Open With
 // (the CFBundleDocumentTypes in src-tauri/Info.plist), `open -a term.hut …`,
-// or `hut src/main.rs` from a shell. The backend funnels all three into one
+// or `th src/main.rs` from a shell. The backend funnels all three into one
 // queue (queue_opens in main.rs) rather than emitting straight at us, because a
 // cold launch delivers the file before this module exists — so the event is
 // only a nudge and the queue is the truth. We drain it once at startup and
@@ -27,6 +27,11 @@ async function openOne({ path, isDir, anchor }) {
   // A folder *is* the workspace — anchoring it was the whole job.
   if (isDir) return;
   await openInEditor(path);
+  // "show-panel" *adds* the editor to whatever is already on screen — it is
+  // main.js's setPanel(name, true), not a switch — so a `th open` fired from a
+  // shell running inside the terminal pane puts the file next to that shell
+  // rather than over it. The PTY is never touched: the pane keeps its slot in
+  // the layout and only gets refit for its new width.
   window.dispatchEvent(new CustomEvent("show-panel", { detail: "editor" }));
   // Best-effort: puts the file under the cursor in the sidebar too. Fails
   // harmlessly for a path the tree can't reach (a hidden file with hidden

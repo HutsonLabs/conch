@@ -1,7 +1,7 @@
 // Clipboard access that survives a non-secure context.
 //
 // `navigator.clipboard` is gated on a *secure context*: https, or a localhost
-// origin. `hut web` served over plain http to another machine — the container
+// origin. `th web` served over plain http to another machine — the container
 // behind a LAN address, the NAS, a reverse proxy without TLS — is not one, so
 // the whole API is `undefined` there. Every `navigator.clipboard?.…` call in
 // the app silently no-ops in that mode, which is what made "I can't paste into

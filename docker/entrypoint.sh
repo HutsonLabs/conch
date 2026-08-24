@@ -1,10 +1,10 @@
 #!/bin/bash
-# Container entrypoint: map HUT_* env vars onto `hut web` flags and run the
+# Container entrypoint: map HUT_* env vars onto `th web` flags and run the
 # server in the foreground as PID 1 (Docker is the daemon-izer; --daemon would
 # fork-and-exit and kill the container).
 set -euo pipefail
 
-# GTK needs a display even though `hut web` never opens a window.
+# GTK needs a display even though `th web` never opens a window.
 #
 # A restarted container keeps its /tmp, so the lock from the previous boot is
 # still there and Xvfb refuses to start ("Server is already active for display
@@ -26,7 +26,7 @@ for _ in $(seq 1 100); do
 done
 [[ -S /tmp/.X11-unix/X99 ]] || { echo "entrypoint: Xvfb did not come up within 10s" >&2; exit 1; }
 
-BIN="$(command -v term.hut || command -v term-hut || command -v hut)"
+BIN="$(command -v term.hut || command -v term-hut || command -v th || command -v hut)"
 
 ARGS=(web --host "${HUT_HOST:-0.0.0.0}" --port "${HUT_PORT:-6767}")
 

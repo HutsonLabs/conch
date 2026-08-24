@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <title>term.hut</title>
-    <!-- Everything from here to the stylesheet is for `hut web` only — the
+    <!-- Everything from here to the stylesheet is for `th web` only — the
          Tauri window has no tab, no home screen and no link previews. Every
          href is relative so it still resolves under a `--base-path` mount.
 
@@ -18,7 +18,7 @@
     <link rel="alternate icon" href="icons/favicon-32.png" type="image/png" sizes="32x32" />
     <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" sizes="180x180" />
     <!-- crossorigin is load-bearing, not boilerplate: a manifest is fetched
-         with credentials omitted by default, so under `hut web`'s token the
+         with credentials omitted by default, so under `th web`'s token the
          request would arrive cookie-less and come back 403. -->
     <link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -33,7 +33,7 @@
          insets, so the titlebar would come up beneath the clock. -->
     <meta name="apple-mobile-web-app-status-bar-style" content="black" />
     <meta name="apple-mobile-web-app-title" content="term.hut" />
-    <!-- Link previews. og:url is deliberately absent: a `hut web` serve has no
+    <!-- Link previews. og:url is deliberately absent: a `th web` serve has no
          canonical address — it's whatever host and port this one was started
          on — and a wrong one is worse than none. -->
     <meta property="og:type" content="website" />
@@ -51,7 +51,7 @@
     <link rel="stylesheet" href="vendor/xterm/xterm.css" />
     <link rel="stylesheet" href="agent-cards.css" />
     <script>
-      // `hut web` serves this same ui/ to plain browsers, where there are no
+      // `th web` serves this same ui/ to plain browsers, where there are no
       // macOS traffic lights and the titlebar's reserved strip must collapse
       // (html.web, see --titlebar-pad-l). withGlobalTauri injects __TAURI__
       // before any page script runs, so this is decidable synchronously —
@@ -137,7 +137,7 @@
         --titlebar-h: 2.125rem;
         /* The titlebar's left pad: the traffic lights' reserved strip in the
            app. Two cases collapse it to mirror the 0.75rem right pad: a plain
-           browser (`hut web`, html.web) has no window controls at all, and
+           browser (`th web`, html.web) has no window controls at all, and
            macOS fullscreen hides them (html.fullscreen, kept in sync by
            titlebar.js) — reserving the strip there is dead space. */
         --titlebar-pad-l: 5.375rem;
@@ -824,7 +824,7 @@
       .settings-number { flex: none; width: 9.375rem; display: flex; align-items: center; gap: 0.375rem; }
       .settings-number .settings-input { width: 4.625rem; }
       .settings-unit { font-size: 0.625rem; color: var(--subtext); }
-      /* The hut CLI row: a button in the control column, sized to the slot. */
+      /* The th CLI row: a button in the control column, sized to the slot. */
       .settings-cli { flex: none; width: 9.375rem; }
       .settings-cli .modal-btn { width: 100%; }
       /* Checkboxes can't be stretched to the control column's width, so the

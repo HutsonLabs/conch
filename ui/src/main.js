@@ -497,7 +497,7 @@ async function bootstrap() {
   // geometry to spawn into.
   onAnchorChange(setTerminalAnchor);
   await initAnchors();
-  // Last: a file waiting from Finder / `hut <path>` anchors its own workspace,
+  // Last: a file waiting from Finder / `th <path>` anchors its own workspace,
   // which must override — not race — the active anchor initAnchors just
   // restored.
   initOpenWith();

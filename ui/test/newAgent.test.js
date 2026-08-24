@@ -323,7 +323,7 @@ test("the mockup's example fields print the mockup's command, byte for byte", ()
     effort: "high",
   });
   expect(text).toBe(
-    'hut agent run --cwd ~/code/qflow --label "seed audit" ' +
+    'th agent run --cwd ~/code/qflow --label "seed audit" ' +
       "--permission-mode acceptEdits --model fable --effort high " +
       "--prompt-file ~/.term-hut/prompts/seed-audit.md",
   );
@@ -344,7 +344,7 @@ test("printed text and executed argv derive from one token list — never apart"
     // path would have to reproduce this equality to pass.
     expect(text).toBe(argv.map(mod.shq).join(" "));
     expect(text).toBe(segs.map((s) => s.text).join(" "));
-    expect(argv.slice(0, 3)).toEqual(["hut", "agent", "run"]);
+    expect(argv.slice(0, 3)).toEqual(["th", "agent", "run"]);
   }
 });
 
@@ -436,7 +436,7 @@ test("claims new-agent-open (preventDefault) and opens with the mockup's copy", 
   expect(panel.querySelector(".nag-cancel").textContent).toBe("cancel");
   expect(launchBtn(panel).textContent).toBe("launch agent ↵");
   // The printed command opens on the defaults, labeled `runs`.
-  expect(cmdText(panel).startsWith("runs  hut agent run --cwd ")).toBe(true);
+  expect(cmdText(panel).startsWith("runs  th agent run --cwd ")).toBe(true);
 });
 
 test("an event carrying an agent's workspace prefills cwd, host and conn", () => {
@@ -536,7 +536,7 @@ test("schedule mode: cron line from the same string, prompt staged, crontab left
   fire(sched, "click");
   expect(sched.classList.contains("active")).toBe(true);
   expect(launchBtn(panel).textContent).toBe("copy cron line ↵");
-  expect(cmdText(panel).startsWith("cron  0 3 * * * hut agent run ")).toBe(true);
+  expect(cmdText(panel).startsWith("cron  0 3 * * * th agent run ")).toBe(true);
   const printed = cmdText(panel).replace(/^cron\s+0 3 \* \* \* /, "");
   fire(launchBtn(panel), "click");
   await flush();

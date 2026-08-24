@@ -354,7 +354,7 @@ fn enrich_entry(e: &mut Value, snap: Option<&DirSnapshot>) {
         ),
     };
     // The stream outranks meta: the transcript is where the id is minted, and
-    // it is the only witness for an agent nobody was attached to (cron, `hut
+    // it is the only witness for an agent nobody was attached to (cron, `th
     // agent run`). Meta stays the fallback rather than a second opinion — a
     // live agent whose init line has scrolled out of the clipped tail must not
     // lose the verb it had a moment ago.

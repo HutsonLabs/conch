@@ -334,7 +334,7 @@ impl AnchorStore {
 /// back would make the same folder spell differently across entry points.
 ///
 /// Shared with main.rs, which needs it for paths that aren't directories:
-/// `hut ./src/main.rs` must anchor and title itself the same as the file the
+/// `th ./src/main.rs` must anchor and title itself the same as the file the
 /// tree would have opened, not carry a stray `.` component around forever.
 pub(crate) fn lexical_abs(path: &Path) -> PathBuf {
     use std::path::Component;

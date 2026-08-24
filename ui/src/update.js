@@ -1,7 +1,7 @@
 // Titlebar update pill, left of ⌘P. Rust's background watcher
 // (spawn_update_watch, src-tauri/src/main.rs) emits update://available when
 // the endpoint advertises a newer signed build; the pill's one action is
-// install-and-relaunch. GUI-only: the WS bridge fans the event to `hut web`
+// install-and-relaunch. GUI-only: the WS bridge fans the event to `th web`
 // browser pages too, but a browser can't swap the .app, so without __TAURI__
 // this wires nothing.
 import { invoke, listen } from "./tauri.js";

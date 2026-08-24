@@ -533,13 +533,13 @@ fn pairing_named(name: &str) -> bool {
 
 // --- init -------------------------------------------------------------------
 
-/// Called at startup when `hut web --workspace/--sync` (or the GUI) enables it.
+/// Called at startup when `th web --workspace/--sync` (or the GUI) enables it.
 /// Safe with sync disabled: it just loads the file (if one was named) so
 /// `workspace_load` has something to say.
 pub fn init(app: AppHandle, opts: &crate::cli::WebOpts) {
     let state = app.state::<WorkspaceState>();
     if state.cfg.lock().unwrap().is_some() {
-        return; // a second `hut web` forwarded through single-instance
+        return; // a second `th web` forwarded through single-instance
     }
     let sync = opts.sync_enabled();
     if !sync && opts.workspace.is_none() {
@@ -616,7 +616,7 @@ pub fn init(app: AppHandle, opts: &crate::cli::WebOpts) {
 /// map this fills, and `peer_list` reports a device with no entry as offline.
 /// Until now the map was filled only by `init`'s sync arm — and `sync_enabled`
 /// is false unless `--sync`/`--workspace` is passed, which the way the app
-/// actually runs (a plain `hut web` under launchd) never is. So `init` returned
+/// actually runs (a plain `th web` under launchd) never is. So `init` returned
 /// at its first line, nothing was ever advertised or browsed, and two devices
 /// that had just paired successfully each showed the other as permanently
 /// offline. Pairing was fine; there was simply nobody looking.

@@ -89,7 +89,7 @@ export const FILTER_PLACEHOLDER = "filter — label, cwd, host";
 /// The toast behind `new agent` until E10's dialog registers a listener that
 /// preventDefault()s the event.
 export const NEW_AGENT_TOAST =
-  "the new-agent dialog isn't wired yet (E10) — run `hut agent run` meanwhile";
+  "the new-agent dialog isn't wired yet (E10) — run `th agent run` meanwhile";
 
 // Footer hints — exact copy from the spec (issue #50 / 06-dashboard.html).
 export const FOOT_HINTS = [
@@ -1222,7 +1222,7 @@ function onAction(action, rec, value) {
     // resuming the session puts a retry one keystroke away meanwhile.
     case "try-again":
     // TODO(E9): start-again means respawning a dead agent — E10's
-    // `hut agent run` surface; resuming shows the kept transcript meanwhile.
+    // `th agent run` surface; resuming shows the kept transcript meanwhile.
     case "start-again":
       openAgentWork(a, rec);
       break;
