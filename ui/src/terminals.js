@@ -103,6 +103,7 @@ function* allTabs() {
 }
 
 const stackEl = () => document.getElementById("terminal-stack");
+const paneHeader = () => document.querySelector("#terminal-pane .pane-header");
 
 const focusedPaneOf = (tab) => tab?.panes.get(tab.focus) ?? null;
 const totalShells = () => tabs.reduce((s, t) => s + t.panes.size, 0);
@@ -333,6 +334,9 @@ function saveTrees() {
 function renderStrip() {
   const full = totalShells() >= MAX_SHELLS;
   document.getElementById("term-new").disabled = full;
+  // Two tabs or more and the tabs say what the header's title was saying; the
+  // panel icon carries the name from there (index.html keys off this).
+  paneHeader().dataset.tabs = tabs.length > 1 ? "many" : "one";
   strip.render(
     // The lone tab is unclosable — the pane would have nothing to show.
     tabs.map((t) => ({
@@ -1409,7 +1413,16 @@ export function initTerminals() {
   // restoreTabs awaits the same promise.
   initShellPersistence();
   initSnapshots();
-  strip = new TabStrip("terminal-pane", { onSelect: selectTab, onClose: closeTab });
+  // The strip rides in the header, between the title and the new-tab button,
+  // instead of on its own row under it.
+  strip = new TabStrip("terminal-pane", {
+    onSelect: selectTab,
+    onClose: closeTab,
+    mount: {
+      parent: paneHeader(),
+      before: document.getElementById("term-new"),
+    },
+  });
   document.getElementById("term-new").addEventListener("click", () => newTab());
   new ResizeObserver(scheduleFit).observe(stackEl());
   // Shrinking the retain cap hangs up the least-recently-used parked

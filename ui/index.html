@@ -1357,7 +1357,9 @@
       .find-bar.open { display: flex; }
       /* A visible tab row (2+ tabs) sits between the header and the content,
          so the bar clears it too. The strip is always an earlier sibling of
-         the bar — find.js appends the bar to the pane. */
+         the bar — find.js appends the bar to the pane. The terminal is exempt
+         by construction: its strip lives inside the header, so it is no
+         sibling of the bar and the header never grows a second row. */
       .pane-tabs:not([data-count="0"]):not([data-count="1"]) ~ .find-bar { top: 4.125rem; }
       .find-input { width: 10rem; border: 0; background: transparent;
         color: var(--text); font: 0.75rem var(--font-ui); padding: 0.125rem 0; }
@@ -1385,6 +1387,18 @@
         container-type: inline-size; }
       .pane-title { color: var(--text-alt); white-space: nowrap; overflow: hidden;
         text-overflow: ellipsis; margin-right: auto; }
+      /* A panel's glyph, left of its title. Sized to match .pane-btn's svg so
+         the header's left edge and its right-hand button cluster read alike. */
+      .pane-icon { flex: none; width: 0.9375rem; height: 0.9375rem; display: block;
+        color: var(--text-alt); }
+      /* The terminal wears its tab row inside the header rather than under it:
+         icon, title, tabs, buttons on one line. From two tabs up the tabs are
+         the better label, so the word "Terminal" steps aside and the icon
+         alone names the panel — which also hands the strip the header's slack,
+         since .pane-title's auto margin leaves with it. */
+      #terminal-pane .pane-header .pane-tabs { margin: 0; flex: 1 1 auto;
+        min-width: 0; }
+      #terminal-pane .pane-header[data-tabs="many"] .pane-title { display: none; }
       #editor-path { color: var(--text-alt); white-space: nowrap; overflow: hidden;
         text-overflow: ellipsis; }
       #editor-lang { flex: none; text-transform: uppercase; letter-spacing: 0.5px;
@@ -1914,6 +1928,12 @@
       <main id="panes">
       <section id="terminal-pane" aria-label="Terminal">
         <div class="pane-header">
+          <svg class="pane-icon" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+            <path d="M8 9l3 3l-3 3" />
+            <path d="M13 15l3 0" />
+            <path d="M3 4m0 2a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2z" />
+          </svg>
           <span class="pane-title">Terminal</span>
           <button id="term-new" class="pane-btn" title="New terminal tab (⌘T)"
             aria-label="New terminal tab">

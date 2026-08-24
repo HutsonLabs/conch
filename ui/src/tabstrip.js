@@ -1,7 +1,9 @@
-// The tab row every panel wears. It sits directly under the pane header — the
-// header keeps its own title and controls, and the centre grip keeps its spot
-// above it — and only appears once a panel holds two or more tabs: a lone tab
-// is what the header already says.
+// The tab row every panel wears. By default it sits directly under the pane
+// header — the header keeps its own title and controls, and the centre grip
+// keeps its spot above it — and only appears once a panel holds two or more
+// tabs: a lone tab is what the header already says. An owner can pass `mount`
+// to seat the row elsewhere; the terminal puts it inside its header, between
+// the title and the new-tab button.
 //
 // Tabs split the panel's width evenly (flex: 1 1 0) rather than sizing to their
 // labels, so the row reads as one control and a tab never wanders under the
@@ -19,10 +21,13 @@ const CLOSE_SVG =
 
 export class TabStrip {
   /// `paneId` is the pane element the row is inserted into, right after its
-  /// header. `onSelect` / `onClose` / `onRename` receive a tab id; `onMenu` also
+  /// header. `mount` overrides that placement with an explicit
+  /// `{ parent, before }` pair — the terminal seats its strip inside the header
+  /// itself, ahead of the header's buttons, rather than on a row of its own.
+  /// `onSelect` / `onClose` / `onRename` receive a tab id; `onMenu` also
   /// gets the event, so the owner can place its own menu. Owners that can't
   /// rename simply leave both off, and the tab grows no right-click.
-  constructor(paneId, { onSelect, onClose, onMenu, onRename }) {
+  constructor(paneId, { onSelect, onClose, onMenu, onRename, mount }) {
     this.onSelect = onSelect;
     this.onClose = onClose;
     this.onMenu = onMenu;
@@ -32,7 +37,8 @@ export class TabStrip {
     this.el.setAttribute("role", "tablist");
     this.el.addEventListener("keydown", (e) => this.onKey(e));
     const pane = document.getElementById(paneId);
-    pane.insertBefore(this.el, pane.querySelector(".pane-header").nextSibling);
+    if (mount) mount.parent.insertBefore(this.el, mount.before ?? null);
+    else pane.insertBefore(this.el, pane.querySelector(".pane-header").nextSibling);
   }
 
   /// Arrow keys walk the strip, Home/End jump to its ends, and Delete closes —
