@@ -77,5 +77,5 @@ export async function reconnectWorkspace() {
     }
   }
   if (failed.length) toast(`Reconnect incomplete — ${failed.join(", ")}`, "err");
-  else toast(conn ? `Reconnected — ${connLabel(conn)}` : "Workspace reset");
+  else toast(conn ? `Reconnected — ${connLabel(conn)}` : "Project reset");
 }

@@ -106,7 +106,7 @@ export function buildContextModel(ctx, { cwdLabel, branch } = {}) {
     go: "↵ open",
     action: { type: "open", path: h.file },
   }));
-  if (!hookRows.length) hookRows.push({ empty: "none configured for this workspace" });
+  if (!hookRows.length) hookRows.push({ empty: "none configured for this project" });
   sections.push({ name: "hooks", rows: hookRows });
 
   // mcp servers, with the spec's exact empty state.
@@ -116,7 +116,7 @@ export function buildContextModel(ctx, { cwdLabel, branch } = {}) {
     go: "↵ open",
     action: { type: "open", path: m.file },
   }));
-  if (!mcpRows.length) mcpRows.push({ empty: "none configured for this workspace" });
+  if (!mcpRows.length) mcpRows.push({ empty: "none configured for this project" });
   sections.push({ name: "mcp servers", rows: mcpRows });
 
   return {

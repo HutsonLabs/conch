@@ -420,7 +420,7 @@ test("another panel coming forward leaves the fleet alone", () => {
 
 test("footer hints are the exact spec copy", () => {
   expect(mod.FOOT_HINTS).toEqual([
-    ["↵", "open workspace"],
+    ["↵", "open project"],
     ["n", "new session"],
     ["click", "card details"],
     ["⌘⇧A", "palette"],
@@ -429,7 +429,7 @@ test("footer hints are the exact spec copy", () => {
   openFleet();
   const foot = pane().querySelector(".dash-foot");
   expect(foot.textContent).toBe(
-    "↵ open workspacen new sessionclick card details⌘⇧A palette" +
+    "↵ open projectn new sessionclick card details⌘⇧A palette" +
       "status from ~/.term-hut/agents — no attach needed"
   );
   closeFleet();

@@ -175,7 +175,7 @@ test("hook rows read matcher — defining file, and open that settings file", ()
 
 test("mcp servers empty state is exact; populated rows open the defining file", () => {
   const empty = section(buildContextModel(CTX, OPTS), "mcp servers").rows;
-  expect(empty).toEqual([{ empty: "none configured for this workspace" }]);
+  expect(empty).toEqual([{ empty: "none configured for this project" }]);
   const m = buildContextModel(
     { ...CTX, mcpServers: [{ name: "atlassian", file: `${CTX.cwd}/.mcp.json`, source: "project" }] },
     OPTS,
@@ -342,7 +342,7 @@ test("render: empty states wear .empty — dashed like the mockup's — and only
   const empties = flatten(root).filter((n) => n.className.includes("pop-row empty"));
   expect(empties.map((n) => n.textContent)).toEqual([
     "no CLAUDE.md in this repo — ↵ creates one at the anchor",
-    "none configured for this workspace",
+    "none configured for this project",
   ]);
   // The CLAUDE.md empty state clicks through to its create action…
   empties[0].listeners.click[0]();

@@ -244,7 +244,7 @@ function closeDiffInbox() {
 /// reverting it would have to move the index too and this feature does not
 /// touch the index.
 async function loadFile(rec) {
-  if (!rec.root) return { error: "outside the workspace — no diff available" };
+  if (!rec.root) return { error: "outside the project — no diff available" };
   const args = { path: rec.root, file: rec.path.slice(rec.root.length + 1), conn: rec.conn };
   try {
     let text = await invoke("git_file_diff", { ...args, staged: false });
@@ -391,7 +391,7 @@ function openable(rec) {
 
 function openAt(rec, line) {
   if (!openable(rec)) {
-    toast("Switch to that workspace to open this file", "err");
+    toast("Switch to that project to open this file", "err");
     return;
   }
   closeDiffInbox();
@@ -441,7 +441,7 @@ function fileHeader(agent, rec) {
   const openBtn = mkBtn("Open", "dinbox-act", () => openAt(rec, null));
   openBtn.title = openable(rec)
     ? "Open this file in the editor"
-    : "This file is on another machine — switch to that workspace first";
+    : "This file is on another machine — switch to that project first";
   openBtn.disabled = !openable(rec);
   acts.appendChild(openBtn);
   if (st?.file && !st.staged) {

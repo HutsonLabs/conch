@@ -129,7 +129,7 @@ export function openQuickOpen() {
   inputEl.type = "text";
   inputEl.spellcheck = false;
   inputEl.autocapitalize = "off";
-  inputEl.placeholder = activePath() ? "Go to file…" : "No workspace open";
+  inputEl.placeholder = activePath() ? "Go to file…" : "No project open";
   inputEl.disabled = !activePath();
   listEl = document.createElement("div");
   listEl.className = "qopen-list";

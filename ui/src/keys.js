@@ -223,7 +223,7 @@ const KEYMAP = [
     title: "Recovery",
     items: [
       { keys: "⌘R", label: "Restart the focused pane", on: ["r"], run: () => api.resetFocused() },
-      { keys: "⌘⇧R", label: "Reconnect the workspace", on: ["R"], run: () => api.reconnect() },
+      { keys: "⌘⇧R", label: "Reconnect the project", on: ["R"], run: () => api.reconnect() },
     ],
   },
   {

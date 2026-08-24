@@ -362,7 +362,7 @@ test("search marks the matching rows in the open pane and clears them again", ()
     type("parked");
     const hits = openPane().querySelectorAll(".settings-hit");
     expect(hits.length).toBe(1);
-    expect(hits[0].textContent).toContain("Parked workspaces");
+    expect(hits[0].textContent).toContain("Parked projects");
     // A word in three of this pane's hints lights all three rows.
     type("scrollback");
     expect(openPane().querySelectorAll(".settings-hit").length).toBe(3);

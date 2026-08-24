@@ -343,7 +343,7 @@ class NewAgentDialog {
 
   buildWorkspace() {
     const fld = div("fld");
-    fld.appendChild(el("span", "fl", "workspace"));
+    fld.appendChild(el("span", "fl", "project"));
     const row = div("wsrow");
     this.hostBtn = el("button", "host-sel");
     this.hostBtn.addEventListener("click", (e) => this.hostMenu(e));

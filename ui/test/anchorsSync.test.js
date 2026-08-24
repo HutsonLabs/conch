@@ -4,7 +4,7 @@
 // list, and the active anchor staying per-client view state so one client's
 // switch never yanks another's window.
 import { test, expect } from "bun:test";
-import { adoptDoc, shouldAdopt, mergeAliases, mirrorOps, resolveAlias } from "../src/anchorsSync.js";
+import { adoptDoc, shouldAdopt, mergeAliases, mirrorOps, resolveAlias, healActive } from "../src/anchorsSync.js";
 
 const a = (id, extra = {}) => ({ id, path: `/w/${id}`, ...extra });
 
@@ -43,6 +43,34 @@ test("adoption with aliases remaps a stored id, including across chains", () => 
   mergeAliases(aliases, undefined);
   mergeAliases(aliases, {});
   expect(resolveAlias(aliases, "X")).toBe("Z");
+});
+
+// --- "No project" (a null active id) ---
+// The switcher offers "No project" as a real destination — terminal only, no
+// file sidebar, the readout following the shell's own cwd. Every place that
+// used to read a null active id as "nobody has chosen yet" would silently
+// throw the user back into a project, so the rule is pinned here once.
+
+test("healActive keeps 'No project' — a null active id is a choice, not a gap", () => {
+  const anchors = [a("one"), a("two")];
+  expect(healActive(anchors, null)).toBe(null);
+  expect(healActive(anchors, undefined)).toBe(null); // never chosen reads the same
+  expect(healActive(anchors, null, "two")).toBe(null); // not even a fallback overrides it
+});
+
+test("healActive only fills in a DANGLING id, in fallback order", () => {
+  const anchors = [a("one"), a("two")];
+  expect(healActive(anchors, "two")).toBe("two"); // still exists — left alone
+  expect(healActive(anchors, "gone", "two")).toBe("two"); // the caller's alternative
+  expect(healActive(anchors, "gone", "alsoGone")).toBe("one"); // then the first anchor
+  expect(healActive([], "gone")).toBe(null); // nothing left to stand in
+});
+
+test("another client's switch never drags us out of 'No project'", () => {
+  const local = { anchors: [a("mine")], activeAnchorId: null };
+  const res = adoptDoc(local, { anchors: [a("mine"), a("theirs")], activeAnchorId: "theirs", rev: 2 });
+  expect(res.state.activeAnchorId).toBe(null);
+  expect(res.activeChanged).toBe(false);
 });
 
 test("another client's added workspace is adopted without stealing our active", () => {

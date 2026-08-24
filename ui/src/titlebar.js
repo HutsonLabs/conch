@@ -101,9 +101,9 @@ function paintConn() {
     ? down
       ? `Disconnected from ${connLabel(c)} — reconnect from this menu`
       : c.kind === "peer"
-        ? `Workspace folder on ${connLabel(c)}`
-        : `Workspace folder — ssh ${connLabel(c)}`
-    : "Workspace folder";
+        ? `Project folder on ${connLabel(c)}`
+        : `Project folder — ssh ${connLabel(c)}`
+    : "Project folder";
 }
 
 /// Working-tree line churn beside the branch. A clean tree draws nothing —
@@ -206,9 +206,11 @@ function paintPath(cwd) {
     const b = document.createElement("bdi");
     b.textContent = tildify(cwd);
     t.appendChild(b);
-  } else {
-    t.textContent = "choose folder";
   }
+  // No cwd to show: the label stays empty. "choose folder" used to sit here,
+  // but with "No project" a real destination that copy nags at a choice the
+  // user already made — and the only moment nothing is known at all is the
+  // half-second before the first shell reports its cwd.
 }
 
 /// Branch selector (#64), against git_branches' {local, remote} shape:
@@ -712,6 +714,11 @@ export function initTitlebar() {
   // happened while it was hidden.
   window.addEventListener("shell-integration", (e) => {
     if (e.detail?.kind === "D" && !activePath()) refresh();
+  });
+  // Two tabs sitting in two directories are two different readouts; without a
+  // project the front tab is the one being described.
+  window.addEventListener("active-terminal-changed", () => {
+    if (!activePath()) refresh();
   });
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden && !activePath()) refresh();

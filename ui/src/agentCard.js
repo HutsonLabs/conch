@@ -269,7 +269,7 @@ function cardHead(agent, opts, root) {
         emit(root, opts, "new-session", agent))
     );
     head.appendChild(
-      svgBtn("ac-open tip tr", "open workspace", OPEN_WORKSPACE_SVG, () =>
+      svgBtn("ac-open tip tr", "open project", OPEN_WORKSPACE_SVG, () =>
         emit(root, opts, "open-workspace", agent))
     );
   }
@@ -650,7 +650,7 @@ export function renderAgentListRow(agent, opts = {}) {
         emit(row, opts, "new-session", agent))
     );
     row.appendChild(
-      svgBtn("ac-open tip tr", "open workspace", OPEN_WORKSPACE_SVG, () =>
+      svgBtn("ac-open tip tr", "open project", OPEN_WORKSPACE_SVG, () =>
         emit(row, opts, "open-workspace", agent))
     );
   }
@@ -682,7 +682,7 @@ const bold = (text) => el("b", null, text);
 /// markup + static label, set via innerHTML like the icon verbs).
 function openWorkspaceBtn(root, opts, agent) {
   const b = el("button", "ac-open");
-  b.innerHTML = "open workspace " + OPEN_WORKSPACE_SVG;
+  b.innerHTML = "open project " + OPEN_WORKSPACE_SVG;
   b.addEventListener("click", (e) => {
     e.stopPropagation?.();
     emit(root, opts, "open-workspace", agent);
@@ -812,7 +812,7 @@ function ovlFoot(agent) {
     foot.appendChild(kb("↵", "allow once"));
   }
   if (!agent.readOnly) {
-    foot.appendChild(kb("o", "open workspace"));
+    foot.appendChild(kb("o", "open project"));
     foot.appendChild(kb("n", "new session"));
     if (resumeTip(agent)) foot.appendChild(kb("t", agent.host ? "copy resume" : "in terminal"));
   }

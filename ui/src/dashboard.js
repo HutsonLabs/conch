@@ -93,7 +93,7 @@ export const NEW_AGENT_TOAST =
 
 // Footer hints — exact copy from the spec (issue #50 / 06-dashboard.html).
 export const FOOT_HINTS = [
-  ["↵", "open workspace"],
+  ["↵", "open project"],
   ["n", "new session"],
   ["click", "card details"],
   ["⌘⇧A", "palette"],
@@ -840,7 +840,7 @@ export async function openHousekeeping() {
     onClose: closeHousekeeping,
     // TODO(E9): a per-row review surface (open the leftover worktree in a
     // workspace) needs an anchor hand-off that has no event contract yet.
-    onReview: (row) => toast(`review ${row.path ?? row.branch} in its workspace`, "info"),
+    onReview: (row) => toast(`review ${row.path ?? row.branch} in its project`, "info"),
     // TODO(E9): PR creation has no backend command yet.
     onMakePr: () => toast("make PR isn't wired yet", "info"),
     onRemove: async (rows) => {

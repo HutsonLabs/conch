@@ -54,7 +54,7 @@ class SshModal {
     this.overlay.appendChild(this.panel);
 
     this.panel.appendChild(
-      el("h2", "modal-title", this.anchor ? "Workspace connection" : "Connect over SSH"),
+      el("h2", "modal-title", this.anchor ? "Project connection" : "SSH into a project"),
     );
     this.buildForm();
 

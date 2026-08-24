@@ -317,7 +317,7 @@ test("header: label, diff chip, verbs with their tooltips, recency", () => {
   expect(diff.querySelector(".dadd").textContent).toBe("+24");
   expect(diff.querySelector(".ddel").textContent).toBe("-6");
   expect(card.querySelector("button.ac-new").getAttribute("data-tip")).toBe("new session here");
-  expect(card.querySelector("button.ac-open").getAttribute("data-tip")).toBe("open workspace");
+  expect(card.querySelector("button.ac-open").getAttribute("data-tip")).toBe("open project");
   expect(card.querySelector("button.ac-open").classList.contains("tr")).toBe(true);
   expect(card.querySelector(".ac-time").textContent).toBe("2m");
 });
@@ -656,7 +656,7 @@ test("pending-ask block: the CLI's prompt, its choices, and the explicit exit", 
   expect(ask.querySelectorAll("button.ac-btn").map((b) => b.textContent))
     .toEqual(["allow once", "always", "deny"]);
   const open = ask.querySelector("button.ac-open");
-  expect(open.innerHTML).toContain("open workspace");
+  expect(open.innerHTML).toContain("open project");
 });
 
 test("a question overlay carries the quick reply in its ask block", () => {
@@ -727,14 +727,14 @@ test("recent activity: the original ask, then the transcript's tool rows", () =>
 test("footer exact: keys on the left, the not-attached note on the right", () => {
   const foot = renderAgentDetails(OVL_AGENT).querySelector(".ovl-foot");
   expect(foot.children.map((c) => c.textContent)).toEqual([
-    "↵ allow once", "o open workspace", "n new session", "esc close",
+    "↵ allow once", "o open project", "n new session", "esc close",
     "read from the agent dir — still not attached",
   ]);
   expect(foot.children[4].classList.contains("right")).toBe(true);
   // no pending answer, no ↵ hint
   const plain = renderAgentDetails(AGENTS["working"]).querySelector(".ovl-foot");
   expect(plain.children.map((c) => c.textContent)).toEqual([
-    "o open workspace", "n new session", "esc close",
+    "o open project", "n new session", "esc close",
     "read from the agent dir — still not attached",
   ]);
 });

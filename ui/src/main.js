@@ -1,5 +1,5 @@
 import { invoke, listen } from "./tauri.js";
-import { initTree } from "./tree.js";
+import { initTree, setFilesSidebar } from "./tree.js";
 import { initDnd } from "./dnd.js";
 import { initDashboard, focusFleetFilter, openNewAgent } from "./dashboard.js";
 import { initNewAgent } from "./newAgent.js";
@@ -368,7 +368,25 @@ function followWorkspacePanels(anchor) {
   const key = anchor?.path ?? "";
   if (key === panelsRoot) return; // re-render (add/remove), not a switch
   const first = panelsRoot === undefined;
+  const fromNoProject = panelsRoot === "";
   panelsRoot = key;
+  // "No project" is terminal-only by definition: there is no root for the file
+  // tree to list and no project file for the editor to reopen, so the sidebar
+  // closes and the terminal is left on its own rather than framed by two panes
+  // with nothing in them. Not remembered per-root like the cases below — this
+  // one *is* the state, every time it is chosen.
+  if (!anchor) {
+    setFilesSidebar(false);
+    for (const p of PANELS) paintPanel(p, p === "terminal");
+    applyLayout();
+    fitNow();
+    window.dispatchEvent(new Event("resize"));
+    persistPanels();
+    return;
+  }
+  // Coming back out of "No project": undo the close it did. Any other switch
+  // leaves the sidebar as the user left it — ⌘B is theirs, not the router's.
+  if (fromNoProject) setFilesSidebar(true);
   let set = getUiState().panelsByRoot?.[key];
   if (set) set = { ...set };
   else {

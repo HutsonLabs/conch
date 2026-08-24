@@ -1140,7 +1140,7 @@ function setClip(mode, row) {
 async function pasteInto(row) {
   if (!clip?.paths.length || !rootPath) return;
   if (clip.mode === "copy" && activeConn()) {
-    return toast("Copy/paste isn't available on a remote workspace yet", "err");
+    return toast("Copy/paste isn't available on a remote project yet", "err");
   }
   const target = row ?? rowIndex.get(sel.anchor ?? "");
   const destDir = !target
@@ -1184,7 +1184,7 @@ async function pasteInto(row) {
 }
 
 async function duplicateSel(row) {
-  if (activeConn()) return toast("Duplicate isn't available on a remote workspace yet", "err");
+  if (activeConn()) return toast("Duplicate isn't available on a remote project yet", "err");
   const paths = topLevelOnly(selectionOr(row));
   if (!paths.length) return;
   const parents = new Set();
@@ -1960,14 +1960,27 @@ async function deepFilter() {
   if (seq === filterSeq) applyFilterToDom();
 }
 
+/// Open or close the file sidebar. The ⌘B toggle and the "No project" switch
+/// (main.js) both come through here, so the body flag, the toolbar button's
+/// pressed state and the deferred tree refresh can never drift apart.
+export function setFilesSidebar(on) {
+  const toggle = document.getElementById("files-toggle");
+  if ((document.body.dataset.files === "on") === on) return;
+  document.body.dataset.files = on ? "on" : "off";
+  toggle?.classList.toggle("active", on);
+  if (toggle) setPressed(toggle, on);
+  if (on) refreshTree(); // it went stale while hidden — hidden roots don't relist
+  window.dispatchEvent(new Event("resize"));
+}
+
 // --- States ----------------------------------------------------------------
 
 /// No anchor: an affordance instead of a blank pane. The button runs the
 /// same add-folder flow the workspace switcher offers.
 function renderEmptyState() {
   const box = el("div", "tree-empty");
-  box.appendChild(el("div", "tree-empty-msg", "No folder open"));
-  const btn = el("button", "tree-empty-btn", "Open a folder…");
+  box.appendChild(el("div", "tree-empty-msg", "No project open"));
+  const btn = el("button", "tree-empty-btn", "Add a project…");
   btn.addEventListener("click", () => addFolder());
   box.appendChild(btn);
   rootEl.appendChild(box);
@@ -2121,12 +2134,7 @@ export function initTree() {
 
   const toggle = document.getElementById("files-toggle");
   toggle.addEventListener("click", () => {
-    const on = document.body.dataset.files === "on";
-    document.body.dataset.files = on ? "off" : "on";
-    toggle.classList.toggle("active", !on);
-    setPressed(toggle, !on);
-    if (!on) refreshTree();
-    window.dispatchEvent(new Event("resize"));
+    setFilesSidebar(document.body.dataset.files !== "on");
   });
 
   // Two toolbar tabs swap the sidebar between the file tree and the

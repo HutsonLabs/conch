@@ -21,7 +21,7 @@ import { toast } from "./toast.js";
 import { showMenu } from "./menu.js";
 import { offerTrust, grantTrust } from "./claudeTrust.js";
 import { peerBadge, ensurePeerStyles } from "./peerPair.js";
-import { adoptDoc, shouldAdopt, mergeAliases, mirrorOps, resolveAlias } from "./anchorsSync.js";
+import { adoptDoc, shouldAdopt, mergeAliases, mirrorOps, resolveAlias, healActive } from "./anchorsSync.js";
 
 // Anchor { id, path, lastSessionId, agentId, permMode, parentId?,
 //          connection? { host, user?, port? }        // SSH
@@ -306,7 +306,7 @@ async function apply(ops) {
     takeDoc(await invoke("anchors_apply", { ops }));
   } catch (e) {
     console.error("anchors_apply failed", e);
-    toast(`workspace change was not saved: ${e}`, "err");
+    toast(`project change was not saved: ${e}`, "err");
   }
 }
 
@@ -602,9 +602,9 @@ async function removeAnchor(id) {
     .filter((a) => a.id === id || a.parentId === id)
     .map((a) => a.id);
   state.anchors = state.anchors.filter((a) => a.id !== id && a.parentId !== id);
-  if (!state.anchors.some((a) => a.id === state.activeAnchorId)) {
-    state.activeAnchorId = state.anchors[0]?.id ?? null;
-  }
+  // Land somewhere real only if the removal took the project you were in.
+  // Standing in "No project" is a choice, not a gap to fill.
+  state.activeAnchorId = healActive(state.anchors, state.activeAnchorId);
   render();
   emitChange(); // switches away first, so the current view is already the survivor
   for (const rid of removed) dropAnchorState(rid);
@@ -702,7 +702,7 @@ function renderChip(a, depth) {
   });
   // Switching workspace is the app's most consequential control; it was
   // mouse-only. aria-current marks which one you are in.
-  asButton(chip, { label: `Switch to workspace ${a.path}` });
+  asButton(chip, { label: `Switch to project ${a.path}` });
   if (a.id === state.activeAnchorId) chip.setAttribute("aria-current", "true");
   return chip;
 }
@@ -711,6 +711,7 @@ function render() {
   const root = container();
   if (!root) return;
   root.textContent = "";
+  root.appendChild(renderNoProject());
   // Top-level anchors, each followed by its nested children (worktrees).
   for (const a of state.anchors.filter((x) => !x.parentId)) {
     root.appendChild(renderChip(a, 0));
@@ -724,18 +725,33 @@ function render() {
   // to import the pane restarts, every one of which imports this module back.
   if (activeAnchor()?.connection) {
     root.appendChild(
-      mkBtn("Reconnect workspace", "anchor-add", () =>
+      mkBtn("Reconnect project", "anchor-add", () =>
         window.dispatchEvent(new Event("reconnect-workspace"))),
     );
   }
-  root.appendChild(mkBtn("+ Add folder", "anchor-add", addFolder));
-  root.appendChild(mkBtn("Connect over SSH…", "anchor-add", addSshFolder));
+  root.appendChild(mkBtn("+ Add a project", "anchor-add", addFolder));
+  root.appendChild(mkBtn("+ SSH into a project", "anchor-add", addSshFolder));
   // Only once there is a device to open a folder on. Before that the button
   // could do nothing but explain itself, and the place that explains pairing
   // is the pane that performs it.
   if (peers.size) {
-    root.appendChild(mkBtn("Folder on a device…", "anchor-add anchor-add-peer", addPeerFolder));
+    root.appendChild(mkBtn("+ Project on a device", "anchor-add anchor-add-peer", addPeerFolder));
   }
+}
+
+/// "No project" — the deliberate destination for terminal-only work, not the
+/// absence of a choice. Selecting it deselects every project: the file sidebar
+/// closes, the terminal is left on its own (main.js), and the titlebar readout
+/// follows the shell's own cwd — and that cwd's branch, when it is a repo —
+/// instead of a project root. Rendered first, the way "None" heads a select.
+function renderNoProject() {
+  const chip = el("div", "anchor-chip anchor-none" + (state.activeAnchorId ? "" : " active"));
+  chip.appendChild(el("span", "aname", "No project"));
+  chip.title = "Work in the terminal with no project open";
+  chip.addEventListener("click", () => setActiveAnchor(null));
+  asButton(chip, { label: "Work with no project open" });
+  if (!state.activeAnchorId) chip.setAttribute("aria-current", "true");
+  return chip;
 }
 
 /// Rewrite `~`-relative paths on SSH anchors to their absolute remote form.
@@ -803,7 +819,7 @@ export async function initAnchors() {
     if (loaded?.loadError) {
       console.error("anchors.json was corrupt", loaded.loadError);
       toast(
-        `Workspace list could not be read (${loaded.loadError.message}). ` +
+        `Project list could not be read (${loaded.loadError.message}). ` +
           `The damaged file was preserved at ${loaded.loadError.backup}.`,
         "err",
         15000
@@ -811,12 +827,12 @@ export async function initAnchors() {
     }
   } catch (e) {
     console.error("anchors_load failed", e);
-    toast(`Workspace list failed to load: ${e}`, "err");
+    toast(`Project list failed to load: ${e}`, "err");
   }
-  // Heal a dangling active id (e.g. anchor removed out of band).
-  if (!state.anchors.some((a) => a.id === state.activeAnchorId)) {
-    state.activeAnchorId = state.anchors[0]?.id ?? null;
-  }
+  // Heal a *dangling* active id (e.g. anchor removed out of band). A null id
+  // is not dangling: it is the user's "No project" choice, and restoring it is
+  // the whole point of persisting it.
+  state.activeAnchorId = healActive(state.anchors, state.activeAnchorId);
   // Paint and hand the active anchor to every panel *before* anything talks to
   // a remote host. Launch used to await an ssh round trip here, so a saved SSH
   // workspace held the window shut until its host answered.

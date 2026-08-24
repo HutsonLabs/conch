@@ -417,7 +417,7 @@ test("claims new-agent-open (preventDefault) and opens with the mockup's copy", 
   expect(head.querySelector(".t").textContent).toBe("new agent");
   expect(head.querySelector(".x").textContent).toBe("esc ✕");
   const labels = panel.querySelectorAll(".fl").map((n) => n.textContent);
-  expect(labels).toEqual(["workspace", "prompt", "label", "run with", "when"]);
+  expect(labels).toEqual(["project", "prompt", "label", "run with", "when"]);
   expect(panel.querySelector(".host-sel").textContent).toBe("this mac");
   expect(panel.querySelector(".nag-inp").querySelector(".dim").textContent).toBe(
     "— suggested from the prompt",

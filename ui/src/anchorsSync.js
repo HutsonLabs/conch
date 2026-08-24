@@ -41,25 +41,35 @@ export function resolveAlias(map, id) {
   return (id != null && map.get(id)) || id;
 }
 
+/// Which anchor a client should be standing in, given the anchor list and the
+/// id it believes it is on.
+///
+/// Null is not a missing answer — it is "No project", the terminal-only
+/// destination the switcher offers — so it is kept, not filled in. Only an id
+/// naming an anchor that no longer exists is dangling, and only that falls
+/// back: to the alternatives the caller offers, then the first anchor, then
+/// "No project" again because there is nothing left to stand in.
+export function healActive(anchors, activeId, ...fallbacks) {
+  const has = (id) => id != null && anchors.some((a) => a.id === id);
+  if (activeId == null || has(activeId)) return activeId ?? null;
+  for (const f of fallbacks) if (has(f)) return f;
+  return anchors[0]?.id ?? null;
+}
+
 /// Fold an authoritative doc into local state.
 ///
 /// The anchor list is the backend's, verbatim. The active anchor stays
 /// per-client view state: another client switching its workspace must not
 /// yank this window over to it, so the local choice survives as long as its
-/// anchor still exists, and only a vanished anchor falls back to the doc's
-/// active (then the first anchor, then null).
+/// anchor still exists — "No project" included — and only a vanished anchor
+/// falls back to the doc's active (then the first anchor, then "No project").
 ///
 /// Returns { state, activeChanged } — activeChanged means the anchor this
 /// client is looking at is no longer the same place (different id, path, or
 /// connection), so panels need the change broadcast.
 export function adoptDoc(local, incoming) {
   const anchors = Array.isArray(incoming.anchors) ? incoming.anchors : [];
-  const has = (id) => id != null && anchors.some((a) => a.id === id);
-  const activeAnchorId = has(local.activeAnchorId)
-    ? local.activeAnchorId
-    : has(incoming.activeAnchorId)
-      ? incoming.activeAnchorId
-      : anchors[0]?.id ?? null;
+  const activeAnchorId = healActive(anchors, local.activeAnchorId, incoming.activeAnchorId);
 
   const prev = local.anchors.find((a) => a.id === local.activeAnchorId) ?? null;
   const next = anchors.find((a) => a.id === activeAnchorId) ?? null;

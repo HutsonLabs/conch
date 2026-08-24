@@ -1506,7 +1506,7 @@ async function showReferences(v) {
   if (ctx.path !== currentPath) return;
   if (hits === null) {
     setStatus(
-      activeConn() ? "references need a local workspace" : "no language server for this file",
+      activeConn() ? "references need a local project" : "no language server for this file",
       "err",
     );
     return;

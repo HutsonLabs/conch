@@ -201,7 +201,7 @@ export function openProjectSearch() {
   inputEl.type = "text";
   inputEl.spellcheck = false;
   inputEl.autocapitalize = "off";
-  inputEl.placeholder = activePath() ? "Search in project…" : "No workspace open";
+  inputEl.placeholder = activePath() ? "Search in project…" : "No project open";
   inputEl.disabled = !activePath();
   inputRow.append(inputEl, ...TOGGLES.map(toggleButton));
   listEl = document.createElement("div");

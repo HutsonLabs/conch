@@ -285,6 +285,11 @@
       #status-path:hover { background: var(--bg-alt-2); color: var(--text); }
       #status-path-text { overflow: hidden; text-overflow: ellipsis;
         white-space: nowrap; direction: rtl; text-align: left; }
+      /* With no project open and no cwd reported yet the label is empty on
+         purpose (titlebar.js) — but this button is the only way back into the
+         project switcher, so it must keep a shape worth clicking rather than
+         collapsing to its padding. */
+      #status-path-text:empty { min-width: 1.5rem; min-height: 1em; }
       /* Remote marker, worn by both the titlebar path button and the workspace
          menu's chip. Shown only on SSH anchors — its absence is what says
          "local", so local chrome stays unadorned. */
@@ -1813,7 +1818,7 @@
         </svg>
       </button>
       <div id="session-status" data-tauri-drag-region>
-        <button id="status-path" title="Workspace folder">
+        <button id="status-path" title="Project folder">
           <span id="status-conn" hidden>ssh</span>
           <span id="status-path-text"></span>
         </button>
@@ -1863,7 +1868,7 @@
     <div id="branch-menu" class="title-menu"></div>
     <div id="bell-menu" class="title-menu"></div>
     <div id="main">
-      <aside id="sidebar" aria-label="Workspace files">
+      <aside id="sidebar" aria-label="Project files">
         <div id="tree-toolbar">
           <div id="tree-tabs">
           <button id="files-view" class="active" title="File tree"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-list-tree"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M9 6h11" /><path d="M12 12h8" /><path d="M15 18h5" /><path d="M5 6v.01" /><path d="M8 12v.01" /><path d="M11 18v.01" /></svg></button>

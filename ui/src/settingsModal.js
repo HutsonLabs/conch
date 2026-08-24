@@ -164,9 +164,9 @@ const SECTIONS = [
         hint: "Selecting text in the terminal copies it to the clipboard." },
       { key: "termScrollback", type: "number", label: "Scrollback", min: 100, max: 200000,
         step: 100, unit: "lines" },
-      { key: "termRetainAnchors", type: "number", label: "Parked workspaces", min: 0, max: 8,
+      { key: "termRetainAnchors", type: "number", label: "Parked projects", min: 0, max: 8,
         unit: "anchors",
-        hint: "Shells (and scrollback) kept alive for workspaces you switch away from; the oldest beyond this is hung up." },
+        hint: "Shells (and scrollback) kept alive for projects you switch away from; the oldest beyond this is hung up." },
       { key: "zmx", type: "zmx", label: "Persistent shells",
         hint: "Without it, a restart replays saved scrollback into a fresh shell — history, but not your running jobs." },
     ],
@@ -696,7 +696,7 @@ class SettingsModal {
         status.textContent =
           `zmx ${info.version} — shells, and the jobs in them, survive quitting term.hut. ` +
           `New panes attach to their own session; closing a pane ends it. ` +
-          `A remote workspace needs zmx on that host too, and is probed when you open it.`;
+          `A remote project needs zmx on that host too, and is probed when you open it.`;
         return;
       }
       // Absent is not an error state — the app works, one rung lower — so
@@ -941,7 +941,7 @@ class SettingsModal {
         const ok = await confirmDialog({
           title: `Unpair ${p.displayName || p.fingerprint || "this workstation"}?`,
           body:
-            "The pinned key is dropped on this side. Workspaces open on that " +
+            "The pinned key is dropped on this side. Projects open on that " +
             "device stop working until you pair again, which means comparing " +
             "six words again.",
           confirmLabel: "Unpair",

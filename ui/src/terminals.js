@@ -979,6 +979,10 @@ function activate(tab) {
   renderStrip();
   fitNow();
   focusedPaneOf(tab)?.term.focus();
+  // With no project open the titlebar reads its path and branch off the front
+  // tab's shell, so a tab switch moves it the same way a `cd` does. Announced
+  // rather than called: titlebar.js imports this module, not the other way.
+  window.dispatchEvent(new Event("active-terminal-changed"));
 }
 
 /// Open a new tab in the current workspace and focus it. `treeData` (a
