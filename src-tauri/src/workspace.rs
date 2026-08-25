@@ -148,6 +148,9 @@ struct Mdns {
     instance: String,
     host: String,
     port: u16,
+    /// Our own advertisement's fullname, so a rescan can skip it the same way
+    /// the permanent browse thread does.
+    fullname: String,
 }
 
 pub struct WorkspaceState {
@@ -715,6 +718,26 @@ fn mdns_label(s: &str) -> String {
     if out.is_empty() { "term-hut".into() } else { out }
 }
 
+/// The mDNS instance label to register under.
+///
+/// It has to be unique per *device*, and the workspace name alone is not:
+/// pairing exists so two machines can share one workspace, and when they do,
+/// both registered `<ws>._termhut._tcp.local.` — the same fullname. A browser
+/// keys its discovery map by fullname, so the second machine to answer
+/// overwrote the first, one machine's TXT `name` could be read beside the
+/// other's address, and either one expiring removed the row for both. The
+/// fingerprint suffix makes the collision impossible; the display name still
+/// travels in TXT `name`, so nothing that reads a record ever sees this.
+fn device_label(ws_name: &str, fingerprint: Option<&str>, instance: &str) -> String {
+    let tag: String = fingerprint
+        .map(|f| f.chars().filter(char::is_ascii_alphanumeric).take(8).collect())
+        .filter(|t: &String| !t.is_empty())
+        // No device identity yet: the instance name is the hostname, which is
+        // the best per-device thing left.
+        .unwrap_or_else(|| mdns_label(instance));
+    format!("{}-{}", mdns_label(ws_name), tag)
+}
+
 /// The TXT record, from one place so the initial registration and every
 /// re-announce carry the same key set. `fp`/`peerport` are what make a
 /// discovered instance *pairable*: a browser of the peer list can match `fp`
@@ -739,11 +762,56 @@ fn mdns_props(
     props
 }
 
+/// This machine's own IPv4 interface addresses, used only to break a tie
+/// between the several a multi-homed device advertises.
+fn local_v4s() -> Vec<std::net::Ipv4Addr> {
+    if_addrs::get_if_addrs()
+        .into_iter()
+        .flatten()
+        .filter(|i| !i.is_loopback())
+        .filter_map(|i| match i.ip() {
+            std::net::IpAddr::V4(v) => Some(v),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Which of a device's advertised addresses to show and dial.
+///
+/// `enable_addr_auto` makes every instance advertise *every* interface it has
+/// — a VPN address, a Docker bridge, the real LAN one — and mdns-sd hands them
+/// back as a set, so taking the first was taking an arbitrary one that changed
+/// between polls. That is what made a row read as one machine's name beside an
+/// address that reached something else (or nothing).
+///
+/// Two rules, in order: prefer an address on a subnet this machine is actually
+/// on, then take the lowest. The second rule is what makes the pick *stable* —
+/// the same device reads the same way on every refresh — which matters more
+/// than which address wins when neither is local. Loopback, link-local and
+/// unspecified addresses are never candidates: they are advertisements of a
+/// path that cannot leave the other machine.
+fn pick_addr(advertised: &[std::net::Ipv4Addr], local: &[std::net::Ipv4Addr]) -> Option<std::net::Ipv4Addr> {
+    let mut addrs: Vec<std::net::Ipv4Addr> = advertised
+        .iter()
+        .copied()
+        .filter(|a| !a.is_loopback() && !a.is_link_local() && !a.is_unspecified())
+        .collect();
+    addrs.sort();
+    addrs.dedup();
+    addrs
+        .iter()
+        .find(|a| local.iter().any(|l| l.octets()[..3] == a.octets()[..3]))
+        .or_else(|| addrs.first())
+        .copied()
+}
+
 /// Read one resolved service back into a Peer — the inverse of `mdns_props`,
 /// and the only place TXT keys are interpreted. A record without an address is
 /// not yet usable (mdns-sd resolves those separately), which is the one None.
 fn peer_from_info(info: &mdns_sd::ServiceInfo) -> Option<Peer> {
-    let ip = info.get_addresses_v4().into_iter().next().map(|a| a.to_string())?;
+    let advertised: Vec<std::net::Ipv4Addr> =
+        info.get_addresses_v4().into_iter().filter_map(|a| a.to_string().parse().ok()).collect();
+    let ip = pick_addr(&advertised, &local_v4s())?.to_string();
     let name = info.get_property_val_str("name").map(String::from).unwrap_or_else(|| {
         info.get_fullname().trim_end_matches(&format!(".{SERVICE_TYPE}")).to_string()
     });
@@ -783,10 +851,10 @@ fn start_mdns(app: &AppHandle, state: &WorkspaceState, port: u16, instance: &str
         .as_ref()
         .and_then(|d| d.get("name").and_then(|n| n.as_str()).map(String::from))
         .unwrap_or_else(|| instance.to_string());
-    let label = mdns_label(&ws_name);
-    let host = format!("{}.local.", mdns_label(instance));
     let rev = state.inner.lock().unwrap().as_ref().map(doc_rev).unwrap_or(0);
     let fingerprint = state.cfg.lock().unwrap().as_ref().and_then(|c| c.fingerprint.clone());
+    let label = device_label(&ws_name, fingerprint.as_deref(), instance);
+    let host = format!("{}.local.", mdns_label(instance));
     let props = mdns_props(instance, &ws_name, rev, fingerprint.as_deref());
     let info = match mdns_sd::ServiceInfo::new(SERVICE_TYPE, &label, &host, "", port, &props[..]) {
         Ok(i) => i.enable_addr_auto(),
@@ -807,30 +875,87 @@ fn start_mdns(app: &AppHandle, state: &WorkspaceState, port: u16, instance: &str
             return;
         }
     };
-    *state.mdns.lock().unwrap() = Some(Mdns { daemon, instance: label, host, port });
+    *state.mdns.lock().unwrap() =
+        Some(Mdns { daemon, instance: label, host, port, fullname: fullname.clone() });
 
     // Browse forever on a plain thread — the receiver blocks, and mdns-sd
     // hands events for the life of the daemon.
     let app = app.clone();
     std::thread::spawn(move || {
         while let Ok(event) = receiver.recv() {
-            match event {
-                mdns_sd::ServiceEvent::ServiceResolved(info) => {
-                    if info.get_fullname() == fullname {
-                        continue; // ourselves
-                    }
-                    let Some(peer) = peer_from_info(&info) else { continue };
-                    let st = app.state::<WorkspaceState>();
-                    st.peers.lock().unwrap().insert(info.get_fullname().to_string(), peer);
-                    emit_peers(&app);
-                }
-                mdns_sd::ServiceEvent::ServiceRemoved(_, fullname) => {
-                    let st = app.state::<WorkspaceState>();
-                    if st.peers.lock().unwrap().remove(&fullname).is_some() {
-                        emit_peers(&app);
-                    }
-                }
-                _ => {}
+            absorb(&app, event, &fullname);
+        }
+    });
+}
+
+/// Fold one browse event into the discovery map. Shared by the permanent
+/// browse thread and `rescan`, so a manual refresh can never learn a record
+/// differently from the way the app learned it in the background.
+fn absorb(app: &AppHandle, event: mdns_sd::ServiceEvent, ours: &str) {
+    match event {
+        mdns_sd::ServiceEvent::ServiceResolved(info) => {
+            if info.get_fullname() == ours {
+                return; // ourselves
+            }
+            let Some(peer) = peer_from_info(&info) else { return };
+            let st = app.state::<WorkspaceState>();
+            st.peers.lock().unwrap().insert(info.get_fullname().to_string(), peer);
+            emit_peers(app);
+        }
+        mdns_sd::ServiceEvent::ServiceRemoved(_, fullname) => {
+            let st = app.state::<WorkspaceState>();
+            if st.peers.lock().unwrap().remove(&fullname).is_some() {
+                emit_peers(app);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// How long a manual rescan keeps listening for answers to its query.
+const RESCAN_WINDOW: Duration = Duration::from_secs(6);
+
+/// Throw the discovery map away and ask the network again.
+///
+/// The background browse is a subscription, not a query: it hears arrivals and
+/// expiries, but an entry that went wrong — a record cached from before a
+/// machine changed address, a device that left without announcing it — sits
+/// there until mDNS decides to expire it, which can be minutes. A refresh
+/// button is the honest answer to "this list is wrong", and it has to actually
+/// re-ask rather than repaint the same map.
+///
+/// A fresh `browse` puts a query on the wire immediately; its receiver is
+/// drained for a few seconds by the same `absorb` the permanent thread uses,
+/// then dropped. The map is cleared first so anything that does *not* answer
+/// is gone rather than merely re-confirmed.
+pub fn rescan(app: &AppHandle) {
+    {
+        let state = app.state::<WorkspaceState>();
+        state.peers.lock().unwrap().clear();
+    }
+    emit_peers(app);
+    let (rx, ours) = {
+        let state = app.state::<WorkspaceState>();
+        let guard = state.mdns.lock().unwrap();
+        let Some(m) = guard.as_ref() else { return };
+        match m.daemon.browse(SERVICE_TYPE) {
+            Ok(rx) => (rx, m.fullname.clone()),
+            Err(e) => {
+                eprintln!("workspace: mdns rescan failed: {e}");
+                return;
+            }
+        }
+    };
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + RESCAN_WINDOW;
+        loop {
+            let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                break;
+            };
+            match rx.recv_timeout(left) {
+                Ok(event) => absorb(&app, event, &ours),
+                Err(_) => break,
             }
         }
     });
@@ -1190,5 +1315,65 @@ mod tests {
             choose_tier(vec![], &is_paired, true).is_none(),
             "no record at all is a quiet retry, not a refusal"
         );
+    }
+
+    fn v4(s: &str) -> std::net::Ipv4Addr {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn a_multi_homed_device_reads_the_same_way_every_time() {
+        // The order mdns-sd hands addresses back in is a set's order, i.e. no
+        // order at all. Two shuffles of one device's advertisement must not
+        // produce two different rows.
+        let local = vec![v4("192.168.1.7")];
+        let a = [v4("10.211.55.2"), v4("192.168.1.31"), v4("172.17.0.1")];
+        let b = [v4("172.17.0.1"), v4("10.211.55.2"), v4("192.168.1.31")];
+        assert_eq!(pick_addr(&a, &local), pick_addr(&b, &local));
+    }
+
+    #[test]
+    fn the_address_on_our_own_subnet_wins() {
+        let local = vec![v4("192.168.1.7")];
+        let advertised = [v4("10.211.55.2"), v4("192.168.1.31")];
+        assert_eq!(pick_addr(&advertised, &local), Some(v4("192.168.1.31")));
+    }
+
+    #[test]
+    fn unreachable_addresses_are_never_offered() {
+        let local = vec![v4("192.168.1.7")];
+        // Link-local and loopback are advertisements of a path that cannot
+        // leave the other machine.
+        assert_eq!(
+            pick_addr(&[v4("169.254.3.9"), v4("127.0.0.1"), v4("10.0.0.4")], &local),
+            Some(v4("10.0.0.4"))
+        );
+        assert_eq!(pick_addr(&[v4("169.254.3.9"), v4("127.0.0.1")], &local), None);
+        assert_eq!(pick_addr(&[], &local), None);
+    }
+
+    #[test]
+    fn two_machines_sharing_a_workspace_name_advertise_different_labels() {
+        // The bug this exists to prevent: one fullname for two devices, a
+        // discovery map keyed by fullname, and a row showing one machine's
+        // name beside the other's address.
+        let a = device_label("hut", Some("AA:BB:CC:DD:EE:FF:00:11"), "mini");
+        let b = device_label("hut", Some("11:22:33:44:55:66:77:88"), "studio");
+        assert_ne!(a, b);
+        assert!(a.starts_with("hut-"), "the workspace name still leads: {a}");
+    }
+
+    #[test]
+    fn a_device_with_no_identity_still_gets_its_own_label() {
+        let a = device_label("hut", None, "mini");
+        let b = device_label("hut", None, "studio");
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn labels_never_carry_a_dot() {
+        // A dot would read as a name boundary in the fullname.
+        let l = device_label("my.workspace", None, "my.mac");
+        assert!(!l.contains('.'), "{l}");
     }
 }

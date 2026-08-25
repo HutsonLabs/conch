@@ -180,6 +180,7 @@ const fire = (node, type, extra = {}) => {
 // ---- environment, installed before the module graph loads -------------------
 
 let invokes = []; // command names in call order
+let replies = {}; // command name -> (args) => answer, for the tests that need one
 let docListeners = {};
 
 const doc = {
@@ -220,8 +221,11 @@ beforeAll(async () => {
   const w = globalThis.window;
   w.__TAURI__ = {
     core: {
-      invoke: (cmd) => {
+      invoke: (cmd, args) => {
         invokes.push(cmd);
+        // A test that needs a command to answer something in particular sets
+        // it here; everything else keeps the default shape.
+        if (cmd in replies) return Promise.resolve(replies[cmd](args));
         // The two that answer with a list: the pairing store, and the font
         // index the modal primes at import.
         return Promise.resolve(["peer_list", "font_families"].includes(cmd) ? [] : null);
@@ -265,6 +269,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   invokes = [];
+  replies = {};
   doc.body.childNodes = [];
   doc.activeElement = null;
   docListeners = {};
@@ -283,12 +288,28 @@ const openPane = () => panes().find((p) => !p.hidden);
 const search = () => panel().querySelector(".settings-search");
 const done = () => panel().querySelectorAll(".modal-btn").at(-1);
 
+/// Let the promise chains a pane kicks off at build time settle. The backend
+/// probes are promises even when the stub answers instantly, so a pane that
+/// paints from one has not painted yet when openSettings returns.
+const settle = () => new Promise((r) => setTimeout(r, 0));
+
 /// Open, run the body, close — every test leaves the module's one-modal state
 /// clean for the next.
 function withModal(pane, fn) {
   mod.openSettings(pane);
   try {
     return fn();
+  } finally {
+    done().click();
+  }
+}
+
+/// withModal for a body that awaits. Same contract — the modal is closed once
+/// the body settles, not once it returns a promise.
+async function withModalAsync(pane, fn) {
+  mod.openSettings(pane);
+  try {
+    return await fn();
   } finally {
     done().click();
   }
@@ -546,12 +567,16 @@ test("reset this section repaints its own controls from the restored values", ()
   });
 });
 
-test("the devices pane offers a way into pairing, not just a list of what is paired", () => {
+test("the pairing pane offers a way into pairing, not just a list of what is paired", () => {
   // The regression this pins: pairing used to be reachable only from a
   // workspace's SSH dialog, so a user who did not want an SSH connection had
   // no way to pair at all.
   withModal("peers", () => {
-    const heads = openPane().querySelectorAll(".settings-section").map((n) => n.textContent);
+    // The discovery heading carries its Refresh button, so read the heading's
+    // own label rather than the block's concatenated text.
+    const heads = openPane()
+      .querySelectorAll(".settings-section")
+      .map((n) => n.querySelector("span")?.textContent ?? n.textContent);
     expect(heads).toContain("Devices on this network");
     expect(heads).toContain("Or pair by address");
     // Both halves of pairing are here: letting this Mac be paired with, and
@@ -559,6 +584,64 @@ test("the devices pane offers a way into pairing, not just a list of what is pai
     // pairing needs a window open on both machines.
     const labels = openPane().querySelectorAll("button").map((b) => b.textContent);
     expect(labels).toContain("Allow pairing");
+  });
+});
+
+test("the pane is called Pairing — it is the verb, not an inventory of hardware", () => {
+  withModal("peers", () => {
+    expect(tab("peers").textContent).toContain("Pairing");
+  });
+});
+
+test("a discovered device can be refreshed away and dismissed", async () => {
+  // Both halves of "this list is wrong": re-ask the network, or tell it to
+  // stop offering this one. Without either, a stale or unwanted row was
+  // permanent for as long as mDNS kept re-announcing it.
+  const found = [{ name: "studio", host: "192.168.1.31", fingerprint: "AA:BB" }];
+  replies.peer_discovered = () => found;
+  let dismissed = null;
+  replies.peer_dismiss = (args) => {
+    dismissed = args.fingerprint;
+    return null;
+  };
+  replies.peer_rescan = () => [];
+  await withModalAsync("peers", async () => {
+    await settle();
+    const row = openPane().querySelectorAll(".peer-row").find((r) =>
+      r.textContent.includes("studio"),
+    );
+    expect(row).toBeTruthy();
+    // The row shows the device's *own* address, not another device's: the
+    // name and the host come from the one record.
+    expect(row.querySelector(".peer-name").textContent).toBe("studio");
+    expect(row.querySelector(".peer-when").textContent).toBe("192.168.1.31");
+
+    row.querySelectorAll("button").find((b) => b.textContent === "Dismiss").click();
+    await settle();
+    expect(dismissed).toBe("AA:BB");
+
+    const refresh = openPane()
+      .querySelectorAll("button")
+      .find((b) => b.textContent === "Refresh");
+    expect(refresh).toBeTruthy();
+    refresh.click();
+    await settle();
+    expect(invokes).toContain("peer_rescan");
+  });
+});
+
+test("the undo for a dismissal appears only when something is dismissed", async () => {
+  replies.peer_dismissed_count = () => 0;
+  await withModalAsync("peers", async () => {
+    await settle();
+    expect(openPane().querySelector(".peer-hidden").textContent).toBe("");
+  });
+  replies.peer_dismissed_count = () => 2;
+  await withModalAsync("peers", async () => {
+    await settle();
+    const undo = openPane().querySelector(".peer-hidden");
+    expect(undo.textContent).toContain("2 devices dismissed.");
+    expect(undo.querySelector("button").textContent).toBe("Show them");
   });
 });
 

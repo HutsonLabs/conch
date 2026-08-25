@@ -125,6 +125,11 @@ const ICONS = {
 // remembers; `fields` is the pane's form. A section that outgrows a field list
 // can carry a `render(pane)` instead of (or beside) its fields — the escape
 // hatch the peers table will want when it grows filters and a pairing log.
+
+/// How long a rescan's answers are given to arrive before the Refresh button
+/// calls itself done. Matches the window the backend keeps its query receiver
+/// open for (workspace.rs RESCAN_WINDOW), minus the tail nobody waits through.
+const RESCAN_SETTLE_MS = 1800;
 const SECTIONS = [
   {
     id: "appearance",
@@ -218,7 +223,7 @@ const SECTIONS = [
   },
   {
     id: "peers",
-    title: "Devices",
+    title: "Pairing",
     icon: ICONS.peers,
     fields: [
       { key: "peers", type: "peers", label: "Paired",
@@ -846,7 +851,61 @@ class SettingsModal {
     const found = div("peer-found");
     const manual = div("peer-manual");
     const status = div("settings-hint", f.hint);
-    wrap.append(armRow, div("settings-section", "Devices on this network"), found, manual, status);
+
+    // The heading carries the rescan, because a list that can be wrong needs
+    // the way to re-ask sitting on the list itself — not somewhere the person
+    // reading a wrong row has to go looking for it.
+    const heading = div("settings-section peer-section");
+    heading.append(el("span", "", "Devices on this network"));
+    // mDNS is a question and a wait: the call returns the moment the query is
+    // on the wire, and the answers land over the next second or two. So the
+    // button stays busy until they have — a Refresh that snapped back to
+    // "nothing found" and then quietly filled in would read as a failure.
+    const rescanBtn = mkBtn("Refresh", "modal-btn peer-refresh", async () => {
+      if (rescanBtn.disabled) return;
+      rescanBtn.disabled = true;
+      rescanBtn.textContent = "Looking\u2026";
+      try {
+        paint(await invoke("peer_rescan"));
+      } catch (e) {
+        toast(`Couldn't rescan the network: ${e}`, "err");
+      }
+      this.pollers.push(
+        setTimeout(() => {
+          refresh();
+          rescanBtn.disabled = false;
+          rescanBtn.textContent = "Refresh";
+        }, RESCAN_SETTLE_MS),
+      );
+    });
+    heading.append(rescanBtn);
+
+    // Only rendered when something is actually hidden: a permanent "show
+    // dismissed" on an empty dismissal list is a control that does nothing.
+    const hidden = div("peer-hidden");
+    const paintHidden = async () => {
+      let n = 0;
+      try {
+        n = (await invoke("peer_dismissed_count")) ?? 0;
+      } catch {
+        n = 0;
+      }
+      hidden.replaceChildren();
+      if (!n) return;
+      hidden.append(
+        el("span", "settings-hint", `${n} device${n === 1 ? "" : "s"} dismissed.`),
+        mkBtn("Show them", "modal-btn", async () => {
+          try {
+            await invoke("peer_undismiss_all");
+          } catch (e) {
+            return toast(`Couldn't restore them: ${e}`, "err");
+          }
+          refresh();
+        }),
+      );
+    };
+
+    wrap.append(armRow, heading, found, hidden, manual, status);
 
     const paint = (devices) => {
       found.replaceChildren();
@@ -864,6 +923,7 @@ class SettingsModal {
     };
     const refresh = () => {
       invoke("peer_discovered").then(paint).catch(() => paint([]));
+      paintHidden();
       this.paintArm(armBtn, armLabel);
     };
     paint([]);
@@ -908,6 +968,17 @@ class SettingsModal {
     row.append(
       name,
       el("span", "peer-when", d.host),
+      // Dismiss before Pair: the destructive-looking one is the harmless one
+      // here, and putting it first keeps Pair in the same place on every row
+      // whether or not a device can be dismissed.
+      mkBtn("Dismiss", "modal-btn", async () => {
+        try {
+          await invoke("peer_dismiss", { fingerprint: d.fingerprint });
+        } catch (e) {
+          return toast(`Couldn't dismiss it: ${e}`, "err");
+        }
+        refresh();
+      }),
       mkBtn("Pair\u2026", "modal-btn", async () => {
         if (await openPeerPair({ host: d.host, name: d.name })) refresh();
       }),
@@ -1066,7 +1137,13 @@ class SettingsModal {
     document.removeEventListener("keydown", this.onKey, true);
     this.offSettings?.();
     this.offSettings = null;
-    for (const id of this.pollers) clearInterval(id);
+    // Intervals and one-shot timers share an id space, but say both: the list
+    // holds the rescan's settle timer as well as the discovery poller, and a
+    // reader should not have to know they are interchangeable.
+    for (const id of this.pollers) {
+      clearInterval(id);
+      clearTimeout(id);
+    }
     this.pollers = [];
     // Nulled before draining, so a subscription that resolves after this point
     // (the .then in onPeerChange) unsubscribes itself instead of joining a list

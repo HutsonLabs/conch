@@ -237,6 +237,7 @@ pub fn peer_discovered(app: AppHandle) -> Result<Vec<DiscoveredDevice>, String> 
         .iter()
         .map(|f| normalize_fingerprint(f))
         .collect();
+    let hidden = dismissed();
 
     let mut out: Vec<DiscoveredDevice> = crate::workspace::discovered(&app)
         .into_iter()
@@ -248,7 +249,10 @@ pub fn peer_discovered(app: AppHandle) -> Result<Vec<DiscoveredDevice>, String> 
             if fingerprint.is_empty() {
                 return None;
             }
-            if mine.as_deref() == Ok(fingerprint.as_str()) || paired.contains(&fingerprint) {
+            if mine.as_deref() == Ok(fingerprint.as_str())
+                || paired.contains(&fingerprint)
+                || hidden.contains(&fingerprint)
+            {
                 return None;
             }
             Some(DiscoveredDevice {
@@ -258,9 +262,94 @@ pub fn peer_discovered(app: AppHandle) -> Result<Vec<DiscoveredDevice>, String> 
             })
         })
         .collect();
-    out.sort_by(|a, b| a.name.cmp(&b.name));
+    // One row per *device*. dedup only removes adjacent duplicates, so the
+    // grouping key has to be what the dedup compares — sorting by name and
+    // deduping by fingerprint left a multi-homed device on the list twice
+    // whenever its two records carried different names. Fingerprint first,
+    // then name for the display order.
+    out.sort_by(|a, b| a.fingerprint.cmp(&b.fingerprint));
     out.dedup_by(|a, b| a.fingerprint == b.fingerprint);
+    out.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.host.cmp(&b.host)));
     Ok(out)
+}
+
+// --- dismissed discoveries ---------------------------------------------------
+
+/// Where the dismissed-fingerprint list lives. Beside the pairings, because it
+/// is the same kind of fact: a standing decision about another device.
+fn dismissed_path() -> Result<std::path::PathBuf, String> {
+    Ok(crate::peer::identity::peer_dir()?.join("dismissed.json"))
+}
+
+/// Fingerprints the user has told this pane to stop offering.
+///
+/// Dismissal is *persistent*, and persistence is the whole point: discovery
+/// re-announces every few seconds, so a dismissal that lasted only until the
+/// next poll would not be a dismissal at all. It is also not a block — nothing
+/// about the other device changes, and pairing by address still reaches it —
+/// which is why it costs nothing to be wrong about and needs no confirmation.
+fn dismissed() -> Vec<String> {
+    let Ok(path) = dismissed_path() else { return Vec::new() };
+    let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
+    serde_json::from_str::<Vec<String>>(&text)
+        .unwrap_or_default()
+        .iter()
+        .map(|f| normalize_fingerprint(f))
+        .filter(|f| !f.is_empty())
+        .collect()
+}
+
+fn save_dismissed(list: &[String]) -> Result<(), String> {
+    let path = dismissed_path()?;
+    let body = serde_json::to_vec(list).map_err(|e| e.to_string())?;
+    std::fs::write(path, body).map_err(|e| e.to_string())
+}
+
+/// Stop offering a discovered device. Never a barrier to reaching it: pairing
+/// by address still works, and a device that gets paired leaves the discovered
+/// list by the paired filter regardless of what this says about it.
+#[tauri::command(async)]
+pub fn peer_dismiss(app: AppHandle, fingerprint: String) -> Result<(), String> {
+    let fp = normalize_fingerprint(&fingerprint);
+    if fp.is_empty() {
+        return Err("no device fingerprint to dismiss".into());
+    }
+    let mut list = dismissed();
+    if !list.contains(&fp) {
+        list.push(fp);
+        save_dismissed(&list)?;
+    }
+    announce_change(&app);
+    Ok(())
+}
+
+/// How many devices are currently hidden, so the pane can offer the undo only
+/// when there is something to undo.
+#[tauri::command(async)]
+pub fn peer_dismissed_count() -> usize {
+    dismissed().len()
+}
+
+/// Undo every dismissal. The escape hatch for "where did it go" — offered by
+/// the pane whenever anything is hidden, so a dismissal is never a one-way
+/// door.
+#[tauri::command(async)]
+pub fn peer_undismiss_all(app: AppHandle) -> Result<(), String> {
+    save_dismissed(&[])?;
+    announce_change(&app);
+    Ok(())
+}
+
+/// Throw the discovery cache away and query the network again, then report
+/// what came back. The pane's Refresh button: a poll of the same stale map is
+/// not what someone pressing it is asking for.
+#[tauri::command(async)]
+pub fn peer_rescan(app: AppHandle) -> Result<Vec<DiscoveredDevice>, String> {
+    crate::workspace::rescan(&app);
+    // The rescan answers asynchronously (mDNS is a query and a wait), so this
+    // returns the map as it stands — cleared, plus whatever replied instantly.
+    // The pane's poll and `workspace://peers` carry the rest in as it lands.
+    peer_discovered(app)
 }
 
 /// Open this machine's pairing window: start accepting pairing connections for

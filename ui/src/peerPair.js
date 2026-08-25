@@ -381,10 +381,20 @@ export function ensurePeerStyles() {
     white-space: nowrap; }
   .peer-row .peer-when { flex: none; font-size: 0.625rem; color: var(--subtext); }
   .peer-empty { font-size: 0.625rem; color: var(--subtext); line-height: 1.4; }
-  /* The device pane's own headings are each the first child of their block, so
+  /* The Pairing pane's own headings are each the first child of their block, so
      the settings pane's :first-child rule would flatten them against whatever
      sits above. */
   .peer-found .settings-section, .peer-manual .settings-section { margin-top: 0.875rem; }
+  /* The rescan sits on the "Devices on this network" heading itself: the row
+     is the thing that can be wrong, so the way to re-ask belongs on it. The
+     button is quiet — it is a repair, not the pane's purpose. */
+  .peer-section { display: flex; align-items: center; gap: 0.5rem; }
+  .peer-section > span:first-child { flex: 1; min-width: 0; }
+  .peer-refresh { flex: none; font-size: 0.625rem; padding: 0.0625rem 0.375rem; }
+  /* Only present when something is hidden (settingsModal.js paintHidden), so
+     it needs no empty-state of its own. */
+  .peer-hidden { display: flex; align-items: center; gap: 0.5rem; margin-top: 0.5rem; }
+  .peer-hidden .settings-hint { flex: 1; min-width: 0; margin: 0; }
   /* The typed-address field takes the control column's width, like every other
      input in settings, so the Pair button lines up with the column of buttons
      above it. */

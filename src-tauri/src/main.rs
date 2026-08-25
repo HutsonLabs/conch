@@ -3084,7 +3084,7 @@ fn main() {
                     // peer surface came up inside `web::start`, so a machine
                     // that had never run `th web` advertised nothing, browsed
                     // for nobody, and left the peer port unbound. Two such
-                    // machines could not find each other, and the Devices pane
+                    // machines could not find each other, and the Pairing pane
                     // showed an empty list with no way to explain itself.
                     let opts = cli::WebOpts::default_for_forwarded(&[]);
                     workspace::start_device_presence(&app.handle().clone(), &opts);
@@ -3225,6 +3225,10 @@ fn main() {
             peer_invoke,
             peer::commands::peer_list,
             peer::commands::peer_discovered,
+            peer::commands::peer_rescan,
+            peer::commands::peer_dismiss,
+            peer::commands::peer_undismiss_all,
+            peer::commands::peer_dismissed_count,
             peer::commands::peer_arm,
             peer::commands::peer_disarm,
             peer::commands::peer_armed,

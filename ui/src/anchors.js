@@ -455,7 +455,7 @@ async function addSshFolder() {
 async function addPeerFolder() {
   const known = [...peers.values()];
   if (!known.length) {
-    return toast("No paired devices yet — pair one in Settings ▸ Devices", "err");
+    return toast("No paired devices yet — pair one in Settings ▸ Pairing", "err");
   }
   const peer = known.length === 1 ? known[0] : await pickPeer(known);
   if (!peer) return;

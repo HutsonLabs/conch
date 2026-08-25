@@ -33,7 +33,7 @@ import { asDialog } from "./a11y.js";
 // reasoning that a just-verified SSH connection was the trust root pairing
 // needed. It isn't one (docs/plans/peer-pairing-v2.md), and tying the two
 // together meant you could not pair without first building an SSH connection
-// you did not want. Pairing now lives in Settings ▸ Devices, where devices do.
+// you did not want. Pairing now lives in Settings ▸ Pairing, where it does.
 export function openSshModal({ anchor = null } = {}) {
   return new Promise((resolve) => new SshModal(resolve, anchor).open());
 }

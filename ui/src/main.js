@@ -26,6 +26,7 @@ import {
 import { initNotifications } from "./notify.js";
 import { initTitlebar, notifyBell } from "./titlebar.js";
 import { initUpdate } from "./update.js";
+import { initPairingChip } from "./pairingChip.js";
 import { initIde } from "./ide.js";
 import { initOpenWith } from "./openWith.js";
 import { initLayout, applyLayout, paneOrder } from "./layout.js";
@@ -484,6 +485,7 @@ async function bootstrap() {
   initDashboard(); // wires #dashboard-btn / #more-btn; ⌘⇧D works even without this
   initNewAgent(); // claims the dashboard's new-agent-open contract (E10)
   initUpdate(); // update pill left of ⌘P; a no-op in the browser
+  initPairingChip(); // "N devices found" pill beside it, opening Settings ▸ Pairing
   nudgeMonoFont(); // after initTitlebar, so the bell is there to paint into
   initNotifications(); // OS banners + the unattended agents' announce feed
   initTree(); // registers its onAnchorChange listener synchronously
