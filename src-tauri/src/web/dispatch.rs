@@ -678,6 +678,38 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             arg(&a, "patch")?,
         )?),
         "workspace_peers" => j(crate::workspace::workspace_peers(app.state())),
+        // The pairing surface. Absent until now purely by omission — the match
+        // grew a command at a time — which left a `th web` page with a Pairing
+        // pane that could not list a single device and a titlebar pill that
+        // never appeared, both failing as "unknown command" rather than as
+        // anything a user could act on.
+        //
+        // No privilege is added by being here. This bridge already serves
+        // `pty_spawn`, so a client holding the token can run arbitrary code as
+        // the user; withholding the pairing table from it protected nothing and
+        // only made the browser build quietly worse than the webview.
+        "peer_list" => j(crate::peer::commands::peer_list(app.clone())?),
+        "peer_discovered" => j(crate::peer::commands::peer_discovered(app.clone())?),
+        "peer_rescan" => j(crate::peer::commands::peer_rescan(app.clone())?),
+        "peer_dismiss" => {
+            j(crate::peer::commands::peer_dismiss(app.clone(), arg(&a, "fingerprint")?)?)
+        }
+        "peer_undismiss_all" => j(crate::peer::commands::peer_undismiss_all(app.clone())?),
+        "peer_dismissed_count" => j(crate::peer::commands::peer_dismissed_count()),
+        "peer_arm" => j(crate::peer::commands::peer_arm(app.clone())?),
+        "peer_disarm" => j(crate::peer::commands::peer_disarm(app.clone())?),
+        "peer_armed" => j(crate::peer::commands::peer_armed()),
+        "peer_pair_start" => j(crate::peer::commands::peer_pair_start(
+            app.clone(),
+            arg(&a, "host")?,
+            arg(&a, "port")?,
+        )?),
+        "peer_pair_answer" => j(crate::peer::commands::peer_pair_answer(
+            arg(&a, "sessionId")?,
+            arg(&a, "approved")?,
+        )?),
+        "peer_sessions" => j(crate::peer::commands::peer_sessions()),
+        "peer_unpair" => j(crate::peer::commands::peer_unpair(app.clone(), arg(&a, "id")?)?),
         "workspace_subscribe" => j(crate::workspace::workspace_subscribe(
             app.clone(),
             app.state(),
