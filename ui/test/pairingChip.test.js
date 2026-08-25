@@ -12,6 +12,7 @@
 import { test, expect, beforeAll, beforeEach } from "bun:test";
 
 let found = []; // what peer_discovered answers
+let asks = 0; // how many times the backend was actually consulted
 const listeners = new Map(); // event name -> handler
 let opened = []; // panes the click asked settingsModal for
 
@@ -37,7 +38,12 @@ let btn, label, mod;
 beforeAll(async () => {
   globalThis.window ??= {};
   globalThis.window.__TAURI__ = {
-    core: { invoke: (cmd) => Promise.resolve(cmd === "peer_discovered" ? found : null) },
+    core: {
+      invoke: (cmd) => {
+        if (cmd === "peer_discovered") asks++;
+        return Promise.resolve(cmd === "peer_discovered" ? found : null);
+      },
+    },
     event: {
       listen: (name, fn) => {
         listeners.set(name, fn);
@@ -56,11 +62,14 @@ beforeEach(() => {
   btn = fakeBtn();
   label = { textContent: "" };
   found = [];
+  asks = 0;
   listeners.clear();
   opened = [];
 });
 
-const settle = () => new Promise((r) => setTimeout(r, 0));
+/// Long enough to clear the module's event-coalescing debounce (COALESCE_MS)
+/// and then let the invoke's promise resolve.
+const settle = () => new Promise((r) => setTimeout(r, 450));
 
 test("nothing on the network, nothing in the titlebar", async () => {
   mod.initPairingChip();
@@ -117,4 +126,19 @@ test("the pill is a button with an action and a label a screen reader can use", 
   // settingsModal.js to observe the call would leave that stub in place for
   // every file that runs after this one. Which pane the id "peers" opens is
   // settingsModal.test.js's job.
+});
+
+test("a burst of discovery events costs one backend call, not one per event", async () => {
+  // mDNS answers arrive in clusters, and every event answered separately is an
+  // IPC round trip plus a pairing-store read on the other side — for an answer
+  // that would have been identical. This is the regression guard for that:
+  // before the debounce, ten arrivals meant ten calls.
+  found = [{ name: "studio", host: "192.168.1.31", fingerprint: "AA" }];
+  mod.initPairingChip();
+  await settle();
+  const atBoot = asks;
+  const fire = listeners.get("workspace://peers");
+  for (let i = 0; i < 10; i++) fire();
+  await settle();
+  expect(asks - atBoot).toBe(1);
 });

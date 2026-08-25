@@ -16,6 +16,11 @@
 // perfectly well, so it gets the same nudge.
 import { invoke, listen } from "./tauri.js";
 
+/// How long to wait for a burst of discovery events to finish before asking
+/// what the network looks like. Long enough to collapse a cluster, short
+/// enough that a device appearing still feels immediate.
+const COALESCE_MS = 400;
+
 export function initPairingChip() {
   const btn = document.getElementById("pairing-btn");
   const label = document.getElementById("pairing-btn-text");
@@ -34,10 +39,21 @@ export function initPairingChip() {
       `${n === 1 ? "One device" : `${n} devices`} found on this network — open pairing settings`,
     );
   };
-  const refresh = () =>
+  const ask = () =>
     invoke("peer_discovered")
       .then(paint)
       .catch(() => paint([]));
+
+  // Coalesce bursts. mDNS arrivals come in clusters — several instances answer
+  // one query within a few hundred milliseconds — and each event answered
+  // separately is an IPC round trip and a pairing-store read for an answer
+  // that would have been identical. A trailing debounce collapses a cluster
+  // into the one call whose answer is current.
+  let pending = null;
+  const refresh = () => {
+    clearTimeout(pending);
+    pending = setTimeout(ask, COALESCE_MS);
+  };
 
   // Two events, because two different things change the answer: mDNS arrivals
   // and expiries (workspace://peers), and pairing or dismissing one of them
@@ -47,8 +63,9 @@ export function initPairingChip() {
   listen("peer://changed", refresh).catch(() => {});
   // Discovery usually resolves before this page finishes loading, so the
   // events alone would leave a found device unannounced until the next one
-  // arrived.
-  refresh();
+  // arrived. Asked directly rather than through the debounce: there is no
+  // burst to collapse at boot, and the pill should be right immediately.
+  ask();
 
   // Imported at click time, not at load: the pill is titlebar chrome and the
   // settings modal is a large graph that nothing in the titlebar needs until

@@ -40,6 +40,7 @@ import { openExternal } from "./links.js";
 import { attachPathLinks } from "./termLinks.js";
 import { xtversionReply } from "./xtversion.js";
 import { cleanTitle } from "./termTitle.js";
+import { makeResizeGate } from "./ptyResize.js";
 import { el, mkBtn } from "./dom.js";
 import { toast } from "./toast.js";
 import { TabStrip } from "./tabstrip.js";
@@ -581,7 +582,12 @@ function makePane(tab, { id, n }) {
   });
 
   term.onData((data) => invoke("pty_write", { termId: id, data }));
-  term.onResize(({ cols, rows }) => invoke("pty_resize", { termId: id, cols, rows }));
+  // The xterm reflows on every frame; the PTY only hears the size the drag
+  // settled on. See ptyResize.js for why that difference matters.
+  pane.resizeGate = makeResizeGate((cols, rows) =>
+    invoke("pty_resize", { termId: id, cols, rows }).catch(() => {}),
+  );
+  term.onResize(({ cols, rows }) => pane.resizeGate.push(cols, rows));
   return pane;
 }
 
@@ -1121,6 +1127,9 @@ function destroyPane(pane, { keepSession = false } = {}) {
   invoke("pty_kill", { termId: pane.id });
   if (!keepSession) dropShell(pane.id, anchor?.connection ?? null);
   pane.unlisten?.();
+  // A deferred resize for a pane that no longer exists would reach a dead
+  // termId; harmless (the invoke rejects and is swallowed) but pointless.
+  pane.resizeGate?.cancel();
   pane.webgl?.dispose();
   pane.term.dispose();
   pane.host.remove();

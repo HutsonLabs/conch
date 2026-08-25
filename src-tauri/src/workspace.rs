@@ -106,6 +106,22 @@ struct Peer {
 }
 
 impl Peer {
+    /// Do two readings of the same instance say the same thing?
+    ///
+    /// `last_seen` is deliberately excluded: it is stamped from the clock on
+    /// every resolve, so including it would make every re-announce a
+    /// "change" — which is exactly the bug this exists to prevent. What
+    /// clients render is name, address, port, workspace and key; when those
+    /// match, there is nothing to tell anyone about.
+    fn same_facts(&self, other: &Peer) -> bool {
+        self.name == other.name
+            && self.ip == other.ip
+            && self.port == other.port
+            && self.ws == other.ws
+            && self.fingerprint == other.fingerprint
+            && self.peer_port == other.peer_port
+    }
+
     fn to_json(&self) -> Value {
         json!({
             "name": self.name,
@@ -899,8 +915,25 @@ fn absorb(app: &AppHandle, event: mdns_sd::ServiceEvent, ours: &str) {
             }
             let Some(peer) = peer_from_info(&info) else { return };
             let st = app.state::<WorkspaceState>();
-            st.peers.lock().unwrap().insert(info.get_fullname().to_string(), peer);
-            emit_peers(app);
+            // mDNS re-announces are constant and mostly say nothing new. Emit
+            // only when the reading actually differs: `workspace://peers` now
+            // has a subscriber that answers every event with an IPC round trip
+            // and a pairing-store read (the titlebar's pairing pill), so a
+            // "changed" event for unchanged data is not free the way it was
+            // when nothing listened. The removal branch below has always been
+            // guarded this way; this is the same discipline on the arrival
+            // side, and the one `watch_liveness` already applies to the paired
+            // table.
+            let changed = {
+                let mut peers = st.peers.lock().unwrap();
+                let fullname = info.get_fullname().to_string();
+                let changed = peers.get(&fullname).is_none_or(|prev| !prev.same_facts(&peer));
+                peers.insert(fullname, peer);
+                changed
+            };
+            if changed {
+                emit_peers(app);
+            }
         }
         mdns_sd::ServiceEvent::ServiceRemoved(_, fullname) => {
             let st = app.state::<WorkspaceState>();
@@ -1375,5 +1408,38 @@ mod tests {
         // A dot would read as a name boundary in the fullname.
         let l = device_label("my.workspace", None, "my.mac");
         assert!(!l.contains('.'), "{l}");
+    }
+
+    fn peer_at(name: &str, ip: &str) -> Peer {
+        Peer {
+            name: name.into(),
+            ip: ip.into(),
+            port: 6767,
+            ws: "hut".into(),
+            fingerprint: "AA:BB".into(),
+            peer_port: 6768,
+            last_seen: 1,
+        }
+    }
+
+    #[test]
+    fn a_re_announcement_saying_nothing_new_is_not_a_change() {
+        // The bug: `last_seen` is stamped from the clock on every resolve, so
+        // comparing whole Peers made every mDNS re-announce look like news —
+        // and the titlebar's pairing pill answers news with an IPC round trip
+        // and a pairing-store read.
+        let mut again = peer_at("studio", "192.168.1.31");
+        again.last_seen = 999;
+        assert!(peer_at("studio", "192.168.1.31").same_facts(&again));
+    }
+
+    #[test]
+    fn a_device_that_moved_or_was_renamed_is_a_change() {
+        let base = peer_at("studio", "192.168.1.31");
+        assert!(!base.same_facts(&peer_at("studio", "192.168.1.44")));
+        assert!(!base.same_facts(&peer_at("mini", "192.168.1.31")));
+        let mut rekeyed = peer_at("studio", "192.168.1.31");
+        rekeyed.fingerprint = "CC:DD".into();
+        assert!(!base.same_facts(&rekeyed), "a new key on the same address is news");
     }
 }
