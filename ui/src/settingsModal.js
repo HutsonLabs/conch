@@ -225,6 +225,10 @@ const SECTIONS = [
     id: "peers",
     title: "Pairing",
     icon: ICONS.peers,
+    // Experiment-gated: with the switch off the daemon does not advertise,
+    // listen or poll, so a pane offering to pair would be offering something
+    // that cannot happen. Turn it on in Experiments.
+    when: () => expEnabled("Pairing"),
     fields: [
       { key: "peers", type: "peers", label: "Paired",
         hint: "Machines whose device key this Mac has pinned, and which have pinned " +
@@ -273,6 +277,12 @@ const SECTIONS = [
           "paired device. The data behind it is sound; the panel is not pulling " +
           "its weight yet. Off, \u23183 stays on the editor and the fleet palette " +
           "(\u2318\u21e7A) is the way to reach an agent anywhere." },
+      { key: "expPairing", type: "toggle", label: "Pairing",
+        hint: "Trust another machine and reach its projects over a pinned encrypted " +
+          "link \u2014 the Pairing pane, the titlebar\u2019s \u201cdevices found\u201d pill, and " +
+          "peer projects in the switcher. Off, this machine advertises nothing, " +
+          "binds no peer port and never probes the network; a paired device has " +
+          "been seen to disturb the terminal, which is why it is off by default." },
       { key: "expNotifications", type: "toggle", label: "Notifications",
         hint: "The titlebar bell and its OS banners \u2014 agents appearing, finishing " +
           "or waiting on you. Off, nothing interrupts and the bell is hidden; " +

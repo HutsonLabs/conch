@@ -688,6 +688,10 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         // `pty_spawn`, so a client holding the token can run arbitrary code as
         // the user; withholding the pairing table from it protected nothing and
         // only made the browser build quietly worse than the webview.
+        "pairing_enabled" => j(crate::peer::commands::pairing_enabled()),
+        "pairing_set_enabled" => {
+            j(crate::peer::commands::pairing_set_enabled(app.clone(), arg(&a, "enabled")?)?)
+        }
         "peer_list" => j(crate::peer::commands::peer_list(app.clone())?),
         "peer_discovered" => j(crate::peer::commands::peer_discovered(app.clone())?),
         "peer_rescan" => j(crate::peer::commands::peer_rescan(app.clone())?),

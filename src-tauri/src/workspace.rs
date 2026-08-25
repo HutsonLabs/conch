@@ -754,6 +754,18 @@ fn device_label(ws_name: &str, fingerprint: Option<&str>, instance: &str) -> Str
     format!("{}-{}", mdns_label(ws_name), tag)
 }
 
+/// The device fingerprint to advertise, or None while pairing is off.
+///
+/// One reader for both the initial registration and every re-announce, so the
+/// two cannot disagree about whether this machine is offering itself for
+/// pairing.
+fn advertised_fingerprint(state: &WorkspaceState) -> Option<String> {
+    if !crate::peer::gate::enabled() {
+        return None;
+    }
+    state.cfg.lock().unwrap().as_ref().and_then(|c| c.fingerprint.clone())
+}
+
 /// The TXT record, from one place so the initial registration and every
 /// re-announce carry the same key set. `fp`/`peerport` are what make a
 /// discovered instance *pairable*: a browser of the peer list can match `fp`
@@ -868,7 +880,14 @@ fn start_mdns(app: &AppHandle, state: &WorkspaceState, port: u16, instance: &str
         .and_then(|d| d.get("name").and_then(|n| n.as_str()).map(String::from))
         .unwrap_or_else(|| instance.to_string());
     let rev = state.inner.lock().unwrap().as_ref().map(doc_rev).unwrap_or(0);
-    let fingerprint = state.cfg.lock().unwrap().as_ref().and_then(|c| c.fingerprint.clone());
+    // `fp` is the pairing half of this record, and pairing is an experiment
+    // that ships off. Workspace sync legitimately advertises over the same
+    // service type, so the advertisement stays — but without the fingerprint,
+    // which is the only thing that makes an instance *pairable*: a browser
+    // with no `fp` to match drops us from its discovered list by the same rule
+    // that drops an instance too old to have a device identity. Sync is
+    // unaffected; it keys on `name`/`ws`, never on `fp`.
+    let fingerprint = advertised_fingerprint(state);
     let label = device_label(&ws_name, fingerprint.as_deref(), instance);
     let host = format!("{}.local.", mdns_label(instance));
     let props = mdns_props(instance, &ws_name, rev, fingerprint.as_deref());
@@ -994,6 +1013,29 @@ pub fn rescan(app: &AppHandle) {
     });
 }
 
+/// Withdraw this machine from the network: unregister the advertisement, shut
+/// the mDNS daemon down, and forget everything we had discovered.
+///
+/// The counterpart to `start_device_presence`, and what makes the pairing
+/// experiment's OFF position honest — a switch that left us advertising, still
+/// browsing, and still holding a peers map would be a switch that only hid a
+/// pane. Discovery is a subscription; dropping the daemon is what ends it.
+///
+/// Safe to call when nothing is running: presence-only mode may never have
+/// started a daemon, and a user can toggle the experiment off twice.
+pub fn stop_device_presence(app: &AppHandle) {
+    let state = app.state::<WorkspaceState>();
+    if let Some(m) = state.mdns.lock().unwrap().take() {
+        let _ = m.daemon.unregister(&m.fullname);
+        let _ = m.daemon.shutdown();
+    }
+    // The map is a cache of what mDNS last saw. With the browse gone it can
+    // only go stale, and a stale entry is what makes a pane claim a device is
+    // out there when nothing is listening for it.
+    state.peers.lock().unwrap().clear();
+    emit_peers(app);
+}
+
 /// Re-announce with the doc's current rev in TXT, so browsers see how fresh a
 /// peer's copy is before connecting. Best effort — the live sync exchanges
 /// real revs regardless.
@@ -1002,8 +1044,10 @@ fn refresh_mdns(state: &WorkspaceState, doc: &Value) {
     let Some(m) = guard.as_ref() else { return };
     let cfg = state.cfg.lock().unwrap();
     let instance = cfg.as_ref().map(|c| c.instance.clone()).unwrap_or_default();
-    let fingerprint = cfg.as_ref().and_then(|c| c.fingerprint.clone());
     drop(cfg);
+    // Same rule on every re-announce, or a doc change would quietly put the
+    // fingerprint back after the experiment was switched off.
+    let fingerprint = advertised_fingerprint(state);
     let ws_name =
         doc.get("name").and_then(|n| n.as_str()).unwrap_or(&instance).to_string();
     let props = mdns_props(&instance, &ws_name, doc_rev(doc), fingerprint.as_deref());
@@ -1441,5 +1485,28 @@ mod tests {
         let mut rekeyed = peer_at("studio", "192.168.1.31");
         rekeyed.fingerprint = "CC:DD".into();
         assert!(!base.same_facts(&rekeyed), "a new key on the same address is news");
+    }
+
+    #[test]
+    fn an_advertisement_without_a_fingerprint_is_not_pairable() {
+        // peer_discovered drops any record whose fp is empty ("an instance too
+        // old to have a device identity ... cannot be paired with"). That is
+        // the same rule that hides us while the pairing experiment is off, so
+        // it has to hold for an absent fingerprint too.
+        let props = mdns_props("mini", "hut", 3, None);
+        assert!(!props.iter().any(|(k, _)| k == "fp"), "no fp key at all: {props:?}");
+        // Everything sync reads is still there.
+        for key in ["name", "ws", "rev"] {
+            assert!(props.iter().any(|(k, _)| k == key), "sync still needs {key}");
+        }
+    }
+
+    #[test]
+    fn a_fingerprint_is_advertised_when_pairing_is_on() {
+        let props = mdns_props("mini", "hut", 3, Some("AA:BB"));
+        assert_eq!(
+            props.iter().find(|(k, _)| k == "fp").map(|(_, v)| v.as_str()),
+            Some("AA:BB")
+        );
     }
 }

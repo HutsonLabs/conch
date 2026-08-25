@@ -15,6 +15,7 @@
 // Not GUI-only, unlike the update pill: a `th web` browser page can pair
 // perfectly well, so it gets the same nudge.
 import { invoke, listen } from "./tauri.js";
+import { expEnabled } from "./settings.js";
 
 /// How long to wait for a burst of discovery events to finish before asking
 /// what the network looks like. Long enough to collapse a cluster, short
@@ -22,6 +23,10 @@ import { invoke, listen } from "./tauri.js";
 const COALESCE_MS = 400;
 
 export function initPairingChip() {
+  // Experiment-gated. With pairing off the daemon never browses, so the answer
+  // would always be "nothing found" — but the point is that nothing subscribes
+  // and nothing polls, not that the pill happens to stay empty.
+  if (!expEnabled("Pairing")) return;
   const btn = document.getElementById("pairing-btn");
   const label = document.getElementById("pairing-btn-text");
   if (!btn || !label) return;

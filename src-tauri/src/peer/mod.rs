@@ -27,6 +27,7 @@
 // initiated, is a bug that only shows up in the direction nobody tested. There
 // is no "our" and "their" input here; there is a set of two.
 
+pub mod gate;
 pub mod caps;
 pub mod commands;
 pub mod identity;

@@ -2986,8 +2986,11 @@ fn main() {
                     workspace::init(app.clone(), &opts);
                     // Paired devices find each other over mDNS, and `init`
                     // only starts it when sync is on. Serving without it means
-                    // a peer listener nobody can locate.
-                    workspace::start_device_presence(&app.clone(), &opts);
+                    // a peer listener nobody can locate. Gated with the rest of
+                    // pairing: `th web` serves HTTP either way.
+                    if crate::peer::gate::enabled() {
+                        workspace::start_device_presence(&app.clone(), &opts);
+                    }
                 }
             }
         } else {
@@ -3075,7 +3078,9 @@ fn main() {
                     // See the single-instance arm above: without this a plain
                     // `th web` (how the launchd agent runs) advertises
                     // nothing, and every paired device reads as offline.
-                    workspace::start_device_presence(&app.handle().clone(), opts);
+                    if crate::peer::gate::enabled() {
+                        workspace::start_device_presence(&app.handle().clone(), opts);
+                    }
                 }
                 None => {
                     // A plain launch is still a device on the network. Pairing
@@ -3086,9 +3091,15 @@ fn main() {
                     // for nobody, and left the peer port unbound. Two such
                     // machines could not find each other, and the Pairing pane
                     // showed an empty list with no way to explain itself.
-                    let opts = cli::WebOpts::default_for_forwarded(&[]);
-                    workspace::start_device_presence(&app.handle().clone(), &opts);
-                    web::ensure_peer_listener(&app.handle().clone());
+                    // Pairing is an experiment and ships off: with the flag
+                    // clear, a plain launch advertises nothing and binds no
+                    // peer port. See peer::gate — the switch has to make the
+                    // subsystem stand still, not merely hide its pane.
+                    if crate::peer::gate::enabled() {
+                        let opts = cli::WebOpts::default_for_forwarded(&[]);
+                        workspace::start_device_presence(&app.handle().clone(), &opts);
+                        web::ensure_peer_listener(&app.handle().clone());
+                    }
                     create_main_window(&app.handle().clone());
                     // `th README.md`. Queued after the window exists so the
                     // frontend's startup drain is guaranteed to find it; a
@@ -3223,6 +3234,8 @@ fn main() {
             ssh::ssh_forget_host_key,
             ssh::ssh_config_hosts,
             peer_invoke,
+            peer::commands::pairing_enabled,
+            peer::commands::pairing_set_enabled,
             peer::commands::peer_list,
             peer::commands::peer_discovered,
             peer::commands::peer_rescan,

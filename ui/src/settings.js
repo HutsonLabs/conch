@@ -100,6 +100,14 @@ export const DEFAULTS = {
   expFleet: false,
   // Notifications: the titlebar bell and the OS banners that accompany it.
   expNotifications: false,
+  // Pairing: device-to-device trust, and every surface that reads from it —
+  // the Pairing pane, the titlebar "devices found" pill, peer anchors, and the
+  // daemon's mDNS presence and peer listener. Off means off: with this clear
+  // the backend advertises nothing, binds no peer port and runs no liveness
+  // poller (see peer::gate on the Rust side), because a machine that pairs
+  // with another has been observed to disturb the terminal, and an experiment
+  // nobody switched on must not be able to do that.
+  expPairing: false,
 };
 
 /// Is an experiment switched on? The one reader every gate goes through, so

@@ -543,7 +543,12 @@ pub fn start(app: AppHandle, opts: WebOpts) -> Result<(), String> {
     // so the first pairing made while we serve is honored without a restart,
     // and until one exists every handshake is refused (an empty pin set accepts
     // nothing).
-    ensure_peer_listener(&app);
+    // Pairing off: no peer port. `th web` still serves HTTP exactly as before
+    // — the two have always been separate lifetimes (see the note at the plain
+    // launch path in main.rs), and this keeps them separate in both directions.
+    if crate::peer::gate::enabled() {
+        ensure_peer_listener(&app);
+    }
 
     if let Some((listener, sock)) = unix_listener {
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();

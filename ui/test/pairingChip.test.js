@@ -33,9 +33,19 @@ function fakeBtn() {
   };
 }
 
-let btn, label, mod;
+let btn, label, mod, settingsMod;
 
 beforeAll(async () => {
+  // settings.js reads localStorage; the chip is experiment-gated and every
+  // test below is about what it does once switched ON.
+  globalThis.localStorage ??= (() => {
+    const m = new Map();
+    return {
+      getItem: (k) => (m.has(k) ? m.get(k) : null),
+      setItem: (k, v) => m.set(k, String(v)),
+      removeItem: (k) => m.delete(k),
+    };
+  })();
   globalThis.window ??= {};
   globalThis.window.__TAURI__ = {
     core: {
@@ -55,10 +65,12 @@ beforeAll(async () => {
     getElementById: (id) =>
       id === "pairing-btn" ? btn : id === "pairing-btn-text" ? label : null,
   };
+  settingsMod = await import("../src/settings.js");
   mod = await import("../src/pairingChip.js");
 });
 
 beforeEach(() => {
+  settingsMod.setSettings({ expPairing: true });
   btn = fakeBtn();
   label = { textContent: "" };
   found = [];
@@ -141,4 +153,18 @@ test("a burst of discovery events costs one backend call, not one per event", as
   for (let i = 0; i < 10; i++) fire();
   await settle();
   expect(asks - atBoot).toBe(1);
+});
+
+test("with the pairing experiment off the pill wires nothing at all", async () => {
+  // The point of the switch is not an empty pill — it is that nothing
+  // subscribes and nothing polls. The daemon does not browse when pairing is
+  // off, so a chip that still asked would be asking about a subsystem that is
+  // deliberately standing still.
+  settingsMod.setSettings({ expPairing: false });
+  mod.initPairingChip();
+  await settle();
+  expect(asks).toBe(0);
+  expect(listeners.size).toBe(0);
+  expect(btn.hidden).toBe(true);
+  expect(btn.handlers.click).toBeUndefined();
 });

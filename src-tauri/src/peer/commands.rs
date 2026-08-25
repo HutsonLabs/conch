@@ -193,6 +193,12 @@ pub fn announce_change(app: &AppHandle) {
 /// pairings never calls it, and the poller costs nothing until the first client
 /// asks for the table.
 fn watch_liveness(app: &AppHandle) {
+    // Nothing ticks while pairing is off. This poller probes every offline
+    // device's address on a timer and broadcasts the result to every client;
+    // an experiment that is switched off must not do that even once.
+    if !crate::peer::gate::enabled() {
+        return;
+    }
     static STARTED: OnceLock<()> = OnceLock::new();
     if STARTED.set(()).is_err() {
         return;
@@ -202,6 +208,12 @@ fn watch_liveness(app: &AppHandle) {
         let mut last: Option<Vec<PeerRow>> = None;
         loop {
             std::thread::sleep(std::time::Duration::from_secs(WATCH_INTERVAL_SECS));
+            // Re-checked every tick, not just at start: switching the
+            // experiment off mid-session has to stop the probing, and this
+            // thread outlives the toggle.
+            if !crate::peer::gate::enabled() {
+                continue;
+            }
             let Ok(now) = rows(&app) else { continue };
             // Diff before emitting: a row repaint is cheap, but waking every
             // browser client every ten seconds forever is not.
@@ -271,6 +283,38 @@ pub fn peer_discovered(app: AppHandle) -> Result<Vec<DiscoveredDevice>, String> 
     out.dedup_by(|a, b| a.fingerprint == b.fingerprint);
     out.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.host.cmp(&b.host)));
     Ok(out)
+}
+
+// --- the experiment switch ---------------------------------------------------
+
+/// Is pairing switched on? Read by the frontend at boot so its checkbox and
+/// the daemon's behaviour cannot disagree about a subsystem the user thinks
+/// they turned off.
+#[tauri::command(async)]
+pub fn pairing_enabled() -> bool {
+    crate::peer::gate::enabled()
+}
+
+/// Switch pairing on or off.
+///
+/// Turning it ON starts the subsystem immediately — presence and the peer
+/// listener — so the pane it reveals is not lying about being usable. Turning
+/// it OFF stops everything that ticks (the liveness poller checks the flag on
+/// every pass) and withdraws this machine's advertisement; a listener already
+/// bound stays bound until the next launch, which accepts nothing once the
+/// pairing store is the only thing that could authorise a peer.
+#[tauri::command(async)]
+pub fn pairing_set_enabled(app: AppHandle, enabled: bool) -> Result<(), String> {
+    crate::peer::gate::set_enabled(enabled)?;
+    if enabled {
+        let opts = crate::cli::WebOpts::default_for_forwarded(&[]);
+        crate::workspace::start_device_presence(&app, &opts);
+        crate::web::ensure_peer_listener(&app);
+    } else {
+        crate::workspace::stop_device_presence(&app);
+    }
+    announce_change(&app);
+    Ok(())
 }
 
 // --- dismissed discoveries ---------------------------------------------------
@@ -356,6 +400,13 @@ pub fn peer_rescan(app: AppHandle) -> Result<Vec<DiscoveredDevice>, String> {
 /// a few minutes. Returns how long the window will stay open.
 #[tauri::command(async)]
 pub fn peer_arm(app: AppHandle) -> Result<u64, String> {
+    // Defence in depth. The pane that offers this is hidden while the
+    // experiment is off, but the command surface is reachable from the web
+    // bridge too, and "switched off" has to mean the subsystem cannot be
+    // started sideways — not merely that the button is out of sight.
+    if !crate::peer::gate::enabled() {
+        return Err("pairing is off — turn it on in Settings \u{25b8} Experiments".into());
+    }
     crate::peer::invite::arm(&app)
 }
 
@@ -383,6 +434,13 @@ pub fn peer_pair_start(
     host: String,
     port: Option<u16>,
 ) -> Result<SessionView, String> {
+    // Defence in depth. The pane that offers this is hidden while the
+    // experiment is off, but the command surface is reachable from the web
+    // bridge too, and "switched off" has to mean the subsystem cannot be
+    // started sideways — not merely that the button is out of sight.
+    if !crate::peer::gate::enabled() {
+        return Err("pairing is off — turn it on in Settings \u{25b8} Experiments".into());
+    }
     let host = host.trim();
     if host.is_empty() {
         return Err("no address to pair with".into());

@@ -178,7 +178,16 @@ function paintExperimentFlags() {
 /// opening the terminal first — setPanel refuses to close the last panel, and
 /// that rule outranks this one.
 function followExperiments(changed) {
-  if (!("expFleet" in changed) && !("expNotifications" in changed)) return;
+  // Pairing reaches further than the other two: the daemon's mDNS presence,
+  // its peer listener and its liveness poller all follow this flag, and none
+  // of them can see localStorage. Told first, before any repaint, so the
+  // subsystem is already standing still when the surfaces that read it redraw.
+  if ("expPairing" in changed) {
+    invoke("pairing_set_enabled", { enabled: changed.expPairing === true }).catch(() => {});
+  }
+  if (!("expFleet" in changed) && !("expNotifications" in changed) && !("expPairing" in changed)) {
+    return;
+  }
   paintExperimentFlags();
   if (changed.expFleet === false && panelOn("fleet")) {
     if (openPanels().length === 1) setPanel("terminal", true);
@@ -508,7 +517,16 @@ async function bootstrap() {
   // last, and unconditionally: the prompt has to be able to appear no matter
   // which surface the user is looking at, since the person at the *other*
   // keyboard is standing there waiting to compare six words.
-  import("./peerPair.js").then((m) => m.watchPeerOffers(listen)).catch(() => {});
+  // Experiment-gated: with pairing off nothing can dial us (the daemon binds
+  // no peer port), so there is no offer to answer and no reason to load the
+  // wizard's graph.
+  if (expEnabled("Pairing")) {
+    import("./peerPair.js").then((m) => m.watchPeerOffers(listen)).catch(() => {});
+  }
+  // The daemon cannot read localStorage, so the flag is mirrored to it — once
+  // here, and on every change below. Without this a fresh install would keep
+  // whatever the marker file last said instead of what the checkbox shows.
+  invoke("pairing_set_enabled", { enabled: expEnabled("Pairing") }).catch(() => {});
 }
 
 bootstrap();

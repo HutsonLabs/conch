@@ -13,6 +13,7 @@
 //
 // The switcher renders into the titlebar's workspace path dropdown
 // (#path-menu); titlebar.js owns opening/closing that menu.
+import { expEnabled } from "./settings.js";
 import { invoke, listen } from "./tauri.js";
 import { el, mkBtn } from "./dom.js";
 import { openSshModal } from "./sshModal.js";
@@ -168,6 +169,16 @@ async function refreshGit(anchor) {
 /// diffed. Failure leaves the table as it was: a peer list we couldn't fetch
 /// must not silently downgrade every chip to "not paired" mid-session.
 async function refreshPeers() {
+  // Pairing off: no table to fetch, and the chips that read it fall back to
+  // their unpaired rendering. Cleared rather than left alone, so switching the
+  // experiment off drops the peer badges instead of stranding them.
+  if (!expEnabled("Pairing")) {
+    if (peers.size) {
+      peers.clear();
+      render();
+    }
+    return;
+  }
   let list;
   try {
     list = await invoke("peer_list");
