@@ -1,6 +1,6 @@
 [package]
 name = "term-hut"
-version = "26.8.54"
+version = "26.8.55"
 edition = "2021"
 license = "PolyForm-Noncommercial-1.0.0"
 
