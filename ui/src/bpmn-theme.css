@@ -1,0 +1,275 @@
+/* The BPMN editor in the app's colors — an override sheet for the vendored
+   bpmn-js stylesheet, injected right after it by src/bpmnView.js.
+ *
+ * Why a file and not a block in index.html: vendor/bpmn-js/bpmn.css is 124 KB
+ * and only loaded the first time a .bpmn file is opened, so these overrides
+ * have to arrive with it. It is also the one sheet in the app that fights back
+ * — every rule here exists to beat something bpmn-js already said.
+ *
+ * Three mechanisms, in the order the diagram uses them:
+ *
+ *   1. bpmn-js's own custom properties. diagram-js declares its whole palette
+ *      on `.djs-parent` and bpmn-js repeats it on `.bjs-container`; everything
+ *      its chrome draws with (palette, context pad, popup menu, outlines,
+ *      resizers) resolves through them. Re-pointing those at the app's tokens
+ *      themes the chrome wholesale. The selectors are doubled
+ *      (`.djs-parent.djs-parent`) purely for specificity, so this works even
+ *      if the sheet order ever changes.
+ *
+ *   2. Rules for the handful of surfaces bpmn-js styles with literal colors
+ *      rather than its own properties.
+ *
+ *   3. Shape colors. These are NOT custom properties and not attributes: the
+ *      renderer writes them into each element's inline `style`, so CSS can
+ *      only reach them with `!important`. Matching on the inline value —
+ *      `[style*="stroke: rgb(34, 36, 42)"]`, bpmn-js's default `#22242A`, and
+ *      `rgb(255, 255, 255)` for its default white fill — is what keeps a
+ *      diagram that carries its OWN colors (bioc:stroke / bioc:fill in the
+ *      XML) untouched: only the defaults are repainted, an author's choices
+ *      survive. The rgb() spelling is the CSSOM's mandated serialization for
+ *      legacy sRGB colors, so it is the same string in every engine; the two
+ *      literals are pinned against a vendor bump by ui/test/bpmnTheme.test.js.
+ *
+ * Nothing here is CodeMirror's `theme()` — plain CSS, on purpose. A theme
+ * object cannot carry `&light`/`&dark` (see ui/src/editorTheme.js), and none of
+ * this needs to: every value below is an app token, so a theme switch, which
+ * only rewrites those tokens on :root, repaints the diagram with no JS at all.
+ *
+ * The bpmn.io watermark is a licence condition. It is never hidden here — it is
+ * given a color that is actually legible on a dark canvas, which is the same
+ * requirement read the other way. */
+
+/* --- 1. bpmn-js's palette, re-pointed at the app's tokens ---------------- */
+
+.djs-parent.djs-parent,
+.bjs-container.bjs-container,
+.djs-popup-parent.djs-popup-parent {
+  /* The greys run dark -> light in bpmn-js (15 is ink, 97 is a near-white
+     panel). The app's tokens run the same way in a light theme and invert
+     themselves in a dark one, which is exactly the point. */
+  --color-grey-225-10-15: var(--text);
+  --color-grey-225-10-35: var(--subtext);
+  --color-grey-225-10-55: var(--border-strong);
+  --color-grey-225-10-75: var(--border);
+  --color-grey-225-10-80: var(--border);
+  --color-grey-225-10-85: var(--surface);
+  --color-grey-225-10-90: var(--surface);
+  --color-grey-225-10-95: var(--surface);
+  --color-grey-225-10-97: var(--bg-alt);
+
+  /* Every blue is an accent: selection outlines, hover, bendpoints, the
+     drilldown button, breadcrumb links. */
+  --color-blue-205-100-45: var(--accent);
+  --color-blue-205-100-45-opacity-30: color-mix(in srgb, var(--accent) 30%, transparent);
+  --color-blue-205-100-50: var(--accent);
+  --color-blue-205-100-50-opacity-15: color-mix(in srgb, var(--accent) 15%, transparent);
+  --color-blue-205-100-70: color-mix(in srgb, var(--accent) 55%, transparent);
+  --color-blue-205-100-95: color-mix(in srgb, var(--accent) 18%, var(--bg-alt));
+
+  --color-green-150-86-44: var(--green);
+
+  --color-red-360-100-40: var(--red);
+  --color-red-360-100-45: var(--red);
+  /* The two pale reds are error-tooltip surfaces: a wash over the panel, not a
+     fixed pink, or they glow on a dark theme. */
+  --color-red-360-100-92: color-mix(in srgb, var(--red) 25%, var(--bg-alt));
+  --color-red-360-100-97: color-mix(in srgb, var(--red) 14%, var(--bg-alt));
+
+  /* "White" is the page behind things and "black" is ink — so they swap with
+     the appearance like everything else. */
+  --color-white: var(--bg-alt);
+  --color-black: var(--text);
+  --color-black-opacity-05: color-mix(in srgb, var(--text) 5%, transparent);
+  --color-black-opacity-10: color-mix(in srgb, var(--text) 10%, transparent);
+  --color-black-opacity-30: color-mix(in srgb, var(--text) 30%, transparent);
+
+  /* The canvas is the pane's own background, so the diagram sits in the app
+     rather than on a sheet of paper laid over it. */
+  --canvas-fill-color: var(--bpmn-canvas-fill);
+
+  /* Chrome the base palette can't reach on its own. */
+  --context-pad-entry-background-color: var(--bg-alt);
+  --context-pad-entry-hover-background-color: var(--surface);
+  --palette-background-color: var(--bg-alt);
+  --palette-border-color: var(--border);
+  --palette-entry-color: var(--text);
+  --palette-entry-hover-color: var(--accent);
+  --palette-entry-selected-color: var(--accent);
+  --palette-separator-color: var(--border);
+  --palette-toggle-hover-background-color: var(--surface);
+
+  --popup-background-color: var(--bg-alt);
+  --popup-border-color: var(--border);
+  --popup-entry-hover-color: var(--surface);
+  --popup-entry-title-color: var(--text);
+  --popup-description-color: var(--subtext);
+  --popup-disabled-color: var(--border-strong);
+  --popup-no-results-color: var(--subtext);
+  --popup-header-entry-selected-color: var(--accent);
+  --popup-header-group-divider-color: var(--border);
+  --popup-search-border-color: var(--border);
+  --popup-search-focus-background-color: var(--bg);
+  --popup-search-focus-border-color: var(--accent);
+  --popup-shadow-color: var(--scrim);
+  --popup-tab-color: var(--subtext);
+  --popup-tab-active-color: var(--text);
+  --popup-tab-hover-color: var(--text);
+  --popup-tab-active-border-color: var(--accent);
+  --popup-tab-focus-border-color: var(--accent);
+  --popup-tab-strip-border-color: var(--border);
+
+  --search-container-background-color: var(--bg-alt);
+  --search-input-border-color: var(--border);
+  --search-input-focus-background-color: var(--bg);
+  --search-input-focus-border-color: var(--accent);
+  --search-preselected-background-color: var(--surface);
+  --search-result-hover-background-color: var(--surface);
+  --search-result-secondary-color: var(--subtext);
+  --search-shadow-color: var(--scrim);
+
+  --element-dragger-color: var(--accent);
+  --element-hover-outline-fill-color: var(--accent);
+  --element-selected-outline-stroke-color: var(--accent);
+  --element-selected-outline-secondary-stroke-color:
+    color-mix(in srgb, var(--accent) 55%, transparent);
+  --lasso-fill-color: color-mix(in srgb, var(--accent) 15%, transparent);
+  --lasso-stroke-color: var(--accent);
+  --bendpoint-fill-color: var(--accent);
+  --bendpoint-stroke-color: var(--bg-alt);
+  --resizer-fill-color: var(--accent);
+  --resizer-stroke-color: var(--bg-alt);
+  --snap-line-stroke-color: var(--yellow);
+  --space-tool-crosshair-stroke-color: var(--accent);
+  --shape-attach-allowed-stroke-color: var(--accent);
+  --shape-connect-allowed-fill-color: color-mix(in srgb, var(--green) 18%, transparent);
+  --shape-drop-allowed-fill-color: color-mix(in srgb, var(--green) 18%, transparent);
+  --shape-drop-not-allowed-fill-color: color-mix(in srgb, var(--red) 18%, transparent);
+  --shape-resize-preview-stroke-color: var(--accent);
+
+  --tooltip-error-background-color: color-mix(in srgb, var(--red) 14%, var(--bg-alt));
+  --tooltip-error-border-color: var(--red);
+  --tooltip-error-color: var(--red);
+
+  --breadcrumbs-background-color: var(--bg-alt);
+  --breadcrumbs-border-color: var(--border);
+  --breadcrumbs-item-color: var(--accent);
+  --breadcrumbs-arrow-color: var(--subtext);
+  --breadcrumbs-focus-outline-color: var(--accent);
+  --drilldown-fill-color: var(--bg-alt);
+  --drilldown-background-color: var(--accent);
+  --drilldown-focus-outline-color: var(--accent);
+
+  /* The chrome's typeface is the app's UI face; the *diagram* keeps Arial,
+     because a label's font is part of the document's layout — bpmn-js measures
+     text to wrap it, and swapping the family reflows every label. */
+  --bjs-font-family: var(--font-ui);
+  --popup-font-family: var(--font-ui);
+  --breadcrumbs-font-family: var(--font-ui);
+  --search-font-family: var(--font-ui);
+}
+
+/* --- 2. surfaces bpmn-js colors literally ------------------------------- */
+
+/* The canvas host and the SVG itself. The `.djs-container` fill only reaches
+   the area outside the diagram in some builds, so both are named. */
+.bpmn-canvas {
+  background: var(--bpmn-canvas-fill);
+  --bpmn-canvas-fill: var(--bg);
+  /* Shape ink and paper — see part 3. Kept as named properties so a future
+     view (a read-only .bpmn preview, say) can re-point them in one place. */
+  --bpmn-shape-stroke: var(--text);
+  --bpmn-shape-fill: var(--surface);
+}
+.bpmn-canvas .djs-container > svg,
+.bpmn-canvas .bjs-container > svg { background: var(--bpmn-canvas-fill); }
+
+/* The label editor is a contenteditable div positioned over the shape, styled
+   inline by bpmn-js with a white background and a #ccc border — so it needs
+   `!important`, and the text needs a color of its own or it inherits the
+   element's stroke and vanishes into the fill. */
+.bpmn-canvas .djs-direct-editing-parent {
+  background-color: var(--bg-alt) !important;
+  border: 1px solid var(--accent) !important;
+  border-radius: 0.25rem;
+  box-shadow: 0 0.25rem 0.75rem var(--scrim);
+}
+.bpmn-canvas .djs-direct-editing-content { color: var(--text) !important; }
+.bpmn-canvas .djs-direct-editing-content:focus { outline: none; }
+
+/* Overlays are app-authored content in bpmn-js's frame; give them the app's
+   own text color so an overlay isn't black-on-dark by default. */
+.bpmn-canvas .djs-overlay { color: var(--text); }
+
+/* The popup and search chrome ship inline SVG icons with hard-coded fills
+   (#22242A ink, #818798 for the "docs" arrow). These are attributes, not
+   inline styles, so plain CSS wins. */
+.bpmn-canvas svg path[fill="#22242A"] { fill: currentColor; }
+.bpmn-canvas svg path[fill="#818798"] { fill: var(--subtext); }
+
+/* The palette and context pad are floating panels; the app gives its floating
+   panels a soft edge rather than a hard one. The pad's icons are font glyphs
+   with no color of their own — they inherit, and what they'd inherit from is
+   the page, so it's named here. */
+.bpmn-canvas .djs-palette,
+.bpmn-canvas .djs-context-pad .entry {
+  box-shadow: 0 0.125rem 0.5rem var(--scrim);
+}
+.bpmn-canvas .djs-context-pad .entry { color: var(--text); }
+.bpmn-canvas .djs-context-pad .entry:hover { color: var(--accent); }
+.bpmn-canvas .djs-palette .entry:focus-visible,
+.bpmn-canvas .djs-context-pad .entry:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* The bpmn.io watermark. Positioned and colored inline (#404040), which on a
+   dark canvas is a dark grey mark on a dark panel — i.e. the one thing the
+   licence forbids. `!important` here makes it MORE visible, never less: the
+   logo is drawn with `fill: currentColor`, so a legible color is all it takes.
+   Do not lower this opacity, and do not lay anything over it. */
+.bpmn-canvas .bjs-powered-by {
+  color: var(--subtext) !important;
+  opacity: 1 !important;
+}
+.bpmn-canvas .bjs-powered-by:hover { color: var(--text) !important; }
+
+/* --- 3. shape colors ---------------------------------------------------- */
+
+/* bpmn-js's defaults, and only its defaults: `#22242A` ink, white paper. An
+   element with colors of its own in the XML matches neither and is left
+   exactly as the author drew it. `!important` is not a shortcut here — the
+   renderer writes these into the inline style attribute, and nothing weaker
+   can reach them.
+ *
+ * Both spellings of each default are matched, because the CSSOM keeps a color
+ * keyword as the keyword (`fill: white`) and normalizes everything else to
+ * rgb() (`#22242A` -> `rgb(34, 36, 42)`); which one bpmn-js wrote depends on
+ * the call site. */
+.bpmn-canvas .djs-visual [style*="stroke: rgb(34, 36, 42)"],
+.bpmn-canvas .djs-visual [style*="stroke: black"],
+.bpmn-canvas .djs-visual [style*="stroke: rgb(0, 0, 0)"],
+.bpmn-canvas marker [style*="stroke: rgb(34, 36, 42)"],
+.bpmn-canvas marker [style*="stroke: black"],
+.bpmn-canvas marker [style*="stroke: rgb(0, 0, 0)"] {
+  stroke: var(--bpmn-shape-stroke) !important;
+}
+.bpmn-canvas .djs-visual [style*="fill: white"],
+.bpmn-canvas .djs-visual [style*="fill: rgb(255, 255, 255)"],
+.bpmn-canvas marker [style*="fill: white"],
+.bpmn-canvas marker [style*="fill: rgb(255, 255, 255)"] {
+  fill: var(--bpmn-shape-fill) !important;
+}
+/* Ink used as a fill: labels, event markers, the bars of a gateway, and the
+   arrowheads — which live in <defs> as markers, outside .djs-visual. */
+.bpmn-canvas .djs-visual [style*="fill: rgb(34, 36, 42)"],
+.bpmn-canvas .djs-visual [style*="fill: black"],
+.bpmn-canvas .djs-visual [style*="fill: rgb(0, 0, 0)"],
+.bpmn-canvas marker [style*="fill: rgb(34, 36, 42)"],
+.bpmn-canvas marker [style*="fill: black"],
+.bpmn-canvas marker [style*="fill: rgb(0, 0, 0)"] {
+  fill: var(--bpmn-shape-stroke) !important;
+}
+/* The drag preview of a not-yet-real connection (#333). */
+.bpmn-canvas .djs-dragger [style*="stroke: rgb(51, 51, 51)"] {
+  stroke: var(--accent) !important;
+}
