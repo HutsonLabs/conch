@@ -341,7 +341,13 @@ fn pty_spawn(
                 cmd
             }
             None => {
-                let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+                // Under Flatpak the shell has to come from the host's passwd
+                // database: `$SHELL` here is the runtime's /bin/sh, so reading
+                // it hands a bare `sh` to somebody whose shell is zsh. Falls
+                // through to the ordinary answer everywhere else.
+                let shell = hostspawn::login_shell()
+                    .or_else(|| std::env::var("SHELL").ok().filter(|s| !s.is_empty()))
+                    .unwrap_or_else(|| "/bin/zsh".into());
                 let mut cmd = disclaim::session_command(std::ffi::OsStr::new(&shell));
                 cmd.args(["-l"]);
                 cmd

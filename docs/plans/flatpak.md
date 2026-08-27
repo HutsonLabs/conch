@@ -80,6 +80,43 @@ hangup ladder, `killpg` on the foreground group).
   to unset), so a host-session `ZMX_SESSION_PREFIX` survives into a zmx pane.
   Narrow; documented at the call site.
 
+### The controlling terminal: neither side can hold it
+
+Found in the field on 2026-08-27, on the WebDesk host: every pane came up with
+
+```
+sh: cannot set terminal process group (-1): Inappropriate ioctl for device
+sh: no job control in this shell
+```
+
+`wrap_session` was copying `get_controlling_tty()`, which portable_pty defaults
+to `true`, so the in-sandbox `flatpak-spawn` called `setsid()`+`TIOCSCTTY` and
+the pty's controlling session was a *sandbox* session. The shell, on the far
+side of the portal, is in a different session, so `tcgetpgrp(0)` returned ENOTTY
+and bash disabled job control -- no `^C`, no `^Z`, no `fg`.
+
+The host cannot take the terminal back either: the slave belongs to the
+sandbox's devpts instance and `TIOCSCTTY` from the host is EPERM, `setsid
+--ctty` included. Measured four ways on AlmaLinux 10.2 / flatpak 1.16:
+
+| sandbox claims tty | host wrapper | result |
+| --- | --- | --- |
+| yes | none | the two errors above, `monitor off` |
+| yes | `setsid --ctty` | `failed to set the controlling terminal: EPERM` |
+| no | `setsid --ctty` | same EPERM |
+| **no** | **none** | **`monitor on`, clean** |
+
+So neither side claims it, and the shell that is actually reading the terminal
+sets the foreground group itself. `--watch-bus` already covers the hangup case
+that a controlling terminal would otherwise have handled.
+
+The same field report turned up the `sh:` in those messages: `$SHELL` inside the
+sandbox is the runtime's `/bin/sh`, so the terminal was handing out a bare `sh`
+to a user whose shell is zsh. `hostspawn::login_shell()` now asks the host's
+passwd database instead -- passwd rather than the host's `$SHELL`, because under
+a systemd unit the far side is not a login session and has no `$SHELL` worth
+reading.
+
 ### Already fine, no change needed
 
 `ensure_cli_symlink` and `cli_status` are gated on the exe living inside
@@ -93,6 +130,7 @@ Flatpak CLI entry point is
 degradation, not a crash, and each wants its own thought about whether host or
 sandbox is right:
 
+- ~~the login shell~~ — done, see above.
 - `shells.rs` — `zmx_path()` probes filesystem prefixes that do not exist in the
   sandbox, so zmx reads as "not installed" and panes fall back to Tier 1. Safe,
   but it silently costs persistent shells.
