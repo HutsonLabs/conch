@@ -215,9 +215,7 @@ export function htmlSrcdoc(text, baseHref) {
 /// `allow-scripts` until the reader asks. Those two together would hand the
 /// page the app's own origin, which is the one combination that makes a
 /// sandbox decorative — so scripts run in an opaque origin or not at all.
-function renderHtml(body, tab, payload) {
-  const bar = div("html-bar");
-  const note = el("span", "html-note", "");
+function renderHtml(body, tab, payload, onActions) {
   const frame = el("iframe", "html-frame");
   frame.setAttribute("referrerpolicy", "no-referrer");
   let scripts = false;
@@ -231,22 +229,29 @@ function renderHtml(body, tab, payload) {
     const base = tab.conn ? null : assetBase(tab.path);
     const text = payload.text ?? "";
     frame.srcdoc = base ? htmlSrcdoc(text, base) : text;
-    note.textContent = tab.conn
-      ? "Rendered without local assets — this file is on a remote host."
-      : scripts
-        ? "Scripts are running, in a frame with no access to this app."
-        : "Scripts are off.";
+    // The sandbox's state is the button's own (pressed = running), so the
+    // header says it once rather than twice; the note is kept only for what
+    // the button can't say — that a remote page renders without its assets.
+    onActions([
+      {
+        id: "html-scripts",
+        icon: "scripts",
+        title: scripts
+          ? "Scripts are running, in a frame with no access to this app — click to stop them"
+          : "Run this page's scripts, in a frame with no access to this app",
+        run: () => {
+          scripts = !scripts;
+          paint(); // re-navigates the frame, which is what applies the new sandbox
+        },
+        toggle: true,
+        on: scripts,
+      },
+      ...(tab.conn
+        ? [{ id: "html-note", kind: "status", text: "no local assets — remote file" }]
+        : []),
+    ]);
   };
 
-  const btn = mkBtn("Run scripts", "modal-btn", () => {
-    scripts = !scripts;
-    btn.textContent = scripts ? "Stop scripts" : "Run scripts";
-    btn.classList.toggle("on", scripts);
-    paint(); // re-navigates the frame, which is what applies the new sandbox
-  });
-  bar.appendChild(btn);
-  bar.appendChild(note);
-  body.appendChild(bar);
   body.appendChild(frame);
   paint();
 
@@ -343,20 +348,25 @@ function renderOutput(host, out) {
 ///
 /// `tab` is the preview tab ({path, title, view}); `payload` is what the
 /// editor fetched: {bytes} for image/media/hex/pdf, {text} for a notebook.
-/// `actions` are the buttons under the header — the caller owns them because
-/// what's on offer depends on the anchor and the platform (a remote file has
-/// no local app to open it with).
+/// `actions` are the caller's own contributions to the pane header — the
+/// caller owns them because what's on offer depends on the anchor and the
+/// platform (a remote file has no local app to open it with).
+///
+/// There is no bar here any more: the caller's actions and whatever the view
+/// contributes go to `hooks.actions(list)`, which seats them in the pane
+/// header (viewActions.js). The pane's header already names the file, so a
+/// preview no longer repeats it.
 ///
 /// Returns a cleanup function: object URLs are revoked when the preview is
 /// replaced, so a session spent clicking through images doesn't hold every
 /// one of them in memory.
 export function renderPreview(host, tab, payload, actions = [], hooks = {}) {
   host.textContent = "";
-  const bar = div("preview-bar");
-  bar.appendChild(div("preview-name", tab.title));
-  if (payload?.bytes) bar.appendChild(div("preview-size", humanSize(payload.bytes.length)));
-  for (const a of actions) bar.appendChild(mkBtn(a.label, "modal-btn", a.run));
-  host.appendChild(bar);
+  // The caller's actions come first and stay put; a view republishes its own
+  // (a zoom level, a save state) as often as it likes.
+  const publish = hooks.actions ?? (() => {});
+  const onActions = (own = []) => publish([...actions, ...own]);
+  onActions();
 
   const body = div("preview-body");
   host.appendChild(body);
@@ -420,7 +430,7 @@ export function renderPreview(host, tab, payload, actions = [], hooks = {}) {
     body.appendChild(doc);
   } else if (tab.view === "html") {
     body.classList.add("preview-fill");
-    disposeView = renderHtml(body, tab, payload);
+    disposeView = renderHtml(body, tab, payload, onActions);
   } else if (tab.view === "bpmn") {
     // The only editable view here, so it needs a way back to disk — hooks.save
     // comes from editor.js, which owns the transport (this module has no
@@ -433,7 +443,7 @@ export function renderPreview(host, tab, payload, actions = [], hooks = {}) {
     import("./bpmnView.js")
       .then(({ renderBpmn }) => {
         if (gone) return;
-        live = renderBpmn(mount, payload.text ?? "", { onSave: hooks.save });
+        live = renderBpmn(mount, payload.text ?? "", { onSave: hooks.save, onActions });
       })
       .catch((e) => {
         if (!gone) mount.appendChild(div("preview-note", `The BPMN editor failed to load: ${e}`));
@@ -451,7 +461,7 @@ export function renderPreview(host, tab, payload, actions = [], hooks = {}) {
       // The canvas fills the pane rather than sitting in the body's padded
       // column — it's a viewport, not a document.
       body.classList.add("preview-fill");
-      disposeView = renderExcalidrawCanvas(body, scene);
+      disposeView = renderExcalidrawCanvas(body, scene, { onActions });
     }
   } else {
     const bytes = payload.bytes;

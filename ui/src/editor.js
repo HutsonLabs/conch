@@ -48,6 +48,7 @@ import {
   tags as t, languageForFilename,
 } from "../vendor/codemirror/codemirror.js";
 import { setPressed, asStatus } from "./a11y.js";
+import { renderActions } from "./viewActions.js";
 import { buildTheme } from "./editorTheme.js";
 
 const AUTOSAVE_MS = 800;
@@ -404,7 +405,7 @@ let bufferRoot = "";      // workspace key the buffer was opened under (anchor p
 let cursorTimer = null;   // debounce for persisting the cursor offset
 let lastSavedDoc = "";     // doc text as last persisted (to skip no-op writes)
 
-let pathEl, langEl, statusEl;
+let pathEl, langEl, statusEl, actionsEl;
 // #editor-host (CodeMirror) vs #diff-host (git diffs) vs #preview-host
 // (preview.js's image/media/notebook/hex viewers). One shows at a time.
 let hostEl, diffEl, previewEl;
@@ -502,6 +503,9 @@ function renderTabs() {
     })),
     core.activeTab?.id,
   );
+  // Opening or closing a tab is what makes the strip appear and disappear, so
+  // the header's file name is decided here rather than on activation alone.
+  paintPathLabel();
 }
 
 // --- Editor gutter change markers (#61) ---
@@ -738,6 +742,10 @@ const core = createEditorCore({
   /// still being read.
   beginTab: (tab) => {
     closeColorPicker(); // a picker aimed at the old buffer must not outlive it
+    // The outgoing view's buttons go with it — the incoming one publishes its
+    // own, and a Save that still points at the diagram you just left is worse
+    // than no button at all.
+    setViewActions();
     renderTabs();
     if (tab.kind !== "file") return;
     ensureView();
@@ -1039,26 +1047,37 @@ async function loadPreview(tab) {
   }
   if (tok !== previewToken || core.activeTab !== tab) return;
   const actions = [];
-  // The same flip the header's toggle does — worth repeating here, where the
-  // rendered view is what you're looking at and the source is what you want.
-  if (dualView(tab.path)) actions.push({ label: "Show the source", run: toggleRendered });
+  // "Show the source" isn't repeated here: it's #editor-render in the header,
+  // one row up and already pressed while the rendered side is showing.
   if (canHandOff(conn)) {
     actions.push({
-      label: "Open in default app",
+      id: "preview-open",
+      icon: "external",
+      title: "Open in the default app",
       run: () => invoke("fs_open_default", { path: tab.path, conn: null })
         .catch((err) => toast(`Could not open: ${err}`, "err")),
     });
   }
   // The BPMN editor writes back; every other view is read-only, and passing a
   // save they can't use would be a lie about what the pane does.
-  const hooks = tab.view === "bpmn"
-    ? {
-        save: (contents) => invoke("fs_write_text", { path: tab.path, contents, conn }),
-      }
-    : {};
+  const hooks = {
+    // Everything the preview and its view offer lands in the pane header. A
+    // slow view that publishes after the user has moved on paints nothing —
+    // the same staleness check the read itself passed.
+    actions: (list) => {
+      if (tok !== previewToken || core.activeTab !== tab) return;
+      setViewActions(list);
+    },
+    ...(tab.view === "bpmn"
+      ? { save: (contents) => invoke("fs_write_text", { path: tab.path, contents, conn }) }
+      : {}),
+  };
   disposePreviewFn = renderPreview(previewEl, tab, payload, actions, hooks);
+  // The size used to sit in the preview's own bar; it rides the status line
+  // now, which is where every other fact about the open file already is.
+  const size = payload.bytes ? ` · ${humanSize(payload.bytes.length)}` : "";
   setStatus(
-    payload.error ? payload.error : tab.view === "bpmn" ? "" : "read-only",
+    payload.error ? payload.error : tab.view === "bpmn" ? "" : `read-only${size}`,
     payload.error ? "err" : "",
   );
 }
@@ -1171,6 +1190,22 @@ function setStatus(text, cls) {
   if (!statusEl) return;
   statusEl.textContent = text;
   statusEl.className = cls || "";
+}
+
+/// The header's contributed-actions slot. A view that opens in the pane — a
+/// diagram, a drawing, a page — puts its buttons here rather than growing a
+/// bar of its own (viewActions.js), and they leave with the tab that brought
+/// them. Called with [] from every path that changes what the pane shows.
+function setViewActions(list = []) {
+  renderActions(actionsEl, list);
+}
+
+/// The file name belongs in exactly one place. With two tabs or more the strip
+/// says it, so the header's copy is redundant and steps aside; with one tab
+/// (or none) the strip is hidden and the header is the only label there is.
+function paintPathLabel() {
+  if (!pathEl) return;
+  pathEl.hidden = tabs.length > 1;
 }
 
 // --- Per-workspace open-file memory ---
@@ -2123,6 +2158,7 @@ function clearEditor() {
   sticky.clear();
   closeColorPicker();
   paintRenderToggle(); // no tab in front: the toggle has nothing to flip
+  setViewActions(); // and no view in the pane to contribute any
   if (!view) return; // nothing was ever opened
   showPane("editor");
   pathEl.textContent = "";
@@ -2171,6 +2207,10 @@ export function initEditor() {
   // Saving / saved / failed changes on its own after ⌘S or an agent edit, with
   // nothing else on screen reporting it.
   asStatus(statusEl);
+  // Where a view seats its own buttons (viewActions.js): empty for a plain
+  // text buffer, and the diagram/drawing/page toolbars when one of those is
+  // what the pane is showing.
+  actionsEl = document.getElementById("editor-actions");
   hostEl = document.getElementById("editor-host");
   diffEl = document.getElementById("diff-host");
   previewEl = document.getElementById("preview-host");
