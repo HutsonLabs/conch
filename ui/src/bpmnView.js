@@ -13,10 +13,11 @@
 // goes through bpmnDoc.worthSaving first — see that module for the rules.
 //
 // The bpmn.io watermark (.bjs-powered-by) is a licence condition, not a
-// decoration: it must stay visible and unobscured. That's why the toolbar sits
-// in a bar above the canvas rather than floating over a corner of it.
+// decoration: it must stay visible and unobscured. Nothing here floats over
+// the canvas — Fit and Save are contributed to the pane header instead
+// (viewActions.js), which also means the modeller gets the whole pane below.
 import { BpmnModeler } from "../vendor/bpmn-js/bpmn.js";
-import { div, el, mkBtn } from "./dom.js";
+import { div, el } from "./dom.js";
 import { diagramSource, worthSaving, importMessage } from "./bpmnDoc.js";
 
 /// Same idle window as the text editor's autosave, so the two feel like one
@@ -43,14 +44,14 @@ async function ensureStyles() {
 }
 
 /// Mount the modeller for `text` into `host`. `onSave(xml)` persists; it may
-/// throw, and a throw is reported in the bar rather than swallowed.
+/// throw, and a throw is reported through `onActions` rather than swallowed.
+/// `onActions(list)` takes this view's contributions to the pane header — Fit,
+/// and a save button that dims whenever there is nothing to write.
 /// Returns a dispose function — a modeller left running in a closed tab keeps
 /// listeners and an SVG canvas alive.
-export function renderBpmn(host, text, { onSave } = {}) {
+export function renderBpmn(host, text, { onSave, onActions } = {}) {
   ensureStyles();
 
-  const bar = div("bpmn-bar");
-  const status = el("span", "bpmn-status", "");
   const canvasEl = div("bpmn-canvas");
   const modeler = new BpmnModeler({ container: canvasEl });
 
@@ -60,11 +61,45 @@ export function renderBpmn(host, text, { onSave } = {}) {
   // own reformatting isn't mistaken for the user's first edit.
   let saved = String(text ?? "");
   let inFlight = false;
+  // What the header's save button says about itself. "" is the resting state:
+  // nothing to write, so the button dims and reads "Saved" on hover.
+  let state = "";
+  let error = "";
 
-  const setStatus = (msg, kind = "") => {
+  const fit = () => {
+    try {
+      modeler.get("canvas").zoom("fit-viewport", "auto");
+    } catch { /* nothing imported yet */ }
+  };
+
+  const saveNow = () => {
+    clearTimeout(timer);
+    timer = null;
+    save();
+  };
+
+  /// The pane header is the only toolbar. A failed export or a failed write is
+  /// the one state worth a word of its own; every other one is the icon.
+  const paint = () => {
     if (disposed) return;
-    status.textContent = msg;
-    status.className = `bpmn-status${kind ? ` ${kind}` : ""}`;
+    onActions?.([
+      { id: "bpmn-fit", icon: "fit", title: "Fit the diagram to the pane", run: fit },
+      {
+        id: "bpmn-save",
+        icon: "save",
+        title: state === "editing" ? "Save now" : state === "saving" ? "Saving…" : "Saved",
+        run: saveNow,
+        disabled: state !== "editing",
+      },
+      ...(error ? [{ id: "bpmn-error", kind: "status", text: error, tone: "err" }] : []),
+    ]);
+  };
+
+  const setStatus = (next, message = "") => {
+    if (disposed) return;
+    state = next;
+    error = message;
+    paint();
   };
 
   const save = async () => {
@@ -75,18 +110,18 @@ export function renderBpmn(host, text, { onSave } = {}) {
     } catch (e) {
       // An export failure leaves the file exactly as it was, which is the
       // only safe outcome — worthSaving would refuse this anyway.
-      setStatus(`couldn't export: ${e?.message ?? e}`, "err");
+      setStatus("editing", `couldn't export: ${e?.message ?? e}`);
       return;
     }
     if (disposed || !worthSaving(saved, xml)) return;
     inFlight = true;
-    setStatus("saving…");
+    setStatus("saving");
     try {
       await onSave(xml);
       saved = xml;
-      setStatus("saved", "saved");
+      setStatus("");
     } catch (e) {
-      setStatus(`save failed: ${e}`, "err");
+      setStatus("editing", `save failed: ${e}`);
     } finally {
       inFlight = false;
     }
@@ -94,7 +129,7 @@ export function renderBpmn(host, text, { onSave } = {}) {
 
   const schedule = () => {
     if (disposed) return;
-    setStatus("editing…");
+    setStatus("editing");
     clearTimeout(timer);
     timer = setTimeout(() => {
       timer = null;
@@ -102,20 +137,8 @@ export function renderBpmn(host, text, { onSave } = {}) {
     }, AUTOSAVE_MS);
   };
 
-  bar.append(
-    mkBtn("Fit", "modal-btn", () => {
-      try {
-        modeler.get("canvas").zoom("fit-viewport", "auto");
-      } catch { /* nothing imported yet */ }
-    }),
-    mkBtn("Save now", "modal-btn", () => {
-      clearTimeout(timer);
-      timer = null;
-      save();
-    }),
-    status,
-  );
-  host.append(bar, canvasEl);
+  paint();
+  host.append(canvasEl);
 
   (async () => {
     try {
@@ -128,14 +151,12 @@ export function renderBpmn(host, text, { onSave } = {}) {
       // toggle is right there to open the XML.
       modeler.destroy();
       canvasEl.remove();
-      bar.remove();
+      onActions?.([]); // nothing imported, so neither Fit nor Save has a job
       host.appendChild(div("preview-note", importMessage(e)));
       return;
     }
     if (disposed) return;
-    try {
-      modeler.get("canvas").zoom("fit-viewport", "auto");
-    } catch { /* an empty diagram has nothing to fit */ }
+    fit();
     // Seeded from the export, not from the file: bpmn-js normalizes on import,
     // and comparing against the raw file would make every open look dirty.
     try {
@@ -143,7 +164,7 @@ export function renderBpmn(host, text, { onSave } = {}) {
       if (!disposed && xml) saved = xml;
     } catch { /* keep the file's own text as the baseline */ }
     if (disposed) return;
-    setStatus("saved", "saved");
+    setStatus("");
     modeler.on("commandStack.changed", schedule);
   })();
 

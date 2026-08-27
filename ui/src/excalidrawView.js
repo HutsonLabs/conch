@@ -11,7 +11,7 @@
 // excalidrawScene.js, where it's tested.
 import rough from "../vendor/roughjs/rough.esm.js";
 import { getStroke } from "../vendor/perfect-freehand/perfect-freehand.esm.js";
-import { div, el, mkBtn } from "./dom.js";
+import { div, el } from "./dom.js";
 import {
   sceneBounds, fitTransform, roughOptions, cornerRadius, opacityOf,
   imageDataUrl, fontString, textLayout, isDrawn,
@@ -20,17 +20,23 @@ import {
 const MIN_SCALE = 0.05;
 const MAX_SCALE = 8;
 
-/// Draw `scene` into `host`. Returns a dispose function — the view holds a
-/// ResizeObserver and window-level pointer listeners, and a tab that closed
-/// must not keep repainting (the hazard preview hosts already learned).
-export function renderExcalidrawCanvas(host, scene) {
+/// Draw `scene` into `host`. `onActions(list)` takes this view's contributions
+/// to the pane header — fit, zoom, and the scene's element count — so the
+/// canvas needs no toolbar of its own; it's optional, and a caller that omits
+/// it gets a bare canvas with its wheel and keyboard zoom intact.
+/// Returns a dispose function — the view holds a ResizeObserver and
+/// window-level pointer listeners, and a tab that closed must not keep
+/// repainting (the hazard preview hosts already learned).
+export function renderExcalidrawCanvas(host, scene, { onActions } = {}) {
   const canvas = el("canvas", "xd-canvas");
   const wrap = div("xd-wrap");
   wrap.appendChild(canvas);
 
-  const bar = div("xd-bar");
-  const zoomLabel = el("span", "xd-zoom", "100%");
-  const status = el("span", "xd-status", "");
+  // The zoom readout and the scene's element count live in the pane header
+  // now, next to the buttons that move them (viewActions.js) — the canvas
+  // fills the pane and grows no bar of its own.
+  let zoomText = "100%";
+  let sceneNote = "";
 
   const view = { scale: 1, offsetX: 0, offsetY: 0 };
   const bounds = sceneBounds(scene.elements);
@@ -73,7 +79,13 @@ export function renderExcalidrawCanvas(host, scene) {
       }
     }
     ctx.restore();
-    zoomLabel.textContent = `${Math.round(view.scale * 100)}%`;
+    const pct = `${Math.round(view.scale * 100)}%`;
+    // Only when it moved: paint runs on every frame of a pan, and the header
+    // has nothing new to say about a drag that didn't zoom.
+    if (pct !== zoomText) {
+      zoomText = pct;
+      publish();
+    }
   };
 
   const schedule = () => {
@@ -104,15 +116,21 @@ export function renderExcalidrawCanvas(host, scene) {
 
   const centre = () => [wrap.clientWidth / 2, wrap.clientHeight / 2];
 
-  bar.appendChild(mkBtn("Fit", "modal-btn", fit));
-  bar.appendChild(mkBtn("1:1", "modal-btn", () => {
-    const [cx, cy] = centre();
-    zoomAt(1 / view.scale, cx, cy);
-  }));
-  bar.appendChild(mkBtn("−", "modal-btn", () => zoomAt(1 / 1.2, ...centre())));
-  bar.appendChild(zoomLabel);
-  bar.appendChild(mkBtn("+", "modal-btn", () => zoomAt(1.2, ...centre())));
-  bar.appendChild(status);
+  /// What this view puts in the pane header. Rebuilt rather than mutated —
+  /// renderActions diffs by id, so republishing costs nothing on screen.
+  const publish = () => onActions?.([
+    { id: "xd-fit", icon: "fit", title: "Fit the drawing to the pane (⌘0)", run: fit },
+    {
+      id: "xd-one",
+      label: "1:1",
+      title: "Actual size",
+      run: () => zoomAt(1 / view.scale, ...centre()),
+    },
+    { id: "xd-out", icon: "zoomOut", title: "Zoom out (⌘−)", run: () => zoomAt(1 / 1.2, ...centre()) },
+    { id: "xd-zoom", kind: "status", text: zoomText },
+    { id: "xd-in", icon: "zoomIn", title: "Zoom in (⌘+)", run: () => zoomAt(1.2, ...centre()) },
+    ...(sceneNote ? [{ id: "xd-note", kind: "status", text: sceneNote }] : []),
+  ]);
 
   // --- interaction ---------------------------------------------------------
 
@@ -174,7 +192,6 @@ export function renderExcalidrawCanvas(host, scene) {
   const ro = new ResizeObserver(() => schedule());
   ro.observe(wrap);
 
-  host.appendChild(bar);
   host.appendChild(wrap);
 
   // --- images --------------------------------------------------------------
@@ -198,11 +215,12 @@ export function renderExcalidrawCanvas(host, scene) {
 
   const skipped = scene.elements.filter((e) => !isDrawn(e)).length;
   const count = scene.elements.length;
-  status.textContent = skipped
+  sceneNote = skipped
     ? `${count} elements · ${skipped} not renderable here`
     : `${count} elements`;
 
-  if (!bounds) status.textContent = "This scene is empty.";
+  if (!bounds) sceneNote = "This scene is empty.";
+  publish();
   fit();
 
   return () => {
