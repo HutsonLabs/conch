@@ -25,14 +25,21 @@ const AUTOSAVE_MS = 800;
 
 /// The stylesheet is 124 KB and most sessions never open a .bpmn file, so it's
 /// injected the first time one is opened rather than living in index.html.
+///
+/// bpmn-theme.css follows it and must stay second: it overrides bpmn-js's own
+/// custom properties with the app's tokens, and several of its rules match the
+/// vendor's specificity exactly, where the later sheet wins. (Its shape rules
+/// are `!important` and order-independent — the chrome's are not.)
 let styleLoaded = false;
 async function ensureStyles() {
   if (styleLoaded) return;
   styleLoaded = true;
-  const link = el("link");
-  link.rel = "stylesheet";
-  link.href = "vendor/bpmn-js/bpmn.css";
-  document.head.appendChild(link);
+  for (const href of ["vendor/bpmn-js/bpmn.css", "src/bpmn-theme.css"]) {
+    const link = el("link");
+    link.rel = "stylesheet";
+    link.href = href;
+    document.head.appendChild(link);
+  }
 }
 
 /// Mount the modeller for `text` into `host`. `onSave(xml)` persists; it may

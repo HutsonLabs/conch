@@ -1692,10 +1692,11 @@
       .bpmn-status { margin-left: auto; }
       .bpmn-status.err { color: var(--ctp-red, #f38ba8); }
       .bpmn-status.saved { color: var(--ctp-green, #a6e3a1); }
-      /* White canvas: BPMN shapes are drawn with dark strokes and the
-         stylesheet is bpmn-js's, not the app theme's — on a dark background
-         half the diagram disappears. */
-      .bpmn-canvas { flex: 1; min-height: 0; width: 100%; background: #fff; }
+      /* Only the box. The canvas' colors — background, shapes, palette, popups
+         — come from src/bpmn-theme.css, which is injected next to the vendored
+         stylesheet on first open and re-points bpmn-js's own custom properties
+         at the app's tokens, so the diagram follows the theme. */
+      .bpmn-canvas { flex: 1; min-height: 0; width: 100%; }
       .preview-hex { font-family: var(--font-mono); font-size: 0.72rem;
         white-space: pre; margin: 0; }
       /* Notebook cells: the code side keeps the editor's mono/highlighting so
