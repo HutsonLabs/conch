@@ -3,7 +3,9 @@
 // files never reach CodeMirror at all — and the byte formatting, which is the
 // only place in the module where an off-by-one would be silent.
 import { test, expect } from "bun:test";
-import { previewKind, osOwns, dualView, mimeFor, hexDump, HEX_LIMIT } from "../src/preview.js";
+import {
+  previewKind, osOwns, dualView, mimeFor, hexDump, HEX_LIMIT, readsText, viewLabel,
+} from "../src/preview.js";
 
 test("known binary formats route to their viewer", () => {
   expect(previewKind("/a/b/shot.PNG")).toBe("image");
@@ -82,4 +84,63 @@ test("the dump stops at the limit rather than rendering a whole disk image", () 
   const bytes = new Uint8Array(HEX_LIMIT + 4096);
   expect(hexDump(bytes).split("\n")).toHaveLength(HEX_LIMIT / 16);
   expect(hexDump(bytes, 32).split("\n")).toHaveLength(2);
+});
+
+// --- Markdown and HTML: source first, rendered on request (#7, #4) ---------
+
+test("markdown opens as source and toggles to the rendered document", () => {
+  // You edit markdown; the prose view is the thing you ask for, not the
+  // thing you get. Same contract as SVG, opposite of a notebook.
+  expect(previewKind("README.md")).toBe(null);
+  expect(previewKind("/docs/spec.markdown")).toBe(null);
+  expect(previewKind("notes.MD")).toBe(null);
+  expect(dualView("README.md")).toBe("markdown");
+  expect(dualView("/docs/spec.markdown")).toBe("markdown");
+  expect(dualView("guide.mdx")).toBe("markdown");
+  expect(mimeFor("README.md")).toBe("text/markdown");
+});
+
+test("html opens as source and toggles to the rendered page", () => {
+  expect(previewKind("index.html")).toBe(null);
+  expect(previewKind("/site/about.htm")).toBe(null);
+  expect(dualView("index.html")).toBe("html");
+  expect(dualView("/site/about.HTM")).toBe("html");
+  expect(mimeFor("index.html")).toBe("text/html");
+  // The desktop build renders it itself — it never hands HTML to the OS.
+  expect(osOwns("index.html")).toBe(false);
+});
+
+test("views backed by text are read as text, not as bytes", () => {
+  // editor.js picks fs_read_text vs fs_read_bytes from this.
+  expect(readsText("markdown")).toBe(true);
+  expect(readsText("html")).toBe(true);
+  expect(readsText("notebook")).toBe(true);
+  expect(readsText("canvas")).toBe(true);
+  expect(readsText("image")).toBe(false);
+  expect(readsText("media")).toBe(false);
+  expect(readsText("hex")).toBe(false);
+});
+
+test("every dual view names itself for the toggle's tooltip", () => {
+  // The header button says "Show the drawing", not "Show the canvas".
+  expect(viewLabel("image")).toBe("the image");
+  expect(viewLabel("notebook")).toBe("the rendered notebook");
+  expect(viewLabel("canvas")).toBe("the drawing");
+  expect(viewLabel("markdown")).toBe("the rendered markdown");
+  expect(viewLabel("html")).toBe("the rendered page");
+  // Anything unnamed still produces a sentence rather than "Show undefined".
+  expect(viewLabel("nonesuch")).toBe("the rendered view");
+});
+
+test("a .bpmn file opens as the diagram, with its XML behind the toggle", () => {
+  // Unlike .excalidraw this one is editable, so the diagram is not just the
+  // default view — it's the one you work in. The XML is the escape hatch.
+  expect(previewKind("/flows/order.bpmn")).toBe("bpmn");
+  expect(previewKind("ORDER.BPMN")).toBe("bpmn");
+  expect(dualView("/flows/order.bpmn")).toBe("bpmn");
+  expect(readsText("bpmn")).toBe(true);
+  expect(viewLabel("bpmn")).toBe("the diagram");
+  expect(mimeFor("order.bpmn")).toBe("application/xml");
+  // It's ours to edit, never the OS's to open.
+  expect(osOwns("order.bpmn")).toBe(false);
 });

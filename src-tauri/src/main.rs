@@ -4,6 +4,7 @@ mod adapters;
 mod agent_context;
 mod agents;
 mod anchors;
+mod assets;
 mod announce;
 mod answers;
 mod claude;
@@ -18,6 +19,7 @@ mod lsp;
 mod nav;
 mod new_agent;
 mod peer;
+mod scratch;
 mod shells;
 mod ssh;
 mod usage;
@@ -2623,6 +2625,14 @@ fn install_menu(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Let the HTML preview read the assets sitting next to a page it just opened.
+/// The frontend calls this with the file's own directory and nothing else; see
+/// assets.rs for why the scheme refuses everything it wasn't pointed at.
+#[tauri::command]
+fn asset_grant_dir(dir: String) {
+    assets::grant(&dir);
+}
+
 // --- userfont: scheme helpers ---
 
 fn empty_response(status: u16) -> tauri::http::Response<Vec<u8>> {
@@ -3016,6 +3026,24 @@ fn main() {
         // Serves the user's own installed font files to the webview, which can't
         // see ~/Library/Fonts as system fonts (see fonts.rs). Only paths the
         // font index actually found are served, so this reads nothing else.
+        // Serves a previewed HTML page's own assets to its sandboxed iframe.
+        // Only directories the editor granted are readable (assets.rs), so
+        // this is a page reading its siblings, not the webview reading a disk.
+        .register_uri_scheme_protocol("hutasset", |_ctx, request| {
+            let path = percent_decode(request.uri().path());
+            let body = if assets::is_granted(&path) { std::fs::read(&path).ok() } else { None };
+            match body {
+                Some(bytes) => tauri::http::Response::builder()
+                    .header("Content-Type", assets::mime_for(&path))
+                    // A page being edited changes under the preview; never
+                    // hand back a stale asset.
+                    .header("Cache-Control", "no-store")
+                    .header("Access-Control-Allow-Origin", "*")
+                    .body(bytes)
+                    .unwrap_or_else(|_| empty_response(500)),
+                None => empty_response(404),
+            }
+        })
         .register_uri_scheme_protocol("userfont", |_ctx, request| {
             // userfont://localhost/Users/me/Library/Fonts/X.ttf — the url path is
             // already the absolute path, so it needs decoding, not joining.
@@ -3154,6 +3182,9 @@ fn main() {
             lsp::lsp_completion,
             lsp::lsp_references,
             lsp::lsp_signature_help,
+            lsp::lsp_prepare_rename,
+            lsp::lsp_rename,
+            lsp::lsp_formatting,
             lsp::lsp_code_action,
             lsp::lsp_code_action_resolve,
             lsp::lsp_execute_command,
@@ -3250,6 +3281,8 @@ fn main() {
             peer::commands::peer_sessions,
             peer::commands::peer_unpair,
             ide::ide_tool_result,
+            asset_grant_dir,
+            scratch::scratch_write,
             fonts::font_faces,
             fonts::font_families,
             web::serve_status,

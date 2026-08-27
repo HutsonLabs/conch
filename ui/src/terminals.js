@@ -36,6 +36,7 @@ import { invoke, listen, bootId } from "./tauri.js";
 import { createOutputCursor } from "./replayCursor.js";
 import { createSpawnGate } from "./spawnGate.js";
 import { createCmdSpans } from "./cmdSpans.js";
+import { outputName } from "./cmdHistory.js";
 import { openExternal } from "./links.js";
 import { attachPathLinks } from "./termLinks.js";
 import { xtversionReply } from "./xtversion.js";
@@ -436,7 +437,10 @@ function makePane(tab, { id, n }) {
   Object.assign(pane, {
     term, fit, search,
     pasteUnguarded: false,
-    spans: createCmdSpans(), // OSC 133 command spans (cmdSpans.js)
+    // OSC 133 command spans (cmdSpans.js). readCommand is called at C, while
+    // the typed line is still on screen — see readCommandText.
+    spans: createCmdSpans({ readCommand: (span) => readCommandText(pane, span) }),
+    cmdCol: 0, // cursor column when B arrived: where the prompt ends
     decos: [], // exit-badge decorations, dropped on respawn
     osc7: null, // { host, path } from the shell's last OSC 7 cwd report
   });
@@ -567,6 +571,18 @@ function makePane(tab, { id, n }) {
               if (text == null) return;
               copyText(text);
             },
+          }, {
+            // #10 — the same rows, into an editor tab instead of the
+            // clipboard, named and highlighted after the command that made
+            // them. Dynamic import: editor.js imports this module.
+            label: "Open output in the editor",
+            run: async () => {
+              const out = lastCommandOutput();
+              if (!out || !out.text.trim()) return;
+              const { title, ext } = outputName(out.command);
+              const m = await import("./editor.js");
+              await m.openTextInEditor(title, ext, out.text);
+            },
           }]
         : []),
       "-",
@@ -604,7 +620,13 @@ function handleOsc133(tab, pane, kind, rest) {
   // (disposed terminal) — cmdSpans treats that as "line unknown".
   const mark = pane.term.registerMarker(0) ?? null;
   if (kind === "A") pane.spans.promptStart(mark);
-  else if (kind === "B") pane.spans.commandStart(mark);
+  else if (kind === "B") {
+    // B lands where the prompt ends and typing begins. The marker records the
+    // line; the column is only available now, from the live cursor — and
+    // without it the "command" would include the prompt itself.
+    pane.cmdCol = pane.term.buffer.active.cursorX ?? 0;
+    pane.spans.commandStart(mark);
+  }
   else if (kind === "C") pane.spans.commandExec(mark, Date.now());
   else if (kind === "D") {
     const code = parseInt(rest[0], 10);
@@ -672,11 +694,106 @@ function rowsText(pane, start, end) {
   return lines.join("\n");
 }
 
+/// The command line of `span`, read out of the buffer at C — the rows from B's
+/// line to just before C's, with the first row sliced at the column where the
+/// prompt ended. Anything unreadable is "", which cmdSpans treats as "no
+/// history entry" rather than listing a blank row.
+function readCommandText(pane, span) {
+  const start = span.cmdMark && !span.cmdMark.isDisposed ? span.cmdMark.line : null;
+  if (start == null || start < 0) return "";
+  const exec = span.execMark && !span.execMark.isDisposed ? span.execMark.line : null;
+  // C normally fires on the line *after* the command; when it lands on the
+  // same one, the command is still on that line.
+  const end = Math.max(start, exec != null ? exec - 1 : start);
+  const buf = pane.term.buffer.active;
+  const lines = [];
+  for (let i = start; i <= Math.min(end, buf.length - 1); i++) {
+    const row = buf.getLine(i);
+    if (!row) break;
+    // Only the first row starts after the prompt; a wrapped continuation
+    // starts at column 0.
+    const text = row.translateToString(true, i === start ? pane.cmdCol ?? 0 : 0);
+    if (row.isWrapped && lines.length) lines[lines.length - 1] += text;
+    else lines.push(text);
+  }
+  return lines.join("\n").trim();
+}
+
 /// The last finished command's output as text, read straight from the xterm
 /// buffer over the tracked span.
 function lastOutputText(pane) {
   const r = pane.spans.lastOutput();
   return r ? rowsText(pane, r.start, r.end) : null;
+}
+
+// --- Command history and output (#9, #10) ---
+//
+// The history is per shell (cmdSpans.js), and the palette wants one list. The
+// merge and the dedup are cmdHistory.js's; this is only the part that needs
+// to know what a pane is.
+
+/// Find a pane by its termId, across every tab in the live workspace.
+function paneByTermId(termId) {
+  for (const tab of tabs) {
+    const pane = tab.panes.get(termId);
+    if (pane) return { tab, pane };
+  }
+  return null;
+}
+
+/// Each shell's command history, tagged with the pane it came from, ready for
+/// cmdHistory.mergeHistory.
+export function shellHistories() {
+  const out = [];
+  for (const tab of tabs) {
+    for (const pane of tab.panes.values()) {
+      const entries = pane.spans.history();
+      if (entries.length) out.push({ pane: pane.title, termId: pane.id, entries });
+    }
+  }
+  return out;
+}
+
+/// Put `command` on a shell's input line and run it. `termId` is where it came
+/// from; if that shell is gone the focused one stands in, because re-running a
+/// command in the wrong shell is better than a palette row that does nothing.
+///
+/// It goes through pasteToPane rather than straight to the PTY, so the
+/// multi-line paste guard still applies — a history entry is text from the
+/// past, and running it unread is exactly what that guard is for.
+export async function runCommandInShell(termId, command) {
+  if (!command) return;
+  const found = paneByTermId(termId);
+  const tab = found?.tab ?? active;
+  const pane = found?.pane ?? focusedPaneOf(active);
+  if (!pane) return;
+  if (tab && tab !== active) selectTab(tab.tid);
+  setFocus(tab, pane);
+  pane.term.focus();
+  await pasteToPane(pane, command);
+  // The newline is separate from the paste: bracketed-paste mode would
+  // otherwise swallow it into the pasted text and leave the line unsubmitted.
+  invoke("pty_write", { termId: pane.id, data: "\r" });
+}
+
+/// The output text of one past command, or null when its rows have scrolled
+/// out of the buffer.
+export function commandOutputText(termId, spanId) {
+  const found = paneByTermId(termId);
+  if (!found) return null;
+  const r = found.pane.spans.outputRange(spanId);
+  return r ? rowsText(found.pane, r.start, r.end) : null;
+}
+
+/// The focused shell's last finished command, as { command, text } — what the
+/// context menu's "open output in the editor" acts on.
+export function lastCommandOutput() {
+  const pane = focusedPaneOf(active);
+  if (!pane) return null;
+  const text = lastOutputText(pane);
+  if (text == null) return null;
+  const [recent] = pane.spans.history();
+  return { command: recent?.command ?? "", text };
 }
 
 /// ⌘↑ / ⌘↓ — scroll the active terminal to the previous / next prompt marker.

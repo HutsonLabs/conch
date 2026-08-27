@@ -5,7 +5,7 @@ import { test, expect } from "bun:test";
 import {
   lineStarts, posToOffset, offsetToPos,
   mapDiagnostics, diagnosticCounts, hoverContents, mapCompletions,
-  signatureInfo, mapCodeActions,
+  signatureInfo, mapCodeActions, renameTarget, validateRename, renameName,
 } from "../src/lspMap.js";
 
 const text = "const a = 1;\nfunction f() {\n  return a;\n}\n";
@@ -258,4 +258,66 @@ test("mapCodeActions keeps a disabled action, with its reason", () => {
 test("mapCodeActions drops entries with no usable title", () => {
   expect(mapCodeActions([{ kind: "quickfix" }, { title: "   " }, null]).length).toBe(0);
   expect(mapCodeActions(null)).toEqual([]);
+});
+
+// --- Rename (#5) -----------------------------------------------------------
+//
+// prepareRename is the request that decides whether a position can be renamed
+// at all, and it has four legal reply shapes. Getting one wrong either offers
+// a rename the server will refuse, or refuses one it would have done.
+
+test("prepareRename's plain-Range reply gives a span and no placeholder", () => {
+  const t = renameTarget({
+    start: { line: 2, character: 9 }, end: { line: 2, character: 10 },
+  });
+  expect(t.allowed).toBe(true);
+  expect(t.range.start).toEqual({ line: 2, character: 9 });
+  expect(t.range.end).toEqual({ line: 2, character: 10 });
+  expect(t.placeholder).toBe(null);
+});
+
+test("the {range, placeholder} reply carries the name to prefill", () => {
+  const t = renameTarget({
+    range: { start: { line: 0, character: 6 }, end: { line: 0, character: 7 } },
+    placeholder: "a",
+  });
+  expect(t.allowed).toBe(true);
+  expect(t.placeholder).toBe("a");
+  expect(t.range.start).toEqual({ line: 0, character: 6 });
+});
+
+test("defaultBehavior means yes, work the span out yourself", () => {
+  const t = renameTarget({ defaultBehavior: true });
+  expect(t.allowed).toBe(true);
+  expect(t.range).toBe(null);
+  expect(t.placeholder).toBe(null);
+});
+
+test("a refusal is a refusal, however it is spelled", () => {
+  // null is the spec's "can't rename here"; the others are servers being
+  // loose with the shape, and guessing "yes" would corrupt a file.
+  expect(renameTarget(null).allowed).toBe(false);
+  expect(renameTarget(undefined).allowed).toBe(false);
+  expect(renameTarget({ defaultBehavior: false }).allowed).toBe(false);
+  expect(renameTarget({}).allowed).toBe(false);
+  expect(renameTarget("nonsense").allowed).toBe(false);
+  expect(renameTarget({ range: { start: { line: 1 } } }).allowed).toBe(false);
+});
+
+test("a new name is checked before the server is troubled with it", () => {
+  expect(validateRename("next", "prev")).toBe(null);
+  expect(validateRename("  next  ", "prev")).toBe(null); // trimmed, then fine
+  expect(validateRename("", "prev")).toBe("a new name is required");
+  expect(validateRename("   ", "prev")).toBe("a new name is required");
+  expect(validateRename("prev", "prev")).toBe("that is already the name");
+  expect(validateRename("two words", "prev")).toBe("a name can't contain spaces");
+  expect(validateRename("with\nnewline", "prev")).toBe("a name can't contain spaces");
+  // No old name known (defaultBehavior) — only the empty check can apply.
+  expect(validateRename("next", null)).toBe(null);
+});
+
+test("the name sent to the server is the trimmed one", () => {
+  expect(renameName("  next\t")).toBe("next");
+  expect(renameName("next")).toBe("next");
+  expect(renameName(null)).toBe("");
 });

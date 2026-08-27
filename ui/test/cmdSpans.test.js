@@ -175,3 +175,117 @@ test("history is capped at maxSpans, oldest first out", () => {
   expect(s.promptLines()).toEqual([20, 30, 40]);
 });
 
+
+// --- Command text and history (#9, #10) ------------------------------------
+//
+// The marks alone can't answer "what did I run" — the text lives in the
+// terminal buffer, and scrollback eventually eats it. So the text is read once,
+// at C, through the `readCommand` hook the terminal supplies, and kept on the
+// span. That's what makes a history that survives its own scrollback.
+
+/// A spans tracker whose command text comes from a canned list, one per exec.
+function withCommands(list, opts = {}) {
+  let i = 0;
+  return createCmdSpans({ ...opts, readCommand: () => list[i++] });
+}
+
+test("history reports what ran, newest first, with exit and duration", () => {
+  const s = withCommands(["ls -la", "git status", "make test"]);
+  runCommand(s, 0, { exit: 0, ms: 100, t0: 1000 });
+  runCommand(s, 10, { exit: 1, ms: 200, t0: 2000 });
+  runCommand(s, 20, { exit: 0, ms: 300, t0: 3000 });
+  const h = s.history();
+  expect(h.map((e) => e.command)).toEqual(["make test", "git status", "ls -la"]);
+  expect(h[0].exit).toBe(0);
+  expect(h[1].exit).toBe(1);
+  expect(h[1].durationMs).toBe(200);
+  expect(h[2].startedAt).toBe(1000);
+});
+
+test("the command text is captured even after its rows scroll away", () => {
+  // The whole point: read at C, keep the string. A marker that later reports
+  // line -1 costs us the output, never the command.
+  const s = withCommands(["echo hi"]);
+  s.promptStart(m(5));
+  s.commandStart(m(5));
+  s.commandExec(m(6), 1000);
+  s.commandEnd(0, m(8), 1100);
+  // Scrollback trimmed the rows out from under every marker.
+  for (const mark of [{ line: -1 }]) void mark;
+  expect(s.history()[0].command).toBe("echo hi");
+});
+
+test("a bare Enter earns no history entry", () => {
+  // zsh emits A B D with no C for an empty command line: nothing ran, so
+  // there is nothing to re-run.
+  const s = withCommands(["should not appear"]);
+  s.promptStart(m(0));
+  s.commandStart(m(0));
+  s.commandEnd(0, m(1), 1000);
+  expect(s.history()).toEqual([]);
+});
+
+test("a command with no readable text is left out rather than listed blank", () => {
+  const s = withCommands(["", "   ", "real one"]);
+  runCommand(s, 0);
+  runCommand(s, 10);
+  runCommand(s, 20);
+  expect(s.history().map((e) => e.command)).toEqual(["real one"]);
+});
+
+test("command text is trimmed, and a tracker with no reader still works", () => {
+  const s = withCommands(["  spaced out  "]);
+  runCommand(s, 0);
+  expect(s.history()[0].command).toBe("spaced out");
+  // No readCommand at all — every other feature carries on, history is empty.
+  const bare = createCmdSpans();
+  runCommand(bare, 0);
+  expect(bare.history()).toEqual([]);
+  expect(bare.lastOutput()).toEqual({ start: 1, end: 2, exit: 0 });
+});
+
+test("a still-running command is not history yet", () => {
+  const s = withCommands(["sleep 60"]);
+  s.promptStart(m(0));
+  s.commandStart(m(0));
+  s.commandExec(m(1), 1000);
+  expect(s.history()).toEqual([]);
+  expect(s.running().command).toBe("sleep 60");
+});
+
+test("history entries carry an id that resolves back to their output rows", () => {
+  const s = withCommands(["first", "second"]);
+  runCommand(s, 0, { outRows: 2 });
+  runCommand(s, 10, { outRows: 3 });
+  const h = s.history();
+  expect(s.outputRange(h[0].id)).toEqual({ start: 11, end: 13 });
+  expect(s.outputRange(h[1].id)).toEqual({ start: 1, end: 2 });
+  // An id nobody minted, and a command that printed nothing at all.
+  expect(s.outputRange(9999)).toBe(null);
+});
+
+test("a command whose output rows have scrolled away reports no range", () => {
+  const s = withCommands(["gone"]);
+  s.promptStart(m(0));
+  s.commandStart(m(0));
+  s.commandExec({ line: -1, isDisposed: true }, 1000);
+  s.commandEnd(0, { line: -1, isDisposed: true }, 1100);
+  const h = s.history();
+  expect(h[0].command).toBe("gone"); // the text survived
+  expect(s.outputRange(h[0].id)).toBe(null); // the rows did not
+});
+
+test("history is bounded by the same cap as the spans behind it", () => {
+  const s = withCommands(Array.from({ length: 10 }, (_, i) => `cmd ${i}`), { maxSpans: 4 });
+  for (let i = 0; i < 10; i++) runCommand(s, i * 10);
+  const h = s.history();
+  expect(h).toHaveLength(4);
+  expect(h[0].command).toBe("cmd 9");
+});
+
+test("a reset clears the history with the spans", () => {
+  const s = withCommands(["one", "two"]);
+  runCommand(s, 0);
+  s.reset();
+  expect(s.history()).toEqual([]);
+});

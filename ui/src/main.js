@@ -31,6 +31,7 @@ import { initIde } from "./ide.js";
 import { initOpenWith } from "./openWith.js";
 import { initLayout, applyLayout, paneOrder } from "./layout.js";
 import { initKeys } from "./keys.js";
+import { openCmdPalette } from "./cmdPalette.js";
 import { openQuickOpen } from "./quickopen.js";
 import { openProjectSearch } from "./searchPanel.js";
 import { initLinks } from "./links.js";
@@ -472,6 +473,12 @@ async function bootstrap() {
     termHasSelection: hasTerminalSelection,
     termCopy: copyTerminalSelection,
     jumpPrompt: jumpToPrompt,
+    // ⌘⇧P — the command history palette. Bring the terminal forward first:
+    // re-running lands in a shell, and watching it run is the point.
+    commandHistory: () => {
+      setPanel("terminal", true);
+      openCmdPalette();
+    },
     // ⌘D / ⌘⇧D — split the focused terminal. Bring the pane on screen first;
     // splitting a hidden terminal would look like nothing happened.
     splitTerminal: (dir) => {

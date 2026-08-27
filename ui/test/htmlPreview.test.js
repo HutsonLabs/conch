@@ -1,0 +1,72 @@
+// The pure half of the HTML preview (#4): giving a local page a base URL so
+// its relative assets resolve, without touching the page's own markup.
+//
+// The *safety* half is deliberately not here, because it isn't ours: the
+// iframe carries a `sandbox` attribute and the webview enforces it. Stripping
+// <script> with a regex would be a worse guarantee wearing a better costume,
+// so this module never tries — see renderHtml in preview.js.
+import { test, expect } from "bun:test";
+import { htmlSrcdoc, assetBase } from "../src/preview.js";
+
+const BASE = "hutasset://localhost/site/";
+
+test("a base href is injected at the top of an existing head", () => {
+  const out = htmlSrcdoc('<html><head><title>x</title></head><body>hi</body></html>', BASE);
+  expect(out).toContain(`<base href="${BASE}">`);
+  // Before the title, so a relative <link> or <script src> below it resolves.
+  expect(out.indexOf("<base")).toBeLessThan(out.indexOf("<title>"));
+});
+
+test("a page with no head still gets one", () => {
+  const out = htmlSrcdoc("<body><img src='a.png'></body>", BASE);
+  expect(out).toContain(`<base href="${BASE}">`);
+  expect(out).toContain("<img src='a.png'>");
+});
+
+test("a bare fragment renders as a document", () => {
+  const out = htmlSrcdoc("<p>just a paragraph</p>", BASE);
+  expect(out).toContain(`<base href="${BASE}">`);
+  expect(out).toContain("<p>just a paragraph</p>");
+});
+
+test("a page that sets its own base keeps it", () => {
+  // The author said where their assets live; we are not better informed.
+  const src = '<html><head><base href="https://example.com/"><title>x</title></head></html>';
+  const out = htmlSrcdoc(src, BASE);
+  expect(out).toContain('<base href="https://example.com/">');
+  expect(out).not.toContain(BASE);
+});
+
+test("the base href is attribute-escaped", () => {
+  // Paths carry quotes and spaces; a naive join would break out of the
+  // attribute and rewrite the document.
+  const out = htmlSrcdoc("<p>x</p>", 'hutasset://localhost/a "b"/');
+  expect(out).toContain('href="hutasset://localhost/a &quot;b&quot;/"');
+});
+
+test("head detection is case- and attribute-insensitive", () => {
+  const out = htmlSrcdoc('<HTML><HEAD lang="en"><title>x</title></HEAD></HTML>', BASE);
+  expect(out).toContain(`<base href="${BASE}">`);
+  expect(out.indexOf("<base")).toBeLessThan(out.indexOf("<title>"));
+});
+
+// --- The base URL itself ---------------------------------------------------
+
+test("the asset base is the file's own directory, percent-encoded", () => {
+  expect(assetBase("/Users/me/site/index.html")).toBe("hutasset://localhost/Users/me/site/");
+  // Spaces and quotes survive as escapes rather than breaking the URL.
+  expect(assetBase("/a b/c.html")).toBe("hutasset://localhost/a%20b/");
+  expect(assetBase("/a#b/c.html")).toBe("hutasset://localhost/a%23b/");
+});
+
+test("a file at the root, or no file at all, still yields a usable base", () => {
+  expect(assetBase("/index.html")).toBe("hutasset://localhost/");
+  expect(assetBase("")).toBe(null);
+  expect(assetBase(null)).toBe(null);
+});
+
+test("a relative path has no directory we can serve", () => {
+  // Every path the editor opens is absolute; anything else is a bug upstream
+  // and must not silently resolve against someone else's directory.
+  expect(assetBase("index.html")).toBe(null);
+});

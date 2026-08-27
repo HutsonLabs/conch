@@ -19,7 +19,7 @@ async function ticks(n = 10) {
 // A fake editor around the core: plain fields stand in for the CodeMirror
 // view (doc), the module globals (currentPath/lastSavedDoc) and the active
 // anchor (conn). Reads and writes are deferreds the test resolves by hand.
-function makeHarness({ conn = { host: "h1" } } = {}) {
+function makeHarness({ conn = { host: "h1" }, beforeSave } = {}) {
   const h = {
     currentPath: null,
     lastSavedDoc: "",
@@ -71,6 +71,7 @@ function makeHarness({ conn = { host: "h1" } } = {}) {
     loadFailed: () => { h.currentPath = null; h.doc = ""; },
     status: () => {},
     onTabsChanged: () => {},
+    beforeSave,
   });
   return h;
 }
@@ -358,4 +359,73 @@ test("diff and non-file tabs never classify as external changes", async () => {
   const h = makeHarness();
   expect(h.core.externalChange(null)).toBe("ignore");
   expect(h.core.externalChange({ kind: "diff", title: "d" })).toBe("ignore");
+});
+
+
+// --- Format on save (#6) ---------------------------------------------------
+//
+// The hook exists so a formatter can rewrite the buffer *before* the bytes are
+// chosen. Its whole contract is ordering: run first, run only when asked, and
+// never let a failure of its own cost the user a save.
+
+test("an explicit save runs the before-save hook, and writes what it produced", async () => {
+  const calls = [];
+  const h = makeHarness({
+    conn: null,
+    beforeSave: async () => { calls.push("hook"); h.doc = "formatted"; },
+  });
+  await open(h, fileTab("/p/a.js"), "unformatted");
+  h.doc = "edited";
+  const p = h.core.saveNow({ format: true });
+  await ticks();
+  expect(calls).toEqual(["hook"]);
+  // The snapshot is taken after the hook, so the formatted text is the text
+  // that reaches the disk — the point of the whole exercise.
+  expect(h.writes.length).toBe(1);
+  expect(h.writes[0].contents).toBe("formatted");
+  h.writes[0].d.resolve();
+  await p;
+});
+
+test("autosave leaves the buffer alone", async () => {
+  // Reformatting under the caret 800ms after a keystroke is not a save
+  // policy, it's a fight. Only an explicit save asks.
+  const calls = [];
+  const h = makeHarness({ conn: null, beforeSave: async () => { calls.push("hook"); } });
+  await open(h, fileTab("/p/a.js"), "x");
+  h.doc = "x edited";
+  const p = h.core.saveNow();
+  await ticks();
+  expect(calls).toEqual([]);
+  expect(h.writes.length).toBe(1);
+  h.writes[0].d.resolve();
+  await p;
+});
+
+test("a formatter that throws still saves the file", async () => {
+  const h = makeHarness({
+    conn: null,
+    beforeSave: async () => { throw new Error("no server"); },
+  });
+  await open(h, fileTab("/p/a.js"), "x");
+  h.doc = "x edited";
+  const p = h.core.saveNow({ format: true });
+  await ticks();
+  expect(h.writes.length).toBe(1);
+  expect(h.writes[0].contents).toBe("x edited");
+  h.writes[0].d.resolve();
+  await p;
+});
+
+test("a clean buffer that the formatter would rewrite is still saved", async () => {
+  // Without the hook this save would short-circuit on "contents match
+  // lastSaved" before the formatter ever ran, and \u2318S would do nothing.
+  const h = makeHarness({ conn: null, beforeSave: async () => { h.doc = "formatted"; } });
+  await open(h, fileTab("/p/a.js"), "unformatted");
+  const p = h.core.saveNow({ format: true });
+  await ticks();
+  expect(h.writes.length).toBe(1);
+  expect(h.writes[0].contents).toBe("formatted");
+  h.writes[0].d.resolve();
+  await p;
 });

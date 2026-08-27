@@ -190,6 +190,12 @@ const KEYMAP = [
       // cycler below: splits win while the terminal has focus, and ←/→ fall
       // through to the panes at the tree's edge).
       { keys: "⌘⌥←→↑↓", label: "Focus the neighbouring split" },
+      // Also needs OSC 133 — without marks nothing was ever recorded, and the
+      // palette says so rather than opening empty. ⌃R is deliberately left
+      // alone: that reflex belongs to the shell's own reverse-search, and the
+      // keystroke has to reach it.
+      { keys: "⌘⇧P", label: "Command history — run it again", on: ["P"],
+        run: () => api.commandHistory() },
     ],
   },
   {

@@ -18,15 +18,24 @@
 // - D without C (empty command line — zsh emits A B D for a bare Enter): the
 //   span completes but is not "ran", so it earns no badge and no notification.
 
-export function createCmdSpans({ maxSpans = 200 } = {}) {
+/// `readCommand(span)` is how the text of a command reaches this module: it's
+/// called once, at C, and whatever it returns is kept on the span. The text
+/// lives in the terminal's buffer between B and C, and scrollback will
+/// eventually eat those rows — reading once, early, is what lets the history
+/// outlive them. Omit it and everything else works unchanged; there is simply
+/// no history.
+export function createCmdSpans({ maxSpans = 200, readCommand = null } = {}) {
   const spans = []; // oldest → newest; `cur` is always the last entry while open
   let cur = null; // the span being built, or null between D and the next A
   let seen = false; // any OSC 133 at all — the integration-hint signal
+  let nextId = 1; // stable handle from a history entry back to its span
 
   const lineOf = (m) => (m && !m.isDisposed && m.line >= 0 ? m.line : null);
 
   function open(promptMark) {
     cur = {
+      id: nextId++,
+      command: "", // filled at C, from readCommand
       promptMark: promptMark ?? null, // A — the prompt's first line
       cmdMark: null, // B — where typed input starts
       execMark: null, // C — first line of the command's output
@@ -92,6 +101,15 @@ export function createCmdSpans({ maxSpans = 200 } = {}) {
       if (!cur) open(null); // integration joined mid-session: no A was seen
       cur.execMark = mark ?? null;
       cur.startedAt = t ?? null;
+      // Read now or never: these rows are the command line itself, and the
+      // buffer is the only place it exists.
+      if (readCommand) {
+        try {
+          cur.command = String(readCommand(cur) ?? "").trim();
+        } catch {
+          cur.command = ""; // a terminal mid-teardown; not worth a failed exec
+        }
+      }
     },
 
     /// D;<exit> — the command finished. Returns the completed span
@@ -116,6 +134,37 @@ export function createCmdSpans({ maxSpans = 200 } = {}) {
       let best = null;
       for (const l of promptLines()) if (l > fromLine && (best == null || l < best)) best = l;
       return best;
+    },
+
+    /// The output rows of the span with `id`, as an inclusive [start, end]
+    /// buffer-line range, or null when it printed nothing, never ran, or its
+    /// rows have scrolled out of the buffer.
+    outputRange(id) {
+      const s = spans.find((x) => x.id === id);
+      if (!s || !s.done || !s.execMark) return null;
+      const start = lineOf(s.execMark);
+      const end = lineOf(s.endMark);
+      if (start == null || end == null || end - 1 < start) return null;
+      return { start, end: end - 1 };
+    },
+
+    /// Everything that actually ran and left a command line behind, newest
+    /// first. Bounded by maxSpans like the spans themselves, so this is a
+    /// recent history and says so.
+    history() {
+      const out = [];
+      for (let i = spans.length - 1; i >= 0; i--) {
+        const s = spans[i];
+        if (!s.done || !s.execMark || !s.command) continue;
+        out.push({
+          id: s.id,
+          command: s.command,
+          exit: s.exit,
+          durationMs: s.durationMs ?? null,
+          startedAt: s.startedAt ?? null,
+        });
+      }
+      return out;
     },
 
     /// The last finished command's output rows as an inclusive [start, end]

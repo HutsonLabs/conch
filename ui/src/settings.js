@@ -65,6 +65,10 @@ export const DEFAULTS = {
   // Pin the enclosing scope headers to the top of the buffer while scrolling
   // (stickyUi.js). Costs a little vertical space, so it's a preference.
   editorSticky: true,
+  // Run the language server's formatter on \u2318S (never on autosave \u2014 see
+  // editorCore.js saveNow). Off by default: a formatter that reflows a file
+  // the first time you save it, without being asked, is a surprise.
+  editorFormatOnSave: false,
   // What happens to a file the editor can't render (a PDF, a binary): "ask"
   // offers the hand-off to the desktop app that owns the type, "always" takes
   // it without asking, "never" keeps everything in the pane. Only applies to

@@ -5,14 +5,19 @@
 // projectSearch.js holds the pure query/grouping/messaging logic this renders.
 import { invoke } from "./tauri.js";
 import { activePath, activeConn } from "./anchors.js";
-import { openInEditor } from "./editor.js";
+import { openInEditor, rewriteFileText } from "./editor.js";
 import { getSetting, setSettings } from "./settings.js";
-import { searchArgs, groupResults, capMessage, highlightSegments } from "./projectSearch.js";
+import {
+  searchArgs, groupResults, capMessage, highlightSegments,
+  replaceInText, replacePlan, replaceSummary,
+} from "./projectSearch.js";
+import { confirmDialog, toast } from "./toast.js";
 
 const DEBOUNCE_MS = 200;
 
 let overlay = null; // non-null exactly while the panel is open
-let inputEl, listEl, statusEl;
+let inputEl, listEl, statusEl, replaceEl, replaceBtn;
+let replacing = false; // one replace at a time; the button is disabled meanwhile
 let groups = []; // per-file groups, each match carrying its flat `index`
 let flat = []; // flat match list, ↑/↓ order
 let sel = 0;
@@ -25,6 +30,8 @@ export function closeProjectSearch() {
   searchTimer = null;
   overlay.remove();
   overlay = null;
+  replaceEl = null;
+  replaceBtn = null;
 }
 
 // The three toggles, keyed by their settings.js name. Flipping one re-runs
@@ -101,6 +108,7 @@ function render(message) {
     frags.push(head, ...g.matches.map(matchRow));
   }
   listEl.replaceChildren(...frags);
+  if (replaceBtn) replaceBtn.disabled = replacing || !flat.length;
   statusEl.textContent = message;
   statusEl.hidden = !message;
   listEl.querySelector(".sel")?.scrollIntoView({ block: "nearest" });
@@ -159,6 +167,64 @@ async function search(query) {
   render(capMessage(reply.matches.length, reply.capped));
 }
 
+/// Replace every match currently listed. Confirmed first: this is the one
+/// action in the panel that writes to files the user hasn't looked at, and it
+/// can touch dozens of them.
+///
+/// Each file is re-read (or taken from its open buffer) and checked line by
+/// line against what the search matched — projectSearch.js skips anything that
+/// moved, and the count of what was skipped is reported rather than swallowed.
+async function replaceAll() {
+  if (replacing || !flat.length) return;
+  const root = activePath();
+  if (!root) return;
+  const replacement = replaceEl?.value ?? "";
+  const plan = replacePlan(flat);
+  const matchCount = flat.length;
+
+  const ok = await confirmDialog({
+    title: `Replace ${matchCount} ${matchCount === 1 ? "match" : "matches"}?`,
+    body: `In ${plan.length} ${plan.length === 1 ? "file" : "files"}. ` +
+      (replacement ? `Every match becomes "${replacement}".` : "Every match is deleted.") +
+      " Files open in the editor change in their tabs, so \u2318Z undoes those.",
+    confirmLabel: "Replace all",
+    danger: true,
+  });
+  if (!ok || !overlay) return;
+
+  replacing = true;
+  if (replaceBtn) replaceBtn.disabled = true;
+  const conn = activeConn();
+  let applied = 0;
+  let skipped = 0;
+  let touched = 0;
+  const failed = [];
+  for (const file of plan) {
+    const path = `${root}/${file.path}`;
+    try {
+      const r = await rewriteFileText(path, conn, (text) =>
+        replaceInText(text, file.edits, replacement));
+      applied += r.applied;
+      skipped += r.skipped;
+      if (r.applied) touched++;
+    } catch (e) {
+      failed.push(`${file.path}: ${e}`);
+    }
+  }
+  replacing = false;
+
+  if (failed.length) toast(`Some files couldn't be written — ${failed[0]}`, "err");
+  const summary = replaceSummary(touched, applied, skipped);
+  if (!overlay) {
+    toast(summary, skipped || failed.length ? "err" : "ok");
+    return;
+  }
+  // The listed matches are now stale by construction — re-run so the panel
+  // shows what is actually left rather than what used to be there.
+  await search(inputEl.value);
+  if (overlay) render(summary);
+}
+
 function onInput() {
   clearTimeout(searchTimer);
   const q = inputEl.value;
@@ -204,12 +270,36 @@ export function openProjectSearch() {
   inputEl.placeholder = activePath() ? "Search in project…" : "No project open";
   inputEl.disabled = !activePath();
   inputRow.append(inputEl, ...TOGGLES.map(toggleButton));
+  // The replace row sits under the query, and does nothing until there are
+  // results to act on — an enabled "Replace all" with no matches behind it is
+  // a button that reads as broken.
+  const replaceRow = document.createElement("div");
+  replaceRow.className = "psearch-inputrow psearch-replacerow";
+  replaceEl = document.createElement("input");
+  replaceEl.className = "qopen-input psearch-input";
+  replaceEl.type = "text";
+  replaceEl.spellcheck = false;
+  replaceEl.autocapitalize = "off";
+  replaceEl.placeholder = "Replace with…";
+  replaceEl.disabled = !activePath();
+  replaceBtn = document.createElement("button");
+  replaceBtn.type = "button";
+  replaceBtn.className = "psearch-replaceall";
+  replaceBtn.textContent = "Replace all";
+  replaceBtn.disabled = true;
+  replaceBtn.addEventListener("mousedown", (e) => {
+    e.preventDefault();
+    replaceAll();
+  });
+  replaceRow.append(replaceEl, replaceBtn);
+  replaceEl.addEventListener("keydown", onKey);
+
   listEl = document.createElement("div");
   listEl.className = "qopen-list psearch-list";
   statusEl = document.createElement("div");
   statusEl.className = "qopen-empty psearch-status";
   statusEl.hidden = true;
-  panel.append(inputRow, listEl, statusEl);
+  panel.append(inputRow, replaceRow, listEl, statusEl);
   overlay.appendChild(panel);
 
   inputEl.addEventListener("input", onInput);

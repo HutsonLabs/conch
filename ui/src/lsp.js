@@ -204,6 +204,63 @@ export async function lspExecuteCommand(req, command, args) {
   });
 }
 
+/// textDocument/prepareRename — asked before the prompt goes up, so the
+/// prompt can prefill the current name and refuse positions the server won't
+/// rename.
+///
+/// Three outcomes, and they are genuinely different: no server at all
+/// (`server: false`), a server that answered (`ok: true`, `result` per the
+/// spec), and a server that errored — which for this request almost always
+/// means "not implemented" rather than "broken". Rename predates
+/// prepareRename, so that last case must not disable rename, and must not put
+/// the launch key on cooldown either: the server is alive and answering
+/// everything else.
+export async function lspPrepareRename({ root, path, ext, line, character, text }) {
+  const s = await serverFor(ext, root);
+  if (!s) return { server: false, ok: false, result: null };
+  try {
+    const result = await invoke("lsp_prepare_rename", {
+      root, path, langId: s.langId, cmd: s.cmd, line, character, text,
+    });
+    return { server: true, ok: true, result };
+  } catch {
+    return { server: true, ok: false, result: null };
+  }
+}
+
+/// textDocument/rename — the WorkspaceEdit renaming the symbol at a position,
+/// or null when no server can run or it refuses. editor.js applies it through
+/// applyWorkspaceEdit, the same path a code action's edit takes.
+export async function lspRename({ root, path, ext, line, character, text }, newName) {
+  const s = await serverFor(ext, root);
+  if (!s) return null;
+  try {
+    return await invoke("lsp_rename", {
+      root, path, langId: s.langId, cmd: s.cmd, line, character, newName, text,
+    });
+  } catch {
+    failedAt.set(s.key, Date.now());
+    return null;
+  }
+}
+
+/// textDocument/formatting — TextEdit[] for the whole buffer, or null. The
+/// indentation options are the editor's own settings, so a formatted file
+/// matches what the user types by hand.
+export async function lspFormatting({ root, path, ext, text, tabSize, insertSpaces }) {
+  const s = await serverFor(ext, root);
+  if (!s) return null;
+  try {
+    return await invoke("lsp_formatting", {
+      root, path, langId: s.langId, cmd: s.cmd, text,
+      tabSize: tabSize ?? 2, insertSpaces: insertSpaces !== false,
+    });
+  } catch {
+    failedAt.set(s.key, Date.now());
+    return null;
+  }
+}
+
 /// The install snippets to offer for a missing server, in display order.
 function snippetsFor(s, haveBrew, haveBun) {
   if (s.xcode) return [{ cmd: "xcode-select --install" }];

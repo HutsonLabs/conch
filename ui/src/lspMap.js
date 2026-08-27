@@ -207,3 +207,53 @@ export function mapCompletions(result) {
   });
   return { options, incomplete: !!(!Array.isArray(result) && result?.isIncomplete) };
 }
+
+// --- Rename ---------------------------------------------------------------
+//
+// textDocument/prepareRename answers "can this position be renamed, and what
+// exactly is being renamed" — and the spec lets a server answer in four
+// different shapes, three of which mean yes:
+//
+//   Range                      yes; here is the span
+//   { range, placeholder }     yes; and here is the text to prefill
+//   { defaultBehavior: true }  yes; work the span out yourself
+//   null                       no
+//
+// A server that doesn't implement prepareRename at all simply errors, and the
+// caller treats that as "go ahead" — rename is the older request of the two.
+
+const isPos = (p) => p && typeof p.line === "number" && typeof p.character === "number";
+const isRange = (r) => !!r && isPos(r.start) && isPos(r.end);
+
+/// Normalize any prepareRename reply to { allowed, range, placeholder }.
+/// Anything unrecognised is a refusal: renaming on a guess edits every file
+/// the symbol appears in, so ambiguity has to fail closed.
+export function renameTarget(result) {
+  if (!result || typeof result !== "object") return { allowed: false, range: null, placeholder: null };
+  if (isRange(result)) {
+    return { allowed: true, range: { start: result.start, end: result.end }, placeholder: null };
+  }
+  if (isRange(result.range)) {
+    return {
+      allowed: true,
+      range: { start: result.range.start, end: result.range.end },
+      placeholder: typeof result.placeholder === "string" ? result.placeholder : null,
+    };
+  }
+  if (result.defaultBehavior === true) return { allowed: true, range: null, placeholder: null };
+  return { allowed: false, range: null, placeholder: null };
+}
+
+/// The name as it goes on the wire: trimmed, because a trailing space typed
+/// into a prompt is a typo rather than part of an identifier.
+export const renameName = (raw) => String(raw ?? "").trim();
+
+/// Why `next` can't be used, or null when it can. `current` may be null when
+/// the server didn't tell us what the old name was.
+export function validateRename(next, current) {
+  const name = renameName(next);
+  if (!name) return "a new name is required";
+  if (/\s/.test(name)) return "a name can't contain spaces";
+  if (current != null && name === current) return "that is already the name";
+  return null;
+}

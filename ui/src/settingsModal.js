@@ -180,6 +180,9 @@ const SECTIONS = [
       { key: "editorWrap", type: "toggle", label: "Word wrap" },
       { key: "editorSticky", type: "toggle", label: "Sticky scroll",
         hint: "Pin the enclosing function and block headers above the code." },
+      { key: "editorFormatOnSave", type: "toggle", label: "Format on save",
+        hint: "Run the language server's formatter when you press \u2318S. Autosave " +
+          "never reformats, and a file with no server for it saves unchanged." },
       { key: "editorOpenExternal", type: "select", label: "Files the editor can't show",
         options: [
           ["ask", "ask before opening elsewhere"],

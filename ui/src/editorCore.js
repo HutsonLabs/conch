@@ -70,8 +70,24 @@ export function createEditorCore(fx) {
   /// `force` is the conflict bar's "keep mine (overwrite)": it writes even
   /// over a flagged conflict and even when the buffer matches our own last
   /// save (the disk may hold someone else's version of that same text's file).
-  async function saveNow({ force = false } = {}) {
+  /// `format` is the explicit-save path (\u2318S): it runs fx.beforeSave first, so a
+  /// formatter can rewrite the buffer and have *that* be what lands on disk.
+  /// Autosave never passes it — reformatting under the caret 800ms after a
+  /// keystroke is a fight, not a save policy.
+  async function saveNow({ force = false, format = false } = {}) {
     if (pendingSave) await pendingSave; // never two writes racing on one file
+    if (format && fx.beforeSave) {
+      // A formatter's failure is never the save's problem: no server, an
+      // unsupported language and a crashed formatter all just mean the bytes
+      // go to disk unchanged.
+      try {
+        await fx.beforeSave();
+      } catch {
+        /* saved unformatted, which is the right answer */
+      }
+    }
+    // Snapshotted *after* the hook, so a rewrite by the formatter is included
+    // — and so the "nothing changed" check below sees the formatted text.
     const snap = snapshot();
     if (!snap) return;
     // A conflicted tab's autosave is paused: writing would silently clobber

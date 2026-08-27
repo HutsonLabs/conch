@@ -196,3 +196,104 @@ export function choiceDialog({ title, body, choices }) {
     (choices.some((c) => c.danger) ? cancel : actions.lastElementChild).focus();
   });
 }
+
+/// Ask for one line of text. Resolves to the string, or null if cancelled.
+///
+/// `validate(value)` runs on every keystroke and on submit; returning a string
+/// disables the confirm button and shows that string as the reason. Rename is
+/// the caller this exists for: the check that a new name is usable belongs
+/// next to the field being typed into, not in a toast after the fact.
+export function promptDialog({
+  title, body, value = "", placeholder = "", confirmLabel = "OK", validate,
+}) {
+  return new Promise((resolve) => {
+    const overlay = document.createElement("div");
+    overlay.className = "modal-overlay confirm-overlay";
+    const panel = document.createElement("div");
+    panel.className = "modal confirm-modal";
+
+    const h = document.createElement("h2");
+    h.className = "modal-title";
+    h.textContent = title;
+    panel.appendChild(h);
+    if (body) {
+      const p = document.createElement("p");
+      p.className = "confirm-body";
+      p.textContent = body;
+      panel.appendChild(p);
+    }
+
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "prompt-input";
+    input.value = value;
+    input.placeholder = placeholder;
+    input.spellcheck = false;
+    input.autocapitalize = "off";
+    input.autocomplete = "off";
+    panel.appendChild(input);
+
+    const why = document.createElement("div");
+    why.className = "prompt-why";
+    panel.appendChild(why);
+
+    let done = false;
+    let release = null;
+    const finish = (answer) => {
+      if (done) return;
+      done = true;
+      document.removeEventListener("keydown", onKey, true);
+      release?.();
+      overlay.remove();
+      resolve(answer);
+    };
+
+    const actions = document.createElement("div");
+    actions.className = "modal-actions";
+    const cancel = document.createElement("button");
+    cancel.className = "modal-btn";
+    cancel.textContent = "Cancel";
+    cancel.addEventListener("click", () => finish(null));
+    const ok = document.createElement("button");
+    ok.className = "modal-btn primary";
+    ok.textContent = confirmLabel;
+    actions.appendChild(cancel);
+    actions.appendChild(ok);
+    panel.appendChild(actions);
+    overlay.appendChild(panel);
+
+    // The reason shows only once there is something to complain about *and*
+    // the field has been touched — an empty field on open is not yet an error.
+    let touched = false;
+    const check = () => {
+      const problem = validate ? validate(input.value) : null;
+      ok.disabled = !!problem;
+      why.textContent = touched && problem ? problem : "";
+      return !problem;
+    };
+    input.addEventListener("input", () => { touched = true; check(); });
+    ok.addEventListener("click", () => { touched = true; if (check()) finish(input.value); });
+
+    const onKey = (e) => {
+      e.stopPropagation();
+      if (e.key === "Escape") {
+        e.preventDefault();
+        finish(null);
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        touched = true;
+        if (check()) finish(input.value);
+      }
+    };
+    document.addEventListener("keydown", onKey, true);
+    overlay.addEventListener("mousedown", (e) => {
+      if (e.target === overlay) finish(null);
+    });
+
+    document.body.appendChild(overlay);
+    release = asDialog(overlay, panel);
+    check();
+    input.focus();
+    input.select();
+  });
+}

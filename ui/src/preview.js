@@ -32,6 +32,8 @@ import { renderMarkdown } from "./markdown.js";
 import { highlightInto } from "./codeBlocks.js";
 import { parseScene } from "./excalidrawScene.js";
 import { renderExcalidrawCanvas } from "./excalidrawView.js";
+// Loaded on demand: the bpmn-js bundle is 586 KB, and most sessions never open
+// a .bpmn file. renderPreview awaits it only on that branch.
 
 // Extension (lowercase, no dot) -> the view that handles it, and the MIME the
 // Blob needs. The webview sniffs most containers itself, but a Blob with no
@@ -63,6 +65,21 @@ const TYPES = {
   aac: ["media", "audio/aac"],
   ipynb: ["notebook", "application/json"],
   pdf: ["pdf", "application/pdf"],
+  // Source first, like SVG: markdown is prose you edit, and the rendered
+  // document is what the toggle asks for. renderMarkdown is the same
+  // (XSS-safe) renderer notebooks and LSP hovers already use.
+  md: ["markdown", "text/markdown"],
+  markdown: ["markdown", "text/markdown"],
+  mdx: ["markdown", "text/markdown"],
+  // Also source first, and the one view that is not ours to draw: the page
+  // renders in a sandboxed iframe, scripts off until asked for. See
+  // htmlSrcdoc/renderHtml below for what that sandbox does and doesn't allow.
+  html: ["html", "text/html"],
+  htm: ["html", "text/html"],
+  // A real editor, not a viewer: bpmn-js is framework-free, so the modeller
+  // itself runs here (bpmnView.js). Diagram first, XML behind the toggle —
+  // the diagram is where the work happens.
+  bpmn: ["bpmn", "application/xml"],
   // A drawing, drawn — see excalidrawView.js. Like a notebook it's really
   // JSON, so the header's toggle flips it to its source; unlike a notebook the
   // rendered side is the one you want first.
@@ -75,11 +92,11 @@ const TYPES = {
 
 /// Types with a viewer that are still *source*: the editor wins by default and
 /// previewKind never routes to them on its own.
-const SOURCE_FIRST = new Set(["svg"]);
+const SOURCE_FIRST = new Set(["svg", "md", "markdown", "mdx", "html", "htm"]);
 
 /// The other direction: viewers whose file is really text, so the toggle has a
 /// source side to show. These open rendered and flip to their source on request.
-const TEXT_BACKED = new Set(["ipynb", "excalidraw"]);
+const TEXT_BACKED = new Set(["ipynb", "excalidraw", "bpmn"]);
 
 const extOf = (path) => {
   const base = String(path ?? "").split(/[\\/]/).pop().toLowerCase();
@@ -122,6 +139,122 @@ export const mimeFor = (path) => TYPES[extOf(path)]?.[1] ?? "";
 /// Notebooks are text, but reading one into CodeMirror shows JSON noise, so
 /// they route to the preview like the binary formats do.
 export const isPreviewable = (path, opts) => previewKind(path, opts) !== null;
+
+/// Views whose payload is text rather than bytes. editor.js reads this to pick
+/// fs_read_text over fs_read_bytes — a notebook, a scene, a document and a
+/// page are all text that happens to render.
+const TEXT_VIEWS = new Set(["notebook", "canvas", "markdown", "html", "bpmn"]);
+export const readsText = (view) => TEXT_VIEWS.has(view);
+
+/// What the header toggle calls a view, in a sentence that reads "Show ___".
+const VIEW_LABELS = {
+  image: "the image",
+  notebook: "the rendered notebook",
+  canvas: "the drawing",
+  markdown: "the rendered markdown",
+  html: "the rendered page",
+  bpmn: "the diagram",
+};
+export const viewLabel = (view) => VIEW_LABELS[view] ?? "the rendered view";
+
+// --- HTML ------------------------------------------------------------------
+//
+// A local page renders in an iframe, and the iframe is sandboxed: no scripts,
+// no same-origin, no forms, until the reader asks for scripts explicitly. That
+// is the whole security model, and it is the webview's to enforce rather than
+// ours — this module never tries to strip <script> tags, because a regex over
+// someone's markup is a guarantee that fails quietly the first time it meets
+// an attribute it didn't expect.
+//
+// The one thing the sandbox can't do is resolve `<img src="logo.png">`: a
+// srcdoc document has an opaque origin and no URL to be relative *to*. So a
+// <base> pointing at the file's own directory (served by the `hutasset:`
+// scheme, scoped to that directory — see main.rs) goes in first, unless the
+// page already declares one, in which case its author has answered the
+// question and we leave it alone.
+
+const HAS_BASE = /<base\b[^>]*\bhref\s*=/i;
+const HEAD_OPEN = /<head\b[^>]*>/i;
+const HTML_OPEN = /<html\b[^>]*>/i;
+
+const attr = (s) => String(s ?? "")
+  .replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+
+/// The `hutasset:` URL for the directory holding `path`, or null when there
+/// isn't one we can serve (a relative path, or no path at all). The scheme
+/// handler only serves files under a directory the preview registered, so this
+/// string is also the grant — see registerAssetDir in editor.js.
+export function assetBase(path) {
+  const p = String(path ?? "");
+  if (!p.startsWith("/")) return null; // absolute paths only; see the test
+  const dir = p.slice(0, p.lastIndexOf("/") + 1);
+  // encodeURI leaves "/" alone but escapes spaces and "#", which would
+  // otherwise truncate the URL at a fragment.
+  return `hutasset://localhost${encodeURI(dir).replace(/#/g, "%23")}`;
+}
+
+/// `text` with a <base href> injected, ready for an iframe's srcdoc.
+export function htmlSrcdoc(text, baseHref) {
+  const src = String(text ?? "");
+  if (HAS_BASE.test(src)) return src;
+  const tag = `<base href="${attr(baseHref)}">`;
+  const head = HEAD_OPEN.exec(src);
+  // Top of <head>, so every relative URL below it resolves.
+  if (head) return src.slice(0, head.index + head[0].length) + tag + src.slice(head.index + head[0].length);
+  const html = HTML_OPEN.exec(src);
+  if (html) return src.slice(0, html.index + html[0].length) + `<head>${tag}</head>` + src.slice(html.index + html[0].length);
+  // No <html> either: a fragment, which the webview will wrap for us anyway.
+  return `<head>${tag}</head>${src}`;
+}
+
+/// Draw the page in a sandboxed frame. Returns a teardown, like the canvas —
+/// an iframe left in a closed tab keeps a document (and any timers a reader
+/// let run) alive.
+///
+/// The sandbox is the guarantee: no `allow-same-origin`, ever, and no
+/// `allow-scripts` until the reader asks. Those two together would hand the
+/// page the app's own origin, which is the one combination that makes a
+/// sandbox decorative — so scripts run in an opaque origin or not at all.
+function renderHtml(body, tab, payload) {
+  const bar = div("html-bar");
+  const note = el("span", "html-note", "");
+  const frame = el("iframe", "html-frame");
+  frame.setAttribute("referrerpolicy", "no-referrer");
+  let scripts = false;
+
+  const paint = () => {
+    // Set before the document is: sandbox is read when the frame navigates.
+    frame.setAttribute("sandbox", scripts ? "allow-scripts" : "");
+    // A remote file's assets live on the far side of an SSH connection and the
+    // scheme handler only reads this machine, so the page renders bare rather
+    // than pretending a broken image is the author's fault.
+    const base = tab.conn ? null : assetBase(tab.path);
+    const text = payload.text ?? "";
+    frame.srcdoc = base ? htmlSrcdoc(text, base) : text;
+    note.textContent = tab.conn
+      ? "Rendered without local assets — this file is on a remote host."
+      : scripts
+        ? "Scripts are running, in a frame with no access to this app."
+        : "Scripts are off.";
+  };
+
+  const btn = mkBtn("Run scripts", "modal-btn", () => {
+    scripts = !scripts;
+    btn.textContent = scripts ? "Stop scripts" : "Run scripts";
+    btn.classList.toggle("on", scripts);
+    paint(); // re-navigates the frame, which is what applies the new sandbox
+  });
+  bar.appendChild(btn);
+  bar.appendChild(note);
+  body.appendChild(bar);
+  body.appendChild(frame);
+  paint();
+
+  return () => {
+    frame.removeAttribute("srcdoc");
+    frame.remove();
+  };
+}
 
 // --- Hex dump -------------------------------------------------------------
 
@@ -217,7 +350,7 @@ function renderOutput(host, out) {
 /// Returns a cleanup function: object URLs are revoked when the preview is
 /// replaced, so a session spent clicking through images doesn't hold every
 /// one of them in memory.
-export function renderPreview(host, tab, payload, actions = []) {
+export function renderPreview(host, tab, payload, actions = [], hooks = {}) {
   host.textContent = "";
   const bar = div("preview-bar");
   bar.appendChild(div("preview-name", tab.title));
@@ -279,6 +412,37 @@ export function renderPreview(host, tab, payload, actions = []) {
     } catch {
       body.appendChild(div("preview-note", "This notebook's JSON couldn't be parsed."));
     }
+  } else if (tab.view === "markdown") {
+    // The same renderer notebooks and LSP hovers use, so a fence highlights
+    // with the real grammar and nothing reaches the DOM as markup.
+    const doc = div("preview-doc");
+    renderMarkdown(doc, payload.text ?? "");
+    body.appendChild(doc);
+  } else if (tab.view === "html") {
+    body.classList.add("preview-fill");
+    disposeView = renderHtml(body, tab, payload);
+  } else if (tab.view === "bpmn") {
+    // The only editable view here, so it needs a way back to disk — hooks.save
+    // comes from editor.js, which owns the transport (this module has no
+    // invoke() by design).
+    body.classList.add("preview-fill");
+    const mount = div("bpmn-host");
+    body.appendChild(mount);
+    let live = null;
+    let gone = false;
+    import("./bpmnView.js")
+      .then(({ renderBpmn }) => {
+        if (gone) return;
+        live = renderBpmn(mount, payload.text ?? "", { onSave: hooks.save });
+      })
+      .catch((e) => {
+        if (!gone) mount.appendChild(div("preview-note", `The BPMN editor failed to load: ${e}`));
+      });
+    disposeView = () => {
+      gone = true;
+      live?.();
+      live = null;
+    };
   } else if (tab.view === "canvas") {
     const scene = parseScene(payload.text);
     if (!scene.ok) {

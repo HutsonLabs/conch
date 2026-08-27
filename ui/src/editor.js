@@ -14,12 +14,15 @@ import { showMenu } from "./menu.js";
 import { tildify, div } from "./dom.js";
 import { renderUnifiedDiff, renderHunkDiff, diffGutterRanges } from "./diff.js";
 import { formatBlame, commitTitle } from "./gitFormat.js";
-import { toast, choiceDialog } from "./toast.js";
-import { previewKind, osOwns, dualView, renderPreview } from "./preview.js";
+import { toast, choiceDialog, promptDialog } from "./toast.js";
+import {
+  previewKind, osOwns, dualView, renderPreview, readsText, viewLabel, assetBase,
+} from "./preview.js";
 import { humanSize } from "./treeMeta.js";
 import {
   updateLspHint, hideLspHint, lspDefinition, lspReferences,
   lspCodeActions, lspResolveCodeAction, lspExecuteCommand,
+  lspPrepareRename, lspRename, lspFormatting,
 } from "./lsp.js";
 import { createLspUi } from "./lspUi.js";
 import { createSticky } from "./stickyUi.js";
@@ -27,10 +30,11 @@ import { openReferences } from "./refsPanel.js";
 import {
   parseWorkspaceEdit, editOffsets, applyEdits, editSummary,
 } from "./workspaceEdit.js";
-import { mapCodeActions } from "./lspMap.js";
+import { mapCodeActions, renameTarget, validateRename, renameName } from "./lspMap.js";
 import { COLOR_RE, parseColor, openColorPicker, closeColorPicker } from "./colorpicker.js";
 import { TabStrip } from "./tabstrip.js";
 import { createEditorCore } from "./editorCore.js";
+import { isSyntaxMark, usesProseFont } from "./mdStyle.js";
 import {
   EditorState, EditorView, Compartment,
   keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter,
@@ -95,6 +99,21 @@ const themeSpec = {
   // CodeText in language-less fences — the block background already covers it.
   ".cm-line.cm-md-codeblock span": { backgroundColor: "transparent" },
   ".cm-md-inlinecode": { backgroundColor: "var(--code-chip-bg)", borderRadius: "0.1875rem" },
+  // Markdown punctuation: still there, still selectable, just no longer
+  // competing with the sentence it wraps. White at half strength in the dark
+  // themes; a light theme gets its own ink at the same weight, because white
+  // on Latte is not "dimmed", it's gone.
+  ".cm-md-syntax": { color: "hsl(0 0% 100% / 0.5)" },
+  "&light .cm-md-syntax": { color: "color-mix(in srgb, var(--ctp-text) 50%, transparent)" },
+  // A markdown buffer is prose, so it is set in the interface face — but only
+  // the prose: fences, inline code and the table widget keep the grid, where
+  // alignment is the point (mdStyle.js).
+  "&.cm-prose .cm-content": {
+    fontFamily: "var(--font-ui)", fontSize: "0.9rem", lineHeight: "1.65",
+  },
+  "&.cm-prose .cm-line.cm-md-codeblock, &.cm-prose .cm-md-inlinecode, &.cm-prose .cm-md-table": {
+    fontFamily: "var(--font-mono)", fontSize: "0.8125rem",
+  },
   ".cm-color-swatch": {
     display: "inline-block", width: "0.75em", height: "0.75em", borderRadius: "50%",
     border: "1px solid var(--swatch-border)", boxSizing: "border-box",
@@ -292,6 +311,9 @@ const codeBlockLast = Decoration.line({ class: "cm-md-codeblock cm-md-codeblock-
 // Chip over the whole `code` span, backticks included, so padding and radius
 // wrap tick + text as one unit (the highlight style only colors the text).
 const inlineCodeMark = Decoration.mark({ class: "cm-md-inlinecode" });
+// The markup itself — #, -, *, `, [](), | — kept legible but pushed behind the
+// writing (mdStyle.js decides which nodes those are; the theme sets the ink).
+const syntaxMark = Decoration.mark({ class: "cm-md-syntax" });
 
 function markdownDecos(state) {
   const tree = syntaxTree(state);
@@ -328,6 +350,12 @@ function markdownDecos(state) {
       }
       if (node.name === "InlineCode") {
         decos.push(inlineCodeMark.range(node.from, node.to));
+        return false;
+      }
+      // Punctuation recedes. Zero-length nodes are skipped — a mark with
+      // nothing in it paints nothing and only costs a range.
+      if (isSyntaxMark(node.name) && node.to > node.from) {
+        decos.push(syntaxMark.range(node.from, node.to));
         return false;
       }
     },
@@ -786,6 +814,13 @@ const core = createEditorCore({
   setLastSavedDoc: (v) => { lastSavedDoc = v; },
   status: setStatus,
   onTabsChanged: renderTabs,
+  /// Format on \u2318S when the setting is on (#6). Quiet by design: this runs
+  /// inside a save, and a file with no server for it must save unchanged
+  /// rather than report an error the user didn't ask a question to get.
+  beforeSave: async () => {
+    if (!getSetting("editorFormatOnSave") || !view) return;
+    await formatDocument(view, { quiet: true });
+  },
 
   /// Stash the live buffer back into the tab that owns it, before something
   /// else takes the view.
@@ -899,14 +934,21 @@ const core = createEditorCore({
 
 /// Build a freshly read file's EditorState onto its tab. Also reached from
 /// openTruncated, which builds a read-only state from a partial read.
+/// Extensions that are really another language wearing a different name. The
+/// vendored CodeMirror bundle keys grammars by extension and doesn't know
+/// these, and adding them there means rebuilding the bundle — so the mapping
+/// lives here, where it costs a lookup.
+const LANG_ALIAS = { bpmn: "xml" };
+
 function buildFileState(tab, text, { cursor, locate } = {}) {
-  const lang = languageForFilename(tab.path);
+  const alias = LANG_ALIAS[docExt(tab.path)];
+  const lang = languageForFilename(alias ? `x.${alias}` : tab.path);
   const dot = tab.path.lastIndexOf(".");
   tab.lang = lang ? (dot >= 0 ? tab.path.slice(dot + 1).toLowerCase() : "") : "text";
   tab.lastSaved = text;
   tab.state = EditorState.create({
     doc: text,
-    extensions: baseExtensions(lang, !!tab.truncated),
+    extensions: baseExtensions(lang, !!tab.truncated, usesProseFont(tab.path)),
     selection: { anchor: resolveCaret(text, cursor | 0, locate) },
   });
 }
@@ -1025,7 +1067,7 @@ function paintRenderToggle() {
   renderBtn.hidden = !dual;
   if (!dual) return;
   const rendered = tab.kind === "preview";
-  const what = dual === "image" ? "the image" : "the rendered notebook";
+  const what = viewLabel(dual);
   renderBtn.title = rendered ? "Show the source" : `Show ${what}`;
   renderBtn.setAttribute("aria-label", renderBtn.title);
   renderBtn.classList.toggle("on", rendered);
@@ -1077,11 +1119,18 @@ async function loadPreview(tab) {
   const conn = tab.conn;
   let payload;
   try {
-    // Notebooks and Excalidraw scenes are JSON — their viewers parse text; the
-    // rest decode bytes.
-    payload = tab.view === "notebook" || tab.view === "canvas"
+    // Notebooks, scenes, documents and pages are all text their viewer parses;
+    // the rest decode bytes (preview.js owns the list).
+    payload = readsText(tab.view)
       ? { text: await invoke("fs_read_text", { path: tab.path, conn }) }
       : { bytes: new Uint8Array(await invoke("fs_read_bytes", { path: tab.path, conn })) };
+    // A page's relative assets are served by the `hutasset:` scheme, and the
+    // scheme serves nothing it wasn't pointed at — one directory per page,
+    // granted here, for a local file only.
+    if (tab.view === "html" && !conn) {
+      const dir = assetBase(tab.path) && tab.path.slice(0, tab.path.lastIndexOf("/"));
+      if (dir) await invoke("asset_grant_dir", { dir }).catch(() => {});
+    }
   } catch (e) {
     // The pane still opens: the error belongs *in* the preview, next to the
     // button that hands the file to something that can read it.
@@ -1099,8 +1148,18 @@ async function loadPreview(tab) {
         .catch((err) => toast(`Could not open: ${err}`, "err")),
     });
   }
-  disposePreviewFn = renderPreview(previewEl, tab, payload, actions);
-  setStatus(payload.error ? payload.error : "read-only", payload.error ? "err" : "");
+  // The BPMN editor writes back; every other view is read-only, and passing a
+  // save they can't use would be a lie about what the pane does.
+  const hooks = tab.view === "bpmn"
+    ? {
+        save: (contents) => invoke("fs_write_text", { path: tab.path, contents, conn }),
+      }
+    : {};
+  disposePreviewFn = renderPreview(previewEl, tab, payload, actions, hooks);
+  setStatus(
+    payload.error ? payload.error : tab.view === "bpmn" ? "" : "read-only",
+    payload.error ? "err" : "",
+  );
 }
 
 // --- Live diff tabs (#62) ---
@@ -1268,9 +1327,12 @@ function scheduleCursorPersist() {
 /// `readOnly` is the truncated head of a file too big to open whole: the
 /// buffer isn't the file, so nothing may be typed into it (and with no edits
 /// there is nothing for autosave to write back over the other 50 MB).
-function baseExtensions(lang, readOnly = false) {
+function baseExtensions(lang, readOnly = false, prose = false) {
   return [
     ...(readOnly ? [EditorState.readOnly.of(true), EditorView.editable.of(false)] : []),
+    // Per document, not per setting: the face follows the file's kind, so it
+    // rides the state rather than a compartment.
+    ...(prose ? [EditorView.editorAttributes.of({ class: "cm-prose" })] : []),
     lineNumbers(),
     highlightActiveLineGutter(),
     highlightSpecialChars(),
@@ -1296,12 +1358,18 @@ function baseExtensions(lang, readOnly = false) {
     markdownDecorations,
     colorDecorations,
     keymap.of([
-      { key: "Mod-s", run: () => { core.saveNow(); return true; } },
+      // The explicit save is the one that may reformat (editorFormatOnSave);
+      // autosave deliberately doesn't.
+      { key: "Mod-s", run: () => { core.saveNow({ format: true }); return true; } },
       // Quick fixes / refactors at the caret, and every use of the symbol
       // under it. Both are async, so they claim the key and report their own
       // outcome in the status line rather than blocking here.
       { key: "Mod-.", run: (v) => { showCodeActions(v); return true; } },
       { key: "Shift-F12", run: (v) => { showReferences(v); return true; } },
+      // The two editor conventions everyone arrives with: F2 renames, ⇧⌥F
+      // formats. Both are async and report into the status line.
+      { key: "F2", run: (v) => { renameSymbol(v); return true; } },
+      { key: "Shift-Alt-f", run: (v) => { formatDocument(v); return true; } },
       // Only swallows Escape when a signature popover is actually up, so it
       // still closes the completion tooltip and the find panel otherwise.
       { key: "Escape", run: () => lspUi.dismissSignature() },
@@ -1612,6 +1680,123 @@ async function runCodeAction(ctx, row) {
   if (!action.edit) setStatus(`${row.title}: the server returned no changes`, "err");
 }
 
+// --- Rename (#5) ---
+// F2 on a symbol: ask the server where the identifier is and what it's called,
+// prompt for the new name, then apply the WorkspaceEdit that comes back
+// through exactly the same path a code action's edit takes — which is the
+// whole reason this is small. A rename touches every file the symbol appears
+// in, so nothing here guesses: an unclear prepareRename reply is a refusal.
+async function renameSymbol(v) {
+  if (!currentPath) return;
+  const pos = v.state.selection.main.head;
+  const word = v.state.wordAt(pos);
+  if (!word) return setStatus("put the caret on a symbol first", "err");
+  const here = v.state.sliceDoc(word.from, word.to);
+  if (activeConn()) return setStatus("rename needs a local project", "err");
+
+  const line = v.state.doc.lineAt(pos);
+  const ctx = docCtx();
+  const at = { line: line.number - 1, character: pos - line.from };
+  setStatus("checking…", "");
+  const prep = await lspPrepareRename({ ...ctx, ...at, text: v.state.doc.toString() });
+  if (ctx.path !== currentPath) return; // the buffer changed hands mid-request
+  if (!prep.server) return setStatus("no language server for this file", "err");
+
+  // A server that answered gets to refuse; one that errored on prepareRename
+  // has almost certainly not implemented it, and rename may still work — so
+  // the caret's own word stands in for the span it would have given us.
+  let current = here;
+  if (prep.ok) {
+    const target = renameTarget(prep.result);
+    if (!target.allowed) return setStatus("this can't be renamed", "err");
+    if (target.placeholder) current = target.placeholder;
+    else if (target.range) {
+      const from = v.state.doc.line(target.range.start.line + 1);
+      const to = v.state.doc.line(target.range.end.line + 1);
+      current = v.state.sliceDoc(
+        from.from + target.range.start.character,
+        to.from + target.range.end.character,
+      );
+    }
+  }
+  setStatus("saved", "saved");
+
+  const answer = await promptDialog({
+    title: `Rename ${current}`,
+    body: "Every use of this symbol the language server knows about will change.",
+    value: current,
+    confirmLabel: "Rename",
+    validate: (next) => validateRename(next, current),
+  });
+  if (answer === null) return;
+  const newName = renameName(answer);
+  if (currentPath !== ctx.path) return setStatus("the file changed — rename again", "err");
+
+  setStatus(`renaming ${current}…`, "");
+  // Re-read the buffer: the prompt was up, and the file may have been edited
+  // (or autosaved) behind it. The server must see what we're editing now.
+  const edit = await lspRename(
+    { ...ctx, ...at, text: v.state.doc.toString() },
+    newName,
+  );
+  if (edit === null) return setStatus("the server couldn't rename that", "err");
+  await applyWorkspaceEdit(edit, `rename to ${newName}`);
+}
+
+// --- Formatting (#6) ---
+// ⇧⌥F formats the buffer, and `editorFormatOnSave` does it on the way to disk.
+// Both go through the same TextEdit[] the server returns, applied as one
+// transaction so a format is a single undo — a formatter that costs you your
+// history is one nobody uses twice.
+//
+// On save the failure mode has to be silence: no server, a server that can't
+// format this language, or a formatter that errors must all leave the save
+// alone rather than block it or shout. An explicit ⇧⌥F says so out loud,
+// because there a human is waiting for an answer.
+async function formatDocument(v, { quiet = false } = {}) {
+  if (!currentPath || activeConn()) return false;
+  const ctx = docCtx();
+  const text = v.state.doc.toString();
+  if (!quiet) setStatus("formatting…", "");
+  const edits = await lspFormatting({
+    ...ctx, text,
+    tabSize: getSetting("editorTabSize"),
+    insertSpaces: true,
+  });
+  if (ctx.path !== currentPath) return false;
+  if (edits === null) {
+    if (!quiet) setStatus("no language server for this file", "err");
+    return false;
+  }
+  const list = Array.isArray(edits) ? edits : [];
+  if (!list.length) {
+    if (!quiet) setStatus("already formatted", "saved");
+    return false;
+  }
+  // The buffer may have moved on while the server thought about it; applying
+  // stale offsets would scramble the file.
+  if (v.state.doc.toString() !== text) {
+    if (!quiet) setStatus("the file changed while formatting", "err");
+    return false;
+  }
+  const { files, dropped } = parseWorkspaceEdit({ changes: { [pathToUri(currentPath)]: list } });
+  const file = files[0];
+  if (!file) {
+    if (!quiet) setStatus("the formatter returned nothing usable", "err");
+    return false;
+  }
+  view.dispatch({ changes: editOffsets(text, file.edits) });
+  if (!quiet) {
+    setStatus(dropped ? `formatted — ${dropped} overlapping edits skipped` : "formatted", "saved");
+  }
+  return true;
+}
+
+/// Absolute path → file:// URI. The inverse of workspaceEdit.js's uriToPath,
+/// needed because formatting replies with bare TextEdits and the shared
+/// normalizer is keyed by URI.
+const pathToUri = (p) => `file://${encodeURI(p).replace(/[?#]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`;
+
 // --- Applying a WorkspaceEdit ---
 // The changes behind a code action, and the same path a server-initiated
 // workspace/applyEdit takes (lsp://apply-edit — how command-only actions
@@ -1674,6 +1859,45 @@ async function applyFileEdits(file, conn) {
   const next = applyEdits(text, editOffsets(text, file.edits));
   if (next === text) return;
   await invoke("fs_write_text", { path: file.path, contents: next, conn });
+}
+
+/// Rewrite one file's whole text, through whichever of the three routes owns
+/// it — the same discipline applyFileEdits follows, and for the same reason: a
+/// disk write under an open buffer is undone by that buffer's next autosave.
+/// `mkNext(text)` returns { text, ... } and the rest of its shape is passed
+/// back to the caller, so a replace can report what it applied.
+///
+/// The buffer route replaces the document wholesale rather than splicing each
+/// line: it's one undo step for the whole file, which is what someone who just
+/// ran a project-wide replace and changed their mind actually wants.
+export async function rewriteFileText(path, conn, mkNext) {
+  const tab = fileTab(path);
+  if (tab && tab === core.viewTab && view) {
+    const text = view.state.doc.toString();
+    const result = mkNext(text);
+    if (result.text !== text) {
+      view.dispatch({ changes: { from: 0, to: text.length, insert: result.text } });
+    }
+    return result;
+  }
+  if (tab?.state) {
+    const text = tab.state.doc.toString();
+    const result = mkNext(text);
+    if (result.text !== text) {
+      tab.state = tab.state.update({
+        changes: { from: 0, to: text.length, insert: result.text },
+      }).state;
+      tab.dirty = true;
+      renderTabs();
+    }
+    return result;
+  }
+  const text = await invoke("fs_read_text", { path, conn });
+  const result = mkNext(text);
+  if (result.text !== text) {
+    await invoke("fs_write_text", { path, contents: result.text, conn });
+  }
+  return result;
 }
 
 // --- Navigation history ---
@@ -1789,6 +2013,36 @@ export async function openInEditor(path, cursor, locate) {
   if (currentPath !== path) return; // the read failed; activateTab reported it
   rememberOpen();
   if (!navigating) navRecord(from, { path, cursor: view.state.selection.main.head });
+}
+
+/// Park `text` in a scratch file and open it as an ordinary editor tab (#10).
+///
+/// A real file rather than a bespoke buffer, because everything the editor can
+/// already do — highlight by extension, find, save, reopen after a restart —
+/// then applies without knowing this feature exists. They live in
+/// ~/.term-hut/scratch/ (see src-tauri/src/scratch.rs) and are named after the
+/// command that produced them.
+///
+/// The tab is pinned local: the file is on this machine, and a remote anchor
+/// being active must not send the read down an SSH connection.
+export async function openTextInEditor(title, ext, text) {
+  let path;
+  try {
+    path = await invoke("scratch_write", { title, ext, contents: text });
+  } catch (e) {
+    toast(`Couldn't save that output: ${e}`, "err");
+    return null;
+  }
+  window.dispatchEvent(new CustomEvent("show-panel", { detail: "editor" }));
+  let tab = anyTab(path);
+  if (!tab) {
+    tab = makeTab(path);
+    tab.conn = null; // local, whatever the active anchor is
+    tabs.push(tab);
+  }
+  await activateTab(tab);
+  rememberOpen();
+  return path;
 }
 
 // --- Git diff mode ---

@@ -154,6 +154,12 @@ impl Server {
                             "dataSupport": true,
                             "isPreferredSupport": true,
                         },
+                        // prepareSupport is what lets a server tell us where
+                        // the identifier actually starts before we prompt —
+                        // without it the prompt has nothing to prefill.
+                        "rename": {"prepareSupport": true},
+                        "formatting": {},
+                        "rangeFormatting": {},
                     },
                     // A command-only code action lands its changes by the
                     // server calling workspace/applyEdit back at us — declaring
@@ -645,6 +651,104 @@ pub async fn lsp_code_action(
                 "end": {"line": end_line, "character": end_character},
             },
             "context": {"diagnostics": diagnostics},
+        }),
+    )
+    .await
+}
+
+/// textDocument/prepareRename — "can this position be renamed, and what is
+/// the span". Servers that don't implement it error, and lspMap.js's caller
+/// reads that as "go ahead": rename predates prepareRename, and refusing on
+/// its absence would disable the feature for every older server.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn lsp_prepare_rename(
+    app: AppHandle,
+    state: State<'_, LspState>,
+    root: String,
+    path: String,
+    lang_id: String,
+    cmd: Vec<String>,
+    line: u32,
+    character: u32,
+    text: String,
+    conn: Option<crate::ssh::SshConn>,
+) -> Result<Value, String> {
+    if conn.is_some() {
+        return Ok(Value::Null);
+    }
+    doc_request(
+        &state, app, "textDocument/prepareRename",
+        &root, &path, &lang_id, &cmd, line, character, &text,
+    )
+    .await
+}
+
+/// textDocument/rename — the WorkspaceEdit that renames the symbol at a
+/// position to `new_name`, across every file the server knows about. The reply
+/// goes to workspaceEdit.js unchanged; applying it is editor.js's job, and it
+/// is the same path a code action's edit takes.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn lsp_rename(
+    app: AppHandle,
+    state: State<'_, LspState>,
+    root: String,
+    path: String,
+    lang_id: String,
+    cmd: Vec<String>,
+    line: u32,
+    character: u32,
+    new_name: String,
+    text: String,
+    conn: Option<crate::ssh::SshConn>,
+) -> Result<Value, String> {
+    if conn.is_some() {
+        return Ok(Value::Null);
+    }
+    doc_request_params(
+        &state, app, "textDocument/rename",
+        &root, &path, &lang_id, &cmd, &text,
+        json!({
+            "position": {"line": line, "character": character},
+            "newName": new_name,
+        }),
+    )
+    .await
+}
+
+/// textDocument/formatting — TextEdit[] for the whole buffer. `tab_size` and
+/// `insert_spaces` come from the editor's own settings, so a format matches
+/// the indentation the user is already typing rather than the server's guess.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn lsp_formatting(
+    app: AppHandle,
+    state: State<'_, LspState>,
+    root: String,
+    path: String,
+    lang_id: String,
+    cmd: Vec<String>,
+    tab_size: u32,
+    insert_spaces: bool,
+    text: String,
+    conn: Option<crate::ssh::SshConn>,
+) -> Result<Value, String> {
+    if conn.is_some() {
+        return Ok(Value::Null);
+    }
+    doc_request_params(
+        &state, app, "textDocument/formatting",
+        &root, &path, &lang_id, &cmd, &text,
+        json!({
+            "options": {
+                "tabSize": tab_size,
+                "insertSpaces": insert_spaces,
+                // Widely honoured and almost always wanted; a formatter that
+                // leaves trailing whitespace behind isn't formatting.
+                "trimTrailingWhitespace": true,
+                "insertFinalNewline": true,
+            },
         }),
     )
     .await
