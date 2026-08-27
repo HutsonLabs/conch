@@ -273,3 +273,57 @@
 .bpmn-canvas .djs-dragger [style*="stroke: rgb(51, 51, 51)"] {
   stroke: var(--accent) !important;
 }
+
+/* --- The paint entry and its popover (src/bpmnColors.js) ------------------- */
+
+/* bpmn-font has no brush glyph, so the context pad entry carries its own.
+   mask-image rather than background-image: the pad colors its entries with
+   `color`, and a masked shape inherits that the way the font icons do. */
+.djs-context-pad .entry.bpmn-color-entry {
+  background-color: currentColor;
+  -webkit-mask: var(--bpmn-brush) center / 16px 16px no-repeat;
+  mask: var(--bpmn-brush) center / 16px 16px no-repeat;
+}
+:root {
+  /* Tabler "brush", inlined — the app vendors its icons rather than fetching. */
+  --bpmn-brush: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21v-4a4 4 0 1 1 4 4h-4" /><path d="M21 3a16 16 0 0 0 -12.8 10.2" /><path d="M21 3a16 16 0 0 1 -10.2 12.8" /><path d="M10.6 9a9 9 0 0 1 4.4 4.4" /></svg>');
+}
+
+.bpmn-colors {
+  position: fixed;
+  z-index: 59; /* above the context pad; the picker (60) opens over this */
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.5rem 0.625rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--surface);
+  box-shadow: 0 8px 24px var(--scrim);
+  font: 0.6875rem var(--font-ui);
+  color: var(--text);
+}
+.bpmn-colors-row { display: flex; align-items: center; gap: 0.5rem; }
+.bpmn-colors-label { flex: 0 0 2.75rem; color: var(--subtext); }
+.bpmn-colors-swatches { display: flex; gap: 0.25rem; }
+.bpmn-colors-swatch {
+  width: 1.125rem; height: 1.125rem; padding: 0;
+  border: 1px solid var(--swatch-border, var(--border));
+  border-radius: 0.25rem;
+  background: transparent;
+  cursor: pointer;
+}
+.bpmn-colors-swatch:hover { outline: 2px solid var(--accent); outline-offset: 1px; }
+.bpmn-colors-swatch:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* The reset entry: a slash, the convention for "no color of its own". */
+.bpmn-colors-none {
+  background:
+    linear-gradient(to top left, transparent calc(50% - 1px),
+      var(--red) calc(50% - 1px), var(--red) calc(50% + 1px),
+      transparent calc(50% + 1px)),
+    var(--bg-alt);
+}
+/* Custom: the hue wheel, so it reads as "anything else". */
+.bpmn-colors-custom {
+  background: conic-gradient(red, yellow, lime, aqua, blue, magenta, red);
+}

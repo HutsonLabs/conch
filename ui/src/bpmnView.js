@@ -19,6 +19,7 @@
 import { BpmnModeler } from "../vendor/bpmn-js/bpmn.js";
 import { div, el } from "./dom.js";
 import { diagramSource, worthSaving, importMessage } from "./bpmnDoc.js";
+import { bpmnColorModule, closeBpmnColors } from "./bpmnColors.js";
 
 /// Same idle window as the text editor's autosave, so the two feel like one
 /// app rather than two.
@@ -53,7 +54,13 @@ export function renderBpmn(host, text, { onSave, onActions } = {}) {
   ensureStyles();
 
   const canvasEl = div("bpmn-canvas");
-  const modeler = new BpmnModeler({ container: canvasEl });
+  // additionalModules extends the stock modeller rather than replacing any of
+  // it: bpmnColors adds the paint entry to the context pad, which bpmn-js has
+  // the modeling API for but no UI to reach.
+  const modeler = new BpmnModeler({
+    container: canvasEl,
+    additionalModules: [bpmnColorModule],
+  });
 
   let disposed = false;
   let timer = null;
@@ -178,6 +185,9 @@ export function renderBpmn(host, text, { onSave, onActions } = {}) {
     timer = null;
     const teardown = () => {
       disposed = true;
+      // The popover lives in <body>, not in the pane, so a tab closing while it
+      // is open would strand it on screen.
+      closeBpmnColors();
       try {
         modeler.destroy();
       } catch { /* already torn down by a failed import */ }

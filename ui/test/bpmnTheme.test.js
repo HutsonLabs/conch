@@ -53,7 +53,9 @@ test("every color in the sheet comes from a theme token", () => {
   // a token themes.js rewrites on a switch, one of the chrome aliases
   // authored in index.html's :root, or one of the three named above. A typo
   // would otherwise resolve to nothing and paint an element transparent.
-  const local = ["--bpmn-canvas-fill", "--bpmn-shape-stroke", "--bpmn-shape-fill"];
+  // --bpmn-brush is the paint entry's icon (a data-URI shape, not a color);
+  // the other three are the sheet's own color indirections.
+  const local = ["--bpmn-canvas-fill", "--bpmn-shape-stroke", "--bpmn-shape-fill", "--bpmn-brush"];
   const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
   const root = html.slice(html.indexOf(":root {"), html.indexOf("</style>"));
   const declared = [...root.matchAll(/^\s*(--[a-z0-9-]+):/gm)].map(([, n]) => n);
