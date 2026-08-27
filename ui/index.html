@@ -165,6 +165,18 @@
         --font-ui: "Avenir Next", -apple-system, BlinkMacSystemFont, "Twemoji Mozilla", sans-serif;
         --editor-font-size: 0.8125rem;
 
+        /* Markdown syntax markers in the editor (#, -, *, `, [](), |): visible
+           but recessive. White at half strength on the dark themes, which is
+           what was asked for; a light theme needs its own ink at the same
+           weight, because white on Latte is not "dimmed", it's gone.
+
+           This is a custom property rather than an &light rule in the
+           CodeMirror theme because `&light` is only special inside
+           EditorView.baseTheme — in a plain theme() StyleModule throws on it,
+           which is how 26.8.55 shipped an editor that rendered nothing.
+           See ui/src/editorTheme.js. */
+        --md-syntax: hsl(0 0% 100% / 0.5);
+
         /* Names the vendored file-type icons stroke/fill with.
            See ui/vendor/catppuccin-icons/. */
         --vscode-ctp-rosewater: var(--ctp-rosewater);
@@ -1591,6 +1603,8 @@
          layout under whatever tab you switch to. */
       #preview-host[hidden] { display: none; }
       /* The rename prompt's field and its reason line (toast.js promptDialog). */
+      :root[data-appearance="light"] {
+        --md-syntax: color-mix(in srgb, var(--ctp-text) 50%, transparent); }
       .prompt-input { width: 100%; box-sizing: border-box; margin-top: 0.5rem;
         background: var(--bg-alt-2); border: 1px solid var(--border); border-radius: 0.375rem;
         color: var(--text); font: 0.8125rem var(--font-mono); padding: 0.375rem 0.5rem; }
