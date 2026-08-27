@@ -7,11 +7,19 @@
 // is the same job in ~150 lines against the app's own popover, so the vendored
 // bundle stays a single unmodified file.
 //
-// Two things worth knowing about what this writes:
+// Three things worth knowing about what this writes:
 //
-//   - Colors are resolved to concrete `rgb(...)` before they go in. A theme
+//   - Colors are resolved to a concrete `#rrggbb` before they go in. A theme
 //     token would be meaningless to every other BPMN tool, and the file has to
 //     survive leaving this app.
+//   - Six digits, opaque, is not a house style — it is the format. BPMN in
+//     Color (OMG non-normative, the `color:` namespace bpmn-js writes beside
+//     its own `bioc:`) types every color as HexColor, `#[0-9a-fA-F]{6}`: no
+//     `#abc` shorthand, and transparency explicitly out of scope. bpmn-js
+//     enforces it — setColor pushes the value through a canvas and throws
+//     `invalid color value` on anything that doesn't serialize to six digits,
+//     which is every color carrying alpha. So the picker is opened without an
+//     alpha slider and pinned to hex, and toHex() gates the presets.
 //   - Which means a colored element stops following the app theme. That's
 //     deliberate and matches bpmn-theme.css, which repaints only the shapes
 //     still wearing bpmn-js's defaults and leaves authored colors alone.
@@ -38,12 +46,34 @@ const PRESETS = [
 /// shades deep.
 const APPLY_MS = 120;
 
+/// Any CSS color → the `#rrggbb` BPMN in Color allows, or null. The canvas is
+/// the same normalizer bpmn-js's setColor uses, so agreeing with it here means
+/// nothing this module hands over can be rejected: `rgb()`, `hsl()` and named
+/// colors all land on six digits, and anything with alpha comes back `rgba(…)`
+/// and is dropped.
+let hexCtx = null;
+function toHex(css) {
+  if (!css) return null;
+  hexCtx ??= document.createElement("canvas").getContext("2d");
+  hexCtx.fillStyle = "#000000";
+  hexCtx.fillStyle = css; // an unparseable value leaves the sentinel in place
+  const out = hexCtx.fillStyle;
+  if (out === "#000000" && css.trim().toLowerCase() !== "#000000") {
+    // Could be a genuine black or a rejected value; re-test against a second
+    // sentinel to tell them apart.
+    hexCtx.fillStyle = "#ffffff";
+    hexCtx.fillStyle = css;
+    if (hexCtx.fillStyle === "#ffffff") return null;
+  }
+  return /^#[0-9a-fA-F]{6}$/.test(out) ? out : null;
+}
+
 /// Resolve a theme token to the concrete color that goes in the file. Returns
-/// null for the reset entry and for a token the current theme doesn't define.
+/// null for the reset entry, for a token the current theme doesn't define, and
+/// for one BPMN can't carry (a token with alpha).
 function resolve(token) {
   if (!token) return null;
-  const v = getComputedStyle(document.documentElement).getPropertyValue(token).trim();
-  return v || null;
+  return toHex(getComputedStyle(document.documentElement).getPropertyValue(token).trim());
 }
 
 /// The elements a color applies to: the whole selection when the clicked shape
@@ -60,16 +90,30 @@ let openPop = null;
 let popTeardown = null;
 
 export function closeBpmnColors() {
-  popTeardown?.();
-  openPop?.remove();
+  // State cleared and node pulled before teardown runs: teardown closes the
+  // color picker, which flushes a pending pick into setColor, and a throw
+  // there must not strand this popover on screen with no way to dismiss it.
+  const [el, done] = [openPop, popTeardown];
   openPop = null;
   popTeardown = null;
+  el?.remove();
+  done?.();
 }
 
 /// One row of swatches — a label, the presets, and the custom button that
-/// hands off to the app's picker. `apply(color)` takes a concrete color or
-/// null for reset.
-function swatchRow(label, current, apply) {
+/// hands off to the app's picker. `apply(color)` takes a `#rrggbb` or null for
+/// reset. Every call goes through this: setColor is the one thing here that
+/// can throw, and it must not take the popovers down with it.
+function swatchRow(label, current, applyColor) {
+  const apply = (color) => {
+    try {
+      applyColor(color);
+    } catch (err) {
+      // Unreachable while toHex() and the pinned picker hold, and a warning
+      // rather than a toast because the user's next click still works.
+      console.warn(`bpmn: setColor rejected ${color}`, err);
+    }
+  };
   const row = div("bpmn-colors-row");
   row.appendChild(div("bpmn-colors-label", label));
   const wrap = div("bpmn-colors-swatches");
@@ -105,7 +149,14 @@ function swatchRow(label, current, apply) {
     };
     openColorPicker({
       anchor: custom.getBoundingClientRect(),
-      color: current() || "#ffffff",
+      color: toHex(current()) || "#ffffff",
+      // BPMN has no transparency and one syntax, so neither does the picker:
+      // no alpha slider, no hex → rgb → hsl cycling on the value line. Left as
+      // defaults it emits `#rrggbbaa` the moment alpha moves, which setColor
+      // throws on — the pick was silently lost and the throw, unwinding out of
+      // onClose, left both popovers undismissable.
+      alpha: false,
+      format: "hex",
       onChange: (text) => {
         pending = text;
         if (timer == null) timer = setTimeout(flush, APPLY_MS);

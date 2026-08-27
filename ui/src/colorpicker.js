@@ -5,6 +5,12 @@
 // (styled by .color-picker in index.html). No dependency, per the app's
 // no-build vendor philosophy. editor.js owns detection-in-the-document and
 // writing picks back into the buffer.
+//
+// Callers whose target format is narrower than CSS constrain the picker with
+// `alpha: false` and `format`: the alpha slider goes away and the value line
+// stops cycling, so the popover cannot emit a value the caller has to reject.
+// bpmnColors.js opens it that way — BPMN in Color's HexColor is `#rrggbb` and
+// nothing else.
 
 // One regex both the decoration pass and the click-time re-match use, so they
 // can never disagree about what counts as a color. The lookbehind keeps hex
@@ -118,23 +124,34 @@ export function formatColor(r, g, b, a, kind, space) {
 let openEl = null, teardown = null;
 
 export function closeColorPicker() {
-  teardown?.();
-  openEl?.remove();
+  // Clear the module state and pull the node *first*: teardown runs the
+  // caller's onClose, and a throw in there must not leave a dead popover on
+  // screen with no way to dismiss it.
+  const [el, done] = [openEl, teardown];
   openEl = null;
   teardown = null;
+  el?.remove();
+  done?.();
 }
 
 // Open the picker next to `anchor` (a DOMRect), initialized from the color
 // text `color`. Every adjustment calls onChange(newText) — the caller writes
 // it into the document. Clicking the value line cycles hex → rgb → hsl.
-export function openColorPicker({ anchor, color, onChange, onClose }) {
+//
+// `alpha: false` drops the alpha slider and pins the output opaque; `format`
+// ("hex" | "rgb" | "hsl") pins the output syntax and stops the value line
+// cycling. Together they bound what onChange can ever hand back.
+export function openColorPicker({ anchor, color, onChange, onClose, alpha = true, format = null }) {
   closeColorPicker();
   const parsed = parseColor(color) ?? { r: 255, g: 255, b: 255, a: 1, kind: "hex", space: false };
-  let { kind, space } = parsed;
+  // A pinned format is canonical: comma/space syntax is the source file's
+  // habit, and a pinned caller has no source file to match.
+  let kind = format ?? parsed.kind;
+  let space = format ? false : parsed.space;
   // HSV is the picker's authoritative state: reparsing our own output would
   // collapse hue/saturation at black, white and greys.
   let [h, s, v] = rgbToHsv(parsed.r, parsed.g, parsed.b);
-  let a = parsed.a;
+  let a = alpha ? parsed.a : 1;
 
   const pop = document.createElement("div");
   pop.className = "color-picker";
@@ -142,16 +159,23 @@ export function openColorPicker({ anchor, color, onChange, onClose }) {
   pop.innerHTML = `
     <div class="cp-sv"><div class="cp-thumb"></div></div>
     <div class="cp-slider cp-hue"><div class="cp-thumb"></div></div>
-    <div class="cp-slider cp-alpha"><div class="cp-fill"></div><div class="cp-thumb"></div></div>
+    ${alpha ? `<div class="cp-slider cp-alpha"><div class="cp-fill"></div><div class="cp-thumb"></div></div>` : ""}
     <div class="cp-out">
       <span class="cp-chip"><span class="cp-chip-fill"></span></span>
-      <span class="cp-value" title="Click to switch format (hex → rgb → hsl)"></span>
+      <span class="cp-value"></span>
     </div>`;
-  const [sv, hue, alpha] = pop.querySelectorAll(".cp-sv, .cp-slider");
-  const [svThumb, hueThumb, alphaThumb] = pop.querySelectorAll(".cp-thumb");
+  // Queried one by one rather than positionally — the alpha row is optional.
+  const sv = pop.querySelector(".cp-sv");
+  const hue = pop.querySelector(".cp-hue");
+  const alphaEl = pop.querySelector(".cp-alpha");
+  const svThumb = sv.querySelector(".cp-thumb");
+  const hueThumb = hue.querySelector(".cp-thumb");
+  const alphaThumb = alphaEl?.querySelector(".cp-thumb");
   const alphaFill = pop.querySelector(".cp-fill");
   const chipFill = pop.querySelector(".cp-chip-fill");
   const valueEl = pop.querySelector(".cp-value");
+  if (!format) valueEl.title = "Click to switch format (hex → rgb → hsl)";
+  else valueEl.style.cursor = "default";
 
   const current = () => {
     const [r, g, b] = hsvToRgb(h, s, v);
@@ -167,8 +191,10 @@ export function openColorPicker({ anchor, color, onChange, onClose }) {
     svThumb.style.background = `rgb(${r}, ${g}, ${b})`;
     hueThumb.style.left = `${(h / 360) * 100}%`;
     hueThumb.style.background = `hsl(${Math.round(h)}, 100%, 50%)`;
-    alphaFill.style.background = `linear-gradient(to right, transparent, rgb(${r}, ${g}, ${b}))`;
-    alphaThumb.style.left = `${a * 100}%`;
+    if (alphaEl) {
+      alphaFill.style.background = `linear-gradient(to right, transparent, rgb(${r}, ${g}, ${b}))`;
+      alphaThumb.style.left = `${a * 100}%`;
+    }
     chipFill.style.background = `rgba(${r}, ${g}, ${b}, ${a})`;
     valueEl.textContent = formatColor(r, g, b, a, kind, space);
   }
@@ -204,13 +230,15 @@ export function openColorPicker({ anchor, color, onChange, onClose }) {
 
   bindDrag(sv, (x, y) => { s = x; v = 1 - y; });
   bindDrag(hue, (x) => { h = Math.min(x * 360, 359.9); });
-  bindDrag(alpha, (x) => { a = x; });
+  if (alphaEl) bindDrag(alphaEl, (x) => { a = x; });
 
-  valueEl.addEventListener("click", () => {
-    kind = kind === "hex" ? "rgb" : kind === "rgb" ? "hsl" : "hex";
-    paint();
-    emit();
-  });
+  if (!format) {
+    valueEl.addEventListener("click", () => {
+      kind = kind === "hex" ? "rgb" : kind === "rgb" ? "hsl" : "hex";
+      paint();
+      emit();
+    });
+  }
   // Keep clicks inside the popover from reaching the window-level dismissers
   // (ours below, and menu.js's closeMenu).
   pop.addEventListener("pointerdown", (ev) => ev.stopPropagation());
