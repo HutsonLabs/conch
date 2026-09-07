@@ -397,3 +397,15 @@ test("statusMenu: an installing server can't be installed again", () => {
     serverState: { phase: "installing" } });
   expect(ids(statusMenu(st, { enabled: true, installable: true }))).not.toContain("install");
 });
+
+test("statusMenu: 'Install all for this workspace' follows Install when there is a workspace", () => {
+  const st = statusFor({ path: "/w/a.py", servers: SERVERS, probe: have(), serverState: null });
+  const rows = statusMenu(st, { enabled: true, installable: true, workspace: true });
+  expect(ids(rows).slice(0, 2)).toEqual(["install", "install-all"]);
+  expect(rows[1].label).toBe("Install all for this workspace");
+  // Outside any workspace there is nothing to scan; a running server still offers it.
+  expect(ids(statusMenu(st, { enabled: true, installable: true }))).not.toContain("install-all");
+  const ready = statusFor({ path: "/w/a.rs", servers: SERVERS, probe: have("rust-analyzer"),
+    serverState: { phase: "ready" } });
+  expect(ids(statusMenu(ready, { enabled: true, installable: false, workspace: true }))).toContain("install-all");
+});

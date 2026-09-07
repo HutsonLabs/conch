@@ -793,3 +793,20 @@ test("breadcrumbs ship on, and the editor pane has the toggle", () => {
     expect(settingsMod.getSetting("editorBreadcrumbs")).toBe(false);
   });
 });
+
+// ---- Automatic language-server installs --------------------------------------
+
+test("automatic server installs ship on, and the LSP pane can switch them off", () => {
+  expect(settingsMod.DEFAULTS.lspAutoInstall).toBe(true);
+  withModal("lsp", () => {
+    const rows = [...openPane().querySelectorAll(".settings-row")];
+    const row = rows.find((r) => /automatically/i.test(r.querySelector(".settings-label")?.textContent ?? ""));
+    expect(row).toBeDefined();
+    const box = row.querySelector("input");
+    expect(box.type).toBe("checkbox");
+    expect(box.checked).toBe(true);
+    box.checked = false;
+    fire(box, "change");
+    expect(settingsMod.getSetting("lspAutoInstall")).toBe(false);
+  });
+});

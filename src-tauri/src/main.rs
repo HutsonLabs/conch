@@ -17,6 +17,7 @@ mod hostspawn;
 mod housekeep;
 mod ide;
 mod lsp;
+mod lsp_install;
 mod nav;
 mod new_agent;
 mod peer;
