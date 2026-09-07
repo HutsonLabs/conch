@@ -1168,6 +1168,56 @@ pub fn git_file_diff(
     Ok(out)
 }
 
+/// Arguments for the editor gutter's diff of one file against the index
+/// (#61): -U0 keeps the hunks tight (no context to walk, so a hunk is exactly
+/// its changed lines); --no-color and --no-ext-diff pin the plain unified
+/// format whatever the user's git config says about pagers and diff tools.
+/// The path goes after `--`, so a file named like an option or a ref still
+/// reads as a path.
+fn gutter_diff_args(file: &str) -> Vec<&str> {
+    vec!["diff", "--no-color", "--no-ext-diff", "-U0", "--", file]
+}
+
+/// `git diff -U0` of one file, working tree vs index, for the editor's gutter
+/// change marks (ui/src/gitGutter.js parses it). Runs on the file's host like
+/// every other git call. An untracked file has nothing to diff against and
+/// yields "" — the gutter deliberately shows nothing for it (see gitFile.js),
+/// so unlike git_file_diff there is no --no-index synthesis here.
+#[tauri::command(async)]
+pub fn git_gutter_diff(
+    ssh_mgr: State<'_, SshManager>,
+    path: String,
+    file: String,
+    conn: Option<SshConn>,
+) -> Result<String, String> {
+    git_out(ssh_mgr.inner(), &conn, &path, &gutter_diff_args(&file))
+}
+
+#[cfg(test)]
+mod gutter_diff_tests {
+    use super::gutter_diff_args;
+
+    #[test]
+    fn gutter_diff_is_zero_context_plain_unified_with_the_path_after_dashes() {
+        assert_eq!(
+            gutter_diff_args("src/a.rs"),
+            ["diff", "--no-color", "--no-ext-diff", "-U0", "--", "src/a.rs"]
+        );
+    }
+
+    #[test]
+    fn gutter_diff_passes_awkward_paths_as_one_verbatim_argv_element() {
+        // Spaces, a leading dash and a ref-like name all stay one argument
+        // behind `--`; quoting is git_raw's job (sq on the remote arm).
+        for p in ["my file.txt", "-weird", "HEAD", "naïve — файл.rs"] {
+            let args = gutter_diff_args(p);
+            assert_eq!(args.len(), 6);
+            assert_eq!(args[4], "--");
+            assert_eq!(args[5], p);
+        }
+    }
+}
+
 /// Stage one path (file, or directory for untracked trees).
 #[tauri::command(async)]
 pub fn git_stage(

@@ -69,6 +69,10 @@ export const DEFAULTS = {
   // per-language snippet set (completion.js). LSP completions are governed by
   // lspEnabled, not this: this is only the fallback tier behind them.
   editorCompletion: true,
+  // Git change marks in the editor gutter (gitGutterUi.js): bars beside the
+  // line numbers for added / modified lines, a triangle where lines were
+  // removed. Off hides the column and skips the per-save diff.
+  editorGitGutter: true,
   // Run the language server's formatter on \u2318S (never on autosave \u2014 see
   // editorCore.js saveNow). Off by default: a formatter that reflows a file
   // the first time you save it, without being asked, is a surprise.

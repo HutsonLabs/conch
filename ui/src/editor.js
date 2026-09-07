@@ -12,7 +12,7 @@ import { getSetting, setSettings, onSettingsChange } from "./settings.js";
 import { activePath, activeConn, onAnchorChange } from "./anchors.js";
 import { showMenu } from "./menu.js";
 import { tildify, div } from "./dom.js";
-import { renderUnifiedDiff, renderHunkDiff, diffGutterRanges } from "./diff.js";
+import { renderUnifiedDiff, renderHunkDiff } from "./diff.js";
 import { formatBlame, commitTitle } from "./gitFormat.js";
 import { toast, choiceDialog, promptDialog } from "./toast.js";
 import {
@@ -27,6 +27,8 @@ import {
 import { createLspUi } from "./lspUi.js";
 import { createCompletion } from "./completion.js";
 import { createSticky } from "./stickyUi.js";
+import { createGitGutter } from "./gitGutterUi.js";
+import { gitGutterDiff } from "./gitFile.js";
 import { openReferences } from "./refsPanel.js";
 import {
   parseWorkspaceEdit, editOffsets, applyEdits, editSummary,
@@ -524,53 +526,27 @@ function renderTabs() {
 }
 
 // --- Editor gutter change markers (#61) ---
-// Unstaged diff of the buffer in front, parsed into line ranges
-// (diffGutterRanges in diff.js) and painted as 3px bars in the line-number
-// column — same overlay technique as the LSP dots (lspUi.js): the vendored
-// CodeMirror bundle has no gutter API, so an absolutely-positioned layer
-// inside .cm-gutters gets its children placed by coordsAtPos inside a
-// requestMeasure, and re-placed on scroll/resize/edit via the updateListener.
-let gitMarks = null; // parsed ranges for currentPath, or null (clean/none)
-let gitMarksToken = 0; // invalidates in-flight diffs on tab/anchor switches
-let gitMarksTimer = null;
-
-function setGitMarks(marks) {
-  gitMarks = marks;
-  if (view) scheduleGitBars(view);
-}
-
-/// Coalesce bursts of git://status events (and the post-save poke echo).
-function scheduleGitRefresh(ms = 200) {
-  if (gitMarksTimer) clearTimeout(gitMarksTimer);
-  gitMarksTimer = setTimeout(() => {
-    gitMarksTimer = null;
-    refreshGitMarkers();
-  }, ms);
-}
-
-/// Re-derive the markers for the buffer in front. Clean and out-of-repo files
-/// clear; untracked files clear too — the whole file is new, and an all-green
-/// gutter says nothing a reader doesn't already know.
-async function refreshGitMarkers() {
-  const path = currentPath;
-  const token = ++gitMarksToken;
-  const root = path ? gitRootFor(path) : null;
-  const entry = root ? gitRoots.get(root).get(path.slice(root.length + 1)) : null;
-  if (!path || !root || !entry || entry.status === "U") return setGitMarks(null);
-  let text;
-  try {
-    // Unstaged only: the markers answer "what did I change since HEAD's
-    // checkout that isn't staged yet" — the same diff the sidebar's Changes
-    // section opens. A fully staged file therefore shows no bars.
-    text = await invoke("git_file_diff", {
-      path: root, file: path.slice(root.length + 1), staged: false, conn: activeConn(),
-    });
-  } catch {
-    return; // transient git failure: keep the last-good bars on screen
-  }
-  if (token !== gitMarksToken || currentPath !== path) return; // pane moved on
-  setGitMarks(diffGutterRanges(text));
-}
+// A real CodeMirror gutter (gitGutterUi.js) fed by `git diff -U0` of the
+// buffer in front against the index (gitGutter.js parses it). Clean and
+// out-of-repo files clear; untracked files clear too — the whole file is
+// new, and an all-green gutter says nothing a reader doesn't already know.
+// The diff runs on the host the tab was opened under (its conn), not the
+// active anchor's — a refresh landing mid workspace-switch must not ask the
+// new host about the old file. Refreshes: open, every save (the writeText
+// hook below), and every git://status for the file's root — debounced, and
+// stale answers (the pane moved on) dropped, in createRefreshQueue.
+const gitGutter = createGitGutter({
+  view: () => view,
+  enabled: () => getSetting("editorGitGutter"),
+  doc: () => {
+    const path = currentPath;
+    const root = path ? gitRootFor(path) : null;
+    const entry = root ? gitRoots.get(root).get(path.slice(root.length + 1)) : null;
+    if (!path || !root || !entry || entry.status === "U") return null;
+    return { root, file: path.slice(root.length + 1), conn: core.viewTab?.conn ?? activeConn(), path };
+  },
+  fetchDiff: gitGutterDiff,
+});
 
 // --- Status-bar blame (#60) ---
 // For the caret's line: 300ms after the cursor settles on a new line, ask
@@ -661,58 +637,6 @@ function updateLfsNotice() {
     .catch(() => {});
 }
 
-/// Place the bars. Read/write split via requestMeasure, exactly like the LSP
-/// dot overlay: coordsAtPos gives viewport-relative boxes, offset against the
-/// gutter's own rect; lines outside the rendered viewport simply have no bar
-/// until they scroll in (this reruns on every viewport change).
-function scheduleGitBars(v) {
-  v.requestMeasure({
-    read: (view) => {
-      const gutters = view.dom.querySelector(".cm-gutters");
-      if (!gutters) return null;
-      const rect = gutters.getBoundingClientRect();
-      const doc = view.state.doc;
-      const els = [];
-      if (gitMarks) {
-        const lineBox = (n) =>
-          n >= 1 && n <= doc.lines ? view.coordsAtPos(doc.line(n).from) : null;
-        const pushRange = (r, cls) => {
-          // Clamp to the document: edits since the diff was taken can shrink it.
-          for (let n = Math.max(1, r.from); n <= Math.min(r.to, doc.lines); n++) {
-            const c = lineBox(n);
-            if (c) els.push({ cls, top: c.top - rect.top, height: c.bottom - c.top });
-          }
-        };
-        for (const r of gitMarks.added) pushRange(r, "add");
-        for (const r of gitMarks.modified) pushRange(r, "mod");
-        for (const line of gitMarks.deleted) {
-          // The gap sits after `line` (0 = top of file): triangle on the
-          // boundary — bottom edge of that line, or the very top for 0.
-          const c = lineBox(line < 1 ? 1 : Math.min(line, doc.lines));
-          if (c) els.push({ cls: "del", top: (line < 1 ? c.top : c.bottom) - rect.top });
-        }
-      }
-      return { gutters, els };
-    },
-    write: (m) => {
-      if (!m) return;
-      let layer = m.gutters.querySelector(".cm-git-bars");
-      if (!layer) {
-        layer = document.createElement("div");
-        layer.className = "cm-git-bars";
-        m.gutters.appendChild(layer);
-      }
-      layer.replaceChildren(...m.els.map((b) => {
-        const el = document.createElement("div");
-        el.className = b.cls === "del" ? "cm-git-del" : `cm-git-bar ${b.cls}`;
-        el.style.top = `${b.top}px`;
-        if (b.height != null) el.style.height = `${b.height}px`;
-        return el;
-      }));
-    },
-  });
-}
-
 // The coordination core: tab activation, the autosave debounce/flush, and the
 // staleness checks that keep slow loads and in-flight saves from crossing
 // tabs or anchors (editorCore.js). It owns the interleavings; the effects
@@ -724,7 +648,7 @@ const core = createEditorCore({
   // service's own fs-watch poke lands too, but later and only via events.
   writeText: (path, contents, conn) =>
     invoke("fs_write_text", { path, contents, conn }).then((r) => {
-      if (path === currentPath) scheduleGitRefresh();
+      if (path === currentPath) gitGutter.schedule();
       return r;
     }),
   getConn: activeConn,
@@ -782,8 +706,7 @@ const core = createEditorCore({
     lspUi.refresh();
     sticky.clear(); // neither one has a buffer to pin headers from
     paintConflict(); // no file owns the view; the bar belongs to none
-    gitMarksToken++; // drop any in-flight diff aimed at the departed buffer
-    setGitMarks(null);
+    gitGutter.clear(); // drops any in-flight diff aimed at the departed buffer
     paintBlame(null, null);
     if (lfsEl) lfsEl.hidden = true;
     paintRenderToggle();
@@ -832,8 +755,8 @@ const core = createEditorCore({
     } else setStatus(tab.dirty ? "editing…" : "saved", tab.dirty ? "" : "saved");
     paintConflict();
     // On open: clear the old buffer's bars, fetch this file's straight away.
-    setGitMarks(null);
-    refreshGitMarkers();
+    gitGutter.clear();
+    gitGutter.refresh();
     // Blame is per file: drop the old file's cache and seed the new line.
     blameCache.clear();
     blameLine = 0;
@@ -850,8 +773,7 @@ const core = createEditorCore({
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "" } });
     setStatus(String(e), "err");
     paintConflict();
-    gitMarksToken++;
-    setGitMarks(null);
+    gitGutter.clear();
     paintBlame(null, null);
     if (lfsEl) lfsEl.hidden = true;
     recoverFailedOpen(tab, e);
@@ -1287,6 +1209,7 @@ function baseExtensions(lang, readOnly = false, prose = false) {
     // Per document, not per setting: the face follows the file's kind, so it
     // rides the state rather than a compartment.
     ...(prose ? [EditorView.editorAttributes.of({ class: "cm-prose" })] : []),
+    ...gitGutter.extensions(), // before lineNumbers: the change bars sit left of them
     lineNumbers(),
     highlightActiveLineGutter(),
     highlightSpecialChars(),
@@ -1372,10 +1295,6 @@ function baseExtensions(lang, readOnly = false, prose = false) {
       }
       if (u.docChanged || u.selectionSet) scheduleCursorPersist();
       if (u.selectionSet) scheduleBlame(false); // caret moved lines → re-blame
-      // Keep the change bars glued to their lines on scroll/resize/edit —
-      // the same triggers the LSP dot overlay re-measures on. (Edits don't
-      // re-diff; the bars shift with the viewport and true up on save.)
-      if (u.docChanged || u.viewportChanged || u.geometryChanged) scheduleGitBars(u.view);
     }),
   ];
 }
@@ -2185,8 +2104,7 @@ function clearEditor() {
   if (previewEl) previewEl.textContent = "";
   currentPath = null;
   lastSavedDoc = "";
-  gitMarksToken++;
-  setGitMarks(null);
+  gitGutter.clear();
   tabs.length = 0;
   renderTabs();
   syncFileWatch(); // nothing open, nothing watched
@@ -2354,7 +2272,7 @@ export function initEditor() {
     if (snapshot?.error) return;
     gitRoots.set(root, new Map((snapshot?.entries ?? []).map((en) => [en.path, en])));
     renderTabs();
-    if (currentPath && currentPath.startsWith(root + "/")) scheduleGitRefresh();
+    if (currentPath && currentPath.startsWith(root + "/")) gitGutter.schedule();
     // Live diff tabs (#62): refetch any whose file's entry moved in this
     // snapshot — including entries that vanished (committed/discarded).
     const entries = gitRoots.get(root);
@@ -2414,6 +2332,7 @@ export function initEditor() {
     if ("editorKeymap" in changed) {
       view.dispatch({ effects: presetCompartment.reconfigure(presetExt()) });
     }
+    if ("editorGitGutter" in changed) gitGutter.applySetting();
     // Sticky headers depend on both: the indent width is how their nesting is
     // measured, and wrapping moves every line they sit above.
     if ("editorSticky" in changed || "editorTabSize" in changed || "editorWrap" in changed) {

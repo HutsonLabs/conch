@@ -192,6 +192,9 @@ const SECTIONS = [
         hint: "Complete from the words already in the file and a snippet set per " +
           "language, whether or not a language server is installed. In prose " +
           "(markdown, plain text) only on ⌃Space." },
+      { key: "editorGitGutter", type: "toggle", label: "Git change marks",
+        hint: "Mark added, modified and removed lines beside the line numbers; " +
+          "click a mark to see or revert the change." },
       { key: "editorFormatOnSave", type: "toggle", label: "Format on save",
         hint: "Run the language server's formatter when you press \u2318S. Autosave " +
           "never reformats, and a file with no server for it saves unchanged." },

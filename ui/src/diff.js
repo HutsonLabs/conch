@@ -11,62 +11,6 @@ import {
   hunkSegments,
 } from "./gitHunks.js";
 
-// Parse unified `git diff` text into the line ranges the editor's gutter
-// change markers paint (#61). Pure — no DOM — so it's unit-testable.
-//
-// Returns { added, modified, deleted } in 1-based *new-file* line numbers:
-//   added:    [{from, to}] — runs of `+` lines with no `-` lines beside them
-//   modified: [{from, to}] — runs of `+` lines that replaced `-` lines
-//   deleted:  [line]       — pure deletions; the gap sits *after* this line
-//                            (0 means the deletion was at the top of the file)
-// `\ No newline at end of file` markers are skipped; anything that isn't a
-// hunk body line (diff --git headers between hunks, etc.) ends the hunk.
-export function diffGutterRanges(text) {
-  const out = { added: [], modified: [], deleted: [] };
-  let inHunk = false;
-  let newLine = 0; // next new-file line number the walk will land on
-  let del = 0; // pending `-` lines not yet flushed
-  let addFrom = 0, addCount = 0; // pending `+` run
-  const flush = () => {
-    if (addCount) {
-      (del ? out.modified : out.added).push({ from: addFrom, to: addFrom + addCount - 1 });
-    } else if (del) {
-      out.deleted.push(newLine - 1); // gap after the last new-file line walked
-    }
-    del = 0;
-    addCount = 0;
-  };
-  for (const line of String(text ?? "").split("\n")) {
-    const m = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line);
-    if (m) {
-      flush();
-      inHunk = true;
-      newLine = parseInt(m[1], 10);
-      // A pure-deletion hunk (`+c,0`) names the line *before* the gap, and no
-      // body line will advance the walk — bump so flush lands the marker on c.
-      if (m[2] === "0") newLine++;
-      continue;
-    }
-    if (!inHunk) continue;
-    if (line.startsWith("\\")) continue; // "\ No newline at end of file"
-    if (line.startsWith("+")) {
-      if (!addCount) addFrom = newLine;
-      addCount++;
-      newLine++;
-    } else if (line.startsWith("-")) {
-      del++;
-    } else if (line.startsWith(" ") || line === "") {
-      flush();
-      newLine++;
-    } else {
-      flush();
-      inHunk = false; // next file's headers, or trailing noise
-    }
-  }
-  flush();
-  return out;
-}
-
 // File-level metadata lines in `git diff` output — dropped when rendering,
 // since the pane header already names the file.
 const DIFF_NOISE = [

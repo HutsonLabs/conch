@@ -100,20 +100,8 @@ export const themeSpec = {
   ".cm-lsp-dot.warning": { backgroundColor: "hsl(41, 86%, 83%)" },
   ".cm-lsp-dot.info": { backgroundColor: "hsl(199, 76%, 69%)" },
   ".cm-lsp-dot.hint": { backgroundColor: "hsla(228, 24%, 72%, 0.7)" },
-  // Git change markers (#61): the same hand-positioned overlay technique as
-  // the LSP dots — an absolute layer inside .cm-gutters, bars placed by
-  // coordsAtPos inside a requestMeasure. Green added, blue modified, and a
-  // red triangle on the boundary where lines were deleted.
-  ".cm-git-bars": { position: "absolute", inset: "0", pointerEvents: "none" },
-  ".cm-git-bar": { position: "absolute", right: "0.125rem", width: "3px", borderRadius: "1.5px" },
-  ".cm-git-bar.add": { backgroundColor: "var(--ctp-green)" },
-  ".cm-git-bar.mod": { backgroundColor: "var(--ctp-blue)" },
-  ".cm-git-del": {
-    position: "absolute", right: "0", width: "0", height: "0",
-    transform: "translateY(-50%)",
-    borderTop: "0.25rem solid transparent", borderBottom: "0.25rem solid transparent",
-    borderRight: "0.375rem solid var(--ctp-red)",
-  },
+  // Git change marks (#61) live in their own gutter now — gitGutterUi.js
+  // carries their theme alongside the extension.
 };
 
 /// The theme extension for an appearance. `dark` scopes CodeMirror's own
