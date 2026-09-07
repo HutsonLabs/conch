@@ -776,3 +776,20 @@ test("the Editor pane offers AI inline completion — off / on request / automat
     expect(settingsMod.DEFAULTS.editorGhostText).toBe("manual");
   });
 });
+
+// ---- Breadcrumbs ---------------------------------------------------------
+
+test("breadcrumbs ship on, and the editor pane has the toggle", () => {
+  expect(settingsMod.DEFAULTS.editorBreadcrumbs).toBe(true);
+  withModal("editor", () => {
+    const rows = [...openPane().querySelectorAll(".settings-row")];
+    const row = rows.find((r) => /breadcrumb/i.test(r.querySelector(".settings-label")?.textContent ?? ""));
+    expect(row).toBeDefined();
+    const box = row.querySelector("input");
+    expect(box.type).toBe("checkbox");
+    expect(box.checked).toBe(true);
+    box.checked = false;
+    fire(box, "change");
+    expect(settingsMod.getSetting("editorBreadcrumbs")).toBe(false);
+  });
+});

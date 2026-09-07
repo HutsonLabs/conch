@@ -183,3 +183,26 @@ test("⌘⇧⏎ above the first line works too — nothing to anchor the insert 
   expect(v.state.doc.toString()).toBe("\nfoo");
   expect(v.state.selection.main.head).toBe(0);
 });
+
+// ---- Symbol navigation --------------------------------------------------
+
+test("⌘⇧O is in the table — go to symbol, so the sheet lists it and the global layer yields", () => {
+  const b = EDITOR_BINDINGS.find((x) => x.keys === "⌘⇧O");
+  expect(b).toBeDefined();
+  expect(b.label).toMatch(/symbol/i);
+  expect(yieldsToEditor("⌘⇧O", { editorFocused: true })).toBe(true);
+  // The chord is announced as a window event rather than run in place: the
+  // picker is a DOM module and this table has to stay pure. The event carries
+  // the view so the listener needn't reach back for it.
+  const seen = [];
+  const win = globalThis.window;
+  globalThis.window = { dispatchEvent: (e) => { seen.push(e); return true; } };
+  try {
+    expect(b.run("the-view")).toBe(true);
+  } finally {
+    if (win === undefined) delete globalThis.window; else globalThis.window = win;
+  }
+  expect(seen.length).toBe(1);
+  expect(seen[0].type).toBe("editor-go-to-symbol");
+  expect(seen[0].detail).toEqual({ view: "the-view" });
+});
