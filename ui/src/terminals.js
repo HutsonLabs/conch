@@ -741,6 +741,38 @@ function paneByTermId(termId) {
   return null;
 }
 
+/// The live workspace's shells as editorTerminal.terminalForFile wants them.
+/// Every one is on the workspace's host (tabs belong to the anchor), so they
+/// all carry its conn; `cwd` is the shell's own OSC 7 word, null before its
+/// first prompt; `bracketed` is the receiver's DECSET 2004 bit — the same one
+/// term.paste() consults — which decides how a multi-line send is framed.
+export function activeShells() {
+  const conn = anchor?.connection ?? null;
+  const out = [];
+  for (const tab of tabs) {
+    for (const pane of tab.panes.values()) {
+      out.push({
+        termId: pane.id, conn,
+        cwd: pane.osc7?.path ?? null,
+        focused: tab === active && tab.focus === pane.id,
+        bracketed: !!pane.term?.modes?.bracketedPasteMode,
+      });
+    }
+  }
+  return out;
+}
+
+/// Bring a shell forward — its tab in front, its split focused, the caret in
+/// it — for a caller about to write to it. False when `termId` is gone.
+export function focusShell(termId) {
+  const found = paneByTermId(termId);
+  if (!found) return false;
+  if (found.tab !== active) selectTab(found.tab.tid);
+  setFocus(found.tab, found.pane);
+  found.pane.term.focus();
+  return true;
+}
+
 /// Each shell's command history, tagged with the pane it came from, ready for
 /// cmdHistory.mergeHistory.
 export function shellHistories() {

@@ -2145,6 +2145,23 @@ function syncFileWatch() {
 }
 
 // Focus the editor (called by the view toggle when Editor becomes active).
+// Rows other modules add to the path-bar menu. A registry rather than an
+// import: editorTerminalUi.js reaches terminals.js and tree.js, which want
+// xterm and the sidebar on load, and editor.js is imported by tests that
+// have neither. main.js's initEditorTerminal registers after the DOM exists.
+const pathMenuExtras = [];
+export const addPathMenuRows = (rows) => pathMenuExtras.push(rows);
+
+/// What the editor→terminal bridge (editorTerminalUi.js) needs of the tab in
+/// front: its path, the host it lives on, and — for a loaded text file — the
+/// buffer, for the selection. Null when no tab has a path a shell could use.
+export function editorContext() {
+  const tab = core.activeTab;
+  if (!tab?.path) return null;
+  const buffer = tab.kind === "file" && currentPath === tab.path ? view : null;
+  return { path: tab.path, conn: tab.conn ?? activeConn(), view: buffer };
+}
+
 export function focusEditor() {
   if (view) view.focus();
 }
@@ -2351,6 +2368,8 @@ export function initEditor() {
     showMenu(ev.clientX, ev.clientY, [
       { label: "Copy relative path", run: () => copyText(relPath(currentPath) ?? currentPath) },
       { label: "Copy full path", run: () => copyText(currentPath) },
+      "-",
+      ...pathMenuExtras.flatMap((rows) => rows()), // editorTerminalUi.js: run / cd / type the path
     ]);
   });
 

@@ -240,6 +240,16 @@ const KEYMAP = [
     ],
   },
   {
+    // Owned by editorTerminalUi.js — a window listener registered after this
+    // one, so the table keeps first refusal; listed for the sheet.
+    title: "Editor ↔ terminal",
+    items: [
+      { keys: "⌘⇧⏎", label: "Run the selection (or the caret line) in the terminal" },
+      { keys: "⌘⇧C", label: "Reveal the file in the terminal — cd to its folder" },
+      { keys: "⌘⇧E", label: "Reveal the terminal's folder in the file tree" },
+    ],
+  },
+  {
     // Deliberately the keys a browser uses for reload, because that reflex is
     // exactly what these replace — but scoped: ⌘R restarts the one surface
     // you're looking at, ⌘⇧R redials the workspace's connection and restarts
