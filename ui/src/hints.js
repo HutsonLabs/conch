@@ -32,7 +32,7 @@
 /// The chord that runs the editor's selection in the terminal. Bound in
 /// another change; the hint's text reads it from here so there is one place
 /// to change when the binding moves.
-export const RUN_SELECTION_CHORD = "⌘⇧⏎";
+export const RUN_SELECTION_CHORD = "⌃⏎"; // editorTerminalUi.js binds it; ⌘⇧⏎ is "open a line above"
 
 export const MAX_SHOWN = 2;
 export const MIN_GAP_MS = 5 * 60 * 1000;
