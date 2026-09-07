@@ -1,0 +1,322 @@
+// Language-server state, pure: the table of servers the editor knows, what
+// the status-bar chip says about the one a file needs, the reducer that folds
+// the backend's `lsp://status` events into that, the install policy, and the
+// poll that waits for an install to land. No DOM, no Tauri — lsp.js (the
+// requests and the hint bar) and lspStatusUi.js (the chip) import from here,
+// and bun pins the rules.
+//
+// Why a chip at all: with nothing on screen, a completion that doesn't come
+// looks the same whether no server is installed, one is still indexing, or
+// it crashed a minute ago — and the user's only move is to guess. The chip is
+// the one word that separates those (Nielsen's first heuristic; anything past
+// a second needs feedback), and the click on it is the fix for each.
+//
+// Install policy (the hint bar's, moved here so both surfaces share it): brew
+// is the primary route; when a server is also an npm package that `bun x` can
+// run by name, bun already installed means nothing to install. npm/npx is
+// never suggested. A missing prerequisite is what gets installed first —
+// Homebrew, then `brew install bun` for bun-only servers. clangd and
+// sourcekit-lsp ship with the Xcode toolchain, so their fix is
+// `xcode-select --install`, never `brew install llvm`. A bunx package whose
+// binary is NOT its package name (pyright → pyright-langserver, the
+// vscode-langservers bundle) can't be run through `bun x`; it gets a global
+// `bun install -g` instead, which puts the binary on ~/.bun/bin where the
+// backend looks.
+
+export const BREW_INSTALL =
+  '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"';
+
+// bin: what to probe for (xcrun: prefix = Xcode toolchain lookup); args: how
+// to launch it in stdio mode. bunLaunch: fallback launch through an installed
+// bun for npm-packaged servers whose binary name equals the package name
+// (that's what `bun x` can resolve). pkg: the npm package, when it differs
+// from the name — what `bun install -g` needs. jdtls also needs a JDK, hence
+// the two-package brew formula.
+export const SERVERS = [
+  { id: "rust", exts: ["rs"], name: "rust-analyzer", bin: "rust-analyzer",
+    brew: "brew install rust-analyzer" },
+  { id: "go", exts: ["go"], name: "gopls", bin: "gopls",
+    brew: "brew install gopls" },
+  { id: "java", exts: ["java"], name: "jdtls", bin: "jdtls",
+    brew: "brew install openjdk jdtls" },
+  { id: "zig", exts: ["zig"], name: "zls", bin: "zls",
+    brew: "brew install zls" },
+  { id: "lua", exts: ["lua"], name: "lua-language-server", bin: "lua-language-server",
+    brew: "brew install lua-language-server" },
+  { id: "python", exts: ["py", "pyi"], name: "pyright", bin: "pyright-langserver",
+    args: ["--stdio"], brew: "brew install pyright", bunx: true },
+  { id: "ts", exts: ["ts", "tsx", "js", "jsx", "mjs", "cjs"],
+    name: "typescript-language-server", bin: "typescript-language-server",
+    args: ["--stdio"], bunLaunch: ["bun", "x", "typescript-language-server", "--stdio"],
+    brew: "brew install typescript-language-server", bunx: true },
+  { id: "yaml", exts: ["yaml", "yml"], name: "yaml-language-server", bin: "yaml-language-server",
+    args: ["--stdio"], bunLaunch: ["bun", "x", "yaml-language-server", "--stdio"],
+    brew: "brew install yaml-language-server", bunx: true },
+  { id: "bash", exts: ["sh", "bash", "zsh"], name: "bash-language-server", bin: "bash-language-server",
+    args: ["start"], bunLaunch: ["bun", "x", "bash-language-server", "start"],
+    brew: "brew install bash-language-server", bunx: true },
+  // npm-only (vscode-langservers-extracted) — bun is the whole story here.
+  // One package, one binary per filetype; probing the html one stands for all.
+  { id: "web", exts: ["html", "css", "json"], name: "vscode-langservers",
+    pkg: "vscode-langservers-extracted",
+    bin: "vscode-html-language-server", args: ["--stdio"], bunx: true,
+    launchBins: { html: "vscode-html-language-server", css: "vscode-css-language-server",
+      json: "vscode-json-language-server" } },
+  { id: "cpp", exts: ["c", "h", "cc", "cpp", "cxx", "hpp", "m", "mm"],
+    name: "clangd", bin: "xcrun:clangd", xcode: true },
+  { id: "swift", exts: ["swift"], name: "sourcekit-lsp", bin: "xcrun:sourcekit-lsp", xcode: true },
+];
+
+// LSP textDocument languageId per extension.
+export const LANG_ID = {
+  rs: "rust", go: "go", java: "java", zig: "zig", lua: "lua",
+  py: "python", pyi: "python",
+  ts: "typescript", tsx: "typescriptreact", js: "javascript", jsx: "javascriptreact",
+  mjs: "javascript", cjs: "javascript",
+  yaml: "yaml", yml: "yaml",
+  sh: "shellscript", bash: "shellscript", zsh: "shellscript",
+  html: "html", css: "css", json: "json",
+  c: "c", h: "c", cc: "cpp", cpp: "cpp", cxx: "cpp", hpp: "cpp",
+  m: "objective-c", mm: "objective-c", swift: "swift",
+};
+
+/// The extension a server is picked by: lowercased, empty for none.
+export function extOf(path) {
+  const s = String(path ?? "");
+  const slash = s.lastIndexOf("/");
+  const dot = s.lastIndexOf(".");
+  return dot > slash ? s.slice(dot + 1).toLowerCase() : "";
+}
+
+export function serverForExt(ext, servers = SERVERS) {
+  return servers.find((s) => s.exts.includes(ext)) ?? null;
+}
+
+/// The workspace root a file's server runs under — editor.js's rule: the
+/// anchor when the file is inside it, else the file's own directory.
+export function rootFor(path, anchor) {
+  const p = String(path ?? "");
+  if (anchor && p.startsWith(anchor + "/")) return anchor;
+  return p.slice(0, p.lastIndexOf("/"));
+}
+
+/// How to launch `server` for a file with `ext`: the binary when it's there
+/// (the per-extension one for the web bundle), else through bun when the
+/// server has a bun launch and bun is installed, else null. The same
+/// resolution lsp.js makes before every request, so the chip's key is the
+/// request path's key.
+export function launchFor(server, ext, { hasBin, hasBun }) {
+  if (!server) return null;
+  const bin = server.launchBins?.[ext] ?? server.bin;
+  if (hasBin) return [bin, ...(server.args ?? [])];
+  if (server.bunLaunch && hasBun) return server.bunLaunch;
+  return null;
+}
+
+/// The backend's map key for a spawned server: `${command}@${root}`.
+export function launchKey(cmd, root) {
+  return `${cmd.join(" ")}@${root}`;
+}
+
+/// Can this server be started at all on this machine.
+export function runnable(server, { hasBin, hasBun }) {
+  return !!server && (!!hasBin || (!!server.bunLaunch && !!hasBun));
+}
+
+// --- The reducer ------------------------------------------------------------
+//
+// Phases: idle (nothing spawned, or we haven't looked), starting (spawned,
+// handshake pending), ready, exited (it was gone before we ever saw it run),
+// failed (spawn/handshake error, or a crash — `detail` says which),
+// installing (the one-click install is running and being polled).
+
+export const IDLE = Object.freeze({ phase: "idle", detail: null });
+
+const at = (phase, detail = null) => ({ phase, detail });
+
+/// Fold one event into the state. Events: { type: "status", state, detail }
+/// straight from lsp://status (or lsp_status's answer); { type: "install" }
+/// when the install command has been sent; { type: "probe", found } per
+/// poll; { type: "install-timeout" }; { type: "restart" } when the user asks
+/// for one — optimistic, the backend's own `starting` follows.
+export function nextState(prev, event) {
+  const s = prev ?? IDLE;
+  if (!event) return s;
+  switch (event.type) {
+    case "status": {
+      // An install owns the chip until it's over: the old server (killed, or
+      // one that never got going) may still report meanwhile.
+      if (s.phase === "installing") return s;
+      switch (event.state) {
+        case "starting": return at("starting");
+        case "ready": return at("ready");
+        case "failed": return at("failed", event.detail ?? null);
+        case "exited":
+          // Gone while we were relying on it: that's a crash. Gone before we
+          // ever asked anything of it is just a fact to start over from.
+          return s.phase === "ready" || s.phase === "starting"
+            ? at("failed", "crashed")
+            : at("exited");
+        default: return s;
+      }
+    }
+    case "install": return at("installing");
+    case "probe": return s.phase === "installing" && event.found ? at("idle") : s;
+    case "install-timeout": return at("idle", "install timed out — the binary never appeared");
+    case "restart": return at("starting");
+    default: return s;
+  }
+}
+
+/// The spinner is for waits the user can feel — not for a server that was
+/// ready before the chip finished painting.
+export function spinnerDue(kind, sinceMs) {
+  return (kind === "starting" || kind === "installing") && sinceMs >= 1000;
+}
+
+// --- statusFor ----------------------------------------------------------------
+
+/// What the chip shows for `path`. `probe(name)` answers "is this binary
+/// installed" for a server's bin and for "bun"; `serverState` is the
+/// reducer's state for this file's launch key (null before the first
+/// answer). Returns { kind, label, title, action?, server? }.
+export function statusFor({ path, servers = SERVERS, probe, serverState, enabled = true, remote = false }) {
+  if (!path) return { kind: "none", label: "", title: "No file open" };
+  if (!enabled) {
+    return { kind: "disabled", label: "servers off",
+      title: "Language servers are switched off — click to turn them on" };
+  }
+  const ext = extOf(path);
+  const server = serverForExt(ext, servers);
+  if (!server) {
+    return { kind: "unsupported", label: "no server",
+      title: ext ? `No language server known for .${ext} files` : "No language server for this file" };
+  }
+  if (remote) {
+    return { kind: "unsupported", label: "no server", server,
+      title: `${server.name} runs locally only — on a remote (ssh) workspace ⌘-click falls back to text search` };
+  }
+  const phase = serverState?.phase ?? "idle";
+  if (phase === "installing") {
+    return { kind: "installing", label: `${server.name}: installing…`, server,
+      title: `Installing ${server.name} in the terminal — the server starts when it lands` };
+  }
+  const can = runnable(server, { hasBin: !!probe?.(server.bin), hasBun: !!probe?.("bun") });
+  if (!can) {
+    return { kind: "missing", label: `${server.name}: not installed`, server, action: "install",
+      title: serverState?.detail
+        ? `${server.name} isn't installed (${serverState.detail}) — click to install`
+        : `${server.name} isn't installed — click to install it` };
+  }
+  switch (phase) {
+    case "ready":
+      return { kind: "ready", label: `${server.name} ✓`, server,
+        title: `${server.name} is running for this workspace` };
+    case "failed": {
+      const crashed = serverState.detail === "crashed";
+      return { kind: "failed", label: `${server.name}: ${crashed ? "crashed" : "failed"}`,
+        server, action: "restart",
+        title: crashed
+          ? `${server.name} exited on its own — click to restart it`
+          : `${server.name} failed: ${serverState.detail ?? "unknown error"} — click to restart` };
+    }
+    default:
+      // idle / starting / exited: the chip's owner starts it on open, so
+      // every one of these is "on its way".
+      return { kind: "starting", label: `${server.name}: starting…`, server,
+        title: `${server.name} is starting` };
+  }
+}
+
+// --- Install policy -------------------------------------------------------------
+
+const globalBunInstall = (s) => `bun install -g ${s.pkg ?? s.name}`;
+
+/// The ordered shell steps that make `server` runnable, for the one-click
+/// install; empty when nothing needs doing. Each step depends on the one
+/// before, so installCommand chains them with &&.
+export function installPlan(server, { hasBrew, hasBun }) {
+  if (!server) return [];
+  if (server.xcode) return ["xcode-select --install"];
+  if (server.bunLaunch && hasBun) return []; // bun x runs it on demand
+  if (server.brew && hasBrew) return [server.brew];
+  if (server.bunx && hasBun) return [globalBunInstall(server)];
+  if (server.brew) return [BREW_INSTALL, server.brew];
+  // bun-only server, no bun: Homebrew (if needed), bun, then the package
+  // unless bun can launch it by name.
+  const steps = hasBrew ? [] : [BREW_INSTALL];
+  steps.push("brew install bun");
+  if (!server.bunLaunch) steps.push(globalBunInstall(server));
+  return steps;
+}
+
+/// The alternatives the hint bar offers as paste-able snippets, in display
+/// order — the brew route beside the bun route, since either gets there.
+/// [{ cmd, label? }], label when the command needs a word of explanation.
+export function installOptions(server, { hasBrew, hasBun }) {
+  if (!server) return [];
+  if (server.xcode) return [{ cmd: "xcode-select --install" }];
+  if (server.bunLaunch && hasBun) return []; // bun x runs it on demand
+  const out = [];
+  if (server.brew) {
+    out.push(hasBrew ? { cmd: server.brew } : { cmd: BREW_INSTALL, label: "install Homebrew first" });
+  }
+  if (server.bunx && !hasBun) {
+    // One bun covers every npm-packaged server via bunx, no per-server step.
+    if (hasBrew) out.push({ cmd: "brew install bun", label: "brew install bun (runs it via bunx)" });
+    else if (!server.brew) out.push({ cmd: BREW_INSTALL, label: "install Homebrew first" });
+  } else if (server.bunx && hasBun && !server.bunLaunch) {
+    out.push({ cmd: globalBunInstall(server) });
+  }
+  return out;
+}
+
+/// One shell line for the plan: && so a failed step stops the rest.
+export function installCommand(steps) {
+  return (steps ?? []).join(" && ");
+}
+
+// --- pollUntil --------------------------------------------------------------------
+
+/// Call `probe` now and every `every` ms until it answers true (→ true) or
+/// `max` ms have passed (→ false). `now`/`wait` are injectable so the
+/// ten-minute ceiling can be tested in a blink; `cancelled()` stops early.
+/// A probe that throws counts as a miss — a backend hiccup mid-install must
+/// not abort the wait.
+export async function pollUntil(probe, {
+  every = 3000, max = 10 * 60 * 1000,
+  now = Date.now, wait = (ms) => new Promise((r) => setTimeout(r, ms)),
+  cancelled = () => false,
+} = {}) {
+  const start = now();
+  for (;;) {
+    if (cancelled()) return false;
+    let hit = false;
+    try { hit = !!(await probe()); } catch { hit = false; }
+    if (hit) return true;
+    if (cancelled()) return false;
+    await wait(every);
+    if (now() - start >= max) return false;
+  }
+}
+
+// --- The chip's menu ---------------------------------------------------------------
+
+/// Rows for the chip's click menu, [{ id, label }]. `installable` is whether
+/// there is a plan to run (a bun-launchable server with bun already there has
+/// none, and neither does an install already in flight).
+export function statusMenu(status, { enabled, installable }) {
+  const rows = [];
+  const server = status?.server;
+  const hasServer = !!server && status.kind !== "unsupported" && status.kind !== "disabled";
+  if (hasServer && status.kind === "missing" && installable) {
+    rows.push({ id: "install", label: `Install ${server.name}` });
+  }
+  if (hasServer && status.kind !== "missing" && status.kind !== "installing") {
+    rows.push({ id: "restart", label: "Restart server" });
+  }
+  if (hasServer) rows.push({ id: "show-command", label: "Show install command" });
+  rows.push({ id: "toggle", label: enabled ? "Disable language servers" : "Enable language servers" });
+  rows.push({ id: "problems", label: "Problems (⌘⇧M)" });
+  return rows;
+}

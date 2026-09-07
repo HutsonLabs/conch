@@ -1,79 +1,38 @@
-// Language-server install hints for the editor pane (#editor-hint).
+// Language-server requests and install hints for the editor pane.
 //
-// Policy: brew is the primary install route; when a server is also an npm
-// package runnable through bunx, the bun route is shown alongside. npm/npx is
-// never suggested. If bun is already installed and the server is bunx-runnable
-// there is nothing to install, so no hint at all. When the prerequisite itself
-// is missing, that is what gets hinted (Homebrew first, `brew install bun` for
-// bun-only servers). clangd/sourcekit-lsp ship with the Xcode toolchain, so
-// their fix is `xcode-select --install`, never `brew install llvm`.
+// The table of servers, the install policy and the status chip's rules live
+// in lspStatus.js (pure, tested); this file is the side that talks to the
+// backend — resolving how to launch a file's server, issuing the requests,
+// and painting the #editor-hint bar when nothing is installed.
 //
-// Snippet buttons paste the command into the terminal (no newline — the user
-// presses Enter). Dismissals persist per server in ui state.
+// The hint bar's primary button is the one-click install (lspStatusUi.js
+// runs the plan in a terminal and waits for the binary — asked for through
+// an `lsp-install` window event, so the dependency runs one way); the
+// snippet buttons beside it paste a command into the terminal for anyone who
+// would rather read it first (no newline — the user presses Enter).
+// Dismissals persist per server in ui state.
+//
+// Which file is in front is announced here too, as an `lsp-file` window
+// event carrying the path (null when none): updateLspHint / hideLspHint are
+// already the editor's calls on every open, switch and close, so the chip
+// follows them without a line in editor.js.
 import { invoke } from "./tauri.js";
 import { copyText } from "./clipboard.js";
 import { getUiState, saveUiState } from "./uistate.js";
 import { getSetting } from "./settings.js";
 import { activeTermId } from "./terminals.js";
 import { activeConn } from "./anchors.js";
+import {
+  SERVERS, LANG_ID, extOf, serverForExt, launchFor, launchKey, installOptions, installPlan,
+} from "./lspStatus.js";
 
-const BREW_INSTALL =
-  '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"';
-
-// bin: what to probe for (xcrun: prefix = Xcode toolchain lookup); args: how
-// to launch it in stdio mode. bunLaunch: fallback launch through an installed
-// bun for npm-packaged servers whose binary name equals the package name
-// (that's what `bun x` can resolve). jdtls also needs a JDK, hence the
-// two-package brew formula.
-const SERVERS = [
-  { id: "rust", exts: ["rs"], name: "rust-analyzer", bin: "rust-analyzer",
-    brew: "brew install rust-analyzer" },
-  { id: "go", exts: ["go"], name: "gopls", bin: "gopls",
-    brew: "brew install gopls" },
-  { id: "java", exts: ["java"], name: "jdtls", bin: "jdtls",
-    brew: "brew install openjdk jdtls" },
-  { id: "zig", exts: ["zig"], name: "zls", bin: "zls",
-    brew: "brew install zls" },
-  { id: "lua", exts: ["lua"], name: "lua-language-server", bin: "lua-language-server",
-    brew: "brew install lua-language-server" },
-  { id: "python", exts: ["py", "pyi"], name: "pyright", bin: "pyright-langserver",
-    args: ["--stdio"], brew: "brew install pyright", bunx: true },
-  { id: "ts", exts: ["ts", "tsx", "js", "jsx", "mjs", "cjs"],
-    name: "typescript-language-server", bin: "typescript-language-server",
-    args: ["--stdio"], bunLaunch: ["bun", "x", "typescript-language-server", "--stdio"],
-    brew: "brew install typescript-language-server", bunx: true },
-  { id: "yaml", exts: ["yaml", "yml"], name: "yaml-language-server", bin: "yaml-language-server",
-    args: ["--stdio"], bunLaunch: ["bun", "x", "yaml-language-server", "--stdio"],
-    brew: "brew install yaml-language-server", bunx: true },
-  { id: "bash", exts: ["sh", "bash", "zsh"], name: "bash-language-server", bin: "bash-language-server",
-    args: ["start"], bunLaunch: ["bun", "x", "bash-language-server", "start"],
-    brew: "brew install bash-language-server", bunx: true },
-  // npm-only (vscode-langservers-extracted) — bun is the whole story here.
-  // One package, one binary per filetype; probing the html one stands for all.
-  { id: "web", exts: ["html", "css", "json"], name: "vscode-langservers",
-    bin: "vscode-html-language-server", args: ["--stdio"], bunx: true,
-    launchBins: { html: "vscode-html-language-server", css: "vscode-css-language-server",
-      json: "vscode-json-language-server" } },
-  { id: "cpp", exts: ["c", "h", "cc", "cpp", "cxx", "hpp", "m", "mm"],
-    name: "clangd", bin: "xcrun:clangd", xcode: true },
-  { id: "swift", exts: ["swift"], name: "sourcekit-lsp", bin: "xcrun:sourcekit-lsp", xcode: true },
-];
-
-// LSP textDocument languageId per extension.
-const LANG_ID = {
-  rs: "rust", go: "go", java: "java", zig: "zig", lua: "lua",
-  py: "python", pyi: "python",
-  ts: "typescript", tsx: "typescriptreact", js: "javascript", jsx: "javascriptreact",
-  mjs: "javascript", cjs: "javascript",
-  yaml: "yaml", yml: "yaml",
-  sh: "shellscript", bash: "shellscript", zsh: "shellscript",
-  html: "html", css: "css", json: "json",
-  c: "c", h: "c", cc: "cpp", cpp: "cpp", cxx: "cpp", hpp: "cpp",
-  m: "objective-c", mm: "objective-c", swift: "swift",
-};
+export { SERVERS };
 
 const probeCache = new Map(); // probe name -> bool, per app run
-async function probe(names) {
+
+/// Is each of `names` installed — cached for the run, since the answer only
+/// changes when the user installs something (probeFresh is for then).
+export async function probe(names) {
   const missing = names.filter((n) => !probeCache.has(n));
   if (missing.length) {
     const got = await invoke("nav_probe", { names: missing });
@@ -82,8 +41,23 @@ async function probe(names) {
   return names.map((n) => probeCache.get(n));
 }
 
+/// Ask the backend again and refresh the cache: the install poller's probe,
+/// and what makes serverFor see a binary that has just landed.
+export async function probeFresh(names) {
+  const got = await invoke("nav_probe", { names });
+  names.forEach((n, i) => probeCache.set(n, !!got[i]));
+  return names.map((n) => probeCache.get(n));
+}
+
 const FAIL_COOLDOWN_MS = 5 * 60 * 1000;
 const failedAt = new Map(); // launch key -> last failure time, to avoid a respawn per click
+
+/// Lift the cooldown on a launch key — the user asked for a restart, and
+/// requests should reach the new server rather than wait out the old
+/// failure.
+export function clearFailure(key) {
+  failedAt.delete(key);
+}
 
 /// Resolve how to launch this file's server, or null when LSP is off, the
 /// anchor is remote (the server would have to run on the host — a later
@@ -91,16 +65,13 @@ const failedAt = new Map(); // launch key -> last failure time, to avoid a respa
 async function serverFor(ext, root) {
   if (!getSetting("lspEnabled")) return null;
   if (activeConn()) return null;
-  const s = SERVERS.find((x) => x.exts.includes(ext));
+  const s = serverForExt(ext);
   const langId = LANG_ID[ext];
   if (!s || !langId) return null;
-  const [haveBin, haveBun] = await probe([s.bin, "bun"]);
-  const bin = s.launchBins?.[ext] ?? s.bin;
-  const cmd = haveBin ? [bin, ...(s.args ?? [])]
-    : s.bunLaunch && haveBun ? s.bunLaunch
-    : null;
+  const [hasBin, hasBun] = await probe([s.bin, "bun"]);
+  const cmd = launchFor(s, ext, { hasBin, hasBun });
   if (!cmd) return null;
-  const key = `${cmd.join(" ")}@${root}`;
+  const key = launchKey(cmd, root);
   if (Date.now() - (failedAt.get(key) ?? 0) < FAIL_COOLDOWN_MS) return null;
   return { cmd, langId, key };
 }
@@ -261,56 +232,67 @@ export async function lspFormatting({ root, path, ext, text, tabSize, insertSpac
   }
 }
 
-/// The install snippets to offer for a missing server, in display order.
-function snippetsFor(s, haveBrew, haveBun) {
-  if (s.xcode) return [{ cmd: "xcode-select --install" }];
-  const out = [];
-  if (s.brew) {
-    out.push(haveBrew ? { cmd: s.brew } : { cmd: BREW_INSTALL, label: "install Homebrew first" });
-  }
-  if (s.bunx && !haveBun) {
-    // One bun covers every npm-packaged server via bunx, no per-server step.
-    if (haveBrew) out.push({ cmd: "brew install bun", label: "brew install bun (runs it via bunx)" });
-    else if (!s.brew) out.push({ cmd: BREW_INSTALL, label: "install Homebrew first" });
-  }
-  return out;
-}
-
 let barEl = null;
 function bar() {
   return (barEl ??= document.getElementById("editor-hint"));
 }
 
-export function hideLspHint() {
+function hideBar() {
   if (bar()) bar().hidden = true;
+}
+
+const announceFile = (path) =>
+  window.dispatchEvent(new CustomEvent("lsp-file", { detail: { path: path ?? null } }));
+
+/// No buffer in front (a diff, a preview, the pane emptied): the bar goes,
+/// and the chip hears there is no file.
+export function hideLspHint() {
+  hideBar();
+  announceFile(null);
 }
 
 /// Called on every file open: show (or hide) the install hint for this file's
 /// language. Fire-and-forget; probes are cached so repeat opens cost nothing.
-export async function updateLspHint(path) {
+/// `force` (the chip's "Show install command") shows it despite a dismissal,
+/// and even when the server is installed.
+export async function updateLspHint(path, { force = false } = {}) {
+  announceFile(path);
   const el = bar();
   if (!el) return;
-  if (!getSetting("lspEnabled")) return hideLspHint(); // nothing to install for
-  const ext = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
-  const s = SERVERS.find((x) => x.exts.includes(ext));
+  if (!getSetting("lspEnabled")) return hideBar(); // nothing to install for
+  const s = serverForExt(extOf(path));
   const dismissed = getUiState().lspHintDismissed || {};
-  if (!s || dismissed[s.id]) return hideLspHint();
+  if (!s || (dismissed[s.id] && !force)) return hideBar();
 
-  const [have, haveBrew, haveBun] = await probe([s.bin, "brew", "bun"]);
-  if (have) return hideLspHint();
-  if (s.bunx && haveBun) return hideLspHint(); // bunx runs it on demand
-  const snippets = snippetsFor(s, haveBrew, haveBun);
-  if (!snippets.length) return hideLspHint();
+  const [hasBin, hasBrew, hasBun] = await probe([s.bin, "brew", "bun"]);
+  if (hasBin && !force) return hideBar();
+  const options = installOptions(s, { hasBrew, hasBun });
+  if (!options.length && !force) return hideBar(); // bunx runs it on demand
+  const plan = installPlan(s, { hasBrew, hasBun });
 
   // The file may have changed while probing; only paint if still relevant.
-  if (!s.exts.includes(path.slice(path.lastIndexOf(".") + 1).toLowerCase())) return;
+  if (!s.exts.includes(extOf(path))) return;
 
   el.replaceChildren();
   const text = document.createElement("span");
   text.className = "hint-text";
-  text.textContent = `${s.name} not installed — cmd-click falls back to text search`;
+  text.textContent = hasBin
+    ? `${s.name} is installed — this is how it got there`
+    : `${s.name} not installed — cmd-click falls back to text search`;
   el.appendChild(text);
-  for (const snip of snippets) {
+  if (plan.length && !hasBin) {
+    // The primary: run the plan in a terminal and start the server when it
+    // lands (lspStatusUi.js). The snippets stay for the read-it-first crowd.
+    const b = document.createElement("button");
+    b.className = "hint-cmd hint-primary";
+    b.textContent = `Install ${s.name}`;
+    b.title = "Runs the install in a terminal tab and starts the server when it's there";
+    b.addEventListener("click", () => {
+      window.dispatchEvent(new CustomEvent("lsp-install", { detail: { path, serverId: s.id } }));
+    });
+    el.appendChild(b);
+  }
+  for (const snip of options) {
     const b = document.createElement("button");
     b.className = "hint-cmd";
     b.textContent = snip.label ?? snip.cmd;
@@ -324,10 +306,15 @@ export async function updateLspHint(path) {
   close.title = "Don't suggest again";
   close.addEventListener("click", () => {
     saveUiState({ lspHintDismissed: { ...(getUiState().lspHintDismissed || {}), [s.id]: true } });
-    hideLspHint();
+    hideBar();
   });
   el.appendChild(close);
   el.hidden = false;
+}
+
+/// The chip's "Show install command": the bar, dismissal or not.
+export function showLspHint(path) {
+  return updateLspHint(path, { force: true });
 }
 
 async function pasteToTerminal(btn, cmd) {

@@ -246,6 +246,9 @@ export const KEYMAP = [
       { keys: "⌘-click", label: "Jump to the definition" },
       { keys: "⇧F12", label: "Find every reference to the symbol" },
       { keys: "⌘.", label: "Quick fixes and refactors at the caret" },
+      { keys: "F8", label: "Next problem" },
+      { keys: "⇧F8", label: "Previous problem" },
+      { keys: "⌘⇧M", label: "Problems panel" },
       // The VS Code-shaped table, read from its source (editorKeymap.js).
       ...editorSheetRows(),
       // AI inline completion, bound in ghostTextUi.js's own keymap (its Tab

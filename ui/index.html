@@ -260,7 +260,7 @@
          git call or a request is in flight, and they're the only thing saying
          so — freezing one reads as a hang, which is worse than the motion. */
       @media (prefers-reduced-motion: reduce) {
-        *:not(.git-spin):not(.spinner), *::before, *::after {
+        *:not(.git-spin):not(.spinner):not(.lsp-spin), *::before, *::after {
           animation-duration: 0.01ms !important;
           animation-iteration-count: 1 !important;
           transition-duration: 0.01ms !important;
@@ -339,6 +339,28 @@
       #status-ab { flex: none; margin-left: 0.125rem; color: var(--subtext);
         font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
       #status-ab[hidden] { display: none; }
+      /* The language-server chip (lspStatusUi.js), after the git readout: one
+         word on whether the file in front has a server, coming up, running,
+         crashed, or missing — the states a silent completion can't tell
+         apart. Same shape as its neighbours; the kind only tints the text, so
+         a red "crashed" reads as the same red the diff counts use for loss.
+         Click opens its menu (install / restart / the command / toggle). */
+      #status-lsp { -webkit-app-region: no-drag; display: flex; align-items: center;
+        gap: 0.25rem; border: 0; background: var(--bg-alt); color: var(--text-alt);
+        font: 0.6875rem var(--font-ui); padding: 0.375rem 0.75rem; border-radius: 0.3125rem;
+        cursor: pointer; white-space: nowrap; flex: none; }
+      #status-lsp[hidden] { display: none; }
+      #status-lsp:hover { background: var(--bg-alt-2); color: var(--text); }
+      #status-lsp[data-kind="ready"] { color: var(--green); }
+      #status-lsp[data-kind="failed"] { color: var(--red); }
+      #status-lsp[data-kind="missing"] { color: var(--yellow); }
+      #status-lsp[data-kind="unsupported"], #status-lsp[data-kind="disabled"] { color: var(--subtext); }
+      /* The spinner only exists a second into a start or install — while it
+         is the one thing saying the wait is still a wait, so, like the git
+         spinner, it keeps turning under reduced motion (see the rule above). */
+      .lsp-spin { display: inline-block; flex: none; font-size: 0.75rem; line-height: 1;
+        animation: git-spin 0.8s linear infinite; }
+      .lsp-spin[hidden] { display: none; }
       /* Quick-open search — an icon in the right cluster (same shape as the
          bell and gear), in flex flow, so it can never sit on top of the
          branch button the way the old window-centered bar did. Hovering it
@@ -440,7 +462,7 @@
         #status-diff, #status-ab { display: none; }
       }
       @container (max-width: 22.5rem) {
-        #palette-btn { display: none; }
+        #palette-btn, #status-lsp { display: none; }
       }
 
       /* Titlebar dropdowns (workspace path / branch / bell), positioned under
@@ -1619,6 +1641,11 @@
         max-width: 21.25rem; white-space: nowrap; overflow: hidden;
         text-overflow: ellipsis; }
       #editor-hint .hint-cmd:hover { color: var(--accent); }
+      /* The one-click install: the accent says "this one does it", the mono
+         snippets beside it stay what they were — commands to read first. */
+      #editor-hint .hint-primary { font-family: var(--font-ui); background: var(--accent);
+        color: var(--bg); }
+      #editor-hint .hint-primary:hover { color: var(--bg); filter: brightness(1.1); }
       #editor-hint .hint-close, #editor-tips .hint-close { margin-left: auto; font-size: 0.6875rem; }
       /* Conflict bar (editor.js): the open buffer's file changed on disk under
          unsaved edits — autosave is paused until one of the choices is taken. */
@@ -1982,6 +2009,10 @@
           <span id="status-branch"></span>
           <span id="status-ab" hidden></span>
           <span id="status-diff" hidden></span>
+        </button>
+        <button id="status-lsp" hidden title="Language server">
+          <span id="status-lsp-text"></span>
+          <span id="status-lsp-spin" class="lsp-spin" hidden aria-hidden="true">◌</span>
         </button>
       </div>
       <button id="update-btn" hidden aria-label="Install update and relaunch">

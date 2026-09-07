@@ -13,6 +13,15 @@
 // workspace/applyEdit as `lsp://apply-edit`; other server-initiated requests
 // get stub replies so chatty servers (rust-analyzer's progress/config traffic)
 // don't stall.
+//
+// State is reported, not just kept: every transition a server makes —
+// spawned, handshake done, gone, or never started — is written to a status
+// book keyed the way the server map is (`command@root`) and emitted to the
+// webview as `lsp://status` { key, state, detail? }. The status-bar chip
+// (ui/src/lspStatusUi.js) paints from those; `lsp_status` answers the same
+// record on demand so a freshly opened editor needn't wait for an event.
+// Without this, a completion that never comes looks identical whether the
+// server is missing, still indexing, or dead.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -36,10 +45,74 @@ pub struct Server {
     // Serializes the initialize handshake; true once the server is ready.
     init: tokio::sync::Mutex<bool>,
     alive: AtomicBool,
+    // Set by kill(): the reader loop's EOF is then ours, not a crash, and is
+    // not reported as one (a restart would otherwise flash "crashed").
+    killed: AtomicBool,
+    // Where this server reports: its map key, the shared book, and the app
+    // to emit through (None under test).
+    key: String,
+    book: StatusBook,
+    app: Option<AppHandle>,
+}
+
+/// The states a server passes through, in the words the webview's reducer
+/// (ui/src/lspStatus.js nextState) reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServerStatus {
+    Starting,
+    Ready,
+    Exited,
+    Failed,
+}
+
+impl ServerStatus {
+    fn word(self) -> &'static str {
+        match self {
+            ServerStatus::Starting => "starting",
+            ServerStatus::Ready => "ready",
+            ServerStatus::Exited => "exited",
+            ServerStatus::Failed => "failed",
+        }
+    }
+}
+
+/// The lsp://status payload: `detail` only when there is a reason to give
+/// (a spawn error, a handshake timeout), so the reducer can treat its
+/// presence as meaning something.
+fn status_payload(key: &str, state: ServerStatus, detail: Option<&str>) -> Value {
+    let mut v = json!({"key": key, "state": state.word()});
+    if let Some(d) = detail {
+        v["detail"] = json!(d);
+    }
+    v
+}
+
+/// Last reported status per launch key. Shared (Arc) between the state the
+/// commands see and every Server, whose reader thread reports through it.
+#[derive(Clone, Default)]
+pub struct StatusBook(Arc<Mutex<HashMap<String, Value>>>);
+
+impl StatusBook {
+    /// Record and, given an app, emit. The record is written before the
+    /// emit so a `lsp_status` racing the event reads the newer state.
+    fn set(&self, app: Option<&AppHandle>, key: &str, state: ServerStatus, detail: Option<&str>) {
+        let payload = status_payload(key, state, detail);
+        self.0.lock().unwrap().insert(key.to_string(), payload.clone());
+        if let Some(app) = app {
+            crate::web::emit_all(app, "lsp://status", payload);
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<Value> {
+        self.0.lock().unwrap().get(key).cloned()
+    }
 }
 
 #[derive(Default)]
-pub struct LspState(pub Mutex<HashMap<String, Arc<Server>>>);
+pub struct LspState {
+    servers: Mutex<HashMap<String, Arc<Server>>>,
+    book: StatusBook,
+}
 
 fn to_uri(path: &str) -> String {
     let mut s = String::from("file://");
@@ -110,10 +183,12 @@ impl Server {
     }
 
     /// Run the initialize handshake once; concurrent callers wait on the lock.
-    async fn ensure_init(&self, root: &str) -> Result<(), String> {
+    /// Ok(true) when this call did the handshake — the one moment the server
+    /// became ready, which ready_server reports.
+    async fn ensure_init(&self, root: &str) -> Result<bool, String> {
         let mut done = self.init.lock().await;
         if *done {
-            return Ok(());
+            return Ok(false);
         }
         let name = root.rsplit('/').next().unwrap_or("workspace");
         self.request(
@@ -182,7 +257,7 @@ impl Server {
         .await?;
         self.send(&json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}))?;
         *done = true;
-        Ok(())
+        Ok(true)
     }
 
     /// Push the buffer's current text (didOpen first time, full didChange
@@ -212,8 +287,22 @@ impl Server {
     }
 
     pub fn kill(&self) {
+        // Order matters: the reader thread checks `killed` when the pipe
+        // closes, which kill() is about to make happen.
+        self.killed.store(true, Ordering::SeqCst);
         self.alive.store(false, Ordering::SeqCst);
         let _ = self.child.lock().unwrap().kill();
+    }
+
+    /// The pipe closed under the reader: wake every waiter, and say so —
+    /// unless we closed it ourselves, in which case whoever killed it is
+    /// already telling the story (a restart's `starting`, or app exit).
+    fn on_eof(&self) {
+        self.alive.store(false, Ordering::SeqCst);
+        self.pending.lock().unwrap().clear(); // wakes waiters with an error
+        if !self.killed.load(Ordering::SeqCst) {
+            self.book.set(self.app.as_ref(), &self.key, ServerStatus::Exited, None);
+        }
     }
 }
 
@@ -228,8 +317,7 @@ fn reader_loop(server: Arc<Server>, stdout: std::process::ChildStdout, app: Opti
             let mut line = String::new();
             match r.read_line(&mut line) {
                 Ok(0) | Err(_) => {
-                    server.alive.store(false, Ordering::SeqCst);
-                    server.pending.lock().unwrap().clear(); // wakes waiters with an error
+                    server.on_eof();
                     return;
                 }
                 Ok(_) => {}
@@ -247,8 +335,7 @@ fn reader_loop(server: Arc<Server>, stdout: std::process::ChildStdout, app: Opti
         }
         let mut buf = vec![0u8; len];
         if r.read_exact(&mut buf).is_err() {
-            server.alive.store(false, Ordering::SeqCst);
-            server.pending.lock().unwrap().clear();
+            server.on_eof();
             return;
         }
         let Ok(msg) = serde_json::from_slice::<Value>(&buf) else { continue };
@@ -325,7 +412,35 @@ fn reader_loop(server: Arc<Server>, stdout: std::process::ChildStdout, app: Opti
     }
 }
 
-fn spawn_server(cmd: &[String], root: &str, app: Option<AppHandle>) -> Result<Arc<Server>, String> {
+/// Spawn `cmd` in `root`. Reports `starting` on success and `failed` (with
+/// the reason — most often "<bin> not found") when it can't; the caller
+/// still gets the Err for its own reply.
+fn spawn_server(
+    cmd: &[String],
+    root: &str,
+    app: Option<AppHandle>,
+    book: &StatusBook,
+) -> Result<Arc<Server>, String> {
+    let key = format!("{}@{root}", cmd.join(" "));
+    match spawn_child(cmd, root, app.clone(), book, &key) {
+        Ok(server) => {
+            book.set(app.as_ref(), &key, ServerStatus::Starting, None);
+            Ok(server)
+        }
+        Err(e) => {
+            book.set(app.as_ref(), &key, ServerStatus::Failed, Some(&e));
+            Err(e)
+        }
+    }
+}
+
+fn spawn_child(
+    cmd: &[String],
+    root: &str,
+    app: Option<AppHandle>,
+    book: &StatusBook,
+    key: &str,
+) -> Result<Arc<Server>, String> {
     // "xcrun:tool" launches through the Xcode toolchain; anything else is
     // resolved against the widened search dirs (GUI PATH misses brew/bun).
     let (program, extra): (std::path::PathBuf, Vec<&str>) =
@@ -358,6 +473,10 @@ fn spawn_server(cmd: &[String], root: &str, app: Option<AppHandle>) -> Result<Ar
         opened: Mutex::new(HashMap::new()),
         init: tokio::sync::Mutex::new(false),
         alive: AtomicBool::new(true),
+        killed: AtomicBool::new(false),
+        key: key.to_string(),
+        book: book.clone(),
+        app: app.clone(),
     });
     let reader_server = server.clone();
     std::thread::spawn(move || reader_loop(reader_server, stdout, app));
@@ -371,20 +490,24 @@ fn get_or_spawn(
     root: &str,
     app: Option<AppHandle>,
 ) -> Result<Arc<Server>, String> {
-    let mut map = state.0.lock().unwrap();
+    let mut map = state.servers.lock().unwrap();
     if let Some(s) = map.get(key) {
         if s.alive.load(Ordering::SeqCst) {
             return Ok(s.clone());
         }
         map.remove(key); // died — reap and respawn below
     }
-    let server = spawn_server(cmd, root, app)?;
+    let server = spawn_server(cmd, root, app, &state.book)?;
     map.insert(key.to_string(), server.clone());
     Ok(server)
 }
 
 /// Spawn/reuse the server for `cmd`@`root` and hand back the live handle. The
 /// initialize handshake is idempotent, so every entry point can call this.
+/// The handshake's outcome is reported: `ready` the once it completes,
+/// `failed` when it doesn't (a timeout is the usual shape — a server that
+/// starts but never answers is, to the user, exactly as absent as one that
+/// didn't start).
 async fn ready_server(
     state: &LspState,
     app: AppHandle,
@@ -395,9 +518,64 @@ async fn ready_server(
         return Err("no server command".into());
     }
     let key = format!("{}@{root}", cmd.join(" "));
-    let server = get_or_spawn(state, &key, cmd, root, Some(app))?;
-    server.ensure_init(root).await?;
+    let server = get_or_spawn(state, &key, cmd, root, Some(app.clone()))?;
+    match server.ensure_init(root).await {
+        Ok(true) => state.book.set(Some(&app), &key, ServerStatus::Ready, None),
+        Ok(false) => {}
+        Err(e) => {
+            state.book.set(Some(&app), &key, ServerStatus::Failed, Some(&e));
+            return Err(e);
+        }
+    }
     Ok(server)
+}
+
+/// The last reported state for `cmd`@`root` — { key, state, detail? } — or
+/// null when nothing has ever been spawned under that key. What the status
+/// chip paints from on open, ahead of any event.
+#[tauri::command]
+pub async fn lsp_status(
+    state: State<'_, LspState>,
+    root: String,
+    cmd: Vec<String>,
+) -> Result<Value, String> {
+    let key = format!("{}@{root}", cmd.join(" "));
+    Ok(state.book.get(&key).unwrap_or(Value::Null))
+}
+
+/// Spawn and initialize `cmd`@`root` now, without waiting for the first
+/// request to need it — so the chip can show the server coming up as the
+/// file opens, and the first completion finds it already warm. Idempotent
+/// against a live server. The reply is the status record; the transitions
+/// arrive as events on the way.
+#[tauri::command]
+pub async fn lsp_start(
+    app: AppHandle,
+    state: State<'_, LspState>,
+    root: String,
+    cmd: Vec<String>,
+) -> Result<Value, String> {
+    let key = format!("{}@{root}", cmd.join(" "));
+    let _ = ready_server(&state, app, &root, &cmd).await;
+    Ok(state.book.get(&key).unwrap_or(Value::Null))
+}
+
+/// Kill whatever is running under `cmd`@`root` and start it afresh. The
+/// kill is silent (see kill / on_eof), so the only events are the new
+/// server's `starting` and `ready` — or its `failed`.
+#[tauri::command]
+pub async fn lsp_restart(
+    app: AppHandle,
+    state: State<'_, LspState>,
+    root: String,
+    cmd: Vec<String>,
+) -> Result<Value, String> {
+    let key = format!("{}@{root}", cmd.join(" "));
+    if let Some(old) = state.servers.lock().unwrap().remove(&key) {
+        old.kill();
+    }
+    let _ = ready_server(&state, app, &root, &cmd).await;
+    Ok(state.book.get(&key).unwrap_or(Value::Null))
 }
 
 /// Sync the live buffer, then issue `method` with `params` — the caller's
@@ -841,7 +1019,7 @@ pub async fn lsp_document_symbols(
 
 /// Kill all live servers (app exit).
 pub fn shutdown(state: &LspState) {
-    for (_, s) in state.0.lock().unwrap().drain() {
+    for (_, s) in state.servers.lock().unwrap().drain() {
         s.kill();
     }
 }
@@ -883,8 +1061,10 @@ mod tests {
         let cmd: Vec<String> = ["bun", "x", "typescript-language-server", "--stdio"]
             .map(String::from)
             .to_vec();
-        let server = spawn_server(&cmd, &root, None).unwrap();
-        server.ensure_init(&root).await.unwrap();
+        let book = StatusBook::default();
+        let server = spawn_server(&cmd, &root, None, &book).unwrap();
+        assert_eq!(book.get(&server.key).unwrap()["state"], "starting");
+        assert!(server.ensure_init(&root).await.unwrap());
         server.sync_doc(&path, "typescript", text).unwrap();
         // Definition of `greet` at its call on line 3 → its declaration, line 0.
         let result = server
