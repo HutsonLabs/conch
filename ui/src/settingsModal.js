@@ -176,6 +176,14 @@ const SECTIONS = [
     title: "Editor",
     icon: ICONS.editor,
     fields: [
+      { key: "editorKeymap", type: "select", label: "Keybindings",
+        options: [
+          ["default", "standard (VS Code-style)"],
+          ["vim", "vim"],
+          ["emacs", "emacs"],
+        ],
+        hint: "vim and emacs sit on top of the standard set. In vim, :w saves. " +
+          "⌘⇧/ lists every chord." },
       { key: "editorTabSize", type: "number", label: "Indent width", min: 1, max: 8, unit: "spaces" },
       { key: "editorWrap", type: "toggle", label: "Word wrap" },
       { key: "editorSticky", type: "toggle", label: "Sticky scroll",

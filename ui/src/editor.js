@@ -50,6 +50,7 @@ import {
 import { setPressed, asStatus } from "./a11y.js";
 import { renderActions } from "./viewActions.js";
 import { buildTheme } from "./editorTheme.js";
+import { editorKeymap, presetExtensions, installVimEx } from "./editorKeymap.js";
 
 const AUTOSAVE_MS = 800;
 
@@ -358,6 +359,11 @@ function openSwatchPicker(view, el) {
 const langCompartment = new Compartment();
 const wrapCompartment = new Compartment();
 const indentCompartment = new Compartment();
+// The keybinding preset (editorKeymap setting: default / vim / emacs), also
+// swapped live from the modal. Always the FIRST extension in a state: vim's
+// README requires it ahead of every other keymap.
+const presetCompartment = new Compartment();
+const presetExt = () => presetExtensions(getSetting("editorKeymap"));
 
 function wrapEnabled() {
   return getSetting("editorWrap");
@@ -790,10 +796,12 @@ const core = createEditorCore({
     bufferRoot = activePath() ?? "";
     lastSavedDoc = tab.lastSaved;
     view.setState(tab.state);
-    // The stored state was configured when it was last in front; wrap, indent
-    // and the theme's dark flag may have changed under it since.
+    // The stored state was configured when it was last in front; wrap, indent,
+    // the keybinding preset and the theme's dark flag may have changed under
+    // it since.
     view.dispatch({
       effects: [
+        presetCompartment.reconfigure(presetExt()),
         wrapCompartment.reconfigure(wrapEnabled() ? EditorView.lineWrapping : []),
         indentCompartment.reconfigure(indentExt()),
         themeCompartment.reconfigure(themeExt()),
@@ -1265,6 +1273,7 @@ function scheduleCursorPersist() {
 /// there is nothing for autosave to write back over the other 50 MB).
 function baseExtensions(lang, readOnly = false, prose = false) {
   return [
+    presetCompartment.of(presetExt()), // first, see presetCompartment
     ...(readOnly ? [EditorState.readOnly.of(true), EditorView.editable.of(false)] : []),
     // Per document, not per setting: the face follows the file's kind, so it
     // rides the state rather than a compartment.
@@ -1293,6 +1302,9 @@ function baseExtensions(lang, readOnly = false, prose = false) {
     wrapCompartment.of(wrapEnabled() ? EditorView.lineWrapping : []),
     markdownDecorations,
     colorDecorations,
+    // The VS Code-shaped table (editorKeymap.js) — above defaultKeymap so its
+    // reading of a shared chord wins. Shares no chord with the app keys below.
+    editorKeymap(),
     keymap.of([
       // The explicit save is the one that may reformat (editorFormatOnSave);
       // autosave deliberately doesn't.
@@ -1360,6 +1372,8 @@ function baseExtensions(lang, readOnly = false, prose = false) {
 
 function ensureView() {
   if (view) return view;
+  // Once per app: vim's :w is the explicit save, formatter and all, like ⌘S.
+  installVimEx(() => core.saveNow({ format: true }));
   view = new EditorView({
     parent: document.getElementById("editor-host"),
     state: EditorState.create({ doc: "", extensions: baseExtensions() }),
@@ -2367,6 +2381,9 @@ export function initEditor() {
     }
     if ("editorTabSize" in changed) {
       view.dispatch({ effects: indentCompartment.reconfigure(indentExt()) });
+    }
+    if ("editorKeymap" in changed) {
+      view.dispatch({ effects: presetCompartment.reconfigure(presetExt()) });
     }
     // Sticky headers depend on both: the indent width is how their nesting is
     // measured, and wrapping moves every line they sit above.

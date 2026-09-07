@@ -75,6 +75,11 @@ export const DEFAULTS = {
   // local files in the GUI build — nothing else has a desktop to hand off to,
   // and those fall back to preview.js's viewers. See editor.js canHandOff.
   editorOpenExternal: "ask", // ask | always | never
+  // Which fingers the editor answers to. "default" is the VS Code-shaped
+  // table in editorKeymap.js on top of CodeMirror's own; vim and emacs layer
+  // the bundled modal / chord keymaps over it. Swapped live through a
+  // compartment in editor.js. The vocabulary is editorKeymap.js's PRESETS.
+  editorKeymap: "default", // default | vim | emacs
   lspEnabled: true,
   // Signature help while typing inside a call (lspUi.js). Separate from
   // lspEnabled: it's the one LSP surface that pops up unbidden, and some

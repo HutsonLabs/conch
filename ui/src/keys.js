@@ -16,6 +16,7 @@ import { asDialog } from "./a11y.js";
 import { openFleetPalette } from "./fleetPalette.js";
 import { toggleDashboard, focusFleetFilter } from "./dashboard.js";
 import { expEnabled } from "./settings.js";
+import { editorSheetRows, yieldsToEditor } from "./editorKeymap.js";
 
 const ZOOM_MIN = 50;
 const ZOOM_MAX = 200;
@@ -64,6 +65,14 @@ const terminalFocused = () =>
 const treeFocused = () =>
   document.getElementById("tree-root")?.contains(document.activeElement) ?? false;
 
+/// Whether the caret is in the editor pane. The chords the editor's own table
+/// (editorKeymap.js) claims decline here while it has focus — yieldsToEditor
+/// is the one place that says which, so a collision is a decision, never an
+/// accident of which element happened to be contenteditable.
+const editorFocused = () =>
+  document.getElementById("editor-pane")?.contains(document.activeElement) ?? false;
+const editorOwns = (keys) => yieldsToEditor(keys, { editorFocused: editorFocused() });
+
 /// What ⌘F should search. Null in the editor — CodeMirror's own search panel
 /// is already bound there — and null when neither the terminal nor the fleet
 /// is on screen to search.
@@ -89,9 +98,10 @@ function runFind() {
 
 // --- The keymap ----------------------------------------------------------
 // One table describes every global shortcut: what it's called, what it looks
-// like, and what it does. onKey dispatches from it and ⌘/ renders the cheat
+// like, and what it does. onKey dispatches from it and ⌘⇧/ renders the cheat
 // sheet from it, so the sheet can't document a binding that isn't there (or
-// miss one that is).
+// miss one that is). The Editor section additionally lists editorKeymap.js's
+// table, which CodeMirror dispatches — same rule, the sheet reads the source.
 //
 // `on` lists the e.key values that fire the entry — all of them ⌘-prefixed, so
 // the ⌘ is implied. `guard` declines the key and lets it fall through
@@ -134,7 +144,10 @@ const KEYMAP = [
         run: () => api.projectSearch() },
       { keys: "⌘F", label: "Find in the terminal",
         on: ["f"], guard: () => !!findTarget(), run: () => runFind() },
-      { keys: "⌘/", label: "This cheat sheet", on: ["/"], run: () => toggleCheatSheet() },
+      // ⌘⇧/ — ⌘? — bound on the shifted character like ⌘⇧A. It was ⌘/, which
+      // the editor needs for toggle-comment (editorKeymap.js): a global,
+      // unguarded ⌘/ stole the one chord every code editor shares.
+      { keys: "⌘⇧/", label: "This cheat sheet", on: ["?"], run: () => toggleCheatSheet() },
     ],
   },
   {
@@ -177,8 +190,11 @@ const KEYMAP = [
         on: ["ArrowUp", "ArrowDown"],
         guard: () => terminalFocused(),
         run: (e) => api.jumpPrompt(e.key === "ArrowUp" ? -1 : 1) },
+      // ⌘D is also the editor's "select the next occurrence"; editorOwns is
+      // what says so (typing() would decline too, since CodeMirror's content
+      // is contenteditable, but the collision deserves to be named).
       { keys: "⌘D", label: "Split the terminal right", on: ["d"],
-        guard: () => !typing() && !treeFocused(),
+        guard: () => !typing() && !treeFocused() && !editorOwns("⌘D"),
         run: () => api.splitTerminal("row") },
       // Was ⌘⇧D, which now belongs to the fleet dashboard (shell.html) — a
       // chord advertised in the titlebar has to work everywhere, including a
@@ -219,6 +235,8 @@ const KEYMAP = [
       { keys: "⌘-click", label: "Jump to the definition" },
       { keys: "⇧F12", label: "Find every reference to the symbol" },
       { keys: "⌘.", label: "Quick fixes and refactors at the caret" },
+      // The VS Code-shaped table, read from its source (editorKeymap.js).
+      ...editorSheetRows(),
     ],
   },
   {
@@ -265,8 +283,8 @@ let closeSheet = null; // non-null exactly while the sheet is up
 
 /// Render the shortcut list from KEYMAP. Carries .modal-overlay like every
 /// other overlay, which stands the global layer down — so the sheet has to
-/// listen for its own Escape / ⌘/ the way settingsModal.js does, or it would
-/// be the one thing ⌘/ can't close.
+/// listen for its own Escape / ⌘⇧/ the way settingsModal.js does, or it would
+/// be the one thing ⌘⇧/ can't close.
 function openCheatSheet() {
   const overlay = div("modal-overlay");
   const panel = div("modal keys-modal");
@@ -290,7 +308,7 @@ function openCheatSheet() {
   overlay.appendChild(panel);
 
   const onSheetKey = (e) => {
-    if (e.key !== "Escape" && !(e.key === "/" && e.metaKey)) return;
+    if (e.key !== "Escape" && !(e.key === "?" && e.metaKey)) return;
     e.preventDefault();
     e.stopPropagation();
     closeSheet();

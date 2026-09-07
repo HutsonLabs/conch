@@ -11,7 +11,7 @@ import {
   EDITOR_BINDINGS, chordGlyphs, editorKeymap, yieldsToEditor, editorSheetRows,
   PRESETS, normalizePreset, presetExtensions, installVimEx, insertBlankLineAbove,
 } from "../src/editorKeymap.js";
-import { EditorState } from "../vendor/codemirror/codemirror.js";
+import { EditorState, deleteLine } from "../vendor/codemirror/codemirror.js";
 
 // ---- The binding table --------------------------------------------------
 
@@ -152,10 +152,9 @@ function fakeView(doc, anchor) {
 
 const run = (glyphs, v) => EDITOR_BINDINGS.find((b) => b.keys === glyphs).run(v);
 
-test("⌘⇧K deletes the line under the caret", () => {
-  const v = fakeView("one\ntwo\nthree", 5);
-  expect(run("⌘⇧K", v)).toBe(true);
-  expect(v.state.doc.toString()).toBe("one\nthree");
+test("⌘⇧K is CodeMirror's deleteLine (it needs a real view to run)", () => {
+  const b = EDITOR_BINDINGS.find((x) => x.keys === "⌘⇧K");
+  expect(b.run).toBe(deleteLine);
 });
 
 test("⌥↓ moves the line down, ⌥⇧↓ copies it", () => {
