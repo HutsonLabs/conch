@@ -44,7 +44,7 @@
 // preset compartment at the head of its extension list.
 import {
   keymap, EditorSelection,
-  selectNextOccurrence, selectSelectionMatches, gotoLine, openSearchPanel,
+  selectNextOccurrence, selectSelectionMatches, gotoLine,
   deleteLine, moveLineUp, moveLineDown, copyLineUp, copyLineDown, insertBlankLine,
   indentMore, indentLess, cursorMatchingBracket, foldCode, unfoldCode,
   toggleComment, toggleBlockComment, selectLine, addCursorAbove, addCursorBelow,
@@ -113,7 +113,12 @@ export const EDITOR_BINDINGS = [
   bind("Mod-Alt-[", "Fold the block", foldCode),
   bind("Mod-Alt-]", "Unfold the block", unfoldCode),
   bind("Ctrl-g", "Go to line", gotoLine),
-  bind("Mod-Alt-f", "Find and replace", openSearchPanel),
+  // The find bar with its replace row open (editorFindUi.js). Announced the
+  // way ⌘⇧O is below, for the same reason: the bar is DOM, this table isn't.
+  bind("Mod-Alt-f", "Find and replace", (view) => {
+    window.dispatchEvent(new CustomEvent("editor-find-replace", { detail: { view } }));
+    return true;
+  }),
   // Go to symbol (symbolPicker.js). Not a CodeMirror command — the picker is
   // an overlay with a language-server round trip behind it — so the chord is
   // announced as a window event carrying the view, the way the editor's own

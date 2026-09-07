@@ -55,6 +55,7 @@ import { setPressed, asStatus } from "./a11y.js";
 import { renderActions } from "./viewActions.js";
 import { buildTheme } from "./editorTheme.js";
 import { editorKeymap, presetExtensions, installVimEx } from "./editorKeymap.js";
+import { editorFindExtensions } from "./editorFindUi.js"; // ⌘F: the shared find bar as the search panel
 import { hintsExtension, noteFileOpen } from "./hintsUi.js";
 import { createSymbolNav } from "./symbolPicker.js"; // ⌘⇧O + breadcrumbs
 
@@ -1251,6 +1252,7 @@ function baseExtensions(lang, readOnly = false, prose = false) {
     crosshairCursor(),
     highlightActiveLine(),
     highlightSelectionMatches(),
+    ...editorFindExtensions(),
     langCompartment.of(lang ? [lang] : []),
     wrapCompartment.of(wrapEnabled() ? EditorView.lineWrapping : []),
     markdownDecorations,

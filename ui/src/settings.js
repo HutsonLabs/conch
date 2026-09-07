@@ -54,8 +54,9 @@ export const DEFAULTS = {
   // everything either way; this is only the banner. Shown under Experiments,
   // nested beneath expNotifications: it is the finer half of that switch.
   agentNotify: true,
-  // ⌘F find bar toggles (find.js). Persisted like any other preference so the
-  // bar reopens the way it was left.
+  // ⌘F find bar toggles (findBar.js) — one set for the terminal and the editor
+  // bars both. Persisted like any other preference so the bar reopens the way
+  // it was left.
   findRegex: false,
   findCase: false,
   findWord: false,

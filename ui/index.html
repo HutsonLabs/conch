@@ -1456,12 +1456,30 @@
       /* ⌘F find bar (ui/src/find.js) — the terminal's, floated at that pane's
          top-right corner. */
       /* Clears the pane header, whose right end is the close button. */
+      /* The ⌘F bar (findBar.js): one component over the terminal and, as
+         CodeMirror's search panel, over the editor. A column of rows — the
+         editor's second row is the replace field. */
       .find-bar { position: absolute; top: 2.5rem; right: 0.875rem; z-index: 20;
-        display: none; align-items: center; gap: 0.25rem;
+        display: none; flex-direction: column; gap: 0.125rem;
         background: var(--surface); border: 1px solid var(--border);
-        border-radius: 0.5rem; padding: 0.1875rem 0.25rem 0.1875rem 0.5rem;
+        border-radius: 0.5rem; padding: 0.1875rem 0.25rem;
         box-shadow: 0 0.375rem 1.25rem hsla(240, 23%, 4%, 0.45); }
       .find-bar.open { display: flex; }
+      .find-row { display: flex; align-items: center; gap: 0.25rem; padding-left: 0.25rem; }
+      /* The replace row stays folded until ⌥⌘F or the chevron. Its field
+         lines up under the find field: row padding + chevron + gap. */
+      .find-row-replace { display: none; padding-left: calc(0.25rem + 1.125rem + 0.25rem); }
+      .find-bar.replace .find-row-replace { display: flex; }
+      .find-expand { width: 1.125rem; padding: 0.1875rem 0; font-size: 0.875rem;
+        transition: transform 120ms ease; }
+      .find-expand[aria-expanded="true"] { transform: rotate(90deg); }
+      .find-word { font-size: 0.6875rem; }
+      /* Over the editor the bar is a CodeMirror top panel. The panel strip is
+         collapsed to nothing and the bar floats out of it, so the buffer keeps
+         its full height and the bar sits where the terminal's does. */
+      #editor-host .cm-panels.cm-panels-top { position: absolute; top: 0; left: 0; right: 0;
+        height: 0; border: 0; background: transparent; overflow: visible; z-index: 20; }
+      #editor-host .cm-panels-top .find-bar { top: 0.5rem; }
       /* A visible tab row (2+ tabs) sits between the header and the content,
          so the bar clears it too. The strip is always an earlier sibling of
          the bar — find.js appends the bar to the pane. The terminal is exempt
