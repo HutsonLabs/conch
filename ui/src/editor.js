@@ -25,6 +25,7 @@ import {
   lspPrepareRename, lspRename, lspFormatting,
 } from "./lsp.js";
 import { createLspUi } from "./lspUi.js";
+import { createCompletion } from "./completion.js";
 import { createSticky } from "./stickyUi.js";
 import { openReferences } from "./refsPanel.js";
 import {
@@ -394,6 +395,14 @@ const docCtx = () => currentPath
 // Diagnostics, hover, completions and signature help (lspUi.js), fed the live
 // buffer context.
 const lspUi = createLspUi({ doc: docCtx, view: () => view });
+
+// Completion with nothing installed (completion.js): the LSP source first,
+// then the language's snippets and the words in the buffer.
+const completion = createCompletion({
+  doc: docCtx,
+  lsp: lspUi.completionSource,
+  enabled: () => getSetting("editorCompletion"),
+});
 
 // Sticky scroll (stickyUi.js). Markdown is excluded: its "blocks" are headings
 // and lists, and pinning `## Usage` over prose is clutter, not orientation.
@@ -1293,6 +1302,7 @@ function baseExtensions(lang, readOnly = false, prose = false) {
     closeBrackets(),
     autocompletion(),
     ...lspUi.extensions(),
+    ...completion.extensions(), // must precede langCompartment: LSP > snippets/words > language's own
     ...sticky.extensions(),
     rectangularSelection(),
     crosshairCursor(),

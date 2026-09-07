@@ -1,6 +1,9 @@
 // LSP-powered editor UI: diagnostics (squiggles + gutter dots + status-line
 // counts), symbol hover, and a completion source — wired into CodeMirror in
-// ui/src/editor.js via createLspUi().extensions().
+// ui/src/editor.js via createLspUi().extensions(). The completion source is
+// the exception: it is returned, not registered, and completion.js chains
+// it ahead of the word/snippet fallback so a server that answers is never
+// mixed with every word in the file.
 //
 // The vendored CM bundle deliberately excludes @codemirror/lint, hoverTooltip
 // and the gutter API, so everything here is built on the primitives it does
@@ -15,7 +18,7 @@ import {
   mapDiagnostics, diagnosticCounts, hoverContents, mapCompletions, signatureInfo,
 } from "./lspMap.js";
 import {
-  EditorState, EditorView, StateField, Decoration,
+  EditorView, StateField, Decoration,
 } from "../vendor/codemirror/codemirror.js";
 
 const HOVER_IDLE_MS = 500;
@@ -412,9 +415,8 @@ export function createLspUi(ctx) {
     return [
       field,
       EditorView.decorations.from(field, (v) => v.deco),
-      // Registered via state-level languageData so it merges with (and is
-      // listed ahead of) the language's own completion sources.
-      EditorState.languageData.of(() => [{ autocomplete: completionSource }]),
+      // completionSource is not registered here: completion.js chains it
+      // ahead of the word/snippet fallback and registers the chain.
       hoverHandlers,
       EditorView.updateListener.of((u) => {
         const changed = u.state.field(field) !== u.startState.field(field);
@@ -443,5 +445,7 @@ export function createLspUi(ctx) {
     });
   }
 
-  return { extensions, refresh, rawDiagnosticsIn, dismissSignature, hideSignature };
+  return {
+    extensions, refresh, rawDiagnosticsIn, dismissSignature, hideSignature, completionSource,
+  };
 }

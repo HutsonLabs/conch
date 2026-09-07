@@ -40,8 +40,24 @@ test("typescript gets the javascript set plus its own", () => {
   const js = labels(snippetsFor("js"));
   const ts = labels(snippetsFor("ts"));
   for (const l of js) expect(ts).toContain(l);
-  expect(ts).toContain("interface");
-  expect(js).not.toContain("interface");
+  expect(ts).toContain("importtype");
+  expect(js).not.toContain("importtype");
+});
+
+// The bundled language packs contribute these themselves; a second copy
+// here would show as two identical rows (CM dedupes on `apply` identity).
+const PACK_LABELS = {
+  js: ["function", "for", "do", "while", "try", "if", "class", "import", "const", "var", "switch"],
+  ts: ["interface", "type", "enum"],
+  py: ["def", "for", "while", "if", "try", "class", "import", "from"],
+  go: ["func", "for", "if", "switch", "select", "type", "import", "var", "const"],
+};
+
+test("no set repeats a label its language pack already offers", () => {
+  for (const [key, packed] of Object.entries(PACK_LABELS)) {
+    const clashes = labels(snippetsFor(key)).filter((l) => packed.includes(l));
+    expect({ key, clashes }).toEqual({ key, clashes: [] });
+  }
 });
 
 test("the generic set rides along with every language, and alone for unknown ones", () => {

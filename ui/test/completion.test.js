@@ -9,7 +9,7 @@ import {
   EditorState, languageForFilename, ensureSyntaxTree,
 } from "../vendor/codemirror/codemirror.js";
 import {
-  createCompletion, fallbackSource, chainSources, snippetOptions, snippetTheme,
+  createCompletion, fallbackSource, chainSources, snippetOptions, snippetTheme, isProse,
   MIN_TYPED, NO_COMPLETE_IN,
 } from "../src/completion.js";
 
@@ -84,11 +84,18 @@ test("word options are typed 'text' and the result can be filtered client-side",
   expect(r.validFor.test("alpha b")).toBe(false);
 });
 
-test("identifier chars are [\\w$]: a $-prefixed name is one word", async () => {
-  const s = stateFor("$scope other\n$s");
-  const r = await fallbackSource(null)(ctx(s));
+test("a $-prefixed name completes to the same name whatever the grammar's wordChars", async () => {
+  // Plain text: `$` is not a word char, so the offered word is "scope" and
+  // `from` sits after the `$` — accepting it still yields "$scope".
+  const plain = stateFor("$scope other\n$s");
+  let r = await fallbackSource(null)(ctx(plain));
+  expect(labels(r)).toContain("scope");
+  expect(plain.doc.sliceString(0, r.from) + "scope").toEndWith("\n$scope");
+  // JavaScript declares `$` a word char: one token, `from` at the `$`.
+  const js = stateFor("$scope other\n$s", "a.js");
+  r = await fallbackSource("js")(ctx(js));
   expect(labels(r)).toContain("$scope");
-  expect(r.from).toBe(s.doc.length - 2);
+  expect(r.from).toBe(js.doc.length - 2);
 });
 
 // --- Comments and strings ---------------------------------------------------
@@ -110,6 +117,15 @@ test("python strings and comments are gated too", async () => {
   expect(await fallbackSource("py")(ctx(inString))).toBe(null);
   const inComment = stateFor("alpha = 1\n# al", "a.py");
   expect(await fallbackSource("py")(ctx(inComment))).toBe(null);
+});
+
+test("StreamLanguage modes (shell) gate on their lowercase token names", async () => {
+  const inString = stateFor('alpha=1\necho "al', "run.sh");
+  expect(await fallbackSource("sh")(ctx(inString))).toBe(null);
+  const inComment = stateFor("alpha=1\n# al", "run.sh");
+  expect(await fallbackSource("sh")(ctx(inComment))).toBe(null);
+  const inCode = stateFor("alpha=1\necho $al", "run.sh");
+  expect(labels(await fallbackSource("sh")(ctx(inCode)))).toContain("alpha");
 });
 
 // --- Snippets ---------------------------------------------------------------
@@ -172,7 +188,7 @@ test("LSP options come first and alone; words only when the server has nothing",
   const lspOpts = [{ label: "alphaFromServer", type: "function" }];
   let answer = { from: s.doc.length - 2, options: lspOpts };
   const c = createCompletion({
-    doc: fakeDoc("/r/a.txt"), enabled: () => true, lsp: async () => answer,
+    doc: fakeDoc("/r/a.rs"), enabled: () => true, lsp: async () => answer,
   });
   const withServer = await c.source(ctx(s));
   expect(labels(withServer)).toEqual(["alphaFromServer"]);
@@ -186,7 +202,7 @@ test("LSP options come first and alone; words only when the server has nothing",
 
 test("a source is still built without any LSP at all", async () => {
   const s = stateFor("alpha beta\nal");
-  const c = createCompletion({ doc: fakeDoc("/r/a.txt"), enabled: () => true, lsp: null });
+  const c = createCompletion({ doc: fakeDoc("/r/a.rs"), enabled: () => true, lsp: null });
   expect(labels(await c.source(ctx(s)))).toContain("alpha");
 });
 
@@ -197,16 +213,16 @@ test("the snippet set follows the file in front", async () => {
   expect(labels(await c.source(ctx(s)))).toContain("println");
   path = "/r/main.go";
   expect(labels(await c.source(ctx(s)))).toContain("iferr");
-  expect(labels(await c.source(ctx(s)))).not.toContain("println");
+  expect(labels(await c.source(ctx(s)))).not.toContain("derive"); // rust-only
 });
 
 test("setting off: no words, no snippets — the LSP still answers", async () => {
   const s = stateFor("alpha beta\nal");
-  const c = createCompletion({ doc: fakeDoc("/r/a.txt"), enabled: () => false, lsp: async () => null });
+  const c = createCompletion({ doc: fakeDoc("/r/a.rs"), enabled: () => false, lsp: async () => null });
   expect(await c.source(ctx(s))).toBe(null);
   expect(await c.source(ctx(s, s.doc.length, true))).toBe(null);
   const withServer = createCompletion({
-    doc: fakeDoc("/r/a.txt"), enabled: () => false,
+    doc: fakeDoc("/r/a.rs"), enabled: () => false,
     lsp: async () => ({ from: 0, options: [{ label: "srv" }] }),
   });
   expect(labels(await withServer.source(ctx(s)))).toEqual(["srv"]);
@@ -223,9 +239,30 @@ test("extensions() register the source through languageData, ahead of the langua
   expect(sources.length).toBeGreaterThan(1);
 });
 
-test("extensions() work in a plain-text state too", async () => {
+test("extensions() work in a plain-text state too (on request)", async () => {
   const c = createCompletion({ doc: fakeDoc("/r/a.txt"), enabled: () => true, lsp: null });
   const s = stateFor("hello help\nhe", "a.txt", c.extensions());
   const [src] = s.languageDataAt("autocomplete", 0);
-  expect(labels(await src(ctx(s)))).toEqual(expect.arrayContaining(["hello", "help"]));
+  expect(labels(await src(ctx(s, s.doc.length, true)))).toEqual(expect.arrayContaining(["hello", "help"]));
+});
+
+// --- Prose ------------------------------------------------------------------
+
+test("prose files (markdown, plain text, no grammar) only complete on ⌃Space", async () => {
+  expect(isProse("/r/README.md")).toBe(true);
+  expect(isProse("/r/notes.txt")).toBe(true);
+  expect(isProse("/r/weird.unknownext")).toBe(true);
+  expect(isProse("/r/main.rs")).toBe(false);
+  expect(isProse("/r/Dockerfile")).toBe(false);
+  for (const [path, name] of [["/r/README.md", "README.md"], ["/r/notes.txt", "notes.txt"]]) {
+    const s = stateFor("the there then\nth", name);
+    const c = createCompletion({ doc: fakeDoc(path), enabled: () => true, lsp: null });
+    expect(await c.source(ctx(s))).toBe(null);
+    const r = await c.source(ctx(s, s.doc.length, true));
+    expect(labels(r)).toEqual(expect.arrayContaining(["there", "then"]));
+  }
+  // The markdown set is there on request.
+  const md = stateFor("# Title\nta", "README.md");
+  const c = createCompletion({ doc: fakeDoc("/r/README.md"), enabled: () => true, lsp: null });
+  expect(labels(await c.source(ctx(md, md.doc.length, true)))).toContain("table");
 });
