@@ -742,3 +742,18 @@ test("the keybinding preset ships on default and the editor pane offers vim and 
     expect(settingsMod.getSetting("editorKeymap")).toBe("vim");
   });
 });
+
+// ---- Editor hints -------------------------------------------------------
+
+test("contextual hints ship on and the editor pane can switch them off", () => {
+  expect(settingsMod.DEFAULTS.editorHints).toBe(true);
+  withModal("editor", () => {
+    const box = openPane().querySelectorAll("input").find((i) => i.id === "set-editorHints");
+    expect(box).toBeDefined();
+    expect(box.type).toBe("checkbox");
+    expect(box.checked).toBe(true);
+    box.checked = false;
+    fire(box, "change");
+    expect(settingsMod.getSetting("editorHints")).toBe(false);
+  });
+});
