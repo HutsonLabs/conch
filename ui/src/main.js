@@ -497,7 +497,7 @@ async function bootstrap() {
   // The workspace menu's "Reconnect workspace" row (anchors.js sends this
   // rather than importing the restarts, which all import it back).
   window.addEventListener("reconnect-workspace", () => reconnectWorkspace());
-  initEditorTerminal(); // ⌘⇧⏎ / ⌘⇧C / ⌘⇧E — after initKeys, so the table sees them first
+  initEditorTerminal(); // ⌃⏎ / ⌘⇧C / ⌘⇧E — after initKeys, so the table sees them first
   onAnchorChange(followWorkspacePanels); // panel set follows the active workspace
   initTitlebar(); // path/branch/bell dropdowns; registers its listener too
   initDashboard(); // wires #dashboard-btn / #more-btn; ⌘⇧D works even without this

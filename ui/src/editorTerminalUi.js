@@ -1,5 +1,5 @@
 // The editor→terminal bridge, wired. termLinks.js opens a path from shell
-// output in the editor; this is the way back: ⌘⇧⏎ runs the editor's
+// output in the editor; this is the way back: ⌃⏎ runs the editor's
 // selection (or its caret line) in the terminal, ⌘⇧C puts a shell in the
 // file's directory, the path-bar menu can also type the file's path onto the
 // shell's input line, and from the terminal ⌘⇧E reveals the shell's cwd in
@@ -8,12 +8,18 @@
 // the DOM and the PTY.
 //
 // One window listener in the capture phase, registered after keys.js's so the
-// global table has first refusal: none of these chords is in it, and the
-// shifted keys it doesn't own fall through untouched (its shiftKey bail). The
-// chords are guarded on where the caret is — ⌘⇧⏎ and ⌘⇧C mean nothing outside
-// the editor, ⌘⇧E nothing outside the terminal — so they never shadow a
-// program that wants them, and a modal overlay stands them down the way it
-// does the global layer.
+// global table has first refusal: none of these chords is in it (it takes
+// just two ⌃ chords, ⌃⇥ and ⌃−, and the shifted ⌘ keys it doesn't own fall
+// through its shiftKey bail). The chords are guarded on where the caret is —
+// ⌃⏎ and ⌘⇧C mean nothing outside the editor, ⌘⇧E nothing outside the
+// terminal — so they never shadow a program that wants them, and a modal
+// overlay stands them down the way it does the global layer.
+//
+// ⌃⏎ rather than ⌘⇧⏎ for "run": editorKeymap.js gives ⌘⇧⏎ to VS Code's
+// open-line-above, and a capture listener here would have shadowed it
+// silently. ⌃⏎ is the notebook / JetBrains "run this" reflex, and nothing in
+// the editor's keymaps (CodeMirror's defaults, the presets, editorKeymap.js)
+// binds it.
 //
 // Bytes go to the PTY the way lsp.js's snippet buttons send theirs — a direct
 // pty_write — rather than through the paste gate. The gate's subject is text
@@ -77,7 +83,7 @@ function selectionAndLine(view) {
   return [sel, line];
 }
 
-/// ⌘⇧⏎ — run the selection (or the caret line) in the file's shell.
+/// ⌃⏎ — run the selection (or the caret line) in the file's shell.
 async function runSelection() {
   const ctx = editorContext();
   if (!ctx?.view) return toast("Nothing to run — open a text file first", "info");
@@ -135,7 +141,7 @@ async function revealCwdInTree() {
 /// The rows the editor's path-bar menu shows after its copy entries.
 function editorTerminalMenu() {
   return [
-    { label: "Run selection in terminal (⌘⇧⏎)", run: () => runSelection() },
+    { label: "Run selection in terminal (⌃⏎)", run: () => runSelection() },
     { label: "Reveal in terminal (⌘⇧C)", run: () => revealInTerminal() },
     { label: "Paste path into terminal", run: () => pastePath() },
   ];
@@ -144,12 +150,13 @@ function editorTerminalMenu() {
 const inPane = (id) => document.getElementById(id)?.contains(document.activeElement) ?? false;
 
 function onKey(e) {
-  if (!e.metaKey || e.ctrlKey || e.altKey || !e.shiftKey) return;
-  if (document.querySelector(".modal-overlay")) return;
+  if (e.altKey || document.querySelector(".modal-overlay")) return;
+  const ctrlOnly = e.ctrlKey && !e.metaKey && !e.shiftKey;
+  const cmdShift = e.metaKey && e.shiftKey && !e.ctrlKey;
   let action = null;
-  if (e.key === "Enter" && inPane("editor-pane")) action = runSelection;
-  else if (e.key === "C" && inPane("editor-pane")) action = revealInTerminal;
-  else if (e.key === "E" && inPane("terminal-pane")) action = revealCwdInTree;
+  if (ctrlOnly && e.key === "Enter" && inPane("editor-pane")) action = runSelection;
+  else if (cmdShift && e.key === "C" && inPane("editor-pane")) action = revealInTerminal;
+  else if (cmdShift && e.key === "E" && inPane("terminal-pane")) action = revealCwdInTree;
   if (!action) return;
   e.preventDefault();
   e.stopPropagation();

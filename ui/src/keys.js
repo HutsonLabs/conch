@@ -244,7 +244,7 @@ const KEYMAP = [
     // one, so the table keeps first refusal; listed for the sheet.
     title: "Editor ↔ terminal",
     items: [
-      { keys: "⌘⇧⏎", label: "Run the selection (or the caret line) in the terminal" },
+      { keys: "⌃⏎", label: "Run the selection (or the caret line) in the terminal" },
       { keys: "⌘⇧C", label: "Reveal the file in the terminal — cd to its folder" },
       { keys: "⌘⇧E", label: "Reveal the terminal's folder in the file tree" },
     ],
