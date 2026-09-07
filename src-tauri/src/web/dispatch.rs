@@ -889,4 +889,116 @@ mod tests {
         assert!(is_web_owned(term), "respawn failure keeps the ownership");
         release_term(term);
     }
+
+    // --- registry parity ------------------------------------------------------
+    //
+    // The match above grew a command at a time, and every command it missed
+    // failed in a browser as "unknown command" — silently, since most callers
+    // `.catch(() => {})`. So the table is checked against main.rs's registry
+    // at test time: a command is either dispatched here, or it is listed below
+    // with the reason a served browser page must not reach it.
+
+    /// Registered commands the WS bridge deliberately does not serve. Each is
+    /// either something only the native window can do, or something a browser
+    /// client must NOT be allowed to do to the webview's state.
+    const NATIVE_ONLY: &[(&str, &str)] = &[
+        (
+            "take_pending_opens",
+            "paths dropped on THIS machine's dock; openWith.js gates on __TAURI__ (see main.rs)",
+        ),
+        (
+            "asset_grant_dir",
+            "grants a directory to the `hutasset:` webview URI scheme, which a browser cannot load",
+        ),
+        ("update_check", "swaps the .app; update.js and the settings section gate on __TAURI__"),
+        ("update_status", "seed for the GUI-only update pill (update.js gates on __TAURI__)"),
+        ("update_install", "swaps the .app and relaunches; GUI-only by construction"),
+        (
+            "peer_invoke",
+            "the webview's one hop INTO dispatch (ui/src/tauri.js); a WS frame is already here",
+        ),
+    ];
+
+    /// Web-only commands: arms with no registry entry, by design.
+    const WEB_ONLY: &[&str] = &["pty_replay"];
+
+    /// Every `name` in main.rs's `generate_handler![…]`, path prefix stripped.
+    fn registered_commands() -> Vec<String> {
+        let src = include_str!("../main.rs");
+        let start = src.find("generate_handler![").expect("main.rs registers commands");
+        let body = &src[start + "generate_handler![".len()..];
+        let end = body.find(']').expect("the registry closes");
+        body[..end]
+            .split(',')
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.rsplit("::").next().unwrap().to_string())
+            .collect()
+    }
+
+    /// Every string literal in pattern position in THIS file's dispatch code
+    /// (the part before the test module): `"name" =>`, `"a" | "b"`, and the
+    /// `if let "a" | "b" = cmd` form.
+    fn dispatched_commands() -> Vec<String> {
+        let src = include_str!("dispatch.rs");
+        let code = &src[..src.find("#[cfg(test)]").expect("tests follow the code")];
+        let mut out = Vec::new();
+        let mut rest = code;
+        while let Some(open) = rest.find('"') {
+            let after_open = &rest[open + 1..];
+            let Some(close) = after_open.find('"') else { break };
+            let lit = &after_open[..close];
+            let before = rest[..open].trim_end();
+            let after = after_open[close + 1..].trim_start();
+            let in_pattern = after.starts_with("=>")
+                || after.starts_with('|')
+                || before.ends_with('|')
+                || before.ends_with("let");
+            if in_pattern && !lit.is_empty() && lit.chars().all(|c| c.is_ascii_lowercase() || c == '_') {
+                out.push(lit.to_string());
+            }
+            rest = &after_open[close + 1..];
+        }
+        out
+    }
+
+    /// The contract: a command the app registers is reachable from a browser,
+    /// or it is on the native-only list with a reason. Nothing falls between.
+    #[test]
+    fn every_registered_command_is_dispatched_or_declared_native_only() {
+        let registered = registered_commands();
+        let dispatched = dispatched_commands();
+        assert!(registered.len() > 100, "the registry parsed: {}", registered.len());
+        assert!(dispatched.len() > 100, "the arms parsed: {}", dispatched.len());
+        assert!(dispatched.iter().any(|c| c == "lsp_definition"), "the async lsp arms count");
+
+        let missing: Vec<&str> = registered
+            .iter()
+            .map(String::as_str)
+            .filter(|c| !dispatched.iter().any(|d| d == c))
+            .filter(|c| !NATIVE_ONLY.iter().any(|(n, _)| n == c))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "registered in main.rs but unreachable from a browser (add a dispatch arm, \
+             or list it in NATIVE_ONLY with a reason): {missing:?}"
+        );
+
+        // Keep the allowlist honest in both directions: nothing on it is
+        // secretly dispatched anyway, and nothing on it has been unregistered.
+        for (name, reason) in NATIVE_ONLY {
+            assert!(!reason.is_empty(), "{name} needs a reason");
+            assert!(!dispatched.contains(&name.to_string()), "{name} is dispatched; drop it from NATIVE_ONLY");
+            assert!(registered.contains(&name.to_string()), "{name} is no longer registered; drop it from NATIVE_ONLY");
+        }
+
+        // And every arm names a real command (a typo here would be a dead arm
+        // that the browser's call never matches).
+        let phantom: Vec<&str> = dispatched
+            .iter()
+            .map(String::as_str)
+            .filter(|c| !registered.iter().any(|r| r == c) && !WEB_ONLY.contains(c))
+            .collect();
+        assert!(phantom.is_empty(), "dispatch arms for commands main.rs never registers: {phantom:?}");
+    }
 }
