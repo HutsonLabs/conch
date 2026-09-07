@@ -913,4 +913,37 @@ mod tests {
         assert_eq!(from_uri(&to_uri(p)), p);
         assert_eq!(from_uri("file:///a/b%20c.rs"), "/a/b c.rs");
     }
+
+    /// The lsp://status payload the webview's reducer reads: the launch key,
+    /// the state word, and a `detail` only when there is a reason to give.
+    #[test]
+    fn status_payload_shape() {
+        let key = "rust-analyzer@/w/app";
+        let p = status_payload(key, ServerStatus::Starting, None);
+        assert_eq!(p, json!({"key": key, "state": "starting"}));
+        assert!(p.get("detail").is_none());
+
+        let p = status_payload(key, ServerStatus::Failed, Some("rust-analyzer not found"));
+        assert_eq!(
+            p,
+            json!({"key": key, "state": "failed", "detail": "rust-analyzer not found"})
+        );
+
+        assert_eq!(status_payload(key, ServerStatus::Ready, None)["state"], "ready");
+        assert_eq!(status_payload(key, ServerStatus::Exited, None)["state"], "exited");
+    }
+
+    /// The status book answers lsp_status: nothing for a key never seen, the
+    /// last record otherwise — with no app handle, so no emit.
+    #[test]
+    fn status_book_records_last_state() {
+        let book = StatusBook::default();
+        assert_eq!(book.get("x@/r"), None);
+        book.set(None, "x@/r", ServerStatus::Starting, None);
+        book.set(None, "x@/r", ServerStatus::Failed, Some("boom"));
+        assert_eq!(
+            book.get("x@/r"),
+            Some(json!({"key": "x@/r", "state": "failed", "detail": "boom"}))
+        );
+    }
 }
