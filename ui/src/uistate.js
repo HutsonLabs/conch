@@ -20,7 +20,9 @@
 // claudeTrust.js, keyed by connection|path) remembers a declined "trust this
 // folder for Claude?" so an anchor never nags twice. The settings modal
 // (settingsModal.js) owns "settingsPane": the id of the section its rail was
-// last left on, so a bare ⌘, reopens the pane you were in.
+// last left on, so a bare ⌘, reopens the pane you were in. The command palette
+// (commandPalette.js) owns "paletteRecent": the ids of the last few commands
+// run from it, most recent first, so they lead the list next time.
 //
 // Deliberately NOT persisted here: the file-explorer sidebar's open state (it
 // always starts open — a product decision) and the window's size/position

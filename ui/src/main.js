@@ -474,7 +474,7 @@ async function bootstrap() {
     termHasSelection: hasTerminalSelection,
     termCopy: copyTerminalSelection,
     jumpPrompt: jumpToPrompt,
-    // ⌘⇧P — the command history palette. Bring the terminal forward first:
+    // ⌘⇧H — the command history palette. Bring the terminal forward first:
     // re-running lands in a shell, and watching it run is the point.
     commandHistory: () => {
       setPanel("terminal", true);

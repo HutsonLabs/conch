@@ -1,4 +1,5 @@
-// ⌘R — the command history palette (#9).
+// ⌘⇧H — the command history palette (#9). (It was ⌘⇧P until the command
+// palette, commandPalette.js, took the chord VS Code made everyone's.)
 //
 // Every shell in the workspace already tracks what ran in it, with an exit code
 // and a duration, because OSC 133 delimits it (cmdSpans.js). Until now that

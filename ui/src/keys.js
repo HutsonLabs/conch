@@ -17,6 +17,7 @@ import { openFleetPalette } from "./fleetPalette.js";
 import { toggleDashboard, focusFleetFilter } from "./dashboard.js";
 import { expEnabled } from "./settings.js";
 import { editorSheetRows, yieldsToEditor } from "./editorKeymap.js";
+import { openCommandPalette } from "./commandPalette.js";
 
 const ZOOM_MIN = 50;
 const ZOOM_MAX = 200;
@@ -102,6 +103,8 @@ function runFind() {
 // sheet from it, so the sheet can't document a binding that isn't there (or
 // miss one that is). The Editor section additionally lists editorKeymap.js's
 // table, which CodeMirror dispatches — same rule, the sheet reads the source.
+// The ⌘⇧P command palette (commandPalette.js) is the third reader: it lists
+// every entry that has a `run` and fires it through runEntry below.
 //
 // `on` lists the e.key values that fire the entry — all of them ⌘-prefixed, so
 // the ⌘ is implied. `guard` declines the key and lets it fall through
@@ -109,7 +112,7 @@ function runFind() {
 // chords, which onKey has to intercept before its own bails) or owned by
 // another module entirely (the tree) — they're here for the sheet.
 
-const KEYMAP = [
+export const KEYMAP = [
   {
     title: "Panels",
     items: [
@@ -125,6 +128,13 @@ const KEYMAP = [
       { keys: "⌘B", label: "Toggle the file sidebar", on: ["b"],
         run: () => document.getElementById("files-toggle").click() },
       { keys: "⌘P", label: "Quick open a file", on: ["p"], run: () => api.quickOpen() },
+      // Bound on the capital, like ⌘⇧A below — and, VS Code's other spelling
+      // of it, on F1 (handled ahead of the table in onKey: it has no ⌘).
+      // Command history had ⌘⇧P; it moved to ⌘⇧H, because a palette that
+      // teaches the shortcuts has to sit on the one shortcut people already
+      // know, from every panel.
+      { keys: "⌘⇧P F1", label: "Command palette — every command, with its key", on: ["P"],
+        run: () => openCommandPalette() },
       // Bound on the capital, like ⌘⇧F below. Imported directly rather than
       // routed through main.js's action table: the palette owns its whole
       // surface and opens over whatever panel is up.
@@ -209,8 +219,9 @@ const KEYMAP = [
       // Also needs OSC 133 — without marks nothing was ever recorded, and the
       // palette says so rather than opening empty. ⌃R is deliberately left
       // alone: that reflex belongs to the shell's own reverse-search, and the
-      // keystroke has to reach it.
-      { keys: "⌘⇧P", label: "Command history — run it again", on: ["P"],
+      // keystroke has to reach it. Was ⌘⇧P, which the command palette (Panels
+      // above) now has — H for history.
+      { keys: "⌘⇧H", label: "Command history — run it again", on: ["H"],
         run: () => api.commandHistory() },
     ],
   },
@@ -379,6 +390,15 @@ function onKey(e) {
   }
   if (e.altKey) return; // ⌥ is Meta in the terminal — leave everything else alone
 
+  // F1 — the command palette's other chord (VS Code has both). Not while the
+  // terminal has focus: a TUI's F1 (htop's help) has to reach the program,
+  // and ⌘⇧P works there.
+  if (e.key === "F1" && !e.metaKey && !e.ctrlKey && !terminalFocused()) {
+    take();
+    openCommandPalette();
+    return;
+  }
+
   // ⌃⇥ / ⌃⇧⇥ — next / previous tab of the focused panel. Not a readline
   // binding, and no terminal can encode it, so taking it globally costs the
   // shell nothing.
@@ -410,8 +430,14 @@ function onKey(e) {
   const hit = BINDINGS.get(e.key);
   if (!hit || (hit.guard && !hit.guard())) return;
   take();
-  hit.run(e);
+  runEntry(hit, e);
 }
+
+/// Fire a KEYMAP entry: onKey hands over the real keydown, the palette hands
+/// over nothing and gets a stand-in carrying the entry's first e.key (⌘1 ⌘2
+/// ⌘3 is one entry that reads it). Guards are the caller's business: onKey
+/// has just asked, and the palette asked when it opened.
+export const runEntry = (entry, e = { key: entry.on?.[0] }) => entry.run(e);
 
 export function initKeys(actions) {
   api = actions;

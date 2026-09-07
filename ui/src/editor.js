@@ -2099,6 +2099,10 @@ export function focusEditor() {
   if (view) view.focus();
 }
 
+// The live view, or null before the first open — the command palette runs
+// editorKeymap.js's commands against it (commandPalette.js).
+export const activeEditorView = () => view;
+
 // Empty the pane: nothing is open. Tabs, buffer, header and status all reset
 // so nothing from the previous workspace lingers.
 function clearEditor() {
