@@ -10,7 +10,8 @@ the frontend needs no build step or `node_modules` at runtime.
 
 ## What's inside
 
-- Core: `@codemirror/{state,view,commands,language,search,autocomplete}` + `@lezer/highlight`.
+- Core: `@codemirror/{state,view,commands,language,search,autocomplete,lint}` + `@lezer/highlight`.
+- Keymap presets: `@replit/codemirror-vim` (`vim`, `Vim`) and `@replit/codemirror-emacs` (`emacs`).
 - First-party language grammars: rust, javascript/typescript/jsx, python, cpp,
   java, php, html, css, json, sql, markdown, xml, yaml, go.
 - The `@codemirror/legacy-modes` long tail (c, c#, kotlin, scala, ruby, swift,
@@ -34,6 +35,7 @@ relative path resolves). Then:
 ```sh
 bun add @codemirror/state @codemirror/view @codemirror/commands \
         @codemirror/language @codemirror/search @codemirror/autocomplete \
+        @codemirror/lint @replit/codemirror-vim @replit/codemirror-emacs \
         @lezer/highlight @codemirror/lang-{rust,javascript,python,cpp,java,php,html,css,json,sql,markdown,xml,yaml,go} \
         @codemirror/legacy-modes
 bun build ./entry.build.js --format=esm --minify --outfile=codemirror.js

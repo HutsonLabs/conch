@@ -3,23 +3,47 @@
 // whole graph shares ONE @codemirror/state instance — required by CM6).
 // Re-exports the primitives ui/src/editor.js composes, plus languageForFilename.
 
-export { EditorState, Compartment, StateField } from "@codemirror/state";
+export {
+  EditorState, EditorSelection, Compartment, StateField, StateEffect, Facet, Prec,
+  RangeSet, RangeSetBuilder, Transaction, Text,
+} from "@codemirror/state";
 export {
   EditorView, keymap, lineNumbers, highlightActiveLineGutter, highlightActiveLine,
   drawSelection, dropCursor, rectangularSelection, crosshairCursor, highlightSpecialChars,
-  Decoration, WidgetType,
+  Decoration, WidgetType, ViewPlugin, ViewUpdate, gutter, GutterMarker, gutterLineClass,
+  showTooltip, hoverTooltip, showPanel, getPanel, runScopeHandlers, placeholder,
 } from "@codemirror/view";
 export {
-  defaultKeymap, history, historyKeymap, indentWithTab,
+  defaultKeymap, standardKeymap, emacsStyleKeymap, history, historyKeymap, indentWithTab,
+  undo, redo, toggleComment, toggleLineComment, toggleBlockComment,
+  indentMore, indentLess, indentSelection, selectAll, selectLine, deleteLine,
+  moveLineUp, moveLineDown, copyLineUp, copyLineDown, cursorMatchingBracket,
+  insertBlankLine, addCursorAbove, addCursorBelow, selectParentSyntax,
 } from "@codemirror/commands";
 export {
   syntaxHighlighting, HighlightStyle, indentOnInput, bracketMatching,
-  foldGutter, foldKeymap, indentUnit, StreamLanguage, syntaxTree,
+  foldGutter, foldKeymap, foldAll, unfoldAll, foldCode, unfoldCode, indentUnit,
+  StreamLanguage, syntaxTree, ensureSyntaxTree, language, bracketMatchingHandle,
 } from "@codemirror/language";
-export { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
+export {
+  searchKeymap, highlightSelectionMatches, selectNextOccurrence, selectSelectionMatches,
+  openSearchPanel, closeSearchPanel, findNext, findPrevious, replaceNext, replaceAll,
+  gotoLine, search, SearchQuery, setSearchQuery,
+} from "@codemirror/search";
 export {
   autocompletion, closeBrackets, completionKeymap, closeBracketsKeymap,
+  completeAnyWord, completeFromList, startCompletion, closeCompletion, acceptCompletion,
+  moveCompletionSelection, completionStatus, currentCompletions, selectedCompletion,
+  snippet, snippetCompletion, snippetKeymap, nextSnippetField, prevSnippetField,
+  clearSnippet, hasNextSnippetField, ifNotIn, insertCompletionText,
 } from "@codemirror/autocomplete";
+export {
+  linter, lintGutter, lintKeymap, setDiagnostics, setDiagnosticsEffect,
+  diagnosticCount, forEachDiagnostic, nextDiagnostic, previousDiagnostic,
+  openLintPanel, closeLintPanel, forceLinting,
+} from "@codemirror/lint";
+export { vim, Vim, getCM } from "@replit/codemirror-vim";
+export { emacs } from "@replit/codemirror-emacs";
 export { tags, highlightTree } from "@lezer/highlight";
 
 // First-party language packs (rich Lezer grammars) for the common set.
