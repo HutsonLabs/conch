@@ -54,6 +54,7 @@ import { setPressed, asStatus } from "./a11y.js";
 import { renderActions } from "./viewActions.js";
 import { buildTheme } from "./editorTheme.js";
 import { editorKeymap, presetExtensions, installVimEx } from "./editorKeymap.js";
+import { hintsExtension, noteFileOpen } from "./hintsUi.js";
 
 const AUTOSAVE_MS = 800;
 
@@ -746,6 +747,7 @@ const core = createEditorCore({
     }
     langEl.textContent = tab.lang ?? "";
     updateLspHint(tab.path); // fire-and-forget; probes are cached
+    noteFileOpen(tab.path); // contextual hints: the first-open line, this file's type
     lspUi.refresh(); // squiggles/counts re-key to the buffer now in front
     sticky.refresh(); // the pinned headers belong to the incoming file
     remember(view.state.selection.main.head);
@@ -1238,6 +1240,8 @@ function baseExtensions(lang, readOnly = false, prose = false) {
     // The VS Code-shaped table (editorKeymap.js) — above defaultKeymap so its
     // reading of a shared chord wins. Shares no chord with the app keys below.
     editorKeymap(),
+    // Contextual hints (hintsUi.js): watches selection / typing / chords.
+    hintsExtension(),
     keymap.of([
       // The explicit save is the one that may reformat (editorFormatOnSave);
       // autosave deliberately doesn't.

@@ -184,6 +184,9 @@ const SECTIONS = [
         ],
         hint: "vim and emacs sit on top of the standard set. In vim, :w saves. " +
           "⌘⇧/ lists every chord." },
+      { key: "editorHints", type: "toggle", label: "Contextual hints",
+        hint: "A one-line tip when a shortcut would have helped — each shown at most " +
+          "twice, and never again once you close it." },
       { key: "editorTabSize", type: "number", label: "Indent width", min: 1, max: 8, unit: "spaces" },
       { key: "editorWrap", type: "toggle", label: "Word wrap" },
       { key: "editorSticky", type: "toggle", label: "Sticky scroll",

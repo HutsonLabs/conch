@@ -273,7 +273,7 @@ test("selectionShape: a word, whole lines, a partial line, a blank, nothing", ()
   expect(selectionShape(doc, 0, 8)).toEqual({ word: null, wholeLines: true, lines: 1, blank: false });
   expect(selectionShape(doc, 0, 17)).toEqual({ word: null, wholeLines: true, lines: 2, blank: false });
   // The last line, no newline after it.
-  expect(selectionShape(doc, 22, 26)).toEqual({ word: "last", wholeLines: true, lines: 1, blank: false });
+  expect(selectionShape(doc, 21, 25)).toEqual({ word: "last", wholeLines: true, lines: 1, blank: false });
   // Mid-line start: not whole lines.
   expect(selectionShape(doc, 1, 17)).toEqual({ word: null, wholeLines: false, lines: 2, blank: false });
   // Whitespace only.

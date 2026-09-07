@@ -88,6 +88,10 @@ export const DEFAULTS = {
   // the bundled modal / chord keymaps over it. Swapped live through a
   // compartment in editor.js. The vocabulary is editorKeymap.js's PRESETS.
   editorKeymap: "default", // default | vim | emacs
+  // One-line contextual hints under the editor header (hints.js / hintsUi.js):
+  // the chord that would have helped, at the moment it would have, each shown
+  // at most twice and never again once closed. Off silences them entirely.
+  editorHints: true,
   lspEnabled: true,
   // Signature help while typing inside a call (lspUi.js). Separate from
   // lspEnabled: it's the one LSP surface that pops up unbidden, and some
