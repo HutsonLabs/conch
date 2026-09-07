@@ -160,6 +160,13 @@ impl Server {
                         "rename": {"prepareSupport": true},
                         "formatting": {},
                         "rangeFormatting": {},
+                        // Hierarchical is what makes a server send
+                        // DocumentSymbol[] (with children and a
+                        // selectionRange) for the outline; without it every
+                        // server falls back to the flat SymbolInformation[]
+                        // shape, which symbols.js also accepts but has to
+                        // re-nest by guesswork.
+                        "documentSymbol": {"hierarchicalDocumentSymbolSupport": true},
                     },
                     // A command-only code action lands its changes by the
                     // server calling workspace/applyEdit back at us — declaring
@@ -797,6 +804,40 @@ pub async fn lsp_execute_command(
         )
         .await
 }
+
+// --- Symbol navigation (⌘⇧O, breadcrumbs) ----------------------------------
+// Kept as one block at the end so it merges cleanly beside the other LSP
+// work landing in this file.
+
+/// textDocument/documentSymbol — the file's outline. Returns the raw reply,
+/// either DocumentSymbol[] (hierarchical; what the capability above asks
+/// for) or SymbolInformation[] (flat; what older servers send regardless),
+/// Null when the anchor is remote. No normalizing here: ui/src/symbols.js
+/// handles both shapes against the live buffer, where the offsets are.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn lsp_document_symbols(
+    app: AppHandle,
+    state: State<'_, LspState>,
+    root: String,
+    path: String,
+    lang_id: String,
+    cmd: Vec<String>,
+    text: String,
+    conn: Option<crate::ssh::SshConn>,
+) -> Result<Value, String> {
+    if conn.is_some() {
+        return Ok(Value::Null);
+    }
+    doc_request_params(
+        &state, app, "textDocument/documentSymbol",
+        &root, &path, &lang_id, &cmd, &text,
+        json!({}),
+    )
+    .await
+}
+
+// --- end symbol navigation --------------------------------------------------
 
 /// Kill all live servers (app exit).
 pub fn shutdown(state: &LspState) {

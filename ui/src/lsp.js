@@ -344,3 +344,28 @@ async function pasteToTerminal(btn, cmd) {
     btn.textContent = "copied to clipboard";
   }
 }
+
+// --- Symbol navigation (⌘⇧O, breadcrumbs) ----------------------------------
+// One block at the end, so it merges cleanly beside the other LSP work
+// landing in this file.
+
+/// textDocument/documentSymbol — the file's outline as the server sent it
+/// (DocumentSymbol[] or SymbolInformation[]; symbols.js normalizes both), or
+/// null when no server can run or it errors. Takes the editor's doc context
+/// ({ root, path, ext }, the same shape every wrapper above takes — root and
+/// ext are how the server is resolved) plus the live text; a remote anchor
+/// resolves to no server, and the caller falls back to the syntax tree.
+export async function lspDocumentSymbols({ root, path, ext, text }) {
+  const s = await serverFor(ext, root);
+  if (!s) return null;
+  try {
+    return await invoke("lsp_document_symbols", {
+      root, path, langId: s.langId, cmd: s.cmd, text,
+    });
+  } catch {
+    failedAt.set(s.key, Date.now());
+    return null;
+  }
+}
+
+// --- end symbol navigation --------------------------------------------------

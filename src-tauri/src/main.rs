@@ -3196,6 +3196,7 @@ fn main() {
             lsp::lsp_code_action,
             lsp::lsp_code_action_resolve,
             lsp::lsp_execute_command,
+            lsp::lsp_document_symbols,
             usage::usage_fetch,
             sessions_list,
             sessions_clear,

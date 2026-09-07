@@ -191,6 +191,9 @@ const SECTIONS = [
       { key: "editorWrap", type: "toggle", label: "Word wrap" },
       { key: "editorSticky", type: "toggle", label: "Sticky scroll",
         hint: "Pin the enclosing function and block headers above the code." },
+      { key: "editorBreadcrumbs", type: "toggle", label: "Breadcrumbs",
+        hint: "Show file › class › method for the caret in the editor header; " +
+          "click a crumb to pick among its siblings. ⌘⇧O lists every symbol." },
       { key: "editorCompletion", type: "toggle", label: "Words and snippets",
         hint: "Complete from the words already in the file and a snippet set per " +
           "language, whether or not a language server is installed. In prose " +

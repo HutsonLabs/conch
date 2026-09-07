@@ -65,6 +65,10 @@ export const DEFAULTS = {
   // Pin the enclosing scope headers to the top of the buffer while scrolling
   // (stickyUi.js). Costs a little vertical space, so it's a preference.
   editorSticky: true,
+  // The breadcrumb trail in the editor header — file › Class › method for
+  // the caret (breadcrumbs.js). Hidden on its own for prose and for files
+  // with no symbols; this switches it off everywhere.
+  editorBreadcrumbs: true,
   // Completion with no language server: the buffer's own words and the
   // per-language snippet set (completion.js). LSP completions are governed by
   // lspEnabled, not this: this is only the fallback tier behind them.

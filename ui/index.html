@@ -1563,6 +1563,42 @@
       #editor-actions { flex: none; display: flex; align-items: center; gap: 0.25rem; }
       #editor-actions[hidden] { display: none; }
       #editor-path[hidden] { display: none; }
+      /* Breadcrumbs (src/breadcrumbs.js): `› Class › method` right after the
+         file name, so the row reads file › Class › method. Inline content in
+         one ellipsized span, so a deep chain in a narrow pane loses its tail
+         rather than pushing the save status off the row; the full chain is in
+         the title. Yields with the language chip in a narrow pane. */
+      #editor-crumbs { flex: 0 1 auto; min-width: 0; white-space: nowrap;
+        overflow: hidden; text-overflow: ellipsis; color: var(--subtext); }
+      #editor-crumbs[hidden] { display: none; }
+      #editor-crumbs .crumb-sep { color: var(--ctp-surface2); margin: 0 0.25rem; }
+      #editor-crumbs .crumb { cursor: pointer; border-radius: 0.25rem; padding: 0 0.125rem; }
+      #editor-crumbs .crumb:hover, #editor-crumbs .crumb:focus-visible { color: var(--text);
+        background: var(--surface); outline: none; }
+      @container (max-width: 15.625rem) { #editor-crumbs { display: none; } }
+      /* ⌘⇧O go to symbol (src/symbolPicker.js): quick open's shell, with a
+         kind badge and nesting by indent. Kind colours follow the editor's
+         own highlighting — types yellow, callables blue, values teal. */
+      .sym-item { align-items: center; }
+      .sym-badge { flex: none; min-width: 1.125rem; text-align: center; font-size: 0.625rem;
+        font-family: var(--font-mono); color: var(--ctp-overlay1); background: var(--surface);
+        border-radius: 0.25rem; padding: 0 0.25rem; line-height: 1rem; }
+      .sym-name b { font-weight: 600; color: var(--ctp-blue); }
+      .sym-kind { text-align: right; }
+      .sym-group { font-size: 0.625rem; text-transform: uppercase; letter-spacing: 0.5px;
+        color: var(--ctp-overlay1); padding: 0.375rem 0.625rem 0.125rem; }
+      .sym-item[data-kind="class"] .sym-badge, .sym-item[data-kind="struct"] .sym-badge,
+      .sym-item[data-kind="interface"] .sym-badge, .sym-item[data-kind="enum"] .sym-badge,
+      .sym-item[data-kind="type"] .sym-badge, .sym-item[data-kind="impl"] .sym-badge {
+        color: var(--ctp-yellow); }
+      .sym-item[data-kind="function"] .sym-badge, .sym-item[data-kind="method"] .sym-badge,
+      .sym-item[data-kind="constructor"] .sym-badge { color: var(--ctp-blue); }
+      .sym-item[data-kind="variable"] .sym-badge, .sym-item[data-kind="constant"] .sym-badge,
+      .sym-item[data-kind="property"] .sym-badge, .sym-item[data-kind="field"] .sym-badge {
+        color: var(--ctp-teal); }
+      .sym-item[data-kind="heading"] .sym-badge, .sym-item[data-kind="module"] .sym-badge {
+        color: var(--ctp-mauve); }
+      .sym-foot[hidden] { display: none; }
       .view-act.on { color: var(--text); }
       .view-act-text { font: inherit; padding: 0.125rem 0.25rem; }
       .view-status { flex: none; white-space: nowrap; color: var(--subtext);
@@ -2085,6 +2121,9 @@
             </svg>
           </button>
           <span id="editor-path"></span>
+          <!-- › Class › method for the caret (src/breadcrumbs.js); hidden
+               until there is a chain to show. -->
+          <span id="editor-crumbs" hidden></span>
           <span id="editor-lang"></span>
           <span id="editor-diag" hidden></span>
           <span id="editor-status">no file open</span>

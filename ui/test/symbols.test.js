@@ -309,7 +309,7 @@ test("filtering never mutates the input rows", () => {
 test("breadcrumbAt: the enclosing chain, innermost last", () => {
   const inBar = DOC.indexOf("return 1");
   expect(names(breadcrumbAt(LIST, inBar))).toEqual(["Foo", "bar"]);
-  const inFooOnly = DOC.indexOf("  baz = 2") - 1; // the newline before baz
+  const inFooOnly = DOC.indexOf("  baz = 2"); // the indent before baz: Foo's body, nothing else's
   expect(names(breadcrumbAt(LIST, inFooOnly))).toEqual(["Foo"]);
   expect(names(breadcrumbAt(LIST, DOC.indexOf("top()")))).toEqual(["top"]);
 });

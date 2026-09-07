@@ -114,6 +114,15 @@ export const EDITOR_BINDINGS = [
   bind("Mod-Alt-]", "Unfold the block", unfoldCode),
   bind("Ctrl-g", "Go to line", gotoLine),
   bind("Mod-Alt-f", "Find and replace", openSearchPanel),
+  // Go to symbol (symbolPicker.js). Not a CodeMirror command — the picker is
+  // an overlay with a language-server round trip behind it — so the chord is
+  // announced as a window event carrying the view, the way the editor's own
+  // "new tab" button announces quick open, and this table stays pure. keys.js
+  // lets shifted keys it doesn't bind fall through, so ⌘⇧O reaches CodeMirror.
+  bind("Shift-Mod-o", "Go to symbol in the file", (view) => {
+    window.dispatchEvent(new CustomEvent("editor-go-to-symbol", { detail: { view } }));
+    return true;
+  }),
 ];
 
 /// The CodeMirror extension. Sits above defaultKeymap in editor.js so the

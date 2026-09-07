@@ -56,6 +56,7 @@ import { renderActions } from "./viewActions.js";
 import { buildTheme } from "./editorTheme.js";
 import { editorKeymap, presetExtensions, installVimEx } from "./editorKeymap.js";
 import { hintsExtension, noteFileOpen } from "./hintsUi.js";
+import { createSymbolNav } from "./symbolPicker.js"; // ⌘⇧O + breadcrumbs
 
 const AUTOSAVE_MS = 800;
 
@@ -422,6 +423,15 @@ const sticky = createSticky({
   highlight,
 });
 
+// Go to symbol (⌘⇧O, symbolPicker.js) and the header breadcrumbs
+// (breadcrumbs.js), fed the live buffer context for the documentSymbol
+// request; the syntax tree stands in when no server answers.
+const symbolNav = createSymbolNav({
+  view: () => view,
+  doc: docCtx,
+  breadcrumbs: () => getSetting("editorBreadcrumbs"),
+});
+
 let view = null;          // the EditorView, created lazily on first open
 let currentPath = null;   // path of the file currently in the buffer
 let bufferRoot = "";      // workspace key the buffer was opened under (anchor path, "" = none)
@@ -708,6 +718,7 @@ const core = createEditorCore({
     pathEl.textContent = tab.title;
     pathEl.title = tab.kind === "preview" ? (relPath(tab.path) ?? tildify(tab.path)) : tab.title;
     langEl.textContent = tab.kind === "preview" ? tab.view : "diff";
+    symbolNav.clear(); // no buffer, no trail
     hideLspHint();
     lspUi.refresh();
     sticky.clear(); // neither one has a buffer to pin headers from
@@ -751,6 +762,7 @@ const core = createEditorCore({
       view.dispatch({ selection: { anchor: at }, scrollIntoView: true });
     }
     langEl.textContent = tab.lang ?? "";
+    symbolNav.refresh(); // the trail belongs to the incoming file
     updateLspHint(tab.path); // fire-and-forget; probes are cached
     noteFileOpen(tab.path); // contextual hints: the first-open line, this file's type
     lspUi.refresh(); // squiggles/counts re-key to the buffer now in front
@@ -1305,6 +1317,7 @@ function baseExtensions(lang, readOnly = false, prose = false) {
       }
       if (u.docChanged || u.selectionSet) scheduleCursorPersist();
       if (u.selectionSet) scheduleBlame(false); // caret moved lines → re-blame
+      symbolNav.update(u); // breadcrumbs: debounced caret follow, idle refetch after edits
     }),
   ];
 }
@@ -2353,6 +2366,7 @@ export function initEditor() {
       if (getSetting("editorSticky")) sticky.refresh();
       else sticky.clear();
     }
+    if ("editorBreadcrumbs" in changed) symbolNav.refresh(); // paints or hides per the new value
   });
 }
 
