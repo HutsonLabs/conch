@@ -725,3 +725,20 @@ test("⌘F puts the caret in the search box, since keys.js stands down for modal
     expect(doc.activeElement).toBe(search());
   });
 });
+
+// ---- Editor keybinding preset -------------------------------------------
+
+test("the keybinding preset ships on default and the editor pane offers vim and emacs", () => {
+  expect(settingsMod.DEFAULTS.editorKeymap).toBe("default");
+  withModal("editor", () => {
+    const sel = openPane().querySelectorAll("select")
+      .find((s) => s.querySelectorAll("option").some((o) => o.value === "vim"));
+    expect(sel).toBeDefined();
+    const values = sel.querySelectorAll("option").map((o) => o.value);
+    expect(values).toEqual(["default", "vim", "emacs"]);
+    expect(sel.value).toBe("default");
+    sel.value = "vim";
+    fire(sel, "change");
+    expect(settingsMod.getSetting("editorKeymap")).toBe("vim");
+  });
+});
