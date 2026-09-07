@@ -3085,6 +3085,7 @@ fn main() {
             app.manage(ide::IdePending::default());
             app.manage(lsp::LspState::default());
             app.manage(PendingOpen::default());
+            app.manage(complete::CompleteState::default());
             match ide::start(app.handle().clone()) {
                 Ok(server) => {
                     // Teach the ssh manager our IDE port so remote claude's
@@ -3254,6 +3255,8 @@ fn main() {
             claude::claude_trust_status,
             claude::claude_trust_grant,
             claude::claude_agents_registry,
+            complete::claude_complete,
+            complete::claude_complete_cancel,
             agents::agent_stop,
             agents::agent_forget,
             agents::agents_stop_all,

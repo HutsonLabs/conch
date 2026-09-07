@@ -62,8 +62,13 @@ test("buildPrompt names the file and language and marks the caret", () => {
   expect(p).toMatch(/ONLY the code/);
   expect(p).toMatch(/no markdown fences/i);
   expect(p).toMatch(/8 lines/);
-  // Exactly one caret marker, or the model can't know where to write.
-  expect(p.split("<CURSOR>").length).toBe(2);
+  // The marker is defined once, on the line above the code, and appears in
+  // the code exactly once — or the model can't know where to write. The
+  // instruction speaks of "the cursor" so it doesn't add a third.
+  const [head, ...rest] = p.split("marked <CURSOR>:\n");
+  expect(rest.length).toBe(1);
+  expect(head).not.toContain("<CURSOR>");
+  expect(rest[0].split("<CURSOR>").length).toBe(2);
 });
 
 test("buildPrompt never leaks text beyond the two windows", () => {

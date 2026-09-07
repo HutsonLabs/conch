@@ -145,6 +145,13 @@ export const themeSpec = {
   "&.cm-editor .cm-panel.cm-panel-lint ul:focus [aria-selected]": { backgroundColor: C.accent, color: C.bg },
   // Git change marks (#61) live in their own gutter now — gitGutterUi.js
   // carries their theme alongside the extension.
+  // AI inline completion (ghostTextUi.js): the suggestion sits after the
+  // caret in the code's own face at half strength and italic — "not yet
+  // typed". pre keeps a multi-line suggestion's breaks; no pointer events,
+  // so a click lands on the text under it. The pending "…" is upright so it
+  // reads as a marker, not as a suggestion of three dots.
+  ".cm-ghost-text": { opacity: ".5", fontStyle: "italic", whiteSpace: "pre", pointerEvents: "none" },
+  ".cm-ghost-text.cm-ghost-pending": { fontStyle: "normal" },
 };
 
 /// The theme extension for an appearance. `dark` scopes CodeMirror's own

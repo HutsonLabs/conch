@@ -26,6 +26,7 @@ import {
 } from "./lsp.js";
 import { createLspUi } from "./lspUi.js";
 import { createCompletion } from "./completion.js";
+import { createGhostText } from "./ghostTextUi.js";
 import { createSticky } from "./stickyUi.js";
 import { createGitGutter } from "./gitGutterUi.js";
 import { gitGutterDiff } from "./gitFile.js";
@@ -406,6 +407,10 @@ const completion = createCompletion({
   lsp: lspUi.completionSource,
   enabled: () => getSetting("editorCompletion"),
 });
+
+// AI inline completion (ghostTextUi.js): ⌥\ asks the user's own `claude`
+// CLI, Tab accepts. The setting is read per request, so no compartment.
+const ghostText = createGhostText({ doc: docCtx, mode: () => getSetting("editorGhostText") });
 
 // Sticky scroll (stickyUi.js). Markdown is excluded: its "blocks" are headings
 // and lists, and pinning `## Usage` over prose is clutter, not orientation.
@@ -1228,6 +1233,7 @@ function baseExtensions(lang, readOnly = false, prose = false) {
     autocompletion(),
     ...lspUi.extensions(),
     ...completion.extensions(), // must precede langCompartment: LSP > snippets/words > language's own
+    ...ghostText.extensions(), // ghostTextUi.js: its keys are Prec.highest, so position is immaterial
     ...sticky.extensions(),
     rectangularSelection(),
     crosshairCursor(),

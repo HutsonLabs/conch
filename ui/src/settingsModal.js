@@ -198,6 +198,15 @@ const SECTIONS = [
       { key: "editorGitGutter", type: "toggle", label: "Git change marks",
         hint: "Mark added, modified and removed lines beside the line numbers; " +
           "click a mark to see or revert the change." },
+      { key: "editorGhostText", type: "select", label: "AI inline completion",
+        options: [
+          ["off", "off"],
+          ["manual", "on request (⌥\\)"],
+          ["auto", "automatic"],
+        ],
+        hint: "A dim suggestion after the caret, from your own claude CLI and " +
+          "its credentials — Tab accepts, Esc dismisses. Automatic asks on " +
+          "its own when you pause at the end of a line." },
       { key: "editorFormatOnSave", type: "toggle", label: "Format on save",
         hint: "Run the language server's formatter when you press \u2318S. Autosave " +
           "never reformats, and a file with no server for it saves unchanged." },

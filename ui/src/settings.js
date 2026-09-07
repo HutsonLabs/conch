@@ -73,6 +73,12 @@ export const DEFAULTS = {
   // line numbers for added / modified lines, a triangle where lines were
   // removed. Off hides the column and skips the per-save diff.
   editorGitGutter: true,
+  // AI inline completion (ghostTextUi.js): a dim suggestion after the caret
+  // from the user's own `claude` CLI, Tab to accept. "manual" answers \u2325\
+  // only; "auto" also asks 600ms after typing stops at the end of a line.
+  // Manual by default: each suggestion is a CLI launch on the user's own
+  // account, so the default must not spend it unasked.
+  editorGhostText: "manual", // off | manual | auto
   // Run the language server's formatter on \u2318S (never on autosave \u2014 see
   // editorCore.js saveNow). Off by default: a formatter that reflows a file
   // the first time you save it, without being asked, is a surprise.

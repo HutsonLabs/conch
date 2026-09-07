@@ -248,6 +248,11 @@ export const KEYMAP = [
       { keys: "⌘.", label: "Quick fixes and refactors at the caret" },
       // The VS Code-shaped table, read from its source (editorKeymap.js).
       ...editorSheetRows(),
+      // AI inline completion, bound in ghostTextUi.js's own keymap (its Tab
+      // and Esc only claim the key while a suggestion is showing, which the
+      // editorKeymap.js table can't express); listed for the sheet.
+      { keys: "⌥\\", label: "Suggest a completion from claude (ghost text)" },
+      { keys: "⇥", label: "Accept the suggestion — Esc dismisses it" },
     ],
   },
   {
