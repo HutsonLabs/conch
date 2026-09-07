@@ -757,3 +757,22 @@ test("contextual hints ship on and the editor pane can switch them off", () => {
     expect(settingsMod.getSetting("editorHints")).toBe(false);
   });
 });
+
+// ---- AI inline completion ---------------------------------------------------
+
+test("the Editor pane offers AI inline completion — off / on request / automatic — on request by default", () => {
+  withModal("editor", () => {
+    type("inline completion");
+    expect(shownTabs().map((t) => t.id)).toEqual(["set-tab-editor"]);
+    const hits = openPane().querySelectorAll(".settings-hit");
+    expect(hits.length).toBe(1);
+    const sel = hits[0].querySelector("select");
+    expect(sel.querySelectorAll("option").map((o) => o.value)).toEqual(["off", "manual", "auto"]);
+    expect(sel.value).toBe("manual");
+    // The hint says whose credentials do the work: the user's own CLI, never
+    // an API key of ours (PRODUCT.md: zero Anthropic auth code).
+    expect(hits[0].textContent).toMatch(/claude/);
+    expect(hits[0].textContent).toContain("⌥\\");
+    expect(settingsMod.DEFAULTS.editorGhostText).toBe("manual");
+  });
+});

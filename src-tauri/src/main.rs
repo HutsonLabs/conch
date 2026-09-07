@@ -9,6 +9,7 @@ mod announce;
 mod answers;
 mod claude;
 mod cli;
+mod complete;
 mod disclaim;
 mod fleet;
 mod fonts;

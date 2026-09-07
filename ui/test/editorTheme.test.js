@@ -97,3 +97,15 @@ test("the lint tooltip and Problems panel are themed", () => {
 test("the hand-drawn squiggle and gutter-dot rules are gone", () => {
   expect(Object.keys(themeSpec).some((s) => s.includes(".cm-lsp-"))).toBe(false);
 });
+
+test("ghost text is dim and italic, and never catches the pointer", () => {
+  // The inline suggestion (ghostTextUi.js) must read as "not yet typed":
+  // half strength and italic, in the same face as the code around it.
+  const ghost = themeSpec[".cm-ghost-text"];
+  expect(ghost).toBeTruthy();
+  expect(ghost.opacity).toBe(".5");
+  expect(ghost.fontStyle).toBe("italic");
+  expect(ghost.pointerEvents).toBe("none");
+  // Multi-line suggestions keep their line breaks.
+  expect(ghost.whiteSpace).toBe("pre");
+});
