@@ -25,7 +25,7 @@
 // cause); an in-progress mark left by a session that died is likewise
 // ignored. Declines (the × and the hint bar's own dismissal) carry no
 // session: no is no.
-import { SERVERS, installPlan, installCommand, runnable } from "./lspStatus.js";
+import { SERVERS, BREW_INSTALL, installPlan, installCommand, runnable } from "./lspStatus.js";
 import { hostKey } from "./hostPaths.js";
 
 export const SESSION = (Math.random().toString(36) + "000000").slice(2, 10);
@@ -51,13 +51,21 @@ export function serversForWorkspace(exts, servers = SERVERS) {
 /// (`probe(name)` answers for its bin and for "bun") and has a plan — a
 /// bun-launchable server with bun there has none — minus the ids in `skip`
 /// (declined, or failed this session).
+/// Whether a plan can run with nobody watching. The Homebrew installer stops
+/// at a sudo prompt and `xcode-select --install` pops a GUI dialog; neither
+/// is ours to fire from a background queue, so servers behind them stay with
+/// the hint bar, where the person clicks. (The Xcode servers are the reason
+/// this checks each step, not just the first.)
+export const unattended = (steps) =>
+  steps.every((s) => s !== BREW_INSTALL && !s.startsWith("xcode-select"));
+
 export function planInstalls(needed, probe, { hasBrew, hasBun }, { skip } = {}) {
   const out = [];
   for (const server of needed ?? []) {
     if (skip?.has(server.id)) continue;
     if (runnable(server, { hasBin: !!probe?.(server.bin), hasBun })) continue;
     const steps = installPlan(server, { hasBrew, hasBun });
-    if (!steps.length) continue;
+    if (!steps.length || !unattended(steps)) continue;
     out.push({ server, command: installCommand(steps) });
   }
   return out;

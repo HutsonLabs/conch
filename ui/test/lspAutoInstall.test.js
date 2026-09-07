@@ -5,7 +5,7 @@
 // workspace from being scanned twice and a failed install from being
 // retried until the next launch.
 import { test, expect } from "bun:test";
-import { SERVERS } from "../src/lspStatus.js";
+import { SERVERS, installPlan, installCommand } from "../src/lspStatus.js";
 import {
   serversForWorkspace,
   planInstalls,
@@ -66,12 +66,20 @@ test("planInstalls: only servers that are missing AND have a plan make the queue
 });
 
 test("planInstalls: the brew/bun policy is lspStatus.js's, not a copy", () => {
-  // No brew, no bun: pyright needs Homebrew first, then brew install pyright.
-  const [step] = planInstalls([PY], have(), { hasBrew: false, hasBun: false });
-  expect(step.command).toMatch(/^\/bin\/bash -c .*install\.sh\)" && brew install pyright$/);
-  // A toolchain server is an xcode-select away.
-  expect(planInstalls([CPP], have(), { hasBrew: true, hasBun: true })).toEqual([
-    { server: CPP, command: "xcode-select --install" },
+  // bun present, no brew: pyright goes in through bun's global install.
+  const [step] = planInstalls([PY], have("bun"), { hasBrew: false, hasBun: true });
+  expect(step.command).toBe(installCommand(installPlan(PY, { hasBrew: false, hasBun: true })));
+});
+
+test("planInstalls: nothing that needs a person is run unattended", () => {
+  // No brew, no bun: the plan would start with the Homebrew installer, which
+  // stops at a sudo prompt nobody is there to answer. Left to the hint bar.
+  expect(planInstalls([PY], have(), { hasBrew: false, hasBun: false })).toEqual([]);
+  // A toolchain server means xcode-select's GUI dialog. Also not ours to pop.
+  expect(planInstalls([CPP], have(), { hasBrew: true, hasBun: true })).toEqual([]);
+  // The same servers are installable once the prerequisite is there.
+  expect(planInstalls([PY], have(), { hasBrew: true, hasBun: false })).toEqual([
+    { server: PY, command: "brew install pyright" },
   ]);
 });
 
