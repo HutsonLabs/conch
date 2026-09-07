@@ -1,6 +1,6 @@
 [package]
 name = "term-hut"
-version = "26.9.1"
+version = "26.9.2"
 edition = "2021"
 license = "PolyForm-Noncommercial-1.0.0"
 
@@ -54,3 +54,6 @@ rustls-pki-types = "1.15.1"
 
 [profile.release]
 lto = true
+
+[dev-dependencies]
+bytes = "1" # ChannelMsg payloads in the exec-fold tests; already in the graph via russh

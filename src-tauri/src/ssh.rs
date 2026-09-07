@@ -222,6 +222,51 @@ impl client::Handler for Client {
     }
 }
 
+/// The one-shot exec's view of a channel: bytes on both streams and the exit
+/// status, folded message by message. `push` says when the command is over.
+///
+/// The order sshd sends is data, EOF, exit-status, close — the status comes
+/// *after* EOF. The loop used to stop at EOF, so every remote command read
+/// as exit 0 and a `command -v` probe for a binary that wasn't there said it
+/// was. Now EOF only closes the streams; the fold ends at Close, or as soon
+/// as both EOF and the status have arrived (a server that never sends Close
+/// promptly still gets its answer). A Close with no status is 0: nothing to
+/// say otherwise.
+#[derive(Default)]
+pub(crate) struct ExecFold {
+    out: Vec<u8>,
+    err: Vec<u8>,
+    code: i32,
+    eof: bool,
+    status: bool,
+}
+
+impl ExecFold {
+    /// Fold one message; true when the command is finished.
+    pub(crate) fn push(&mut self, msg: ChannelMsg) -> bool {
+        match msg {
+            ChannelMsg::Data { data } => self.out.extend_from_slice(&data),
+            ChannelMsg::ExtendedData { data, ext: 1 } => self.err.extend_from_slice(&data),
+            ChannelMsg::ExitStatus { exit_status } => {
+                self.code = exit_status as i32;
+                self.status = true;
+            }
+            ChannelMsg::Eof => self.eof = true,
+            ChannelMsg::Close => return true,
+            _ => {}
+        }
+        self.eof && self.status
+    }
+
+    pub(crate) fn finish(self) -> (String, String, i32) {
+        (
+            String::from_utf8_lossy(&self.out).into_owned(),
+            String::from_utf8_lossy(&self.err).into_owned(),
+            self.code,
+        )
+    }
+}
+
 #[derive(Default)]
 pub struct SshManager {
     // ConnKey (user@host:port) -> authenticated handle, reused across commands.
@@ -447,21 +492,13 @@ impl SshManager {
             .await
             .map_err(|e| e.to_string())?;
         channel.exec(true, cmd).await.map_err(|e| e.to_string())?;
-        let (mut out, mut err, mut code) = (Vec::new(), Vec::new(), 0i32);
+        let mut fold = ExecFold::default();
         while let Some(msg) = channel.wait().await {
-            match msg {
-                ChannelMsg::Data { data } => out.extend_from_slice(&data),
-                ChannelMsg::ExtendedData { data, ext: 1 } => err.extend_from_slice(&data),
-                ChannelMsg::ExitStatus { exit_status } => code = exit_status as i32,
-                ChannelMsg::Eof | ChannelMsg::Close => break,
-                _ => {}
+            if fold.push(msg) {
+                break;
             }
         }
-        Ok((
-            String::from_utf8_lossy(&out).into_owned(),
-            String::from_utf8_lossy(&err).into_owned(),
-            code,
-        ))
+        Ok(fold.finish())
     }
 
     // Long-lived stdio channel (LSP). Caller drives it
@@ -1969,5 +2006,43 @@ mod remote_trash_guard_tests {
         assert_eq!(split_posix("/top"), ("/", "top"));
         assert_eq!(split_posix("/home/user/dir/"), ("/home/user", "dir"));
         assert_eq!(split_posix("name"), ("", "name"));
+    }
+}
+
+#[cfg(test)]
+mod exec_fold_tests {
+    use super::ExecFold;
+    use russh::ChannelMsg;
+
+    fn data(s: &str) -> ChannelMsg {
+        ChannelMsg::Data { data: bytes::Bytes::copy_from_slice(s.as_bytes()) }
+    }
+
+    #[test]
+    fn exit_status_after_eof_is_the_exit_status() {
+        // sshd's usual order: data, EOF, exit-status, close. Stopping at EOF
+        // reported every failing remote command as exit 0.
+        let mut f = ExecFold::default();
+        assert!(!f.push(data("out")));
+        assert!(!f.push(ChannelMsg::Eof));
+        // Both halves in: done, without waiting for Close.
+        assert!(f.push(ChannelMsg::ExitStatus { exit_status: 1 }));
+        assert_eq!(f.finish(), ("out".into(), String::new(), 1));
+    }
+
+    #[test]
+    fn exit_status_before_eof_ends_at_eof() {
+        let mut f = ExecFold::default();
+        assert!(!f.push(ChannelMsg::ExitStatus { exit_status: 3 }));
+        assert!(f.push(ChannelMsg::Eof));
+        assert_eq!(f.finish().2, 3);
+    }
+
+    #[test]
+    fn close_without_a_status_reads_as_zero_and_stderr_is_kept_apart() {
+        let mut f = ExecFold::default();
+        f.push(ChannelMsg::ExtendedData { data: bytes::Bytes::from_static(b"warn"), ext: 1 });
+        assert!(f.push(ChannelMsg::Close));
+        assert_eq!(f.finish(), (String::new(), "warn".into(), 0));
     }
 }
