@@ -121,12 +121,13 @@ pub async fn dispatch(
 /// their own tuple from the same camelCase keys ui/src/lsp.js sends.
 async fn lsp_dispatch(app: &AppHandle, cmd: &str, a: &Value) -> Result<Option<Value>, String> {
     use crate::lsp;
-    // Positional: (app, state, root, path, langId, cmd, line, character, text, conn).
+    // Positional: (app, state, ssh, root, path, langId, cmd, line, character, text, conn).
     macro_rules! lsp_args {
         () => {
             (
                 app.clone(),
                 app.state(),
+                app.state::<crate::ssh::SshManager>(),
                 arg(a, "root")?,
                 arg(a, "path")?,
                 arg(a, "langId")?,
@@ -141,32 +142,33 @@ async fn lsp_dispatch(app: &AppHandle, cmd: &str, a: &Value) -> Result<Option<Va
     // A bad arg is the reply (`Err`), never a fall-through to "unknown".
     let v = match cmd {
         "lsp_definition" => {
-            let (ah, st, r, p, l, c, ln, ch, t, cn) = lsp_args!();
-            j(lsp::lsp_definition(ah, st, r, p, l, c, ln, ch, t, cn).await?)?
+            let (ah, st, sm, r, p, l, c, ln, ch, t, cn) = lsp_args!();
+            j(lsp::lsp_definition(ah, st, sm, r, p, l, c, ln, ch, t, cn).await?)?
         }
         "lsp_hover" => {
-            let (ah, st, r, p, l, c, ln, ch, t, cn) = lsp_args!();
-            j(lsp::lsp_hover(ah, st, r, p, l, c, ln, ch, t, cn).await?)?
+            let (ah, st, sm, r, p, l, c, ln, ch, t, cn) = lsp_args!();
+            j(lsp::lsp_hover(ah, st, sm, r, p, l, c, ln, ch, t, cn).await?)?
         }
         "lsp_completion" => {
-            let (ah, st, r, p, l, c, ln, ch, t, cn) = lsp_args!();
-            j(lsp::lsp_completion(ah, st, r, p, l, c, ln, ch, t, cn).await?)?
+            let (ah, st, sm, r, p, l, c, ln, ch, t, cn) = lsp_args!();
+            j(lsp::lsp_completion(ah, st, sm, r, p, l, c, ln, ch, t, cn).await?)?
         }
         "lsp_references" => {
-            let (ah, st, r, p, l, c, ln, ch, t, cn) = lsp_args!();
-            j(lsp::lsp_references(ah, st, r, p, l, c, ln, ch, t, cn).await?)?
+            let (ah, st, sm, r, p, l, c, ln, ch, t, cn) = lsp_args!();
+            j(lsp::lsp_references(ah, st, sm, r, p, l, c, ln, ch, t, cn).await?)?
         }
         "lsp_signature_help" => {
-            let (ah, st, r, p, l, c, ln, ch, t, cn) = lsp_args!();
-            j(lsp::lsp_signature_help(ah, st, r, p, l, c, ln, ch, t, cn).await?)?
+            let (ah, st, sm, r, p, l, c, ln, ch, t, cn) = lsp_args!();
+            j(lsp::lsp_signature_help(ah, st, sm, r, p, l, c, ln, ch, t, cn).await?)?
         }
         "lsp_prepare_rename" => {
-            let (ah, st, r, p, l, c, ln, ch, t, cn) = lsp_args!();
-            j(lsp::lsp_prepare_rename(ah, st, r, p, l, c, ln, ch, t, cn).await?)?
+            let (ah, st, sm, r, p, l, c, ln, ch, t, cn) = lsp_args!();
+            j(lsp::lsp_prepare_rename(ah, st, sm, r, p, l, c, ln, ch, t, cn).await?)?
         }
         "lsp_rename" => j(lsp::lsp_rename(
             app.clone(),
             app.state(),
+            app.state::<crate::ssh::SshManager>(),
             arg(a, "root")?,
             arg(a, "path")?,
             arg(a, "langId")?,
@@ -181,6 +183,7 @@ async fn lsp_dispatch(app: &AppHandle, cmd: &str, a: &Value) -> Result<Option<Va
         "lsp_formatting" => j(lsp::lsp_formatting(
             app.clone(),
             app.state(),
+            app.state::<crate::ssh::SshManager>(),
             arg(a, "root")?,
             arg(a, "path")?,
             arg(a, "langId")?,
@@ -194,6 +197,7 @@ async fn lsp_dispatch(app: &AppHandle, cmd: &str, a: &Value) -> Result<Option<Va
         "lsp_code_action" => j(lsp::lsp_code_action(
             app.clone(),
             app.state(),
+            app.state::<crate::ssh::SshManager>(),
             arg(a, "root")?,
             arg(a, "path")?,
             arg(a, "langId")?,
@@ -210,6 +214,7 @@ async fn lsp_dispatch(app: &AppHandle, cmd: &str, a: &Value) -> Result<Option<Va
         "lsp_code_action_resolve" => j(lsp::lsp_code_action_resolve(
             app.clone(),
             app.state(),
+            app.state::<crate::ssh::SshManager>(),
             arg(a, "root")?,
             arg(a, "cmd")?,
             arg(a, "action")?,
@@ -219,6 +224,7 @@ async fn lsp_dispatch(app: &AppHandle, cmd: &str, a: &Value) -> Result<Option<Va
         "lsp_execute_command" => j(lsp::lsp_execute_command(
             app.clone(),
             app.state(),
+            app.state::<crate::ssh::SshManager>(),
             arg(a, "root")?,
             arg(a, "cmd")?,
             arg(a, "command")?,
@@ -229,6 +235,7 @@ async fn lsp_dispatch(app: &AppHandle, cmd: &str, a: &Value) -> Result<Option<Va
         "lsp_document_symbols" => j(lsp::lsp_document_symbols(
             app.clone(),
             app.state(),
+            app.state::<crate::ssh::SshManager>(),
             arg(a, "root")?,
             arg(a, "path")?,
             arg(a, "langId")?,
@@ -241,12 +248,12 @@ async fn lsp_dispatch(app: &AppHandle, cmd: &str, a: &Value) -> Result<Option<Va
         // `lsp://status`, like `lsp://diagnostics` and `lsp://apply-edit`
         // — already go through `web::emit_all`, so a browser sees the
         // server come up the same way the webview does.
-        "lsp_status" => j(lsp::lsp_status(app.state(), arg(a, "root")?, arg(a, "cmd")?).await?)?,
+        "lsp_status" => j(lsp::lsp_status(app.state(), arg(a, "root")?, arg(a, "cmd")?, arg(a, "conn")?).await?)?,
         "lsp_start" => {
-            j(lsp::lsp_start(app.clone(), app.state(), arg(a, "root")?, arg(a, "cmd")?).await?)?
+            j(lsp::lsp_start(app.clone(), app.state(), app.state::<crate::ssh::SshManager>(), arg(a, "root")?, arg(a, "cmd")?, arg(a, "conn")?).await?)?
         }
         "lsp_restart" => {
-            j(lsp::lsp_restart(app.clone(), app.state(), arg(a, "root")?, arg(a, "cmd")?).await?)?
+            j(lsp::lsp_restart(app.clone(), app.state(), app.state::<crate::ssh::SshManager>(), arg(a, "root")?, arg(a, "cmd")?, arg(a, "conn")?).await?)?
         }
         _ => return Ok(None),
     };
@@ -465,6 +472,8 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             arg(&a, "conn")?,
         )?),
         "nav_probe" => j(crate::nav::nav_probe(arg(&a, "names")?)),
+        // Over ssh the probe asks the host (lsp.rs remote_probe_cmd).
+        "lsp_probe" => j(crate::lsp::lsp_probe(app.state(), arg(&a, "bin")?, arg(&a, "conn")?)),
         "lsp_probe" => j(crate::lsp::lsp_probe(
             app.state::<crate::ssh::SshManager>(),
             arg(&a, "bin")?,
