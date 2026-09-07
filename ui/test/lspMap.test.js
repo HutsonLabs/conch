@@ -6,7 +6,9 @@ import {
   lineStarts, posToOffset, offsetToPos,
   mapDiagnostics, diagnosticCounts, hoverContents, mapCompletions,
   signatureInfo, mapCodeActions, renameTarget, validateRename, renameName,
+  toLintDiagnostics, docOffset,
 } from "../src/lspMap.js";
+import { Text } from "../vendor/codemirror/codemirror.js";
 
 const text = "const a = 1;\nfunction f() {\n  return a;\n}\n";
 
@@ -79,6 +81,109 @@ test("diagnosticCounts tallies per severity", () => {
     { range: { start: { line: 2, character: 0 }, end: { line: 2, character: 1 } }, severity: 4, message: "" },
   ], text);
   expect(diagnosticCounts(mapped)).toEqual({ error: 2, warning: 1, info: 0, hint: 1 });
+});
+
+// --- toLintDiagnostics -----------------------------------------------------
+//
+// publishDiagnostics → @codemirror/lint Diagnostic objects. Lint draws the
+// squiggles, gutter markers, tooltip and Problems panel from these, so the
+// shape has to be exactly what it documents: {from, to, severity, message,
+// source?}, in document order, inside the document.
+
+const at = (l1, c1, l2, c2) => ({ start: { line: l1, character: c1 }, end: { line: l2, character: c2 } });
+
+test("toLintDiagnostics maps LSP severities 1-4 and defaults a missing one to error", () => {
+  const out = toLintDiagnostics([
+    { range: at(0, 0, 0, 5), severity: 1, message: "e" },
+    { range: at(0, 6, 0, 7), severity: 2, message: "w" },
+    { range: at(1, 0, 1, 8), severity: 3, message: "i" },
+    { range: at(2, 2, 2, 8), severity: 4, message: "h" },
+    { range: at(3, 0, 3, 1), message: "none" },
+  ], text);
+  expect(out.map((d) => d.severity)).toEqual(["error", "warning", "info", "hint", "error"]);
+  expect(out[0]).toMatchObject({ from: 0, to: 5, message: "e" });
+});
+
+test("toLintDiagnostics clamps stale positions into the document", () => {
+  const [past] = toLintDiagnostics([{ range: at(40, 3, 41, 0), message: "m" }], text);
+  expect(past.from).toBe(text.length - 1);
+  expect(past.to).toBe(text.length);
+  const [wide] = toLintDiagnostics([{ range: at(0, 2, 0, 500), message: "m" }], text);
+  expect(wide.to).toBe(12); // the line end, never into the next line
+  const [neg] = toLintDiagnostics([{ range: at(-1, 5, 0, 3), message: "m" }], text);
+  expect(neg.from).toBe(0);
+  // Nothing to underline in an empty document; a diagnostic with no range
+  // is noise, not a crash.
+  expect(toLintDiagnostics([{ range: at(0, 0, 0, 0), message: "m" }], "")).toEqual([]);
+  expect(toLintDiagnostics([{ message: "m" }, null], text)).toEqual([]);
+  expect(toLintDiagnostics(null, text)).toEqual([]);
+});
+
+test("toLintDiagnostics widens an empty range to the word there, else one character", () => {
+  // `return` at line 2, col 2 — the word.
+  const [word] = toLintDiagnostics([{ range: at(2, 2, 2, 2), message: "m" }], text);
+  expect(text.slice(word.from, word.to)).toBe("return");
+  // On punctuation: one character.
+  const [ch] = toLintDiagnostics([{ range: at(0, 8, 0, 8), message: "m" }], text);
+  expect(text.slice(ch.from, ch.to)).toBe("=");
+  // At the very end of the document: the last character.
+  const [end] = toLintDiagnostics([{ range: at(3, 1, 3, 1), message: "m" }], text);
+  expect(end.from).toBe(text.length - 1);
+  expect(end.to).toBe(text.length);
+  // An inverted range is treated as empty, not as a negative span.
+  const [inv] = toLintDiagnostics([{ range: at(0, 7, 0, 6), message: "m" }], text);
+  expect(inv.to).toBeGreaterThan(inv.from);
+});
+
+test("toLintDiagnostics keeps the message and folds source and code into source", () => {
+  const out = toLintDiagnostics([
+    { range: at(0, 0, 0, 1), message: "unused", source: "eslint", code: "no-unused-vars" },
+    { range: at(0, 2, 0, 3), message: "m", source: "rust-analyzer" },
+    { range: at(0, 4, 0, 5), message: "m", code: 2304 },
+    { range: at(0, 6, 0, 7), message: "bare" },
+    { range: at(0, 8, 0, 9) },
+  ], text);
+  expect(out[0].message).toBe("unused");
+  expect(out[0].source).toBe("eslint(no-unused-vars)");
+  expect(out[1].source).toBe("rust-analyzer");
+  expect(out[2].source).toBe("2304");
+  expect(out[3].source).toBeUndefined();
+  expect(out[4].message).toBe("");
+});
+
+test("toLintDiagnostics sorts by position and carries the raw LSP diagnostic", () => {
+  const b = { range: at(2, 2, 2, 8), message: "b" };
+  const a = { range: at(0, 6, 0, 7), message: "a" };
+  const a2 = { range: at(0, 6, 0, 12), message: "a2" };
+  const out = toLintDiagnostics([b, a2, a], text);
+  expect(out.map((d) => d.message)).toEqual(["a", "a2", "b"]);
+  // The very object the server sent — the code-action request needs it
+  // verbatim as its context.
+  expect(out[0].raw).toBe(a);
+  expect(out[2].raw).toBe(b);
+});
+
+test("toLintDiagnostics reads a CodeMirror Text the same as a string", () => {
+  const doc = Text.of(text.split("\n"));
+  const input = [
+    { range: at(2, 2, 2, 2), message: "m" },
+    { range: at(40, 0, 40, 0), message: "past" },
+    { range: at(0, 6, 0, 500), message: "wide" },
+  ];
+  const fromText = toLintDiagnostics(input, doc);
+  const fromString = toLintDiagnostics(input, text);
+  expect(fromText.map(({ raw, ...d }) => d)).toEqual(fromString.map(({ raw, ...d }) => d));
+  expect(doc.sliceString(fromText[1].from, fromText[1].to)).toBe("return");
+});
+
+test("docOffset turns an LSP position into a clamped offset, for strings and Text", () => {
+  const doc = Text.of(text.split("\n"));
+  expect(docOffset(text, { line: 1, character: 9 })).toBe(22);
+  expect(docOffset(doc, { line: 1, character: 9 })).toBe(22);
+  expect(docOffset(doc, { line: 0, character: 500 })).toBe(12);
+  expect(docOffset(doc, { line: 99, character: 0 })).toBe(text.length);
+  expect(docOffset(doc, { line: -2, character: 4 })).toBe(0);
+  expect(docOffset(doc, null)).toBe(0);
 });
 
 test("hoverContents handles MarkupContent, MarkedString, arrays, and nothing", () => {
