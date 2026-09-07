@@ -11,6 +11,8 @@ import {
   rootFor,
   launchFor,
   launchKey,
+  connTag,
+  createProbeCache,
   runnable,
   statusFor,
   nextState,
@@ -72,6 +74,97 @@ test("launchKey is the backend's key: command words joined, @ root", () => {
     .toBe("bun x typescript-language-server --stdio@/w/app");
 });
 
+// The remote key mirrors lsp.rs's server_key: the SSH pool key (user@host:port,
+// the same string hostPaths.js's hostKey makes) between the command and the
+// root, so the same command in the same-named directory on two hosts is two
+// servers — and so the chip's key matches the one the backend reports under.
+test("launchKey tags an SSH connection with its pool key, between command and root", () => {
+  const conn = { host: "box", user: "dr", port: 2222 };
+  expect(launchKey(["rust-analyzer"], "/srv/app", conn)).toBe("rust-analyzer@dr@box:2222:/srv/app");
+  // Omitted user/port read the way SshConn::key() renders them.
+  expect(launchKey(["gopls"], "/srv/app", { host: "box" })).toBe("gopls@@box:0:/srv/app");
+  // null is local, and local is the plain key.
+  expect(launchKey(["gopls"], "/srv/app", null)).toBe("gopls@/srv/app");
+  // A paired device runs the command locally on its own side, and reports
+  // under the local key — so a peer conn adds nothing to the launch key.
+  expect(launchKey(["gopls"], "/srv/app", { kind: "peer", id: "p1" })).toBe("gopls@/srv/app");
+});
+
+test("connTag: the pool key for SSH, the pairing for a peer, empty for local", () => {
+  expect(connTag(null)).toBe("");
+  expect(connTag({ host: "box", user: "dr" })).toBe("dr@box:0");
+  expect(connTag({ kind: "peer", id: "p1" })).toBe("peer:p1");
+});
+
+// --- the probe cache ---------------------------------------------------------
+//
+// One answer per (host, binary) for the run: probing means a round trip (an
+// ssh exec for a remote host), and the answer only changes when something is
+// installed — which is what probeFresh is for.
+
+/// A fetch that records what it was asked and answers from a per-host table.
+function fakeFetch(table) {
+  const calls = [];
+  const fetch = async (names, conn) => {
+    calls.push({ names, tag: connTag(conn) });
+    return names.map((n) => !!table[connTag(conn)]?.includes(n));
+  };
+  return { fetch, calls };
+}
+
+test("probe asks the backend once per name and answers from the cache after", async () => {
+  const { fetch, calls } = fakeFetch({ "": ["bun"] });
+  const cache = createProbeCache(fetch);
+  expect(await cache.probe(["rust-analyzer", "bun"])).toEqual([false, true]);
+  expect(await cache.probe(["bun", "rust-analyzer"])).toEqual([true, false]);
+  expect(calls).toEqual([{ names: ["rust-analyzer", "bun"], tag: "" }]);
+});
+
+test("probe only fetches the names it hasn't seen", async () => {
+  const { fetch, calls } = fakeFetch({ "": ["bun", "brew"] });
+  const cache = createProbeCache(fetch);
+  await cache.probe(["bun"]);
+  expect(await cache.probe(["bun", "brew"])).toEqual([true, true]);
+  expect(calls.map((c) => c.names)).toEqual([["bun"], ["brew"]]);
+});
+
+test("probe caches per host: the same binary on another host is another question", async () => {
+  const box = { host: "box", user: "dr" };
+  const { fetch, calls } = fakeFetch({ "": ["rust-analyzer"], "dr@box:0": ["gopls"] });
+  const cache = createProbeCache(fetch);
+  expect(await cache.probe(["rust-analyzer", "gopls"])).toEqual([true, false]);
+  expect(await cache.probe(["rust-analyzer", "gopls"], box)).toEqual([false, true]);
+  expect(calls.map((c) => c.tag)).toEqual(["", "dr@box:0"]);
+  // Both hosts are now cached; no further fetches.
+  await cache.probe(["gopls"]);
+  await cache.probe(["gopls"], box);
+  expect(calls.length).toBe(2);
+});
+
+test("probeFresh bypasses the cache and refreshes it", async () => {
+  const table = { "": [] };
+  const { fetch, calls } = fakeFetch(table);
+  const cache = createProbeCache(fetch);
+  expect(await cache.probe(["gopls"])).toEqual([false]);
+  table[""].push("gopls"); // the install landed
+  expect(await cache.probe(["gopls"])).toEqual([false]); // still the cached miss
+  expect(await cache.probeFresh(["gopls"])).toEqual([true]);
+  expect(await cache.probe(["gopls"])).toEqual([true]); // and now the cache knows
+  expect(calls.length).toBe(2);
+});
+
+test("probeFresh on a remote host refreshes that host only", async () => {
+  const box = { host: "box" };
+  const table = { "": ["gopls"], "@box:0": [] };
+  const { fetch } = fakeFetch(table);
+  const cache = createProbeCache(fetch);
+  expect(await cache.probe(["gopls"], box)).toEqual([false]);
+  table["@box:0"].push("gopls");
+  expect(await cache.probeFresh(["gopls"], box)).toEqual([true]);
+  expect(await cache.probe(["gopls"])).toEqual([true]);
+  expect(await cache.probe(["gopls"], box)).toEqual([true]);
+});
+
 test("runnable is: the binary is there, or bun is and the server launches through it", () => {
   expect(runnable(RUST, { hasBin: true, hasBun: false })).toBe(true);
   expect(runnable(RUST, { hasBin: false, hasBun: true })).toBe(false);
@@ -101,12 +194,48 @@ test("statusFor: an extension nobody serves is `unsupported`", () => {
   expect(s.title).toMatch(/\.txt/);
 });
 
-test("statusFor: a remote file is `unsupported` — servers run locally only", () => {
-  const s = statusFor({ path: "/srv/a.rs", servers: SERVERS, probe: have("rust-analyzer"),
-    serverState: null, remote: true });
-  expect(s.kind).toBe("unsupported");
-  expect(s.label).toBe("no server");
-  expect(s.title).toMatch(/remote|ssh/i);
+// A remote (ssh) workspace is not a lesser mode: its server runs on the host,
+// over the connection, and reports the same kinds. `remote` is the host's
+// label, and its only job is the tooltip — so the user can tell which
+// machine's rust-analyzer the chip is talking about.
+test("statusFor: a remote file's server reports the same kinds as a local one", () => {
+  const remote = "dr@box";
+  const missing = statusFor({ path: "/srv/a.rs", servers: SERVERS, probe: have(),
+    serverState: null, remote });
+  expect(missing.kind).toBe("missing");
+  expect(missing.action).toBe("install");
+  expect(missing.title).toContain("dr@box");
+
+  const starting = statusFor({ path: "/srv/a.rs", servers: SERVERS, probe: have("rust-analyzer"),
+    serverState: null, remote });
+  expect(starting.kind).toBe("starting");
+  expect(starting.label).toBe("rust-analyzer: starting…");
+  expect(starting.title).toContain("dr@box");
+
+  const ready = statusFor({ path: "/srv/a.rs", servers: SERVERS, probe: have("rust-analyzer"),
+    serverState: { phase: "ready", detail: null }, remote });
+  expect(ready.kind).toBe("ready");
+  expect(ready.label).toBe("rust-analyzer ✓");
+  expect(ready.title).toContain("dr@box");
+
+  const failed = statusFor({ path: "/srv/a.rs", servers: SERVERS, probe: have("rust-analyzer"),
+    serverState: { phase: "failed", detail: "crashed" }, remote });
+  expect(failed.kind).toBe("failed");
+  expect(failed.action).toBe("restart");
+});
+
+test("statusFor: the host label stays out of the label, and off local titles", () => {
+  const local = statusFor({ path: "/w/a.rs", servers: SERVERS, probe: have("rust-analyzer"),
+    serverState: { phase: "ready", detail: null } });
+  expect(local.title).not.toMatch(/ on /);
+  const remote = statusFor({ path: "/srv/a.rs", servers: SERVERS, probe: have("rust-analyzer"),
+    serverState: { phase: "ready", detail: null }, remote: "box" });
+  expect(remote.label).toBe(local.label);
+  // Files nobody serves don't pretend to have a host-side server.
+  const txt = statusFor({ path: "/srv/notes.txt", servers: SERVERS, probe: have(),
+    serverState: null, remote: "box" });
+  expect(txt.kind).toBe("unsupported");
+  expect(txt.title).not.toContain("box");
 });
 
 test("statusFor: a known server whose binary isn't there is `missing`, with an install action", () => {

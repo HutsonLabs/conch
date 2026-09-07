@@ -1062,7 +1062,9 @@ mod tests {
             .map(String::from)
             .to_vec();
         let book = StatusBook::default();
-        let server = spawn_server(&cmd, &root, None, &book).unwrap();
+        let ssh = crate::ssh::SshManager::default();
+        let target = Target { root: &root, cmd: &cmd, conn: None, ssh: &ssh };
+        let server = spawn_server(&target, None, &book).unwrap();
         assert_eq!(book.get(&server.key).unwrap()["state"], "starting");
         assert!(server.ensure_init(&root).await.unwrap());
         server.sync_doc(&path, "typescript", text).unwrap();
@@ -1092,6 +1094,208 @@ mod tests {
         let p = "/Users/dr hütson/src/a.js";
         assert_eq!(from_uri(&to_uri(p)), p);
         assert_eq!(from_uri("file:///a/b%20c.rs"), "/a/b c.rs");
+    }
+
+    // --- The transport, without a process or a host ------------------------
+
+    /// One JSON-RPC frame onto a pipe, the way a server writes it.
+    fn frame(w: &mut impl Write, v: Value) {
+        let body = v.to_string();
+        write!(w, "Content-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        w.flush().unwrap();
+    }
+
+    fn next_msg(r: &mut impl BufRead) -> Option<Value> {
+        read_frame(r).and_then(|b| serde_json::from_slice(&b).ok())
+    }
+
+    /// Two pipes make a server: what we write it reads, what it writes we
+    /// read. Returns our ends (reader, writer) and its ends (reader, writer).
+    fn pipe_pair() -> (std::io::PipeReader, std::io::PipeWriter, std::io::PipeReader, std::io::PipeWriter)
+    {
+        let (our_rx, their_tx) = std::io::pipe().unwrap();
+        let (their_rx, our_tx) = std::io::pipe().unwrap();
+        (our_rx, our_tx, their_rx, their_tx)
+    }
+
+    /// Spin until the reader thread has seen EOF (kill is asynchronous from
+    /// the reader's point of view).
+    fn wait_dead(server: &Server) {
+        for _ in 0..200 {
+            if !server.alive.load(Ordering::SeqCst) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("reader never saw EOF");
+    }
+
+    /// The whole client, over an in-process pipe pair standing in for a
+    /// process or an ssh channel: the handshake completes, a notification
+    /// the server pushes is forwarded with its uri turned into a path, a
+    /// request's answer reaches its waiter, a server-initiated request gets
+    /// its stub reply, and our own kill is silent (no `exited`).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn handshake_over_fake_transport() {
+        let (our_rx, our_tx, their_rx, their_tx) = pipe_pair();
+        let fake = std::thread::spawn(move || {
+            let mut r = BufReader::new(their_rx);
+            let mut w = their_tx;
+            let init = next_msg(&mut r).expect("initialize");
+            assert_eq!(init["method"], "initialize");
+            assert_eq!(init["params"]["rootUri"], "file:///srv/app");
+            assert_eq!(init["params"]["workspaceFolders"][0]["name"], "app");
+            frame(&mut w, json!({"jsonrpc": "2.0", "id": init["id"], "result": {"capabilities": {}}}));
+            assert_eq!(next_msg(&mut r).expect("initialized")["method"], "initialized");
+            frame(&mut w, json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {
+                "uri": "file:///srv/app/main%20file.rs", "diagnostics": [{"message": "boom"}],
+            }}));
+            let hover = next_msg(&mut r).expect("hover");
+            assert_eq!(hover["method"], "textDocument/hover");
+            frame(&mut w, json!({"jsonrpc": "2.0", "id": hover["id"], "result": {"contents": "doc"}}));
+            frame(&mut w, json!({"jsonrpc": "2.0", "id": "s1", "method": "workspace/configuration",
+                "params": {"items": [{}, {}]}}));
+            let cfg = next_msg(&mut r).expect("stub reply");
+            assert_eq!(cfg["id"], "s1");
+            assert_eq!(cfg["result"], json!([null, null]));
+            // Then nothing until our end closes — that EOF is the kill.
+            assert!(next_msg(&mut r).is_none());
+        });
+
+        let book = StatusBook::default();
+        let key = "fake@/srv/app";
+        let server = Server::over(
+            Transport::Pipe { write: Mutex::new(Some(our_tx)) },
+            Box::new(our_rx),
+            key,
+            &book,
+            None,
+        );
+        assert!(server.ensure_init("/srv/app").await.unwrap());
+        assert!(!server.ensure_init("/srv/app").await.unwrap()); // once
+        let hover = server.request("textDocument/hover", json!({})).await.unwrap();
+        assert_eq!(hover["contents"], "doc");
+        // Same pipe, in order: the diagnostics came before hover's answer.
+        assert_eq!(
+            server.emitted(),
+            vec![(
+                "lsp://diagnostics".to_string(),
+                json!({"path": "/srv/app/main file.rs", "diagnostics": [{"message": "boom"}]}),
+            )]
+        );
+        book.set(None, key, ServerStatus::Ready, None);
+        server.kill();
+        fake.join().unwrap();
+        wait_dead(&server);
+        assert_eq!(book.get(key).unwrap()["state"], "ready", "our own close is not an exit");
+    }
+
+    /// A server that dies under us: the waiter fails at once rather than
+    /// waiting out the request timeout, and the book says `exited`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_server_that_dies_mid_handshake_reports_exited() {
+        let (our_rx, our_tx, their_rx, their_tx) = pipe_pair();
+        let fake = std::thread::spawn(move || {
+            let mut r = BufReader::new(their_rx);
+            assert_eq!(next_msg(&mut r).unwrap()["method"], "initialize");
+            drop(their_tx); // crashed before answering
+        });
+        let book = StatusBook::default();
+        let key = "fake@/srv/app";
+        let server = Server::over(
+            Transport::Pipe { write: Mutex::new(Some(our_tx)) },
+            Box::new(our_rx),
+            key,
+            &book,
+            None,
+        );
+        let started = std::time::Instant::now();
+        let err = server.ensure_init("/srv/app").await.unwrap_err();
+        assert!(err.contains("exited"), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(5), "waited out the timeout");
+        fake.join().unwrap();
+        wait_dead(&server);
+        assert_eq!(book.get(key).unwrap()["state"], "exited");
+    }
+
+    // --- Remote launch -------------------------------------------------------
+
+    /// The remote command: cd into the root, then a login shell (so the
+    /// host's brew/bun/cargo PATH applies) running the server. `xcrun:` is the
+    /// local Xcode lookup; on a remote it's the bare tool on PATH.
+    #[test]
+    fn remote_launch_cmd_shape() {
+        assert_eq!(
+            remote_launch_cmd(&["rust-analyzer".into()], "/srv/app"),
+            "cd '/srv/app' && exec \"${SHELL:-/bin/sh}\" -lc 'rust-analyzer'"
+        );
+        assert_eq!(
+            remote_launch_cmd(&["xcrun:clangd".into()], "/srv/app"),
+            "cd '/srv/app' && exec \"${SHELL:-/bin/sh}\" -lc 'clangd'"
+        );
+    }
+
+    /// Quoting proven the only way that counts: through a shell. Spaces, a
+    /// single quote, a dollar and a backslash reach the program as the
+    /// arguments they were, and it runs in the root — which has a quote in
+    /// its name too.
+    #[test]
+    fn remote_launch_cmd_survives_a_shell() {
+        let dir = std::env::temp_dir()
+            .join(format!("termhut-lsp-quote-{}", std::process::id()))
+            .join("it's a root");
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.to_string_lossy().into_owned();
+        let run = |cmd: &[&str]| {
+            let cmd: Vec<String> = cmd.iter().map(|s| s.to_string()).collect();
+            let out = Command::new("/bin/sh")
+                .arg("-c")
+                .arg(remote_launch_cmd(&cmd, &root))
+                .env_remove("SHELL") // the `${SHELL:-/bin/sh}` fallback, not this machine's zsh
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8(out.stdout).unwrap()
+        };
+        assert_eq!(
+            run(&["printf", "%s\\n", "a b", "it's", "$X", "back\\slash"]),
+            "a b\nit's\n$X\nback\\slash\n"
+        );
+        assert_eq!(run(&["pwd"]).trim_end(), root);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// The remote probe is `command -v` under the same login shell the
+    /// launch uses, so the answer and the launch agree on PATH.
+    #[test]
+    fn remote_probe_cmd_through_a_shell() {
+        let ok = |bin: &str| {
+            Command::new("/bin/sh")
+                .arg("-c")
+                .arg(remote_probe_cmd(bin))
+                .env_remove("SHELL")
+                .status()
+                .unwrap()
+                .success()
+        };
+        assert!(ok("sh"));
+        assert!(ok("xcrun:sh"), "xcrun: is stripped on a remote");
+        assert!(!ok("no-such-binary-termhut"));
+        assert!(!ok("it's; touch /tmp/pwned"), "quoted, not interpolated");
+    }
+
+    /// The server map key: `cmd@root` locally, `cmd@user@host:port:root` over
+    /// ssh — the connection's pool key, rendered the way ui/src/lspStatus.js
+    /// launchKey renders it, so the chip's key is the one the backend reports
+    /// under.
+    #[test]
+    fn server_key_includes_the_host() {
+        let cmd = vec!["rust-analyzer".to_string()];
+        assert_eq!(server_key(&cmd, "/srv/app", None), "rust-analyzer@/srv/app");
+        let conn = crate::ssh::SshConn { host: "box".into(), user: Some("dr".into()), port: Some(2222) };
+        assert_eq!(server_key(&cmd, "/srv/app", Some(&conn)), "rust-analyzer@dr@box:2222:/srv/app");
+        let bare = crate::ssh::SshConn { host: "box".into(), user: None, port: None };
+        assert_eq!(server_key(&cmd, "/srv/app", Some(&bare)), "rust-analyzer@@box:0:/srv/app");
     }
 
     /// The lsp://status payload the webview's reducer reads: the launch key,
