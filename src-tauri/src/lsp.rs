@@ -4,6 +4,19 @@
 // Nothing is bundled with the app; a missing/broken server just means the
 // caller falls back to the text-search tier.
 //
+// Where the server runs follows the workspace: a local anchor gets a child
+// process, an ssh anchor gets the same command run *on the host* over an
+// exec channel of the pooled connection (ssh.rs), under a login shell so the
+// host's own brew/bun/cargo PATH applies. Everything above the transport is
+// one code path: the same JSON-RPC, the same `file://` URIs (paths are
+// absolute on the remote exactly as they are here), the same status book.
+// The `Transport` enum is the whole of the difference — how bytes go out,
+// and how the thing is killed — and the reader side is a plain `Read` either
+// way (a pipe from the child, or a channel drained by a tokio task). Nothing
+// is bridged asynchronously: the client was written around a blocking reader
+// thread and a blocking writer, and the ssh variant keeps that shape rather
+// than growing a second, async client beside it.
+//
 // Scope is deliberately small: initialize, full-text document sync, and the
 // requests the editor speaks — textDocument/definition, hover, completion,
 // references, signatureHelp and codeAction (plus codeAction/resolve and
@@ -30,14 +43,114 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use russh::ChannelMsg;
 use serde_json::{json, Value};
 use tauri::{AppHandle, State};
 
 use crate::nav;
+use crate::ssh::{self, SshConn, SshManager};
+
+/// How a server's stdin is reached, and how it is killed. The reader side
+/// isn't here: it is a `Box<dyn Read>` handed to the reader thread once,
+/// and the thread owns it.
+pub enum Transport {
+    /// A child process on this machine. kill() is a real kill.
+    Local { child: Mutex<Child>, stdin: Mutex<ChildStdin> },
+    /// The write half of an exec channel on a pooled ssh connection (the
+    /// read half is drained by a task into the reader's pipe). kill() sends
+    /// EOF and closes the channel; a server reading its stdin exits on the
+    /// EOF, and the close covers one that doesn't.
+    Ssh { write: Mutex<russh::ChannelWriteHalf<russh::client::Msg>> },
+    /// An in-process pipe, for the tests: kill() drops the writer, which is
+    /// the EOF the far end sees.
+    #[cfg(test)]
+    Pipe { write: Mutex<Option<std::io::PipeWriter>> },
+}
+
+/// A channel send that parks — the server stopped reading and the ssh window
+/// filled — must not park a command's worker forever; the same bound
+/// ssh.rs puts on remote keystrokes.
+const SSH_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+
+impl Transport {
+    /// One frame, whole. Callers hold no lock of their own: the per-variant
+    /// mutex is what keeps two threads' frames from interleaving.
+    fn write_all(&self, buf: &[u8]) -> Result<(), String> {
+        match self {
+            Transport::Local { stdin, .. } => {
+                let mut w = stdin.lock().unwrap();
+                w.write_all(buf).and_then(|_| w.flush()).map_err(|e| e.to_string())
+            }
+            Transport::Ssh { write } => {
+                let w = write.lock().unwrap();
+                match ssh::block_on(tokio::time::timeout(SSH_WRITE_TIMEOUT, w.data_bytes(buf.to_vec()))) {
+                    Ok(r) => r.map_err(|e| e.to_string()),
+                    Err(_) => Err("remote language server is not accepting input".into()),
+                }
+            }
+            #[cfg(test)]
+            Transport::Pipe { write } => {
+                let mut w = write.lock().unwrap();
+                let Some(w) = w.as_mut() else { return Err("closed".into()) };
+                w.write_all(buf).and_then(|_| w.flush()).map_err(|e| e.to_string())
+            }
+        }
+    }
+
+    fn kill(&self) {
+        match self {
+            Transport::Local { child, .. } => {
+                let _ = child.lock().unwrap().kill();
+            }
+            Transport::Ssh { write } => {
+                let w = write.lock().unwrap();
+                // Best effort, bounded: the connection may be the thing that
+                // died, and a close riding a dead transport must not hang the
+                // restart (or app exit) that asked for it.
+                let _ = ssh::block_on(tokio::time::timeout(SSH_WRITE_TIMEOUT, async {
+                    let _ = w.eof().await;
+                    w.close().await
+                }));
+            }
+            #[cfg(test)]
+            Transport::Pipe { write } => {
+                write.lock().unwrap().take();
+            }
+        }
+    }
+}
+
+/// The reader-side adapter for an ssh channel: a tokio task drains
+/// `ChannelMsg::Data` into an mpsc, and this drains the mpsc as a blocking
+/// `Read` for the reader thread. The task's end (channel EOF/close, or the
+/// connection going away) drops the sender, which reads as EOF here — the
+/// same signal a child's closed stdout gives.
+struct ChannelReader {
+    rx: std::sync::mpsc::Receiver<Vec<u8>>,
+    buf: Vec<u8>,
+    pos: usize,
+}
+
+impl Read for ChannelReader {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        if self.pos >= self.buf.len() {
+            match self.rx.recv() {
+                Ok(chunk) => {
+                    self.buf = chunk;
+                    self.pos = 0;
+                }
+                Err(_) => return Ok(0),
+            }
+        }
+        let n = out.len().min(self.buf.len() - self.pos);
+        out[..n].copy_from_slice(&self.buf[self.pos..self.pos + n]);
+        self.pos += n;
+        Ok(n)
+    }
+}
 
 pub struct Server {
-    child: Mutex<Child>,
-    writer: Mutex<ChildStdin>,
+    transport: Transport,
     pending: Mutex<HashMap<i64, tokio::sync::oneshot::Sender<Value>>>,
     next_id: AtomicI64,
     // uri -> version of docs we've sent didOpen for (full-sync didChange after).
@@ -53,6 +166,9 @@ pub struct Server {
     key: String,
     book: StatusBook,
     app: Option<AppHandle>,
+    // What would have gone to the webview, when there is none to send to.
+    #[cfg(test)]
+    emitted: Mutex<Vec<(String, Value)>>,
 }
 
 /// The states a server passes through, in the words the webview's reducer
@@ -147,15 +263,55 @@ fn from_uri(uri: &str) -> String {
 }
 
 impl Server {
+    /// A server over `transport`, reading its replies from `reader` on a
+    /// thread of its own. Every spawn path ends here; the tests start here.
+    fn over(
+        transport: Transport,
+        reader: Box<dyn Read + Send>,
+        key: &str,
+        book: &StatusBook,
+        app: Option<AppHandle>,
+    ) -> Arc<Server> {
+        let server = Arc::new(Server {
+            transport,
+            pending: Mutex::new(HashMap::new()),
+            next_id: AtomicI64::new(1),
+            opened: Mutex::new(HashMap::new()),
+            init: tokio::sync::Mutex::new(false),
+            alive: AtomicBool::new(true),
+            killed: AtomicBool::new(false),
+            key: key.to_string(),
+            book: book.clone(),
+            app,
+            #[cfg(test)]
+            emitted: Mutex::new(Vec::new()),
+        });
+        let reader_server = server.clone();
+        std::thread::spawn(move || reader_loop(reader_server, reader));
+        server
+    }
+
+    /// To the webview, when there is one; under test, into `emitted`.
+    fn emit(&self, event: &str, payload: Value) {
+        if let Some(app) = self.app.as_ref() {
+            crate::web::emit_all(app, event, payload.clone());
+        }
+        #[cfg(test)]
+        self.emitted.lock().unwrap().push((event.to_string(), payload));
+    }
+
+    #[cfg(test)]
+    fn emitted(&self) -> Vec<(String, Value)> {
+        self.emitted.lock().unwrap().clone()
+    }
+
     fn send(&self, v: &Value) -> Result<(), String> {
         let body = v.to_string();
-        let mut w = self.writer.lock().unwrap();
-        write!(w, "Content-Length: {}\r\n\r\n{}", body.len(), body)
-            .and_then(|_| w.flush())
-            .map_err(|e| {
-                self.alive.store(false, Ordering::SeqCst);
-                e.to_string()
-            })
+        let frame = format!("Content-Length: {}\r\n\r\n{}", body.len(), body);
+        self.transport.write_all(frame.as_bytes()).map_err(|e| {
+            self.alive.store(false, Ordering::SeqCst);
+            e
+        })
     }
 
     async fn request(&self, method: &str, params: Value) -> Result<Value, String> {
@@ -175,7 +331,11 @@ impl Server {
                     Ok(msg.get("result").cloned().unwrap_or(Value::Null))
                 }
             }
-            _ => {
+            // The sender went with the pending map: on_eof cleared it. Say
+            // so — "timed out" for a server that is simply gone sends the
+            // user looking for a slow one.
+            Ok(Err(_)) => Err(format!("server exited before answering {method}")),
+            Err(_) => {
                 self.pending.lock().unwrap().remove(&id);
                 Err(format!("{method} timed out"))
             }
@@ -291,7 +451,7 @@ impl Server {
         // closes, which kill() is about to make happen.
         self.killed.store(true, Ordering::SeqCst);
         self.alive.store(false, Ordering::SeqCst);
-        let _ = self.child.lock().unwrap().kill();
+        self.transport.kill();
     }
 
     /// The pipe closed under the reader: wake every waiter, and say so —
@@ -306,20 +466,17 @@ impl Server {
     }
 }
 
-/// Stdout loop: parse Content-Length frames, route responses to their waiting
-/// request, stub-answer server-initiated requests, forward diagnostics
-/// notifications to the webview, drop the rest (progress, logs).
-fn reader_loop(server: Arc<Server>, stdout: std::process::ChildStdout, app: Option<AppHandle>) {
-    let mut r = BufReader::new(stdout);
+/// One Content-Length frame's body, or None at EOF (or a torn frame, which
+/// is EOF for our purposes). Header lines other than Content-Length are
+/// skipped — as is anything a login shell's profile might print ahead of
+/// the first header on a remote — and an empty body is retried.
+fn read_frame(r: &mut impl BufRead) -> Option<Vec<u8>> {
     loop {
         let mut len = 0usize;
         loop {
             let mut line = String::new();
             match r.read_line(&mut line) {
-                Ok(0) | Err(_) => {
-                    server.on_eof();
-                    return;
-                }
+                Ok(0) | Err(_) => return None,
                 Ok(_) => {}
             }
             let t = line.trim();
@@ -334,10 +491,20 @@ fn reader_loop(server: Arc<Server>, stdout: std::process::ChildStdout, app: Opti
             continue;
         }
         let mut buf = vec![0u8; len];
-        if r.read_exact(&mut buf).is_err() {
+        return r.read_exact(&mut buf).ok().map(|_| buf);
+    }
+}
+
+/// Stdout loop: parse Content-Length frames, route responses to their waiting
+/// request, stub-answer server-initiated requests, forward diagnostics
+/// notifications to the webview, drop the rest (progress, logs).
+fn reader_loop(server: Arc<Server>, reader: Box<dyn Read + Send>) {
+    let mut r = BufReader::new(reader);
+    loop {
+        let Some(buf) = read_frame(&mut r) else {
             server.on_eof();
             return;
-        }
+        };
         let Ok(msg) = serde_json::from_slice::<Value>(&buf) else { continue };
         let id = msg.get("id").cloned();
         let is_request = msg.get("method").is_some();
@@ -364,10 +531,8 @@ fn reader_loop(server: Arc<Server>, stdout: std::process::ChildStdout, app: Opti
                         // server's point of view, and a server that believes
                         // an edit applied when the user has since closed the
                         // file is a far smaller problem than a stalled server.
-                        if let (Some(app), Some(edit)) =
-                            (app.as_ref(), msg.pointer("/params/edit"))
-                        {
-                            crate::web::emit_all(app, "lsp://apply-edit", edit.clone());
+                        if let Some(edit) = msg.pointer("/params/edit") {
+                            server.emit("lsp://apply-edit", edit.clone());
                             json!({"applied": true})
                         } else {
                             json!({"applied": false})
@@ -386,16 +551,14 @@ fn reader_loop(server: Arc<Server>, stdout: std::process::ChildStdout, app: Opti
             }
             _ => {
                 // Notification. publishDiagnostics goes to the webview keyed
-                // by local path; progress/log traffic is dropped.
+                // by path — the file's own absolute path on whichever host
+                // the server runs on, which is what the remote tab is keyed
+                // by too; progress/log traffic is dropped.
                 if msg.get("method").and_then(|m| m.as_str())
                     == Some("textDocument/publishDiagnostics")
                 {
-                    if let (Some(app), Some(uri)) = (
-                        app.as_ref(),
-                        msg.pointer("/params/uri").and_then(|u| u.as_str()),
-                    ) {
-                        crate::web::emit_all(
-                            app,
+                    if let Some(uri) = msg.pointer("/params/uri").and_then(|u| u.as_str()) {
+                        server.emit(
                             "lsp://diagnostics",
                             json!({
                                 "path": from_uri(uri),
@@ -412,17 +575,50 @@ fn reader_loop(server: Arc<Server>, stdout: std::process::ChildStdout, app: Opti
     }
 }
 
-/// Spawn `cmd` in `root`. Reports `starting` on success and `failed` (with
-/// the reason — most often "<bin> not found") when it can't; the caller
-/// still gets the Err for its own reply.
+/// Which server a command means: the launch command, the workspace root it
+/// runs in, and the host — this machine (`conn` None), or an ssh workspace,
+/// with the manager that owns its connection. Every command builds one of
+/// these from its wire arguments and hands it down; nothing below the
+/// commands sees a bare `conn`.
+struct Target<'a> {
+    root: &'a str,
+    cmd: &'a [String],
+    conn: Option<&'a SshConn>,
+    ssh: &'a SshManager,
+}
+
+impl Target<'_> {
+    fn key(&self) -> String {
+        server_key(self.cmd, self.root, self.conn)
+    }
+}
+
+/// The server map / status book key. `cmd@root` locally; over ssh the
+/// connection's pool key goes between them (`cmd@user@host:port:root`), so
+/// the same server in the same-named directory on two hosts is two servers.
+/// ui/src/lspStatus.js launchKey renders the identical string — it has to,
+/// since the chip matches `lsp://status` events by it.
+fn server_key(cmd: &[String], root: &str, conn: Option<&SshConn>) -> String {
+    match conn {
+        Some(c) => format!("{}@{}:{root}", cmd.join(" "), c.key()),
+        None => format!("{}@{root}", cmd.join(" ")),
+    }
+}
+
+/// Spawn the target's server. Reports `starting` on success and `failed`
+/// (with the reason — most often "<bin> not found") when it can't; the
+/// caller still gets the Err for its own reply.
 fn spawn_server(
-    cmd: &[String],
-    root: &str,
+    target: &Target<'_>,
     app: Option<AppHandle>,
     book: &StatusBook,
 ) -> Result<Arc<Server>, String> {
-    let key = format!("{}@{root}", cmd.join(" "));
-    match spawn_child(cmd, root, app.clone(), book, &key) {
+    let key = target.key();
+    let spawned = match target.conn {
+        Some(conn) => spawn_remote(target.ssh, conn, target.cmd, target.root, app.clone(), book, &key),
+        None => spawn_local(target.cmd, target.root, app.clone(), book, &key),
+    };
+    match spawned {
         Ok(server) => {
             book.set(app.as_ref(), &key, ServerStatus::Starting, None);
             Ok(server)
@@ -434,7 +630,7 @@ fn spawn_server(
     }
 }
 
-fn spawn_child(
+fn spawn_local(
     cmd: &[String],
     root: &str,
     app: Option<AppHandle>,
@@ -465,44 +661,123 @@ fn spawn_child(
         .map_err(|e| format!("failed to start {}: {e}", cmd[0]))?;
     let stdin = child.stdin.take().ok_or("no stdin")?;
     let stdout = child.stdout.take().ok_or("no stdout")?;
-    let server = Arc::new(Server {
-        child: Mutex::new(child),
-        writer: Mutex::new(stdin),
-        pending: Mutex::new(HashMap::new()),
-        next_id: AtomicI64::new(1),
-        opened: Mutex::new(HashMap::new()),
-        init: tokio::sync::Mutex::new(false),
-        alive: AtomicBool::new(true),
-        killed: AtomicBool::new(false),
-        key: key.to_string(),
-        book: book.clone(),
-        app: app.clone(),
+    Ok(Server::over(
+        Transport::Local { child: Mutex::new(child), stdin: Mutex::new(stdin) },
+        Box::new(stdout),
+        key,
+        book,
+        app,
+    ))
+}
+
+/// The same server on the host, over an exec channel. The channel is split:
+/// its write half is the transport, its read half is drained by a task on
+/// the runtime into the reader thread's pipe (see ChannelReader). A remote
+/// that can't run the command — binary missing, `cd` failing — ends the
+/// channel at once, which the reader reports as `exited` and the handshake
+/// as "exited before answering initialize".
+fn spawn_remote(
+    ssh: &SshManager,
+    conn: &SshConn,
+    cmd: &[String],
+    root: &str,
+    app: Option<AppHandle>,
+    book: &StatusBook,
+    key: &str,
+) -> Result<Arc<Server>, String> {
+    let channel = ssh
+        .exec_stream(conn, &remote_launch_cmd(cmd, root))
+        .map_err(|e| format!("failed to start {} on {}: {e}", cmd[0], conn.host))?;
+    let (mut read, write) = channel.split();
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    tauri::async_runtime::spawn(async move {
+        while let Some(msg) = read.wait().await {
+            match msg {
+                ChannelMsg::Data { data } => {
+                    if tx.send(data.to_vec()).is_err() {
+                        break; // the reader thread is gone; nothing to feed
+                    }
+                }
+                // stderr: a local server's is /dev/null, so is this.
+                ChannelMsg::ExtendedData { .. } => {}
+                ChannelMsg::Eof | ChannelMsg::Close => break,
+                _ => {}
+            }
+        }
+        // tx drops here: EOF for the reader thread.
     });
-    let reader_server = server.clone();
-    std::thread::spawn(move || reader_loop(reader_server, stdout, app));
-    Ok(server)
+    Ok(Server::over(
+        Transport::Ssh { write: Mutex::new(write) },
+        Box::new(ChannelReader { rx, buf: Vec::new(), pos: 0 }),
+        key,
+        book,
+        app,
+    ))
+}
+
+/// The command a server is started with on a remote: cd into the root, then
+/// exec the user's login shell running it. A login shell (`-l`) is what
+/// makes the host's profile apply — brew, bun, cargo and friends put
+/// themselves on PATH there, and sshd's own `$SHELL -c` skips it. The
+/// `${SHELL:-/bin/sh}` covers an account with no shell set. Arguments that
+/// need quoting get it for the inner shell, then the whole line is quoted
+/// once more for the `-c`; the plain ones (which is all of them, for every
+/// server in the table) stay bare so the command reads as itself in a log.
+/// `xcrun:` (the local Xcode lookup) becomes the bare tool, which on a mac
+/// is the same shim and on anything else the only sensible reading.
+fn remote_launch_cmd(cmd: &[String], root: &str) -> String {
+    let words: Vec<String> = cmd
+        .iter()
+        .enumerate()
+        .map(|(i, w)| {
+            let w = if i == 0 { w.strip_prefix("xcrun:").unwrap_or(w) } else { w };
+            shell_word(w)
+        })
+        .collect();
+    format!(
+        "cd {} && exec \"${{SHELL:-/bin/sh}}\" -lc {}",
+        ssh::quote_arg(root),
+        ssh::quote_arg(&words.join(" "))
+    )
+}
+
+/// A word as a POSIX shell reads it back: bare when it is only the
+/// characters no shell gives meaning to, single-quoted otherwise.
+fn shell_word(w: &str) -> String {
+    let plain = !w.is_empty()
+        && w.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-./:=@%+,".contains(&b));
+    if plain { w.to_string() } else { ssh::quote_arg(w) }
+}
+
+/// "Is `bin` runnable on the host": `command -v` under the same login shell
+/// the launch uses, so the two agree on PATH. Exit status is the answer.
+fn remote_probe_cmd(bin: &str) -> String {
+    let bin = bin.strip_prefix("xcrun:").unwrap_or(bin);
+    format!(
+        "\"${{SHELL:-/bin/sh}}\" -lc {}",
+        ssh::quote_arg(&format!("command -v {} >/dev/null 2>&1", ssh::quote_arg(bin)))
+    )
 }
 
 fn get_or_spawn(
     state: &LspState,
-    key: &str,
-    cmd: &[String],
-    root: &str,
+    target: &Target<'_>,
     app: Option<AppHandle>,
 ) -> Result<Arc<Server>, String> {
+    let key = target.key();
     let mut map = state.servers.lock().unwrap();
-    if let Some(s) = map.get(key) {
+    if let Some(s) = map.get(&key) {
         if s.alive.load(Ordering::SeqCst) {
             return Ok(s.clone());
         }
-        map.remove(key); // died — reap and respawn below
+        map.remove(&key); // died — reap and respawn below
     }
-    let server = spawn_server(cmd, root, app, &state.book)?;
-    map.insert(key.to_string(), server.clone());
+    let server = spawn_server(target, app, &state.book)?;
+    map.insert(key, server.clone());
     Ok(server)
 }
 
-/// Spawn/reuse the server for `cmd`@`root` and hand back the live handle. The
+/// Spawn/reuse the target's server and hand back the live handle. The
 /// initialize handshake is idempotent, so every entry point can call this.
 /// The handshake's outcome is reported: `ready` the once it completes,
 /// `failed` when it doesn't (a timeout is the usual shape — a server that
@@ -511,15 +786,14 @@ fn get_or_spawn(
 async fn ready_server(
     state: &LspState,
     app: AppHandle,
-    root: &str,
-    cmd: &[String],
+    target: &Target<'_>,
 ) -> Result<Arc<Server>, String> {
-    if cmd.is_empty() {
+    if target.cmd.is_empty() {
         return Err("no server command".into());
     }
-    let key = format!("{}@{root}", cmd.join(" "));
-    let server = get_or_spawn(state, &key, cmd, root, Some(app.clone()))?;
-    match server.ensure_init(root).await {
+    let key = target.key();
+    let server = get_or_spawn(state, target, Some(app.clone()))?;
+    match server.ensure_init(target.root).await {
         Ok(true) => state.book.set(Some(&app), &key, ServerStatus::Ready, None),
         Ok(false) => {}
         Err(e) => {
@@ -530,7 +804,25 @@ async fn ready_server(
     Ok(server)
 }
 
-/// The last reported state for `cmd`@`root` — { key, state, detail? } — or
+/// Is `bin` installed — here, or on the host when `conn` is given. The
+/// local answer is nav_probe's (PATH widened for brew/bun, `xcrun:` through
+/// the toolchain); the remote one is `command -v` under a login shell on
+/// the host. ui/src/lsp.js caches the answer per (host, binary) for the run.
+#[tauri::command(async)]
+pub fn lsp_probe(
+    ssh_mgr: State<'_, SshManager>,
+    bin: String,
+    conn: Option<SshConn>,
+) -> bool {
+    match conn {
+        None => nav::probe_one(&bin),
+        Some(conn) => ssh_mgr
+            .exec(&conn, &remote_probe_cmd(&bin))
+            .is_ok_and(|(_, _, code)| code == 0),
+    }
+}
+
+/// The last reported state for the target — { key, state, detail? } — or
 /// null when nothing has ever been spawned under that key. What the status
 /// chip paints from on open, ahead of any event.
 #[tauri::command]
@@ -538,12 +830,12 @@ pub async fn lsp_status(
     state: State<'_, LspState>,
     root: String,
     cmd: Vec<String>,
+    conn: Option<SshConn>,
 ) -> Result<Value, String> {
-    let key = format!("{}@{root}", cmd.join(" "));
-    Ok(state.book.get(&key).unwrap_or(Value::Null))
+    Ok(state.book.get(&server_key(&cmd, &root, conn.as_ref())).unwrap_or(Value::Null))
 }
 
-/// Spawn and initialize `cmd`@`root` now, without waiting for the first
+/// Spawn and initialize the target now, without waiting for the first
 /// request to need it — so the chip can show the server coming up as the
 /// file opens, and the first completion finds it already warm. Idempotent
 /// against a live server. The reply is the status record; the transitions
@@ -552,29 +844,35 @@ pub async fn lsp_status(
 pub async fn lsp_start(
     app: AppHandle,
     state: State<'_, LspState>,
+    ssh_mgr: State<'_, SshManager>,
     root: String,
     cmd: Vec<String>,
+    conn: Option<SshConn>,
 ) -> Result<Value, String> {
-    let key = format!("{}@{root}", cmd.join(" "));
-    let _ = ready_server(&state, app, &root, &cmd).await;
-    Ok(state.book.get(&key).unwrap_or(Value::Null))
+    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref(), ssh: &ssh_mgr };
+    let _ = ready_server(&state, app, &target).await;
+    Ok(state.book.get(&target.key()).unwrap_or(Value::Null))
 }
 
-/// Kill whatever is running under `cmd`@`root` and start it afresh. The
+/// Kill whatever is running under the target's key and start it afresh. The
 /// kill is silent (see kill / on_eof), so the only events are the new
 /// server's `starting` and `ready` — or its `failed`.
 #[tauri::command]
 pub async fn lsp_restart(
     app: AppHandle,
     state: State<'_, LspState>,
+    ssh_mgr: State<'_, SshManager>,
     root: String,
     cmd: Vec<String>,
+    conn: Option<SshConn>,
 ) -> Result<Value, String> {
-    let key = format!("{}@{root}", cmd.join(" "));
-    if let Some(old) = state.servers.lock().unwrap().remove(&key) {
+    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref(), ssh: &ssh_mgr };
+    let key = target.key();
+    let old = state.servers.lock().unwrap().remove(&key);
+    if let Some(old) = old {
         old.kill();
     }
-    let _ = ready_server(&state, app, &root, &cmd).await;
+    let _ = ready_server(&state, app, &target).await;
     Ok(state.book.get(&key).unwrap_or(Value::Null))
 }
 
@@ -586,14 +884,13 @@ async fn doc_request_params(
     state: &LspState,
     app: AppHandle,
     method: &str,
-    root: &str,
+    target: &Target<'_>,
     path: &str,
     lang_id: &str,
-    cmd: &[String],
     text: &str,
     mut params: Value,
 ) -> Result<Value, String> {
-    let server = ready_server(state, app, root, cmd).await?;
+    let server = ready_server(state, app, target).await?;
     server.sync_doc(path, lang_id, text)?;
     params["textDocument"] = json!({"uri": to_uri(path)});
     server.request(method, params).await
@@ -605,16 +902,15 @@ async fn doc_request(
     state: &LspState,
     app: AppHandle,
     method: &str,
-    root: &str,
+    target: &Target<'_>,
     path: &str,
     lang_id: &str,
-    cmd: &[String],
     line: u32,
     character: u32,
     text: &str,
 ) -> Result<Value, String> {
     doc_request_params(
-        state, app, method, root, path, lang_id, cmd, text,
+        state, app, method, target, path, lang_id, text,
         json!({"position": {"line": line, "character": character}}),
     )
     .await
@@ -657,12 +953,15 @@ fn normalize(result: Value) -> Vec<Value> {
 
 /// Semantic go-to-definition. `cmd` is the launch command the UI resolved
 /// (["rust-analyzer"], ["bun","x","typescript-language-server","--stdio"], …);
-/// `text` is the live buffer. Errors just mean "use the text-search tier".
+/// `text` is the live buffer; `conn` names the ssh workspace the file is on,
+/// where the server then runs too. Errors just mean "use the text-search
+/// tier" (nav.rs find_definition, which works over sftp as well).
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn lsp_definition(
     app: AppHandle,
     state: State<'_, LspState>,
+    ssh_mgr: State<'_, SshManager>,
     root: String,
     path: String,
     lang_id: String,
@@ -670,36 +969,25 @@ pub async fn lsp_definition(
     line: u32,
     character: u32,
     text: String,
-    conn: Option<crate::ssh::SshConn>,
+    conn: Option<SshConn>,
 ) -> Result<Vec<Value>, String> {
-    // DEGRADE for remote anchors. A remote LSP would mean running the language
-    // server on the host over an `exec_stream` channel (resolve via `"$SHELL"
-    // -lc '<server> …'` so the remote PATH/toolchain applies) and speaking the
-    // same JSON-RPC over the channel's stdio with remote file URIs — the Server
-    // model here is bound to a local std::process::Child, so that's a larger
-    // change than this phase takes on. Returning an empty result makes the
-    // editor fall back to the nav.rs grep-based find_definition, which already
-    // works over SFTP for remote files.
-    // TODO(ssh): wire a persistent remote LSP server (channel-backed Server
-    // variant + initialize handshake) for semantic go-to-definition on remote.
-    if conn.is_some() {
-        return Ok(vec![]);
-    }
+    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref(), ssh: &ssh_mgr };
     let result = doc_request(
         &state, app, "textDocument/definition",
-        &root, &path, &lang_id, &cmd, line, character, &text,
+        &target, &path, &lang_id, line, character, &text,
     )
     .await?;
     Ok(normalize(result))
 }
 
 /// textDocument/hover at a position. Returns the raw Hover result (the UI
-/// extracts markdown via lspMap.js), Null when the anchor is remote.
+/// extracts markdown via lspMap.js).
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn lsp_hover(
     app: AppHandle,
     state: State<'_, LspState>,
+    ssh_mgr: State<'_, SshManager>,
     root: String,
     path: String,
     lang_id: String,
@@ -707,25 +995,24 @@ pub async fn lsp_hover(
     line: u32,
     character: u32,
     text: String,
-    conn: Option<crate::ssh::SshConn>,
+    conn: Option<SshConn>,
 ) -> Result<Value, String> {
-    if conn.is_some() {
-        return Ok(Value::Null);
-    }
+    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref(), ssh: &ssh_mgr };
     doc_request(
         &state, app, "textDocument/hover",
-        &root, &path, &lang_id, &cmd, line, character, &text,
+        &target, &path, &lang_id, line, character, &text,
     )
     .await
 }
 
 /// textDocument/completion at a position. Returns the raw CompletionItem[] /
-/// CompletionList (mapped to CM options in lspMap.js), Null when remote.
+/// CompletionList (mapped to CM options in lspMap.js).
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn lsp_completion(
     app: AppHandle,
     state: State<'_, LspState>,
+    ssh_mgr: State<'_, SshManager>,
     root: String,
     path: String,
     lang_id: String,
@@ -733,26 +1020,24 @@ pub async fn lsp_completion(
     line: u32,
     character: u32,
     text: String,
-    conn: Option<crate::ssh::SshConn>,
+    conn: Option<SshConn>,
 ) -> Result<Value, String> {
-    if conn.is_some() {
-        return Ok(Value::Null);
-    }
+    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref(), ssh: &ssh_mgr };
     doc_request(
         &state, app, "textDocument/completion",
-        &root, &path, &lang_id, &cmd, line, character, &text,
+        &target, &path, &lang_id, line, character, &text,
     )
     .await
 }
 
 /// textDocument/references at a position → every use of the symbol, including
-/// its declaration. Same normalized shape as lsp_definition; empty when remote
-/// (there is no text-search tier for this one, so the panel says so).
+/// its declaration. Same normalized shape as lsp_definition.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn lsp_references(
     app: AppHandle,
     state: State<'_, LspState>,
+    ssh_mgr: State<'_, SshManager>,
     root: String,
     path: String,
     lang_id: String,
@@ -760,14 +1045,12 @@ pub async fn lsp_references(
     line: u32,
     character: u32,
     text: String,
-    conn: Option<crate::ssh::SshConn>,
+    conn: Option<SshConn>,
 ) -> Result<Vec<Value>, String> {
-    if conn.is_some() {
-        return Ok(vec![]);
-    }
+    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref(), ssh: &ssh_mgr };
     let result = doc_request_params(
         &state, app, "textDocument/references",
-        &root, &path, &lang_id, &cmd, &text,
+        &target, &path, &lang_id, &text,
         json!({
             "position": {"line": line, "character": character},
             "context": {"includeDeclaration": true},
@@ -778,12 +1061,13 @@ pub async fn lsp_references(
 }
 
 /// textDocument/signatureHelp at a position. Raw SignatureHelp (lspMap.js
-/// picks the active signature and parameter out of it), Null when remote.
+/// picks the active signature and parameter out of it).
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn lsp_signature_help(
     app: AppHandle,
     state: State<'_, LspState>,
+    ssh_mgr: State<'_, SshManager>,
     root: String,
     path: String,
     lang_id: String,
@@ -791,14 +1075,12 @@ pub async fn lsp_signature_help(
     line: u32,
     character: u32,
     text: String,
-    conn: Option<crate::ssh::SshConn>,
+    conn: Option<SshConn>,
 ) -> Result<Value, String> {
-    if conn.is_some() {
-        return Ok(Value::Null);
-    }
+    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref(), ssh: &ssh_mgr };
     doc_request(
         &state, app, "textDocument/signatureHelp",
-        &root, &path, &lang_id, &cmd, line, character, &text,
+        &target, &path, &lang_id, line, character, &text,
     )
     .await
 }
@@ -812,6 +1094,7 @@ pub async fn lsp_signature_help(
 pub async fn lsp_code_action(
     app: AppHandle,
     state: State<'_, LspState>,
+    ssh_mgr: State<'_, SshManager>,
     root: String,
     path: String,
     lang_id: String,
@@ -822,14 +1105,12 @@ pub async fn lsp_code_action(
     end_character: u32,
     diagnostics: Vec<Value>,
     text: String,
-    conn: Option<crate::ssh::SshConn>,
+    conn: Option<SshConn>,
 ) -> Result<Value, String> {
-    if conn.is_some() {
-        return Ok(Value::Null);
-    }
+    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref(), ssh: &ssh_mgr };
     doc_request_params(
         &state, app, "textDocument/codeAction",
-        &root, &path, &lang_id, &cmd, &text,
+        &target, &path, &lang_id, &text,
         json!({
             "range": {
                 "start": {"line": start_line, "character": start_character},
@@ -850,6 +1131,7 @@ pub async fn lsp_code_action(
 pub async fn lsp_prepare_rename(
     app: AppHandle,
     state: State<'_, LspState>,
+    ssh_mgr: State<'_, SshManager>,
     root: String,
     path: String,
     lang_id: String,
@@ -857,14 +1139,12 @@ pub async fn lsp_prepare_rename(
     line: u32,
     character: u32,
     text: String,
-    conn: Option<crate::ssh::SshConn>,
+    conn: Option<SshConn>,
 ) -> Result<Value, String> {
-    if conn.is_some() {
-        return Ok(Value::Null);
-    }
+    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref(), ssh: &ssh_mgr };
     doc_request(
         &state, app, "textDocument/prepareRename",
-        &root, &path, &lang_id, &cmd, line, character, &text,
+        &target, &path, &lang_id, line, character, &text,
     )
     .await
 }
@@ -878,6 +1158,7 @@ pub async fn lsp_prepare_rename(
 pub async fn lsp_rename(
     app: AppHandle,
     state: State<'_, LspState>,
+    ssh_mgr: State<'_, SshManager>,
     root: String,
     path: String,
     lang_id: String,
@@ -886,14 +1167,12 @@ pub async fn lsp_rename(
     character: u32,
     new_name: String,
     text: String,
-    conn: Option<crate::ssh::SshConn>,
+    conn: Option<SshConn>,
 ) -> Result<Value, String> {
-    if conn.is_some() {
-        return Ok(Value::Null);
-    }
+    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref(), ssh: &ssh_mgr };
     doc_request_params(
         &state, app, "textDocument/rename",
-        &root, &path, &lang_id, &cmd, &text,
+        &target, &path, &lang_id, &text,
         json!({
             "position": {"line": line, "character": character},
             "newName": new_name,
@@ -910,6 +1189,7 @@ pub async fn lsp_rename(
 pub async fn lsp_formatting(
     app: AppHandle,
     state: State<'_, LspState>,
+    ssh_mgr: State<'_, SshManager>,
     root: String,
     path: String,
     lang_id: String,
@@ -917,14 +1197,12 @@ pub async fn lsp_formatting(
     tab_size: u32,
     insert_spaces: bool,
     text: String,
-    conn: Option<crate::ssh::SshConn>,
+    conn: Option<SshConn>,
 ) -> Result<Value, String> {
-    if conn.is_some() {
-        return Ok(Value::Null);
-    }
+    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref(), ssh: &ssh_mgr };
     doc_request_params(
         &state, app, "textDocument/formatting",
-        &root, &path, &lang_id, &cmd, &text,
+        &target, &path, &lang_id, &text,
         json!({
             "options": {
                 "tabSize": tab_size,
@@ -946,15 +1224,14 @@ pub async fn lsp_formatting(
 pub async fn lsp_code_action_resolve(
     app: AppHandle,
     state: State<'_, LspState>,
+    ssh_mgr: State<'_, SshManager>,
     root: String,
     cmd: Vec<String>,
     action: Value,
-    conn: Option<crate::ssh::SshConn>,
+    conn: Option<SshConn>,
 ) -> Result<Value, String> {
-    if conn.is_some() {
-        return Ok(Value::Null);
-    }
-    let server = ready_server(&state, app, &root, &cmd).await?;
+    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref(), ssh: &ssh_mgr };
+    let server = ready_server(&state, app, &target).await?;
     server.request("codeAction/resolve", action).await
 }
 
@@ -965,16 +1242,15 @@ pub async fn lsp_code_action_resolve(
 pub async fn lsp_execute_command(
     app: AppHandle,
     state: State<'_, LspState>,
+    ssh_mgr: State<'_, SshManager>,
     root: String,
     cmd: Vec<String>,
     command: String,
     arguments: Vec<Value>,
-    conn: Option<crate::ssh::SshConn>,
+    conn: Option<SshConn>,
 ) -> Result<Value, String> {
-    if conn.is_some() {
-        return Ok(Value::Null);
-    }
-    let server = ready_server(&state, app, &root, &cmd).await?;
+    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref(), ssh: &ssh_mgr };
+    let server = ready_server(&state, app, &target).await?;
     server
         .request(
             "workspace/executeCommand",
@@ -989,27 +1265,26 @@ pub async fn lsp_execute_command(
 
 /// textDocument/documentSymbol — the file's outline. Returns the raw reply,
 /// either DocumentSymbol[] (hierarchical; what the capability above asks
-/// for) or SymbolInformation[] (flat; what older servers send regardless),
-/// Null when the anchor is remote. No normalizing here: ui/src/symbols.js
-/// handles both shapes against the live buffer, where the offsets are.
+/// for) or SymbolInformation[] (flat; what older servers send regardless).
+/// No normalizing here: ui/src/symbols.js handles both shapes against the
+/// live buffer, where the offsets are.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn lsp_document_symbols(
     app: AppHandle,
     state: State<'_, LspState>,
+    ssh_mgr: State<'_, SshManager>,
     root: String,
     path: String,
     lang_id: String,
     cmd: Vec<String>,
     text: String,
-    conn: Option<crate::ssh::SshConn>,
+    conn: Option<SshConn>,
 ) -> Result<Value, String> {
-    if conn.is_some() {
-        return Ok(Value::Null);
-    }
+    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref(), ssh: &ssh_mgr };
     doc_request_params(
         &state, app, "textDocument/documentSymbol",
-        &root, &path, &lang_id, &cmd, &text,
+        &target, &path, &lang_id, &text,
         json!({}),
     )
     .await

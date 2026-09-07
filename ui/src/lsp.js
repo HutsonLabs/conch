@@ -5,6 +5,11 @@
 // backend — resolving how to launch a file's server, issuing the requests,
 // and painting the #editor-hint bar when nothing is installed.
 //
+// Where the server runs is where the file is. A remote (ssh) workspace's
+// server runs on the host — lsp.rs starts it over the connection — so every
+// request here carries the anchor's `conn`, the probes ask that host, and
+// the launch key names it. Nothing else about a remote file is different.
+//
 // The hint bar's primary button is the one-click install (lspStatusUi.js
 // runs the plan in a terminal and waits for the binary — asked for through
 // an `lsp-install` window event, so the dependency runs one way); the
@@ -23,32 +28,29 @@ import { getSetting } from "./settings.js";
 import { activeTermId } from "./terminals.js";
 import { activeConn } from "./anchors.js";
 import {
-  SERVERS, LANG_ID, extOf, serverForExt, launchFor, launchKey, installOptions, installPlan,
+  SERVERS, LANG_ID, extOf, serverForExt, launchFor, launchKey, createProbeCache,
+  installOptions, installPlan,
 } from "./lspStatus.js";
 import { SESSION, hintFor, markHintShown } from "./lspAutoInstall.js";
 
 export { SERVERS };
 
-const probeCache = new Map(); // probe name -> bool, per app run
-
-/// Is each of `names` installed — cached for the run, since the answer only
-/// changes when the user installs something (probeFresh is for then).
-export async function probe(names) {
-  const missing = names.filter((n) => !probeCache.has(n));
-  if (missing.length) {
-    const got = await invoke("nav_probe", { names: missing });
-    missing.forEach((n, i) => probeCache.set(n, !!got[i]));
-  }
-  return names.map((n) => probeCache.get(n));
-}
+/// Is each of `names` installed on `conn`'s host (null: here) — cached for
+/// the run per host, since the answer only changes when the user installs
+/// something (probeFresh is for then). Locally one nav_probe answers the
+/// batch; on an ssh host each name is a `command -v` under a login shell
+/// (lsp_probe), issued together. A peer conn goes through nav_probe too:
+/// tauri.js routes it to the device, where it runs as a local probe.
+const probes = createProbeCache((names, conn) =>
+  conn?.host
+    ? Promise.all(names.map((bin) => invoke("lsp_probe", { bin, conn })))
+    : invoke("nav_probe", { names, conn }),
+);
+export const probe = (names, conn = null) => probes.probe(names, conn);
 
 /// Ask the backend again and refresh the cache: the install poller's probe,
 /// and what makes serverFor see a binary that has just landed.
-export async function probeFresh(names) {
-  const got = await invoke("nav_probe", { names });
-  names.forEach((n, i) => probeCache.set(n, !!got[i]));
-  return names.map((n) => probeCache.get(n));
-}
+export const probeFresh = (names, conn = null) => probes.probeFresh(names, conn);
 
 const FAIL_COOLDOWN_MS = 5 * 60 * 1000;
 const failedAt = new Map(); // launch key -> last failure time, to avoid a respawn per click
@@ -60,21 +62,23 @@ export function clearFailure(key) {
   failedAt.delete(key);
 }
 
-/// Resolve how to launch this file's server, or null when LSP is off, the
-/// anchor is remote (the server would have to run on the host — a later
-/// increment), nothing runnable is installed, or the server recently failed.
+/// Resolve how to launch this file's server, or null when LSP is off,
+/// nothing runnable is installed on the file's host, or the server recently
+/// failed. The host is the active anchor's connection (null here, an ssh
+/// descriptor there): the probes ask it, the key names it, and every request
+/// carries it as `conn` so the backend runs the server where the file is.
 async function serverFor(ext, root) {
   if (!getSetting("lspEnabled")) return null;
-  if (activeConn()) return null;
+  const conn = activeConn();
   const s = serverForExt(ext);
   const langId = LANG_ID[ext];
   if (!s || !langId) return null;
-  const [hasBin, hasBun] = await probe([s.bin, "bun"]);
+  const [hasBin, hasBun] = await probe([s.bin, "bun"], conn);
   const cmd = launchFor(s, ext, { hasBin, hasBun });
   if (!cmd) return null;
-  const key = launchKey(cmd, root);
+  const key = launchKey(cmd, root, conn);
   if (Date.now() - (failedAt.get(key) ?? 0) < FAIL_COOLDOWN_MS) return null;
-  return { cmd, langId, key };
+  return { cmd, langId, key, conn };
 }
 
 /// One position-based request through the resolved server, or null when no
@@ -86,7 +90,7 @@ async function positionRequest(command, { root, path, ext, line, character, text
   if (!s) return null;
   try {
     return await invoke(command, {
-      root, path, langId: s.langId, cmd: s.cmd, line, character, text,
+      root, path, langId: s.langId, cmd: s.cmd, line, character, text, conn: s.conn,
     });
   } catch {
     failedAt.set(s.key, Date.now());
@@ -134,7 +138,7 @@ async function serverRequest(command, { root, ext }, args) {
   const s = await serverFor(ext, root);
   if (!s) return null;
   try {
-    return await invoke(command, { root, cmd: s.cmd, ...args });
+    return await invoke(command, { root, cmd: s.cmd, conn: s.conn, ...args });
   } catch {
     failedAt.set(s.key, Date.now());
     return null;
@@ -149,7 +153,7 @@ export async function lspCodeActions({ root, path, ext, range, diagnostics, text
   if (!s) return null;
   try {
     return await invoke("lsp_code_action", {
-      root, path, langId: s.langId, cmd: s.cmd, text,
+      root, path, langId: s.langId, cmd: s.cmd, text, conn: s.conn,
       startLine: range.start.line, startCharacter: range.start.character,
       endLine: range.end.line, endCharacter: range.end.character,
       diagnostics: diagnostics ?? [],
@@ -192,7 +196,7 @@ export async function lspPrepareRename({ root, path, ext, line, character, text 
   if (!s) return { server: false, ok: false, result: null };
   try {
     const result = await invoke("lsp_prepare_rename", {
-      root, path, langId: s.langId, cmd: s.cmd, line, character, text,
+      root, path, langId: s.langId, cmd: s.cmd, line, character, text, conn: s.conn,
     });
     return { server: true, ok: true, result };
   } catch {
@@ -208,7 +212,7 @@ export async function lspRename({ root, path, ext, line, character, text }, newN
   if (!s) return null;
   try {
     return await invoke("lsp_rename", {
-      root, path, langId: s.langId, cmd: s.cmd, line, character, newName, text,
+      root, path, langId: s.langId, cmd: s.cmd, line, character, newName, text, conn: s.conn,
     });
   } catch {
     failedAt.set(s.key, Date.now());
@@ -224,7 +228,7 @@ export async function lspFormatting({ root, path, ext, text, tabSize, insertSpac
   if (!s) return null;
   try {
     return await invoke("lsp_formatting", {
-      root, path, langId: s.langId, cmd: s.cmd, text,
+      root, path, langId: s.langId, cmd: s.cmd, text, conn: s.conn,
       tabSize: tabSize ?? 2, insertSpaces: insertSpaces !== false,
     });
   } catch {
@@ -271,7 +275,7 @@ export async function updateLspHint(path, { force = false } = {}) {
   const auto = hintFor(getUiState().lspAutoInstall, s.id, SESSION);
   if (auto?.kind === "handling" && !force) return hideBar();
 
-  const [hasBin, hasBrew, hasBun] = await probe([s.bin, "brew", "bun"]);
+  const [hasBin, hasBrew, hasBun] = await probe([s.bin, "brew", "bun"], activeConn());
   if (hasBin && !force) return hideBar();
   const options = installOptions(s, { hasBrew, hasBun });
   if (!options.length && !force) return hideBar(); // bunx runs it on demand
@@ -352,14 +356,14 @@ async function pasteToTerminal(btn, cmd) {
 /// (DocumentSymbol[] or SymbolInformation[]; symbols.js normalizes both), or
 /// null when no server can run or it errors. Takes the editor's doc context
 /// ({ root, path, ext }, the same shape every wrapper above takes — root and
-/// ext are how the server is resolved) plus the live text; a remote anchor
-/// resolves to no server, and the caller falls back to the syntax tree.
+/// ext are how the server is resolved) plus the live text; without a server
+/// the caller falls back to the syntax tree.
 export async function lspDocumentSymbols({ root, path, ext, text }) {
   const s = await serverFor(ext, root);
   if (!s) return null;
   try {
     return await invoke("lsp_document_symbols", {
-      root, path, langId: s.langId, cmd: s.cmd, text,
+      root, path, langId: s.langId, cmd: s.cmd, text, conn: s.conn,
     });
   } catch {
     failedAt.set(s.key, Date.now());

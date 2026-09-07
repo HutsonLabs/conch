@@ -19,7 +19,7 @@ pub fn nav_probe(names: Vec<String>) -> Vec<bool> {
     names.iter().map(|n| probe_one(n)).collect()
 }
 
-fn probe_one(name: &str) -> bool {
+pub(crate) fn probe_one(name: &str) -> bool {
     if let Some(tool) = name.strip_prefix("xcrun:") {
         return std::process::Command::new("/usr/bin/xcrun")
             .args(["--find", tool])

@@ -22,6 +22,12 @@
 // vscode-langservers bundle) can't be run through `bun x`; it gets a global
 // `bun install -g` instead, which puts the binary on ~/.bun/bin where the
 // backend looks.
+//
+// Remote (ssh) workspaces are not a lesser mode: their server runs on the
+// host (lsp.rs spawns it over the connection), so the chip reports the same
+// kinds for them. What differs is keyed by host — the launch key, and the
+// probe cache — and the tooltip names the host.
+import { hostKey } from "./hostPaths.js";
 
 export const BREW_INSTALL =
   '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"';
@@ -113,9 +119,49 @@ export function launchFor(server, ext, { hasBin, hasBun }) {
   return null;
 }
 
-/// The backend's map key for a spawned server: `${command}@${root}`.
-export function launchKey(cmd, root) {
-  return `${cmd.join(" ")}@${root}`;
+/// What a connection adds to a per-host key: the ssh pool key (user@host:port,
+/// as hostPaths.js renders it and ssh.rs's SshConn::key() does), the pairing
+/// for a peer, nothing for local.
+export function connTag(conn) {
+  if (!conn) return "";
+  if (conn.kind === "peer") return `peer:${conn.id}`;
+  return hostKey(conn);
+}
+
+/// The backend's map key for a spawned server: `${command}@${root}` locally,
+/// `${command}@${user}@${host}:${port}:${root}` over ssh — lsp.rs server_key,
+/// character for character, since the chip matches `lsp://status` events
+/// by it. A peer conn adds nothing: a call forwarded to a paired device runs
+/// on that device's own backend as a local one, and reports under the local
+/// key.
+export function launchKey(cmd, root, conn = null) {
+  const tag = conn?.host ? connTag(conn) : "";
+  return `${cmd.join(" ")}@${tag ? `${tag}:` : ""}${root}`;
+}
+
+/// One "is this binary installed" answer per (host, name) for the run: a
+/// probe is a round trip — an ssh exec, on a remote — and the answer only
+/// changes when something gets installed, which is what probeFresh is for.
+/// `fetch(names, conn)` is the backend call (lsp.js wires it to nav_probe /
+/// lsp_probe); the cache never sees a name it already holds unless asked.
+export function createProbeCache(fetch) {
+  const cache = new Map(); // `${connTag}|${name}` -> bool
+  const keyOf = (conn, n) => `${connTag(conn)}|${n}`;
+  return {
+    async probe(names, conn = null) {
+      const missing = names.filter((n) => !cache.has(keyOf(conn, n)));
+      if (missing.length) {
+        const got = await fetch(missing, conn);
+        missing.forEach((n, i) => cache.set(keyOf(conn, n), !!got[i]));
+      }
+      return names.map((n) => cache.get(keyOf(conn, n)));
+    },
+    async probeFresh(names, conn = null) {
+      const got = await fetch(names, conn);
+      names.forEach((n, i) => cache.set(keyOf(conn, n), !!got[i]));
+      return names.map((n) => cache.get(keyOf(conn, n)));
+    },
+  };
 }
 
 /// Can this server be started at all on this machine.
@@ -177,10 +223,13 @@ export function spinnerDue(kind, sinceMs) {
 // --- statusFor ----------------------------------------------------------------
 
 /// What the chip shows for `path`. `probe(name)` answers "is this binary
-/// installed" for a server's bin and for "bun"; `serverState` is the
-/// reducer's state for this file's launch key (null before the first
-/// answer). Returns { kind, label, title, action?, server? }.
-export function statusFor({ path, servers = SERVERS, probe, serverState, enabled = true, remote = false }) {
+/// installed" for a server's bin and for "bun" — on the file's own host;
+/// `serverState` is the reducer's state for this file's launch key (null
+/// before the first answer); `remote` is the host's label when the file is
+/// on an ssh workspace, and only the tooltip reads it: the server runs there
+/// and reports the same kinds, and the label stays the same width.
+/// Returns { kind, label, title, action?, server? }.
+export function statusFor({ path, servers = SERVERS, probe, serverState, enabled = true, remote = null }) {
   if (!path) return { kind: "none", label: "", title: "No file open" };
   if (!enabled) {
     return { kind: "disabled", label: "servers off",
@@ -192,10 +241,12 @@ export function statusFor({ path, servers = SERVERS, probe, serverState, enabled
     return { kind: "unsupported", label: "no server",
       title: ext ? `No language server known for .${ext} files` : "No language server for this file" };
   }
-  if (remote) {
-    return { kind: "unsupported", label: "no server", server,
-      title: `${server.name} runs locally only — on a remote (ssh) workspace ⌘-click falls back to text search` };
-  }
+  const s = serverStatus(server, probe, serverState);
+  if (remote) s.title += ` (on ${remote})`;
+  return s;
+}
+
+function serverStatus(server, probe, serverState) {
   const phase = serverState?.phase ?? "idle";
   if (phase === "installing") {
     return { kind: "installing", label: `${server.name}: installing…`, server,

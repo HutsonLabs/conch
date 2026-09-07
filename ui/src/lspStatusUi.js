@@ -23,12 +23,18 @@
 // open — its record says so, and the chip offers Restart instead — so a
 // server that can't start doesn't respawn per tab switch.
 //
-// The install runs where the user can watch it: a new terminal tab on the
-// local host (servers run locally — a remote file never gets this far), or
-// the focused local shell when a new tab can't be had. Then the probe is
-// polled every 3s for up to 10 minutes; when the binary appears the file is
-// re-followed, which starts the server and hides the hint bar. Nothing about
-// the install is persisted beyond the hint bar's own dismissal record.
+// A remote (ssh) workspace's server runs on the host — lsp.rs spawns it over
+// the connection — so the chip follows a remote file exactly as a local one:
+// the probes ask the host, the key carries the host (launchKey), the events
+// arrive under that key, and the tooltip says which machine. The one thing
+// the chip does differently for it is nothing.
+//
+// The install runs where the user can watch it, on the file's own host: a
+// new terminal tab there, or the focused shell on that host when a new tab
+// can't be had. Then the probe is polled every 3s for up to 10 minutes; when
+// the binary appears the file is re-followed, which starts the server and
+// hides the hint bar. Nothing about the install is persisted beyond the hint
+// bar's own dismissal record.
 //
 // Since the auto-installer (lspAutoInstallUi.js) this click path is the
 // fallback, not the flow: a workspace's missing servers are installed on
@@ -38,13 +44,12 @@
 // dependency runs one way).
 import { invoke, listen } from "./tauri.js";
 import { getSetting, setSettings, onSettingsChange } from "./settings.js";
-import { activePath, activeConn } from "./anchors.js";
+import { activePath, activeConn, connLabel } from "./anchors.js";
 import { showMenuBelow } from "./menu.js";
 import { announce } from "./a11y.js";
 import { toast } from "./toast.js";
 import { activeShells, runCommandInShell, runInNewTab } from "./terminals.js";
 import { terminalForFile } from "./editorTerminal.js";
-import { sameHost } from "./hostPaths.js";
 import { editorContext, focusEditor } from "./editor.js";
 import { toggleLintPanel } from "./lspLint.js";
 import { probe, probeFresh, clearFailure, showLspHint, updateLspHint } from "./lsp.js";
@@ -91,7 +96,7 @@ function paint() {
     probe: current?.probe,
     serverState: serverStateFor(current),
     enabled,
-    remote: !!activeConn(),
+    remote: current?.conn?.host ? connLabel(current.conn) : null,
   });
   const key = current?.key ?? current?.server?.id ?? null;
   if (next.kind !== status?.kind || key !== paintedKey) {
@@ -143,28 +148,30 @@ async function follow(path) {
   const ext = extOf(path);
   const server = serverForExt(ext);
   const enabled = getSetting("lspEnabled");
-  const remote = !!activeConn();
+  // The file's host: where its server runs, what the probes ask, and part
+  // of its key. null is this machine.
+  const conn = activeConn();
   let probed = {};
   let cmd = null;
   let key = null;
   let plan = [];
   const root = rootFor(path, activePath());
-  if (server && enabled && !remote) {
-    const [hasBin, hasBun, hasBrew] = await probe([server.bin, "bun", "brew"]);
+  if (server && enabled) {
+    const [hasBin, hasBun, hasBrew] = await probe([server.bin, "bun", "brew"], conn);
     if (token !== seq) return;
     probed = { [server.bin]: hasBin, bun: hasBun };
     cmd = launchFor(server, ext, { hasBin, hasBun });
     plan = installPlan(server, { hasBrew, hasBun });
     if (cmd) {
-      key = launchKey(cmd, root);
+      key = launchKey(cmd, root, conn);
       if (!states.has(key)) {
-        const rec = await invoke("lsp_status", { root, cmd }).catch(() => null);
+        const rec = await invoke("lsp_status", { root, cmd, conn }).catch(() => null);
         if (token !== seq) return;
         states.set(key, nextState(null, rec ? { type: "status", ...rec } : null));
       }
     }
   }
-  current = { path, ext, server, root, cmd, key, plan, probe: (n) => probed[n] };
+  current = { path, ext, server, root, cmd, key, conn, plan, probe: (n) => probed[n] };
   paint();
   const st = key ? states.get(key) : null;
   const installing = installs.get(server?.id)?.phase === "installing";
@@ -174,7 +181,7 @@ async function follow(path) {
 /// Spawn + handshake, ahead of any request. The transitions arrive as
 /// events; the invoke's own error is the same story told twice.
 function start(ctx) {
-  invoke("lsp_start", { root: ctx.root, cmd: ctx.cmd }).catch(() => {});
+  invoke("lsp_start", { root: ctx.root, cmd: ctx.cmd, conn: ctx.conn }).catch(() => {});
 }
 
 async function restart(ctx) {
@@ -182,7 +189,7 @@ async function restart(ctx) {
   clearFailure(ctx.key); // requests should reach the new server at once
   states.set(ctx.key, nextState(states.get(ctx.key), { type: "restart" }));
   paint();
-  await invoke("lsp_restart", { root: ctx.root, cmd: ctx.cmd }).catch(() => {});
+  await invoke("lsp_restart", { root: ctx.root, cmd: ctx.cmd, conn: ctx.conn }).catch(() => {});
 }
 
 /// Run the install plan in a terminal, then wait for the binary. `server`
@@ -190,30 +197,32 @@ async function restart(ctx) {
 /// success so its server starts).
 async function install(server, path) {
   if (!server || installs.get(server.id)?.phase === "installing") return;
-  const [hasBrew, hasBun] = await probeFresh(["brew", "bun"]);
+  // The file's host is where the server has to land, so the plan is drawn
+  // from — and run on, and polled on — that host.
+  const conn = activeConn();
+  const [hasBrew, hasBun] = await probeFresh(["brew", "bun"], conn);
   const plan = installPlan(server, { hasBrew, hasBun });
   if (!plan.length) return toast(`${server.name} needs nothing installed — bun runs it`, "info");
   const cmd = installCommand(plan);
 
-  // A tab of its own on the local host, so the output has a place and the
-  // user's own shell stays theirs; the focused local shell when a new tab
-  // can't be had (the shell cap). A remote workspace has no local shell.
-  let ran = false;
-  if (sameHost(null, activeConn())) ran = await runInNewTab(cmd);
+  // A tab of its own (on the active workspace, which is the file's host), so
+  // the output has a place and the user's own shell stays theirs; the
+  // focused shell on that host when a new tab can't be had (the shell cap).
+  let ran = await runInNewTab(cmd);
   if (!ran) {
-    const shell = terminalForFile(null, activeShells());
+    const shell = terminalForFile(conn, activeShells());
     if (shell) {
       showTerminal();
       await runCommandInShell(shell.termId, cmd);
       ran = true;
     }
   }
-  if (!ran) return toast("No local terminal to install in — switch to a local workspace first", "err");
+  if (!ran) return toast("No terminal on this workspace's host to install in", "err");
 
   installs.set(server.id, nextState(IDLE, { type: "install" }));
   paint();
   const found = await pollUntil(async () => {
-    const [hasBin, hasBunNow] = await probeFresh([server.bin, "bun"]);
+    const [hasBin, hasBunNow] = await probeFresh([server.bin, "bun"], conn);
     const ok = runnable(server, { hasBin, hasBun: hasBunNow });
     installs.set(server.id, nextState(installs.get(server.id), { type: "probe", found: ok }));
     return ok;

@@ -3199,6 +3199,7 @@ fn main() {
             lsp::lsp_code_action_resolve,
             lsp::lsp_execute_command,
             lsp::lsp_document_symbols,
+            lsp::lsp_probe,
             lsp::lsp_status,
             lsp::lsp_start,
             lsp::lsp_restart,

@@ -111,6 +111,7 @@ pub async fn dispatch(
                 (
                     app.clone(),
                     app.state(),
+                    app.state::<crate::ssh::SshManager>(),
                     arg(&a, "root")?,
                     arg(&a, "path")?,
                     arg(&a, "langId")?,
@@ -124,16 +125,16 @@ pub async fn dispatch(
         }
         return match cmd {
             "lsp_definition" => {
-                let (ah, st, r, p, l, c, ln, ch, t, cn) = lsp_args!();
-                crate::lsp::lsp_definition(ah, st, r, p, l, c, ln, ch, t, cn).await.and_then(j)
+                let (ah, st, sm, r, p, l, c, ln, ch, t, cn) = lsp_args!();
+                crate::lsp::lsp_definition(ah, st, sm, r, p, l, c, ln, ch, t, cn).await.and_then(j)
             }
             "lsp_hover" => {
-                let (ah, st, r, p, l, c, ln, ch, t, cn) = lsp_args!();
-                crate::lsp::lsp_hover(ah, st, r, p, l, c, ln, ch, t, cn).await.and_then(j)
+                let (ah, st, sm, r, p, l, c, ln, ch, t, cn) = lsp_args!();
+                crate::lsp::lsp_hover(ah, st, sm, r, p, l, c, ln, ch, t, cn).await.and_then(j)
             }
             _ => {
-                let (ah, st, r, p, l, c, ln, ch, t, cn) = lsp_args!();
-                crate::lsp::lsp_completion(ah, st, r, p, l, c, ln, ch, t, cn).await.and_then(j)
+                let (ah, st, sm, r, p, l, c, ln, ch, t, cn) = lsp_args!();
+                crate::lsp::lsp_completion(ah, st, sm, r, p, l, c, ln, ch, t, cn).await.and_then(j)
             }
         };
     }
@@ -332,6 +333,11 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             arg(&a, "conn")?,
         )?),
         "nav_probe" => j(crate::nav::nav_probe(arg(&a, "names")?)),
+        "lsp_probe" => j(crate::lsp::lsp_probe(
+            app.state::<crate::ssh::SshManager>(),
+            arg(&a, "bin")?,
+            arg(&a, "conn")?,
+        )),
         "find_definition" => j(crate::nav::find_definition(
             arg(&a, "root")?,
             arg(&a, "symbol")?,

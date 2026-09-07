@@ -54,7 +54,7 @@ pub struct SshConn {
 impl SshConn {
     // Pool key. Derived from the raw anchor fields (alias + optional overrides)
     // so repeated commands against the same anchor share one connection.
-    fn key(&self) -> String {
+    pub(crate) fn key(&self) -> String {
         format!(
             "{}@{}:{}",
             self.user.clone().unwrap_or_default(),
@@ -466,7 +466,6 @@ impl SshManager {
 
     // Long-lived stdio channel (LSP). Caller drives it
     // via `.wait()` / `.make_writer()` / `.into_stream()`.
-    #[allow(dead_code)] // wired in a later phase
     pub fn exec_stream(
         &self,
         conn: &SshConn,
