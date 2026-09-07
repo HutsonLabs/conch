@@ -33,6 +33,7 @@ import { initLayout, applyLayout, paneOrder } from "./layout.js";
 import { initKeys } from "./keys.js";
 import { initEditorTerminal } from "./editorTerminalUi.js";
 import { initLspStatus } from "./lspStatusUi.js";
+import { initLspAutoInstall } from "./lspAutoInstallUi.js";
 import { openCmdPalette } from "./cmdPalette.js";
 import { openQuickOpen } from "./quickopen.js";
 import { openProjectSearch } from "./searchPanel.js";
@@ -511,6 +512,7 @@ async function bootstrap() {
   initDnd(); // tree-row drags + Finder drops; needs the tree's DOM in place
   initEditor(); // registers its onAnchorChange listener; the first emit re-opens the workspace's last file
   initLspStatus(); // the status bar's language-server chip; follows the editor's lsp-file events
+  initLspAutoInstall(); // installs a workspace's missing servers on open; its onAnchorChange listener must precede initAnchors' first emit
   initIde(activeTerm);
   // The terminal's onAnchorChange listener must be registered before
   // initAnchors emits, so the first emit opens the first tab in the loaded

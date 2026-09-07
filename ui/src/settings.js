@@ -103,6 +103,14 @@ export const DEFAULTS = {
   // at most twice and never again once closed. Off silences them entirely.
   editorHints: true,
   lspEnabled: true,
+  // Install the language servers a workspace's files need when it opens,
+  // without asking (lspAutoInstallUi.js): the tally of extensions picks the
+  // servers, the missing ones are installed in turn on the workspace's own
+  // host, the titlebar shows the progress, and its × declines. On by
+  // default because the alternative — an Install click per file type — is
+  // the "too many steps" this replaces; the switch is here for people who
+  // manage their toolchain by hand.
+  lspAutoInstall: true,
   // Signature help while typing inside a call (lspUi.js). Separate from
   // lspEnabled: it's the one LSP surface that pops up unbidden, and some
   // people want the server for definitions without the popover.

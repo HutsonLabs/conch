@@ -25,6 +25,7 @@ import { activeConn } from "./anchors.js";
 import {
   SERVERS, LANG_ID, extOf, serverForExt, launchFor, launchKey, installOptions, installPlan,
 } from "./lspStatus.js";
+import { SESSION, hintFor, markHintShown } from "./lspAutoInstall.js";
 
 export { SERVERS };
 
@@ -263,6 +264,12 @@ export async function updateLspHint(path, { force = false } = {}) {
   const s = serverForExt(extOf(path));
   const dismissed = getUiState().lspHintDismissed || {};
   if (!s || (dismissed[s.id] && !force)) return hideBar();
+  // The auto-installer (lspAutoInstallUi.js) owns a server it is handling:
+  // the titlebar is the status, and a second surface asking for a click
+  // would be the very "too many steps" it exists to remove. A server it
+  // failed on gets the bar back once, with the reason.
+  const auto = hintFor(getUiState().lspAutoInstall, s.id, SESSION);
+  if (auto?.kind === "handling" && !force) return hideBar();
 
   const [hasBin, hasBrew, hasBun] = await probe([s.bin, "brew", "bun"]);
   if (hasBin && !force) return hideBar();
@@ -276,10 +283,15 @@ export async function updateLspHint(path, { force = false } = {}) {
   el.replaceChildren();
   const text = document.createElement("span");
   text.className = "hint-text";
+  const failed = auto?.kind === "failed" && !hasBin;
   text.textContent = hasBin
     ? `${s.name} is installed — this is how it got there`
-    : `${s.name} not installed — cmd-click falls back to text search`;
+    : failed
+      ? `${s.name} couldn't be installed automatically${auto.detail ? `: ${auto.detail}` : ""}`
+      : `${s.name} not installed — cmd-click falls back to text search`;
+  if (failed) text.title = auto.detail ?? "";
   el.appendChild(text);
+  if (failed) saveUiState({ lspAutoInstall: markHintShown(getUiState().lspAutoInstall, s.id) });
   if (plan.length && !hasBin) {
     // The primary: run the plan in a terminal and start the server when it
     // lands (lspStatusUi.js). The snippets stay for the read-it-first crowd.

@@ -3085,6 +3085,7 @@ fn main() {
             app.manage(worktrees::WatchState::default());
             app.manage(ide::IdePending::default());
             app.manage(lsp::LspState::default());
+            app.manage(lsp_install::Installs::default());
             app.manage(PendingOpen::default());
             app.manage(complete::CompleteState::default());
             match ide::start(app.handle().clone()) {
@@ -3201,6 +3202,10 @@ fn main() {
             lsp::lsp_status,
             lsp::lsp_start,
             lsp::lsp_restart,
+            lsp_install::lsp_workspace_langs,
+            lsp_install::lsp_install_probe,
+            lsp_install::lsp_install_start,
+            lsp_install::lsp_install_cancel,
             usage::usage_fetch,
             sessions_list,
             sessions_clear,

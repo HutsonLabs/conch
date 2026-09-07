@@ -29,6 +29,13 @@
 // polled every 3s for up to 10 minutes; when the binary appears the file is
 // re-followed, which starts the server and hides the hint bar. Nothing about
 // the install is persisted beyond the hint bar's own dismissal record.
+//
+// Since the auto-installer (lspAutoInstallUi.js) this click path is the
+// fallback, not the flow: a workspace's missing servers are installed on
+// open, with the progress in the titlebar. The menu keeps "Install <server>"
+// for one server by hand and adds "Install all for this workspace", which
+// runs the auto-installer's queue (an `lsp-install-all` window event, so the
+// dependency runs one way).
 import { invoke, listen } from "./tauri.js";
 import { getSetting, setSettings, onSettingsChange } from "./settings.js";
 import { activePath, activeConn } from "./anchors.js";
@@ -239,9 +246,11 @@ function openProblems() {
 function onChipClick(ev) {
   const enabled = getSetting("lspEnabled");
   const installable = !!current?.plan?.length && installs.get(current.server?.id)?.phase !== "installing";
-  const rows = statusMenu(status, { enabled, installable });
+  const rows = statusMenu(status, { enabled, installable, workspace: !!activePath() });
   const run = {
     install: () => install(current?.server, current?.path),
+    // The auto-installer's queue, by hand (lspAutoInstallUi.js listens).
+    "install-all": () => window.dispatchEvent(new CustomEvent("lsp-install-all")),
     restart: () => restart(current),
     "show-command": () => { if (lastPath) showLspHint(lastPath); },
     toggle: () => setSettings({ lspEnabled: !enabled }),

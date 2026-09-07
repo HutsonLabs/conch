@@ -304,13 +304,19 @@ export async function pollUntil(probe, {
 
 /// Rows for the chip's click menu, [{ id, label }]. `installable` is whether
 /// there is a plan to run (a bun-launchable server with bun already there has
-/// none, and neither does an install already in flight).
-export function statusMenu(status, { enabled, installable }) {
+/// none, and neither does an install already in flight). `workspace` is
+/// whether there is an anchor to scan: "Install all for this workspace" is
+/// the auto-installer's queue (lspAutoInstallUi.js) run by hand — the
+/// per-server Install above it is the fallback for one server.
+export function statusMenu(status, { enabled, installable, workspace = false }) {
   const rows = [];
   const server = status?.server;
   const hasServer = !!server && status.kind !== "unsupported" && status.kind !== "disabled";
   if (hasServer && status.kind === "missing" && installable) {
     rows.push({ id: "install", label: `Install ${server.name}` });
+  }
+  if (hasServer && workspace) {
+    rows.push({ id: "install-all", label: "Install all for this workspace" });
   }
   if (hasServer && status.kind !== "missing" && status.kind !== "installing") {
     rows.push({ id: "restart", label: "Restart server" });

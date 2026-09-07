@@ -231,6 +231,11 @@ const SECTIONS = [
     fields: [
       { key: "lspEnabled", type: "toggle", label: "Use language servers",
         hint: "Off falls cmd+click back to the text-search tier." },
+      { key: "lspAutoInstall", type: "toggle", label: "Install servers automatically",
+        hint: "When a workspace opens, install the language servers its files need — " +
+          "with Homebrew or bun, on the workspace's own host. Progress shows in the " +
+          "title bar; its × declines a server for good. Off leaves the status chip's " +
+          "Install menu as the only route." },
       { key: "lspSignatureHelp", type: "toggle", label: "Signature help",
         hint: "Show a call's parameters while typing its arguments." },
     ],

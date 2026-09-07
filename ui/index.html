@@ -361,6 +361,37 @@
       .lsp-spin { display: inline-block; flex: none; font-size: 0.75rem; line-height: 1;
         animation: git-spin 0.8s linear infinite; }
       .lsp-spin[hidden] { display: none; }
+      /* The auto-installer's progress (lspAutoInstallUi.js), right of the
+         workspace readout: "Installing pyright (2 of 3) · Downloading…", a
+         slim bar, and an × that stops it. A chip like its neighbours rather
+         than a strip along the titlebar's edge, so the words have a place;
+         the label yields first when the bar tightens. Hidden when idle —
+         most launches never show it. */
+      #lsp-progress { -webkit-app-region: no-drag; display: flex; align-items: center;
+        gap: 0.375rem; flex: none; min-width: 0; max-width: 24rem; background: var(--bg-alt);
+        color: var(--text-alt); font: 0.6875rem var(--font-ui);
+        padding: 0.25rem 0.375rem 0.25rem 0.625rem; border-radius: 0.3125rem; }
+      #lsp-progress[hidden] { display: none; }
+      #lsp-progress-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      /* Fill = servers done over total; a step's own progress is unknowable
+         (brew doesn't say), so while one runs a stripe sweeps the bar to say
+         the wait is still a wait. Under reduced motion the stripe is dropped
+         outright — the global rule would freeze it mid-sweep, which reads as
+         a fill it isn't — and the fill alone carries the state. */
+      #lsp-progress-bar { flex: none; position: relative; width: 4rem; height: 0.1875rem;
+        border-radius: 0.09375rem; background: var(--border); overflow: hidden; }
+      #lsp-progress-fill { display: block; height: 100%; background: var(--accent);
+        transition: width 0.3s ease; }
+      #lsp-progress-bar.indeterminate::after { content: ""; position: absolute; inset: 0;
+        background: linear-gradient(90deg, transparent, var(--accent), transparent); opacity: 0.6;
+        animation: lsp-progress-sweep 1.4s linear infinite; }
+      @keyframes lsp-progress-sweep { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+      @media (prefers-reduced-motion: reduce) { #lsp-progress-bar.indeterminate::after { display: none; } }
+      #lsp-progress-cancel { flex: none; border: 0; background: none; color: var(--subtext);
+        font: 0.8125rem var(--font-ui); line-height: 1; padding: 0 0.1875rem; cursor: pointer;
+        border-radius: 0.1875rem; }
+      #lsp-progress-cancel:hover { color: var(--text); background: var(--bg-alt-2); }
+      #lsp-progress-cancel[hidden] { display: none; }
       /* Quick-open search — an icon in the right cluster (same shape as the
          bell and gear), in flex flow, so it can never sit on top of the
          branch button the way the old window-centered bar did. Hovering it
@@ -459,7 +490,7 @@
          strip) 470 and 360 here are roughly 35.625rem and 28.75rem of window; in
          the browser the same thresholds just fire at a narrower viewport. */
       @container (max-width: 29.375rem) {
-        #status-diff, #status-ab { display: none; }
+        #status-diff, #status-ab, #lsp-progress-text { display: none; }
       }
       @container (max-width: 22.5rem) {
         #palette-btn, #status-lsp { display: none; }
@@ -2014,6 +2045,14 @@
           <span id="status-lsp-text"></span>
           <span id="status-lsp-spin" class="lsp-spin" hidden aria-hidden="true">◌</span>
         </button>
+      </div>
+      <!-- Automatic language-server installs (lspAutoInstallUi.js): shown
+           only while a workspace's servers are being installed. -->
+      <div id="lsp-progress" hidden>
+        <span id="lsp-progress-text"></span>
+        <span id="lsp-progress-bar" role="progressbar" aria-label="Language-server installs"
+          aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="lsp-progress-fill"></span></span>
+        <button id="lsp-progress-cancel" title="Stop installing" aria-label="Stop installing language servers">×</button>
       </div>
       <button id="update-btn" hidden aria-label="Install update and relaunch">
         <span id="update-btn-text"></span>
