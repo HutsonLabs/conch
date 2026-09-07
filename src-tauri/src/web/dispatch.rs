@@ -102,47 +102,155 @@ pub async fn dispatch(
     }
 
     // The genuinely-async commands: they await the language server over a
-    // channel rather than blocking a thread, so they run right here. All three
-    // share one positional signature.
-    if let "lsp_definition" | "lsp_hover" | "lsp_completion" = cmd {
-        let a = args;
-        macro_rules! lsp_args {
-            () => {
-                (
-                    app.clone(),
-                    app.state(),
-                    app.state::<crate::ssh::SshManager>(),
-                    arg(&a, "root")?,
-                    arg(&a, "path")?,
-                    arg(&a, "langId")?,
-                    arg(&a, "cmd")?,
-                    arg(&a, "line")?,
-                    arg(&a, "character")?,
-                    arg(&a, "text")?,
-                    arg(&a, "conn")?,
-                )
-            };
-        }
-        return match cmd {
-            "lsp_definition" => {
-                let (ah, st, sm, r, p, l, c, ln, ch, t, cn) = lsp_args!();
-                crate::lsp::lsp_definition(ah, st, sm, r, p, l, c, ln, ch, t, cn).await.and_then(j)
-            }
-            "lsp_hover" => {
-                let (ah, st, sm, r, p, l, c, ln, ch, t, cn) = lsp_args!();
-                crate::lsp::lsp_hover(ah, st, sm, r, p, l, c, ln, ch, t, cn).await.and_then(j)
-            }
-            _ => {
-                let (ah, st, sm, r, p, l, c, ln, ch, t, cn) = lsp_args!();
-                crate::lsp::lsp_completion(ah, st, sm, r, p, l, c, ln, ch, t, cn).await.and_then(j)
-            }
-        };
+    // channel rather than blocking a thread, so they run right here.
+    if let Some(v) = lsp_dispatch(app, cmd, &args).await? {
+        return Ok(v);
     }
 
     let (app, client, cmd) = (app.clone(), client.to_string(), cmd.to_string());
     tauri::async_runtime::spawn_blocking(move || sync_dispatch(&app, &client, &cmd, args))
         .await
         .map_err(|e| format!("dispatch task failed: {e}"))?
+}
+
+/// The `lsp.rs` commands, every one an `async fn`: `Some(reply)` for one of
+/// them, `None` for anything else so the caller falls through to the sync
+/// table (the `lsp_install` family is sync and lives there).
+///
+/// Most share the position-request signature (`lsp_args!`); the rest build
+/// their own tuple from the same camelCase keys ui/src/lsp.js sends.
+async fn lsp_dispatch(app: &AppHandle, cmd: &str, a: &Value) -> Result<Option<Value>, String> {
+    use crate::lsp;
+    // Positional: (app, state, root, path, langId, cmd, line, character, text, conn).
+    macro_rules! lsp_args {
+        () => {
+            (
+                app.clone(),
+                app.state(),
+                arg(a, "root")?,
+                arg(a, "path")?,
+                arg(a, "langId")?,
+                arg(a, "cmd")?,
+                arg(a, "line")?,
+                arg(a, "character")?,
+                arg(a, "text")?,
+                arg(a, "conn")?,
+            )
+        };
+    }
+    // A bad arg is the reply (`Err`), never a fall-through to "unknown".
+    let v = match cmd {
+        "lsp_definition" => {
+            let (ah, st, r, p, l, c, ln, ch, t, cn) = lsp_args!();
+            j(lsp::lsp_definition(ah, st, r, p, l, c, ln, ch, t, cn).await?)?
+        }
+        "lsp_hover" => {
+            let (ah, st, r, p, l, c, ln, ch, t, cn) = lsp_args!();
+            j(lsp::lsp_hover(ah, st, r, p, l, c, ln, ch, t, cn).await?)?
+        }
+        "lsp_completion" => {
+            let (ah, st, r, p, l, c, ln, ch, t, cn) = lsp_args!();
+            j(lsp::lsp_completion(ah, st, r, p, l, c, ln, ch, t, cn).await?)?
+        }
+        "lsp_references" => {
+            let (ah, st, r, p, l, c, ln, ch, t, cn) = lsp_args!();
+            j(lsp::lsp_references(ah, st, r, p, l, c, ln, ch, t, cn).await?)?
+        }
+        "lsp_signature_help" => {
+            let (ah, st, r, p, l, c, ln, ch, t, cn) = lsp_args!();
+            j(lsp::lsp_signature_help(ah, st, r, p, l, c, ln, ch, t, cn).await?)?
+        }
+        "lsp_prepare_rename" => {
+            let (ah, st, r, p, l, c, ln, ch, t, cn) = lsp_args!();
+            j(lsp::lsp_prepare_rename(ah, st, r, p, l, c, ln, ch, t, cn).await?)?
+        }
+        "lsp_rename" => j(lsp::lsp_rename(
+            app.clone(),
+            app.state(),
+            arg(a, "root")?,
+            arg(a, "path")?,
+            arg(a, "langId")?,
+            arg(a, "cmd")?,
+            arg(a, "line")?,
+            arg(a, "character")?,
+            arg(a, "newName")?,
+            arg(a, "text")?,
+            arg(a, "conn")?,
+        )
+        .await?)?,
+        "lsp_formatting" => j(lsp::lsp_formatting(
+            app.clone(),
+            app.state(),
+            arg(a, "root")?,
+            arg(a, "path")?,
+            arg(a, "langId")?,
+            arg(a, "cmd")?,
+            arg(a, "tabSize")?,
+            arg(a, "insertSpaces")?,
+            arg(a, "text")?,
+            arg(a, "conn")?,
+        )
+        .await?)?,
+        "lsp_code_action" => j(lsp::lsp_code_action(
+            app.clone(),
+            app.state(),
+            arg(a, "root")?,
+            arg(a, "path")?,
+            arg(a, "langId")?,
+            arg(a, "cmd")?,
+            arg(a, "startLine")?,
+            arg(a, "startCharacter")?,
+            arg(a, "endLine")?,
+            arg(a, "endCharacter")?,
+            arg(a, "diagnostics")?,
+            arg(a, "text")?,
+            arg(a, "conn")?,
+        )
+        .await?)?,
+        "lsp_code_action_resolve" => j(lsp::lsp_code_action_resolve(
+            app.clone(),
+            app.state(),
+            arg(a, "root")?,
+            arg(a, "cmd")?,
+            arg(a, "action")?,
+            arg(a, "conn")?,
+        )
+        .await?)?,
+        "lsp_execute_command" => j(lsp::lsp_execute_command(
+            app.clone(),
+            app.state(),
+            arg(a, "root")?,
+            arg(a, "cmd")?,
+            arg(a, "command")?,
+            arg(a, "arguments")?,
+            arg(a, "conn")?,
+        )
+        .await?)?,
+        "lsp_document_symbols" => j(lsp::lsp_document_symbols(
+            app.clone(),
+            app.state(),
+            arg(a, "root")?,
+            arg(a, "path")?,
+            arg(a, "langId")?,
+            arg(a, "cmd")?,
+            arg(a, "text")?,
+            arg(a, "conn")?,
+        )
+        .await?)?,
+        // The status chip (ui/src/lspStatusUi.js). Its events —
+        // `lsp://status`, like `lsp://diagnostics` and `lsp://apply-edit`
+        // — already go through `web::emit_all`, so a browser sees the
+        // server come up the same way the webview does.
+        "lsp_status" => j(lsp::lsp_status(app.state(), arg(a, "root")?, arg(a, "cmd")?).await?)?,
+        "lsp_start" => {
+            j(lsp::lsp_start(app.clone(), app.state(), arg(a, "root")?, arg(a, "cmd")?).await?)?
+        }
+        "lsp_restart" => {
+            j(lsp::lsp_restart(app.clone(), app.state(), arg(a, "root")?, arg(a, "cmd")?).await?)?
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(v))
 }
 
 /// One arm per registered command, in generate_handler! order. State params
@@ -225,6 +333,30 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         // (and the webview) do — letting a browser reap "orphans" would kill
         // shells it never held. Ownership-based reaping lives in web/mod.rs.
         "reap_orphans" => Ok(Value::Null),
+        // Shell persistence (ui/src/shellPersist.js) is webview-only, and for
+        // the same reason as reap_orphans: a browser's reconcile runs against
+        // ITS persisted pane keys, so served literally these would kill the
+        // webview's zmx sessions as "orphans", sweep its snapshots as stale,
+        // and mint scoped remote names it would then reap. Browser shells are
+        // never zmx-backed anyway (see pty_spawn). So each answers exactly what
+        // the frontend reads as "not available here", instead of an unknown
+        // command it happens to swallow.
+        "zmx_probe" | "zmx_probe_remote" => j(crate::shells::ZmxInfo {
+            install_hint: crate::shells::INSTALL_HINT.into(),
+            ..Default::default()
+        }),
+        "zmx_list" | "zmx_list_remote" | "zmx_kill" | "zmx_kill_remote" | "install_id" => {
+            Err("shell persistence is not served to browser clients".into())
+        }
+        "shell_snapshot_save" | "shell_snapshot_load" => Ok(Value::Null),
+        "shell_snapshot_prune" => Ok(json!(0)),
+        // The `th` link on the machine running the daemon. The settings row
+        // that drives these is not gated on __TAURI__, and the daemon IS the
+        // installed app, so "is th linked, link it" means the same thing from
+        // a browser; the one admin prompt an install can need appears on the
+        // host's screen, as it does for the webview.
+        "cli_status" => j(crate::cli::cli_status()),
+        "cli_install" => j(crate::cli::cli_install()?),
         "session_info" => j(crate::session_info(app.state(), arg(&a, "termId")?)?),
         // No dock to badge for a headless server; the browser tab has no
         // equivalent surface, so this is a deliberate no-op, not an error.
@@ -343,6 +475,31 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             arg(&a, "symbol")?,
             arg(&a, "ext")?,
         )?),
+        // Language-server auto-install (ui/src/lspAutoInstallUi.js). Progress
+        // rides `lsp://install` through `web::emit_all`, so the titlebar strip
+        // paints in a browser too.
+        "lsp_workspace_langs" => j(crate::lsp_install::lsp_workspace_langs(
+            app.state(),
+            arg(&a, "root")?,
+            arg(&a, "conn")?,
+        )?),
+        "lsp_install_probe" => j(crate::lsp_install::lsp_install_probe(
+            app.state(),
+            arg(&a, "names")?,
+            arg(&a, "conn")?,
+        )?),
+        "lsp_install_start" => j(crate::lsp_install::lsp_install_start(
+            app.clone(),
+            app.state(),
+            app.state(),
+            arg(&a, "id")?,
+            arg(&a, "server")?,
+            arg(&a, "command")?,
+            arg(&a, "conn")?,
+        )?),
+        "lsp_install_cancel" => {
+            j(crate::lsp_install::lsp_install_cancel(app.state(), arg(&a, "id")?))
+        }
         "usage_fetch" => j(crate::usage::usage_fetch()?),
         "sessions_list" => j(crate::sessions_list(app.state(), arg(&a, "conn")?)?),
         "sessions_clear" => j(crate::sessions_clear(app.state(), arg(&a, "conn")?)?),
@@ -357,6 +514,40 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             arg(&a, "conn")?,
         )?),
         "claude_processes" => j(crate::claude_processes()?),
+        // The context card (ui/src/agentContextCard.js) and the dashboard's
+        // housekeeping sweep (ui/src/dashboard.js): all read the anchor host
+        // through the pooled SshManager, nothing about the window.
+        "agent_context" => j(crate::agent_context::agent_context(
+            app.state(),
+            arg(&a, "cwd")?,
+            arg(&a, "conn")?,
+        )?),
+        "housekeep_session_tree" => j(crate::housekeep::housekeep_session_tree(
+            app.state(),
+            arg(&a, "agentId")?,
+            arg(&a, "label")?,
+            arg(&a, "live")?,
+            arg(&a, "conn")?,
+        )?),
+        "housekeep_footprint" => j(crate::housekeep::housekeep_footprint(
+            app.state(),
+            arg(&a, "cwd")?,
+            arg(&a, "conn")?,
+        )?),
+        "housekeep_scan" => j(crate::housekeep::housekeep_scan(
+            app.state(),
+            arg(&a, "targets")?,
+            arg(&a, "excludePaths")?,
+        )),
+        "housekeep_remove" => {
+            j(crate::housekeep::housekeep_remove(app.state(), arg(&a, "items")?))
+        }
+        "housekeep_autoclean" => j(crate::housekeep::housekeep_autoclean(
+            app.state(),
+            arg(&a, "targets")?,
+            arg(&a, "excludePaths")?,
+            arg(&a, "policy")?,
+        )),
         "anchors_load" => j(crate::anchors::anchors_load(app.clone())?),
         "anchors_apply" => j(crate::anchors::anchors_apply(app.clone(), arg(&a, "ops")?)?),
         "resolve_local_dir" => j(crate::anchors::resolve_local_dir(arg(&a, "path")?)?),
@@ -423,6 +614,14 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             arg(&a, "path")?,
             arg(&a, "file")?,
             arg(&a, "staged")?,
+            arg(&a, "conn")?,
+        )?),
+        // The editor's change gutter (ui/src/gitFile.js): `-U0` against the
+        // index, on the file's own host.
+        "git_gutter_diff" => j(crate::worktrees::git_gutter_diff(
+            app.state(),
+            arg(&a, "path")?,
+            arg(&a, "file")?,
             arg(&a, "conn")?,
         )?),
         "git_stage" => j(crate::worktrees::git_stage(
@@ -596,6 +795,20 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         "claude_agents_registry" => {
             j(crate::claude::claude_agents_registry(app.state(), arg(&a, "conn")?)?)
         }
+        // Ghost text (ui/src/ghostTextUi.js): one headless `claude -p` per
+        // request, on the machine running the daemon. The browser's editor is
+        // the same editor, so it gets the same completions.
+        "claude_complete" => j(crate::complete::claude_complete(
+            app.state(),
+            arg(&a, "id")?,
+            arg(&a, "prompt")?,
+            arg(&a, "model")?,
+            arg(&a, "timeoutMs")?,
+        )?),
+        "claude_complete_cancel" => {
+            crate::complete::claude_complete_cancel(app.state(), arg(&a, "id")?);
+            Ok(Value::Null)
+        }
         "agent_stop" => j(crate::agents::agent_stop(
             app.state(),
             arg(&a, "agentId")?,
@@ -674,6 +887,14 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         "ide_tool_result" => {
             j(crate::ide::ide_tool_result(app.state(), arg(&a, "id")?, arg(&a, "result")?)?)
         }
+        // "Open in editor" for command output (ui/src/editor.js
+        // openTextInEditor): the file lands in the daemon host's scratch dir,
+        // and the tab that opens it reads it from there with a local conn.
+        "scratch_write" => j(crate::scratch::scratch_write(
+            arg(&a, "title")?,
+            arg(&a, "ext")?,
+            arg(&a, "contents")?,
+        )?),
         "font_faces" => j(crate::fonts::font_faces(arg(&a, "family")?)),
         "font_families" => j(crate::fonts::font_families()),
         "serve_status" => Ok(super::serve_status(app.clone())),
