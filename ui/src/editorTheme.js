@@ -83,23 +83,66 @@ export const themeSpec = {
     border: "1px solid var(--swatch-border)", boxSizing: "border-box",
     verticalAlign: "-0.05em", marginRight: "0.25rem", cursor: "pointer",
   },
-  // LSP diagnostics (lspUi.js): squiggles under the flagged span, and the
-  // hand-positioned dot overlay inside the gutters (the vendored bundle has no
-  // gutter API). Semantic red/yellow/sky, softened for the underlines.
-  ".cm-lsp-mark": { textDecorationSkipInk: "none", textUnderlineOffset: "0.25em" },
-  ".cm-lsp-error": { textDecoration: "underline wavy hsla(343, 81%, 75%, 0.85)" },
-  ".cm-lsp-warning": { textDecoration: "underline wavy hsla(41, 86%, 83%, 0.85)" },
-  ".cm-lsp-info": { textDecoration: "underline wavy hsla(199, 76%, 69%, 0.7)" },
-  ".cm-lsp-hint": { textDecoration: "underline dotted hsla(228, 24%, 72%, 0.6)" },
-  ".cm-lsp-dots": { position: "absolute", inset: "0", pointerEvents: "none" },
-  ".cm-lsp-dot": {
-    position: "absolute", left: "0.1875rem", width: "0.3125rem", height: "0.3125rem",
-    borderRadius: "50%", transform: "translateY(-50%)",
+  // LSP diagnostics, drawn by @codemirror/lint (lspUi.js → lspLint.js): the
+  // squiggle under the flagged span, a marker per line in its own gutter, the
+  // hover tooltip and the ⌘⇧M "Problems" panel. Lint's base theme paints all
+  // of these in its own fixed colours — SVG data URLs for the underlines and
+  // the gutter glyphs — so each is overridden here with the palette: red /
+  // yellow / sapphire / subtext0 for error / warning / info / hint, the hues
+  // the hand-drawn squiggles used before lint. A theme rule beats a base rule
+  // at equal specificity (base themes mount first); lint's `&dark` rules add a
+  // class, and the overrides that meet one carry `&.cm-editor` to match it.
+  ".cm-lintRange": {
+    backgroundImage: "none", paddingBottom: "0",
+    textDecorationSkipInk: "none", textUnderlineOffset: "0.25em",
   },
-  ".cm-lsp-dot.error": { backgroundColor: "hsl(343, 81%, 75%)" },
-  ".cm-lsp-dot.warning": { backgroundColor: "hsl(41, 86%, 83%)" },
-  ".cm-lsp-dot.info": { backgroundColor: "hsl(199, 76%, 69%)" },
-  ".cm-lsp-dot.hint": { backgroundColor: "hsla(228, 24%, 72%, 0.7)" },
+  ".cm-lintRange-error": { backgroundImage: "none", textDecoration: "underline wavy var(--ctp-red)" },
+  ".cm-lintRange-warning": { backgroundImage: "none", textDecoration: "underline wavy var(--ctp-yellow)" },
+  ".cm-lintRange-info": { backgroundImage: "none", textDecoration: "underline wavy var(--ctp-sapphire)" },
+  ".cm-lintRange-hint": { backgroundImage: "none", textDecoration: "underline dotted var(--ctp-subtext0)" },
+  // The diagnostic selected in the panel, or landed on by F8.
+  "&.cm-editor .cm-lintRange-active": { backgroundColor: "color-mix(in srgb, var(--ctp-yellow) 25%, transparent)" },
+  // A diagnostic on a line break (nothing to underline): lint's small
+  // triangle at the position.
+  ".cm-lintPoint-error::after": { borderBottomColor: "var(--ctp-red)" },
+  ".cm-lintPoint-warning::after": { borderBottomColor: "var(--ctp-yellow)" },
+  ".cm-lintPoint-info::after": { borderBottomColor: "var(--ctp-sapphire)" },
+  ".cm-lintPoint-hint::after": { borderBottomColor: "var(--ctp-subtext0)" },
+  // Gutter: one dot per flagged line (worst severity wins, lint's rule) in a
+  // narrow column left of the line numbers. `content: none` cancels the SVG
+  // glyph the base theme sets on the element, leaving a plain box to paint.
+  ".cm-gutter-lint": { width: "0.875rem" },
+  ".cm-gutter-lint .cm-gutterElement": {
+    padding: "0", display: "flex", alignItems: "center", justifyContent: "center",
+  },
+  ".cm-lint-marker": { content: "none", width: "0.3125rem", height: "0.3125rem", borderRadius: "50%" },
+  ".cm-lint-marker-error": { content: "none", backgroundColor: "var(--ctp-red)" },
+  ".cm-lint-marker-warning": { content: "none", backgroundColor: "var(--ctp-yellow)" },
+  ".cm-lint-marker-info": { content: "none", backgroundColor: "var(--ctp-sapphire)" },
+  ".cm-lint-marker-hint": { content: "none", backgroundColor: "var(--ctp-subtext0)", opacity: "0.7" },
+  // The tooltip (hover over a squiggle or a gutter dot) and the panel share
+  // one row markup: message, optional actions, source line.
+  ".cm-tooltip.cm-tooltip-lint": {
+    padding: "0.125rem 0", maxWidth: "26.25rem", fontSize: "0.75rem",
+    fontFamily: "var(--font-ui)", borderRadius: "0.5rem",
+    boxShadow: "0 0.375rem 1.25rem hsla(0, 0%, 0%, 0.4)",
+  },
+  ".cm-diagnostic": { padding: "0.25rem 0.625rem 0.25rem 0.5rem" },
+  ".cm-diagnostic-error": { borderLeft: "3px solid var(--ctp-red)" },
+  ".cm-diagnostic-warning": { borderLeft: "3px solid var(--ctp-yellow)" },
+  ".cm-diagnostic-info": { borderLeft: "3px solid var(--ctp-sapphire)" },
+  ".cm-diagnostic-hint": { borderLeft: "3px solid var(--ctp-subtext0)" },
+  ".cm-diagnosticSource": { color: C.subtext, fontSize: "0.6875rem", opacity: "1" },
+  ".cm-diagnosticAction": {
+    backgroundColor: C.accent, color: C.bg, borderRadius: "0.1875rem", padding: "0.0625rem 0.375rem",
+  },
+  ".cm-panel.cm-panel-lint": { borderTop: `1px solid ${C.border}` },
+  ".cm-panel.cm-panel-lint ul": { maxHeight: "10rem", fontFamily: "var(--font-ui)", fontSize: "0.75rem" },
+  ".cm-panel.cm-panel-lint [name=close]": { color: C.subtext, cursor: "pointer", padding: "0 0.375rem" },
+  "&.cm-editor .cm-panel.cm-panel-lint ul [aria-selected]": {
+    backgroundColor: "color-mix(in srgb, var(--accent) 20%, transparent)",
+  },
+  "&.cm-editor .cm-panel.cm-panel-lint ul:focus [aria-selected]": { backgroundColor: C.accent, color: C.bg },
   // Git change marks (#61) live in their own gutter now — gitGutterUi.js
   // carries their theme alongside the extension.
 };

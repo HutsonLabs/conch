@@ -1,6 +1,7 @@
 // Pure LSP ↔ CodeMirror mapping (no DOM, no transport) — position conversion,
-// publishDiagnostics → decoration-ready spans, hover contents → markdown, and
-// completion items → CM completion options. Pinned by ui/test/lspMap.test.js.
+// publishDiagnostics → @codemirror/lint diagnostics, hover contents →
+// markdown, and completion items → CM completion options. Pinned by
+// ui/test/lspMap.test.js.
 //
 // LSP positions are 0-based {line, character} with characters in UTF-16 code
 // units (the protocol default) — the same units as JS string offsets and
@@ -65,11 +66,101 @@ export function mapDiagnostics(diags, text) {
   return out.sort((a, b) => a.from - b.from || a.to - b.to);
 }
 
-/// {error, warning, info, hint} tallies for the status line.
+/// {error, warning, info, hint} tallies for the status line. Works on the
+/// spans above or on lint Diagnostics — anything with a `severity`.
 export function diagnosticCounts(mapped) {
   const c = { error: 0, warning: 0, info: 0, hint: 0 };
   for (const d of mapped) c[d.severity]++;
   return c;
+}
+
+// --- Diagnostics → @codemirror/lint --------------------------------------
+//
+// The editor hands its diagnostics to @codemirror/lint (lspLint.js), which
+// draws the squiggles, gutter markers, hover tooltip and Problems panel and
+// maps every range through later edits itself. What it needs from here is a
+// sorted list of its Diagnostic shape — {from, to, severity, message,
+// source?} — that lies inside the document; a range past the end, or an
+// empty one, is a decoration lint would either refuse or draw nothing for.
+
+/// A line index over either a plain string or a CodeMirror Text: the editor
+/// passes state.doc, tests pass strings, and neither should have to convert
+/// (toString() on a big Text is the one cost worth avoiding on every publish).
+function docIndex(doc) {
+  if (typeof doc === "string") {
+    const starts = lineStarts(doc);
+    const lineTo = (i) => (i + 1 < starts.length ? starts[i + 1] - 1 : doc.length);
+    return {
+      length: doc.length,
+      lines: starts.length,
+      lineFrom: (i) => starts[i],
+      lineTo,
+      lineEndAt: (pos) => lineTo(offsetToPos(starts, pos).line),
+      slice: (a, b) => doc.slice(a, b),
+    };
+  }
+  return {
+    length: doc.length,
+    lines: doc.lines,
+    lineFrom: (i) => doc.line(i + 1).from,
+    lineTo: (i) => doc.line(i + 1).to,
+    lineEndAt: (pos) => doc.lineAt(pos).to,
+    slice: (a, b) => doc.sliceString(a, b),
+  };
+}
+
+function clampPos(idx, pos) {
+  const line = pos?.line | 0;
+  if (line < 0) return 0;
+  if (line >= idx.lines) return idx.length;
+  return Math.min(idx.lineFrom(line) + Math.max(0, pos?.character | 0), idx.lineTo(line));
+}
+
+/// LSP {line, character} → document offset, clamped, over a string or a
+/// CodeMirror Text. What the code-action request uses to turn its LSP range
+/// back into the offsets the lint state is keyed by.
+export function docOffset(doc, pos) {
+  return clampPos(docIndex(doc), pos);
+}
+
+// An identifier under an empty range — what a server usually means by one.
+const WORD_AT = /^[\w$]+/;
+
+/// LSP Diagnostic[] → lint Diagnostic[], sorted by position. Empty ranges
+/// are widened to the word at that position (else one character, else the
+/// document's last one) so there is something to underline; `source` and
+/// `code` fold into lint's one `source` line the way VS Code shows them,
+/// `eslint(no-unused-vars)`; and each carries `raw`, the diagnostic exactly
+/// as published, because a code-action request wants its context verbatim.
+export function toLintDiagnostics(diags, doc) {
+  const idx = docIndex(doc);
+  const out = [];
+  for (const d of diags ?? []) {
+    const r = d?.range;
+    if (!r?.start) continue;
+    let from = clampPos(idx, r.start);
+    let to = r.end ? clampPos(idx, r.end) : from;
+    if (to <= from) {
+      const word = WORD_AT.exec(idx.slice(from, Math.min(idx.lineEndAt(from), from + 200)));
+      if (word) to = from + word[0].length;
+      else if (from < idx.length) to = from + 1; // may be the line break: lint marks a point there
+      else if (idx.length > 0) { from = idx.length - 1; to = idx.length; }
+      else continue; // empty document: nothing to underline
+    }
+    const source = d.source ? String(d.source) : "";
+    const code = d.code != null && d.code !== "" ? String(d.code) : "";
+    const label = source && code ? `${source}(${code})` : source || code;
+    const diag = {
+      from,
+      to,
+      severity: SEVERITY[d.severity] ?? "error",
+      message: String(d.message ?? ""),
+      raw: d,
+    };
+    if (label) diag.source = label;
+    out.push(diag);
+  }
+  return out.sort((a, b) => a.from - b.from || a.to - b.to);
 }
 
 // One hover-content part → markdown. MarkedString {language, value} becomes a
