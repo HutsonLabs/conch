@@ -135,6 +135,7 @@ jobs:
               -d "{\"tag_name\":\"$GITHUB_REF_NAME\",\"name\":\"$GITHUB_REF_NAME\"}" \
               "$API/releases" | jq -r .id)"
           fi
+          test -n "$REL_ID"
           # Idempotent: GitHub rejects a duplicate asset name with a 422, which
           # would fail an otherwise-fine re-run of this job.
           NAME="$(basename "$DEB")"
@@ -143,10 +144,17 @@ jobs:
             echo "$NAME already uploaded — nothing to do"
             exit 0
           fi
-          curl -sf -H "$AUTH" -H 'Content-Type: application/octet-stream' \
-            --data-binary "@$DEB" \
-            "https://uploads.github.com/repos/${RELEASES_REPO}/releases/$REL_ID/assets?name=$NAME" \
-            | jq -r '"uploaded \(.name) (\(.size) bytes)"'
+          # The status is checked by hand rather than trusting `curl -f | jq`:
+          # under `sh -e` a pipeline's status is jq's, and jq on an empty
+          # body exits 0 — so a failed upload used to pass this step in
+          # silence and only surface as a 404 in the docker job (26.9.6).
+          CODE="$(curl -sS -o /tmp/asset.json -w '%{http_code}' -H "$AUTH" \
+            -H 'Content-Type: application/octet-stream' --data-binary "@$DEB" \
+            "https://uploads.github.com/repos/${RELEASES_REPO}/releases/$REL_ID/assets?name=$NAME")"
+          if [ "$CODE" != "201" ]; then
+            echo "upload of $NAME failed: HTTP $CODE"; cat /tmp/asset.json; exit 1
+          fi
+          jq -r '"uploaded \(.name) (\(.size) bytes)"' /tmp/asset.json
 
       # Hand the deb to the flatpak job directly rather than making it
       # re-download from the release: same bytes, no dependency on the asset
@@ -216,6 +224,7 @@ jobs:
               -d "{\"tag_name\":\"$GITHUB_REF_NAME\",\"name\":\"$GITHUB_REF_NAME\"}" \
               "$API/releases" | jq -r .id)"
           fi
+          test -n "$REL_ID"
           NAME="$(basename "$BUNDLE")"
           if curl -s -H "$AUTH" "$API/releases/$REL_ID/assets" \
                | jq -e --arg n "$NAME" 'any(.[]; .name == $n)' >/dev/null; then
