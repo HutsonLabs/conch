@@ -208,6 +208,18 @@ test("a sweep with no targets at all says so instead of claiming a clean bill", 
   expect(emptyText()).toContain("nothing to sweep");
 });
 
+test("a sweep where every repo threw does not read as a tidy one", () => {
+  // The failure mode this replaced: three exceptions rendering as
+  // "swept 3 repos on 2 hosts · no leftover worktrees or agent branches".
+  expect(emptyText({ repos: 3, hosts: 2, errors: [{}, {}, {}] })).toBe(
+    "could not sweep 3 repos on 2 hosts · this is not a clean bill of health",
+  );
+  // One repo of three failing is still a real sweep of the other two; the
+  // error row names the one that didn't.
+  expect(emptyText({ repos: 3, hosts: 2, errors: [{}] })).toContain("swept 3 repos");
+});
+
+
 test("the empty state defines what would have counted", () => {
   expect(EMPTY_SCOPE).toBe(
     "a leftover is a worktree under .claude/worktrees/ or a hut/ or claude/ branch no worktree holds",

@@ -151,8 +151,19 @@ export const dirtyCount = (rows) => (rows ?? []).filter((r) => r.dirty).length;
 /// What an empty sweep says. "No rows" is the common, healthy answer — a
 /// blank drawer reads as broken, so it states what was swept and what counts
 /// as a leftover. `repos`/`hosts` describe the sweep, not the findings.
+///
+/// The third case is the one worth the branch: every repo in the sweep threw.
+/// No rows then means "we could not look", which is the opposite of tidy, and
+/// saying "no leftover worktrees" over a sweep that never ran is the blank-box
+/// lie this empty state exists to prevent. The error rows beneath say which
+/// repo and why; this line only has to stop the reader trusting the silence.
 export function emptyText(scan = {}) {
   const n = scan.repos ?? 0;
+  const failed = scan.errors?.length ?? 0;
+  if (n && failed >= n) {
+    return `could not sweep ${plural(n, "repo")} on ${plural(scan.hosts ?? 1, "host")}`
+      + " · this is not a clean bill of health";
+  }
   const where = n
     ? `swept ${plural(n, "repo")} on ${plural(scan.hosts ?? 1, "host")}`
     : "nothing to sweep — no agent is running in a repo right now";
@@ -302,7 +313,10 @@ export function renderDrawer(rows, opts = {}) {
   for (const e of opts.errors ?? []) {
     const line = el("div", "hk-err");
     line.appendChild(el("span", "k", "error"));
-    line.appendChild(el("span", "what", `${e.host ? `${e.host} ` : ""}${tildify(e.repo ?? "")}`));
+    // A whole-sweep failure has no one repo to name; "the sweep" is still a
+    // subject, and an empty span is not.
+    const what = `${e.host ? `${e.host} ` : ""}${tildify(e.repo ?? "")}`.trim();
+    line.appendChild(el("span", "what", what || "the sweep"));
     line.appendChild(el("span", "meta", e.error ?? "sweep failed"));
     body.appendChild(line);
   }

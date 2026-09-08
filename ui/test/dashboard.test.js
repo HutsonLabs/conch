@@ -452,13 +452,18 @@ test("moreMenuModel carries shell.html's sections, order and chords", () => {
   expect(m[0].items.map((i) => !!i.checked)).toEqual([true, false, true]);
 });
 
-test("menu panel rows route through show-panel, the fleet's row included", () => {
+test("menu panel rows toggle the panel, the fleet's row included", () => {
+  // Drawn with a ✓ when the panel is open, so the row has to be able to put it
+  // away again — "toggle-panel", not the open-only "show-panel".
   const menu = mod.renderMoreMenu(mod.moreMenuModel({ terminal: true, editor: false, fleet: false }));
   const rows = menu.querySelectorAll(".pop-row");
   expect(rows.length).toBe(5);
   fire(rows[2], "click"); // Fleet
-  const ev = winEvents.find((e) => e.type === "show-panel");
-  expect(ev?.detail).toBe("fleet");
+  expect(winEvents.find((e) => e.type === "toggle-panel")?.detail).toBe("fleet");
+  fire(rows[0], "click"); // Terminal, which is the checked row
+  expect(winEvents.filter((e) => e.type === "toggle-panel").map((e) => e.detail))
+    .toEqual(["fleet", "terminal"]);
+  expect(winEvents.some((e) => e.type === "show-panel")).toBe(false);
 });
 
 test("the fleet row leaves the menu when its experiment is off", () => {
@@ -720,16 +725,55 @@ test("an empty sweep says what it swept, and a failed repo is never silent", asy
   closeFleet();
 });
 
+test("a sweep that threw outright reports every repo it could not read", async () => {
+  // The call itself failing is not "nothing to clean": it failed for all seven
+  // targets, so there are seven error rows and the empty state says the sweep
+  // could not run rather than blessing it.
+  replies.fleet_list = { hosts: [], agents: sevenAgents() };
+  replies.housekeep_scan = () => Promise.reject(new Error("ssh: connection refused"));
+  openFleet();
+  await settle(40);
+  fire(pane().querySelectorAll(".dtool")[2], "click");
+  await settle(40);
+  const drawer = pane().querySelector(".hk");
+  expect(drawer.querySelector(".hk-empty").querySelector(".t").textContent).toBe(
+    "could not sweep 7 repos on 3 hosts · this is not a clean bill of health"
+  );
+  const errs = drawer.querySelectorAll(".hk-err");
+  expect(errs.length).toBe(7);
+  // Every row names a real subject — an empty span was the old symptom.
+  for (const e of errs) expect(e.querySelector(".what").textContent.trim().length).toBeGreaterThan(0);
+  closeFleet();
+});
+
 test("the sweep excludes the worktrees of agents that are still alive", async () => {
   replies.fleet_list = { hosts: [], agents: sevenAgents() };
   replies.housekeep_scan = { rows: [], errors: [] };
   openFleet();
   await settle(40);
   const scan = invokes.find(([c]) => c === "housekeep_scan");
+  // Keyed by host ("" = local), so an exclusion can only suppress a leftover
+  // on the machine the live agent is actually running on.
+  const local = scan[1].excludePaths[""] ?? [];
   // the exited one's tree is fair game; every live agent's is its workspace
-  expect(scan[1].excludePaths).not.toContain("/Users/u/code/ag_gone");
-  expect(scan[1].excludePaths).toContain("/Users/u/code/ag_triage");
+  expect(local).not.toContain("/Users/u/code/ag_gone");
+  expect(local).toContain("/Users/u/code/ag_triage");
   closeFleet();
+});
+
+test("a live agent on one host can't hide a leftover at the same path on another", () => {
+  // Same person, same layout, two machines: the paths are identical and a flat
+  // list handed to every target would over-exclude across the pair.
+  const by = mod.livePathsByHost([
+    { id: "a", meta: { cwd: "/Users/u/code/x/.claude/worktrees/fix" } },
+    { id: "b", host: "deck.local", meta: { cwd: "/Users/u/code/x/.claude/worktrees/fix" } },
+    { id: "c", processGone: true, meta: { cwd: "/Users/u/code/dead" } },
+    { id: "d", stale: true, host: "deck.local", meta: { cwd: "/Users/u/code/stale" } },
+  ]);
+  expect(by).toEqual({
+    "": ["/Users/u/code/x/.claude/worktrees/fix"],
+    "deck.local": ["/Users/u/code/x/.claude/worktrees/fix"],
+  });
 });
 
 test("remove-safe routes the checked rows through housekeep_remove and rescans", async () => {

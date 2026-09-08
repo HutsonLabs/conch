@@ -125,7 +125,12 @@ let listBtn = null;
 let broomBtn = null;
 let broomBadge = null;
 let clearBtn = null; // the bulk "clear N finished" button
-let clearArmed = false; // second click confirms; any repaint disarms
+// Second click confirms; the 4s timer in onClearClick disarms, as does the
+// count reaching zero. A repaint does *not* — the label follows the live count
+// while armed, so an arm labelled "clear 3 finished" can confirm as five if
+// two more agents finish in the meantime. That is the honest reading: the
+// button says what it will do at the moment you press it.
+let clearArmed = false;
 
 // enrichment caches
 const footprints = new Map(); // hostKey|cwd -> { at, fp }
@@ -222,12 +227,15 @@ export function moreMenuModel(state = panelStates()) {
   ];
 }
 
-/// Run one menu action. Panel rows go through the same "show-panel" event the
-/// tree and IDE use (main.js listens); settings rides the titlebar gear so the
-/// modal keeps its one entry point.
+/// Run one menu action. A panel row is a toggle, because it is drawn as one:
+/// the model puts a ✓ on every panel that's open, and a checked row that only
+/// ever opens is a control that lies about itself. So it rides "toggle-panel"
+/// (main.js listens, same event as ⌘⇧D and the titlebar's fleet button) rather
+/// than the tree's open-only "show-panel". Settings rides the titlebar gear so
+/// the modal keeps its one entry point.
 export function runMenuAction(action) {
   if (action.startsWith("panel:")) {
-    window.dispatchEvent(new CustomEvent("show-panel", { detail: action.slice(6) }));
+    window.dispatchEvent(new CustomEvent("toggle-panel", { detail: action.slice(6) }));
     return;
   }
   if (action === "settings") {
@@ -774,10 +782,14 @@ function paintRings(u) {
 /// label), which removal and review need back.
 async function scanLeftovers() {
   const targets = scanTargets(fleet.agents ?? []);
+  // A call that throws failed every target, not one of them: one error row per
+  // repo, each naming its own repo. Anything less and hkScan.repos counts
+  // sweeps that never happened, and the drawer says "swept 3 repos · no
+  // leftovers" over three exceptions.
   const res = targets.length
     ? await call("housekeep_scan", { targets, excludePaths: livePaths() }).catch((e) => ({
         rows: [],
-        errors: [{ repo: "", host: null, error: String(e) }],
+        errors: targets.map((t) => ({ repo: t.repo, host: t.host ?? null, error: String(e) })),
       }))
     : { rows: [], errors: [] };
   hkRows = res?.rows ?? [];
@@ -793,14 +805,26 @@ async function scanLeftovers() {
   paintBroom();
 }
 
-/// The worktrees of agents that are still alive: a running agent's tree is
-/// its workspace, not a leftover, and the scan takes the exclusions from the
-/// only side that knows liveness.
-function livePaths() {
-  return (fleet.agents ?? [])
-    .filter((a) => !a.processGone && !a.stale && a.meta?.cwd)
-    .map((a) => a.meta.cwd);
+/// The worktrees of agents that are still alive, keyed by the host they are
+/// alive ON ("" = local, scanTargets' own key): a running agent's tree is its
+/// workspace, not a leftover, and the scan takes the exclusions from the only
+/// side that knows liveness.
+///
+/// Keyed rather than flat because paths repeat across machines. One person
+/// with the same layout on two hosts has ~/code/x/.claude/worktrees/fix-y on
+/// both, and a flat list handed to every target would let a live agent here
+/// hide a real leftover there.
+export function livePathsByHost(agents) {
+  const by = {};
+  for (const a of agents ?? []) {
+    if (a.processGone || a.stale || !a.meta?.cwd) continue;
+    const key = hostName(a) ?? "";
+    (by[key] ??= []).push(a.meta.cwd);
+  }
+  return by;
 }
+
+const livePaths = () => livePathsByHost(fleet.agents ?? []);
 
 function paintBroom() {
   if (!broomBtn) return;
@@ -1388,8 +1412,15 @@ export async function forgetAgents(entries) {
     }
   }
   if (gone) toast(gone === 1 ? "agent deleted" : `${gone} agents deleted`, "info");
-  // The dirs are gone, so every cache keyed on them is stale.
-  for (const a of reachable) trees.delete(a.id);
+  // The dirs are gone, so every cache keyed on them is stale. The footprint is
+  // keyed on the cwd rather than the agent id, and the cwd usually outlives the
+  // agent — but "usually" is not a reason to keep an entry nothing will ask
+  // for again, and if the worktree went too the next agent in a recycled path
+  // would read this one's diffstat.
+  for (const a of reachable) {
+    trees.delete(a.id);
+    footprints.delete(fpKeyOf(a));
+  }
   await refreshDashboard();
   return gone;
 }

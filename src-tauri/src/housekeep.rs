@@ -681,6 +681,21 @@ fn branch_ahead(mgr: &SshManager, conn: &Option<SshConn>, repo: &str, branch: &s
 /// (`claude/`). User branches are never inventoried, let alone deleted.
 const AGENT_BRANCH_NS: [&str; 2] = ["hut/", "claude/"];
 
+/// The live worktrees to leave alone, keyed by the host they are live ON
+/// ("" = local, the key the fleet groups by). Keyed rather than flat because
+/// absolute paths repeat across machines: one person with the same layout on
+/// two hosts has the same ~/code/x/.claude/worktrees/fix-y on both, and one
+/// flat list handed to every target would let a live agent on one host hide a
+/// real leftover at the identical path on another.
+pub type ExcludeMap = std::collections::HashMap<String, Vec<String>>;
+
+/// This target's own exclusions, and only its own.
+fn excludes_for<'a>(map: &'a ExcludeMap, host: &Option<String>) -> &'a [String] {
+    map.get(host.as_deref().unwrap_or(""))
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+}
+
 /// Sweep one repo for leftovers. `exclude_paths` are the worktrees of
 /// still-running agents (the caller knows liveness; a live run's worktree is
 /// not a leftover). Branches checked out by ANY worktree are not `br` rows —
@@ -787,7 +802,7 @@ pub(crate) fn scan_repo(
 pub fn housekeep_scan(
     ssh_mgr: State<'_, SshManager>,
     targets: Vec<ScanTarget>,
-    exclude_paths: Option<Vec<String>>,
+    exclude_paths: Option<ExcludeMap>,
 ) -> serde_json::Value {
     let mgr = ssh_mgr.inner();
     let exclude = exclude_paths.unwrap_or_default();
@@ -795,7 +810,7 @@ pub fn housekeep_scan(
     let mut rows: Vec<Leftover> = vec![];
     let mut errors: Vec<serde_json::Value> = vec![];
     for t in &targets {
-        match scan_repo(mgr, &t.conn, &t.repo, &t.host, &exclude, now) {
+        match scan_repo(mgr, &t.conn, &t.repo, &t.host, excludes_for(&exclude, &t.host), now) {
             Ok(mut r) => rows.append(&mut r),
             Err(e) => errors.push(serde_json::json!({
                 "repo": t.repo, "host": t.host, "error": e,
@@ -1010,7 +1025,7 @@ pub(crate) fn autoclean_sweep(
 pub fn housekeep_autoclean(
     ssh_mgr: State<'_, SshManager>,
     targets: Vec<ScanTarget>,
-    exclude_paths: Option<Vec<String>>,
+    exclude_paths: Option<ExcludeMap>,
     policy: Option<AutoCleanPolicy>,
 ) -> serde_json::Value {
     let mgr = ssh_mgr.inner();
@@ -1020,7 +1035,7 @@ pub fn housekeep_autoclean(
     let mut rows: Vec<Leftover> = vec![];
     let mut errors: Vec<serde_json::Value> = vec![];
     for t in &targets {
-        match scan_repo(mgr, &t.conn, &t.repo, &t.host, &exclude, now) {
+        match scan_repo(mgr, &t.conn, &t.repo, &t.host, excludes_for(&exclude, &t.host), now) {
             Ok(mut r) => rows.append(&mut r),
             Err(e) => errors.push(serde_json::json!({
                 "repo": t.repo, "host": t.host, "error": e,
@@ -1257,6 +1272,22 @@ mod scan_tests {
         assert!(!names.contains(&"running"), "a live agent's worktree is not a leftover");
         assert!(names.contains(&"finished"));
         let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn exclusions_belong_to_one_host() {
+        // The same person, the same layout, two machines: the path is
+        // identical on both, so a flat exclude list would let a live agent on
+        // deck.local hide a real leftover at that path here.
+        let live = "/Users/u/code/x/.claude/worktrees/fix".to_string();
+        let map: ExcludeMap =
+            [("deck.local".to_string(), vec![live.clone()])].into_iter().collect();
+        assert_eq!(excludes_for(&map, &Some("deck.local".into())), [live.clone()]);
+        assert!(excludes_for(&map, &None).is_empty(), "local is its own key");
+        assert!(excludes_for(&map, &Some("other".into())).is_empty());
+        // None is the "" key, which is how the fleet spells local.
+        let local: ExcludeMap = [(String::new(), vec![live.clone()])].into_iter().collect();
+        assert_eq!(excludes_for(&local, &None), [live]);
     }
 
     #[test]
