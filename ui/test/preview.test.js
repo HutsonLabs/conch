@@ -4,7 +4,7 @@
 // only place in the module where an off-by-one would be silent.
 import { test, expect } from "bun:test";
 import {
-  previewKind, osOwns, dualView, mimeFor, hexDump, HEX_LIMIT, readsText, viewLabel,
+  previewKind, osOwns, dualView, isMarkdown, mimeFor, hexDump, HEX_LIMIT, readsText, viewLabel,
 } from "../src/preview.js";
 
 test("known binary formats route to their viewer", () => {
@@ -88,16 +88,33 @@ test("the dump stops at the limit rather than rendering a whole disk image", () 
 
 // --- Markdown and HTML: source first, rendered on request (#7, #4) ---------
 
-test("markdown opens as source and toggles to the rendered document", () => {
-  // You edit markdown; the prose view is the thing you ask for, not the
-  // thing you get. Same contract as SVG, opposite of a notebook.
+test("markdown opens as source, and the header's toggle stays out of it", () => {
+  // You edit markdown, and the editor already draws the document as you type
+  // — headings sized, lists hung, tables laid out. So the rendered copy is a
+  // chord (⌘⌥M → editor.js showMarkdownPreview) rather than a button, and
+  // dualView naming null is what hides the button (paintRenderToggle).
   expect(previewKind("README.md")).toBe(null);
   expect(previewKind("/docs/spec.markdown")).toBe(null);
   expect(previewKind("notes.MD")).toBe(null);
-  expect(dualView("README.md")).toBe("markdown");
-  expect(dualView("/docs/spec.markdown")).toBe("markdown");
-  expect(dualView("guide.mdx")).toBe("markdown");
+  expect(dualView("README.md")).toBe(null);
+  expect(dualView("/docs/spec.markdown")).toBe(null);
+  expect(dualView("guide.mdx")).toBe(null);
   expect(mimeFor("README.md")).toBe("text/markdown");
+});
+
+test("isMarkdown is how the chord recognises what dualView won't name", () => {
+  expect(isMarkdown("README.md")).toBe(true);
+  expect(isMarkdown("/docs/spec.MARKDOWN")).toBe(true);
+  expect(isMarkdown("guide.mdx")).toBe(true);
+  expect(isMarkdown("index.html")).toBe(false);
+  expect(isMarkdown("main.rs")).toBe(false);
+  expect(isMarkdown("")).toBe(false);
+});
+
+test("the markdown view is still real — the chord's tab renders as text", () => {
+  // Nothing routes to it on its own any more, so this is the guard on the
+  // plumbing ⌘⌥M relies on: a forced markdown tab reads text, not bytes.
+  expect(readsText("markdown")).toBe(true);
 });
 
 test("html opens as source and toggles to the rendered page", () => {
@@ -126,7 +143,9 @@ test("every dual view names itself for the toggle's tooltip", () => {
   expect(viewLabel("image")).toBe("the image");
   expect(viewLabel("notebook")).toBe("the rendered notebook");
   expect(viewLabel("canvas")).toBe("the drawing");
-  expect(viewLabel("markdown")).toBe("the rendered markdown");
+  // Markdown has no row: the toggle never sees a markdown tab (dualView is
+  // null for one), so the label would only be there to drift.
+  expect(viewLabel("markdown")).toBe("the rendered view");
   expect(viewLabel("html")).toBe("the rendered page");
   // Anything unnamed still produces a sentence rather than "Show undefined".
   expect(viewLabel("nonesuch")).toBe("the rendered view");

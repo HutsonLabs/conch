@@ -84,6 +84,57 @@ function isTableDelimiter(line) {
   return cells.length > 0 && cells.every((c) => /^:?-+:?$/.test(c));
 }
 
+// A list line: its indent, its marker, and the run of space after it. The
+// marker groups also say which kind of list this is and — for an ordered one —
+// what number it opens at.
+const LIST_ITEM_RE = /^(\s*)(?:([-*+])|(\d+)[.)])(\s+)/;
+
+// Lists nest by indentation, so this is recursive: a list line indented to or
+// past the current item's *content* column belongs to that item and becomes a
+// child list inside its <li>, while a shallower one ends this level and is
+// handed back to the caller to continue the parent. An indented line that
+// isn't a list line at all is lazy continuation — it joins the item's own text.
+// Returns the index of the first line the list didn't consume.
+function renderList(container, lines, start) {
+  const first = lines[start].match(LIST_ITEM_RE);
+  const base = first[1].length;
+  const ordered = !first[2];
+  const list = document.createElement(ordered ? "ol" : "ul");
+  // A list that opens at `3.` is numbered from 3; only the default is implicit.
+  if (ordered && first[3] !== "1") list.setAttribute("start", first[3]);
+  let i = start;
+  while (i < lines.length) {
+    const m = lines[i].match(LIST_ITEM_RE);
+    if (!m || m[1].length < base) break;
+    const col = m[0].length;
+    const li = document.createElement("li");
+    // Text is held until a child list forces it out, so the item's own words
+    // stay ahead of anything nested under them.
+    let pending = lines[i].slice(col);
+    const flush = () => {
+      if (pending) renderInline(li, pending);
+      pending = "";
+    };
+    i++;
+    while (i < lines.length && /^\s+\S/.test(lines[i])) {
+      const next = lines[i].match(LIST_ITEM_RE);
+      if (!next) {
+        pending += " " + lines[i].trim();
+        i++;
+      } else if (next[1].length >= col) {
+        flush();
+        i = renderList(li, lines, i);
+      } else {
+        break;
+      }
+    }
+    flush();
+    list.appendChild(li);
+  }
+  container.appendChild(list);
+  return i;
+}
+
 function renderProse(container, prose) {
   const lines = prose.split("\n");
   let i = 0;
@@ -150,24 +201,8 @@ function renderProse(container, prose) {
     } else if (/^\s*([-*_])\s*\1\s*\1[\s\-*_]*$/.test(line)) {
       container.appendChild(document.createElement("hr"));
       i++;
-    } else if (/^\s*(?:[-*+]|\d+[.)])\s+/.test(line)) {
-      const ordered = /^\s*\d+[.)]\s+/.test(line);
-      const list = document.createElement(ordered ? "ol" : "ul");
-      while (i < lines.length && /^\s*(?:[-*+]|\d+[.)])\s+/.test(lines[i])) {
-        const li = document.createElement("li");
-        let item = lines[i].replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "");
-        while (
-          i + 1 < lines.length &&
-          /^\s+\S/.test(lines[i + 1]) &&
-          !/^\s*(?:[-*+]|\d+[.)])\s+/.test(lines[i + 1])
-        ) {
-          item += " " + lines[++i].trim();
-        }
-        renderInline(li, item);
-        list.appendChild(li);
-        i++;
-      }
-      container.appendChild(list);
+    } else if (LIST_ITEM_RE.test(line)) {
+      i = renderList(container, lines, i);
     } else if (/^\s*>\s?/.test(line)) {
       const bq = document.createElement("blockquote");
       const quoted = [];

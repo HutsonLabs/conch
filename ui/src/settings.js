@@ -74,6 +74,14 @@ export const DEFAULTS = {
   // per-language snippet set (completion.js). LSP completions are governed by
   // lspEnabled, not this: this is only the fallback tier behind them.
   editorCompletion: true,
+  // Line numbers beside prose (a markdown buffer, mdStyle.js's PROSE_EXTS).
+  // Off by default — prose has no line 47, and a column of numbers beside a
+  // sentence is noise — and ⌘⌥L (editorKeymap.js toggleLineNumbers) is what
+  // turns them on. Persisted rather than held on the view so the answer
+  // survives a tab switch and a restart: someone who wants numbered prose
+  // wants it for the document, not for one buffer. Code buffers always show
+  // theirs; this says nothing about them.
+  editorProseLineNumbers: false,
   // Git change marks in the editor gutter (gitGutterUi.js): bars beside the
   // line numbers for added / modified lines, a triangle where lines were
   // removed. Off hides the column and skips the per-save diff.

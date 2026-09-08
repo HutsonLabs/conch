@@ -1526,14 +1526,23 @@
       #terminal-pane .pane-header[data-tabs="many"] .pane-title { display: none; }
       #editor-path { color: var(--text-alt); white-space: nowrap; overflow: hidden;
         text-overflow: ellipsis; }
-      #editor-lang { flex: none; text-transform: uppercase; letter-spacing: 0.5px;
-        color: var(--subtext); }
       /* First item in the header's right-hand cluster, so it carries the auto
          margin that pushes status + buttons away from the path. */
       #editor-status { flex: none; margin-left: auto; }
       #editor-status.saving { color: var(--yellow); }
       #editor-status.saved { color: var(--green); }
       #editor-status.err { color: var(--red); }
+      /* The states that don't deserve a word. "saved" is where a file spends
+         nearly all of its life and "no changes" is an empty diff; neither is
+         news, so both paint nothing at all and the sr-only text inside carries
+         them to the live region. "editing…" becomes the same yellow dot the
+         unsaved tab wears. The auto margin stays on the element either way —
+         it's what holds the buttons right — but a zero-width span would spend
+         the header's 0.5rem gap twice over, so the wordless state takes one of
+         them back. */
+      #editor-status.quiet { color: var(--yellow); margin-right: -0.5rem; }
+      #editor-status.quiet.dirty { margin-right: 0; }
+      #editor-status.quiet.dirty::after { content: "•"; }
       /* LSP error/warning tallies (lspUi.js). When visible it takes over the
          header's auto margin; the save status then sits right of it. */
       #editor-diag { flex: none; margin-left: auto; display: flex; gap: 0.5rem; }
@@ -1541,14 +1550,6 @@
       #editor-diag:not([hidden]) ~ #editor-status { margin-left: 0; }
       #editor-diag .err { color: var(--red); }
       #editor-diag .warn { color: var(--yellow); }
-      /* Status-bar blame (#60): muted, right of the save status; clickable
-         when the line belongs to a real commit. */
-      #editor-blame { flex: 0 1 auto; min-width: 0; color: var(--subtext);
-        white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-        max-width: 45%; }
-      #editor-blame[hidden] { display: none; }
-      #editor-blame.link { cursor: pointer; }
-      #editor-blame.link:hover { color: var(--text); text-decoration: underline; }
       /* LSP hover popover (lspUi.js): symbol docs only — a diagnostic's
          message is @codemirror/lint's tooltip, themed in editorTheme.js.
          Body-level, so styled here rather than in the CSS-in-JS theme. */
@@ -1600,15 +1601,15 @@
       .cm-sticky .cm-sticky-code { flex: 1; min-width: 0; }
       /* Narrow pane. Three panels side by side in a small window leave the
          editor around 12.5rem, and its header is the busiest in the app: nav
-         pair, path, language, status, wrap, close. The language chip goes
-         first — the path's own extension already says it — then the history
-         buttons, whose ⌃- / ⌃⇧- shortcuts are unaffected. The path, the save
-         status and close always stay. Thresholds are .pane-header's content
-         box, so 2rem narrower than the pane. */
-      @container (max-width: 15.625rem) { #editor-lang { display: none; } }
-      /* A view's readouts (zoom %, element count) go with the language chip:
-         they're the least load-bearing thing in the row, and its buttons are
-         the reason the row exists. */
+         pair, file name, breadcrumbs, diagnostics, save state, view actions,
+         wrap, render, new tab, close. The breadcrumbs go first — the caret's
+         enclosing chain is the least of what the row says about the file —
+         then the history buttons, whose ⌃- / ⌃⇧- shortcuts are unaffected.
+         The name, the save state and close always stay. Thresholds are
+         .pane-header's content box, so 2rem narrower than the pane. */
+      /* A view's readouts (zoom %, element count) are the first thing out of
+         the row: they're its least load-bearing content, and its buttons are
+         the reason it exists. */
       @container (max-width: 15.625rem) { #editor-actions .view-status { display: none; } }
       @container (max-width: 11.875rem) { #editor-header .pane-btn.nav { display: none; } }
       .pane-btn { flex: none; display: flex; align-items: center; border: 0;
@@ -1638,7 +1639,7 @@
          file name, so the row reads file › Class › method. Inline content in
          one ellipsized span, so a deep chain in a narrow pane loses its tail
          rather than pushing the save status off the row; the full chain is in
-         the title. Yields with the language chip in a narrow pane. */
+         the title. First out of the row when the pane narrows. */
       #editor-crumbs { flex: 0 1 auto; min-width: 0; white-space: nowrap;
         overflow: hidden; text-overflow: ellipsis; color: var(--subtext); }
       #editor-crumbs[hidden] { display: none; }
@@ -2208,14 +2209,17 @@
               <path d="M9.707 5.293l6 6a1 1 0 0 1 0 1.414l-6 6a1 1 0 1 1 -1.414 -1.414l5.293 -5.293l-5.293 -5.293a1 1 0 0 1 1.414 -1.414" />
             </svg>
           </button>
+          <!-- The file's name only; its path is the element's title, and
+               its right-click menu copies either form (src/editor.js). -->
           <span id="editor-path"></span>
           <!-- › Class › method for the caret (src/breadcrumbs.js); hidden
                until there is a chain to show. -->
           <span id="editor-crumbs" hidden></span>
-          <span id="editor-lang"></span>
           <span id="editor-diag" hidden></span>
+          <!-- Save state (src/editor.js setStatus). Empty when the file is
+               saved — the row only spends words on what has gone wrong or is
+               still happening. -->
           <span id="editor-status">no file open</span>
-          <span id="editor-blame" hidden></span>
           <!-- What the open view contributes to this row (src/viewActions.js):
                the diagram's fit/save, the drawing's zoom, the page's script
                switch. Empty — and out of the layout — for a text buffer. -->

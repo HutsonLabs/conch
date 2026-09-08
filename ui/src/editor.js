@@ -16,7 +16,7 @@ import { renderUnifiedDiff, renderHunkDiff } from "./diff.js";
 import { formatBlame, commitTitle } from "./gitFormat.js";
 import { toast, choiceDialog, promptDialog } from "./toast.js";
 import {
-  previewKind, osOwns, dualView, renderPreview, readsText, viewLabel, assetBase,
+  previewKind, osOwns, dualView, isMarkdown, renderPreview, readsText, viewLabel, assetBase,
 } from "./preview.js";
 import { humanSize } from "./treeMeta.js";
 import {
@@ -46,7 +46,7 @@ import {
   defaultKeymap, history, historyKeymap, indentWithTab,
   syntaxHighlighting, HighlightStyle, indentOnInput, bracketMatching,
   foldGutter, foldKeymap, indentUnit, syntaxTree,
-  Decoration, WidgetType, StateField, gutter, GutterMarker,
+  Decoration, WidgetType, StateField, StateEffect, gutter, GutterMarker,
   searchKeymap, highlightSelectionMatches,
   autocompletion, closeBrackets, completionKeymap, closeBracketsKeymap,
   tags as t, languageForFilename,
@@ -99,11 +99,16 @@ const highlight = HighlightStyle.define([
   // CM6 does the mixed-line-height math, so em sizes are safe. The generic
   // t.heading rule comes first so the per-level colors below win the cascade
   // (the generated stylesheet preserves definition order).
+  //
+  // The *size* is no longer here: markdownDecos puts a cm-md-h1…6 class on the
+  // heading's line and editorTheme.js scales the line. A size on the tag as
+  // well would multiply with it (1.5em of a 1.6em line is 2.4em), and only the
+  // line can size the whole heading — the tag stops at the text it highlights.
   { tag: [t.heading], color: "var(--ctp-red)", fontWeight: "bold" },
-  { tag: [t.heading1], color: "var(--ctp-red)", fontSize: "1.5em", fontWeight: "700" },
-  { tag: [t.heading2], color: "var(--ctp-peach)", fontSize: "1.3em", fontWeight: "700" },
-  { tag: [t.heading3], color: "var(--ctp-yellow)", fontSize: "1.15em", fontWeight: "700" },
-  { tag: [t.heading4], color: "var(--ctp-green)", fontSize: "1.05em", fontWeight: "700" },
+  { tag: [t.heading1], color: "var(--ctp-red)", fontWeight: "700" },
+  { tag: [t.heading2], color: "var(--ctp-peach)", fontWeight: "700" },
+  { tag: [t.heading3], color: "var(--ctp-yellow)", fontWeight: "700" },
+  { tag: [t.heading4], color: "var(--ctp-green)", fontWeight: "700" },
   { tag: [t.heading5], color: "var(--ctp-sapphire)", fontWeight: "700" },
   { tag: [t.heading6], color: "var(--ctp-lavender)", fontWeight: "700" },
   { tag: [t.strong], fontWeight: "700", color: "var(--ctp-maroon)" },
@@ -241,12 +246,29 @@ const syntaxMark = Decoration.mark({ class: "cm-md-syntax" });
 // characters — a space is not half an em. So the leading indent and the
 // marker are each given a box of known width, and the line's hanging indent
 // is the sum of those boxes. Alignment is then exact whatever the face.
+//
+// A nested item's leading indent is the sum of the boxes of the lists it is
+// inside, not a fixed step per level: a child of `10.` has to start where its
+// parent's *text* starts, and that parent's marker box is as wide as the
+// widest marker in its list. So markdownDecos carries a stack of the enclosing
+// lists' box widths and each item reads its indent off it.
+//
+// And "the line" is only where the item begins. An item that runs on — a
+// wrapped paragraph, a second block — gets the same padding on the lines that
+// follow, without the negative first-line indent, so the whole item sits in
+// one column. Lines that belong to a nested item are left alone: that item
+// decorates them itself, and two paddings on one line would add up.
 const MD_BOX = 1.5; // em: one nesting step, and the width of a list marker
+
+/// A width in em, rounded: the boxes are float arithmetic (0.6 per digit) and
+/// summed per nesting level, so an unrounded style attribute reads
+/// `width:1.7999999999999998em` for what is plainly 1.8.
+const emStr = (n) => `${Math.round(n * 1000) / 1000}em`;
 
 /// A run of text held to a fixed width, so what follows it starts at a known
 /// offset. Still real text — selectable, editable — just measured.
 const mdBox = (cls, em) =>
-  Decoration.mark({ class: cls, attributes: { style: `width:${em}em` } });
+  Decoration.mark({ class: cls, attributes: { style: `width:${emStr(em)}` } });
 
 /// The heading marks, out of the line entirely (they are in the gutter).
 const headerHidden = Decoration.replace({});
@@ -294,17 +316,19 @@ function listBoxEm(list, cache) {
 
 /// One list item's boxes: the nesting indent, the marker, an optional task
 /// checkbox, and the hanging indent on the line that matches their total.
-function listItemDecos(state, item, depth, decos, cache) {
+/// `lead` is the sum of the enclosing lists' boxes (so the marker lands on the
+/// parent item's text edge) and `box` is this item's own list's marker box.
+function listItemDecos(state, item, lead, box, decos) {
   const doc = state.doc;
-  const mark = item.node.getChild("ListMark");
+  const node = item.node;
+  const mark = node.getChild("ListMark");
   if (!mark) return;
   const line = doc.lineAt(mark.from);
-  // Nesting is counted in enclosing lists, not in leading spaces: two spaces
-  // and four spaces are the same one step, and both must land on the same x.
-  const lead = Math.max(0, depth - 1) * MD_BOX;
+  // Nesting is measured in the enclosing lists' boxes, not in leading spaces:
+  // two spaces and four spaces are the same one step, and both must land on
+  // the same x — the x where their parent item's own text began.
   if (mark.from > line.from) decos.push(mdBox("cm-md-indent", lead).range(line.from, mark.from));
   const afterMark = skipSpaces(doc, mark.to, line.to);
-  const box = listBoxEm(item.node.parent, cache);
   decos.push(mdBox("cm-md-listmark", box).range(mark.from, afterMark));
   let hang = lead + box;
   const task = doc.sliceString(afterMark, Math.min(afterMark + 3, line.to));
@@ -319,9 +343,56 @@ function listItemDecos(state, item, depth, decos, cache) {
   // which is exactly where the boxes above have put the marker.
   decos.push(Decoration.line({
     class: "cm-md-listline",
-    attributes: { style: `padding-left:${hang}em;text-indent:-${hang}em` },
+    attributes: { style: `padding-left:${emStr(hang)};text-indent:-${emStr(hang)}` },
   }).range(line.from));
+  itemContinuationDecos(state, node, line, hang, decos);
 }
+
+/// The lines of an item after the one the marker is on. The marker's line
+/// hangs — padding out, first line pulled back — so its continuations only
+/// need the padding: same left edge, no negative indent to undo.
+///
+/// A nested list's lines are skipped whole. Its items apply their own (larger)
+/// hang to exactly those lines, and a line that took both paddings would step
+/// twice to the right. That also keeps this field to one list line decoration
+/// per line, which is the only arrangement whose inline styles can't fight.
+function itemContinuationDecos(state, node, first, hang, decos) {
+  const doc = state.doc;
+  let last = doc.lineAt(Math.min(node.to, doc.length));
+  // An item's `to` can sit on the following line's start (a trailing blank
+  // line inside a loose list); that line is not the item's to decorate.
+  if (last.from === node.to && last.number > first.number) last = doc.line(last.number - 1);
+  if (last.number <= first.number) return;
+  const nested = [];
+  for (let c = node.firstChild; c; c = c.nextSibling) {
+    if (c.name !== "BulletList" && c.name !== "OrderedList") continue;
+    nested.push([doc.lineAt(c.from).number, doc.lineAt(Math.min(c.to, doc.length)).number]);
+  }
+  const cont = Decoration.line({
+    class: "cm-md-listcont",
+    attributes: { style: `padding-left:${emStr(hang)}` },
+  });
+  for (let n = first.number + 1; n <= last.number; n++) {
+    if (nested.some(([a, b]) => n >= a && n <= b)) continue;
+    decos.push(cont.range(doc.line(n).from));
+  }
+}
+
+/// A heading's line, sized by the theme (cm-md-h1…6). The size lives on the
+/// line rather than on the heading's text so that everything on it — the
+/// revealed #s, an inline `code` span, the trailing spaces — is the same
+/// heading, and so the margin's hashes have a level to track.
+const headingLines = new Map(); // level → line decoration; six of them ever
+const headingLine = (n) => {
+  if (!headingLines.has(n)) headingLines.set(n, Decoration.line({ class: `cm-md-h${n}` }));
+  return headingLines.get(n);
+};
+
+/// The #s while the caret is on the line and they are showing again. Their own
+/// class, not the generic syntax mark: the theme holds them at the body size,
+/// and doing that through .cm-md-syntax would shrink a heading's emphasis
+/// asterisks too.
+const headMark = Decoration.mark({ class: "cm-md-headmark" });
 
 function markdownDecos(state) {
   const tree = syntaxTree(state);
@@ -329,24 +400,39 @@ function markdownDecos(state) {
   // (XML shares the top-node name — the iterate below just finds nothing.)
   if (tree.type.name !== "Document") return Decoration.none;
   const decos = [];
-  // How many lists we are inside; a list item's indent is a count of these,
-  // not of its leading spaces.
-  let depth = 0;
+  // The boxes of the lists we are inside, outermost first. An item's leading
+  // indent is the sum of the ones above its own, so every level starts where
+  // its parent's text does — a fixed step per level would hang a child of
+  // `10.` to the left of the sentence it belongs under.
+  const stack = [];
   // list node → its marker-box width, so a long list is measured once.
   const boxes = new Map();
   tree.iterate({
     enter(node) {
-      if (node.name === "BulletList" || node.name === "OrderedList") { depth++; return; }
-      if (node.name === "ListItem") { listItemDecos(state, node, depth, decos, boxes); return; }
+      if (node.name === "BulletList" || node.name === "OrderedList") {
+        stack.push(listBoxEm(node.node, boxes));
+        return;
+      }
+      if (node.name === "ListItem") {
+        let lead = 0;
+        for (let i = 0; i < stack.length - 1; i++) lead += stack[i];
+        listItemDecos(state, node, lead, stack[stack.length - 1] ?? MD_BOX, decos);
+        return;
+      }
       if (ATX.test(node.name)) {
         // The #s and the space after them, replaced by nothing: the gutter
         // carries the level. Descend anyway — emphasis and code inside a
         // heading still want their own decorations.
+        const line = state.doc.lineAt(node.from);
+        decos.push(headingLine(+node.name.slice(-1)).range(line.from));
         const mark = node.node.getChild("HeaderMark");
         if (mark) {
-          const line = state.doc.lineAt(mark.from);
-          const to = skipSpaces(state.doc, mark.to, line.to);
-          if (to > line.from && !caretOnLine(state, line)) decos.push(headerHidden.range(line.from, to));
+          const to = skipSpaces(state.doc, mark.to, state.doc.lineAt(mark.from).to);
+          if (to > line.from) {
+            // Hidden while you read; back — and held to the body size, so the
+            // line doesn't jump — the moment you edit the line.
+            decos.push((caretOnLine(state, line) ? headMark : headerHidden).range(line.from, to));
+          }
         }
         return;
       }
@@ -387,7 +473,7 @@ function markdownDecos(state) {
       }
     },
     leave(node) {
-      if (node.name === "BulletList" || node.name === "OrderedList") depth--;
+      if (node.name === "BulletList" || node.name === "OrderedList") stack.pop();
     },
   });
   return Decoration.set(decos, true);
@@ -411,12 +497,15 @@ const markdownDecorations = StateField.define({
 // negative margin) so the two share a slot and swap: the level while you
 // read, the chevron while the pointer is in the margin. It takes no pointer
 // events, so the click still reaches the fold toggle beneath it.
+// It also carries its level as a class, because the hashes are the heading's
+// own mark: an H1's # is set large like the H1, and ###### is small — so the
+// margin reads as a scale at a glance rather than as six things to count.
 class HeaderLevelMarker extends GutterMarker {
-  constructor(hashes) { super(); this.hashes = hashes; }
-  eq(other) { return other.hashes === this.hashes; }
+  constructor(level) { super(); this.level = level; this.hashes = "#".repeat(level); }
+  eq(other) { return other.level === this.level; }
   toDOM() {
     const el = document.createElement("span");
-    el.className = "cm-md-hash";
+    el.className = `cm-md-hash cm-md-hash-${this.level}`;
     el.textContent = this.hashes;
     return el;
   }
@@ -424,7 +513,7 @@ class HeaderLevelMarker extends GutterMarker {
 
 const headerMarkers = new Map(); // level → marker; there are six of them ever
 const headerMarker = (n) => {
-  if (!headerMarkers.has(n)) headerMarkers.set(n, new HeaderLevelMarker("#".repeat(n)));
+  if (!headerMarkers.has(n)) headerMarkers.set(n, new HeaderLevelMarker(n));
   return headerMarkers.get(n);
 };
 
@@ -537,6 +626,16 @@ function wrapEnabled() {
   return getSetting("editorWrap");
 }
 
+/// Paint the prose line-number preference (editorProseLineNumbers, written by
+/// ⌘⌥L in editorKeymap.js) onto the view. The theme's rule asks for both
+/// classes — `&.cm-prose.cm-md-linenums` — so this one is harmless on a code
+/// buffer, which is why a single call on the one view covers every tab: the
+/// class rides the view, the prose class rides the state, and a markdown
+/// buffer opened long after the chord was pressed arrives already numbered.
+function paintProseLineNumbers() {
+  view?.dom.classList.toggle("cm-md-linenums", !!getSetting("editorProseLineNumbers"));
+}
+
 function indentExt() {
   return indentUnit.of(" ".repeat(getSetting("editorTabSize")));
 }
@@ -600,7 +699,7 @@ let bufferRoot = "";      // workspace key the buffer was opened under (anchor p
 let cursorTimer = null;   // debounce for persisting the cursor offset
 let lastSavedDoc = "";     // doc text as last persisted (to skip no-op writes)
 
-let pathEl, langEl, statusEl, actionsEl;
+let pathEl, statusEl, actionsEl;
 // #editor-host (CodeMirror) vs #diff-host (git diffs) vs #preview-host
 // (preview.js's image/media/notebook/hex viewers). One shows at a time.
 let hostEl, diffEl, previewEl;
@@ -634,7 +733,6 @@ const makeFileTab = (path) => ({
   lastSaved: "",
   dirty: false,
   conflict: false, // changed on disk under unsaved edits; autosave paused
-  lang: "",
 });
 
 /// A tab for one of preview.js's viewers. No buffer, no autosave, no watch —
@@ -726,35 +824,102 @@ const gitGutter = createGitGutter({
   fetchDiff: gitGutterDiff,
 });
 
-// --- Status-bar blame (#60) ---
-// For the caret's line: 300ms after the cursor settles on a new line, ask
-// git_blame_line and paint "abc1234 Author, 3d ago · subject" muted at the
-// right of the editor header. Cached per (file, line, snapshot generation) —
-// the generation bumps on every git://status for the file's root, so a commit
-// or discard invalidates without a timer. Clicking opens that commit's diff.
-let blameEl = null;
+// --- Blame at the caret's line (#60) ---
+// 300ms after the cursor settles on a new line, ask git_blame_line and paint
+// "abc1234 Author, 3d ago · subject" faintly past the end of that line.
+// Cached per (file, line, snapshot generation) — the generation bumps on every
+// git://status for the file's root, so a commit or discard invalidates without
+// a timer. Clicking it opens that commit's diff.
+//
+// It used to be a span in the pane header, where it was the longest string in
+// the busiest row in the app and sat the width of the pane away from the line
+// it was talking about. As a lens it costs one widget decoration and reads
+// where the fact belongs.
 let blameTimer = null;
 let blameSeq = 0; // drops stale async blame responses
 let blameLine = 0;
 const blameCache = new Map(); // `${path}:${line}:${gen}` -> blame result|null
 const blameGen = new Map(); // root -> generation counter
 
-function paintBlame(b, root) {
-  if (!blameEl) return;
+/// The lens itself: the line it belongs to and what it says. Held as a state
+/// field so it travels with the tab's EditorState — switching files drops the
+/// previous file's blame without anyone having to clear it.
+const setBlameLens = StateEffect.define();
+
+class BlameWidget extends WidgetType {
+  constructor(text, hash, root) {
+    super();
+    this.text = text;
+    this.hash = hash; // "" for an uncommitted line: nothing to open
+    this.root = root;
+  }
+  eq(other) { return other.text === this.text && other.hash === this.hash; }
+  toDOM() {
+    const span = document.createElement("span");
+    span.className = this.hash ? "cm-blame cm-blame-link" : "cm-blame";
+    span.textContent = this.text;
+    // Not the file's content: a screen reader walking the line should read the
+    // code, not the commit that last touched it.
+    span.setAttribute("aria-hidden", "true");
+    if (this.hash) {
+      span.title = "Click to view this commit";
+      span.addEventListener("click", () => openBlameCommit(this.hash, this.root));
+    }
+    return span;
+  }
+  ignoreEvent() { return true; }
+}
+
+/// Placed from the line *number* rather than a stored offset: the lens outlives
+/// edits elsewhere in the buffer, and a number needs no mapping through them.
+function blameDecos(lens, state) {
+  if (!lens || lens.line > state.doc.lines) return Decoration.none;
+  const at = state.doc.line(lens.line).to;
+  const widget = new BlameWidget(lens.text, lens.hash, lens.root);
+  return Decoration.set(Decoration.widget({ widget, side: 1 }).range(at));
+}
+
+const blameLens = StateField.define({
+  create: () => null,
+  update(value, tr) {
+    for (const e of tr.effects) if (e.is(setBlameLens)) return e.value;
+    return value;
+  },
+  provide: (f) => EditorView.decorations.from(f, (v) => (view) => blameDecos(v, view.state)),
+});
+
+/// Open the commit a blame lens names, as a diff tab.
+async function openBlameCommit(hash, root) {
+  try {
+    const res = await invoke("git_show", { path: root, hash, conn: activeConn() });
+    await openDiffInEditor(commitTitle(res.meta), res.diff, { body: res.body });
+  } catch (e) {
+    toast(e, "err");
+  }
+}
+
+function paintBlame(b, root, line) {
+  // A state with no field is a buffer this module didn't build (or none yet).
+  if (!view || view.state.field(blameLens, false) === undefined) return;
   const text = formatBlame(b);
-  blameEl.textContent = text;
-  blameEl.hidden = !text;
-  const clickable = !!(b && !b.isUncommitted && b.hash);
-  blameEl.classList.toggle("link", clickable);
-  blameEl.title = clickable ? "Click to view this commit" : "";
-  blameEl.dataset.hash = clickable ? b.hash : "";
-  blameEl.dataset.root = root ?? "";
+  const next = text
+    ? { text, hash: b.isUncommitted || !b.hash ? "" : b.hash, root: root ?? "", line }
+    : null;
+  const cur = view.state.field(blameLens);
+  // Nothing to say and nothing on screen is the common case — an untracked
+  // file blames every line to null, and dispatching that would put a
+  // transaction through the view on every caret move for nothing.
+  if (!next && !cur) return;
+  if (next && cur && cur.text === next.text && cur.line === next.line) return;
+  view.dispatch({ effects: setBlameLens.of(next) });
 }
 
 /// Debounced entry point: runs from the update listener on selection changes.
+/// It never paints from here, only schedules — a dispatch inside the view's own
+/// update is reentrant, and every path that empties the pane clears the lens
+/// for itself.
 function scheduleBlame(force) {
-  if (!blameEl) return;
-  if (!currentPath || !view) return paintBlame(null, null);
+  if (!currentPath || !view) return;
   const line = view.state.doc.lineAt(view.state.selection.main.head).number;
   if (!force && line === blameLine) return;
   blameLine = line;
@@ -787,7 +952,7 @@ async function updateBlame() {
     blameCache.set(key, b);
     if (seq !== blameSeq || currentPath !== path) return; // pane moved on
   }
-  paintBlame(b, root);
+  paintBlame(b, root, line);
 }
 
 // --- LFS pointer notice (#72) ---
@@ -867,8 +1032,10 @@ const core = createEditorCore({
     if (tab.kind !== "file") return;
     ensureView();
     showPane("editor");
+    // The name is all the row shows; the path it came from is the tooltip,
+    // and the right-click menu copies either form.
     pathEl.textContent = tab.title;
-    pathEl.title = relPath(tab.path) ?? tildify(tab.path);
+    pathEl.title = tildify(tab.path);
   },
 
   /// A tab with no buffer behind it — a rendered diff, or one of preview.js's
@@ -878,8 +1045,9 @@ const core = createEditorCore({
     currentPath = null;
     lastSavedDoc = "";
     pathEl.textContent = tab.title;
-    pathEl.title = tab.kind === "preview" ? (relPath(tab.path) ?? tildify(tab.path)) : tab.title;
-    langEl.textContent = tab.kind === "preview" ? tab.view : "diff";
+    // A diff tab has no file behind it — its own title is the whole of what
+    // there is to say about where it came from.
+    pathEl.title = tab.kind === "preview" ? tildify(tab.path) : tab.title;
     symbolNav.clear(); // no buffer, no trail
     hideLspHint();
     lspUi.refresh();
@@ -923,7 +1091,6 @@ const core = createEditorCore({
       const at = resolveCaret(view.state.doc.toString(), cursor | 0, locate);
       view.dispatch({ selection: { anchor: at }, scrollIntoView: true });
     }
-    langEl.textContent = tab.lang ?? "";
     symbolNav.refresh(); // the trail belongs to the incoming file
     updateLspHint(tab.path); // fire-and-forget; probes are cached
     noteFileOpen(tab.path); // contextual hints: the first-open line, this file's type
@@ -950,7 +1117,6 @@ const core = createEditorCore({
   /// A read failed: the pane shows the error and the tab stays empty.
   loadFailed: (tab, e) => {
     currentPath = null;
-    langEl.textContent = "";
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "" } });
     setStatus(String(e), "err");
     paintConflict();
@@ -972,8 +1138,6 @@ const LANG_ALIAS = { bpmn: "xml" };
 function buildFileState(tab, text, { cursor, locate } = {}) {
   const alias = LANG_ALIAS[docExt(tab.path)];
   const lang = languageForFilename(alias ? `x.${alias}` : tab.path);
-  const dot = tab.path.lastIndexOf(".");
-  tab.lang = lang ? (dot >= 0 ? tab.path.slice(dot + 1).toLowerCase() : "") : "text";
   tab.lastSaved = text;
   tab.state = EditorState.create({
     doc: text,
@@ -1103,22 +1267,44 @@ function paintRenderToggle() {
   setPressed(renderBtn, rendered);
 }
 
+/// Turn a rendered tab back into its buffer, in place and keeping its id.
+/// becomePreview's mirror image.
+function becomeSource(tab) {
+  tab.kind = "file";
+  tab.view = null;
+  tab.state = null; // re-read: the file may have changed while it was shown
+  tab.conn ??= activeConn();
+  core.dropTab(tab);
+  rememberOpen();
+  core.activate(tab); // already the active tab, so activateTab would no-op
+}
+
 /// Flip the active tab between its source and its rendered view.
 export function toggleRendered() {
   const tab = core.activeTab;
   const dual = tab && dualView(tab.path);
   if (!dual) return;
+  if (tab.kind === "preview") becomeSource(tab);
+  else if (tab.kind === "file") core.flushSave().then(() => becomePreview(tab, dual));
+}
+
+/// ⌘⌥M: the same flip for markdown, which the header's toggle no longer offers
+/// (preview.js MARKDOWN_EXTS — the editor draws the document as you type, so
+/// the button was showing you what you were already looking at). The
+/// capability is still worth having for a long document you want to *read*, so
+/// it keeps the chord, and this is the one route to it: dualView returns null
+/// for markdown, so toggleRendered bails and previewKind never opens one on
+/// its own. It flips both ways, because with the button gone nothing else
+/// offers the way back.
+export function showMarkdownPreview() {
+  const tab = core.activeTab;
+  if (!tab || dualView(tab.path)) return; // a file with a real toggle: not ours
   if (tab.kind === "preview") {
-    tab.kind = "file";
-    tab.view = null;
-    tab.state = null; // re-read: the file may have changed while it was shown
-    tab.conn ??= activeConn();
-    core.dropTab(tab);
-    rememberOpen();
-    core.activate(tab); // already the active tab, so activateTab would no-op
-  } else if (tab.kind === "file") {
-    core.flushSave().then(() => becomePreview(tab, dual));
+    if (tab.view === "markdown") becomeSource(tab);
+    return;
   }
+  if (tab.kind !== "file" || !isMarkdown(tab.path)) return;
+  core.flushSave().then(() => becomePreview(tab, "markdown"));
 }
 
 // --- Preview tabs ---------------------------------------------------------
@@ -1306,10 +1492,35 @@ export function selectEditorTabIndex(n) {
   if (tabs.length) activateTab(tabs[Math.min(n, tabs.length - 1)]);
 }
 
+/// The three states the header doesn't spend a word on, and what a screen
+/// reader hears instead. "saved" is where a file spends nearly all of its life
+/// and "no changes" is a diff with nothing in it — neither is news, so both go
+/// blank, and "editing…" becomes the dot the unsaved tab already wears. Every
+/// other message (an error, read-only, a conflict, "opening…") is the reason
+/// the row exists and keeps its full text.
+const QUIET_STATUS = new Map([
+  ["saved", "saved"],
+  ["no changes", "no changes"],
+  ["editing…", "unsaved changes"],
+]);
+
 function setStatus(text, cls) {
   if (!statusEl) return;
-  statusEl.textContent = text;
-  statusEl.className = cls || "";
+  const spoken = QUIET_STATUS.get(text);
+  if (!spoken) {
+    statusEl.className = cls || "";
+    statusEl.textContent = text;
+    return;
+  }
+  // A dot says nothing out loud, so the word rides along out of sight: the
+  // live region is aria-atomic (asStatus), which means it reads the element
+  // whole and the hidden span is what it finds.
+  statusEl.className = text === "editing…" ? "quiet dirty" : "quiet";
+  statusEl.textContent = "";
+  const sr = document.createElement("span");
+  sr.className = "sr-only";
+  sr.textContent = spoken;
+  statusEl.appendChild(sr);
 }
 
 /// The header's contributed-actions slot. A view that opens in the pane — a
@@ -1421,6 +1632,7 @@ function baseExtensions(lang, readOnly = false, prose = false) {
     wrapCompartment.of(wrapEnabled() ? EditorView.lineWrapping : []),
     markdownDecorations,
     colorDecorations,
+    blameLens, // the caret line's commit, painted past the end of the line
     // The VS Code-shaped table (editorKeymap.js) — above defaultKeymap so its
     // reading of a shared chord wins. Shares no chord with the app keys below.
     editorKeymap(),
@@ -1496,6 +1708,7 @@ function ensureView() {
     parent: document.getElementById("editor-host"),
     state: EditorState.create({ doc: "", extensions: baseExtensions() }),
   });
+  paintProseLineNumbers(); // the preference predates this view; it applies to it
   return view;
 }
 
@@ -2315,7 +2528,6 @@ function clearEditor() {
   showPane("editor");
   pathEl.textContent = "";
   pathEl.title = "";
-  langEl.textContent = "";
   setStatus("no file open", "");
   view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "" } });
 }
@@ -2354,7 +2566,6 @@ async function followWorkspace(anchor) {
 
 export function initEditor() {
   pathEl = document.getElementById("editor-path");
-  langEl = document.getElementById("editor-lang");
   statusEl = document.getElementById("editor-status");
   // Saving / saved / failed changes on its own after ⌘S or an agent edit, with
   // nothing else on screen reporting it.
@@ -2389,21 +2600,6 @@ export function initEditor() {
   onAnchorChange(followWorkspace);
   // Flush a pending save if the window is closing.
   window.addEventListener("beforeunload", () => { core.flushSave(); });
-
-  // Status-bar blame (#60): the muted span after the save status. Clicking a
-  // committed line's blame opens that commit's diff in a tab.
-  blameEl = document.getElementById("editor-blame");
-  blameEl?.addEventListener("click", async () => {
-    const hash = blameEl.dataset.hash;
-    const root = blameEl.dataset.root;
-    if (!hash || !root) return;
-    try {
-      const res = await invoke("git_show", { path: root, hash, conn: activeConn() });
-      await openDiffInEditor(commitTitle(res.meta), res.diff, { body: res.body });
-    } catch (e) {
-      toast(e, "err");
-    }
-  });
 
   // LFS pointer notice bar (#72).
   lfsEl = document.getElementById("editor-lfs");
@@ -2505,6 +2701,11 @@ export function initEditor() {
   renderBtn.addEventListener("click", () => toggleRendered());
   paintRenderToggle();
 
+  // ⌘⌥M, announced by editorKeymap.js because that table holds no editor. The
+  // rendered document has no button — see showMarkdownPreview — so this is the
+  // whole of its user interface, in both directions.
+  window.addEventListener("editor-show-markdown", () => showMarkdownPreview());
+
   const paintToggles = () => {
     wrapBtn.classList.toggle("on", wrapEnabled());
     setPressed(wrapBtn, wrapEnabled());
@@ -2513,6 +2714,9 @@ export function initEditor() {
 
   onSettingsChange((changed) => {
     if ("editorWrap" in changed) paintToggles();
+    // ⌘⌥L writes the preference and this paints it — the same split the wrap
+    // button uses, so the chord and a future settings row can't disagree.
+    if ("editorProseLineNumbers" in changed) paintProseLineNumbers();
     if (!view) return;
     if ("editorWrap" in changed) {
       view.dispatch({

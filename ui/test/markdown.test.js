@@ -114,3 +114,85 @@ test("headings, list, and fence structure survive in a small sanity document", (
   expect(collect(root, "LI").map((li) => li.textContent)).toEqual(["a", "b"]);
   expect(collect(root, "PRE")[0].textContent).toBe("x\ny");
 });
+
+// Nested lists: an indented list line belongs to the item above it, at any
+// depth, rather than being folded into that item's text.
+function childList(li) {
+  return li.children.find((c) => c.tagName === "UL" || c.tagName === "OL");
+}
+// The item's own words, without any nested list's text mixed in.
+function ownText(li) {
+  return li.childNodes
+    .filter((c) => c.tagName !== "UL" && c.tagName !== "OL")
+    .map((c) => c.textContent)
+    .join("");
+}
+
+test("a nested bullet list becomes a child UL, not run-on text", () => {
+  const root = new FakeElement("div");
+  renderMarkdown(root, "- a\n  - a1\n  - a2\n- b\n");
+  const top = collect(root, "UL")[0];
+  expect(top.children.map(ownText)).toEqual(["a", "b"]);
+  const nested = childList(top.children[0]);
+  expect(nested.tagName).toBe("UL");
+  expect(nested.children.map(ownText)).toEqual(["a1", "a2"]);
+  expect(childList(top.children[1])).toBeUndefined();
+});
+
+test("nesting recurses to depth 3", () => {
+  const root = new FakeElement("div");
+  renderMarkdown(root, "- a\n  - b\n    - c\n");
+  const l1 = collect(root, "UL")[0];
+  const l2 = childList(l1.children[0]);
+  const l3 = childList(l2.children[0]);
+  expect(ownText(l1.children[0])).toBe("a");
+  expect(ownText(l2.children[0])).toBe("b");
+  expect(ownText(l3.children[0])).toBe("c");
+  expect(childList(l3.children[0])).toBeUndefined();
+});
+
+test("a bullet list nests an ordered list and vice versa", () => {
+  const root = new FakeElement("div");
+  renderMarkdown(root, "- a\n  1. one\n  2. two\n\n1. x\n   - y\n");
+  const ul = collect(root, "UL")[0];
+  const inner = childList(ul.children[0]);
+  expect(inner.tagName).toBe("OL");
+  expect(inner.children.map(ownText)).toEqual(["one", "two"]);
+
+  const ol = collect(root, "OL").find((l) => l !== inner);
+  expect(ownText(ol.children[0])).toBe("x");
+  expect(childList(ol.children[0]).tagName).toBe("UL");
+  expect(ownText(childList(ol.children[0]).children[0])).toBe("y");
+});
+
+test("an ordered list starts at its first marker", () => {
+  const root = new FakeElement("div");
+  renderMarkdown(root, "3. c\n4. d\n");
+  const ol = collect(root, "OL")[0];
+  expect(ol.attrs.start).toBe("3");
+  expect(ol.children.map(ownText)).toEqual(["c", "d"]);
+
+  const plain = new FakeElement("div");
+  renderMarkdown(plain, "1. a\n2. b\n");
+  expect(collect(plain, "OL")[0].attrs.start).toBeUndefined();
+});
+
+test("dedenting closes the child list and continues the parent", () => {
+  const root = new FakeElement("div");
+  renderMarkdown(root, "- a\n  - a1\n    - a1a\n  - a2\n- b\n- c\n");
+  const top = collect(root, "UL")[0];
+  expect(top.children.map(ownText)).toEqual(["a", "b", "c"]);
+  const l2 = childList(top.children[0]);
+  expect(l2.children.map(ownText)).toEqual(["a1", "a2"]);
+  expect(childList(l2.children[0]).children.map(ownText)).toEqual(["a1a"]);
+  expect(childList(l2.children[1])).toBeUndefined();
+});
+
+test("an indented non-list line is still lazy continuation of its item", () => {
+  const root = new FakeElement("div");
+  renderMarkdown(root, "- a wrapped\n  item\n  - child\n- b\n");
+  const top = collect(root, "UL")[0];
+  expect(ownText(top.children[0])).toBe("a wrapped item");
+  expect(childList(top.children[0]).children.map(ownText)).toEqual(["child"]);
+  expect(ownText(top.children[1])).toBe("b");
+});

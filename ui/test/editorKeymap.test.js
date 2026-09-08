@@ -10,7 +10,9 @@ import { test, expect } from "bun:test";
 import {
   EDITOR_BINDINGS, chordGlyphs, editorKeymap, yieldsToEditor, editorSheetRows,
   PRESETS, normalizePreset, presetExtensions, installVimEx, insertBlankLineAbove,
+  toggleLineNumbers,
 } from "../src/editorKeymap.js";
+import { getSetting, setSettings } from "../src/settings.js";
 import { EditorState, deleteLine } from "../vendor/codemirror/codemirror.js";
 
 // ---- The binding table --------------------------------------------------
@@ -205,4 +207,50 @@ test("⌘⇧O is in the table — go to symbol, so the sheet lists it and the gl
   expect(seen.length).toBe(1);
   expect(seen[0].type).toBe("editor-go-to-symbol");
   expect(seen[0].detail).toEqual({ view: "the-view" });
+});
+
+// ---- Prose line numbers -------------------------------------------------
+
+test("⌘⌥L writes the preference rather than a class on one view", () => {
+  // The pin used to be a class on view.dom, which the next tab switch undid.
+  // It is a persisted preference now (editor.js paints it), so the chord takes
+  // no view at all.
+  const before = getSetting("editorProseLineNumbers");
+  try {
+    setSettings({ editorProseLineNumbers: false });
+    expect(toggleLineNumbers()).toBe(true);
+    expect(getSetting("editorProseLineNumbers")).toBe(true);
+    const b = EDITOR_BINDINGS.find((x) => x.keys === "⌘⌥L");
+    expect(b.run).toBe(toggleLineNumbers);
+    expect(b.label).toMatch(/line numbers/i);
+    // …and it is a toggle, not a switch-on.
+    expect(b.run()).toBe(true);
+    expect(getSetting("editorProseLineNumbers")).toBe(false);
+  } finally {
+    setSettings({ editorProseLineNumbers: before });
+  }
+});
+
+// ---- The rendered markdown ----------------------------------------------
+
+test("⌘⌥M asks for the rendered markdown, which has no button any more", () => {
+  const b = EDITOR_BINDINGS.find((x) => x.keys === "⌘⌥M");
+  expect(b).toBeDefined();
+  expect(b.label).toMatch(/rendered markdown/i);
+  // Announced, not run: the flip is editor.js's tab machinery and this table
+  // holds no editor. Same shape as ⌘⌥F and ⌘⇧O.
+  const seen = [];
+  const win = globalThis.window;
+  globalThis.window = { dispatchEvent: (e) => { seen.push(e); return true; } };
+  try {
+    expect(b.run("the-view")).toBe(true);
+  } finally {
+    if (win === undefined) delete globalThis.window; else globalThis.window = win;
+  }
+  expect(seen.length).toBe(1);
+  expect(seen[0].type).toBe("editor-show-markdown");
+  // The global layer leaves every ⌥ chord that isn't a ⌘⌥ arrow or digit to
+  // the editor (keys.js), so nothing has to yield for this one — but the sheet
+  // still prints it.
+  expect(editorSheetRows().some((r) => r.keys === "⌘⌥M")).toBe(true);
 });

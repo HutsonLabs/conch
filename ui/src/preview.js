@@ -65,8 +65,10 @@ const TYPES = {
   aac: ["media", "audio/aac"],
   ipynb: ["notebook", "application/json"],
   pdf: ["pdf", "application/pdf"],
-  // Source first, like SVG: markdown is prose you edit, and the rendered
-  // document is what the toggle asks for. renderMarkdown is the same
+  // Source first, like SVG: markdown is prose you edit. Unlike SVG it has no
+  // header toggle either (MARKDOWN_EXTS below) — the editor renders it as
+  // you type it, so the rendered document is a chord away rather than a
+  // button. The entry stays for that view: renderMarkdown is the same
   // (XSS-safe) renderer notebooks and LSP hovers already use.
   md: ["markdown", "text/markdown"],
   markdown: ["markdown", "text/markdown"],
@@ -115,12 +117,26 @@ export function previewKind(path, { gui = true } = {}) {
   return kind;
 }
 
+/// The extensions the markdown view reads. Source-first like SVG, but unlike
+/// SVG the header's toggle does NOT offer them: the editor already draws the
+/// document — headings sized, lists hung, tables laid out — so a button that
+/// swaps the buffer for a read-only copy of what is on screen is one control
+/// too many. ⌘⌥M still asks for the rendered document (editorKeymap.js →
+/// editor.js showMarkdownPreview), and the "markdown" view is what it gets.
+const MARKDOWN_EXTS = new Set(["md", "markdown", "mdx"]);
+
+/// Does `path` read as markdown? editor.js asks before forcing the view that
+/// dualView deliberately won't name.
+export const isMarkdown = (path) => MARKDOWN_EXTS.has(extOf(path));
+
 /// The viewer a path can be *toggled* into, for the ones that read two ways:
 /// an SVG as markup or as the image it draws, a notebook as JSON or as cells.
-/// null when the file only has one sensible view. editor.js's header toggle
+/// null when the file only has one sensible view — or, for markdown, when the
+/// view exists but the header doesn't offer it. editor.js's header toggle
 /// flips the open tab between them in place.
 export function dualView(path) {
   const ext = extOf(path);
+  if (MARKDOWN_EXTS.has(ext)) return null; // rendered by chord only, never by the toggle
   if (!SOURCE_FIRST.has(ext) && !TEXT_BACKED.has(ext)) return null;
   return TYPES[ext]?.[0] ?? null;
 }
@@ -147,11 +163,12 @@ const TEXT_VIEWS = new Set(["notebook", "canvas", "markdown", "html", "bpmn"]);
 export const readsText = (view) => TEXT_VIEWS.has(view);
 
 /// What the header toggle calls a view, in a sentence that reads "Show ___".
+/// No markdown row: the toggle never sees a markdown tab any more (dualView
+/// returns null for one), and a label nothing can print is a label that drifts.
 const VIEW_LABELS = {
   image: "the image",
   notebook: "the rendered notebook",
   canvas: "the drawing",
-  markdown: "the rendered markdown",
   html: "the rendered page",
   bpmn: "the diagram",
 };

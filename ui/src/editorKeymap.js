@@ -50,15 +50,22 @@ import {
   toggleComment, toggleBlockComment, selectLine, addCursorAbove, addCursorBelow,
   vim, Vim, emacs,
 } from "../vendor/codemirror/codemirror.js";
+// The one import here that isn't CodeMirror: two chords answer a preference
+// rather than the buffer in front of them. settings.js is plain state over a
+// guarded localStorage — no DOM, no Tauri — so the table stays checkable under
+// bun.
+import { getSetting, setSettings } from "./settings.js";
 
-/// ⌘⌥L: pin the line numbers on. In a prose buffer they are off by default —
-/// prose has no line 47, and a column of numbers beside a sentence is noise —
-/// and the theme reveals them while the pointer is in the margin. The pin is
-/// per view and deliberately not persisted: it is for the minute you spend
-/// quoting a line to someone, not a setting. In a code buffer the numbers are
-/// always up, so the chord is a no-op there rather than a surprise.
-export function toggleLineNumbers(view) {
-  view.dom.classList.toggle("cm-md-linenums");
+/// ⌘⌥L: show the line numbers in prose. In a markdown buffer they are off by
+/// default — prose has no line 47, and a column of numbers beside a sentence
+/// is noise — and this chord is now the only thing that brings them up: the
+/// margin no longer reveals them under the pointer. The answer is a persisted
+/// preference (editorProseLineNumbers) rather than a class on this view, so it
+/// holds across a tab switch and a restart; editor.js owns painting it onto
+/// whichever view is in front. In a code buffer the numbers are always up, so
+/// the chord changes nothing visible there rather than being a surprise.
+export function toggleLineNumbers() {
+  setSettings({ editorProseLineNumbers: !getSetting("editorProseLineNumbers") });
   return true;
 }
 
@@ -124,7 +131,16 @@ export const EDITOR_BINDINGS = [
   bind("Mod-Alt-[", "Fold the block", foldCode),
   bind("Mod-Alt-]", "Unfold the block", unfoldCode),
   bind("Ctrl-g", "Go to line", gotoLine),
-  bind("Mod-Alt-l", "Pin the line numbers on (markdown)", toggleLineNumbers),
+  bind("Mod-Alt-l", "Show the line numbers (markdown)", toggleLineNumbers),
+  // The rendered document (editor.js showMarkdownPreview). Markdown lost the
+  // header's render toggle — the button is for the files you *look* at, and
+  // markdown is one you read while you write it — but the capability is worth
+  // a chord. Announced as a window event for the same reason ⌘⌥F and ⌘⇧O are:
+  // the flip is the editor's tab machinery, and this table has no editor.
+  bind("Mod-Alt-m", "Show the rendered markdown", () => {
+    window.dispatchEvent(new CustomEvent("editor-show-markdown"));
+    return true;
+  }),
   // The find bar with its replace row open (editorFindUi.js). Announced the
   // way ⌘⇧O is below, for the same reason: the bar is DOM, this table isn't.
   bind("Mod-Alt-f", "Find and replace", (view) => {

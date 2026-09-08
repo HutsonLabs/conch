@@ -27,6 +27,58 @@ const C = {
   accent: "var(--ctp-mauve)", cursor: "var(--ctp-rosewater)", sel: "var(--accent-sel)",
 };
 
+// --- The heading scale -----------------------------------------------------
+// A heading is bigger than the paragraph under it; that is most of what makes
+// a document skimmable, and until now the prose buffer had none of it. The
+// size goes on the *line* (markdownDecos puts cm-md-h1…6 there) rather than on
+// the heading's text, so the whole line is the heading — the syntax highlight
+// keeps the colours and the weight and stops setting a size, or the two would
+// multiply.
+//
+// em throughout, so the scale tracks the prose font size rather than the root.
+const HEAD_SCALE = [1.6, 1.4, 1.25, 1.15, 1.05, 1];
+// H5 and H6 are the same size as the body — at this end of the scale another
+// 0.05em is noise, and the weight and the highlight style's colour say
+// "heading" perfectly well.
+const HEAD_WEIGHT = ["650", "650", "650", "650", "700", "700"];
+
+/// Trim float noise: 1 / 1.15 is 0.8695652173913044, and nobody needs that in
+/// a stylesheet.
+const em = (n) => `${Math.round(n * 1e4) / 1e4}em`;
+
+/// The six heading rules, the six margin-hash rules that track them, and the
+/// six that hold the revealed #s at the body size. Generated rather than
+/// written out so a scale change can't leave the three sets disagreeing.
+///
+/// Unscoped, unlike the face and margin rules below: markdownDecos emits
+/// cm-md-h1…6 for any buffer the markdown grammar owns, while cm-prose is set
+/// only for the extensions in mdStyle.js's PROSE_EXTS. Scoping the sizes to
+/// cm-prose would leave a .mdown or a .mkd — markdown by grammar, not on that
+/// list — with its headings at body size. The size belongs to the decoration,
+/// so it goes wherever the decoration lands.
+function headingRules() {
+  const out = {};
+  HEAD_SCALE.forEach((scale, i) => {
+    const n = i + 1;
+    out[`.cm-md-h${n}`] = {
+      fontSize: em(scale),
+      fontWeight: HEAD_WEIGHT[i],
+      // Tight, and tighter the larger it is: display sizes need less air
+      // between wrapped lines than a paragraph does.
+      lineHeight: scale > 1.2 ? "1.25" : "1.35",
+    };
+    // The hashes are the heading's mark, so they take its size at three
+    // quarters: legible as a level, and ###### still fits the column.
+    out[`.cm-md-hash-${n}`] = { fontSize: em(scale * 0.75) };
+    // …and the #s that come back inline when the caret lands on the heading
+    // are held at the body size — the inverse of the line's own scale. Without
+    // this they would arrive at heading size and visibly reflow the line you
+    // just moved into, which is the one moment reflow is least welcome.
+    out[`.cm-md-h${n} .cm-md-headmark`] = { fontSize: em(1 / scale) };
+  });
+  return out;
+}
+
 export const themeSpec = {
   "&": { color: C.text, backgroundColor: "transparent", height: "100%" },
   ".cm-content": { caretColor: C.cursor, padding: "0.5rem 0" },
@@ -83,25 +135,33 @@ export const themeSpec = {
   // interface face like the rest of the chrome, and it shows one thing at a
   // time.
   "&.cm-prose .cm-gutters": { fontFamily: "var(--font-ui)", fontSize: "0.6875rem" },
-  // Line numbers are off while you read — prose has no line 47 — up while the
-  // pointer is in the margin, and pinned by ⌘⌥L (toggleLineNumbers). Opacity
-  // rather than display, so the column keeps its width and no text moves.
+  // Line numbers are off while you read — prose has no line 47 — and come up
+  // only when ⌘⌥L asks for them (toggleLineNumbers, which writes the
+  // editorProseLineNumbers preference; editor.js puts the class on the view).
+  // They no longer answer the pointer: reaching for the fold chevron is not a
+  // request to number the paragraphs, and a column that appeared whenever the
+  // mouse passed the margin was the noise this whole treatment removes.
+  // Opacity rather than display, so the column keeps its width and no text
+  // moves when it comes up.
   "&.cm-prose .cm-lineNumbers .cm-gutterElement": { opacity: "0", transition: "opacity 120ms ease" },
-  "&.cm-prose .cm-gutters:hover .cm-lineNumbers .cm-gutterElement": { opacity: "1" },
   "&.cm-prose.cm-md-linenums .cm-lineNumbers .cm-gutterElement": { opacity: "1" },
   // The heading level and the fold chevron share one column: the head gutter
   // (editor.js) is pulled back over the fold gutter, and which one you see is
   // simply whether the pointer is in the margin. The head gutter takes no
   // clicks, so the chevron underneath still toggles the fold.
-  "&.cm-prose .cm-foldGutter, &.cm-prose .cm-md-headGutter": { width: "1.75rem" },
+  // The column is 2.25rem wide because the hashes are sized per level now: an
+  // H1's single # is large, and ###### — six of them at the small end of the
+  // scale — is the widest thing the margin ever has to hold.
+  "&.cm-prose .cm-foldGutter, &.cm-prose .cm-md-headGutter": { width: "2.25rem" },
   "&.cm-prose .cm-md-headGutter": {
-    marginLeft: "-1.75rem", pointerEvents: "none", transition: "opacity 120ms ease",
+    marginLeft: "-2.25rem", pointerEvents: "none", transition: "opacity 120ms ease",
   },
   "&.cm-prose .cm-md-headGutter .cm-gutterElement": { padding: "0 0.375rem 0 0", textAlign: "right" },
   "&.cm-prose .cm-foldGutter .cm-gutterElement": { opacity: "0", transition: "opacity 120ms ease" },
   "&.cm-prose .cm-gutters:hover .cm-foldGutter .cm-gutterElement": { opacity: "1" },
   "&.cm-prose .cm-gutters:hover .cm-md-headGutter": { opacity: "0" },
   ".cm-md-hash": { color: "var(--md-syntax)", letterSpacing: "-0.06em" },
+  ...headingRules(),
   // --- The hanging list ------------------------------------------------------
   // Each of these is a run of real text held to a known width (editor.js sets
   // the width per box), so the text after a marker starts at the same x as the
@@ -168,11 +228,16 @@ export const themeSpec = {
     fontFamily: "var(--font-ui)", borderRadius: "0.5rem",
     boxShadow: "0 0.375rem 1.25rem hsla(0, 0%, 0%, 0.4)",
   },
-  ".cm-diagnostic": { padding: "0.25rem 0.625rem 0.25rem 0.5rem" },
-  ".cm-diagnostic-error": { borderLeft: "3px solid var(--ctp-red)" },
-  ".cm-diagnostic-warning": { borderLeft: "3px solid var(--ctp-yellow)" },
-  ".cm-diagnostic-info": { borderLeft: "3px solid var(--ctp-sapphire)" },
-  ".cm-diagnostic-hint": { borderLeft: "3px solid var(--ctp-subtext0)" },
+  // Severity reads as a wash behind the row rather than a bar beside it: lint's
+  // own theme puts a 5px rule down the left of every diagnostic, which in a
+  // tooltip this small is a stripe competing with the message. The border is
+  // cleared (not recoloured — the base rule would otherwise show through) and
+  // the colour moves to a tint the row sits in, matching the gutter dot above.
+  ".cm-diagnostic": { padding: "0.25rem 0.625rem", borderLeft: "none", borderRadius: "0.25rem" },
+  ".cm-diagnostic-error": { backgroundColor: "color-mix(in srgb, var(--ctp-red) 12%, transparent)" },
+  ".cm-diagnostic-warning": { backgroundColor: "color-mix(in srgb, var(--ctp-yellow) 12%, transparent)" },
+  ".cm-diagnostic-info": { backgroundColor: "color-mix(in srgb, var(--ctp-sapphire) 12%, transparent)" },
+  ".cm-diagnostic-hint": { backgroundColor: "color-mix(in srgb, var(--ctp-subtext0) 12%, transparent)" },
   ".cm-diagnosticSource": { color: C.subtext, fontSize: "0.6875rem", opacity: "1" },
   ".cm-diagnosticAction": {
     backgroundColor: C.accent, color: C.bg, borderRadius: "0.1875rem", padding: "0.0625rem 0.375rem",
@@ -193,6 +258,16 @@ export const themeSpec = {
   // reads as a marker, not as a suggestion of three dots.
   ".cm-ghost-text": { opacity: ".5", fontStyle: "italic", whiteSpace: "pre", pointerEvents: "none" },
   ".cm-ghost-text.cm-ghost-pending": { fontStyle: "normal" },
+  // Blame at the caret's line (editor.js): who last touched this line, set
+  // well past its end so the code keeps its own column and the eye only finds
+  // the commit when it goes looking. Dimmer than a comment, unselectable — it
+  // isn't in the file — and underlined on hover where there's a commit to
+  // open. Never wraps: on a long line it runs off the right edge rather than
+  // pushing the code around.
+  ".cm-blame": { marginLeft: "2.5em", color: C.subtext, opacity: ".55",
+    whiteSpace: "pre", userSelect: "none" },
+  ".cm-blame-link": { cursor: "pointer" },
+  ".cm-blame-link:hover": { opacity: "1", textDecoration: "underline" },
 };
 
 /// The theme extension for an appearance. `dark` scopes CodeMirror's own
