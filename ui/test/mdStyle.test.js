@@ -30,11 +30,19 @@ test("code and plain text keep the mono face", () => {
 test("every punctuation-bearing markdown node counts as syntax", () => {
   // The names are @lezer/markdown's own, GFM extensions included.
   for (const n of [
-    "HeaderMark", "QuoteMark", "ListMark", "EmphasisMark", "StrikethroughMark",
-    "CodeMark", "LinkMark", "TaskMarker", "HorizontalRule", "TableDelimiter",
+    "HeaderMark", "QuoteMark", "EmphasisMark", "StrikethroughMark",
+    "CodeMark", "LinkMark", "HorizontalRule", "TableDelimiter",
   ]) {
     expect(isSyntaxMark(n)).toBe(true);
   }
+});
+
+test("a list marker is not punctuation", () => {
+  // A bullet or a [x] is what says "this is a list" — the thing the eye finds
+  // when skimming one — so it gets a colour and a measured box of its own in
+  // editor.js rather than the dimming every other marker gets.
+  expect(isSyntaxMark("ListMark")).toBe(false);
+  expect(isSyntaxMark("TaskMarker")).toBe(false);
 });
 
 test("the writing itself is never dimmed", () => {

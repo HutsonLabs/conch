@@ -78,6 +78,47 @@ export const themeSpec = {
   "&.cm-prose .cm-line.cm-md-codeblock, &.cm-prose .cm-md-inlinecode, &.cm-prose .cm-md-table": {
     fontFamily: "var(--font-mono)", fontSize: "0.8125rem",
   },
+  // --- The markdown margin -------------------------------------------------
+  // The margin of a prose buffer is furniture, not content: it is set in the
+  // interface face like the rest of the chrome, and it shows one thing at a
+  // time.
+  "&.cm-prose .cm-gutters": { fontFamily: "var(--font-ui)", fontSize: "0.6875rem" },
+  // Line numbers are off while you read — prose has no line 47 — up while the
+  // pointer is in the margin, and pinned by ⌘⌥L (toggleLineNumbers). Opacity
+  // rather than display, so the column keeps its width and no text moves.
+  "&.cm-prose .cm-lineNumbers .cm-gutterElement": { opacity: "0", transition: "opacity 120ms ease" },
+  "&.cm-prose .cm-gutters:hover .cm-lineNumbers .cm-gutterElement": { opacity: "1" },
+  "&.cm-prose.cm-md-linenums .cm-lineNumbers .cm-gutterElement": { opacity: "1" },
+  // The heading level and the fold chevron share one column: the head gutter
+  // (editor.js) is pulled back over the fold gutter, and which one you see is
+  // simply whether the pointer is in the margin. The head gutter takes no
+  // clicks, so the chevron underneath still toggles the fold.
+  "&.cm-prose .cm-foldGutter, &.cm-prose .cm-md-headGutter": { width: "1.75rem" },
+  "&.cm-prose .cm-md-headGutter": {
+    marginLeft: "-1.75rem", pointerEvents: "none", transition: "opacity 120ms ease",
+  },
+  "&.cm-prose .cm-md-headGutter .cm-gutterElement": { padding: "0 0.375rem 0 0", textAlign: "right" },
+  "&.cm-prose .cm-foldGutter .cm-gutterElement": { opacity: "0", transition: "opacity 120ms ease" },
+  "&.cm-prose .cm-gutters:hover .cm-foldGutter .cm-gutterElement": { opacity: "1" },
+  "&.cm-prose .cm-gutters:hover .cm-md-headGutter": { opacity: "0" },
+  ".cm-md-hash": { color: "var(--md-syntax)", letterSpacing: "-0.06em" },
+  // --- The hanging list ------------------------------------------------------
+  // Each of these is a run of real text held to a known width (editor.js sets
+  // the width per box), so the text after a marker starts at the same x as the
+  // wrapped lines below it whatever the face is doing.
+  // text-indent inherits, and each box is a block container of its own — so
+  // without this the line's negative hang applies a second time inside the
+  // marker and drags the bullet out under the (opaque, sticky) gutter.
+  ".cm-md-indent, .cm-md-listmark, .cm-md-taskmark": { display: "inline-block", textIndent: "0" },
+  // And the marker is not punctuation to be dimmed: it is the thing that says
+  // "this is a list", so it carries a colour of its own.
+  // The inner span is the highlight style's (ListMark is a processing
+  // instruction to lezer, which is exactly the reading being overruled here),
+  // so the colour has to reach it too.
+  ".cm-md-listmark, .cm-md-listmark span, .cm-md-taskmark, .cm-md-taskmark span":
+    { color: "var(--ctp-peach)", fontWeight: "600" },
+  ".cm-md-taskmark.cm-md-taskdone, .cm-md-taskmark.cm-md-taskdone span":
+    { color: "var(--ctp-green)" },
   ".cm-color-swatch": {
     display: "inline-block", width: "0.75em", height: "0.75em", borderRadius: "50%",
     border: "1px solid var(--swatch-border)", boxSizing: "border-box",

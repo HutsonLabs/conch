@@ -51,6 +51,17 @@ import {
   vim, Vim, emacs,
 } from "../vendor/codemirror/codemirror.js";
 
+/// ⌘⌥L: pin the line numbers on. In a prose buffer they are off by default —
+/// prose has no line 47, and a column of numbers beside a sentence is noise —
+/// and the theme reveals them while the pointer is in the margin. The pin is
+/// per view and deliberately not persisted: it is for the minute you spend
+/// quoting a line to someone, not a setting. In a code buffer the numbers are
+/// always up, so the chord is a no-op there rather than a surprise.
+export function toggleLineNumbers(view) {
+  view.dom.classList.toggle("cm-md-linenums");
+  return true;
+}
+
 /// Open a line above the caret's line, carrying the line's indent — the
 /// counterpart to CodeMirror's insertBlankLine (which only opens below).
 export function insertBlankLineAbove({ state, dispatch }) {
@@ -113,6 +124,7 @@ export const EDITOR_BINDINGS = [
   bind("Mod-Alt-[", "Fold the block", foldCode),
   bind("Mod-Alt-]", "Unfold the block", unfoldCode),
   bind("Ctrl-g", "Go to line", gotoLine),
+  bind("Mod-Alt-l", "Pin the line numbers on (markdown)", toggleLineNumbers),
   // The find bar with its replace row open (editorFindUi.js). Announced the
   // way ⌘⇧O is below, for the same reason: the bar is DOM, this table isn't.
   bind("Mod-Alt-f", "Find and replace", (view) => {

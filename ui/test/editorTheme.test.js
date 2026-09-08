@@ -51,6 +51,50 @@ test("the spec still carries the rules the editor depends on", () => {
   expect(Object.keys(themeSpec).length).toBeGreaterThan(40);
 });
 
+// --- The markdown margin ---------------------------------------------------
+
+test("a prose buffer's line numbers are off until asked for", () => {
+  // Off by default, up while the pointer is in the margin, pinned by ⌘⌥L.
+  expect(themeSpec["&.cm-prose .cm-lineNumbers .cm-gutterElement"].opacity).toBe("0");
+  expect(themeSpec["&.cm-prose .cm-gutters:hover .cm-lineNumbers .cm-gutterElement"].opacity).toBe("1");
+  expect(themeSpec["&.cm-prose.cm-md-linenums .cm-lineNumbers .cm-gutterElement"].opacity).toBe("1");
+});
+
+test("the heading level and the fold chevron share one column", () => {
+  // Same width, and the head gutter pulled back over the fold gutter by
+  // exactly that width — any drift and the two sit side by side.
+  const w = themeSpec["&.cm-prose .cm-foldGutter, &.cm-prose .cm-md-headGutter"].width;
+  expect(w).toBe("1.75rem");
+  expect(themeSpec["&.cm-prose .cm-md-headGutter"].marginLeft).toBe(`-${w}`);
+  // …and it must not eat the click meant for the chevron underneath it.
+  expect(themeSpec["&.cm-prose .cm-md-headGutter"].pointerEvents).toBe("none");
+  expect(themeSpec["&.cm-prose .cm-foldGutter .cm-gutterElement"].opacity).toBe("0");
+  expect(themeSpec["&.cm-prose .cm-gutters:hover .cm-foldGutter .cm-gutterElement"].opacity).toBe("1");
+  expect(themeSpec["&.cm-prose .cm-gutters:hover .cm-md-headGutter"].opacity).toBe("0");
+});
+
+test("the margin is set in the interface face", () => {
+  expect(themeSpec["&.cm-prose .cm-gutters"].fontFamily).toBe("var(--font-ui)");
+});
+
+test("a list marker box cancels the line's hanging indent", () => {
+  // text-indent inherits and each box is a block container, so without this
+  // the negative hang applies a second time inside the marker and drags the
+  // bullet out under the opaque, sticky gutter — invisible, not misaligned.
+  const boxes = themeSpec[".cm-md-indent, .cm-md-listmark, .cm-md-taskmark"];
+  expect(boxes.display).toBe("inline-block");
+  expect(boxes.textIndent).toBe("0");
+});
+
+test("the list marker's colour reaches the highlight style's own span", () => {
+  // ListMark is a processing instruction to lezer — dimmed like punctuation —
+  // and that inner span is precisely the reading being overruled.
+  const sel = ".cm-md-listmark, .cm-md-listmark span, .cm-md-taskmark, .cm-md-taskmark span";
+  expect(themeSpec[sel].color).toBe("var(--ctp-peach)");
+  expect(themeSpec[".cm-md-taskmark.cm-md-taskdone, .cm-md-taskmark.cm-md-taskdone span"].color)
+    .toBe("var(--ctp-green)");
+});
+
 // --- Diagnostics via @codemirror/lint -------------------------------------
 //
 // Lint's base theme paints squiggles, gutter markers and panel rows in its

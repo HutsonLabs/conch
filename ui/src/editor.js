@@ -46,7 +46,7 @@ import {
   defaultKeymap, history, historyKeymap, indentWithTab,
   syntaxHighlighting, HighlightStyle, indentOnInput, bracketMatching,
   foldGutter, foldKeymap, indentUnit, syntaxTree,
-  Decoration, WidgetType, StateField,
+  Decoration, WidgetType, StateField, gutter, GutterMarker,
   searchKeymap, highlightSelectionMatches,
   autocompletion, closeBrackets, completionKeymap, closeBracketsKeymap,
   tags as t, languageForFilename,
@@ -225,14 +225,131 @@ const inlineCodeMark = Decoration.mark({ class: "cm-md-inlinecode" });
 // writing (mdStyle.js decides which nodes those are; the theme sets the ink).
 const syntaxMark = Decoration.mark({ class: "cm-md-syntax" });
 
+// --- Markdown layout: the markup gets out of the writing's way ---
+//
+// Three decisions, all of them about where the *text* of a line starts.
+//
+// A heading's #s belong in the margin, not in the sentence: the words of an
+// H2 then begin at the same x as the paragraph beneath it, and the level is
+// read off the gutter (mdHeadGutter) rather than counted inline. They come
+// back the instant the caret lands on the line — a heading whose syntax you
+// can't see is a heading you can't edit.
+//
+// A list item hangs: the bullet sits to the left and every wrapped line lands
+// under the first one. That needs the exact distance from the start of the
+// line to its text, and in a proportional face that is not a count of
+// characters — a space is not half an em. So the leading indent and the
+// marker are each given a box of known width, and the line's hanging indent
+// is the sum of those boxes. Alignment is then exact whatever the face.
+const MD_BOX = 1.5; // em: one nesting step, and the width of a list marker
+
+/// A run of text held to a fixed width, so what follows it starts at a known
+/// offset. Still real text — selectable, editable — just measured.
+const mdBox = (cls, em) =>
+  Decoration.mark({ class: cls, attributes: { style: `width:${em}em` } });
+
+/// The heading marks, out of the line entirely (they are in the gutter).
+const headerHidden = Decoration.replace({});
+
+const skipSpaces = (doc, pos, end) => {
+  while (pos < end && doc.sliceString(pos, pos + 1) === " ") pos++;
+  return pos;
+};
+
+/// True when a cursor or selection touches the line — the test the table
+/// widget above uses, for the same reason: what you are editing stays raw.
+const caretOnLine = (state, line) =>
+  state.selection.ranges.some((r) => r.from <= line.to && r.to >= line.from);
+
+const ATX = /^ATXHeading[1-6]$/;
+
+/// A GFM task box at `pos`: `[ ]` or `[x]`. Read from the text rather than
+/// from the tree because TaskMarker is a child of the item's Paragraph, not of
+/// the ListItem, and a getChild that quietly finds nothing is how the task
+/// hang went missing the first time.
+const TASK = /^\[[ xX]\]/;
+
+/// How wide one list's marker box must be. A list is a column: `1.` and `10.`
+/// in the same list have to hang from the same x or the text edge zigzags. So
+/// the width is the widest marker in the list — with a floor of one step, and
+/// never narrower than its content, because an inline-block that can't fit its
+/// own marker wraps inside itself and drops the item's text onto a new line.
+/// Cached per list: markdownDecos rebuilds on every transaction, and a long
+/// list would otherwise be rescanned once per item.
+function listBoxEm(list, cache) {
+  if (!list) return MD_BOX;
+  const hit = cache.get(list.from);
+  if (hit != null) return hit;
+  let widest = 0;
+  for (let c = list.firstChild; c; c = c.nextSibling) {
+    if (c.name !== "ListItem") continue;
+    const m = c.getChild("ListMark");
+    if (m) widest = Math.max(widest, m.to - m.from);
+  }
+  // The marker plus the space after it, at a digit's ~0.6em.
+  const em = Math.max(MD_BOX, (widest + 1) * 0.6);
+  cache.set(list.from, em);
+  return em;
+}
+
+/// One list item's boxes: the nesting indent, the marker, an optional task
+/// checkbox, and the hanging indent on the line that matches their total.
+function listItemDecos(state, item, depth, decos, cache) {
+  const doc = state.doc;
+  const mark = item.node.getChild("ListMark");
+  if (!mark) return;
+  const line = doc.lineAt(mark.from);
+  // Nesting is counted in enclosing lists, not in leading spaces: two spaces
+  // and four spaces are the same one step, and both must land on the same x.
+  const lead = Math.max(0, depth - 1) * MD_BOX;
+  if (mark.from > line.from) decos.push(mdBox("cm-md-indent", lead).range(line.from, mark.from));
+  const afterMark = skipSpaces(doc, mark.to, line.to);
+  const box = listBoxEm(item.node.parent, cache);
+  decos.push(mdBox("cm-md-listmark", box).range(mark.from, afterMark));
+  let hang = lead + box;
+  const task = doc.sliceString(afterMark, Math.min(afterMark + 3, line.to));
+  if (TASK.test(task)) {
+    const done = /[xX]/.test(task);
+    const afterTask = skipSpaces(doc, afterMark + 3, line.to);
+    decos.push(mdBox(`cm-md-taskmark${done ? " cm-md-taskdone" : ""}`, MD_BOX)
+      .range(afterMark, afterTask));
+    hang += MD_BOX;
+  }
+  // The hang: the first line starts one full indent to the left of the rest,
+  // which is exactly where the boxes above have put the marker.
+  decos.push(Decoration.line({
+    class: "cm-md-listline",
+    attributes: { style: `padding-left:${hang}em;text-indent:-${hang}em` },
+  }).range(line.from));
+}
+
 function markdownDecos(state) {
   const tree = syntaxTree(state);
   // Only the markdown grammar produces these nodes; its top node is Document.
   // (XML shares the top-node name — the iterate below just finds nothing.)
   if (tree.type.name !== "Document") return Decoration.none;
   const decos = [];
+  // How many lists we are inside; a list item's indent is a count of these,
+  // not of its leading spaces.
+  let depth = 0;
+  // list node → its marker-box width, so a long list is measured once.
+  const boxes = new Map();
   tree.iterate({
     enter(node) {
+      if (node.name === "BulletList" || node.name === "OrderedList") { depth++; return; }
+      if (node.name === "ListItem") { listItemDecos(state, node, depth, decos, boxes); return; }
+      if (ATX.test(node.name)) {
+        // The #s and the space after them, replaced by nothing: the gutter
+        // carries the level. Descend anyway — emphasis and code inside a
+        // heading still want their own decorations.
+        const mark = node.node.getChild("HeaderMark");
+        if (mark) {
+          const line = state.doc.lineAt(mark.from);
+          const to = skipSpaces(state.doc, mark.to, line.to);
+          if (to > line.from && !caretOnLine(state, line)) decos.push(headerHidden.range(line.from, to));
+        }
+        return;
+      }
       if (node.name === "Table") {
         // Block widgets must cover whole lines; the node may start after indent.
         const from = state.doc.lineAt(node.from).from;
@@ -269,6 +386,9 @@ function markdownDecos(state) {
         return false;
       }
     },
+    leave(node) {
+      if (node.name === "BulletList" || node.name === "OrderedList") depth--;
+    },
   });
   return Decoration.set(decos, true);
 }
@@ -281,6 +401,47 @@ const markdownDecorations = StateField.define({
   create: markdownDecos,
   update: (_deco, tr) => markdownDecos(tr.state),
   provide: (f) => EditorView.decorations.from(f),
+});
+
+// --- The markdown margin ---
+//
+// One gutter, in the fold gutter's own column: the heading's #s, which is
+// where they went when markdownDecos took them out of the line. It overlaps
+// the fold gutter rather than sitting beside it (the theme does that with a
+// negative margin) so the two share a slot and swap: the level while you
+// read, the chevron while the pointer is in the margin. It takes no pointer
+// events, so the click still reaches the fold toggle beneath it.
+class HeaderLevelMarker extends GutterMarker {
+  constructor(hashes) { super(); this.hashes = hashes; }
+  eq(other) { return other.hashes === this.hashes; }
+  toDOM() {
+    const el = document.createElement("span");
+    el.className = "cm-md-hash";
+    el.textContent = this.hashes;
+    return el;
+  }
+}
+
+const headerMarkers = new Map(); // level → marker; there are six of them ever
+const headerMarker = (n) => {
+  if (!headerMarkers.has(n)) headerMarkers.set(n, new HeaderLevelMarker("#".repeat(n)));
+  return headerMarkers.get(n);
+};
+
+const mdHeadGutter = gutter({
+  class: "cm-md-headGutter",
+  lineMarker(view, block) {
+    const line = view.state.doc.lineAt(block.from);
+    const m = /^ {0,3}(#{1,6})\s/.exec(line.text);
+    if (!m) return null;
+    // The regex alone would put a level on `# comment` inside a fence; the
+    // tree says whether those really are a heading's marks.
+    const at = syntaxTree(view.state).resolveInner(line.from + m[0].indexOf("#"), 1);
+    return at.name === "HeaderMark" ? headerMarker(m[1].length) : null;
+  },
+  // Cheap (visible lines only) and the parse arrives in effect-only updates,
+  // so recompute rather than guess which update changed a heading.
+  lineMarkerChange: () => true,
 });
 
 // --- Color swatches ---
@@ -1235,6 +1396,9 @@ function baseExtensions(lang, readOnly = false, prose = false) {
     highlightSpecialChars(),
     history(),
     foldGutter(),
+    // After foldGutter, and only for prose: the theme slides it back over the
+    // fold column so the level and the chevron share one slot.
+    ...(prose ? [mdHeadGutter] : []),
     drawSelection(),
     dropCursor(),
     EditorState.allowMultipleSelections.of(true),

@@ -33,15 +33,19 @@ export const usesProseFont = (path) => PROSE_EXTS.has(extOf(path));
 /// HorizontalRule is here as a whole node because the node is nothing but its
 /// dashes. CodeInfo is deliberately absent — a fence's language tag tells you
 /// which grammar highlighted the block, which is information worth reading.
+///
+/// ListMark and TaskMarker are deliberately *not* here. A bullet or a `[x]`
+/// isn't punctuation wrapping a sentence — it is what says "this is a list",
+/// and it is the thing your eye finds when skimming one. editor.js gives both
+/// a colour and a fixed-width box of their own (.cm-md-listmark,
+/// .cm-md-taskmark) instead, so dimming them here would only fight it.
 const MARKS = new Set([
   "HeaderMark",
   "QuoteMark",
-  "ListMark",
   "EmphasisMark",
   "StrikethroughMark",
   "CodeMark",
   "LinkMark",
-  "TaskMarker",
   "HorizontalRule",
   "TableDelimiter",
 ]);
