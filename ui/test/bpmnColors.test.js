@@ -48,6 +48,69 @@ class FakeElement {
   getBoundingClientRect() { return { left: 0, top: 0, right: 10, bottom: 10, width: 10, height: 10 }; }
   querySelectorAll() { return []; }
   querySelector() { return null; }
+  // bpmnColors.js normalizes every CSS color through a canvas 2d context's
+  // fillStyle, because that is the same normalizer bpmn-js uses. The stub
+  // below is that behaviour and only that behaviour: a value the browser can
+  // parse comes back as `#rrggbb` (or `rgba(…)` when it carries alpha), and
+  // one it can't leaves the previous value in place — which is the sentinel
+  // trick toHex relies on to tell a genuine black from a rejected string.
+  getContext(kind) { return kind === "2d" ? fakeCanvasContext() : null; }
+}
+
+const NAMED = {
+  black: "#000000", white: "#ffffff", red: "#ff0000", lime: "#00ff00",
+  blue: "#0000ff", rebeccapurple: "#663399", transparent: "rgba(0, 0, 0, 0)",
+};
+
+const hex2 = (n) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, "0");
+
+/// One CSS color → what a real fillStyle getter would hand back, or null when
+/// the browser would reject it.
+function normalizeColor(css) {
+  const v = String(css).trim().toLowerCase();
+  if (NAMED[v]) return NAMED[v];
+  let m = /^#([0-9a-f]{3})$/.exec(v);
+  if (m) return "#" + [...m[1]].map((c) => c + c).join("");
+  m = /^#([0-9a-f]{6})$/.exec(v);
+  if (m) return "#" + m[1];
+  m = /^rgba?\(([^)]+)\)$/.exec(v);
+  if (m) {
+    const parts = m[1].split(/[\s,/]+/).filter(Boolean).map(Number);
+    if (parts.length < 3 || parts.some(Number.isNaN)) return null;
+    const [r, g, b, a = 1] = parts;
+    // Alpha survives as rgba(), which is exactly what toHex drops.
+    return a < 1 ? `rgba(${r}, ${g}, ${b}, ${a})` : "#" + hex2(r) + hex2(g) + hex2(b);
+  }
+  m = /^hsla?\(([^)]+)\)$/.exec(v);
+  if (m) {
+    const parts = m[1].split(/[\s,/]+/).filter(Boolean);
+    const h = parseFloat(parts[0]) / 360;
+    const sat = parseFloat(parts[1]) / 100;
+    const l = parseFloat(parts[2]) / 100;
+    const a = parts[3] == null ? 1 : parseFloat(parts[3]);
+    if ([h, sat, l, a].some(Number.isNaN)) return null;
+    const c = (1 - Math.abs(2 * l - 1)) * sat;
+    const x = c * (1 - Math.abs(((h * 6) % 2) - 1));
+    const seg = Math.floor(((h % 1) + 1) % 1 * 6);
+    const [r1, g1, b1] = [[c, x, 0], [x, c, 0], [0, c, x], [0, x, c], [x, 0, c], [c, 0, x]][seg];
+    const mVal = l - c / 2;
+    const rgb = [r1, g1, b1].map((n) => (n + mVal) * 255);
+    return a < 1
+      ? `rgba(${Math.round(rgb[0])}, ${Math.round(rgb[1])}, ${Math.round(rgb[2])}, ${a})`
+      : "#" + rgb.map(hex2).join("");
+  }
+  return null;
+}
+
+function fakeCanvasContext() {
+  let fill = "#000000";
+  return {
+    get fillStyle() { return fill; },
+    set fillStyle(v) {
+      const out = normalizeColor(v);
+      if (out !== null) fill = out; // an unparseable value is ignored, as in a browser
+    },
+  };
 }
 
 // The theme tokens the presets read. Only the ones the module names.
