@@ -41,6 +41,27 @@ const HEAD_SCALE = [1.6, 1.4, 1.25, 1.15, 1.05, 1];
 // 0.05em is noise, and the weight and the highlight style's colour say
 // "heading" perfectly well.
 const HEAD_WEIGHT = ["650", "650", "650", "650", "700", "700"];
+/// The rainbow, H1 red through H6 lavender. Exported: editor.js's highlight
+/// style paints a heading's text from this list, and the margin's hash is
+/// painted from it here — the hash is the heading's own mark, so the two must
+/// come from one place or they will drift.
+export const HEAD_COLOR = ["red", "peach", "yellow", "green", "sapphire", "lavender"]
+  .map((c) => `var(--ctp-${c})`);
+/// The weight the highlight style sets on a heading's text (t.heading1…6),
+/// which is what you see — HEAD_WEIGHT above is the line's, and only reaches
+/// what the highlighter doesn't paint. The hash matches the text.
+export const HEAD_TEXT_WEIGHT = "700";
+/// A prose buffer's face: the interface font at this size and leading. The
+/// margin's hash and chevron are set at the same size, so a hash scaled by its
+/// level comes out exactly the size of the heading beside it.
+const PROSE_SIZE = "0.9rem";
+const PROSE_LEADING = "1.65";
+/// Tracking for the margin's hashes, per level. Tight throughout so a run of
+/// them reads as one mark rather than as things to count, and tighter still
+/// at the small end: ###### at body size is the widest thing the column ever
+/// holds (measured 45px at -0.08em in Avenir Next, against a 2.75rem column
+/// less its padding), and it is the level nobody writes.
+const HASH_TRACK = ["-0.08em", "-0.08em", "-0.08em", "-0.08em", "-0.1em", "-0.16em"];
 
 /// Trim float noise: 1 / 1.15 is 0.8695652173913044, and nobody needs that in
 /// a stylesheet.
@@ -60,24 +81,35 @@ function headingRules() {
   const out = {};
   HEAD_SCALE.forEach((scale, i) => {
     const n = i + 1;
-    out[`.cm-md-h${n}`] = {
-      fontSize: em(scale),
-      fontWeight: HEAD_WEIGHT[i],
-      // Tight, and tighter the larger it is: display sizes need less air
-      // between wrapped lines than a paragraph does.
-      lineHeight: scale > 1.2 ? "1.25" : "1.35",
+    // Tight, and tighter the larger it is: display sizes need less air
+    // between wrapped lines than a paragraph does.
+    const leading = scale > 1.2 ? "1.25" : "1.35";
+    out[`.cm-md-h${n}`] = { fontSize: em(scale), fontWeight: HEAD_WEIGHT[i], lineHeight: leading };
+    // The hash in the margin is the heading's mark, so it is set exactly like
+    // the heading's text: its size, its weight, its colour — an H1's # is an
+    // H1. The same leading, so a block-level span the height of the line puts
+    // the hash on the text's own baseline rather than at the top of the slot.
+    out[`.cm-md-hash-${n}`] = {
+      fontSize: em(scale), fontWeight: HEAD_TEXT_WEIGHT, color: HEAD_COLOR[i], lineHeight: leading,
+      letterSpacing: HASH_TRACK[i],
     };
-    // The hashes are the heading's mark, so they take its size at three
-    // quarters: legible as a level, and ###### still fits the column.
-    out[`.cm-md-hash-${n}`] = { fontSize: em(scale * 0.75) };
     // …and the #s that come back inline when the caret lands on the heading
     // are held at the body size — the inverse of the line's own scale. Without
     // this they would arrive at heading size and visibly reflow the line you
     // just moved into, which is the one moment reflow is least welcome.
     out[`.cm-md-h${n} .cm-md-headmark`] = { fontSize: em(1 / scale) };
+    // The blame lens at the end of the line is not part of the heading either:
+    // at heading size it wrapped under the title in bold grey, louder than the
+    // title it annotates. Body size and body weight, like the revealed #s.
+    out[`.cm-md-h${n} .cm-blame`] = { fontSize: em(1 / scale), fontWeight: "400" };
   });
   return out;
 }
+
+/// The margin slot the heading's hash and the fold chevron share, and the
+/// padding that keeps both off the text.
+const HEAD_COL = "2.75rem";
+const HEAD_PAD = "0 0.25rem 0 0";
 
 export const themeSpec = {
   "&": { color: C.text, backgroundColor: "transparent", height: "100%" },
@@ -125,7 +157,7 @@ export const themeSpec = {
   // the prose: fences, inline code and the table widget keep the grid, where
   // alignment is the point (mdStyle.js).
   "&.cm-prose .cm-content": {
-    fontFamily: "var(--font-ui)", fontSize: "0.9rem", lineHeight: "1.65",
+    fontFamily: "var(--font-ui)", fontSize: PROSE_SIZE, lineHeight: PROSE_LEADING,
   },
   "&.cm-prose .cm-line.cm-md-codeblock, &.cm-prose .cm-md-inlinecode, &.cm-prose .cm-md-table": {
     fontFamily: "var(--font-mono)", fontSize: "0.8125rem",
@@ -141,26 +173,41 @@ export const themeSpec = {
   // They no longer answer the pointer: reaching for the fold chevron is not a
   // request to number the paragraphs, and a column that appeared whenever the
   // mouse passed the margin was the noise this whole treatment removes.
-  // Opacity rather than display, so the column keeps its width and no text
-  // moves when it comes up.
-  "&.cm-prose .cm-lineNumbers .cm-gutterElement": { opacity: "0", transition: "opacity 120ms ease" },
-  "&.cm-prose.cm-md-linenums .cm-lineNumbers .cm-gutterElement": { opacity: "1" },
-  // The heading level and the fold chevron share one column: the head gutter
-  // (editor.js) is pulled back over the fold gutter, and which one you see is
-  // simply whether the pointer is in the margin. The head gutter takes no
-  // clicks, so the chevron underneath still toggles the fold.
-  // The column is 2.25rem wide because the hashes are sized per level now: an
-  // H1's single # is large, and ###### — six of them at the small end of the
-  // scale — is the widest thing the margin ever has to hold.
-  "&.cm-prose .cm-foldGutter, &.cm-prose .cm-md-headGutter": { width: "2.25rem" },
-  "&.cm-prose .cm-md-headGutter": {
-    marginLeft: "-2.25rem", pointerEvents: "none", transition: "opacity 120ms ease",
+  // Off means gone: the column collapses to nothing rather than sitting there
+  // invisible, which left a prose buffer with the widest margin in the app
+  // and nothing in it. Asking for the numbers reflows the text by the
+  // column's width — once, on a deliberate keystroke.
+  "&.cm-prose .cm-lineNumbers": { width: "0" },
+  "&.cm-prose.cm-md-linenums .cm-lineNumbers": { width: "auto" },
+  // The heading level and the fold chevron share one slot: the head gutter
+  // (editor.js) is pulled back over the fold gutter by exactly its width,
+  // and which one you see is simply whether the pointer is in the margin.
+  // Both are right-aligned against the text with the same padding, so the
+  // chevron comes up where the hash was — a swap, not a neighbour. The head
+  // gutter takes no clicks, so the chevron underneath still toggles the fold.
+  // The column is set in the prose face at the prose size, because the hash
+  // is the heading's own mark at the heading's own scale; its width is what
+  // ###### — six of them at the small end of the scale — needs.
+  "&.cm-prose .cm-foldGutter, &.cm-prose .cm-md-headGutter": {
+    width: HEAD_COL, fontSize: PROSE_SIZE,
   },
-  "&.cm-prose .cm-md-headGutter .cm-gutterElement": { padding: "0 0.375rem 0 0", textAlign: "right" },
-  "&.cm-prose .cm-foldGutter .cm-gutterElement": { opacity: "0", transition: "opacity 120ms ease" },
+  "&.cm-prose .cm-md-headGutter": {
+    marginLeft: `-${HEAD_COL}`, pointerEvents: "none", transition: "opacity 120ms ease",
+  },
+  "&.cm-prose .cm-md-headGutter .cm-gutterElement": { padding: HEAD_PAD, textAlign: "right" },
+  "&.cm-prose .cm-foldGutter .cm-gutterElement": {
+    opacity: "0", transition: "opacity 120ms ease", padding: HEAD_PAD, textAlign: "right",
+    // The chevron sits in a body-sized line box at the top of its element,
+    // which is where the hash it replaces sits — on the first line of the
+    // block, not floated to the middle of a heading that wrapped, or that has
+    // the blame lens folded under it.
+    lineHeight: PROSE_LEADING,
+  },
   "&.cm-prose .cm-gutters:hover .cm-foldGutter .cm-gutterElement": { opacity: "1" },
   "&.cm-prose .cm-gutters:hover .cm-md-headGutter": { opacity: "0" },
-  ".cm-md-hash": { color: "var(--md-syntax)", letterSpacing: "-0.06em" },
+  // Block, so the hash's own line box (sized per level above) is the slot's,
+  // and the baseline lands on the heading's.
+  ".cm-md-hash": { display: "block" },
   ...headingRules(),
   // --- The hanging list ------------------------------------------------------
   // Each of these is a run of real text held to a known width (editor.js sets

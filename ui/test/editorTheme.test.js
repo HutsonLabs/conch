@@ -11,7 +11,7 @@
 // EditorView.baseTheme. In a plain theme() the `&` may only be followed by
 // `.`, `:`, a space, or a comma.
 import { test, expect } from "bun:test";
-import { themeSpec, buildTheme } from "../src/editorTheme.js";
+import { themeSpec, HEAD_COLOR, HEAD_TEXT_WEIGHT, buildTheme } from "../src/editorTheme.js";
 
 test("the theme builds for both appearances", () => {
   // The actual regression: this threw RangeError before the fix.
@@ -54,26 +54,39 @@ test("the spec still carries the rules the editor depends on", () => {
 // --- The markdown margin ---------------------------------------------------
 
 test("a prose buffer's line numbers are off until ⌘⌥L asks for them", () => {
-  // Off by default, and up only with the class editor.js paints from the
+  // Off by default — and off means the column is gone, not sitting there
+  // invisible at full width: that was most of a prose buffer's margin, with
+  // nothing in it. Up only with the class editor.js paints from the
   // editorProseLineNumbers preference. The pointer is deliberately not a way
   // in any more: reaching for the fold chevron is not a request to number the
   // paragraphs.
-  expect(themeSpec["&.cm-prose .cm-lineNumbers .cm-gutterElement"].opacity).toBe("0");
-  expect(themeSpec["&.cm-prose.cm-md-linenums .cm-lineNumbers .cm-gutterElement"].opacity).toBe("1");
+  expect(themeSpec["&.cm-prose .cm-lineNumbers"].width).toBe("0");
+  expect(themeSpec["&.cm-prose.cm-md-linenums .cm-lineNumbers"].width).toBe("auto");
   expect(Object.keys(themeSpec).some((sel) => /:hover.*cm-lineNumbers/.test(sel))).toBe(false);
 });
 
-test("the heading level and the fold chevron share one column", () => {
+test("the heading level and the fold chevron share one slot", () => {
   // Same width, and the head gutter pulled back over the fold gutter by
-  // exactly that width — any drift and the two sit side by side. The column is
-  // 2.25rem since the hashes took the heading's own scale: ###### at the small
-  // end is the widest thing the margin holds.
-  const w = themeSpec["&.cm-prose .cm-foldGutter, &.cm-prose .cm-md-headGutter"].width;
-  expect(w).toBe("2.25rem");
-  expect(themeSpec["&.cm-prose .cm-md-headGutter"].marginLeft).toBe(`-${w}`);
+  // exactly that width — any drift and the two sit side by side. The column
+  // is set at the prose size, since the hash is the heading's own mark at the
+  // heading's own scale: what it is wide enough for is ###### at body size.
+  const col = themeSpec["&.cm-prose .cm-foldGutter, &.cm-prose .cm-md-headGutter"];
+  expect(col.width).toBe("2.75rem");
+  expect(col.fontSize).toBe(themeSpec["&.cm-prose .cm-content"].fontSize);
+  expect(themeSpec["&.cm-prose .cm-md-headGutter"].marginLeft).toBe(`-${col.width}`);
   // …and it must not eat the click meant for the chevron underneath it.
   expect(themeSpec["&.cm-prose .cm-md-headGutter"].pointerEvents).toBe("none");
-  expect(themeSpec["&.cm-prose .cm-foldGutter .cm-gutterElement"].opacity).toBe("0");
+  // The chevron comes up where the hash was: right-aligned against the text
+  // with the same padding, in a line box the height of a body line so it
+  // sits on the first line of a heading that wrapped — a swap, not a
+  // neighbour that used to appear a column to the left.
+  const hash = themeSpec["&.cm-prose .cm-md-headGutter .cm-gutterElement"];
+  const fold = themeSpec["&.cm-prose .cm-foldGutter .cm-gutterElement"];
+  expect(fold.padding).toBe(hash.padding);
+  expect(fold.textAlign).toBe("right");
+  expect(hash.textAlign).toBe("right");
+  expect(fold.lineHeight).toBe(themeSpec["&.cm-prose .cm-content"].lineHeight);
+  expect(fold.opacity).toBe("0");
   expect(themeSpec["&.cm-prose .cm-gutters:hover .cm-foldGutter .cm-gutterElement"].opacity).toBe("1");
   expect(themeSpec["&.cm-prose .cm-gutters:hover .cm-md-headGutter"].opacity).toBe("0");
 });
@@ -134,12 +147,36 @@ test("headings are a scale, largest at h1 and tapering to the body size", () => 
   expect(size(".cm-md-h6")).toBe(1);
 });
 
-test("the margin's hashes are sized from the heading they mark", () => {
-  // The level is read off the gutter, so the gutter has to look like the
-  // level: three quarters of the heading's own size, per level.
+test("the margin's hash is set exactly like the heading it marks", () => {
+  // The hash is the heading's own mark, moved to the margin: an H1's # is an
+  // H1 — its size, its weight, its colour — not a grey glyph in the chrome's
+  // face at three quarters of the size. The same leading, and a block box, so
+  // its baseline is the heading's rather than the top of the slot.
+  expect(themeSpec[".cm-md-hash"].display).toBe("block");
   for (let n = 1; n <= 6; n++) {
-    expect(size(`.cm-md-hash-${n}`))
-      .toBeCloseTo(size(`.cm-md-h${n}`) * 0.75, 3);
+    const hash = themeSpec[`.cm-md-hash-${n}`];
+    const head = themeSpec[`.cm-md-h${n}`];
+    expect(hash.fontSize).toBe(head.fontSize);
+    expect(hash.lineHeight).toBe(head.lineHeight);
+    expect(hash.fontWeight).toBe(HEAD_TEXT_WEIGHT);
+    expect(hash.color).toBe(HEAD_COLOR[n - 1]);
+    // Tracked tight, and never looser further down the scale: ###### has to
+    // fit the column.
+    expect(parseFloat(hash.letterSpacing)).toBeLessThan(0);
+    if (n > 1) expect(parseFloat(hash.letterSpacing))
+      .toBeLessThanOrEqual(parseFloat(themeSpec[`.cm-md-hash-${n - 1}`].letterSpacing));
+  }
+  // Six levels, six colours, no two the same: the colour is the level.
+  expect(new Set(HEAD_COLOR).size).toBe(6);
+});
+
+test("the blame lens on a heading is held to the body", () => {
+  // The lens inherits the line's size and weight, and at 1.6em bold grey it
+  // wrapped under the title louder than the title. Body size and weight.
+  for (let n = 1; n <= 6; n++) {
+    const rule = themeSpec[`.cm-md-h${n} .cm-blame`];
+    expect(parseFloat(rule.fontSize)).toBeCloseTo(1 / size(`.cm-md-h${n}`), 3);
+    expect(rule.fontWeight).toBe("400");
   }
 });
 

@@ -53,7 +53,7 @@ import {
 } from "../vendor/codemirror/codemirror.js";
 import { setPressed, asStatus } from "./a11y.js";
 import { renderActions } from "./viewActions.js";
-import { buildTheme } from "./editorTheme.js";
+import { buildTheme, HEAD_COLOR, HEAD_TEXT_WEIGHT } from "./editorTheme.js";
 import { editorKeymap, presetExtensions, installVimEx } from "./editorKeymap.js";
 import { editorFindExtensions } from "./editorFindUi.js"; // ⌘F: the shared find bar as the search panel
 import { hintsExtension, noteFileOpen } from "./hintsUi.js";
@@ -104,13 +104,13 @@ const highlight = HighlightStyle.define([
   // heading's line and editorTheme.js scales the line. A size on the tag as
   // well would multiply with it (1.5em of a 1.6em line is 2.4em), and only the
   // line can size the whole heading — the tag stops at the text it highlights.
-  { tag: [t.heading], color: "var(--ctp-red)", fontWeight: "bold" },
-  { tag: [t.heading1], color: "var(--ctp-red)", fontWeight: "700" },
-  { tag: [t.heading2], color: "var(--ctp-peach)", fontWeight: "700" },
-  { tag: [t.heading3], color: "var(--ctp-yellow)", fontWeight: "700" },
-  { tag: [t.heading4], color: "var(--ctp-green)", fontWeight: "700" },
-  { tag: [t.heading5], color: "var(--ctp-sapphire)", fontWeight: "700" },
-  { tag: [t.heading6], color: "var(--ctp-lavender)", fontWeight: "700" },
+  //
+  // The colour and the weight come from editorTheme.js, which paints the
+  // margin's hash with the same ones: the hash is the heading's mark, and a
+  // list here and a list there would drift.
+  { tag: [t.heading], color: HEAD_COLOR[0], fontWeight: "bold" },
+  ...[t.heading1, t.heading2, t.heading3, t.heading4, t.heading5, t.heading6]
+    .map((tag, i) => ({ tag: [tag], color: HEAD_COLOR[i], fontWeight: HEAD_TEXT_WEIGHT })),
   { tag: [t.strong], fontWeight: "700", color: "var(--ctp-maroon)" },
   { tag: [t.emphasis], fontStyle: "italic", color: "var(--ctp-flamingo)" },
   { tag: [t.strikethrough], textDecoration: "line-through", color: "var(--ctp-overlay1)" },
@@ -523,6 +523,9 @@ const mdHeadGutter = gutter({
     const line = view.state.doc.lineAt(block.from);
     const m = /^ {0,3}(#{1,6})\s/.exec(line.text);
     if (!m) return null;
+    // While the caret is on the line the #s are back inline (markdownDecos);
+    // the margin saying it again is the same mark twice.
+    if (caretOnLine(view.state, line)) return null;
     // The regex alone would put a level on `# comment` inside a fence; the
     // tree says whether those really are a heading's marks.
     const at = syntaxTree(view.state).resolveInner(line.from + m[0].indexOf("#"), 1);
