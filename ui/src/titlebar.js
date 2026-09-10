@@ -623,8 +623,50 @@ function openBellMenu() {
   toggleMenu(bellBtn(), menu, "right");
 }
 
+/// Wire the client-side window controls (#win-controls) shown on the
+/// undecorated window we build off macOS — Linux/GNOME and the flatpak, where
+/// `titleBarStyle: Overlay` means nothing and a decorated window would put the
+/// desktop's own bar above ours.
+///
+/// index.html adds html.csd before first paint (from the webview's UA), which
+/// is what reveals the row; this only attaches behaviour, so it is a no-op on
+/// macOS and in the browser where the row stays display:none. The maximize
+/// glyph tracks the real window state on every resize, for the same reason
+/// watchFullscreen re-asks there: there is no maximize event to listen for.
+function initWindowControls() {
+  if (!document.documentElement.classList.contains("csd")) return;
+  const api = window.__TAURI__?.window;
+  const win = api?.getCurrentWindow?.() ?? api?.getCurrent?.();
+  if (!win) return;
+  const on = (id, fn) =>
+    document.getElementById(id)?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      Promise.resolve(fn()).catch(() => {});
+    });
+  on("win-min", () => win.minimize());
+  on("win-max", () => win.toggleMaximize());
+  // close(), not destroy(): it runs the same close path the desktop's own
+  // button would, so the window-state plugin still gets to save geometry.
+  on("win-close", () => win.close());
+  const maxBtn = document.getElementById("win-max");
+  const syncMax = () => {
+    if (!maxBtn || !win.isMaximized) return;
+    win
+      .isMaximized()
+      .then((maxed) => {
+        const label = maxed ? "Restore" : "Maximize";
+        maxBtn.title = label;
+        maxBtn.setAttribute("aria-label", label);
+      })
+      .catch(() => {});
+  };
+  syncMax();
+  win.onResized?.(syncMax);
+}
+
 export function initTitlebar() {
   watchFullscreen();
+  initWindowControls();
   pathBtn().addEventListener("click", (e) => {
     e.stopPropagation();
     toggleMenu(pathBtn(), pathMenu());

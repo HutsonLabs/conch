@@ -184,13 +184,52 @@ Findings from probing it:
 flatpak-builder cannot cross-build regardless), and QEMU emulation on an amd64
 runner (a 25-minute cargo build becomes hours).
 
-## 5. Known gaps
+## 5. The window has no frame off macOS
 
-- **Nothing here has been built yet.** flatpak-builder is Linux-only and this
-  repo's release machine is a Mac; the manifest, the build script and the CI job
-  are unexercised until the next tag push. Expect the first run to need a fix or
-  two — most likely candidates: the pinned runtime version, and `ar`/`tar`
-  availability in the Sdk.
+Found by testing the flatpak on Linux Mint / GNOME, fixed in 26.9.10.
+
+The `main` entry in `tauri.conf.json` describes macOS chrome and nothing else:
+`titleBarStyle: "Overlay"`, `hiddenTitle`, `trafficLightPosition`. All three
+keys are macOS-only. On Linux Tauri quietly ignored them and built a *decorated*
+window, so GNOME drew its own titlebar above the app's — two bars — while the
+app's bar went on holding the 5.375rem strip it reserves on the left for traffic
+lights that do not exist there, and had no room on the right for the controls
+GNOME actually puts there.
+
+The fix keeps one design instead of forking two:
+
+- `create_main_window` sets `decorations = false` off macOS, so the app's own
+  titlebar *is* the titlebar, as on macOS. tao keeps an undecorated GTK window
+  resizable by hit-testing a 5px border itself (`connect_button_press_event`),
+  so dropping the frame costs no resize. Dragging and double-click-to-maximize
+  come from the `data-tauri-drag-region` already on `#titlebar`.
+- It also sets a window title there. macOS hides the title; on Linux it is what
+  the window switcher and taskbar show, and empty meant a blank row.
+- `restore_state` is called with `StateFlags::all() - DECORATIONS`. This is the
+  part that would have silently undone the rest: the window-state plugin saved
+  `decorated: true` from every Linux session before the change, and restoring it
+  puts the desktop's titlebar straight back on the first launch after upgrading.
+- `ui/index.html` adds `html.csd` before first paint when `__TAURI__` exists and
+  the UA is not a Mac — that collapses `--titlebar-pad-l` and reveals
+  `#win-controls`, our own minimize/maximize/close on the right, wired in
+  `titlebar.js`. The row is hidden in fullscreen, like the traffic lights.
+- `capabilities/default.json` had to grant `minimize`, `toggle-maximize` and
+  `close`. `core:window:default` ships the *getters* plus
+  `internal-toggle-maximize` (which is why double-clicking the drag region
+  already maximized), but every command that actually moves the window is
+  opt-in — without those three the buttons throw a permission error and do
+  nothing at all.
+
+Windows would land in the same `html.csd` branch if it were ever a target; it is
+not, and nothing here assumes otherwise beyond "not macOS".
+
+## 6. Known gaps
+
+- **The Mac cannot build or run this.** flatpak-builder is Linux-only and this
+  repo's release machine is a Mac, so the manifest, the build script and the CI
+  job are only ever exercised by a tag push — and the result is only ever seen
+  on a Linux machine. Chrome and packaging bugs here surface one release late by
+  construction; budget for that.
 - **`nightly.yml` does not build Flatpaks.** Its deb comes from the self-hosted
   `[self-hosted, web-container]` runner (10.1.2.41), which would need `flatpak`
   and `flatpak-builder` installed and an arm64 sibling before it could produce

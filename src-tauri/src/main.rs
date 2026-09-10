@@ -2811,7 +2811,8 @@ fn create_main_window(app: &tauri::AppHandle) {
         let _ = w.set_focus();
         return;
     }
-    let config = app
+    #[cfg_attr(target_os = "macos", allow(unused_mut))]
+    let mut config = app
         .config()
         .app
         .windows
@@ -2819,6 +2820,28 @@ fn create_main_window(app: &tauri::AppHandle) {
         .find(|w| w.label == "main")
         .expect("main window missing from tauri.conf.json")
         .clone();
+    // The window entry in tauri.conf.json describes the macOS chrome: an
+    // overlay titlebar with the traffic lights floated into the app's own bar
+    // (`titleBarStyle: Overlay`, `hiddenTitle`, `trafficLightPosition`). All
+    // three keys are macOS-only, so everywhere else Tauri fell back to a fully
+    // decorated window and the desktop drew its own titlebar ABOVE ours —
+    // two stacked bars, and the app's bar still holding the empty 5.375rem
+    // strip it reserves for traffic lights that do not exist there.
+    //
+    // Undecorated is the honest translation of that design: the app's titlebar
+    // IS the titlebar, exactly as on macOS, and ui/ draws its own
+    // minimize/maximize/close on the right (html.csd, #win-controls). tao
+    // keeps an undecorated GTK window resizable by hit-testing a 5px border
+    // itself, so nothing is lost by dropping the frame.
+    #[cfg(not(target_os = "macos"))]
+    {
+        config.decorations = false;
+        // The configured title is empty because macOS hides it (`hiddenTitle`)
+        // and our own bar says where you are. Off macOS the title is what the
+        // window shows in the taskbar, the window switcher and the desktop's
+        // window list, and an entry with no name there is just a blank row.
+        config.title = "term.hut".into();
+    }
     // Become a regular app (menu bar, dock icon, ⌘-tab) BEFORE the window
     // exists. This process may be a launchd-spawned `th web` daemon checked
     // in as a UIElement, gaining its GUI through the single-instance handoff;
@@ -2828,7 +2851,14 @@ fn create_main_window(app: &tauri::AppHandle) {
     let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
     match tauri::WebviewWindowBuilder::from_config(app, &config).and_then(|b| b.build()) {
         Ok(w) => {
-            let _ = w.restore_state(StateFlags::all());
+            // Everything except DECORATIONS. Whether this window has a frame
+            // is a per-platform decision made just above, not a preference to
+            // remember: the plugin saved `decorated: true` from every Linux
+            // session before this change, and restoring it here would put the
+            // desktop's titlebar straight back above ours on the first launch
+            // after upgrading. macOS is decorated either way, so it loses
+            // nothing.
+            let _ = w.restore_state(StateFlags::all() - StateFlags::DECORATIONS);
             // In the handoff case macOS activated the process the user
             // double-clicked — which forwarded here and exited. Nothing else
             // will ever raise this window, so do it explicitly.
