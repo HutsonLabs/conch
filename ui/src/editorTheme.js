@@ -156,9 +156,15 @@ export const themeSpec = {
   // A markdown buffer is prose, so it is set in the interface face — but only
   // the prose: fences, inline code and the table widget keep the grid, where
   // alignment is the point (mdStyle.js).
+  // The right margin mirrors the left: the text is inset from the pane's
+  // edge by the same column the hash and chevron occupy on the other side,
+  // plus the per-line padding CodeMirror already puts before the first
+  // character. Without this the prose ran to within two pixels of the edge.
   "&.cm-prose .cm-content": {
     fontFamily: "var(--font-ui)", fontSize: PROSE_SIZE, lineHeight: PROSE_LEADING,
+    paddingRight: HEAD_COL,
   },
+  "&.cm-prose .cm-line": { paddingRight: "6px" },
   "&.cm-prose .cm-line.cm-md-codeblock, &.cm-prose .cm-md-inlinecode, &.cm-prose .cm-md-table": {
     fontFamily: "var(--font-mono)", fontSize: "0.8125rem",
   },
