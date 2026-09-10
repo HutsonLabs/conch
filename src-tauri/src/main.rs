@@ -336,6 +336,13 @@ fn pty_spawn(
             inherit.push(("ENABLE_IDE_INTEGRATION".into(), "true".into()));
             inherit.push(("CLAUDE_CODE_SSE_PORT".into(), ide.port.to_string()));
         }
+        // A daemon has no locale; a shell without one has no UTF-8 (see
+        // shells::utf8_locale). Goes to the tmux window AND to the process
+        // we spawn here, whichever it is.
+        let lang = shells::utf8_locale();
+        if let Some(l) = &lang {
+            inherit.push(("LANG".into(), l.clone()));
+        }
 
         // Persistent shell (Tier 3a): hand the PTY to a tmux client pinned to
         // this pane's window in the project's session, rather than to a login
@@ -376,6 +383,9 @@ fn pty_spawn(
         };
         cmd.env("TERM", "xterm-256color");
         cmd.env("TERM_PROGRAM", "term.hut");
+        if let Some(l) = &lang {
+            cmd.env("LANG", l);
+        }
         // Let `claude` launched inside this terminal auto-connect to our IDE
         // server (same env contract the VS Code extension uses).
         if let Some(ide) = app.try_state::<ide::IdeServer>() {

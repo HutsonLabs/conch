@@ -616,15 +616,78 @@ pub fn prepare_local(
     Ok(())
 }
 
+/// A UTF-8 locale for the shells we start, or `None` when the environment
+/// already carries one and nothing needs doing.
+///
+/// A launchd daemon (which is what the app is — see the LaunchAgent) has no
+/// `LANG` or `LC_*` at all, and neither `/etc/zprofile` nor `~/.zshrc` sets
+/// one; Terminal.app and iTerm inject it themselves. Without it zsh refuses
+/// `\u` escapes, tmux's client draws `_` for every glyph, and every TUI
+/// falls back to ASCII. So the terminal does what the other terminals do:
+/// hands the shell a UTF-8 locale. The system's own region when that locale
+/// exists, else the universal fallbacks.
+pub fn utf8_locale() -> Option<String> {
+    for key in ["LC_ALL", "LC_CTYPE", "LANG"] {
+        if let Ok(v) = std::env::var(key) {
+            if !v.is_empty() {
+                let lower = v.to_ascii_lowercase();
+                if lower.contains("utf-8") || lower.contains("utf8") {
+                    return None;
+                }
+                // Something else is set on purpose; not ours to override.
+                if key == "LC_ALL" {
+                    return None;
+                }
+            }
+        }
+    }
+    static CHOSEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    Some(CHOSEN.get_or_init(pick_utf8_locale).clone())
+}
+
+fn pick_utf8_locale() -> String {
+    let installed: Vec<String> = Command::new("locale")
+        .arg("-a")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).collect())
+        .unwrap_or_default();
+    let mut candidates: Vec<String> = Vec::new();
+    #[cfg(target_os = "macos")]
+    if let Ok(o) = Command::new("defaults").args(["read", "-g", "AppleLocale"]).output() {
+        // "en_GB" or "en_GB@rg=uszzzz": the region tag is not a POSIX locale.
+        let region = String::from_utf8_lossy(&o.stdout).trim().to_string();
+        let region = region.split('@').next().unwrap_or("").to_string();
+        if !region.is_empty() {
+            candidates.push(format!("{region}.UTF-8"));
+        }
+    }
+    candidates.push("en_US.UTF-8".into());
+    candidates.push("C.UTF-8".into());
+    candidates
+        .iter()
+        .find(|c| installed.iter().any(|i| i.eq_ignore_ascii_case(c)))
+        .cloned()
+        .unwrap_or_else(|| "en_US.UTF-8".into())
+}
+
 /// The client's argv, after the binary: attach the pane's grouped session
 /// (creating it in the project's group the first time) and pin it to the
 /// pane's window. The `;` is tmux's own command separator, passed as one
 /// argv element so no shell is involved.
+///
+/// `-u` is load-bearing. tmux decides whether the terminal it draws on can
+/// take UTF-8 from the CLIENT's locale (`LC_ALL`/`LC_CTYPE`/`LANG`), and a
+/// client launched by a launchd daemon has none of them, so without the flag
+/// every non-ASCII cell — prompt glyphs, box drawing, arrows, accents — is
+/// painted as `_`. The webview always speaks UTF-8, so the flag is simply
+/// the truth.
 pub fn attach_args(project: &str, session: &str) -> Result<Vec<String>, String> {
     check_project(project)?;
     check_session(session)?;
     let conf = conf_path()?;
     Ok(vec![
+        "-u".into(),
         "-L".into(),
         SOCKET.into(),
         "-f".into(),
@@ -743,7 +806,7 @@ pub fn remote_attach_cmd(
            T new-window -d -t {proj_target} -n {s}{dir_flag}; \
          fi; \
          T set-option -w -t {window} remain-on-exit on; \
-         exec \"$TMUXBIN\" -L {sock} -f \"$HUTCONF\" new-session -A -s {s} -t {proj_exact} \\; \
+         exec \"$TMUXBIN\" -u -L {sock} -f \"$HUTCONF\" new-session -A -s {s} -t {proj_exact} \\; \
            select-window -t {pin}",
         sock = SOCKET,
     );
@@ -1171,17 +1234,29 @@ mod tests {
         assert!(off.contains("set -g status off"));
     }
 
+    // --- Locale ---------------------------------------------------------------
+
+    /// Whatever the machine has, the pick is a UTF-8 locale: that is the one
+    /// property everything downstream (zsh's `\u`, tmux's client, TUIs) keys on.
+    #[test]
+    fn locale_pick_is_utf8() {
+        let l = pick_utf8_locale();
+        assert!(l.to_ascii_lowercase().contains("utf-8"), "{l}");
+    }
+
     // --- Local argv ---------------------------------------------------------
 
     #[test]
     fn attach_args_pin_the_client_to_its_own_window() {
         let args = attach_args("term-hut", "hut_sh_abc123").unwrap();
         let s: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-        assert_eq!(&s[..2], &["-L", "hut"]);
-        assert_eq!(s[2], "-f");
-        assert!(s[3].ends_with("/.term-hut/tmux.conf"));
+        // `-u` first: a daemon-launched client has no locale to infer UTF-8
+        // from and would otherwise draw every glyph as `_`.
+        assert_eq!(&s[..3], &["-u", "-L", "hut"]);
+        assert_eq!(s[3], "-f");
+        assert!(s[4].ends_with("/.term-hut/tmux.conf"));
         assert_eq!(
-            &s[4..],
+            &s[5..],
             &["new-session", "-A", "-s", "hut_sh_abc123", "-t", "=term-hut", ";",
               "select-window", "-t", "=hut_sh_abc123:=hut_sh_abc123"]
         );
@@ -1217,7 +1292,7 @@ mod tests {
         assert!(cmd.contains("T new-window -d -t '=term-hut:' -n 'hut_k3f9x2m1p0qa_sh_abc123' -c '/srv/repo'"));
         assert!(cmd.contains("T set-option -w -t '=term-hut:=hut_k3f9x2m1p0qa_sh_abc123' remain-on-exit on"));
         assert!(cmd.contains(
-            "exec \"$TMUXBIN\" -L hut -f \"$HUTCONF\" new-session -A -s 'hut_k3f9x2m1p0qa_sh_abc123' -t '=term-hut' \\; select-window -t '=hut_k3f9x2m1p0qa_sh_abc123:=hut_k3f9x2m1p0qa_sh_abc123'"
+            "exec \"$TMUXBIN\" -u -L hut -f \"$HUTCONF\" new-session -A -s 'hut_k3f9x2m1p0qa_sh_abc123' -t '=term-hut' \\; select-window -t '=hut_k3f9x2m1p0qa_sh_abc123:=hut_k3f9x2m1p0qa_sh_abc123'"
         ));
         // The hazards the preamble exists for: a PATH that a non-login `exec`
         // never populated, an inherited $TMUX that would refuse to nest, and
