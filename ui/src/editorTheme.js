@@ -93,6 +93,11 @@ function headingRules() {
       fontSize: em(scale), fontWeight: HEAD_TEXT_WEIGHT, color: HEAD_COLOR[i], lineHeight: leading,
       letterSpacing: HASH_TRACK[i],
     };
+    // The fold chevron takes the hash's place when the pointer is in the
+    // margin, so it is set like the hash: the heading's size, leading and
+    // colour. A swap of one mark for another of the same size, not a body-
+    // sized caret beside a display-sized #.
+    out[`.cm-md-chev-${n}`] = { fontSize: em(scale), lineHeight: leading, color: HEAD_COLOR[i] };
     // …and the #s that come back inline when the caret lands on the heading
     // are held at the body size — the inverse of the line's own scale. Without
     // this they would arrive at heading size and visibly reflow the line you
@@ -203,10 +208,12 @@ export const themeSpec = {
   "&.cm-prose .cm-md-headGutter .cm-gutterElement": { padding: HEAD_PAD, textAlign: "right" },
   "&.cm-prose .cm-foldGutter .cm-gutterElement": {
     opacity: "0", transition: "opacity 120ms ease", padding: HEAD_PAD, textAlign: "right",
-    // The chevron sits in a body-sized line box at the top of its element,
-    // which is where the hash it replaces sits — on the first line of the
-    // block, not floated to the middle of a heading that wrapped, or that has
-    // the blame lens folded under it.
+    cursor: "pointer",
+    // The chevron sits in a line box at the top of its element — body-sized
+    // here, the heading's size on a heading (cm-md-chev-1…6 above) — which is
+    // where the hash it replaces sits: on the first line of the block, not
+    // floated to the middle of a heading that wrapped, or that has the blame
+    // lens folded under it.
     lineHeight: PROSE_LEADING,
   },
   "&.cm-prose .cm-gutters:hover .cm-foldGutter .cm-gutterElement": { opacity: "1" },
@@ -214,6 +221,11 @@ export const themeSpec = {
   // Block, so the hash's own line box (sized per level above) is the slot's,
   // and the baseline lands on the heading's.
   ".cm-md-hash": { display: "block" },
+  // The chevron likewise, and the icon inside it on the text's centre line —
+  // the middle of the x-height, where the eye puts the middle of a glyph —
+  // rather than on the baseline where an inline box would land.
+  ".cm-chev": { display: "block" },
+  ".cm-chev svg": { verticalAlign: "middle" },
   ...headingRules(),
   // --- The hanging list ------------------------------------------------------
   // Each of these is a run of real text held to a known width (editor.js sets

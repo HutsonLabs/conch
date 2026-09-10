@@ -23,6 +23,7 @@ export {
 export {
   syntaxHighlighting, HighlightStyle, indentOnInput, bracketMatching,
   foldGutter, foldKeymap, foldAll, unfoldAll, foldCode, unfoldCode, indentUnit,
+  codeFolding, foldable, foldedRanges, foldEffect, unfoldEffect,
   StreamLanguage, syntaxTree, ensureSyntaxTree, language, bracketMatchingHandle,
 } from "@codemirror/language";
 export {

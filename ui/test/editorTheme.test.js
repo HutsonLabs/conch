@@ -170,6 +170,25 @@ test("the margin's hash is set exactly like the heading it marks", () => {
   expect(new Set(HEAD_COLOR).size).toBe(6);
 });
 
+test("the fold chevron is set at the size of the hash it replaces", () => {
+  // The chevron comes up in the hash's slot when the pointer is in the
+  // margin: a swap, so it has to be the hash's size, leading and colour, or
+  // an H1's # gives way to a body-sized caret. The icon is an em box that
+  // takes the size of whichever span it sits in, centred on the text.
+  expect(themeSpec[".cm-chev"].display).toBe("block");
+  expect(themeSpec[".cm-chev svg"].verticalAlign).toBe("middle");
+  for (let n = 1; n <= 6; n++) {
+    const chev = themeSpec[`.cm-md-chev-${n}`];
+    const hash = themeSpec[`.cm-md-hash-${n}`];
+    expect(chev.fontSize).toBe(hash.fontSize);
+    expect(chev.lineHeight).toBe(hash.lineHeight);
+    expect(chev.color).toBe(hash.color);
+  }
+  // A fold that is not a heading (a fence, a quote) has no level class and
+  // inherits the column's body size; the column is still a click target.
+  expect(themeSpec["&.cm-prose .cm-foldGutter .cm-gutterElement"].cursor).toBe("pointer");
+});
+
 test("the blame lens on a heading is held to the body", () => {
   // The lens inherits the line's size and weight, and at 1.6em bold grey it
   // wrapped under the title louder than the title. Body size and weight.

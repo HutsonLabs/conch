@@ -46,6 +46,7 @@ import {
   defaultKeymap, history, historyKeymap, indentWithTab,
   syntaxHighlighting, HighlightStyle, indentOnInput, bracketMatching,
   foldGutter, foldKeymap, indentUnit, syntaxTree,
+  codeFolding, foldable, foldedRanges, foldEffect, unfoldEffect,
   Decoration, WidgetType, StateField, StateEffect, gutter, GutterMarker,
   searchKeymap, highlightSelectionMatches,
   autocompletion, closeBrackets, completionKeymap, closeBracketsKeymap,
@@ -517,23 +518,107 @@ const headerMarker = (n) => {
   return headerMarkers.get(n);
 };
 
+/// The heading level of a line, 1–6, or 0 for anything else. The regex alone
+/// would put a level on `# comment` inside a fence; the tree says whether
+/// those really are a heading's marks.
+function headingLevelAt(view, line) {
+  const m = /^ {0,3}(#{1,6})\s/.exec(line.text);
+  if (!m) return 0;
+  const at = syntaxTree(view.state).resolveInner(line.from + m[0].indexOf("#"), 1);
+  return at.name === "HeaderMark" ? m[1].length : 0;
+}
+
 const mdHeadGutter = gutter({
   class: "cm-md-headGutter",
   lineMarker(view, block) {
     const line = view.state.doc.lineAt(block.from);
-    const m = /^ {0,3}(#{1,6})\s/.exec(line.text);
-    if (!m) return null;
+    const level = headingLevelAt(view, line);
+    if (!level) return null;
     // While the caret is on the line the #s are back inline (markdownDecos);
     // the margin saying it again is the same mark twice.
     if (caretOnLine(view.state, line)) return null;
-    // The regex alone would put a level on `# comment` inside a fence; the
-    // tree says whether those really are a heading's marks.
-    const at = syntaxTree(view.state).resolveInner(line.from + m[0].indexOf("#"), 1);
-    return at.name === "HeaderMark" ? headerMarker(m[1].length) : null;
+    return headerMarker(level);
   },
   // Cheap (visible lines only) and the parse arrives in effect-only updates,
   // so recompute rather than guess which update changed a heading.
   lineMarkerChange: () => true,
+});
+
+// --- The fold chevron ---
+//
+// An icon rather than a glyph: CodeMirror's default markers are the text
+// characters ⌄ and ›, which come out of the font at whatever the font thinks
+// a caret is — small, thin, and sitting wherever the glyph's side bearings
+// put it. A stroked path is the same shape at every size, and it is the same
+// chevron the tree's section headers use (tree.js). Sized in em, so it takes
+// the size of the text it sits beside.
+const chevronSvg = (open) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" aria-hidden="true">` +
+  `<path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" ` +
+  `d="${open ? "m6 9l6 6l6-6" : "m9 6l6 6l-6 6"}" /></svg>`;
+
+/// The marker's DOM: a block span holding the icon, with the fold's state as
+/// its title. `level` puts the heading's level on it as a class, which is how
+/// the theme sets it at the heading's size — the chevron takes the hash's
+/// place in the margin, so it is set like the hash: an H1's chevron is an
+/// H1's size. Level 0 is a fold that is not a heading (a fence, a quote) and
+/// stays at the body size.
+function chevronDOM(open, level = 0) {
+  const el = document.createElement("span");
+  el.className = level ? `cm-chev cm-md-chev-${level}` : "cm-chev";
+  el.title = open ? "Fold line" : "Unfold line";
+  el.innerHTML = chevronSvg(open);
+  return el;
+}
+
+class FoldChevronMarker extends GutterMarker {
+  constructor(open, level) { super(); this.open = open; this.level = level; }
+  eq(other) { return other.open === this.open && other.level === this.level; }
+  toDOM() { return chevronDOM(this.open, this.level); }
+}
+
+const chevronMarkers = new Map(); // "open:level" → marker; fourteen of them ever
+const chevronMarker = (open, level) => {
+  const key = `${open}:${level}`;
+  if (!chevronMarkers.has(key)) chevronMarkers.set(key, new FoldChevronMarker(open, level));
+  return chevronMarkers.get(key);
+};
+
+const foldAt = (state, line) => {
+  let found = null;
+  foldedRanges(state).between(line.from, line.to, (from, to) => {
+    if (!found || found.from > from) found = { from, to };
+  });
+  return found;
+};
+
+// The prose buffer's fold gutter. CodeMirror's own (foldGutter) makes its
+// markers without knowing the line, so the chevron beside an H1 came out at
+// the body size — a sixth of the hash it replaced. This one is the same
+// gutter (the theme addresses both as cm-foldGutter, and the click toggles
+// the same fold) but it looks at the line first and sets the chevron at the
+// heading's level.
+const mdFoldGutter = gutter({
+  class: "cm-foldGutter",
+  lineMarker(view, block) {
+    const line = view.state.doc.lineAt(block.from);
+    const folded = foldAt(view.state, line);
+    if (!folded && !foldable(view.state, line.from, line.to)) return null;
+    return chevronMarker(!folded, headingLevelAt(view, line));
+  },
+  // As mdHeadGutter: the fold state and the parse both arrive in
+  // transactions a docChanged filter would miss.
+  lineMarkerChange: () => true,
+  domEventHandlers: {
+    click(view, block) {
+      const line = view.state.doc.lineAt(block.from);
+      const folded = foldAt(view.state, line);
+      const range = folded || foldable(view.state, line.from, line.to);
+      if (!range) return false;
+      view.dispatch({ effects: (folded ? unfoldEffect : foldEffect).of(range) });
+      return true;
+    },
+  },
 });
 
 // --- Color swatches ---
@@ -1609,10 +1694,12 @@ function baseExtensions(lang, readOnly = false, prose = false) {
     highlightActiveLineGutter(),
     highlightSpecialChars(),
     history(),
-    foldGutter(),
-    // After foldGutter, and only for prose: the theme slides it back over the
-    // fold column so the level and the chevron share one slot.
-    ...(prose ? [mdHeadGutter] : []),
+    // Prose folds from its own gutter, which sets the chevron at the heading's
+    // size; code keeps CodeMirror's, with the same icon in place of its text
+    // glyph. Then, only for prose, the head gutter: the theme slides it back
+    // over the fold column so the level and the chevron share one slot.
+    ...(prose ? [codeFolding(), mdFoldGutter, mdHeadGutter]
+      : [foldGutter({ markerDOM: (open) => chevronDOM(open) })]),
     drawSelection(),
     dropCursor(),
     EditorState.allowMultipleSelections.of(true),
