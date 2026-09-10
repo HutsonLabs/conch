@@ -26,7 +26,6 @@ ARG VERSION
 RUN test -n "$VERSION" || { echo "--build-arg VERSION=<x.y.z> is required" >&2; exit 1; }
 
 # Pinned so a rebuild of an old VERSION reproduces; bump deliberately.
-ARG ZMX_VERSION=0.7.0
 ARG MAPLE_VERSION=v7.9
 ARG DELTA_VERSION=0.19.2
 
@@ -83,18 +82,16 @@ RUN curl -fsSL https://bun.sh/install | bash \
     && chmod -R a+rX /opt/claude /opt/uv-tools
 ENV DISABLE_AUTOUPDATER=1
 
-# zmx — the optional multiplexer src/shells.rs promotes to (Tier 3a): with it
-# on PATH, shells survive a page reload and an app restart instead of being
+# tmux — the multiplexer src/shells.rs promotes to (Tier 3a): with it on
+# PATH, shells survive a page reload and an app restart instead of being
 # respawned from a scrollback snapshot. Discovered, never required, so a
-# failure here would be silent at runtime — hence the explicit test.
+# failure here would be silent at runtime — hence the explicit version check
+# (3.2 is the floor shells.rs enforces).
 RUN set -eux; \
-    tmp="$(mktemp -d)"; \
-    curl -fsSL -o "$tmp/zmx.tar.gz" \
-      "https://github.com/neurosnap/zmx/releases/download/v${ZMX_VERSION}/zmx-${ZMX_VERSION}-linux-x86_64.tar.gz"; \
-    tar -xzf "$tmp/zmx.tar.gz" -C "$tmp"; \
-    install -m 755 "$(find "$tmp" -type f -name zmx | head -n1)" /usr/local/bin/zmx; \
-    rm -rf "$tmp"; \
-    zmx version >/dev/null
+    apt-get update; \
+    apt-get install -y --no-install-recommends tmux; \
+    rm -rf /var/lib/apt/lists/*; \
+    tmux -V | grep -Eq 'tmux (3\.[2-9]|[4-9]|next)'
 
 # --- Fonts -------------------------------------------------------------------
 #

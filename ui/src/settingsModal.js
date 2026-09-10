@@ -9,7 +9,7 @@
 // The schema is also a router. Each section is a pane behind a rail item, and
 // **only the pane you are looking at is mounted**: a pane is built the first
 // time it is selected and cached from then on. That is not a rendering nicety
-// — four of these rows (peers, updates, the th symlink, zmx) probe the
+// — four of these rows (peers, updates, the th symlink, tmux) probe the
 // backend to paint themselves, and a flat form fired all four the moment the
 // gear was clicked. Now the probe happens when you go looking for its answer.
 //
@@ -32,20 +32,18 @@ import {
 import { getUiState, saveUiState } from "./uistate.js";
 import { userFamilies } from "./fontloader.js";
 import { runInNewTab } from "./terminals.js";
+import { refreshTmux, tmuxInfo, TMUX_HINT } from "./shellPersist.js";
+import { watchTmuxInstall } from "./tmuxOfferUi.js";
 import { invoke, listen } from "./tauri.js";
 import { BUILTIN_THEMES } from "./themes.js";
 import { peerBadge, ensurePeerStyles, openPeerPair } from "./peerPair.js";
 import { confirmDialog, toast } from "./toast.js";
 import { unbindAnchorPeer } from "./anchors.js";
 
-// Fallback only — the real hint comes from zmx_probe, so Rust owns the one
-// string a user might paste. Used when the probe itself fails to answer.
-const ZMX_HINT = "brew install neurosnap/tap/zmx";
-
 // The row types that are not a stored preference: each reports on something
 // outside the app (a symlink, a binary, a pairing store, the running version)
 // and acts on it, so neither the DEFAULTS check nor Reset applies to them.
-const UNSTORED = ["cli", "zmx", "updates", "peers", "pairing"];
+const UNSTORED = ["cli", "tmux", "updates", "peers", "pairing"];
 
 // "3m ago" for a peer we can't see right now. The backend timestamps are
 // tolerated in either unit and as an ISO string, because a wrong-by-1000
@@ -167,8 +165,12 @@ const SECTIONS = [
       { key: "termRetainAnchors", type: "number", label: "Parked projects", min: 0, max: 8,
         unit: "anchors",
         hint: "Shells (and scrollback) kept alive for projects you switch away from; the oldest beyond this is hung up." },
-      { key: "zmx", type: "zmx", label: "Persistent shells",
+      { key: "tmux", type: "tmux", label: "Persistent shells",
         hint: "Without it, a restart replays saved scrollback into a fresh shell — history, but not your running jobs." },
+      { key: "tmuxStatus", type: "toggle", label: "tmux status line",
+        hint: "The one-line bar at the foot of each persistent shell: project name, running command. Off, tmux is invisible." },
+      { key: "tmuxOffer", type: "toggle", label: "Offer tmux at launch",
+        hint: "Ask to install tmux when the app starts without it." },
     ],
   },
   {
@@ -558,7 +560,7 @@ class SettingsModal {
     for (const f of shownFields(section)) {
       const node =
         f.type === "cli" ? this.cliRow(f)
-        : f.type === "zmx" ? this.zmxRow(f)
+        : f.type === "tmux" ? this.tmuxRow(f)
         : f.type === "updates" ? this.updatesRow(f)
         : f.type === "peers" ? this.peersRow(f)
         : f.type === "pairing" ? this.pairingRow(f)
@@ -747,21 +749,19 @@ class SettingsModal {
     return wrap;
   }
 
-  /// Persistent shells: is zmx installed, and a button to install it.
+  /// Persistent shells: is tmux installed, and a button to install it.
   ///
-  /// zmx is NOT bundled — it was once, and was removed as bloat (see
-  /// docs/anchored-workspaces.md). So the app has to be honest about a
-  /// capability it may or may not have: this row is the only place that says
-  /// out loud whether your shells will survive a restart, and the fallback
-  /// (Tier 1 scrollback replay) is described rather than left to be
-  /// discovered.
+  /// tmux is NOT bundled, so the app has to be honest about a capability it
+  /// may or may not have: this row is the only place that says out loud
+  /// whether your shells will survive a restart, and the fallback (Tier 1
+  /// scrollback replay) is described rather than left to be discovered.
   ///
-  /// The install runs `brew install neurosnap/tap/zmx` in a NEW terminal tab
+  /// The install runs the package-manager command in a NEW terminal tab
   /// rather than as a hidden child process. A package manager should be
   /// watchable, answerable and interruptible, and this app happens to have a
   /// terminal — hiding a brew install behind a spinner in a modal would be
   /// strictly worse than showing it. The modal closes so you can see it.
-  zmxRow(f) {
+  tmuxRow(f) {
     const wrap = div("settings-field");
     const row = div("settings-row");
     const label = el("label", "settings-label", f.label);
@@ -786,9 +786,11 @@ class SettingsModal {
         btn.disabled = true;
         status.className = "settings-hint";
         status.textContent =
-          `zmx ${info.version} — shells, and the jobs in them, survive quitting term.hut. ` +
-          `New panes attach to their own session; closing a pane ends it. ` +
-          `A remote project needs zmx on that host too, and is probed when you open it.`;
+          `tmux ${info.version} — shells, and the jobs in them, survive quitting term.hut. ` +
+          `Each project gets a tmux session named after its folder, with a window per pane; ` +
+          `join one from any terminal with \`tmux -L ${info.socket ?? "hut"} attach -t <project>\`. ` +
+          `Overrides go in ~/.term-hut/tmux.local.conf. ` +
+          `A remote project needs tmux on that host too, and is probed when you open it.`;
         return;
       }
       // Absent is not an error state — the app works, one rung lower — so
@@ -796,19 +798,29 @@ class SettingsModal {
       btn.textContent = "Install";
       btn.disabled = false;
       status.className = "settings-hint";
-      status.textContent = `zmx isn't installed. ${f.hint} Installs with \`${info.install_hint}\`.`;
+      status.textContent = info.too_old
+        ? `tmux ${info.version} is too old — 3.2 or newer is needed. ${f.hint} Update it with \`${info.install_hint}\`.`
+        : `tmux isn't installed. ${f.hint} Installs with \`${info.install_hint}\`.`;
     };
 
     const refresh = () =>
-      invoke("zmx_probe").then(paint).catch(() => paint({ available: false, install_hint: ZMX_HINT }));
+      invoke("tmux_probe")
+        .then((info) => {
+          paint(info);
+          // Installed since boot (from a terminal, say): promote the ladder
+          // in place so the next pane gets a window.
+          if (info?.available && !tmuxInfo().available) refreshTmux().catch(() => {});
+        })
+        .catch(() => paint({ available: false, install_hint: TMUX_HINT }));
     const install = async () => {
       btn.disabled = true;
-      const info = await invoke("zmx_probe").catch(() => null);
+      const info = tmuxInfo();
       // Closed first: the install is about to appear in a terminal tab, and
       // leaving a modal over it would hide the very thing worth watching.
       this.close();
       window.dispatchEvent(new CustomEvent("show-panel", { detail: "terminal" }));
-      await runInNewTab(info?.install_hint ?? ZMX_HINT);
+      await runInNewTab(info?.install_hint ?? TMUX_HINT);
+      watchTmuxInstall();
     };
     paint(null);
     refresh();

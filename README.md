@@ -24,12 +24,17 @@ present and dead.
   <session>` in that agent's cwd. term.hut used to render the headless stream
   itself, and the CLI's own TUI is simply better at it — while term.hut already
   has an excellent pane for running programs. Persistence is the tier every
-  other shell gets: with `zmx` installed (Settings ▸ Terminal ▸ Persistent
-  shells) a restart reattaches the live TUI; without it, scrollback replays.
-  That holds for remote anchors too — a host with `zmx` on it keeps its shells
-  and their jobs across a restart, the daemon simply being on the far side of
-  the SSH connection. Remote session names carry the id of the term.hut that
-  minted them, so two machines sharing a host never reap each other's shells.
+  other shell gets: with `tmux` installed (offered at launch, or Settings ▸
+  Terminal ▸ Persistent shells) a restart reattaches the live TUI; without
+  it, scrollback replays. Every project gets a tmux session named after its
+  folder with a window per pane, on term.hut's own server — `tmux -L hut
+  attach -t <project>` joins it from any terminal — styled to match the app
+  and tuned for agents (true colour, extended keys, OSC passthrough, a 10 ms
+  escape delay). That holds for remote anchors too — a host with `tmux` on it
+  keeps its shells and their jobs across a restart, the server simply being on
+  the far side of the SSH connection. Remote window names carry the id of the
+  term.hut that minted them, so two machines sharing a host never reap each
+  other's shells.
 - **The fleet is where you watch and land the work.** ⌘3 (or ⌘⇧D) for the
   panel, ⌘⇧A for the palette over whatever you're doing. Every agent on every
   host, local and remote, with its state, branch, diffstat, tool tail and cost,

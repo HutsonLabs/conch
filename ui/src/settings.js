@@ -34,6 +34,13 @@ export const DEFAULTS = {
   // least-recently-used workspace's shells are hung up. 0 = old behavior
   // (every switch kills the outgoing shells).
   termRetainAnchors: 3,
+  // Persistent shells ride tmux (shellPersist.js). When it isn't installed
+  // the app offers to install it once per launch; the offer's own "don't ask
+  // again" flips this off, and the Terminal pane can flip it back on.
+  tmuxOffer: true,
+  // tmux's one-line status bar inside each pane (project name, running
+  // command). Off makes tmux invisible: the pane looks like a plain shell.
+  tmuxStatus: true,
   // Agents
   // What the new-agent dialog (newAgent.js) opens on. These are launch
   // defaults, not a policy: the dialog shows all three as chips and any launch

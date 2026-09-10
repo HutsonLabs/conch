@@ -13,7 +13,7 @@
 // — what you ran, what it printed — is the part worth keeping.
 //
 // This is the FALLBACK rung of the ladder, and it earns its keep by being the
-// rung with no dependencies: no zmx, no daemon, no host support. When Tier 3
+// rung with no dependencies: no tmux, no server, no host support. When Tier 3
 // works, the snapshot is a belt-and-braces second copy; when Tier 3 is
 // unavailable or a session died, it is the only thing standing between a
 // restart and an empty screen.

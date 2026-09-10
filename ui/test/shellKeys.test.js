@@ -1,11 +1,12 @@
 // Pins shell identity (ui/src/shellKeys.js). These keys are the hinge the
 // whole persistence ladder turns on: they name a pane across launches, they
-// become the host's session name, and they are interpolated into an argv.
-// Getting the namespace or the guard wrong means either stranding a daemon
-// per pane per launch or reaping a session the user created themselves.
+// become the host's tmux window name, and they are interpolated into an argv.
+// Getting the namespace or the guard wrong means either stranding a shell
+// per pane per launch or reaping a window the user created themselves.
 import { test, expect } from "bun:test";
 import {
   mintPaneKey, isPaneKey, sessionName, paneKeyOf, isOurSession, isInstallId,
+  projectSession, isProjectName,
 } from "../src/shellKeys.js";
 
 test("minted keys are sh_-prefixed and pass their own validator", () => {
@@ -36,11 +37,11 @@ test("sessionName and paneKeyOf round trip", () => {
   expect(paneKeyOf(sessionName(k))).toBe(k);
 });
 
-/// The namespace rule: a user's own `zmx attach dev` shares the socket dir,
+/// The namespace rule: a user can open their own window in a project session,
 /// and mistaking it for ours means reaping or resizing state we never made.
-test("paneKeyOf refuses sessions outside our namespace", () => {
+test("paneKeyOf refuses windows outside our namespace", () => {
   expect(paneKeyOf("dev")).toBe(null);
-  expect(paneKeyOf("zmx_sh_abc123")).toBe(null);
+  expect(paneKeyOf("tmux_sh_abc123")).toBe(null);
   expect(paneKeyOf("hut_dev")).toBe(null); // ours by prefix, not a pane key
   expect(paneKeyOf(null)).toBe(null);
 });
@@ -65,7 +66,7 @@ test("isOurSession accepts our namespace and rejects argv-unsafe names", () => {
 
 // --- Install-id scoping (remote hosts) -------------------------------------
 //
-// The whole point of these: a remote host can carry sessions from several
+// The whole point of these: a remote host can carry windows from several
 // term.hut installs at once, and each one reconciles against a localStorage
 // that knows nothing about the others' panes. Getting the naming wrong here
 // means one machine's boot sweep kills another machine's live shells.
@@ -83,7 +84,7 @@ test("isInstallId accepts what Rust mints and rejects what it doesn't", () => {
 
 test("a scoped session name carries the install that minted it", () => {
   expect(sessionName("sh_abc123", "k3f9x2m1p0qa")).toBe("hut_k3f9x2m1p0qa_sh_abc123");
-  // No id (a local pane) keeps the original shape, so sessions minted by
+  // No id (a local pane) keeps the original shape, so windows minted by
   // every previous version of the app are still found and re-attached.
   expect(sessionName("sh_abc123")).toBe("hut_sh_abc123");
   expect(sessionName("sh_abc123", null)).toBe("hut_sh_abc123");
@@ -91,12 +92,12 @@ test("a scoped session name carries the install that minted it", () => {
   expect(sessionName("sh_abc123", "no-good")).toBe("hut_sh_abc123");
 });
 
-test("paneKeyOf only claims sessions bearing OUR install id", () => {
+test("paneKeyOf only claims windows bearing OUR install id", () => {
   const mine = "k3f9x2m1p0qa";
   const theirs = "z8w4v6n2r5tb";
   expect(paneKeyOf("hut_k3f9x2m1p0qa_sh_abc123", mine)).toBe("sh_abc123");
-  // THE test. Another machine's session on a shared host is not ours to
-  // touch — it must read exactly like a stranger's `zmx attach dev`.
+  // THE test. Another machine's window on a shared host is not ours to
+  // touch — it must read exactly like a window the user opened themselves.
   expect(paneKeyOf(`hut_${theirs}_sh_abc123`, mine)).toBe(null);
   // Nor is an unscoped name, which on a remote host can only have come from
   // some other install's local-shaped run.
@@ -124,4 +125,51 @@ test("scoped names still pass the argv guard", () => {
   const longest = sessionName("sh_" + "a".repeat(32), "b".repeat(24));
   expect(longest.length).toBeLessThanOrEqual(64);
   expect(isOurSession(longest)).toBe(true);
+});
+
+// --- Project sessions --------------------------------------------------------
+//
+// One tmux session per project, named after the folder. The name has to be
+// (a) something tmux accepts, (b) something a shell script can carry as a
+// bare word, and (c) the same on every launch — it is how the session is
+// found again, and what the user types after `tmux -L hut attach -t`.
+
+test("projectSession is the folder's name, made tmux-safe", () => {
+  expect(projectSession("/Users/h/code/term.hut")).toBe("term-hut"); // tmux forbids '.'
+  expect(projectSession("/srv/my_app")).toBe("my_app");
+  expect(projectSession("/srv/My App/")).toBe("My-App"); // trailing slash, space
+  expect(projectSession("/x/a:b")).toBe("a-b"); // tmux forbids ':'
+  expect(projectSession("/x/naïve")).toBe("na-ve"); // ASCII only: it is an argv
+  expect(projectSession("/x/--flags--")).toBe("flags"); // never starts with '-'
+});
+
+test("projectSession is deterministic and never empty", () => {
+  expect(projectSession("/a/b")).toBe(projectSession("/a/b"));
+  expect(projectSession("/")).toBe("workspace");
+  expect(projectSession("")).toBe("workspace");
+  expect(projectSession(null)).toBe("workspace");
+  expect(projectSession("/x/...")).toBe("workspace");
+});
+
+test("projectSession keeps out of the window namespace and under the ceiling", () => {
+  // A folder literally called hut_sh_… would collide with a window name.
+  expect(projectSession("/x/hut_sh_abc123")).toBe("p-hut_sh_abc123");
+  expect(projectSession("/x/" + "a".repeat(100)).length).toBe(48);
+  expect(isProjectName(projectSession("/x/" + "a".repeat(100)))).toBe(true);
+});
+
+/// Mirrors Rust's check_project; a name the sanitiser produces that failed
+/// it would be rejected at the boundary and the pane would silently lose
+/// persistence.
+test("isProjectName agrees with what projectSession produces", () => {
+  for (const p of ["/a/term.hut", "/a/b c", "/a/hut_x", "/", "/a/-x-", "/a/ü"]) {
+    expect(isProjectName(projectSession(p))).toBe(true);
+  }
+  expect(isProjectName("term.hut")).toBe(false);
+  expect(isProjectName("a:b")).toBe(false);
+  expect(isProjectName("a b")).toBe(false);
+  expect(isProjectName("-x")).toBe(false);
+  expect(isProjectName("hut_sh_abc")).toBe(false);
+  expect(isProjectName("")).toBe(false);
+  expect(isProjectName(null)).toBe(false);
 });

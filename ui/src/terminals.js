@@ -60,7 +60,7 @@ import {
 import { mintPaneKey } from "./shellKeys.js";
 import { buildPreamble } from "./shellRestore.js";
 import {
-  initShellPersistence, shellsReady, hostReady, sessionFor, wasLiveAtBoot,
+  initShellPersistence, shellsReady, hostReady, sessionFor, projectFor, wasLiveAtBoot,
   loadSnapshot, saveSnapshot, dropShell, resetSession,
 } from "./shellPersist.js";
 
@@ -867,20 +867,26 @@ export const activeOsc7 = () => focusedPaneOf(active)?.osc7 ?? null;
 const HINT_DISMISS_KEY = "term-hut-osc133-hint-dismissed";
 let hintEl = null;
 
-const ZSH_SNIPPET = `# term.hut shell integration: OSC 133 command marks + OSC 7 cwd reports
+const ZSH_SNIPPET = `# term.hut shell integration: OSC 133 command marks + OSC 7 cwd reports.
+# Inside tmux (term.hut's persistent shells) each sequence is wrapped in a
+# passthrough envelope so it reaches term.hut instead of stopping at tmux.
 autoload -Uz add-zsh-hook
+_th_osc() {
+  if [[ -n "$TMUX" ]]; then printf '\\ePtmux;\\e\\e]%s\\a\\e\\\\' "$1"
+  else printf '\\e]%s\\a' "$1"; fi
+}
 _th_ran=0
-_th_preexec() { _th_ran=1; printf '\\e]133;C\\a' }
+_th_preexec() { _th_ran=1; _th_osc '133;C' }
 _th_precmd() {
   local _th_st=$?
-  (( _th_ran )) && printf '\\e]133;D;%s\\a' "$_th_st"
+  (( _th_ran )) && _th_osc "133;D;$_th_st"
   _th_ran=0
-  printf '\\e]7;file://%s%s\\a' "$HOST" "$PWD"
-  printf '\\e]133;A\\a'
+  _th_osc "7;file://$HOST$PWD"
+  _th_osc '133;A'
 }
 add-zsh-hook preexec _th_preexec
 add-zsh-hook precmd _th_precmd
-PS1="$PS1%{$(printf '\\e]133;B\\a')%}"
+PS1="$PS1%{$(_th_osc '133;B')%}"
 `;
 
 function hideIntegrationHint() {
@@ -1027,19 +1033,24 @@ async function spawn(pane, preamble = null) {
       cols: pane.term.cols,
       rows: pane.term.rows,
       conn: anchor?.connection ?? null,
-      // Tier 3a. When zmx is available this makes the backend run
-      // `zmx attach hut_<paneKey>` on the PTY instead of a login shell —
-      // which CREATES the session the first time and RE-ATTACHES to it
-      // afterwards, with no branch here between the two. That sameness is
-      // the point: a re-attach is an ordinary pty_spawn, so the spawn gate's
-      // token guard and the replay cursor keep working untouched, and the
-      // daemon's scrollback arrives as ordinary pty bytes.
+      // Tier 3a. When tmux is available this makes the backend put a tmux
+      // client on the PTY instead of a login shell, pinned to this pane's
+      // window (`hut_<paneKey>`) in the project's session — which CREATES
+      // the window the first time and RE-ATTACHES to it afterwards, with no
+      // branch here between the two. That sameness is the point: a re-attach
+      // is an ordinary pty_spawn, so the spawn gate's token guard and the
+      // replay cursor keep working untouched, and tmux's scrollback arrives
+      // as ordinary pty bytes.
       //
       // The pane's size is pushed by the ordinary pty_resize path (term
-      // .onResize → pty_resize), which resizes the zmx client's PTY and so
-      // the session behind it. That assumes we are the session's only
-      // client; a second `zmx attach` from outside term.hut will fight it.
+      // .onResize → pty_resize), which resizes the tmux client's PTY and so
+      // the window behind it (window-size latest). That assumes we are the
+      // window's only viewer; a second client on the same window from
+      // outside term.hut will fight it.
       session: sessionFor(pane.id, { conn: anchor?.connection ?? null }),
+      // The session that window belongs to: the project's, named after its
+      // folder. `tmux -L hut attach -t <this>` from any terminal joins it.
+      project: projectFor(anchor),
     });
     pane.gate.settle(token, gen);
   } catch (e) {
@@ -1403,9 +1414,9 @@ export function selectTabIndex(n) {
 /// plain single tab when nothing (valid) is stored. Fresh shells throughout.
 async function restoreTabs(epoch) {
   // Awaited before the first spawn: until the probe and the boot reconcile
-  // have run we do not know whether zmx exists, so sessionFor() would answer
+  // have run we do not know whether tmux exists, so sessionFor() would answer
   // "no" and this workspace would spawn fresh shells alongside its own
-  // still-running sessions — which the sweep would then not collect, because
+  // still-running windows — which the sweep would then not collect, because
   // its keys ARE in the persisted tree. One await turns that into a re-attach.
   await shellsReady();
   if (epoch !== anchorEpoch) return;
@@ -1566,8 +1577,9 @@ function initSnapshots() {
 /// Build the strip and the stack and wire the pane-level plumbing. The first
 /// tab is not opened here — setAnchor does it, once the active anchor is known.
 export function initTerminals() {
-  // Probe zmx, reconcile the host's sessions against every workspace's
-  // persisted panes, and sweep orphans — once, before the first spawn.
+  // Style and probe tmux, reconcile the host's windows against every
+  // workspace's persisted panes, and sweep orphans — once, before the first
+  // spawn.
   // restoreTabs awaits the same promise.
   initShellPersistence();
   initSnapshots();

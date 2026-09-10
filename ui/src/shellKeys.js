@@ -4,7 +4,7 @@
 // "never reused within a run", restarting at t1 with every page load, and
 // splitTree.serialize deliberately threw them away ("a leaf serializes to 0")
 // because a PTY had nothing to restore into anyway. Once a shell outlives the
-// app — a zmx session on the host, a scrollback snapshot on disk — that
+// app — a tmux window on the host, a scrollback snapshot on disk — that
 // counter becomes actively harmful: nothing on the second launch can say
 // which surviving shell belongs to which pane, so every launch would strand a
 // fresh daemon per pane and never collect the last one's.
@@ -22,7 +22,7 @@
 // buy for the old counter ids.
 
 /// A pane's durable key. `sh_` marks it as a shell, distinct from `ag_`
-/// agents, in logs and in the host's session list.
+/// agents, in logs and in the host's window list.
 export function mintPaneKey() {
   return "sh_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 }
@@ -41,22 +41,24 @@ export const isPaneKey = (k) => typeof k === "string" && PANE_KEY_RE.test(k);
 /// to the same box over SSH, and both reconcile against their own
 /// localStorage. Machine A's split trees contain none of machine B's pane
 /// keys, so an unscoped orphan sweep from A reads every one of B's live
-/// sessions as "ours, wanted by nobody" and kills them — the user watches a
+/// windows as "ours, wanted by nobody" and kills them — the user watches a
 /// working shell die on a host they were not even looking at.
 ///
-/// So a remote session name carries the id of the install that minted it:
-/// `hut_<installId>_<paneKey>`. The sweep then only ever considers sessions
-/// bearing OUR id, and B's are as untouchable as a user's own `zmx attach
-/// dev`. Local names deliberately keep the older `hut_<paneKey>` shape —
-/// there is no ambiguity to resolve, and changing it would strand every
-/// session a previous version created.
+/// So a remote window name carries the id of the install that minted it:
+/// `hut_<installId>_<paneKey>`. The sweep then only ever considers windows
+/// bearing OUR id, and B's are as untouchable as a window the user opened
+/// in the project session themselves. Local names deliberately keep the
+/// older `hut_<paneKey>` shape — there is no ambiguity to resolve, and
+/// changing it would strand every window a previous version created.
 const INSTALL_ID_RE = /^[a-z0-9]{4,24}$/;
 
 export const isInstallId = (id) => typeof id === "string" && INSTALL_ID_RE.test(id);
 
-/// The host-side session name for a pane. One namespace (`hut_`) so boot
-/// reconciliation can tell our sessions apart from a user's own `zmx attach
-/// dev` — we must never adopt, resize, or reap one of those.
+/// The host-side name for a pane: its tmux window, and the grouped client
+/// session that shows it (shells.rs explains the pairing). One namespace
+/// (`hut_`) so boot reconciliation can tell our windows apart from one the
+/// user opened in the project session — we must never adopt, resize, or reap
+/// one of those.
 ///
 /// `installId` scopes the name to this install (see above). Passing a bogus
 /// one falls back to the unscoped shape rather than minting a name we could
@@ -66,8 +68,8 @@ export function sessionName(paneKey, installId = null) {
   return isInstallId(installId) ? `hut_${installId}_${paneKey}` : `hut_${paneKey}`;
 }
 
-/// The pane key a `hut_` session belongs to, or null when the name isn't
-/// ours. The inverse of sessionName, used to intersect the host's session
+/// The pane key a `hut_` window belongs to, or null when the name isn't
+/// ours. The inverse of sessionName, used to intersect the host's window
 /// list with the panes we persisted.
 ///
 /// With `installId` given, ONLY names scoped to that install match; an
@@ -92,10 +94,10 @@ export function paneKeyOf(session, installId = null) {
 ///
 /// The local sweep needs this and it is not merely theoretical: an anchor to
 /// your own machine over SSH ("localhost", or a box that is both) reaches the
-/// same zmx socket dir as the local panes do, so scoped names genuinely do
-/// turn up in the local `zmx ls`. They are minted by the remote path and
+/// same tmux server as the local panes do, so scoped names genuinely do
+/// turn up in the local window list. They are minted by the remote path and
 /// reconciled against a remote host's list, so the local sweep must treat
-/// them the way it treats a stranger's session: not mine, don't touch.
+/// them the way it treats a stranger's window: not mine, don't touch.
 const SCOPED_RE = /^hut_[a-z0-9]{4,24}_sh_[a-z0-9]{6,32}$/;
 
 export const isScopedSession = (name) =>
@@ -110,3 +112,32 @@ const SESSION_RE = /^hut_[A-Za-z0-9_]+$/;
 
 export const isOurSession = (name) =>
   typeof name === "string" && name.length <= 64 && SESSION_RE.test(name);
+
+/// The tmux session a project's panes live in: the anchor folder's name,
+/// made into something tmux accepts as a session name (no `.`, no `:`) and
+/// a shell accepts as a bare word. `term.hut` becomes `term-hut`; a folder
+/// named entirely of punctuation becomes `workspace`. Deterministic on
+/// purpose — it is what makes the session findable again on the next launch,
+/// and what a user types after `tmux -L hut attach -t`.
+///
+/// Two folders with the same basename share a session. Their panes still
+/// cannot collide — every window is named by its own pane key — so the cost
+/// is one window list with both projects' shells in it, which is what the
+/// user would see from either name anyway.
+///
+/// `hut_` is reserved for windows (shells.rs check_project); a folder that
+/// happens to be called that gets a `p-` in front.
+export function projectSession(path) {
+  const base = String(path ?? "").replace(/\/+$/, "").split("/").pop() || "";
+  let name = base.replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
+  if (name.startsWith("hut_")) name = `p-${name}`;
+  name = name.slice(0, 48).replace(/-+$/, "");
+  return name || "workspace";
+}
+
+/// Mirrors Rust's check_project — what a project name must look like to be
+/// handed to tmux at all.
+const PROJECT_RE = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,47}$/;
+
+export const isProjectName = (name) =>
+  typeof name === "string" && PROJECT_RE.test(name) && !name.startsWith("hut_");

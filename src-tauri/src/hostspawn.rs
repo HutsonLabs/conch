@@ -3,7 +3,7 @@
 //! term.hut is a terminal, an editor, and a fleet view over agents — every one
 //! of those is the user's own tooling: their `$SHELL` with their dotfiles,
 //! their `git`, their `claude`, the language servers `bunx` fetches, whatever
-//! `zmx` they installed through homebrew or nix or mise. None of that exists
+//! `tmux` they installed through homebrew or nix or mise. None of that exists
 //! inside a Flatpak runtime, and none of it can be shipped in one: the whole
 //! point is that it is *theirs*.
 //!

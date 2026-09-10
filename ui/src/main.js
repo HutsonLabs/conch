@@ -62,6 +62,7 @@ import {
 } from "./settings.js";
 import { ensureFontLoaded, loadBundledFonts } from "./fontloader.js";
 import { openSettings } from "./settingsModal.js";
+import { maybeOfferTmux } from "./tmuxOfferUi.js";
 import { applyTheme, resolveTheme } from "./themes.js";
 import { terminalTheme } from "./theme.js";
 import { setPressed } from "./a11y.js";
@@ -525,6 +526,10 @@ async function bootstrap() {
   // which must override — not race — the active anchor initAnchors just
   // restored.
   initOpenWith();
+  // No tmux, no persistent shells — say so once, with the install line, now
+  // that the first workspace is on screen to install it into. Not awaited:
+  // the offer is a dialog, and boot has nothing left that needs its answer.
+  maybeOfferTmux();
   // A device on the network can open a pairing prompt on this machine, and it
   // is only ever opened while a user here has explicitly allowed it. Subscribed
   // last, and unconditionally: the prompt has to be able to appear no matter

@@ -283,22 +283,23 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
                 arg(&a, "cols")?,
                 arg(&a, "rows")?,
                 arg::<Option<SshConn>>(&a, "conn")?,
-                // No persistent (zmx-backed) shells for served browser
+                // No persistent (tmux-backed) shells for served browser
                 // clients — deliberately, not as an oversight.
                 //
                 // Two reasons. Ownership: a browser's shells are reaped when
                 // ITS client is gone, on a grace timer the webview knows
                 // nothing about, while the boot orphan sweep reconciles
                 // against the split trees the webview persisted — which never
-                // contain a browser's pane keys. A zmx-backed browser shell
+                // contain a browser's pane keys. A tmux-backed browser shell
                 // would therefore be swept as an orphan by the next GUI
                 // launch, killing a live remote user's session. Sizing: the
-                // ladder assumes one client per session so pane size can be
-                // pushed on every fit; two clients on one session letterboxes
+                // ladder assumes one client per window so pane size can be
+                // pushed on every fit; two clients on one window letterbox
                 // whichever has the larger grid.
                 //
                 // Browser clients keep the replay ring (web/replay.rs), which
                 // is the continuity mechanism actually built for them.
+                None,
                 None,
             );
             match spawned {
@@ -343,16 +344,18 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         // Shell persistence (ui/src/shellPersist.js) is webview-only, and for
         // the same reason as reap_orphans: a browser's reconcile runs against
         // ITS persisted pane keys, so served literally these would kill the
-        // webview's zmx sessions as "orphans", sweep its snapshots as stale,
+        // webview's tmux windows as "orphans", sweep its snapshots as stale,
         // and mint scoped remote names it would then reap. Browser shells are
-        // never zmx-backed anyway (see pty_spawn). So each answers exactly what
-        // the frontend reads as "not available here", instead of an unknown
-        // command it happens to swallow.
-        "zmx_probe" | "zmx_probe_remote" => j(crate::shells::ZmxInfo {
-            install_hint: crate::shells::INSTALL_HINT.into(),
+        // never tmux-backed anyway (see pty_spawn). So each answers exactly
+        // what the frontend reads as "not available here", instead of an
+        // unknown command it happens to swallow.
+        "tmux_probe" | "tmux_probe_remote" => j(crate::shells::TmuxInfo {
+            install_hint: crate::shells::install_hint(),
+            socket: crate::shells::SOCKET.into(),
             ..Default::default()
         }),
-        "zmx_list" | "zmx_list_remote" | "zmx_kill" | "zmx_kill_remote" | "install_id" => {
+        "tmux_style" | "tmux_style_remote" => Ok(Value::Null),
+        "tmux_list" | "tmux_list_remote" | "tmux_kill" | "tmux_kill_remote" | "install_id" => {
             Err("shell persistence is not served to browser clients".into())
         }
         "shell_snapshot_save" | "shell_snapshot_load" => Ok(Value::Null),

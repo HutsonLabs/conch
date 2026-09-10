@@ -4,7 +4,7 @@
 // list — the schema is meant to change, the router is not:
 //
 //   * a pane is built the FIRST time it is shown, so the four rows that probe
-//     the backend (peers, the th CLI symlink, zmx, the version) do not fire
+//     the backend (peers, the th CLI symlink, tmux, the version) do not fire
 //     four calls at whoever pressed ⌘,;
 //   * the search box filters the rail on label *and* hint, because half of
 //     what a person searches for is only in the explanation;
@@ -347,8 +347,8 @@ test("each probing pane asks only its own question", () => {
   withModal(undefined, () => {
     tab("cli").click();
     expect(invokes).toEqual(["cli_status"]);
-    tab("terminal").click(); // the zmx row lives here
-    expect(invokes).toEqual(["cli_status", "zmx_probe"]);
+    tab("terminal").click(); // the tmux row lives here
+    expect(invokes).toEqual(["cli_status", "tmux_probe"]);
   });
 });
 

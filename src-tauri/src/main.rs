@@ -286,6 +286,7 @@ fn pty_spawn(
     rows: u16,
     conn: Option<SshConn>,
     session: Option<String>,
+    project: Option<String>,
 ) -> Result<u64, String> {
     let my_gen = state.gen.fetch_add(1, Ordering::SeqCst) + 1;
     let installed = spawn_session(&state, &term_id, my_gen, || {
@@ -294,10 +295,10 @@ fn pty_spawn(
         // path.
         if let Some(conn) = conn {
             // The remote ladder is the local one rebuilt on `ssh exec`: a
-            // session name here means `zmx attach` on the far host rather than
-            // a bare login shell, and None means that host hasn't got zmx (or
-            // the caller is a browser client, which never gets one). See
-            // shells::remote_attach_cmd.
+            // session name here means a tmux window in the project's session
+            // on the far host rather than a bare login shell, and None means
+            // that host hasn't got tmux (or the caller is a browser client,
+            // which never gets one). See shells::remote_attach_cmd.
             if let Some(name) = session.as_deref() {
                 shells::check_session(name)?;
             }
@@ -310,6 +311,7 @@ fn pty_spawn(
                 my_gen,
                 &term_id,
                 session.as_deref(),
+                project.as_deref(),
             )?;
             return Ok(PtyKind::Remote(Arc::new(remote)));
         }
@@ -319,14 +321,31 @@ fn pty_spawn(
             .openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
             .map_err(|e| e.to_string())?;
 
-        // Persistent shell (Tier 3a): hand the PTY to `zmx attach <session>`
-        // rather than to a login shell directly. zmx spawns the login $SHELL
-        // itself inside its own daemon, so from here the two cases are the
-        // same shape — a process on a PTY whose bytes we forward — and every
-        // generation, gate, and replay mechanism downstream keeps working
-        // unmodified. A re-attach is still just a pty_spawn.
+        // Under Flatpak the shell has to come from the host's passwd
+        // database: `$SHELL` here is the runtime's /bin/sh, so reading it
+        // hands a bare `sh` to somebody whose shell is zsh. Falls through to
+        // the ordinary answer everywhere else.
+        let shell = hostspawn::login_shell()
+            .or_else(|| std::env::var("SHELL").ok().filter(|s| !s.is_empty()))
+            .unwrap_or_else(|| "/bin/zsh".into());
+        // What a shell inside tmux needs from us, and would otherwise not get:
+        // the server outlives this launch, so the IDE port has to be pushed
+        // into it rather than inherited (see shells::prepare_local).
+        let mut inherit: Vec<(String, String)> = Vec::new();
+        if let Some(ide) = app.try_state::<ide::IdeServer>() {
+            inherit.push(("ENABLE_IDE_INTEGRATION".into(), "true".into()));
+            inherit.push(("CLAUDE_CODE_SSE_PORT".into(), ide.port.to_string()));
+        }
+
+        // Persistent shell (Tier 3a): hand the PTY to a tmux client pinned to
+        // this pane's window in the project's session, rather than to a login
+        // shell directly. tmux spawns the login shell itself inside its own
+        // server, so from here the two cases are the same shape — a process
+        // on a PTY whose bytes we forward — and every generation, gate, and
+        // replay mechanism downstream keeps working unmodified. A re-attach
+        // is still just a pty_spawn.
         //
-        // `session` is None whenever zmx is unavailable or the caller opted
+        // `session` is None whenever tmux is unavailable or the caller opted
         // out, which is what puts the pane back on the plain-login-shell
         // path with Tier 1 catching the fall.
         let mut cmd = match session.as_deref() {
@@ -334,22 +353,22 @@ fn pty_spawn(
                 // Checked again here even though the frontend checks: this is
                 // the boundary where a string becomes an argv.
                 shells::check_session(name)?;
-                let bin = shells::zmx_path().ok_or("zmx is not installed")?;
+                let project = project.as_deref().ok_or("a persistent shell needs a project")?;
+                shells::check_project(project)?;
+                let bin = shells::tmux_path().ok_or("tmux is not installed")?;
+                // Project session and window first, so the client below has
+                // something to pin itself to.
+                shells::prepare_local(project, name, cwd.as_deref(), Some(&shell), &inherit)?;
                 let mut cmd = disclaim::session_command(bin.as_os_str());
-                cmd.args(["attach", name]);
-                // See shells::zmx_cmd — a user's ZMX_SESSION_PREFIX would
-                // rename our session out from under reconciliation.
-                cmd.env_remove("ZMX_SESSION_PREFIX");
+                cmd.args(shells::attach_args(project, name)?);
+                // See shells::tmux_cmd — an inherited $TMUX makes every client
+                // refuse to nest.
+                cmd.env_remove("TMUX");
+                cmd.env_remove("TMUX_PANE");
+                cmd.env("SHELL", &shell);
                 cmd
             }
             None => {
-                // Under Flatpak the shell has to come from the host's passwd
-                // database: `$SHELL` here is the runtime's /bin/sh, so reading
-                // it hands a bare `sh` to somebody whose shell is zsh. Falls
-                // through to the ordinary answer everywhere else.
-                let shell = hostspawn::login_shell()
-                    .or_else(|| std::env::var("SHELL").ok().filter(|s| !s.is_empty()))
-                    .unwrap_or_else(|| "/bin/zsh".into());
                 let mut cmd = disclaim::session_command(std::ffi::OsStr::new(&shell));
                 cmd.args(["-l"]);
                 cmd
@@ -3156,12 +3175,14 @@ fn main() {
             pty_resize,
             pty_kill,
             reap_orphans,
-            shells::zmx_probe,
-            shells::zmx_list,
-            shells::zmx_kill,
-            shells::zmx_probe_remote,
-            shells::zmx_list_remote,
-            shells::zmx_kill_remote,
+            shells::tmux_probe,
+            shells::tmux_style,
+            shells::tmux_list,
+            shells::tmux_kill,
+            shells::tmux_probe_remote,
+            shells::tmux_style_remote,
+            shells::tmux_list_remote,
+            shells::tmux_kill_remote,
             shells::install_id,
             shells::shell_snapshot_save,
             shells::shell_snapshot_load,

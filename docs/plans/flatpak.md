@@ -47,7 +47,7 @@ that image from source, 25 minutes of cargo for bytes we already have.
 ## 3. The sandbox, and the escape hatch
 
 term.hut runs the user's shell, their `git`, their `claude`, the language
-servers `bunx` fetches, whatever `zmx` they installed through homebrew or nix or
+servers `bunx` fetches, whatever `tmux` they installed through homebrew or nix or
 mise. None of that exists inside a runtime and none of it can be shipped in one
 — the point is that it is theirs. So the Flatpak holds
 `--talk-name=org.freedesktop.Flatpak` and runs commands on the host via
@@ -77,8 +77,8 @@ hangup ladder, `killpg` on the foreground group).
   and leans on the ladder above. This was a real latent bug, not a theoretical
   one.
 - `env_remove` cannot cross the boundary (the portal takes variables to set, not
-  to unset), so a host-session `ZMX_SESSION_PREFIX` survives into a zmx pane.
-  Narrow; documented at the call site.
+  to unset), so a host-session `TMUX` survives into a tmux pane and the client
+  refuses to nest. Narrow; documented at the call site.
 
 ### The controlling terminal: neither side can hold it
 
@@ -131,8 +131,8 @@ degradation, not a crash, and each wants its own thought about whether host or
 sandbox is right:
 
 - ~~the login shell~~ — done, see above.
-- `shells.rs` — `zmx_path()` probes filesystem prefixes that do not exist in the
-  sandbox, so zmx reads as "not installed" and panes fall back to Tier 1. Safe,
+- `shells.rs` — `tmux_path()` probes filesystem prefixes that do not exist in the
+  sandbox, so tmux reads as "not installed" and panes fall back to Tier 1. Safe,
   but it silently costs persistent shells.
 - `lsp.rs` / `ui/src/lsp.js` — `bunx`-launched servers; the editor loses
   completions.

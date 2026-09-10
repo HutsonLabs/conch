@@ -381,6 +381,7 @@ impl SshManager {
         my_gen: u64,
         term_id: &str,
         session: Option<&str>,
+        project: Option<&str>,
     ) -> Result<RemotePty, String> {
         let out_event = format!("pty://output/{term_id}");
         let exit_event = format!("pty://exit/{term_id}");
@@ -400,15 +401,19 @@ impl SshManager {
             // quotes) so odd characters can't break out of the command.
             //
             // Persistent shell (Tier 3a, remote): with a session name, the
-            // channel's PTY goes to `zmx attach` on the far host instead, which
-            // owns the login shell in its own daemon there. The shape is
-            // identical from here — one process on one PTY whose bytes we
-            // forward — so generations, gates and replay are untouched, and a
-            // re-attach after a restart is just another spawn_pty. `session` is
-            // None whenever the remote hasn't got zmx, which is what puts the
-            // pane back on this plain login shell with Tier 1 catching the fall.
+            // channel's PTY goes to a tmux client on the far host instead,
+            // pinned to this pane's window in the project's session there. The
+            // shape is identical from here — one process on one PTY whose
+            // bytes we forward — so generations, gates and replay are
+            // untouched, and a re-attach after a restart is just another
+            // spawn_pty. `session` is None whenever the remote hasn't got tmux,
+            // which is what puts the pane back on this plain login shell with
+            // Tier 1 catching the fall.
             let cmd = match session {
-                Some(name) => shells::remote_attach_cmd(name, cwd.as_deref())?,
+                Some(name) => {
+                    let project = project.ok_or("a persistent shell needs a project")?;
+                    shells::remote_attach_cmd(name, project, cwd.as_deref())?
+                }
                 None => match cwd.as_deref().filter(|s| !s.is_empty()) {
                     Some(dir) => format!(
                         "cd '{}' 2>/dev/null; exec \"$SHELL\" -l",
@@ -450,7 +455,7 @@ impl SshManager {
 
     // One-shot command. Returns (stdout, stderr, exit_code). Used by the fs and
     // git phases for their remote equivalents, and by the remote half of
-    // persistent shells (shells.rs) to probe, list and reap zmx sessions.
+    // persistent shells (shells.rs) to probe, list and reap tmux windows.
     pub fn exec(&self, conn: &SshConn, cmd: &str) -> Result<(String, String, i32), String> {
         block_on(self.exec_inner(conn, cmd))
     }

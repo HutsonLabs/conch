@@ -33,6 +33,14 @@ function rgba(color) {
   return `rgba(${r}, ${g}, ${b}, ${(a / 255).toFixed(3)})`;
 }
 
+/// A token as `#rrggbb`, alpha dropped — the form a tmux config takes.
+/// Exported for the persistent-shell layer, which paints tmux's status line
+/// in the same tokens the chrome around it uses (shellPersist.js).
+export function hexOf(name) {
+  const [r, g, b] = rgba(v(name)).match(/\d+/g).map(Number);
+  return "#" + [r, g, b].map((n) => n.toString(16).padStart(2, "0")).join("");
+}
+
 // A token at a given alpha, in the rgba() form xterm accepts. The editor gets
 // the same washes via color-mix; xterm's parser predates color-mix, so the mix
 // happens here on the resolved channels instead.
