@@ -14,11 +14,20 @@
 # Auth: GITHUB_TOKEN env var if set, else the github.com entry in the macOS git
 # credential store (populated by `gh auth setup-git`).
 #
-# Usage: scripts/publish-release.sh <version>   e.g. scripts/publish-release.sh 26.7.4
+# Usage: scripts/publish-release.sh [--dry-run] <version>   e.g. scripts/publish-release.sh 26.7.4
+#
+# --dry-run runs every local check a publish runs (staged artifacts, the
+# manifest committed at the tag, each hut-server .gz against its hash, the tag
+# on origin), then prints each asset it would upload and the URL each
+# hut-server installer downloads from, and stops: it reads no credential,
+# writes no latest.json and makes no GitHub call.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="${1:?usage: scripts/publish-release.sh <version>}"
+USAGE="usage: scripts/publish-release.sh [--dry-run] <version>"
+DRY_RUN=""
+if [[ "${1:-}" == "--dry-run" ]]; then DRY_RUN=1; shift; fi
+VERSION="${1:?$USAGE}"
 TAG="v$VERSION"
 # The dmg is built locally and must be staged; the linux artifacts (both debs
 # and both Flatpak bundles) normally arrive on the release from CI
@@ -67,10 +76,24 @@ fi
 git -C "$ROOT" ls-remote --exit-code --tags origin "$TAG" >/dev/null \
   || { echo "tag $TAG not on origin — push before publishing" >&2; exit 1; }
 
-# --- publish to the public mirror ------------------------------------------
 # The app's updater endpoint (https://termhut.hutsonlabs.com/latest.json, a
 # Cloudflare redirect) points here.
 GH_REPO="HutsonLabs/termhut.hutsonlabs.com"
+DOWNLOADS="https://github.com/$GH_REPO/releases/download/$TAG"
+
+# --- dry run: what a publish would upload -----------------------------------
+# The installer URLs are built as hut_proto::install::download_url builds
+# them, so this is the list to check a published release against.
+if [[ -n "$DRY_RUN" ]]; then
+  echo "==> dry run: $TAG passes every check; a publish would upload to $GH_REPO:"
+  for f in "${ASSETS[@]}"; do echo "    $(basename "$f")"; done
+  echo "    latest.json (generated at publish time)"
+  echo "==> hut-server installers download:"
+  for gz in "${SERVER_ASSETS[@]}"; do echo "    $DOWNLOADS/$(basename "$gz")"; done
+  exit 0
+fi
+
+# --- publish to the public mirror ------------------------------------------
 GH_TOKEN="${GITHUB_TOKEN:-$(printf 'protocol=https\nhost=github.com\n' | git credential fill | sed -n 's/^password=//p')}"
 GH_AUTH=(-H "Authorization: token $GH_TOKEN")
 GH_API="https://api.github.com/repos/$GH_REPO"
@@ -80,7 +103,7 @@ jq -n \
   --arg version "$VERSION" \
   --arg pub_date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
   --arg sig "$(cat "$UPDATER.sig")" \
-  --arg url "https://github.com/$GH_REPO/releases/download/$TAG/$(basename "$UPDATER")" \
+  --arg url "$DOWNLOADS/$(basename "$UPDATER")" \
   '{version: $version, pub_date: $pub_date,
     platforms: {"darwin-aarch64": {signature: $sig, url: $url}}}' > "$LATEST"
 
