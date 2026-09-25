@@ -414,7 +414,7 @@ fn forbidden_everywhere_gives_up_with_the_install_command() {
     assert!(err.tried[3].contains("wget"), "{:?}", err.tried);
     assert!(!fx.exists(&fx.default_binary()));
     assert_install_command(&fx, &err.detail);
-    let (remote, local) = fx.split_log();
+    let (remote, local) = fx.split_log_reaching(4, 1);
     assert_eq!((remote.len(), local.len()), (4, 1), "remote {remote:?}, local {local:?}");
     assert_failed_during_last_stage(&run, &err);
 }
@@ -439,7 +439,7 @@ fn with_no_route_anywhere_the_local_cache_is_used() {
     let run = client.install(&fx, &[], &[]);
     let binary = run.assert_ok();
     assert_eq!(fx.sha256(&binary), fx.release.binary_sha256);
-    let (remote, local) = fx.split_log();
+    let (remote, local) = fx.split_log_reaching(4, 0);
     assert_eq!(remote.len(), 4, "curl ×3 and wget ×1 on the host: {remote:?}");
     assert!(local.is_empty(), "the client downloaded despite its cache: {local:?}");
     assert_eq!(run.tried().len(), 4, "{:?}", run.tried());

@@ -360,6 +360,22 @@ impl Fixture {
         self.log().into_iter().partition(|d| d.client == ip)
     }
 
+    /// `split_log` once at least `remote` host downloads and `local` ones
+    /// are logged, or as it stands after 10 s. A download is logged when the
+    /// asset server finishes answering it, which can land after the install
+    /// that asked has already moved on (a failed wget's 403, say), so a
+    /// count is waited for, never read once.
+    pub fn split_log_reaching(&self, remote: usize, local: usize) -> (Vec<Download>, Vec<Download>) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let (r, l) = self.split_log();
+            if (r.len() >= remote && l.len() >= local) || std::time::Instant::now() >= deadline {
+                return (r, l);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+
     /// Run `script` on the host as `hut` over the system ssh client (the
     /// oracle, independent of the code under test). Panics on failure.
     pub fn sh(&self, script: &str) -> String {
