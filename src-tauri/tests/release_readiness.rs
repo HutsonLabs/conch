@@ -517,6 +517,35 @@ fn publish_dry_run_still_refuses_a_manifest_for_another_version() {
     assert_eq!(f.curl_calls(), "", "a refused dry run makes no network call");
 }
 
+/// `--dry-run` after the version is still a dry run (or a refusal) — never
+/// a real publish. A token is set so a publish that ignored the flag would
+/// get as far as GitHub.
+#[test]
+fn publish_trailing_dry_run_makes_no_github_call() {
+    let f = PublishFixture::new("publish-dry-trailing");
+    let out = f.publish_with(&[PV, "--dry-run"], Some("unused"));
+    assert_eq!(f.curl_calls(), "", "a trailing --dry-run makes no network call:\n{}", describe(&out));
+}
+
+/// Anything the script does not understand — an unknown option, a second
+/// version — is refused with the usage line before any check or GitHub call.
+#[test]
+fn publish_refuses_unknown_options_and_extra_arguments() {
+    let f = PublishFixture::new("publish-bad-args");
+    for args in [
+        vec!["--dryrun", PV],
+        vec![PV, "--force"],
+        vec![PV, "26.9.98"],
+        vec!["--dry-run", PV, "extra"],
+        vec![],
+    ] {
+        let out = f.publish_with(&args, Some("unused"));
+        assert!(!out.status.success(), "{args:?} is refused:\n{}", describe(&out));
+        assert!(text(&out.stderr).contains("usage:"), "{args:?} prints the usage:\n{}", describe(&out));
+        assert_eq!(f.curl_calls(), "", "{args:?} makes no network call");
+    }
+}
+
 // --- (3) release.sh ordering ----------------------------------------------------
 
 /// A scratch copy of the files release.sh edits and runs, at this checkout's
