@@ -11,11 +11,17 @@
 // re-checked against the remote base hash.
 
 import { remoteKey } from "./remoteStatus.js";
+import { backupsUnder } from "./remoteBackup.js";
 
 /// The conflict in a failed save's error, `{ remoteHash }`, or null when the
-/// error is anything else. Two spellings are accepted: hut-server's
-/// `conflict:{"remoteHash":"<hex>"}` and hut-core's local
-/// `conflict: <sentence> (now <hex>)`.
+/// error is anything else.
+///
+/// Every backend spells the refusal the same way today: hut-core's
+/// `CoreError::Conflict` Display, `conflict: <sentence> (now <hex>)` — the
+/// local arm returns it as is, and hut-server's handlers carry the same text
+/// in `ErrorPayload.message`. The `conflict:{"remoteHash":"<hex>"}` form is a
+/// structured spelling no backend sends yet; it is read too so a backend that
+/// adopts it needs no UI change.
 export function parseConflict(err) {
   const msg = typeof err === "string" ? err : err?.message;
   if (typeof msg !== "string" || !msg.startsWith("conflict:")) return null;
@@ -121,15 +127,24 @@ export function saveStatusText(result, host) {
   }
 }
 
+/// `text` with CRLF (and lone CR) line breaks as LF: what CodeMirror's
+/// `doc.toString()` gives back for any file, so the host's text must be
+/// compared in this form to tell whether a buffer still matches it.
+const lf = (text) => text.replace(/\r\n?/g, "\n");
+
 /// Past this many line pairs the save-conflict diff stops aligning lines and
 /// shows the two versions whole: the LCS table is rows × columns.
 const DIFF_CELLS = 4_000_000;
 
 /// A unified-style diff from `from` to `to` (whole files, one hunk), for the
 /// save-conflict dialog's "Show diff". Rendered by diff.js like any diff tab.
+///
+/// Both sides are compared LF-normalized: the editor's side is CodeMirror
+/// text, always LF, so a CRLF file on the host would otherwise differ on
+/// every line by its trailing `\r`.
 export function conflictDiffText(from, to) {
-  const a = from.split("\n");
-  const b = to.split("\n");
+  const a = lf(from).split("\n");
+  const b = lf(to).split("\n");
   const out = ["@@ the host's version → yours @@"];
   if (a.length * b.length > DIFF_CELLS) {
     for (const l of a) out.push("-" + l);
@@ -158,11 +173,6 @@ export function conflictDiffText(from, to) {
   }
   return out.join("\n");
 }
-
-/// `text` with CRLF (and lone CR) line breaks as LF: what CodeMirror's
-/// `doc.toString()` gives back for any file, so the host's text must be
-/// compared in this form to tell whether a buffer still matches it.
-const lf = (text) => text.replace(/\r\n?/g, "\n");
 
 /// The save flow. `fx`: `{ invoke, backups, isOffline(conn) }`.
 ///
@@ -227,9 +237,28 @@ export function createRemoteSaver({ invoke, backups, isOffline }) {
 
   return {
     /// Read `path` for the editor and remember its hash as the save base.
+    ///
+    /// A file with a pending backup (a launch while the host was down, a tab
+    /// closed on a dead link) is never opened as if it had none: the result
+    /// carries the backed-up text as `backup`, for the editor to put in the
+    /// buffer unsaved, and the buffer is tracked dirty at the base the edits
+    /// were made on — so saving it is still conflict-checked against that
+    /// base, not against whatever the host holds now. A backup that already
+    /// matches the host's text has nothing to restore and is dropped.
     async open(path, conn) {
       const r = await read(path, conn);
-      if (remoteKey(conn)) track(path, conn, { base: r.hash, baseText: lf(r.text) });
+      if (!remoteKey(conn)) return r;
+      const text = lf(r.text);
+      const kept = backups.get(conn, path);
+      if (kept && lf(kept.text) !== text) {
+        // The text at the backup's base is only known when that base is the
+        // host's current version; editing back to it then reads clean.
+        const baseText = kept.baseHash === r.hash ? text : null;
+        track(path, conn, { base: kept.baseHash, baseText, state: "dirty" });
+        return { ...r, backup: kept.text };
+      }
+      if (kept) backups.remove(conn, path);
+      track(path, conn, { base: r.hash, baseText: text });
       return r;
     },
 
@@ -285,15 +314,16 @@ export function createRemoteSaver({ invoke, backups, isOffline }) {
     },
 
     /// Unsaved buffers `conn` left in the backup (a previous launch, a dead
-    /// link), re-tracked at the base they were loaded at so their eventual
-    /// save is still conflict-checked. A buffer already carrying unsaved
-    /// edits here keeps its own tracking: its state (a flagged conflict, a
-    /// deferred save) is newer than any backup.
-    restore(conn) {
-      return backups.list(conn).map((e) => {
-        if ((buf(e.path, e.conn)?.state ?? "clean") === "clean") {
-          track(e.path, e.conn, { base: e.baseHash, state: "dirty" });
-        }
+    /// link) — only those under `root` when given — re-tracked at the base
+    /// they were loaded at so their eventual save is still conflict-checked,
+    /// and the re-check after a reconnect covers them even before a tab
+    /// holds them. A buffer this saver already tracks keeps its own
+    /// tracking: a loaded buffer (clean, or carrying a flagged conflict or a
+    /// deferred save) is newer than any backup of it.
+    restore(conn, root) {
+      const all = backups.list(conn);
+      return (root === undefined ? all : backupsUnder(all, root)).map((e) => {
+        if (!buf(e.path, e.conn)) track(e.path, e.conn, { base: e.baseHash, state: "dirty" });
         return { path: e.path, text: e.text, baseHash: e.baseHash };
       });
     },

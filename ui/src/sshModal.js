@@ -64,14 +64,13 @@ class SshModal {
     this.result = div("ssh-result");
     this.panel.appendChild(this.result);
 
-    // An existing workspace also shows how far its term.hut server connect got
-    // — Zed's stages, live from the remote store — since a probe here only
-    // checks the SSH side.
-    if (this.anchor?.connection) {
-      const stages = div("ssh-stages");
-      this.panel.appendChild(stages);
-      this.unmountStages = mountConnectStages(stages, this.anchor.connection);
-    }
+    // How far term.hut's server connect to this host got — Zed's stages, live
+    // from the remote store — since a probe here only checks the SSH side.
+    // An existing workspace shows its own from the start; a new connect
+    // shows the probed host's once a probe has named it (showStages).
+    this.stages = div("ssh-stages");
+    this.panel.appendChild(this.stages);
+    if (this.anchor?.connection) this.showStages(this.anchor.connection);
 
     const actions = div("modal-actions");
     this.cancelBtn = mkBtn("Cancel", "modal-btn", () => this.close(null));
@@ -187,7 +186,20 @@ class SshModal {
       return this.showError(String(e));
     }
     this.setBusy(false);
+    // A new connect: the stages of the host the probe resolved (its real
+    // user and port, as the store keys it), not of the fields as typed.
+    if (!this.anchor) {
+      const p = this.probe;
+      this.showStages({ host: p.hostname, ...(p.user ? { user: p.user } : {}), ...(p.port ? { port: p.port } : {}) });
+    }
     this.render();
+  }
+
+  // (Re)point the stage list at `conn`. Nothing is drawn for a host the
+  // backend has never reported a connect for.
+  showStages(conn) {
+    this.unmountStages?.();
+    this.unmountStages = mountConnectStages(this.stages, conn);
   }
 
   // Run a fix, then immediately re-probe — the step that closes the loop. The

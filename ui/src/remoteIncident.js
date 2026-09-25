@@ -121,19 +121,23 @@ export function createIncidentLog() {
 /// being retried (requests queue behind the flush), so they earn no card yet.
 /// A dismissed card stays dismissed until its incident ends; recovering ends
 /// it, so the next failure is a new card.
+///
+/// A comeback is `connected` after the workspace was down (reconnecting or
+/// disconnected) at any point since it was last connected — not merely right
+/// before: Retry, or a fresh connect, walks the `connecting` stages on the way
+/// back up, and that is still a comeback whose unsaved buffers need a re-check.
 export function createIncidentBoard() {
   const log = createIncidentLog();
-  const lastState = new Map(); // key -> the state before the latest change
+  const wasDown = new Set(); // keys down since they were last connected
   const shown = new Set(); // keys whose card is on screen
   return {
     change(key, entry) {
-      const prev = lastState.get(key);
-      lastState.set(key, entry.state);
       if (entry.state === "connected") {
         log.resolve(key);
         const card = shown.delete(key) ? "close" : null;
-        return { card, reconnected: prev === "reconnecting" || prev === "disconnected" };
+        return { card, reconnected: wasDown.delete(key) };
       }
+      if (entry.state === "reconnecting" || entry.state === "disconnected") wasDown.add(key);
       const retrying = entry.state === "connecting" || entry.state === "reconnecting";
       if (!entry.error || retrying) return { card: null, reconnected: false };
       const before = log.current(key);

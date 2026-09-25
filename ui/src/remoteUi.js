@@ -62,8 +62,9 @@ export function hostName(conn) {
   return conn.kind === "peer" ? connLabel(conn) : conn.host;
 }
 
-/// Run `fn()` whenever a workspace comes back (reconnecting / disconnected →
-/// connected): the editor re-checks its unsaved buffers against the host.
+/// Run `fn()` whenever a workspace comes back (connected after being
+/// reconnecting or disconnected, however many connect stages it walked on
+/// the way up): the editor re-checks its unsaved buffers against the host.
 export function onRemoteReconnected(fn) {
   reconnectSubs.add(fn);
   return () => reconnectSubs.delete(fn);

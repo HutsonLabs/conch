@@ -40,7 +40,6 @@ import { TabStrip } from "./tabstrip.js";
 import { createEditorCore } from "./editorCore.js";
 import { remoteSaver, remoteBackups, onRemoteReconnected, hostName } from "./remoteUi.js";
 import { saveStatusText, conflictDiffText, CONFLICT_CHOICES } from "./remoteSave.js";
-import { backupsUnder } from "./remoteBackup.js";
 import { remoteKey } from "./remoteStatus.js";
 import { isSyntaxMark, usesProseFont } from "./mdStyle.js";
 import {
@@ -1172,7 +1171,10 @@ const core = createEditorCore({
     renderDiffTab(tab);
   },
 
-  buildState: (tab, text, opts) => buildFileState(tab, text, opts),
+  buildState: (tab, text, opts) => {
+    buildFileState(tab, text, opts);
+    if (tab.conn) putBackBackup(tab);
+  },
 
   /// Put a tab's state into the view and paint everything the header shows.
   installTab: (tab, { cursor, locate } = {}) => {
@@ -1560,8 +1562,10 @@ async function activateTab(tab, cursor, locate) {
   if (!tab) return;
   // Already in front with nowhere new to put the caret: leave the buffer (and
   // its scroll position) alone. Diff tabs fall through — re-activating one is
-  // how a refreshed diff repaints.
-  if (tab === core.activeTab && tab.kind === "file" && cursor == null && !locate) return;
+  // how a refreshed diff repaints — and so does a file tab whose read failed
+  // (it owns no view): opening it again is how the user retries, say once a
+  // host that was down at launch is back.
+  if (tab === core.viewTab && tab === core.activeTab && cursor == null && !locate) return;
   await core.activate(tab, { cursor, locate });
 }
 
@@ -1798,9 +1802,9 @@ function baseExtensions(lang, readOnly = false, prose = false) {
           owner.dirty = true;
           renderTabs(); // the tab wears the unsaved dot
         }
-        // A restored backup is put back without saving: nothing is written
-        // to a host until the user saves (remote-server.md §3).
-        if (!restoringBackup) {
+        // Text the file already holds (take theirs, a reload) is not an
+        // edit: nothing to save, nothing to back up.
+        if (!replacingBuffer) {
           if (owner?.conn) scheduleBackup(owner);
           core.scheduleSave();
         }
@@ -2506,17 +2510,18 @@ async function reloadFromDisk(locate, { discard = false } = {}) {
   }
   if (core.viewTab !== tab) return; // the pane moved on while we read
   if (!discard && text === lastSavedDoc) return; // nothing actually changed
+  // The replacement first: the update listener marks the tab dirty on any
+  // change, so the clean state is set after it, not before.
+  replaceBuffer(text, {
+    selection: { anchor: resolveCaret(text, view.state.selection.main.head, locate) },
+    scrollIntoView: true,
+  });
   lastSavedDoc = text;
   if (tab) {
     tab.lastSaved = text;
     tab.dirty = false;
     renderTabs();
   }
-  view.dispatch({
-    changes: { from: 0, to: view.state.doc.length, insert: text },
-    selection: { anchor: resolveCaret(text, view.state.selection.main.head, locate) },
-    scrollIntoView: true,
-  });
   setStatus("reloaded — changed on disk", "saved");
 }
 
@@ -2605,6 +2610,10 @@ async function resolveConflict(keep) {
 /// reported (a further change is another conflict, never an overwrite);
 /// take_theirs replaces the buffer with the host's text; diff opens both
 /// sides in a diff tab and changes nothing.
+///
+/// Keep mine writes the text as it was when clicked; anything typed while the
+/// host answered stays unsaved (the tab dirty, the autosave and the backup
+/// rescheduled), since the conflict refused every autosave in the meantime.
 async function resolveRemoteConflict(tab, choice) {
   const mine = view.state.doc.toString();
   const host = hostName(tab.conn);
@@ -2627,18 +2636,19 @@ async function resolveRemoteConflict(tab, choice) {
   }
   const text = r.status === "replaced" ? r.text : mine;
   core.clearConflict(tab);
+  if (r.status === "replaced") {
+    replaceBuffer(text, { selection: { anchor: Math.min(view.state.selection.main.head, text.length) } });
+  }
   lastSavedDoc = text;
   tab.lastSaved = text;
-  tab.dirty = false;
-  if (r.status === "replaced") {
-    view.dispatch({
-      changes: { from: 0, to: view.state.doc.length, insert: text },
-      selection: { anchor: Math.min(view.state.selection.main.head, text.length) },
-    });
+  tab.dirty = view.state.doc.toString() !== text;
+  if (tab.dirty) {
+    scheduleBackup(tab);
+    core.scheduleSave();
   }
   paintConflict();
   renderTabs();
-  setStatus("saved", "saved");
+  setStatus(tab.dirty ? "editing…" : "saved", tab.dirty ? "" : "saved");
 }
 
 // --- Remote buffers: local backup, re-check, restore ---
@@ -2651,7 +2661,38 @@ async function resolveRemoteConflict(tab, choice) {
 
 const BACKUP_MS = 300;
 const backupTimers = new Map(); // tab -> timer
-let restoringBackup = false; // a restore's own dispatch: no save, no backup
+let replacingBuffer = false; // replaceBuffer's own dispatch: no save, no backup
+let restoringBatch = false; // restoreRemoteBuffers is opening: it says so once
+
+/// Replace the whole buffer in the view with `text` the file already holds
+/// (the host's version, a reload from disk): not an edit, so it schedules no
+/// save and no backup. `spec` adds the selection and scrolling.
+function replaceBuffer(text, spec = {}) {
+  replacingBuffer = true;
+  try {
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, ...spec });
+  } finally {
+    replacingBuffer = false;
+  }
+}
+
+/// A remote file just read for `tab` that has a pending backup (remoteSave.js
+/// `open` tracked it dirty at the backup's base): put the backed-up text into
+/// the fresh state, unsaved. The loaded host text stays the tab's last-saved
+/// text, so nothing is written until the user saves — and that save is still
+/// conflict-checked against the base the edits were made on.
+function putBackBackup(tab) {
+  if (remoteSaver.state(tab.path, tab.conn) !== "dirty") return;
+  const kept = remoteBackups.get(tab.conn, tab.path);
+  if (!kept) return;
+  const doc = tab.state.doc;
+  tab.state = tab.state.update({ changes: { from: 0, to: doc.length, insert: kept.text } }).state;
+  tab.dirty = true;
+  renderTabs();
+  if (!restoringBatch) {
+    toast(`Restored unsaved edits to ${tab.path.split("/").pop()} on ${hostName(tab.conn)} — save to write them`, "info");
+  }
+}
 
 function scheduleBackup(tab) {
   clearTimeout(backupTimers.get(tab));
@@ -2690,40 +2731,31 @@ async function recheckRemoteBuffers(conn) {
 }
 
 /// Put back the unsaved buffers a previous session (or a dead link) left for
-/// the workspace at `root` on `conn`: each opens in its tab with the backed-up
-/// text, unsaved, and is tracked at its original base hash so the save the
-/// user eventually makes is still conflict-checked. A file the host can't
-/// serve right now keeps its backup for next time. A file already loaded in
-/// a tab (a restore on reconnect, next to live buffers) is left alone: its
-/// buffer is newer than its backup.
+/// the workspace at `root` on `conn`: each opens in its tab, and the open
+/// itself puts the backed-up text in, unsaved, at its original base hash
+/// (putBackBackup), so the save the user eventually makes is still
+/// conflict-checked. A file the host can't serve right now keeps its backup
+/// for next time, tracked so the re-check after a reconnect covers it. A
+/// file already loaded in a tab (a restore on reconnect, next to live
+/// buffers) is left alone: its buffer is newer than its backup.
 async function restoreRemoteBuffers(conn, root) {
   const key = remoteKey(conn);
   const loaded = (path) => tabs.some((t) =>
     t.kind === "file" && t.path === path && (t === core.viewTab || t.state) && remoteKey(t.conn) === key);
-  const left = backupsUnder(remoteBackups.list(conn), root).filter((b) => !loaded(b.path));
+  const left = remoteSaver.restore(conn, root).filter((b) => !loaded(b.path));
   let restored = 0;
-  for (const b of left) {
-    if (activeRoot !== root) return; // switched away mid-restore
-    await openInEditor(b.path);
-    const tab = core.viewTab;
-    if (!tab || tab.path !== b.path) continue;
-    if (view.state.doc.toString() === b.text) {
-      remoteBackups.remove(conn, b.path); // the host already has it
-      continue;
+  restoringBatch = true;
+  try {
+    for (const b of left) {
+      if (activeRoot !== root) return; // switched away mid-restore
+      await openInEditor(b.path);
+      const tab = core.viewTab;
+      if (tab?.path === b.path && tab.dirty) restored++;
     }
-    restoringBackup = true;
-    try {
-      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: b.text } });
-    } finally {
-      restoringBackup = false;
-    }
-    setStatus("editing…", ""); // unsaved, and saying so
-    restored++;
+  } finally {
+    restoringBatch = false;
   }
   if (!restored) return;
-  // After the opens: each open re-read the host and moved the base to what
-  // is there now; the restore puts back the base the edits were made on.
-  remoteSaver.restore(conn);
   toast(
     `Restored ${restored} unsaved file${restored === 1 ? "" : "s"} on ${hostName(conn)} — save to write ${restored === 1 ? "it" : "them"}`,
     "info",
