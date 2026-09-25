@@ -16,7 +16,10 @@
 // Requests made meanwhile are queued, not failed. When the attempts run out
 // the workspace is `Disconnected`: queued and new requests fail with one
 // grouped incident, and a background retry (30 s doubling to 5 min, reset by
-// `on_wake`/`on_network_change`) keeps trying.
+// `on_wake`/`on_network_change`) keeps trying. Requests already sent are
+// settled then too (reads fail, mutations come back `Unverified`), so a later
+// resume of the same daemon must not run them: the flush resends their ids as
+// `Ping`s, keeping the sequence whole while executing nothing.
 //
 // Daemon restart (the plan's, not Zed's): if `--reconnect` finds no daemon,
 // the client starts a fresh one, replays the rehydration registry into it,
@@ -34,7 +37,7 @@
 // otherwise, so a queued request is never written to a link that turns out
 // to be dead and its id always follows whatever the new session sent first.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -46,8 +49,8 @@ use hut_proto::heartbeat::{
 use hut_proto::hello::{negotiate, Hello, Negotiated, PROTO_VERSION};
 use hut_proto::proxy_exit::{remote_error_for_exit, ProxyExit};
 use hut_proto::recovery::{
-    after_daemon_restart, BackgroundRetry, CrashAction, CrashBreaker, HandshakeAction, HandshakeRecovery, IncidentLog,
-    Unacked,
+    after_daemon_restart, classify, BackgroundRetry, CrashAction, CrashBreaker, HandshakeAction, HandshakeRecovery,
+    IncidentLog, RequestClass, Unacked,
 };
 use hut_proto::replay::{Receipt, ReplayBuffer};
 use hut_proto::{ConnectStatus, Envelope, Kind, Remedy, RemoteError, Stage};
@@ -100,13 +103,19 @@ const FLUSH_ID: u32 = 0;
 /// frame before it takes an id.
 const ENVELOPE_OVERHEAD: usize = 64;
 
-/// What a Rust panic message contains; the daemon's panic hook writes it
-/// down the log stream before the process exits.
-const PANIC_MARKER: &str = "panicked at";
+/// How the daemon's panic hook starts its record (Rust's `thread '<name>'
+/// panicked at <location>:`), written down the log stream just before the
+/// process exits. Only a line that starts with it (after the record's
+/// timestamp and `ERROR` level) is the daemon's own panic; the same words
+/// anywhere else are some child's output the daemon relayed.
+const PANIC_RECORD_START: &str = "thread '";
+const PANIC_RECORD_AT: &str = "' panicked at ";
+
+/// The level the panic hook logs at.
+const PANIC_LEVEL: &str = "ERROR";
 
 /// Most panic text kept for the breaker's error.
 const PANIC_TEXT_MAX: usize = 4096;
-
 
 /// How a client identifies itself and what it asks for.
 #[derive(Debug, Clone)]
@@ -161,9 +170,10 @@ pub enum ClientEvent {
 pub enum Outcome {
     /// The server answered: the command's JSON result.
     Done(Value),
-    /// A mutation was in flight when its daemon died. It may or may not have
-    /// taken effect, and it was not resent: the caller checks (stat, hash,
-    /// agent dir) before offering a retry.
+    /// A mutation was in flight when its daemon died, or when the workspace
+    /// went `Disconnected`. It may or may not have taken effect, and it is
+    /// never resent: the caller checks (stat, hash, agent dir) before
+    /// offering a retry.
     Unverified { cmd: String, args: Value },
 }
 
@@ -174,7 +184,8 @@ pub enum RequestError {
     /// the client could not send it at all (too large for one frame, or the
     /// replay buffer is full).
     Remote { message: String },
-    /// The workspace is `Disconnected`. Every request failed by the same
+    /// The workspace is `Disconnected`, and the request did not run (a read
+    /// may have, but its answer is lost). Every request failed by the same
     /// incident carries the same `incident` number.
     Disconnected { incident: u64, error: RemoteError },
 }
@@ -448,6 +459,10 @@ struct Inner {
     pending: HashMap<u64, Pending>,
     /// The current session's envelope ids of the pending requests sent in it.
     by_wire: HashMap<u32, u64>,
+    /// The current session's envelope ids of requests settled when the
+    /// workspace went `Disconnected`, while still unacknowledged. A flush
+    /// resends each as a `Ping`, so the caller's answer stays true.
+    cancelled: HashSet<u32>,
     /// Requests made while not live, in order; they get ids when it is.
     queue: VecDeque<u64>,
     /// Requests sent to a daemon that died, oldest first, until a fresh
@@ -493,6 +508,7 @@ impl Inner {
             next_key: 0,
             pending: HashMap::new(),
             by_wire: HashMap::new(),
+            cancelled: HashSet::new(),
             queue: VecDeque::new(),
             orphans: Vec::new(),
             negotiated: None,
@@ -714,13 +730,19 @@ impl Shared {
 
     /// Make `conn` the current link and start its tasks. `fresh` means it
     /// leads to a new daemon: a new replay buffer, and whatever was sent to
-    /// the old daemon becomes an orphan.
+    /// the old daemon becomes an orphan. A client closed meanwhile (the
+    /// supervisor's abort only lands at its next await) drops `conn`, which
+    /// kills its proxy, and gets a link that has already ended.
     fn install(self: &Arc<Self>, conn: Connection, fresh: bool) -> Ends {
+        let (end_tx, ends) = mpsc::unbounded_channel();
+        let mut i = self.lock();
+        if i.closed {
+            let _ = end_tx.send(());
+            return ends;
+        }
         let Connection { stream, log, exit } = conn;
         let (read, write) = tokio::io::split(stream);
-        let (end_tx, ends) = mpsc::unbounded_channel();
         let (out, out_rx) = mpsc::unbounded_channel();
-        let mut i = self.lock();
         i.next_link += 1;
         let id = i.next_link;
         let link = LinkIo {
@@ -739,6 +761,7 @@ impl Shared {
             sent.sort_unstable();
             i.orphans.extend(sent.into_iter().map(|(_, key)| key));
             i.replay = ReplayBuffer::new(i.replay_capacity);
+            i.cancelled.clear();
             i.established = false;
         }
         ends
@@ -867,8 +890,8 @@ impl Shared {
     }
 
     /// The daemon's log stream: every line becomes a `ServerLog` event, and
-    /// a panic's text (from its "panicked at" line on) is kept for the
-    /// crash-loop breaker.
+    /// the text of the daemon's own panic (from its panic record on) is kept
+    /// for the crash-loop breaker.
     async fn read_log(self: Arc<Self>, log: Box<dyn AsyncRead + Send + Unpin>) {
         let mut log = BufReader::new(log);
         let mut line = Vec::new();
@@ -880,7 +903,7 @@ impl Shared {
                 Ok(_) => {}
             }
             let text = String::from_utf8_lossy(&line).trim_end_matches(['\n', '\r']).to_string();
-            if text.contains(PANIC_MARKER) {
+            if is_panic_record(&text) {
                 panic = Some(String::new());
             }
             if let Some(panic) = panic.as_mut().filter(|p| p.len() < PANIC_TEXT_MAX) {
@@ -986,8 +1009,12 @@ impl Shared {
         rehydrated
     }
 
-    /// Send the queue and start the heartbeat.
+    /// Send the queue and start the heartbeat, unless the client was closed
+    /// while the session was coming up.
     fn go_live(&self, i: &mut Inner) {
+        if i.closed {
+            return;
+        }
         while let Some(key) = i.queue.pop_front() {
             i.stamp(key);
         }
@@ -1101,7 +1128,13 @@ impl Shared {
                     ..Default::default()
                 };
                 i.write(flush);
-                for env in i.replay.flush() {
+                let resend = i.replay.flush();
+                // What the daemon acknowledged needs no stand-in any more.
+                i.cancelled.retain(|id| resend.iter().any(|env| env.id == *id));
+                for mut env in resend {
+                    if i.cancelled.contains(&env.id) {
+                        env.payload = Some(Payload::Ping(Ping {}));
+                    }
                     i.write(env);
                 }
             }
@@ -1179,8 +1212,12 @@ impl Shared {
     }
 
     /// The link is `Disconnected`: open an incident (unless one is already
-    /// showing), fail every pending request with it, and schedule the
-    /// background retry if `background` (a later failed round backs off).
+    /// showing), settle every pending request, and schedule the background
+    /// retry if `background` (a later failed round backs off). A mutation
+    /// that was sent (to this daemon, or to one that died) may have taken
+    /// effect, so it comes back `Unverified`; everything else fails with the
+    /// incident. What was sent in this session is marked cancelled, so a
+    /// later resume never runs it behind the caller's back.
     fn enter_disconnected(&self, i: &mut Inner, background: bool) {
         let error = i.link.error().cloned().expect("a Disconnected link records why");
         if let Some(shown) = i.incidents.report(&self.config.workspace, error) {
@@ -1189,12 +1226,24 @@ impl Shared {
             self.emit(ClientEvent::Incident(shown));
         }
         let failure = i.disconnected_error();
+        let sent: Vec<(u32, u64)> = i.by_wire.drain().collect();
+        let mut sent_keys: Vec<u64> = std::mem::take(&mut i.orphans);
+        for (id, key) in sent {
+            i.cancelled.insert(id);
+            sent_keys.push(key);
+        }
+        for key in sent_keys {
+            let Some(Pending { cmd, args, tx }) = i.pending.remove(&key) else { continue };
+            let result = match classify(&cmd) {
+                RequestClass::Mutation => Ok(Outcome::Unverified { cmd, args }),
+                RequestClass::Read => Err(failure.clone()),
+            };
+            let _ = tx.send(result);
+        }
         for (_, p) in i.pending.drain() {
             let _ = p.tx.send(Err(failure.clone()));
         }
-        i.by_wire.clear();
         i.queue.clear();
-        i.orphans.clear();
         let now = self.now();
         i.background = match (background, i.background.take()) {
             (false, _) => None,
@@ -1230,6 +1279,22 @@ impl Shared {
             }
         }
     }
+}
+
+/// Whether a log line starts the daemon's own panic record: `thread '…'
+/// panicked at …`, bare or after the record's timestamp and `ERROR` level.
+fn is_panic_record(line: &str) -> bool {
+    let body = match line.split_once(' ') {
+        // A record: `<RFC 3339 UTC timestamp> <LEVEL> <message>`.
+        Some((stamp, rest)) if stamp.ends_with('Z') && stamp.starts_with(|c: char| c.is_ascii_digit()) => {
+            match rest.strip_prefix(PANIC_LEVEL).and_then(|r| r.strip_prefix(' ')) {
+                Some(message) => message,
+                None => return false,
+            }
+        }
+        _ => line,
+    };
+    body.starts_with(PANIC_RECORD_START) && body.contains(PANIC_RECORD_AT)
 }
 
 /// Frames out until the link is closed or a write fails.
