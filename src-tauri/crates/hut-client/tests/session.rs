@@ -1,0 +1,260 @@
+//! RemoteClient session basics over `FakeHost` on a paused clock
+//! (docs/plans/remote-server.md: T1.5 hello, T3.2 initial timeout, T3.3
+//! status stages; Zed parity rows "Envelope", "Acks", "Reconnect" (initial
+//! connect timeout 60 s), "Connection UI").
+//!
+//! - Hello: the first envelope; caps are negotiated in the client's order;
+//!   `proto` must match exactly. A mismatch means a stale daemon: it is
+//!   restarted once (a second fresh connect), and a second mismatch is a
+//!   `Bug` at `Handshake`.
+//! - Requests resolve by `responding_to`, in whatever order answers come.
+//! - Every client envelope carries `ack_id`, and both replay buffers trim.
+//! - A first connect that fails, or never completes within 60 s, goes
+//!   straight to `Disconnected` with no reconnect attempts, reporting the
+//!   stage it failed at; a proxy's exit status maps through
+//!   `hut_proto::proxy_exit`.
+
+mod support;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use hut_client::{ClientEvent, Outcome, RemoteClient, RequestError};
+use hut_proto::envelope::Payload;
+use hut_proto::heartbeat::{LinkState, INITIAL_CONNECT_TIMEOUT};
+use hut_proto::hello::PROTO_VERSION;
+use hut_proto::proxy_exit::ProxyExit;
+use hut_proto::{ConnectStatus, Kind, Remedy, RemoteError, Stage};
+use serde_json::json;
+use support::fake::{FakeHost, Mismatch, FAKE_BUILD};
+use support::{config, connected, spawn_request, wait_for, Events};
+use tokio::time::Instant;
+
+fn client(host: &FakeHost, caps: &[&str]) -> (Arc<RemoteClient>, Events) {
+    let client = Arc::new(RemoteClient::new(Arc::new(host.clone()), config("ws", caps)));
+    let events = Events::record(&client);
+    (client, events)
+}
+
+// ---- hello and caps ----------------------------------------------------------------
+
+#[tokio::test(start_paused = true)]
+async fn hello_is_the_first_envelope_and_caps_are_negotiated_in_client_order() {
+    let host = FakeHost::new();
+    host.set_caps(&["git", "lsp", "fs"]);
+    let (client, _events) = client(&host, &["fs", "search", "git"]);
+
+    let negotiated = client.connect().await.expect("connect");
+    assert_eq!(negotiated.caps, vec!["fs".to_string(), "git".to_string()], "shared caps, in our order");
+    assert_eq!(negotiated.server_build, FAKE_BUILD);
+    assert_eq!(client.negotiated(), Some(negotiated));
+    assert_eq!(client.state(), LinkState::Connected);
+
+    let first = host.frames_on_link(0).into_iter().next().expect("the daemon read a frame");
+    match first.payload {
+        Some(Payload::Hello(h)) => {
+            assert_eq!(h.proto, PROTO_VERSION);
+            assert_eq!(h.caps, vec!["fs", "search", "git"]);
+        }
+        other => panic!("the first envelope must be Hello, got {other:?}"),
+    }
+    assert_eq!(first.id, 1, "ids start at 1");
+    assert_eq!(host.connects().len(), 1);
+    assert!(!host.connects()[0].reconnect, "the initial connect is a fresh proxy");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stale_daemon_speaking_another_proto_is_restarted_once() {
+    let host = FakeHost::new();
+    host.set_mismatch(Mismatch::FirstDaemon);
+    let (client, _events) = client(&host, &["fs"]);
+
+    client.connect().await.expect("the restarted daemon speaks our proto");
+    let connects = host.connects();
+    assert_eq!(connects.len(), 2, "one restart: {connects:?}");
+    assert!(connects.iter().all(|c| !c.reconnect), "a restart is a fresh proxy, which kills the old daemon");
+    assert_eq!(host.generation(), 2);
+    assert_eq!(client.state(), LinkState::Connected);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_proto_mismatch_is_a_bug_at_handshake() {
+    let host = FakeHost::new();
+    host.set_mismatch(Mismatch::Always);
+    let (client, _events) = client(&host, &["fs"]);
+
+    let err = client.connect().await.expect_err("the server disagrees with us");
+    assert_eq!(err.stage, Stage::Handshake);
+    assert_eq!(err.kind, Kind::Bug);
+    assert_eq!(err.remedy, Remedy::CopyDiagnostics);
+    assert!(!err.retryable);
+    assert!(!err.tried.is_empty(), "the restart is recorded in tried[]");
+    assert_eq!(host.connects().len(), 2, "exactly one restart before giving up");
+    assert_eq!(client.state(), LinkState::Disconnected);
+    assert_eq!(client.error(), Some(err));
+}
+
+// ---- initial connect failures ----------------------------------------------------
+
+#[tokio::test(start_paused = true)]
+async fn the_initial_connect_gives_up_after_60_seconds() {
+    let host = FakeHost::new();
+    host.set_stall_new_links(true);
+    let (client, _events) = client(&host, &["fs"]);
+
+    let started = Instant::now();
+    let err = client.connect().await.expect_err("nothing ever answers");
+    let took = started.elapsed();
+    assert!(
+        took >= INITIAL_CONNECT_TIMEOUT && took < INITIAL_CONNECT_TIMEOUT + Duration::from_secs(2),
+        "gave up after {took:?}, want 60 s"
+    );
+    assert_eq!(err.kind, Kind::Transient);
+    assert!(err.retryable);
+    assert_eq!(err.remedy, Remedy::Retry);
+    assert_eq!(err.status, Some(ConnectStatus::Handshaking), "the stage showing when it gave up");
+    assert_eq!(err.stage, Stage::Handshake);
+    assert_eq!(client.state(), LinkState::Disconnected);
+    assert_eq!(client.error(), Some(err));
+    assert_eq!(host.connects().len(), 1, "no reconnect attempts for a link that never came up");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_initial_connect_reports_its_stage_and_reason() {
+    let host = FakeHost::new();
+    host.set_statuses(&[ConnectStatus::Connecting, ConnectStatus::Authenticating, ConnectStatus::StartingProxy]);
+    host.set_connect_error(Some(
+        RemoteError::new(Stage::Spawn, Kind::Fixable, Remedy::ReinstallServer).with_detail("exec refused"),
+    ));
+    let (client, events) = client(&host, &["fs"]);
+
+    let err = client.connect().await.expect_err("spawn fails");
+    assert_eq!(err.stage, Stage::Spawn);
+    assert_eq!(err.kind, Kind::Fixable);
+    assert_eq!(err.remedy, Remedy::ReinstallServer);
+    assert_eq!(err.detail, "exec refused", "the transport's reason is kept");
+    assert_eq!(err.status, Some(ConnectStatus::StartingProxy), "the stage showing when it failed");
+    assert_eq!(client.state(), LinkState::Disconnected);
+    assert_eq!(client.error(), Some(err));
+    assert_eq!(host.connects().len(), 1);
+    assert!(
+        !events.all().contains(&ClientEvent::Status(ConnectStatus::Handshaking)),
+        "no handshake without a proxy"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_proxy_exit_status_becomes_the_matching_remote_error() {
+    let host = FakeHost::new();
+    host.set_fresh_exit(Some(ProxyExit::StateDir.code()));
+    let (client, _events) = client(&host, &["fs"]);
+
+    let err = client.connect().await.expect_err("the proxy exits at once");
+    let want = ProxyExit::StateDir.remote_error();
+    assert_eq!((err.stage, err.kind, err.remedy), (want.stage, want.kind, want.remedy));
+    assert_eq!(err.detail, want.detail);
+    assert_eq!(client.state(), LinkState::Disconnected);
+}
+
+// ---- status stages -----------------------------------------------------------------
+
+#[tokio::test(start_paused = true)]
+async fn status_stages_are_emitted_in_zed_order_then_connected() {
+    let host = FakeHost::new();
+    host.set_statuses(&[ConnectStatus::Connecting, ConnectStatus::Authenticating, ConnectStatus::StartingProxy]);
+    let (client, events) = client(&host, &["fs"]);
+    client.connect().await.expect("connect");
+    assert!(wait_for(Duration::from_secs(1), || events.states().contains(&LinkState::Connected)).await);
+
+    let all = events.all();
+    let stages: Vec<ConnectStatus> = all
+        .iter()
+        .filter_map(|e| match e {
+            ClientEvent::Status(s) => Some(*s),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        stages,
+        vec![
+            ConnectStatus::Connecting,
+            ConnectStatus::Authenticating,
+            ConnectStatus::StartingProxy,
+            ConnectStatus::Handshaking
+        ],
+        "the transport's stages, then the client's handshake"
+    );
+    let last_status = all.iter().rposition(|e| matches!(e, ClientEvent::Status(_))).unwrap();
+    let connected = all.iter().position(|e| *e == ClientEvent::State(LinkState::Connected)).unwrap();
+    assert!(last_status < connected, "Connected comes after every stage: {all:?}");
+}
+
+// ---- requests ------------------------------------------------------------------------
+
+#[tokio::test(start_paused = true)]
+async fn responses_are_matched_by_responding_to_not_arrival_order() {
+    let host = FakeHost::new();
+    let (client, _events) = connected(Arc::new(host.clone()), "ws").await;
+
+    let slow = spawn_request(&client, "slow", json!({"ms": 500, "tag": "slow"}));
+    let fast = spawn_request(&client, "fs_list", json!({"path": "/fast"}));
+
+    let fast = fast.await.unwrap().expect("fast resolves");
+    assert!(!slow.is_finished(), "the slow reply has not arrived yet");
+    match fast {
+        Outcome::Done(v) => assert_eq!(v["args"], json!({"path": "/fast"})),
+        other => panic!("expected Done, got {other:?}"),
+    }
+    match slow.await.unwrap().expect("slow resolves") {
+        Outcome::Done(v) => assert_eq!(v["args"]["tag"], "slow"),
+        other => panic!("expected Done, got {other:?}"),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_server_error_is_a_remote_request_error() {
+    let host = FakeHost::new();
+    let (client, _events) = connected(Arc::new(host.clone()), "ws").await;
+    let err = client.request("fail_thing", json!({})).await.expect_err("the server says no");
+    assert_eq!(err, RequestError::Remote { message: "fail_thing failed".into() });
+    assert_eq!(client.state(), LinkState::Connected, "a failed command is not a failed link");
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_envelope_piggybacks_ack_id_and_both_buffers_trim() {
+    let host = FakeHost::new();
+    let (client, _events) = connected(Arc::new(host.clone()), "ws").await;
+
+    for i in 0..3 {
+        client.request("fs_list", json!({"i": i})).await.expect("answered");
+    }
+    // The server has sent Hello + 3 responses (ids 1..=4); the next request
+    // must carry ack_id 4, which trims the server's buffer to the one reply
+    // it sends back.
+    client.request("fs_list", json!({"i": 3})).await.expect("answered");
+
+    let frames = host.frames_on_link(0);
+    assert!(frames.iter().all(|f| f.ack_id.is_some()), "every client envelope carries ack_id: {frames:?}");
+    let acks: Vec<u32> = frames.iter().map(|f| f.ack_id.unwrap()).collect();
+    assert!(acks.windows(2).all(|w| w[0] <= w[1]), "acks never go backwards: {acks:?}");
+    let last_request = frames.iter().rev().find(|f| matches!(f.payload, Some(Payload::Request(_)))).unwrap();
+    assert!(last_request.ack_id.unwrap() >= 4, "acks everything received so far: {last_request:?}");
+
+    assert!(wait_for(Duration::from_secs(1), || client.unacked() == 0).await, "answered requests are trimmed");
+    assert_eq!(host.server_unacked(), 1, "the server holds only its last reply");
+}
+
+#[tokio::test(start_paused = true)]
+async fn concurrent_requests_all_resolve_once_on_one_session() {
+    let host = FakeHost::new();
+    let (client, _events) = connected(Arc::new(host.clone()), "ws").await;
+    let handles: Vec<_> = (0..5).map(|i| spawn_request(&client, "fs_read_text", json!({"i": i}))).collect();
+    for (i, h) in handles.into_iter().enumerate() {
+        match h.await.unwrap().expect("answered") {
+            Outcome::Done(v) => assert_eq!(v["args"]["i"], i),
+            other => panic!("expected Done, got {other:?}"),
+        }
+    }
+    assert_eq!(host.connects().len(), 1, "five concurrent commands share one session");
+    assert_eq!(host.applied().len(), 5);
+}
