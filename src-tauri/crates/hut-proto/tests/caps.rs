@@ -85,3 +85,16 @@ fn find_definition_is_not_a_conn_command() {
     assert_eq!(classify("find_definition"), RequestClass::Mutation);
     assert!(command_caps().iter().all(|c| c.name != "find_definition"));
 }
+
+#[test]
+fn lsp_queries_that_return_edits_are_reads() {
+    // rename and codeAction/resolve only ask the server for a WorkspaceEdit;
+    // the editor applies it with separate fs writes, so resending one is
+    // harmless. executeCommand is different: the server applies its changes
+    // itself (workspace/applyEdit), so it stays a mutation.
+    for cmd in ["lsp_rename", "lsp_code_action_resolve", "lsp_prepare_rename", "lsp_code_action"] {
+        let cap = command_cap(cmd).unwrap_or_else(|| panic!("{cmd} missing from the table"));
+        assert_eq!(cap.class, RequestClass::Read, "{cmd}");
+    }
+    assert_eq!(command_cap("lsp_execute_command").map(|c| c.class), Some(RequestClass::Mutation));
+}
