@@ -62,6 +62,36 @@ async fn an_idle_link_is_pinged_every_5_seconds() {
     assert_eq!(host.connects().len(), 1, "answered pings never reconnect");
 }
 
+/// The most unacknowledged envelopes the daemon held at any sample while
+/// it pushed `per_tick` events every `every` for `total`, the client silent.
+async fn server_backlog_while_streaming(host: &FakeHost, per_tick: usize, every: Duration, total: Duration) -> usize {
+    let end = Instant::now() + total;
+    let mut most = 0;
+    while Instant::now() < end {
+        for _ in 0..per_tick {
+            host.push_event("pty://output/t1", json!({"data": "x"}));
+        }
+        most = most.max(host.server_unacked());
+        tokio::time::sleep(every).await;
+    }
+    most
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_busy_stream_is_acknowledged_without_waiting_for_silence() {
+    // A shell printing more often than the heartbeat interval while the user
+    // types nothing: the traffic keeps the heartbeat from pinging, so the
+    // client must still acknowledge, or the daemon keeps every event.
+    let host = FakeHost::new();
+    let (client, _events) = connected(Arc::new(host.clone()), "ws").await;
+    let slow = server_backlog_while_streaming(&host, 1, Duration::from_millis(500), Duration::from_secs(60)).await;
+    assert!(slow <= 20, "a slow stream is acked every heartbeat interval: {slow} unacked");
+    let fast = server_backlog_while_streaming(&host, 200, Duration::from_millis(100), Duration::from_secs(20)).await;
+    assert!(fast <= 1500, "a fast stream is acked by count: {fast} unacked");
+    assert_eq!(client.state(), LinkState::Connected);
+    assert_eq!(host.connects().len(), 1);
+}
+
 #[tokio::test(start_paused = true)]
 async fn five_missed_heartbeats_reconnect_with_the_reconnect_flag_then_flush() {
     let host = FakeHost::new();
