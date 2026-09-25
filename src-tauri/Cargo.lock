@@ -2466,10 +2466,13 @@ dependencies = [
 name = "hut-server"
 version = "26.9.10"
 dependencies = [
+ "base64 0.22.1",
  "clap",
  "hut-core",
  "hut-proto",
  "libc",
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 

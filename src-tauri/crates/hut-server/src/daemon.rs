@@ -19,6 +19,12 @@
 // and when one arrives it closes the current one (its proxy exits) and
 // serves the newcomer from the same replay buffer.
 //
+// Each served command runs on its own thread (`handlers`), as Zed runs each
+// request as its own task: a 60 s `git push` must not hold up the heartbeat
+// or the reads behind it, so replies can go out in any order. A reply that
+// finishes while no client is connected goes into the replay buffer when the
+// next one is served, and reaches the client like any other unacked send.
+//
 // Plain threads and blocking sockets, no async runtime: there is one client
 // at a time, and keeping the binary small matters more than it would for the
 // app (it is downloaded to every host).
@@ -33,11 +39,12 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use hut_proto::codec::{encode_frame, CodecError, FrameDecoder};
-use hut_proto::envelope::{Ack, ErrorPayload, Payload};
+use hut_proto::envelope::{Ack, ErrorPayload, Payload, Response};
 use hut_proto::hello::{Hello, PROTO_VERSION};
 use hut_proto::replay::{Receipt, ReplayBuffer};
 use hut_proto::Envelope;
 
+use crate::handlers;
 use crate::log::{log, Level, ServerLog};
 use crate::pid_file::PidLock;
 use crate::{FAULT_ENV, IDLE_ENV, IDLE_TIMEOUT};
@@ -114,7 +121,7 @@ pub fn run(args: RunArgs) -> ExitCode {
         }
     };
     let idle = idle_timeout();
-    let mut session = Session { replay: ReplayBuffer::new(REPLAY_CAPACITY), faults };
+    let mut session = Session::new(faults);
     let mut newer = None;
     let status = loop {
         let conn = match newer.take() {
@@ -355,10 +362,15 @@ fn wait_readable(listener: &UnixListener, timeout: Duration) -> std::io::Result<
 // ---------------------------------------------------------------------------
 
 /// What outlives a connection: the replay buffer (our unacked sends and the
-/// client's watermark) and the fault points.
+/// client's watermark), the fault points, and the event channel that
+/// connections' frames and finished commands' replies arrive on.
 struct Session {
     replay: ReplayBuffer,
     faults: Faults,
+    events: mpsc::Receiver<Event>,
+    sender: mpsc::Sender<Event>,
+    /// The current connection's number; events from earlier ones are stale.
+    conn: u64,
 }
 
 /// Why serving a connection stopped mid-write; either way the reply stays
@@ -370,24 +382,36 @@ enum Stop {
     Replaced(Connection),
 }
 
-/// A frame read from the client, or why reading stopped.
-enum Incoming {
-    Frame(Envelope),
-    Bad(CodecError),
+/// What the serve loop waits for: a connection's frames (tagged with its
+/// number) and the end of them, or a command's reply.
+enum Event {
+    Frame(u64, Envelope),
+    /// An unreadable frame; the connection is dropped.
+    Bad(u64, CodecError),
+    /// The connection's stdin reached EOF or failed.
+    Closed(u64),
+    /// A finished command's reply to request `.0`.
+    Reply(u32, Payload),
 }
 
 impl Session {
+    fn new(faults: Faults) -> Self {
+        let (sender, events) = mpsc::channel();
+        Self { replay: ReplayBuffer::new(REPLAY_CAPACITY), faults, events, sender, conn: 0 }
+    }
+
     /// Serve one proxy until it goes away or a newer one arrives; returns
     /// the newer one.
     fn serve(&mut self, conn: Connection, listeners: &Listeners, server_log: &ServerLog) -> Option<Connection> {
         server_log.set_stream(Some(conn.stderr));
         log(Level::Info, "client connected");
 
-        let (tx, rx) = mpsc::channel();
+        self.conn += 1;
+        let (id, tx) = (self.conn, self.sender.clone());
         let reader = conn.stdin.try_clone();
         match reader {
             Ok(stdin) => {
-                std::thread::spawn(move || read_frames(stdin, tx));
+                std::thread::spawn(move || read_frames(stdin, id, tx));
             }
             Err(e) => log(Level::Error, format_args!("cloning the stdin socket failed: {e}")),
         }
@@ -402,26 +426,33 @@ impl Session {
             if let Some(newer) = listeners.newcomer() {
                 break Some(newer);
             }
-            match rx.recv_timeout(TAKEOVER_CHECK) {
-                Ok(Incoming::Frame(env)) => match self.handle(env, &out) {
-                    Ok(()) => {}
-                    Err(Stop::WriteFailed(e)) => {
-                        log(Level::Warn, format_args!("writing to the client failed: {e}"));
-                        break None;
-                    }
-                    Err(Stop::Replaced(newer)) => break Some(newer),
-                },
-                Ok(Incoming::Bad(e)) => {
+            let sent = match self.events.recv_timeout(TAKEOVER_CHECK) {
+                Ok(Event::Frame(c, env)) if c == id => self.handle(env, &out),
+                Ok(Event::Reply(to, payload)) => self.reply(&out, to, payload),
+                Ok(Event::Bad(c, e)) if c == id => {
                     log(Level::Warn, format_args!("unreadable frame from the client, dropping the connection: {e:?}"));
                     break None;
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => break None,
+                Ok(Event::Closed(c)) if c == id => break None,
+                // An earlier connection's leftovers: its queued frames are
+                // dropped, and the client resends them after its flush.
+                Ok(Event::Frame(..) | Event::Bad(..) | Event::Closed(_)) => Ok(()),
+                Err(mpsc::RecvTimeoutError::Timeout) => Ok(()),
+                Err(mpsc::RecvTimeoutError::Disconnected) => unreachable!("the session holds a sender"),
+            };
+            match sent {
+                Ok(()) => {}
+                Err(Stop::WriteFailed(e)) => {
+                    log(Level::Warn, format_args!("writing to the client failed: {e}"));
+                    break None;
+                }
+                Err(Stop::Replaced(newer)) => break Some(newer),
             }
         };
         // Stops the reader thread if we ended the connection first, and lets
         // a displaced proxy see EOF and exit. Frames it had queued are
-        // dropped: the client resends them after its flush.
+        // dropped (they carry this connection's number): the client resends
+        // them after its flush.
         let _ = conn.stdin.shutdown(std::net::Shutdown::Both);
         let _ = conn.stdout.shutdown(std::net::Shutdown::Both);
         if newer.is_some() {
@@ -451,15 +482,29 @@ impl Session {
         match env.payload {
             Some(Payload::Hello(hello)) => {
                 log(Level::Info, format_args!("client hello: proto {} build {}", hello.proto, hello.build));
-                let ours =
-                    Hello { proto: PROTO_VERSION, build: env!("CARGO_PKG_VERSION").to_string(), caps: Vec::new() };
+                let ours = Hello {
+                    proto: PROTO_VERSION,
+                    build: env!("CARGO_PKG_VERSION").to_string(),
+                    caps: handlers::served_caps(),
+                };
                 self.reply(out, env.id, Payload::Hello(ours))
             }
             Some(Payload::Ping(_)) => self.reply(out, env.id, Payload::Ack(Ack {})),
             Some(Payload::Request(req)) => {
                 self.faults.fire(&req.cmd);
-                let message = format!("unknown command: {}", req.cmd);
-                self.reply(out, env.id, Payload::Error(ErrorPayload { message }))
+                if let Err(e) = handlers::check(&req.cmd) {
+                    return self.reply(out, env.id, Payload::Error(ErrorPayload::from_remote(&e)));
+                }
+                let (to, tx) = (env.id, self.sender.clone());
+                std::thread::spawn(move || {
+                    let payload = match handlers::run(&req.cmd, &req.args) {
+                        Ok(result) => Payload::Response(Response { result }),
+                        Err(e) => Payload::Error(ErrorPayload::from_remote(&e)),
+                    };
+                    // Fails only once the daemon is exiting.
+                    let _ = tx.send(Event::Reply(to, payload));
+                });
+                Ok(())
             }
             other => {
                 log(Level::Warn, format_args!("ignoring unexpected message {}: {other:?}", env.id));
@@ -513,30 +558,32 @@ impl Out<'_> {
     }
 }
 
-/// Decode frames from the stdin socket until EOF or a bad frame. Each
-/// connection gets a fresh decoder, so a frame cut short by a dying proxy
-/// never runs into the next connection's bytes.
-fn read_frames(mut stdin: UnixStream, tx: mpsc::Sender<Incoming>) {
+/// Decode frames from connection `conn`'s stdin socket until EOF or a bad
+/// frame, then say it closed. Each connection gets a fresh decoder, so a
+/// frame cut short by a dying proxy never runs into the next connection's
+/// bytes.
+fn read_frames(mut stdin: UnixStream, conn: u64, tx: mpsc::Sender<Event>) {
     let mut decoder = FrameDecoder::new();
     let mut buf = vec![0u8; 64 * 1024];
     loop {
         let n = match stdin.read(&mut buf) {
-            Ok(0) => return,
+            Ok(0) => break,
             Ok(n) => n,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => return,
+            Err(_) => break,
         };
         decoder.push(&buf[..n]);
         loop {
             let item = match decoder.next_frame() {
-                Ok(Some(env)) => Incoming::Frame(env),
+                Ok(Some(env)) => Event::Frame(conn, env),
                 Ok(None) => break,
-                Err(e) => Incoming::Bad(e),
+                Err(e) => Event::Bad(conn, e),
             };
-            let bad = matches!(item, Incoming::Bad(_));
+            let bad = matches!(item, Event::Bad(..));
             if tx.send(item).is_err() || bad {
                 return;
             }
         }
     }
+    let _ = tx.send(Event::Closed(conn));
 }

@@ -219,3 +219,83 @@ fn read_searchable(path: &Path) -> Option<String> {
     }
     String::from_utf8(bytes).ok()
 }
+
+// ---------------------------------------------------------------------------
+// File-name search (the @-mention typeahead's fs_search)
+// ---------------------------------------------------------------------------
+
+/// Most file names [`file_search`] returns.
+pub const NAME_CAP: usize = 30;
+/// Name-search walk budget: entries visited, and candidate hits gathered,
+/// before the walk stops and ranks what it has, so it stays snappy on a
+/// large tree.
+const NAME_MAX_VISITED: usize = 20_000;
+const NAME_MAX_HITS: usize = 400;
+
+/// Root-relative paths of the files under `root` whose lowercased basename
+/// contains `query`'s letters in order, best first: a contiguous hit beats a
+/// scattered one and an earlier hit a later one, then shorter paths win. The
+/// walk skips hidden names and the walk-excluded trees; with
+/// `follow_symlinks` false a symlinked directory is listed by nothing and
+/// never descended, as in [`content_search`].
+pub fn file_search(root: &Path, query: &str, opts: Options) -> Vec<String> {
+    let q = query.to_lowercase();
+    let mut hits: Vec<(i64, String)> = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    let mut visited = 0usize;
+    while let Some(dir) = stack.pop() {
+        if visited > NAME_MAX_VISITED || hits.len() > NAME_MAX_HITS {
+            break;
+        }
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            visited += 1;
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') || walk_excluded(&name) {
+                continue;
+            }
+            let path = e.path();
+            let is_dir = if opts.follow_symlinks {
+                path.is_dir()
+            } else {
+                e.file_type().is_ok_and(|t| t.is_dir())
+            };
+            if is_dir {
+                stack.push(path);
+            } else if let Some(score) = subsequence_score(&name.to_lowercase(), &q) {
+                if let Ok(rel) = path.strip_prefix(root) {
+                    hits.push((score, rel.to_string_lossy().into_owned()));
+                }
+            }
+        }
+    }
+    hits.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.len().cmp(&b.1.len())));
+    hits.truncate(NAME_CAP);
+    hits.into_iter().map(|(_, p)| p).collect()
+}
+
+/// How well `needle` matches `hay` as a subsequence, None if it doesn't: a
+/// contiguous hit scores 1000 minus its offset, a scattered one the number
+/// of letters matched. An empty needle matches everything with 0.
+fn subsequence_score(hay: &str, needle: &str) -> Option<i64> {
+    if needle.is_empty() {
+        return Some(0);
+    }
+    if let Some(pos) = hay.find(needle) {
+        return Some(1000 - pos as i64);
+    }
+    let mut want = needle.chars().peekable();
+    let mut hits = 0i64;
+    for c in hay.chars() {
+        if want.peek() == Some(&c) {
+            want.next();
+            hits += 1;
+            if want.peek().is_none() {
+                return Some(hits);
+            }
+        }
+    }
+    None
+}

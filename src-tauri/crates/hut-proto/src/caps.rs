@@ -18,6 +18,21 @@ pub enum Cap {
     Agents,
 }
 
+impl Cap {
+    /// The name a `Hello` advertises the capability by.
+    pub fn name(self) -> &'static str {
+        match self {
+            Cap::Fs => "fs",
+            Cap::Search => "search",
+            Cap::Git => "git",
+            Cap::Watch => "watch",
+            Cap::Lsp => "lsp",
+            Cap::Pty => "pty",
+            Cap::Agents => "agents",
+        }
+    }
+}
+
 /// Where a `conn`-taking command runs for a remote workspace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Route {

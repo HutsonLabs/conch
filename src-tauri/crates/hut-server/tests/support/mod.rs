@@ -611,3 +611,73 @@ pub fn ping_ok(link: &mut Link, s: &mut Session) {
     assert_eq!(reply.responding_to, Some(p.id));
     assert!(matches!(reply.payload, Some(Payload::Ack(_))), "Ping is answered with Ack, got {:?}", reply.payload);
 }
+
+// ---------------------------------------------------------------------------
+// Commands
+// ---------------------------------------------------------------------------
+
+/// A dispatch command with JSON args, as the client's router sends it.
+pub fn request_with(cmd: &str, args: &serde_json::Value) -> Payload {
+    Payload::Request(Request { cmd: cmd.into(), args: serde_json::to_vec(args).unwrap() })
+}
+
+/// Run one command and wait for its reply: the decoded JSON result, or the
+/// `Error` payload.
+pub fn call(
+    link: &mut Link,
+    s: &mut Session,
+    cmd: &str,
+    args: serde_json::Value,
+) -> Result<serde_json::Value, hut_proto::envelope::ErrorPayload> {
+    let req = s.stamp(request_with(cmd, &args));
+    link.send(&req);
+    let reply = link.expect(&format!("reply to {cmd}"));
+    assert!(s.accept(&reply));
+    assert_eq!(reply.responding_to, Some(req.id), "{cmd}: the reply answers the request");
+    reply_result(cmd, reply)
+}
+
+/// A reply envelope's JSON result or `Error` payload.
+pub fn reply_result(
+    cmd: &str,
+    reply: Envelope,
+) -> Result<serde_json::Value, hut_proto::envelope::ErrorPayload> {
+    match reply.payload {
+        Some(Payload::Response(r)) => Ok(serde_json::from_slice(&r.result)
+            .unwrap_or_else(|e| panic!("{cmd}: result is not JSON ({e}): {:?}", String::from_utf8_lossy(&r.result)))),
+        Some(Payload::Error(e)) => Err(e),
+        other => panic!("{cmd}: expected Response or Error, got {other:?}"),
+    }
+}
+
+/// The repo root of term.hut.
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap()
+}
+
+/// Seed the conformance suite's repo (docker/sshd-test/seed-repo.sh, the
+/// same tree the sshd fixture and hut-core's suites use) at `dir`.
+pub fn seed_repo(dir: &Path) {
+    let out = Command::new("/bin/sh")
+        .arg(repo_root().join("docker/sshd-test/seed-repo.sh"))
+        .arg(dir)
+        .output()
+        .expect("run seed-repo.sh");
+    assert!(out.status.success(), "seed-repo.sh failed: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// Run a shell snippet in `dir` with a fixed git identity, panicking on
+/// failure; returns stdout.
+pub fn sh(dir: &Path, script: &str) -> String {
+    let out = Command::new("/bin/sh")
+        .args(["-c", script])
+        .current_dir(dir)
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@hut.test")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@hut.test")
+        .output()
+        .expect("spawn sh");
+    assert!(out.status.success(), "sh failed: {script}\n{}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}

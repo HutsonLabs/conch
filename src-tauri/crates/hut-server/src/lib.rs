@@ -5,12 +5,14 @@
 // `daemon` is `run` — one long-lived process per identifier that owns the
 // session and serves it over three Unix sockets; `proxy` is what each
 // connection spawns — it finds or starts the daemon and relays framed
-// hut-proto between its own stdio and those sockets. `paths` decides where
+// hut-proto between its own stdio and those sockets. `handlers` runs the
+// commands the daemon serves, through hut-core. `paths` decides where
 // the sockets, pid file, and log live; `pid_file` is the locked pid file that
 // says whether a daemon is alive; `log` is the rotating server log that is
 // also streamed to the client over the stderr socket.
 
 pub mod daemon;
+pub mod handlers;
 pub mod log;
 pub mod paths;
 pub mod pid_file;

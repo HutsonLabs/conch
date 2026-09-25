@@ -181,6 +181,46 @@ pub fn list(dir: &Path, include_ignored: bool, sort: Sort) -> Result<Listing, Co
     })
 }
 
+/// A listing with its subdirectories' listings nested under it, down to a
+/// depth: what the file tree needs to show a directory expanded several
+/// levels (a restored tree, "expand all") in one round trip instead of one
+/// per directory (plan T4.2: at most one request per level). Serializes as a
+/// [`Listing`] plus a `children` object keyed by entry name; `children` is
+/// omitted when empty, so a depth-1 tree is byte-for-byte a plain listing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TreeListing {
+    #[serde(flatten)]
+    pub listing: Listing,
+    /// Each listed subdirectory's own tree, one level shallower, by entry
+    /// name. Symlinked directories are never descended (a link loop can't
+    /// recurse), and a subdirectory that can't be read is left out: the
+    /// tree lists it on demand when expanded, and gets its error then.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub children: std::collections::BTreeMap<String, TreeListing>,
+}
+
+/// [`list`] `dir`, and with `depth` > 1 each directory entry it returned
+/// (after filtering and the cap) the same way with `depth - 1`. `depth` 0 is
+/// treated as 1: a listing always lists `dir` itself. Only `dir`'s own
+/// listing failing is an error.
+pub fn list_tree(
+    dir: &Path,
+    include_ignored: bool,
+    sort: Sort,
+    depth: usize,
+) -> Result<TreeListing, CoreError> {
+    let listing = list(dir, include_ignored, sort)?;
+    let mut children = std::collections::BTreeMap::new();
+    if depth > 1 {
+        for e in listing.entries.iter().filter(|e| e.is_dir && !e.symlink) {
+            if let Ok(child) = list_tree(&dir.join(&e.name), include_ignored, sort, depth - 1) {
+                children.insert(e.name.clone(), child);
+            }
+        }
+    }
+    Ok(TreeListing { listing, children })
+}
+
 /// `(is_dir, size, mtime)` for a listing row or a stat from the (followed)
 /// metadata; None (a dangling link) is a non-directory with nulls.
 fn describe(meta: Option<&std::fs::Metadata>) -> (bool, Option<u64>, Option<u64>) {
@@ -447,6 +487,44 @@ pub fn read_text(path: &Path) -> Result<String, CoreError> {
 /// Read a file's raw bytes (previews, hex view), up to [`READ_BYTES_MAX`].
 pub fn read_bytes(path: &Path) -> Result<Vec<u8>, CoreError> {
     read_capped(path, READ_BYTES_MAX)
+}
+
+/// Default for [`read_head`]: 2 MiB of a huge log is plenty to look at.
+pub const READ_HEAD_DEFAULT: u64 = 2 * 1024 * 1024;
+
+/// The start of a file too big for [`read_text`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Head {
+    pub text: String,
+    /// The file goes on past `text`.
+    pub truncated: bool,
+    /// The whole file's size in bytes.
+    pub size: u64,
+}
+
+/// NUL sniff over the first 8 KiB: git's own test for a binary file.
+pub fn looks_binary(bytes: &[u8]) -> bool {
+    bytes.iter().take(8192).any(|&b| b == 0)
+}
+
+/// Read the first `max` bytes (default [`READ_HEAD_DEFAULT`], at most
+/// [`READ_TEXT_MAX`]) of a file, for the editor's read-only "showing the
+/// first N MB" view. A binary head is `NotUtf8` (the caller shows the hex
+/// view instead). The cut can split a multi-byte character, so the decode
+/// is lossy: one replacement glyph at the very end beats refusing the file.
+pub fn read_head(path: &Path, max: Option<u64>) -> Result<Head, CoreError> {
+    let max = max.unwrap_or(READ_HEAD_DEFAULT).min(READ_TEXT_MAX);
+    let size = regular_file(path)?.len();
+    let mut buf = Vec::with_capacity(max.min(size) as usize);
+    std::fs::File::open(path)?.take(max).read_to_end(&mut buf)?;
+    if looks_binary(&buf) {
+        return Err(CoreError::NotUtf8);
+    }
+    Ok(Head {
+        text: String::from_utf8_lossy(&buf).into_owned(),
+        truncated: size > buf.len() as u64,
+        size,
+    })
 }
 
 /// A save that landed.
@@ -991,11 +1069,18 @@ pub fn remove(path: &str, home: &Path) -> Result<(), CoreError> {
 /// are relative to `home`, and so is any other relative path (the SFTP
 /// session's cwd was the login home). Symlinks and `..` are resolved.
 pub fn realpath(path: &str, home: &Path) -> Result<PathBuf, CoreError> {
+    Ok(std::fs::canonicalize(resolve(path, home))?)
+}
+
+/// A client-sent path on this host, lexically: `~` and `~/…` are relative to
+/// `home`, and so is any other relative path (and the empty path is `home`
+/// itself), as over the SFTP session whose cwd was the login home. Nothing
+/// is followed or canonicalized.
+pub fn resolve(path: &str, home: &Path) -> PathBuf {
     // `home.join` keeps an absolute path as-is and anchors a relative one.
-    let p = if path.is_empty() {
+    if path.is_empty() {
         home.to_path_buf()
     } else {
         home.join(expand_tilde(path, home))
-    };
-    Ok(std::fs::canonicalize(p)?)
+    }
 }

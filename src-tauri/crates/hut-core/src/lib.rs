@@ -13,6 +13,7 @@
 pub mod error;
 pub mod fs;
 pub mod git;
+pub mod repo;
 pub mod search;
 
 pub use error::CoreError;

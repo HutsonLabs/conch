@@ -6,6 +6,8 @@
 //
 // Hand-written prost structs, not generated code: the build has no protoc.
 
+use crate::error::RemoteError;
+
 /// A framed protocol message. Ids start at 1; 0 never names a real message,
 /// so `ack_id = 0` means "nothing received yet".
 #[derive(Clone, PartialEq, prost::Message)]
@@ -56,10 +58,31 @@ pub struct Ping {}
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct FlushBufferedMessages {}
 
+/// Why a request failed. `message` is the text the frontend shows (and, for
+/// a command, exactly what the local arm's error string would be: the UI
+/// keys on prefixes like `exists:` and `conflict:`). `remote_error` is the
+/// same failure as a JSON-encoded [`RemoteError`], which callers match on;
+/// it is empty only for failures that predate the structured type.
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct ErrorPayload {
     #[prost(string, tag = "1")]
     pub message: String,
+    #[prost(bytes = "vec", tag = "2")]
+    pub remote_error: Vec<u8>,
+}
+
+impl ErrorPayload {
+    /// The payload for `error`: its `detail` as the message, the whole
+    /// error in `remote_error`.
+    pub fn from_remote(error: &RemoteError) -> Self {
+        let remote_error = serde_json::to_vec(error).expect("RemoteError is plain data and always serializes");
+        Self { message: error.detail.clone(), remote_error }
+    }
+
+    /// The structured error, if one was sent and it decodes.
+    pub fn remote(&self) -> Option<RemoteError> {
+        serde_json::from_slice(&self.remote_error).ok()
+    }
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
