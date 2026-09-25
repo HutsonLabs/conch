@@ -37,7 +37,16 @@ ASSETS+=("$UPDATER" "$UPDATER.sig")
 # from here by name (hut_proto::install::download_url); the app checks them
 # against its embedded copy of the manifest, which is uploaded alongside for
 # reference. The channel is the one the manifest was built for.
+#
+# The copy that matters is the one committed at the tag: the linux debs are
+# built from the tag and embed it. A release commit that left the manifest out
+# would tag the previous release's hashes while the working tree still matched
+# the assets, so the working-tree file must be the tag's, byte for byte.
 SERVER_MANIFEST="$ROOT/src-tauri/hut-server-manifest.json"
+git -C "$ROOT" rev-parse -q --verify "refs/tags/$TAG" >/dev/null \
+  || { echo "tag $TAG not found locally — commit and tag the release first" >&2; exit 1; }
+git -C "$ROOT" show "$TAG:src-tauri/hut-server-manifest.json" | cmp -s - "$SERVER_MANIFEST" \
+  || { echo "src-tauri/hut-server-manifest.json differs from the one committed at $TAG — the release commit must include it" >&2; exit 1; }
 [[ "$(jq -r .version "$SERVER_MANIFEST")" == "$VERSION" ]] \
   || { echo "hut-server-manifest.json is not for $VERSION — rerun release.sh" >&2; exit 1; }
 SERVER_CHANNEL="$(jq -r .channel "$SERVER_MANIFEST")"

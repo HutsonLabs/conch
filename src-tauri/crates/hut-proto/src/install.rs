@@ -55,9 +55,15 @@ impl Target {
         }
     }
 
-    /// The client's own platform, if it is a target.
+    /// The platform this code was compiled for, if it is a target: a dev
+    /// build for it needs no cross toolchain (`dev_build`).
     pub fn host() -> Option<Target> {
-        todo!()
+        match (std::env::consts::OS, std::env::consts::ARCH) {
+            ("linux", "x86_64") => Some(Target::X86_64Linux),
+            ("linux", "aarch64") => Some(Target::Aarch64Linux),
+            ("macos", "aarch64") => Some(Target::Aarch64Darwin),
+            _ => None,
+        }
     }
 
     /// Map `uname -s` and `uname -m` to a target. Intel Macs are not a

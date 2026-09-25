@@ -7,7 +7,8 @@
 // a client only ever runs a `hut-server` whose bytes it already knows. Zed
 // trusts its own HTTPS host instead; we check hashes because the peer
 // transport lets another device ask us to run a binary ("Deviations from
-// Zed").
+// Zed"). The one exception is an explicit `HUT_BUILD_REMOTE_SERVER` dev
+// build (`dev_build`), which `Manifest::verify` checks against its own hash.
 //
 // Format:
 //
@@ -36,6 +37,10 @@ use std::sync::OnceLock;
 pub struct Manifest {
     /// The release version; equals the app's `CARGO_PKG_VERSION`.
     pub version: String,
+    /// The channel this build installs from. The installer must take its
+    /// channel from here (`embedded().channel`), never hard-code one: the
+    /// binary name and download URL are only right for the channel whose
+    /// assets were built and hashed.
     pub channel: Channel,
     /// Exactly one entry per supported target.
     pub assets: Vec<Asset>,
@@ -53,10 +58,15 @@ pub struct Asset {
     pub binary_sha256: String,
 }
 
-/// Where the binary being verified came from.
+/// Where the binary being verified came from, which decides the hash it
+/// must have.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
+    /// A release asset: its hash must be the manifest's.
     Release,
+    /// A `HUT_BUILD_REMOTE_SERVER` build (`dev_build`), which no manifest
+    /// lists. It is checked against the hash of the file the client built,
+    /// so the manifest is skipped but a damaged upload is not.
     DevBuild { binary_sha256: String },
 }
 
@@ -66,8 +76,25 @@ impl Manifest {
         self.assets.iter().find(|a| a.target == target)
     }
 
-    pub fn verify(&self, _target: Target, _source: Source, _actual_binary_sha256: &str) -> StepOutcome {
-        todo!()
+    /// Check an installed binary's SHA-256 (`actual_binary_sha256`, lowercase
+    /// hex) for `target`. The result feeds `recovery::InstallRecovery`, which
+    /// reinstalls once on a mismatch.
+    ///
+    /// Only an explicit dev override gets past the manifest: without it, any
+    /// hash the manifest doesn't list for `target` is refused.
+    pub fn verify(&self, target: Target, source: Source, actual_binary_sha256: &str) -> StepOutcome {
+        let expected = match source {
+            Source::Release => match self.asset(target) {
+                Some(asset) => asset.binary_sha256.clone(),
+                None => format!("a manifest entry for {}", target.triple()),
+            },
+            Source::DevBuild { binary_sha256 } => binary_sha256,
+        };
+        if expected == actual_binary_sha256 {
+            StepOutcome::Ok
+        } else {
+            StepOutcome::VerifyMismatch { expected, actual: actual_binary_sha256.to_string() }
+        }
     }
 }
 
@@ -145,7 +172,9 @@ fn is_sha256_hex(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// The manifest compiled into this build.
+/// The manifest compiled into this build. Its `channel` is the install
+/// channel for `install::plan_install`, `binary_name` and `download_url`: a
+/// nightly-built app has a nightly manifest and must ask for nightly assets.
 ///
 /// Panics if the committed file is invalid: a build that can't vouch for any
 /// server binary has nothing safe to fall back to, and the release tests

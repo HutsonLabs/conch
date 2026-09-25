@@ -51,7 +51,8 @@ export PATH="$HOME/.cargo/bin:$PATH:/opt/homebrew/bin"
 # binaries it will install on remote hosts), so the server is cross-built
 # first, at the bumped version. The release commit includes the manifest, and
 # the CI debs built at the tag embed it as committed. The .gz assets are staged
-# in releases/ for publish-release.sh. Nightly CI sets HUT_SERVER_CHANNEL.
+# in releases/ for publish-release.sh. HUT_SERVER_CHANNEL=nightly is for a
+# separate nightly train; today's nightlies are stable-channel releases.
 "$ROOT/scripts/build-hut-server.sh" --out "$ROOT/releases" --channel "${HUT_SERVER_CHANNEL:-stable}"
 
 # --- build (signing + notarization creds from .env) --------------------------

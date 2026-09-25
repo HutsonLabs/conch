@@ -97,13 +97,14 @@ jobs:
         run: ln -sf "$HOME/code/term.hut/.env" .env
 
       # release.sh cross-builds hut-server before the app and rewrites
-      # src-tauri/hut-server-manifest.json, which the app embeds. Nightlies
-      # ship the server on the nightly channel, so its assets and installed
-      # binary (hut-server-nightly-<version>) never collide with a stable one.
+      # src-tauri/hut-server-manifest.json, which the app embeds. A nightly
+      # is a release on the one stable train (same versions, same
+      # latest.json), so its server ships on the stable channel too
+      # (HUT_SERVER_CHANNEL unset). Labelling it nightly would only make the
+      # installed name alternate with whoever cut the last release, and
+      # leave each channel's old binaries outside the other's pruning.
       - name: build dmg
         id: cut
-        env:
-          HUT_SERVER_CHANNEL: nightly
         run: |
           scripts/release.sh
           VERSION="$(sed -n 's/^  "version": "\(.*\)",$/\1/p' src-tauri/tauri.conf.json)"

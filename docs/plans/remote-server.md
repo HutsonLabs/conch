@@ -115,6 +115,7 @@ These are the spec. Each row becomes a test.
 | Install self-heals: reinstall a corrupt binary, fall back to an alternate dir on noexec, prune old versions when the disk is full, cache the binary locally | Zed surfaces these as errors; we recover first |
 | Crash-loop breaker; rehydration of LSP docs, watches, and ptys into a restarted daemon | a daemon restart should look like a slow reconnect |
 | Structured `RemoteError` with remedy buttons, plus `th remote doctor` | one clear message per incident instead of raw error strings |
+| `HUT_BUILD_REMOTE_SERVER` is opt-in in every build; Zed builds from source by default in debug builds. `nomusl` is dropped | the dev build is the only binary that skips the manifest hash check (it is verified against its own hash), so it must never happen by accident; hut-server only targets musl on Linux |
 
 ## Failure handling and forgiveness
 
@@ -366,7 +367,11 @@ reads *test first → implementation*.
   `HutsonLabs/termhut.hutsonlabs.com`, and the download URL points there.
   Deliverables: musl cross builds, `hut-server-{channel}-{version}-{target}.gz`,
   `hut-server-manifest.json` (sha256 per target) embedded in the app, and CI
-  uploads to the GitHub release. `HUT_BUILD_REMOTE_SERVER` dev path.
+  uploads to the GitHub release. `HUT_BUILD_REMOTE_SERVER` dev path
+  (`hut_proto::dev_build`: Zed's value rules, `cargo build` for the client's
+  own platform and `cargo zigbuild` otherwise; `Manifest::verify` checks a dev
+  build against its own hash and refuses unlisted hashes otherwise). The
+  install channel is always `manifest::embedded().channel`.
 - **F2.2** CI job on the `web-container` runner running `HUT_SSH_IT=1`.
 
 ### Phase 3: SSH bootstrap and session (WS-D) — after Phases 1 and 2

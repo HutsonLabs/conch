@@ -60,6 +60,9 @@ case "$CHANNEL" in
   stable|nightly) ;;
   *) die "unknown channel '$CHANNEL' (expected stable or nightly)" ;;
 esac
+MANIFEST_DIR="$(dirname "$MANIFEST")"
+[[ -d "$MANIFEST_DIR" && -w "$MANIFEST_DIR" ]] \
+  || die "--manifest: directory $MANIFEST_DIR does not exist or is not writable"
 
 VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$TAURI/crates/hut-server/Cargo.toml" | head -1)"
 [[ -n "$VERSION" ]] || die "could not read the version from crates/hut-server/Cargo.toml"
@@ -90,7 +93,7 @@ for t in "${LINUX_TARGETS[@]}"; do LINUX_ARGS+=(--target "$t"); done
 # all three targets succeeded, so a failed run never leaves a partial set.
 mkdir -p "$OUT"
 STAGE="$(mktemp -d "$OUT/.hut-server-build.XXXXXX")"
-MANIFEST_TMP="$(mktemp "$(dirname "$MANIFEST")/.hut-server-manifest.XXXXXX")"
+MANIFEST_TMP="$(mktemp "$MANIFEST_DIR/.hut-server-manifest.XXXXXX")"
 trap 'rm -rf "$STAGE" "$MANIFEST_TMP"' EXIT
 
 sha256() { shasum -a 256 "$1" | cut -d' ' -f1; }
