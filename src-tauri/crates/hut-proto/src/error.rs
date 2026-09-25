@@ -66,7 +66,18 @@ impl RemoteError {
     /// An error with nothing tried yet and no detail; `retryable` follows
     /// from `kind`.
     pub fn new(stage: Stage, kind: Kind, remedy: Remedy) -> Self {
-        let _ = (stage, kind, remedy);
-        todo!("A1.6")
+        Self { stage, kind, retryable: kind == Kind::Transient, tried: Vec::new(), remedy, detail: String::new() }
+    }
+
+    /// Record what was attempted before giving up.
+    pub fn with_tried(mut self, tried: Vec<String>) -> Self {
+        self.tried = tried;
+        self
+    }
+
+    /// Attach the specifics the message needs.
+    pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = detail.into();
+        self
     }
 }

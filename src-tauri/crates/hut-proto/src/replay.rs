@@ -9,6 +9,8 @@
 // buffered, in order. The buffer is bounded: overflowing it means the link has
 // been gone too long to replay, and the session must start fresh.
 
+use std::collections::VecDeque;
+
 use crate::Envelope;
 
 /// What to do with an incoming envelope.
@@ -27,46 +29,71 @@ pub struct Overflow;
 
 /// One side's send buffer and receive watermark.
 #[derive(Debug)]
-pub struct ReplayBuffer {}
+pub struct ReplayBuffer {
+    capacity: usize,
+    /// Sent but unacknowledged, oldest (lowest id) first.
+    unacked: VecDeque<Envelope>,
+    /// The id the next outgoing envelope gets.
+    next_id: u32,
+    max_received: u32,
+}
 
 impl ReplayBuffer {
     /// A buffer holding at most `capacity` unacknowledged envelopes.
     pub fn new(capacity: usize) -> Self {
-        let _ = capacity;
-        todo!("A1.2")
+        Self { capacity, unacked: VecDeque::new(), next_id: 1, max_received: 0 }
     }
 
     /// Stamp an outgoing envelope (next id, `ack_id = max_received`), buffer a
-    /// copy, and return the stamped envelope to put on the wire.
-    pub fn send(&mut self, env: Envelope) -> Result<Envelope, Overflow> {
-        let _ = env;
-        todo!("A1.2")
+    /// copy, and return the stamped envelope to put on the wire. A refused
+    /// send consumes no id, so the peer never sees a gap.
+    pub fn send(&mut self, mut env: Envelope) -> Result<Envelope, Overflow> {
+        if self.unacked.len() >= self.capacity {
+            return Err(Overflow);
+        }
+        env.id = self.next_id;
+        env.ack_id = Some(self.max_received);
+        self.next_id += 1;
+        self.unacked.push_back(env.clone());
+        Ok(env)
     }
 
     /// Account for an incoming envelope: trim by its `ack_id`, then decide
-    /// whether it is new.
+    /// whether it is new. A duplicate's `ack_id` still counts: it is the
+    /// peer's current watermark, whatever the envelope it rides on.
     pub fn receive(&mut self, env: &Envelope) -> Receipt {
-        let _ = env;
-        todo!("A1.2")
+        if let Some(ack) = env.ack_id {
+            while self.unacked.front().is_some_and(|e| e.id <= ack) {
+                self.unacked.pop_front();
+            }
+        }
+        if env.id <= self.max_received {
+            return Receipt::Duplicate;
+        }
+        self.max_received = env.id;
+        Receipt::Deliver
     }
 
     /// Everything still unacknowledged, oldest first, restamped with the
     /// current `ack_id` — what to resend after `FlushBufferedMessages`.
     pub fn flush(&self) -> Vec<Envelope> {
-        todo!("A1.2")
+        self.unacked
+            .iter()
+            .map(|e| Envelope { ack_id: Some(self.max_received), ..e.clone() })
+            .collect()
     }
 
     /// Highest incoming id delivered so far (0 before any).
     pub fn max_received(&self) -> u32 {
-        todo!("A1.2")
+        self.max_received
     }
 
     /// Number of buffered, unacknowledged envelopes.
     pub fn len(&self) -> usize {
-        todo!("A1.2")
+        self.unacked.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        todo!("A1.2")
+        self.unacked.is_empty()
     }
 }

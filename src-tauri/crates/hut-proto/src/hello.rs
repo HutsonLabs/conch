@@ -35,7 +35,15 @@ pub struct ProtoMismatch {
 }
 
 /// Check the server's hello against ours.
+///
+/// Only `proto` has to match: the build string may differ (a
+/// `HUT_BUILD_REMOTE_SERVER` dev build reports its own), and a session with
+/// no shared caps is still a session — commands needing a missing cap fail
+/// individually.
 pub fn negotiate(ours: &Hello, theirs: &Hello) -> Result<Negotiated, ProtoMismatch> {
-    let _ = (ours, theirs);
-    todo!("A1.5")
+    if ours.proto != theirs.proto {
+        return Err(ProtoMismatch { ours: ours.proto, theirs: theirs.proto });
+    }
+    let caps = ours.caps.iter().filter(|c| theirs.caps.contains(c)).cloned().collect();
+    Ok(Negotiated { caps, server_build: theirs.build.clone() })
 }
