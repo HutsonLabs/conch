@@ -218,12 +218,19 @@ impl Fixture {
     /// publish the release, clear the asset server's faults and log, and wipe
     /// every install directory on the host.
     pub fn up(case: &str, switches: &[&str]) -> Fixture {
-        let name = format!("hut-install-{case}");
-        let mut args = vec!["up", "--name", &name];
+        Fixture::up_in(SCOPE, &format!("hut-install-{case}"), switches)
+    }
+
+    /// `up --name <name> <switches>` in fixture scope `scope`, then the same
+    /// release setup as [`Fixture::up`]. Suites that cut links or add
+    /// latency (the route, chaos and perf suites) use scopes of their own,
+    /// so their faults never reach another suite's host.
+    pub fn up_in(scope: &str, name: &str, switches: &[&str]) -> Fixture {
+        let mut args = vec!["up", "--name", name];
         args.extend_from_slice(switches);
         let out = Command::new(repo_root().join("scripts/sshd-fixture.sh"))
             .args(&args)
-            .env("HUT_FIXTURE_SCOPE", SCOPE)
+            .env("HUT_FIXTURE_SCOPE", scope)
             .output()
             .expect("run sshd-fixture.sh");
         assert!(out.status.success(), "sshd-fixture.sh up {switches:?} failed:\n{}", String::from_utf8_lossy(&out.stderr));
@@ -385,6 +392,25 @@ impl Fixture {
             .stdin(Stdio::null())
             .output()
             .expect("spawn ssh")
+    }
+
+    /// Run `script` in the container with `docker exec`, as `user` (`hut`
+    /// or `root`), bypassing sshd: the way in that still works while a
+    /// chaos case has the ssh port cut off, and the only way to run
+    /// `iptables` and `tc`. Panics on failure.
+    pub fn exec_as(&self, user: &str, script: &str) -> String {
+        let out = Command::new("docker")
+            .args(["exec", "-u", user, self.var("HUT_SSH_IT_CONTAINER"), "sh", "-c", script])
+            .stdin(Stdio::null())
+            .output()
+            .expect("docker exec");
+        assert!(
+            out.status.success(),
+            "docker exec as {user} failed ({}): {script}\n{}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
     pub fn exists(&self, path: &str) -> bool {

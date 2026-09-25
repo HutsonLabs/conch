@@ -24,6 +24,9 @@ hut-core = { path = "crates/hut-core" }
 # The wire protocol, install planner, manifest and recovery policy that
 # src/remote/ drives (the SSH install, `th remote doctor`).
 hut-proto = { path = "crates/hut-proto" }
+# RemoteClient and the Transport trait: SSH workspaces reach hut-server
+# through src/remote/session.rs over an SshTransport (src/remote/transport.rs).
+hut-client = { path = "crates/hut-client" }
 # `devtools` keeps the webview inspector (right-click → Inspect Element) in
 # release builds, not just debug ones. On macOS this leans on a private
 # WKWebView API, which rules out the App Store — term.hut ships as a signed

@@ -22,4 +22,8 @@ AllowTcpForwarding yes
 X11Forwarding no
 PrintMotd no
 Subsystem sftp internal-sftp
+# The chaos suite injects hut-server faults (HUT_SERVER_FAULT) into the
+# daemon an app starts, by writing them to ~/.ssh/environment: the app never
+# forwards such variables itself. Only these two names are honoured.
+PermitUserEnvironment HUT_SERVER_FAULT,HUT_SERVER_IDLE_MS
 LogLevel INFO

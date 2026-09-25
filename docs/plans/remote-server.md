@@ -558,3 +558,15 @@ reads *test first → implementation*.
     output (Phase 6);
   - the SSH trash arm still has only the lexical guard until it routes
     through hut-server.
+- **2026-09-25, route lane red (T3.2, T4.1, perf gate, T5.1–T5.4).**
+  - **Perf gate baseline** (`tests/remote_perf.rs`, Debian fixture, 100 ms
+    netem, median of 5): legacy `fs_list` of 2,000 entries 3,235 ms; legacy
+    repo-wide `content_search` 222 ms. Server numbers go here when the lane
+    is green.
+  - **The search half of the gate can't be 3×.** Legacy search is one exec
+    channel, two round trips; a request on an open session is still one, so
+    about 2× is the ceiling. The test holds search to 1.5× and `fs_list` to
+    3×. Needs a coordinator decision.
+  - **Server modes report the OS's error text** ("No such file or directory
+    (os error 2)"), as hut-core and the local arm do; only `legacy_ssh`
+    keeps SFTP's status text.

@@ -6052,6 +6052,7 @@ dependencies = [
  "bytes",
  "clap",
  "futures-util",
+ "hut-client",
  "hut-core",
  "hut-proto",
  "if-addrs",

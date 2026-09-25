@@ -7,13 +7,14 @@
 #
 # curl, wget, git, tmux and iptables are all present so that every "tool is
 # missing" case is a runtime switch (entrypoint.sh) rather than another image.
+# iproute2 is for the chaos and perf suites' `tc netem` latency.
 # python3 runs the stub language server (`hut-stub-lsp`, stub-lsp.py), and
 # `th` is a stub of the term.hut CLI (stub-th.sh) for the new-agent cases.
 FROM debian:bookworm-slim
 
 RUN apt-get update -qq \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-      openssh-server git curl wget ca-certificates iptables procps tmux gzip coreutils \
+      openssh-server git curl wget ca-certificates iptables iproute2 procps tmux gzip coreutils \
       python3 \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --uid 1000 --create-home --home-dir /home/hut --shell /bin/bash hut \

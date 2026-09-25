@@ -15,6 +15,11 @@
 //! editor loaded (hex SHA-256 of the file) and refuses a stale one with a
 //! `conflict:` error instead of overwriting (plan §3, "Saves are
 //! conflict-checked"). Without `baseHash` a save is unconditional, as today.
+//! The contract is the app's, the same for local and remote files, because
+//! the editor handles both: `fs_read_text` with `withHash: true` answers
+//! `{text, hash}` (the plain string otherwise), and the conflict error is
+//! `conflict:` followed by the JSON `{remoteHash}`, the hash of what is on
+//! disk now.
 //!
 //! No case lets the Finder run: `fs_trash` is only called on a missing path,
 //! which the local arm refuses before anything else, and no rename or copy
@@ -239,8 +244,21 @@ case!(write_text_with_a_stale_base_hash_is_refused, {
     let base = sha256_hex(b"loaded\n");
     std::fs::write(&p, "theirs\n").unwrap();
     let e = err("fs_write_text", json!({ "path": p, "contents": "mine\n", "baseHash": base }));
-    assert!(e.starts_with("conflict:"), "{e}");
+    let body = e.strip_prefix("conflict:").unwrap_or_else(|| panic!("a conflict: error, got {e:?}"));
+    let body: Value = serde_json::from_str(body.trim()).unwrap_or_else(|_| panic!("JSON after conflict:, got {e:?}"));
+    assert_eq!(body, json!({ "remoteHash": sha256_hex(b"theirs\n") }), "{e}");
     assert_eq!(std::fs::read_to_string(&p).unwrap(), "theirs\n", "a conflicted save overwrote the file");
+});
+
+case!(read_text_answers_the_hash_only_when_asked, {
+    let p = format!("{}/utf8.txt", repo_s());
+    let text = "héllo wörld\n日本語\n🎉 party\n";
+    assert_eq!(ok("fs_read_text", json!({ "path": p })), json!(text));
+    assert_eq!(ok("fs_read_text", json!({ "path": p, "withHash": false })), json!(text));
+    assert_eq!(
+        ok("fs_read_text", json!({ "path": p, "withHash": true })),
+        json!({ "text": text, "hash": sha256_hex(text.as_bytes()) })
+    );
 });
 
 // --- create / rename / copy-in / trash ------------------------------------------------

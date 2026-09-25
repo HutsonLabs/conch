@@ -9,13 +9,30 @@
 //! - `legacy_peer`: today's paired-device path. The app forwards the whole
 //!   invoke frame over the pinned mTLS peer link (`dispatch/1`) to a second
 //!   daemon, which runs it locally. See `support/peer.rs`.
-//! - `server_mem`, `server_ssh`, `server_peer`: the hut-server transports.
-//!   They are listed but `#[ignore]`d until their phase lands (T4.1 wires
-//!   Mem/Ssh, Phase 7 wires Peer). Wiring one means filling in its
-//!   [`Mode::connect`] arm and removing its `ignore`. The cases stay as they
-//!   are: the expectations here are the spec for every mode.
+//! - `server_ssh`: the same app and fixture, with the SSH workspace's `fs`,
+//!   `search` and `git` commands routed through hut-server (D4.1): the app
+//!   installs the real, cross-built `hut-server` from the fixture's
+//!   release-asset server on the first command, starts `proxy` over an exec
+//!   channel, and runs every such command on that one session.
+//! - `server_mem`: the same routing, with the session carried by
+//!   `MemTransport` instead of SSH (`HUT_REMOTE_MEM_SERVER`): the app runs
+//!   `hut-server proxy` on this machine, in a home of its own that is seeded
+//!   like the fixture. It pins the server path without docker's help.
+//! - `server_peer`: hut-server on a paired device. `#[ignore]`d until Phase 7
+//!   wires it: filling in its [`Mode::connect`] arm and removing its
+//!   `ignore`. The cases stay as they are: the expectations here are the
+//!   spec for every mode.
 //!
-//! Both legacy modes record current behavior, so they pass by design.
+//! Both legacy modes record current behavior, so they pass by design. The
+//! `legacy_ssh` app runs with `HUT_REMOTE_LEGACY=1`, which keeps the SSH arms
+//! of ssh.rs until Phase 8 deletes them; without it an SSH workspace goes
+//! through hut-server. After every case in a server mode, `remote_state`
+//! must report the workspace `connected`: a server mode that quietly fell
+//! back to the legacy arms fails there.
+//!
+//! The LSP and agent-launch cases need the `lsp` and `agents` capabilities,
+//! which hut-server serves from Phase 6; until then they stay `#[ignore]`d in
+//! the server modes.
 //!
 //! ## The seam
 //!
@@ -107,6 +124,17 @@
 //!   before `initialize`, and the status says the server exited
 //!   (`lsp_start_missing_server`).
 //!
+//! ## Error text
+//!
+//! Legacy SSH reports a failed file operation with the SFTP status text
+//! ("No such file: No such file", and the same for listing a file, since
+//! OpenSSH's sftp-server maps ENOTDIR to `SSH_FX_NO_SUCH_FILE`). Every other
+//! mode runs hut-core on the host and says what the OS said, as the app's
+//! local arm always has: "No such file or directory (os error 2)", "Not a
+//! directory (os error 20)". hut-server keeps the OS's text because it is
+//! the more precise of the two and the one hut-core shares with the local
+//! app ([`Ctx::sftp_errors`]).
+//!
 //! ## Known legacy peer divergences
 //!
 //! A legacy peer runs every command through the *local* arm on the paired
@@ -115,10 +143,6 @@
 //! every transport, so each one is pinned where it shows up, guarded by
 //! [`Ctx::legacy_peer`]:
 //!
-//! - **Errors are the OS's, not SFTP's.** A missing path is
-//!   "No such file or directory (os error 2)", not
-//!   "No such file: No such file", and listing a file is
-//!   "Not a directory (os error 20)".
 //! - **Local search follows directory symlinks**, so every hit under `src/`
 //!   comes back again under `link-to-src/` (`content_search_*`).
 //! - **`fs_trash` sends the path to the Finder's Trash** (macOS), where the
@@ -158,7 +182,8 @@ enum Mode {
     /// The current app to a paired device: whole frames forwarded over the
     /// mTLS peer link (`dispatch/1`) and run by the device's local arm.
     LegacyPeer,
-    /// hut-server in-process over `MemTransport` (Phase 4, T4.1).
+    /// hut-server on this machine over `MemTransport`, driven through the
+    /// app like every other mode (Phase 4, T4.1).
     ServerMem,
     /// hut-server over a real SSH exec channel (Phase 4, T4.1).
     ServerSsh,
@@ -167,6 +192,11 @@ enum Mode {
 }
 
 impl Mode {
+    /// A mode served by hut-server.
+    fn is_server(self) -> bool {
+        matches!(self, Mode::ServerMem | Mode::ServerSsh | Mode::ServerPeer)
+    }
+
     /// Short name used in scratch paths, so modes never share a directory.
     fn slug(self) -> &'static str {
         match self {
@@ -182,7 +212,8 @@ impl Mode {
     fn host(self) -> &'static Host {
         match self {
             Mode::LegacyPeer | Mode::ServerPeer => peer_host(),
-            Mode::LegacySsh | Mode::ServerMem | Mode::ServerSsh => ssh_host(),
+            Mode::LegacySsh | Mode::ServerSsh => ssh_host(),
+            Mode::ServerMem => mem_host(),
         }
     }
 
@@ -192,15 +223,23 @@ impl Mode {
         match self {
             Mode::LegacySsh => {
                 let client = ssh_app(ssh_host()).client();
-                Box::new(Legacy { client, conn: json!({ "host": HOST_ALIAS }), serialize: true })
+                Box::new(App { client, conn: json!({ "host": HOST_ALIAS }), serialize: true })
             }
             Mode::LegacyPeer => {
                 let pair = peer_pair();
-                Box::new(Legacy { client: pair.client(), conn: pair.conn(), serialize: false })
+                Box::new(App { client: pair.client(), conn: pair.conn(), serialize: false })
             }
-            Mode::ServerMem | Mode::ServerSsh | Mode::ServerPeer => {
-                panic!("{self:?} is not wired yet; see the module docs")
+            // One session carries every command, so there is no MaxSessions
+            // limit to stay under.
+            Mode::ServerSsh => {
+                let client = server_ssh_app(ssh_host()).client();
+                Box::new(App { client, conn: json!({ "host": HOST_ALIAS }), serialize: false })
             }
+            Mode::ServerMem => {
+                let client = mem_app().client();
+                Box::new(App { client, conn: json!({ "host": MEM_ALIAS }), serialize: false })
+            }
+            Mode::ServerPeer => panic!("{self:?} is not wired yet; see the module docs"),
         }
     }
 }
@@ -302,6 +341,22 @@ fn peer_host() -> &'static Host {
     static HOST: OnceLock<Host> = OnceLock::new();
     HOST.get_or_init(|| {
         let home = peer_pair().remote.home.to_string_lossy().into_owned();
+        let host = Host { home, distro: "local".into(), oracle: Oracle::Local };
+        let seed = repo_root().join("docker/sshd-test/seed-repo.sh");
+        host.sh(&format!("/bin/sh {} {}", q(&seed.to_string_lossy()), q(&host.repo())));
+        host
+    })
+}
+
+/// The `server_mem` workspace's host: a `remote/` dir inside the mem app's
+/// home, seeded like the fixture. Canonical, because the server resolves `~`
+/// to a real path and macOS's `/tmp` is a link.
+fn mem_host() -> &'static Host {
+    static HOST: OnceLock<Host> = OnceLock::new();
+    HOST.get_or_init(|| {
+        let remote = mem_app().home.join("remote");
+        std::fs::create_dir_all(&remote).unwrap();
+        let home = std::fs::canonicalize(&remote).unwrap().to_string_lossy().into_owned();
         let host = Host { home, distro: "local".into(), oracle: Oracle::Local };
         let seed = repo_root().join("docker/sshd-test/seed-repo.sh");
         host.sh(&format!("/bin/sh {} {}", q(&seed.to_string_lossy()), q(&host.repo())));
@@ -440,34 +495,88 @@ fn assert_remote_bytes(c: &Ctx, path: &str, want: &[u8]) {
     assert_eq!(got, want_sha, "{path} does not hold the expected {} bytes", want.len());
 }
 
-// --- legacy modes: `th web` over a Unix socket -----------------------------------
+// --- the apps under test: `th web` over a Unix socket ------------------------------
 
-/// The ~/.ssh/config alias the SSH-mode app knows the fixture by.
+/// The ~/.ssh/config alias the SSH-mode apps know the fixture by.
 const HOST_ALIAS: &str = "hut-conformance";
 
-/// One headless `term-hut web` for the SSH modes, whose isolated `$HOME`
+/// One headless `term-hut web` for `legacy_ssh`, whose isolated `$HOME`
 /// knows exactly one ssh host, the fixture, and has no ssh-agent, so no
-/// personal keys or hosts leak in.
+/// personal keys or hosts leak in. `HUT_REMOTE_LEGACY=1` keeps it on the
+/// SFTP/exec arms.
 fn ssh_app(fx: &Host) -> &'static Daemon {
     static APP: OnceLock<Daemon> = OnceLock::new();
     APP.get_or_init(|| {
-        Daemon::start("conformance", DaemonOpts::default(), |home| {
-            let ssh = home.join(".ssh");
-            std::fs::create_dir_all(&ssh).unwrap();
-            std::fs::write(
-                ssh.join("config"),
-                format!(
-                    "Host {HOST_ALIAS}\n  HostName {}\n  Port {}\n  User {}\n  IdentityFile {}\n",
-                    fx.var("HUT_SSH_IT_HOST"),
-                    fx.var("HUT_SSH_IT_PORT"),
-                    fx.var("HUT_SSH_IT_USER"),
-                    fx.var("HUT_SSH_IT_KEY"),
-                ),
-            )
-            .unwrap();
-            std::fs::copy(fx.var("HUT_SSH_IT_KNOWN_HOSTS"), ssh.join("known_hosts")).unwrap();
-        })
+        let opts = DaemonOpts { env: vec![("HUT_REMOTE_LEGACY".into(), "1".into())], ..Default::default() };
+        Daemon::start("conformance", opts, |home| write_ssh_config(home, fx))
     })
+}
+
+/// The `server_ssh` app: the same `~/.ssh` as [`ssh_app`], no legacy
+/// switch, and the release wiring that makes its first command install the
+/// real `hut-server` (cross-built for the fixture, published on the
+/// fixture's asset server, vouched for by a test manifest; see
+/// `support::install`).
+fn server_ssh_app(fx: &Host) -> &'static Daemon {
+    static APP: OnceLock<Daemon> = OnceLock::new();
+    APP.get_or_init(|| {
+        let release = support::install::release(fx.var("HUT_SSH_IT_PLATFORM"));
+        let tag_dir = Path::new(fx.var("HUT_SSH_IT_ASSET_DIR"))
+            .join(fx.var("HUT_SSH_IT_ASSET_REPO"))
+            .join("releases/download")
+            .join(format!("v{}", release.version));
+        std::fs::create_dir_all(&tag_dir).unwrap();
+        std::fs::copy(&release.gz, tag_dir.join(&release.asset)).unwrap();
+        let base = |url: &str| format!("{url}/{}/releases/download", fx.var("HUT_SSH_IT_ASSET_REPO"));
+        let opts = DaemonOpts {
+            env: vec![
+                ("HUT_SERVER_RELEASE_BASE".into(), base(fx.var("HUT_SSH_IT_ASSET_URL_REMOTE"))),
+                ("HUT_SERVER_RELEASE_BASE_LOCAL".into(), base(fx.var("HUT_SSH_IT_ASSET_URL"))),
+                ("HUT_SERVER_MANIFEST".into(), release.manifest.to_string_lossy().into_owned()),
+            ],
+            ..Default::default()
+        };
+        Daemon::start("conformance-srv", opts, |home| write_ssh_config(home, fx))
+    })
+}
+
+/// The ~/.ssh/config alias the `server_mem` app routes to `MemTransport`.
+/// It names no real host: with `HUT_REMOTE_MEM_SERVER` set, every SSH conn's
+/// session runs the local `hut-server`.
+const MEM_ALIAS: &str = "hut-conformance-mem";
+
+/// The `server_mem` app: SSH conns are served by the `hut-server` built from
+/// this checkout, run in `~/remote` of the app's own home.
+fn mem_app() -> &'static Daemon {
+    static APP: OnceLock<Daemon> = OnceLock::new();
+    APP.get_or_init(|| {
+        let opts = DaemonOpts {
+            env: vec![
+                ("HUT_REMOTE_MEM_SERVER".into(), support::server::server_bin().to_string_lossy().into_owned()),
+                ("HUT_REMOTE_MEM_HOME".into(), "{home}/remote".into()),
+            ],
+            ..Default::default()
+        };
+        Daemon::start("conformance-mem", opts, |_| {})
+    })
+}
+
+/// A `~/.ssh` in `home` that knows exactly one host, the fixture.
+fn write_ssh_config(home: &Path, fx: &Host) {
+    let ssh = home.join(".ssh");
+    std::fs::create_dir_all(&ssh).unwrap();
+    std::fs::write(
+        ssh.join("config"),
+        format!(
+            "Host {HOST_ALIAS}\n  HostName {}\n  Port {}\n  User {}\n  IdentityFile {}\n",
+            fx.var("HUT_SSH_IT_HOST"),
+            fx.var("HUT_SSH_IT_PORT"),
+            fx.var("HUT_SSH_IT_USER"),
+            fx.var("HUT_SSH_IT_KEY"),
+        ),
+    )
+    .unwrap();
+    std::fs::copy(fx.var("HUT_SSH_IT_KNOWN_HOSTS"), ssh.join("known_hosts")).unwrap();
 }
 
 /// Legacy SSH commands run one at a time across the whole suite. Each one
@@ -477,15 +586,15 @@ fn ssh_app(fx: &Host) -> &'static Daemon {
 /// real legacy limit, but not what these cases pin.
 static LEGACY_SSH_CALLS: Mutex<()> = Mutex::new(());
 
-/// A legacy-mode client: a WebSocket to the app, with the mode's `conn`.
-struct Legacy {
+/// A mode's client: a WebSocket to its app, with the mode's `conn`.
+struct App {
     client: WsClient,
     conn: Value,
     /// Hold `LEGACY_SSH_CALLS` for each call.
     serialize: bool,
 }
 
-impl Remote for Legacy {
+impl Remote for App {
     fn call(&mut self, cmd: &str, args: Value) -> Result<Value, String> {
         // A panicking case poisons the lock but leaves nothing inconsistent.
         let _one_at_a_time =
@@ -550,13 +659,19 @@ impl Ctx {
         self.mode == Mode::LegacyPeer
     }
 
+    /// True when failed file operations report SFTP status texts, which
+    /// only legacy SSH does (see "Error text" in the module docs).
+    fn sftp_errors(&self) -> bool {
+        self.mode == Mode::LegacySsh
+    }
+
     /// The error text for a path that doesn't exist, which depends on the
     /// arm that ran the command.
     fn no_such_file(&self) -> &'static str {
-        if self.legacy_peer("errors are the OS's, not SFTP's") {
-            "No such file or directory (os error 2)"
-        } else {
+        if self.sftp_errors() {
             "No such file: No such file"
+        } else {
+            "No such file or directory (os error 2)"
         }
     }
 
@@ -621,30 +736,42 @@ fn run(mode: Mode, case: fn(&mut Ctx)) {
     let remote = mode.connect();
     let mut ctx = Ctx { mode, fx, remote };
     case(&mut ctx);
+    if mode.is_server() {
+        // The case's commands really went through hut-server: the session
+        // they rode on is up.
+        let state = ctx.ok("remote_state", json!({}));
+        assert_eq!(state["state"], "connected", "the workspace's hut-server session: {state}");
+    }
 }
 
 /// Declare the cases once and get one `#[test]` per case per mode, e.g.
-/// `legacy_ssh::fs_list_root` and `server_ssh::fs_list_root`.
+/// `legacy_ssh::fs_list_root` and `server_ssh::fs_list_root`. The first list
+/// is the `fs`/`search`/`git` cases, which every server mode serves now; the
+/// second (after `;`) needs capabilities hut-server serves from Phase 6.
 macro_rules! conformance {
-    ($($case:ident),* $(,)?) => {
+    ($($case:ident),* $(,)? ; $($later:ident),* $(,)?) => {
         mod legacy_ssh {
             $( #[test] fn $case() { super::run(super::Mode::LegacySsh, super::cases::$case) } )*
+            $( #[test] fn $later() { super::run(super::Mode::LegacySsh, super::cases::$later) } )*
         }
         mod legacy_peer {
             $( #[test] fn $case() { super::run(super::Mode::LegacyPeer, super::cases::$case) } )*
+            $( #[test] fn $later() { super::run(super::Mode::LegacyPeer, super::cases::$later) } )*
         }
         mod server_mem {
+            $( #[test] fn $case() { super::run(super::Mode::ServerMem, super::cases::$case) } )*
             $(
                 #[test]
-                #[ignore = "server/Mem mode is wired in Phase 4 (T4.1)"]
-                fn $case() { super::run(super::Mode::ServerMem, super::cases::$case) }
+                #[ignore = "hut-server serves lsp and agents in Phase 6"]
+                fn $later() { super::run(super::Mode::ServerMem, super::cases::$later) }
             )*
         }
         mod server_ssh {
+            $( #[test] fn $case() { super::run(super::Mode::ServerSsh, super::cases::$case) } )*
             $(
                 #[test]
-                #[ignore = "server/Ssh mode is wired in Phase 4 (T4.1)"]
-                fn $case() { super::run(super::Mode::ServerSsh, super::cases::$case) }
+                #[ignore = "hut-server serves lsp and agents in Phase 6"]
+                fn $later() { super::run(super::Mode::ServerSsh, super::cases::$later) }
             )*
         }
         mod server_peer {
@@ -652,6 +779,11 @@ macro_rules! conformance {
                 #[test]
                 #[ignore = "server/Peer mode is wired in Phase 7 (WS-E)"]
                 fn $case() { super::run(super::Mode::ServerPeer, super::cases::$case) }
+            )*
+            $(
+                #[test]
+                #[ignore = "server/Peer mode is wired in Phase 7 (WS-E)"]
+                fn $later() { super::run(super::Mode::ServerPeer, super::cases::$later) }
             )*
         }
     };
@@ -682,6 +814,7 @@ conformance! {
     write_text_shorter,
     write_text_missing_refused,
     write_text_directory_refused,
+    write_text_base_hash_conflict,
     create_file_and_dir,
     create_existing_refused,
     rename_simple,
@@ -693,6 +826,7 @@ conformance! {
     trash_file_and_dir,
     trash_missing_path,
     trash_refuses_shallow_paths,
+    copy_in_local_file_and_dir,
     content_search_literal_case_insensitive,
     content_search_case_sensitive,
     content_search_whole_word,
@@ -703,7 +837,7 @@ conformance! {
     content_search_bad_regex,
     git_status_repo,
     git_status_not_a_repo,
-    git_changed_files_repo,
+    git_changed_files_repo;
     lsp_start_reports_ready,
     lsp_start_missing_server,
     lsp_hover_word,
@@ -966,16 +1100,16 @@ mod cases {
         assert_eq!(e, c.no_such_file());
     }
 
-    /// Listing a regular file fails with the same text as a missing path.
-    /// OpenSSH's sftp-server maps ENOTDIR to the same `SSH_FX_NO_SUCH_FILE`
-    /// status as ENOENT. The local arm says what the OS said.
+    /// Listing a regular file fails. Over SFTP it has the same text as a
+    /// missing path: OpenSSH's sftp-server maps ENOTDIR to the same
+    /// `SSH_FX_NO_SUCH_FILE` status as ENOENT. hut-core says what the OS said.
     pub fn fs_list_not_a_dir(c: &mut Ctx) {
         let repo = c.repo();
         let e = c.err("fs_list", json!({ "path": format!("{repo}/README.md") }));
-        if c.legacy_peer("errors are the OS's, not SFTP's") {
-            assert_eq!(e, "Not a directory (os error 20)");
-        } else {
+        if c.sftp_errors() {
             assert_eq!(e, "No such file: No such file");
+        } else {
+            assert_eq!(e, "Not a directory (os error 20)");
         }
     }
 
@@ -1135,6 +1269,46 @@ mod cases {
         assert_eq!(e, "path is a directory");
     }
 
+    /// Saves are conflict-checked (plan §3, T5.5). The editor loads with
+    /// `withHash` and saves with that `baseHash`; a file that changed
+    /// underneath is refused with `conflict:` and the JSON `{remoteHash}`,
+    /// and left exactly as it is. The legacy modes predate the contract:
+    /// neither answers `withHash`, and legacy SSH never checks the hash.
+    pub fn write_text_base_hash_conflict(c: &mut Ctx) {
+        if !c.mode.is_server() {
+            let _ = writeln!(std::io::stderr(), "{:?} write_text_base_hash_conflict: not characterized", c.mode);
+            return;
+        }
+        let dir = c.scratch("write_text_base_hash_conflict");
+        let path = format!("{dir}/f.txt");
+        c.fx.sh(&format!("printf 'loaded\\n' > {}", q(&path)));
+        let loaded = c.ok("fs_read_text", json!({ "path": path, "withHash": true }));
+        assert_eq!(loaded, json!({ "text": "loaded\n", "hash": sha256_hex(b"loaded\n") }));
+        assert_eq!(c.ok("fs_read_text", json!({ "path": path })), json!("loaded\n"), "no hash unless asked");
+
+        // Someone changes the file on the host after the editor loaded it.
+        c.fx.sh(&format!("printf 'theirs\\n' > {}", q(&path)));
+        let e = c.err("fs_write_text", json!({ "path": path, "contents": "mine\n", "baseHash": loaded["hash"] }));
+        let body = e.strip_prefix("conflict:").unwrap_or_else(|| panic!("a conflict: error, got {e:?}"));
+        let body: Value = serde_json::from_str(body.trim()).unwrap_or_else(|_| panic!("JSON after conflict:, got {e:?}"));
+        assert_eq!(body["remoteHash"], sha256_hex(b"theirs\n"), "{e}");
+        assert_remote_bytes(c, &path, b"theirs\n");
+
+        // Saving on top of what is there now lands.
+        let theirs = body["remoteHash"].clone();
+        assert_eq!(c.ok("fs_write_text", json!({ "path": path, "contents": "mine\n", "baseHash": theirs })), Value::Null);
+        assert_remote_bytes(c, &path, b"mine\n");
+
+        // So does a >1 MB save, whole, before the reply.
+        let big: String = (0..40_000).map(|i| format!("line {i:05} of a checked save ✓\n")).collect();
+        assert!(big.len() > 1_000_000);
+        let mine = sha256_hex(b"mine\n");
+        assert_eq!(c.ok("fs_write_text", json!({ "path": path, "contents": big, "baseHash": mine })), Value::Null);
+        assert_remote_bytes(c, &path, big.as_bytes());
+        let reread = c.ok("fs_read_text", json!({ "path": path, "withHash": true }));
+        assert_eq!(reread["hash"], sha256_hex(big.as_bytes()));
+    }
+
     // create -------------------------------------------------------------------
 
     pub fn create_file_and_dir(c: &mut Ctx) {
@@ -1288,6 +1462,39 @@ mod cases {
             };
             assert_eq!(c.err("fs_trash", json!({ "path": path })), why, "{path}");
         }
+    }
+
+    // copy-in --------------------------------------------------------------------
+
+    /// A Finder drop onto a remote tree: `src` is a path on the machine the
+    /// app runs on (here, the test's own), and what it names ends up on the
+    /// host. Folders arrive whole, binary and >1 MB files byte-exact, and a
+    /// taken name is `exists:` unless `keepBoth`.
+    pub fn copy_in_local_file_and_dir(c: &mut Ctx) {
+        let dir = c.scratch("copy_in_local_file_and_dir");
+        let local = PathBuf::from(format!("/tmp/hut-conformance-drop-{}-{}", std::process::id(), c.mode.slug()));
+        let _ = std::fs::remove_dir_all(&local);
+        std::fs::create_dir_all(local.join("folder/inner")).unwrap();
+        std::fs::write(local.join("drop.txt"), "dropped\n").unwrap();
+        std::fs::write(local.join("folder/a.txt"), "alpha\n").unwrap();
+        let blob: Vec<u8> = (0..1_200_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+        std::fs::write(local.join("folder/inner/blob.bin"), &blob).unwrap();
+        let src = |name: &str| local.join(name).to_string_lossy().into_owned();
+        let drop = |c: &mut Ctx, name: &str, keep_both: bool| {
+            c.call("fs_copy_in", json!({ "src": src(name), "destDir": dir, "overwrite": false, "keepBoth": keep_both }))
+        };
+
+        assert_eq!(drop(c, "drop.txt", false), Ok(json!({ "path": format!("{dir}/drop.txt") })));
+        assert_eq!(c.fx.cat(&format!("{dir}/drop.txt")), "dropped\n");
+
+        assert_eq!(drop(c, "folder", false), Ok(json!({ "path": format!("{dir}/folder") })));
+        assert_eq!(c.fx.cat(&format!("{dir}/folder/a.txt")), "alpha\n");
+        assert_eq!(c.fx.sha256(&format!("{dir}/folder/inner/blob.bin")), sha256_hex(&blob));
+
+        assert_eq!(drop(c, "drop.txt", false), Err(r#"exists: "drop.txt" already exists"#.to_string()));
+        assert_eq!(drop(c, "drop.txt", true), Ok(json!({ "path": format!("{dir}/drop 2.txt") })));
+        assert_eq!(c.fx.cat(&format!("{dir}/drop 2.txt")), "dropped\n");
+        let _ = std::fs::remove_dir_all(&local);
     }
 
     // content_search -------------------------------------------------------------

@@ -23,6 +23,9 @@
 //!   another legacy SSH defect);
 //! - a handler panic takes only the daemon down, and commands before it are
 //!   unaffected;
+//! - `fs_copy_in` copies what the client sent, never a path on this host:
+//!   the dropped file or folder is on the client's machine, so the request
+//!   carries its contents (below);
 //! - commands of the caps not served yet (watch, lsp, pty, agents) fail
 //!   with an error naming the cap;
 //! - T4.2: a tree expanded three levels deep costs at most one request per
@@ -147,6 +150,12 @@ fn p(path: &Path) -> String {
 
 /// A listing reply without the caller's `token`: the token is the client's
 /// stale-listing bookkeeping, not part of the listing.
+/// Base64, as `{"$bin": …}` frames bytes on the wire.
+fn b64(bytes: &[u8]) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
 fn untokened(mut v: Value) -> Value {
     if let Some(o) = v.as_object_mut() {
         o.remove("token");
@@ -221,11 +230,18 @@ fn cases() -> Vec<Case> {
         .check(|r, _| assert!(r.join("moved.txt").is_file() && !r.join("alpha.txt").exists())),
         case("fs_trash", |r| json!({ "path": p(&r.join("new.txt")) }))
             .check(|r, _| assert!(!r.join("new.txt").exists())),
+        // The dropped file lives on the client: its bytes arrive in the
+        // request (see "fs_copy_in" below), never as a path on this host.
         case("fs_copy_in", |r| {
-            json!({ "src": p(&r.join("../outside.txt")), "destDir": p(r), "overwrite": false, "keepBoth": false })
+            json!({
+                "destDir": p(r), "name": "dropped.txt", "overwrite": false, "keepBoth": false,
+                "entries": [{ "path": "", "$bin": b64(b"dropped\n") }],
+            })
         })
-        .setup("printf 'dropped\\n' > ../outside.txt")
-        .check(|r, _| assert_eq!(std::fs::read_to_string(r.join("outside.txt")).unwrap(), "dropped\n")),
+        .check(|r, v| {
+            assert_eq!(std::fs::read_to_string(r.join("dropped.txt")).unwrap(), "dropped\n");
+            assert_eq!(v, &json!({ "path": p(&r.join("dropped.txt")) }));
+        }),
         case("ssh_realpath", |r| json!({ "path": p(&r.join("src/../README.md")) }))
             .check(|r, v| assert_eq!(v, &json!(p(&r.join("README.md"))))),
         // ---- search
@@ -533,6 +549,122 @@ fn watch_lsp_pty_and_agents_commands_name_the_missing_cap() {
         let r = remote(&e);
         assert_eq!(r.stage, Stage::Command, "{cmd}");
         assert!(r.detail.contains(cap) && e.message.contains(cap), "{cmd}: the error names the `{cap}` cap: {e:?}");
+    }
+    ping_ok(&mut server.link, &mut server.s);
+}
+
+// ---------------------------------------------------------------------------
+// fs_copy_in: a drop from the client's machine
+// ---------------------------------------------------------------------------
+//
+// A Finder drop onto a remote tree names a file or folder on the CLIENT. The
+// app reads it there and sends its contents; the server lays them out under
+// `destDir/<name>` with fs_rename's conflict rules (`exists:` unless
+// `overwrite` or `keepBoth`) and answers `{ path }`, the destination used.
+//
+// The request: `{ destDir, name, overwrite, keepBoth, entries }`. `name` is
+// the dropped item's own name (one path component). `entries` lists the
+// item itself as `path: ""` and, for a folder, everything under it by
+// relative `/`-separated path, parents before children; a folder is
+// `{ path, dir: true }`, a file `{ path, "$bin": <base64 contents> }`. The
+// whole drop lands or none of it does: a refused request leaves nothing at
+// the destination.
+
+/// A drop request for `entries` named `name` into `dest`.
+fn drop_args(dest: &Path, name: &str, entries: Value) -> Value {
+    json!({ "destDir": p(dest), "name": name, "overwrite": false, "keepBoth": false, "entries": entries })
+}
+
+#[test]
+fn fs_copy_in_lays_out_a_dropped_folder() {
+    let mut server = Server::start();
+    let dest = server.dir("drop-dir");
+    let got = server.ok(
+        "fs_copy_in",
+        drop_args(
+            &dest,
+            "photos",
+            json!([
+                { "path": "", "dir": true },
+                { "path": "a.txt", "$bin": b64(b"alpha\n") },
+                { "path": "nested", "dir": true },
+                { "path": "nested/b.bin", "$bin": b64(&[0, 1, 2, 255]) },
+                { "path": "empty", "dir": true },
+            ]),
+        ),
+    );
+    assert_eq!(got, json!({ "path": p(&dest.join("photos")) }));
+    assert_eq!(std::fs::read_to_string(dest.join("photos/a.txt")).unwrap(), "alpha\n");
+    assert_eq!(std::fs::read(dest.join("photos/nested/b.bin")).unwrap(), [0, 1, 2, 255]);
+    assert!(dest.join("photos/empty").is_dir());
+}
+
+#[test]
+fn fs_copy_in_follows_the_rename_conflict_rules() {
+    let mut server = Server::start();
+    let dest = server.dir("drop-conflict");
+    std::fs::write(dest.join("note.txt"), "theirs\n").unwrap();
+    let file = |text: &[u8]| json!([{ "path": "", "$bin": b64(text) }]);
+
+    let e = server.err("fs_copy_in", drop_args(&dest, "note.txt", file(b"mine\n")));
+    assert_eq!(e.message, r#"exists: "note.txt" already exists"#);
+    assert_eq!(std::fs::read_to_string(dest.join("note.txt")).unwrap(), "theirs\n");
+
+    let mut keep = drop_args(&dest, "note.txt", file(b"mine\n"));
+    keep["keepBoth"] = json!(true);
+    let kept = dest.join(fs::keep_both_name("note.txt", false, 2));
+    assert_eq!(server.ok("fs_copy_in", keep), json!({ "path": p(&kept) }));
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), "mine\n");
+
+    let mut over = drop_args(&dest, "note.txt", file(b"mine\n"));
+    over["overwrite"] = json!(true);
+    assert_eq!(server.ok("fs_copy_in", over), json!({ "path": p(&dest.join("note.txt")) }));
+    assert_eq!(std::fs::read_to_string(dest.join("note.txt")).unwrap(), "mine\n");
+}
+
+/// The old request shape named the source by path. On a remote host that
+/// path is the client's, so reading it here would copy whatever this host
+/// has there. It is refused, and nothing is copied.
+#[test]
+fn fs_copy_in_never_reads_a_source_path_on_the_server() {
+    let mut server = Server::start();
+    let dest = server.dir("drop-src");
+    let here = server.dir("drop-src-origin").join("secret.txt");
+    std::fs::write(&here, "this host's file\n").unwrap();
+    let e = server.err(
+        "fs_copy_in",
+        json!({ "src": p(&here), "destDir": p(&dest), "overwrite": false, "keepBoth": false }),
+    );
+    assert_eq!(remote(&e).kind, Kind::Bug, "a request without entries is malformed: {e:?}");
+    assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0, "nothing was copied");
+}
+
+/// Names and entry paths come from the client and must stay inside the
+/// drop: no `..`, no absolute paths, no separators in `name`. A refused
+/// drop leaves nothing behind, even when its bad entry comes last.
+#[test]
+fn fs_copy_in_refuses_paths_that_escape_the_drop() {
+    let mut server = Server::start();
+    let dest = server.dir("drop-escape").join("in");
+    std::fs::create_dir_all(&dest).unwrap();
+    let bad: Vec<(&str, Value)> = vec![
+        ("..", json!([{ "path": "", "dir": true }])),
+        ("a/b", json!([{ "path": "", "$bin": b64(b"x") }])),
+        ("", json!([{ "path": "", "$bin": b64(b"x") }])),
+        ("up", json!([{ "path": "", "dir": true }, { "path": "ok.txt", "$bin": b64(b"x") }, { "path": "../../escaped.txt", "$bin": b64(b"x") }])),
+        ("abs", json!([{ "path": "", "dir": true }, { "path": p(&dest.parent().unwrap().join("escaped.txt")), "$bin": b64(b"x") }])),
+        ("dots", json!([{ "path": "", "dir": true }, { "path": "a/../../escaped.txt", "$bin": b64(b"x") }])),
+        // Children under a file, or a file with no contents, are malformed.
+        ("file-parent", json!([{ "path": "", "$bin": b64(b"x") }, { "path": "child.txt", "$bin": b64(b"x") }])),
+        ("no-bytes", json!([{ "path": "" }])),
+        ("no-root", json!([{ "path": "orphan.txt", "$bin": b64(b"x") }])),
+    ];
+    for (name, entries) in bad {
+        let e = server.err("fs_copy_in", drop_args(&dest, name, entries.clone()));
+        assert_eq!(remote(&e).stage, Stage::Command, "{name} {entries}: {e:?}");
+        assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0, "{name}: a refused drop left something behind");
+        assert!(!dest.parent().unwrap().join("escaped.txt").exists(), "{name} escaped the drop");
+        assert!(!dest.parent().unwrap().parent().unwrap().join("escaped.txt").exists(), "{name} escaped the drop");
     }
     ping_ok(&mut server.link, &mut server.s);
 }
