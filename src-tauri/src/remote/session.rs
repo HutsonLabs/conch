@@ -1793,11 +1793,77 @@ pub fn conn_json(conn: &SshConn) -> Value {
 /// up to 30 bytes long. 36^7 names are plenty for one user's hosts.
 const IDENTIFIER_LEN: usize = 7;
 
-/// The `--identifier` of `conn`'s workspace daemon: stable for the anchor,
-/// distinct between anchors, and short and plain enough for a socket path
-/// (Zed's `workspace-<id>`, shortened as [`IDENTIFIER_LEN`] explains).
+/// The `--identifier` of `conn`'s workspace daemon: stable for the anchor
+/// and this app install, distinct between anchors and between installs, and
+/// short and plain enough for a socket path (Zed's per-workspace
+/// `workspace-<id>`, shortened as [`IDENTIFIER_LEN`] explains). Per install
+/// because a fresh connect kills whatever daemon holds the identifier: two
+/// Macs (or a dev and a release build) on one user@host must each have
+/// their own, as a paired device's clients do (`peer-<clientFp>/…`).
 pub fn identifier(conn: &SshConn) -> String {
-    short_name(&conn.key())
+    identifier_for(&install_id(), conn)
+}
+
+/// [`identifier`] for the install `install`.
+fn identifier_for(install: &str, conn: &SshConn) -> String {
+    short_name(&format!("{install}\0{}", conn.key()))
+}
+
+/// This app install's id: random, minted on first use and kept in
+/// `~/.term.hut/remote/` (a dev build keeps its own), so a restarted app
+/// finds the daemons it left running. Without a home to keep it in, the
+/// process gets one of its own, which only costs a restart of its daemons.
+#[cfg(not(test))]
+fn install_id() -> String {
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| {
+        let dir = std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".term.hut/remote"));
+        match dir.map(|dir| install_id_at(&dir)) {
+            Some(Ok(id)) => id,
+            other => {
+                if let Some(Err(e)) = other {
+                    eprintln!("[remote] keeping this install's id failed ({e}); its daemons last this run only");
+                }
+                random_hex().unwrap_or_else(|_| format!("pid-{}", std::process::id()))
+            }
+        }
+    })
+    .clone()
+}
+
+/// Unit tests never read the user's home.
+#[cfg(test)]
+fn install_id() -> String {
+    "test-install".to_string()
+}
+
+/// The install id kept in `dir` (created 0700 if need be), minting one.
+fn install_id_at(dir: &Path) -> Result<String, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let file = dir.join(if cfg!(debug_assertions) { "install-id-dev" } else { "install-id" });
+    if let Ok(text) = std::fs::read_to_string(&file) {
+        let id = text.trim();
+        if id.len() >= 16 && id.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Ok(id.to_string());
+        }
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    let id = random_hex()?;
+    // Written whole, then renamed into place: a torn write never leaves a
+    // short id that a later run would take.
+    let tmp = dir.join(format!(".install-id.{}", std::process::id()));
+    std::fs::write(&tmp, &id).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, &file).map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok(id)
+}
+
+/// 16 random bytes as hex.
+fn random_hex() -> Result<String, String> {
+    use std::io::Read;
+    let mut bytes = [0u8; 16];
+    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).map_err(|e| format!("/dev/urandom: {e}"))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// The identifier of `conn`'s daemon when every session runs the local
