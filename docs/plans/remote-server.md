@@ -1,0 +1,503 @@
+# Remote server: a resident `hut-server` for SSH workspaces and paired devices
+
+Plan, 2026-09-24 (rev 2). Written for an agent team working test-first.
+
+**Owner decisions (2026-09-24):**
+1. The binary is **downloaded from GitHub on the remote host the first time
+   it connects**.
+2. Targets: `x86_64`/`aarch64` Linux plus Apple Silicon macOS.
+3. **Paired devices move onto `hut-server` in v1.** There will be one remote
+   agent, reached over two transports.
+4. **v1 matches Zed's remote development as closely as possible.** Wherever
+   Zed has made a choice, we copy it. Every deviation is listed in the
+   "Deviations from Zed" table, with its reason.
+5. **The server is required, so error handling and forgiveness are part of
+   the design, not a later polish pass.** See "Failure handling and
+   forgiveness". No phase is accepted until its failure-matrix rows pass.
+
+This file is the only record of these decisions. Change them here.
+
+## Why
+
+Today an SSH workspace is driven entirely from the laptop: `ssh.rs` keeps a
+pool of russh handles and every command is an SFTP op or an `exec`. A paired
+device is driven differently: whole app `dispatch()` frames are forwarded over
+mTLS to the full app on the other machine. Both approaches share two problems:
+
+- **Nothing survives a drop.** A remote language server restarts cold, and
+  requests that were in flight are lost.
+- **The two transports have unrelated code paths.** A fix to one doesn't reach
+  the other.
+
+Zed solves this with a resident headless server that holds the project's state
+and outlives the connection. v1 does the same, and puts both SSH hosts and
+paired devices on it.
+
+## Architecture
+
+```
+laptop (term.hut app)                         remote host / paired device
+┌───────────────────────┐   transport    ┌──────────────────────────────────┐
+│ UI, editor, unsaved   │  ───────────▶  │ hut-server proxy  (per connect)   │
+│ buffers (backed up    │  SSH exec chan │     │ stdin/stdout/stderr .sock   │
+│ locally)              │  or peer mTLS  │     ▼                              │
+│ RemoteClient (hut-    │                │ hut-server run   (daemon, 10 min  │
+│ proto: seq/ack/replay,│                │   idle) → fs, search, git, watch, │
+│ heartbeat, reconnect) │                │   lsp, pty, agents (hut-core)     │
+└───────────────────────┘                └──────────────────────────────────┘
+```
+
+- **Crates**, with the repo converted to a Cargo workspace:
+  - `crates/hut-proto`: prost message definitions, codec, replay buffer,
+    heartbeat state machine, install planner. All pure logic.
+  - `crates/hut-core`: the command implementations (fs, search, git, watch,
+    lsp, pty, agents), extracted from `src-tauri` with **no Tauri dependency**.
+    The local app, `hut-server`, and therefore every peer all run the same code.
+  - `crates/hut-server`: the binary (`run`, `proxy`, `version`), built static
+    (musl) for Linux and native for `aarch64-apple-darwin`.
+- **Transports.** There is one `RemoteClient` and a `Transport` trait with
+  three implementations:
+  - `SshTransport`: an exec channel on the pooled russh connection;
+  - `PeerTransport`: a pinned mTLS stream to the paired device's app daemon,
+    which pipes it into a locally spawned `hut-server proxy`;
+  - `MemTransport`: for tests.
+
+  The server can't tell which transport carried a message.
+- **The server is required, as in Zed.** An SSH or peer workspace talks only
+  to `hut-server`. There is no silent fallback to another transport. Being
+  required means the system must work hard to recover by itself, and when it
+  can't, it must say clearly what went wrong and what to do next. That design
+  has its own section below. The legacy SFTP/exec workspace path and peer
+  `dispatch/1` forwarding are deleted in the final phase, once the parity
+  harness proves the server path is equivalent. `ssh.rs` keeps connect,
+  auth, host keys, install, and terminals.
+
+## Zed behavior we copy exactly
+
+These are the spec. Each row becomes a test.
+
+| Area | Zed behavior (source) | term.hut v1 |
+| --- | --- | --- |
+| Binary location | `~/.zed_server/zed-remote-server-{channel}-{version}` | `~/.hut_server/hut-server-{channel}-{version}` (channel = `stable`/`nightly`) |
+| Version rule | exact match to the client, or install | same |
+| Install source | remote host downloads with `curl`, falling back to `wget`, from zed.dev | remote host downloads from the **GitHub release asset**, `curl` then `wget` |
+| Install fallback | remote download fails → client downloads locally and uploads over SFTP/SCP; setting `upload_binary_over_ssh` forces this | same; setting `remote.upload_binary_over_ssh` |
+| Install step | `.gz` to a temp name, then `gunzip -f && chmod && mv` (atomic) | same |
+| Dev override | `ZED_BUILD_REMOTE_SERVER` builds from source and uploads | `HUT_BUILD_REMOTE_SERVER` (used by agents and CI) |
+| Subcommands | `run --log-file --pid-file --stdin-socket --stdout-socket --stderr-socket`, `proxy --identifier [--reconnect]`, `version` | same flags |
+| State dir | `server_state/<identifier>/{server.pid,stdin.sock,stdout.sock,stderr.sock}` | `~/.local/share/term-hut/server_state/<id>/…` (macOS: `~/Library/Application Support/term-hut/…`) |
+| Logs | `logs/server-<id>.log`, rotated; the log stream is sent to the client over the stderr socket | same |
+| Proxy, fresh connect | kills any existing daemon for the id, removes sockets, spawns the daemon (stdio null), polls every 20 ms for the sockets, 10 s timeout | same |
+| Proxy, `--reconnect` | attaches to the existing daemon; errors if none is running | same (exit code distinguishes "server not running") |
+| Daemon idle | exits after 10 min with no connection | same |
+| Framing | u32 LE length + protobuf `Envelope` | same (prost) |
+| Envelope | `id`, `responding_to`, `ack_id`, payload `oneof` | same fields |
+| Acks | every outgoing envelope carries `ack_id = max_received`; the sender trims its buffer up to `ack_id` | same |
+| Resync | on reconnect the client sends `FlushBufferedMessages`; both sides resend unacked messages; server replies `Ack` | same |
+| Heartbeat | `Ping` every 5 s, 5 s timeout; any traffic resets the count; 5 misses → reconnect | same constants |
+| Reconnect | max 3 attempts, then disconnected; initial connect timeout 60 s | same |
+| Unsaved changes | buffers are backed up locally, so a failed reconnect loses nothing | same (the editor persists dirty remote buffers) |
+| Connection UI | stages reported to a status delegate ("Starting proxy", "Downloading remote server", …) | same stages, shown in the connect dialog and workspace chip |
+| Split | local: UI, highlighting, AI. Remote: files, LSP, git, search, tasks. Terminals are separate SSH sessions | same; SSH terminals stay tmux-over-SSH-channel |
+
+## Deviations from Zed
+
+| Deviation | Why |
+| --- | --- |
+| russh channel multiplexing instead of the system `ssh` binary + ControlMaster | term.hut's SSH stack is russh (auth, host keys, agent, askpass UI). Channels on one pooled session are the ControlMaster equivalent. Switching to system `ssh` is a separate project. |
+| Download from GitHub releases, not a vendor server | owner decision 1 |
+| SHA-256 of the binary checked against a manifest compiled into the app | Zed trusts its own HTTPS host. We add a hash check because the peer transport lets another device ask us to run a binary. It changes no behavior when things are correct. |
+| Peer transport (mTLS) as a second carrier for the same server | owner decision 3; Zed has no equivalent (its collab goes through a cloud server) |
+| Peer device installs `hut-server` from GitHub on demand, matching the *client's* version | Zed's exact-version rule, applied to peers. This makes build skew between paired devices harmless, and deletes the "update the older machine" failure. |
+| No port-forward setting in v1 | a Zed SSH feature, not part of the remote server; track separately |
+| After Zed's 3 reconnect attempts, a slow background retry that resets on wake or network change | owner decision 5: a required server must forgive a laptop that slept |
+| Mutations are verified before any retry; saves carry a base hash and refuse to overwrite a changed file | never lose work when the daemon died mid-request |
+| Install self-heals: reinstall a corrupt binary, fall back to an alternate dir on noexec, prune old versions when the disk is full, cache the binary locally | Zed surfaces these as errors; we recover first |
+| Crash-loop breaker; rehydration of LSP docs, watches, and ptys into a restarted daemon | a daemon restart should look like a slow reconnect |
+| Structured `RemoteError` with remedy buttons, plus `th remote doctor` | one clear message per incident instead of raw error strings |
+
+## Failure handling and forgiveness
+
+The server is a new single point of failure between the user and their
+files. The design principle: **the system forgives everything it can fix
+itself, never loses work, and when it has to stop, it tells the user which
+step failed, what it already tried, and what the user can do next.**
+
+### 1. One error type, not strings
+
+`hut-proto` defines `RemoteError { stage, kind, retryable, tried[], remedy }`.
+Every failure anywhere in the pipeline becomes one of these. Both the UI and
+the tests match on the enum, never on message text.
+
+- **`stage`:** `Connect | Auth | HostKey | Probe | Download | Upload | Verify |
+  Install | Spawn | Handshake | Session | Command`, plus the Zed status stage
+  in progress at the time.
+- **`kind`:** `Transient` (network, timeout, busy), `Fixable` (the user or
+  the app can change something), `Unsupported` (the host can't run the
+  server), or `Bug` (a server panic or protocol violation).
+- **`tried[]`:** what was attempted before giving up, e.g.
+  `["curl: 403", "wget: not found", "upload: sftp ok, exec: noexec"]`.
+- **`remedy`:** a machine-readable action the UI renders as a button (see §5).
+
+### 2. Forgive automatically
+
+Each recovery is ordered, bounded, and logged. A recovery never repeats
+forever, and never happens without leaving a record.
+
+| Failure | Automatic recovery |
+| --- | --- |
+| Remote download fails (no route to GitHub, 403/429, TLS, proxy) | Retry with backoff (1 s, 4 s), then `wget`, then download locally and upload via SFTP, falling back to SCP, as Zed does. The local copy is cached at `~/.term-hut/server-cache/` and verified, so the next host needs no download. |
+| Local download fails too | Use the cache if the version matches. Otherwise the error is `Fixable`, and T3.1 fixes the "Copy install command" remedy text. |
+| Interrupted transfer / partial `.gz` | Temp names plus atomic `mv` mean nothing half-written is ever used. The retry starts clean. |
+| Existing binary corrupt (hash mismatch, or `version` fails or prints the wrong version) | Delete it and reinstall **once**. A second failure is `Bug`, with both hashes in `tried[]`. |
+| `$HOME` mounted `noexec` / exec permission denied | Try `$XDG_DATA_HOME/term-hut/server`, then a `remote.server_dir` setting. If both fail, the error is `Fixable` and names the setting. |
+| Disk full / quota | Prune old `hut-server-*` versions (keep current + previous), then retry once. Otherwise `Fixable`, with the path and the free space. |
+| Socket path too long (>~100 bytes) or `$HOME` on NFS | Short state dir at `$XDG_RUNTIME_DIR/hut` or `/tmp/hut-<uid>` (0700, owner-checked). |
+| Stale pid file / orphan sockets / old daemon still running | Clean up and restart (the Zed proxy behavior). |
+| Proto mismatch at handshake | Because of the exact-version rule, this means an old daemon is running: kill it, start the right one, retry once. |
+| Daemon crash (panic) | The proxy restarts it and the client rehydrates the session (§4). Crash-loop breaker: 3 crashes in 5 min → stop, `Bug`, with the panic text from the server log. |
+| Link drop / sleep / Wi-Fi change | Zed's heartbeat, reconnect, and flush. **In addition,** after the 3 Zed attempts, keep a slow background retry (every 30 s, backing off to 5 min). The attempt counter resets on macOS wake and on network-reachability changes. |
+| Host outside the supported targets | `Unsupported`, detected at `Probe` before any download. |
+
+### 3. Never lose work
+
+- **Requests made while reconnecting are queued,** not failed. They go into
+  the replay buffer (Zed's model) and are sent after the flush. The UI shows
+  "reconnecting" instead of an error. They fail only when the workspace
+  reaches `disconnected`, and even then with one grouped message, not one per
+  request.
+- **Exactly-once holds within one daemon lifetime.** If the daemon itself died,
+  an unacknowledged **read** is retried automatically. An unacknowledged
+  **mutation** (write, rename, trash, create, agent launch) is never retried
+  blindly. The client first checks the result (stat, hash, agent dir), then
+  reports "done" or "not done, retry?".
+- **Saves are conflict-checked.** `fs.write` carries the base hash the editor
+  loaded. The server refuses the write if the file changed underneath,
+  instead of silently overwriting. The UI then offers keep-mine, take-theirs,
+  or diff.
+- **Offline editing.** In `disconnected`, open buffers stay editable. Dirty
+  contents are backed up locally (Zed behavior) and survive an app restart.
+  On reconnect, dirty buffers are re-checked against the remote base hash and
+  saved, or conflict-flagged, only when the user saves.
+- **Rehydration after a daemon restart.** The client keeps a registry of what
+  it had asked for: open LSP documents, watches, and pty ids. It replays that
+  registry into a fresh daemon, so a restart looks like a slow reconnect,
+  not a reset.
+
+### 4. Keep a way in
+
+Terminals on SSH hosts ride their own SSH channels and tmux, not the server,
+exactly as in Zed. **When the server is down, "Open terminal on host" still
+works**, which gives the user a way to fix the host. Every server error
+offers it for SSH workspaces.
+
+### 5. Tell the user once, clearly
+
+- **One incident, one message.** Messages are grouped per workspace per
+  incident (the `log_once` idea from `peer/caps.rs`), never repeated per
+  command.
+- **The message says:** what failed and where ("Couldn't start term.hut's
+  server on build-box"), in plain language; what was already tried
+  (`tried[]`, collapsed); and the remedy buttons.
+- **Remedy buttons:** `Retry`, `Reinstall server`, `Upload instead of
+  download`, `Set server directory…`, `Open terminal on host`, `Show server
+  log`, `Copy diagnostics`.
+- **`th remote doctor <host|peer>`** runs each stage in order and prints
+  pass/fail with the `RemoteError` for each: connect, auth, probe, install,
+  spawn, handshake, ping, one read. The UI's `Copy diagnostics` produces the
+  same report, and CI uses it as a test oracle.
+
+### Failure matrix (the test spec)
+
+The Test agent owns `tests/remote_faults.rs`. It combines a `FaultyTransport`
+(drop, delay, truncate, or corrupt the Nth frame) with fixture switches:
+- no `curl`/`wget`, no outbound network, GitHub returning 403/429;
+- `noexec` home, a full tmpfs, a long `$HOME`;
+- a corrupt installed binary, an old daemon running;
+- the daemon killed with `-9`, a panic injected via `HUT_SERVER_FAULT`.
+
+Every row of §2, plus the §3 guarantees, is one test asserting three things:
+- the final state (`connected` / `reconnecting` / `disconnected`);
+- the exact `RemoteError` (stage, kind, remedy) when the recovery didn't work;
+- that no dirty buffer or acknowledged write was lost.
+
+## Capabilities
+
+Every command in `web/dispatch.rs` that takes a `conn` must map to exactly one
+of these, or be declared local-only. A meta-test enforces this (T0.3).
+
+| Cap | Commands move to `hut-core` |
+| --- | --- |
+| `fs` | list (gitignore via `ignore`), stat, read, write, create, rename, trash, realpath, upload |
+| `search` | content search with the app's `regex` semantics |
+| `git` | status, branch, diff summary, worktrees |
+| `watch` | `notify` watcher that pushes `fs://` events |
+| `lsp` | language servers owned by the daemon; `lsp://` events |
+| `pty` | tmux-backed shells on the server host (`tmux -L hut`, same layout as `shells.rs`), used by **peers**. SSH terminals keep today's tmux-over-SSH-channel path, as Zed does. |
+| `agents` | detached Claude agents, the agent dir, `new_agent_launch`, the fleet listing |
+
+## How TDD works on this team
+
+- **The test author is not the implementer.** For every work item, the Test
+  agent writes failing tests and commits them with a message starting `red:`.
+  The implementer makes them pass (`green:`) and may refactor.
+  Implementers **may not edit a `red:` test**. If a test is wrong, the
+  coordinator must approve the change. This stops an agent from "passing" by
+  weakening the test.
+- **The Zed behavior table is the spec.** Each row has a named test
+  (`zed_parity::<row>`), and the coordinator does not accept a phase while
+  any of its rows are unticked.
+- **Characterization tests before any change.** Phase 0 pins current SSH and
+  peer behavior. A single conformance suite then runs every case over
+  `legacy-ssh`, `server/Mem`, `server/Ssh`, and `server/Peer`, and the results
+  must be identical.
+- **Test layers:**
+  1. *Unit:* `hut-proto` codec, replay buffer, heartbeat on a fake clock,
+     install planner from canned probe output.
+  2. *In-process:* client ↔ daemon over `MemTransport` and a real Unix socket
+     pair in a tempdir. Tests kill the proxy mid-stream.
+  3. *Real SSH:* sshd fixture containers (Debian and Alpine, amd64 + arm64)
+     plus `hutson@localhost`. A **release-asset fixture** (a local HTTP server
+     laid out like GitHub releases) lets install tests exercise the real
+     `curl`/`wget` path offline. Gated behind `HUT_SSH_IT=1`.
+  4. *Peer:* two app daemons in one test process, each with its own home dir
+     and pairing store, linked by the real mTLS code.
+  5. *Chaos:* `iptables DROP`/`tc netem` inside the fixture; kill -9 the
+     proxy and the daemon.
+  6. *UI:* vitest (`ui/test/`) and the headless Playwright smoke test.
+- **Done means:** the new tests are green, `cargo test --workspace` and the
+  vitest suite are green, the conformance suite is green in every mode, the
+  item's Zed parity rows are ticked, **its failure-matrix rows pass**, and a
+  `/code-review high` is clean.
+- **Failure-first ordering inside each item:** the Test agent writes the
+  failure-path tests in the same `red:` commit as the happy-path tests. An
+  item never merges happy-path-only with error handling promised for later.
+
+## Team
+
+| Agent | Owns | Never touches |
+| --- | --- | --- |
+| **Coordinator** (lead) | this plan, workspace `Cargo.toml`, `main.rs`, merges, test-change approvals, phase gates | — |
+| **Test agent** | every `red:` commit, the conformance suite, fixtures, chaos tests, the Zed parity tests, the failure matrix (`remote_faults.rs`, `FaultyTransport`, fixture fault switches) | implementation |
+| **Proto agent** (WS-A) | `crates/hut-proto`, including `RemoteError` and the recovery-policy state machines (pure) | everything else |
+| **Core agent** (WS-B) | `crates/hut-core`: extraction from `src-tauri` plus the new handlers | transport code |
+| **Server agent** (WS-C) | `crates/hut-server`: lifecycle, the proxy, the dispatch loop | `src-tauri` |
+| **Client agent** (WS-D) | `src-tauri/src/remote/` (RemoteClient, SshTransport, install and its self-healing, recovery policy, request queue, rehydration, `th remote doctor`) and `ssh.rs` | `crates/*` internals |
+| **Peer agent** (WS-E) | `src-tauri/src/peer/` (PeerTransport, on-peer install, retiring `dispatch/1`) | `ssh.rs` |
+| **Build agent** (WS-F) | cross builds, `.gz` + manifest assets, release upload, CI jobs, fixtures' images | runtime code |
+| **UI agent** (WS-G) | connect-dialog stages, workspace chip, the incident message and remedy buttons, the save-conflict dialog, offline editing, local backup of unsaved remote buffers | Rust |
+| **Reviewer** | `/code-review high` on every branch before merge | writing code |
+
+Changes outside an agent's area go to the coordinator as
+`docs/plans/rs-wsX-requests.md` (the pattern from `ws1-requests.md`).
+Worktrees all share
+`CARGO_TARGET_DIR=~/code/term.hut/src-tauri/target` and are pruned on merge.
+
+## Phases
+
+Items within a phase run in parallel unless an arrow says otherwise. Each line
+reads *test first → implementation*.
+
+### Phase 0: characterize, inventory, scaffold
+- **T0.1** Conformance suite `tests/remote_conformance.rs`, legacy mode only.
+  It pins `fs_list` (hidden files, gitignore, symlinks, order), read/write
+  (UTF-8, binary, empty, >1 MB), rename/trash overwrite semantics,
+  `content_search` ranges, git status, LSP hover and diagnostics, and
+  `new_agent_launch` reports. The same cases also run over **peer** mode (the
+  current `dispatch/1`). These start **green** because they record existing
+  behavior.
+- **T0.2** Fixtures: `docker/sshd-test/` images, the release-asset HTTP
+  fixture, and the two-daemon peer harness. The fault switches ship now, not
+  later: no `curl`/`wget`, no egress, 403/429 from the asset server, `noexec`
+  home, a small tmpfs home, a long `$HOME`.
+- **T0.3** Command inventory meta-test. It parses `web/dispatch.rs` and fails
+  if any command taking `conn` is missing from the cap table. It starts red
+  and goes green when the Core agent adds the table.
+- **C0.1** Cargo workspace with empty `hut-proto`/`hut-core`/`hut-server`.
+  The app, dmg, and deb builds must stay unchanged.
+
+### Phase 1: protocol (WS-A)
+- **T1.1 → A1.1** prost `Envelope` with Zed's field set; u32 LE framing.
+  Covers round trips, partial reads, and an oversize length being rejected
+  without allocating it.
+- **T1.2 → A1.2** Replay buffer: `ack_id` is piggybacked on every send and
+  trims the buffer; flush resends in order; the receiver drops duplicates
+  (`id ≤ max_received`); the buffer is bounded, and overflow forces a fresh
+  session.
+- **T1.3 → A1.3** Heartbeat and reconnect state machine with Zed's constants,
+  on a fake clock.
+- **T1.4 → A1.4** Install planner. Input: `uname -sm`, a listing of
+  `~/.hut_server`, the channel and version, `command -v curl wget`, and the
+  `upload_binary_over_ssh` setting. Output: `UseExisting | RemoteDownload{url} |
+  LocalDownloadThenUpload | Unsupported{why}`.
+- **T1.5 → A1.5** Hello: `{proto, build, caps}`; proto must match exactly,
+  following the exact-version rule.
+- **T1.6 → A1.6** `RemoteError` and the recovery policy, as pure state
+  machines on a fake clock:
+  - the install fallback chain, including the reinstall-once rule;
+  - the background retry schedule, with a reset on wake or network change;
+  - the crash-loop breaker (3 in 5 min);
+  - read-retry versus verify-before-retry for mutations;
+  - incident dedupe.
+
+  Every §2 row has a table-driven case.
+
+### Phase 2: server lifecycle (WS-C), with build/CI in parallel (WS-F)
+- **T2.x → C2.x** One test per lifecycle row of the Zed table: pid file, the
+  three sockets at 0700, the 10 min idle (injectable), fresh-connect kills the
+  old daemon, `--reconnect` with no daemon exits with its distinct code, the
+  20 ms/10 s socket wait, stale pid cleanup, log rotation, logs on the stderr
+  socket.
+- **T2.9 → C2.9** Kill -9 the proxy mid-stream; `--reconnect` resumes with no
+  loss and no duplicates.
+- **T2.10 → C2.10** Fault behavior on the server side:
+  - a socket path too long, or `$HOME` on NFS, moves the state dir to the
+    short path;
+  - a panic is written to the log and streamed on the stderr socket;
+  - `HUT_SERVER_FAULT=panic@<cmd>` injects panics for the failure matrix;
+  - the proxy exits with distinct codes per failure class, which the client
+    maps to `RemoteError`.
+- **F2.1** musl cross builds, `hut-server-{channel}-{version}-{target}.gz`,
+  `hut-server-manifest.json` (sha256 per target) embedded in the app, and CI
+  uploads to the GitHub release. `HUT_BUILD_REMOTE_SERVER` dev path.
+- **F2.2** CI job on the `web-container` runner running `HUT_SSH_IT=1`.
+
+### Phase 3: SSH bootstrap and session (WS-D) — after Phases 1 and 2
+- **T3.1 → D3.1** Install over real SSH against the asset fixture: first
+  connect downloads with `curl`; with no `curl`, it uses `wget`; if neither
+  works, it downloads locally and uploads; the forced-upload setting skips
+  the remote download; a correct existing binary means no transfer; a wrong
+  sha is rejected and nothing is installed; an interrupted install leaves no
+  binary at the final path.
+- **T3.2 → D3.2** `RemoteClient` over `SshTransport`: hello, a `ping`, and
+  the 60 s initial timeout. Five concurrent first commands open one session.
+- **T3.3 → D3.3** Status stages are emitted in Zed's order; a failure reports
+  its stage and the reason.
+- **T3.4 → D3.4** Install self-healing against the fixture switches:
+  - GitHub 403/429 → backoff, then upload;
+  - no egress anywhere → the local cache is used;
+  - a corrupt binary → reinstalled once, and a second corruption is `Bug`;
+  - `noexec` home → the alternate dir, then the setting;
+  - a full disk → prune old versions and retry;
+  - an unsupported `uname` → `Unsupported` at `Probe`, with zero bytes
+    transferred.
+
+  Each case asserts `tried[]`.
+- **T3.5 → D3.5** `th remote doctor` returns the same `RemoteError` as the
+  UI path for every fixture switch.
+
+### Phase 4: extract `hut-core` and serve `fs`/`search`/`git` (WS-B + WS-C + WS-D)
+- **T4.1** The conformance suite gains `server/Mem` and `server/Ssh` modes.
+  Every Phase 0 case is red in those modes until this phase lands.
+- **B4.1** Move the implementations into `hut-core`. The **local** app now
+  calls `hut-core` too, and legacy-mode local tests must stay green
+  throughout.
+- **C4.1/D4.1** Server handlers, plus client routing of SSH workspace
+  commands to `RemoteClient`.
+- **Perf gate:** with 100 ms of netem latency, `fs_list` of a 2,000-entry
+  directory and a repo-wide search are at least 3× faster than legacy. Record
+  the numbers here.
+
+### Phase 5: resilience
+- **T5.1 → D5.1** A 30 s link cut with requests in flight: the client
+  detects it via heartbeat, reconnects with `--reconnect`, flushes, and every
+  request resolves exactly once.
+- **T5.2 → D5.2** After 3 failed attempts the workspace shows disconnected,
+  and the background retry reconnects on its own once the link is back
+  (after a 2-minute outage, with no user action). A simulated wake resets the
+  counter. A daemon that has idled out starts fresh.
+- **T5.3 → D5.3** Requests made while `reconnecting` are queued and succeed
+  after the flush. When the workspace ends `disconnected`, they fail as **one**
+  grouped incident.
+- **T5.4 → D5.4** Daemon killed with a write, a rename, and an agent launch
+  unacknowledged: each is verified before any retry, and none is applied
+  twice. Unacknowledged reads are retried transparently.
+- **T5.5 → B/D5.5** Save conflict: the remote file changes underneath a dirty
+  buffer, and `fs.write` with a stale base hash is refused and surfaced as a
+  conflict. It never overwrites.
+- **T5.6 → D5.6** A daemon panic leads to rehydration: LSP docs reopen,
+  watches re-register, and the user sees one "server restarted" note. A
+  fourth crash within 5 min trips the breaker, which reports `Bug` with the
+  panic text.
+- **T5.7 → G5.7** UI: offline editing in `disconnected`; unsaved buffers
+  survive a failed reconnect and an app restart; the incident message shows
+  the stage, `tried[]`, and working remedy buttons; "Open terminal on host"
+  works while the server is down. Covered by vitest and Playwright.
+
+### Phase 6: `watch`, `lsp`, `pty`, `agents`
+- **T6.1 → B/C6.1** `watch`: a remote `touch` produces an `fs://` event
+  within 1 s; bursts are coalesced; watches survive a reconnect.
+- **T6.2 → B/C6.2** `lsp`: **after a proxy kill and reconnect, the language
+  server's `initialize` count is still 1**, and hover answers within 1 s.
+- **T6.3 → B/C6.3** `pty` on the server host (the peer case): spawn, output,
+  and a resize. The tmux session outlives both the proxy and the daemon.
+- **T6.4 → B/C6.4** `agents`: `new_agent_launch` and the fleet listing are
+  identical to the Phase 0 peer characterization.
+
+### Phase 7: peers onto `hut-server` (WS-E)
+- **T7.1 → E7.1** `PeerTransport`: the peer daemon accepts a pinned mTLS
+  stream and pipes it into `hut-server proxy --identifier <peer>/<workspace>`.
+  The conformance suite gains `server/Peer` mode.
+- **T7.2 → E7.2** On-peer install: a paired device running a different build
+  downloads the client's exact version from GitHub, checks the hash, and
+  serves the client. A test with two different build versions must pass. It
+  fails today.
+- **T7.3 → E7.3** The whole Phase 5 suite runs over mTLS: a link drop
+  mid-request, queued requests, verify-before-retry, rehydration. A sleeping
+  peer is `reconnecting`, then `disconnected`, with background retry. It
+  reconnects on its own when the peer wakes.
+- **T7.4a → E7.4a** On-peer install failures produce the same `RemoteError`s
+  as SSH, with stage and `tried[]` (e.g. the peer has no GitHub access → the
+  client uploads its cached copy over the link). A peer with no route at all
+  gets `Transient` and "the device is offline or asleep", not a stack of
+  errors.
+- **T7.4 → E7.4** Event relay: the `relay_target` allowlist semantics are
+  preserved (pty/lsp/fs/git verbatim, anchors re-labelled). The existing tests
+  are ported, not rewritten.
+- **E7.5** Bump the peer `PROTO_VERSION` to 2; `dispatch/1` forwarding is
+  retired in Phase 8.
+
+### Phase 8: cut over and ship
+- **T8.1** The conformance suite drops `legacy-ssh` and peer-`dispatch/1`
+  modes. Delete the legacy SSH workspace path and `peer::route::forward`
+  frame forwarding. T0.3 now requires every `conn` command to route through
+  `RemoteClient`.
+- **T8.2 → G8.2** UI: a workspace chip (`connected` / `reconnecting` /
+  `disconnected`, with the failed stage and reason), plus the connect dialog's
+  stages. Covered by vitest and a Playwright smoke test against the fixture
+  that cuts the link and recovers.
+- **Cut-over gate:** the full failure matrix is green over `server/Ssh` and
+  `server/Peer`. Deleting the legacy path is blocked until it is.
+- **F8.3** Release: the `.gz` assets and manifest are attached to every
+  tagged release and nightly, and `publish-release.sh` lists them.
+- **Dogfood:** one nightly used for a week on a real Linux host (10.1.2.41
+  once SSH access is unblocked) and on a paired Mac. Zero lost edits, and LSP
+  stays warm across sleep/wake.
+
+## Risks
+
+- **Extracting `hut-core` from Tauri state** is the largest refactor (Phase 4).
+  The legacy-mode local conformance tests guard it, and it lands command
+  family by command family, never all at once.
+- **The first connect needs GitHub reachable from the remote host.** Zed's
+  local-download-and-upload fallback covers air-gapped hosts, and T3.1 tests it.
+- **Unix sockets on an NFS `$HOME`:** the state dir falls back to
+  `$XDG_RUNTIME_DIR` or `/tmp/hut-<uid>` (0700). Covered in Phase 2.
+- **Peer on-demand install runs a binary a paired device asked for.** Paired
+  devices can already run arbitrary shells, so trust doesn't widen, and the
+  manifest hash check still applies.
+- **Hosts outside the three targets** (FreeBSD, 32-bit, musl-hostile
+  kernels) can no longer open SSH workspaces once Phase 8 deletes the legacy
+  path. This matches Zed. They get `Unsupported` at `Probe`, before any
+  transfer, and "Open terminal on host" still works.
+- **Forgiveness that hides a real problem:** every automatic recovery is
+  logged with `tried[]`. A recovery that repeats (the crash-loop breaker, a
+  reinstall that has already happened once) stops and reports, rather than
+  looping quietly.
+
+## Sources
+
+- zed.dev/docs/remote-development
+- zed.dev/blog/remote-development
+- zed-industries/zed: `crates/remote_server/src/server.rs`,
+  `crates/remote/src/{protocol,remote_client,transport/ssh,transport}.rs`
