@@ -14,7 +14,7 @@ use hut_core::search::{self, Options, Query};
 use hut_core::CoreError;
 use serde_json::json;
 
-use support::{seeded, TempDir};
+use support::{seeded, sh, within, TempDir};
 
 type Hit = (String, usize, String, Vec<[usize; 2]>);
 
@@ -208,6 +208,22 @@ fn server_walk_skips_symlinked_files() {
     assert_eq!(hits(&r).into_iter().map(|h| h.0).collect::<Vec<_>>(), ["real.txt"]);
     let r = search::content_search(t.path(), &q("zzhit", false, true, false), local()).unwrap();
     assert_eq!(hits(&r).into_iter().map(|h| h.0).collect::<Vec<_>>(), ["alias.txt", "real.txt"]);
+}
+
+/// Special files (a named pipe here, whose open blocks with no writer) are
+/// skipped, not read, in both walk modes.
+#[test]
+fn walk_skips_named_pipes() {
+    let t = TempDir::new("search-fifo");
+    std::fs::write(t.join("real.txt"), "zzhit\n").unwrap();
+    sh(t.path(), "mkfifo pipe.txt");
+    for opts in [server(), local()] {
+        let root = t.path().to_path_buf();
+        let r = within("content_search", move || {
+            search::content_search(&root, &q("zzhit", false, true, false), opts).unwrap()
+        });
+        assert_eq!(hits(&r).into_iter().map(|h| h.0).collect::<Vec<_>>(), ["real.txt"]);
+    }
 }
 
 /// Past 2000 matches the reply is cut and says so.

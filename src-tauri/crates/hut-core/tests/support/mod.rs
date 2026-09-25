@@ -121,3 +121,16 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::Digest;
     sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
+
+/// Run `f` on its own thread and return its result, panicking if it hasn't
+/// finished within ten seconds. For calls that must not block (an open(2)
+/// of a named pipe with no writer blocks forever): the test then fails
+/// instead of hanging, and the stuck thread dies with the test process.
+pub fn within<T: Send + 'static>(what: &str, f: impl FnOnce() -> T + Send + 'static) -> T {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap_or_else(|_| panic!("{what} blocked for 10 s"))
+}

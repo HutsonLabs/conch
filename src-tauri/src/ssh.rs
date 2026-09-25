@@ -1981,31 +1981,6 @@ mod remote_trash_guard_tests {
     use super::*;
 
     #[test]
-    fn refuses_roots_and_relative_paths() {
-        assert!(remote_trash_refusal("~").is_some());
-        assert!(remote_trash_refusal("/").is_some());
-        assert!(remote_trash_refusal("").is_some());
-        assert!(remote_trash_refusal("relative/path").is_some());
-    }
-
-    #[test]
-    fn refuses_shallow_and_escaping_paths() {
-        assert!(remote_trash_refusal("/home").is_some());
-        assert!(remote_trash_refusal("/home/user").is_some(), "2 deep under /");
-        assert!(remote_trash_refusal("/home/user/proj/../..").is_some(), ".. folds shallow");
-        assert!(remote_trash_refusal("/home/user/x/../../../..").is_some(), "escapes /");
-        assert!(remote_trash_refusal("~/x/..").is_some(), "folds back to ~");
-    }
-
-    #[test]
-    fn allows_paths_safely_inside_a_root() {
-        assert!(remote_trash_refusal("/home/user/proj").is_none());
-        assert!(remote_trash_refusal("/home/user/proj/file.txt").is_none());
-        assert!(remote_trash_refusal("~/scratch").is_none());
-        assert!(remote_trash_refusal("/home/user/a/./b").is_none());
-    }
-
-    #[test]
     fn split_posix_inverts_join_posix() {
         assert_eq!(split_posix("/home/user/f.txt"), ("/home/user", "f.txt"));
         assert_eq!(split_posix("/top"), ("/", "top"));

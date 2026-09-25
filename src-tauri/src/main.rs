@@ -2876,6 +2876,57 @@ mod fs_ops_tests {
         assert!(!refuse("/Users/hutson/repos/x/file.txt"));
     }
 
+    /// A fresh temp dir, canonicalized (macOS's temp dir is behind the
+    /// /var → /private/var link).
+    fn discard_root(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("hut-discard-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::canonicalize(dir).unwrap()
+    }
+
+    // A dangling symlink at the destination is a conflict (hut-core lstats
+    // it), so Replace must be able to discard it. There's no target to
+    // canonicalize; the link is guarded by its own path and unlinked, never
+    // handed to the Finder, so these tests stay clear of osascript.
+
+    #[test]
+    fn overwrite_rename_replaces_a_dangling_symlink() {
+        let root = discard_root("rename");
+        std::fs::write(root.join("a.txt"), "new").unwrap();
+        std::os::unix::fs::symlink("nowhere", root.join("b.txt")).unwrap();
+        let dest = hut_core::fs::rename(
+            &root.join("a.txt"),
+            &root.join("b.txt"),
+            hut_core::fs::OnConflict::Overwrite,
+            &trash_discard,
+        )
+        .unwrap();
+        assert_eq!(dest, root.join("b.txt"));
+        assert_eq!(std::fs::read_to_string(root.join("b.txt")).unwrap(), "new");
+        assert!(!root.join("a.txt").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn overwrite_copy_in_replaces_a_dangling_symlink() {
+        let root = discard_root("copy-in");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(root.join("dst")).unwrap();
+        std::fs::write(root.join("src/a.txt"), "new").unwrap();
+        std::os::unix::fs::symlink("nowhere", root.join("dst/a.txt")).unwrap();
+        let dest = hut_core::fs::copy_in(
+            &root.join("src/a.txt"),
+            &root.join("dst"),
+            hut_core::fs::OnConflict::Overwrite,
+            &trash_discard,
+        )
+        .unwrap();
+        assert_eq!(dest, root.join("dst/a.txt"));
+        assert_eq!(std::fs::read_to_string(root.join("dst/a.txt")).unwrap(), "new");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn trash_depth_guard_holds_without_a_home() {
         use std::path::Path;

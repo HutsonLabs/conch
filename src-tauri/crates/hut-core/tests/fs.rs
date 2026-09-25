@@ -27,7 +27,7 @@ use hut_core::fs::{self, Entry, OnConflict, Sort};
 use hut_core::CoreError;
 use serde_json::{json, Value};
 
-use support::{seeded, sh, sha256_hex, TempDir};
+use support::{seeded, sh, sha256_hex, within, TempDir};
 
 // --- helpers --------------------------------------------------------------------
 
@@ -986,6 +986,39 @@ fn remove_refuses_shallow_paths() {
     }
 }
 
+/// A home three or more components deep passes the depth rule, so it's
+/// refused by identity: the home itself and every ancestor of it, however
+/// the path is spelled (a symlinked parent included). Below it, removal
+/// works as usual.
+#[test]
+fn remove_refuses_a_deep_home_and_its_ancestors() {
+    let t = TempDir::new("rm-home");
+    sh(t.path(), "mkdir -p var/lib/jenkins/proj && printf k > var/lib/jenkins/kept && ln -s var/lib alias");
+    let home = t.join("var/lib/jenkins");
+    let why = "refusing to delete the home directory or an ancestor of it";
+    for path in [home.clone(), t.join("var/lib"), t.join("var"), t.join("alias/jenkins"), home.join("proj/..")] {
+        let e = fs::remove(&path.to_string_lossy(), &home).unwrap_err();
+        assert_eq!(e, CoreError::Refused(why.into()), "{}", path.display());
+    }
+    assert_eq!(read(&home.join("kept")), "k");
+    fs::remove(&home.join("proj").to_string_lossy(), &home).unwrap();
+    assert!(!home.join("proj").exists());
+}
+
+/// The depth rule applies to the real path: a symlinked parent can't make a
+/// top-level path look deep. The link itself, as the final component, is
+/// still removed as the link.
+#[test]
+fn remove_applies_the_depth_rule_through_symlinked_parents() {
+    let t = TempDir::new("rm-rootlink");
+    symlink("/", t.join("root")).unwrap();
+    let ghost = t.join(&format!("root/hut-core-no-such-entry-{}", std::process::id()));
+    let e = fs::remove(&ghost.to_string_lossy(), t.path()).unwrap_err();
+    assert_eq!(e, CoreError::Refused("refusing to delete a top-level path".into()));
+    fs::remove(&t.join("root").to_string_lossy(), t.path()).unwrap();
+    assert!(std::fs::symlink_metadata(t.join("root")).is_err());
+}
+
 /// Ported from ssh.rs's remote_trash_guard_tests.
 #[test]
 fn trash_refusal_folds_dots_and_allows_deep_paths() {
@@ -1255,4 +1288,54 @@ fn io_errors_map_onto_variants() {
     assert_eq!(CoreError::from(nd), CoreError::NotADirectory("Not a directory (os error 20)".into()));
     let perm = std::io::Error::from_raw_os_error(13);
     assert_eq!(CoreError::from(perm), CoreError::Io("Permission denied (os error 13)".into()));
+}
+
+// --- special files ----------------------------------------------------------------------------
+
+/// A named pipe in `dir`, as `name`.
+fn fifo(dir: &Path, name: &str) -> PathBuf {
+    sh(dir, &format!("mkfifo {name}"));
+    dir.join(name)
+}
+
+/// Opening a named pipe with no writer blocks forever, so the readers and
+/// the hash refuse anything that isn't a regular file instead of opening it.
+#[test]
+fn readers_refuse_a_named_pipe_without_blocking() {
+    let t = TempDir::new("fifo-read");
+    let p = fifo(t.path(), "pipe");
+    for (what, e) in [
+        ("read_text", within("read_text", { let p = p.clone(); move || fs::read_text(&p).unwrap_err() })),
+        ("read_bytes", within("read_bytes", { let p = p.clone(); move || fs::read_bytes(&p).unwrap_err() })),
+        ("hash_file", within("hash_file", { let p = p.clone(); move || fs::hash_file(&p).unwrap_err() })),
+    ] {
+        assert_eq!(e.to_string(), "not a regular file", "{what}");
+    }
+}
+
+/// A save aimed at a named pipe is refused rather than opening it (an open
+/// for writing blocks until a reader appears).
+#[test]
+fn write_refuses_a_named_pipe_without_blocking() {
+    let t = TempDir::new("fifo-write");
+    let p = fifo(t.path(), "pipe");
+    let e = within("write_text", move || fs::write_text(&p, "x", None).unwrap_err());
+    assert_eq!(e.to_string(), "not a regular file");
+}
+
+/// Copying a named pipe, alone or inside a tree, fails instead of blocking,
+/// and leaves nothing behind at the destination.
+#[test]
+fn copy_in_refuses_named_pipes_without_blocking() {
+    let src = TempDir::new("fifo-cp-src");
+    let dst = TempDir::new("fifo-cp-dst");
+    sh(src.path(), "mkdir tree && printf a > tree/a.txt");
+    fifo(&src.join("tree"), "pipe");
+    let pipe = fifo(src.path(), "pipe");
+    for from in [pipe, src.join("tree")] {
+        let to = dst.path().to_path_buf();
+        let e = within("copy_in", move || fs::copy_in(&from, &to, OnConflict::Refuse, &no_discard).unwrap_err());
+        assert_eq!(e.to_string(), "not a regular file");
+    }
+    assert_eq!(sh(dst.path(), "ls -A"), "");
 }
