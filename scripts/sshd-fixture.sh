@@ -21,6 +21,8 @@
 #   --small-home[=SIZE]      $HOME is a tmpfs of SIZE (default 4m)
 #   --full-home              --small-home, then filled to 100% after seeding
 #   --long-home              $HOME is a ~200-character path
+#   --uname "OS ARCH"        `uname -s`/`-m` report OS and ARCH (an unsupported host)
+#   --no-sftp                no sftp subsystem (uploads must use scp)
 #   --rebuild                rebuild the images first
 #
 # An `up` with the same name and options reuses the running container; with
@@ -268,6 +270,9 @@ cmd_up() {
       --small-home=*) tmpfs_opts="${tmpfs_opts:+$tmpfs_opts,}size=${1#*=}" ;;
       --full-home) tmpfs_opts="${tmpfs_opts:+$tmpfs_opts,}size=4m"; envs+=(-e HUT_FIXTURE_FILL_HOME=1) ;;
       --long-home) home="$LONG_HOME" ;;
+      --uname) envs+=(-e "HUT_FIXTURE_UNAME=$2"); shift ;;
+      --uname=*) envs+=(-e "HUT_FIXTURE_UNAME=${1#*=}") ;;
+      --no-sftp) envs+=(-e HUT_FIXTURE_NO_SFTP=1) ;;
       --rebuild) rebuild=1 ;;
       *) die "up: unknown option $1" ;;
     esac

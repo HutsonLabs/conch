@@ -17,7 +17,11 @@
 #     hashes of the .gz files and of the binaries inside them;
 #   - --channel nightly renames the assets and the manifest's channel;
 #   - --manifest keeps the build from touching the committed
-#     src-tauri/hut-server-manifest.json.
+#     src-tauri/hut-server-manifest.json;
+#   - no binary contains this machine's $HOME: the build remaps the checkout
+#     and the cargo registry paths rustc embeds in panic locations and debug
+#     info (--remap-path-prefix), so a release doesn't publish the builder's
+#     user name and directory layout.
 #
 # The build script's interface, as these tests pin it:
 #
@@ -131,6 +135,11 @@ rejects_bad_manifest_dir() {
   [[ "$err" == *"$dir"* && -z "$(ls -A "$SCRATCH/unused" 2>/dev/null)" ]]
 }
 check "build-hut-server.sh rejects a --manifest in a missing directory before building" rejects_bad_manifest_dir
+
+# The build remaps $HOME-rooted source paths (the checkout, ~/.cargo and
+# ~/.rustup) out of the binaries; the full build below checks the result.
+check "build-hut-server.sh builds with --remap-path-prefix" \
+  bash -c 'grep -v "^[[:space:]]*#" "$1" | grep -q -- "--remap-path-prefix"' _ "$BUILD"
 
 # release.sh passes the channel through, and nightly CI commits the manifest
 # release.sh rewrote, so the tag embeds the hashes of the assets it publishes.
@@ -263,6 +272,9 @@ build_and_check() {
         check "[$channel] $t: \`version\` prints $VERSION" \
           bash -c '[[ "$("$1" version)" == "$2" ]]' _ "$bin" "$VERSION" ;;
     esac
+
+    check "[$channel] $t: binary contains no \$HOME path" \
+      bash -c '! LC_ALL=C grep -q -a -F -- "$2" "$1"' _ "$bin" "$HOME"
 
     local entry
     entry="$(jq -c --arg t "$t" '[.assets[] | select(.target == $t)]' "$manifest")"

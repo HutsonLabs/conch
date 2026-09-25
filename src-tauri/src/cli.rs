@@ -42,6 +42,58 @@ enum Cmd {
     Peer(PeerCmd),
     /// Detached Claude agents from a shell (cron's entrypoint).
     Agent(AgentCmd),
+    /// The hut-server remote on an SSH host: install it, or diagnose a host.
+    Remote(RemoteCmd),
+}
+
+/// `th remote …`: the SSH half of the hut-server remote
+/// (docs/plans/remote-server.md). `install` runs exactly the install path a
+/// workspace connect runs; `doctor` runs every connection stage in order and
+/// prints each with pass/fail and its `RemoteError`, the report the UI's
+/// "Copy diagnostics" copies.
+#[derive(Args)]
+struct RemoteCmd {
+    #[command(subcommand)]
+    action: RemoteAction,
+}
+
+#[derive(Subcommand)]
+enum RemoteAction {
+    /// Install (or verify) hut-server on an SSH host.
+    Install {
+        /// `[user@]host[:port]`, or a ~/.ssh/config alias.
+        host: String,
+        #[command(flatten)]
+        opts: RemoteOpts,
+        /// Print one JSON object: `{ok, binary, tried, stages}` or
+        /// `{ok: false, error, stages}`.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Check each stage of a connection to an SSH host: connect, auth, probe,
+    /// install, spawn, handshake, ping, one read.
+    Doctor {
+        /// `[user@]host[:port]`, or a ~/.ssh/config alias.
+        host: String,
+        #[command(flatten)]
+        opts: RemoteOpts,
+        /// Print the report as JSON (`remote::doctor::Report`).
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// The remote settings that steer an install, as flags.
+#[derive(Args, Clone, Debug, Default)]
+struct RemoteOpts {
+    /// The `remote.upload_binary_over_ssh` setting: download on this machine
+    /// and upload, instead of downloading on the host.
+    #[arg(long)]
+    upload_binary_over_ssh: bool,
+    /// The `remote.server_dir` setting: install here when the default
+    /// directories can't execute binaries.
+    #[arg(long)]
+    server_dir: Option<String>,
 }
 
 /// The unattended half of the agent story: `th agent run` spawns a detached
@@ -255,7 +307,7 @@ pub fn parse() -> Launch {
     let first = std::env::args().nth(1).unwrap_or_default();
     if !matches!(
         first.as_str(),
-        "web" | "install-cli" | "open" | "peer" | "agent" | "--help" | "-h" | "--version" | "-V"
+        "web" | "install-cli" | "open" | "peer" | "agent" | "remote" | "--help" | "-h" | "--version" | "-V"
     ) {
         return Launch::Gui;
     }
@@ -292,7 +344,29 @@ pub fn parse() -> Launch {
         Cmd::Agent(agent) => match agent.action {
             AgentAction::Run(opts) => exit_report(agent_run(&opts)),
         },
+        Cmd::Remote(remote) => match remote.action {
+            RemoteAction::Install { host, opts, json } => exit_report(remote_install(&host, &opts, json)),
+            RemoteAction::Doctor { host, opts, json } => exit_report(remote_doctor(&host, &opts, json)),
+        },
     }
+}
+
+// --- `th remote` -------------------------------------------------------------
+
+/// `th remote install`: run `remote::install::install` against `host`,
+/// printing the stages as they start and the result. Exits non-zero when the
+/// install gave up.
+fn remote_install(host: &str, opts: &RemoteOpts, json: bool) -> Result<(), String> {
+    let _ = (host, opts, json);
+    todo!("D3.1: th remote install")
+}
+
+/// `th remote doctor`: run `remote::doctor::run` against `host` and print
+/// each stage with pass/fail and its error. Exits non-zero when a stage
+/// failed.
+fn remote_doctor(host: &str, opts: &RemoteOpts, json: bool) -> Result<(), String> {
+    let _ = (host, opts, json);
+    todo!("D3.5: th remote doctor")
 }
 
 // --- `th agent run` --------------------------------------------------------
@@ -1344,6 +1418,31 @@ mod tests {
         // something that quietly does nothing.
         assert!(Cli::try_parse_from(["th", "peer", "offer", "--json", "{}"]).is_err());
         assert!(Cli::try_parse_from(["th", "peer", "approve", "--json", "{}"]).is_err());
+    }
+
+    #[test]
+    fn remote_install_and_doctor_take_a_host_and_the_remote_settings() {
+        let cli = Cli::try_parse_from([
+            "th", "remote", "install", "build-box", "--json",
+            "--upload-binary-over-ssh", "--server-dir", "/opt/hut",
+        ])
+        .expect("parse");
+        let Cmd::Remote(RemoteCmd { action: RemoteAction::Install { host, opts, json } }) = cli.cmd else {
+            panic!("not remote install");
+        };
+        assert_eq!((host.as_str(), json), ("build-box", true));
+        assert!(opts.upload_binary_over_ssh);
+        assert_eq!(opts.server_dir.as_deref(), Some("/opt/hut"));
+
+        let cli = Cli::try_parse_from(["th", "remote", "doctor", "hut@10.1.2.41:2222"]).expect("parse");
+        let Cmd::Remote(RemoteCmd { action: RemoteAction::Doctor { host, opts, json } }) = cli.cmd else {
+            panic!("not remote doctor");
+        };
+        assert_eq!((host.as_str(), json), ("hut@10.1.2.41:2222", false));
+        assert!(!opts.upload_binary_over_ssh && opts.server_dir.is_none());
+
+        assert!(Cli::try_parse_from(["th", "remote", "doctor"]).is_err(), "a host is required");
+        assert!(Cli::try_parse_from(["th", "remote"]).is_err());
     }
 
     #[test]

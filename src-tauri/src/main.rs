@@ -21,6 +21,7 @@ mod lsp_install;
 mod nav;
 mod new_agent;
 mod peer;
+mod remote;
 mod scratch;
 mod shells;
 mod ssh;

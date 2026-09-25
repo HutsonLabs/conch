@@ -259,6 +259,58 @@ fn long_home_is_past_the_unix_socket_limit() {
     h.ok("test -d ~/repo/.git");
 }
 
+// --- host switches for the install tests (T3.4) ------------------------------------
+
+/// `--uname` makes the probe see a host outside the supported targets, for
+/// every spelling the installer might use, while the rest of `uname` still
+/// answers truthfully.
+#[test]
+fn uname_reports_the_fake_platform() {
+    if !enabled() {
+        return;
+    }
+    let h = Host::up("uname", &["--uname", "FreeBSD amd64"]);
+    assert_eq!(h.ok("uname -sm").trim(), "FreeBSD amd64");
+    assert_eq!(h.ok("uname -s -m").trim(), "FreeBSD amd64");
+    assert_eq!(h.ok("uname -s").trim(), "FreeBSD");
+    assert_eq!(h.ok("uname -m").trim(), "amd64");
+    assert_eq!(h.ok("sh -lc 'uname -sm'").trim(), "FreeBSD amd64", "a login shell found the real uname");
+    assert!(!h.ok("uname -r").trim().is_empty(), "other flags no longer reach the real uname");
+}
+
+/// `--no-sftp` refuses the sftp subsystem but leaves `scp`'s own protocol,
+/// which runs `scp -t` over a plain exec channel, working.
+#[test]
+fn no_sftp_refuses_sftp_but_not_scp() {
+    if !enabled() {
+        return;
+    }
+    let h = Host::up("no-sftp", &["--no-sftp"]);
+    let sftp = Command::new("sftp")
+        .args([
+            "-b",
+            "-",
+            "-i",
+            h.var("HUT_SSH_IT_KEY"),
+            "-P",
+            h.var("HUT_SSH_IT_PORT"),
+            "-o",
+            "IdentitiesOnly=yes",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            &format!("UserKnownHostsFile={}", h.var("HUT_SSH_IT_KNOWN_HOSTS")),
+            &format!("{}@{}", h.var("HUT_SSH_IT_USER"), h.var("HUT_SSH_IT_HOST")),
+        ])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("spawn sftp");
+    assert!(!sftp.status.success(), "the sftp subsystem still answers");
+    h.ok("command -v scp");
+    let scp = h.ssh("printf 'C0644 3 f\\nabc\\0' | scp -t /tmp >/dev/null 2>&1; cat /tmp/f");
+    assert_eq!(String::from_utf8_lossy(&scp.stdout), "abc", "scp's sink mode doesn't work");
+}
+
 // --- the release-asset server --------------------------------------------------------
 
 /// A `curl` from this machine: (HTTP status, body bytes, curl's exit code).
@@ -272,6 +324,16 @@ fn curl(args: &[&str]) -> (u32, usize, i32) {
     let cut = body.iter().rposition(|b| *b == b'\n').unwrap();
     let code = String::from_utf8_lossy(&body[cut + 1..]).parse().unwrap_or(0);
     (code, cut, out.status.code().unwrap_or(-1))
+}
+
+/// A container's address on its fixture network.
+fn container_ip(container: &str) -> String {
+    let out = Command::new("docker")
+        .args(["inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", container])
+        .output()
+        .expect("docker inspect");
+    assert!(out.status.success(), "docker inspect {container} failed");
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
 fn set_fault(base: &str, query: &str) -> u32 {
@@ -343,6 +405,23 @@ fn asset_server_faults() {
         [("ok", 1000), ("403", 0), ("ok", 1000), ("429", 0), ("429", 0), ("truncate", 500), ("stall", 0)]
             .map(|(f, b)| (f.to_string(), b))
     );
+
+    // Each entry names the client. A download from inside an sshd container
+    // comes from its fixture-network address; one from this machine does not.
+    let ip = container_ip(h.var("HUT_SSH_IT_CONTAINER"));
+    assert_eq!(set_fault(&base, "mode=ok"), 200);
+    assert_eq!(curl(&["-X", "POST", &format!("{base}/_log/clear")]).0, 200);
+    let remote = format!("{}/{repo}/releases/download/{tag}/blob.bin", h.var("HUT_SSH_IT_ASSET_URL_REMOTE"));
+    h.ok(&format!("curl -fsSL -o /dev/null {remote}"));
+    assert_eq!(curl(&[&url]).0, 200);
+    let who: Vec<(String, String)> = log(&base)
+        .iter()
+        .map(|e| (e["client"].as_str().unwrap().to_string(), e["ua"].as_str().unwrap().to_string()))
+        .collect();
+    assert_eq!(who.len(), 2, "{who:?}");
+    assert_eq!(who[0].0, ip, "the remote download's client");
+    assert!(who[0].1.starts_with("curl/"), "{who:?}");
+    assert_ne!(who[1].0, ip, "the local download looks like the container's");
 
     // Bad control input is a 400, not a dropped connection.
     assert_eq!(set_fault(&base, "mode=403&count=x"), 400);

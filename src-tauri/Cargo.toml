@@ -20,6 +20,9 @@ tauri-build = { version = "2", features = [] }
 # The Tauri-free command implementations (fs, search, git) the local arms
 # call, the same code hut-server runs on a remote host.
 hut-core = { path = "crates/hut-core" }
+# The wire protocol, install planner, manifest and recovery policy that
+# src/remote/ drives (the SSH install, `th remote doctor`).
+hut-proto = { path = "crates/hut-proto" }
 # `devtools` keeps the webview inspector (right-click → Inspect Element) in
 # release builds, not just debug ones. On macOS this leans on a private
 # WKWebView API, which rules out the App Store — term.hut ships as a signed
@@ -63,6 +66,3 @@ lto = true
 
 [dev-dependencies]
 bytes = "1" # ChannelMsg payloads in the exec-fold tests; already in the graph via russh
-# tests/command_caps.rs checks every conn-taking dispatch command against
-# hut_proto::caps::COMMAND_CAPS.
-hut-proto = { path = "crates/hut-proto" }

@@ -28,8 +28,11 @@ endpoint, which the tests and `scripts/sshd-fixture.sh fault` use):
           stall     headers, then no body until the client gives up
     GET  /_fault    current mode and remaining count, as JSON
     GET  /_log      every download GET served so far, as JSON lines with the
-                    fault applied and the body bytes actually sent (lets a
-                    test assert "zero bytes were fetched")
+                    fault applied, the body bytes actually sent (lets a test
+                    assert "zero bytes were fetched"), and who asked: the
+                    client's address (`client`) and User-Agent (`ua`), which
+                    tell a download made on the sshd host from one made on
+                    the test machine through the published port
     POST /_log/clear
 
 The control endpoints are never faulted. HEAD requests answer like GET but
@@ -169,7 +172,14 @@ class Handler(BaseHTTPRequestHandler):
         fault = take_fault()
         # Logged before answering, so a stalled download is visible while it
         # stalls; `bytes` is filled in once the body has been sent.
-        entry = {"path": self.path, "fault": fault, "bytes": 0, "t": time.time()}
+        entry = {
+            "path": self.path,
+            "fault": fault,
+            "bytes": 0,
+            "t": time.time(),
+            "client": self.client_address[0],
+            "ua": self.headers.get("User-Agent", ""),
+        }
         with STATE_LOCK:
             LOG.append(entry)
         sent = self.send_object(path, fault)

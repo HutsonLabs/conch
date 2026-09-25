@@ -74,6 +74,8 @@ container. If the switches differ, it replaces the container.
 | `--small-home[=SIZE]` | `$HOME` is a small tmpfs (4m by default) | `--tmpfs $HOME:size=` |
 | `--full-home` | `$HOME` is 100% full after seeding | small tmpfs, then `dd` until ENOSPC |
 | `--long-home` | `$HOME` is a 193-character path, too long for a Unix socket | the `passwd` entry is rewritten at start |
+| `--uname "OS ARCH"` | `uname -s`, `-m` and `-sm` report `OS` and `ARCH`, a host outside the supported targets | a wrapper in `/usr/local/bin`, ahead of the real `uname` on `PATH`; other flags pass through |
+| `--no-sftp` | no sftp subsystem, so an upload has to fall back to `scp` | the `Subsystem` line is removed from `sshd_config` at start |
 
 You can combine switches, for example `--distro alpine --no-curl --no-egress`.
 
@@ -117,8 +119,15 @@ scripts/sshd-fixture.sh fault 403
 scripts/sshd-fixture.sh fault truncate   # full Content-Length, half the body
 scripts/sshd-fixture.sh fault stall      # headers, then silence
 scripts/sshd-fixture.sh fault ok
-curl $HUT_SSH_IT_ASSET_URL/_log          # every download: path, fault, bytes sent (JSON lines)
+curl $HUT_SSH_IT_ASSET_URL/_log          # every download: path, fault, bytes sent, client, ua (JSON lines)
 ```
+
+Each log entry also records who downloaded: `client` is the peer address
+and `ua` the User-Agent. A download made on an sshd host comes from that
+container's address on the fixture network; one made on the test machine
+comes through the published port, from the network's gateway. The install
+tests use this to tell a remote `curl`/`wget` from the client's local
+fallback download.
 
 Tests can call the same control endpoints directly: `POST /_fault?mode=&count=`,
 `GET /_log`, and `POST /_log/clear`.
