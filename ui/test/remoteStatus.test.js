@@ -16,6 +16,8 @@ import {
   hydrate,
   chipModel,
   savesDeferred,
+  reconnectSession,
+  retryIfDown,
 } from "../src/remoteStatus.js";
 
 const BOX = { host: "build-box", user: "dev", port: 22 };
@@ -287,4 +289,73 @@ test("saves are deferred only once disconnected; while reconnecting they queue b
   expect(savesDeferred({ state: "connected" })).toBe(false);
   expect(savesDeferred({ state: "reconnecting" })).toBe(false);
   expect(savesDeferred({ state: "disconnected" })).toBe(true);
+});
+
+// --- reconnecting by hand ------------------------------------------------------
+
+function fakeInvoke(onRetry = () => {}) {
+  const calls = [];
+  const invoke = (cmd, args) => {
+    calls.push([cmd, args]);
+    if (cmd === "remote_remedy") onRetry();
+    return Promise.resolve(null);
+  };
+  return { calls, invoke };
+}
+
+test("Reconnect runs the session's Retry (a failed first connect never retries by itself) and says connected only once it is", async () => {
+  const store = createRemoteStatus();
+  store.state({ conn: BOX, state: "disconnected", error: spawnFailed });
+  const { calls, invoke } = fakeInvoke(() =>
+    setTimeout(() => store.state({ conn: BOX, state: "connected" }), 5),
+  );
+  const out = await reconnectSession(BOX, { invoke, store, wait: 1000 });
+  expect(calls).toEqual([
+    ["ssh_disconnect", { conn: BOX }],
+    ["remote_remedy", { conn: BOX, remedy: "retry" }],
+  ]);
+  expect(out).toEqual({ state: "connected", error: null });
+});
+
+test("Reconnect reports a Retry that fails again as down, with its error, not as reconnected", async () => {
+  const store = createRemoteStatus();
+  store.state({ conn: BOX, state: "disconnected", error: spawnFailed });
+  const again = { ...spawnFailed, stage: "auth", detail: "still no key" };
+  const { invoke } = fakeInvoke(() => {
+    setTimeout(() => store.state({ conn: BOX, state: "connecting" }), 1);
+    setTimeout(() => store.state({ conn: BOX, state: "disconnected", error: again }), 5);
+  });
+  const out = await reconnectSession(BOX, { invoke, store, wait: 1000 });
+  expect(out.state).toBe("disconnected");
+  expect(out.error).toEqual(again);
+});
+
+test("Reconnect that is still under way when the wait ends says so", async () => {
+  const store = createRemoteStatus();
+  store.state({ conn: BOX, state: "disconnected", error: spawnFailed });
+  const { invoke } = fakeInvoke(() => store.state({ conn: BOX, state: "connecting" }));
+  const out = await reconnectSession(BOX, { invoke, store, wait: 20 });
+  expect(out.state).toBe("connecting");
+});
+
+test("a paired device's reconnect has no SSH pool to drop", async () => {
+  const store = createRemoteStatus();
+  store.state({ conn: PEER, state: "connected" });
+  const { calls, invoke } = fakeInvoke();
+  const out = await reconnectSession(PEER, { invoke, store, wait: 20 });
+  expect(calls).toEqual([["remote_remedy", { conn: PEER, remedy: "retry" }]]);
+  expect(out.state).toBe("connected");
+});
+
+test("the connection dialog's successful check retries a workspace that is down, and leaves a healthy one alone", async () => {
+  const store = createRemoteStatus();
+  const { calls, invoke } = fakeInvoke();
+  await retryIfDown(BOX, { invoke, store });
+  expect(calls).toEqual([], "no session: nothing to retry");
+  store.state({ conn: BOX, state: "connected" });
+  await retryIfDown(BOX, { invoke, store });
+  expect(calls).toEqual([]);
+  store.state({ conn: BOX, state: "disconnected", error: spawnFailed });
+  await retryIfDown(BOX, { invoke, store });
+  expect(calls).toEqual([["remote_remedy", { conn: BOX, remedy: "retry" }]]);
 });

@@ -133,14 +133,28 @@ test("a paired device gets no terminal-on-host button: there is no SSH channel t
   expect(m.actions.map((a) => a.remedy)).not.toContain("open_terminal_on_host");
 });
 
-test("a retryable error offers Retry beside its remedy; a fixable one doesn't pretend retrying helps", () => {
+test("every card offers Retry after its own remedy: the fix happens elsewhere, and Retry is how the workspace picks it up", () => {
   const t = incidentMessage(
     err("session", { kind: "transient", retryable: true, remedy: "show_server_log" }),
     { host: "h", ssh: true },
   );
   expect(t.actions.map((a) => a.remedy)).toContain("retry");
-  const f = incidentMessage(err("install", { remedy: "set_server_directory" }), { host: "h", ssh: true });
-  expect(f.actions.map((a) => a.remedy)).not.toContain("retry");
+  // Fixable: the key added to the agent, the host key accepted, the server
+  // directory set. A first connect that failed never retries by itself, so
+  // without the button the workspace would stay down until a wake.
+  for (const e of [
+    err("install", { remedy: "set_server_directory" }),
+    err("auth", { remedy: "copy_diagnostics" }),
+    err("host_key", { remedy: "copy_diagnostics" }),
+    err("spawn", { kind: "bug", remedy: "show_server_log" }),
+  ]) {
+    const ids = incidentMessage(e, { host: "h", ssh: true }).actions.map((a) => a.remedy);
+    expect(ids).toContain("retry");
+    expect(ids.indexOf("retry")).toBe(ids[0] === "retry" ? 0 : 1);
+  }
+  // A host that can't run the server at all: retrying changes nothing.
+  const u = incidentMessage(err("probe", { kind: "unsupported", remedy: "copy_diagnostics" }), { host: "h", ssh: true });
+  expect(u.actions.map((a) => a.remedy)).not.toContain("retry");
 });
 
 test("copy diagnostics is always offered, and no button ever appears twice", () => {
