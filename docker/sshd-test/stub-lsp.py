@@ -17,14 +17,23 @@ Behavior, over stdio with LSP's Content-Length framing:
     textDocument/hover    the identifier under the cursor, as markdown
                           "`<word>`" with its range, or null off a word.
                           Positions are UTF-16 code units, LSP's default.
+    textDocument/definition
+                          the first occurrence of the identifier under the
+                          cursor in the same document, as one Location, or
+                          null off a word
     shutdown / exit       the usual
     anything else         a request gets result null, a notification nothing
 
 Every range is in UTF-16 units, so a case can put the cursor after an emoji
 and check that the client counted the same way.
+
+With HUT_STUB_LSP_LOG set, every message received is appended to that file
+as one line, "<pid> <method>", so a suite can count handshakes (the
+initialize-once rule) and see document sync and shutdown arrive.
 """
 
 import json
+import os
 import re
 import sys
 
@@ -85,7 +94,8 @@ def diagnostics(text):
     return out
 
 
-def hover(text, line_no, character):
+def word_at(text, line_no, character):
+    """(word, range) of the identifier at the position, or None."""
     lines = text.split("\n")
     if line_no >= len(lines):
         return None
@@ -94,14 +104,43 @@ def hover(text, line_no, character):
     for m in WORD.finditer(line):
         if m.start() <= at < m.end():
             start = utf16_len(line[: m.start()])
-            return {
-                "contents": {"kind": "markdown", "value": f"`{m.group()}`"},
-                "range": {
-                    "start": {"line": line_no, "character": start},
-                    "end": {"line": line_no, "character": start + utf16_len(m.group())},
-                },
+            return m.group(), {
+                "start": {"line": line_no, "character": start},
+                "end": {"line": line_no, "character": start + utf16_len(m.group())},
             }
     return None
+
+
+def hover(text, line_no, character):
+    found = word_at(text, line_no, character)
+    if found is None:
+        return None
+    word, rng = found
+    return {"contents": {"kind": "markdown", "value": f"`{word}`"}, "range": rng}
+
+
+def definition(uri, text, line_no, character):
+    found = word_at(text, line_no, character)
+    if found is None:
+        return None
+    word = found[0]
+    pattern = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(word) + r"(?![A-Za-z0-9_])")
+    for n, line in enumerate(text.split("\n")):
+        m = pattern.search(line)
+        if m:
+            start = utf16_len(line[: m.start()])
+            return {"uri": uri, "range": {
+                "start": {"line": n, "character": start},
+                "end": {"line": n, "character": start + utf16_len(word)},
+            }}
+    return None
+
+
+def log(method):
+    path = os.environ.get("HUT_STUB_LSP_LOG")
+    if path:
+        with open(path, "a") as f:
+            f.write(f"{os.getpid()} {method}\n")
 
 
 def main():
@@ -113,6 +152,7 @@ def main():
             return
         method = msg.get("method")
         params = msg.get("params") or {}
+        log(method if method is not None else "response")
         if method == "initialize":
             send({"jsonrpc": "2.0", "id": msg["id"], "result": {
                 "capabilities": {"hoverProvider": True, "textDocumentSync": 1},
@@ -131,6 +171,11 @@ def main():
             pos = params["position"]
             send({"jsonrpc": "2.0", "id": msg["id"],
                   "result": hover(text, pos["line"], pos["character"])})
+        elif method == "textDocument/definition":
+            uri = params["textDocument"]["uri"]
+            pos = params["position"]
+            send({"jsonrpc": "2.0", "id": msg["id"],
+                  "result": definition(uri, docs.get(uri, ""), pos["line"], pos["character"])})
         elif method == "exit":
             return
         elif "id" in msg and method is not None:

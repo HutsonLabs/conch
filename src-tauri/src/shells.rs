@@ -38,42 +38,31 @@
 //! and client sessions in the `hut_` namespace. A window the user opened
 //! inside a project session is theirs.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use hut_core::pty::{self as core_pty, Tmux};
+
+// The local tier's tmux (finding it, the generated config, the layout, the
+// namespace guards) lives in hut_core::pty, shared with hut-server; the
+// commands here are its Tauri face. The SSH tier below rebuilds the same
+// layout out of `ssh exec`.
+pub use hut_core::pty::{
+    parse_version, render_conf, version_ok, TmuxStyle, LIST_FORMAT, SOCKET,
+};
+
 /// Window and client-session names reach a shell in an argv. Keep them to a
-/// shape that cannot mean anything but a name — the same discipline
-/// agents::check_id applies to `ag_` ids, re-applied here because the
-/// frontend's guard is a convenience and this is the boundary.
+/// shape that cannot mean anything but a name (hut_core::pty::check_session),
+/// re-checked here because the frontend's guard is a convenience and this is
+/// the boundary.
 pub fn check_session(name: &str) -> Result<(), String> {
-    let ok = name.starts_with("hut_")
-        && name.len() > 4
-        && name.len() <= 64
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-    if ok {
-        Ok(())
-    } else {
-        Err(format!("bad session name: {name}"))
-    }
+    core_pty::check_session(name).map_err(|e| e.to_string())
 }
 
 /// Project session names come from a folder's basename (shellKeys.js
-/// projectSession sanitises it). Re-checked here for the same reason as
-/// check_session: this is where the string becomes an argv, and on the remote
-/// path a shell script. tmux itself forbids `.` and `:` in a session name.
-/// The `hut_` prefix is reserved so a project can never collide with a
-/// window or client session; a leading `-` would read as a flag.
+/// projectSession sanitises it); see hut_core::pty::check_project.
 pub fn check_project(name: &str) -> Result<(), String> {
-    let ok = !name.is_empty()
-        && name.len() <= 48
-        && !name.starts_with("hut_")
-        && !name.starts_with('-')
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
-    if ok {
-        Ok(())
-    } else {
-        Err(format!("bad project name: {name}"))
-    }
+    core_pty::check_project(name).map_err(|e| e.to_string())
 }
 
 /// Pane keys reach the filesystem as a snapshot filename. Narrower than
@@ -92,101 +81,27 @@ fn check_pane_key(key: &str) -> Result<(), String> {
 
 // --- Finding tmux ----------------------------------------------------------
 
-/// The server every term.hut shell lives on: `tmux -L hut`.
-pub const SOCKET: &str = "hut";
-
-/// Oldest tmux we drive. 3.2 brought `extended-keys` and `terminal-features`,
-/// which the agent-facing half of the config depends on; Ubuntu 22.04, Debian
-/// 12 and every Homebrew ship newer.
-pub const MIN_VERSION: (u32, u32) = (3, 2);
-
-/// Where to look beyond `PATH`.
-///
-/// A GUI app launched from Finder or the Dock does NOT inherit the shell's
-/// environment: `PATH` is the bare launchd default (`/usr/bin:/bin:/usr/sbin:
-/// /sbin`), with no Homebrew, no nix, no mise. A plain PATH lookup would
-/// therefore report "tmux not installed" to every user who has it installed,
-/// permanently pinning the app to Tier 1 and — worse — orphaning the windows
-/// a previous terminal-launched run created. So the search falls back to the
-/// prefixes the documented install methods actually use.
-fn extra_bin_dirs() -> Vec<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let mut dirs = vec![
-        PathBuf::from("/opt/homebrew/bin"), // Homebrew, Apple silicon
-        PathBuf::from("/usr/local/bin"),    // Homebrew, Intel + manual installs
-        PathBuf::from("/run/current-system/sw/bin"), // NixOS
-    ];
-    if let Some(h) = home {
-        dirs.push(h.join(".nix-profile/bin"));
-        dirs.push(h.join(".local/share/mise/shims"));
-        dirs.push(h.join(".local/bin"));
-    }
-    dirs
+/// `$HOME`, whose `.term-hut` holds the install id, the snapshots and the
+/// generated tmux config.
+fn home() -> Result<PathBuf, String> {
+    std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| "no HOME".to_string())
 }
 
 /// Absolute path to the `tmux` binary, or None when it isn't installed.
+/// Searches beyond `PATH`: a GUI launch's PATH is the bare launchd default,
+/// and would call every Homebrew tmux missing.
 pub fn tmux_path() -> Option<PathBuf> {
-    let from_path = std::env::var_os("PATH")
-        .into_iter()
-        .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>());
-    for dir in from_path.chain(extra_bin_dirs()) {
-        let cand = dir.join("tmux");
-        if cand.is_file() {
-            return Some(cand);
-        }
-    }
-    None
+    core_pty::find_tmux(std::env::var_os("HOME").as_deref().map(Path::new))
 }
 
-/// `$HOME/.term-hut`, the directory the install id, the snapshots and the
-/// generated tmux config all live under.
+/// `$HOME/.term-hut`.
 fn hut_dir() -> Result<PathBuf, String> {
-    let home = std::env::var_os("HOME").ok_or("no HOME")?;
-    Ok(PathBuf::from(home).join(".term-hut"))
+    Ok(home()?.join(".term-hut"))
 }
 
-/// The generated config, handed to every invocation with `-f` so the server
-/// never reads `~/.tmux.conf` — it is ours, not the user's.
-fn conf_path() -> Result<PathBuf, String> {
-    Ok(hut_dir()?.join("tmux.conf"))
-}
-
-/// Make sure a config exists before a server could be started without one:
-/// `-f <missing>` is a hard error, and a server started without `-f` would
-/// load the user's own config onto our socket. The default style is only
-/// ever written here, when the frontend has not styled us yet.
-fn ensure_conf(bin: &std::path::Path) -> Result<PathBuf, String> {
-    let path = conf_path()?;
-    if !path.is_file() {
-        let version = probe_version(bin).unwrap_or_default();
-        write_conf(&TmuxStyle::default(), &bin.to_string_lossy(), &version)?;
-    }
-    Ok(path)
-}
-
-/// A tmux invocation with the environment pinned and the socket chosen.
-///
-/// `TMUX` is the one that matters: if this process was itself started from
-/// inside a tmux (a `th` launch from a tmux window, say) the variable is
-/// inherited, and every client we start would refuse with "sessions should be
-/// nested with care". Clearing it makes our server exactly what we think.
-fn tmux_cmd() -> Result<Command, String> {
-    let bin = tmux_path().ok_or("tmux is not installed")?;
-    let conf = ensure_conf(&bin)?;
-    let mut cmd = Command::new(bin);
-    cmd.env_remove("TMUX");
-    cmd.env_remove("TMUX_PANE");
-    cmd.arg("-L").arg(SOCKET).arg("-f").arg(conf);
-    Ok(cmd)
-}
-
-fn run_tmux(args: &[&str]) -> Result<String, String> {
-    let out = tmux_cmd()?.args(args).output().map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if err.is_empty() { format!("tmux {} failed", args.join(" ")) } else { err });
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+/// This machine's tmux server (`tmux -L hut`, configured from `$HOME`).
+fn local_tmux() -> Result<Tmux, String> {
+    Tmux::new(SOCKET, &home()?).map_err(|e| e.to_string())
 }
 
 /// Is this error tmux's way of saying "nobody is home"? A list against a
@@ -205,44 +120,10 @@ pub struct TmuxInfo {
     /// The socket name (`-L`), so the settings row can say how to join a
     /// project from outside the app.
     pub socket: String,
-    /// Installed, but older than MIN_VERSION.
+    /// Installed, but older than hut_core::pty::MIN_VERSION.
     pub too_old: bool,
     /// What to tell the user to run. Package manager, never a curl|sh.
     pub install_hint: String,
-}
-
-/// Parse `tmux -V`: `tmux 3.7c`, `tmux next-3.8`, `tmux 3.3a` — the word after
-/// the name, or None when the output isn't tmux's at all.
-pub fn parse_version(stdout: &str) -> Option<String> {
-    let line = stdout.lines().next()?.trim();
-    let rest = line.strip_prefix("tmux")?;
-    // `tmux_bin<TAB>…` from the remote probe starts the same way; only a
-    // whitespace-separated second word is a version.
-    if !rest.starts_with(char::is_whitespace) {
-        return None;
-    }
-    Some(rest.split_whitespace().next()?.to_string())
-}
-
-/// `major.minor` out of a version string, tolerating the `next-` prefix of a
-/// development build and the letter suffix of a point release.
-fn version_pair(v: &str) -> Option<(u32, u32)> {
-    let v = v.strip_prefix("next-").unwrap_or(v);
-    let mut it = v.split('.');
-    let major: u32 = it.next()?.parse().ok()?;
-    let minor_s = it.next().unwrap_or("0");
-    let digits: String = minor_s.chars().take_while(|c| c.is_ascii_digit()).collect();
-    let minor: u32 = if digits.is_empty() { 0 } else { digits.parse().ok()? };
-    Some((major, minor))
-}
-
-pub fn version_ok(v: &str) -> bool {
-    version_pair(v).map(|p| p >= MIN_VERSION).unwrap_or(false)
-}
-
-fn probe_version(bin: &std::path::Path) -> Option<String> {
-    let out = Command::new(bin).arg("-V").output().ok()?;
-    parse_version(&String::from_utf8_lossy(&out.stdout))
 }
 
 /// The install command for THIS machine.
@@ -271,7 +152,7 @@ pub fn tmux_probe() -> TmuxInfo {
     let Some(bin) = tmux_path() else {
         return TmuxInfo { install_hint: hint, socket: SOCKET.into(), ..Default::default() };
     };
-    let version = probe_version(&bin);
+    let version = core_pty::probe_version(&bin);
     let ok = version.as_deref().map(version_ok).unwrap_or(false);
     TmuxInfo {
         // A binary that will not report a version is a binary we should not
@@ -287,223 +168,26 @@ pub fn tmux_probe() -> TmuxInfo {
 
 // --- Style: the generated config -------------------------------------------
 
-/// The handful of theme tokens the config is painted with, as `#rrggbb`. The
-/// frontend reads them off the active theme and re-sends on every switch, so
-/// the status line inside a pane follows the chrome around it.
-#[derive(serde::Deserialize, serde::Serialize, Clone, Debug)]
-pub struct TmuxStyle {
-    pub bg: String,
-    pub fg: String,
-    pub accent: String,
-    pub muted: String,
-    pub border: String,
-    /// Show the one-line status bar at all. Off makes tmux invisible.
-    #[serde(default = "default_true")]
-    pub status: bool,
-}
-
-fn default_true() -> bool {
-    true
-}
-
-impl Default for TmuxStyle {
-    /// Catppuccin Mocha, the app's default theme (themes.js).
-    fn default() -> Self {
-        TmuxStyle {
-            bg: "#181825".into(),
-            fg: "#cdd6f4".into(),
-            accent: "#cba6f7".into(),
-            muted: "#a6adc8".into(),
-            border: "#45475a".into(),
-            status: true,
-        }
-    }
-}
-
-fn is_hex_color(s: &str) -> bool {
-    s.len() == 7 && s.starts_with('#') && s[1..].chars().all(|c| c.is_ascii_hexdigit())
-}
-
-impl TmuxStyle {
-    /// A style with every colour that would not survive a config line
-    /// replaced by the default's. Colours are interpolated into the file, so
-    /// this is the boundary that keeps a stray token from becoming syntax.
-    fn sanitised(&self) -> TmuxStyle {
-        let d = TmuxStyle::default();
-        let pick = |v: &str, dflt: String| if is_hex_color(v) { v.to_string() } else { dflt };
-        TmuxStyle {
-            bg: pick(&self.bg, d.bg),
-            fg: pick(&self.fg, d.fg),
-            accent: pick(&self.accent, d.accent),
-            muted: pick(&self.muted, d.muted),
-            border: pick(&self.border, d.border),
-            status: self.status,
-        }
-    }
-}
-
-/// The whole config. `tmux_bin` is interpolated into the one hook that has
-/// to call tmux back (see below); it is an absolute path locally and the
-/// literal `$TMUXBIN` remotely, where the file is written through an
-/// unquoted heredoc that expands it. That is why NOTHING else in here may
-/// contain `$`, a backtick or a backslash — `conf_is_heredoc_safe` pins it.
-///
-/// What the settings are for, in three groups:
-///
-/// * **Fidelity for TUIs** — `claude`, `nvim`, `lazygit` and friends. True
-///   colour and hyperlinks through to the outer terminal; OSC 52 so a copy
-///   inside the pane reaches the clipboard; `allow-passthrough` so wrapped
-///   OSC 7 / OSC 133 from a shell integration snippet reach term.hut's cwd
-///   and command-span trackers; `extended-keys` so Shift+Enter and friends
-///   arrive as the distinct keys Claude Code binds; a 10 ms escape delay
-///   instead of the 500 ms default that makes every Esc in a TUI feel stuck;
-///   focus events for editors that reload on focus.
-///
-/// * **Windows belong to panes** — names are ours and programs may not
-///   rename them (the window name IS the pane's identity); each window is
-///   sized to the one client showing it; a client whose session dies
-///   detaches rather than hopping to another pane's window; the outer title
-///   follows the inner program's, so the tab is named the way it would be
-///   without tmux. The `pane-died` hook is the load-bearing one: when a
-///   shell exits, its window stays (remain-on-exit, set per window when it
-///   is created) just long enough for the hook to kill the pane's client
-///   session — so the pane sees an exit, not another pane's window — and
-///   then the window itself.
-///
-/// * **Looks like the app** — a single quiet status line in the theme's
-///   colours: project on the left, prefix indicator and running command on
-///   the right, no window list (each pane shows exactly one).
-pub fn render_conf(style: &TmuxStyle, tmux_bin: &str, version: &str) -> String {
-    let s = style.sanitised();
-    let has = |maj: u32, min: u32| version_pair(version).map(|p| p >= (maj, min)).unwrap_or(false);
-    let mut out = String::new();
-    out.push_str(
-        "# term.hut — generated tmux configuration. Rewritten at every launch and\n\
-         # theme change, so put your own overrides in ~/.term-hut/tmux.local.conf\n\
-         # (sourced last). Lives on its own server (tmux -L hut), so ~/.tmux.conf\n\
-         # is untouched and does not apply here.\n\n",
-    );
-    out.push_str("# --- Fidelity for TUIs and agents -----------------------------------------\n");
-    out.push_str("set -g default-terminal \"tmux-256color\"\n");
-    // Full lists rather than `-a` appends: the file is re-sourced live on
-    // every theme switch, and appends would stack a copy per switch.
-    out.push_str(
-        "set -s terminal-features \"xterm*:clipboard:ccolour:cstyle:focus:title:RGB:hyperlinks:usstyle:extkeys,screen*:title,rxvt*:ignorefkeys\"\n",
-    );
-    out.push_str("set -s extended-keys on\n");
-    out.push_str("set -s escape-time 10\n");
-    out.push_str("set -g focus-events on\n");
-    out.push_str("set -g set-clipboard on\n");
-    if has(3, 3) {
-        out.push_str("set -g allow-passthrough on\n");
-    }
-    out.push_str("set -g history-limit 50000\n");
-    out.push_str("set -g mouse on\n");
-    out.push_str("set -g bell-action any\n");
-    out.push_str("set -g visual-bell off\n\n");
-
-    out.push_str("# --- Windows belong to term.hut panes ---------------------------------------\n");
-    out.push_str("set -g allow-rename off\n");
-    out.push_str("set -wg automatic-rename off\n");
-    out.push_str("set -g window-size latest\n");
-    out.push_str("set -g detach-on-destroy on\n");
-    out.push_str("set -g exit-empty on\n");
-    out.push_str("set -g set-titles on\n");
-    out.push_str("set -g set-titles-string \"#{pane_title}\"\n");
-    out.push_str(
-        "set -g update-environment \"DISPLAY KRB5CCNAME SSH_ASKPASS SSH_AUTH_SOCK SSH_AGENT_PID SSH_CONNECTION WINDOWID XAUTHORITY CLAUDE_CODE_SSE_PORT ENABLE_IDE_INTEGRATION\"\n",
-    );
-    out.push_str(&format!(
-        "set-hook -g pane-died 'run-shell \"case #{{q:window_name}} in hut_*) \
-         {bin} -S #{{socket_path}} kill-session -t =#{{q:window_name}} 2>/dev/null ;; esac; \
-         {bin} -S #{{socket_path}} kill-window -t #{{window_id}}\"'\n\n",
-        bin = tmux_bin
-    ));
-
-    out.push_str("# --- Looks like the app -----------------------------------------------------\n");
-    out.push_str(&format!("set -g status {}\n", if s.status { "on" } else { "off" }));
-    out.push_str("set -g status-position bottom\n");
-    out.push_str("set -g status-interval 5\n");
-    out.push_str("set -g status-justify left\n");
-    out.push_str("set -g status-left-length 48\n");
-    out.push_str("set -g status-right-length 48\n");
-    out.push_str(&format!("set -g status-style \"bg={},fg={}\"\n", s.bg, s.muted));
-    out.push_str(&format!(
-        "set -g status-left \"#[fg={},bold] #{{?session_group,#{{session_group}},#S}} #[fg={},nobold]\"\n",
-        s.accent, s.muted
-    ));
-    out.push_str(&format!(
-        "set -g status-right \"#{{?client_prefix,#[fg={},bold]prefix #[fg={},nobold],}}#{{pane_current_command}} \"\n",
-        s.accent, s.muted
-    ));
-    out.push_str("set -g window-status-format \"\"\n");
-    out.push_str("set -g window-status-current-format \"\"\n");
-    out.push_str("set -g window-status-separator \"\"\n");
-    out.push_str(&format!("set -g message-style \"bg={},fg={}\"\n", s.border, s.fg));
-    out.push_str(&format!("set -g message-command-style \"bg={},fg={}\"\n", s.border, s.fg));
-    out.push_str(&format!("set -g mode-style \"bg={},fg={}\"\n", s.accent, s.bg));
-    out.push_str(&format!("set -g copy-mode-match-style \"bg={},fg={}\"\n", s.muted, s.bg));
-    out.push_str(&format!("set -g copy-mode-current-match-style \"bg={},fg={}\"\n", s.accent, s.bg));
-    out.push_str(&format!("set -g pane-border-style \"fg={}\"\n", s.border));
-    out.push_str(&format!("set -g pane-active-border-style \"fg={}\"\n", s.accent));
-    out.push_str(&format!("set -g display-panes-colour \"{}\"\n", s.muted));
-    out.push_str(&format!("set -g display-panes-active-colour \"{}\"\n", s.accent));
-    out.push_str(&format!("set -g clock-mode-colour \"{}\"\n\n", s.accent));
-
-    out.push_str("# Yours, if present.\n");
-    out.push_str("source-file -q ~/.term-hut/tmux.local.conf\n");
-    out
-}
-
-/// Write the config atomically: a client can start at any moment, and one
-/// that reads a half-written file would start a server with half a config.
-fn write_conf(style: &TmuxStyle, tmux_bin: &str, version: &str) -> Result<PathBuf, String> {
-    let path = conf_path()?;
-    let dir = path.parent().ok_or("no parent")?;
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let tmp = dir.join("tmux.conf.tmp");
-    std::fs::write(&tmp, render_conf(style, tmux_bin, version)).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
-    Ok(path)
-}
-
 /// (Re)paint the config from the active theme and, when a server is already
 /// running, load it live so open panes follow a theme switch. A no-op when
-/// tmux is not installed — there is nothing to style.
+/// tmux is not installed: there is nothing to style.
 #[tauri::command(async)]
 pub fn tmux_style(style: TmuxStyle) -> Result<(), String> {
-    let Some(bin) = tmux_path() else { return Ok(()) };
-    let version = probe_version(&bin).unwrap_or_default();
-    let path = write_conf(&style, &bin.to_string_lossy(), &version)?;
-    // Sourcing into a server that is not running is not an error worth
-    // reporting; the next server start reads the file anyway.
-    match run_tmux(&["source-file", &path.to_string_lossy()]) {
-        Ok(_) => Ok(()),
-        Err(e) if no_server(&e) => Ok(()),
-        Err(e) => Err(e),
-    }
+    let Ok(tmux) = local_tmux() else { return Ok(()) };
+    let version = core_pty::probe_version(tmux.bin()).unwrap_or_default();
+    core_pty::write_conf(&home()?, &style, &tmux.bin().to_string_lossy(), &version)
+        .map_err(|e| e.to_string())?;
+    tmux.reload().map_err(|e| e.to_string())
 }
 
 // --- Windows: list, kill, prepare ------------------------------------------
 
-/// One line per window on the server, tab-separated:
-/// `window_id  window_name  project  pane_dead  cwd`. Grouped sessions list
-/// every shared window once per session, so the parser (shellReconcile.js)
-/// dedupes on the id. `project` is the session group when there is one
-/// (every window we create has one) and the session name otherwise.
-const LIST_FORMAT: &str =
-    "#{window_id}\t#{window_name}\t#{?session_group,#{session_group},#{session_name}}\t#{pane_dead}\t#{pane_current_path}";
-
-/// Every window on our server, raw. Parsed in JS, where the parser is
-/// unit-tested against captured output — this side just runs the command.
+/// Every window on our server, raw (hut_core::pty::Tmux::list's format).
+/// Parsed in JS, where the parser is unit-tested against captured output.
 /// No server yet is an empty list.
 #[tauri::command(async)]
 pub fn tmux_list() -> Result<String, String> {
-    match run_tmux(&["list-windows", "-a", "-F", LIST_FORMAT]) {
-        Ok(s) => Ok(s),
-        Err(e) if no_server(&e) => Ok(String::new()),
-        Err(e) => Err(e),
-    }
+    local_tmux()?.list().map_err(|e| e.to_string())
 }
 
 /// Kill panes' windows (and their client sessions) by name — the orphan
@@ -511,52 +195,19 @@ pub fn tmux_list() -> Result<String, String> {
 ///
 /// Takes an explicit list rather than a "kill everything" flag, the same
 /// discipline agents_stop_all follows: a bulk action can then only ever reach
-/// what the caller actually enumerated. Every name is re-checked against our
-/// namespace here, so even a caller that lost its mind cannot make this
-/// collect a window the user created.
+/// what the caller actually enumerated. Names outside our namespace are
+/// skipped, so even a caller that lost its mind cannot make this collect a
+/// window the user created.
 #[tauri::command(async)]
 pub fn tmux_kill(sessions: Vec<String>) -> Result<(), String> {
-    let names: Vec<String> = sessions
-        .into_iter()
-        .filter(|n| check_session(n).is_ok())
-        .collect();
-    if names.is_empty() {
+    if !sessions.iter().any(|n| check_session(n).is_ok()) {
         return Ok(());
     }
-    // The client session first, so a pane still attached sees its client
-    // exit rather than hop to another window; a name that has already gone
-    // away makes tmux exit nonzero, and that is the state we wanted anyway.
-    for n in &names {
-        let _ = run_tmux(&["kill-session", "-t", &format!("={n}")]);
-    }
-    // Windows are killed by id: a name-only target resolves against "the
-    // current session", which for a command-line client is whichever was
-    // used last — not necessarily the project this window is in.
-    let listing = match run_tmux(&["list-windows", "-a", "-F", "#{window_id}\t#{window_name}"]) {
-        Ok(s) => s,
-        Err(e) if no_server(&e) => return Ok(()),
-        Err(e) => return Err(e),
-    };
-    let mut seen = std::collections::HashSet::new();
-    for line in listing.lines() {
-        let mut it = line.split('\t');
-        let (Some(id), Some(name)) = (it.next(), it.next()) else { continue };
-        if names.iter().any(|n| n == name) && seen.insert(id.to_string()) {
-            let _ = run_tmux(&["kill-window", "-t", id]);
-        }
-    }
-    Ok(())
+    local_tmux()?.kill(&sessions).map_err(|e| e.to_string())
 }
 
 /// Before a pane's client attaches: make sure the project session and the
-/// pane's window exist, in that order. Idempotent — a re-attach after a
-/// restart finds both already there and touches nothing but the option.
-///
-/// `shell` and `env` are what the shell inside the window needs from us and
-/// would otherwise not get. The server outlives this launch and is started
-/// from whatever environment the app has (a Finder launch: no `$SHELL`, no
-/// IDE port), so the shell is pinned as `default-shell` and the variables go
-/// on the window itself (`-e`, tmux 3.2+) rather than being inherited.
+/// pane's window exist (hut_core::pty::Tmux::prepare).
 pub fn prepare_local(
     project: &str,
     session: &str,
@@ -564,56 +215,7 @@ pub fn prepare_local(
     shell: Option<&str>,
     env: &[(String, String)],
 ) -> Result<(), String> {
-    check_project(project)?;
-    check_session(session)?;
-    let cwd = cwd.filter(|s| !s.is_empty());
-    let shell = shell.filter(|s| !s.is_empty());
-    let exact = format!("={project}");
-    let target = format!("={project}:");
-    let window = format!("={project}:={session}");
-    let pairs: Vec<String> = env.iter().map(|(k, v)| format!("{k}={v}")).collect();
-    let with_env = |args: &mut Vec<String>| {
-        for kv in &pairs {
-            args.push("-e".into());
-            args.push(kv.clone());
-        }
-        if let Some(dir) = cwd {
-            args.push("-c".into());
-            args.push(dir.into());
-        }
-    };
-    let has_session = run_tmux(&["has-session", "-t", &exact]).is_ok();
-    if !has_session {
-        // May start the server, which reads `$SHELL` for its default shell:
-        // hand it the resolved one rather than whatever launchd left us.
-        let mut args: Vec<String> =
-            ["new-session", "-d", "-s", project, "-n", session].map(String::from).to_vec();
-        with_env(&mut args);
-        let mut cmd = tmux_cmd()?;
-        if let Some(sh) = shell {
-            cmd.env("SHELL", sh);
-        }
-        let out = cmd.args(&args).output().map_err(|e| e.to_string())?;
-        if !out.status.success() {
-            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
-        }
-    } else {
-        let names = run_tmux(&["list-windows", "-t", &exact, "-F", "#{window_name}"])?;
-        if !names.lines().any(|n| n == session) {
-            let mut args: Vec<String> =
-                ["new-window", "-d", "-t", &target, "-n", session].map(String::from).to_vec();
-            with_env(&mut args);
-            let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-            run_tmux(&refs)?;
-        }
-    }
-    // Per window, not global: the user's own windows in a project session
-    // keep tmux's ordinary close-on-exit.
-    run_tmux(&["set-option", "-w", "-t", &window, "remain-on-exit", "on"])?;
-    if let Some(sh) = shell {
-        let _ = run_tmux(&["set-option", "-g", "default-shell", sh]);
-    }
-    Ok(())
+    local_tmux()?.prepare(project, session, cwd, shell, env).map_err(|e| e.to_string())
 }
 
 /// A UTF-8 locale for the shells we start, or `None` when the environment
@@ -672,37 +274,11 @@ fn pick_utf8_locale() -> String {
 }
 
 /// The client's argv, after the binary: attach the pane's grouped session
-/// (creating it in the project's group the first time) and pin it to the
-/// pane's window. The `;` is tmux's own command separator, passed as one
-/// argv element so no shell is involved.
-///
-/// `-u` is load-bearing. tmux decides whether the terminal it draws on can
-/// take UTF-8 from the CLIENT's locale (`LC_ALL`/`LC_CTYPE`/`LANG`), and a
-/// client launched by a launchd daemon has none of them, so without the flag
-/// every non-ASCII cell — prompt glyphs, box drawing, arrows, accents — is
-/// painted as `_`. The webview always speaks UTF-8, so the flag is simply
-/// the truth.
+/// and pin it to the pane's window (hut_core::pty::attach_args), on our
+/// socket with our config.
 pub fn attach_args(project: &str, session: &str) -> Result<Vec<String>, String> {
-    check_project(project)?;
-    check_session(session)?;
-    let conf = conf_path()?;
-    Ok(vec![
-        "-u".into(),
-        "-L".into(),
-        SOCKET.into(),
-        "-f".into(),
-        conf.to_string_lossy().into_owned(),
-        "new-session".into(),
-        "-A".into(),
-        "-s".into(),
-        session.into(),
-        "-t".into(),
-        format!("={project}"),
-        ";".into(),
-        "select-window".into(),
-        "-t".into(),
-        format!("={session}:={session}"),
-    ])
+    core_pty::attach_args(SOCKET, &core_pty::conf_path(&home()?), project, session)
+        .map_err(|e| e.to_string())
 }
 
 // --- Tier 3a, remote: tmux on the far side of an SSH connection ------------
@@ -718,7 +294,7 @@ pub fn attach_args(project: &str, session: &str) -> Result<Vec<String>, String> 
 //   NON-login, so `~/.zshrc`/`~/.bash_profile` never run and PATH is whatever
 //   sshd handed down — typically `/usr/bin:/bin:/usr/sbin:/sbin`. A bare
 //   `tmux` would therefore be "not installed" on hosts that plainly have it,
-//   the same trap `extra_bin_dirs` exists to dodge locally. So every remote
+//   the same trap `hut_core::pty::find_tmux` exists to dodge locally. So every remote
 //   invocation resolves the binary itself, over the same prefix list.
 //
 // * **Ownership.** A remote host can be shared by several term.hut installs.
@@ -727,7 +303,7 @@ pub fn attach_args(project: &str, session: &str) -> Result<Vec<String>, String> 
 //   passing names through unread. What this DOES enforce is the `hut_`
 //   namespace, exactly as the local commands do.
 
-/// The prefix list, as a `sh` word list. Mirrors `extra_bin_dirs` — the same
+/// The prefix list, as a `sh` word list. Mirrors `hut_core::pty::find_tmux` — the same
 /// install methods put tmux in the same places on a Linux box as on this Mac —
 /// with `$PATH` itself searched first so a host that already resolves `tmux`
 /// wins immediately.
@@ -738,7 +314,7 @@ const REMOTE_BIN_DIRS: &str = concat!(
 );
 
 /// Wrap `body` in the preamble every remote tmux call needs: clear `TMUX`
-/// (see `tmux_cmd`), resolve the binary into `$TMUXBIN`, point `$HUTCONF` at
+/// (see hut_core::pty::Tmux), resolve the binary into `$TMUXBIN`, point `$HUTCONF` at
 /// the generated config (an empty one when it has not been written yet, so
 /// the user's `~/.tmux.conf` never loads onto our socket), define `T` as the
 /// invocation, and bail with a distinctive status when the host hasn't got

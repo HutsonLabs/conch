@@ -15,7 +15,10 @@
 //
 // The same shell snippets drive local and remote agents — the only difference
 // is whether they run through `sh -c` here or `"$SHELL" -lc` over an ssh exec
-// channel — so a caller never has to know which host an agent is on.
+// channel — so a caller never has to know which host an agent is on. This
+// machine's list, stop and forget go through hut_core::agents, the copy
+// hut-server runs on a remote host; the ssh arm and the headless spawn
+// (`th agent run`) still run the snippets below.
 
 use std::process::Command;
 
@@ -245,23 +248,25 @@ fn bulk_script(ids: &[String], each: fn(&str) -> String) -> String {
 
 // --- Running a snippet on either host --------------------------------------
 
-// Run a short-lived snippet and return (stdout, stderr). Local goes through
-// `sh -c`; remote through a login shell so the host's PATH is loaded.
+// Run a short-lived snippet on an ssh host and return (stdout, stderr),
+// through a login shell so the host's PATH is loaded. This machine's agents
+// go through hut_core::agents (the same snippets, the same code hut-server
+// runs on a remote), and `run_local` below.
 fn run_script(
     ssh_mgr: &ssh::SshManager,
-    conn: Option<&SshConn>,
+    conn: &SshConn,
     script: &str,
 ) -> Result<(String, String), String> {
-    match conn {
-        Some(c) => {
-            let (out, err, _) = ssh_mgr.exec(c, &format!("\"$SHELL\" -lc {}", q(script)))?;
-            Ok((out, err))
-        }
-        None => run_local(script),
-    }
+    let (out, err, _) = ssh_mgr.exec(conn, &format!("\"$SHELL\" -lc {}", q(script)))?;
+    Ok((out, err))
 }
 
-/// The local arm of [`run_script`] on its own: no SshManager, no Tauri — the
+/// This machine, as hut_core::agents sees it: our `$HOME` and `$PATH`.
+fn local_host() -> Result<hut_core::agents::Host, String> {
+    hut_core::agents::Host::current().map_err(|e| e.to_string())
+}
+
+/// A snippet through `sh -c` on this machine: no SshManager, no Tauri — the
 /// runner `th agent run` hands to [`spawn_with`] when the app never starts.
 pub fn run_local(script: &str) -> Result<(String, String), String> {
     let out = Command::new("/bin/sh")
@@ -1089,6 +1094,10 @@ mod headless_spawn_tests {
 
 // --- Commands --------------------------------------------------------------
 
+fn core_err(e: hut_core::CoreError) -> String {
+    e.to_string()
+}
+
 /// Kill an agent's process. Only ever user-initiated.
 #[tauri::command(async)]
 pub fn agent_stop(
@@ -1096,9 +1105,7 @@ pub fn agent_stop(
     agent_id: String,
     conn: Option<SshConn>,
 ) -> Result<(), String> {
-    check_id(&agent_id)?;
-    run_script(&ssh_mgr, conn.as_ref(), &bulk_script(&[agent_id], stop_script))?;
-    Ok(())
+    agents_stop_all(ssh_mgr, vec![agent_id], conn)
 }
 
 /// Kill an agent (if alive) and delete its directory.
@@ -1108,9 +1115,7 @@ pub fn agent_forget(
     agent_id: String,
     conn: Option<SshConn>,
 ) -> Result<(), String> {
-    check_id(&agent_id)?;
-    run_script(&ssh_mgr, conn.as_ref(), &bulk_script(&[agent_id], forget_script))?;
-    Ok(())
+    agents_clear_all(ssh_mgr, vec![agent_id], conn)
 }
 
 /// Kill a whole list of agents in one round trip, keeping their directories (so
@@ -1122,13 +1127,16 @@ pub fn agents_stop_all(
     agent_ids: Vec<String>,
     conn: Option<SshConn>,
 ) -> Result<(), String> {
+    let Some(conn) = conn else {
+        return hut_core::agents::stop(&local_host()?, &agent_ids).map_err(core_err);
+    };
     for id in &agent_ids {
         check_id(id)?;
     }
     if agent_ids.is_empty() {
         return Ok(());
     }
-    run_script(&ssh_mgr, conn.as_ref(), &bulk_script(&agent_ids, stop_script))?;
+    run_script(&ssh_mgr, &conn, &bulk_script(&agent_ids, stop_script))?;
     Ok(())
 }
 
@@ -1139,13 +1147,16 @@ pub fn agents_clear_all(
     agent_ids: Vec<String>,
     conn: Option<SshConn>,
 ) -> Result<(), String> {
+    let Some(conn) = conn else {
+        return hut_core::agents::forget(&local_host()?, &agent_ids).map_err(core_err);
+    };
     for id in &agent_ids {
         check_id(id)?;
     }
     if agent_ids.is_empty() {
         return Ok(());
     }
-    run_script(&ssh_mgr, conn.as_ref(), &bulk_script(&agent_ids, forget_script))?;
+    run_script(&ssh_mgr, &conn, &bulk_script(&agent_ids, forget_script))?;
     Ok(())
 }
 
@@ -1157,7 +1168,10 @@ pub fn agents_list(
     ssh_mgr: State<'_, ssh::SshManager>,
     conn: Option<SshConn>,
 ) -> Result<Vec<serde_json::Value>, String> {
-    let (out, _) = run_script(&ssh_mgr, conn.as_ref(), &list_script())?;
+    let Some(conn) = conn else {
+        return hut_core::agents::list(&local_host()?).map_err(core_err);
+    };
+    let (out, _) = run_script(&ssh_mgr, &conn, &list_script())?;
     let mut agents = Vec::new();
     for line in out.lines() {
         let Ok(mut v) = serde_json::from_str::<serde_json::Value>(line) else {

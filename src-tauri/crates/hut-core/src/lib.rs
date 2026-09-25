@@ -9,11 +9,22 @@
 // The first slice (B4.1) is fs, search, and git. Each function works on the
 // machine it runs on; which machine that is (the laptop, an SSH host, a
 // paired device) is the caller's business.
+//
+// The second slice (Phase 6) is watch, lsp, pty, and agents: the parts that
+// push as well as answer. What they push goes to an `EventSink` under the
+// app's own event names and payloads, so the local app can hand them to its
+// webviews and hut-server can relay them to a client unchanged.
 
+pub mod agents;
 pub mod error;
+pub mod events;
 pub mod fs;
 pub mod git;
+pub mod lsp;
+pub mod pty;
 pub mod repo;
 pub mod search;
+pub mod watch;
 
 pub use error::CoreError;
+pub use events::EventSink;
