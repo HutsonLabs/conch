@@ -669,6 +669,123 @@ fn fs_copy_in_refuses_paths_that_escape_the_drop() {
     ping_ok(&mut server.link, &mut server.s);
 }
 
+// A drop too large for one frame is staged first. Each piece of a file is
+// `fs_copy_in { part: { upload, file, offset, "$bin" } }`, written at its
+// byte offset into the upload's staging area under `<data>/drops/<upload>`
+// (so a piece resent after a reconnect writes the same bytes again). The
+// placing request then names `upload` and lists a staged file as
+// `{ path, staged: <file> }`. Only indexes are sent, never paths, so a
+// staged entry can't name a file on this host. The staging area is removed
+// once the placing request is answered, placed or refused.
+
+/// One piece of staged file `file` in upload `upload`.
+fn part(upload: &str, file: u64, offset: u64, bytes: &[u8]) -> Value {
+    json!({ "part": { "upload": upload, "file": file, "offset": offset, "$bin": b64(bytes) } })
+}
+
+/// The uploads being staged on `server`'s host.
+fn staged_uploads(server: &Server) -> Vec<String> {
+    match std::fs::read_dir(server.home.data_dir().join("drops")) {
+        Ok(dir) => dir.map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+#[test]
+fn fs_copy_in_places_staged_files_written_piece_by_piece() {
+    let mut server = Server::start();
+    let dest = server.dir("drop-staged");
+    assert_eq!(server.ok("fs_copy_in", part("u1", 0, 0, b"abc")), Value::Null);
+    // A resent piece writes the same bytes at the same place.
+    assert_eq!(server.ok("fs_copy_in", part("u1", 0, 0, b"abc")), Value::Null);
+    assert_eq!(server.ok("fs_copy_in", part("u1", 0, 3, b"def")), Value::Null);
+    assert_eq!(server.ok("fs_copy_in", part("u1", 1, 0, &[0, 1, 2, 255])), Value::Null);
+    assert_eq!(staged_uploads(&server), ["u1"]);
+
+    let mut args = drop_args(
+        &dest,
+        "big",
+        json!([
+            { "path": "", "dir": true },
+            { "path": "a.txt", "staged": 0 },
+            { "path": "small.txt", "$bin": b64(b"inline\n") },
+            { "path": "b.bin", "staged": 1 },
+        ]),
+    );
+    args["upload"] = json!("u1");
+    assert_eq!(server.ok("fs_copy_in", args), json!({ "path": p(&dest.join("big")) }));
+    assert_eq!(std::fs::read_to_string(dest.join("big/a.txt")).unwrap(), "abcdef");
+    assert_eq!(std::fs::read_to_string(dest.join("big/small.txt")).unwrap(), "inline\n");
+    assert_eq!(std::fs::read(dest.join("big/b.bin")).unwrap(), [0, 1, 2, 255]);
+    assert!(staged_uploads(&server).is_empty(), "the staging area is gone once placed");
+}
+
+#[test]
+fn a_refused_staged_drop_places_nothing_and_leaves_nothing_staged() {
+    let mut server = Server::start();
+    let dest = server.dir("drop-staged-refused");
+    std::fs::write(dest.join("note.txt"), "theirs\n").unwrap();
+    server.ok("fs_copy_in", part("u2", 0, 0, b"mine\n"));
+    let mut args = drop_args(&dest, "note.txt", json!([{ "path": "", "staged": 0 }]));
+    args["upload"] = json!("u2");
+    let e = server.err("fs_copy_in", args);
+    assert_eq!(e.message, r#"exists: "note.txt" already exists"#);
+    assert_eq!(std::fs::read_to_string(dest.join("note.txt")).unwrap(), "theirs\n");
+    assert!(staged_uploads(&server).is_empty(), "a refused drop's staging area is gone too");
+}
+
+/// Upload ids and staged entries come from the client: an id that isn't a
+/// plain token, a staged entry that names a path or a file never uploaded,
+/// or a staged entry without an upload is malformed, and nothing is placed.
+#[test]
+fn fs_copy_in_refuses_staging_that_could_reach_outside_its_upload() {
+    let mut server = Server::start();
+    let dest = server.dir("drop-staged-bad");
+    let here = server.dir("drop-staged-origin").join("secret.txt");
+    std::fs::write(&here, "this host's file\n").unwrap();
+
+    for upload in ["../escape", "a/b", "", ".."] {
+        let e = server.err("fs_copy_in", part(upload, 0, 0, b"x"));
+        assert_eq!(remote(&e).kind, Kind::Bug, "upload {upload:?}: {e:?}");
+    }
+    assert!(!server.home.data_dir().join("escape").exists());
+
+    server.ok("fs_copy_in", part("u3", 0, 0, b"x"));
+    let bad: Vec<(Option<&str>, Value)> = vec![
+        (Some("u3"), json!([{ "path": "", "staged": p(&here) }])),
+        (Some("u3"), json!([{ "path": "", "staged": 7 }])),
+        (Some("u3"), json!([{ "path": "", "staged": 0, "$bin": b64(b"x") }])),
+        (None, json!([{ "path": "", "staged": 0 }])),
+        (Some("../escape"), json!([{ "path": "", "staged": 0 }])),
+    ];
+    for (upload, entries) in bad {
+        let mut args = drop_args(&dest, "out.txt", entries.clone());
+        if let Some(u) = upload {
+            args["upload"] = json!(u);
+        }
+        let e = server.err("fs_copy_in", args);
+        assert_eq!(remote(&e).stage, Stage::Command, "{upload:?} {entries}: {e:?}");
+        assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0, "{upload:?} {entries}: something was placed");
+    }
+    ping_ok(&mut server.link, &mut server.s);
+}
+
+/// An upload the client abandoned (the app quit mid-drop) doesn't stay on
+/// the host forever: starting a new upload sweeps staging areas untouched
+/// for a day.
+#[test]
+fn a_new_upload_sweeps_abandoned_ones() {
+    let mut server = Server::start();
+    server.ok("fs_copy_in", part("old", 0, 0, b"x"));
+    server.ok("fs_copy_in", part("recent", 0, 0, b"x"));
+    let drops = server.home.data_dir().join("drops");
+    sh(&drops, "touch -t 202001010000 old old/* && touch -t 202001010000 old");
+    server.ok("fs_copy_in", part("new", 0, 0, b"x"));
+    let mut left = staged_uploads(&server);
+    left.sort();
+    assert_eq!(left, ["new", "recent"]);
+}
+
 // ---------------------------------------------------------------------------
 // Saves (plan §3, "Saves are conflict-checked")
 // ---------------------------------------------------------------------------

@@ -1247,6 +1247,105 @@ mod tests {
         assert!(!dest.join("gone.txt").exists());
     }
 
+    /// The staging area of the drops the server at `home` is receiving.
+    fn staged_drops(home: &Home) -> Vec<PathBuf> {
+        let data = if cfg!(target_os = "macos") {
+            home.path().join("Library/Application Support/term-hut")
+        } else {
+            home.path().join(".local/share/term-hut")
+        };
+        match std::fs::read_dir(data.join("drops")) {
+            Ok(dir) => dir.map(|e| e.unwrap().path()).collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    /// Bytes that differ from offset to offset, so a piece written at the
+    /// wrong place shows.
+    fn patterned(len: usize) -> Vec<u8> {
+        (0..len).map(|i| (i % 251) as u8 ^ (i >> 16) as u8).collect()
+    }
+
+    /// A drop is not limited to one frame: the legacy SFTP upload had no
+    /// size limit, so neither may the server path. A file larger than a
+    /// whole frame, alone or in a folder of small ones, lands byte for byte,
+    /// and nothing stays staged on the host.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_drop_larger_than_one_frame_lands_whole() {
+        let server_home = Home::new();
+        let local = Home::new();
+        let h = Harness::new(&server_home);
+        let dest = server_home.path().join("dest");
+        std::fs::create_dir_all(&dest).unwrap();
+        let dest_s = dest.to_string_lossy().into_owned();
+        let big = patterned(MAX_FRAME_LEN + 5 * 1024 * 1024 + 7);
+
+        std::fs::write(local.path().join("big.bin"), &big).unwrap();
+        let file = local.path().join("big.bin").to_string_lossy().into_owned();
+        let got = h
+            .sessions
+            .call(&conn("box"), "fs_copy_in", json!({ "src": file, "destDir": dest_s, "overwrite": false, "keepBoth": false }))
+            .await
+            .unwrap();
+        assert_eq!(got, json!({ "path": format!("{dest_s}/big.bin") }));
+        assert_eq!(sha256_hex(&std::fs::read(dest.join("big.bin")).unwrap()), sha256_hex(&big));
+        assert!(staged_drops(&server_home).is_empty(), "{:?}", staged_drops(&server_home));
+
+        let folder = local.path().join("folder");
+        std::fs::create_dir_all(folder.join("inner")).unwrap();
+        std::fs::write(folder.join("inner/big.bin"), &big).unwrap();
+        std::fs::write(folder.join("empty.txt"), "").unwrap();
+        for i in 0..40 {
+            std::fs::write(folder.join(format!("small-{i}.bin")), patterned(1024 * 1024 + i)).unwrap();
+        }
+        let got = h
+            .sessions
+            .call(
+                &conn("box"),
+                "fs_copy_in",
+                json!({ "src": folder.to_string_lossy(), "destDir": dest_s, "overwrite": false, "keepBoth": false }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(got, json!({ "path": format!("{dest_s}/folder") }));
+        assert_eq!(sha256_hex(&std::fs::read(dest.join("folder/inner/big.bin")).unwrap()), sha256_hex(&big));
+        assert_eq!(std::fs::read(dest.join("folder/empty.txt")).unwrap(), b"");
+        for i in 0..40 {
+            assert_eq!(std::fs::read(dest.join(format!("folder/small-{i}.bin"))).unwrap(), patterned(1024 * 1024 + i), "small-{i}");
+        }
+        assert!(staged_drops(&server_home).is_empty(), "{:?}", staged_drops(&server_home));
+    }
+
+    /// A large drop the destination refuses (`exists:`) is refused as a
+    /// small one is, with the original untouched and nothing left staged.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refused_large_drop_leaves_nothing_staged() {
+        let server_home = Home::new();
+        let local = Home::new();
+        let h = Harness::new(&server_home);
+        let dest = server_home.path().join("dest");
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(dest.join("big.bin"), "theirs\n").unwrap();
+        std::fs::write(local.path().join("big.bin"), patterned(MAX_FRAME_LEN + 1)).unwrap();
+        let e = h
+            .sessions
+            .call(
+                &conn("box"),
+                "fs_copy_in",
+                json!({
+                    "src": local.path().join("big.bin").to_string_lossy(),
+                    "destDir": dest.to_string_lossy(),
+                    "overwrite": false,
+                    "keepBoth": false,
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(e, r#"exists: "big.bin" already exists"#);
+        assert_eq!(std::fs::read_to_string(dest.join("big.bin")).unwrap(), "theirs\n");
+        assert!(staged_drops(&server_home).is_empty(), "{:?}", staged_drops(&server_home));
+    }
+
     // ---- wake and network changes (D5.2) ----------------------------------------
 
     /// A transport whose live links the test can cut, and whose host it can
@@ -1360,6 +1459,38 @@ mod tests {
 
         sessions.on_network_change();
         assert!(eventually(|| sessions.state(&c)["state"] == "connected").await, "{}", sessions.state(&c));
+    }
+
+    /// A workspace whose FIRST connect failed (restored at login before the
+    /// Wi-Fi joined) is retried by a wake or a network change too, not left
+    /// in its incident until the user presses Retry (plan §2).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_wake_or_network_change_retries_a_failed_first_connect() {
+        for network in [false, true] {
+            let home = Home::new();
+            let c = conn("box");
+            let switch = Switch::new(&home, &c);
+            let t = switch.clone();
+            let transport_for: TransportFor = Arc::new(move |_: &SshConn| t.clone() as Arc<dyn Transport>);
+            let emit: Emit = Arc::new(|_: &str, _: Value| {});
+            let sessions = Sessions::new(transport_for, emit);
+            let path = home.path().to_string_lossy().into_owned();
+
+            switch.refuse(true);
+            sessions.call(&c, "fs_list", json!({ "path": path })).await.expect_err("the host refuses");
+            assert_eq!(sessions.state(&c)["state"], "disconnected");
+            switch.refuse(false);
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert_eq!(sessions.state(&c)["state"], "disconnected", "a failed first connect waits for a reason to retry");
+
+            if network {
+                sessions.on_network_change();
+            } else {
+                sessions.on_wake();
+            }
+            assert!(eventually(|| sessions.state(&c)["state"] == "connected").await, "{}", sessions.state(&c));
+            sessions.call(&c, "fs_list", json!({ "path": path })).await.expect("served after the retry");
+        }
     }
 
     /// A wake with no sessions, or none disconnected, is harmless.
