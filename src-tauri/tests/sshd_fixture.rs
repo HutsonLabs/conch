@@ -557,6 +557,39 @@ fn a_scope_is_torn_down_once_the_last_process_using_it_exits() {
     );
 }
 
+/// The owner watcher an `up` leaves behind holds none of its caller's
+/// descriptors: a test binary spawning from several threads can leak
+/// another command's output pipe into `up`, and a watcher holding it would
+/// keep that command's reader waiting until the test binary exits, which
+/// is never (a deadlock). Here the leak is made on purpose: `up` gets the
+/// caller's stdout pipe as fd 9 too, and the caller must still see the end
+/// of its output once `up` is done, while the owner lives on.
+#[test]
+fn the_owner_watcher_holds_none_of_the_callers_descriptors() {
+    if !enabled() {
+        return;
+    }
+    let scope = format!("selftest-fds-{}", std::process::id());
+    let mut owner = Command::new("sleep").arg("600").spawn().expect("spawn sleep");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (script, scope2, pid) = (script(), scope.clone(), owner.id());
+    std::thread::spawn(move || {
+        let out = Command::new("/bin/sh")
+            .args(["-c", r#""$0" up --name hut-fixself-fds 9>&1 >/dev/null 2>&1"#])
+            .arg(&script)
+            .env("HUT_FIXTURE_SCOPE", &scope2)
+            .env("HUT_FIXTURE_OWNER", pid.to_string())
+            .output();
+        let _ = tx.send(out);
+    });
+    let done = rx.recv_timeout(std::time::Duration::from_secs(120));
+    let _ = owner.kill();
+    let _ = owner.wait();
+    let out = done.expect("the caller's pipe stayed open after `up` returned: the watcher holds it");
+    assert!(out.expect("run sh").status.success(), "up failed");
+    let _ = fixture_in(&scope, &["down", "--all"]);
+}
+
 /// `gc --hours N` removes fixture containers and networks (those `up`
 /// labelled) created more than N hours ago, and nothing younger; `--ns`
 /// keeps it to one namespace. It goes by the label, never by name: a
