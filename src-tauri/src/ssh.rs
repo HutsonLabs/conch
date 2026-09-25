@@ -222,6 +222,47 @@ impl client::Handler for Client {
     }
 }
 
+/// How long an upload waits for the host to answer a protocol step (the
+/// sftp subsystem request and handshake, each SCP acknowledgement). The data
+/// itself is not bounded: a slow link may take longer to carry it.
+const UPLOAD_REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The acknowledgements an `scp -t` sink sends: one byte per step, `0` for
+/// OK, or `1`/`2` followed by an error line. Bytes that arrived ahead of the
+/// step being read are kept for the next one.
+#[derive(Default)]
+struct ScpReplies {
+    buf: Vec<u8>,
+}
+
+impl ScpReplies {
+    async fn next(&mut self, channel: &mut Channel<client::Msg>) -> Result<(), String> {
+        loop {
+            match self.buf.first() {
+                Some(0) => {
+                    self.buf.remove(0);
+                    return Ok(());
+                }
+                Some(_) => {
+                    if let Some(end) = self.buf.iter().position(|b| *b == b'\n') {
+                        let line = String::from_utf8_lossy(&self.buf[1..end]).trim().to_string();
+                        return Err(format!("scp: {line}"));
+                    }
+                }
+                None => {}
+            }
+            match tokio::time::timeout(UPLOAD_REPLY_TIMEOUT, channel.wait()).await {
+                Ok(Some(ChannelMsg::Data { data })) => self.buf.extend_from_slice(&data),
+                Ok(Some(ChannelMsg::Eof | ChannelMsg::Close)) | Ok(None) => {
+                    return Err("scp: the host closed the channel".to_string())
+                }
+                Ok(Some(_)) => {}
+                Err(_) => return Err("scp: no answer from the host".to_string()),
+            }
+        }
+    }
+}
+
 /// The one-shot exec's view of a channel: bytes on both streams and the exit
 /// status, folded message by message. `push` says when the command is over.
 ///
@@ -811,6 +852,63 @@ impl SshManager {
         Ok(dest)
     }
 
+    /// Upload one local file to the absolute path `remote` over SFTP, for the
+    /// hut-server install. Unlike `sftp_session`, this waits for the server
+    /// to accept the subsystem request, so a host without an sftp subsystem
+    /// fails at once with a message naming sftp (the install then falls back
+    /// to `upload_scp`) instead of stalling in the SFTP handshake.
+    pub fn upload_sftp(&self, conn: &SshConn, local: &std::path::Path, remote: &str) -> Result<(), String> {
+        use tokio::io::AsyncWriteExt;
+        let data = std::fs::read(local).map_err(|e| format!("sftp: reading {}: {e}", local.display()))?;
+        block_on(async {
+            let handle = self.connection(conn).await?;
+            let mut channel = handle.channel_open_session().await.map_err(|e| format!("sftp: {e}"))?;
+            channel.request_subsystem(true, "sftp").await.map_err(|e| format!("sftp: {e}"))?;
+            loop {
+                match tokio::time::timeout(UPLOAD_REPLY_TIMEOUT, channel.wait()).await {
+                    Ok(Some(ChannelMsg::Success)) => break,
+                    Ok(Some(ChannelMsg::Failure)) => return Err("sftp: the host refused the sftp subsystem".to_string()),
+                    Ok(Some(ChannelMsg::Eof | ChannelMsg::Close)) | Ok(None) => {
+                        return Err("sftp: the host closed the channel".to_string())
+                    }
+                    Ok(Some(_)) => {}
+                    Err(_) => return Err("sftp: no answer to the subsystem request".to_string()),
+                }
+            }
+            let sftp = tokio::time::timeout(UPLOAD_REPLY_TIMEOUT, russh_sftp::client::SftpSession::new(channel.into_stream()))
+                .await
+                .map_err(|_| "sftp: no answer to the SFTP handshake".to_string())?
+                .map_err(|e| format!("sftp: {e}"))?;
+            let mut file = sftp.create(remote).await.map_err(|e| format!("sftp: {e}"))?;
+            file.write_all(&data).await.map_err(|e| format!("sftp: {e}"))?;
+            file.shutdown().await.map_err(|e| format!("sftp: {e}"))?;
+            Ok(())
+        })
+    }
+
+    /// Upload one local file to the absolute path `remote` with the classic
+    /// SCP protocol (`scp -t` over an exec channel), the fallback when a host
+    /// has no sftp subsystem, as Zed's upload falls back.
+    pub fn upload_scp(&self, conn: &SshConn, local: &std::path::Path, remote: &str) -> Result<(), String> {
+        let data = std::fs::read(local).map_err(|e| format!("scp: reading {}: {e}", local.display()))?;
+        let (_, name) = split_posix(remote);
+        block_on(async {
+            let handle = self.connection(conn).await?;
+            let mut channel = handle.channel_open_session().await.map_err(|e| format!("scp: {e}"))?;
+            channel.exec(true, format!("scp -t {}", shell_quote(remote))).await.map_err(|e| format!("scp: {e}"))?;
+            let mut replies = ScpReplies::default();
+            replies.next(&mut channel).await?;
+            let header = format!("C0644 {} {name}\n", data.len());
+            channel.data(header.as_bytes()).await.map_err(|e| format!("scp: {e}"))?;
+            replies.next(&mut channel).await?;
+            channel.data(&data[..]).await.map_err(|e| format!("scp: {e}"))?;
+            channel.data(&[0u8][..]).await.map_err(|e| format!("scp: {e}"))?;
+            replies.next(&mut channel).await?;
+            let _ = channel.eof().await;
+            Ok(())
+        })
+    }
+
     // Remote delete. Degrades from the local Trash: a remote host has no macOS
     // Trash, so this is a permanent `rm -rf` over exec (dirs and files alike).
     // We shell out rather than SFTP-remove so we can recurse into directories in
@@ -976,13 +1074,7 @@ impl SshManager {
         }
         // Only one connect per host at a time. Everyone else queues here and
         // then finds the finished handle in the pool on the re-check below.
-        let gate = {
-            let mut gates = self.gates.lock().unwrap();
-            gates
-                .entry(key.clone())
-                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-                .clone()
-        };
+        let gate = self.gate(&key);
         let _held = gate.lock().await;
         if let Some(h) = self.pooled(&key) {
             return Ok(h);
@@ -991,6 +1083,13 @@ impl SshManager {
         self.pool.lock().unwrap().insert(key.clone(), handle.clone());
         self.emit_state(&key, true);
         Ok(handle)
+    }
+
+    // The per-host connect gate: whoever holds it is the only one dialing
+    // that host.
+    fn gate(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut gates = self.gates.lock().unwrap();
+        gates.entry(key.to_string()).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))).clone()
     }
 
     // A pooled handle for this key, if it's still open. A closed one is evicted
@@ -1020,10 +1119,45 @@ impl SshManager {
     // know that it failed; `probe` is the caller that keeps the detail.
     async fn establish(&self, conn: &SshConn) -> Result<Handle<Client>, String> {
         let r = resolve(conn);
-        match self.dial(&r, HostKeyPolicy::Strict).await {
+        match self.dial(&r, HostKeyPolicy::Strict, || {}).await {
             Ok((handle, _)) => Ok(handle),
             Err(d) => Err(d.message(&r)),
         }
+    }
+
+    /// Connect to `conn` the way the hut-server install does: a strict
+    /// host-key check, `authenticating` called once the transport is up and
+    /// authentication starts (the connect dialog's "Connecting" →
+    /// "Authenticating"), and the structured diagnosis on failure, so the
+    /// caller can tell a host-key refusal from an auth one. A live pooled
+    /// connection is reused (and `authenticating` still called, so the
+    /// statuses read the same); a new one joins the pool, where every later
+    /// exec and SFTP call finds it.
+    ///
+    /// It queues on the same per-host gate as every other connect, so it
+    /// never dials a second session alongside one already being made.
+    pub fn connect_reporting(&self, conn: &SshConn, authenticating: impl FnOnce()) -> Result<(), DialFailure> {
+        let key = conn.key();
+        if self.pooled(&key).is_some() {
+            authenticating();
+            return Ok(());
+        }
+        block_on(async {
+            let gate = self.gate(&key);
+            let _held = gate.lock().await;
+            if self.pooled(&key).is_some() {
+                authenticating();
+                return Ok(());
+            }
+            let r = resolve(conn);
+            let (handle, _) = self
+                .dial(&r, HostKeyPolicy::Strict, authenticating)
+                .await
+                .map_err(|diagnosis| DialFailure { message: diagnosis.message(&r), diagnosis })?;
+            self.pool.lock().unwrap().insert(key.clone(), Arc::new(handle));
+            self.emit_state(&key, true);
+            Ok(())
+        })
     }
 
     // One connection attempt, reporting *why* it failed rather than just that
@@ -1034,12 +1168,16 @@ impl SshManager {
     // The whole attempt — connect, handshake, and auth — runs under one
     // CONNECT_TIMEOUT, so no stalled host, server, or ssh-agent can park the
     // caller past it.
+    //
+    // `authenticating` runs once the transport is up and the host key has
+    // been accepted, just before the first credential is offered.
     async fn dial(
         &self,
         r: &Resolved,
         policy: HostKeyPolicy,
+        authenticating: impl FnOnce(),
     ) -> Result<(Handle<Client>, String), Diagnosis> {
-        match tokio::time::timeout(CONNECT_TIMEOUT, self.dial_inner(r, policy)).await {
+        match tokio::time::timeout(CONNECT_TIMEOUT, self.dial_inner(r, policy, authenticating)).await {
             Ok(res) => res,
             Err(_) => Err(Diagnosis::Tcp {
                 detail: format!(
@@ -1054,6 +1192,7 @@ impl SshManager {
         &self,
         r: &Resolved,
         policy: HostKeyPolicy,
+        authenticating: impl FnOnce(),
     ) -> Result<(Handle<Client>, String), Diagnosis> {
         let config = pooled_config();
         let issue = Arc::new(Mutex::new(None));
@@ -1082,6 +1221,8 @@ impl SshManager {
                 });
             }
         };
+
+        authenticating();
 
         // Auth order: ssh-agent first — it holds already-unlocked keys, which is
         // what makes a passphrase-protected key work without us ever seeing the
@@ -1135,7 +1276,7 @@ impl SshManager {
             HostKeyPolicy::Strict
         };
         let diagnosis = block_on(async {
-            match self.dial(&r, policy).await {
+            match self.dial(&r, policy, || {}).await {
                 Ok((handle, method)) => {
                     // A successful probe seeds the pool, so the anchor the modal
                     // is about to create opens instantly.
@@ -1291,6 +1432,13 @@ impl Diagnosis {
             Diagnosis::AuthRejected { .. } => format!("ssh key was rejected by {who}"),
         }
     }
+}
+
+/// A failed `connect_reporting`: the diagnosis to branch on, and the
+/// one-line message the command path would have reported.
+pub struct DialFailure {
+    pub diagnosis: Diagnosis,
+    pub message: String,
 }
 
 // The resolved connection parameters plus the diagnosis, so the modal can show
@@ -1511,10 +1659,9 @@ fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-// The same quoting for modules that build their own remote commands (peer
-// bootstrap sends JSON payloads as single arguments). Re-exported rather than
-// making `shell_quote` public so every call site still reads as ssh's rule.
-#[allow(dead_code)] // consumed by peer::bootstrap once `mod peer` lands
+// The same quoting for modules that build their own remote commands (the
+// hut-server install's host scripts). Re-exported rather than making
+// `shell_quote` public so every call site still reads as ssh's rule.
 pub(crate) fn quote_arg(s: &str) -> String {
     shell_quote(s)
 }

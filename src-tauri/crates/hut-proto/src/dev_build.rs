@@ -24,7 +24,9 @@
 // a dev build is uploaded and extracted like a locally downloaded asset and
 // installed under the same `hut-server-{channel}-{version}` name, then
 // verified against its own hash. A later connect without the override sees
-// that hash missing from the manifest and reinstalls the release binary.
+// that hash missing from the manifest and reinstalls the release binary; a
+// later connect with an off value keeps it (the installer remembers the last
+// dev build's hash for that).
 
 use std::path::{Path, PathBuf};
 
@@ -74,6 +76,13 @@ impl DevBuild {
     }
 }
 
+/// Whether `value` is one of Zed's off values (`false`, `no`, `off`, `0`),
+/// which keep whatever binary the host already has, a dev build included,
+/// and build only when there is none.
+pub fn reuses_existing(value: Option<&str>) -> bool {
+    matches!(value, Some("false" | "no" | "off" | "0"))
+}
+
 /// Decide whether to build hut-server from source for `target`.
 ///
 /// `value` is `HUT_BUILD_REMOTE_SERVER` (`None` when unset), `host` is
@@ -83,7 +92,7 @@ pub fn plan(value: Option<&str>, target: Target, host: Option<Target>, binary_ex
     let value = value.filter(|v| !v.is_empty())?;
     match value {
         "never" => return None,
-        "false" | "no" | "off" | "0" if binary_exists => return None,
+        _ if binary_exists && reuses_existing(Some(value)) => return None,
         _ => {}
     }
     let cargo = if host == Some(target) { Cargo::Build } else { Cargo::Zigbuild };

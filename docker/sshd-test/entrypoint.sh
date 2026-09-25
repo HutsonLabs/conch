@@ -22,6 +22,12 @@
 #   HUT_FIXTURE_FILL_HOME=1 after seeding, fill $HOME's filesystem to 100%
 #                           (pair with a small --tmpfs over $HOME: disk full)
 #   HUT_FIXTURE_SEED=0      skip seeding ~/repo
+#   HUT_FIXTURE_UNAME="OS ARCH"
+#                           make `uname` report this OS and machine, so the
+#                           installer's probe sees a host outside the
+#                           supported targets (a wrapper ahead of the real one
+#                           on PATH; every other flag passes through)
+#   HUT_FIXTURE_NO_SFTP=1   no sftp subsystem, so uploads must fall back to scp
 #
 # The noexec-home and small-home switches are mounts, so they are applied by
 # `docker run --tmpfs` in sshd-fixture.sh; this script only makes the fresh
@@ -64,6 +70,33 @@ remove_tool() {
 }
 [ "${HUT_FIXTURE_NO_CURL:-0}" = 1 ] && remove_tool curl
 [ "${HUT_FIXTURE_NO_WGET:-0}" = 1 ] && remove_tool wget
+
+# --- uname ------------------------------------------------------------------
+# /usr/local/bin comes before /usr/bin and /bin on both distros' default PATH,
+# for login and non-login ssh commands alike. The value is baked into the
+# wrapper, because sshd doesn't pass this container's environment on.
+if [ -n "${HUT_FIXTURE_UNAME:-}" ]; then
+  real_uname="$(command -v uname)"
+  fake_os="${HUT_FIXTURE_UNAME%% *}"
+  fake_arch="${HUT_FIXTURE_UNAME#* }"
+  cat > /usr/local/bin/uname <<EOF
+#!/bin/sh
+case "\$*" in
+  -s) echo '$fake_os' ;;
+  -m) echo '$fake_arch' ;;
+  -sm|-ms|"-s -m"|"-m -s") echo '$fake_os $fake_arch' ;;
+  *) exec $real_uname "\$@" ;;
+esac
+EOF
+  chmod 0755 /usr/local/bin/uname
+  log "uname reports '$fake_os $fake_arch'"
+fi
+
+# --- sftp ---------------------------------------------------------------------
+if [ "${HUT_FIXTURE_NO_SFTP:-0}" = 1 ]; then
+  sed -i 's/^Subsystem[[:space:]].*/# sftp disabled by HUT_FIXTURE_NO_SFTP/' /etc/ssh/sshd_config
+  log "sftp subsystem disabled"
+fi
 
 # --- seeding -----------------------------------------------------------------
 if [ "${HUT_FIXTURE_SEED:-1}" = 1 ]; then
