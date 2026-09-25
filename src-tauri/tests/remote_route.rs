@@ -371,6 +371,7 @@ fn read_cases(fx: &Fixture) -> Vec<(&'static str, Value)> {
         ("git_submodule_status", json!({ "path": r })),
         ("git_check_lfs", json!({ "path": r, "file": "alpha.txt" })),
         ("list_worktrees", json!({ "repoPath": r })),
+        ("housekeep_scan_repo", json!({ "repo": r })),
     ]
 }
 
