@@ -1,0 +1,761 @@
+//! Release readiness for hut-server (docs/plans/remote-server.md, F8.3 and
+//! the "ship" half of Phase 8): the checks a release has to pass before the
+//! first one that installs hut-server on users' hosts goes out.
+//!
+//! - **Build.** `scripts/build-hut-server.sh --version V` builds the three
+//!   assets for a release that hasn't been cut yet into a scratch directory,
+//!   without touching a tracked file, so a release can be rehearsed on any
+//!   checkout. The cross build itself takes minutes and needs cargo-zigbuild
+//!   and the musl targets, so it is gated behind `HUT_BUILD_IT=1`; the
+//!   argument handling runs always, against stub toolchains.
+//! - **Publish.** `scripts/publish-release.sh --dry-run V` verifies the staged
+//!   assets exactly as a real publish does, then prints every asset it would
+//!   upload and the URL each hut-server installer will download from, and
+//!   touches neither the network nor the credential store.
+//! - **Release.** `scripts/release.sh` builds the server after the version
+//!   bump and before the app, and a failed server build stops the release
+//!   before anything is signed. Run in a scratch copy against stub tools
+//!   (`cargo`, `security`, `codesign`, `xcrun`, `spctl`), so nothing is
+//!   built, signed or notarized for real.
+//! - **Docs.** The README's "Remote development" section, and
+//!   docs/remote-server.md, which explains every remedy button the incident
+//!   message can show.
+//!
+//! ```sh
+//! cargo test --test release_readiness
+//! HUT_BUILD_IT=1 cargo test --test release_readiness   # plus the cross build
+//! ```
+
+use hut_proto::install::{download_url, Channel, Target};
+use hut_proto::manifest::asset_name;
+use hut_proto::Remedy;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+// --- helpers -----------------------------------------------------------------
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").canonicalize().expect("repo root")
+}
+
+fn script(name: &str) -> PathBuf {
+    repo_root().join("scripts").join(name)
+}
+
+/// The version every crate is at in this checkout (hut-server's Cargo.toml).
+fn current_version() -> String {
+    let toml = fs::read_to_string(repo_root().join("src-tauri/crates/hut-server/Cargo.toml")).unwrap();
+    toml.lines()
+        .find_map(|l| l.strip_prefix("version = \"").and_then(|r| r.strip_suffix('"')))
+        .expect("hut-server version")
+        .to_string()
+}
+
+/// The release after this checkout's: same year and month, next build.
+fn next_version() -> String {
+    let current = current_version();
+    let (base, build) = current.rsplit_once('.').unwrap();
+    format!("{base}.{}", build.parse::<u32>().unwrap() + 1)
+}
+
+/// A scratch directory, removed when dropped.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(tag: &str) -> Self {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "hut-relprep-{tag}-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        Scratch(dir.canonicalize().unwrap())
+    }
+
+    fn path(&self, rel: &str) -> PathBuf {
+        self.0.join(rel)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn write_exec(path: &Path, body: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, body).unwrap();
+    Command::new("chmod").arg("+x").arg(path).status().unwrap();
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn describe(out: &Output) -> String {
+    format!("exit {}\n--- stdout\n{}\n--- stderr\n{}", out.status, text(&out.stdout), text(&out.stderr))
+}
+
+fn sha256(path: &Path) -> String {
+    let out = Command::new("shasum").args(["-a", "256"]).arg(path).output().unwrap();
+    text(&out.stdout).split_whitespace().next().unwrap_or_default().to_string()
+}
+
+/// `git status --porcelain` of the checkout: what a build must leave as it was.
+fn git_status() -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo_root())
+        .args(["status", "--porcelain", "--untracked-files=all"])
+        .output()
+        .unwrap();
+    text(&out.stdout)
+}
+
+/// A `git` for scratch repos that never reads the user's config (and so never
+/// their credential helper or signing setup).
+fn git(dir: &Path, home: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"])
+        .args(args)
+        .env("HOME", home)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", describe(&out));
+}
+
+fn all_remedies() -> Vec<Remedy> {
+    // Exhaustive, so a new variant fails to compile here until it is placed
+    // in the chain (and so documented).
+    fn after(r: Remedy) -> Option<Remedy> {
+        match r {
+            Remedy::Retry => Some(Remedy::ReinstallServer),
+            Remedy::ReinstallServer => Some(Remedy::UploadInsteadOfDownload),
+            Remedy::UploadInsteadOfDownload => Some(Remedy::SetServerDirectory),
+            Remedy::SetServerDirectory => Some(Remedy::OpenTerminalOnHost),
+            Remedy::OpenTerminalOnHost => Some(Remedy::ShowServerLog),
+            Remedy::ShowServerLog => Some(Remedy::CopyDiagnostics),
+            Remedy::CopyDiagnostics => Some(Remedy::CopyInstallCommand),
+            Remedy::CopyInstallCommand => None,
+        }
+    }
+    std::iter::successors(Some(Remedy::Retry), |r| after(*r)).collect()
+}
+
+/// The button text the incident message shows for each remedy
+/// (ui/src/remoteIncident.js `REMEDY_LABELS`).
+fn remedy_label(r: Remedy) -> &'static str {
+    match r {
+        Remedy::Retry => "Retry",
+        Remedy::ReinstallServer => "Reinstall server",
+        Remedy::UploadInsteadOfDownload => "Upload instead of download",
+        Remedy::SetServerDirectory => "Set server directory…",
+        Remedy::OpenTerminalOnHost => "Open terminal on host",
+        Remedy::ShowServerLog => "Show server log",
+        Remedy::CopyDiagnostics => "Copy diagnostics",
+        Remedy::CopyInstallCommand => "Copy install command",
+    }
+}
+
+/// The remedy's wire id (`"reinstall_server"`).
+fn remedy_id(r: Remedy) -> String {
+    serde_json::to_value(r).unwrap().as_str().unwrap().to_string()
+}
+
+// --- (1) build-hut-server.sh --version -----------------------------------------
+
+/// Stub `cargo`, `cargo-zigbuild` and `rustup` for build-hut-server.sh: the
+/// tool checks pass, and every cargo call is logged to `cargo.log` and fails,
+/// so the build stops right after it starts.
+fn stub_toolchain(s: &Scratch) -> PathBuf {
+    let bin = s.path("stub-bin");
+    let triples: Vec<&str> = Target::ALL.iter().map(|t| t.triple()).collect();
+    write_exec(&bin.join("cargo-zigbuild"), "#!/bin/sh\nexit 0\n");
+    write_exec(&bin.join("rustup"), &format!("#!/bin/sh\nprintf '%s\\n' {}\n", triples.join(" ")));
+    write_exec(
+        &bin.join("cargo"),
+        &format!("#!/bin/sh\necho \"cargo $*\" >> '{}'\nexit 1\n", s.path("cargo.log").display()),
+    );
+    bin
+}
+
+fn run_build(s: &Scratch, args: &[&str]) -> Output {
+    let path = format!("{}:/usr/bin:/bin", stub_toolchain(s).display());
+    Command::new("bash")
+        .arg(script("build-hut-server.sh"))
+        .args(args)
+        .env("PATH", path)
+        .env("CARGO_TARGET_DIR", s.path("target"))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn build_script_documents_a_version_override() {
+    let s = Scratch::new("build-help");
+    let out = run_build(&s, &["--help"]);
+    assert!(out.status.success(), "{}", describe(&out));
+    assert!(text(&out.stdout).contains("--version"), "usage names --version:\n{}", describe(&out));
+}
+
+#[test]
+fn build_script_rejects_a_malformed_version_before_building() {
+    let s = Scratch::new("build-badver");
+    let out_dir = s.path("out");
+    let manifest = s.path("manifest.json");
+    let out = run_build(
+        &s,
+        &["--out", out_dir.to_str().unwrap(), "--manifest", manifest.to_str().unwrap(), "--version", "26.9"],
+    );
+    let err = text(&out.stderr);
+    assert!(!out.status.success(), "{}", describe(&out));
+    assert!(!err.contains("unknown argument"), "--version is an option, not an unknown argument:\n{err}");
+    assert!(err.contains("26.9"), "the error names the bad version:\n{err}");
+    assert!(!s.path("cargo.log").exists(), "nothing was built");
+    assert!(!manifest.exists(), "no manifest was written");
+    assert!(fs::read_dir(&out_dir).map(|mut d| d.next().is_none()).unwrap_or(true), "no assets were written");
+}
+
+#[test]
+fn build_for_the_next_version_leaves_the_checkout_alone_even_when_cargo_fails() {
+    let s = Scratch::new("build-clean");
+    let before = git_status();
+    let out_dir = s.path("out");
+    let manifest = s.path("manifest.json");
+    let out = run_build(
+        &s,
+        &[
+            "--out",
+            out_dir.to_str().unwrap(),
+            "--manifest",
+            manifest.to_str().unwrap(),
+            "--version",
+            &next_version(),
+        ],
+    );
+    assert!(!out.status.success(), "the stub cargo fails the build:\n{}", describe(&out));
+    assert!(
+        s.path("cargo.log").exists(),
+        "--version {} got as far as cargo:\n{}",
+        next_version(),
+        describe(&out)
+    );
+    assert_eq!(git_status(), before, "a rehearsal build changed the checkout");
+    assert_eq!(current_version(), current_version_from_git(), "hut-server's Cargo.toml was left bumped");
+    assert!(!manifest.exists(), "a failed build writes no manifest");
+}
+
+/// hut-server's version as committed at HEAD.
+fn current_version_from_git() -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo_root())
+        .args(["show", "HEAD:src-tauri/crates/hut-server/Cargo.toml"])
+        .output()
+        .unwrap();
+    text(&out.stdout)
+        .lines()
+        .find_map(|l| l.strip_prefix("version = \"").and_then(|r| r.strip_suffix('"')))
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn build_for_the_next_version_produces_verified_assets() {
+    if std::env::var("HUT_BUILD_IT").as_deref() != Ok("1") {
+        eprintln!("skipping: set HUT_BUILD_IT=1 to cross-build hut-server for the next version");
+        return;
+    }
+    let s = Scratch::new("build-it");
+    let version = next_version();
+    let before = git_status();
+    let committed = repo_root().join("src-tauri/hut-server-manifest.json");
+    let committed_sha = sha256(&committed);
+    let out_dir = s.path("out");
+    let manifest_path = s.path("manifest.json");
+
+    let out = Command::new("bash")
+        .arg(script("build-hut-server.sh"))
+        .args(["--out", out_dir.to_str().unwrap(), "--manifest", manifest_path.to_str().unwrap()])
+        .args(["--version", &version])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", describe(&out));
+
+    let mut names: Vec<String> =
+        fs::read_dir(&out_dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    let mut expected: Vec<String> = Target::ALL.iter().map(|t| asset_name(Channel::Stable, &version, *t)).collect();
+    expected.sort();
+    assert_eq!(names, expected, "the out dir holds exactly the three assets");
+
+    let manifest = hut_proto::manifest::parse(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    assert_eq!(manifest.version, version);
+    assert_eq!(manifest.channel, Channel::Stable);
+    let home = std::env::var("HOME").unwrap();
+    for t in Target::ALL {
+        let gz = out_dir.join(asset_name(Channel::Stable, &version, t));
+        let bin = s.path(t.triple());
+        let unzipped = Command::new("gunzip").arg("-c").arg(&gz).output().unwrap();
+        assert!(unzipped.status.success(), "{} decompresses", gz.display());
+        fs::write(&bin, &unzipped.stdout).unwrap();
+        Command::new("chmod").arg("+x").arg(&bin).status().unwrap();
+
+        let asset = manifest.asset(t).expect("one manifest entry per target");
+        assert_eq!(asset.name, asset_name(Channel::Stable, &version, t));
+        assert_eq!(asset.sha256, sha256(&gz), "{t:?}: sha256 is the .gz's");
+        assert_eq!(asset.binary_sha256, sha256(&bin), "{t:?}: binary_sha256 is the binary's");
+
+        let desc = text(&Command::new("file").arg("-b").arg(&bin).output().unwrap().stdout);
+        match t {
+            Target::X86_64Linux | Target::Aarch64Linux => {
+                let arch = if t == Target::X86_64Linux { "x86-64" } else { "aarch64" };
+                assert!(desc.starts_with("ELF 64-bit") && desc.contains(arch), "{t:?}: {desc}");
+                assert!(
+                    desc.contains("statically linked") || desc.contains("static-pie linked"),
+                    "{t:?} is static: {desc}"
+                );
+            }
+            Target::Aarch64Darwin => {
+                assert!(desc.contains("Mach-O 64-bit") && desc.contains("arm64"), "{t:?}: {desc}");
+                let v = Command::new(&bin).arg("version").output().unwrap();
+                assert_eq!(text(&v.stdout).trim(), version, "the darwin binary reports the next version");
+            }
+        }
+        let bytes = fs::read(&bin).unwrap();
+        assert!(
+            !bytes.windows(home.len()).any(|w| w == home.as_bytes()),
+            "{t:?}: the binary contains $HOME ({home})"
+        );
+    }
+
+    assert_eq!(git_status(), before, "the build changed the checkout");
+    assert_eq!(sha256(&committed), committed_sha, "the committed manifest was rewritten");
+}
+
+// --- (2) publish-release.sh --dry-run -------------------------------------------
+
+/// A version no real release has, for the scratch publish repos.
+const PV: &str = "26.9.99";
+
+/// A scratch repo shaped like this one for publish-release.sh: the script
+/// (it resolves its root from its own path), a staged dmg, updater tarball and
+/// signature, the three hut-server assets and their manifest, committed and
+/// tagged v$PV, with the tag pushed to a local bare origin. `curl` is a stub
+/// that logs to `curl.log` and fails, so any network call shows.
+struct PublishFixture {
+    s: Scratch,
+}
+
+impl PublishFixture {
+    fn new(tag: &str) -> Self {
+        let s = Scratch::new(tag);
+        let root = s.path("repo");
+        let home = s.path("home");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(root.join("releases")).unwrap();
+        fs::create_dir_all(root.join("src-tauri")).unwrap();
+        write_exec(&root.join("scripts/publish-release.sh"), &fs::read_to_string(script("publish-release.sh")).unwrap());
+        for f in [
+            format!("term.hut_{PV}_aarch64.dmg"),
+            format!("term.hut_{PV}_aarch64.app.tar.gz"),
+            format!("term.hut_{PV}_aarch64.app.tar.gz.sig"),
+        ] {
+            fs::write(root.join("releases").join(f), "staged").unwrap();
+        }
+        let mut assets = Vec::new();
+        for t in Target::ALL {
+            let name = asset_name(Channel::Stable, PV, t);
+            let gz = root.join("releases").join(&name);
+            let status = Command::new("sh")
+                .arg("-c")
+                .arg(format!("printf 'hut-server {}\\n' | gzip -9 -n > '{}'", t.triple(), gz.display()))
+                .status()
+                .unwrap();
+            assert!(status.success());
+            assets.push(serde_json::json!({
+                "target": t.triple(),
+                "name": name,
+                "sha256": sha256(&gz),
+                "binary_sha256": "0".repeat(64),
+            }));
+        }
+        let manifest = serde_json::json!({"version": PV, "channel": "stable", "assets": assets});
+        fs::write(
+            root.join("src-tauri/hut-server-manifest.json"),
+            serde_json::to_string_pretty(&manifest).unwrap() + "\n",
+        )
+        .unwrap();
+
+        let origin = s.path("origin.git");
+        git(&s.0, &home, &["init", "-q", "--bare", origin.to_str().unwrap()]);
+        git(&root, &home, &["init", "-q"]);
+        git(&root, &home, &["remote", "add", "origin", origin.to_str().unwrap()]);
+        git(&root, &home, &["add", "-A", "--force"]);
+        git(&root, &home, &["commit", "-q", "-m", &format!("release {PV}")]);
+        git(&root, &home, &["tag", &format!("v{PV}")]);
+        git(&root, &home, &["push", "-q", "origin", &format!("v{PV}")]);
+
+        write_exec(
+            &s.path("stub-bin/curl"),
+            &format!("#!/bin/sh\necho \"curl $*\" >> '{}'\nexit 22\n", s.path("curl.log").display()),
+        );
+        PublishFixture { s }
+    }
+
+    fn root(&self) -> PathBuf {
+        self.s.path("repo")
+    }
+
+    /// Run the fixture's publish-release.sh with `args`: no GITHUB_TOKEN, no
+    /// user git config (so no credential helper), no terminal prompts.
+    fn publish(&self, args: &[&str]) -> Output {
+        self.publish_with(args, None)
+    }
+
+    /// As [`publish`](Self::publish), with `GITHUB_TOKEN` set when `token`
+    /// is given, so a real publish never looks for a stored credential.
+    fn publish_with(&self, args: &[&str], token: Option<&str>) -> Output {
+        let path = format!("{}:{}", self.s.path("stub-bin").display(), std::env::var("PATH").unwrap_or_default());
+        let mut cmd = Command::new("bash");
+        cmd
+            .arg(self.root().join("scripts/publish-release.sh"))
+            .args(args)
+            .current_dir(self.root())
+            .env("PATH", path)
+            .env("HOME", self.s.path("home"))
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(Stdio::null());
+        match token {
+            Some(t) => cmd.env("GITHUB_TOKEN", t),
+            None => cmd.env_remove("GITHUB_TOKEN"),
+        };
+        cmd.output().unwrap()
+    }
+
+    fn curl_calls(&self) -> String {
+        fs::read_to_string(self.s.path("curl.log")).unwrap_or_default()
+    }
+}
+
+/// The fixture is one a real publish accepts: without `--dry-run` it gets
+/// through verification to its first GitHub call (the stub curl), so the
+/// dry-run cases below fail for the dry run's sake, not the fixture's.
+#[test]
+fn publish_fixture_passes_verification() {
+    let f = PublishFixture::new("publish-real");
+    let out = f.publish_with(&[PV], Some("unused"));
+    assert!(f.curl_calls().contains("api.github.com"), "reached GitHub:\n{}", describe(&out));
+}
+
+#[test]
+fn publish_dry_run_lists_every_asset_and_each_installer_url() {
+    let f = PublishFixture::new("publish-dry");
+    let out = f.publish(&["--dry-run", PV]);
+    assert!(out.status.success(), "{}", describe(&out));
+    assert_eq!(f.curl_calls(), "", "a dry run makes no network call");
+    let stdout = text(&out.stdout);
+
+    let mut uploads = vec![
+        format!("term.hut_{PV}_aarch64.dmg"),
+        format!("term.hut_{PV}_aarch64.app.tar.gz"),
+        format!("term.hut_{PV}_aarch64.app.tar.gz.sig"),
+        "latest.json".to_string(),
+        "hut-server-manifest.json".to_string(),
+    ];
+    uploads.extend(Target::ALL.iter().map(|t| asset_name(Channel::Stable, PV, *t)));
+    for name in &uploads {
+        assert!(stdout.contains(name.as_str()), "the dry run lists {name}:\n{stdout}");
+    }
+    // The URL each target's installer downloads, exactly as
+    // hut_proto::install builds it.
+    for t in Target::ALL {
+        let url = download_url(Channel::Stable, PV, t);
+        assert!(stdout.contains(&url), "the dry run prints {url}:\n{stdout}");
+    }
+}
+
+#[test]
+fn publish_dry_run_still_refuses_a_tampered_asset() {
+    let f = PublishFixture::new("publish-dry-tampered");
+    let name = asset_name(Channel::Stable, PV, Target::X86_64Linux);
+    let status = Command::new("sh")
+        .arg("-c")
+        .arg(format!("printf tampered | gzip -n > '{}'", f.root().join("releases").join(&name).display()))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let out = f.publish(&["--dry-run", PV]);
+    assert!(!out.status.success(), "{}", describe(&out));
+    assert!(text(&out.stderr).contains(&name), "the refusal names {name}:\n{}", describe(&out));
+    assert_eq!(f.curl_calls(), "", "a refused dry run makes no network call");
+}
+
+#[test]
+fn publish_dry_run_still_refuses_a_manifest_for_another_version() {
+    let f = PublishFixture::new("publish-dry-version");
+    let path = f.root().join("src-tauri/hut-server-manifest.json");
+    let mut m: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    m["version"] = "26.9.98".into();
+    fs::write(&path, serde_json::to_string_pretty(&m).unwrap()).unwrap();
+    let out = f.publish(&["--dry-run", PV]);
+    assert!(!out.status.success(), "{}", describe(&out));
+    assert!(text(&out.stderr).contains("hut-server-manifest.json"), "{}", describe(&out));
+    assert_eq!(f.curl_calls(), "", "a refused dry run makes no network call");
+}
+
+// --- (3) release.sh ordering ----------------------------------------------------
+
+/// A scratch copy of the files release.sh edits and runs, at this checkout's
+/// version, with every tool that builds, signs or notarizes stubbed: each
+/// logs `name args` to `calls.log`. The stub `cargo` fails every call when
+/// `server_ok` is false; otherwise it writes a placeholder hut-server for
+/// each `--target` it is given, and fails `cargo tauri`, which ends the run
+/// right where the app build starts.
+struct ReleaseFixture {
+    s: Scratch,
+}
+
+impl ReleaseFixture {
+    fn new(tag: &str, server_ok: bool) -> Self {
+        let s = Scratch::new(tag);
+        let root = s.path("repo");
+        let v = current_version();
+        for name in ["release.sh", "build-hut-server.sh"] {
+            write_exec(&root.join("scripts").join(name), &fs::read_to_string(script(name)).unwrap());
+        }
+        fs::create_dir_all(root.join("src-tauri")).unwrap();
+        fs::write(
+            root.join("src-tauri/tauri.conf.json"),
+            format!("{{\n  \"productName\": \"term.hut\",\n  \"version\": \"{v}\",\n  \"identifier\": \"x\"\n}}\n"),
+        )
+        .unwrap();
+        fs::write(root.join("src-tauri/Cargo.toml"), format!("[package]\nname = \"term-hut\"\nversion = \"{v}\"\n"))
+            .unwrap();
+        for krate in ["hut-proto", "hut-core", "hut-client", "hut-server"] {
+            let dir = root.join("src-tauri/crates").join(krate);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("Cargo.toml"), format!("[package]\nname = \"{krate}\"\nversion = \"{v}\"\n")).unwrap();
+        }
+        fs::create_dir_all(s.path("home")).unwrap();
+
+        let log = s.path("calls.log");
+        let bin = s.path("stub-bin");
+        let triples: Vec<&str> = Target::ALL.iter().map(|t| t.triple()).collect();
+        write_exec(&bin.join("rustup"), &format!("#!/bin/sh\nprintf '%s\\n' {}\n", triples.join(" ")));
+        write_exec(&bin.join("cargo-zigbuild"), "#!/bin/sh\nexit 0\n");
+        let cargo_body = if server_ok {
+            format!(
+                "#!/bin/sh\necho \"cargo $*\" >> '{log}'\n\
+                 [ \"$1\" = tauri ] && exit 1\n\
+                 while [ $# -gt 0 ]; do\n\
+                 \x20 if [ \"$1\" = --target ]; then\n\
+                 \x20   mkdir -p \"$CARGO_TARGET_DIR/$2/release\"\n\
+                 \x20   printf 'placeholder %s\\n' \"$2\" > \"$CARGO_TARGET_DIR/$2/release/hut-server\"\n\
+                 \x20   chmod +x \"$CARGO_TARGET_DIR/$2/release/hut-server\"\n\
+                 \x20 fi\n\
+                 \x20 shift\n\
+                 done\nexit 0\n",
+                log = log.display()
+            )
+        } else {
+            format!("#!/bin/sh\necho \"cargo $*\" >> '{}'\nexit 101\n", log.display())
+        };
+        write_exec(&bin.join("cargo"), &cargo_body);
+        for tool in ["security", "codesign", "xcrun", "spctl"] {
+            write_exec(
+                &bin.join(tool),
+                &format!("#!/bin/sh\necho \"{tool} $*\" >> '{}'\necho stub-secret\nexit 0\n", log.display()),
+            );
+        }
+        ReleaseFixture { s }
+    }
+
+    fn root(&self) -> PathBuf {
+        self.s.path("repo")
+    }
+
+    fn release(&self, version: &str) -> Output {
+        Command::new("bash")
+            .arg(self.root().join("scripts/release.sh"))
+            .arg(version)
+            .current_dir(self.root())
+            .env("PATH", format!("{}:/usr/bin:/bin", self.s.path("stub-bin").display()))
+            .env("HOME", self.s.path("home"))
+            .env("CARGO_TARGET_DIR", self.s.path("target"))
+            .env_remove("SSH_CONNECTION")
+            .env_remove("CI")
+            .env_remove("RUSTFLAGS")
+            .env_remove("CARGO_ENCODED_RUSTFLAGS")
+            .env_remove("HUT_SERVER_CHANNEL")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    }
+
+    fn calls(&self) -> Vec<String> {
+        fs::read_to_string(self.s.path("calls.log")).unwrap_or_default().lines().map(str::to_string).collect()
+    }
+}
+
+/// The first logged call starting with `prefix`.
+fn call_index(calls: &[String], prefix: &str) -> Option<usize> {
+    calls.iter().position(|c| c.starts_with(prefix))
+}
+
+#[test]
+fn release_aborts_before_signing_when_the_server_build_fails() {
+    let f = ReleaseFixture::new("release-fail", false);
+    let out = f.release(&next_version());
+    let calls = f.calls();
+    assert!(!out.status.success(), "a failed server build fails the release:\n{}", describe(&out));
+    assert!(call_index(&calls, "cargo zigbuild").is_some(), "the server build ran: {calls:?}\n{}", describe(&out));
+    for signer in ["security", "codesign", "xcrun", "spctl", "cargo tauri"] {
+        assert!(call_index(&calls, signer).is_none(), "{signer} ran after a failed server build: {calls:?}");
+    }
+    let staged: Vec<_> = fs::read_dir(f.root().join("releases"))
+        .map(|d| d.map(|e| e.unwrap().file_name()).collect())
+        .unwrap_or_default();
+    assert!(staged.is_empty(), "nothing is staged: {staged:?}");
+    assert!(!f.root().join("src-tauri/hut-server-manifest.json").exists(), "no manifest is written");
+}
+
+#[test]
+fn release_builds_the_server_after_the_bump_and_before_the_app() {
+    let f = ReleaseFixture::new("release-order", true);
+    let v = next_version();
+    let out = f.release(&v);
+    let calls = f.calls();
+    assert!(!out.status.success(), "the stub `cargo tauri` ends the run:\n{}", describe(&out));
+
+    let manifest = fs::read_to_string(f.root().join("src-tauri/hut-server-manifest.json"))
+        .unwrap_or_else(|e| panic!("release.sh wrote the manifest ({e}):\n{}", describe(&out)));
+    let manifest = hut_proto::manifest::parse(&manifest).unwrap();
+    assert_eq!(manifest.version, v, "the server is built at the bumped version");
+    for t in Target::ALL {
+        let gz = f.root().join("releases").join(asset_name(Channel::Stable, &v, t));
+        assert!(gz.exists(), "{} is staged", gz.display());
+    }
+
+    let server = call_index(&calls, "cargo zigbuild").expect("the server build ran");
+    let key = call_index(&calls, "security").expect("the updater key was read");
+    let app = call_index(&calls, "cargo tauri").expect("the app build ran");
+    assert!(server < key && key < app, "server build, then signing key, then app build: {calls:?}");
+}
+
+// --- (4) docs ---------------------------------------------------------------------
+
+fn read_doc(rel: &str) -> String {
+    fs::read_to_string(repo_root().join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
+}
+
+/// The body of the markdown section headed exactly `heading`, up to the next
+/// heading of the same or a higher level.
+fn section<'a>(doc: &'a str, heading: &str) -> Option<&'a str> {
+    let level = heading.chars().take_while(|c| *c == '#').count();
+    let start = doc.find(&format!("\n{heading}\n")).map(|i| i + 1)?;
+    let body = &doc[start + heading.len() + 1..];
+    let end = body
+        .lines()
+        .scan(0usize, |off, line| {
+            let at = *off;
+            *off += line.len() + 1;
+            Some((at, line))
+        })
+        .find(|(_, line)| {
+            let hashes = line.chars().take_while(|c| *c == '#').count();
+            hashes > 0 && hashes <= level && line[hashes..].starts_with(' ')
+        })
+        .map(|(at, _)| at)
+        .unwrap_or(body.len());
+    Some(&body[..end])
+}
+
+#[test]
+fn readme_has_a_remote_development_section() {
+    let readme = read_doc("README.md");
+    let body = section(&readme, "## Remote development").expect("README.md has a `## Remote development` section");
+    let lower = body.to_lowercase();
+    for needle in [
+        "hut-server",
+        "~/.hut_server",
+        "remote.upload_binary_over_ssh",
+        "remote.server_dir",
+        "th remote doctor",
+        "github",
+        "docs/remote-server.md",
+    ] {
+        assert!(lower.contains(&needle.to_lowercase()), "the section mentions {needle}:\n{body}");
+    }
+    for t in Target::ALL {
+        assert!(body.contains(t.triple()), "the section lists the supported target {}:\n{body}", t.triple());
+    }
+    assert!(
+        lower.contains("terminal") && (lower.contains("down") || lower.contains("not running")),
+        "the section says SSH terminals still work when the server is down:\n{body}"
+    );
+    let lines = body.lines().filter(|l| !l.trim().is_empty()).count();
+    assert!(lines <= 40, "the section is concise (at most 40 non-empty lines, has {lines}); details go in docs/remote-server.md");
+}
+
+#[test]
+fn troubleshooting_doc_explains_every_remedy() {
+    let doc = read_doc("docs/remote-server.md");
+    for r in all_remedies() {
+        let label = remedy_label(r);
+        let bare = label.trim_end_matches('…');
+        let heading = format!("### {bare}");
+        let start = doc
+            .lines()
+            .position(|l| l.trim_end().trim_end_matches('…') == heading)
+            .unwrap_or_else(|| panic!("docs/remote-server.md has a `### {label}` heading for {r:?}"));
+        let explanation: Vec<&str> = doc
+            .lines()
+            .skip(start + 1)
+            .take_while(|l| !l.starts_with('#'))
+            .filter(|l| !l.trim().is_empty())
+            .collect();
+        assert!(!explanation.is_empty(), "`### {label}` explains what the button does");
+    }
+}
+
+#[test]
+fn remedy_labels_match_the_ui() {
+    let ui = read_doc("ui/src/remoteIncident.js");
+    for r in all_remedies() {
+        let entry = format!("{}: \"{}\"", remedy_id(r), remedy_label(r));
+        assert!(ui.contains(&entry), "ui/src/remoteIncident.js REMEDY_LABELS has {entry}");
+    }
+}
+
+#[test]
+fn troubleshooting_doc_covers_the_doctor_and_the_settings() {
+    let doc = read_doc("docs/remote-server.md");
+    for needle in [
+        "th remote doctor",
+        "remote.upload_binary_over_ssh",
+        "remote.server_dir",
+        "~/.hut_server",
+        "Copy diagnostics",
+    ] {
+        assert!(doc.contains(needle), "docs/remote-server.md mentions {needle}");
+    }
+    for t in Target::ALL {
+        let url = download_url(Channel::Stable, "<version>", t);
+        let prefix = &url[..url.find("/v<version>").unwrap()];
+        assert!(doc.contains(prefix), "docs/remote-server.md says where the server is downloaded from ({prefix})");
+    }
+}
