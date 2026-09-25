@@ -16,10 +16,15 @@
 //   `copy_in` therefore take the "discard the replaced target" step as a
 //   parameter instead of hard-wiring either one.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 use crate::CoreError;
 
@@ -42,13 +47,13 @@ pub const READ_TEXT_MAX: u64 = 12 * 1024 * 1024;
 pub const READ_BYTES_MAX: u64 = 20 * 1024 * 1024;
 
 /// True for a name in [`EXCLUDED`].
-pub fn excluded(_name: &str) -> bool {
-    todo!("B4.1")
+pub fn excluded(name: &str) -> bool {
+    EXCLUDED.contains(&name)
 }
 
 /// True for a name the walks skip: [`EXCLUDED`] plus [`WALK_EXCLUDED_EXTRA`].
-pub fn walk_excluded(_name: &str) -> bool {
-    todo!("B4.1")
+pub fn walk_excluded(name: &str) -> bool {
+    excluded(name) || WALK_EXCLUDED_EXTRA.contains(&name)
 }
 
 /// One row of a listing. `size` is null for directories and for symlinks
@@ -83,8 +88,12 @@ pub enum Sort {
 
 impl Sort {
     /// The wire spelling: "mtime", "type", anything else (or none) is Name.
-    pub fn parse(_s: Option<&str>) -> Sort {
-        todo!("B4.1")
+    pub fn parse(s: Option<&str>) -> Sort {
+        match s {
+            Some("mtime") => Sort::Mtime,
+            Some("type") => Sort::Type,
+            _ => Sort::Name,
+        }
     }
 }
 
@@ -102,13 +111,172 @@ pub struct Listing {
 /// capped at [`LIST_CAP`]. With `include_ignored` false, gitignored entries
 /// are dropped before the cap (and before counting); otherwise they are
 /// flagged.
-pub fn list(_dir: &Path, _include_ignored: bool, _sort: Sort) -> Result<Listing, CoreError> {
-    todo!("B4.1")
+pub fn list(dir: &Path, include_ignored: bool, sort: Sort) -> Result<Listing, CoreError> {
+    let mut entries: Vec<Entry> = std::fs::read_dir(dir)?
+        .filter_map(|e| e.ok())
+        .map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            // DirEntry::metadata is an lstat: exactly the symlink probe.
+            let lmeta = e.metadata().ok();
+            let symlink = lmeta.as_ref().is_some_and(|m| m.file_type().is_symlink());
+            let meta = if symlink {
+                std::fs::metadata(e.path()).ok()
+            } else {
+                lmeta
+            };
+            let (is_dir, size, mtime) = describe(meta.as_ref());
+            Entry {
+                name,
+                is_dir,
+                ignored: false,
+                size,
+                mtime,
+                symlink,
+            }
+        })
+        .filter(|e| !excluded(&e.name))
+        .collect();
+    sort_entries(&mut entries, sort);
+    let flags =
+        |entries: &[Entry]| git_ignored(dir, entries.iter().map(|e| (e.is_dir, e.name.as_str())));
+    if !include_ignored {
+        // Dropped before the count and the cap, so a huge ignored build/
+        // can't crowd real entries out of the window. What remains is all
+        // not-ignored by definition.
+        let ig = flags(&entries);
+        entries.retain(|e| !ig.contains(&e.name));
+    }
+    let total = entries.len();
+    let capped = total > LIST_CAP;
+    entries.truncate(LIST_CAP);
+    if include_ignored {
+        // Only the rows actually shipped need a flag.
+        let ig = flags(&entries);
+        for e in &mut entries {
+            e.ignored = ig.contains(&e.name);
+        }
+    }
+    Ok(Listing {
+        entries,
+        capped,
+        total,
+    })
+}
+
+/// `(is_dir, size, mtime)` for a listing row or a stat from the (followed)
+/// metadata; None (a dangling link) is a non-directory with nulls.
+fn describe(meta: Option<&std::fs::Metadata>) -> (bool, Option<u64>, Option<u64>) {
+    let is_dir = meta.is_some_and(|m| m.is_dir());
+    let size = meta.filter(|m| !m.is_dir()).map(|m| m.len());
+    let mtime = meta
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs());
+    (is_dir, size, mtime)
+}
+
+/// Extension sort key: lowercase extension, empty for extensionless names and
+/// dotfiles (a leading dot is a hidden-file marker, not an extension, the
+/// same reading as [`keep_both_name`]).
+fn ext_key(name: &str) -> String {
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => ext.to_ascii_lowercase(),
+        _ => String::new(),
+    }
 }
 
 /// Order `entries` in place the way [`list`] does.
-pub fn sort_entries(_entries: &mut [Entry], _sort: Sort) {
-    todo!("B4.1")
+pub fn sort_entries(entries: &mut [Entry], sort: Sort) {
+    let by_name = |a: &Entry, b: &Entry| a.name.to_lowercase().cmp(&b.name.to_lowercase());
+    match sort {
+        Sort::Mtime => entries.sort_by(|a, b| {
+            b.is_dir
+                .cmp(&a.is_dir)
+                .then(b.mtime.cmp(&a.mtime))
+                .then_with(|| by_name(a, b))
+        }),
+        Sort::Type => entries.sort_by(|a, b| {
+            b.is_dir
+                .cmp(&a.is_dir)
+                .then_with(|| ext_key(&a.name).cmp(&ext_key(&b.name)))
+                .then_with(|| by_name(a, b))
+        }),
+        Sort::Name => entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| by_name(a, b))),
+    }
+}
+
+// --- Cached gitignore matching ----------------------------------------------
+//
+// Listings and search match against compiled matchers from the `ignore` crate
+// (ripgrep's gitignore engine) instead of spawning `git check-ignore` per
+// directory. They're cached per gitignore *file* (each file belongs to exactly
+// one repo root), and invalidated by an mtime/existence stat on each consulted
+// file at access time: a handful of stats per listing, no watcher plumbing,
+// and an edit to any .gitignore or .git/info/exclude takes effect on the very
+// next call.
+//
+// Precedence mirrors git: the deepest .gitignore between the listed dir and
+// the repo root wins, then shallower ones, then .git/info/exclude, then the
+// global core.excludesFile matcher (loaded once per process; edits to it need
+// a restart). Ancestor-ignored propagation comes from
+// matched_path_or_any_parents. Known degradations vs check-ignore, both
+// deliberate: tracked-ness is not consulted (neither does check-ignore), and
+// a linked worktree's info/exclude in the common gitdir is not read (its .git
+// is a file, so the join simply doesn't exist).
+
+struct CachedGitignore {
+    /// Modified time when compiled; None = the file didn't exist then.
+    mtime: Option<SystemTime>,
+    /// None when the file didn't exist (nothing to match against).
+    matcher: Option<Gitignore>,
+}
+
+static IGNORE_FILES: LazyLock<Mutex<HashMap<PathBuf, CachedGitignore>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+static GLOBAL_IGNORE: LazyLock<Gitignore> = LazyLock::new(|| Gitignore::global().0);
+
+/// The compiled matcher for one gitignore-format file, rebuilt when its mtime
+/// (or existence) changed since compilation. None = file absent. `root` is the
+/// directory the patterns anchor to: the file's own directory for a
+/// .gitignore, but the *repo root* for .git/info/exclude, whose patterns are
+/// root-relative (a matcher rooted at .git/info would trip
+/// matched_path_or_any_parents' under-the-root assert on every listed path).
+fn cached_matcher(file: &Path, root: &Path) -> Option<Gitignore> {
+    let mtime = std::fs::symlink_metadata(file)
+        .ok()
+        .and_then(|m| m.modified().ok());
+    let mut g = IGNORE_FILES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(c) = g.get(file) {
+        if c.mtime == mtime {
+            return c.matcher.clone();
+        }
+    }
+    let matcher = mtime.and_then(|_| {
+        let mut b = GitignoreBuilder::new(root);
+        b.add(file);
+        b.build().ok()
+    });
+    // Compiled matchers are small, but roots come and go with workspaces;
+    // reset wholesale past a generous bound (worst case: a recompile).
+    if g.len() > 512 {
+        g.clear();
+    }
+    g.insert(
+        file.to_path_buf(),
+        CachedGitignore {
+            mtime,
+            matcher: matcher.clone(),
+        },
+    );
+    matcher
+}
+
+/// Nearest ancestor of `dir` (inclusive) containing `.git`, a directory or a
+/// worktree's pointer file alike. None = not in a repo; [`git_ignored`] then
+/// ignores nothing, matching check-ignore's exit 128.
+pub fn repo_root(dir: &Path) -> Option<&Path> {
+    dir.ancestors().find(|a| a.join(".git").exists())
 }
 
 /// The subset of `entries` (direct children of `dir`, as `(is_dir, name)`)
@@ -117,10 +285,48 @@ pub fn sort_entries(_entries: &mut [Entry], _sort: Sort) {
 /// are cached per file and rebuilt when the file's mtime changes. Empty
 /// outside a repo.
 pub fn git_ignored<'a>(
-    _dir: &Path,
-    _entries: impl IntoIterator<Item = (bool, &'a str)>,
+    dir: &Path,
+    entries: impl IntoIterator<Item = (bool, &'a str)>,
 ) -> HashSet<String> {
-    todo!("B4.1")
+    let mut out = HashSet::new();
+    let Some(root) = repo_root(dir) else {
+        return out;
+    };
+    // Matchers governing `dir`, deepest first: the order the verdict walk
+    // below relies on for git's "closest file wins" rule.
+    let mut matchers: Vec<Gitignore> = Vec::new();
+    for anc in dir.ancestors() {
+        if let Some(m) = cached_matcher(&anc.join(".gitignore"), anc) {
+            matchers.push(m);
+        }
+        if anc == root {
+            break;
+        }
+    }
+    if let Some(m) = cached_matcher(&root.join(".git/info/exclude"), root) {
+        matchers.push(m);
+    }
+    for (is_dir, name) in entries {
+        let p = dir.join(name);
+        let verdict =
+            matchers
+                .iter()
+                .find_map(|m| match m.matched_path_or_any_parents(&p, is_dir) {
+                    ignore::Match::None => None,
+                    ignore::Match::Ignore(_) => Some(true),
+                    ignore::Match::Whitelist(_) => Some(false),
+                });
+        // The global matcher was built rootless, so it gets the repo-relative
+        // path (an absolute one would trip its under-the-root assertion).
+        let ignored = verdict.unwrap_or_else(|| {
+            p.strip_prefix(root)
+                .is_ok_and(|rel| GLOBAL_IGNORE.matched(rel, is_dir).is_ignore())
+        });
+        if ignored {
+            out.insert(name.to_string());
+        }
+    }
+    out
 }
 
 /// Metadata for one path, with the same symlink reading as a listing row.
@@ -136,30 +342,61 @@ pub struct Stat {
 /// Stat `path` (lstat, then the target for a symlink). A dangling link is a
 /// non-directory with null size and mtime. Used, among other things, to
 /// verify an unacknowledged mutation before any retry (plan §3).
-pub fn stat(_path: &Path) -> Result<Stat, CoreError> {
-    todo!("B4.1")
+pub fn stat(path: &Path) -> Result<Stat, CoreError> {
+    let lmeta = std::fs::symlink_metadata(path)?;
+    let symlink = lmeta.file_type().is_symlink();
+    let meta = if symlink {
+        std::fs::metadata(path).ok()
+    } else {
+        Some(lmeta)
+    };
+    let (is_dir, size, mtime) = describe(meta.as_ref());
+    Ok(Stat {
+        is_dir,
+        size,
+        mtime,
+        symlink,
+    })
 }
 
 /// The base hash of some file contents: lowercase hex SHA-256.
-pub fn content_hash(_bytes: &[u8]) -> String {
-    todo!("B4.1")
+pub fn content_hash(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// The base hash of the file at `path` now. A directory is `IsADirectory`.
-pub fn hash_file(_path: &Path) -> Result<String, CoreError> {
-    todo!("B4.1")
+pub fn hash_file(path: &Path) -> Result<String, CoreError> {
+    if std::fs::metadata(path)?.is_dir() {
+        return Err(CoreError::IsADirectory);
+    }
+    Ok(content_hash(&std::fs::read(path)?))
+}
+
+/// Read a whole file after the directory and size checks the readers share.
+fn read_capped(path: &Path, max: u64) -> Result<Vec<u8>, CoreError> {
+    let meta = std::fs::metadata(path)?;
+    if meta.is_dir() {
+        return Err(CoreError::IsADirectory);
+    }
+    if meta.len() > max {
+        return Err(CoreError::TooLarge(meta.len()));
+    }
+    Ok(std::fs::read(path)?)
 }
 
 /// Read a UTF-8 text file for the editor: directories, files over
 /// [`READ_TEXT_MAX`] (checked by size before reading) and non-UTF-8 files
 /// are refused.
-pub fn read_text(_path: &Path) -> Result<String, CoreError> {
-    todo!("B4.1")
+pub fn read_text(path: &Path) -> Result<String, CoreError> {
+    String::from_utf8(read_capped(path, READ_TEXT_MAX)?).map_err(|_| CoreError::NotUtf8)
 }
 
 /// Read a file's raw bytes (previews, hex view), up to [`READ_BYTES_MAX`].
-pub fn read_bytes(_path: &Path) -> Result<Vec<u8>, CoreError> {
-    todo!("B4.1")
+pub fn read_bytes(path: &Path) -> Result<Vec<u8>, CoreError> {
+    read_capped(path, READ_BYTES_MAX)
 }
 
 /// A save that landed.
@@ -176,17 +413,61 @@ pub struct Written {
 /// written through a symlink rather than replacing it, keeps its mode, and
 /// is fsynced before this returns.
 pub fn write_text(
-    _path: &Path,
-    _contents: &str,
-    _base_hash: Option<&str>,
+    path: &Path,
+    contents: &str,
+    base_hash: Option<&str>,
 ) -> Result<Written, CoreError> {
-    todo!("B4.1")
+    if std::fs::metadata(path)?.is_dir() {
+        return Err(CoreError::IsADirectory);
+    }
+    // Opened in place, never created or replaced: the write follows a
+    // symlink to its target and the inode keeps its mode.
+    let mut f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)?;
+    if let Some(base) = base_hash {
+        let mut on_disk = Vec::new();
+        f.read_to_end(&mut on_disk)?;
+        let current_hash = content_hash(&on_disk);
+        if current_hash != base {
+            return Err(CoreError::Conflict { current_hash });
+        }
+        f.rewind()?;
+    }
+    f.set_len(0)?;
+    f.write_all(contents.as_bytes())?;
+    f.sync_all()?;
+    Ok(Written {
+        hash: content_hash(contents.as_bytes()),
+    })
 }
 
 /// Create an empty file or a directory. Never clobbers: an existing path is
 /// `Exists`, whatever its kind.
-pub fn create(_path: &Path, _is_dir: bool) -> Result<(), CoreError> {
-    todo!("B4.1")
+pub fn create(path: &Path, is_dir: bool) -> Result<(), CoreError> {
+    let p = resolve_dest(path, false, OnConflict::Refuse, &|_| Ok(()))?;
+    let made = if is_dir {
+        std::fs::create_dir(&p)
+    } else {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&p)
+            .map(|_| ())
+    };
+    // create_new closes the race with anything that appeared since the check.
+    made.map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => CoreError::Exists(name_of(&p)),
+        _ => e.into(),
+    })
+}
+
+/// The final component of a path already validated by [`resolve_dest`].
+fn name_of(p: &Path) -> String {
+    p.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// What to do when a rename or copy's destination is taken.
@@ -204,48 +485,155 @@ pub enum OnConflict {
 /// The keep-both sibling of `name` for attempt `n`: "report.txt" → "report
 /// 2.txt", while directories and extensionless names get "report 2". A
 /// leading dot is a hidden-file marker, not an extension (".env" → ".env 2").
-pub fn keep_both_name(_name: &str, _is_dir: bool, _n: u32) -> String {
-    todo!("B4.1")
+pub fn keep_both_name(name: &str, is_dir: bool, n: u32) -> String {
+    if !is_dir {
+        if let Some(dot) = name.rfind('.').filter(|&i| i > 0) {
+            return format!("{} {n}{}", &name[..dot], &name[dot..]);
+        }
+    }
+    format!("{name} {n}")
 }
 
 /// How a replaced destination goes away under `OnConflict::Overwrite`: the
 /// server passes a [`remove`]; the local app passes its Finder trash.
 pub type Discard<'a> = &'a dyn Fn(&Path) -> Result<(), CoreError>;
 
+/// Where a new entry named by `path`'s final component goes. The name must be
+/// usable and the parent must exist; a free path is used as-is, and a taken
+/// one is resolved by `on_conflict` (`src_is_dir` picks the keep-both suffix
+/// style). Overwrite discards the target here, so the caller moves into a
+/// free path.
+fn resolve_dest(
+    path: &Path,
+    src_is_dir: bool,
+    on_conflict: OnConflict,
+    discard: Discard<'_>,
+) -> Result<PathBuf, CoreError> {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or(CoreError::InvalidName)?;
+    if name.is_empty() || name == "." || name == ".." {
+        return Err(CoreError::InvalidName);
+    }
+    let parent = path.parent().ok_or(CoreError::InvalidName)?;
+    if !parent.is_dir() {
+        return Err(CoreError::NoParent);
+    }
+    if !path.exists() {
+        return Ok(path.to_path_buf());
+    }
+    match on_conflict {
+        OnConflict::KeepBoth => (2..1000)
+            .map(|n| parent.join(keep_both_name(name, src_is_dir, n)))
+            .find(|cand| !cand.exists())
+            .ok_or(CoreError::NoAvailableName),
+        OnConflict::Overwrite => {
+            discard(path)?;
+            Ok(path.to_path_buf())
+        }
+        OnConflict::Refuse => Err(CoreError::Exists(name.to_string())),
+    }
+}
+
+/// EXDEV, the "invalid cross-device link" errno a rename reports when source
+/// and destination live on different filesystems (18 on macOS and Linux).
+fn is_cross_device(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::CrossesDevices || e.raw_os_error() == Some(18)
+}
+
+/// Recursive copy for moves across filesystems and the drag-in. Follows
+/// symlinks, so a linked directory arrives as a real one, as a Finder
+/// drag-copy does.
+fn copy_recursive(src: &Path, dest: &Path) -> std::io::Result<()> {
+    if src.is_dir() {
+        std::fs::create_dir(dest)?;
+        for entry in std::fs::read_dir(src)? {
+            let entry = entry?;
+            copy_recursive(&entry.path(), &dest.join(entry.file_name()))?;
+        }
+        Ok(())
+    } else {
+        std::fs::copy(src, dest).map(|_| ())
+    }
+}
+
+/// Remove a file or a whole directory tree (a symlink as the link).
+fn remove_entry(p: &Path) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(p)?.is_dir() {
+        std::fs::remove_dir_all(p)
+    } else {
+        std::fs::remove_file(p)
+    }
+}
+
 /// Rename or move `from` to `to`, returning the destination actually used
 /// (keep-both may change it). A move across filesystems falls back to copy
 /// then delete.
 pub fn rename(
-    _from: &Path,
-    _to: &Path,
-    _on_conflict: OnConflict,
-    _discard: Discard<'_>,
+    from: &Path,
+    to: &Path,
+    on_conflict: OnConflict,
+    discard: Discard<'_>,
 ) -> Result<PathBuf, CoreError> {
-    todo!("B4.1")
+    if !from.exists() {
+        return Err(CoreError::SourceGone);
+    }
+    let dest = resolve_dest(to, from.is_dir(), on_conflict, discard)?;
+    match std::fs::rename(from, &dest) {
+        Ok(()) => {}
+        Err(e) if is_cross_device(&e) => {
+            if let Err(ce) = copy_recursive(from, &dest) {
+                // A partial copy is worse than a failed move; clear it.
+                let _ = remove_entry(&dest);
+                return Err(ce.into());
+            }
+            remove_entry(from)?;
+        }
+        Err(e) => return Err(e.into()),
+    }
+    Ok(dest)
 }
 
 /// Copy `src` (a file or a directory tree on this machine, symlinks
 /// followed) into `dest_dir` under its own name: the tree's drag-in. Same
 /// conflict rules as [`rename`]. Returns the path actually used.
 pub fn copy_in(
-    _src: &Path,
-    _dest_dir: &Path,
-    _on_conflict: OnConflict,
-    _discard: Discard<'_>,
+    src: &Path,
+    dest_dir: &Path,
+    on_conflict: OnConflict,
+    discard: Discard<'_>,
 ) -> Result<PathBuf, CoreError> {
-    todo!("B4.1")
+    let name = src.file_name().ok_or(CoreError::InvalidName)?;
+    if !src.exists() {
+        return Err(CoreError::SourceGone);
+    }
+    let target = resolve_dest(&dest_dir.join(name), src.is_dir(), on_conflict, discard)?;
+    copy_recursive(src, &target)?;
+    Ok(target)
 }
 
 /// Write `bytes` as a new file at `dest`: the receiving end of an upload
 /// from another machine. Same conflict rules as [`rename`], and fsynced
 /// before it returns. Returns the path actually used.
 pub fn upload(
-    _dest: &Path,
-    _bytes: &[u8],
-    _on_conflict: OnConflict,
-    _discard: Discard<'_>,
+    dest: &Path,
+    bytes: &[u8],
+    on_conflict: OnConflict,
+    discard: Discard<'_>,
 ) -> Result<PathBuf, CoreError> {
-    todo!("B4.1")
+    let target = resolve_dest(dest, false, on_conflict, discard)?;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&target)
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => CoreError::Exists(name_of(&target)),
+            _ => e.into(),
+        })?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    Ok(target)
 }
 
 /// Why deleting `path` must be refused, or None. Purely lexical, as the SSH
@@ -253,20 +641,70 @@ pub fn upload(
 /// paths are refused; a path whose `..`-folded form escapes its root is
 /// refused; and anything shallower than three components under `/` (one
 /// under `~`) is a top-level path.
-pub fn trash_refusal(_path: &str) -> Option<String> {
-    todo!("B4.1")
+pub fn trash_refusal(path: &str) -> Option<String> {
+    let p = if path == "/" {
+        path
+    } else {
+        path.trim_end_matches('/')
+    };
+    if p.is_empty() || p == "~" || p == "/" {
+        return Some("refusing to delete a root path".into());
+    }
+    let (min_depth, rest) = if let Some(r) = p.strip_prefix("~/") {
+        (1, r)
+    } else if let Some(r) = p.strip_prefix('/') {
+        (3, r)
+    } else {
+        return Some("refusing to delete a relative path".into());
+    };
+    let mut depth: usize = 0;
+    for seg in rest.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => match depth.checked_sub(1) {
+                Some(d) => depth = d,
+                None => return Some("refusing to delete a path that escapes its root".into()),
+            },
+            _ => depth += 1,
+        }
+    }
+    if depth < min_depth {
+        return Some("refusing to delete a top-level path".into());
+    }
+    None
+}
+
+/// `path` with a leading `~` (alone or as `~/…`) expanded against `home`.
+fn expand_tilde(path: &str, home: &Path) -> PathBuf {
+    match path.strip_prefix('~') {
+        Some("") => home.to_path_buf(),
+        Some(rest) if rest.starts_with('/') => home.join(rest.trim_start_matches('/')),
+        _ => PathBuf::from(path),
+    }
 }
 
 /// Permanently delete `path` (recursively for a directory; a symlink goes as
 /// the link, never its target), after [`trash_refusal`]. A leading `~` means
 /// `home`. A path that is already gone succeeds, `rm -rf` style.
-pub fn remove(_path: &str, _home: &Path) -> Result<(), CoreError> {
-    todo!("B4.1")
+pub fn remove(path: &str, home: &Path) -> Result<(), CoreError> {
+    if let Some(why) = trash_refusal(path) {
+        return Err(CoreError::Refused(why));
+    }
+    match remove_entry(&expand_tilde(path, home)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        r => Ok(r?),
+    }
 }
 
 /// Resolve a user-typed path to an absolute, canonical one: `~` and `~/…`
 /// are relative to `home`, and so is any other relative path (the SFTP
 /// session's cwd was the login home). Symlinks and `..` are resolved.
-pub fn realpath(_path: &str, _home: &Path) -> Result<PathBuf, CoreError> {
-    todo!("B4.1")
+pub fn realpath(path: &str, home: &Path) -> Result<PathBuf, CoreError> {
+    // `home.join` keeps an absolute path as-is and anchors a relative one.
+    let p = if path.is_empty() {
+        home.to_path_buf()
+    } else {
+        home.join(expand_tilde(path, home))
+    };
+    Ok(std::fs::canonicalize(p)?)
 }

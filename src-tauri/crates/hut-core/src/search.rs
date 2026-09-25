@@ -13,10 +13,11 @@
 // `follow_symlinks: true` to keep its behavior, the server takes the
 // default, which skips symlinked files and directories as `grep -r` does.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use crate::fs::{git_ignored, walk_excluded};
 use crate::CoreError;
 
 /// Hard cap on returned matches; hitting it sets `capped`.
@@ -26,6 +27,11 @@ pub const CAP: usize = 2000;
 pub const MAX_LINE: usize = 500;
 /// Files bigger than this are skipped, not sampled.
 pub const MAX_FILE: u64 = 2 * 1024 * 1024;
+/// Walk budget: past this many entries visited the reply is cut and
+/// `capped`, so a pathological tree (or a symlink loop, when following) ends.
+const MAX_VISITED: usize = 50_000;
+/// How much of a file's head is sniffed for a NUL (binary) byte.
+const SNIFF: usize = 8192;
 
 /// What to look for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,23 +72,148 @@ pub struct Results {
 /// Compile `query` into the matcher: literal text is escaped, whole-word
 /// wraps in `\b`, case folds via the builder. A rejected pattern is
 /// `BadPattern`.
-pub fn compile(_query: &Query) -> Result<regex::Regex, CoreError> {
-    todo!("B4.1")
+pub fn compile(query: &Query) -> Result<regex::Regex, CoreError> {
+    let mut pat = if query.is_regex {
+        query.text.clone()
+    } else {
+        regex::escape(&query.text)
+    };
+    if query.whole_word {
+        pat = format!(r"\b(?:{pat})\b");
+    }
+    regex::RegexBuilder::new(&pat)
+        .case_insensitive(!query.case_sensitive)
+        .size_limit(1 << 20)
+        .build()
+        .map_err(|e| CoreError::BadPattern(e.to_string()))
 }
 
 /// Match ranges in `line` as UTF-16 offsets (at most 50 per line).
-pub fn ranges(_re: &regex::Regex, _line: &str) -> Vec<(usize, usize)> {
-    todo!("B4.1")
+pub fn ranges(re: &regex::Regex, line: &str) -> Vec<(usize, usize)> {
+    re.find_iter(line)
+        .take(50)
+        .map(|m| {
+            (
+                line[..m.start()].encode_utf16().count(),
+                line[..m.end()].encode_utf16().count(),
+            )
+        })
+        .collect()
 }
 
 /// The [`Match`] for one line: cut to [`MAX_LINE`], ranges clipped to the cut.
-pub fn entry(_rel: &str, _line_number: usize, _line: &str, _re: &regex::Regex) -> Match {
-    todo!("B4.1")
+pub fn entry(rel: &str, line_number: usize, line: &str, re: &regex::Regex) -> Match {
+    let mut text = line;
+    if text.len() > MAX_LINE {
+        let mut cut = MAX_LINE;
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        text = &text[..cut];
+    }
+    let limit = text.encode_utf16().count();
+    let ranges = ranges(re, line)
+        .into_iter()
+        .filter(|(s, _)| *s < limit)
+        .map(|(s, e)| [s, e.min(limit)])
+        .collect();
+    Match {
+        path: rel.to_string(),
+        line_number,
+        line_text: text.to_string(),
+        ranges,
+    }
 }
 
 /// Search the contents of the files under `root`. An empty query returns no
 /// matches without touching the disk; a root that can't be read returns no
 /// matches.
-pub fn content_search(_root: &Path, _query: &Query, _opts: Options) -> Result<Results, CoreError> {
-    todo!("B4.1")
+pub fn content_search(root: &Path, query: &Query, opts: Options) -> Result<Results, CoreError> {
+    let mut results = Results {
+        matches: Vec::new(),
+        capped: false,
+    };
+    if query.text.is_empty() {
+        return Ok(results);
+    }
+    let re = compile(query)?;
+    let mut stack: Vec<PathBuf> = vec![root.to_path_buf()];
+    let mut visited = 0usize;
+    'walk: while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        // Collect the directory first so its gitignore checks batch into one
+        // matcher pass, as a listing's do.
+        let entries: Vec<(bool, String)> = rd
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name.starts_with('.') || walk_excluded(&name) {
+                    return None;
+                }
+                let is_dir = if opts.follow_symlinks {
+                    e.path().is_dir()
+                } else {
+                    // DirEntry::file_type doesn't follow: a link is skipped
+                    // whatever it points at.
+                    let ft = e.file_type().ok()?;
+                    if ft.is_symlink() {
+                        return None;
+                    }
+                    ft.is_dir()
+                };
+                Some((is_dir, name))
+            })
+            .collect();
+        let ignored = git_ignored(&dir, entries.iter().map(|(d, n)| (*d, n.as_str())));
+        for (is_dir, name) in entries {
+            if ignored.contains(&name) {
+                continue;
+            }
+            visited += 1;
+            if visited > MAX_VISITED || results.matches.len() >= CAP {
+                results.capped = true;
+                break 'walk;
+            }
+            let path = dir.join(&name);
+            if is_dir {
+                stack.push(path);
+                continue;
+            }
+            let Some(text) = read_searchable(&path) else {
+                continue;
+            };
+            let Ok(rel) = path.strip_prefix(root) else {
+                continue;
+            };
+            let rel = rel.to_string_lossy();
+            for (i, line) in text.lines().enumerate() {
+                if !re.is_match(line) {
+                    continue;
+                }
+                if results.matches.len() >= CAP {
+                    results.capped = true;
+                    break 'walk;
+                }
+                results.matches.push(entry(&rel, i + 1, line, &re));
+            }
+        }
+    }
+    Ok(results)
+}
+
+/// A file's text when it's worth searching: at most [`MAX_FILE`], no NUL in
+/// its head, and valid UTF-8. Binaries and other encodings are skipped rather
+/// than decoded lossily, since a range into replacement characters would
+/// misalign the highlights.
+fn read_searchable(path: &Path) -> Option<String> {
+    if path.metadata().ok()?.len() > MAX_FILE {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    if bytes[..bytes.len().min(SNIFF)].contains(&0) {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
 }

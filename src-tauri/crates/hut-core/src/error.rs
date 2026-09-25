@@ -50,8 +50,29 @@ pub enum CoreError {
 }
 
 impl fmt::Display for CoreError {
-    fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        todo!("B4.1: the local arm's text for each variant")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CoreError::NotFound(os) | CoreError::NotADirectory(os) | CoreError::Io(os) => {
+                f.write_str(os)
+            }
+            CoreError::Refused(why) => f.write_str(why),
+            CoreError::Git(stderr) => f.write_str(stderr),
+            CoreError::IsADirectory => f.write_str("path is a directory"),
+            CoreError::TooLarge(n) => write!(f, "file too large ({n} bytes)"),
+            CoreError::NotUtf8 => f.write_str("not a UTF-8 text file"),
+            CoreError::Exists(name) => write!(f, "exists: \"{name}\" already exists"),
+            CoreError::InvalidName => f.write_str("invalid name"),
+            CoreError::NoParent => f.write_str("parent directory does not exist"),
+            CoreError::SourceGone => f.write_str("source no longer exists"),
+            CoreError::NoAvailableName => f.write_str("no available name"),
+            CoreError::Conflict { current_hash } => {
+                write!(
+                    f,
+                    "conflict: the file changed on disk since it was loaded (now {current_hash})"
+                )
+            }
+            CoreError::BadPattern(e) => write!(f, "bad pattern: {e}"),
+        }
     }
 }
 
@@ -60,7 +81,11 @@ impl std::error::Error for CoreError {}
 impl From<std::io::Error> for CoreError {
     /// NotFound and NotADirectory keep their own variants (with the OS's
     /// text); everything else is `Io`.
-    fn from(_e: std::io::Error) -> Self {
-        todo!("B4.1: map io::ErrorKind onto CoreError")
+    fn from(e: std::io::Error) -> Self {
+        match e.kind() {
+            std::io::ErrorKind::NotFound => CoreError::NotFound(e.to_string()),
+            std::io::ErrorKind::NotADirectory => CoreError::NotADirectory(e.to_string()),
+            _ => CoreError::Io(e.to_string()),
+        }
     }
 }

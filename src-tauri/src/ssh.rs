@@ -586,13 +586,13 @@ impl SshManager {
         })
     }
 
-    // SFTP readdir → FsEntry rows, matching what the local fs_list collects
-    // before sorting. `.`/`..` are skipped. READDIR attrs are lstat-shaped, so
+    // SFTP readdir → listing rows (ignored flags left to fs_list), matching
+    // what hut_core::fs::list collects before sorting. `.`/`..` are skipped. READDIR attrs are lstat-shaped, so
     // symlinks read as links here; each link is then stat-followed once so
     // isDir/size/mtime describe what it opens as, exactly like the local
     // arm's target stat (one extra round-trip per symlink only; a broken link
     // keeps symlink=true with null size/mtime).
-    pub fn sftp_list(&self, conn: &SshConn, path: &str) -> Result<Vec<crate::FsEntry>, String> {
+    pub fn sftp_list(&self, conn: &SshConn, path: &str) -> Result<Vec<hut_core::fs::Entry>, String> {
         block_on(async {
             let sftp = self.sftp_session(conn).await?;
             let rd = sftp.read_dir(path).await.map_err(|e| e.to_string())?;
@@ -611,7 +611,7 @@ impl SshManager {
                 let is_dir = attrs.as_ref().is_some_and(|a| a.is_dir());
                 let size = attrs.as_ref().filter(|a| !a.is_dir()).and_then(|a| a.size);
                 let mtime = attrs.as_ref().and_then(|a| a.mtime).map(u64::from);
-                out.push(crate::FsEntry { name, is_dir, size, mtime, symlink });
+                out.push(hut_core::fs::Entry { name, is_dir, ignored: false, size, mtime, symlink });
             }
             Ok(out)
         })
@@ -713,7 +713,7 @@ impl SshManager {
                 let is_dir = sftp.metadata(from).await.map(|m| m.is_dir()).unwrap_or(false);
                 let (dir, name) = split_posix(to);
                 for n in 2..1000 {
-                    let cand = join_posix(dir, &crate::keep_both_name(name, is_dir, n));
+                    let cand = join_posix(dir, &hut_core::fs::keep_both_name(name, is_dir, n));
                     if !sftp.try_exists(&cand).await.unwrap_or(false) {
                         return Ok((cand, false));
                     }
@@ -762,7 +762,7 @@ impl SshManager {
             if keep_both {
                 let (dir, name) = split_posix(remote);
                 for n in 2..1000 {
-                    let cand = join_posix(dir, &crate::keep_both_name(name, src_is_dir, n));
+                    let cand = join_posix(dir, &hut_core::fs::keep_both_name(name, src_is_dir, n));
                     if !sftp.try_exists(&cand).await.unwrap_or(false) {
                         return Ok((cand, false));
                     }

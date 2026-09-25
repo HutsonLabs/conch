@@ -170,7 +170,7 @@ pub fn find_definition(root: String, symbol: String, ext: String) -> Result<Vec<
             visited += 1;
             let name = entry.file_name().to_string_lossy().into_owned();
             // Shared walk-exclusion set (main.rs): same skips as fs_search.
-            if name.starts_with('.') || crate::fs_walk_excluded(&name) {
+            if name.starts_with('.') || hut_core::fs::walk_excluded(&name) {
                 continue;
             }
             let path = entry.path();
