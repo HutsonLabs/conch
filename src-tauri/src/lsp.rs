@@ -5,17 +5,14 @@
 // caller falls back to the text-search tier.
 //
 // Where the server runs follows the workspace: a local anchor gets a child
-// process, an ssh anchor gets the same command run *on the host* over an
-// exec channel of the pooled connection (ssh.rs), under a login shell so the
-// host's own brew/bun/cargo PATH applies. Everything above the transport is
-// one code path: the same JSON-RPC, the same `file://` URIs (paths are
-// absolute on the remote exactly as they are here), the same status book.
-// The `Transport` enum is the whole of the difference — how bytes go out,
-// and how the thing is killed — and the reader side is a plain `Read` either
-// way (a pipe from the child, or a channel drained by a tokio task). Nothing
-// is bridged asynchronously: the client was written around a blocking reader
-// thread and a blocking writer, and the ssh variant keeps that shape rather
-// than growing a second, async client beside it.
+// process here; an SSH workspace's language servers are its hut-server's
+// (`hut_core::lsp`, the same client on the host), which the command's
+// `conn` routes to before anything here runs. The `Transport` enum is how
+// bytes go out and how the thing is killed, and the reader side is a plain
+// `Read` (a pipe from the child). Nothing is bridged asynchronously: the
+// client is written around a blocking reader thread and a blocking writer.
+// The remote launch and probe lines below are the SSH host's side of the
+// same contract, kept with their tests.
 //
 // Scope is deliberately small: initialize, full-text document sync (didOpen,
 // didChange, and didClose when the editor closes a tab), and the
@@ -44,7 +41,6 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use russh::ChannelMsg;
 use serde_json::{json, Value};
 use tauri::{AppHandle, State};
 
@@ -57,21 +53,11 @@ use crate::ssh::{self, SshConn, SshManager};
 pub enum Transport {
     /// A child process on this machine. kill() is a real kill.
     Local { child: Mutex<Child>, stdin: Mutex<ChildStdin> },
-    /// The write half of an exec channel on a pooled ssh connection (the
-    /// read half is drained by a task into the reader's pipe). kill() sends
-    /// EOF and closes the channel; a server reading its stdin exits on the
-    /// EOF, and the close covers one that doesn't.
-    Ssh { write: Mutex<russh::ChannelWriteHalf<russh::client::Msg>> },
     /// An in-process pipe, for the tests: kill() drops the writer, which is
     /// the EOF the far end sees.
     #[cfg(test)]
     Pipe { write: Mutex<Option<std::io::PipeWriter>> },
 }
-
-/// A channel send that parks — the server stopped reading and the ssh window
-/// filled — must not park a command's worker forever; the same bound
-/// ssh.rs puts on remote keystrokes.
-const SSH_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
 impl Transport {
     /// One frame, whole. Callers hold no lock of their own: the per-variant
@@ -81,13 +67,6 @@ impl Transport {
             Transport::Local { stdin, .. } => {
                 let mut w = stdin.lock().unwrap();
                 w.write_all(buf).and_then(|_| w.flush()).map_err(|e| e.to_string())
-            }
-            Transport::Ssh { write } => {
-                let w = write.lock().unwrap();
-                match ssh::block_on(tokio::time::timeout(SSH_WRITE_TIMEOUT, w.data_bytes(buf.to_vec()))) {
-                    Ok(r) => r.map_err(|e| e.to_string()),
-                    Err(_) => Err("remote language server is not accepting input".into()),
-                }
             }
             #[cfg(test)]
             Transport::Pipe { write } => {
@@ -103,50 +82,11 @@ impl Transport {
             Transport::Local { child, .. } => {
                 let _ = child.lock().unwrap().kill();
             }
-            Transport::Ssh { write } => {
-                let w = write.lock().unwrap();
-                // Best effort, bounded: the connection may be the thing that
-                // died, and a close riding a dead transport must not hang the
-                // restart (or app exit) that asked for it.
-                let _ = ssh::block_on(tokio::time::timeout(SSH_WRITE_TIMEOUT, async {
-                    let _ = w.eof().await;
-                    w.close().await
-                }));
-            }
             #[cfg(test)]
             Transport::Pipe { write } => {
                 write.lock().unwrap().take();
             }
         }
-    }
-}
-
-/// The reader-side adapter for an ssh channel: a tokio task drains
-/// `ChannelMsg::Data` into an mpsc, and this drains the mpsc as a blocking
-/// `Read` for the reader thread. The task's end (channel EOF/close, or the
-/// connection going away) drops the sender, which reads as EOF here — the
-/// same signal a child's closed stdout gives.
-struct ChannelReader {
-    rx: std::sync::mpsc::Receiver<Vec<u8>>,
-    buf: Vec<u8>,
-    pos: usize,
-}
-
-impl Read for ChannelReader {
-    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
-        if self.pos >= self.buf.len() {
-            match self.rx.recv() {
-                Ok(chunk) => {
-                    self.buf = chunk;
-                    self.pos = 0;
-                }
-                Err(_) => return Ok(0),
-            }
-        }
-        let n = out.len().min(self.buf.len() - self.pos);
-        out[..n].copy_from_slice(&self.buf[self.pos..self.pos + n]);
-        self.pos += n;
-        Ok(n)
     }
 }
 
@@ -590,13 +530,16 @@ fn reader_loop(server: Arc<Server>, reader: Box<dyn Read + Send>) {
 
 /// Which server a command means: the launch command, the workspace root it
 /// runs in, and the host — this machine (`conn` None), or an ssh workspace,
-/// with the manager that owns its connection. Every command builds one of
-/// these from its wire arguments and hands it down; nothing below the
-/// commands sees a bare `conn`.
+/// whose servers are its hut-server's and are refused here. Every command
+/// builds one of these from its wire arguments and hands it down; nothing
+/// below the commands sees a bare `conn`. `ssh` is unread since the SSH
+/// transport went to hut-server; the unit tests still build targets with
+/// one.
 struct Target<'a> {
     root: &'a str,
     cmd: &'a [String],
     conn: Option<&'a SshConn>,
+    #[allow(dead_code)]
     ssh: &'a SshManager,
 }
 
@@ -628,7 +571,7 @@ fn spawn_server(
 ) -> Result<Arc<Server>, String> {
     let key = target.key();
     let spawned = match target.conn {
-        Some(conn) => spawn_remote(target.ssh, conn, target.cmd, target.root, app.clone(), book, &key),
+        Some(conn) => Err(crate::remote::unrouted(conn)),
         None => spawn_local(target.cmd, target.root, app.clone(), book, &key),
     };
     match spawned {
@@ -683,52 +626,7 @@ fn spawn_local(
     ))
 }
 
-/// The same server on the host, over an exec channel. The channel is split:
-/// its write half is the transport, its read half is drained by a task on
-/// the runtime into the reader thread's pipe (see ChannelReader). A remote
-/// that can't run the command — binary missing, `cd` failing — ends the
-/// channel at once, which the reader reports as `exited` and the handshake
-/// as "exited before answering initialize".
-fn spawn_remote(
-    ssh: &SshManager,
-    conn: &SshConn,
-    cmd: &[String],
-    root: &str,
-    app: Option<AppHandle>,
-    book: &StatusBook,
-    key: &str,
-) -> Result<Arc<Server>, String> {
-    let channel = ssh
-        .exec_stream(conn, &remote_launch_cmd(cmd, root))
-        .map_err(|e| format!("failed to start {} on {}: {e}", cmd[0], conn.host))?;
-    let (mut read, write) = channel.split();
-    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
-    tauri::async_runtime::spawn(async move {
-        while let Some(msg) = read.wait().await {
-            match msg {
-                ChannelMsg::Data { data } => {
-                    if tx.send(data.to_vec()).is_err() {
-                        break; // the reader thread is gone; nothing to feed
-                    }
-                }
-                // stderr: a local server's is /dev/null, so is this.
-                ChannelMsg::ExtendedData { .. } => {}
-                ChannelMsg::Eof | ChannelMsg::Close => break,
-                _ => {}
-            }
-        }
-        // tx drops here: EOF for the reader thread.
-    });
-    Ok(Server::over(
-        Transport::Ssh { write: Mutex::new(write) },
-        Box::new(ChannelReader { rx, buf: Vec::new(), pos: 0 }),
-        key,
-        book,
-        app,
-    ))
-}
-
-/// The command a server is started with on a remote: cd into the root, then
+/// The command a server is started with on an SSH host: cd into the root, then
 /// exec the user's login shell running it. A login shell (`-l`) is what
 /// makes the host's profile apply — brew, bun, cargo and friends put
 /// themselves on PATH there, and sshd's own `$SHELL -c` skips it. The
@@ -817,22 +715,13 @@ async fn ready_server(
     Ok(server)
 }
 
-/// Is `bin` installed — here, or on the host when `conn` is given. The
-/// local answer is nav_probe's (PATH widened for brew/bun, `xcrun:` through
-/// the toolchain); the remote one is `command -v` under a login shell on
-/// the host. ui/src/lsp.js caches the answer per (host, binary) for the run.
+/// Is `bin` installed on this machine: nav_probe's answer (PATH widened for
+/// brew/bun, `xcrun:` through the toolchain). An SSH host's is its
+/// hut-server's; one handed here reads as not installed. ui/src/lsp.js
+/// caches the answer per (host, binary) for the run.
 #[tauri::command(async)]
-pub fn lsp_probe(
-    ssh_mgr: State<'_, SshManager>,
-    bin: String,
-    conn: Option<SshConn>,
-) -> bool {
-    match conn {
-        None => nav::probe_one(&bin),
-        Some(conn) => ssh_mgr
-            .exec(&conn, &remote_probe_cmd(&bin))
-            .is_ok_and(|(_, _, code)| code == 0),
-    }
+pub fn lsp_probe(bin: String, conn: Option<SshConn>) -> bool {
+    conn.is_none() && hut_core::lsp::probe(&bin)
 }
 
 /// The last reported state for the target — { key, state, detail? } — or

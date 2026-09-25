@@ -24,8 +24,13 @@
 //
 // The daemon's own events reach the client through the proxy. What this
 // device says about itself on its own event bus stays here, except its
-// workspace document, which the client mirrors (`peer://anchors`, as the
-// `dispatch/1` link always carried it).
+// workspace document, which the client mirrors (`peer://anchors`).
+//
+// A link is a server link or nothing: `dispatch/1`, which ran whole invoke
+// frames from a client here, is gone (Phase 8). A client on a build from
+// before that still opens the link as that bridge; each of its invokes is
+// answered with an error that says to update it (`dispatch_refusal`), and
+// nothing runs.
 //
 // hut-server launches an agent by running the new-agent dialog's
 // `th agent run` line, and on a paired device `th` is this app: the proxy
@@ -73,7 +78,7 @@ const MAX_COPY_LEN: u64 = 256 * 1024 * 1024;
 const UPLOAD_STALL: Duration = Duration::from_secs(crate::remote::install::STALL_SECS as u64);
 
 /// The request a client's first frame after the hellos makes, if it asks
-/// for its workspace's server rather than the `dispatch/1` bridge.
+/// for its workspace's server (an old client's `dispatch/1` bridge doesn't).
 pub fn server_request(frame: &Message) -> Option<Value> {
     let Message::Text(text) = frame else { return None };
     let v: Value = serde_json::from_str(text).ok()?;
@@ -84,9 +89,18 @@ pub fn server_request(frame: &Message) -> Option<Value> {
 /// bridge (a build from before the cut-over), which this device no longer
 /// runs: an invoke gets an error under its id that names the machine to
 /// update, the client; anything else gets nothing.
-pub fn dispatch_refusal(frame: &Message) -> Option<Message> {
-    let _ = frame;
-    todo!("Phase 8 cut-over: refuse dispatch/1 frames with the update error")
+pub fn dispatch_refusal(msg: &Message) -> Option<Message> {
+    let Message::Text(text) = msg else { return None };
+    let v: Value = serde_json::from_str(text).ok()?;
+    if v["type"] != "invoke" {
+        return None;
+    }
+    let cmd = v["cmd"].as_str().unwrap_or("the command");
+    let err = format!(
+        "this device no longer runs commands sent over the old peer link, so it didn't run {cmd}: \
+         update term.hut on the machine that sent it to reach this device through its hut-server"
+    );
+    Some(frame(json!({ "id": v["id"], "err": err })))
 }
 
 /// Serve one client's server link: install, run the proxy, pipe it.

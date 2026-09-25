@@ -767,53 +767,6 @@ pub(crate) fn fs_list_token_stale(client: &str, path: &str, token: u64) -> bool 
         .is_some_and(|latest| *latest > token)
 }
 
-/// The subset of a remote listing's `entries` that git ignores in `dir`: the
-/// batched check-ignore exec, chunked so a hide-ignored listing of a huge
-/// directory can't overrun the arg-length limit (each chunk is one exec
-/// round-trip, the documented SSH degradation).
-fn remote_ignored(
-    ssh_mgr: &ssh::SshManager,
-    conn: &SshConn,
-    dir: &str,
-    entries: &[hut_core::fs::Entry],
-) -> std::collections::HashSet<String> {
-    let names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
-    let mut out = std::collections::HashSet::new();
-    for chunk in names.chunks(500) {
-        out.extend(ssh_mgr.remote_git_ignored(conn, dir, chunk));
-    }
-    out
-}
-
-/// The SSH arm's listing: SFTP readdir through the same exclude / sort /
-/// hide-ignored / cap / flag pipeline hut_core::fs::list runs locally, with
-/// the remote check-ignore standing in for the cached matchers.
-fn remote_list(
-    ssh_mgr: &ssh::SshManager,
-    conn: &SshConn,
-    path: &str,
-    include_ignored: bool,
-    sort: hut_core::fs::Sort,
-) -> Result<hut_core::fs::Listing, String> {
-    let mut entries = ssh_mgr.sftp_list(conn, path)?;
-    entries.retain(|e| !hut_core::fs::excluded(&e.name));
-    hut_core::fs::sort_entries(&mut entries, sort);
-    if !include_ignored {
-        let ig = remote_ignored(ssh_mgr, conn, path, &entries);
-        entries.retain(|e| !ig.contains(&e.name));
-    }
-    let total = entries.len();
-    let capped = total > hut_core::fs::LIST_CAP;
-    entries.truncate(hut_core::fs::LIST_CAP);
-    if include_ignored {
-        let ig = remote_ignored(ssh_mgr, conn, path, &entries);
-        for e in &mut entries {
-            e.ignored = ig.contains(&e.name);
-        }
-    }
-    Ok(hut_core::fs::Listing { entries, capped, total })
-}
-
 /// List a directory for the file tree. Dirs first, then files, capped.
 ///
 /// Request: `{ path, includeIgnored?: bool (default true), sort?: "name" |
@@ -825,25 +778,23 @@ fn remote_list(
 /// overtaken by a newer fs_list for the same path+client instead returns just
 /// `{ stale: true, token }` (no entries key), so stale checks stay cheap on
 /// both sides. With `includeIgnored: false`, gitignored entries are dropped
-/// server-side BEFORE the cap (both arms), so a huge ignored build/ can't
-/// crowd out real source files.
+/// server-side BEFORE the cap, so a huge ignored build/ can't crowd out
+/// real source files. An SSH workspace's listing is its hut-server's.
 #[tauri::command(async)]
 fn fs_list(
-    ssh_mgr: State<'_, ssh::SshManager>,
     path: String,
     include_ignored: Option<bool>,
     sort: Option<String>,
     token: Option<u64>,
     conn: Option<SshConn>,
 ) -> Result<serde_json::Value, String> {
-    fs_list_impl(&ssh_mgr, &path, include_ignored, sort, token, conn.as_ref(), GUI_CLIENT)
+    fs_list_impl(&path, include_ignored, sort, token, conn.as_ref(), GUI_CLIENT)
 }
 
 /// Command + WS-dispatch shared body: browsers come through web dispatch with
 /// their own client id so their listing generations never collide with the
 /// GUI's (or each other's).
 pub(crate) fn fs_list_impl(
-    ssh_mgr: &ssh::SshManager,
     path: &str,
     include_ignored: Option<bool>,
     sort: Option<String>,
@@ -851,21 +802,17 @@ pub(crate) fn fs_list_impl(
     conn: Option<&SshConn>,
     client: &str,
 ) -> Result<serde_json::Value, String> {
+    remote::local_only(conn)?;
     let stale = |t: u64| serde_json::json!({ "stale": true, "token": t });
     if let Some(t) = token {
         if fs_list_token_start(client, path, t) {
             return Ok(stale(t));
         }
     }
-    // Remote: SFTP readdir; local: hut-core. Both run the same filter / sort /
-    // truncate / ignored pipeline, so the shape is identical.
     let include_ignored = include_ignored.unwrap_or(true);
     let sort = hut_core::fs::Sort::parse(sort.as_deref());
-    let listing = match conn {
-        Some(c) => remote_list(ssh_mgr, c, path, include_ignored, sort)?,
-        None => hut_core::fs::list(std::path::Path::new(path), include_ignored, sort)
-            .map_err(|e| e.to_string())?,
-    };
+    let listing =
+        hut_core::fs::list(std::path::Path::new(path), include_ignored, sort).map_err(|e| e.to_string())?;
     if let Some(t) = token {
         if fs_list_token_stale(client, path, t) {
             return Ok(stale(t));
@@ -1031,12 +978,8 @@ pub(crate) fn fs_watch_for_client(
     path: String,
     conn: Option<SshConn>,
 ) -> Result<(), String> {
-    // Degrade on remote: no inotify/notify over SSH here, so watching is a no-op
-    // and the tree refreshes manually (initial load + git-pull/refresh actions).
-    // Phase 3/4 could add an SFTP-poll or remote inotify bridge if needed.
-    if conn.is_some() {
-        return Ok(());
-    }
+    // An SSH workspace's tree is watched by its hut-server.
+    remote::local_only(conn.as_ref())?;
     tree_watch_for(state, client, &path, move |payload| {
         web::emit_all(&app, "fs://changed", payload);
     })
@@ -1088,8 +1031,8 @@ pub(crate) fn fs_watch_files_for_client(
 /// Watch the editor's open local files so open buffers learn about external
 /// changes (git checkout, another app) instead of autosaving over them. The
 /// frontend re-sends the full set whenever a tab opens or closes; an empty
-/// set drops the watcher. Remote buffers are never registered — no notify
-/// over SSH, the same degrade as fs_watch. GUI webview entry point; browsers
+/// set drops the watcher. Remote buffers are never registered here: an SSH
+/// workspace's files are its hut-server's to watch. GUI webview entry point; browsers
 /// reach fs_watch_files_for_client through web dispatch with their client id.
 #[tauri::command]
 fn fs_watch_files(
@@ -1106,16 +1049,9 @@ fn fs_watch_files(
 /// hash a conflict-checked save sends back (the same contract as an SSH
 /// workspace served by hut-server).
 #[tauri::command(async)]
-fn fs_read_text(
-    ssh_mgr: State<'_, ssh::SshManager>,
-    path: String,
-    with_hash: Option<bool>,
-    conn: Option<SshConn>,
-) -> Result<serde_json::Value, String> {
-    let text = match &conn {
-        Some(c) => ssh_mgr.sftp_read_text(c, &path)?,
-        None => hut_core::fs::read_text(std::path::Path::new(&path)).map_err(|e| e.to_string())?,
-    };
+fn fs_read_text(path: String, with_hash: Option<bool>, conn: Option<SshConn>) -> Result<serde_json::Value, String> {
+    remote::local_only(conn.as_ref())?;
+    let text = hut_core::fs::read_text(std::path::Path::new(&path)).map_err(|e| e.to_string())?;
     if with_hash == Some(true) {
         let hash = hut_core::fs::content_hash(text.as_bytes());
         return Ok(serde_json::json!({ "text": text, "hash": hash }));
@@ -1127,29 +1063,14 @@ fn fs_read_text(
 /// file or clobber a directory — the path must already be a regular file.
 /// With `base_hash` (hex SHA-256 of what the editor loaded) a file that
 /// changed underneath is refused with a `conflict:` error instead of being
-/// overwritten; without it the save is unconditional. The SSH arm doesn't
-/// check the hash yet: hut-server takes that over (plan Phase 4, C4.1).
+/// overwritten; without it the save is unconditional. An SSH workspace's
+/// saves are its hut-server's, with the same check.
 #[tauri::command(async)]
-fn fs_write_text(
-    ssh_mgr: State<'_, ssh::SshManager>,
-    path: String,
-    contents: String,
-    base_hash: Option<String>,
-    conn: Option<SshConn>,
-) -> Result<(), String> {
-    if let Some(c) = &conn {
-        return ssh_mgr.sftp_write_text(c, &path, &contents);
-    }
+fn fs_write_text(path: String, contents: String, base_hash: Option<String>, conn: Option<SshConn>) -> Result<(), String> {
+    remote::local_only(conn.as_ref())?;
     hut_core::fs::write_text(std::path::Path::new(&path), &contents, base_hash.as_deref())
         .map(|_| ())
         .map_err(|e| e.to_string())
-}
-
-/// The machine-detectable "target taken" error: the frontend matches the
-/// `exists:` prefix to offer replace / keep-both instead of a dead-end toast.
-/// hut-core owns the text; the SSH arm borrows it from there.
-pub(crate) fn err_exists(name: &str) -> String {
-    hut_core::CoreError::Exists(name.to_string()).to_string()
 }
 
 /// The rename/copy-in conflict flags as hut-core's option. keep-both wins
@@ -1170,30 +1091,11 @@ fn trash_discard(p: &std::path::Path) -> Result<(), hut_core::CoreError> {
     trash_guarded(p).map_err(hut_core::CoreError::Io)
 }
 
-/// Validate just the basename of a remote path (no local-fs parent/exists
-/// checks apply to a POSIX remote path). The remote methods do the
-/// existence/clobber checks over SFTP.
-fn check_remote_name(path: &str) -> Result<(), String> {
-    let name = path.rsplit('/').next().unwrap_or(path);
-    if name.is_empty() || name == "." || name == ".." {
-        return Err("invalid name".into());
-    }
-    Ok(())
-}
-
 /// Create an empty file or a directory for the sidebar's new-file/new-folder
 /// actions. Never clobbers: an existing path is an error, not an overwrite.
 #[tauri::command(async)]
-fn fs_create(
-    ssh_mgr: State<'_, ssh::SshManager>,
-    path: String,
-    is_dir: bool,
-    conn: Option<SshConn>,
-) -> Result<(), String> {
-    if let Some(c) = &conn {
-        check_remote_name(&path)?;
-        return ssh_mgr.sftp_create(c, &path, is_dir);
-    }
+fn fs_create(path: String, is_dir: bool, conn: Option<SshConn>) -> Result<(), String> {
+    remote::local_only(conn.as_ref())?;
     hut_core::fs::create(std::path::Path::new(&path), is_dir).map_err(|e| e.to_string())
 }
 
@@ -1204,19 +1106,14 @@ fn fs_create(
 /// filesystems falls back to copy + delete, since rename can't cross devices.
 #[tauri::command(async)]
 fn fs_rename(
-    ssh_mgr: State<'_, ssh::SshManager>,
     from: String,
     to: String,
     overwrite: Option<bool>,
     keep_both: Option<bool>,
     conn: Option<SshConn>,
 ) -> Result<serde_json::Value, String> {
+    remote::local_only(conn.as_ref())?;
     let (overwrite, keep_both) = (overwrite.unwrap_or(false), keep_both.unwrap_or(false));
-    if let Some(c) = &conn {
-        check_remote_name(&to)?;
-        let dest = ssh_mgr.sftp_rename(c, &from, &to, overwrite, keep_both)?;
-        return Ok(serde_json::json!({ "path": dest }));
-    }
     let dest = hut_core::fs::rename(
         std::path::Path::new(&from),
         std::path::Path::new(&to),
@@ -1229,17 +1126,11 @@ fn fs_rename(
 
 /// Delete via Finder so the entry lands in the Trash and stays recoverable.
 /// A hard `remove_dir_all` from a sidebar click is far too easy to misfire.
+/// An SSH workspace's deletes are its hut-server's: a remote host has no
+/// Trash, so there they are hut-core's guarded permanent delete.
 #[tauri::command(async)]
-fn fs_trash(
-    ssh_mgr: State<'_, ssh::SshManager>,
-    path: String,
-    conn: Option<SshConn>,
-) -> Result<(), String> {
-    // Remote degrade: no macOS Trash on the host, so this is a permanent
-    // `rm -rf` over exec rather than a recoverable Finder trash (see ssh.rs).
-    if let Some(c) = &conn {
-        return ssh_mgr.remote_trash(c, &path);
-    }
+fn fs_trash(path: String, conn: Option<SshConn>) -> Result<(), String> {
+    remote::local_only(conn.as_ref())?;
     let p = std::path::Path::new(&path);
     if !p.exists() {
         return Err("path no longer exists".into());
@@ -1358,8 +1249,7 @@ fn fs_open_default(path: String, conn: Option<SshConn>) -> Result<(), String> {
 /// of a truncated read can cut a multi-byte character in half, so the decode
 /// is lossy — one replacement glyph at the very end beats refusing the file.
 ///
-/// Local only. Over SFTP there's no ranged read here (sftp_read_text pulls
-/// whole files), so a remote file past the cap keeps its plain error.
+/// An SSH workspace's head read is its hut-server's.
 #[tauri::command(async)]
 fn fs_read_head(
     path: String,
@@ -1367,9 +1257,7 @@ fn fs_read_head(
     conn: Option<SshConn>,
 ) -> Result<serde_json::Value, String> {
     use std::io::Read as _;
-    if conn.is_some() {
-        return Err("not available for remote files".into());
-    }
+    remote::local_only(conn.as_ref())?;
     const DEFAULT_MAX: u64 = 2 * 1024 * 1024; // 2 MB of a huge log is plenty to look at
     let max = max.unwrap_or(DEFAULT_MAX).min(12 * 1024 * 1024);
     let meta = std::fs::metadata(&path).map_err(|e| e.to_string())?;
@@ -1391,30 +1279,21 @@ fn fs_read_head(
 }
 
 /// Copy a dropped file or directory into `dest_dir` (drag-in from Finder).
-/// Local anchors copy on disk; remote anchors upload over SFTP. An existing
-/// name in the destination errs with `exists:` unless the caller opted into
-/// `overwrite` or `keep_both`, same semantics as fs_rename. Returns `{ path }`
-/// — the destination actually used.
+/// An SSH workspace's drop is sent to its hut-server with the dropped
+/// item's contents (`remote::session`). An existing name in the destination
+/// errs with `exists:` unless the caller opted into `overwrite` or
+/// `keep_both`, same semantics as fs_rename. Returns `{ path }` — the
+/// destination actually used.
 #[tauri::command(async)]
 fn fs_copy_in(
-    ssh_mgr: State<'_, ssh::SshManager>,
     src: String,
     dest_dir: String,
     overwrite: Option<bool>,
     keep_both: Option<bool>,
     conn: Option<SshConn>,
 ) -> Result<serde_json::Value, String> {
+    remote::local_only(conn.as_ref())?;
     let (overwrite, keep_both) = (overwrite.unwrap_or(false), keep_both.unwrap_or(false));
-    let name = std::path::Path::new(&src)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or("invalid source name")?;
-    if let Some(c) = &conn {
-        let target = format!("{}/{name}", dest_dir.trim_end_matches('/'));
-        check_remote_name(&target)?;
-        let dest = ssh_mgr.sftp_upload(c, &src, &target, overwrite, keep_both)?;
-        return Ok(serde_json::json!({ "path": dest }));
-    }
     let target = hut_core::fs::copy_in(
         std::path::Path::new(&src),
         std::path::Path::new(&dest_dir),
@@ -1432,14 +1311,8 @@ fn fs_copy_in(
 /// Also the source for the editor's image/media/hex previews, which is why it
 /// takes a conn: those open under whichever anchor owns the file.
 #[tauri::command(async)]
-fn fs_read_bytes(
-    ssh_mgr: State<'_, ssh::SshManager>,
-    path: String,
-    conn: Option<SshConn>,
-) -> Result<tauri::ipc::Response, String> {
-    if let Some(c) = &conn {
-        return ssh_mgr.sftp_read_bytes(c, &path).map(tauri::ipc::Response::new);
-    }
+fn fs_read_bytes(path: String, conn: Option<SshConn>) -> Result<tauri::ipc::Response, String> {
+    remote::local_only(conn.as_ref())?;
     hut_core::fs::read_bytes(std::path::Path::new(&path))
         .map(tauri::ipc::Response::new)
         .map_err(|e| e.to_string())
@@ -1473,18 +1346,8 @@ fn fs_reveal(path: String, conn: Option<SshConn>) -> Result<(), String> {
 /// large trees. Returns repo-relative paths whose basename subsequence-matches
 /// `query`, best matches first.
 #[tauri::command(async)]
-fn fs_search(
-    ssh_mgr: State<'_, ssh::SshManager>,
-    root: String,
-    query: String,
-    conn: Option<SshConn>,
-) -> Result<Vec<String>, String> {
-    // Remote: run ripgrep/grep/find on the host over one exec (walking SFTP
-    // per-entry would be far too many round-trips). Same Vec<String> of
-    // root-relative paths shape as the local walk below.
-    if let Some(c) = &conn {
-        return ssh_mgr.remote_search(c, &root, &query);
-    }
+fn fs_search(root: String, query: String, conn: Option<SshConn>) -> Result<Vec<String>, String> {
+    remote::local_only(conn.as_ref())?;
     let root_path = std::path::PathBuf::from(&root);
     let q = query.to_lowercase();
     let mut out: Vec<(i64, String)> = Vec::new();
@@ -1518,19 +1381,16 @@ fn fs_search(
 
 // --- Project-wide content search (⌘⇧F) -------------------------------------
 //
-// fs_search above matches *names*; this matches *contents*. The local arm is
-// hut_core::search (a gitignore-aware, binary-safe walk). The remote arm runs
-// the host's own grep/rg and re-derives the ranges with hut-core's matcher,
-// so the two arms can't disagree about what "a match" is.
+// fs_search above matches *names*; this matches *contents*, with
+// hut_core::search (a gitignore-aware, binary-safe walk), the same search an
+// SSH workspace's hut-server runs.
 
-/// Search file *contents* under `root` for the ⌘⇧F panel. Local: hut-core's
-/// walk, following symlinks as the local arm always has (a linked directory's
-/// hits come back under the link too). Remote: rg/grep over one exec
-/// (ssh.rs), ranges recomputed here. Returns `{ matches: [{path, lineNumber,
+/// Search file *contents* under `root` for the ⌘⇧F panel: hut-core's walk,
+/// following symlinks as the local arm always has (a linked directory's hits
+/// come back under the link too). Returns `{ matches: [{path, lineNumber,
 /// lineText, ranges}], capped }`.
 #[tauri::command(async)]
 fn content_search(
-    ssh_mgr: State<'_, ssh::SshManager>,
     root: String,
     query: String,
     is_regex: bool,
@@ -1539,33 +1399,11 @@ fn content_search(
     conn: Option<SshConn>,
 ) -> Result<serde_json::Value, String> {
     use hut_core::search;
+    remote::local_only(conn.as_ref())?;
     let q = search::Query { text: query, is_regex, case_sensitive, whole_word };
-    let results = match &conn {
-        None => search::content_search(
-            std::path::Path::new(&root),
-            &q,
-            search::Options { follow_symlinks: true },
-        )
-        .map_err(|e| e.to_string())?,
-        Some(c) => {
-            let mut results = search::Results { matches: Vec::new(), capped: false };
-            if !q.text.is_empty() {
-                let re = search::compile(&q).map_err(|e| e.to_string())?;
-                // Remote hosts run their own grep/rg (a per-file SFTP read
-                // would be thousands of round-trips).
-                let hits = ssh_mgr
-                    .remote_content_search(c, &root, &q.text, is_regex, case_sensitive, whole_word)?;
-                for (rel, ln, text) in hits {
-                    if results.matches.len() >= search::CAP {
-                        results.capped = true;
-                        break;
-                    }
-                    results.matches.push(search::entry(&rel, ln, &text, &re));
-                }
-            }
-            results
-        }
-    };
+    let results =
+        search::content_search(std::path::Path::new(&root), &q, search::Options { follow_symlinks: true })
+            .map_err(|e| e.to_string())?;
     serde_json::to_value(results).map_err(|e| e.to_string())
 }
 
@@ -1597,8 +1435,8 @@ fn subseq_score(hay: &str, needle: &str) -> Option<i64> {
 //
 // These read the CLI's own on-disk transcripts, which live in the HOME of
 // whichever host ran the session. An SSH anchor's sessions are therefore on
-// the *remote* host, so both commands take a `conn` and grow a remote arm —
-// without it, resuming a remote session showed an indicator and no history.
+// the *remote* host, so the commands take a `conn`, and that host's
+// hut-server answers them there (`hut_core::sessions`).
 //
 // Note this is only needed for sessions term.hut didn't start. Agents it did
 // start replay from their own out.ndjson (see agents.rs), which is richer.
@@ -1664,8 +1502,8 @@ fn is_title_record(line: &str) -> bool {
     line.contains(r#""type":"custom-title""#) || line.contains(r#""type":"ai-title""#)
 }
 
-/// A session id only ever reaches a remote shell inside a path; keep it to the
-/// shape the CLI actually mints.
+/// A session id only ever reaches the filesystem inside a path; keep it to
+/// the shape the CLI actually mints.
 fn check_session_id(id: &str) -> Result<(), String> {
     let ok = !id.is_empty()
         && id.len() <= 64
@@ -1676,60 +1514,9 @@ fn check_session_id(id: &str) -> Result<(), String> {
 /// Recent Claude Code sessions from ~/.claude/projects/*/*.jsonl, on the
 /// anchor's host.
 #[tauri::command(async)]
-fn sessions_list(
-    ssh_mgr: State<'_, ssh::SshManager>,
-    conn: Option<SshConn>,
-) -> Result<Vec<serde_json::Value>, String> {
+fn sessions_list(conn: Option<SshConn>) -> Result<Vec<serde_json::Value>, String> {
     use std::io::BufRead;
-    if let Some(c) = conn {
-        // The 40 most recent transcripts, each cut down to the head we parse
-        // plus its title records, in one round trip. Records are framed so one
-        // file's head can't be mistaken for the next's. The title grep runs
-        // remotely, so scanning whole transcripts costs nothing on the wire.
-        let script = r#"root="$HOME/.claude/projects"
-[ -d "$root" ] || exit 0
-ls -t "$root"/*/*.jsonl 2>/dev/null | head -n 40 | while IFS= read -r f; do
-  [ -f "$f" ] || continue
-  id=$(basename "$f" .jsonl)
-  mt=$(stat -f %m "$f" 2>/dev/null || stat -c %Y "$f" 2>/dev/null || echo 0)
-  printf 'HUT_SESS %s %s\n' "$id" "$mt"
-  head -c 262144 "$f" | head -n 40
-  printf '\nHUT_TAIL\n'
-  grep -a -E '"type":"(custom-title|ai-title)"' "$f" 2>/dev/null | tail -n 8
-  printf '\nHUT_END\n'
-done
-"#;
-        let (out, _, _) = ssh_mgr.exec(&c, script)?;
-        let mut sessions = vec![];
-        let mut cur: Option<(String, u64, String, String)> = None;
-        let mut in_tail = false;
-        for line in out.lines() {
-            if let Some(rest) = line.strip_prefix("HUT_SESS ") {
-                let mut it = rest.splitn(2, ' ');
-                let id = it.next().unwrap_or("").to_string();
-                let mt = it.next().unwrap_or("0").trim().parse().unwrap_or(0);
-                cur = Some((id, mt, String::new(), String::new()));
-                in_tail = false;
-            } else if line == "HUT_TAIL" {
-                in_tail = true;
-            } else if line == "HUT_END" {
-                in_tail = false;
-                if let Some((id, mt, head, tail)) = cur.take() {
-                    if let Some(v) = parse_session_head(&id, mt, &head, &tail) {
-                        sessions.push(v);
-                    }
-                }
-            } else if let Some((_, _, head, tail)) = cur.as_mut() {
-                let buf = if in_tail { tail } else { head };
-                buf.push_str(line);
-                buf.push('\n');
-            }
-        }
-        sessions.sort_by_key(|s| std::cmp::Reverse(s["mtime"].as_u64().unwrap_or(0)));
-        sessions.truncate(40);
-        return Ok(sessions);
-    }
-
+    remote::local_only(conn.as_ref())?;
     let home = std::env::var("HOME").map_err(|e| e.to_string())?;
     let root = std::path::PathBuf::from(home).join(".claude/projects");
     let mut sessions = vec![];
@@ -1779,24 +1566,8 @@ done
 /// ours — irreversible, and it takes `claude --resume` with it — so the UI puts a
 /// two-step confirm in front of it.
 #[tauri::command(async)]
-fn sessions_clear(
-    ssh_mgr: State<'_, ssh::SshManager>,
-    conn: Option<SshConn>,
-) -> Result<usize, String> {
-    if let Some(c) = conn {
-        let script = r#"root="$HOME/.claude/projects"
-[ -d "$root" ] || { echo 0; exit 0; }
-n=0
-for f in "$root"/*/*.jsonl; do
-  [ -f "$f" ] || continue
-  rm -f "$f" && n=$((n+1))
-done
-echo "$n"
-"#;
-        let (out, _, _) = ssh_mgr.exec(&c, script)?;
-        return Ok(out.trim().parse().unwrap_or(0));
-    }
-
+fn sessions_clear(conn: Option<SshConn>) -> Result<usize, String> {
+    remote::local_only(conn.as_ref())?;
     let home = std::env::var("HOME").map_err(|e| e.to_string())?;
     let root = std::path::PathBuf::from(home).join(".claude/projects");
     if !root.is_dir() {
@@ -1823,28 +1594,9 @@ echo "$n"
 /// file; the UI puts an inline confirm in front of it. Returns whether a file
 /// was actually removed.
 #[tauri::command(async)]
-fn session_delete(
-    ssh_mgr: State<'_, ssh::SshManager>,
-    id: String,
-    conn: Option<SshConn>,
-) -> Result<bool, String> {
+fn session_delete(id: String, conn: Option<SshConn>) -> Result<bool, String> {
+    remote::local_only(conn.as_ref())?;
     check_session_id(&id)?;
-    if let Some(c) = conn {
-        // The id is path-safe by check_session_id (alphanumeric plus - and _),
-        // so interpolating it into the script cannot escape the glob.
-        let script = format!(
-            r#"n=0
-for p in "$HOME/.claude/projects"/*/{id}.jsonl; do
-  [ -f "$p" ] || continue
-  rm -f "$p" && n=$((n+1))
-done
-echo "$n"
-"#
-        );
-        let (out, _, _) = ssh_mgr.exec(&c, &script)?;
-        return Ok(out.trim().parse::<usize>().unwrap_or(0) > 0);
-    }
-
     let home = std::env::var("HOME").map_err(|e| e.to_string())?;
     let root = std::path::PathBuf::from(home).join(".claude/projects");
     if !root.is_dir() {
@@ -1911,32 +1663,9 @@ fn parse_transcript(text: &str) -> Vec<serde_json::Value> {
 /// (`claude --resume` restores context server-side but never re-emits the
 /// history to stdout, so we read it from disk — on the anchor's host.)
 #[tauri::command(async)]
-fn session_transcript(
-    ssh_mgr: State<'_, ssh::SshManager>,
-    id: String,
-    conn: Option<SshConn>,
-) -> Result<Vec<serde_json::Value>, String> {
+fn session_transcript(id: String, conn: Option<SshConn>) -> Result<Vec<serde_json::Value>, String> {
+    remote::local_only(conn.as_ref())?;
     check_session_id(&id)?;
-    if let Some(c) = conn {
-        let script = format!(
-            r#"for p in "$HOME/.claude/projects"/*/{id}.jsonl; do
-  [ -f "$p" ] && exec tail -c {TRANSCRIPT_BYTE_CAP} "$p"
-done
-echo "session transcript not found" >&2
-exit 1
-"#
-        );
-        let (out, err, code) = ssh_mgr.exec(&c, &script)?;
-        if code != 0 {
-            return Err(if err.trim().is_empty() {
-                "session transcript not found".into()
-            } else {
-                err.trim().to_string()
-            });
-        }
-        return Ok(parse_transcript(&out));
-    }
-
     let home = std::env::var("HOME").map_err(|e| e.to_string())?;
     let root = std::path::PathBuf::from(home).join(".claude/projects");
     // The file is <id>.jsonl under one of the project dirs.

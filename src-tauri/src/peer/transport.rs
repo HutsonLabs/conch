@@ -1,9 +1,9 @@
 // `PeerTransport`: how a paired device's workspace reaches hut-server
 // (docs/plans/remote-server.md, Phase 7, T7.1/E7.1).
 //
-// The client half dials the paired device's daemon over the same pinned mTLS
-// as `peer::route` (our device cert, exactly that peer's fingerprint pinned)
-// and asks for the `hut-server` upgrade instead of `dispatch/1`. The peer
+// The client half dials the paired device's daemon over pinned mTLS
+// (`peer::route`'s TLS config: our device cert, exactly that peer's
+// fingerprint pinned) and asks for the `hut-server` upgrade. The peer
 // daemon accepts the upgrade only from a paired fingerprint, installs the
 // CLIENT's exact `hut-server` version if it lacks it (`peer::install`), and
 // pipes the stream into a locally spawned
@@ -42,8 +42,10 @@
 // says to pair again, since retrying can't change who holds the address.
 //
 // Paired devices' workspaces keep one session each in `sessions` (the same
-// `Sessions` as SSH workspaces', keyed by `PeerConn`), unless
-// `HUT_PEER_LEGACY=1` keeps `dispatch/1` forwarding until Phase 8 deletes it.
+// `Sessions` as SSH workspaces', keyed by `PeerConn`). It is the only way to
+// a device: the `dispatch/1` bridge that forwarded whole invoke frames is
+// gone (Phase 8), so a command hut-server doesn't serve is refused for a
+// device rather than run there.
 
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -62,10 +64,6 @@ use crate::peer::caps::{negotiate, Mismatch, PeerHello};
 use crate::peer::store::Pairing;
 use crate::remote::install::{cached_release, download_to_cache, load_manifest, InstallSettings};
 use crate::remote::session::{Emit, SessionKey, Sessions, TransportFor};
-
-/// Keeps `dispatch/1` forwarding for paired devices when set to `1` (the
-/// conformance suite's `legacy_peer` mode) until Phase 8 deletes it.
-pub const LEGACY_ENV: &str = "HUT_PEER_LEGACY";
 
 /// The workspace a paired device's conn names: a `{kind: "peer", id}` conn
 /// names the device, not a folder on it, so each client has one daemon per
@@ -91,11 +89,6 @@ const FETCHING_EVERY: Duration = Duration::from_secs(5);
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
 
 type PeerWs = tokio_tungstenite::WebSocketStream<tokio_rustls::client::TlsStream<tokio::net::TcpStream>>;
-
-/// Whether paired devices keep `dispatch/1` forwarding (`HUT_PEER_LEGACY=1`).
-pub fn legacy() -> bool {
-    std::env::var(LEGACY_ENV).as_deref() == Ok("1")
-}
 
 /// Starts `hut-server proxy` on a paired device for one workspace.
 pub struct PeerTransport {
@@ -134,7 +127,8 @@ impl PeerTransport {
                 .with_detail(format!("{} is not a paired device", self.peer_id))
         })?;
         // mDNS first, as the authority on where a device is right now; then
-        // the address it was paired at (`peer::route` does the same).
+        // the address it was paired at, which is all there is for a device
+        // on a tailnet or a VPN, where multicast never arrives.
         let (ip, port) = crate::workspace::peer_addr_for_fingerprint(&self.app, &pairing.fingerprint)
             .or_else(|| pairing.address.as_deref().and_then(crate::peer::store::rpc_endpoint))
             .ok_or_else(|| offline_error("it isn't on the network, and has no address it was paired at"))?;
@@ -514,9 +508,10 @@ impl SessionKey for PeerConn {
     }
 
     /// Everything hut-server serves, terminals included: a paired device
-    /// has no SSH channel to keep them on.
+    /// has no SSH channel to keep them on (`hut_proto::caps::carrier`).
     fn served(cmd: &str) -> bool {
-        hut_proto::caps::served_by_server(cmd)
+        use hut_proto::caps::{carrier, Carrier, ConnKind};
+        carrier(cmd, ConnKind::Peer) == Carrier::Session
     }
 
     /// Nothing to set aside: the device verifies the binary on every

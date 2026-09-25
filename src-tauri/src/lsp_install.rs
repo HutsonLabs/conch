@@ -1,29 +1,31 @@
 // Automatic language-server installs: what a workspace's files need, and
 // running the install for it on the workspace's own host.
 //
-// Three commands, all conn-aware (None = local, Some = the SSH host):
+// Three commands, run on this machine. An SSH workspace's are its
+// hut-server's (`hut_core::lsp_install`, the same tally, probe and install
+// run where the server would run), which its `conn` routes them to before
+// they get here. The remote shell lines below are that host's side of the
+// same contract, kept with their tests:
 //
 //   lsp_workspace_langs { root, conn }  → { exts: { "py": 12, … }, truncated }
 //     The extension tally the frontend turns into "this workspace needs
 //     pyright and rust-analyzer" (ui/src/lspAutoInstall.js). `git ls-files`
 //     first — it's fast, it's already .gitignore-aware, and a repo is the
-//     common case; outside a repo the `ignore` crate walks locally and `find`
-//     walks remotely, both capped at WALK_CAP and both pruning the dirs
-//     nobody wants counted (node_modules, target, .git, vendor).
+//     common case; outside a repo the `ignore` crate walks, capped at
+//     WALK_CAP and pruning the dirs nobody wants counted (node_modules,
+//     target, .git, vendor).
 //   lsp_install_probe { names, conn }   → [bool]
-//     nav_probe for the local host; one login-shell `command -v` loop for a
-//     remote one, so "is pyright installed" is answered where the server
+//     nav_probe, so "is pyright installed" is answered where the server
 //     would run.
 //   lsp_install_start { id, server, command, conn } / lsp_install_cancel { id }
 //     Runs one install command — the frontend queues them one at a time —
 //     and streams its output as `lsp://install` events:
 //       { id, server, state: "running", line }           throttled, ≤10/s
 //       { id, server, state: "done" | "failed", code, detail }
-//     Locally through `/bin/zsh -lc`, because a GUI app's environment has no
-//     Homebrew or bun on PATH and a login shell is what puts them there;
-//     remotely through `"$SHELL" -lc` over an exec_stream channel for the
-//     same reason. NONINTERACTIVE=1 is set so Homebrew's own installer
-//     doesn't wait on a keypress nobody can give it.
+//     Through `/bin/zsh -lc`, because a GUI app's environment has no
+//     Homebrew or bun on PATH and a login shell is what puts them there.
+//     NONINTERACTIVE=1 is set so Homebrew's own installer doesn't wait on a
+//     keypress nobody can give it.
 //
 // Why the throttle keeps the *last* line rather than the first: a brew run
 // prints a few hundred lines and the frontend shows one — the one that is
@@ -33,9 +35,9 @@
 //
 // Installs are tracked per id in `Installs` (managed by tauri); a duplicate
 // id is refused, and so is a second install on the same host — brew holds a
-// lock and two of them would just fight over it. Cancel kills the local
-// process group (brew's children go with it) or closes the remote channel;
-// the watcher thread then reports `failed` with detail "cancelled".
+// lock and two of them would just fight over it. Cancel kills the process
+// group (brew's children go with it); the watcher thread then reports
+// `failed` with detail "cancelled".
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader};
@@ -46,7 +48,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use tauri::{AppHandle, State};
 
-use crate::ssh::{SshConn, SshManager};
+use crate::ssh::SshConn;
 
 /// Directory names never worth counting: dependency trees, build output,
 /// git's own store, vendored copies.
@@ -132,31 +134,14 @@ pub fn find_command(root: &str, cap: usize) -> String {
     )
 }
 
-/// The tally for `root` on whichever host `conn` names.
-pub fn workspace_langs(mgr: &SshManager, conn: &Option<SshConn>, root: &str) -> Result<Value, String> {
+/// The tally for `root` on this machine.
+fn workspace_langs(root: &str) -> Value {
     // --others --exclude-standard: untracked-but-not-ignored files count too,
     // so a fresh project whose first files aren't committed yet still reads
     // as what it is. A non-repo (exit 128) falls through to the walk.
-    if let Ok(out) = crate::worktrees::git_out(
-        mgr,
-        conn,
-        root,
-        &["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-    ) {
-        return Ok(langs_json(tally_exts(out.split('\0')), false));
-    }
-    match conn {
-        None => Ok(walk_local(root)),
-        Some(c) => {
-            let (out, _, _) = mgr.exec(c, &find_command(root, WALK_CAP))?;
-            let lines: Vec<&str> = out.lines().collect();
-            let truncated = lines.len() >= WALK_CAP;
-            let prefix = root.trim_end_matches('/');
-            let rel = lines
-                .iter()
-                .map(|l| l.strip_prefix(prefix).unwrap_or(l).trim_start_matches('/'));
-            Ok(langs_json(tally_exts(rel), truncated))
-        }
+    match crate::worktrees::git_out(root, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"]) {
+        Ok(out) => langs_json(tally_exts(out.split('\0')), false),
+        Err(_) => walk_local(root),
     }
 }
 
@@ -196,12 +181,6 @@ pub fn local_argv(command: &str) -> Vec<String> {
 /// understood by every shell anyone sets (zsh, bash, fish).
 pub fn remote_command(command: &str) -> String {
     format!("\"$SHELL\" -lc {}", sq(command))
-}
-
-/// The pool key ssh.rs derives for a connection (`user@host:port`, defaults
-/// spelled out) — what "one install per host" is keyed on.
-fn host_of(conn: &SshConn) -> String {
-    format!("{}@{}:{}", conn.user.clone().unwrap_or_default(), conn.host, conn.port.unwrap_or(0))
 }
 
 pub enum InstallState<'a> {
@@ -273,10 +252,8 @@ impl LineThrottle {
 pub struct Running {
     pub host: String,
     pub cancelled: bool,
-    /// Local: the child's process group, killed whole on cancel.
+    /// The child's process group, killed whole on cancel.
     pub pgid: Option<i32>,
-    /// Remote: wakes the channel task to close the channel.
-    pub notify: Option<Arc<tokio::sync::Notify>>,
 }
 
 /// The installs in flight, by id. Managed by tauri; cloned into the threads
@@ -295,7 +272,7 @@ impl Installs {
         if g.values().any(|r| r.host == host) {
             return Err(format!("an install is already running on {host}"));
         }
-        g.insert(id.to_string(), Running { host: host.to_string(), cancelled: false, pgid: None, notify: None });
+        g.insert(id.to_string(), Running { host: host.to_string(), cancelled: false, pgid: None });
         Ok(())
     }
 
@@ -325,18 +302,6 @@ impl Installs {
         }
     }
 
-    /// Record the remote install's cancel signal; a cancel that came while
-    /// the channel was opening is signalled now (the permit waits for the
-    /// relay loop).
-    fn set_notify(&self, id: &str, notify: Arc<tokio::sync::Notify>) {
-        if let Some(r) = self.0.lock().unwrap().get_mut(id) {
-            if r.cancelled {
-                notify.notify_one();
-            }
-            r.notify = Some(notify);
-        }
-    }
-
     /// Kill the install; false when there is none by that id.
     pub fn cancel(&self, id: &str) -> bool {
         let mut g = self.0.lock().unwrap();
@@ -347,9 +312,6 @@ impl Installs {
             unsafe {
                 libc::kill(-pgid, libc::SIGTERM);
             }
-        }
-        if let Some(n) = &r.notify {
-            n.notify_one();
         }
         true
     }
@@ -469,135 +431,32 @@ fn pump_lines(rx: &mpsc::Receiver<String>, id: &str, server: &str, sink: &Sink) 
     last
 }
 
-/// The remote twin of run_local: the command over an exec_stream channel,
-/// driven on the ssh runtime from a thread of its own. Cancel closes the
-/// channel; sshd ends the session, and the remote shell goes with it.
-pub fn run_remote(
-    installs: &Installs,
-    mgr: &SshManager,
-    conn: &SshConn,
-    id: &str,
-    server: &str,
-    command: &str,
-    sink: Sink,
-) -> Result<(), String> {
-    let host = host_of(conn);
-    installs.claim(id, &host)?;
-    let mut channel = match mgr.exec_stream(conn, &remote_command(command)) {
-        Ok(c) => c,
-        Err(e) => {
-            installs.release(id);
-            return Err(e);
-        }
-    };
-    let notify = Arc::new(tokio::sync::Notify::new());
-    installs.set_notify(id, notify.clone());
-
-    let installs = installs.clone();
-    let id = id.to_string();
-    let server = server.to_string();
-    std::thread::spawn(move || {
-        crate::ssh::block_on(async move {
-            use russh::ChannelMsg;
-            let mut throttle = LineThrottle::new(THROTTLE_GAP);
-            let mut buf: Vec<u8> = Vec::new();
-            let mut last: Option<String> = None;
-            let mut code: Option<i32> = None;
-            let mut cancelled = false;
-            let emit = |line: &str| sink(install_event(&id, &server, InstallState::Running { line }));
-            loop {
-                let msg = tokio::select! {
-                    msg = channel.wait() => msg,
-                    _ = notify.notified() => {
-                        cancelled = true;
-                        let _ = channel.close().await;
-                        break;
-                    }
-                    _ = tokio::time::sleep(THROTTLE_GAP) => {
-                        if let Some(l) = throttle.due(Instant::now()) {
-                            emit(&l);
-                        }
-                        continue;
-                    }
-                };
-                match msg {
-                    Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
-                        buf.extend_from_slice(&data);
-                        while let Some(nl) = buf.iter().position(|b| *b == b'\n') {
-                            let line = String::from_utf8_lossy(&buf[..nl]).trim_end_matches('\r').to_string();
-                            buf.drain(..=nl);
-                            if line.trim().is_empty() {
-                                continue;
-                            }
-                            last = Some(line.clone());
-                            if let Some(l) = throttle.push(line, Instant::now()) {
-                                emit(&l);
-                            }
-                        }
-                    }
-                    Some(ChannelMsg::ExitStatus { exit_status }) => code = Some(exit_status as i32),
-                    Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => break,
-                    Some(_) => {}
-                }
-            }
-            if !buf.is_empty() {
-                let line = String::from_utf8_lossy(&buf).trim().to_string();
-                if !line.is_empty() {
-                    last = Some(line.clone());
-                    throttle.push(line, Instant::now()).map(|l| emit(&l));
-                }
-            }
-            if let Some(l) = throttle.flush() {
-                emit(&l);
-            }
-            sink(final_event(&id, &server, code, cancelled, last.as_deref()));
-            installs.release(&id);
-        });
-    });
-    Ok(())
-}
-
 // --- Commands ---------------------------------------------------------------------------
 
 #[tauri::command(async)]
-pub fn lsp_workspace_langs(
-    ssh_mgr: State<'_, SshManager>,
-    root: String,
-    conn: Option<SshConn>,
-) -> Result<Value, String> {
-    workspace_langs(&ssh_mgr, &conn, &root)
+pub fn lsp_workspace_langs(root: String, conn: Option<SshConn>) -> Result<Value, String> {
+    crate::remote::local_only(conn.as_ref())?;
+    Ok(workspace_langs(&root))
 }
 
 #[tauri::command(async)]
-pub fn lsp_install_probe(
-    ssh_mgr: State<'_, SshManager>,
-    names: Vec<String>,
-    conn: Option<SshConn>,
-) -> Result<Vec<bool>, String> {
-    match conn {
-        None => Ok(crate::nav::nav_probe(names)),
-        Some(c) => {
-            let (out, _, _) = ssh_mgr.exec(&c, &probe_script(&names))?;
-            Ok(parse_probe_output(&out, names.len()))
-        }
-    }
+pub fn lsp_install_probe(names: Vec<String>, conn: Option<SshConn>) -> Result<Vec<bool>, String> {
+    crate::remote::local_only(conn.as_ref())?;
+    Ok(crate::nav::nav_probe(names))
 }
 
 #[tauri::command(async)]
 pub fn lsp_install_start(
     app: AppHandle,
     installs: State<'_, Installs>,
-    ssh_mgr: State<'_, SshManager>,
     id: String,
     server: String,
     command: String,
     conn: Option<SshConn>,
 ) -> Result<(), String> {
+    crate::remote::local_only(conn.as_ref())?;
     let sink: Sink = Arc::new(move |v| crate::web::emit_all(&app, EVENT, v));
-    match conn {
-        None => run_local(&installs, &id, &server, local_argv(&command), sink).map(|_| ()),
-        Some(c) => run_remote(&installs, &ssh_mgr, &c, &id, &server, &command, sink),
-    }
+    run_local(&installs, &id, &server, local_argv(&command), sink).map(|_| ())
 }
 
 #[tauri::command]

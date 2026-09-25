@@ -1,18 +1,20 @@
 // Fleet aggregation: every agent on every known host, in one list.
 //
 // `fleet_list` fans the `agents_list` question across three kinds of host —
-// this machine, every paired peer (over the peer dispatch link, degrading to
-// the pairing's bootstrap SSH anchor exactly like any forwarded command), and
-// every *live* pooled SSH connection — and merges the answers into one flat
-// list, each entry tagged with the host it lives on in the mockup's
-// vocabulary: `this mac`, `ssh deck.local`, the peer's display name.
+// this machine, every paired peer, and every *live* pooled SSH connection —
+// and merges the answers into one flat list, each entry tagged with the host
+// it lives on in the mockup's vocabulary: `this mac`, `ssh deck.local`, the
+// peer's display name. A remote host is asked on its workspace's hut-server
+// session, like every other workspace command (docs/plans/remote-server.md,
+// the `agents` capability's fleet listing).
 //
 // The fan-out is deliberately seamed: `collect` runs an injected fetch closure
 // per host under a bounded per-host deadline, so one wedged host can neither
 // block nor fail the merged list, and tests drive the merge with fake per-host
-// results instead of live transports. Agent-dir knowledge stays in agents.rs —
-// every leg goes through `agents_list` (locally, conn-parameterized over SSH,
-// or as a forwarded frame to a peer); this module only merges and tags.
+// results instead of live transports. Agent-dir knowledge stays in agents.rs
+// and hut-core — every leg goes through `agents_list` (locally, or on the
+// host's hut-server, which sends each agent's dir snapshot along); this module
+// only derives states, merges and tags.
 //
 // It does not know what an agent's output *means*, either: the tails it reads
 // go to the adapter the agent's declared runtime selects (adapters/), so a
@@ -48,9 +50,6 @@ const LOCAL_TAG: &str = "this mac";
 const OUT_TAIL_CAP: u64 = 64 * 1024;
 /// err.log tail cap — only the last line is surfaced, the rest is context.
 const ERR_TAIL_CAP: u64 = 8 * 1024;
-/// Bound on the per-host snapshot exec over SSH; a host that answered
-/// agents_list but stalls on the tails still yields (coarse) states.
-const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(5);
 
 // --- hosts -------------------------------------------------------------------
 
@@ -534,16 +533,16 @@ fn parse_snapshots(out: &str) -> HashMap<String, DirSnapshot> {
 
 // --- production legs ---------------------------------------------------------
 
-/// One host's agents over the real transports. Local and SSH go through
-/// `agents_list` — the same function the agents view calls, so the entry shape
-/// cannot drift. A peer gets the whole frame forwarded over the paired link
-/// (it runs `agents_list` on the machine that owns the dirs); a degraded link
-/// falls back to the pairing's bootstrap SSH anchor, the same contract every
-/// forwarded command honors.
+/// One host's agents over the real transports. This machine goes through
+/// `agents_list`, the same function the agents view calls, so the entry shape
+/// cannot drift. An SSH host and a paired device are asked on their
+/// workspace's hut-server session, which runs the same listing there
+/// (`hut_core::agents`) and sends each agent's dir snapshot with it.
 fn fetch_host(app: &tauri::AppHandle, spec: &HostSpec) -> Result<Vec<Value>, String> {
-    match spec.kind {
+    let ask = json!({ "snapshots": true });
+    let listed = match spec.kind {
         HostKind::Local => {
-            let mut agents = crate::agents::agents_list(app.state(), None)?;
+            let mut agents = crate::agents::agents_list(None)?;
             let home = std::env::var("HOME").unwrap_or_default();
             for e in &mut agents {
                 let snap = e["id"]
@@ -554,86 +553,39 @@ fn fetch_host(app: &tauri::AppHandle, spec: &HostSpec) -> Result<Vec<Value>, Str
                     });
                 enrich_entry(e, snap.as_ref());
             }
-            Ok(agents)
+            return Ok(agents);
         }
         HostKind::Ssh => {
             let conn: SshConn = serde_json::from_value(spec.conn.clone())
                 .map_err(|e| format!("bad ssh conn for {}: {e}", spec.tag))?;
-            fetch_ssh(app, &conn)
+            let sessions = app.state::<crate::remote::session::Sessions>();
+            crate::ssh::block_on(sessions.call(&conn, "agents_list", ask))?
         }
         HostKind::Peer => {
-            let peer_id = spec.conn["id"].as_str().ok_or("peer spec carries no id")?;
-            fetch_peer(app, peer_id, &spec.tag)
-        }
-    }
-}
-
-/// One SSH host: the listing, then one bounded exec for the derivation tails.
-/// A host that answers the listing but stalls (or errors) on the tails still
-/// yields its agents with coarse states — the second exec is an upgrade, not
-/// a dependency.
-fn fetch_ssh(app: &tauri::AppHandle, conn: &SshConn) -> Result<Vec<Value>, String> {
-    let ssh_mgr = app.state::<crate::ssh::SshManager>();
-    let mut agents = crate::agents::agents_list(app.state(), Some(conn.clone()))?;
-    let ids: Vec<String> = agents
-        .iter()
-        .filter_map(|e| e["id"].as_str())
-        .filter(|id| safe_id(id))
-        .map(str::to_string)
-        .collect();
-    let snaps = if ids.is_empty() {
-        HashMap::new()
-    } else {
-        let cmd = format!("\"$SHELL\" -lc {}", crate::agents::q(&snapshot_script(&ids)));
-        match ssh_mgr.exec_deadline(conn, &cmd, SNAPSHOT_TIMEOUT) {
-            Ok(Some((out, _, _))) => parse_snapshots(&out),
-            _ => HashMap::new(),
+            let id = spec.conn["id"].as_str().ok_or("peer spec carries no id")?.to_string();
+            let device = crate::peer::transport::PeerConn { id };
+            crate::ssh::block_on(crate::peer::transport::sessions(app).call(&device, "agents_list", ask))?
         }
     };
+    let mut agents = listed
+        .as_array()
+        .cloned()
+        .ok_or_else(|| format!("{}: agents_list returned a non-list", spec.tag))?;
     for e in &mut agents {
-        let snap = e["id"].as_str().and_then(|id| snaps.get(id));
-        enrich_entry(e, snap);
+        let snap = e.as_object_mut().and_then(|o| o.remove("snapshot")).map(|s| served_snapshot(&s));
+        enrich_entry(e, snap.as_ref());
     }
     Ok(agents)
 }
 
-/// One paired peer. Preferred: forward `fleet_list {scope:"local"}` — the peer
-/// derives its own states from its own dirs and can never recurse into *its*
-/// peers. A daemon too old to know the command gets a plain `agents_list`
-/// forward (coarse states). A device that cannot be reached contributes no
-/// agents and says why, which is what `HostReport` is for.
-fn fetch_peer(app: &tauri::AppHandle, peer_id: &str, tag: &str) -> Result<Vec<Value>, String> {
-    let forwarded = crate::peer::route::forward(
-        app,
-        peer_id,
-        "fleet_list",
-        json!({ "scope": "local", "conn": Value::Null }),
-    );
-    match forwarded {
-        Ok(v) => v["agents"]
-            .as_array()
-            .cloned()
-            .ok_or_else(|| format!("{tag}: fleet_list returned no agents array")),
-        Err(e) if e.contains("unknown command") => {
-            // Version skew the healthy way around: the link is fine, the peer
-            // just predates fleet_list. Its plain listing still merges, with
-            // coarse states.
-            let v = crate::peer::route::forward(
-                app,
-                peer_id,
-                "agents_list",
-                json!({ "conn": Value::Null }),
-            )?;
-            let mut agents = v
-                .as_array()
-                .cloned()
-                .ok_or_else(|| format!("{tag}: agents_list returned a non-list"))?;
-            for e in &mut agents {
-                enrich_entry(e, None);
-            }
-            Ok(agents)
-        }
-        Err(e) => Err(e),
+/// A dir snapshot as hut-server's `agents_list` sends it.
+fn served_snapshot(s: &Value) -> DirSnapshot {
+    let text = |key: &str| s[key].as_str().unwrap_or_default().to_string();
+    DirSnapshot {
+        out_tail: text("outTail"),
+        err_tail: text("errTail"),
+        heartbeat: s["heartbeat"].as_u64(),
+        exit_code: s["exitCode"].as_i64().and_then(|c| i32::try_from(c).ok()),
     }
 }
 
@@ -673,8 +625,7 @@ fn enumerate_hosts(app: &tauri::AppHandle) -> Vec<HostSpec> {
 /// the fleet palette (⌘⇧A) and the dashboard. Never fails as a whole: a host
 /// that won't answer is reported in `hosts` and simply contributes no agents.
 ///
-/// `scope: "local"` restricts the fan-out to this machine — the shape a peer
-/// forwards, so two paired machines asking each other can never recurse.
+/// `scope: "local"` restricts the fan-out to this machine.
 #[tauri::command(async)]
 pub fn fleet_list(app: tauri::AppHandle, scope: Option<String>) -> Result<Value, String> {
     let specs = if scope.as_deref() == Some("local") {

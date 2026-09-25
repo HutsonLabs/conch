@@ -9,10 +9,9 @@
 // Auth is a bearer token delivered once as ?tkn=… then held in a cookie —
 // checked on every request and on the WS upgrade. --no-token disables it.
 //
-// A paired peer daemon speaks the SAME frames on a second listener (see the
-// peer RPC section below), authenticated by pinned mTLS instead of the token,
-// and lands in the same `dispatch()` and the same claim bookkeeping — a peer is
-// just another client id.
+// A paired peer daemon reaches this machine on a second listener (see the
+// peer RPC section below), authenticated by pinned mTLS instead of the
+// token, for one thing only: its workspace's hut-server (`peer::serve`).
 
 pub(crate) mod dispatch;
 pub mod replay;
@@ -651,10 +650,12 @@ fn load_tls_config(
 
 // --- peer RPC ---------------------------------------------------------------
 //
-// The server half of peer/route.rs: a paired daemon's WebSocket, carrying the
-// same `{id,type:"invoke",cmd,args}` frames a browser sends, into the same
-// `dispatch()`. That sameness is the point — a peer inherits every command,
-// every claim rule and the whole event fanout with no per-command work.
+// The server half of peer/transport.rs: a paired daemon's WebSocket, which
+// after the hellos becomes that client's workspace server link
+// (`peer::serve`). It used to carry the browser's `{id,type:"invoke",cmd,args}`
+// frames into `dispatch()` (`dispatch/1`); since the cut-over (Phase 8) a
+// device runs a client's commands only through its hut-server, and an old
+// client's invokes are refused with the error that says to update it.
 //
 // Two things differ from the browser surface, both deliberate:
 //
@@ -728,6 +729,9 @@ pub(crate) fn ensure_peer_listener(app: &AppHandle) {
     if STARTED.set(()).is_err() {
         return;
     }
+    // What a paired client mirrors of this machine, its hut-server serves
+    // from the copy the store publishes; have one before anyone asks.
+    crate::anchors::publish_for_server(app);
     // Fixed port, unlike the browser listener's fall-back-to-random: a peer
     // that can't find us is a peer we can't be reached on at all, and silently
     // moving would make that look like a pairing problem.
@@ -744,20 +748,6 @@ pub(crate) fn ensure_peer_listener(app: &AppHandle) {
         return;
     }
 
-    // A peer bridge is not part of any serve, so this Ctx carries none of a
-    // serve's identity: no token (a peer authenticates with its pinned
-    // certificate, never a bearer string), no base path, and gen 0 — the "no
-    // live generation" value, which is exactly right for a bridge that outlives
-    // `th web stop` and predates `th web start`. `control` is unread on this
-    // path (only the HTTP `/__hut/stop` route consults it) but is minted rather
-    // than left empty, so it can never compare equal to an absent query param.
-    let ctx = Ctx {
-        app: app.clone(),
-        token: None,
-        base_path: String::new(),
-        control: crate::cli::random_hex().unwrap_or_default(),
-        gen: 0,
-    };
     tauri::async_runtime::spawn(async move {
         let listener = match tokio::net::TcpListener::from_std(listener) {
             Ok(l) => l,
@@ -768,8 +758,7 @@ pub(crate) fn ensure_peer_listener(app: &AppHandle) {
         };
         loop {
             let Ok((tcp, _addr)) = listener.accept().await else { break };
-            let ctx = ctx.clone();
-            tokio::spawn(async move { serve_peer(ctx, tcp).await });
+            tokio::spawn(serve_peer(tcp));
         }
     });
 }
@@ -790,7 +779,7 @@ fn peer_acceptor() -> Result<tokio_rustls::TlsAcceptor, String> {
 /// until the handshake has told us who it is. `presented_fingerprint` reads the
 /// cert the peer proved possession of, and that value — never the hello's
 /// self-declaration — is what resolves the pairing.
-async fn serve_peer(ctx: Ctx, tcp: tokio::net::TcpStream) {
+async fn serve_peer(tcp: tokio::net::TcpStream) {
     let _ = tcp.set_nodelay(true);
     let acceptor = match peer_acceptor() {
         Ok(a) => a,
@@ -811,7 +800,7 @@ async fn serve_peer(ctx: Ctx, tcp: tokio::net::TcpStream) {
     })
     .await;
     match setup {
-        Ok(Ok((ws, fingerprint))) => peer_loop(ctx, ws, fingerprint).await,
+        Ok(Ok((ws, fingerprint))) => peer_loop(ws, fingerprint).await,
         Ok(Err(e)) => eprintln!("th web: peer refused: {e}"),
         Err(_) => eprintln!("th web: peer refused: handshake timed out"),
     }
@@ -869,26 +858,26 @@ fn force_local_conn(args: &mut Value) {
     }
 }
 
-/// One paired peer's bridge. Deliberately `client_loop`'s shape — hello, one
-/// writer task, an event pump, invoke frames dispatched concurrently — with the
-/// capability handshake in front of it and the peer's pairing id standing in
-/// for a browser's clientId.
+/// One paired peer's link. The capability handshake comes first, then the
+/// client's first frame decides what the link is: its workspace's hut-server
+/// (`peer::serve`), the only thing a device serves. A client on a build from
+/// before the cut-over opens the link as its `dispatch/1` bridge instead;
+/// each of its invokes is refused with the error that says to update it
+/// (`peer::serve::dispatch_refusal`), and nothing runs here.
 ///
 /// `tls_fingerprint` comes from the handshake and nowhere else; see
 /// `bind_peer_identity`.
 async fn peer_loop(
-    ctx: Ctx,
     socket: tokio_tungstenite::WebSocketStream<PeerTlsStream>,
     tls_fingerprint: String,
 ) {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message as WsMessage;
-    let app = ctx.app.clone();
     let (mut sink, mut stream) = socket.split();
 
     // Handshake first: `{proto, build, caps[]}` both ways before a single
-    // command is honored, so a version-skewed pair degrades to SSH on the
-    // dialer's side instead of failing mid-command on ours.
+    // frame is honored, so a version-skewed dialer names the machine to
+    // update instead of failing later.
     let greeting = match tokio::time::timeout(PEER_HANDSHAKE_TIMEOUT, stream.next()).await {
         Ok(Some(Ok(WsMessage::Text(t)))) => t,
         _ => return,
@@ -906,88 +895,34 @@ async fn peer_loop(
             return;
         }
     };
-    // The handshake proved this caller holds *this* cert; the store lookup is
-    // what turns that into the stable pairing id everything downstream (claims,
-    // logs, the UI) names it by.
-    let Some(pairing) = crate::peer::store::by_fingerprint(&fingerprint) else {
+    // The handshake proved this caller holds *this* cert; the store is what
+    // says it is still paired.
+    if crate::peer::store::by_fingerprint(&fingerprint).is_none() {
         eprintln!("th web: peer {fingerprint} is not in the pairings store");
         return;
-    };
+    }
     crate::peer::store::touch(&fingerprint); // identity proven: stamp last_seen
     if sink.send(WsMessage::text(hello.to_string())).await.is_err() {
         return;
     }
-    // A client asking for its workspace's hut-server says so first
-    // (`peer::transport`); the link is then that server's, not a
-    // `dispatch/1` bridge.
     let Some(Ok(first)) = stream.next().await else { return };
     if let Some(request) = crate::peer::serve::server_request(&first) {
         return crate::peer::serve::serve(sink, stream, fingerprint, request).await;
     }
-
-    let client_id = peer_client_id(&pairing.id);
-    bump_clients(&app, 1);
-    client_connected(&client_id);
-
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-    let writer = tokio::spawn(async move {
-        while let Some(text) = rx.recv().await {
-            if sink.send(WsMessage::text(text)).await.is_err() {
-                break;
+    // An old client's bridge: answered until it goes away, so each of its
+    // commands fails with the reason rather than waiting out its timeout.
+    let mut next = Some(first);
+    while let Some(msg) = next.take() {
+        if let Some(refusal) = crate::peer::serve::dispatch_refusal(&msg) {
+            if sink.send(refusal).await.is_err() {
+                return;
             }
         }
-    });
-    // Peers get the event fanout too: that is how a terminal this peer spawned
-    // here streams back to it (its route.rs re-emits our events on its own bus).
-    let pump = tokio::spawn(pump_events(events().subscribe(), tx.clone()));
-
-    // No serve generation governs this bridge — `ensure_peer_listener` is its
-    // only source, and that listener belongs to the process. It ends when the
-    // socket does, which for a pinned peer is the only honest end condition:
-    // stopping the browser surface is not a statement about a paired device.
-    let mut first = Some(first);
-    loop {
-        let msg = match first.take() {
-            Some(msg) => msg,
-            None => match stream.next().await {
-                Some(Ok(msg)) => msg,
-                _ => break,
-            },
+        next = match stream.next().await {
+            Some(Ok(msg)) => Some(msg),
+            _ => None,
         };
-        let WsMessage::Text(text) = msg else { continue };
-        let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
-        match v.get("type").and_then(|t| t.as_str()) {
-            Some("invoke") => {
-                let id = v.get("id").cloned().unwrap_or(Value::Null);
-                let cmd = v.get("cmd").and_then(|c| c.as_str()).unwrap_or("").to_string();
-                let mut args = v.get("args").cloned().unwrap_or_else(|| json!({}));
-                force_local_conn(&mut args);
-                let app = app.clone();
-                let tx = tx.clone();
-                let client = client_id.clone();
-                tokio::spawn(async move {
-                    let reply = match dispatch::dispatch(&app, &client, &cmd, args).await {
-                        Ok(ok) => json!({ "id": id, "ok": ok }),
-                        Err(err) => json!({ "id": id, "err": err }),
-                    };
-                    let _ = tx.send(reply.to_string());
-                });
-            }
-            Some("ping") => {
-                let _ = tx.send(json!({ "type": "pong" }).to_string());
-            }
-            _ => {}
-        }
     }
-
-    pump.abort();
-    drop(tx);
-    let _ = writer.await;
-    bump_clients(&app, -1);
-    // Same grace as a browser: a peer that reconnects (a flapping LAN, a
-    // `brew upgrade` on its side) re-claims its terminals with the same id
-    // instead of having them hung up under it.
-    client_disconnected(&app, client_id);
 }
 
 /// POST /__hut/stop?ctl=… — the graceful "stop web" `th web stop` delivers

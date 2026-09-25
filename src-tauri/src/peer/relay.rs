@@ -1,8 +1,8 @@
 // What a paired device's events may say on this machine's event bus
 // (docs/plans/remote-server.md, T7.4/E7.4).
 //
-// The allowlist `peer::route::relay_target` enforces for `dispatch/1`, kept
-// for the hut-server link: a peer's events describe that machine, and most
+// The allowlist `peer::route::relay_target` decides, applied to the
+// hut-server link: a peer's events describe that machine, and most
 // of them are false when repeated here. The sharpest case: a peer's
 // `anchors://changed` carries its whole workspace document, and the
 // frontend's adopter keys on rev+epoch, so a peer's doc would be adopted as

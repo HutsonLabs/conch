@@ -20,9 +20,13 @@
 // and a watch armed, and what they push meanwhile is replayed after the
 // resync.
 //
-// Some commands have no row in the cap table because they take no `conn`:
-// they act on something a routed command created (`COMPANIONS`), and are
-// served alongside it.
+// Some commands have no row in the cap table because their dispatch arm
+// reads no `conn` (`COMPANIONS`). Most act on something a routed command
+// created, and are served alongside it. Three are what the frontend asks a
+// paired device about itself, answered here as the device's app answers
+// them: its workspace document (the copy the app publishes,
+// `hut_core::workspace_doc`; an SSH host has none), a folder typed for it,
+// and which language servers it has.
 //
 // The daemon has one connection at a time, but the laptop multiplexes
 // several subscribers over it (the GUI webview and browser tabs share one
@@ -79,7 +83,7 @@ use hut_core::lsp::{Doc, Lsp};
 use hut_core::lsp_install::{self, Installs};
 use hut_core::pty::{Ptys, SpawnPty, Tmux, TmuxPane};
 use hut_core::watch::Watches;
-use hut_core::{fs, git, repo, search, CoreError, EventSink};
+use hut_core::{fs, git, repo, search, workspace_doc, CoreError, EventSink};
 use hut_proto::caps::{command_cap, Cap, Route};
 use hut_proto::codec::MAX_FRAME_LEN;
 use hut_proto::{Kind, Remedy, RemoteError, Stage};
@@ -91,8 +95,8 @@ use serde_json::{json, Value};
 /// The capabilities this build serves, advertised in the daemon's `Hello`.
 pub const SERVED: [Cap; 7] = [Cap::Fs, Cap::Search, Cap::Git, Cap::Watch, Cap::Lsp, Cap::Pty, Cap::Agents];
 
-/// Served commands the cap table doesn't list: they take no `conn`, and act
-/// on what a routed command started (a watch, a terminal, an install).
+/// Served commands the cap table doesn't list, because their dispatch arm
+/// reads no `conn` (see the module comment).
 pub use hut_proto::caps::COMPANIONS;
 
 /// The deepest `fs_list` `depth` served: a tree view expands a few levels
@@ -555,6 +559,13 @@ fn dispatch(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteError> {
             let paths: Vec<String> = a.get("paths")?;
             done(s.watches.watch_files(&a.client()?, paths))
         }
+        // ---- what the frontend asks a paired device about itself
+        "anchors_load" => reply(workspace_doc::published(&home()?)),
+        "resolve_local_dir" => reply(fs::resolve_dir(&a.get::<String>("path")?, home().ok().as_deref())),
+        "nav_probe" => {
+            let names: Vec<String> = a.get("names")?;
+            Ok(json!(names.iter().map(|n| hut_core::lsp::probe(n)).collect::<Vec<bool>>()))
+        }
         _ if cmd.starts_with("lsp_") => lsp(s, cmd, a),
         _ if cmd.starts_with("pty_") => terminal(s, cmd, a),
         _ => agent(cmd, a),
@@ -704,7 +715,25 @@ fn agent(cmd: &str, a: &Args) -> Result<Value, RemoteError> {
                 serde_json::from_value(a.0.clone()).map_err(|e| bug(format!("new_agent_launch: bad args: {e}")))?;
             reply(agents::new_agent_launch(&host()?, &req))
         }
-        "agents_list" => reply(agents::list(&host()?)),
+        // The fleet listing asks for each agent's dir snapshot as well
+        // (`snapshots: true`), which the app derives the agent's state from.
+        "agents_list" => {
+            let host = host()?;
+            let mut rows = agents::list(&host).map_err(failed)?;
+            if a.get::<Option<bool>>("snapshots")? == Some(true) {
+                for row in &mut rows {
+                    if let Some(snap) = row["id"].as_str().and_then(|id| agents::snapshot(&host, id)) {
+                        row["snapshot"] = json!({
+                            "outTail": snap.out_tail,
+                            "errTail": snap.err_tail,
+                            "heartbeat": snap.heartbeat,
+                            "exitCode": snap.exit_code,
+                        });
+                    }
+                }
+            }
+            Ok(json!(rows))
+        }
         "agent_stop" => done(agents::stop(&host()?, &[a.get("agentId")?])),
         "agent_forget" => done(agents::forget(&host()?, &[a.get("agentId")?])),
         "agents_stop_all" => done(agents::stop(&host()?, &a.get::<Vec<String>>("agentIds")?)),

@@ -3,8 +3,9 @@
 //
 // Every SSH command whose `hut_proto::caps` route is a capability the server
 // serves (`fs`, `search`, `git`, `watch`, `lsp`, `agents`) runs on the
-// workspace's `RemoteClient` instead of the legacy SFTP/exec arms in ssh.rs;
-// terminals stay on their own SSH channel (plan §4, "Keep a way in"). The
+// workspace's `RemoteClient` (`hut_proto::caps::carrier`); there is no other
+// path to an SSH workspace's files. Terminals stay on their own SSH channel
+// (plan §4, "Keep a way in"). The
 // conn-less companions of a watch or an install (`fs_unwatch`,
 // `unwatch_worktrees`, `lsp_install_cancel`, and an `fs_watch_files` that
 // names no `conn`) carry nothing that names a host, so `Sessions::route`
@@ -105,22 +106,18 @@
 //   launch by its staged prompt and the agent dir).
 //   A watch registration or unwatch is idempotent, so it is sent again
 //   instead;
-// - results and error strings are the ones the legacy arms return, so the
-//   frontend can't tell the carrier apart, except where hut-server is right
-//   and legacy was not (saves truncate and land before the reply, gitignore
-//   flags, search skips ignored files);
+// - results and error strings are the ones the app's local arms return, so
+//   the frontend can't tell a remote workspace from a local one;
 // - `fs_read_text` answers `{text, hash}` when called with `withHash: true`
 //   (the plain string otherwise), and `fs_write_text` with a stale
 //   `baseHash` fails with `conflict:` followed by the JSON `{remoteHash}`;
 // - `fs_copy_in`'s `src` is a path on THIS machine (a Finder drop): the
 //   client reads it and sends its contents to the server. Small files ride
 //   in the placing request itself; the rest are staged on the host first,
-//   one bounded piece at a time, so a drop has no size limit (the legacy
-//   SFTP upload had none) and is never held in memory whole.
+//   one bounded piece at a time, so a drop has no size limit and is never
+//   held in memory whole.
 //
 // Test hooks, read from the environment when the app starts:
-// - `HUT_REMOTE_LEGACY=1` keeps the legacy SSH arms (the conformance
-//   suite's `legacy_ssh` mode) until Phase 8 deletes them;
 // - `HUT_REMOTE_MEM_SERVER` / `HUT_REMOTE_MEM_HOME`: every SSH conn's
 //   session runs over `MemTransport` with that `hut-server` binary and
 //   `$HOME` on this machine instead of over SSH (the `server_mem` mode);
@@ -138,7 +135,7 @@ use base64::Engine as _;
 use hut_client::{
     ClientConfig, ClientEvent, Intent, MemTransport, Outcome, RemoteClient, RequestError, Timing, Transport,
 };
-use hut_proto::caps::{command_cap, Cap, Route};
+use hut_proto::caps::{carrier, Carrier, ConnKind};
 use hut_proto::codec::MAX_FRAME_LEN;
 use hut_proto::heartbeat::LinkState;
 use hut_proto::{ConnectStatus, Kind, Remedy, RemoteError, Stage};
@@ -150,8 +147,6 @@ use tokio::task::JoinHandle;
 use super::install::{InstallOptions, InstallSettings};
 use crate::ssh::SshConn;
 
-/// Keep the legacy SSH arms when set to `1`.
-pub const LEGACY_ENV: &str = "HUT_REMOTE_LEGACY";
 /// The `hut-server` binary for `MemTransport` sessions.
 pub const MEM_SERVER_ENV: &str = "HUT_REMOTE_MEM_SERVER";
 /// The `$HOME` `MemTransport` sessions run in.
@@ -257,12 +252,6 @@ impl SessionKey for SshConn {
             _ => {}
         }
     }
-}
-
-/// Whether the legacy SSH arms serve SSH workspaces (`HUT_REMOTE_LEGACY=1`,
-/// the conformance suite's `legacy_ssh` mode and the perf baseline).
-pub fn legacy() -> bool {
-    std::env::var(LEGACY_ENV).as_deref() == Ok("1")
 }
 
 /// The recovery timers, with the test hooks of the module comment applied.
@@ -609,8 +598,7 @@ impl<K: SessionKey> Sessions<K> {
     /// `lsp_install_cancel` its `id`'s `lsp_install_start`.
     ///
     /// A client's tree watch or open-file set that goes anywhere but the
-    /// host it was on is let go of there ([`Sessions::release`]). The legacy
-    /// switch (`HUT_REMOTE_LEGACY=1`) is the caller's to apply.
+    /// host it was on is let go of there ([`Sessions::release`]).
     pub fn route(&self, client: &str, cmd: &str, args: &Value) -> Option<K> {
         // Reading a record never consumes it, and routing the same command
         // again releases nothing: the webview's invokes are routed twice
@@ -1569,14 +1557,12 @@ pub fn session_args(client: &str, cmd: &str, mut args: Value) -> Value {
     args
 }
 
-/// Whether `cmd` runs through hut-server for an SSH workspace: its
-/// `COMMAND_CAPS` route is a capability the server serves for one. Not
-/// `pty`: an SSH terminal is its own SSH channel, so it works while the
-/// server is down.
+/// Whether `cmd` runs through hut-server for an SSH workspace
+/// (`hut_proto::caps::carrier`): a command its `COMMAND_CAPS` row routes to
+/// a capability, or a companion that goes with one. Not `pty`: an SSH
+/// terminal is its own SSH channel, so it works while the server is down.
 pub fn routes_through_server(cmd: &str) -> bool {
-    command_cap(cmd).is_some_and(|c| {
-        matches!(c.route, Route::Cap(Cap::Fs | Cap::Search | Cap::Git | Cap::Watch | Cap::Lsp | Cap::Agents))
-    })
+    carrier(cmd, ConnKind::Ssh) == Carrier::Session
 }
 
 /// The `lsp` commands about one document: each syncs the editor's live

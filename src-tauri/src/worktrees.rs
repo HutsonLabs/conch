@@ -3,13 +3,12 @@
 // spins up a worktree there, we surface it as a child anchor nested under the
 // repo. Also exposes a git branch + dirty readout for the anchor status.
 //
-// Every git_* command that operates on a working tree gains `conn:
-// Option<SshConn>`. `None` runs the EXACT original local `git` (Command::new);
-// `Some(conn)` runs the SAME subcommand on the remote host via ssh `exec`
-// (`git -C '<path>' <args>`, every arg shell-quoted), and both arms feed the
-// identical parser so return shapes are byte-for-byte the same. Worktree
-// management (list/create/watch) is local-filesystem + notify specific, so it
-// DEGRADES for remote anchors (see each command).
+// Every git_* command that operates on a working tree takes a `conn:
+// Option<SshConn>`, the dispatch vocabulary. The commands here run git on
+// this machine; an SSH workspace's git runs on its hut-server session (the
+// `git` capability, `hut_core::git` and `hut_core::repo` there), and never
+// reaches these bodies, which refuse a conn they were handed anyway
+// (`remote::local_only`).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -75,23 +74,25 @@ pub(crate) fn parse_worktree_list(out: &str) -> Vec<(String, Option<String>)> {
 }
 
 /// The worktrees currently present under a repo (for the initial scan), from
-/// `git worktree list --porcelain` — git is the source of truth, and the SSH
-/// seam makes this work for remote anchors too. Still filtered to
-/// `.claude/worktrees` paths: the auto-follow flow only tracks Claude's
-/// worktrees. Falls back to the original directory scan if git fails (e.g.
-/// the anchor isn't a repo yet).
+/// `git worktree list --porcelain` — git is the source of truth. Still
+/// filtered to `.claude/worktrees` paths: the auto-follow flow only tracks
+/// Claude's worktrees. Falls back to the original directory scan if git fails
+/// (e.g. the anchor isn't a repo yet). An SSH workspace's list is its
+/// hut-server's; one that wasn't sent there lists nothing here.
 #[tauri::command(async)]
 pub fn list_worktrees(
-    ssh_mgr: State<'_, SshManager>,
     repo_path: String,
     conn: Option<SshConn>,
 ) -> Vec<serde_json::Value> {
-    let listed = git_raw(ssh_mgr.inner(), &conn, &repo_path, &["worktree", "list", "--porcelain"])
+    if conn.is_some() {
+        return vec![];
+    }
+    let listed = git_raw(&repo_path, &["worktree", "list", "--porcelain"])
         .ok()
         .filter(|(_, _, ok)| *ok)
         .map(|(o, _, _)| parse_worktree_list(&o));
     let Some(entries) = listed else {
-        return if conn.is_some() { vec![] } else { scan_worktrees(&repo_path) };
+        return scan_worktrees(&repo_path);
     };
     entries
         .into_iter()
@@ -110,15 +111,14 @@ pub fn list_worktrees(
 /// Returns { branch, branchDeleted }.
 #[tauri::command(async)]
 pub fn remove_worktree(
-    ssh_mgr: State<'_, SshManager>,
     repo_path: String,
     worktree_path: String,
     force: Option<bool>,
     conn: Option<SshConn>,
 ) -> Result<serde_json::Value, String> {
-    let mgr = ssh_mgr.inner();
+    crate::remote::local_only(conn.as_ref())?;
     // Capture the branch before removal; afterwards git no longer knows it.
-    let branch = git_raw(mgr, &conn, &repo_path, &["worktree", "list", "--porcelain"])
+    let branch = git_raw(&repo_path, &["worktree", "list", "--porcelain"])
         .ok()
         .filter(|(_, _, ok)| *ok)
         .and_then(|(o, _, _)| {
@@ -133,11 +133,11 @@ pub fn remove_worktree(
     }
     args.push("--");
     args.push(&worktree_path);
-    git_out(mgr, &conn, &repo_path, &args)?;
-    let _ = git_raw(mgr, &conn, &repo_path, &["worktree", "prune"]);
+    git_out(&repo_path, &args)?;
+    let _ = git_raw(&repo_path, &["worktree", "prune"]);
     let branch_deleted = match &branch {
         Some(b) if b.starts_with("hut/") => {
-            git_raw(mgr, &conn, &repo_path, &["branch", "-d", "--", b])
+            git_raw(&repo_path, &["branch", "-d", "--", b])
                 .map(|(_, _, ok)| ok)
                 .unwrap_or(false)
         }
@@ -172,19 +172,14 @@ fn slugify(s: &str) -> String {
 /// *creates* a worktree (elsewhere it only follows Claude's); the caller
 /// registers it eagerly as a child anchor so it can key a session to it, and the
 /// existing watcher de-dupes by path.
-///
-/// Remote anchors can't participate: the worktree dir + notify watcher are
-/// local-filesystem specific and the child anchor would need its own remote
-/// working tree. DEGRADE with a clear error so the UI can hide the affordance.
+/// An SSH workspace's worktree is its hut-server's to create.
 #[tauri::command(async)]
 pub fn create_worktree(
     repo_path: String,
     name: String,
     conn: Option<SshConn>,
 ) -> Result<serde_json::Value, String> {
-    if conn.is_some() {
-        return Err("worktrees not supported on remote workspaces".into());
-    }
+    crate::remote::local_only(conn.as_ref())?;
     let base = {
         let s = slugify(&name);
         if s.is_empty() { "task".to_string() } else { s }
@@ -232,15 +227,13 @@ pub fn create_worktree(
 }
 
 // Single-quote a string for a POSIX shell so arbitrary paths/args can't break
-// out of the remote `git` command line.
+// out of a remote command line (housekeep.rs's sweep of SSH hosts).
 fn sq(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-/// Run `git -C <path> <args>`, locally or on the remote host, and return
-/// (stdout, stderr, success). The local arm is hut_core::git::run; the remote
-/// arm rebuilds the same argv, shell-quoted, over ssh `exec`, so stdout parses
-/// byte-for-byte like the local path.
+/// Run `git -C <path> <args>` (hut_core::git::run) and return (stdout,
+/// stderr, success).
 ///
 /// Every invocation runs with GIT_TERMINAL_PROMPT=0 and under a deadline
 /// (hut_core::git::timeout): a credential prompt or a hung remote must fail fast with a
@@ -249,79 +242,20 @@ fn sq(s: &str) -> String {
 /// polls repos every few seconds, and an optional-lock status run rewrites
 /// the index — contending with the user's own git (index.lock) for a refresh
 /// nobody asked to persist.
-/// pub(crate): housekeep.rs (E11) reuses this exact conn-routed runner so a
-/// leftover worktree on an ssh host answers the same way a local one does.
-pub(crate) fn git_raw(
-    mgr: &SshManager,
-    conn: &Option<SshConn>,
-    path: &str,
-    args: &[&str],
-) -> Result<(String, String, bool), String> {
-    match conn {
-        None => {
-            let o = hut_core::git::run(std::path::Path::new(path), args).map_err(|e| e.to_string())?;
-            Ok((o.stdout, o.stderr, o.success))
-        }
-        Some(c) => {
-            let mut cmd = format!("GIT_TERMINAL_PROMPT=0 GIT_OPTIONAL_LOCKS=0 git -C {}", sq(path));
-            for a in args {
-                cmd.push(' ');
-                cmd.push_str(&sq(a));
-            }
-            // exec_deadline evicts the pooled connection on expiry — the same
-            // self-healing "Reconnect workspace" relies on.
-            let timeout = hut_core::git::timeout(args);
-            match mgr.exec_deadline(c, &cmd, timeout)? {
-                Some((out, err, code)) => Ok((out, err, code == 0)),
-                None => Err(format!(
-                    "git {} timed out after {}s",
-                    args.first().unwrap_or(&""),
-                    timeout.as_secs()
-                )),
-            }
-        }
-    }
+/// pub(crate): housekeep.rs (E11) reuses this exact runner so a leftover
+/// worktree answers the same way a repo does.
+pub(crate) fn git_raw(path: &str, args: &[&str]) -> Result<(String, String, bool), String> {
+    let o = hut_core::git::run(std::path::Path::new(path), args).map_err(|e| e.to_string())?;
+    Ok((o.stdout, o.stderr, o.success))
 }
 
 /// Run git in `path` and return trimmed-stderr errors, raw stdout on success.
-/// conn-aware (`None` = local, `Some` = remote); the same parser consumes both.
-pub(crate) fn git_out(
-    mgr: &SshManager,
-    conn: &Option<SshConn>,
-    path: &str,
-    args: &[&str],
-) -> Result<String, String> {
-    let (out, err, ok) = git_raw(mgr, conn, path, args)?;
+pub(crate) fn git_out(path: &str, args: &[&str]) -> Result<String, String> {
+    let (out, err, ok) = git_raw(path, args)?;
     if ok {
         Ok(out)
     } else {
         Err(err.trim().to_string())
-    }
-}
-
-/// Which multi-step git operation is mid-flight, from the git-dir's marker
-/// files. The git-dir is resolved via `rev-parse --absolute-git-dir` because
-/// a worktree's `.git` is a pointer file, not the directory holding the
-/// markers. Remote: the probes collapse into one shell line, one ssh exec.
-fn repo_op_state(mgr: &SshManager, conn: &Option<SshConn>, path: &str) -> Option<&'static str> {
-    match conn {
-        None => hut_core::git::operation(std::path::Path::new(path)),
-        Some(c) => {
-            let cmd = format!(
-                "d=$(GIT_TERMINAL_PROMPT=0 GIT_OPTIONAL_LOCKS=0 git -C {} rev-parse --absolute-git-dir 2>/dev/null) || exit 0; \
-                 if test -e \"$d/MERGE_HEAD\"; then echo merge; \
-                 elif test -e \"$d/rebase-merge\" -o -e \"$d/rebase-apply\"; then echo rebase; \
-                 elif test -e \"$d/CHERRY_PICK_HEAD\"; then echo cherry-pick; fi",
-                sq(path)
-            );
-            let (out, _, _) = mgr.exec_deadline(c, &cmd, std::time::Duration::from_secs(15)).ok()??;
-            match out.trim() {
-                "merge" => Some("merge"),
-                "rebase" => Some("rebase"),
-                "cherry-pick" => Some("cherry-pick"),
-                _ => None,
-            }
-        }
     }
 }
 
@@ -335,11 +269,11 @@ fn repo_op_state(mgr: &SshManager, conn: &Option<SshConn>, path: &str) -> Option
 /// repos (anchors.js startup fan-out) still run git directly.
 #[tauri::command(async)]
 pub fn git_status(
-    ssh_mgr: State<'_, SshManager>,
     path: String,
     conn: Option<SshConn>,
 ) -> Result<serde_json::Value, String> {
-    if let Some(s) = service_snapshot(&path, &conn) {
+    crate::remote::local_only(conn.as_ref())?;
+    if let Some(s) = service_snapshot(&path) {
         // Legacy branch semantics: rev-parse --abbrev-ref prints "HEAD" when
         // detached, so the snapshot's detached flag maps back to that.
         let branch = if s["detached"].as_bool().unwrap_or(false) {
@@ -351,24 +285,7 @@ pub fn git_status(
             "branch": branch, "dirty": s["dirty"], "error": s["error"], "op": s["op"],
         }));
     }
-    if conn.is_none() {
-        return serde_json::to_value(hut_core::git::status(std::path::Path::new(&path)))
-            .map_err(|e| e.to_string());
-    }
-    let mgr = ssh_mgr.inner();
-    // Branch stays lenient: an unborn HEAD or a non-repo reads as "no branch".
-    let branch = git_raw(mgr, &conn, &path, &["rev-parse", "--abbrev-ref", "HEAD"])
-        .ok()
-        .filter(|(_, _, ok)| *ok)
-        .map(|(o, _, _)| o.trim().to_string())
-        .filter(|b| !b.is_empty());
-    let (dirty, error) = match git_raw(mgr, &conn, &path, &["status", "--porcelain", "-z"]) {
-        Ok((o, _, true)) => (!o.is_empty(), None),
-        Ok((_, e, false)) => (false, Some(e.trim().to_string())),
-        Err(e) => (false, Some(e)),
-    };
-    let op = if error.is_none() { repo_op_state(mgr, &conn, &path) } else { None };
-    Ok(serde_json::json!({ "branch": branch, "dirty": dirty, "error": error, "op": op }))
+    serde_json::to_value(hut_core::git::status(std::path::Path::new(&path))).map_err(|e| e.to_string())
 }
 
 /// Changed files for the sidebar git view: porcelain status entries as
@@ -380,11 +297,11 @@ pub fn git_status(
 /// — a broken repo must not render as "no changes".
 #[tauri::command(async)]
 pub fn git_changed_files(
-    ssh_mgr: State<'_, SshManager>,
     path: String,
     conn: Option<SshConn>,
 ) -> Result<Vec<serde_json::Value>, String> {
-    if let Some(s) = service_snapshot(&path, &conn) {
+    crate::remote::local_only(conn.as_ref())?;
+    if let Some(s) = service_snapshot(&path) {
         // The service snapshot carries the same entry shape; a snapshot with
         // an error still propagates it, matching the direct arm's contract.
         if let Some(e) = s["error"].as_str() {
@@ -392,15 +309,7 @@ pub fn git_changed_files(
         }
         return Ok(s["entries"].as_array().cloned().unwrap_or_default());
     }
-    let files = match &conn {
-        None => hut_core::git::changed_files(std::path::Path::new(&path)).map_err(|e| e.to_string())?,
-        Some(_) => hut_core::git::parse_status_z(&git_out(
-            ssh_mgr.inner(),
-            &conn,
-            &path,
-            &["status", "--porcelain", "-z"],
-        )?),
-    };
+    let files = hut_core::git::changed_files(std::path::Path::new(&path)).map_err(|e| e.to_string())?;
     files.into_iter().map(|f| serde_json::to_value(f).map_err(|e| e.to_string())).collect()
 }
 
@@ -425,7 +334,7 @@ fn numstat_path(p: &str) -> String {
 /// Parse `git diff --numstat` output onto `rows`. Binary files report "-" for
 /// both counts; they're real changes, so keep the row and score them 0 rather
 /// than dropping or erroring on them.
-fn parse_numstat(out: &str, rows: &mut Vec<(String, u64, u64)>) {
+pub(crate) fn parse_numstat(out: &str, rows: &mut Vec<(String, u64, u64)>) {
     for line in out.lines() {
         let mut f = line.splitn(3, '\t');
         let (Some(a), Some(d), Some(p)) = (f.next(), f.next(), f.next()) else {
@@ -438,7 +347,7 @@ fn parse_numstat(out: &str, rows: &mut Vec<(String, u64, u64)>) {
 /// How many untracked files get individual line counts per tick. The totals
 /// beyond the cap are no longer silently lost: `untracked_capped` and
 /// `untracked_total` report the truncation so the UI can say "and N more".
-const MAX_UNTRACKED: usize = 64;
+pub(crate) const MAX_UNTRACKED: usize = 64;
 
 /// NUL sniff over the first 8KB — the same heuristic git uses to decide a
 /// file is binary (which it then scores `-` = 0 lines in numstat).
@@ -474,10 +383,10 @@ fn local_untracked_adds(root: &str, rel: &str) -> u64 {
 }
 
 /// One shell line that line-counts every untracked file in a single ssh exec
-/// (#58 — this used to be one `git diff --no-index` round-trip per file).
-/// `wc -l < file` prints a bare number, one per line, in argument order;
-/// unreadable/vanished files print 0 so the output stays aligned.
-fn remote_wc_cmd(root: &str, files: &[String]) -> String {
+/// (#58), for housekeep.rs's sweep of an SSH host's worktrees. `wc -l < file`
+/// prints a bare number, one per line, in argument order; unreadable/vanished
+/// files print 0 so the output stays aligned.
+pub(crate) fn remote_wc_cmd(root: &str, files: &[String]) -> String {
     let mut cmd = format!("cd {} 2>/dev/null || exit 0; for f in", sq(root));
     for f in files {
         cmd.push(' ');
@@ -491,7 +400,7 @@ fn remote_wc_cmd(root: &str, files: &[String]) -> String {
 
 /// Parse the per-line `wc -l` output back into counts, padded/truncated to
 /// the request size so a garbled response can't misalign file↔count pairs.
-fn parse_wc_lines(out: &str, n: usize) -> Vec<u64> {
+pub(crate) fn parse_wc_lines(out: &str, n: usize) -> Vec<u64> {
     let mut v: Vec<u64> = out.lines().map(|l| l.trim().parse().unwrap_or(0)).collect();
     v.resize(n, 0);
     v.truncate(n);
@@ -499,8 +408,8 @@ fn parse_wc_lines(out: &str, n: usize) -> Vec<u64> {
 }
 
 /// Untracked paths (verbatim — `-z`, so quotePath never mangles them).
-pub(crate) fn untracked_list(mgr: &SshManager, conn: &Option<SshConn>, path: &str) -> Vec<String> {
-    git_raw(mgr, conn, path, &["ls-files", "--others", "--exclude-standard", "-z"])
+pub(crate) fn untracked_list(path: &str) -> Vec<String> {
+    git_raw(path, &["ls-files", "--others", "--exclude-standard", "-z"])
         .ok()
         .filter(|(_, _, ok)| *ok)
         .map(|(o, _, _)| o.split('\0').filter(|s| !s.is_empty()).map(String::from).collect())
@@ -508,41 +417,20 @@ pub(crate) fn untracked_list(mgr: &SshManager, conn: &Option<SshConn>, path: &st
 }
 
 /// The stats block shared by the service snapshot and the standalone
-/// git_diff_stat: one `diff --numstat HEAD` for tracked churn, then batched
-/// untracked line counts (local reads / one remote shell line — never a git
-/// subprocess per file). Lenient: a non-repo or unborn HEAD reads as
+/// git_diff_stat: one `diff --numstat HEAD` for tracked churn, then the
+/// untracked files' line counts, read here (never a git subprocess per
+/// file). Lenient: a non-repo or unborn HEAD reads as
 /// "nothing changed" rather than erroring a poll tick.
-pub(crate) fn diff_stats(
-    mgr: &SshManager,
-    conn: &Option<SshConn>,
-    path: &str,
-    untracked: &[String],
-) -> serde_json::Value {
+pub(crate) fn diff_stats(path: &str, untracked: &[String]) -> serde_json::Value {
     let mut rows: Vec<(String, u64, u64)> = vec![];
-    if let Ok((out, _, true)) = git_raw(mgr, conn, path, &["diff", "--numstat", "HEAD"]) {
+    if let Ok((out, _, true)) = git_raw(path, &["diff", "--numstat", "HEAD"]) {
         parse_numstat(&out, &mut rows);
     }
     let untracked_total = untracked.len();
     let untracked_capped = untracked_total > MAX_UNTRACKED;
     let batch = &untracked[..untracked_total.min(MAX_UNTRACKED)];
-    match conn {
-        None => {
-            for f in batch {
-                rows.push((f.clone(), local_untracked_adds(path, f), 0));
-            }
-        }
-        Some(c) if !batch.is_empty() => {
-            let counts = mgr
-                .exec_deadline(c, &remote_wc_cmd(path, batch), std::time::Duration::from_secs(15))
-                .ok()
-                .flatten()
-                .map(|(out, _, _)| parse_wc_lines(&out, batch.len()))
-                .unwrap_or_else(|| vec![0; batch.len()]);
-            for (f, a) in batch.iter().zip(counts) {
-                rows.push((f.clone(), a, 0));
-            }
-        }
-        Some(_) => {}
+    for f in batch {
+        rows.push((f.clone(), local_untracked_adds(path, f), 0));
     }
     let added: u64 = rows.iter().map(|r| r.1).sum();
     let deleted: u64 = rows.iter().map(|r| r.2).sum();
@@ -570,16 +458,15 @@ pub(crate) fn diff_stats(
 /// round-trip) plus the batched untracked counts from diff_stats.
 #[tauri::command(async)]
 pub fn git_diff_stat(
-    ssh_mgr: State<'_, SshManager>,
     path: String,
     conn: Option<SshConn>,
 ) -> Result<serde_json::Value, String> {
-    if let Some(s) = service_snapshot(&path, &conn) {
+    crate::remote::local_only(conn.as_ref())?;
+    if let Some(s) = service_snapshot(&path) {
         return Ok(s["stats"].clone());
     }
-    let mgr = ssh_mgr.inner();
-    let untracked = untracked_list(mgr, &conn, &path);
-    Ok(diff_stats(mgr, &conn, &path, &untracked))
+    let untracked = untracked_list(&path);
+    Ok(diff_stats(&path, &untracked))
 }
 
 // ---------------------------------------------------------------------------
@@ -715,15 +602,20 @@ fn parse_status_v2_z(stdout: &str) -> StatusV2 {
 
 /// One full snapshot: status v2 (branch/upstream/ahead-behind/entries) + op
 /// markers + numstat stats, all in a single tick. A status failure carries
-/// `error` with empty entries/stats — a broken repo must not read as clean.
-fn compute_snapshot(mgr: &SshManager, conn: &Option<SshConn>, root: &str) -> serde_json::Value {
+/// `error` with empty entries/stats — a broken repo must not read as clean,
+/// and neither does a repo on an SSH workspace (`conn`), whose status is its
+/// hut-server's. The `SshManager` is unused since the SSH arm went to
+/// hut-server; the unit tests still pass one.
+fn compute_snapshot(_ssh: &SshManager, conn: &Option<SshConn>, root: &str) -> serde_json::Value {
+    let status = crate::remote::local_only(conn.as_ref())
+        .and_then(|()| git_raw(root, &["status", "--porcelain=v2", "--branch", "-z"]));
     let (v2, error) =
-        match git_raw(mgr, conn, root, &["status", "--porcelain=v2", "--branch", "-z"]) {
+        match status {
             Ok((o, _, true)) => (parse_status_v2_z(&o), None),
             Ok((_, e, false)) => (StatusV2::default(), Some(e.trim().to_string())),
             Err(e) => (StatusV2::default(), Some(e)),
         };
-    let op = if error.is_none() { repo_op_state(mgr, conn, root) } else { None };
+    let op = if error.is_none() { hut_core::git::operation(std::path::Path::new(root)) } else { None };
     let stats = if error.is_none() {
         // The v2 pass already listed every untracked path — no ls-files run.
         let untracked: Vec<String> = v2
@@ -732,7 +624,7 @@ fn compute_snapshot(mgr: &SshManager, conn: &Option<SshConn>, root: &str) -> ser
             .filter(|e| e["status"] == "U")
             .filter_map(|e| e["path"].as_str().map(String::from))
             .collect();
-        diff_stats(mgr, conn, root, &untracked)
+        diff_stats(root, &untracked)
     } else {
         serde_json::json!({
             "files": [], "added": 0, "deleted": 0, "files_changed": 0,
@@ -761,7 +653,7 @@ enum Tick {
 }
 
 /// One watched repo: which clients want it, the poller's mailbox, its latest
-/// snapshot (what the legacy commands serve from), and — local repos only —
+/// snapshot (what git_status/git_changed_files/git_diff_stat serve from), and
 /// the git-dir notify watcher (dropping it stops the watch).
 struct RepoWatch {
     clients: std::collections::HashSet<String>,
@@ -771,9 +663,10 @@ struct RepoWatch {
     _watcher: Option<notify::RecommendedWatcher>,
 }
 
-/// Watched repos, keyed by (conn, root) — a local and a remote repo can share
-/// a path string. A static (like DRAFTS) rather than managed state so the
-/// client-expiry path in main.rs can release without an AppHandle.
+/// Watched repos on this machine, keyed by root. An SSH workspace's repos are
+/// watched by its hut-server. A static (like DRAFTS) rather than managed
+/// state so the client-expiry path in main.rs can release without an
+/// AppHandle.
 static GIT_WATCHES: Mutex<Option<HashMap<String, RepoWatch>>> = Mutex::new(None);
 static GIT_WATCH_GEN: AtomicU64 = AtomicU64::new(0);
 
@@ -782,23 +675,11 @@ fn with_git_watches<R>(f: impl FnOnce(&mut HashMap<String, RepoWatch>) -> R) -> 
     f(g.get_or_insert_with(HashMap::new))
 }
 
-fn repo_key(root: &str, conn: &Option<SshConn>) -> String {
-    match conn {
-        None => format!("local\0{root}"),
-        Some(c) => format!(
-            "{}@{}:{}\0{root}",
-            c.user.clone().unwrap_or_default(),
-            c.host,
-            c.port.unwrap_or(0)
-        ),
-    }
-}
-
-/// The service's latest snapshot for a repo, if it's being watched — the
-/// legacy git_status/git_changed_files/git_diff_stat serve from this instead
-/// of spawning their own git processes.
-fn service_snapshot(root: &str, conn: &Option<SshConn>) -> Option<serde_json::Value> {
-    let last = with_git_watches(|m| m.get(&repo_key(root, conn)).map(|w| w.last.clone()))?;
+/// The service's latest snapshot for a repo, if it's being watched —
+/// git_status/git_changed_files/git_diff_stat serve from this instead of
+/// spawning their own git processes.
+fn service_snapshot(root: &str) -> Option<serde_json::Value> {
+    let last = with_git_watches(|m| m.get(root).map(|w| w.last.clone()))?;
     let s = last.lock().unwrap().clone();
     s
 }
@@ -811,11 +692,10 @@ fn service_snapshot(root: &str, conn: &Option<SshConn>) -> Option<serde_json::Va
 /// `rev-parse --absolute-git-dir` because a worktree's `.git` is a pointer
 /// file, not the directory holding HEAD/index.
 fn arm_git_dir_watch(
-    mgr: &SshManager,
     root: &str,
     tx: std::sync::mpsc::Sender<Tick>,
 ) -> Option<notify::RecommendedWatcher> {
-    let (out, _, ok) = git_raw(mgr, &None, root, &["rev-parse", "--absolute-git-dir"]).ok()?;
+    let (out, _, ok) = git_raw(root, &["rev-parse", "--absolute-git-dir"]).ok()?;
     if !ok {
         return None;
     }
@@ -847,7 +727,8 @@ pub(crate) fn git_status_watch_for_client(
     root: String,
     conn: Option<SshConn>,
 ) -> Result<(), String> {
-    let key = repo_key(&root, &conn);
+    crate::remote::local_only(conn.as_ref())?;
+    let key = root.clone();
     let joined = with_git_watches(|m| {
         m.get_mut(&key).map(|w| {
             w.clients.insert(client.to_string());
@@ -871,11 +752,7 @@ pub(crate) fn git_status_watch_for_client(
     let (tx, rx) = std::sync::mpsc::channel::<Tick>();
     let last: Arc<Mutex<Option<serde_json::Value>>> = Arc::default();
     let gen = GIT_WATCH_GEN.fetch_add(1, Ordering::Relaxed) + 1;
-    let watcher = if conn.is_none() {
-        arm_git_dir_watch(app.state::<SshManager>().inner(), &root, tx.clone())
-    } else {
-        None
-    };
+    let watcher = arm_git_dir_watch(&root, tx.clone());
     let mut clients = std::collections::HashSet::new();
     clients.insert(client.to_string());
     let replaced = with_git_watches(|m| {
@@ -897,7 +774,7 @@ pub(crate) fn git_status_watch_for_client(
             if !with_git_watches(&live) {
                 break;
             }
-            let snap = compute_snapshot(mgr, &conn, &root);
+            let snap = compute_snapshot(mgr, &None, &root);
             if !with_git_watches(&live) {
                 break;
             }
@@ -936,12 +813,15 @@ pub(crate) fn git_status_watch_for_client(
 /// Registry seam: `client` stops watching `root`. The repo keeps polling
 /// while any other client still watches it; the last leaver stops the poller
 /// and drops the git-dir watcher.
+/// A remote `conn`'s repo was never watched here: nothing to stop.
 pub(crate) fn git_status_unwatch_for_client(client: &str, root: &str, conn: &Option<SshConn>) {
-    let key = repo_key(root, conn);
+    if conn.is_some() {
+        return;
+    }
     let stopped = with_git_watches(|m| {
-        let w = m.get_mut(&key)?;
+        let w = m.get_mut(root)?;
         w.clients.remove(client);
-        if w.clients.is_empty() { m.remove(&key) } else { None }
+        if w.clients.is_empty() { m.remove(root) } else { None }
     });
     if let Some(w) = stopped {
         let _ = w.tx.send(Tick::Stop);
@@ -1008,12 +888,15 @@ pub fn git_status_unwatch(root: String, conn: Option<SshConn>) {
 }
 
 /// Trigger an immediate (debounced) tick for a watched repo — the frontend
-/// wires its OSC-133 command-finished debounce to this for SSH anchors, where
-/// no filesystem watcher can run. Unwatched roots are a no-op.
+/// wires its OSC-133 command-finished debounce to this. Unwatched roots, and
+/// an SSH workspace's (its hut-server's to poke), are a no-op.
 #[tauri::command(async)]
 pub fn git_status_poke(root: String, conn: Option<SshConn>) {
+    if conn.is_some() {
+        return;
+    }
     with_git_watches(|m| {
-        if let Some(w) = m.get(&repo_key(&root, &conn)) {
+        if let Some(w) = m.get(&root) {
             let _ = w.tx.send(Tick::Poke);
         }
     });
@@ -1025,24 +908,23 @@ pub fn git_status_poke(root: String, conn: Option<SshConn>) {
 /// produces output — so its stdout is taken regardless of status.
 #[tauri::command(async)]
 pub fn git_file_diff(
-    ssh_mgr: State<'_, SshManager>,
     path: String,
     file: String,
     staged: bool,
     conn: Option<SshConn>,
 ) -> Result<String, String> {
-    let mgr = ssh_mgr.inner();
+    crate::remote::local_only(conn.as_ref())?;
     let text = if staged {
-        git_out(mgr, &conn, &path, &["diff", "--cached", "--", &file])?
+        git_out(&path, &["diff", "--cached", "--", &file])?
     } else {
-        git_out(mgr, &conn, &path, &["diff", "--", &file])?
+        git_out(&path, &["diff", "--", &file])?
     };
     if !text.is_empty() || staged {
         return Ok(text);
     }
     // --no-index against /dev/null exits 1 while still emitting the diff; take
     // its stdout regardless of status (same as the local path did).
-    let (out, _, _) = git_raw(mgr, &conn, &path, &["diff", "--no-index", "--", "/dev/null", &file])?;
+    let (out, _, _) = git_raw(&path, &["diff", "--no-index", "--", "/dev/null", &file])?;
     Ok(out)
 }
 
@@ -1063,12 +945,12 @@ fn gutter_diff_args(file: &str) -> Vec<&str> {
 /// so unlike git_file_diff there is no --no-index synthesis here.
 #[tauri::command(async)]
 pub fn git_gutter_diff(
-    ssh_mgr: State<'_, SshManager>,
     path: String,
     file: String,
     conn: Option<SshConn>,
 ) -> Result<String, String> {
-    git_out(ssh_mgr.inner(), &conn, &path, &gutter_diff_args(&file))
+    crate::remote::local_only(conn.as_ref())?;
+    git_out(&path, &gutter_diff_args(&file))
 }
 
 #[cfg(test)]
@@ -1099,12 +981,12 @@ mod gutter_diff_tests {
 /// Stage one path (file, or directory for untracked trees).
 #[tauri::command(async)]
 pub fn git_stage(
-    ssh_mgr: State<'_, SshManager>,
     path: String,
     file: String,
     conn: Option<SshConn>,
 ) -> Result<(), String> {
-    git_out(ssh_mgr.inner(), &conn, &path, &["add", "--", &file]).map(|_| ())
+    crate::remote::local_only(conn.as_ref())?;
+    git_out(&path, &["add", "--", &file]).map(|_| ())
 }
 
 /// Unstage one path. `restore --staged` needs a HEAD to restore from; only
@@ -1113,22 +995,21 @@ pub fn git_stage(
 /// repo with commits would UNTRACK the file, not unstage it.
 #[tauri::command(async)]
 pub fn git_unstage(
-    ssh_mgr: State<'_, SshManager>,
     path: String,
     file: String,
     conn: Option<SshConn>,
 ) -> Result<(), String> {
-    let mgr = ssh_mgr.inner();
-    match git_out(mgr, &conn, &path, &["restore", "--staged", "--", &file]) {
+    crate::remote::local_only(conn.as_ref())?;
+    match git_out(&path, &["restore", "--staged", "--", &file]) {
         Ok(_) => Ok(()),
         Err(e) => {
-            let head_born = git_raw(mgr, &conn, &path, &["rev-parse", "--verify", "--quiet", "HEAD"])
+            let head_born = git_raw(&path, &["rev-parse", "--verify", "--quiet", "HEAD"])
                 .map(|(_, _, ok)| ok)
                 .unwrap_or(false);
             if head_born {
                 return Err(e);
             }
-            git_out(mgr, &conn, &path, &["rm", "-r", "--cached", "-q", "--", &file]).map(|_| ())
+            git_out(&path, &["rm", "-r", "--cached", "-q", "--", &file]).map(|_| ())
         }
     }
 }
@@ -1138,12 +1019,12 @@ pub fn git_unstage(
 /// recoverable.
 #[tauri::command(async)]
 pub fn git_discard(
-    ssh_mgr: State<'_, SshManager>,
     path: String,
     file: String,
     conn: Option<SshConn>,
 ) -> Result<(), String> {
-    git_out(ssh_mgr.inner(), &conn, &path, &["restore", "--", &file]).map(|_| ())
+    crate::remote::local_only(conn.as_ref())?;
+    git_out(&path, &["restore", "--", &file]).map(|_| ())
 }
 
 /// Commit the index with `message`. On failure the error carries BOTH
@@ -1156,16 +1037,16 @@ pub fn git_discard(
 /// published history, so that's rejected with a clear error instead.
 #[tauri::command(async)]
 pub fn git_commit(
-    ssh_mgr: State<'_, SshManager>,
     path: String,
     message: String,
     amend: Option<bool>,
     conn: Option<SshConn>,
 ) -> Result<String, String> {
+    crate::remote::local_only(conn.as_ref())?;
     let amend = amend.unwrap_or(false);
     if amend {
         let published =
-            git_raw(ssh_mgr.inner(), &conn, &path, &["branch", "--remotes", "--contains", "HEAD"])
+            git_raw(&path, &["branch", "--remotes", "--contains", "HEAD"])
                 .map(|(o, _, ok)| ok && !o.trim().is_empty())
                 .unwrap_or(false);
         if published {
@@ -1177,7 +1058,7 @@ pub fn git_commit(
     } else {
         &["commit", "-m", &message]
     };
-    let (out, err, ok) = git_raw(ssh_mgr.inner(), &conn, &path, args)?;
+    let (out, err, ok) = git_raw(&path, args)?;
     if ok {
         return Ok(out.trim().to_string());
     }
@@ -1215,17 +1096,16 @@ fn looks_protected(err: &str) -> bool {
 /// PR-create link the remote advertises in its push response, if any.
 #[tauri::command(async)]
 pub fn git_push(
-    ssh_mgr: State<'_, SshManager>,
     path: String,
     conn: Option<SshConn>,
 ) -> Result<serde_json::Value, String> {
-    let mgr = ssh_mgr.inner();
-    let direct = git_out(mgr, &conn, &path, &["push"]).map(|_| ()).or_else(|first_err| {
+    crate::remote::local_only(conn.as_ref())?;
+    let direct = git_out(&path, &["push"]).map(|_| ()).or_else(|first_err| {
         if !first_err.contains("no upstream") {
             return Err(first_err);
         }
-        let branch = git_out(mgr, &conn, &path, &["rev-parse", "--abbrev-ref", "HEAD"])?;
-        git_out(mgr, &conn, &path, &["push", "-u", "origin", branch.trim()]).map(|_| ())
+        let branch = git_out(&path, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+        git_out(&path, &["push", "-u", "origin", branch.trim()]).map(|_| ())
     });
     let err = match direct {
         Ok(()) => return Ok(serde_json::json!({ "fallback": false })),
@@ -1234,11 +1114,11 @@ pub fn git_push(
     if !looks_protected(&err) {
         return Err(err);
     }
-    let branch = git_out(mgr, &conn, &path, &["rev-parse", "--abbrev-ref", "HEAD"])?;
-    let short = git_out(mgr, &conn, &path, &["rev-parse", "--short", "HEAD"])?;
+    let branch = git_out(&path, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+    let short = git_out(&path, &["rev-parse", "--short", "HEAD"])?;
     let fallback = format!("push/{}-{}", branch.trim(), short.trim());
     let refspec = format!("HEAD:refs/heads/{fallback}");
-    let (_, stderr, ok) = git_raw(mgr, &conn, &path, &["push", "origin", &refspec])?;
+    let (_, stderr, ok) = git_raw(&path, &["push", "origin", &refspec])?;
     if !ok {
         return Err(format!("{err}\nfallback push to {fallback} also failed: {}", stderr.trim()));
     }
@@ -1254,11 +1134,11 @@ pub fn git_push(
 /// line ("Already up to date.", "Updating ab12..cd34", ...) for the toast.
 #[tauri::command(async)]
 pub fn git_pull(
-    ssh_mgr: State<'_, SshManager>,
     path: String,
     conn: Option<SshConn>,
 ) -> Result<String, String> {
-    git_out(ssh_mgr.inner(), &conn, &path, &["pull", "--ff-only"]).map(|s| s.trim().to_string())
+    crate::remote::local_only(conn.as_ref())?;
+    git_out(&path, &["pull", "--ff-only"]).map(|s| s.trim().to_string())
 }
 
 /// One in-flight draft child plus the generation it was armed with, so a
@@ -1327,26 +1207,25 @@ pub fn git_commit_message_cancel(path: Option<String>) {
 #[tauri::command(async)]
 pub fn git_commit_message(
     app: tauri::AppHandle,
-    ssh_mgr: State<'_, SshManager>,
     path: String,
     conn: Option<SshConn>,
 ) -> Result<String, String> {
-    let mgr = ssh_mgr.inner();
-    let mut diff = git_out(mgr, &conn, &path, &["diff", "--cached"])?;
+    crate::remote::local_only(conn.as_ref())?;
+    let mut diff = git_out(&path, &["diff", "--cached"])?;
     if diff.trim().is_empty() {
         return Err("nothing staged".into());
     }
     if diff.len() > 60_000 {
-        let stat = git_out(mgr, &conn, &path, &["diff", "--cached", "--stat"]).unwrap_or_default();
+        let stat = git_out(&path, &["diff", "--cached", "--stat"]).unwrap_or_default();
         diff = format!("(diff too large — per-file summary instead)\n{stat}");
     }
-    let log = git_out(mgr, &conn, &path, &["log", "--oneline", "-15"]).unwrap_or_default();
-    draft_commit_message(&app, path, conn.is_none(), &diff, &log)
+    let log = git_out(&path, &["log", "--oneline", "-15"]).unwrap_or_default();
+    draft_commit_message(&app, path, true, &diff, &log)
 }
 
 /// The model half of [`git_commit_message`]: draft from the staged `diff`
-/// and recent subjects `log`, however they were read (locally, over the
-/// legacy exec arm, or from hut-server's `git_commit_message` inputs).
+/// and recent subjects `log`, however they were read (locally, or from
+/// hut-server's `git_commit_message` inputs).
 /// `local` runs claude in the repo, which only exists on this machine for a
 /// local anchor.
 pub(crate) fn draft_commit_message(
@@ -1543,17 +1422,12 @@ fn parse_branch_refs(out: &str) -> serde_json::Value {
 /// when there's no upstream (or it's gone), 0/0 when in sync.
 #[tauri::command(async)]
 pub fn git_branches(
-    ssh_mgr: State<'_, SshManager>,
     path: String,
     conn: Option<SshConn>,
 ) -> Result<serde_json::Value, String> {
+    crate::remote::local_only(conn.as_ref())?;
     let fmt = format!("--format={BRANCH_FMT}");
-    let stdout = git_out(
-        ssh_mgr.inner(),
-        &conn,
-        &path,
-        &["for-each-ref", &fmt, "refs/heads", "refs/remotes"],
-    )?;
+    let stdout = git_out(&path, &["for-each-ref", &fmt, "refs/heads", "refs/remotes"])?;
     Ok(parse_branch_refs(&stdout))
 }
 
@@ -1566,14 +1440,13 @@ pub fn git_branches(
 /// checked out in another worktree, …) surface verbatim.
 #[tauri::command(async)]
 pub fn git_checkout(
-    ssh_mgr: State<'_, SshManager>,
     path: String,
     branch: String,
     conn: Option<SshConn>,
 ) -> Result<(), String> {
-    let mgr = ssh_mgr.inner();
+    crate::remote::local_only(conn.as_ref())?;
     let ref_exists = |r: &str| {
-        git_raw(mgr, &conn, &path, &["rev-parse", "--verify", "--quiet", r])
+        git_raw(&path, &["rev-parse", "--verify", "--quiet", r])
             .map(|(_, _, ok)| ok)
             .unwrap_or(false)
     };
@@ -1581,62 +1454,62 @@ pub fn git_checkout(
     {
         if let Some((_, short)) = branch.split_once('/') {
             if !short.is_empty() && !ref_exists(&format!("refs/heads/{short}")) {
-                return git_out(mgr, &conn, &path, &["checkout", "-b", short, "--track", &branch])
+                return git_out(&path, &["checkout", "-b", short, "--track", &branch])
                     .map(|_| ());
             }
         }
     }
-    git_out(mgr, &conn, &path, &["checkout", &branch]).map(|_| ())
+    git_out(&path, &["checkout", &branch]).map(|_| ())
 }
 
 /// Create a branch off HEAD; `checkout` switches to it in the same call.
 #[tauri::command(async)]
 pub fn git_branch_create(
-    ssh_mgr: State<'_, SshManager>,
     path: String,
     name: String,
     checkout: bool,
     conn: Option<SshConn>,
 ) -> Result<(), String> {
+    crate::remote::local_only(conn.as_ref())?;
     let args: &[&str] =
         if checkout { &["checkout", "-b", &name] } else { &["branch", "--", &name] };
-    git_out(ssh_mgr.inner(), &conn, &path, args).map(|_| ())
+    git_out(&path, args).map(|_| ())
 }
 
 /// Delete a local branch. `-d` refuses unmerged branches; `force` = `-D`.
 #[tauri::command(async)]
 pub fn git_branch_delete(
-    ssh_mgr: State<'_, SshManager>,
     path: String,
     name: String,
     force: bool,
     conn: Option<SshConn>,
 ) -> Result<(), String> {
+    crate::remote::local_only(conn.as_ref())?;
     let flag = if force { "-D" } else { "-d" };
-    git_out(ssh_mgr.inner(), &conn, &path, &["branch", flag, "--", &name]).map(|_| ())
+    git_out(&path, &["branch", flag, "--", &name]).map(|_| ())
 }
 
 /// Rename a local branch (`branch -m from to`). Errors verbatim.
 #[tauri::command(async)]
 pub fn git_branch_rename(
-    ssh_mgr: State<'_, SshManager>,
     path: String,
     from: String,
     to: String,
     conn: Option<SshConn>,
 ) -> Result<(), String> {
-    git_out(ssh_mgr.inner(), &conn, &path, &["branch", "-m", "--", &from, &to]).map(|_| ())
+    crate::remote::local_only(conn.as_ref())?;
+    git_out(&path, &["branch", "-m", "--", &from, &to]).map(|_| ())
 }
 
 /// Fetch from the default remote. Network class: git_timeout already gives
 /// `fetch` the 60s leash push/pull get.
 #[tauri::command(async)]
 pub fn git_fetch(
-    ssh_mgr: State<'_, SshManager>,
     path: String,
     conn: Option<SshConn>,
 ) -> Result<(), String> {
-    git_out(ssh_mgr.inner(), &conn, &path, &["fetch"]).map(|_| ())
+    crate::remote::local_only(conn.as_ref())?;
+    git_out(&path, &["fetch"]).map(|_| ())
 }
 
 // ---------------------------------------------------------------------------
@@ -1697,13 +1570,13 @@ fn check_rev(rev: &str) -> Result<(), String> {
 /// not an error; everything else propagates verbatim.
 #[tauri::command(async)]
 pub fn git_log(
-    ssh_mgr: State<'_, SshManager>,
     path: String,
     limit: Option<u32>,
     skip: Option<u32>,
     file: Option<String>,
     conn: Option<SshConn>,
 ) -> Result<Vec<serde_json::Value>, String> {
+    crate::remote::local_only(conn.as_ref())?;
     let fmt = format!("--format={LOG_FIELDS}%x01");
     let n = format!("-n{}", limit.unwrap_or(50));
     let sk = format!("--skip={}", skip.unwrap_or(0));
@@ -1713,7 +1586,7 @@ pub fn git_log(
         args.push("--");
         args.push(f);
     }
-    match git_raw(ssh_mgr.inner(), &conn, &path, &args)? {
+    match git_raw(&path, &args)? {
         (o, _, true) => Ok(parse_log_records(&o)),
         (_, e, false) => {
             let e = e.trim();
@@ -1744,16 +1617,15 @@ fn parse_show_meta(out: &str) -> Option<(serde_json::Value, String)> {
 /// the diff text.
 #[tauri::command(async)]
 pub fn git_show(
-    ssh_mgr: State<'_, SshManager>,
     path: String,
     hash: String,
     file: Option<String>,
     conn: Option<SshConn>,
 ) -> Result<serde_json::Value, String> {
+    crate::remote::local_only(conn.as_ref())?;
     check_rev(&hash)?;
-    let mgr = ssh_mgr.inner();
     let fmt = format!("--format={LOG_FIELDS}%x00%b");
-    let meta_out = git_out(mgr, &conn, &path, &["show", "--no-patch", &fmt, &hash])?;
+    let meta_out = git_out(&path, &["show", "--no-patch", &fmt, &hash])?;
     let (meta, body) =
         parse_show_meta(&meta_out).ok_or_else(|| "unparseable git show output".to_string())?;
     let mut args: Vec<&str> = vec!["show", "--format=", "--patch", &hash];
@@ -1761,7 +1633,7 @@ pub fn git_show(
         args.push("--");
         args.push(f);
     }
-    let diff = git_out(mgr, &conn, &path, &args)?;
+    let diff = git_out(&path, &args)?;
     Ok(serde_json::json!({ "meta": meta, "body": body, "diff": diff }))
 }
 
@@ -1808,15 +1680,15 @@ fn parse_blame_porcelain(out: &str) -> Option<serde_json::Value> {
 /// isUncommitted=true.
 #[tauri::command(async)]
 pub fn git_blame_line(
-    ssh_mgr: State<'_, SshManager>,
     path: String,
     file: String,
     line: u32,
     conn: Option<SshConn>,
 ) -> Result<serde_json::Value, String> {
+    crate::remote::local_only(conn.as_ref())?;
     let range = format!("{line},{line}");
     let out =
-        git_out(ssh_mgr.inner(), &conn, &path, &["blame", "--porcelain", "-L", &range, "--", &file])?;
+        git_out(&path, &["blame", "--porcelain", "-L", &range, "--", &file])?;
     parse_blame_porcelain(&out).ok_or_else(|| "unparseable blame output".to_string())
 }
 
@@ -1824,72 +1696,41 @@ pub fn git_blame_line(
 // Hunk-level stage/unstage (#62).
 
 /// Apply a patch to the INDEX (`apply --cached [-R] --unidiff-zero`), fed via
-/// stdin. Local: a piped Command stdin (written off-thread so a large patch
-/// can't deadlock against the pipe). Remote: the SSH exec seam has no stdin —
-/// exec_inner only reads the channel — so the patch rides the command line
-/// instead: `printf '%s' '<sq-quoted patch>' | git apply … -` in one exec, no
-/// temp file, byte-verbatim (printf's format is a literal %s, so `%` and `\`
-/// in the patch pass through untouched). Errors propagate verbatim.
-fn git_apply_patch(
-    mgr: &SshManager,
-    conn: &Option<SshConn>,
-    path: &str,
-    patch: &str,
-    reverse: bool,
-) -> Result<(), String> {
+/// a piped stdin (written off-thread so a large patch can't deadlock against
+/// the pipe). Errors propagate verbatim.
+fn git_apply_patch(path: &str, patch: &str, reverse: bool) -> Result<(), String> {
+    use std::io::Write;
     // git apply insists on a terminating newline; hunk text sliced out of a
     // diff view often lacks it.
     let patch: String = if patch.ends_with('\n') { patch.into() } else { format!("{patch}\n") };
-    match conn {
-        None => {
-            use std::io::Write;
-            let mut args = vec!["apply", "--cached"];
-            if reverse {
-                args.push("-R");
-            }
-            args.extend(["--unidiff-zero", "-"]);
-            let mut child = std::process::Command::new("git")
-                .arg("-C")
-                .arg(path)
-                .args(&args)
-                .env("GIT_TERMINAL_PROMPT", "0")
-                .env("GIT_OPTIONAL_LOCKS", "0")
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .spawn()
-                .map_err(|e| e.to_string())?;
-            let mut stdin = child.stdin.take().ok_or("no stdin")?;
-            let writer = std::thread::spawn(move || {
-                let _ = stdin.write_all(patch.as_bytes());
-                // dropping stdin sends EOF
-            });
-            let out = child.wait_with_output().map_err(|e| e.to_string())?;
-            let _ = writer.join();
-            if out.status.success() {
-                Ok(())
-            } else {
-                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                Err(if err.is_empty() { "git apply failed".into() } else { err })
-            }
-        }
-        Some(c) => {
-            let cmd = format!(
-                "printf '%s' {} | GIT_TERMINAL_PROMPT=0 GIT_OPTIONAL_LOCKS=0 \
-                 git -C {} apply --cached{} --unidiff-zero -",
-                sq(&patch),
-                sq(path),
-                if reverse { " -R" } else { "" },
-            );
-            match mgr.exec_deadline(c, &cmd, std::time::Duration::from_secs(15))? {
-                Some((_, _, 0)) => Ok(()),
-                Some((_, err, _)) => {
-                    let err = err.trim();
-                    Err(if err.is_empty() { "git apply failed".into() } else { err.to_string() })
-                }
-                None => Err("git apply timed out after 15s".into()),
-            }
-        }
+    let mut args = vec!["apply", "--cached"];
+    if reverse {
+        args.push("-R");
+    }
+    args.extend(["--unidiff-zero", "-"]);
+    let mut child = std::process::Command::new("git")
+        .arg("-C")
+        .arg(path)
+        .args(&args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let mut stdin = child.stdin.take().ok_or("no stdin")?;
+    let writer = std::thread::spawn(move || {
+        let _ = stdin.write_all(patch.as_bytes());
+        // dropping stdin sends EOF
+    });
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    let _ = writer.join();
+    if out.status.success() {
+        Ok(())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(if err.is_empty() { "git apply failed".into() } else { err })
     }
 }
 
@@ -1897,24 +1738,24 @@ fn git_apply_patch(
 /// its file headers) to the index only.
 #[tauri::command(async)]
 pub fn git_stage_hunk(
-    ssh_mgr: State<'_, SshManager>,
     path: String,
     patch: String,
     conn: Option<SshConn>,
 ) -> Result<(), String> {
-    git_apply_patch(ssh_mgr.inner(), &conn, &path, &patch, false)
+    crate::remote::local_only(conn.as_ref())?;
+    git_apply_patch(&path, &patch, false)
 }
 
 /// Unstage one hunk (#62): reverse-apply `patch` to the index (`-R`); the
 /// working tree is untouched.
 #[tauri::command(async)]
 pub fn git_unstage_hunk(
-    ssh_mgr: State<'_, SshManager>,
     path: String,
     patch: String,
     conn: Option<SshConn>,
 ) -> Result<(), String> {
-    git_apply_patch(ssh_mgr.inner(), &conn, &path, &patch, true)
+    crate::remote::local_only(conn.as_ref())?;
+    git_apply_patch(&path, &patch, true)
 }
 
 // ---------------------------------------------------------------------------
@@ -1946,16 +1787,11 @@ fn parse_stash_list(out: &str) -> Vec<serde_json::Value> {
 /// is git's subject line ("WIP on main: …" / "On feat: <msg>").
 #[tauri::command(async)]
 pub fn git_stash_list(
-    ssh_mgr: State<'_, SshManager>,
     path: String,
     conn: Option<SshConn>,
 ) -> Result<Vec<serde_json::Value>, String> {
-    let out = git_out(
-        ssh_mgr.inner(),
-        &conn,
-        &path,
-        &["stash", "list", "--format=%gd%x00%at%x00%s%x01"],
-    )?;
+    crate::remote::local_only(conn.as_ref())?;
+    let out = git_out(&path, &["stash", "list", "--format=%gd%x00%at%x00%s%x01"])?;
     Ok(parse_stash_list(&out))
 }
 
@@ -1963,12 +1799,12 @@ pub fn git_stash_list(
 /// its default "WIP on <branch>" subject.
 #[tauri::command(async)]
 pub fn git_stash_push(
-    ssh_mgr: State<'_, SshManager>,
     path: String,
     message: Option<String>,
     include_untracked: bool,
     conn: Option<SshConn>,
 ) -> Result<(), String> {
+    crate::remote::local_only(conn.as_ref())?;
     let mut args = vec!["stash", "push"];
     if include_untracked {
         args.push("--include-untracked");
@@ -1978,34 +1814,34 @@ pub fn git_stash_push(
         args.push("-m");
         args.push(m);
     }
-    git_out(ssh_mgr.inner(), &conn, &path, &args).map(|_| ())
+    git_out(&path, &args).map(|_| ())
 }
 
 /// `stash apply|pop stash@{index}` (#63). Conflicts surface as the verbatim
 /// git error plus "C" entries via the status service.
 #[tauri::command(async)]
 pub fn git_stash_apply(
-    ssh_mgr: State<'_, SshManager>,
     path: String,
     index: u32,
     pop: bool,
     conn: Option<SshConn>,
 ) -> Result<(), String> {
+    crate::remote::local_only(conn.as_ref())?;
     let sel = format!("stash@{{{index}}}");
     let sub = if pop { "pop" } else { "apply" };
-    git_out(ssh_mgr.inner(), &conn, &path, &["stash", sub, &sel]).map(|_| ())
+    git_out(&path, &["stash", sub, &sel]).map(|_| ())
 }
 
 /// `stash drop stash@{index}` (#63).
 #[tauri::command(async)]
 pub fn git_stash_drop(
-    ssh_mgr: State<'_, SshManager>,
     path: String,
     index: u32,
     conn: Option<SshConn>,
 ) -> Result<(), String> {
+    crate::remote::local_only(conn.as_ref())?;
     let sel = format!("stash@{{{index}}}");
-    git_out(ssh_mgr.inner(), &conn, &path, &["stash", "drop", &sel]).map(|_| ())
+    git_out(&path, &["stash", "drop", &sel]).map(|_| ())
 }
 
 // ---------------------------------------------------------------------------
@@ -2015,13 +1851,13 @@ pub fn git_stash_drop(
 /// its "C" entries surface through the status service on its next tick.
 #[tauri::command(async)]
 pub fn git_revert(
-    ssh_mgr: State<'_, SshManager>,
     path: String,
     hash: String,
     conn: Option<SshConn>,
 ) -> Result<(), String> {
+    crate::remote::local_only(conn.as_ref())?;
     check_rev(&hash)?;
-    git_out(ssh_mgr.inner(), &conn, &path, &["revert", "--no-edit", &hash]).map(|_| ())
+    git_out(&path, &["revert", "--no-edit", &hash]).map(|_| ())
 }
 
 /// `reset --soft|--mixed <hash>` (#71). `--hard` is deliberately not offered
@@ -2029,19 +1865,19 @@ pub fn git_revert(
 /// escape hatch.
 #[tauri::command(async)]
 pub fn git_reset(
-    ssh_mgr: State<'_, SshManager>,
     path: String,
     hash: String,
     mode: String,
     conn: Option<SshConn>,
 ) -> Result<(), String> {
+    crate::remote::local_only(conn.as_ref())?;
     check_rev(&hash)?;
     let flag = match mode.as_str() {
         "soft" => "--soft",
         "mixed" => "--mixed",
         _ => return Err(format!("reset mode must be \"soft\" or \"mixed\", got {mode:?}")),
     };
-    git_out(ssh_mgr.inner(), &conn, &path, &["reset", flag, &hash]).map(|_| ())
+    git_out(&path, &["reset", flag, &hash]).map(|_| ())
 }
 
 // ---------------------------------------------------------------------------
@@ -2078,30 +1914,18 @@ fn parse_submodule_status(out: &str) -> Vec<serde_json::Value> {
 }
 
 /// Submodule states (#72): `[{path, dirty, initialized}]`. Cheap for the
-/// common case: when `.gitmodules` is absent (local fs stat / one remote
-/// `test -f`) this returns [] without spawning git at all.
+/// common case: when `.gitmodules` is absent this returns [] without
+/// spawning git at all.
 #[tauri::command(async)]
 pub fn git_submodule_status(
-    ssh_mgr: State<'_, SshManager>,
     path: String,
     conn: Option<SshConn>,
 ) -> Result<Vec<serde_json::Value>, String> {
-    let mgr = ssh_mgr.inner();
-    let has_gitmodules = match &conn {
-        None => std::path::Path::new(&path).join(".gitmodules").is_file(),
-        Some(c) => {
-            let probe = format!("{}/.gitmodules", path.trim_end_matches('/'));
-            let cmd = format!("test -f {} && echo y", sq(&probe));
-            match mgr.exec_deadline(c, &cmd, std::time::Duration::from_secs(15))? {
-                Some((out, _, _)) => out.trim() == "y",
-                None => return Err("gitmodules probe timed out after 15s".into()),
-            }
-        }
-    };
-    if !has_gitmodules {
+    crate::remote::local_only(conn.as_ref())?;
+    if !std::path::Path::new(&path).join(".gitmodules").is_file() {
         return Ok(vec![]);
     }
-    let out = git_out(mgr, &conn, &path, &["submodule", "status", "--recursive"])?;
+    let out = git_out(&path, &["submodule", "status", "--recursive"])?;
     Ok(parse_submodule_status(&out))
 }
 
@@ -2113,51 +1937,37 @@ fn is_lfs_pointer(head: &[u8]) -> bool {
         .contains("version https://git-lfs.github.com/spec")
 }
 
-/// Is `file` (relative to `path`) an LFS pointer (#72)? Local: read the first
-/// 200 bytes in Rust; remote: one `head -c 200` exec. A missing/unreadable
-/// file reads as false — the caller is deciding whether to warn, not auditing.
+/// Is `file` (relative to `path`) an LFS pointer (#72)? Reads the first 200
+/// bytes. A missing/unreadable file reads as false — the caller is deciding
+/// whether to warn, not auditing.
 #[tauri::command(async)]
 pub fn git_check_lfs(
-    ssh_mgr: State<'_, SshManager>,
     path: String,
     file: String,
     conn: Option<SshConn>,
 ) -> Result<bool, String> {
-    match &conn {
-        None => {
-            use std::io::Read;
-            let full = std::path::Path::new(&path).join(&file);
-            let Ok(f) = std::fs::File::open(&full) else { return Ok(false) };
-            let mut buf = [0u8; 200];
-            let mut n = 0;
-            let mut reader = f;
-            while n < buf.len() {
-                match reader.read(&mut buf[n..]) {
-                    Ok(0) => break,
-                    Ok(k) => n += k,
-                    Err(_) => break,
-                }
-            }
-            Ok(is_lfs_pointer(&buf[..n]))
-        }
-        Some(c) => {
-            let full = format!("{}/{}", path.trim_end_matches('/'), file);
-            let cmd = format!("head -c 200 {} 2>/dev/null", sq(&full));
-            match ssh_mgr.inner().exec_deadline(c, &cmd, std::time::Duration::from_secs(15))? {
-                Some((out, _, _)) => Ok(is_lfs_pointer(out.as_bytes())),
-                None => Err("lfs probe timed out after 15s".into()),
-            }
+    crate::remote::local_only(conn.as_ref())?;
+    use std::io::Read;
+    let full = std::path::Path::new(&path).join(&file);
+    let Ok(f) = std::fs::File::open(&full) else { return Ok(false) };
+    let mut buf = [0u8; 200];
+    let mut n = 0;
+    let mut reader = f;
+    while n < buf.len() {
+        match reader.read(&mut buf[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(_) => break,
         }
     }
+    Ok(is_lfs_pointer(&buf[..n]))
 }
 
 /// Watch `<repo>/.claude/worktrees` for Claude-created worktrees. On any change
 /// we re-scan and emit the full list, so the frontend reconciles nested anchors
 /// (robust against FSEvents coalescing / empty event paths). Replaces any
-/// existing watcher for this anchor.
-///
-/// Remote anchors have no local worktrees tree and notify can't watch a remote
-/// filesystem, so this is a no-op for them (worktrees don't apply remotely).
+/// existing watcher for this anchor. An SSH workspace's worktrees are
+/// watched by its hut-server.
 #[tauri::command(async)]
 pub fn watch_worktrees(
     app: tauri::AppHandle,
@@ -2166,9 +1976,7 @@ pub fn watch_worktrees(
     repo_path: String,
     conn: Option<SshConn>,
 ) -> Result<(), String> {
-    if conn.is_some() {
-        return Ok(());
-    }
+    crate::remote::local_only(conn.as_ref())?;
     let app_ev = app.clone();
     let id = anchor_id.clone();
     let repo = repo_path.clone();

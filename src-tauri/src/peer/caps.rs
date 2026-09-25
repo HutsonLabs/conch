@@ -30,7 +30,10 @@ use std::sync::Mutex;
 //
 // 2: a workspace on a paired device runs on hut-server there
 // (`peer::transport`), not on `dispatch/1` frames; a device on 1 has no way
-// to serve it. `dispatch/1` itself still rides the link until Phase 8.
+// to serve it. Since the cut-over (Phase 8) no device runs `dispatch/1`
+// frames at all; the cap stays in the hello so a build from before it
+// still completes the handshake, and each command it sends is answered with
+// the error that says to update it (`peer::serve::dispatch_refusal`).
 pub const PROTO_VERSION: u32 = 2;
 
 /// Overrides the version this daemon reports as its own build, so a test can
@@ -45,8 +48,8 @@ pub fn app_version() -> String {
         .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
 }
 
-// The one cap that is not optional: without frame forwarding there is no peer
-// link at all, only a socket that agrees on the weather.
+// The one cap that is not optional: every build on protocol 2 advertises it,
+// so a handshake without it is a machine this one can't talk to at all.
 pub const CAP_DISPATCH: &str = "dispatch/1";
 pub const CAP_FS: &str = "fs/1";
 pub const CAP_PTY: &str = "pty/1";

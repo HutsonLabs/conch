@@ -10,19 +10,14 @@
 // the whole write path to a running agent — nothing else in the app speaks
 // the control protocol.
 //
-// Everything runs as short-lived shell snippets through the same two
-// transports agents.rs uses (`sh -c` locally, a login shell over the pooled
-// ssh connection remotely), so local and remote agents are answered
-// identically. Peer-hosted agents never reach this module directly: dispatch
-// forwards the whole frame to the peer daemon (conn `{kind:"peer",id}` is
-// intercepted before the command match), which runs these commands against
-// its own local dirs.
+// Everything runs as short-lived shell snippets through `sh -c` on this
+// machine. An agent on an SSH host or a paired device is answered by that
+// host's hut-server (`hut_core::answers`, the same snippets there), which
+// the command's `conn` routes to before anything here runs.
 
 use serde_json::{json, Value};
-use tauri::State;
-
 use crate::agents::{q, run_local};
-use crate::ssh::{self, SshConn};
+use crate::ssh::SshConn;
 
 /// How much of out.ndjson's tail the pending-request scan reads. The pending
 /// prompt sits at the end of the stream; 64 KiB holds the last few turns of
@@ -64,22 +59,6 @@ fn check_id(id: &str) -> Result<(), String> {
     }
 }
 
-/// Run a snippet on the agent's host — `sh -c` locally, a login shell over the
-/// pooled ssh connection remotely (agents.rs's run_script, whose remote arm is
-/// private; the local arm is its exported `run_local`).
-fn run_on_host(
-    ssh_mgr: &ssh::SshManager,
-    conn: Option<&SshConn>,
-    script: &str,
-) -> Result<(String, String), String> {
-    match conn {
-        Some(c) => {
-            let (out, err, _) = ssh_mgr.exec(c, &format!("\"$SHELL\" -lc {}", q(script)))?;
-            Ok((out, err))
-        }
-        None => run_local(script),
-    }
-}
 
 // --- phase 1: find the pending request in the transcript tail ----------------
 
@@ -449,18 +428,12 @@ fn parse_deliver(out: &str, err: &str) -> Result<Value, String> {
     Err(if err.is_empty() { "answer failed".into() } else { err.to_string() })
 }
 
-/// Deliver one frame to an unattached agent on whichever host owns it, through
-/// the claim guard: `claim_key` names the specific pending prompt this frame
-/// answers, and exactly one delivery per key ever reaches the FIFO.
-fn deliver(
-    ssh_mgr: &ssh::SshManager,
-    conn: Option<&SshConn>,
-    agent_id: &str,
-    claim_key: &str,
-    frame: &str,
-) -> Result<Value, String> {
+/// Deliver one frame to an unattached agent through the claim guard:
+/// `claim_key` names the specific pending prompt this frame answers, and
+/// exactly one delivery per key ever reaches the FIFO.
+fn deliver(agent_id: &str, claim_key: &str, frame: &str) -> Result<Value, String> {
     let claim = claim_for(claim_key);
-    let (out, err) = run_on_host(ssh_mgr, conn, &deliver_script(agent_id, frame, &claim))?;
+    let (out, err) = run_local(&deliver_script(agent_id, frame, &claim))?;
     parse_deliver(&out, &err)
 }
 
@@ -510,25 +483,24 @@ fn text_claim_key(tail: &str) -> String {
 // --- commands ----------------------------------------------------------------
 
 /// Answer an unattached agent's pending tool-permission request — the fleet
-/// card's allow once / always / deny, addressed by agent id + optional conn
-/// (`null` local, `{host,user?,port?}` ssh; peer conns are forwarded whole by
-/// dispatch and never reach here). The pending request is read from the
-/// transcript tail on the agent's host; `request_id`, when the caller knows
+/// card's allow once / always / deny, addressed by agent id on this machine
+/// (a remote `conn` is its hut-server's). The pending request is read from
+/// the transcript tail; `request_id`, when the caller knows
 /// which request it is answering, guards against the prompt having changed
 /// between the card render and the click.
 #[tauri::command(async)]
 pub fn agent_answer_permission(
-    ssh_mgr: State<'_, ssh::SshManager>,
     agent_id: String,
     decision: String,
     request_id: Option<Value>,
     conn: Option<SshConn>,
 ) -> Result<Value, String> {
+    crate::remote::local_only(conn.as_ref())?;
     check_id(&agent_id)?;
     if !matches!(decision.as_str(), "allow" | "always" | "deny") {
         return Err(format!("bad decision: {decision} (allow | always | deny)"));
     }
-    let (out, _) = run_on_host(&ssh_mgr, conn.as_ref(), &tail_script(&agent_id))?;
+    let (out, _) = run_local(&tail_script(&agent_id))?;
     let tail = parse_tail(&out)?;
     let pending = pending_permission(&tail)
         .ok_or("no pending permission request — it may already be answered")?;
@@ -539,7 +511,7 @@ pub fn agent_answer_permission(
     }
     let frame = permission_frame(&pending, &decision)?;
     let key = request_id_key(&pending.request_id);
-    let mut result = deliver(&ssh_mgr, conn.as_ref(), &agent_id, &key, &frame)?;
+    let mut result = deliver(&agent_id, &key, &frame)?;
     if let Some(o) = result.as_object_mut() {
         o.insert("requestId".into(), pending.request_id.clone());
         o.insert("tool".into(), Value::String(pending.tool_name.clone()));
@@ -556,17 +528,13 @@ pub fn agent_answer_permission(
 /// so two viewers replying to the same stalled question race one claim while
 /// a later, different question is freely answerable.
 #[tauri::command(async)]
-pub fn agent_answer_text(
-    ssh_mgr: State<'_, ssh::SshManager>,
-    agent_id: String,
-    text: String,
-    conn: Option<SshConn>,
-) -> Result<Value, String> {
+pub fn agent_answer_text(agent_id: String, text: String, conn: Option<SshConn>) -> Result<Value, String> {
+    crate::remote::local_only(conn.as_ref())?;
     check_id(&agent_id)?;
     let frame = text_frame(validate_text(&text)?);
-    let (out, _) = run_on_host(&ssh_mgr, conn.as_ref(), &tail_script(&agent_id))?;
+    let (out, _) = run_local(&tail_script(&agent_id))?;
     let key = text_claim_key(&parse_tail(&out)?);
-    deliver(&ssh_mgr, conn.as_ref(), &agent_id, &key, &frame)
+    deliver(&agent_id, &key, &frame)
 }
 
 // --- tests -------------------------------------------------------------------

@@ -3,28 +3,24 @@
 // paths plus light metadata — memory, the CLAUDE.md chain, skills, hooks, and
 // MCP servers. Nothing is copied and nothing is interpreted beyond counting:
 // every row the card renders is the real file on the anchor's host, returned
-// as a path for the editor pane to open (locally, or over SFTP for an SSH
-// anchor). This module implements no memory of its own; it reads the CLI's
-// files where the CLI keeps them.
+// as a path for the editor pane to open. This module implements no memory of
+// its own; it reads the CLI's files where the CLI keeps them.
 //
-// Routing follows the fs commands' shape (`conn: Option<SshConn>` — None runs
-// local std::fs, Some routes over the pooled SSH connection), but instead of
-// duplicating every walk twice the enumeration runs once over a minimal
-// filesystem trait with a local and a remote impl. That keeps the two arms
-// provably identical — the only thing the remote arm changes is where `$HOME`
-// and the bytes come from — and lets the tests drive the exact production
-// walk against fixture trees and against a recording mock (the routing-shape
-// coverage for the SSH arm).
+// This machine's context is enumerated here; an SSH workspace's is its
+// hut-server's (`hut_core::agent_context`), which the command's `conn`
+// routes to before this runs. The enumeration runs over a minimal
+// filesystem trait so the tests drive the exact production walk against
+// fixture trees and against a recording mock.
 
 use serde_json::{json, Value};
 
-use crate::ssh::{SshConn, SshManager};
+use crate::ssh::SshConn;
 
 // --- Filesystem seam ---------------------------------------------------------
 
 /// The minimal view of the anchor host the enumeration needs. Paths are
-/// absolute '/'-separated strings on that host — macOS locally, POSIX over
-/// SSH — so plain string joins are correct on both arms.
+/// absolute '/'-separated strings on that host, so plain string joins are
+/// correct.
 trait ContextFs {
     /// The anchor host's home directory (the CLI's config root lives under it).
     fn home(&self) -> Result<String, String>;
@@ -61,46 +57,6 @@ impl ContextFs for LocalFs {
             .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
             .filter_map(|e| e.file_name().into_string().ok())
             .collect();
-        out.sort();
-        out
-    }
-}
-
-/// Remote arm: the pooled SSH connection. Reads go through `cat` over exec
-/// with an explicit exit-9 "no file" sentinel (the same convention
-/// claude.rs::remote_read_claude_json uses) so a missing file is Ok(None)
-/// and a genuine cat failure stays an Err — SFTP read errors can't make that
-/// distinction. Listings ride the existing SFTP session; home is the SFTP
-/// session's own starting directory.
-struct RemoteFs<'a> {
-    mgr: &'a SshManager,
-    conn: &'a SshConn,
-}
-
-impl ContextFs for RemoteFs<'_> {
-    fn home(&self) -> Result<String, String> {
-        self.mgr.sftp_realpath(self.conn, "~")
-    }
-
-    fn read(&self, path: &str) -> Result<Option<String>, String> {
-        let script =
-            format!(r#"f={}; if [ -f "$f" ]; then cat "$f"; else exit 9; fi"#, crate::agents::q(path));
-        let (out, err, code) = self.mgr.exec(self.conn, &script)?;
-        match code {
-            0 => Ok(Some(out)),
-            9 => Ok(None),
-            _ => Err(if err.trim().is_empty() {
-                format!("reading remote {path} failed (exit {code})")
-            } else {
-                err.trim().to_string()
-            }),
-        }
-    }
-
-    fn subdirs(&self, path: &str) -> Vec<String> {
-        let Ok(entries) = self.mgr.sftp_list(self.conn, path) else { return vec![] };
-        let mut out: Vec<String> =
-            entries.into_iter().filter(|e| e.is_dir).map(|e| e.name).collect();
         out.sort();
         out
     }
@@ -333,25 +289,16 @@ fn enumerate(fs: &dyn ContextFs, cwd: &str) -> Result<Value, String> {
 
 /// Everything the anchored session's CLI will read, for the context card:
 /// `{ cwd, memory, claudeMd, skills, hooks, mcpServers }`. All values are
-/// paths + counts on the anchor host — `conn` null reads this machine, an SSH
-/// conn reads the remote one over the pooled connection. The frontend opens
-/// the returned paths in the editor pane; nothing is copied.
+/// paths + counts on this machine. The frontend opens the returned paths in
+/// the editor pane; nothing is copied.
 #[tauri::command(async)]
-pub fn agent_context(
-    ssh_mgr: tauri::State<'_, SshManager>,
-    cwd: String,
-    conn: Option<SshConn>,
-) -> Result<Value, String> {
-    match &conn {
-        Some(c) => enumerate(&RemoteFs { mgr: &ssh_mgr, conn: c }, &cwd),
-        None => enumerate(&LocalFs, &cwd),
-    }
+pub fn agent_context(cwd: String, conn: Option<SshConn>) -> Result<Value, String> {
+    crate::remote::local_only(conn.as_ref())?;
+    enumerate(&LocalFs, &cwd)
 }
 
 // The tests drive the exact production walk (`enumerate`) against fixture
-// home/repo trees through the same trait the commands use, so the local and
-// SSH arms are covered by construction: the remote impl differs only in where
-// home() and the bytes come from, which the routing-shape tests pin.
+// home/repo trees through the same trait the command uses.
 #[cfg(test)]
 mod tests {
     use super::*;

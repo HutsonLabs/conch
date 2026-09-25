@@ -13,18 +13,15 @@
 // and writers address an agent by id, opening the FIFO for one line and letting
 // go again (answers.rs).
 //
-// The same shell snippets drive local and remote agents — the only difference
-// is whether they run through `sh -c` here or `"$SHELL" -lc` over an ssh exec
-// channel — so a caller never has to know which host an agent is on. This
-// machine's list, stop and forget go through hut_core::agents, the copy
-// hut-server runs on a remote host; the ssh arm and the headless spawn
-// (`th agent run`) still run the snippets below.
+// This machine's list, stop and forget go through hut_core::agents, the same
+// code an SSH host's or a paired device's hut-server runs for its agents
+// (the `agents` capability), so a caller never has to know which host an
+// agent is on. The headless spawn (`th agent run`) still runs the spawn
+// snippet below through `sh -c` here.
 
 use std::process::Command;
 
-use tauri::State;
-
-use crate::ssh::{self, SshConn};
+use crate::ssh::SshConn;
 
 /// Dead agents untouched for this long are pruned by `agents_list`.
 const PRUNE_AFTER_SECS: u64 = 14 * 24 * 60 * 60;
@@ -210,56 +207,7 @@ done
     )
 }
 
-// These two are per-agent snippets rather than whole scripts: a bulk stop/clear
-// concatenates one per agent so N agents still cost a single round trip. Hence
-// no `exit 0` — the caller appends it.
-fn stop_script(id: &str) -> String {
-    format!(
-        r#"AGDIR={dir}
-pid=$(cat "$AGDIR/pid" 2>/dev/null | tr -d ' \n')
-[ -n "$pid" ] && kill "$pid" 2>/dev/null
-"#,
-        dir = dir_expr(id)
-    )
-}
-
-fn forget_script(id: &str) -> String {
-    format!(
-        r#"AGDIR={dir}
-pid=$(cat "$AGDIR/pid" 2>/dev/null | tr -d ' \n')
-[ -n "$pid" ] && kill "$pid" 2>/dev/null
-case "$AGDIR" in
-  */.term-hut/agents/*) rm -rf "$AGDIR" ;;
-esac
-"#,
-        dir = dir_expr(id)
-    )
-}
-
-// One script for a whole list of agents. `each` is stop_script or forget_script.
-fn bulk_script(ids: &[String], each: fn(&str) -> String) -> String {
-    let mut s = String::new();
-    for id in ids {
-        s.push_str(&each(id));
-    }
-    s.push_str("exit 0\n");
-    s
-}
-
-// --- Running a snippet on either host --------------------------------------
-
-// Run a short-lived snippet on an ssh host and return (stdout, stderr),
-// through a login shell so the host's PATH is loaded. This machine's agents
-// go through hut_core::agents (the same snippets, the same code hut-server
-// runs on a remote), and `run_local` below.
-fn run_script(
-    ssh_mgr: &ssh::SshManager,
-    conn: &SshConn,
-    script: &str,
-) -> Result<(String, String), String> {
-    let (out, err, _) = ssh_mgr.exec(conn, &format!("\"$SHELL\" -lc {}", q(script)))?;
-    Ok((out, err))
-}
+// --- Running on this machine -----------------------------------------------
 
 /// This machine, as hut_core::agents sees it: our `$HOME` and `$PATH`.
 fn local_host() -> Result<hut_core::agents::Host, String> {
@@ -1100,88 +1048,39 @@ fn core_err(e: hut_core::CoreError) -> String {
 
 /// Kill an agent's process. Only ever user-initiated.
 #[tauri::command(async)]
-pub fn agent_stop(
-    ssh_mgr: State<'_, ssh::SshManager>,
-    agent_id: String,
-    conn: Option<SshConn>,
-) -> Result<(), String> {
-    agents_stop_all(ssh_mgr, vec![agent_id], conn)
+pub fn agent_stop(agent_id: String, conn: Option<SshConn>) -> Result<(), String> {
+    agents_stop_all(vec![agent_id], conn)
 }
 
 /// Kill an agent (if alive) and delete its directory.
 #[tauri::command(async)]
-pub fn agent_forget(
-    ssh_mgr: State<'_, ssh::SshManager>,
-    agent_id: String,
-    conn: Option<SshConn>,
-) -> Result<(), String> {
-    agents_clear_all(ssh_mgr, vec![agent_id], conn)
+pub fn agent_forget(agent_id: String, conn: Option<SshConn>) -> Result<(), String> {
+    agents_clear_all(vec![agent_id], conn)
 }
 
 /// Kill a whole list of agents in one round trip, keeping their directories (so
 /// their recorded output stays readable). The frontend passes the ids it is
 /// showing for one host, so a bulk stop never reaches agents on another.
 #[tauri::command(async)]
-pub fn agents_stop_all(
-    ssh_mgr: State<'_, ssh::SshManager>,
-    agent_ids: Vec<String>,
-    conn: Option<SshConn>,
-) -> Result<(), String> {
-    let Some(conn) = conn else {
-        return hut_core::agents::stop(&local_host()?, &agent_ids).map_err(core_err);
-    };
-    for id in &agent_ids {
-        check_id(id)?;
-    }
-    if agent_ids.is_empty() {
-        return Ok(());
-    }
-    run_script(&ssh_mgr, &conn, &bulk_script(&agent_ids, stop_script))?;
-    Ok(())
+pub fn agents_stop_all(agent_ids: Vec<String>, conn: Option<SshConn>) -> Result<(), String> {
+    crate::remote::local_only(conn.as_ref())?;
+    hut_core::agents::stop(&local_host()?, &agent_ids).map_err(core_err)
 }
 
 /// Kill a whole list of agents and delete their directories.
 #[tauri::command(async)]
-pub fn agents_clear_all(
-    ssh_mgr: State<'_, ssh::SshManager>,
-    agent_ids: Vec<String>,
-    conn: Option<SshConn>,
-) -> Result<(), String> {
-    let Some(conn) = conn else {
-        return hut_core::agents::forget(&local_host()?, &agent_ids).map_err(core_err);
-    };
-    for id in &agent_ids {
-        check_id(id)?;
-    }
-    if agent_ids.is_empty() {
-        return Ok(());
-    }
-    run_script(&ssh_mgr, &conn, &bulk_script(&agent_ids, forget_script))?;
-    Ok(())
+pub fn agents_clear_all(agent_ids: Vec<String>, conn: Option<SshConn>) -> Result<(), String> {
+    crate::remote::local_only(conn.as_ref())?;
+    hut_core::agents::forget(&local_host()?, &agent_ids).map_err(core_err)
 }
 
 /// Every agent on a host, live or dead — the source of truth for the agents
 /// view, so any device that can reach the host sees the same list. Each entry's
 /// meta.jsonl patches are merged last-wins into a single `meta` object.
 #[tauri::command(async)]
-pub fn agents_list(
-    ssh_mgr: State<'_, ssh::SshManager>,
-    conn: Option<SshConn>,
-) -> Result<Vec<serde_json::Value>, String> {
-    let Some(conn) = conn else {
-        return hut_core::agents::list(&local_host()?).map_err(core_err);
-    };
-    let (out, _) = run_script(&ssh_mgr, &conn, &list_script())?;
-    let mut agents = Vec::new();
-    for line in out.lines() {
-        let Ok(mut v) = serde_json::from_str::<serde_json::Value>(line) else {
-            continue;
-        };
-        v["meta"] = merge_meta(v.get("meta"));
-        agents.push(v);
-    }
-    agents.sort_by_key(|a| std::cmp::Reverse(a["mtime"].as_u64().unwrap_or(0)));
-    Ok(agents)
+pub fn agents_list(conn: Option<SshConn>) -> Result<Vec<serde_json::Value>, String> {
+    crate::remote::local_only(conn.as_ref())?;
+    hut_core::agents::list(&local_host()?).map_err(core_err)
 }
 
 // Last-wins merge of one agent's meta.jsonl patch array into the single meta

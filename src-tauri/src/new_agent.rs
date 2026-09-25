@@ -1,18 +1,12 @@
 // E10's launch seam: the new-agent dialog's printed `th agent run …` line IS
 // what runs. One command — `new_agent_launch` — writes the opening prompt to
-// ~/.term-hut/prompts/<label-slug>.md on the target host, then executes the
-// command line the dialog printed:
-//
-//   - locally, by exec'ing this very binary (the app IS the `th` CLI — see
-//     cli.rs — so the symlink on PATH and the running app are the same
-//     entrypoint) through `sh -c`, which is also what gives `~` and the quoted
-//     label their ordinary shell meaning;
-//   - over SSH, through the pooled connection's login shell (the same
-//     `"$SHELL" -lc` framing agents.rs uses), where `th` resolves from the
-//     remote PATH;
-//   - to a paired peer, by forwarding the whole frame over the peer link
-//     (dispatch's conn contract), degrading to the pairing's bootstrap SSH
-//     anchor exactly like every forwarded command.
+// ~/.term-hut/prompts/<label-slug>.md on this machine, then executes the
+// command line the dialog printed by exec'ing this very binary (the app IS
+// the `th` CLI — see cli.rs — so the symlink on PATH and the running app are
+// the same entrypoint) through `sh -c`, which is also what gives `~` and the
+// quoted label their ordinary shell meaning. A launch on an SSH host or a
+// paired device is that host's hut-server's (`hut_core::agents`), which
+// validates and runs the line the same way there.
 //
 // The frontend (ui/src/newAgent.js assembleCommand) is the single source of
 // the string: the preview renders it and this module executes it verbatim —
@@ -32,10 +26,8 @@
 
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use tauri::State;
 
 use crate::agents::{q, run_local};
-use crate::ssh::SshConn;
 
 /// Where opening prompts live, under $HOME on the target host. The frontend's
 /// PROMPT_DIR prints the same path with a leading `~/`.
@@ -219,87 +211,31 @@ fn launch_local(
     finish(out, err)
 }
 
-fn launch_ssh(
-    ssh_mgr: &crate::ssh::SshManager,
-    conn: &SshConn,
-    command: &str,
-    prompt: &str,
-    prompt_path: &str,
-    write_only: bool,
-) -> Result<LaunchReport, String> {
-    let script = host_script(if write_only { None } else { Some(command) }, prompt, prompt_path);
-    let (out, err, _) = ssh_mgr.exec(conn, &format!("\"$SHELL\" -lc {}", q(&script)))?;
-    if write_only {
-        if !out.contains("HUT_PROMPT_OK") {
-            return Err(if err.trim().is_empty() {
-                "prompt file could not be written on the host".into()
-            } else {
-                err.trim().to_string()
-            });
-        }
-        return Ok(LaunchReport {
-            agent_id: None,
-            pid: None,
-            report: vec![format!("prompt written to {prompt_path}")],
-        });
-    }
-    finish(out, err)
-}
-
 // --- the command -------------------------------------------------------------
 
-/// Launch (or, write-only, stage) the dialog's agent. `command` is the exact
-/// printed `th agent run …` line; `conn` is the dispatch vocabulary — null
-/// for this mac, `{host,user?,port?}` for SSH, `{kind:"peer",id}` for a
-/// paired peer (forwarded whole; a degraded link falls back to the pairing's
-/// bootstrap SSH anchor, like fleet.rs's legs).
+/// Launch (or, write-only, stage) the dialog's agent on this machine.
+/// `command` is the exact printed `th agent run …` line. `conn` is the
+/// dispatch vocabulary; a launch on an SSH host or a paired device runs on
+/// that host's hut-server session (the `agents` capability) and never
+/// reaches this function, so anything but a null `conn` is refused.
 #[tauri::command(async)]
 pub fn new_agent_launch(
-    app: tauri::AppHandle,
-    ssh_mgr: State<'_, crate::ssh::SshManager>,
     command: String,
     prompt: String,
     prompt_path: String,
     write_only: Option<bool>,
     conn: Option<Value>,
 ) -> Result<LaunchReport, String> {
+    if conn.as_ref().is_some_and(|c| !c.is_null()) {
+        return Err("a launch on another machine runs on its hut-server session, and this one wasn't sent there".into());
+    }
     validate_command(&command)?;
     validate_prompt_path(&prompt_path)?;
     if prompt.trim().is_empty() {
         // cli.rs's own refusal, verbatim.
         return Err("the prompt is empty — the agent would sit idle forever".into());
     }
-    let write_only = write_only == Some(true);
-
-    let conn = conn.filter(|c| !c.is_null());
-    let Some(c) = conn else {
-        return launch_local(&command, &prompt, &prompt_path, write_only);
-    };
-
-    if c.get("kind").and_then(|k| k.as_str()) == Some("peer") {
-        let peer_id = c
-            .get("id")
-            .and_then(|i| i.as_str())
-            .filter(|s| !s.is_empty())
-            .ok_or("peer conn carries no id")?
-            .to_string();
-        let frame = serde_json::json!({
-            "command": command, "prompt": prompt, "promptPath": prompt_path,
-            "writeOnly": write_only, "conn": Value::Null,
-        });
-        // A device that cannot be reached is reported, not routed around: an
-        // agent launched somewhere other than where the user pointed is worse
-        // than one that did not launch.
-        return match crate::peer::route::forward(&app, &peer_id, "new_agent_launch", frame) {
-            Ok(v) => serde_json::from_value(v)
-                .map_err(|e| format!("peer answered with an unreadable launch report: {e}")),
-            Err(e) => Err(e),
-        };
-    }
-
-    let sc: SshConn =
-        serde_json::from_value(c).map_err(|e| format!("bad connection descriptor: {e}"))?;
-    launch_ssh(&ssh_mgr, &sc, &command, &prompt, &prompt_path, write_only)
+    launch_local(&command, &prompt, &prompt_path, write_only == Some(true))
 }
 
 // --- tests -------------------------------------------------------------------
