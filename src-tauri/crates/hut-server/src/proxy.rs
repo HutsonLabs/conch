@@ -15,7 +15,10 @@
 //
 // The proxy's stdout carries frames and its stderr carries the daemon's log
 // stream, so the proxy itself says nothing on the happy path; it writes one
-// `hut-server proxy: …` line to stderr only when it fails.
+// `hut-server proxy: …` line to stderr only when it fails. The relay threads
+// never hold the process's stdio locks across a blocking read: one that did
+// would wedge that last line (and so the exit) behind a daemon that has
+// nothing more to say.
 
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
@@ -48,8 +51,17 @@ const DEATH_GRACE: Duration = Duration::from_secs(1);
 /// Run the proxy for `identifier`; the exit status is the process's.
 pub fn run(identifier: &str, reconnect: bool) -> ExitCode {
     let (exit, why) = proxy(identifier, reconnect);
-    eprintln!("hut-server proxy: {why}");
+    write_stderr_line(&format!("hut-server proxy: {why}\n"));
     ExitCode::from(exit.code() as u8)
+}
+
+/// Write straight to fd 2, bypassing `std::io::stderr`'s lock: a relay
+/// thread may still be mid-write on it, and the exit must not wait on that.
+fn write_stderr_line(line: &str) {
+    use std::os::fd::FromRawFd;
+    // Borrowed, not owned: fd 2 must stay open for the rest of the process.
+    let mut fd2 = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(libc::STDERR_FILENO) });
+    let _ = fd2.write_all(line.as_bytes());
 }
 
 /// The daemon this proxy relays for.
@@ -221,6 +233,14 @@ fn relay(paths: &ServerPaths, daemon: &mut Daemon) -> (ProxyExit, String) {
             }
         };
 
+    // Kept to shut the connection down once the relay stops, so the daemon
+    // sees EOF at once and is free for the next proxy, rather than staying
+    // attached to this one until it exits.
+    let handles: Vec<UnixStream> = [&stdin_sock, &stdout_sock, &stderr_sock]
+        .into_iter()
+        .filter_map(|s| s.try_clone().ok())
+        .collect();
+
     let (tx, rx) = mpsc::channel();
     let input_tx = tx.clone();
     std::thread::spawn(move || {
@@ -233,7 +253,9 @@ fn relay(paths: &ServerPaths, daemon: &mut Daemon) -> (ProxyExit, String) {
     });
     let (stderr_tx, stderr_done) = mpsc::channel();
     std::thread::spawn(move || {
-        copy(stderr_sock, std::io::stderr().lock());
+        // Unlocked `Stderr`: the lock is taken per chunk, never while
+        // waiting on the daemon.
+        copy(stderr_sock, std::io::stderr());
         let _ = stderr_tx.send(());
     });
 
@@ -248,6 +270,9 @@ fn relay(paths: &ServerPaths, daemon: &mut Daemon) -> (ProxyExit, String) {
     if exit == ProxyExit::ServerNotRunning {
         // Let the daemon's last words (a panic) reach the client first.
         let _ = stderr_done.recv_timeout(DEATH_GRACE);
+    }
+    for sock in handles {
+        let _ = sock.shutdown(std::net::Shutdown::Both);
     }
     (exit, why)
 }

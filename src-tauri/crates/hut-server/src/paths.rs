@@ -8,8 +8,9 @@
 // Zed's `data_dir`/`logs_dir` split.
 //
 // Unix socket paths are limited (104 bytes on macOS, 108 on Linux), so a long
-// `$HOME` would make `bind` fail, and a `$HOME` on a network filesystem can't
-// hold sockets or the pid file's lock reliably. In either case the state dir
+// `$HOME` would make `bind` fail, and a data dir on a network filesystem (an
+// NFS `$HOME`, or an `$XDG_DATA_HOME` on one) can't hold sockets or the pid
+// file's lock reliably. In either case the state dir
 // moves to `$XDG_RUNTIME_DIR/hut/<id>/` or, failing that,
 // `/tmp/hut-<uid>/<id>/`. Those roots are shared places, so `prepare` creates
 // them 0700 and refuses one that is a symlink or not owned by us. The
@@ -65,23 +66,26 @@ pub struct ServerPaths {
 }
 
 impl ServerPaths {
-    /// Plan the paths for `identifier` without touching the filesystem.
+    /// Plan the paths for `identifier` without touching the filesystem,
+    /// taking the data dir to be local.
     pub fn resolve(env: &PathEnv, identifier: &str) -> Self {
-        Self::plan(env, identifier, false)
+        Self::resolve_with(env, identifier, false)
     }
 
-    /// `resolve`, plus the one check that needs the filesystem: a `$HOME` on
+    /// `resolve`, plus the one check that needs the filesystem: a data dir on
     /// a network filesystem also moves the state dir to the short path.
     pub fn resolve_on_host(env: &PathEnv, identifier: &str) -> Self {
-        Self::plan(env, identifier, is_network_fs(&env.home))
+        Self::resolve_with(env, identifier, is_network_fs(&nearest_existing(&data_dir(env))))
     }
 
-    fn plan(env: &PathEnv, identifier: &str, avoid_home: bool) -> Self {
+    /// Plan the paths with the network-filesystem check's answer given, so
+    /// the fallback can be planned (and tested) without a network mount.
+    pub fn resolve_with(env: &PathEnv, identifier: &str, data_on_network_fs: bool) -> Self {
         let name = encode_identifier(identifier);
         let fits = |dir: &Path| dir.join(LONGEST_SOCKET).as_os_str().len() <= MAX_SOCKET_PATH_LEN;
 
         let default = data_dir(env).join("server_state").join(&name);
-        let (state_dir, fallback_root) = if !avoid_home && fits(&default) {
+        let (state_dir, fallback_root) = if !data_on_network_fs && fits(&default) {
             (default, None)
         } else {
             let runtime = env.xdg_runtime_dir.as_ref().map(|r| r.join("hut")).filter(|root| fits(&root.join(&name)));
@@ -188,6 +192,13 @@ pub fn logs_dir(env: &PathEnv) -> PathBuf {
     } else {
         data_dir(env).join("logs")
     }
+}
+
+/// `path`, or its closest ancestor that exists: the data dir may not have
+/// been created yet, and it will be created on whatever filesystem that
+/// ancestor is on.
+fn nearest_existing(path: &Path) -> PathBuf {
+    path.ancestors().find(|p| p.exists()).unwrap_or(Path::new("/")).to_path_buf()
 }
 
 /// Whether `path` is on NFS or SMB, where Unix sockets and `flock` can't be

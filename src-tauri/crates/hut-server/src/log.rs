@@ -7,18 +7,27 @@
 // the limit per identifier.
 //
 // `ServerLog` is the daemon's logger on top of it: every record goes to the
-// file and, while a client is connected, down the stderr socket too (Zed's
-// `MultiWrite`), so the client sees the server's log live. A record is one
-// `<utc time> <LEVEL> <message>` line; a panic's backtrace is the only
-// multi-line record.
+// file and down the stderr socket too (Zed's `MultiWrite`), so the client
+// sees the server's log live. Records logged while no client is connected
+// (startup, the gap between proxies) are kept, up to `BACKLOG_MAX_BYTES`, and
+// handed to the next client before anything live, as Zed's (unbounded)
+// channel hands them over. A
+// record is one `<utc time> <LEVEL> <message>` line; a panic's backtrace is
+// the only multi-line record.
+//
+// The file and the stream have separate locks, and the file is written
+// first: a stalled client can hold the stream for `STREAM_WRITE_TIMEOUT`,
+// but never keeps a record (above all a panic's) out of the file that the
+// crash-loop breaker and "Show server log" read.
 
+use std::collections::VecDeque;
 use std::fmt::Display;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock, TryLockError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Size at which the log rotates (Zed: 1 MiB).
 pub const LOG_MAX_BYTES: u64 = 1024 * 1024;
@@ -26,6 +35,15 @@ pub const LOG_MAX_BYTES: u64 = 1024 * 1024;
 /// How long a log write may block on a stalled client (a SIGSTOPped proxy)
 /// before the stream is dropped; the file still gets every record.
 const STREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// How many bytes of records logged with no client connected are kept for
+/// the next one; the oldest go first. The file keeps them all.
+const BACKLOG_MAX_BYTES: usize = 64 * 1024;
+
+/// How long the panic hook waits for each sink's lock. Longer than
+/// `STREAM_WRITE_TIMEOUT`, so a thread blocked on a stalled client has let
+/// go by then; bounded, so a panic inside a locked write can't hang the hook.
+const PANIC_LOCK_WAIT: Duration = Duration::from_millis(1500);
 
 /// `server-<id>.log` → `server-<id>.1.log`.
 pub fn rotated_log_path(path: &Path) -> PathBuf {
@@ -110,16 +128,40 @@ impl Level {
     }
 }
 
-struct Sinks {
-    file: RotatingLogFile,
+/// Where records go on the client's side.
+struct StreamSink {
     /// The connected client's stderr socket, if any.
     stream: Option<UnixStream>,
+    /// Records logged while `stream` was `None`, oldest first.
+    backlog: VecDeque<String>,
+    backlog_bytes: usize,
+}
+
+impl StreamSink {
+    fn write(&mut self, record: &str) {
+        match &mut self.stream {
+            Some(stream) => {
+                if stream.write_all(record.as_bytes()).is_err() {
+                    self.stream = None;
+                }
+            }
+            None => {
+                self.backlog_bytes += record.len();
+                self.backlog.push_back(record.to_owned());
+                while self.backlog_bytes > BACKLOG_MAX_BYTES {
+                    let Some(old) = self.backlog.pop_front() else { break };
+                    self.backlog_bytes -= old.len();
+                }
+            }
+        }
+    }
 }
 
 /// The daemon's process-wide logger: the rotating file plus the client's
-/// stderr socket.
+/// stderr socket, each behind its own lock.
 pub struct ServerLog {
-    sinks: Mutex<Sinks>,
+    file: Mutex<RotatingLogFile>,
+    stream: Mutex<StreamSink>,
 }
 
 static SERVER_LOG: OnceLock<ServerLog> = OnceLock::new();
@@ -129,7 +171,10 @@ impl ServerLog {
     /// call installs a logger.
     pub fn init(path: &Path) -> std::io::Result<&'static ServerLog> {
         let file = RotatingLogFile::open(path)?;
-        Ok(SERVER_LOG.get_or_init(|| ServerLog { sinks: Mutex::new(Sinks { file, stream: None }) }))
+        Ok(SERVER_LOG.get_or_init(|| ServerLog {
+            file: Mutex::new(file),
+            stream: Mutex::new(StreamSink { stream: None, backlog: VecDeque::new(), backlog_bytes: 0 }),
+        }))
     }
 
     /// The installed logger, if `init` has run.
@@ -137,44 +182,62 @@ impl ServerLog {
         SERVER_LOG.get()
     }
 
-    /// Start (or, with `None`, stop) streaming records to a client.
+    /// Start streaming records to a client, beginning with the backlog of
+    /// records logged while none was connected; `None` stops streaming.
     pub fn set_stream(&self, stream: Option<UnixStream>) {
-        if let Some(s) = &stream {
+        let mut sink = lock(&self.stream);
+        sink.stream = stream.and_then(|mut s| {
             let _ = s.set_write_timeout(Some(STREAM_WRITE_TIMEOUT));
-        }
-        self.lock().stream = stream;
+            let backlog: String = sink.backlog.drain(..).collect();
+            sink.backlog_bytes = 0;
+            s.write_all(backlog.as_bytes()).ok().map(|()| s)
+        });
     }
 
     /// Write one record to both sinks.
     pub fn log(&self, level: Level, message: impl Display) {
-        self.write_record(&mut self.lock(), level, message);
+        let record = format_record(level, message);
+        // Nowhere to report a failing log file; the stream still gets it.
+        let _ = lock(&self.file).write_all(record.as_bytes());
+        lock(&self.stream).write(&record);
     }
 
     /// Write a record from the panic hook. The panicking thread may already
-    /// hold the lock (or have poisoned it), so this never blocks for long:
-    /// after a short wait it gives up rather than deadlocking the hook.
+    /// hold a lock (or have poisoned it), so this never blocks for long: each
+    /// sink it can't lock within `PANIC_LOCK_WAIT` is skipped rather than
+    /// deadlocking the hook.
     pub fn log_from_panic(&self, message: impl Display) {
-        for _ in 0..50 {
-            match self.sinks.try_lock() {
-                Ok(mut sinks) => return self.write_record(&mut sinks, Level::Error, message),
-                Err(TryLockError::Poisoned(p)) => return self.write_record(&mut p.into_inner(), Level::Error, message),
-                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
-            }
+        let record = format_record(Level::Error, message);
+        if let Some(mut file) = try_lock_for(&self.file, PANIC_LOCK_WAIT) {
+            let _ = file.write_all(record.as_bytes());
+        }
+        if let Some(mut sink) = try_lock_for(&self.stream, PANIC_LOCK_WAIT) {
+            sink.write(&record);
         }
     }
+}
 
-    fn lock(&self) -> MutexGuard<'_, Sinks> {
-        self.sinks.lock().unwrap_or_else(|p| p.into_inner())
-    }
+fn format_record(level: Level, message: impl Display) -> String {
+    format!("{} {} {message}\n", utc_timestamp(SystemTime::now()), level.as_str())
+}
 
-    fn write_record(&self, sinks: &mut Sinks, level: Level, message: impl Display) {
-        let record = format!("{} {} {message}\n", utc_timestamp(SystemTime::now()), level.as_str());
-        // Nowhere to report a failing log file; the stream still gets it.
-        let _ = sinks.file.write_all(record.as_bytes());
-        if let Some(stream) = &mut sinks.stream {
-            if stream.write_all(record.as_bytes()).is_err() {
-                sinks.stream = None;
+/// Lock, ignoring poisoning: a panicked writer leaves nothing half-updated
+/// that matters more than the next record.
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// `lock`, giving up after `wait`.
+fn try_lock_for<T>(m: &Mutex<T>, wait: Duration) -> Option<MutexGuard<'_, T>> {
+    let deadline = Instant::now() + wait;
+    loop {
+        match m.try_lock() {
+            Ok(guard) => return Some(guard),
+            Err(TryLockError::Poisoned(p)) => return Some(p.into_inner()),
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10))
             }
+            Err(TryLockError::WouldBlock) => return None,
         }
     }
 }

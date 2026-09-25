@@ -3,9 +3,10 @@
 // Zed writes its pid to `server.pid` and treats "a process with that pid
 // exists" as "the daemon is running", killing it on a fresh connect. After a
 // crash and pid reuse that is some unrelated process, which Zed would then
-// kill. We deviate (docs/plans/remote-server.md, coordinator sign-off): the
-// daemon holds an exclusive `flock` on its pid file for its whole life, and
-// the file only counts while that lock is held. The kernel drops the lock the
+// kill. We deviate, pending the coordinator's sign-off (it is not yet in the
+// plan's "Deviations from Zed" table): the daemon holds an exclusive `flock`
+// on its pid file for its whole life, and the file only counts while that
+// lock is held. The kernel drops the lock the
 // moment the daemon dies, however it dies, so a leftover pid file is always
 // recognisable as stale, a second daemon for the same file is refused, and a
 // proxy only ever kills the process that really is this identifier's daemon.

@@ -15,7 +15,7 @@
 
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::FileTypeExt;
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -25,17 +25,21 @@ use std::time::{Duration, Instant};
 use hut_proto::codec::{encode_frame, CodecError, FrameDecoder};
 use hut_proto::envelope::{Ack, ErrorPayload, Payload};
 use hut_proto::hello::{Hello, PROTO_VERSION};
-use hut_proto::replay::{Overflow, Receipt, ReplayBuffer};
+use hut_proto::replay::{Receipt, ReplayBuffer};
 use hut_proto::Envelope;
 
 use crate::log::{log, Level, ServerLog};
 use crate::pid_file::PidLock;
 use crate::{FAULT_ENV, IDLE_ENV, IDLE_TIMEOUT};
 
-/// Unacknowledged server → client envelopes kept for replay. The client's
-/// heartbeat acks everything every 5 s, so reaching this means the client
-/// has been gone far longer than any reconnect would wait.
-const REPLAY_CAPACITY: usize = 4096;
+/// Unacknowledged server → client envelopes kept for replay: no limit, as in
+/// Zed. A count can't tell a client that is gone from one that is merely
+/// between heartbeats while the server streams (pty output, watch and lsp
+/// events send far more than any fixed count between two acks), and losing
+/// the session to a busy connected client is the worst outcome. What bounds
+/// the buffer is time: a connected client acks with every heartbeat, and a
+/// disconnected daemon exits after `IDLE_TIMEOUT`.
+const REPLAY_CAPACITY: usize = usize::MAX;
 
 /// Once a proxy's stdin connection is accepted, how long its stdout and
 /// stderr connections may take to follow.
@@ -99,12 +103,7 @@ pub fn run(args: RunArgs) -> ExitCode {
     let mut session = Session { replay: ReplayBuffer::new(REPLAY_CAPACITY), faults };
     let status = loop {
         match listeners.accept(idle) {
-            Ok(Some(conn)) => {
-                if session.serve(conn, server_log).is_err() {
-                    log(Level::Error, "replay buffer overflowed; the session can't be resumed, exiting");
-                    break ExitCode::FAILURE;
-                }
-            }
+            Ok(Some(conn)) => session.serve(conn, server_log),
             Ok(None) => {
                 log(Level::Info, format_args!("no connection for {idle:?}, exiting"));
                 break ExitCode::SUCCESS;
@@ -265,11 +264,14 @@ fn staging_path(path: &Path, n: usize) -> PathBuf {
     path.with_file_name(format!(".b{n}"))
 }
 
-/// Bind `path` under its staging name and rename it into place once it is
-/// listening, so a proxy that sees the path can always connect to it.
+/// Bind `path` under its staging name, make it private (0700, whatever the
+/// umask: `run` may be given socket paths outside a private state dir), and
+/// rename it into place once it is listening, so a proxy that sees the path
+/// can always connect to it, and never to a socket anyone else could.
 fn bind_socket(path: &Path, n: usize) -> std::io::Result<UnixListener> {
     let staging = staging_path(path, n);
     let listener = UnixListener::bind(&staging)?;
+    std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o700))?;
     std::fs::rename(&staging, path)?;
     Ok(listener)
 }
@@ -314,19 +316,9 @@ struct Session {
     faults: Faults,
 }
 
-/// Why handling a message ended the connection.
-enum Stop {
-    /// The stdout socket failed; the reply stays buffered for replay.
-    Write(std::io::Error),
-    /// The replay buffer is full; the session is unrecoverable.
-    Overflow,
-}
-
-impl From<Overflow> for Stop {
-    fn from(_: Overflow) -> Self {
-        Stop::Overflow
-    }
-}
+/// The stdout socket failed, which ends the connection; the reply stays
+/// buffered for replay.
+struct WriteFailed(std::io::Error);
 
 /// A frame read from the client, or why reading stopped.
 enum Incoming {
@@ -335,8 +327,8 @@ enum Incoming {
 }
 
 impl Session {
-    /// Serve one proxy until it goes away. `Err` only for a replay overflow.
-    fn serve(&mut self, conn: Connection, server_log: &ServerLog) -> Result<(), Overflow> {
+    /// Serve one proxy until it goes away.
+    fn serve(&mut self, conn: Connection, server_log: &ServerLog) {
         server_log.set_stream(Some(conn.stderr));
         log(Level::Info, "client connected");
 
@@ -349,20 +341,14 @@ impl Session {
             Err(e) => log(Level::Error, format_args!("cloning the stdin socket failed: {e}")),
         }
         let mut stdout = conn.stdout;
-        let mut result = Ok(());
         for incoming in rx {
             match incoming {
-                Incoming::Frame(env) => match self.handle(env, &mut stdout) {
-                    Ok(()) => {}
-                    Err(Stop::Write(e)) => {
+                Incoming::Frame(env) => {
+                    if let Err(WriteFailed(e)) = self.handle(env, &mut stdout) {
                         log(Level::Warn, format_args!("writing to the client failed: {e}"));
                         break;
                     }
-                    Err(Stop::Overflow) => {
-                        result = Err(Overflow);
-                        break;
-                    }
-                },
+                }
                 Incoming::Bad(e) => {
                     log(Level::Warn, format_args!("unreadable frame from the client, dropping the connection: {e:?}"));
                     break;
@@ -373,10 +359,9 @@ impl Session {
         let _ = conn.stdin.shutdown(std::net::Shutdown::Both);
         log(Level::Info, "client disconnected");
         server_log.set_stream(None);
-        result
     }
 
-    fn handle(&mut self, env: Envelope, out: &mut UnixStream) -> Result<(), Stop> {
+    fn handle(&mut self, env: Envelope, out: &mut UnixStream) -> Result<(), WriteFailed> {
         if let Some(Payload::FlushBufferedMessages(_)) = env.payload {
             // The flush's id is a control message's, not part of the
             // sequence: the client's resends that follow have lower ids and
@@ -413,16 +398,19 @@ impl Session {
     }
 
     /// Send a buffered reply to message `to`.
-    fn reply(&mut self, out: &mut UnixStream, to: u32, payload: Payload) -> Result<(), Stop> {
-        let env = self.replay.send(Envelope { responding_to: Some(to), payload: Some(payload), ..Default::default() })?;
+    fn reply(&mut self, out: &mut UnixStream, to: u32, payload: Payload) -> Result<(), WriteFailed> {
+        let env = self
+            .replay
+            .send(Envelope { responding_to: Some(to), payload: Some(payload), ..Default::default() })
+            .expect("the replay buffer is unbounded (REPLAY_CAPACITY)");
         write_frame(out, &env)
     }
 }
 
-fn write_frame(out: &mut UnixStream, env: &Envelope) -> Result<(), Stop> {
+fn write_frame(out: &mut UnixStream, env: &Envelope) -> Result<(), WriteFailed> {
     let frame = encode_frame(env)
-        .map_err(|e| Stop::Write(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{e:?}"))))?;
-    out.write_all(&frame).and_then(|()| out.flush()).map_err(Stop::Write)
+        .map_err(|e| WriteFailed(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{e:?}"))))?;
+    out.write_all(&frame).and_then(|()| out.flush()).map_err(WriteFailed)
 }
 
 /// Decode frames from the stdin socket until EOF or a bad frame. Each
