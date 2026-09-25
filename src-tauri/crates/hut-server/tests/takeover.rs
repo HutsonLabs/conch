@@ -65,7 +65,9 @@ fn resync_and_check(link: &mut Link, s: &mut Session, pings: &[u32], budget: Dur
     let resends: Vec<u8> = s.replay.flush().iter().flat_map(|e| hut_proto::codec::encode_frame(e).unwrap()).collect();
     link.send_raw(&resends);
     let deadline = Instant::now() + budget;
-    while Instant::now() < deadline && !pings.iter().all(|p| replies.contains_key(p)) {
+    // Replies come in order, so a reply to the last ping means all are in.
+    let last = pings.last().copied();
+    while Instant::now() < deadline && last.is_some_and(|l| !replies.contains_key(&l)) {
         if let Some(env) = link.recv(Duration::from_millis(50)) {
             tally(&env, &mut replies, &mut flush_acks);
         }
@@ -144,12 +146,15 @@ fn a_reconnect_takes_over_from_a_client_that_stopped_reading() {
     std::thread::sleep(Duration::from_millis(500));
     assert!(daemon.try_wait().unwrap().is_none(), "the daemon is still running");
 
+    // Before the takeover: macOS refuses socket options once the peer has
+    // shut the socket down.
+    a_stdout.set_read_timeout(Some(WAIT)).unwrap();
+
     let mut b = connect(&p);
     resync_and_check(&mut b, &mut s, &pings, Duration::from_secs(20));
     ping_ok(&mut b, &mut s);
 
     // A was closed: whatever the daemon had squeezed into its socket, then EOF.
-    a_stdout.set_read_timeout(Some(WAIT)).unwrap();
     let mut buf = vec![0u8; 64 * 1024];
     let closed = loop {
         match a_stdout.read(&mut buf) {
