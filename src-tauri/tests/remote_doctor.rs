@@ -17,7 +17,11 @@
 
 mod support;
 
-use hut_proto::{RemoteError, Stage};
+use hut_proto::codec::encode_frame;
+use hut_proto::envelope::Payload;
+use hut_proto::hello::{Hello, PROTO_VERSION};
+use hut_proto::proxy_exit::remote_error_for_exit;
+use hut_proto::{ConnectStatus, Envelope, Kind, Remedy, RemoteError, Stage};
 use serde_json::Value;
 use support::install::{enabled, serial, Client, DoctorRun, Fixture, SshSetup};
 
@@ -135,6 +139,82 @@ fn doctor_prints_each_stage_with_pass_or_fail() {
         "stages after the failure ran:\n{}",
         run.stdout
     );
+}
+
+// --- doctor's own checks: a server that installs but doesn't work ----------------------
+
+/// Plant a stand-in hut-server at the default path that install accepts (a
+/// manifest vouches for its hash, and `version` prints the release's), and
+/// whose `proxy` runs `proxy_body`. Returns that manifest's path, for
+/// `HUT_SERVER_MANIFEST`.
+fn plant_server(fx: &Fixture, proxy_body: &str) -> String {
+    let script = format!(
+        "#!/bin/sh\ncase \"$1\" in\nversion) echo {version} ;;\nproxy) {proxy_body} ;;\n*) exit 64 ;;\nesac\n",
+        version = fx.release.version
+    );
+    let sha = fx.plant_script(&fx.default_binary(), &script);
+    fx.release.manifest_vouching_for(&sha).to_string_lossy().into_owned()
+}
+
+/// A proxy that exits before answering `Hello` fails `spawn`, and its exit
+/// status says why (`hut_proto::proxy_exit`): here 93, a state dir that
+/// isn't private. The text report prints the same row.
+#[test]
+fn a_proxy_that_exits_before_hello_fails_spawn_with_its_exit_error() {
+    if !enabled(SUITE) {
+        return;
+    }
+    let _serial = serial();
+    let fx = Fixture::up("plain", &[]);
+    let client = Client::new(&fx);
+    let manifest = plant_server(&fx, "exit 93");
+    let env = [("HUT_SERVER_MANIFEST", manifest.as_str())];
+
+    let err = assert_fails_at(&client.doctor(&fx, &["--json"], &env), "spawn");
+    let want = remote_error_for_exit(Some(93));
+    assert_eq!((err.stage, err.kind, err.remedy), (want.stage, want.kind, want.remedy), "{err:?}");
+    assert_eq!(err.detail, want.detail);
+    assert_eq!(err.status, Some(ConnectStatus::StartingProxy), "{err:?}");
+
+    let run = client.doctor(&fx, &[], &env);
+    assert_ne!(run.code, 0, "doctor exits non-zero when a stage fails");
+    let spawn = run.stdout.lines().find(|l| l.split_whitespace().next() == Some("spawn"));
+    assert!(spawn.is_some_and(|l| l.contains("fail")), "no failing spawn line:\n{}", run.stdout);
+    assert!(run.stdout.contains("proxy exit 93"), "the error's detail isn't printed:\n{}", run.stdout);
+    assert!(
+        !run.stdout.lines().any(|l| l.split_whitespace().next() == Some("handshake")),
+        "stages after the failure ran:\n{}",
+        run.stdout
+    );
+}
+
+/// A server that answers `Hello` with another protocol version (an old
+/// daemon still running) fails `handshake` as a `Bug`, naming both versions.
+#[test]
+fn a_protocol_mismatch_fails_the_handshake() {
+    if !enabled(SUITE) {
+        return;
+    }
+    let _serial = serial();
+    let fx = Fixture::up("plain", &[]);
+    let client = Client::new(&fx);
+    // The reply to doctor's first request (id 1), sent as soon as the proxy
+    // starts; then hold the channel open until doctor hangs up.
+    let theirs = Envelope {
+        id: 1,
+        responding_to: Some(1),
+        ack_id: None,
+        payload: Some(Payload::Hello(Hello { proto: PROTO_VERSION + 1, build: "0.0.1".to_string(), caps: Vec::new() })),
+    };
+    let octal: String = encode_frame(&theirs).unwrap().iter().map(|b| format!("\\{b:03o}")).collect();
+    let manifest = plant_server(&fx, &format!("printf '{octal}'; cat >/dev/null"));
+
+    let run = client.doctor(&fx, &["--json"], &[("HUT_SERVER_MANIFEST", &manifest)]);
+    let err = assert_fails_at(&run, "handshake");
+    assert_eq!((err.stage, err.kind, err.remedy), (Stage::Handshake, Kind::Bug, Remedy::CopyDiagnostics), "{err:?}");
+    assert_eq!(err.status, Some(ConnectStatus::Handshaking), "{err:?}");
+    assert!(err.detail.contains("protocol mismatch"), "{}", err.detail);
+    assert!(err.detail.contains(&(PROTO_VERSION + 1).to_string()), "the server's version isn't named: {}", err.detail);
 }
 
 // --- doctor's error is the install path's, per fixture switch ----------------------------

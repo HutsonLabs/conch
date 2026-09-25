@@ -35,6 +35,14 @@ fn mentioning<'a>(tried: &'a [String], needle: &str) -> Vec<&'a String> {
     tried.iter().filter(|t| t.contains(needle)).collect()
 }
 
+/// T3.3: the client fetching the binary (a download, the cache, or a dev
+/// build) shows `DownloadingServer` before the upload's `UploadingServer`.
+fn assert_downloading_then_uploading(stages: &[ConnectStatus]) {
+    let at = |s: ConnectStatus| stages.iter().position(|x| *x == s);
+    let (down, up) = (at(ConnectStatus::DownloadingServer), at(ConnectStatus::UploadingServer));
+    assert!(down.is_some() && up.is_some() && down < up, "no DownloadingServer before UploadingServer: {stages:?}");
+}
+
 /// The installed binary runs and reports the release version.
 fn assert_runs(fx: &Fixture, binary: &str) {
     assert_eq!(fx.sh(&format!("{} version", support::install::q(binary))).trim(), fx.release.version);
@@ -133,7 +141,7 @@ fn without_curl_or_wget_the_client_downloads_and_uploads() {
     );
     let stages = run.stages();
     assert_zed_order(&stages);
-    assert!(stages.contains(&ConnectStatus::UploadingServer), "{stages:?}");
+    assert_downloading_then_uploading(&stages);
     assert!(stages.contains(&ConnectStatus::Installing), "{stages:?}");
 }
 
@@ -178,7 +186,58 @@ fn the_upload_setting_skips_the_host_download() {
     assert!(run.tried().is_empty(), "{:?}", run.tried());
     let stages = run.stages();
     assert_zed_order(&stages);
-    assert!(stages.contains(&ConnectStatus::UploadingServer), "{stages:?}");
+    assert_downloading_then_uploading(&stages);
+}
+
+/// A forced upload whose local download fails reports the failure at the
+/// status that was showing: `DownloadingServer`, not `Probing`.
+#[test]
+fn a_failed_client_download_fails_during_downloading() {
+    if !enabled(SUITE) {
+        return;
+    }
+    let _serial = serial();
+    let fx = Fixture::up("plain", &[]);
+    let client = Client::new(&fx);
+    fx.set_fault("403", None);
+
+    let run = client.install(&fx, &["--upload-binary-over-ssh"], &[]);
+    let err = run.assert_err();
+    assert_eq!(
+        (err.stage, err.kind, err.remedy),
+        (Stage::Download, Kind::Fixable, Remedy::CopyInstallCommand),
+        "{err:?}"
+    );
+    assert_eq!(err.status, Some(ConnectStatus::DownloadingServer), "{err:?}");
+    assert_failed_during_last_stage(&run, &err);
+    let (remote, local) = fx.split_log();
+    assert!(remote.is_empty(), "the host downloaded: {remote:?}");
+    assert_eq!(local.len(), 1, "{local:?}");
+    fx.set_fault("ok", None);
+}
+
+/// A forced upload from the client's verified cache downloads nothing, and
+/// still shows `DownloadingServer` while it fetches the copy to upload.
+#[test]
+fn an_upload_from_the_cache_reports_downloading() {
+    if !enabled(SUITE) {
+        return;
+    }
+    let _serial = serial();
+    let fx = Fixture::up("plain", &[]);
+    let client = Client::new(&fx);
+    client.install(&fx, &["--upload-binary-over-ssh"], &[]).assert_ok();
+    assert!(!client.cached().is_empty(), "the local download was not cached");
+    fx.reset();
+    fx.clear_log();
+
+    let run = client.install(&fx, &["--upload-binary-over-ssh"], &[]);
+    let binary = run.assert_ok();
+    assert_eq!(fx.sha256(&binary), fx.release.binary_sha256);
+    assert!(fx.log().is_empty(), "downloaded despite the cache: {:?}", fx.log());
+    let stages = run.stages();
+    assert_zed_order(&stages);
+    assert_downloading_then_uploading(&stages);
 }
 
 /// The exact version already installed and intact: nothing is transferred.
@@ -468,6 +527,59 @@ fn a_noexec_home_falls_back_to_the_server_dir_setting() {
     assert!(!fx.exists(&fx.xdg_binary()), "a binary that can't run was left in the XDG dir");
 }
 
+/// A relative `remote.server_dir` would depend on the exec channel's working
+/// directory, so it is refused, with the setting to fix, and nothing is
+/// created for it.
+#[test]
+fn a_relative_server_dir_is_refused() {
+    if !enabled(SUITE) {
+        return;
+    }
+    let _serial = serial();
+    let fx = Fixture::up("noexec", &["--noexec-home"]);
+    let client = Client::new(&fx);
+    fx.sh("rm -rf ~/hut-relative");
+
+    let run = client.install(&fx, &["--server-dir", "hut-relative"], &[]);
+    let err = run.assert_err();
+    assert_eq!(
+        (err.stage, err.kind, err.remedy),
+        (Stage::Install, Kind::Fixable, Remedy::SetServerDirectory),
+        "{err:?}"
+    );
+    let refused = mentioning(&err.tried, "absolute");
+    assert_eq!(refused.len(), 1, "the relative setting wasn't refused as such: {:?}", err.tried);
+    assert!(refused[0].contains("hut-relative"), "{:?}", err.tried);
+    assert!(!fx.exists(&format!("{}/hut-relative", fx.home())), "the relative dir was created");
+    assert_failed_during_last_stage(&run, &err);
+}
+
+/// A `remote.server_dir` that other users can write to would let them swap
+/// the binary between its verification and its launch, so it is refused,
+/// with the setting to fix, and nothing is installed there.
+#[test]
+fn a_server_dir_others_can_write_is_refused() {
+    if !enabled(SUITE) {
+        return;
+    }
+    let _serial = serial();
+    let fx = Fixture::up("noexec", &["--noexec-home"]);
+    let client = Client::new(&fx);
+    fx.sh(&format!("mkdir -p {d} && chmod 777 {d}", d = support::install::SETTING_DIR));
+
+    let run = client.install(&fx, &["--server-dir", support::install::SETTING_DIR], &[]);
+    let err = run.assert_err();
+    assert_eq!(
+        (err.stage, err.kind, err.remedy),
+        (Stage::Install, Kind::Fixable, Remedy::SetServerDirectory),
+        "{err:?}"
+    );
+    let refused = mentioning(&err.tried, support::install::SETTING_DIR);
+    assert!(refused.iter().any(|t| t.contains("writable")), "the open dir wasn't refused as such: {:?}", err.tried);
+    assert!(!fx.exists(&fx.setting_binary()), "installed into a dir others can write");
+    assert_failed_during_last_stage(&run, &err);
+}
+
 /// A full disk: old versions of this channel are pruned (keeping the
 /// newest one older than ours, and other channels), then the install is
 /// retried once and succeeds.
@@ -500,6 +612,41 @@ fn a_full_disk_prunes_old_versions_then_retries() {
         ],
         "prune must keep the previous version and other channels"
     );
+    assert!(!mentioning(&run.tried(), "disk full").is_empty(), "{:?}", run.tried());
+    fx.sh("rm -f ~/.fill");
+}
+
+/// A transfer the client never finished (the app quit mid-upload) leaves its
+/// temp file behind. On a full disk, stale temps are reclaimed along with old
+/// versions, while a recent one, which may be another client's transfer in
+/// flight, is left alone.
+#[test]
+fn a_full_disk_reclaims_stale_transfer_temps() {
+    if !enabled(SUITE) {
+        return;
+    }
+    let _serial = serial();
+    let fx = Fixture::up("roomy", &["--small-home=16m"]);
+    let client = Client::new(&fx);
+    let stale = [format!("{}-download-4242.gz", binary_name(fx.release)), "hut-server-stable-0.0.1-download-17.gz".into()];
+    let fresh = "hut-server-stable-0.0.1-download-99.gz".to_string();
+    fx.sh(&format!(
+        "rm -f ~/.fill && mkdir -p ~/.hut_server && cd ~/.hut_server && \
+         for f in {a} {b}; do dd if=/dev/zero of=$f bs=1024 count=6144 2>/dev/null && touch -d 2000-01-01 $f; done && \
+         dd if=/dev/zero of={fresh} bs=1024 count=1 2>/dev/null && \
+         (dd if=/dev/zero of=~/.fill bs=64k 2>/dev/null || true) && \
+         ! printf x > ~/.one-more-byte 2>/dev/null",
+        a = support::install::q(&stale[0]),
+        b = support::install::q(&stale[1]),
+        fresh = support::install::q(&fresh),
+    ));
+
+    let run = client.install(&fx, &[], &[]);
+    let binary = run.assert_ok();
+    assert_eq!(fx.sha256(&binary), fx.release.binary_sha256);
+    let mut want = vec![fresh, binary_name(fx.release)];
+    want.sort();
+    assert_eq!(fx.ls(&format!("{}/.hut_server", fx.home())), want, "stale temps must go, a fresh one stays");
     assert!(!mentioning(&run.tried(), "disk full").is_empty(), "{:?}", run.tried());
     fx.sh("rm -f ~/.fill");
 }
@@ -593,7 +740,7 @@ fn the_dev_build_is_uploaded_then_replaced_by_the_release() {
     let dev_sha = fx.sha256(&binary);
     assert_ne!(dev_sha, fx.release.binary_sha256, "the release binary was installed, not a dev build");
     assert_runs(&fx, &binary);
-    assert!(run.stages().contains(&ConnectStatus::UploadingServer), "{:?}", run.stages());
+    assert_downloading_then_uploading(&run.stages());
 
     let run = client.install(&fx, &[], &[]);
     let binary = run.assert_ok();

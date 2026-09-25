@@ -141,6 +141,27 @@ check "build-hut-server.sh rejects a --manifest in a missing directory before bu
 check "build-hut-server.sh builds with --remap-path-prefix" \
   bash -c 'grep -v "^[[:space:]]*#" "$1" | grep -q -- "--remap-path-prefix"' _ "$BUILD"
 
+# The remap goes in CARGO_ENCODED_RUSTFLAGS, which makes cargo ignore
+# RUSTFLAGS: flags a CI or release environment passes that way must be folded
+# in, not silently dropped. Stub cargo, cargo-zigbuild and rustup record the
+# flags the build would run with, then stop it.
+keeps_rustflags() {
+  [[ -x "$BUILD" ]] || return 1
+  local stub="$SCRATCH/stub-bin" seen="$SCRATCH/stub-rustflags" flags
+  mkdir -p "$stub"
+  printf '#!/bin/sh\nexit 0\n' > "$stub/cargo-zigbuild"
+  printf '#!/bin/sh\nprintf "%%s\\n" %s\n' "${TARGETS[*]}" > "$stub/rustup"
+  printf '#!/bin/sh\nprintf "%%s" "$CARGO_ENCODED_RUSTFLAGS" > "%s"\nexit 1\n' "$seen" > "$stub/cargo"
+  chmod +x "$stub"/*
+  rm -f "$seen"
+  PATH="$stub:/usr/bin:/bin" RUSTFLAGS="-C target-feature=+crt-static  -Dwarnings" \
+    "$BUILD" --out "$SCRATCH/stub-out" --manifest "$SCRATCH/stub.json" >/dev/null 2>&1
+  [[ -f "$seen" ]] || return 1
+  flags="$(tr '\037' '\n' < "$seen")"
+  [[ "$flags" == *$'-C\ntarget-feature=+crt-static\n-Dwarnings\n'* && "$flags" == *--remap-path-prefix* ]]
+}
+check "build-hut-server.sh keeps RUSTFLAGS alongside the remap" keeps_rustflags
+
 # release.sh passes the channel through, and nightly CI commits the manifest
 # release.sh rewrote, so the tag embeds the hashes of the assets it publishes.
 check "release.sh forwards HUT_SERVER_CHANNEL as --channel" \

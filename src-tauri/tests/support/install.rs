@@ -99,6 +99,18 @@ pub struct Release {
     pub wrong_manifest: PathBuf,
 }
 
+impl Release {
+    /// A manifest for this release whose `binary_sha256` for the target is
+    /// `binary_sha256`: it vouches for a stand-in binary planted on the host
+    /// instead of the published one. Written next to the release, once per
+    /// hash.
+    pub fn manifest_vouching_for(&self, binary_sha256: &str) -> PathBuf {
+        let path = self.gz.with_file_name(format!("manifest-{binary_sha256}.json"));
+        std::fs::write(&path, manifest_json(&self.version, &self.target, &self.gz_sha256, binary_sha256)).unwrap();
+        path
+    }
+}
+
 /// The binary hash the wrong manifest expects.
 pub const WRONG_SHA: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 
@@ -395,10 +407,17 @@ impl Fixture {
     /// Put a file that is not hut-server at `path`, executable, as a corrupt
     /// install would leave it. Returns its SHA-256.
     pub fn plant_corrupt_binary(&self, path: &str) -> String {
+        self.plant_script(path, "#!/bin/sh\necho corrupt\n")
+    }
+
+    /// Write `contents` to `path` on the host, executable (creating its
+    /// directory). Returns its SHA-256.
+    pub fn plant_script(&self, path: &str, contents: &str) -> String {
         let dir = path.rsplit_once('/').unwrap().0;
         self.sh(&format!(
-            "mkdir -p {d} && printf '#!/bin/sh\\necho corrupt\\n' > {p} && chmod 755 {p}",
+            "mkdir -p {d} && printf '%s' {c} > {p} && chmod 755 {p}",
             d = q(dir),
+            c = q(contents),
             p = q(path)
         ));
         self.sha256(path)
