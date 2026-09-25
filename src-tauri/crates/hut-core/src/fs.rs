@@ -15,11 +15,20 @@
 //   app keeps sending its own deletes to the Finder's Trash; `rename` and
 //   `copy_in` therefore take the "discard the replaced target" step as a
 //   parameter instead of hard-wiring either one.
+//
+// Nothing that adds an entry (`upload`, `copy_in`, a `rename` across
+// filesystems) writes at its destination directly. The new entry is built
+// under a scratch name beside it and renamed into place once complete, and
+// only then is a replaced target discarded. A write that fails (a full
+// disk, an unreadable source file) therefore removes only its own scratch
+// entry: the destination holds exactly what it held before, whether that
+// was nothing or the file an Overwrite was about to replace.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -423,8 +432,10 @@ pub fn write_text(
     }
     // Opened in place, never created or replaced: the write follows a
     // symlink to its target and the inode keeps its mode.
+    // Read access only when the base hash needs the old bytes, so a
+    // write-only file still saves.
     let mut f = std::fs::OpenOptions::new()
-        .read(true)
+        .read(base_hash.is_some())
         .write(true)
         .open(path)?;
     if let Some(base) = base_hash {
@@ -447,7 +458,7 @@ pub fn write_text(
 /// Create an empty file or a directory. Never clobbers: an existing path is
 /// `Exists`, whatever its kind.
 pub fn create(path: &Path, is_dir: bool) -> Result<(), CoreError> {
-    let p = resolve_dest(path, None, OnConflict::Refuse, &|_| Ok(()))?;
+    let (p, _) = resolve_dest(path, None, OnConflict::Refuse)?;
     let made = if is_dir {
         std::fs::create_dir(&p)
     } else {
@@ -576,28 +587,30 @@ fn dest_parts(path: &Path) -> Result<(&str, &Path), CoreError> {
     Ok((name, parent))
 }
 
-/// Where a new entry named by `path`'s final component goes. The name must be
-/// usable and the parent must exist ([`dest_parts`]); a free path is used as-is, and a taken
-/// one (a dangling symlink included) is resolved by `on_conflict`. `src` is
-/// the entry being moved or copied there, if any: it picks the keep-both
-/// suffix style, and Overwrite is refused when the target is `src` or holds
-/// it, since discarding the target would discard the source. Overwrite
-/// discards the target here, so the caller moves into a free path.
+/// Where a new entry named by `path`'s final component goes, and whether an
+/// existing entry there is to be discarded first. The name must be usable
+/// and the parent must exist ([`dest_parts`]); a free path is used as-is,
+/// and a taken one (a dangling symlink included) is resolved by
+/// `on_conflict`. `src` is the entry being moved or copied there, if any: it
+/// picks the keep-both suffix style, and Overwrite is refused when the
+/// target is `src` or holds it, since discarding the target would discard
+/// the source. Nothing is discarded here; the caller does that once the
+/// replacement is ready ([`place`]).
 fn resolve_dest(
     path: &Path,
     src: Option<&Path>,
     on_conflict: OnConflict,
-    discard: Discard<'_>,
-) -> Result<PathBuf, CoreError> {
+) -> Result<(PathBuf, bool), CoreError> {
     let (name, parent) = dest_parts(path)?;
     let Ok(taken) = std::fs::symlink_metadata(path) else {
-        return Ok(path.to_path_buf());
+        return Ok((path.to_path_buf(), false));
     };
     let src_is_dir = src.is_some_and(|s| s.is_dir());
     match on_conflict {
         OnConflict::KeepBoth => (2..1000)
             .map(|n| parent.join(keep_both_name(name, src_is_dir, n)))
             .find(|cand| !present(cand))
+            .map(|p| (p, false))
             .ok_or(CoreError::NoAvailableName),
         OnConflict::Overwrite => {
             let holds_src = src.is_some_and(|s| {
@@ -609,8 +622,7 @@ fn resolve_dest(
                     "refusing to replace an item with itself or something inside it".into(),
                 ));
             }
-            discard(path)?;
-            Ok(path.to_path_buf())
+            Ok((path.to_path_buf(), true))
         }
         OnConflict::Refuse => Err(CoreError::Exists(name.to_string())),
     }
@@ -622,19 +634,101 @@ fn is_cross_device(e: &std::io::Error) -> bool {
     e.kind() == std::io::ErrorKind::CrossesDevices || e.raw_os_error() == Some(18)
 }
 
-/// Recursive copy for moves across filesystems and the drag-in. Follows
-/// symlinks, so a linked directory arrives as a real one, as a Finder
-/// drag-copy does.
-fn copy_recursive(src: &Path, dest: &Path) -> std::io::Result<()> {
+/// A scratch path beside `dest` for building its replacement:
+/// `.<name>.hut-<pid>-<n>`, the name cut short enough to stay under the
+/// 255-byte name limit. Callers claim it with an exclusive create, so a
+/// collision is an error rather than a clobber.
+fn scratch_path(dest: &Path) -> PathBuf {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let name = name_of(dest);
+    let mut cut = name.len().min(200);
+    while !name.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    dest.with_file_name(format!(".{}.hut-{}-{n}", &name[..cut], std::process::id()))
+}
+
+/// Run `build` on a freshly claimed scratch path beside `dest`, removing
+/// whatever it left there if it fails. Returns the scratch path.
+fn stage(
+    dest: &Path,
+    build: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> Result<PathBuf, CoreError> {
+    let scratch = scratch_path(dest);
+    if let Err(e) = build(&scratch) {
+        // An AlreadyExists here is the exclusive claim failing: that entry
+        // isn't ours to remove.
+        if e.kind() != std::io::ErrorKind::AlreadyExists {
+            let _ = remove_entry(&scratch);
+        }
+        return Err(e.into());
+    }
+    Ok(scratch)
+}
+
+/// Move a finished `scratch` entry to `dest`. With `replace`, the existing
+/// target is discarded first, only now that its replacement is complete;
+/// otherwise a `dest` that became taken meanwhile is `Exists`. On any
+/// failure the scratch entry is removed and the destination is as it was
+/// (short of a discard that already ran).
+fn place(
+    scratch: &Path,
+    dest: &Path,
+    replace: bool,
+    discard: Discard<'_>,
+) -> Result<(), CoreError> {
+    let placed = if replace {
+        discard(dest).and_then(|()| Ok(std::fs::rename(scratch, dest)?))
+    } else if present(dest) {
+        Err(CoreError::Exists(name_of(dest)))
+    } else {
+        std::fs::rename(scratch, dest).map_err(CoreError::from)
+    };
+    if placed.is_err() {
+        let _ = remove_entry(scratch);
+    }
+    placed
+}
+
+/// Copy `src` to the scratch path `dest`, claiming it exclusively.
+fn copy_claimed(src: &Path, dest: &Path) -> std::io::Result<()> {
     if src.is_dir() {
         std::fs::create_dir(dest)?;
-        for entry in std::fs::read_dir(src)? {
-            let entry = entry?;
-            copy_recursive(&entry.path(), &dest.join(entry.file_name()))?;
-        }
-        Ok(())
+        copy_children(src, dest)
     } else {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(dest)?;
+        // Onto the empty file just claimed; the copy brings the mode along.
         std::fs::copy(src, dest).map(|_| ())
+    }
+}
+
+/// Recursive copy of a directory's contents into a directory this call
+/// created. Follows symlinks, so a linked directory arrives as a real one,
+/// as a Finder drag-copy does.
+fn copy_children(src: &Path, dest: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let (from, to) = (entry.path(), dest.join(entry.file_name()));
+        if from.is_dir() {
+            std::fs::create_dir(&to)?;
+            copy_children(&from, &to)?;
+        } else {
+            std::fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether `a` and `b` live on the same device, so a rename between them
+/// can work. Unknown counts as the same: the rename then finds out.
+fn same_device(a: &Path, b: &Path) -> bool {
+    match (std::fs::symlink_metadata(a), std::fs::metadata(b)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev(),
+        _ => true,
     }
 }
 
@@ -652,7 +746,8 @@ fn remove_entry(p: &Path) -> std::io::Result<()> {
 /// symlink moves as the link. A `to` that reaches `from` itself (the same
 /// path, or a case-only rename on a case-insensitive volume) is a plain
 /// rename whatever `on_conflict` says. A move across filesystems falls back
-/// to copy then delete.
+/// to copy then delete, the copy built beside the destination and moved into
+/// place (and any target discarded) only once complete.
 pub fn rename(
     from: &Path,
     to: &Path,
@@ -662,26 +757,30 @@ pub fn rename(
     if !present(from) {
         return Err(CoreError::SourceGone);
     }
-    let dest = if same_entry(from, to) {
+    let (dest, mut replace) = if same_entry(from, to) {
         // Validated like any destination, but never a conflict: the only
         // entry there is the source.
         dest_parts(to)?;
-        to.to_path_buf()
+        (to.to_path_buf(), false)
     } else {
-        resolve_dest(to, Some(from), on_conflict, discard)?
+        resolve_dest(to, Some(from), on_conflict)?
     };
-    match std::fs::rename(from, &dest) {
-        Ok(()) => {}
-        Err(e) if is_cross_device(&e) => {
-            if let Err(ce) = copy_recursive(from, &dest) {
-                // A partial copy is worse than a failed move; clear it.
-                let _ = remove_entry(&dest);
-                return Err(ce.into());
-            }
-            remove_entry(from)?;
+    let parent = dest.parent().ok_or(CoreError::InvalidName)?;
+    if same_device(from, parent) {
+        if replace {
+            discard(&dest)?;
+            replace = false;
         }
-        Err(e) => return Err(e.into()),
+        match std::fs::rename(from, &dest) {
+            Ok(()) => return Ok(dest),
+            // One device, two mounts (a Linux bind mount): copy after all.
+            Err(e) if is_cross_device(&e) => {}
+            Err(e) => return Err(e.into()),
+        }
     }
+    let scratch = stage(&dest, |s| copy_claimed(from, s))?;
+    place(&scratch, &dest, replace, discard)?;
+    remove_entry(from)?;
     Ok(dest)
 }
 
@@ -689,8 +788,9 @@ pub fn rename(
 /// followed) into `dest_dir` under its own name: the tree's drag-in. Same
 /// conflict rules as [`rename`]. A directory copied into itself or one of
 /// its descendants is refused (it would recurse until the path is too
-/// long), and a copy that fails partway is cleared. Returns the path
-/// actually used.
+/// long). The copy is built beside the destination and moved into place
+/// (and any target discarded) only once complete, so one that fails partway
+/// leaves the destination as it was. Returns the path actually used.
 pub fn copy_in(
     src: &Path,
     dest_dir: &Path,
@@ -708,35 +808,34 @@ pub fn copy_in(
             ));
         }
     }
-    let target = resolve_dest(&dest_dir.join(name), Some(src), on_conflict, discard)?;
-    if let Err(e) = copy_recursive(src, &target) {
-        // A partial copy is worse than a failed one; clear it.
-        let _ = remove_entry(&target);
-        return Err(e.into());
-    }
+    let (target, replace) = resolve_dest(&dest_dir.join(name), Some(src), on_conflict)?;
+    let scratch = stage(&target, |s| copy_claimed(src, s))?;
+    place(&scratch, &target, replace, discard)?;
     Ok(target)
 }
 
 /// Write `bytes` as a new file at `dest`: the receiving end of an upload
-/// from another machine. Same conflict rules as [`rename`], and fsynced
-/// before it returns. Returns the path actually used.
+/// from another machine. Same conflict rules as [`rename`]. The bytes are
+/// written and fsynced under a scratch name beside the destination, then
+/// moved into place (and any target discarded), so a write that fails (a
+/// full disk) leaves the destination exactly as it was. Returns the path
+/// actually used.
 pub fn upload(
     dest: &Path,
     bytes: &[u8],
     on_conflict: OnConflict,
     discard: Discard<'_>,
 ) -> Result<PathBuf, CoreError> {
-    let target = resolve_dest(dest, None, on_conflict, discard)?;
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&target)
-        .map_err(|e| match e.kind() {
-            std::io::ErrorKind::AlreadyExists => CoreError::Exists(name_of(&target)),
-            _ => e.into(),
-        })?;
-    f.write_all(bytes)?;
-    f.sync_all()?;
+    let (target, replace) = resolve_dest(dest, None, on_conflict)?;
+    let scratch = stage(&target, |s| {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(s)?;
+        f.write_all(bytes)?;
+        f.sync_all()
+    })?;
+    place(&scratch, &target, replace, discard)?;
     Ok(target)
 }
 

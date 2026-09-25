@@ -64,14 +64,26 @@ pub fn timeout(args: &[&str]) -> Duration {
     }
 }
 
-/// Run `git -C <path> <args>` under [`timeout`], with GIT_TERMINAL_PROMPT=0
-/// (a credential prompt fails fast instead of parking a worker) and
-/// GIT_OPTIONAL_LOCKS=0 (a status poll must not rewrite the index and fight
-/// the user's own git for index.lock). A non-zero exit is an `Output`, not
-/// an error; failing to spawn, or running past the deadline, is `Git`.
+/// Run `git -C <path> <args>` (the `git` on PATH) under [`timeout`]; see
+/// [`run_with`].
 pub fn run(path: &Path, args: &[&str]) -> Result<Output, CoreError> {
-    let limit = timeout(args);
-    let mut child = Command::new("git")
+    run_with(Path::new("git"), path, args, timeout(args))
+}
+
+/// Run `<program> -C <path> <args>`, killing it once `limit` has passed,
+/// with GIT_TERMINAL_PROMPT=0 (a credential prompt fails fast instead of
+/// parking a worker) and GIT_OPTIONAL_LOCKS=0 (a status poll must not
+/// rewrite the index and fight the user's own git for index.lock). A
+/// non-zero exit is an `Output`, not an error; failing to spawn, or running
+/// past the deadline, is `Git`. `program` is a bare name looked up on PATH
+/// or a path to a specific git.
+pub fn run_with(
+    program: &Path,
+    path: &Path,
+    args: &[&str],
+    limit: Duration,
+) -> Result<Output, CoreError> {
+    let mut child = Command::new(program)
         .arg("-C")
         .arg(path)
         .args(args)
