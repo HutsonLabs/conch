@@ -604,7 +604,12 @@ reads *test first → implementation*.
     none follows the client's `fs_watch`. A client's tree watch or open-file
     set that moves off a host is unwatched there by the app (the window's
     `fs_watch` replaces the last one without an unwatch), and its intents
-    there are forgotten.
+    there are forgotten. A web client that is gone for good (its disconnect
+    grace ran out, or the web surface closed) has its tree, open files and
+    status watches unwatched on every host and its records dropped
+    (`Sessions::release_client`). Companion records go with what they
+    follow: an anchor's once its `unwatch_worktrees` runs, an install's once
+    it is cancelled or its `lsp://install` says `done` or `failed`.
   - **Contract.** Server events are re-emitted under their own names with
     their payloads untouched, but only under `fs://`, `git://`, `lsp://` and
     `worktree://` (`SERVER_EVENT_NAMESPACES`); anything else a host sends is
@@ -613,10 +618,20 @@ reads *test first → implementation*.
     after every daemon restart, and when the session's own event queue
     overflowed; the window then relists the tree's listed directories in
     place if it is on that host (selection, pending cut and filter kept) and
-    pokes every git status watch there.
+    pokes every git status watch there. That is all a refresh re-reads:
+    lost `lsp://diagnostics` come back with the document's next edit (the
+    server's sync sends nothing for an unchanged buffer, so there is no way
+    to ask for a republish), and lost `worktree://changed` have no reader,
+    since the window doesn't watch a remote anchor's worktrees yet
+    (`registerWorktreeWatch` skips them). After a daemon restart the
+    rehydrated documents do publish again.
   - **Rehydration intents** are tree and open-file watches (per client),
     status watches, worktree watches and open LSP documents (latest text
     only). `lsp_start` records none, since a document starts its own server.
+    The registry changes as a command goes out (and is taken back if the
+    server refuses it), so it holds what was last asked even of a daemon
+    that died unanswered; a watch registration or unwatch that comes back
+    `Unverified` is idempotent, so it is sent again rather than verified.
     A document comes back through `lsp_document_symbols`, which opens it with
     its latest text and so brings its diagnostics back unasked.
   - **Mem-mode identifiers include the mem home.** Two apps whose homes are

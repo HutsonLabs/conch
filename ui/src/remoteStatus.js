@@ -135,6 +135,11 @@ export async function bindRemoteEvents(listen, store) {
 /// the service sends a fresh snapshot. `deps`: `{ activeConn(), refreshTree(),
 /// gitWatches() → [{root, conn}], invoke }`.
 ///
+/// Nothing else can be re-read: lost diagnostics come back with the
+/// document's next edit (the server's LSP sync sends nothing for an
+/// unchanged buffer), and the window doesn't watch a remote anchor's
+/// worktrees yet.
+///
 /// Best effort, like every poke: one that fails (the link dropped again)
 /// doesn't keep the rest from going out.
 export async function refreshWorkspace(key, { activeConn, refreshTree, gitWatches, invoke }) {

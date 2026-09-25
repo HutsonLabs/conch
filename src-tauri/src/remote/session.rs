@@ -10,7 +10,10 @@
 // names no `conn`) carry nothing that names a host, so `Sessions::route`
 // records where the command they follow went and sends them there. The
 // window's tree watch replaces its last one without an unwatch, so when a
-// client's tree moves off a host, `route` unwatches it there itself.
+// client's tree moves off a host, `route` unwatches it there itself; and a
+// web client that is gone for good has everything it had a host watch let
+// go of there (`Sessions::release_client`, from the web server's grace
+// expiry).
 //
 // The session for a conn is created lazily by its first command and
 // connected exactly once, whatever the number of commands that raced to
@@ -39,13 +42,16 @@
 //   was down, a fresh daemon that replaced a dead one (what the dead one
 //   held is gone, and nothing watched in between), or the session's own
 //   event queue overflowing. The window re-reads what they would have said
-//   (the tree, if it is on that host, and every status watch there);
+//   (the tree, if it is on that host, and every status watch there; lost
+//   diagnostics come back with the document's next edit);
 // - what a routed command asks the daemon to hold open is recorded as an
 //   intent (a tree watch or open-file set per web client, a status watch, a
 //   worktree watch, and every open LSP document with the text the editor
-//   last sent), and forgotten when undone. A fresh daemon that replaced a
-//   dead one is given them all back; a plain reconnect finds the daemon
-//   still holding them and replays nothing;
+//   last sent), and forgotten when undone or when its web client is gone.
+//   The registry changes as the command goes out, so it always holds what
+//   was last asked, even of a daemon that died before answering. A fresh
+//   daemon that replaced a dead one is given them all back; a plain
+//   reconnect finds the daemon still holding them and replays nothing;
 // - `remote_state {conn}` answers the current state object (state `idle`
 //   for a workspace nothing has been asked of yet), and
 //   `remote_remedy {conn, remedy, serverDir?}` runs a `Remedy` named as the
@@ -73,7 +79,9 @@
 //   take over;
 // - a mutation the client hands back `Unverified` (its daemon died before
 //   answering) is checked on the host before anything is reported: done,
-//   "not done" (safe to retry), or "unverified" when the check can't tell;
+//   "not done" (safe to retry), or "unverified" when the check can't tell.
+//   A watch registration or unwatch is idempotent, so it is sent again
+//   instead;
 // - results and error strings are the ones the legacy arms return, so the
 //   frontend can't tell the carrier apart, except where hut-server is right
 //   and legacy was not (saves truncate and land before the reply, gitignore
@@ -256,12 +264,17 @@ pub struct Sessions {
     diagnose: Option<Diagnose>,
     settings: Arc<InstallSettings>,
     sessions: Mutex<HashMap<SshConn, Arc<Session>>>,
-    routes: Mutex<Companions>,
+    /// Shared with each session's event hook, which drops an install's
+    /// record when the install ends.
+    routes: Arc<Mutex<Companions>>,
 }
 
 /// Where the conn-less companions go: the host of what each one acts on,
 /// recorded when that was routed. A local (or peer) target is recorded by
-/// its absence, so its companions stay in the app.
+/// its absence, so its companions stay in the app. A record goes with what
+/// it follows: a client's with the client ([`Sessions::release_client`]),
+/// an anchor's with its unwatch, an install's when it is cancelled or ends,
+/// and a release once it has run.
 #[derive(Default)]
 struct Companions {
     /// Each web client's tree watch (`fs_watch`), for its `fs_unwatch` and
@@ -273,11 +286,13 @@ struct Companions {
     files: HashMap<String, SshConn>,
     /// Each `watch_worktrees` anchor, for its `unwatch_worktrees`.
     anchors: HashMap<String, SshConn>,
-    /// Each `lsp_install_start` id, for its `lsp_install_cancel`.
+    /// Each running `lsp_install_start` id, for its `lsp_install_cancel`.
     installs: HashMap<String, SshConn>,
     /// A client's watches being let go of on a host its tree or open files
-    /// left (`Sessions::release`), by client and host: a watch sent there
-    /// again waits for it, so the late unwatch can't undo the new watch.
+    /// left, or on every host once the client is gone (`Sessions::release`),
+    /// by client and host: a watch sent there again waits for it, so the
+    /// late unwatch can't undo the new watch. Finished ones are pruned as
+    /// new ones start.
     releasing: HashMap<(String, SshConn), JoinHandle<()>>,
 }
 
@@ -297,6 +312,13 @@ fn ssh_conn(args: &Value) -> Option<SshConn> {
     serde_json::from_value(conn.clone()).ok()
 }
 
+/// The request that lets go of a client's tree watch (`fs_unwatch`) or its
+/// open files (`fs_watch_files` with none).
+fn unwatch(cmd: &'static str) -> (&'static str, Value) {
+    let args = if cmd == "fs_watch_files" { json!({ "paths": [] }) } else { json!({}) };
+    (cmd, args)
+}
+
 impl Sessions {
     pub fn new(transport_for: TransportFor, emit: Emit) -> Self {
         Self {
@@ -306,7 +328,7 @@ impl Sessions {
             diagnose: None,
             settings: Arc::default(),
             sessions: Mutex::default(),
-            routes: Mutex::default(),
+            routes: Arc::default(),
         }
     }
 
@@ -371,9 +393,26 @@ impl Sessions {
                 config.timing = self.timing;
                 let client = Arc::new(RemoteClient::new((self.transport_for)(conn), config));
                 client.set_rehydrator(Arc::new(rehydrate));
-                Session::start(conn, client, self.emit.clone())
+                Session::start(conn, client, self.install_hook(conn))
             })
             .clone()
+    }
+
+    /// The app's emit for `conn`'s session, dropping an install's record
+    /// once its `lsp://install` says it is done or failed: there is nothing
+    /// left for a cancel to reach.
+    fn install_hook(&self, conn: &SshConn) -> Emit {
+        let (emit, routes, conn) = (self.emit.clone(), Arc::downgrade(&self.routes), conn.clone());
+        Arc::new(move |name: &str, payload: Value| {
+            let ended = name == "lsp://install" && matches!(payload["state"].as_str(), Some("done" | "failed"));
+            if let (true, Some(routes), Some(id)) = (ended, routes.upgrade(), payload["id"].as_str()) {
+                let mut routes = routes.lock().unwrap();
+                if routes.installs.get(id) == Some(&conn) {
+                    routes.installs.remove(id);
+                }
+            }
+            emit(name, payload)
+        })
     }
 
     /// `conn`'s session, created and connected by the first caller; every
@@ -393,19 +432,28 @@ impl Sessions {
         if let Some(drop) = drop {
             send_drop(&client, drop, &mut args).await?;
         }
-        let held = hold(cmd, &args);
-        let outcome = client.request(cmd, args).await;
-        match outcome {
-            Ok(Outcome::Done(v)) => {
-                match held {
-                    Some(Hold::Record(intent)) => client.record_intent(intent),
-                    Some(Hold::Forget(key)) => client.forget_intent(&key),
-                    None => {}
-                }
-                Ok(reply.shape(v))
+        // What the command holds open or lets go of is in the registry
+        // before it goes out, so a daemon that dies with it unanswered is
+        // replaced by one given exactly what was last asked, and a release
+        // that forgets it meanwhile is never undone by its late answer.
+        let undo = hold(cmd, &args).map(|held| held.apply(&client));
+        let mut outcome = client.request(cmd, args).await;
+        // A registration is idempotent, so one the daemon may not have seen
+        // is asked again instead of checked.
+        if undo.is_some() {
+            if let Ok(Outcome::Unverified { cmd, args }) = outcome {
+                outcome = client.request(&cmd, args).await;
             }
+        }
+        match outcome {
+            Ok(Outcome::Done(v)) => Ok(reply.shape(v)),
             Ok(Outcome::Unverified { cmd, args }) => verify(&client, &cmd, &args).await,
-            Err(RequestError::Remote { message }) => Err(message),
+            Err(RequestError::Remote { message }) => {
+                if let Some(undo) = undo {
+                    undo.run(&client);
+                }
+                Err(message)
+            }
             Err(RequestError::Disconnected { error, .. }) => Err(unavailable(&error)),
         }
     }
@@ -413,12 +461,32 @@ impl Sessions {
     /// [`Sessions::call`] on behalf of web client `client` (the GUI's
     /// `crate::GUI_CLIENT`, or a browser tab's id): what the server keeps
     /// per subscriber is kept under `client` ([`session_args`]).
+    ///
+    /// The record a companion was routed by goes once the companion runs:
+    /// an anchor's with its `unwatch_worktrees`, an install's with its
+    /// `lsp_install_cancel` (both routings of a webview invoke are done by
+    /// then).
     pub async fn call_as(&self, client: &str, conn: &SshConn, cmd: &str, args: Value) -> Result<Value, String> {
-        if matches!(cmd, "fs_watch" | "fs_watch_files") {
-            let releasing = self.routes.lock().unwrap().releasing.remove(&(client.to_string(), conn.clone()));
-            if let Some(release) = releasing {
-                let _ = release.await;
+        let key = |k: &str| args.get(k).and_then(Value::as_str).map(str::to_string);
+        let releasing = {
+            let mut routes = self.routes.lock().unwrap();
+            let (records, id) = match cmd {
+                "unwatch_worktrees" => (Some(&mut routes.anchors), key("anchorId")),
+                "lsp_install_cancel" => (Some(&mut routes.installs), key("id")),
+                _ => (None, None),
+            };
+            if let (Some(records), Some(id)) = (records, id) {
+                if records.get(&id) == Some(conn) {
+                    records.remove(&id);
+                }
             }
+            match cmd {
+                "fs_watch" | "fs_watch_files" => routes.releasing.remove(&(client.to_string(), conn.clone())),
+                _ => None,
+            }
+        };
+        if let Some(release) = releasing {
+            let _ = release.await;
         }
         self.call(conn, cmd, session_args(client, cmd, args)).await
     }
@@ -456,7 +524,7 @@ impl Sessions {
                 let left = routes.files.get(client).filter(|&was| Some(was) != conn.as_ref()).cloned();
                 remember(&mut routes.files, Some(client), &conn);
                 if let Some(left) = left {
-                    self.release(&mut routes, client, &left, &["fs_watch_files"]);
+                    self.release(&mut routes, client, &left, vec![unwatch("fs_watch_files")]);
                 }
                 return conn;
             }
@@ -472,11 +540,12 @@ impl Sessions {
                 remember(&mut routes.trees, Some(client), &conn);
                 if let Some(left) = left {
                     // Open files that followed the tree there go with it.
-                    let files = routes.files.get(client) == Some(&left);
-                    if files {
+                    let mut requests = vec![unwatch("fs_unwatch")];
+                    if routes.files.get(client) == Some(&left) {
                         routes.files.remove(client);
+                        requests.push(unwatch("fs_watch_files"));
                     }
-                    self.release(&mut routes, client, &left, if files { &["fs_unwatch", "fs_watch_files"] } else { &["fs_unwatch"] });
+                    self.release(&mut routes, client, &left, requests);
                 }
             }
             "watch_worktrees" => remember(&mut routes.anchors, key("anchorId"), &conn),
@@ -486,26 +555,76 @@ impl Sessions {
         conn
     }
 
-    /// Let go of `client`'s watches `cmds` (`fs_unwatch`, and
-    /// `fs_watch_files` with no paths) on host `left`, which its tree or
-    /// open files just moved off: their intents are forgotten now, so a
-    /// fresh daemon there is never given them back, and the requests go out
-    /// in the background, in order, after any earlier release there. A host
-    /// with no session never had them.
-    fn release(&self, routes: &mut Companions, client: &str, left: &SshConn, cmds: &[&'static str]) {
+    /// Web client `client` is gone for good (its grace ran out, or the web
+    /// surface closed): let go of everything it had a host hold for it, its
+    /// tree, its open files and its status watches, on every host
+    /// ([`Sessions::release`]), and drop its records, so its companions
+    /// route nowhere. What it had the app itself watch is
+    /// `crate::tree_release_client`'s.
+    pub fn release_client(&self, client: &str) {
+        let mut routes = self.routes.lock().unwrap();
+        let tree = routes.trees.remove(client);
+        let files = routes.files.remove(client);
+        let sessions: Vec<(SshConn, Arc<Session>)> =
+            self.sessions.lock().unwrap().iter().map(|(c, s)| (c.clone(), s.clone())).collect();
+        for (conn, session) in sessions {
+            // The intents name what the host holds for the client; the
+            // records catch a watch still on its way there.
+            let held: Vec<Intent> =
+                session.client.intents().into_iter().filter(|i| i.payload["clientId"] == client).collect();
+            let holds = |kind: &str| held.iter().any(|i| i.kind == kind);
+            let mut requests = Vec::new();
+            if tree.as_ref() == Some(&conn) || holds("fs_watch") {
+                requests.push(unwatch("fs_unwatch"));
+            }
+            if files.as_ref() == Some(&conn) || holds("fs_watch_files") {
+                requests.push(unwatch("fs_watch_files"));
+            }
+            for status in held.iter().filter(|i| i.kind == "git_status_watch") {
+                requests.push(("git_status_unwatch", json!({ "root": status.payload["root"] })));
+            }
+            if !requests.is_empty() {
+                self.release(&mut routes, client, &conn, requests);
+            }
+        }
+    }
+
+    /// [`Sessions::release_client`] for every web client but `keep` (the
+    /// GUI's): the web surface closed, and its browser tabs with it.
+    pub fn release_clients_except(&self, keep: &str) {
+        let mut clients: Vec<String> = {
+            let routes = self.routes.lock().unwrap();
+            routes.trees.keys().chain(routes.files.keys()).cloned().collect()
+        };
+        for session in self.all() {
+            let intents = session.client.intents();
+            clients.extend(intents.iter().filter_map(|i| i.payload["clientId"].as_str().map(str::to_string)));
+        }
+        clients.sort();
+        clients.dedup();
+        for client in clients.iter().filter(|c| *c != keep) {
+            self.release_client(client);
+        }
+    }
+
+    /// Let go of `client`'s watches on host `left`, which its tree or open
+    /// files just moved off, or which it had them on when it went:
+    /// `requests` are the unwatches (`fs_unwatch`, `fs_watch_files` with no
+    /// paths, `git_status_unwatch`), without the `clientId` this adds. Their
+    /// intents are forgotten now, so a fresh daemon there is never given
+    /// them back, and the requests go out in the background, in order,
+    /// after any earlier release there. A host with no session never had
+    /// them.
+    fn release(&self, routes: &mut Companions, client: &str, left: &SshConn, requests: Vec<(&'static str, Value)>) {
         let Some(session) = self.sessions.lock().unwrap().get(left).cloned() else { return };
-        let requests: Vec<(&'static str, Value)> = cmds
-            .iter()
-            .map(|&cmd| {
-                let args = if cmd == "fs_watch_files" { json!({ "paths": [] }) } else { json!({}) };
-                (cmd, session_args(client, cmd, args))
-            })
-            .collect();
+        let requests: Vec<(&'static str, Value)> =
+            requests.into_iter().map(|(cmd, args)| (cmd, session_args(client, cmd, args))).collect();
         for (cmd, args) in &requests {
             if let Some(Hold::Forget(key)) = hold(cmd, args) {
                 session.client.forget_intent(&key);
             }
         }
+        routes.releasing.retain(|_, release| !release.is_finished());
         let key = (client.to_string(), left.clone());
         let earlier = routes.releasing.remove(&key);
         let client = session.client.clone();
@@ -519,10 +638,6 @@ impl Sessions {
         });
         routes.releasing.insert(key, task);
     }
-
-    /// Web client `client` is gone for good: let go of what it had any
-    /// host hold for it.
-    pub fn release_client(&self, _client: &str) {}
 
     /// The `remote_state` object for `conn`.
     pub fn state(&self, conn: &SshConn) -> Value {
@@ -1293,11 +1408,58 @@ const LSP_DOCUMENT_COMMANDS: [&str; 10] = [
 /// that re-establishes them.
 const LSP_DOCUMENT: &str = "lsp_document";
 
-/// What a routed command, once it succeeded, changes about what the daemon
-/// holds open for us.
+/// What a routed command changes about what the daemon holds open for us:
+/// applied as it goes out, and taken back if the server refuses it.
 enum Hold {
     Record(Intent),
     Forget(String),
+}
+
+impl Hold {
+    /// Change the registry as the command asks, answering how to put it
+    /// back if the command fails.
+    fn apply(self, client: &RemoteClient) -> Undo {
+        let key = match &self {
+            Hold::Record(intent) => intent.key.clone(),
+            Hold::Forget(key) => key.clone(),
+        };
+        let previous = client.intents().into_iter().find(|i| i.key == key);
+        let applied = match self {
+            Hold::Record(intent) => {
+                client.record_intent(intent.clone());
+                Some(intent)
+            }
+            Hold::Forget(key) => {
+                client.forget_intent(&key);
+                None
+            }
+        };
+        Undo { key, applied, previous }
+    }
+}
+
+/// How to take back a [`Hold`] whose command the server refused.
+struct Undo {
+    key: String,
+    /// What the hold left under `key`.
+    applied: Option<Intent>,
+    /// What was there before it.
+    previous: Option<Intent>,
+}
+
+impl Undo {
+    /// Put back what was under the key, unless something changed it since
+    /// (a release forgot it, or a later command recorded its own).
+    fn run(self, client: &RemoteClient) {
+        let now = client.intents().into_iter().find(|i| i.key == self.key);
+        if now != self.applied {
+            return;
+        }
+        match self.previous {
+            Some(previous) => client.record_intent(previous),
+            None => client.forget_intent(&self.key),
+        }
+    }
 }
 
 /// What `cmd` with the server's `args` (clientId included) holds open or

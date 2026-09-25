@@ -135,6 +135,10 @@ fn client_disconnected(app: &AppHandle, client: String) {
             if let Some(tw) = app.try_state::<crate::TreeWatch>() {
                 crate::tree_release_client(&tw, &client);
             }
+            // And so does what it had SSH hosts watch for it.
+            if let Some(sessions) = app.try_state::<crate::remote::session::Sessions>() {
+                sessions.release_client(&client);
+            }
             for t in terms {
                 crate::hangup_session(&app, &t);
             }
@@ -361,6 +365,9 @@ pub fn stop_serving(app: &AppHandle) -> bool {
     // Browser tree watchers end with the server; the GUI webview's survives.
     if let Some(tw) = app.try_state::<crate::TreeWatch>() {
         crate::tree_release_web_clients(&tw);
+    }
+    if let Some(sessions) = app.try_state::<crate::remote::session::Sessions>() {
+        sessions.release_clients_except(crate::GUI_CLIENT);
     }
     st.clients.store(0, Ordering::Relaxed);
     if let Ok(p) = crate::cli::state_path() {
