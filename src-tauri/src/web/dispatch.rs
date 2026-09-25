@@ -91,7 +91,13 @@ pub async fn dispatch(
     // everything else, and a peer's language server has to run where its files
     // are). Forwarding rides the same blocking worker the sync commands use —
     // `forward` is sync, like every other command-path helper here.
+    //
+    // Routing's bookkeeping runs first, for every command, a peer's
+    // included: a client's tree or open files moving to a peer have left
+    // the SSH host they were on, and `Sessions::route` lets go of them
+    // there (a peer conn itself routes nowhere).
     let args = args;
+    let routed = remote_target(app, client, cmd, &args);
     if let Some(peer_id) = peer_target(&args)? {
         let (fwd_app, fwd_cmd, fwd_peer) = (app.clone(), cmd.to_string(), peer_id.clone());
         let frame = local_conn(args.clone());
@@ -110,8 +116,8 @@ pub async fn dispatch(
     // do the session's own `remote_state`/`remote_remedy`, and
     // `remote_settings`, which the window sends its `remote.*` settings with.
     // Awaited here: a request on the session blocks no thread.
-    if let Some(reply) = remote_route(app, client, cmd, &args).await {
-        return reply;
+    if let Some(conn) = routed {
+        return remote_route(app, client, &conn, cmd, &args).await;
     }
     // The window's own remote commands, read by `Sessions::window_command`
     // exactly as the webview's invoke handler reads them.
@@ -148,18 +154,17 @@ fn remote_target(app: &AppHandle, client: &str, cmd: &str, args: &Value) -> Opti
     app.state::<session::Sessions>().route(client, cmd, args)
 }
 
-/// Run a routed command on its workspace's session (src/remote/session.rs),
-/// or `None` for a command that isn't routed. The app-side parts stay here:
-/// `fs_list`'s stale-listing tokens (per client, like the local arm) and the
-/// commit-message draft, whose model call runs on this machine.
-async fn remote_route(app: &AppHandle, client: &str, cmd: &str, args: &Value) -> Option<Result<Value, String>> {
-    let conn = remote_target(app, client, cmd, args)?;
+/// Run a routed command on `conn`'s session (src/remote/session.rs). The
+/// app-side parts stay here: `fs_list`'s stale-listing tokens (per client,
+/// like the local arm) and the commit-message draft, whose model call runs
+/// on this machine.
+async fn remote_route(app: &AppHandle, client: &str, conn: &SshConn, cmd: &str, args: &Value) -> Result<Value, String> {
     let sessions = app.state::<crate::remote::session::Sessions>();
-    Some(match cmd {
-        "fs_list" => routed_fs_list(&sessions, client, &conn, args).await,
-        "git_commit_message" => routed_commit_message(app, &sessions, &conn, args).await,
-        _ => sessions.call_as(client, &conn, cmd, args.clone()).await,
-    })
+    match cmd {
+        "fs_list" => routed_fs_list(&sessions, client, conn, args).await,
+        "git_commit_message" => routed_commit_message(app, &sessions, conn, args).await,
+        _ => sessions.call_as(client, conn, cmd, args.clone()).await,
+    }
 }
 
 /// `fs_list` on the session, with the local arm's stale-token check around
@@ -358,6 +363,8 @@ async fn lsp_dispatch(app: &AppHandle, cmd: &str, a: &Value) -> Result<Option<Va
             arg(a, "conn")?,
         )
         .await?)?,
+        // The editor closed the document's tab.
+        "lsp_close" => j(lsp::lsp_close(app.state(), arg(a, "root")?, arg(a, "path")?, arg(a, "cmd")?, arg(a, "conn")?).await?)?,
         // The status chip (ui/src/lspStatusUi.js). Its events —
         // `lsp://status`, like `lsp://diagnostics` and `lsp://apply-edit`
         // — already go through `web::emit_all`, so a browser sees the

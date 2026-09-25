@@ -637,3 +637,27 @@ reads *test first → implementation*.
   - **Mem-mode identifiers include the mem home.** Two apps whose homes are
     too long for the sockets share `/tmp/hut-<uid>`, and one identifier there
     would be one daemon for both.
+  - **New command `lsp_close {root, cmd, path, conn}`** (cap `lsp`,
+    mutation). The editor sends it for each server a closed tab's document
+    was synced to (including every tab when the pane empties). It sends
+    `didClose` there, is a no-op for a document that isn't open, and never
+    starts a server. The session forgets that document's intent, and holds
+    at most the 64 most recently used documents in any case.
+  - **`lsp://apply-edit` names its host.** Over hut-server, its WorkspaceEdit
+    also carries `conn`, and the editor applies it on that host's files,
+    whatever workspace is in front. Every other server event stays verbatim,
+    so `lsp://diagnostics` and `git://status` for the same path on two hosts
+    still can't be told apart. Edits from the app's own language servers
+    carry no `conn` and still go to the active workspace.
+  - **An agent launch the daemon died on is verified**, never relaunched.
+    If the staged prompt is missing, or holds another prompt, the answer is
+    "not done". A write-only launch with its prompt staged is done. Otherwise
+    it is done only if an agent with the launch's `--label` started no
+    earlier than the prompt was written; anything else is "unverified".
+  - **Routing runs before the peer interception** in `web::dispatch`, so a
+    browser tab's tree or open files that move to a peer are let go of on
+    the SSH host they left, as the GUI's already were.
+  - **Deferred: watching remote open files.** The editor still registers
+    only its local tabs (`fs_watch_files {conn: null}`), and the backend
+    keeps one open-file set per client, so remote buffers get no
+    outside-change notice yet. Wiring it needs a set per client per host.

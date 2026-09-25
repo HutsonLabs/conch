@@ -433,19 +433,35 @@ impl RemoteClient {
     }
 
     /// Record something to replay into a fresh daemon; replaces an intent
-    /// with the same key.
-    pub fn record_intent(&self, intent: Intent) {
+    /// with the same key, in its place. Answers the one it replaced.
+    pub fn record_intent(&self, intent: Intent) -> Option<Intent> {
         let mut i = self.shared.lock();
         match i.intents.iter_mut().find(|existing| existing.key == intent.key) {
-            Some(existing) => *existing = intent,
-            None => i.intents.push(intent),
+            Some(existing) => Some(std::mem::replace(existing, intent)),
+            None => {
+                i.intents.push(intent);
+                None
+            }
         }
     }
 
     /// Stop replaying the intent `key` (the document closed, the watch
-    /// ended).
-    pub fn forget_intent(&self, key: &str) {
-        self.shared.lock().intents.retain(|intent| intent.key != key);
+    /// ended). Answers the one forgotten.
+    pub fn forget_intent(&self, key: &str) -> Option<Intent> {
+        let mut i = self.shared.lock();
+        let at = i.intents.iter().position(|intent| intent.key == key)?;
+        Some(i.intents.remove(at))
+    }
+
+    /// The intent recorded under `key`, without copying the registry.
+    pub fn intent(&self, key: &str) -> Option<Intent> {
+        self.shared.lock().intents.iter().find(|intent| intent.key == key).cloned()
+    }
+
+    /// The keys of the intents of `kind`, in recording order (oldest
+    /// first), without copying their payloads.
+    pub fn intent_keys(&self, kind: &str) -> Vec<String> {
+        self.shared.lock().intents.iter().filter(|intent| intent.kind == kind).map(|intent| intent.key.clone()).collect()
     }
 
     /// The registry, in recording order.

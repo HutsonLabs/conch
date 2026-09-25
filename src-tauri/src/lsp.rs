@@ -17,7 +17,8 @@
 // thread and a blocking writer, and the ssh variant keeps that shape rather
 // than growing a second, async client beside it.
 //
-// Scope is deliberately small: initialize, full-text document sync, and the
+// Scope is deliberately small: initialize, full-text document sync (didOpen,
+// didChange, and didClose when the editor closes a tab), and the
 // requests the editor speaks — textDocument/definition, hover, completion,
 // references, signatureHelp and codeAction (plus codeAction/resolve and
 // workspace/executeCommand, which are how most servers actually deliver a
@@ -444,6 +445,18 @@ impl Server {
                 self.send(&msg)
             }
         }
+    }
+
+    /// `didClose` a document we opened; the next sync opens it again. One
+    /// never opened (or already closed) is a no-op.
+    fn close_doc(&self, path: &str) -> Result<(), String> {
+        let uri = to_uri(path);
+        if self.opened.lock().unwrap().remove(&uri).is_none() {
+            return Ok(());
+        }
+        self.send(&json!({"jsonrpc": "2.0", "method": "textDocument/didClose", "params": {
+            "textDocument": {"uri": uri},
+        }}))
     }
 
     pub fn kill(&self) {
@@ -874,6 +887,24 @@ pub async fn lsp_restart(
     }
     let _ = ready_server(&state, app, &target).await;
     Ok(state.book.get(&key).unwrap_or(Value::Null))
+}
+
+/// The editor closed the document's tab: `didClose` it on the target's
+/// server, if one is running and has it open. Never starts a server.
+#[tauri::command]
+pub async fn lsp_close(
+    state: State<'_, LspState>,
+    root: String,
+    path: String,
+    cmd: Vec<String>,
+    conn: Option<SshConn>,
+) -> Result<(), String> {
+    let key = server_key(&cmd, &root, conn.as_ref());
+    let server = state.servers.lock().unwrap().get(&key).cloned();
+    match server {
+        Some(server) if server.alive.load(Ordering::SeqCst) => server.close_doc(&path),
+        _ => Ok(()),
+    }
 }
 
 /// Sync the live buffer, then issue `method` with `params` — the caller's

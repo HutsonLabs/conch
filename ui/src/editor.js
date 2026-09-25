@@ -22,7 +22,7 @@ import { humanSize } from "./treeMeta.js";
 import {
   updateLspHint, hideLspHint, lspDefinition, lspReferences,
   lspCodeActions, lspResolveCodeAction, lspExecuteCommand,
-  lspPrepareRename, lspRename, lspFormatting,
+  lspPrepareRename, lspRename, lspFormatting, lspClose,
 } from "./lsp.js";
 import { createLspUi } from "./lspUi.js";
 import { createCompletion } from "./completion.js";
@@ -32,8 +32,9 @@ import { createGitGutter } from "./gitGutterUi.js";
 import { gitGutterDiff } from "./gitFile.js";
 import { openReferences } from "./refsPanel.js";
 import {
-  parseWorkspaceEdit, editOffsets, applyEdits, editSummary,
+  parseWorkspaceEdit, editOffsets, applyEdits, editSummary, editOrigin,
 } from "./workspaceEdit.js";
+import { sameHost } from "./hostPaths.js";
 import { mapCodeActions, renameTarget, validateRename, renameName } from "./lspMap.js";
 import { COLOR_RE, parseColor, openColorPicker, closeColorPicker } from "./colorpicker.js";
 import { TabStrip } from "./tabstrip.js";
@@ -1581,6 +1582,7 @@ export async function closeEditorTab(id) {
   if (wasActive) await core.flushSave();
   flushBackup(tab); // while the view still holds its buffer
   tabs.splice(i, 1);
+  closeLspDoc(tab);
   rememberOpen();
   if (!wasActive) return renderTabs();
   core.dropTab(tab);
@@ -2206,13 +2208,12 @@ const pathToUri = (p) => `file://${encodeURI(p).replace(/[?#]/g, (c) => `%${c.ch
 // dirty, and rides the normal autosave — while a file that isn't open is
 // read/modified/written on disk. Writing to disk under an open buffer would be
 // silently overwritten by that buffer's next autosave.
-async function applyWorkspaceEdit(edit, label = "edit") {
+async function applyWorkspaceEdit(edit, label = "edit", conn = activeConn()) {
   const { files, unsupported, dropped } = parseWorkspaceEdit(edit);
   if (!files.length) {
     setStatus(unsupported.length ? `${label}: ${unsupported[0]}` : `${label}: nothing to apply`, "err");
     return false;
   }
-  const conn = activeConn();
   const failed = [];
   for (const f of files) {
     try {
@@ -2234,9 +2235,10 @@ async function applyWorkspaceEdit(edit, label = "edit") {
 }
 
 /// One file's edits, into its open buffer when it has one and onto disk when
-/// it doesn't.
+/// it doesn't. Only a tab on `conn`'s machine is the file's: the same path
+/// open from another host is another file.
 async function applyFileEdits(file, conn) {
-  const tab = fileTab(file.path);
+  const tab = tabs.find((t) => t.kind === "file" && t.path === file.path && sameHost(tabConn(t), conn));
   if (tab && tab === core.viewTab && view) {
     // In front: a plain transaction, so it joins the undo history.
     view.dispatch({ changes: editOffsets(view.state.doc.toString(), file.edits) });
@@ -2813,19 +2815,26 @@ function offerDiscard(tab, conn) {
   drop = toastCard(card);
 }
 
-/// (Re)register the open local files with the backend's file watcher. Remote
-/// buffers are skipped — there's no notify over SSH, the same degrade as the
-/// tree's fs_watch. A tab that hasn't been activated yet has no conn bound,
-/// so it counts as remote whenever the anchor it belongs to is.
 /// Whether a tab's file is on this machine. A tab's conn is bound when it
 /// first loads, and `null` there means local (a scratch tab in a host's
 /// workspace is pinned so); only a tab never loaded yet (`undefined`) is
 /// the active workspace's.
-const isLocalTab = (t) => (t.conn === undefined ? activeConn() : t.conn) == null;
+const tabConn = (t) => (t.conn === undefined ? activeConn() : t.conn);
+const isLocalTab = (t) => tabConn(t) == null;
+
+/// A file tab closed (or the pane emptied): close its document on the
+/// language servers its requests opened it on, so a host's hut-server stops
+/// holding it for a restarted daemon. A tab never loaded made no requests.
+function closeLspDoc(t) {
+  if (t.kind === "file" && t.conn !== undefined) lspClose(t.path, t.conn);
+}
 
 /// Watch the open local files for outside changes. The set names its conn
 /// (this machine), so the backend never takes these paths to the host the
-/// tree is on.
+/// tree is on. A host's open files aren't watched yet: its hut-server could
+/// (`fs_watch_files` naming that host's conn), but the backend keeps one
+/// open-file set per window and this local one holds it, so remote buffers
+/// still get no outside-change notice.
 function syncFileWatch() {
   const paths = tabs.filter((t) => t.kind === "file" && isLocalTab(t)).map((t) => t.path);
   invoke("fs_watch_files", { paths, conn: null }).catch(() => {});
@@ -2869,6 +2878,7 @@ function clearEditor() {
   currentPath = null;
   lastSavedDoc = "";
   gitGutter.clear();
+  tabs.forEach(closeLspDoc);
   tabs.length = 0;
   renderTabs();
   syncFileWatch(); // nothing open, nothing watched
@@ -3012,8 +3022,12 @@ export function initEditor() {
   // executeCommand carries nothing, and the edit arrives out of band. It's
   // the same applier the action's own `edit` goes through — including the
   // open-buffer-vs-disk rule, which is the part that must not be duplicated.
+  // A host's hut-server names the host the edit is for, so it lands there
+  // even when another workspace has come to the front since.
   listen("lsp://apply-edit", (e) => {
-    if (e.payload) applyWorkspaceEdit(e.payload, "code action");
+    if (!e.payload) return;
+    const { edit, conn } = editOrigin(e.payload, activeConn());
+    applyWorkspaceEdit(edit, "code action", conn);
   });
 
   // Git snapshots (#61/#65): the status service pushes one per watched root

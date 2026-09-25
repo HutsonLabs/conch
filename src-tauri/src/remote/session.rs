@@ -34,9 +34,13 @@
 //   (`fs://changed`, `lsp://diagnostics`, `git://status`,
 //   `worktree://changed`, …; [`SERVER_EVENT_NAMESPACES`]) is re-emitted
 //   under its own name with its payload untouched, so the window can't tell
-//   a remote watcher from a local one. Any other name a host sends is
-//   dropped: the app's own events (`remote://*`, `file://open`, `peer://*`,
-//   …) and terminal output are never a host's to raise;
+//   a remote watcher from a local one. The one exception is
+//   `lsp://apply-edit`, the WorkspaceEdit a language server asks the window
+//   to apply: it also names its host as `conn`, so an edit that arrives
+//   after the user switched workspaces still lands on that host's files.
+//   Any other name a host sends is dropped: the app's own events
+//   (`remote://*`, `file://open`, `peer://*`, …) and terminal output are
+//   never a host's to raise;
 // - `remote://refresh` {conn} whenever events from that host were lost: a
 //   resync after which the server said it had dropped some while the link
 //   was down, a fresh daemon that replaced a dead one (what the dead one
@@ -47,7 +51,9 @@
 // - what a routed command asks the daemon to hold open is recorded as an
 //   intent (a tree watch or open-file set per web client, a status watch, a
 //   worktree watch, and every open LSP document with the text the editor
-//   last sent), and forgotten when undone or when its web client is gone.
+//   last sent), and forgotten when undone (`lsp_close` for a document whose
+//   tab closed) or when its web client is gone. Documents are bounded to
+//   the most recently used ([`LSP_DOCUMENTS_HELD`]).
 //   The registry changes as the command goes out, so it always holds what
 //   was last asked, even of a daemon that died before answering. A fresh
 //   daemon that replaced a dead one is given them all back; a plain
@@ -79,7 +85,9 @@
 //   take over;
 // - a mutation the client hands back `Unverified` (its daemon died before
 //   answering) is checked on the host before anything is reported: done,
-//   "not done" (safe to retry), or "unverified" when the check can't tell.
+//   "not done" (safe to retry), or "unverified" when the check can't tell
+//   (saves, creates, renames and trashes by what is on disk, an agent
+//   launch by its staged prompt and the agent dir).
 //   A watch registration or unwatch is idempotent, so it is sent again
 //   instead;
 // - results and error strings are the ones the legacy arms return, so the
@@ -995,7 +1003,14 @@ impl Session {
                 log.push_back(line);
             }
             ClientEvent::Reconnected | ClientEvent::RehydrationFailed { .. } => {}
-            ClientEvent::ServerEvent { name, payload } if server_event(&name) => (self.emit)(&name, payload),
+            ClientEvent::ServerEvent { name, mut payload } if server_event(&name) => {
+                if name == "lsp://apply-edit" {
+                    if let Some(edit) = payload.as_object_mut() {
+                        edit.insert("conn".into(), self.conn_json.clone());
+                    }
+                }
+                (self.emit)(&name, payload)
+            }
             ClientEvent::ServerEvent { name, .. } => {
                 eprintln!("[remote] dropped an event {:?} from {}: not a namespace the server pushes", name, self.conn_json);
             }
@@ -1319,8 +1334,78 @@ async fn verify(client: &RemoteClient, cmd: &str, args: &Value) -> Result<Value,
             },
             None => Err(unknown()),
         },
+        // The launch stages its prompt, then runs the printed `th agent
+        // run` line, whose agent records its label and start time in its
+        // dir. The prompt not there (or another launch's in its place)
+        // means nothing ran; staged, it proves the launch got that far and
+        // no further, unless an agent of the launch's label started since.
+        "new_agent_launch" => {
+            let (Some(prompt_path), Some(prompt)) = (path("promptPath"), args.get("prompt").and_then(Value::as_str)) else {
+                return Err(unknown());
+            };
+            match client.request("fs_read_text", json!({ "path": prompt_path })).await {
+                Ok(Outcome::Done(Value::String(staged))) if staged == prompt => {}
+                Ok(Outcome::Done(Value::String(_))) => return Err(not_done()),
+                Err(RequestError::Remote { message }) if message.contains("os error 2") => return Err(not_done()),
+                _ => return Err(unknown()),
+            }
+            if flag("writeOnly") {
+                return Ok(json!({ "agentId": null, "pid": null, "report": [format!("prompt written to {prompt_path}")] }));
+            }
+            let Found::Present(staged) = lookup(client, &prompt_path).await else { return Err(unknown()) };
+            let (Some(written), Some(command)) = (staged["mtime"].as_u64(), path("command")) else {
+                return Err(unknown());
+            };
+            let agents = match client.request("agents_list", json!({})).await {
+                Ok(Outcome::Done(Value::Array(agents))) => agents,
+                _ => return Err(unknown()),
+            };
+            match launched_agent(&agents, &launch_label(&command), written) {
+                Some(agent) => Ok(json!({
+                    "agentId": agent["id"],
+                    "pid": agent["pid"],
+                    "report": [format!("{} started (found on the host after the server restarted)", agent["id"].as_str().unwrap_or_default())],
+                })),
+                None => Err(unknown()),
+            }
+        }
         _ => Err(unknown()),
     }
+}
+
+/// The `--label` of a `th agent run` line (empty when it has none, as the
+/// agent's meta records it), read as a shell would: the line is bare words
+/// and double-quoted strings with backslash escapes, the only shapes
+/// `hut_core::agents` runs.
+fn launch_label(command: &str) -> String {
+    let mut words: Vec<String> = Vec::new();
+    let (mut word, mut quoted) = (None::<String>, false);
+    let mut chars = command.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' if quoted => word.get_or_insert_with(String::new).extend(chars.next()),
+            '"' => {
+                quoted = !quoted;
+                word.get_or_insert_with(String::new);
+            }
+            c if c.is_whitespace() && !quoted => words.extend(word.take()),
+            c => word.get_or_insert_with(String::new).push(c),
+        }
+    }
+    words.extend(word);
+    words.windows(2).find(|w| w[0] == "--label").map(|w| w[1].clone()).unwrap_or_default()
+}
+
+/// The agent a launch labelled `label` started, among the host's
+/// `agents_list`: one with that label whose start (unix seconds) is no
+/// earlier than the launch's prompt was written, the earliest if several.
+fn launched_agent<'a>(agents: &'a [Value], label: &str, written: u64) -> Option<&'a Value> {
+    agents
+        .iter()
+        .filter(|a| a["meta"]["label"] == label)
+        .filter_map(|a| a["meta"]["started_at"].as_u64().filter(|&t| t >= written).map(|t| (t, a)))
+        .min_by_key(|&(t, _)| t)
+        .map(|(_, a)| a)
 }
 
 /// What `lookup` found at a path.
@@ -1408,6 +1493,14 @@ const LSP_DOCUMENT_COMMANDS: [&str; 10] = [
 /// that re-establishes them.
 const LSP_DOCUMENT: &str = "lsp_document";
 
+/// How many open LSP documents are held for a fresh daemon: the most
+/// recently used. The editor closes a document with its tab
+/// (`lsp_close`), but a tab closed while its window was gone, or a window
+/// that never says, would otherwise hold every document it touched, text
+/// and all, for the life of the app. A document past the bound comes back
+/// with its next request, as after any restart.
+const LSP_DOCUMENTS_HELD: usize = 64;
+
 /// What a routed command changes about what the daemon holds open for us:
 /// applied as it goes out, and taken back if the server refuses it.
 enum Hold {
@@ -1417,24 +1510,31 @@ enum Hold {
 
 impl Hold {
     /// Change the registry as the command asks, answering how to put it
-    /// back if the command fails.
+    /// back if the command fails. A document is recorded as the most
+    /// recently used, and the least recently used past
+    /// [`LSP_DOCUMENTS_HELD`] are forgotten.
     fn apply(self, client: &RemoteClient) -> Undo {
-        let key = match &self {
-            Hold::Record(intent) => intent.key.clone(),
-            Hold::Forget(key) => key.clone(),
-        };
-        let previous = client.intents().into_iter().find(|i| i.key == key);
-        let applied = match self {
-            Hold::Record(intent) => {
+        match self {
+            Hold::Record(intent) if intent.kind == LSP_DOCUMENT => {
+                let key = intent.key.clone();
+                let previous = client.forget_intent(&key);
                 client.record_intent(intent.clone());
-                Some(intent)
+                let held = client.intent_keys(LSP_DOCUMENT);
+                for oldest in &held[..held.len().saturating_sub(LSP_DOCUMENTS_HELD)] {
+                    client.forget_intent(oldest);
+                }
+                Undo { key, applied: Some(intent), previous }
+            }
+            Hold::Record(intent) => {
+                let key = intent.key.clone();
+                let previous = client.record_intent(intent.clone());
+                Undo { key, applied: Some(intent), previous }
             }
             Hold::Forget(key) => {
-                client.forget_intent(&key);
-                None
+                let previous = client.forget_intent(&key);
+                Undo { key, applied: None, previous }
             }
-        };
-        Undo { key, applied, previous }
+        }
     }
 }
 
@@ -1451,13 +1551,16 @@ impl Undo {
     /// Put back what was under the key, unless something changed it since
     /// (a release forgot it, or a later command recorded its own).
     fn run(self, client: &RemoteClient) {
-        let now = client.intents().into_iter().find(|i| i.key == self.key);
-        if now != self.applied {
+        if client.intent(&self.key) != self.applied {
             return;
         }
         match self.previous {
-            Some(previous) => client.record_intent(previous),
-            None => client.forget_intent(&self.key),
+            Some(previous) => {
+                client.record_intent(previous);
+            }
+            None => {
+                client.forget_intent(&self.key);
+            }
         }
     }
 }
@@ -1481,6 +1584,7 @@ fn hold(cmd: &str, args: &Value) -> Option<Hold> {
         "git_status_unwatch" => Some(Hold::Forget(format!("git_status:{}:{}", s("clientId"), s("root")))),
         "watch_worktrees" => record(format!("worktrees:{}", s("anchorId"))),
         "unwatch_worktrees" => Some(Hold::Forget(format!("worktrees:{}", s("anchorId")))),
+        "lsp_close" => Some(Hold::Forget(document_key(args))),
         _ if LSP_DOCUMENT_COMMANDS.contains(&cmd) => {
             // One per document of one language server, holding the text the
             // editor sent last.
@@ -1488,11 +1592,17 @@ fn hold(cmd: &str, args: &Value) -> Option<Hold> {
                 "root": args.get("root"), "cmd": args.get("cmd"), "path": args.get("path"),
                 "langId": args.get("langId"), "text": args.get("text"),
             });
-            let key = format!("{LSP_DOCUMENT}:{}", json!([doc["cmd"], doc["root"], doc["path"]]));
-            Some(Hold::Record(Intent { key, kind: LSP_DOCUMENT.to_string(), payload: doc }))
+            Some(Hold::Record(Intent { key: document_key(args), kind: LSP_DOCUMENT.to_string(), payload: doc }))
         }
         _ => None,
     }
+}
+
+/// The intent key of the document `args` name: its path, under the
+/// language server its `cmd` and `root` pick.
+fn document_key(args: &Value) -> String {
+    let at = |k: &str| args.get(k).cloned().unwrap_or(Value::Null);
+    format!("{LSP_DOCUMENT}:{}", json!([at("cmd"), at("root"), at("path")]))
 }
 
 /// The request that gives a fresh daemon an intent back: a watch is its own

@@ -578,6 +578,12 @@ fn lsp(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteError> {
             let (root, lsp_cmd) = target()?;
             Ok(s.lsp.status(&root, &lsp_cmd).unwrap_or(Value::Null))
         }
+        // A document that isn't open, or a server never started, is a
+        // no-op: the editor closes every tab it had, synced or not.
+        "lsp_close" => {
+            let (root, lsp_cmd) = target()?;
+            done(s.lsp.close(&root, &lsp_cmd, &a.path_str("path")?))
+        }
         "lsp_code_action_resolve" => {
             let (root, lsp_cmd) = target()?;
             reply(s.lsp.server_request(&root, &lsp_cmd, "codeAction/resolve", a.get("action")?))

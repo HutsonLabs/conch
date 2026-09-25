@@ -29,7 +29,7 @@ import { activeTermId } from "./terminals.js";
 import { activeConn } from "./anchors.js";
 import {
   SERVERS, LANG_ID, extOf, serverForExt, launchFor, launchKey, createProbeCache,
-  installOptions, installPlan,
+  installOptions, installPlan, createOpenDocs,
 } from "./lspStatus.js";
 import { SESSION, hintFor, markHintShown } from "./lspAutoInstall.js";
 
@@ -81,6 +81,20 @@ async function serverFor(ext, root) {
   return { cmd, langId, key, conn };
 }
 
+/// Every document a request synced to a language server, by the server it
+/// went to: a request about a document opens it there (the backend syncs the
+/// live buffer first), and only its tab closing closes it (lspClose).
+const openDocs = createOpenDocs();
+
+/// The editor closed the tab of `path` on `conn` (null: here): close the
+/// document on every server a request opened it on. Nothing to wait for,
+/// and nothing to report: a server that is gone has nothing open.
+export function lspClose(path, conn = null) {
+  for (const { root, cmd, conn: on } of openDocs.take(path, conn)) {
+    invoke("lsp_close", { root, path, cmd, conn: on }).catch(() => {});
+  }
+}
+
 /// One position-based request through the resolved server, or null when no
 /// server can run or it errors. On error the launch key is put on cooldown —
 /// a dead/missing/broken server (e.g. ts-ls in a workspace without
@@ -88,6 +102,7 @@ async function serverFor(ext, root) {
 async function positionRequest(command, { root, path, ext, line, character, text }) {
   const s = await serverFor(ext, root);
   if (!s) return null;
+  openDocs.note(path, { root, cmd: s.cmd, conn: s.conn });
   try {
     return await invoke(command, {
       root, path, langId: s.langId, cmd: s.cmd, line, character, text, conn: s.conn,
@@ -151,6 +166,7 @@ async function serverRequest(command, { root, ext }, args) {
 export async function lspCodeActions({ root, path, ext, range, diagnostics, text }) {
   const s = await serverFor(ext, root);
   if (!s) return null;
+  openDocs.note(path, { root, cmd: s.cmd, conn: s.conn });
   try {
     return await invoke("lsp_code_action", {
       root, path, langId: s.langId, cmd: s.cmd, text, conn: s.conn,
@@ -194,6 +210,7 @@ export async function lspExecuteCommand(req, command, args) {
 export async function lspPrepareRename({ root, path, ext, line, character, text }) {
   const s = await serverFor(ext, root);
   if (!s) return { server: false, ok: false, result: null };
+  openDocs.note(path, { root, cmd: s.cmd, conn: s.conn });
   try {
     const result = await invoke("lsp_prepare_rename", {
       root, path, langId: s.langId, cmd: s.cmd, line, character, text, conn: s.conn,
@@ -210,6 +227,7 @@ export async function lspPrepareRename({ root, path, ext, line, character, text 
 export async function lspRename({ root, path, ext, line, character, text }, newName) {
   const s = await serverFor(ext, root);
   if (!s) return null;
+  openDocs.note(path, { root, cmd: s.cmd, conn: s.conn });
   try {
     return await invoke("lsp_rename", {
       root, path, langId: s.langId, cmd: s.cmd, line, character, newName, text, conn: s.conn,
@@ -226,6 +244,7 @@ export async function lspRename({ root, path, ext, line, character, text }, newN
 export async function lspFormatting({ root, path, ext, text, tabSize, insertSpaces }) {
   const s = await serverFor(ext, root);
   if (!s) return null;
+  openDocs.note(path, { root, cmd: s.cmd, conn: s.conn });
   try {
     return await invoke("lsp_formatting", {
       root, path, langId: s.langId, cmd: s.cmd, text, conn: s.conn,
@@ -361,6 +380,7 @@ async function pasteToTerminal(btn, cmd) {
 export async function lspDocumentSymbols({ root, path, ext, text }) {
   const s = await serverFor(ext, root);
   if (!s) return null;
+  openDocs.note(path, { root, cmd: s.cmd, conn: s.conn });
   try {
     return await invoke("lsp_document_symbols", {
       root, path, langId: s.langId, cmd: s.cmd, text, conn: s.conn,
