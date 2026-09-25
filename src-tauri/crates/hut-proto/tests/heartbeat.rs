@@ -13,6 +13,7 @@ use hut_proto::heartbeat::{
     Heartbeat, HeartbeatAction, Link, LinkState, HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT,
     INITIAL_CONNECT_TIMEOUT, MAX_MISSED_HEARTBEATS, MAX_RECONNECT_ATTEMPTS,
 };
+use hut_proto::{ConnectStatus, Kind, Remedy, RemoteError, Stage};
 
 fn s(secs: f64) -> Duration {
     Duration::from_secs_f64(secs)
@@ -50,11 +51,11 @@ mod zed_parity {
         link.on_connected();
         link.on_link_lost();
         assert_eq!(link.state(), LinkState::Reconnecting { attempt: 1 });
-        link.on_reconnect_failed();
+        link.on_reconnect_failed(refused());
         assert_eq!(link.state(), LinkState::Reconnecting { attempt: 2 });
-        link.on_reconnect_failed();
+        link.on_reconnect_failed(refused());
         assert_eq!(link.state(), LinkState::Reconnecting { attempt: 3 });
-        link.on_reconnect_failed();
+        link.on_reconnect_failed(refused());
         assert_eq!(link.state(), LinkState::Disconnected, "three attempts, then disconnected");
     }
 
@@ -106,7 +107,7 @@ fn a_successful_reconnect_restores_the_full_attempt_budget() {
     let mut link = Link::new(s(0.0));
     link.on_connected();
     link.on_link_lost();
-    link.on_reconnect_failed();
+    link.on_reconnect_failed(refused());
     assert_eq!(link.state(), LinkState::Reconnecting { attempt: 2 });
     link.on_connected();
     assert_eq!(link.state(), LinkState::Connected);
@@ -127,9 +128,266 @@ fn restart_reconnect_from_disconnected_runs_a_new_round() {
     link.on_connected();
     link.on_link_lost();
     for _ in 0..3 {
-        link.on_reconnect_failed();
+        link.on_reconnect_failed(refused());
     }
     assert_eq!(link.state(), LinkState::Disconnected);
     link.restart_reconnect();
     assert_eq!(link.state(), LinkState::Reconnecting { attempt: 1 });
+}
+
+// ---- wave 1 review follow-ups -------------------------------------------------
+
+fn auth_failure() -> RemoteError {
+    RemoteError::new(Stage::Auth, Kind::Fixable, Remedy::OpenTerminalOnHost)
+        .with_status(ConnectStatus::Authenticating)
+        .with_detail("permission denied (publickey)")
+}
+
+#[test]
+fn a_failed_initial_connect_goes_straight_to_disconnected_with_its_error() {
+    // Zed: reconnect attempts are for a link that was connected; a failed
+    // initial connect surfaces its error at once.
+    let mut link = Link::new(s(0.0));
+    assert_eq!(link.error(), None);
+    link.on_connect_failed(auth_failure());
+    assert_eq!(link.state(), LinkState::Disconnected, "no reconnect attempts after a failed first connect");
+    assert_eq!(link.error(), Some(&auth_failure()));
+    assert_eq!(link.poll(s(3600.0)), LinkState::Disconnected);
+}
+
+#[test]
+fn a_connect_failure_outside_connecting_changes_nothing() {
+    let mut link = Link::new(s(0.0));
+    link.on_connected();
+    link.on_connect_failed(auth_failure());
+    assert_eq!(link.state(), LinkState::Connected, "a connected link's failures arrive as on_link_lost");
+    assert_eq!(link.error(), None);
+
+    link.on_link_lost();
+    link.on_connect_failed(auth_failure());
+    assert_eq!(link.state(), LinkState::Reconnecting { attempt: 1 }, "attempt failures are on_reconnect_failed");
+}
+
+#[test]
+fn connecting_again_clears_the_error() {
+    let mut link = Link::new(s(0.0));
+    link.on_connect_failed(auth_failure());
+    link.restart_reconnect();
+    assert_eq!(link.state(), LinkState::Reconnecting { attempt: 1 });
+    link.on_connected();
+    assert_eq!(link.state(), LinkState::Connected);
+    assert_eq!(link.error(), None, "a working link has no error to show");
+}
+
+fn reconnecting_at(attempt: u32) -> Link {
+    let mut link = Link::new(s(0.0));
+    link.on_connected();
+    link.on_link_lost();
+    for _ in 1..attempt {
+        link.on_reconnect_failed(refused());
+    }
+    assert_eq!(link.state(), LinkState::Reconnecting { attempt });
+    link
+}
+
+#[test]
+fn a_wake_during_reconnecting_resets_to_attempt_1() {
+    let mut link = reconnecting_at(3);
+    link.on_wake();
+    assert_eq!(link.state(), LinkState::Reconnecting { attempt: 1 });
+    // The full budget again: three more failures before Disconnected.
+    link.on_reconnect_failed(refused());
+    link.on_reconnect_failed(refused());
+    assert_eq!(link.state(), LinkState::Reconnecting { attempt: 3 });
+    link.on_reconnect_failed(refused());
+    assert_eq!(link.state(), LinkState::Disconnected);
+}
+
+#[test]
+fn a_network_change_during_reconnecting_resets_to_attempt_1() {
+    let mut link = reconnecting_at(2);
+    link.on_network_change();
+    assert_eq!(link.state(), LinkState::Reconnecting { attempt: 1 });
+}
+
+#[test]
+fn a_wake_or_network_change_leaves_other_states_alone() {
+    let mut connecting = Link::new(s(0.0));
+    connecting.on_wake();
+    connecting.on_network_change();
+    assert_eq!(connecting.state(), LinkState::Connecting);
+
+    let mut connected = Link::new(s(0.0));
+    connected.on_connected();
+    connected.on_wake();
+    connected.on_network_change();
+    assert_eq!(connected.state(), LinkState::Connected);
+}
+
+// ---- wave 1 review follow-ups, round 2 ----------------------------------------
+//
+// A `Disconnected` link always carries the failure that put it there, and it
+// is always the most recent one: the workspace chip shows "disconnected, with
+// the failed stage and reason" (docs/plans/remote-server.md T8.2), so a stale
+// or missing error would explain the wrong thing or nothing.
+
+fn transient_connect_failure(err: &RemoteError) {
+    assert_eq!(err.stage, Stage::Connect);
+    assert_eq!(err.kind, Kind::Transient);
+    assert!(err.retryable);
+    assert_eq!(err.remedy, Remedy::Retry);
+    assert_eq!(err.status, Some(ConnectStatus::Connecting));
+}
+
+#[test]
+fn an_initial_connect_timeout_records_a_connect_error() {
+    let mut link = Link::new(s(0.0));
+    assert_eq!(link.poll(INITIAL_CONNECT_TIMEOUT), LinkState::Disconnected);
+    let err = link.error().expect("a timed-out connect says why it is disconnected");
+    transient_connect_failure(err);
+}
+
+#[test]
+fn polling_before_the_timeout_records_nothing() {
+    let mut link = Link::new(s(0.0));
+    link.poll(s(59.999));
+    assert_eq!(link.error(), None);
+}
+
+#[test]
+fn a_new_reconnect_round_clears_the_previous_error() {
+    let mut link = Link::new(s(0.0));
+    link.on_connect_failed(auth_failure());
+    link.restart_reconnect();
+    assert_eq!(link.error(), None, "the old failure no longer describes the link while it retries");
+}
+
+#[test]
+fn a_reconnect_round_that_fails_records_its_own_error() {
+    // The first connect failed on auth; the retry round fails for some other
+    // reason. The chip must not keep blaming auth.
+    let mut link = Link::new(s(0.0));
+    link.on_connect_failed(auth_failure());
+    link.restart_reconnect();
+    for _ in 0..MAX_RECONNECT_ATTEMPTS {
+        link.on_reconnect_failed(refused());
+    }
+    assert_eq!(link.state(), LinkState::Disconnected);
+    let err = link.error().expect("an exhausted round says why it is disconnected");
+    transient_connect_failure(err);
+    assert_eq!(err.tried.len(), MAX_RECONNECT_ATTEMPTS as usize, "one entry per failed attempt");
+}
+
+#[test]
+fn losing_a_connected_link_for_good_records_an_error() {
+    let mut link = reconnecting_at(1);
+    for _ in 0..MAX_RECONNECT_ATTEMPTS {
+        link.on_reconnect_failed(refused());
+    }
+    assert_eq!(link.state(), LinkState::Disconnected);
+    transient_connect_failure(link.error().expect("a lost link says why"));
+}
+
+#[test]
+fn a_failed_attempt_short_of_the_budget_records_nothing() {
+    let mut link = reconnecting_at(1);
+    link.on_reconnect_failed(refused());
+    assert_eq!(link.state(), LinkState::Reconnecting { attempt: 2 });
+    assert_eq!(link.error(), None);
+}
+
+// ---- wave 1 review follow-ups, round 3 ----------------------------------------
+//
+// Each reconnect attempt reports why it failed. The round's error is the last
+// attempt's, so an attempt that failed on auth or a changed host key shows the
+// fixable remedy instead of blaming the network and offering Retry, and
+// `tried[]` names what each attempt ran into (plan §1: "which step failed,
+// what it already tried").
+
+/// A reconnect attempt that failed on the network: the ordinary transient case.
+fn refused() -> RemoteError {
+    RemoteError::new(Stage::Connect, Kind::Transient, Remedy::Retry)
+        .with_status(ConnectStatus::Connecting)
+        .with_detail("connection refused")
+}
+
+fn host_key_changed() -> RemoteError {
+    RemoteError::new(Stage::HostKey, Kind::Fixable, Remedy::OpenTerminalOnHost)
+        .with_status(ConnectStatus::Authenticating)
+        .with_detail("host key for devbox changed")
+}
+
+#[test]
+fn an_exhausted_round_keeps_the_last_attempts_error() {
+    let mut link = reconnecting_at(1);
+    link.on_reconnect_failed(refused());
+    link.on_reconnect_failed(refused());
+    link.on_reconnect_failed(auth_failure());
+    assert_eq!(link.state(), LinkState::Disconnected);
+    let err = link.error().expect("an exhausted round says why");
+    assert_eq!(err.stage, Stage::Auth);
+    assert_eq!(err.kind, Kind::Fixable);
+    assert!(!err.retryable, "a revoked key won't come back by retrying");
+    assert_eq!(err.remedy, Remedy::OpenTerminalOnHost);
+    assert_eq!(err.status, Some(ConnectStatus::Authenticating));
+    assert_eq!(err.detail, "permission denied (publickey)");
+}
+
+#[test]
+fn an_exhausted_round_lists_what_each_attempt_ran_into() {
+    let mut link = reconnecting_at(1);
+    link.on_reconnect_failed(refused());
+    link.on_reconnect_failed(auth_failure());
+    link.on_reconnect_failed(host_key_changed());
+    let err = link.error().expect("an exhausted round says why");
+    assert_eq!(err.stage, Stage::HostKey);
+    assert_eq!(err.kind, Kind::Fixable);
+    assert_eq!(err.tried.len(), MAX_RECONNECT_ATTEMPTS as usize);
+    for (entry, detail) in err.tried.iter().zip(["connection refused", "permission denied (publickey)", "host key for devbox changed"]) {
+        assert!(entry.contains(detail), "{entry:?} should say {detail:?}");
+    }
+}
+
+#[test]
+fn the_initial_connect_timeout_still_blames_connect() {
+    // Only the initial-connect timeout has no transport error to report.
+    let mut link = Link::new(s(0.0));
+    link.poll(INITIAL_CONNECT_TIMEOUT);
+    let err = link.error().unwrap();
+    transient_connect_failure(err);
+    assert!(err.tried.is_empty());
+}
+
+#[test]
+fn a_wake_mid_round_starts_the_tried_list_over() {
+    let mut link = reconnecting_at(3);
+    link.on_wake();
+    for _ in 0..MAX_RECONNECT_ATTEMPTS {
+        link.on_reconnect_failed(refused());
+    }
+    assert_eq!(link.state(), LinkState::Disconnected);
+    assert_eq!(
+        link.error().unwrap().tried.len(),
+        MAX_RECONNECT_ATTEMPTS as usize,
+        "failures from before the wake say nothing about the host"
+    );
+}
+
+#[test]
+fn a_wake_or_network_change_leaves_disconnected_and_its_error_alone() {
+    let mut link = Link::new(s(0.0));
+    link.on_connect_failed(auth_failure());
+    link.on_wake();
+    link.on_network_change();
+    assert_eq!(link.state(), LinkState::Disconnected, "restarting is the background retry's business");
+    assert_eq!(link.error(), Some(&auth_failure()));
+}
+
+#[test]
+fn a_reconnect_failure_outside_reconnecting_changes_nothing() {
+    let mut link = Link::new(s(0.0));
+    link.on_connected();
+    link.on_reconnect_failed(auth_failure());
+    assert_eq!(link.state(), LinkState::Connected);
+    assert_eq!(link.error(), None);
 }

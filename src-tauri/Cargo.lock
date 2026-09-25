@@ -2439,6 +2439,8 @@ name = "hut-proto"
 version = "26.9.10"
 dependencies = [
  "prost",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

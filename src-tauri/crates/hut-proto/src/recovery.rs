@@ -8,6 +8,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
+use crate::caps::command_cap;
 use crate::hello::ProtoMismatch;
 use crate::install::{Downloader, InstallPlan};
 use crate::{Kind, Remedy, RemoteError, Stage};
@@ -483,12 +484,7 @@ impl BackgroundRetry {
 
 // ---- unacknowledged requests after a daemon restart --------------------------
 
-/// Whether a command changes state on the host.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RequestClass {
-    Read,
-    Mutation,
-}
+pub use crate::caps::RequestClass;
 
 /// What to do with a request the dead daemon never acknowledged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -500,62 +496,12 @@ pub enum Unacked {
     VerifyFirst,
 }
 
-/// Classify a dispatch command. Unknown commands are mutations: a read
-/// wrongly verified costs a round trip, a mutation wrongly resent can lose
-/// work.
+/// Classify a dispatch command by its row in `caps::command_caps()`.
+/// Unknown commands are mutations: a read wrongly verified costs a round
+/// trip, a mutation wrongly resent can lose work.
 pub fn classify(cmd: &str) -> RequestClass {
-    if READS.contains(&cmd) {
-        RequestClass::Read
-    } else {
-        RequestClass::Mutation
-    }
+    command_cap(cmd).map_or(RequestClass::Mutation, |c| c.class)
 }
-
-/// Dispatch commands that only look: they change nothing on the host, so
-/// running one twice is harmless. Everything else is a mutation.
-const READS: &[&str] = &[
-    // fs
-    "fs_list",
-    "fs_read_text",
-    "fs_read_bytes",
-    "fs_read_head",
-    "fs_search",
-    "content_search",
-    "ssh_realpath",
-    // git
-    "git_status",
-    "git_changed_files",
-    "git_diff_stat",
-    "git_branches",
-    "git_file_diff",
-    "git_gutter_diff",
-    "git_log",
-    "git_show",
-    "git_blame_line",
-    "git_stash_list",
-    "git_submodule_status",
-    "git_check_lfs",
-    "list_worktrees",
-    // lsp queries (the edits they return are applied by separate writes)
-    "lsp_definition",
-    "lsp_hover",
-    "lsp_completion",
-    "lsp_references",
-    "lsp_signature_help",
-    "lsp_prepare_rename",
-    "lsp_document_symbols",
-    "lsp_formatting",
-    "lsp_code_action",
-    "lsp_status",
-    "lsp_probe",
-    "lsp_workspace_langs",
-    "lsp_install_probe",
-    "find_definition",
-    // agents
-    "agents_list",
-    "sessions_list",
-    "session_transcript",
-];
 
 /// The policy for an unacknowledged `cmd` after the daemon died.
 pub fn after_daemon_restart(cmd: &str) -> Unacked {
