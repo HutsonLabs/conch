@@ -23,11 +23,27 @@
 use std::collections::HashSet;
 use std::sync::Mutex;
 
-// Bumped only for a *breaking* change to the dispatch wire shape. Additive
+// Bumped only for a *breaking* change to what the link carries. Additive
 // features get a cap string instead — that is what keeps mixed-version fleets
 // working, since a cap the other side has never heard of simply drops out of
 // the intersection.
-pub const PROTO_VERSION: u32 = 1;
+//
+// 2: a workspace on a paired device runs on hut-server there
+// (`peer::transport`), not on `dispatch/1` frames; a device on 1 has no way
+// to serve it. `dispatch/1` itself still rides the link until Phase 8.
+pub const PROTO_VERSION: u32 = 2;
+
+/// Overrides the version this daemon reports as its own build, so a test can
+/// put two daemons on this machine on different builds.
+pub const APP_VERSION_ENV: &str = "HUT_APP_VERSION";
+
+/// This build's version, as the peer handshake reports it.
+pub fn app_version() -> String {
+    std::env::var(APP_VERSION_ENV)
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+}
 
 // The one cap that is not optional: without frame forwarding there is no peer
 // link at all, only a socket that agrees on the weather.
@@ -57,7 +73,7 @@ impl PeerHello {
     pub fn local() -> Self {
         PeerHello {
             proto: PROTO_VERSION,
-            build: env!("CARGO_PKG_VERSION").to_string(),
+            build: app_version(),
             caps: LOCAL_CAPS.iter().map(|c| c.to_string()).collect(),
         }
     }
@@ -324,6 +340,27 @@ mod tests {
         for ungated in ["git_status", "content_search", "sessions_list", "workspace_load", "never_heard_of_it"] {
             assert_eq!(required_cap(ungated), None, "{ungated} needs only dispatch/1");
         }
+    }
+
+    /// E7.5: moving peers onto hut-server is a breaking change to what the
+    /// link carries, so the protocol number moves with it.
+    #[test]
+    fn the_peer_protocol_is_version_2() {
+        assert_eq!(PROTO_VERSION, 2);
+        assert_eq!(PeerHello::local().proto, 2);
+    }
+
+    /// E7.5: a device still speaking the `dispatch/1`-only protocol 1 can't
+    /// serve this one, and the user is told which machine to update.
+    #[test]
+    fn a_v1_peer_is_reported_as_needing_an_update() {
+        let v1 = hello(1, "26.8.54", LOCAL_CAPS);
+        let m = negotiate(&PeerHello::local(), &v1).expect_err("a v1 peer must not negotiate");
+        assert_eq!((m.local_proto, m.remote_proto), (2, 1));
+        let d = Degradation::from_negotiation(&Err(m));
+        let reason = d.reason().expect("an unusable link explains itself");
+        assert!(reason.contains("remote (26.8.54)"), "names the older device: {reason}");
+        assert!(reason.contains("update"), "{reason}");
     }
 
     #[test]

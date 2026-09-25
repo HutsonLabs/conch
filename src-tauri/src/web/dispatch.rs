@@ -9,15 +9,21 @@
 // commands are genuine async fns and are awaited in place.
 //
 // Two command shapes never reach the match below as themselves. One is a
-// `conn` naming a paired peer. See `peer_target` — the whole frame is
-// forwarded to that peer's daemon, which runs it locally. When the peer link
-// is unusable (the device is asleep, or on a build this one cannot speak to),
-// that is the answer the caller gets — nothing substitutes a different
-// transport for it. The other is an SSH workspace's `fs`, `search`, `git`,
-// `watch`, `lsp` or `agents` command, and the conn-less companions of its
-// watches and installs, which run on the workspace's hut-server session
+// `conn` naming a paired peer. See `peer_target`: a command hut-server serves
+// runs on that device's hut-server session (`peer_route`,
+// src/peer/transport.rs), as do the session's own `remote_state` and
+// `remote_remedy`; anything else is forwarded whole to the device's daemon,
+// which runs it locally (`dispatch/1`, until Phase 8 retires it), and
+// `HUT_PEER_LEGACY=1` forwards everything. When the device can't be reached
+// (it is asleep, or on a build this one cannot speak to), that is the answer
+// the caller gets — nothing substitutes a different transport for it. The
+// other is an SSH workspace's `fs`, `search`, `git`, `watch`, `lsp` or
+// `agents` command, which runs on the workspace's hut-server session
 // (`remote_route`, src/remote/session.rs) unless `HUT_REMOTE_LEGACY=1` keeps
-// the SSH arms below. Everything else (`conn: null`, an SSH terminal) is
+// the SSH arms below. The conn-less companions of a watch or an install
+// (`fs_unwatch`, `unwatch_worktrees`, `lsp_install_cancel`, a conn-less
+// `fs_watch_files`) follow what they accompany to its SSH host or paired
+// device (`Sessions::route`). Everything else (`conn: null`, an SSH terminal) is
 // exactly as it always was.
 
 use base64::Engine;
@@ -92,13 +98,22 @@ pub async fn dispatch(
     // are). Forwarding rides the same blocking worker the sync commands use —
     // `forward` is sync, like every other command-path helper here.
     //
-    // Routing's bookkeeping runs first, for every command, a peer's
-    // included: a client's tree or open files moving to a peer have left
-    // the SSH host they were on, and `Sessions::route` lets go of them
-    // there (a peer conn itself routes nowhere).
+    // Routing's bookkeeping runs first, for every command, on both kinds
+    // of session: a client's tree or open files moving to a peer have left
+    // the SSH host they were on (and the other way round), and each
+    // `Sessions::route` lets go of them where they were. A conn-less
+    // companion goes to the device what it follows went to.
     let args = args;
     let routed = remote_target(app, client, cmd, &args);
-    if let Some(peer_id) = peer_target(&args)? {
+    let peer_companion = peer_companion_target(app, client, cmd, &args);
+    let peer_id = match peer_target(&args)? {
+        Some(peer_id) => Some(peer_id),
+        None => peer_companion,
+    };
+    if let Some(peer_id) = peer_id {
+        if let Some(reply) = peer_route(app, client, cmd, &args, &peer_id).await {
+            return reply;
+        }
         let (fwd_app, fwd_cmd, fwd_peer) = (app.clone(), cmd.to_string(), peer_id.clone());
         let frame = local_conn(args.clone());
         // Whatever comes back IS the answer, including a failure. A peer that
@@ -154,6 +169,22 @@ fn remote_target(app: &AppHandle, client: &str, cmd: &str, args: &Value) -> Opti
     app.state::<session::Sessions>().route(client, cmd, args)
 }
 
+/// The paired device a conn-less companion (`fs_unwatch`,
+/// `unwatch_worktrees`, `lsp_install_cancel`, a conn-less `fs_watch_files`)
+/// follows its command to, from the peer sessions' records
+/// (`Sessions::route`), which this keeps for every command; `None` for
+/// anything else (a peer conn is `peer_target`'s) and while
+/// `HUT_PEER_LEGACY=1` forwards everything.
+fn peer_companion_target(app: &AppHandle, client: &str, cmd: &str, args: &Value) -> Option<String> {
+    use crate::peer::transport as peer;
+    if peer::legacy() {
+        return None;
+    }
+    let routed = peer::sessions(app).route(client, cmd, args)?;
+    let named = args.get("conn").is_some_and(|c| !c.is_null());
+    (!named).then_some(routed.id)
+}
+
 /// Run a routed command on `conn`'s session (src/remote/session.rs). The
 /// app-side parts stay here: `fs_list`'s stale-listing tokens (per client,
 /// like the local arm) and the commit-message draft, whose model call runs
@@ -167,13 +198,34 @@ async fn remote_route(app: &AppHandle, client: &str, conn: &SshConn, cmd: &str, 
     }
 }
 
+/// Run a command for the paired device `peer_id` on its hut-server session
+/// (src/peer/transport.rs), with the same app-side parts as an SSH
+/// workspace's; `None` for a command hut-server doesn't serve, which is
+/// forwarded over `dispatch/1`, and for every command while
+/// `HUT_PEER_LEGACY=1` keeps that link for everything.
+async fn peer_route(app: &AppHandle, client: &str, cmd: &str, args: &Value, peer_id: &str) -> Option<Result<Value, String>> {
+    use crate::peer::transport::{self as peer, PeerConn};
+    if peer::legacy() {
+        return None;
+    }
+    let sessions = peer::sessions(app);
+    let device = PeerConn { id: peer_id.to_string() };
+    Some(match cmd {
+        "remote_state" | "remote_remedy" => sessions.window_command(cmd, args).await?,
+        _ if !hut_proto::caps::served_by_server(cmd) => return None,
+        "fs_list" => routed_fs_list(sessions, client, &device, args).await,
+        "git_commit_message" => routed_commit_message(app, sessions, &device, args).await,
+        _ => sessions.call_as(client, &device, cmd, args.clone()).await,
+    })
+}
+
 /// `fs_list` on the session, with the local arm's stale-token check around
 /// it: a listing overtaken by a newer one for the same path answers
 /// `{stale, token}`.
-async fn routed_fs_list(
-    sessions: &crate::remote::session::Sessions,
+async fn routed_fs_list<K: crate::remote::session::SessionKey>(
+    sessions: &crate::remote::session::Sessions<K>,
     client: &str,
-    conn: &SshConn,
+    conn: &K,
     args: &Value,
 ) -> Result<Value, String> {
     let path: String = arg(args, "path")?;
@@ -193,10 +245,10 @@ async fn routed_fs_list(
 
 /// `git_commit_message`: the staged diff and recent subjects from the
 /// server, then the draft on this machine ("local: AI").
-async fn routed_commit_message(
+async fn routed_commit_message<K: crate::remote::session::SessionKey>(
     app: &AppHandle,
-    sessions: &crate::remote::session::Sessions,
-    conn: &SshConn,
+    sessions: &crate::remote::session::Sessions<K>,
+    conn: &K,
     args: &Value,
 ) -> Result<Value, String> {
     let path: String = arg(args, "path")?;
@@ -222,7 +274,11 @@ pub fn take_remote_invoke(invoke: tauri::ipc::Invoke) -> Option<tauri::ipc::Invo
         return Some(invoke);
     };
     let app = invoke.message.webview().app_handle().clone();
-    if remote_target(&app, crate::GUI_CLIENT, invoke.message.command(), args).is_none() {
+    // Both routings run, for their bookkeeping; a companion following its
+    // command to a paired device goes through `dispatch` as well.
+    let ssh = remote_target(&app, crate::GUI_CLIENT, invoke.message.command(), args);
+    let peer = peer_companion_target(&app, crate::GUI_CLIENT, invoke.message.command(), args);
+    if ssh.is_none() && peer.is_none() {
         return Some(invoke);
     }
     let (cmd, args) = (invoke.message.command().to_string(), args.clone());

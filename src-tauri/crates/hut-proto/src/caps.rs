@@ -77,6 +77,22 @@ pub fn command_cap(cmd: &str) -> Option<&'static CommandCap> {
     COMMAND_CAPS.iter().find(|c| c.name == cmd)
 }
 
+/// Served commands the table doesn't list: they take no `conn`, and act on
+/// what a routed command started (a watch, a terminal, an install). The
+/// server serves them beside their capability, and a paired device's
+/// workspace sends them to its session with the rest.
+pub const COMPANIONS: [&str; 7] =
+    ["fs_unwatch", "fs_watch_files", "pty_write", "pty_resize", "pty_kill", "unwatch_worktrees", "lsp_install_cancel"];
+
+/// Whether `hut-server` serves `cmd` at all: a table row routed to a
+/// capability or to a terminal (a peer's terminals are the `pty`
+/// capability's), or a [`COMPANIONS`] command. Local-only rows and commands
+/// the table doesn't know are the app's.
+pub fn served_by_server(cmd: &str) -> bool {
+    COMPANIONS.contains(&cmd)
+        || command_cap(cmd).is_some_and(|c| matches!(c.route, Route::Cap(_) | Route::SshTerminal))
+}
+
 const fn read(name: &'static str, route: Route) -> CommandCap {
     CommandCap { name, route, class: RequestClass::Read }
 }

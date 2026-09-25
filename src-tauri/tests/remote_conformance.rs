@@ -6,9 +6,11 @@
 //!
 //! - `legacy_ssh`: today's SSH path. The app calls russh helpers directly
 //!   (SFTP plus `exec`, in `ssh.rs`) against the docker sshd fixture.
-//! - `legacy_peer`: today's paired-device path. The app forwards the whole
-//!   invoke frame over the pinned mTLS peer link (`dispatch/1`) to a second
-//!   daemon, which runs it locally. See `support/peer.rs`.
+//! - `legacy_peer`: the paired-device path before Phase 7. The app forwards
+//!   the whole invoke frame over the pinned mTLS peer link (`dispatch/1`) to
+//!   a second daemon, which runs it locally. Both daemons run with
+//!   `HUT_PEER_LEGACY=1`, which keeps that path until Phase 8 deletes it. See
+//!   `support/peer.rs`.
 //! - `server_ssh`: the same app and fixture, with the SSH workspace's `fs`,
 //!   `search` and `git` commands routed through hut-server (D4.1): the app
 //!   installs the real, cross-built `hut-server` from the fixture's
@@ -18,10 +20,13 @@
 //!   `MemTransport` instead of SSH (`HUT_REMOTE_MEM_SERVER`): the app runs
 //!   `hut-server proxy` on this machine, in a home of its own that is seeded
 //!   like the fixture. It pins the server path without docker's help.
-//! - `server_peer`: hut-server on a paired device. `#[ignore]`d until Phase 7
-//!   wires it: filling in its [`Mode::connect`] arm and removing its
-//!   `ignore`. The cases stay as they are: the expectations here are the
-//!   spec for every mode.
+//! - `server_peer`: hut-server on a paired device (Phase 7, T7.1). A second
+//!   pair of daemons, without the legacy switch: local runs the workspace on
+//!   a `RemoteClient` over `PeerTransport`, and the paired device pipes the
+//!   pinned mTLS stream into a `hut-server proxy` it spawns, after
+//!   installing the client's exact hut-server from a local release-asset
+//!   server (`support::assets`), checked against the manifest local sends.
+//!   Every case runs here, the `lsp` and `agents` ones included.
 //!
 //! Both legacy modes record current behavior, so they pass by design. The
 //! `legacy_ssh` app runs with `HUT_REMOTE_LEGACY=1`, which keeps the SSH arms
@@ -33,7 +38,8 @@
 //! The LSP and agent-launch cases need the `lsp` and `agents` capabilities,
 //! which hut-server serves from Phase 6, when the app routes an SSH
 //! workspace's `lsp` and `agents` commands through its session as well; they
-//! run in every wired server mode.
+//! run in every wired server mode, `server_peer` included (a paired device
+//! has no other way to serve them once `dispatch/1` is gone).
 //!
 //! ## The seam
 //!
@@ -170,7 +176,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use support::daemon::{Daemon, DaemonOpts, WsClient};
-use support::peer::PeerPair;
+use support::peer::{PairOpts, PeerPair};
 
 // --- modes --------------------------------------------------------------------
 
@@ -212,7 +218,8 @@ impl Mode {
     /// The host this mode's workspace lives on.
     fn host(self) -> &'static Host {
         match self {
-            Mode::LegacyPeer | Mode::ServerPeer => peer_host(),
+            Mode::LegacyPeer => peer_host(),
+            Mode::ServerPeer => server_peer_host(),
             Mode::LegacySsh | Mode::ServerSsh => ssh_host(),
             Mode::ServerMem => mem_host(),
         }
@@ -240,7 +247,10 @@ impl Mode {
                 let client = mem_app().client();
                 Box::new(App { client, conn: json!({ "host": MEM_ALIAS }), serialize: false })
             }
-            Mode::ServerPeer => panic!("{self:?} is not wired yet; see the module docs"),
+            Mode::ServerPeer => {
+                let pair = server_peer_pair();
+                Box::new(App { client: pair.client(), conn: pair.conn(), serialize: false })
+            }
         }
     }
 }
@@ -330,11 +340,40 @@ fn ssh_host() -> &'static Host {
 fn peer_pair() -> &'static PeerPair {
     static PAIR: OnceLock<Result<PeerPair, String>> = OnceLock::new();
     let pair = PAIR.get_or_init(|| {
-        std::panic::catch_unwind(|| PeerPair::start("conformance")).map_err(|e| {
+        std::panic::catch_unwind(|| PeerPair::start_legacy("conformance")).map_err(|e| {
             e.downcast_ref::<String>().cloned().unwrap_or_else(|| "peer harness panicked".into())
         })
     });
     pair.as_ref().unwrap_or_else(|e| panic!("the peer harness did not start: {e}"))
+}
+
+/// The `server_peer` devices, started and paired once per test process,
+/// with the release-asset server the paired device installs hut-server
+/// from. A failed start is remembered, like [`peer_pair`]'s.
+fn server_peer_pair() -> &'static PeerPair {
+    static PAIR: OnceLock<Result<(PeerPair, support::assets::AssetServer), String>> = OnceLock::new();
+    let pair = PAIR.get_or_init(|| {
+        std::panic::catch_unwind(|| {
+            let release = support::assets::host_release();
+            let assets = support::assets::AssetServer::with(release);
+            let pair = PeerPair::start_with("conformance-srv", PairOpts::server(release, &assets.base()));
+            (pair, assets)
+        })
+        .map_err(|e| e.downcast_ref::<String>().cloned().unwrap_or_else(|| "peer harness panicked".into()))
+    });
+    &pair.as_ref().unwrap_or_else(|e| panic!("the server_peer harness did not start: {e}")).0
+}
+
+/// The `server_peer` device's home, seeded like [`peer_host`].
+fn server_peer_host() -> &'static Host {
+    static HOST: OnceLock<Host> = OnceLock::new();
+    HOST.get_or_init(|| {
+        let home = server_peer_pair().remote.home.to_string_lossy().into_owned();
+        let host = Host { home, distro: "local".into(), oracle: Oracle::Local };
+        let seed = repo_root().join("docker/sshd-test/seed-repo.sh");
+        host.sh(&format!("/bin/sh {} {}", q(&seed.to_string_lossy()), q(&host.repo())));
+        host
+    })
 }
 
 /// The remote peer's home, seeded with the same repo as the sshd fixture.
@@ -782,16 +821,8 @@ macro_rules! conformance {
             $( #[test] fn $later() { super::run(super::Mode::ServerSsh, super::cases::$later) } )*
         }
         mod server_peer {
-            $(
-                #[test]
-                #[ignore = "server/Peer mode is wired in Phase 7 (WS-E)"]
-                fn $case() { super::run(super::Mode::ServerPeer, super::cases::$case) }
-            )*
-            $(
-                #[test]
-                #[ignore = "server/Peer mode is wired in Phase 7 (WS-E)"]
-                fn $later() { super::run(super::Mode::ServerPeer, super::cases::$later) }
-            )*
+            $( #[test] fn $case() { super::run(super::Mode::ServerPeer, super::cases::$case) } )*
+            $( #[test] fn $later() { super::run(super::Mode::ServerPeer, super::cases::$later) } )*
         }
     };
 }
@@ -1121,14 +1152,16 @@ mod cases {
         }
     }
 
-    /// `~` resolves to the login user's absolute home.
+    /// `~` resolves to the login user's absolute home, canonical: a realpath
+    /// resolves links, and a home under one (macOS's `/tmp`) is spelled
+    /// differently from `$HOME`.
     pub fn realpath_home(c: &mut Ctx) {
         if c.legacy_peer("ssh_realpath has no local arm") {
             let e = c.err("ssh_realpath", json!({ "path": "~" }));
             assert_eq!(e, "bad arg conn: invalid type: null, expected struct SshConn");
             return;
         }
-        let home = c.fx.home().to_string();
+        let home = c.fx.sh("cd && pwd -P").trim().to_string();
         assert_eq!(c.ok("ssh_realpath", json!({ "path": "~" })), json!(home));
         assert_eq!(c.ok("ssh_realpath", json!({ "path": "~/repo/src/.." })), json!(format!("{home}/repo")));
     }

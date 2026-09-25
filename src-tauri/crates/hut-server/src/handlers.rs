@@ -93,8 +93,7 @@ pub const SERVED: [Cap; 7] = [Cap::Fs, Cap::Search, Cap::Git, Cap::Watch, Cap::L
 
 /// Served commands the cap table doesn't list: they take no `conn`, and act
 /// on what a routed command started (a watch, a terminal, an install).
-pub const COMPANIONS: [&str; 7] =
-    ["fs_unwatch", "fs_watch_files", "pty_write", "pty_resize", "pty_kill", "unwatch_worktrees", "lsp_install_cancel"];
+pub use hut_proto::caps::COMPANIONS;
 
 /// The deepest `fs_list` `depth` served: a tree view expands a few levels
 /// ahead, and a huge depth on `/` must not walk the whole disk into one reply.

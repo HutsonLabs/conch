@@ -11,7 +11,7 @@
 // A `Ping` goes out after 5 s of silence and must be answered within 5 s;
 // five misses in a row, or the stream ending, start a reconnect. What the
 // server says unasked (an `Event`: a watcher's change, diagnostics, a status
-// snapshot, a shell's output) goes to subscribers as it arrives, once each
+// snapshot, a shell's output) goes to the event sink (below) as it arrives, once each
 // and in order, whether live or replayed by a resync.
 //
 // Reconnect (Zed's): up to 3 attempts with `proxy --reconnect`, each followed
@@ -39,6 +39,11 @@
 // it died in a session or before answering `Hello` (on any connect). Three
 // crashes in 5 min trip the breaker, which stops with a `Bug` carrying the
 // panic text.
+//
+// Events: what the server pushes unasked (`Event` envelopes) goes to the
+// sink the caller set (`set_event_sink`), or without one to subscribers as
+// `ClientEvent::ServerEvent`, once each: replayed envelopes are
+// deduplicated like every other, so a resync never repeats a shell's output.
 //
 // Shape: `RemoteClient` is a handle on shared state behind one mutex. Each
 // link (one proxy) has a reader task (frames in, plus the heartbeat tick), a
@@ -218,7 +223,7 @@ pub enum ClientEvent {
     /// own event name and JSON payload (`fs://changed`, `lsp://diagnostics`,
     /// `git://status`, `pty://output/<term_id>`, …), exactly as sent, once
     /// each and in the order the server sent them, for the app to re-emit
-    /// verbatim.
+    /// verbatim. Only while no event sink is set (`set_event_sink`).
     ServerEvent { name: String, payload: Value },
     /// A resync found that the server dropped `count` events while no client
     /// was attached (the flush `Ack`'s `lost_events`): whatever they would
@@ -264,6 +269,13 @@ pub struct Intent {
 
 /// Turns an intent into the request (`cmd`, `args`) that re-establishes it.
 pub type Rehydrator = Arc<dyn Fn(&Intent) -> (String, Value) + Send + Sync>;
+
+/// Where the server's pushed events go (`fs://changed`, `lsp://diagnostics`,
+/// `pty://output/<termId>`, ...): the event's name and JSON payload, each
+/// once, in the order the daemon sent them. A sink rather than a
+/// `ClientEvent`: a shell's output can outpace any bounded channel, and a
+/// lagging subscriber must never lose the chip's state changes to it.
+pub type EventSink = Arc<dyn Fn(&str, Value) + Send + Sync>;
 
 /// A rehydrator's request for the intent `key`.
 struct Rehydration {
@@ -474,6 +486,13 @@ impl RemoteClient {
         self.shared.lock().rehydrator = Some(rehydrator);
     }
 
+    /// Hand the server's pushed events to `sink` from now on, instead of
+    /// to subscribers as `ClientEvent::ServerEvent`. Events replayed after a resync are deduplicated
+    /// like every envelope, so each reaches the sink once.
+    pub fn set_event_sink(&self, sink: EventSink) {
+        self.shared.lock().event_sink = Some(sink);
+    }
+
     /// Close the session: drop the connection and stop every task.
     pub async fn shutdown(&self) {
         if let Some(link) = self.shared.stop() {
@@ -583,6 +602,7 @@ struct Inner {
     retry_now: bool,
     intents: Vec<Intent>,
     rehydrator: Option<Rehydrator>,
+    event_sink: Option<EventSink>,
     supervisor: Option<JoinHandle<()>>,
     closed: bool,
 }
@@ -620,6 +640,7 @@ impl Inner {
             retry_now: false,
             intents: Vec::new(),
             rehydrator: None,
+            event_sink: None,
             supervisor: None,
             closed: false,
         }
@@ -960,11 +981,18 @@ impl Shared {
             heartbeat.on_traffic(self.now());
         }
         let Some(to) = env.responding_to else {
-            // Said unasked: an event, handed on as sent. A payload that
-            // isn't JSON can't be re-emitted as the app's event, so it goes.
+            // Said unasked: an event, handed on as sent: to the sink when
+            // the caller set one (outside the lock: the sink is the caller's
+            // code), to subscribers otherwise. A payload that isn't JSON
+            // can't be re-emitted as the app's event, so it goes.
             if let Some(Payload::Event(event)) = &env.payload {
+                let sink = i.event_sink.clone();
+                drop(guard);
                 if let Some(payload) = event.json() {
-                    self.emit(ClientEvent::ServerEvent { name: event.name.clone(), payload });
+                    match sink {
+                        Some(sink) => sink(&event.name, payload),
+                        None => self.emit(ClientEvent::ServerEvent { name: event.name.clone(), payload }),
+                    }
                 }
             }
             return true;

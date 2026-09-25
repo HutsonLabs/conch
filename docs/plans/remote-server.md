@@ -661,3 +661,52 @@ reads *test first → implementation*.
     only its local tabs (`fs_watch_files {conn: null}`), and the backend
     keeps one open-file set per client, so remote buffers get no
     outside-change notice yet. Wiring it needs a set per client per host.
+- **2026-09-25, peer lane review follow-up.**
+  - **Peer fetches carry an id and a keepalive.** The device's `fetch` has
+    an `id`; the client answers under it with `fetching` right away and
+    every 5 s while its own download runs, then `sending`, the copy and
+    `fetched` (or `fetch_failed`). The device's 30 s upload stall counts any
+    of the client's own frames, and only the answer with the fetch's id is
+    taken, so a late answer to a fetch it gave up on is dropped.
+  - **Peer installs give up their turn while downloading,** the device's
+    own download included, not only while a client's copy arrives. A client
+    whose version is installed never waits on another's download.
+  - **Rehydration covers `lsp_start` (and `lsp_restart`, replayed as a
+    start) and `watch_worktrees`,** for SSH and peers alike. Open documents
+    need no replay: each document request carries its text.
+  - **Trust assumption, for a coordinator decision.** For peers the SHA-256
+    check gives integrity, not authenticity: the device checks the binary
+    against the manifest the client sends, and that client can also upload
+    it. Any paired client can have any binary run under
+    `~/.hut_server/hut-server-<channel>-<version>`. That is no escalation,
+    since pairing already means trusted to run code (`pty`, agents), but the
+    "Deviations from Zed" row's peer justification overstates it. Requiring
+    the device's own manifest's `binary_sha256` when the client's version and
+    channel equal it was not done: the peer harness gives the device no
+    `HUT_SERVER_MANIFEST` on purpose, so its embedded 26.9.10 manifest would
+    refuse this checkout's 26.9.10 build, and so would any dev build facing
+    a released device of the same version.
+- **2026-09-25, wave 5 integration (rs/events + rs/peer).**
+  - **One event path for both kinds.** The app's sessions (SSH and peer)
+    hand the server's events to the client's event sink
+    (`RemoteClient::set_event_sink`), never through the bounded
+    `ClientEvent` channel, so a shell's output can't crowd out the chip's
+    state changes. A client with no sink still reports them as
+    `ClientEvent::ServerEvent`. Each `SessionKey` relays its own: an SSH
+    host's under `SERVER_EVENT_NAMESPACES` only, a paired device's by
+    `peer::relay` (so `pty://` crosses from a device, never from an SSH
+    host, and a device's `worktree://` doesn't). `lsp://apply-edit` names its
+    `conn` for both (`{kind: "peer", id}` for a device).
+  - **One intent registry.** The events lane's `hold` (applied as the
+    command goes out, taken back if refused, an `Unverified` registration
+    re-sent) is the only one; the peer lane's `registration` is folded into
+    it. It now also records `lsp_start`/`lsp_restart` (replayed as a start),
+    superseding "`lsp_start` records none" above. Keys are `fs_watch:<client>`,
+    `worktrees:<anchor>`, `lsp_start:[cmd, root]`, ….
+  - **Companion routing for peers.** `Sessions::route` is generic
+    (`SessionKey::from_conn`, `SessionKey::served`), and the peer sessions
+    keep their own records: a conn-less `fs_unwatch`, `fs_watch_files`,
+    `unwatch_worktrees` or `lsp_install_cancel` follows its command to the
+    paired device (web dispatch and the webview's `take_remote_invoke`), and
+    a tree moving off a device is unwatched there. A gone web client is
+    released on the peer sessions as well.
