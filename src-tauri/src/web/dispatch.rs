@@ -165,7 +165,7 @@ async fn remote_route(app: &AppHandle, client: &str, cmd: &str, args: &Value) ->
     Some(match cmd {
         "fs_list" => routed_fs_list(&sessions, client, &conn, args).await,
         "git_commit_message" => routed_commit_message(app, &sessions, &conn, args).await,
-        _ => sessions.call(&conn, cmd, args.clone()).await,
+        _ => sessions.call_as(client, &conn, cmd, args.clone()).await,
     })
 }
 
@@ -186,7 +186,7 @@ async fn routed_fs_list(
             return Ok(stale(t));
         }
     }
-    let listing = sessions.call(conn, "fs_list", args.clone()).await?;
+    let listing = sessions.call_as(client, conn, "fs_list", args.clone()).await?;
     match token {
         Some(t) if crate::fs_list_token_stale(client, &path, t) => Ok(stale(t)),
         _ => Ok(listing),

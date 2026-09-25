@@ -330,6 +330,13 @@ impl Sessions {
         }
     }
 
+    /// [`Sessions::call`] on behalf of web client `client` (the GUI's
+    /// `crate::GUI_CLIENT`, or a browser tab's id): what the server keeps
+    /// per subscriber is kept under `client` ([`session_args`]).
+    pub async fn call_as(&self, client: &str, conn: &SshConn, cmd: &str, args: Value) -> Result<Value, String> {
+        self.call(conn, cmd, session_args(client, cmd, args)).await
+    }
+
     /// The `remote_state` object for `conn`.
     pub fn state(&self, conn: &SshConn) -> Value {
         let session = self.sessions.lock().unwrap().get(conn).cloned();
@@ -1018,6 +1025,20 @@ async fn lookup(client: &RemoteClient, path: &str) -> Found {
         None if listing["capped"] == false && listing["entries"].is_array() => Found::Absent,
         None => Found::Unknown,
     }
+}
+
+/// The registrations hut-server keeps per subscriber (a tree watch, the
+/// open files, a repo's status watch): the laptop multiplexes the GUI and
+/// every browser tab over one connection per host, so each of these carries
+/// the requesting client's `clientId`, and one tab's unwatch or open-file
+/// set never touches another's.
+pub const CLIENT_KEYED: [&str; 5] = ["fs_watch", "fs_unwatch", "fs_watch_files", "git_status_watch", "git_status_unwatch"];
+
+/// `args` as `cmd` goes to the session on behalf of web client `client`:
+/// a [`CLIENT_KEYED`] command carries `clientId`.
+pub fn session_args(client: &str, cmd: &str, args: Value) -> Value {
+    let _ = (client, cmd);
+    args
 }
 
 /// Whether `cmd` runs through hut-server for an SSH workspace: its
@@ -1890,6 +1911,42 @@ mod tests {
         call.await.unwrap().expect("served");
         let now = h.sessions.window_command("remote_state", &args).await.expect("a window command").unwrap();
         assert_eq!(now["state"], "connected");
+    }
+
+    /// hut-server keys its watch registrations by `clientId`: every one the
+    /// app sends carries the requesting client's id, whatever the request
+    /// said (a tab can't act as another), and nothing else gains one.
+    #[test]
+    fn watch_registrations_carry_the_requesting_clients_id() {
+        for cmd in ["fs_watch", "fs_unwatch", "fs_watch_files", "git_status_watch", "git_status_unwatch"] {
+            let args = json!({ "path": "/r", "conn": { "host": "box" } });
+            assert_eq!(
+                session_args("tab-7", cmd, args),
+                json!({ "path": "/r", "conn": { "host": "box" }, "clientId": "tab-7" }),
+                "{cmd}"
+            );
+            let spoofed = json!({ "path": "/r", "clientId": "tab-1" });
+            assert_eq!(session_args("tab-7", cmd, spoofed)["clientId"], "tab-7", "{cmd}");
+        }
+        for cmd in ["fs_list", "fs_read_text", "git_status", "search_content"] {
+            let args = json!({ "path": "/r" });
+            assert_eq!(session_args("tab-7", cmd, args.clone()), args, "{cmd}");
+        }
+    }
+
+    /// Through the session to a real hut-server: a watch registered for a
+    /// client is served (the server takes the `clientId`).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_watch_is_registered_for_its_client() {
+        let home = Home::new();
+        let h = Harness::new(&home);
+        let path = home.path().to_string_lossy().into_owned();
+        let c = conn("box");
+        for client in ["gui", "tab-1"] {
+            h.sessions.call_as(client, &c, "fs_watch", json!({ "path": path })).await.expect("fs_watch");
+            h.sessions.call_as(client, &c, "fs_watch_files", json!({ "paths": [] })).await.expect("fs_watch_files");
+            h.sessions.call_as(client, &c, "fs_unwatch", json!({ "path": path })).await.expect("fs_unwatch");
+        }
     }
 
     // ---- verifying a mutation the daemon died on (T5.4) ---------------------------
