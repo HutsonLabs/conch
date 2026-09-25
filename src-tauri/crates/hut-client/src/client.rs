@@ -3,7 +3,8 @@
 // Connect: the transport starts a fresh proxy, the client sends its `Hello`
 // and requires the server's `proto` to match exactly (a mismatch restarts
 // the daemon once, then is a `Bug`), and the negotiated caps are the ones
-// both sides have. The initial connect gives up after 60 s.
+// both sides have. The initial connect gives up 60 s after the server starts
+// (Zed's bound); installing it before that has limits of its own.
 //
 // Session: every request gets the next envelope id and resolves when an
 // envelope with `responding_to` = that id arrives. Every send carries
@@ -117,6 +118,15 @@ const HEARTBEAT_TICK: Duration = Duration::from_millis(100);
 /// `ConnectTimeout=30` Zed gives ssh. The initial connect has its own
 /// overall 60 s instead.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The initial connect's bound before the server starts: the dial, the probe
+/// and the install, whose steps have limits of their own (a stalled transfer
+/// fails by itself). Zed's 60 s (`INITIAL_CONNECT_TIMEOUT`) starts only at
+/// `StartingProxy`, as its `wait_for_remote_started` does, since a first
+/// install on a slow uplink, or an upload after a host could not download,
+/// can take longer; this only keeps a transport that never reports a stage
+/// from holding the connect forever.
+const INSTALL_LIMIT: Duration = Duration::from_secs(600);
 
 /// How long a fresh daemon may take to answer `Hello` during a reconnect
 /// attempt: longer than the proxy's 10 s wait for a new daemon's sockets.
@@ -339,7 +349,7 @@ impl RemoteClient {
             i.last_status = None;
             s.sync_state(&mut i);
         }
-        match tokio::time::timeout(INITIAL_CONNECT_TIMEOUT, s.fresh_session(false)).await {
+        match s.bounded_first_session().await {
             Ok(Ok((ends, negotiated))) => {
                 {
                     let mut i = s.lock();
@@ -368,10 +378,10 @@ impl RemoteClient {
                 s.lock().incidents.resolve(&s.config.workspace);
                 Err(s.initial_connect_failed(err))
             }
-            Err(_elapsed) => {
+            Err(limit) => {
                 s.teardown().await;
                 let showing = s.lock().last_status;
-                Err(s.initial_connect_failed(gave_up(showing, INITIAL_CONNECT_TIMEOUT)))
+                Err(s.initial_connect_failed(gave_up(showing, limit)))
             }
         }
     }
@@ -1222,6 +1232,35 @@ impl Shared {
                         return Err(Failure::Trip(err));
                     }
                     return Err(Failure::Attempt(remote_error_for_exit(code)));
+                }
+            }
+        }
+    }
+
+    /// The initial connect's `fresh_session`, bounded as Zed bounds it: 60 s
+    /// from the moment the server is being started (`StartingProxy`, or the
+    /// handshake), with the install before it under [`INSTALL_LIMIT`]. `Err`
+    /// names the limit that ran out.
+    async fn bounded_first_session(self: &Arc<Self>) -> Result<Result<(Ends, Negotiated), Failure>, Duration> {
+        let session = self.fresh_session(false);
+        tokio::pin!(session);
+        let mut limit = INSTALL_LIMIT;
+        let mut deadline = Instant::now() + INSTALL_LIMIT;
+        let mut starting = false;
+        let mut tick = tokio::time::interval(HEARTBEAT_TICK);
+        tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                biased;
+                result = &mut session => return Ok(result),
+                _ = tokio::time::sleep_until(deadline) => return Err(limit),
+                _ = tick.tick(), if !starting => {
+                    let status = self.lock().last_status;
+                    if matches!(status, Some(ConnectStatus::StartingProxy | ConnectStatus::Handshaking)) {
+                        starting = true;
+                        limit = INITIAL_CONNECT_TIMEOUT;
+                        deadline = deadline.min(Instant::now() + INITIAL_CONNECT_TIMEOUT);
+                    }
                 }
             }
         }

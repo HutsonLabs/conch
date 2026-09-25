@@ -77,6 +77,8 @@ pub trait Transport: Send + Sync + 'static {
     /// A reconnect attempt drops the future if it has not resolved within
     /// 30 s (Zed's ssh `ConnectTimeout`), so it must be safe to drop at any
     /// await, and no reconnect may need longer: installing the server is the
-    /// first connect's work, which is bounded by its 60 s overall.
+    /// first connect's work. There the 60 s bound starts when the transport
+    /// reports `StartingProxy` (after the install, as in Zed); the install's
+    /// own steps must be bounded by the transport.
     fn connect(&self, reconnect: bool, status: StatusSink) -> BoxFuture<'_, Result<Connection, RemoteError>>;
 }
