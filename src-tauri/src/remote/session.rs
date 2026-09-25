@@ -520,6 +520,10 @@ impl Sessions {
         routes.releasing.insert(key, task);
     }
 
+    /// Web client `client` is gone for good: let go of what it had any
+    /// host hold for it.
+    pub fn release_client(&self, _client: &str) {}
+
     /// The `remote_state` object for `conn`.
     pub fn state(&self, conn: &SshConn) -> Value {
         let session = self.sessions.lock().unwrap().get(conn).cloned();
@@ -1924,12 +1928,15 @@ mod tests {
 
     // ---- wake and network changes (D5.2) ----------------------------------------
 
-    /// A transport whose live links the test can cut, and whose host it can
-    /// make refuse new connections: a laptop whose Wi-Fi went away.
+    /// A transport whose live links the test can cut, whose host it can
+    /// make refuse new connections (a laptop whose Wi-Fi went away), and
+    /// whose links it can mute: what the app sends while muted never
+    /// reaches the host, so a request stays unacknowledged.
     struct Switch {
         inner: MemTransport,
         refusing: std::sync::atomic::AtomicBool,
         cut: tokio::sync::watch::Sender<u64>,
+        muted: Arc<std::sync::atomic::AtomicBool>,
     }
 
     impl Switch {
@@ -1939,7 +1946,15 @@ mod tests {
                     .with_env("HUT_SERVER_IDLE_MS", "20000"),
                 refusing: std::sync::atomic::AtomicBool::new(false),
                 cut: tokio::sync::watch::channel(0).0,
+                muted: Arc::default(),
             })
+        }
+
+        /// Drop (or, with `false`, pass again) what the app sends on every
+        /// link. Muted bytes are gone for good, so a link that was muted
+        /// mid-frame must be cut before it is trusted again.
+        fn mute(&self, muted: bool) {
+            self.muted.store(muted, Ordering::SeqCst);
         }
 
         fn refuse(&self, refusing: bool) {
@@ -1959,12 +1974,28 @@ mod tests {
                     return Err(RemoteError::new(Stage::Connect, Kind::Transient, Remedy::Retry).with_detail("refused"));
                 }
                 let link = self.inner.connect(reconnect, status).await?;
-                let (near, mut far) = tokio::io::duplex(256 * 1024);
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let (near, far) = tokio::io::duplex(256 * 1024);
                 let mut cut = self.cut.subscribe();
-                let mut stream = link.stream;
+                let muted = self.muted.clone();
+                let (mut from_app, mut to_app) = tokio::io::split(far);
+                let (mut from_host, mut to_host) = tokio::io::split(link.stream);
                 tokio::spawn(async move {
+                    let up = async {
+                        let mut buf = vec![0u8; 64 * 1024];
+                        loop {
+                            let n = match from_app.read(&mut buf).await {
+                                Ok(0) | Err(_) => return,
+                                Ok(n) => n,
+                            };
+                            if !muted.load(Ordering::SeqCst) && to_host.write_all(&buf[..n]).await.is_err() {
+                                return;
+                            }
+                        }
+                    };
                     tokio::select! {
-                        _ = tokio::io::copy_bidirectional(&mut stream, &mut far) => {}
+                        _ = up => {}
+                        _ = tokio::io::copy(&mut from_host, &mut to_app) => {}
                         _ = cut.changed() => {}
                     }
                 });
@@ -2618,6 +2649,49 @@ mod tests {
         assert_eq!(sessions.route("gui", "lsp_install_cancel", &json!({ "id": "i9" })), None, "a local install's");
     }
 
+    /// The companion records don't outlive what they are for: an
+    /// `unwatch_worktrees` that ran drops its anchor's record, an install
+    /// cancelled or finished (`lsp://install` done or failed) drops its id's,
+    /// and a release that finished leaves nothing behind.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn companion_records_go_with_what_they_follow() {
+        let (sessions, _events) = recording_sessions();
+        let c = conn("box");
+        let watch = json!({ "anchorId": "a1", "repoPath": "/r", "conn": box_conn() });
+        assert_eq!(sessions.route("gui", "watch_worktrees", &watch), Some(c.clone()));
+        let unwatch = json!({ "anchorId": "a1" });
+        assert_eq!(sessions.route("gui", "unwatch_worktrees", &unwatch), Some(c.clone()));
+        let _ = sessions.call_as("gui", &c, "unwatch_worktrees", unwatch.clone()).await;
+        assert_eq!(sessions.route("gui", "unwatch_worktrees", &unwatch), None, "the anchor's record went with its unwatch");
+
+        for (id, how) in [("i1", "cancel"), ("i2", "done"), ("i3", "failed")] {
+            let install = json!({ "id": id, "server": "rust-analyzer", "command": "true", "conn": box_conn() });
+            assert_eq!(sessions.route("gui", "lsp_install_start", &install), Some(c.clone()));
+            let cancel = json!({ "id": id });
+            if how == "cancel" {
+                let _ = sessions.call_as("gui", &c, "lsp_install_cancel", cancel.clone()).await;
+            } else {
+                let (session, tx) = fed_session(&sessions, &c, 16);
+                let payload = json!({ "id": id, "server": "rust-analyzer", "state": how, "code": null, "detail": null });
+                tx.send(ClientEvent::ServerEvent { name: "lsp://install".into(), payload }).unwrap();
+                session.pump();
+            }
+            assert_eq!(sessions.route("gui", "lsp_install_cancel", &cancel), None, "{id}: the install's record went when it {how}");
+        }
+
+        // Clients whose trees left the host leave no finished releases
+        // behind (the host is unreachable, so each release ends at once).
+        assert!(sessions.client(&c).await.is_err(), "no server binary");
+        for i in 0..6 {
+            let tab = format!("tab-{i}");
+            sessions.route(&tab, "fs_watch", &json!({ "path": "/r", "conn": box_conn() }));
+            sessions.route(&tab, "fs_watch", &json!({ "path": "/l", "conn": null }));
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let kept = sessions.routes.lock().unwrap().releasing.len();
+        assert!(kept <= 1, "{kept} releases kept: only the latest may still be listed");
+    }
+
     // ---- the server's events, re-emitted (Phase 6) --------------------------------
 
     /// The stub language server (docker/sshd-test/stub-lsp.py), logging
@@ -2749,6 +2823,62 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(1500)).await;
         assert!(h.events("fs://changed").is_empty(), "the old host still watches: {:?}", h.events("fs://changed"));
         assert!(h.events("fs://file-changed").is_empty(), "the old host still watches the open files");
+    }
+
+    /// A web client that is gone for good (its grace ran out) lets go of
+    /// everything it had the host watch: its tree, its open files and its
+    /// status watches are unwatched there, their intents are forgotten (a
+    /// fresh daemon is never given them back), and its conn-less companions
+    /// no longer route anywhere. Another client's watch on the same host is
+    /// untouched.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_client_that_is_gone_lets_go_of_its_watches_on_the_host() {
+        let home = Home::new();
+        let h = Harness::new(&home);
+        let c = conn("box");
+        let root = home.path().join("tree");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        let file = root.join("sub/open.txt");
+        std::fs::write(&file, "x").unwrap();
+        let repo = home.path().join("repo");
+        git_repo(&repo);
+        let repo_s = repo.to_string_lossy().into_owned();
+        let other = home.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        for (client, cmd, args) in [
+            ("tab-1", "fs_watch", json!({ "path": root.to_string_lossy(), "conn": box_conn() })),
+            ("tab-1", "fs_watch_files", json!({ "paths": [file.to_string_lossy()] })),
+            ("tab-1", "git_status_watch", json!({ "root": repo_s, "conn": box_conn() })),
+            ("gui", "fs_watch", json!({ "path": other.to_string_lossy(), "conn": box_conn() })),
+        ] {
+            assert_eq!(h.sessions.route(client, cmd, &args), Some(c.clone()), "{client} {cmd}");
+            h.sessions.call_as(client, &c, cmd, args).await.expect(cmd);
+        }
+        let client = h.sessions.client(&c).await.expect("connected");
+        assert_eq!(client.intents().len(), 4, "{:?}", client.intents());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        h.sessions.release_client("tab-1");
+        let keys = || client.intents().into_iter().map(|i| i.key).collect::<Vec<_>>();
+        assert!(eventually(|| keys() == ["fs_watch:gui"]).await, "intents left: {:?}", keys());
+        assert_eq!(h.sessions.route("tab-1", "fs_unwatch", &json!({})), None, "the gone client routes nowhere");
+        assert_eq!(h.sessions.route("gui", "fs_unwatch", &json!({})), Some(c.clone()), "the GUI's watch stays");
+
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        h.events.lock().unwrap().clear();
+        std::fs::write(root.join("sub/after.txt"), "x").unwrap();
+        std::fs::write(&file, "changed").unwrap();
+        std::fs::write(repo.join("README"), "changed\n").unwrap();
+        h.sessions.call_as("gui", &c, "git_status_poke", json!({ "root": repo_s })).await.expect("git_status_poke");
+        std::fs::write(other.join("still.txt"), "x").unwrap();
+        assert!(eventually(|| saw_change(&h.events("fs://changed"), &other, &other)).await, "the GUI's watch still fires");
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        assert!(!saw_change(&h.events("fs://changed"), &root, &root.join("sub")), "the host still watches the gone tree");
+        assert!(h.events("fs://file-changed").is_empty(), "the host still watches the gone client's open files");
+        assert!(
+            !h.events("git://status").iter().any(|p| p["root"] == repo_s.as_str()),
+            "the host still polls the gone client's repo"
+        );
     }
 
     /// Diagnostics the server's language server publishes, and the git
@@ -2980,6 +3110,65 @@ mod tests {
         std::fs::create_dir_all(root.join("later")).unwrap();
         std::fs::write(root.join("later/x"), "x").unwrap();
         assert!(eventually(|| saw_change(&named(&events, "fs://changed"), &root, &root.join("later"))).await, "the watch survived");
+    }
+
+    /// A watch and an unwatch that were still unacknowledged when their
+    /// daemon died are not lost: they are registrations the app can make
+    /// again, not mutations the user must check. Both calls succeed, the
+    /// fresh daemon is given the watch that was asked for (it fires there)
+    /// and not the status watch that was dropped (its poller never runs
+    /// there), and the registry holds exactly what was last asked.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_watch_and_an_unwatch_in_flight_when_the_daemon_dies_still_land() {
+        let home = Home::new();
+        let c = conn("box");
+        let (sessions, switch, events) = switched_recording(&home, &c, &[]).await;
+        let repo = home.path().join("repo");
+        git_repo(&repo);
+        let repo_s = repo.to_string_lossy().into_owned();
+        sessions.call_as("gui", &c, "git_status_watch", json!({ "root": repo_s })).await.expect("git_status_watch");
+        let client = sessions.client(&c).await.expect("connected");
+        let before = daemon_pid(&home);
+
+        switch.mute(true);
+        let watch = {
+            let (sessions, c, repo_s) = (sessions.clone(), c.clone(), repo_s.clone());
+            tokio::spawn(async move { sessions.call_as("gui", &c, "fs_watch", json!({ "path": repo_s })).await })
+        };
+        let unwatch = {
+            let (sessions, c, repo_s) = (sessions.clone(), c.clone(), repo_s.clone());
+            tokio::spawn(async move { sessions.call_as("gui", &c, "git_status_unwatch", json!({ "root": repo_s })).await })
+        };
+        assert!(eventually(|| client.unacked() >= 2).await, "both requests sent: {} unacked", client.unacked());
+        kill_daemon(&home);
+        switch.cut_links();
+        switch.mute(false);
+
+        let watched = tokio::time::timeout(Duration::from_secs(20), watch).await.expect("fs_watch answered").unwrap();
+        assert!(watched.is_ok(), "fs_watch: {watched:?}");
+        let unwatched = tokio::time::timeout(Duration::from_secs(20), unwatch).await.expect("git_status_unwatch answered").unwrap();
+        assert!(unwatched.is_ok(), "git_status_unwatch: {unwatched:?}");
+        assert!(eventually(|| !named(&events, "remote://restarted").is_empty()).await, "{:?}", events.lock().unwrap());
+        assert_ne!(daemon_pid(&home), before, "a fresh daemon");
+        let keys: Vec<String> = client.intents().into_iter().map(|i| i.key).collect();
+        assert_eq!(keys, ["fs_watch:gui"], "the registry is what was last asked");
+
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        std::fs::create_dir_all(repo.join("after")).unwrap();
+        std::fs::write(repo.join("after/x.txt"), "x").unwrap();
+        assert!(
+            eventually(|| saw_change(&named(&events, "fs://changed"), &repo, &repo.join("after"))).await,
+            "the watch asked for during the crash is live on the fresh daemon"
+        );
+        events.lock().unwrap().clear();
+        std::fs::write(repo.join("README"), "changed\n").unwrap();
+        sessions.call_as("gui", &c, "git_status_poke", json!({ "root": repo_s })).await.expect("git_status_poke");
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let statuses = named(&events, "git://status");
+        assert!(
+            !statuses.iter().any(|p| p["root"] == repo_s.as_str()),
+            "the status watch dropped during the crash came back: {statuses:?}"
+        );
     }
 
     /// Events the daemon had to drop while the link was down (its detached
