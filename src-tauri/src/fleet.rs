@@ -6,11 +6,13 @@
 // in the mockup's vocabulary: `this mac`, `ssh deck.local`, the peer's display
 // name. A remote host is asked on its workspace's hut-server session, like
 // every other workspace command (docs/plans/remote-server.md, the `agents`
-// capability's fleet listing), and only when that session is already
-// connected: a session means a dial, possibly an install, and background
-// retries once the host is gone, none of which merely opening the fleet may
-// start. An SSH host without one isn't listed; a paired device without one is
-// listed as not asked, with its last-known agents if it answered before.
+// capability's fleet listing). An SSH host is asked only when that session
+// is already connected: a session there means an SSH dial (possibly an
+// authentication prompt), an install and background retries, none of which
+// merely opening the fleet may start, so an SSH host without one isn't
+// listed. A paired device is asked on its session, opened for the listing
+// if it has none (a pinned mTLS dial, no prompt); one that can't be reached
+// is listed as offline, with its last-known agents if it answered before.
 //
 // The fan-out is deliberately seamed: `collect` runs an injected fetch closure
 // per host under a bounded per-host deadline, so one wedged host can neither
@@ -43,7 +45,7 @@ use crate::ssh::SshConn;
 /// Hosts run in parallel, so this bounds the *whole* fan-out, not a sum.
 const HOST_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Why a remote host without a connected session wasn't asked.
+/// Why an SSH host without a connected session wasn't asked.
 const NOT_CONNECTED: &str = "not connected: open a workspace on it to list its agents";
 
 /// The host tag for this machine, straight from the mockup.
@@ -478,8 +480,9 @@ fn safe_id(id: &str) -> bool {
 /// `agents_list`, the same function the agents view calls, so the entry shape
 /// cannot drift. An SSH host and a paired device are asked on their
 /// workspace's hut-server session, which runs the same listing there
-/// (`hut_core::agents`) and sends each agent's dir snapshot with it. A host
-/// whose session isn't connected is not asked (see the module comment).
+/// (`hut_core::agents`) and sends each agent's dir snapshot with it. An SSH
+/// host whose session isn't connected is not asked; a device's session is
+/// opened for the question (see the module comment).
 fn fetch_host(app: &tauri::AppHandle, spec: &HostSpec) -> Result<Vec<Value>, String> {
     let ask = json!({ "snapshots": true });
     let listed = match spec.kind {
@@ -510,8 +513,11 @@ fn fetch_host(app: &tauri::AppHandle, spec: &HostSpec) -> Result<Vec<Value>, Str
             let id = spec.conn["id"].as_str().ok_or("peer spec carries no id")?.to_string();
             let device = crate::peer::transport::PeerConn { id };
             let sessions = crate::peer::transport::sessions(app);
+            // Opened for the listing if it has none, and tried again if its
+            // last connect failed (a session only retries by itself once it
+            // has been up); `collect`'s deadline bounds the wait.
             if !sessions.is_connected(&device) {
-                return Err(NOT_CONNECTED.into());
+                crate::ssh::block_on(sessions.remedy(&device, "retry"))?;
             }
             crate::ssh::block_on(sessions.call(&device, "agents_list", ask))?
         }
