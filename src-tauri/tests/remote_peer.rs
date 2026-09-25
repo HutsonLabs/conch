@@ -19,11 +19,13 @@
 //!   download the client's manifest doesn't vouch for is refused; a device
 //!   that can't reach the release host gets the client's copy over the link,
 //!   waiting as long as the client's own download takes, and a client that
-//!   goes silent mid-upload holds up no other client.
+//!   goes silent mid-upload holds up no other client. The copy crossing
+//!   the link shows as the upload stage.
 //! - T7.4a: install failures are `RemoteError`s with stage and `tried[]`,
 //!   and a device that isn't there is "the device is offline or asleep",
 //!   `Transient`, one incident; another machine answering at its address is
-//!   a pairing problem, not a sleeping device.
+//!   a pairing problem, not a sleeping device; a home that can't execute
+//!   installs into the XDG dir, where the next connect finds it.
 //! - T7.3: Phase 5 over mTLS: a silent link (a relay between the daemons,
 //!   `support/relay.rs`, stops moving bytes) is noticed by the heartbeat,
 //!   requests resolve exactly once after the flush, a device that sleeps
@@ -613,6 +615,51 @@ fn with_no_route_anywhere_the_clients_cache_is_uploaded() {
     assert_eq!(sha256_hex(&std::fs::read(case.client_binary()).unwrap()), case.release.binary_sha256);
 }
 
+/// The client's copy crossing the link is the upload stage, as an SSH
+/// upload is: while its bytes are on the way (at a slow link's pace here),
+/// the chip says `uploading_server`, not `downloading_server`, which a
+/// cache hit never did.
+#[test]
+fn the_clients_copy_crossing_the_link_shows_as_uploading() {
+    if !enabled() {
+        return;
+    }
+    let dead = dead_base();
+    let case = Case::start("peer-upload-stage", |opts, _| {
+        for env in [&mut opts.local_env, &mut opts.remote_env] {
+            for (k, v) in env.iter_mut() {
+                if k == "HUT_SERVER_RELEASE_BASE" {
+                    *v = dead.clone();
+                }
+            }
+        }
+    });
+    let cache = case.pair.local.home.join(".term-hut/server-cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::copy(&case.release.gz, cache.join(&case.release.asset)).unwrap();
+    let relay = case.pair.relay();
+    relay.throttle(512 * 1024);
+
+    let call = case.spawn_call("fs_list", json!({ "path": case.home().to_string_lossy() }));
+    let arriving = || {
+        files_under(&case.home().join(".hut_server"))
+            .iter()
+            .any(|p| p.to_string_lossy().contains("-download-") && p.metadata().is_ok_and(|m| m.len() > 0))
+    };
+    assert!(eventually(Duration::from_secs(30), arriving), "the copy never started across: {:?}", case.installed());
+    let mut seen = Value::Null;
+    let uploading = eventually(Duration::from_secs(3), || {
+        seen = case.state();
+        seen["status"] == "uploading_server"
+    });
+    assert!(uploading, "the copy is on its way: {seen}");
+    assert!(arriving(), "still on its way: {:?}", case.installed());
+
+    relay.throttle(0);
+    call.join().unwrap().expect("the uploaded copy serves the workspace");
+    assert_eq!(case.state()["state"], "connected");
+}
+
 // --- T7.4a: install failures and an absent device ----------------------------------------
 
 /// The release host refuses both machines and there is nothing cached: the
@@ -647,6 +694,54 @@ fn forbidden_everywhere_is_a_download_error_with_what_was_tried() {
     let incidents: Vec<Value> = named(&events, "remote://incident").into_iter().filter(|i| i["conn"] == case.conn()).collect();
     assert_eq!(incidents.len(), 1, "{incidents:?}");
     assert_eq!(incidents[0]["error"], state["error"]);
+}
+
+/// A device whose home can't execute what it installs (every file in
+/// `~/.hut_server` denied execute, as on a `noexec` mount): the install
+/// moves to `$XDG_DATA_HOME/term-hut/server` and runs from there, and the
+/// next connect finds it there without installing again.
+#[test]
+fn a_device_home_that_cannot_execute_installs_into_the_xdg_dir() {
+    if !enabled() {
+        return;
+    }
+    let case = Case::start("peer-noexec", |opts, _| {
+        opts.remote_env.push(("XDG_DATA_HOME".into(), "{home}/xdg-data".into()));
+    });
+    let default_dir = case.home().join(".hut_server");
+    std::fs::create_dir_all(&default_dir).unwrap();
+    let denied = std::process::Command::new("chmod")
+        .args(["+a", "everyone deny execute,file_inherit,only_inherit"])
+        .arg(&default_dir)
+        .status()
+        .unwrap();
+    assert!(denied.success(), "chmod +a");
+    let xdg_binary = case.home().join("xdg-data/term-hut/server").join(case.release.binary_name());
+
+    let mut c = case.pair.client();
+    case.call(&mut c, "fs_list", json!({ "path": case.home().to_string_lossy() }))
+        .expect("the XDG dir's copy serves the workspace");
+    assert_eq!(case.state()["state"], "connected");
+    assert_eq!(sha256_hex(&std::fs::read(&xdg_binary).expect("installed into the XDG dir")), case.release.binary_sha256);
+    assert!(!case.client_binary().exists(), "the binary that can't run is gone");
+    let daemons = case.daemons();
+    assert_eq!(daemons.len(), 1, "{daemons:?}");
+    assert!(daemons[0].1.contains("xdg-data/term-hut/server"), "{daemons:?}");
+
+    // The next connect (a fresh daemon after this one dies) runs the XDG
+    // dir's binary as it is.
+    let downloads = case.assets.requests().len();
+    let mut obs = case.pair.client();
+    let killed = std::process::Command::new("kill").args(["-9", &daemons[0].0.to_string()]).status().unwrap();
+    assert!(killed.success());
+    case.call(&mut c, "fs_list", json!({ "path": case.home().to_string_lossy() })).expect("served again");
+    obs.wait_event(Duration::from_secs(30), |n, p| n == "remote://restarted" && p["conn"] == case.conn())
+        .expect("remote://restarted");
+    assert_eq!(case.assets.requests().len(), downloads, "installed again: {:?}", case.assets.requests());
+    let after = case.daemons();
+    assert_eq!(after.len(), 1, "{after:?}");
+    assert_ne!(after[0].0, daemons[0].0, "a fresh daemon");
+    assert!(after[0].1.contains("xdg-data/term-hut/server"), "{after:?}");
 }
 
 /// A device that is off (its daemon gone, the port refusing): five commands

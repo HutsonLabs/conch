@@ -13,7 +13,9 @@
 //!   long gone on the client's side), and new ones are relayed;
 //! - **stall it partway** ([`Relay::stall_after`]): relay until the client
 //!   has sent so many bytes, then stall, as when a laptop sleeps in the
-//!   middle of an upload.
+//!   middle of an upload;
+//! - **throttle** it ([`Relay::throttle`]): relay what clients send at a
+//!   slow link's pace, so an upload takes long enough to be watched.
 //!
 //! The relay knows nothing about TLS; it moves bytes.
 
@@ -36,6 +38,8 @@ struct Shared {
     stall_after: AtomicU64,
     /// Bytes relayed from clients to the upstream so far.
     sent_upstream: AtomicU64,
+    /// Bytes per second clients may send upstream (0: as fast as they can).
+    throttle: AtomicU64,
     /// Bumped by `open`: connections from an older generation end.
     generation: AtomicU64,
     stopped: AtomicBool,
@@ -52,6 +56,7 @@ impl Relay {
             stalled: AtomicBool::new(false),
             stall_after: AtomicU64::new(0),
             sent_upstream: AtomicU64::new(0),
+            throttle: AtomicU64::new(0),
             generation: AtomicU64::new(0),
             stopped: AtomicBool::new(false),
         });
@@ -84,6 +89,12 @@ impl Relay {
     /// they sent already), then stall as [`Relay::stall`] does.
     pub fn stall_after(&self, bytes: u64) {
         self.shared.stall_after.store(bytes, Ordering::SeqCst);
+    }
+
+    /// Relay what clients send upstream at `bytes_per_sec`; what the
+    /// upstream sends back is not slowed.
+    pub fn throttle(&self, bytes_per_sec: u64) {
+        self.shared.throttle.store(bytes_per_sec, Ordering::SeqCst);
     }
 
     /// Whether the relay is stalled now, by [`Relay::stall`] or by reaching
@@ -165,6 +176,10 @@ fn pump(mut from: TcpStream, mut to: TcpStream, shared: &Shared, generation: u64
                 }
                 if to.write_all(&buf[..n]).is_err() {
                     break;
+                }
+                let rate = shared.throttle.load(Ordering::SeqCst);
+                if upstream && rate > 0 {
+                    std::thread::sleep(Duration::from_secs_f64(n as f64 / rate as f64));
                 }
             }
             Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => continue,

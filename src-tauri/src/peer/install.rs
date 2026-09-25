@@ -519,4 +519,62 @@ mod tests {
         assert!(err.tried.iter().all(|t| t.starts_with("upload: extracting the .gz failed")), "{:?}", err.tried);
         assert!(left.iter().all(|n| !n.contains("-download-")), "the copy was left behind: {left:?}");
     }
+
+    /// A full disk on the device (the client's copy fails to write, ENOSPC):
+    /// old versions of the channel, all but the previous one, and transfer
+    /// temps left behind long ago are pruned, and the copy is fetched once
+    /// more. A second full disk is `Fixable`, saying where, and how much
+    /// room there is.
+    #[test]
+    fn a_full_disk_prunes_and_retries_once_then_says_where_and_how_much_is_free() {
+        let dir = std::env::temp_dir().join(format!("hut-peer-install-full-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let manifest = hut_proto::manifest::embedded().clone();
+        let old = |v: &str| planner::binary_name(manifest.channel, v);
+        for v in ["0.0.1", "0.0.2"] {
+            std::fs::write(dir.join(old(v)), b"old").unwrap();
+        }
+        let stale = dir.join(format!("{}-download-1-0.gz", old("0.0.1")));
+        let fresh = dir.join(format!("{}-download-2-0.gz", old("0.0.2")));
+        std::fs::write(&stale, b"partial").unwrap();
+        std::fs::write(&fresh, b"in flight").unwrap();
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(20 * 60);
+        std::fs::File::options().write(true).open(&stale).unwrap().set_modified(long_ago).unwrap();
+
+        let target = Target::host();
+        let probe = Probe { target: target.ok_or_else(|| "unsupported".to_string()), installed: listing(&dir), downloaders: vec![] };
+        let plan = planner::plan_install(&probe, manifest.channel, &manifest.version, false);
+        let env = RecoveryEnv { downloaders: vec![], upload_forced: false, cache_has_version: true, server_dir_setting: None };
+        let mut report = |_| {};
+        let mut fetches = 0;
+        let mut fetch = |_cached: bool, dest: &Path| {
+            fetches += 1;
+            Err(format!("upload: {}: No space left on device (os error 28)", dest.display()))
+        };
+        let mut installer = Installer {
+            manifest: &manifest,
+            target,
+            binary_name: planner::binary_name(manifest.channel, &manifest.version),
+            dir: dir.clone(),
+            xdg_dir: dir.join("xdg"),
+            tools: vec![],
+            artifact: None,
+            statuses: Statuses::new(&mut report),
+            fetch: &mut fetch,
+            turn: None,
+        };
+        let err = installer.run(InstallRecovery::new(plan, env)).expect_err("installed onto a full disk");
+        drop(installer);
+        let left = listing(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(fetches, 2, "one retry after the prune: {:?}", err.tried);
+        assert_eq!((err.stage, err.kind), (Stage::Install, Kind::Fixable), "{err:?}");
+        let detail = &err.detail;
+        assert!(detail.contains(&dir.display().to_string()) && detail.contains("bytes free"), "{err:?}");
+        assert!(!left.contains(&old("0.0.1")), "the oldest version stays: {left:?}");
+        assert!(left.contains(&old("0.0.2")), "the previous version was pruned: {left:?}");
+        assert!(!left.iter().any(|n| n.contains("-download-1-")), "the stale temp stays: {left:?}");
+        assert!(left.iter().any(|n| n.contains("-download-2-")), "a transfer in flight was pruned: {left:?}");
+    }
 }
