@@ -4,12 +4,11 @@
 // (`relay_target`). The client half of a link is `peer::transport`, the
 // device half web/mod.rs and `peer::serve`.
 //
-// This module used to be the client of `dispatch/1`: it pooled a connection
-// per paired device and shipped whole invoke frames over it. That bridge is
-// gone (Phase 8): a device's workspace is reached only through its hut-server
-// session. What is left of the pool is its degradation record, which the
-// paired-devices pane still reads (`degradation`), and the eviction peer
-// unpairing runs (`evict`).
+// This module used to be the client of `dispatch/1`, pooling a connection
+// per paired device and shipping whole invoke frames over it. That bridge is
+// gone (Phase 8): a device's workspace is reached through its hut-server
+// session, and what the paired-devices pane says about a device comes from
+// that session (`peer::commands`).
 //
 // Failure is a failure. An earlier design re-routed a dead or version-skewed
 // peer over the SSH connection it was paired from, which quietly moved the
@@ -19,13 +18,9 @@
 // not, is a plain error naming the fix ("the device is offline", "update the
 // older machine"). Nothing substitutes itself.
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
 
 use serde_json::{json, Value};
-use tokio::sync::{mpsc, oneshot};
 
 use crate::peer::caps::{negotiate, Degradation, Negotiated, PeerHello};
 use crate::peer::identity::load_or_create;
@@ -33,146 +28,6 @@ use crate::peer::store::PairingStore;
 
 /// The path the peer server (web/mod.rs) mounts its WebSocket on.
 pub const PEER_WS_PATH: &str = "/peer/ws";
-
-/// How long a failed dial keeps the peer fail-fast. Long enough that a burst
-/// of commands at a powered-off peer costs one DIAL_TIMEOUT, not one each;
-/// short enough that a peer waking from sleep is picked back up within the
-/// attention span of the user who just woke it.
-const REDIAL_BACKOFF: Duration = Duration::from_secs(30);
-
-// --- pool -------------------------------------------------------------------
-
-/// In-flight calls, shared between the connection and its reader task: the
-/// reader has to resolve waiters without holding the pooled `Conn` itself
-/// (holding an Arc to it would keep a dead connection alive in the pool).
-type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>;
-
-/// Fail every in-flight call. The reader task calls this on its way out so a
-/// caller awaiting a reply on a dead socket degrades now rather than waiting
-/// out REPLY_TIMEOUT.
-fn fail_pending(pending: &Pending, why: &str) {
-    let waiters: Vec<_> = pending.lock().unwrap().drain().map(|(_, tx)| tx).collect();
-    for tx in waiters {
-        let _ = tx.send(Err(why.to_string()));
-    }
-}
-
-/// One live peer connection: a writer queue plus the in-flight replies. Frames
-/// are correlated by a monotonic id, exactly like the browser bridge, so
-/// several commands ride one socket concurrently.
-struct Conn {
-    tx: mpsc::UnboundedSender<String>,
-    pending: Pending,
-    next_id: AtomicU64,
-    /// Set by the reader task when the socket ends. The writer queue is NOT a
-    /// liveness signal on its own — an idle writer parks on recv() forever
-    /// however dead the socket is — so this flag is the peer equivalent of
-    /// russh's `Handle::is_closed()`, and `pooled()` evicts on it.
-    closed: Arc<AtomicBool>,
-    /// What this link agreed to at the handshake. Consulted per command
-    /// (`missing_cap`) so a family the peer dropped is refused *here*, as a
-    /// degradation the caller can fall back on — not on the peer, three frames
-    /// into a session the SSH path can no longer transparently take over.
-    negotiated: Negotiated,
-}
-
-#[derive(Default)]
-struct Pool {
-    /// peer id -> live connection, reused across commands.
-    conns: Mutex<HashMap<String, Arc<Conn>>>,
-    /// peer id -> why this peer is currently unusable, and when a re-dial may
-    /// be tried again. The record outlives `retry_at` — the status surfaces
-    /// keep showing "degraded" until a connection actually succeeds — but the
-    /// fail-fast check honours only the deadline, so an entry past it permits
-    /// exactly one prober through the gate rather than none forever.
-    degraded: Mutex<HashMap<String, Down>>,
-}
-
-/// One degraded peer: the reason (for the UI and the fallback error text) and
-/// the moment the negative cache stops short-circuiting dials.
-struct Down {
-    degradation: Degradation,
-    retry_at: Instant,
-}
-
-fn pool() -> &'static Pool {
-    static POOL: OnceLock<Pool> = OnceLock::new();
-    POOL.get_or_init(Pool::default)
-}
-
-/// Drop whatever connection is pooled for this peer, unconditionally. This is
-/// the *revocation* eviction — `peer_unpair` calls it so removing a pairing
-/// also cuts the outbound socket, not just the trust entry — and revocation
-/// has no replacement to protect: any conn under this key must go.
-pub(crate) fn evict(peer_id: &str) {
-    pool().conns.lock().unwrap().remove(peer_id);
-}
-
-/// Evict, but only the connection whose death is being reported. Eviction by
-/// key alone would race a redial: the dead conn's reader task can run its exit
-/// path *after* a `forward()` has already evicted the corpse and pooled a
-/// fresh connection, and removing by key at that point throws away the live
-/// replacement. The `closed` flag is per-connection, so pointer identity on it
-/// is identity of the connection itself.
-fn evict_exact(peer_id: &str, closed: &Arc<AtomicBool>) {
-    let mut conns = pool().conns.lock().unwrap();
-    if conns.get(peer_id).is_some_and(|c| Arc::ptr_eq(&c.closed, closed)) {
-        conns.remove(peer_id);
-    }
-}
-
-/// Record that this peer is unusable, and hand back the reason as the error
-/// the caller reports. The "say it once" rule lives in `caps::log_once`, keyed
-/// by (peer, reason), so a peer that is down for a hundred commands prints one
-/// line — and a *different* failure on the same peer still speaks.
-fn degrade(peer_id: &str, why: String) -> String {
-    let d = Degradation::Unavailable { reason: why.clone() };
-    crate::peer::caps::log_once(peer_id, &d);
-    pool().degraded.lock().unwrap().insert(
-        peer_id.to_string(),
-        Down { degradation: d, retry_at: Instant::now() + REDIAL_BACKOFF },
-    );
-    why
-}
-
-/// The negative-cache read: the recorded reason, while the retry deadline
-/// holds. Deliberately does NOT refresh the deadline — if every fail-fast hit
-/// pushed `retry_at` out again, a peer under steady traffic would never be
-/// re-dialed and could never recover.
-fn recently_degraded(peer_id: &str) -> Option<String> {
-    pool()
-        .degraded
-        .lock()
-        .unwrap()
-        .get(peer_id)
-        .filter(|d| Instant::now() < d.retry_at)
-        .and_then(|d| d.degradation.reason().map(str::to_string))
-}
-
-/// Whether this peer is currently degraded, for the status surfaces. Cleared
-/// the moment a connection is established again.
-pub fn degradation(peer_id: &str) -> Option<Degradation> {
-    pool().degraded.lock().unwrap().get(peer_id).map(|d| d.degradation.clone())
-}
-
-/// The per-command cap gate: `Some(refusal)` when this link's negotiation lost
-/// the cap the command's family needs. Deliberately NOT recorded in the
-/// degraded map — the link is healthy for every other family, and a map entry
-/// would fail-fast (and flag in the UI) commands the peer serves perfectly
-/// well. The refusal names the machine to update, because that is the only
-/// thing the user can do about it.
-fn missing_cap(peer_id: &str, negotiated: &Negotiated, cmd: &str) -> Option<String> {
-    let cap = crate::peer::caps::required_cap(cmd)?;
-    if negotiated.has(cap) {
-        return None;
-    }
-    let reason = format!(
-        "the paired device is on {} and cannot run {cmd} — update it to match this machine",
-        negotiated.peer_build
-    );
-    crate::peer::caps::log_once(peer_id, &Degradation::Unavailable { reason: reason.clone() });
-    Some(reason)
-}
 
 /// What a peer's event bus is allowed to say on ours, as the name to raise
 /// it under here: the same name means verbatim, a different one means
@@ -283,19 +138,6 @@ pub(crate) fn check_hello(frame: &Value) -> Result<(String, Negotiated), String>
         return Err(reason);
     }
     negotiated.map_err(|m| m.reason()).map(|n| (fingerprint, n))
-}
-
-/// The reader task's exit path — the one place a connection's death becomes
-/// visible. Mark dead and evict first (so a racing forward() dials fresh
-/// rather than queueing onto a corpse), record the degradation, then release
-/// everyone still waiting with the SAME degradation-shaped error a failed dial
-/// produces: an in-flight command on a dying socket must reach dispatch's SSH
-/// fallback exactly like a command that never got a socket at all.
-fn reader_exited(peer: &str, pending: &Pending, closed: &Arc<AtomicBool>) {
-    closed.store(true, Ordering::SeqCst);
-    evict_exact(peer, closed);
-    let why = degrade(peer, format!("connection to {peer} closed"));
-    fail_pending(pending, &why);
 }
 
 #[cfg(test)]

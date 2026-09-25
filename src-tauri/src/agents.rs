@@ -23,9 +23,6 @@ use std::process::Command;
 
 use crate::ssh::SshConn;
 
-/// Dead agents untouched for this long are pruned by `agents_list`.
-const PRUNE_AFTER_SECS: u64 = 14 * 24 * 60 * 60;
-
 // --- Shell snippets --------------------------------------------------------
 
 // Single-quote for a POSIX shell (close, escape, reopen).
@@ -174,36 +171,6 @@ printf 'HUT_PID %s\n' "$!"
         cwd = q(cwd),
         bin = q(claude_bin),
         meta = q(meta),
-    )
-}
-
-
-// One NDJSON line per agent: liveness, size, last activity, and every
-// meta.jsonl patch as an array for the caller to merge. Also prunes long-dead
-// agent dirs — the rm only ever sees a path the glob produced.
-fn list_script() -> String {
-    format!(
-        r#"{fns}root="$HOME/.term-hut/agents"
-[ -d "$root" ] || exit 0
-now=$(date +%s)
-for d in "$root"/*/; do
-  [ -f "$d/meta.jsonl" ] || continue
-  id=$(basename "$d")
-  pid=$(cat "$d/pid" 2>/dev/null | tr -d ' \n'); [ -n "$pid" ] || pid=0
-  case "$pid" in *[!0-9]*) pid=0;; esac
-  live=false
-  hut_alive "$d" && live=true
-  sz=$(wc -c < "$d/out.ndjson" 2>/dev/null | tr -d ' '); [ -n "$sz" ] || sz=0
-  mt=$(stat -f %m "$d/out.ndjson" 2>/dev/null || stat -c %Y "$d/out.ndjson" 2>/dev/null || echo 0)
-  [ -n "$mt" ] || mt=0
-  if [ "$live" = false ] && [ $((now - mt)) -gt {prune} ]; then rm -rf "$d"; continue; fi
-  printf '{{"id":"%s","live":%s,"pid":%s,"bytes":%s,"mtime":%s,"meta":[' "$id" "$live" "$pid" "$sz" "$mt"
-  awk 'NF{{printf "%s%s", sep, $0; sep=","}}' "$d/meta.jsonl"
-  printf ']}}\n'
-done
-"#,
-        fns = LIVENESS_FNS,
-        prune = PRUNE_AFTER_SECS,
     )
 }
 
@@ -889,24 +856,4 @@ pub fn agents_list(conn: Option<SshConn>) -> Result<Vec<serde_json::Value>, Stri
     crate::remote::local_only(conn.as_ref())?;
     hut_core::agents::list(&local_host()?).map_err(core_err)
 }
-
-// Last-wins merge of one agent's meta.jsonl patch array into the single meta
-// object the frontend renders. This is how the spawn-time provenance line and
-// the script-appended host patch become one record without anyone attaching.
-fn merge_meta(meta: Option<&serde_json::Value>) -> serde_json::Value {
-    meta.and_then(|m| m.as_array())
-        .map(|patches| {
-            let mut acc = serde_json::Map::new();
-            for p in patches {
-                if let Some(obj) = p.as_object() {
-                    for (k, val) in obj {
-                        acc.insert(k.clone(), val.clone());
-                    }
-                }
-            }
-            serde_json::Value::Object(acc)
-        })
-        .unwrap_or_else(|| serde_json::json!({}))
-}
-
 

@@ -4,8 +4,7 @@
 // Three commands, run on this machine. An SSH workspace's are its
 // hut-server's (`hut_core::lsp_install`, the same tally, probe and install
 // run where the server would run), which its `conn` routes them to before
-// they get here. The remote shell lines below are that host's side of the
-// same contract, kept with their tests:
+// they get here:
 //
 //   lsp_workspace_langs { root, conn }  → { exts: { "py": 12, … }, truncated }
 //     The extension tally the frontend turns into "this workspace needs
@@ -62,10 +61,6 @@ const THROTTLE_GAP: Duration = Duration::from_millis(100);
 
 /// The one event name.
 const EVENT: &str = "lsp://install";
-
-fn sq(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
-}
 
 // --- The tally ----------------------------------------------------------------
 
@@ -124,16 +119,6 @@ fn walk_local(root: &str) -> Value {
     langs_json(tally_exts(paths.iter().map(String::as_str)), truncated)
 }
 
-/// `find` for a remote non-git workspace, pruned and capped.
-pub fn find_command(root: &str, cap: usize) -> String {
-    let prune: Vec<String> = SKIP_DIRS.iter().map(|d| format!("-name {}", sq(d))).collect();
-    format!(
-        "find {} \\( {} \\) -prune -o -type f -print 2>/dev/null | head -n {cap}",
-        sq(root),
-        prune.join(" -o ")
-    )
-}
-
 /// The tally for `root` on this machine.
 fn workspace_langs(root: &str) -> Value {
     // --others --exclude-standard: untracked-but-not-ignored files count too,
@@ -145,42 +130,11 @@ fn workspace_langs(root: &str) -> Value {
     }
 }
 
-// --- Probing a remote host ----------------------------------------------------------
-
-/// Shell line answering "is each of `names` runnable" on a remote host, one
-/// 1/0 line per name, in a login shell so the host's brew/bun dirs count.
-/// "xcrun:<tool>" asks the toolchain, as nav_probe does locally.
-pub fn probe_script(names: &[String]) -> String {
-    let list: Vec<String> = names.iter().map(|n| sq(n)).collect();
-    let script = format!(
-        "for n in {}; do case \"$n\" in xcrun:*) t=${{n#xcrun:}}; \
-         if xcrun --find \"$t\" >/dev/null 2>&1; then echo 1; else echo 0; fi;; \
-         *) if command -v \"$n\" >/dev/null 2>&1; then echo 1; else echo 0; fi;; esac; done",
-        list.join(" ")
-    );
-    remote_command(&script)
-}
-
-/// The 1/0 lines back into bools, padded with false when the script died early.
-pub fn parse_probe_output(out: &str, n: usize) -> Vec<bool> {
-    let mut v: Vec<bool> = out.lines().map(|l| l.trim() == "1").collect();
-    v.resize(n, false);
-    v.truncate(n);
-    v
-}
-
 // --- How the install is run ----------------------------------------------------------
 
 /// The local install's argv: a login shell, so brew and bun are on PATH.
 pub fn local_argv(command: &str) -> Vec<String> {
     vec!["/bin/zsh".into(), "-lc".into(), command.to_string()]
-}
-
-/// The same for a remote host, as one ssh exec line. `"$SHELL"` rather than
-/// zsh: the host's login shell is whatever the user made it, and -lc is
-/// understood by every shell anyone sets (zsh, bash, fish).
-pub fn remote_command(command: &str) -> String {
-    format!("\"$SHELL\" -lc {}", sq(command))
 }
 
 pub enum InstallState<'a> {

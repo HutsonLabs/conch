@@ -96,17 +96,6 @@ pub(crate) fn ws_client_id(raw: &str) -> String {
     format!("web:{raw}")
 }
 
-/// The same namespacing for a paired peer daemon. A peer IS just another
-/// client: it claims terminals through the very same map, so the arbitration
-/// that already stops two browsers driving one terminal stops a peer and a
-/// browser doing it too. The separate prefix is what keeps a peer's
-/// id from ever colliding with a browser-chosen one (peer ids come from the
-/// pairing store, browser ids from `crypto.randomUUID` — different alphabets,
-/// but "different in practice" is not an invariant).
-pub(crate) fn peer_client_id(raw: &str) -> String {
-    format!("peer:{raw}")
-}
-
 /// Unique stand-in for a client that hasn't sent its hello yet.
 fn anon_client_id() -> String {
     static ANON_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -748,6 +737,7 @@ pub(crate) fn ensure_peer_listener(app: &AppHandle) {
         return;
     }
 
+    let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let listener = match tokio::net::TcpListener::from_std(listener) {
             Ok(l) => l,
@@ -758,7 +748,7 @@ pub(crate) fn ensure_peer_listener(app: &AppHandle) {
         };
         loop {
             let Ok((tcp, _addr)) = listener.accept().await else { break };
-            tokio::spawn(serve_peer(tcp));
+            tokio::spawn(serve_peer(app.clone(), tcp));
         }
     });
 }
@@ -779,7 +769,7 @@ fn peer_acceptor() -> Result<tokio_rustls::TlsAcceptor, String> {
 /// until the handshake has told us who it is. `presented_fingerprint` reads the
 /// cert the peer proved possession of, and that value — never the hello's
 /// self-declaration — is what resolves the pairing.
-async fn serve_peer(tcp: tokio::net::TcpStream) {
+async fn serve_peer(app: AppHandle, tcp: tokio::net::TcpStream) {
     let _ = tcp.set_nodelay(true);
     let acceptor = match peer_acceptor() {
         Ok(a) => a,
@@ -800,7 +790,7 @@ async fn serve_peer(tcp: tokio::net::TcpStream) {
     })
     .await;
     match setup {
-        Ok(Ok((ws, fingerprint))) => peer_loop(ws, fingerprint).await,
+        Ok(Ok((ws, fingerprint))) => peer_loop(app, ws, fingerprint).await,
         Ok(Err(e)) => eprintln!("th web: peer refused: {e}"),
         Err(_) => eprintln!("th web: peer refused: handshake timed out"),
     }
@@ -842,32 +832,18 @@ fn bind_peer_identity(tls_fingerprint: &str, greeting: &Value) -> Result<String,
     Ok(tls_fingerprint.to_string())
 }
 
-/// A forwarded frame arrives with `conn: null` — the peer nulls it before
-/// sending, because the machine that owns the files runs the command locally.
-/// Enforce it here as well, for ANY non-null shape, because each shape a conn
-/// could take is its own defect: a peer-shaped one would have us forward the
-/// frame onward, and A→B→A is a loop neither side can see; an SSH-shaped one
-/// would run the command over *our* russh pool — a peer must never borrow this
-/// machine's SSH keys to reach a third one. A missing or already-null conn is
-/// left untouched, so the honest case pays one probe and no write.
-fn force_local_conn(args: &mut Value) {
-    if let Some(obj) = args.as_object_mut() {
-        if obj.get("conn").is_some_and(|c| !c.is_null()) {
-            obj.insert("conn".into(), Value::Null);
-        }
-    }
-}
-
 /// One paired peer's link. The capability handshake comes first, then the
 /// client's first frame decides what the link is: its workspace's hut-server
-/// (`peer::serve`), the only thing a device serves. A client on a build from
-/// before the cut-over opens the link as its `dispatch/1` bridge instead;
-/// each of its invokes is refused with the error that says to update it
-/// (`peer::serve::dispatch_refusal`), and nothing runs here.
+/// (`peer::serve`), or one change to this device's own workspace list, which
+/// this app applies (`peer::serve::anchors_request`). A client on a build
+/// from before the cut-over opens the link as its `dispatch/1` bridge
+/// instead; each of its invokes is refused with the error that says to
+/// update it (`peer::serve::dispatch_refusal`), and nothing runs here.
 ///
 /// `tls_fingerprint` comes from the handshake and nowhere else; see
 /// `bind_peer_identity`.
 async fn peer_loop(
+    app: AppHandle,
     socket: tokio_tungstenite::WebSocketStream<PeerTlsStream>,
     tls_fingerprint: String,
 ) {
@@ -908,6 +884,17 @@ async fn peer_loop(
     let Some(Ok(first)) = stream.next().await else { return };
     if let Some(request) = crate::peer::serve::server_request(&first) {
         return crate::peer::serve::serve(sink, stream, fingerprint, request).await;
+    }
+    if let Some(ops) = crate::peer::serve::anchors_request(&first) {
+        let result = match ops {
+            Ok(ops) => tauri::async_runtime::spawn_blocking(move || crate::anchors::anchors_apply(app, ops))
+                .await
+                .unwrap_or_else(|e| Err(format!("anchors_apply failed: {e}"))),
+            Err(e) => Err(e),
+        };
+        let _ = sink.send(crate::peer::serve::anchors_answer(result)).await;
+        let _ = sink.close().await;
+        return;
     }
     // An old client's bridge: answered until it goes away, so each of its
     // commands fails with the reason rather than waiting out its timeout.

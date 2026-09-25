@@ -15,6 +15,7 @@
 
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
 
@@ -30,14 +31,16 @@ pub fn path(home: &Path) -> PathBuf {
 
 /// Replace the copy with `doc`, atomically (a temp file renamed into place,
 /// so a reader never sees half of one) and owner-only, like the document it
-/// copies.
+/// copies. Each call writes a temp file of its own, so calls that overlap
+/// never write into each other's; the last rename wins.
 pub fn publish(home: &Path, doc: &Value) -> Result<(), CoreError> {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
     use std::io::Write as _;
     let dest = path(home);
     if let Some(dir) = dest.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = dest.with_extension(format!("json.{}.tmp", std::process::id()));
+    let tmp = dest.with_extension(format!("json.{}.{}.tmp", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
     let bytes = serde_json::to_vec(doc).map_err(|e| CoreError::Io(e.to_string()))?;
     let written = std::fs::OpenOptions::new()
         .write(true)

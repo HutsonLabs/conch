@@ -2,8 +2,7 @@
 // from src-tauri/src/agents.rs, new_agent.rs and fleet.rs's dir snapshot.
 // See docs/detached-agents.md for the design. The app's local list, stop
 // and forget run through here; its spawn, the new-agent launch and the
-// fleet snapshot still run the app's own copies, because the same snippets
-// drive its ssh arm until SSH hosts route through hut-server.
+// fleet snapshot still run the app's own copies of the same snippets.
 //
 // An agent is a process in a directory: `$HOME/.term-hut/agents/<id>/`
 // holds the FIFO it reads (`in`), its NDJSON stream (`out.ndjson`),

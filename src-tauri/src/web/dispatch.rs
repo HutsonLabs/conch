@@ -13,7 +13,9 @@
 // `conn` naming a paired peer (see `peer_target`) never reaches the match:
 // a command hut-server serves runs on that device's hut-server session
 // (`peer_route`, src/peer/transport.rs), as do the session's own
-// `remote_state` and `remote_remedy`, and anything else is refused, since
+// `remote_state` and `remote_remedy`; a change to the device's own
+// workspace list (`anchors_apply`) runs in the device's app, which holds it;
+// and anything else is refused, since
 // running it here would act on the wrong machine. When the device can't be
 // reached (it is asleep, or on a build this one cannot speak to), that is
 // the answer the caller gets; nothing substitutes a different transport for
@@ -165,9 +167,10 @@ async fn remote_route(app: &AppHandle, client: &str, conn: &SshConn, cmd: &str, 
 
 /// Run a command for the paired device `peer_id` on its hut-server session
 /// (src/peer/transport.rs), with the same app-side parts as an SSH
-/// workspace's. A command its server doesn't serve is refused: a device is
-/// reached only through its hut-server, and this machine's arm would act on
-/// this machine's disk.
+/// workspace's. A change to the device's own workspace list goes to the
+/// device's app instead (`Carrier::Device`, `peer::apply_anchors`). Any
+/// other command its server doesn't serve is refused: this machine's arm
+/// would act on this machine's disk.
 async fn peer_route(app: &AppHandle, client: &str, cmd: &str, args: &Value, peer_id: &str) -> Result<Value, String> {
     use crate::peer::transport::{self as peer, PeerConn};
     use hut_proto::caps::{carrier, Carrier, ConnKind};
@@ -175,6 +178,9 @@ async fn peer_route(app: &AppHandle, client: &str, cmd: &str, args: &Value, peer
     let device = PeerConn { id: peer_id.to_string() };
     match cmd {
         "remote_state" | "remote_remedy" => sessions.window_command(cmd, args).await.expect("a window command"),
+        "anchors_apply" if carrier(cmd, ConnKind::Peer) == Carrier::Device => {
+            peer::apply_anchors(app.clone(), peer_id.to_string(), args.get("ops").cloned().unwrap_or(Value::Null)).await
+        }
         _ if carrier(cmd, ConnKind::Peer) != Carrier::Session => Err(format!(
             "{cmd} can't run on a paired device: its hut-server doesn't serve it, and this machine won't run it in \
              the device's place"
@@ -262,13 +268,12 @@ pub fn take_remote_invoke(invoke: tauri::ipc::Invoke) -> Option<tauri::ipc::Invo
 /// their own tuple from the same camelCase keys ui/src/lsp.js sends.
 async fn lsp_dispatch(app: &AppHandle, cmd: &str, a: &Value) -> Result<Option<Value>, String> {
     use crate::lsp;
-    // Positional: (app, state, ssh, root, path, langId, cmd, line, character, text, conn).
+    // Positional: (app, state, root, path, langId, cmd, line, character, text, conn).
     macro_rules! lsp_args {
         () => {
             (
                 app.clone(),
                 app.state(),
-                app.state::<crate::ssh::SshManager>(),
                 arg(a, "root")?,
                 arg(a, "path")?,
                 arg(a, "langId")?,
@@ -283,33 +288,32 @@ async fn lsp_dispatch(app: &AppHandle, cmd: &str, a: &Value) -> Result<Option<Va
     // A bad arg is the reply (`Err`), never a fall-through to "unknown".
     let v = match cmd {
         "lsp_definition" => {
-            let (ah, st, sm, r, p, l, c, ln, ch, t, cn) = lsp_args!();
-            j(lsp::lsp_definition(ah, st, sm, r, p, l, c, ln, ch, t, cn).await?)?
+            let (ah, st, r, p, l, c, ln, ch, t, cn) = lsp_args!();
+            j(lsp::lsp_definition(ah, st, r, p, l, c, ln, ch, t, cn).await?)?
         }
         "lsp_hover" => {
-            let (ah, st, sm, r, p, l, c, ln, ch, t, cn) = lsp_args!();
-            j(lsp::lsp_hover(ah, st, sm, r, p, l, c, ln, ch, t, cn).await?)?
+            let (ah, st, r, p, l, c, ln, ch, t, cn) = lsp_args!();
+            j(lsp::lsp_hover(ah, st, r, p, l, c, ln, ch, t, cn).await?)?
         }
         "lsp_completion" => {
-            let (ah, st, sm, r, p, l, c, ln, ch, t, cn) = lsp_args!();
-            j(lsp::lsp_completion(ah, st, sm, r, p, l, c, ln, ch, t, cn).await?)?
+            let (ah, st, r, p, l, c, ln, ch, t, cn) = lsp_args!();
+            j(lsp::lsp_completion(ah, st, r, p, l, c, ln, ch, t, cn).await?)?
         }
         "lsp_references" => {
-            let (ah, st, sm, r, p, l, c, ln, ch, t, cn) = lsp_args!();
-            j(lsp::lsp_references(ah, st, sm, r, p, l, c, ln, ch, t, cn).await?)?
+            let (ah, st, r, p, l, c, ln, ch, t, cn) = lsp_args!();
+            j(lsp::lsp_references(ah, st, r, p, l, c, ln, ch, t, cn).await?)?
         }
         "lsp_signature_help" => {
-            let (ah, st, sm, r, p, l, c, ln, ch, t, cn) = lsp_args!();
-            j(lsp::lsp_signature_help(ah, st, sm, r, p, l, c, ln, ch, t, cn).await?)?
+            let (ah, st, r, p, l, c, ln, ch, t, cn) = lsp_args!();
+            j(lsp::lsp_signature_help(ah, st, r, p, l, c, ln, ch, t, cn).await?)?
         }
         "lsp_prepare_rename" => {
-            let (ah, st, sm, r, p, l, c, ln, ch, t, cn) = lsp_args!();
-            j(lsp::lsp_prepare_rename(ah, st, sm, r, p, l, c, ln, ch, t, cn).await?)?
+            let (ah, st, r, p, l, c, ln, ch, t, cn) = lsp_args!();
+            j(lsp::lsp_prepare_rename(ah, st, r, p, l, c, ln, ch, t, cn).await?)?
         }
         "lsp_rename" => j(lsp::lsp_rename(
             app.clone(),
             app.state(),
-            app.state::<crate::ssh::SshManager>(),
             arg(a, "root")?,
             arg(a, "path")?,
             arg(a, "langId")?,
@@ -324,7 +328,6 @@ async fn lsp_dispatch(app: &AppHandle, cmd: &str, a: &Value) -> Result<Option<Va
         "lsp_formatting" => j(lsp::lsp_formatting(
             app.clone(),
             app.state(),
-            app.state::<crate::ssh::SshManager>(),
             arg(a, "root")?,
             arg(a, "path")?,
             arg(a, "langId")?,
@@ -338,7 +341,6 @@ async fn lsp_dispatch(app: &AppHandle, cmd: &str, a: &Value) -> Result<Option<Va
         "lsp_code_action" => j(lsp::lsp_code_action(
             app.clone(),
             app.state(),
-            app.state::<crate::ssh::SshManager>(),
             arg(a, "root")?,
             arg(a, "path")?,
             arg(a, "langId")?,
@@ -355,7 +357,6 @@ async fn lsp_dispatch(app: &AppHandle, cmd: &str, a: &Value) -> Result<Option<Va
         "lsp_code_action_resolve" => j(lsp::lsp_code_action_resolve(
             app.clone(),
             app.state(),
-            app.state::<crate::ssh::SshManager>(),
             arg(a, "root")?,
             arg(a, "cmd")?,
             arg(a, "action")?,
@@ -365,7 +366,6 @@ async fn lsp_dispatch(app: &AppHandle, cmd: &str, a: &Value) -> Result<Option<Va
         "lsp_execute_command" => j(lsp::lsp_execute_command(
             app.clone(),
             app.state(),
-            app.state::<crate::ssh::SshManager>(),
             arg(a, "root")?,
             arg(a, "cmd")?,
             arg(a, "command")?,
@@ -376,7 +376,6 @@ async fn lsp_dispatch(app: &AppHandle, cmd: &str, a: &Value) -> Result<Option<Va
         "lsp_document_symbols" => j(lsp::lsp_document_symbols(
             app.clone(),
             app.state(),
-            app.state::<crate::ssh::SshManager>(),
             arg(a, "root")?,
             arg(a, "path")?,
             arg(a, "langId")?,
@@ -393,10 +392,10 @@ async fn lsp_dispatch(app: &AppHandle, cmd: &str, a: &Value) -> Result<Option<Va
         // server come up the same way the webview does.
         "lsp_status" => j(lsp::lsp_status(app.state(), arg(a, "root")?, arg(a, "cmd")?, arg(a, "conn")?).await?)?,
         "lsp_start" => {
-            j(lsp::lsp_start(app.clone(), app.state(), app.state::<crate::ssh::SshManager>(), arg(a, "root")?, arg(a, "cmd")?, arg(a, "conn")?).await?)?
+            j(lsp::lsp_start(app.clone(), app.state(), arg(a, "root")?, arg(a, "cmd")?, arg(a, "conn")?).await?)?
         }
         "lsp_restart" => {
-            j(lsp::lsp_restart(app.clone(), app.state(), app.state::<crate::ssh::SshManager>(), arg(a, "root")?, arg(a, "cmd")?, arg(a, "conn")?).await?)?
+            j(lsp::lsp_restart(app.clone(), app.state(), arg(a, "root")?, arg(a, "cmd")?, arg(a, "conn")?).await?)?
         }
         _ => return Ok(None),
     };

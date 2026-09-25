@@ -48,7 +48,6 @@ pub(crate) fn block_on<F: std::future::Future>(fut: F) -> F::Output {
     }
 }
 
-
 // The shared connection descriptor, carried by every workspace command.
 // Absence (a `None` on the command) means "local"; presence names the SSH
 // host, whose hut-server session runs the command (web::dispatch).
@@ -1313,16 +1312,6 @@ fn split_posix(path: &str) -> (&str, &str) {
         Some(("", name)) => ("/", name),
         Some((dir, name)) => (dir, name),
         None => ("", path),
-    }
-}
-
-// Join a POSIX remote directory and a child name with '/'. Remote paths are
-// always POSIX regardless of the local platform's separator.
-fn join_posix(dir: &str, name: &str) -> String {
-    if dir.ends_with('/') {
-        format!("{dir}{name}")
-    } else {
-        format!("{dir}/{name}")
     }
 }
 

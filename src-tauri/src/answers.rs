@@ -63,8 +63,7 @@ fn check_id(id: &str) -> Result<(), String> {
 // --- phase 1: find the pending request in the transcript tail ----------------
 
 /// Dump the tail of the agent's out.ndjson, base64-armored so arbitrary
-/// transcript bytes survive the shell round trip (the same armor fleet.rs
-/// uses for its snapshot script).
+/// transcript bytes survive the shell round trip.
 fn tail_script(id: &str) -> String {
     format!(
         r#"AGDIR="$HOME/.term-hut/agents/{id}"

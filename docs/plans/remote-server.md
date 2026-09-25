@@ -710,3 +710,35 @@ reads *test first → implementation*.
     paired device (web dispatch and the webview's `take_remote_invoke`), and
     a tree moving off a device is unwatched there. A gone web client is
     released on the peer sessions as well.
+- **2026-09-25, cutover lane review follow-up.**
+  - **A paired device's own workspace list changes in its app, for a
+    coordinator decision.** "Add folder on <device>" (`anchors_apply` with
+    the device's conn) used to run on the device over `dispatch/1`, and
+    hut-server can't serve it: the list lives in the device app's anchor
+    store, and hut-server only reads the copy the app publishes. So
+    `anchors_apply` is the one `hut_proto::caps::DEVICE_COMMANDS` row
+    (`Carrier::Device`): the client dials the device as a session would
+    (same pinned mTLS, same hellos), and the link's first frame
+    `{type: "anchors_apply", ops}` asks the device's app to apply them; it
+    answers `{type: "anchors", doc}` or `{type: "error", error}` and closes
+    (`peer::transport::apply_anchors`, `peer::serve::anchors_request`). A
+    device on a build without this never answers it, and the client gives up
+    after 10 s with an "update it" error. Nothing else runs in the device's
+    app for a client. Not verify-before-retry: a link that drops before the
+    answer is reported as such, and the next document shows whether it
+    landed.
+  - **The paired-devices pane reads the device's session.** `degraded` is
+    now a session that ended on a handshake the device refused (another peer
+    protocol, another certificate: `Handshake`/`Fixable`), with its detail as
+    the reason. The `dispatch/1` pool that fed it before is deleted. Unpairing
+    no longer cuts a live outbound link (there is no pool to evict); its next
+    connect fails as not paired.
+  - **Exception: the housekeeping sweep's SSH targets still run git over
+    exec** (`housekeep.rs` `git_raw`/`git_out`/`remote_line_counts`, and
+    `housekeep_remove`'s worktree remove and branch delete). The sweep isn't
+    a conn command, and hut-server has no sweep: its git capability lists and
+    removes worktrees but doesn't answer the branch questions the sweep asks
+    (merged, ahead, reflog activity, dirty line counts). Follow-up: a
+    hut-server `housekeep_scan`/`housekeep_remove` pair (or those git
+    queries) so the sweep's SSH targets go through each host's session with
+    its mutation verify-before-retry, and the exec path goes.

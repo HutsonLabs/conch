@@ -26,11 +26,18 @@
 // device says about itself on its own event bus stays here, except its
 // workspace document, which the client mirrors (`peer://anchors`).
 //
-// A link is a server link or nothing: `dispatch/1`, which ran whole invoke
-// frames from a client here, is gone (Phase 8). A client on a build from
-// before that still opens the link as that bridge; each of its invokes is
-// answered with an error that says to update it (`dispatch_refusal`), and
-// nothing runs.
+// One other link is served, for one command: a client changing this
+// device's own workspace list ("Add folder on <device>"), which lives in this
+// app's anchor store, where the proxy's hut-server can't reach it. Its first
+// frame is `{type: "anchors_apply", ops}` (`anchors_request`); the app
+// applies the ops as its own `anchors_apply` would, answers
+// `{type: "anchors", doc}` or `{type: "error", error}` (`anchors_answer`),
+// and closes the link.
+//
+// Nothing else is: `dispatch/1`, which ran whole invoke frames from a client
+// here, is gone (Phase 8). A client on a build from before that still opens
+// the link as that bridge; each of its invokes is answered with an error
+// that says to update it (`dispatch_refusal`), and nothing runs.
 //
 // hut-server launches an agent by running the new-agent dialog's
 // `th agent run` line, and on a paired device `th` is this app: the proxy
@@ -83,6 +90,27 @@ pub fn server_request(frame: &Message) -> Option<Value> {
     let Message::Text(text) = frame else { return None };
     let v: Value = serde_json::from_str(text).ok()?;
     (v["type"] == "server").then_some(v)
+}
+
+/// The ops of a client's request to change this device's workspace list,
+/// if `frame` is one: `Err` for a request whose ops aren't a list, which is
+/// answered with that error and applies nothing.
+pub fn anchors_request(frame: &Message) -> Option<Result<Vec<Value>, String>> {
+    let Message::Text(text) = frame else { return None };
+    let v: Value = serde_json::from_str(text).ok()?;
+    if v["type"] != "anchors_apply" {
+        return None;
+    }
+    Some(v["ops"].as_array().cloned().ok_or_else(|| format!("anchors_apply: ops is not a list: {}", v["ops"])))
+}
+
+/// The answer to an anchors request: the workspace document this device's
+/// `anchors_apply` returned, or its error.
+pub fn anchors_answer(result: Result<Value, String>) -> Message {
+    frame(match result {
+        Ok(doc) => json!({ "type": "anchors", "doc": doc }),
+        Err(error) => json!({ "type": "error", "error": error }),
+    })
 }
 
 /// The answer to a frame from a client that still speaks the `dispatch/1`

@@ -144,7 +144,7 @@ use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::sync::{broadcast, OwnedMutexGuard};
 use tokio::task::JoinHandle;
 
-use super::install::{InstallOptions, InstallSettings};
+use super::install::InstallSettings;
 use crate::ssh::SshConn;
 
 /// The `hut-server` binary for `MemTransport` sessions.
@@ -443,11 +443,6 @@ impl<K: SessionKey> Sessions<K> {
     /// The install settings: the window's, and what remedies asked for.
     pub fn install_settings(&self) -> &Arc<InstallSettings> {
         &self.settings
-    }
-
-    /// The window's `remote.*` settings, for every workspace's next install.
-    pub fn set_install_options(&self, opts: InstallOptions) {
-        self.settings.set(opts);
     }
 
     /// The Mac woke from sleep: every session retries now if disconnected,

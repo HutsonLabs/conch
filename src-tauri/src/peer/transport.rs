@@ -42,10 +42,15 @@
 // says to pair again, since retrying can't change who holds the address.
 //
 // Paired devices' workspaces keep one session each in `sessions` (the same
-// `Sessions` as SSH workspaces', keyed by `PeerConn`). It is the only way to
-// a device: the `dispatch/1` bridge that forwarded whole invoke frames is
-// gone (Phase 8), so a command hut-server doesn't serve is refused for a
-// device rather than run there.
+// `Sessions` as SSH workspaces', keyed by `PeerConn`). It is the way to a
+// device: the `dispatch/1` bridge that forwarded whole invoke frames is gone
+// (Phase 8), so a command hut-server doesn't serve is refused for a device
+// rather than run there. The one exception is a change to the device's own
+// workspace list (`hut_proto::caps::DEVICE_COMMANDS`), which lives in the
+// device's app, out of its hut-server's reach: `apply_anchors` dials the
+// device as a session would, and the link's first frame
+// `{type: "anchors_apply", ops}` asks its app to apply them; it answers with
+// its document (`{type: "anchors", doc}`) or its error, and closes.
 
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -276,6 +281,61 @@ impl Transport for PeerTransport {
             let ws = self.dial(limit).await?;
             self.start(ws, reconnect, &status).await
         })
+    }
+}
+
+/// How long a device may take to apply an anchors request once it has the
+/// request.
+const ANCHORS_WAIT: Duration = Duration::from_secs(10);
+
+/// Apply `ops` (as the device's own `anchors_apply` takes them) to the
+/// workspace list of the paired device `peer_id`, and answer with the
+/// device's document (see the module comment). A device that can't be
+/// reached is the error its session would report.
+pub async fn apply_anchors(app: tauri::AppHandle, peer_id: String, ops: Value) -> Result<Value, String> {
+    let device = PeerConn { id: peer_id.clone() }.host_label();
+    let unreachable = |e: RemoteError| format!("{device}: {}", e.detail);
+    let mut ws = PeerTransport::new(app, peer_id, DEVICE_WORKSPACE.to_string()).dial(DIAL_TIMEOUT).await.map_err(unreachable)?;
+    let request = json!({ "type": "anchors_apply", "ops": ops });
+    ws.send(Message::text(request.to_string())).await.map_err(|e| format!("{device}: the link dropped: {e}"))?;
+    let answer = tokio::time::timeout(ANCHORS_WAIT, async {
+        while let Some(frame) = ws.next().await {
+            match frame {
+                Ok(Message::Text(text)) => {
+                    if let Some(answer) = anchors_reply(&text) {
+                        return Some(answer);
+                    }
+                }
+                Ok(Message::Close(_)) | Err(_) => return None,
+                Ok(_) => {}
+            }
+        }
+        None
+    })
+    .await;
+    let _ = tokio::time::timeout(CLOSE_WAIT, ws.close(None)).await;
+    match answer {
+        Ok(Some(answer)) => answer,
+        // It may still have applied them: its next document says.
+        Ok(None) => Err(format!("{device}: the link dropped before the device answered")),
+        // A device on a build without this request takes it for an old
+        // client's frame and never answers.
+        Err(_) => Err(format!(
+            "{device} didn't answer within {} s: it may be on a term.hut that can't change its workspaces for \
+             another machine — update it",
+            ANCHORS_WAIT.as_secs()
+        )),
+    }
+}
+
+/// The device's answer to an anchors request (`peer::serve::anchors_answer`),
+/// if `text` is one: its document, or its error.
+pub(crate) fn anchors_reply(text: &str) -> Option<Result<Value, String>> {
+    let v: Value = serde_json::from_str(text).ok()?;
+    match v["type"].as_str()? {
+        "anchors" => Some(Ok(v["doc"].clone())),
+        "error" => Some(Err(v["error"].as_str().map_or_else(|| v["error"].to_string(), str::to_string))),
+        _ => None,
     }
 }
 

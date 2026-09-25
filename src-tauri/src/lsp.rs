@@ -11,8 +11,6 @@
 // bytes go out and how the thing is killed, and the reader side is a plain
 // `Read` (a pipe from the child). Nothing is bridged asynchronously: the
 // client is written around a blocking reader thread and a blocking writer.
-// The remote launch and probe lines below are the SSH host's side of the
-// same contract, kept with their tests.
 //
 // Scope is deliberately small: initialize, full-text document sync (didOpen,
 // didChange, and didClose when the editor closes a tab), and the
@@ -45,7 +43,7 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, State};
 
 use crate::nav;
-use crate::ssh::{self, SshConn, SshManager};
+use crate::ssh::SshConn;
 
 /// How a server's stdin is reached, and how it is killed. The reader side
 /// isn't here: it is a `Box<dyn Read>` handed to the reader thread once,
@@ -532,15 +530,11 @@ fn reader_loop(server: Arc<Server>, reader: Box<dyn Read + Send>) {
 /// runs in, and the host — this machine (`conn` None), or an ssh workspace,
 /// whose servers are its hut-server's and are refused here. Every command
 /// builds one of these from its wire arguments and hands it down; nothing
-/// below the commands sees a bare `conn`. `ssh` is unread since the SSH
-/// transport went to hut-server; the unit tests still build targets with
-/// one.
+/// below the commands sees a bare `conn`.
 struct Target<'a> {
     root: &'a str,
     cmd: &'a [String],
     conn: Option<&'a SshConn>,
-    #[allow(dead_code)]
-    ssh: &'a SshManager,
 }
 
 impl Target<'_> {
@@ -626,50 +620,6 @@ fn spawn_local(
     ))
 }
 
-/// The command a server is started with on an SSH host: cd into the root, then
-/// exec the user's login shell running it. A login shell (`-l`) is what
-/// makes the host's profile apply — brew, bun, cargo and friends put
-/// themselves on PATH there, and sshd's own `$SHELL -c` skips it. The
-/// `${SHELL:-/bin/sh}` covers an account with no shell set. Arguments that
-/// need quoting get it for the inner shell, then the whole line is quoted
-/// once more for the `-c`; the plain ones (which is all of them, for every
-/// server in the table) stay bare so the command reads as itself in a log.
-/// `xcrun:` (the local Xcode lookup) becomes the bare tool, which on a mac
-/// is the same shim and on anything else the only sensible reading.
-fn remote_launch_cmd(cmd: &[String], root: &str) -> String {
-    let words: Vec<String> = cmd
-        .iter()
-        .enumerate()
-        .map(|(i, w)| {
-            let w = if i == 0 { w.strip_prefix("xcrun:").unwrap_or(w) } else { w };
-            shell_word(w)
-        })
-        .collect();
-    format!(
-        "cd {} && exec \"${{SHELL:-/bin/sh}}\" -lc {}",
-        ssh::quote_arg(root),
-        ssh::quote_arg(&words.join(" "))
-    )
-}
-
-/// A word as a POSIX shell reads it back: bare when it is only the
-/// characters no shell gives meaning to, single-quoted otherwise.
-fn shell_word(w: &str) -> String {
-    let plain = !w.is_empty()
-        && w.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-./:=@%+,".contains(&b));
-    if plain { w.to_string() } else { ssh::quote_arg(w) }
-}
-
-/// "Is `bin` runnable on the host": `command -v` under the same login shell
-/// the launch uses, so the two agree on PATH. Exit status is the answer.
-fn remote_probe_cmd(bin: &str) -> String {
-    let bin = bin.strip_prefix("xcrun:").unwrap_or(bin);
-    format!(
-        "\"${{SHELL:-/bin/sh}}\" -lc {}",
-        ssh::quote_arg(&format!("command -v {} >/dev/null 2>&1", ssh::quote_arg(bin)))
-    )
-}
-
 fn get_or_spawn(
     state: &LspState,
     target: &Target<'_>,
@@ -746,12 +696,11 @@ pub async fn lsp_status(
 pub async fn lsp_start(
     app: AppHandle,
     state: State<'_, LspState>,
-    ssh_mgr: State<'_, SshManager>,
     root: String,
     cmd: Vec<String>,
     conn: Option<SshConn>,
 ) -> Result<Value, String> {
-    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref(), ssh: &ssh_mgr };
+    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref() };
     let _ = ready_server(&state, app, &target).await;
     Ok(state.book.get(&target.key()).unwrap_or(Value::Null))
 }
@@ -763,12 +712,11 @@ pub async fn lsp_start(
 pub async fn lsp_restart(
     app: AppHandle,
     state: State<'_, LspState>,
-    ssh_mgr: State<'_, SshManager>,
     root: String,
     cmd: Vec<String>,
     conn: Option<SshConn>,
 ) -> Result<Value, String> {
-    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref(), ssh: &ssh_mgr };
+    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref() };
     let key = target.key();
     let old = state.servers.lock().unwrap().remove(&key);
     if let Some(old) = old {
@@ -881,7 +829,6 @@ fn normalize(result: Value) -> Vec<Value> {
 pub async fn lsp_definition(
     app: AppHandle,
     state: State<'_, LspState>,
-    ssh_mgr: State<'_, SshManager>,
     root: String,
     path: String,
     lang_id: String,
@@ -891,7 +838,7 @@ pub async fn lsp_definition(
     text: String,
     conn: Option<SshConn>,
 ) -> Result<Vec<Value>, String> {
-    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref(), ssh: &ssh_mgr };
+    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref() };
     let result = doc_request(
         &state, app, "textDocument/definition",
         &target, &path, &lang_id, line, character, &text,
@@ -907,7 +854,6 @@ pub async fn lsp_definition(
 pub async fn lsp_hover(
     app: AppHandle,
     state: State<'_, LspState>,
-    ssh_mgr: State<'_, SshManager>,
     root: String,
     path: String,
     lang_id: String,
@@ -917,7 +863,7 @@ pub async fn lsp_hover(
     text: String,
     conn: Option<SshConn>,
 ) -> Result<Value, String> {
-    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref(), ssh: &ssh_mgr };
+    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref() };
     doc_request(
         &state, app, "textDocument/hover",
         &target, &path, &lang_id, line, character, &text,
@@ -932,7 +878,6 @@ pub async fn lsp_hover(
 pub async fn lsp_completion(
     app: AppHandle,
     state: State<'_, LspState>,
-    ssh_mgr: State<'_, SshManager>,
     root: String,
     path: String,
     lang_id: String,
@@ -942,7 +887,7 @@ pub async fn lsp_completion(
     text: String,
     conn: Option<SshConn>,
 ) -> Result<Value, String> {
-    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref(), ssh: &ssh_mgr };
+    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref() };
     doc_request(
         &state, app, "textDocument/completion",
         &target, &path, &lang_id, line, character, &text,
@@ -957,7 +902,6 @@ pub async fn lsp_completion(
 pub async fn lsp_references(
     app: AppHandle,
     state: State<'_, LspState>,
-    ssh_mgr: State<'_, SshManager>,
     root: String,
     path: String,
     lang_id: String,
@@ -967,7 +911,7 @@ pub async fn lsp_references(
     text: String,
     conn: Option<SshConn>,
 ) -> Result<Vec<Value>, String> {
-    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref(), ssh: &ssh_mgr };
+    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref() };
     let result = doc_request_params(
         &state, app, "textDocument/references",
         &target, &path, &lang_id, &text,
@@ -987,7 +931,6 @@ pub async fn lsp_references(
 pub async fn lsp_signature_help(
     app: AppHandle,
     state: State<'_, LspState>,
-    ssh_mgr: State<'_, SshManager>,
     root: String,
     path: String,
     lang_id: String,
@@ -997,7 +940,7 @@ pub async fn lsp_signature_help(
     text: String,
     conn: Option<SshConn>,
 ) -> Result<Value, String> {
-    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref(), ssh: &ssh_mgr };
+    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref() };
     doc_request(
         &state, app, "textDocument/signatureHelp",
         &target, &path, &lang_id, line, character, &text,
@@ -1014,7 +957,6 @@ pub async fn lsp_signature_help(
 pub async fn lsp_code_action(
     app: AppHandle,
     state: State<'_, LspState>,
-    ssh_mgr: State<'_, SshManager>,
     root: String,
     path: String,
     lang_id: String,
@@ -1027,7 +969,7 @@ pub async fn lsp_code_action(
     text: String,
     conn: Option<SshConn>,
 ) -> Result<Value, String> {
-    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref(), ssh: &ssh_mgr };
+    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref() };
     doc_request_params(
         &state, app, "textDocument/codeAction",
         &target, &path, &lang_id, &text,
@@ -1051,7 +993,6 @@ pub async fn lsp_code_action(
 pub async fn lsp_prepare_rename(
     app: AppHandle,
     state: State<'_, LspState>,
-    ssh_mgr: State<'_, SshManager>,
     root: String,
     path: String,
     lang_id: String,
@@ -1061,7 +1002,7 @@ pub async fn lsp_prepare_rename(
     text: String,
     conn: Option<SshConn>,
 ) -> Result<Value, String> {
-    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref(), ssh: &ssh_mgr };
+    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref() };
     doc_request(
         &state, app, "textDocument/prepareRename",
         &target, &path, &lang_id, line, character, &text,
@@ -1078,7 +1019,6 @@ pub async fn lsp_prepare_rename(
 pub async fn lsp_rename(
     app: AppHandle,
     state: State<'_, LspState>,
-    ssh_mgr: State<'_, SshManager>,
     root: String,
     path: String,
     lang_id: String,
@@ -1089,7 +1029,7 @@ pub async fn lsp_rename(
     text: String,
     conn: Option<SshConn>,
 ) -> Result<Value, String> {
-    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref(), ssh: &ssh_mgr };
+    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref() };
     doc_request_params(
         &state, app, "textDocument/rename",
         &target, &path, &lang_id, &text,
@@ -1109,7 +1049,6 @@ pub async fn lsp_rename(
 pub async fn lsp_formatting(
     app: AppHandle,
     state: State<'_, LspState>,
-    ssh_mgr: State<'_, SshManager>,
     root: String,
     path: String,
     lang_id: String,
@@ -1119,7 +1058,7 @@ pub async fn lsp_formatting(
     text: String,
     conn: Option<SshConn>,
 ) -> Result<Value, String> {
-    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref(), ssh: &ssh_mgr };
+    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref() };
     doc_request_params(
         &state, app, "textDocument/formatting",
         &target, &path, &lang_id, &text,
@@ -1144,13 +1083,12 @@ pub async fn lsp_formatting(
 pub async fn lsp_code_action_resolve(
     app: AppHandle,
     state: State<'_, LspState>,
-    ssh_mgr: State<'_, SshManager>,
     root: String,
     cmd: Vec<String>,
     action: Value,
     conn: Option<SshConn>,
 ) -> Result<Value, String> {
-    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref(), ssh: &ssh_mgr };
+    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref() };
     let server = ready_server(&state, app, &target).await?;
     server.request("codeAction/resolve", action).await
 }
@@ -1162,14 +1100,13 @@ pub async fn lsp_code_action_resolve(
 pub async fn lsp_execute_command(
     app: AppHandle,
     state: State<'_, LspState>,
-    ssh_mgr: State<'_, SshManager>,
     root: String,
     cmd: Vec<String>,
     command: String,
     arguments: Vec<Value>,
     conn: Option<SshConn>,
 ) -> Result<Value, String> {
-    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref(), ssh: &ssh_mgr };
+    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref() };
     let server = ready_server(&state, app, &target).await?;
     server
         .request(
@@ -1193,7 +1130,6 @@ pub async fn lsp_execute_command(
 pub async fn lsp_document_symbols(
     app: AppHandle,
     state: State<'_, LspState>,
-    ssh_mgr: State<'_, SshManager>,
     root: String,
     path: String,
     lang_id: String,
@@ -1201,7 +1137,7 @@ pub async fn lsp_document_symbols(
     text: String,
     conn: Option<SshConn>,
 ) -> Result<Value, String> {
-    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref(), ssh: &ssh_mgr };
+    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref() };
     doc_request_params(
         &state, app, "textDocument/documentSymbol",
         &target, &path, &lang_id, &text,

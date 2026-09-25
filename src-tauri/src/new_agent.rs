@@ -29,10 +29,6 @@ use std::path::{Path, PathBuf};
 
 use crate::agents::{q, run_local};
 
-/// Where opening prompts live, under $HOME on the target host. The frontend's
-/// PROMPT_DIR prints the same path with a leading `~/`.
-pub const PROMPT_DIR: &str = ".term-hut/prompts";
-
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LaunchReport {
@@ -125,22 +121,6 @@ pub(crate) fn local_script(command: &str, exe: &str) -> Result<String, String> {
 /// the printed command.)
 pub(crate) fn with_term(script: &str) -> String {
     format!("export TERM=\"${{TERM:-dumb}}\"; {script}")
-}
-
-/// The host-side script: write the prompt file, then (unless write-only) run
-/// the printed command verbatim. `prompt_path` is the validated slug path, so
-/// it is safe unquoted and its `~` expands on the host.
-pub(crate) fn host_script(command: Option<&str>, prompt: &str, prompt_path: &str) -> String {
-    let write = format!(
-        "mkdir -p ~/{dir} && printf '%s' {p} > {path}",
-        dir = PROMPT_DIR,
-        p = q(prompt),
-        path = prompt_path,
-    );
-    match command {
-        Some(cmd) => format!("{write} && export TERM=\"${{TERM:-dumb}}\" && {}", cmd.trim()),
-        None => format!("{write} && printf 'HUT_PROMPT_OK\\n'"),
-    }
 }
 
 // --- output parsing ----------------------------------------------------------

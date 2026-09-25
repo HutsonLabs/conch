@@ -26,7 +26,6 @@ use std::path::Path;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use base64::Engine;
 use serde_json::{json, Value};
 use tauri::Manager;
 
@@ -396,7 +395,6 @@ fn bare_session_id(id: &str) -> Option<String> {
     ok.then(|| id.to_string())
 }
 
-
 /// The runtime an entry declares in its merged meta. Absent, empty or
 /// whitespace means `claude`: every agent dir written before the field
 /// existed is a Claude session, and must keep deriving as one.
@@ -465,70 +463,6 @@ fn safe_id(id: &str) -> bool {
     id.starts_with("ag_")
         && id.len() <= 64
         && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
-/// One script that prints every listed agent's derivation inputs, framed and
-/// base64-armored so arbitrary transcript bytes survive the shell round trip:
-///   HUT_AGENT <id> / HUT_HB <secs?> / HUT_EXIT <status?> / HUT_OUT <b64> /
-///   HUT_ERR <b64>
-/// A reader that predates a frame simply doesn't match its prefix, so the
-/// script and its parser can gain frames without a version handshake.
-/// `base64` is in POSIX-adjacent coreutils on macOS and Linux both; GNU wraps
-/// its output, hence the `tr -d '\n'`.
-fn snapshot_script(ids: &[String]) -> String {
-    let list = ids.iter().map(|i| crate::agents::q(i)).collect::<Vec<_>>().join(" ");
-    format!(
-        r#"root="$HOME/.term-hut/agents"
-for id in {list}; do
-  d="$root/$id"
-  [ -d "$d" ] || continue
-  printf 'HUT_AGENT %s\n' "$id"
-  printf 'HUT_HB %s\n' "$(cat "$d/heartbeat" 2>/dev/null | tr -cd '0-9')"
-  printf 'HUT_EXIT %s\n' "$(cat "$d/exit_code" 2>/dev/null | tr -cd '0-9-')"
-  printf 'HUT_OUT '
-  tail -c {out_cap} "$d/out.ndjson" 2>/dev/null | base64 | tr -d '\n'
-  printf '\nHUT_ERR '
-  tail -c {err_cap} "$d/err.log" 2>/dev/null | base64 | tr -d '\n'
-  printf '\n'
-done
-"#,
-        out_cap = OUT_TAIL_CAP,
-        err_cap = ERR_TAIL_CAP,
-    )
-}
-
-/// Parse snapshot_script output back into per-agent snapshots.
-fn parse_snapshots(out: &str) -> HashMap<String, DirSnapshot> {
-    fn b64(s: &str) -> String {
-        base64::engine::general_purpose::STANDARD
-            .decode(s.trim())
-            .map(|b| String::from_utf8_lossy(&b).into_owned())
-            .unwrap_or_default()
-    }
-    let mut snaps = HashMap::new();
-    let mut current: Option<(String, DirSnapshot)> = None;
-    for line in out.lines() {
-        if let Some(id) = line.strip_prefix("HUT_AGENT ") {
-            if let Some((id, snap)) = current.take() {
-                snaps.insert(id, snap);
-            }
-            current = Some((id.trim().to_string(), DirSnapshot::default()));
-        } else if let Some((_, snap)) = current.as_mut() {
-            if let Some(hb) = line.strip_prefix("HUT_HB ") {
-                snap.heartbeat = hb.trim().parse::<u64>().ok();
-            } else if let Some(x) = line.strip_prefix("HUT_EXIT ") {
-                snap.exit_code = x.trim().parse::<i32>().ok();
-            } else if let Some(b) = line.strip_prefix("HUT_OUT ") {
-                snap.out_tail = b64(b);
-            } else if let Some(b) = line.strip_prefix("HUT_ERR ") {
-                snap.err_tail = b64(b);
-            }
-        }
-    }
-    if let Some((id, snap)) = current.take() {
-        snaps.insert(id, snap);
-    }
-    snaps
 }
 
 // --- production legs ---------------------------------------------------------
@@ -1065,7 +999,6 @@ mod state_tests {
         assert!(!safe_id(&format!("ag_{}", "a".repeat(80))));
     }
 }
-
 
 #[cfg(test)]
 mod stale_tests {

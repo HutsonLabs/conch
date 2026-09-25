@@ -153,31 +153,6 @@ pub fn negotiate(local: &PeerHello, remote: &PeerHello) -> Result<Negotiated, Mi
     })
 }
 
-/// The cap a command needs beyond bare frame forwarding, by family prefix.
-///
-/// Only the families with a cap string are gated; everything else (`git_*`,
-/// `sessions_*`, `content_search`, …) rides on `dispatch/1` alone, which the
-/// handshake already refused to proceed without. The gate exists so a peer
-/// that dropped a cap fails at forward time, with a message naming the version
-/// to update — not three frames into a session, where the same mismatch
-/// surfaces as whatever the remote happened to say.
-pub fn required_cap(cmd: &str) -> Option<&'static str> {
-    // Longest-prefix concerns don't arise: no gated family's prefix is a
-    // prefix of another's.
-    for (prefix, cap) in [
-        ("fs_", CAP_FS),
-        ("pty_", CAP_PTY),
-        ("lsp_", CAP_LSP),
-        ("agent_", CAP_AGENTS),
-        ("agents_", CAP_AGENTS),
-    ] {
-        if cmd.starts_with(prefix) {
-            return Some(cap);
-        }
-    }
-    None
-}
-
 // What the connection actually does after the handshake. A bool would not
 // survive contact with the status UI — the user is entitled to know *why* a
 // paired device is not usable right now, since the two reasons ("it is asleep"
@@ -204,10 +179,6 @@ impl Degradation {
             },
             Ok(_) => Degradation::Full,
         }
-    }
-
-    pub fn is_full(&self) -> bool {
-        matches!(self, Degradation::Full)
     }
 
     // None when Full, so callers can `if let Some(r) = d.reason()` for the

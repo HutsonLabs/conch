@@ -103,6 +103,13 @@ pub const COMPANIONS: [&str; 10] = [
 /// `pty_spawn` went.
 const TERMINAL_COMPANIONS: [&str; 3] = ["pty_write", "pty_resize", "pty_kill"];
 
+/// What the frontend asks a paired device to change about itself: its own
+/// workspace list, which lives in the device's app (its anchor store), not
+/// in anything its hut-server serves. The device's app runs these for a
+/// paired client, over a link of their own (`Carrier::Device`), and nothing
+/// else.
+pub const DEVICE_COMMANDS: [&str; 1] = ["anchors_apply"];
+
 /// Whether `hut-server` serves `cmd` at all: a table row routed to a
 /// capability or to a terminal (a peer's terminals are the `pty`
 /// capability's), or a [`COMPANIONS`] command. Local-only rows and commands
@@ -135,6 +142,10 @@ pub enum Carrier {
     /// server as Zed keeps them, so "Open terminal on host" works while the
     /// server is down.
     SshChannel,
+    /// The paired device's app, over a link that runs that one command
+    /// ([`DEVICE_COMMANDS`]): a change to the device's own state, which its
+    /// hut-server can't make.
+    Device,
     /// Nothing runs it. A paired device is reached only through its
     /// hut-server, so a command the server doesn't serve can't go there,
     /// and running it here would act on the wrong machine.
@@ -146,7 +157,8 @@ pub enum Carrier {
 /// on its session, except its terminals (`pty_spawn` and the `pty_*`
 /// companions), which keep their own SSH channel; anything else is the
 /// app's, whose arm ignores or refuses the conn. A paired device runs only
-/// what its server serves, and local-only commands stay here.
+/// what its server serves, and what its app changes about itself
+/// ([`DEVICE_COMMANDS`]); local-only commands stay here.
 pub fn carrier(cmd: &str, conn: ConnKind) -> Carrier {
     let route = command_cap(cmd).map(|c| c.route);
     match conn {
@@ -155,6 +167,7 @@ pub fn carrier(cmd: &str, conn: ConnKind) -> Carrier {
         ConnKind::Ssh if route == Some(Route::SshTerminal) || TERMINAL_COMPANIONS.contains(&cmd) => Carrier::SshChannel,
         _ if served_by_server(cmd) => Carrier::Session,
         ConnKind::Ssh => Carrier::App,
+        ConnKind::Peer if DEVICE_COMMANDS.contains(&cmd) => Carrier::Device,
         ConnKind::Peer => Carrier::Refused,
     }
 }
