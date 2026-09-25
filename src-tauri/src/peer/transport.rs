@@ -21,9 +21,13 @@
 // `{type: "server", workspace, reconnect, manifest, cached}` turns it into
 // this workspace's server link. Until the device's proxy runs, the device
 // reports connection stages (`{type: "status"}`), may ask for the client's
-// copy of the release (`{type: "fetch", target, cached}`, answered with
-// binary frames and `{type: "fetched"}` or `{type: "fetch_failed", why}`),
-// and ends with `{type: "ready"}` or `{type: "error", error}`. From then on
+// copy of the release (`{type: "fetch", id, target, cached}`), and ends with
+// `{type: "ready"}` or `{type: "error", error}`. A fetch is answered, under
+// its id, with `{type: "fetching"}` right away and every few seconds while
+// the client gets its copy (its own download may outlast the device's stall
+// limit), then `{type: "sending"}`, the copy as binary frames and
+// `{type: "fetched"}`, or `{type: "fetch_failed", why}`. The id lets the
+// device tell the answer to a fetch it gave up on from the next one's. From then on
 // binary frames are the proxy's stdin and stdout, and text frames its log
 // lines (`log`), its exit status (`exit`), and the device's own workspace
 // document (`event`), which crosses as `peer://anchors` (`peer::relay`).
@@ -76,6 +80,10 @@ const PIPE: usize = 256 * 1024;
 
 /// How much of the client's release copy one frame carries.
 const COPY_CHUNK: usize = 1024 * 1024;
+
+/// How often a client getting its copy for the device says it still is:
+/// well inside the device's stall limit for an upload (30 s).
+const FETCHING_EVERY: Duration = Duration::from_secs(5);
 
 /// How long closing a finished link may take, and then how long its reader
 /// may take to see the end, before it is stopped: a link that went silent
@@ -220,11 +228,21 @@ impl PeerTransport {
             "cached": cached,
         });
         ws.send(Message::text(request.to_string())).await.map_err(|e| link_lost(&e.to_string()))?;
+        // The link failing under our answer to a fetch: most likely the
+        // device gave up and closed it, and its `error` saying why may still
+        // be ahead of the close, so it is looked for before this is reported.
+        let mut lost = None;
         loop {
-            let text = match ws.next().await {
+            let next = match lost {
+                None => ws.next().await,
+                Some(_) => tokio::time::timeout(CLOSE_WAIT, ws.next()).await.unwrap_or(None),
+            };
+            let text = match next {
                 Some(Ok(Message::Text(text))) => text,
-                Some(Ok(Message::Close(_))) | None => return Err(link_lost("the device closed the link")),
-                Some(Err(e)) => return Err(link_lost(&e.to_string())),
+                Some(Ok(Message::Close(_))) | None => {
+                    return Err(lost.unwrap_or_else(|| link_lost("the device closed the link")))
+                }
+                Some(Err(e)) => return Err(lost.unwrap_or_else(|| link_lost(&e.to_string()))),
                 Some(Ok(_)) => continue,
             };
             let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
@@ -234,9 +252,10 @@ impl PeerTransport {
                         status.set(stage);
                     }
                 }
-                Some("fetch") => {
+                Some("fetch") if lost.is_none() => {
                     let target = Target::ALL.into_iter().find(|t| v["target"] == t.triple());
-                    send_copy(&mut ws, &manifest, target, v["cached"] == true).await?;
+                    let id = v["id"].clone();
+                    lost = send_copy(&mut ws, &manifest, id, target, v["cached"] == true).await.err();
                 }
                 Some("error") => {
                     return Err(serde_json::from_value(v["error"].clone()).unwrap_or_else(|_| {
@@ -276,12 +295,28 @@ fn manifest_json(manifest: &Manifest) -> Value {
     json!({ "version": manifest.version, "channel": manifest.channel.as_str(), "assets": assets })
 }
 
-/// Answer the device's `fetch`: our verified copy of the release for its
-/// `target` (from the server cache only, when `cached`; else downloaded
-/// into it now), or why there is none, in the words `tried` records.
-async fn send_copy(ws: &mut PeerWs, manifest: &Manifest, target: Option<Target>, cached: bool) -> Result<(), RemoteError> {
+/// Answer the device's fetch `id`: our verified copy of the release for
+/// its `target` (from the server cache only, when `cached`; else downloaded
+/// into it now), or why there is none, in the words `tried` records. The
+/// device hears that we are fetching while we do, however long our own
+/// download takes.
+async fn send_copy(
+    ws: &mut PeerWs,
+    manifest: &Manifest,
+    id: Value,
+    target: Option<Target>,
+    cached: bool,
+) -> Result<(), RemoteError> {
+    let lost = |e: tokio_tungstenite::tungstenite::Error| link_lost(&e.to_string());
+    let answer = |kind: &str, extra: Value| {
+        let mut v = json!({ "type": kind, "id": id });
+        if let (Value::Object(v), Value::Object(extra)) = (&mut v, extra) {
+            v.extend(extra);
+        }
+        Message::text(v.to_string())
+    };
     let manifest = manifest.clone();
-    let copy = tokio::task::spawn_blocking(move || {
+    let mut copy = tokio::task::spawn_blocking(move || {
         let target = target.ok_or("local download: the device named a target this build doesn't know")?;
         let path = if cached {
             cached_release(&manifest, target).ok_or("local cache: no verified copy")?
@@ -289,18 +324,23 @@ async fn send_copy(ws: &mut PeerWs, manifest: &Manifest, target: Option<Target>,
             download_to_cache(&manifest, target)?
         };
         std::fs::read(&path).map_err(|e| format!("local download: {}: {e}", path.display()))
-    })
-    .await
-    .unwrap_or_else(|e| Err(format!("local download: {e}")));
-    let lost = |e: tokio_tungstenite::tungstenite::Error| link_lost(&e.to_string());
+    });
+    let mut working = tokio::time::interval(FETCHING_EVERY);
+    let copy = loop {
+        tokio::select! {
+            done = &mut copy => break done.unwrap_or_else(|e| Err(format!("local download: {e}"))),
+            _ = working.tick() => ws.send(answer("fetching", json!({}))).await.map_err(lost)?,
+        }
+    };
     match copy {
         Ok(bytes) => {
+            ws.send(answer("sending", json!({}))).await.map_err(lost)?;
             for chunk in bytes.chunks(COPY_CHUNK) {
                 ws.send(Message::binary(chunk.to_vec())).await.map_err(lost)?;
             }
-            ws.send(Message::text(json!({ "type": "fetched" }).to_string())).await.map_err(lost)
+            ws.send(answer("fetched", json!({}))).await.map_err(lost)
         }
-        Err(why) => ws.send(Message::text(json!({ "type": "fetch_failed", "why": why }).to_string())).await.map_err(lost),
+        Err(why) => ws.send(answer("fetch_failed", json!({ "why": why }))).await.map_err(lost),
     }
 }
 

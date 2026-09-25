@@ -31,11 +31,14 @@
 // Installs run one at a time: two clients (or a reconnect racing a connect)
 // asking for the same version must not extract over each other, and the
 // binary a client's manifest vouched for is the one its proxy runs: the
-// proxy is started before the next install may touch the file. The one
-// wait that doesn't hold up everyone else is for a client's copy: it
-// arrives at that client's link speed (or, from a client asleep
-// mid-upload, not at all), into a temp name of its own, and is extracted
-// and verified once the install has its turn again.
+// proxy is started before the next install may touch the file. The waits
+// on the network don't hold up everyone else: the device's own download
+// (with its retries and backoff, up to minutes against a slow or blocked
+// release host) and a client's copy (at that client's link speed, or, from
+// a client asleep mid-upload, not at all) each go into a temp name of their
+// own, and are extracted and verified once the install has its turn again.
+// So a client whose version is already installed is never kept waiting on
+// another's download.
 //
 // The version names a file on this machine and comes from another one, so
 // it is checked before it is used as one.
@@ -75,7 +78,7 @@ pub fn checked_binary_name(channel: Channel, version: &str) -> Result<String, Re
 pub type Fetch<'a> = &'a mut dyn FnMut(bool, &Path) -> Result<(), String>;
 
 /// The install's turn: held from its first look at the server dir until
-/// the binary it verified runs, except while it waits on a client's copy.
+/// the binary it verified runs, except while it downloads.
 fn turn() -> MutexGuard<'static, ()> {
     static INSTALLS: Mutex<()> = Mutex::new(());
     INSTALLS.lock().unwrap_or_else(|p| p.into_inner())
@@ -157,11 +160,13 @@ struct Installer<'a, 'f> {
     xdg_dir: PathBuf,
     /// The download tools found on `$PATH`, in Zed's order.
     tools: Vec<(Downloader, PathBuf)>,
-    /// The client's `.gz`, received and waiting to be extracted.
+    /// The client's `.gz`, received and waiting to be extracted: kept until
+    /// it is, so the chain's second upload attempt extracts it again, and
+    /// removed if the install gives up.
     artifact: Option<PathBuf>,
     statuses: Statuses<'a>,
     fetch: Fetch<'f>,
-    /// The install's turn; given up only while fetching a client's copy.
+    /// The install's turn; given up only while downloading.
     turn: Option<MutexGuard<'static, ()>>,
 }
 
@@ -173,6 +178,9 @@ impl Installer<'_, '_> {
             action = match action {
                 InstallAction::Done => return Ok(self.binary()),
                 InstallAction::GiveUp(mut err) => {
+                    if let Some(gz) = self.artifact.take() {
+                        let _ = std::fs::remove_file(gz);
+                    }
                     // A binary that failed verification twice stays
                     // unrunnable: nothing may find it at the final path.
                     if err.stage == Stage::Verify {
@@ -195,8 +203,20 @@ impl Installer<'_, '_> {
         match action {
             InstallAction::Verify => self.verify(),
             InstallAction::RemoteDownload { tool, delay } => {
+                // Other installs go ahead meanwhile (see the module comment).
+                self.turn = None;
                 std::thread::sleep(delay);
-                self.download(tool)
+                let downloaded = self.download(tool);
+                self.turn = Some(turn());
+                match downloaded {
+                    Ok(gz) => {
+                        self.statuses.enter(ConnectStatus::Installing);
+                        let extracted = self.extract(&gz, tool_name(tool));
+                        let _ = std::fs::remove_file(&gz);
+                        extracted
+                    }
+                    Err(why) => StepOutcome::Failed(why),
+                }
             }
             // The client's copy is the download stage too, as it is for SSH.
             InstallAction::LocalDownload => {
@@ -209,11 +229,15 @@ impl Installer<'_, '_> {
             }
             InstallAction::Upload { .. } => {
                 self.statuses.enter(ConnectStatus::UploadingServer);
-                let Some(gz) = self.artifact.take() else {
+                let Some(gz) = self.artifact.clone() else {
                     return StepOutcome::Failed("upload: nothing to upload".to_string());
                 };
                 self.statuses.enter(ConnectStatus::Installing);
-                self.extract(&gz, "upload")
+                let extracted = self.extract(&gz, "upload");
+                if extracted == StepOutcome::Ok {
+                    self.artifact = None;
+                }
+                extracted
             }
             InstallAction::DeleteInstalled => match std::fs::remove_file(self.binary()) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
@@ -305,19 +329,16 @@ impl Installer<'_, '_> {
         }
     }
 
-    /// This machine downloads the asset with `tool` into a temp name, then
-    /// extracts it.
-    fn download(&mut self, tool: Downloader) -> StepOutcome {
+    /// This machine downloads the asset with `tool` into a temp name, which
+    /// is returned for the extract; `Err` is what `tried` records.
+    fn download(&mut self, tool: Downloader) -> Result<PathBuf, String> {
         self.statuses.enter(ConnectStatus::DownloadingServer);
-        let name = match tool {
-            Downloader::Curl => "curl",
-            Downloader::Wget => "wget",
-        };
+        let name = tool_name(tool);
         let Some((_, path)) = self.tools.iter().find(|(d, _)| *d == tool) else {
-            return StepOutcome::Failed(format!("{name}: not found on the device"));
+            return Err(format!("{name}: not found on the device"));
         };
         if let Err(e) = std::fs::create_dir_all(&self.dir) {
-            return StepOutcome::Failed(format!("{name}: can't create {} ({e})", self.dir.display()));
+            return Err(format!("{name}: can't create {} ({e})", self.dir.display()));
         }
         let tmp = self.temp();
         let url = remote_url(self.manifest, self.target());
@@ -334,14 +355,9 @@ impl Installer<'_, '_> {
                 .arg(format!("--read-timeout={STALL_SECS}"))
                 .args(["--tries=1", "-nv", "-S", "-O"]),
         };
-        let run = cmd.arg(&tmp).arg(&url).stdin(Stdio::null()).output();
-        let out = match run {
-            Ok(out) => out,
-            Err(e) => return StepOutcome::Failed(format!("{name}: {e}")),
-        };
+        let out = cmd.arg(&tmp).arg(&url).stdin(Stdio::null()).output().map_err(|e| format!("{name}: {e}"))?;
         if out.status.success() {
-            self.statuses.enter(ConnectStatus::Installing);
-            return self.extract(&tmp, name);
+            return Ok(tmp);
         }
         let _ = std::fs::remove_file(&tmp);
         let rc = out.status.code().unwrap_or(-1);
@@ -351,7 +367,7 @@ impl Installer<'_, '_> {
                 .find_map(|l| l.strip_prefix("http=")?.trim().parse::<u16>().ok()),
             Downloader::Wget => wget_status(&String::from_utf8_lossy(&out.stderr)),
         };
-        StepOutcome::Failed(match http {
+        Err(match http {
             Some(code) if code >= 400 => format!("{name}: HTTP {code}"),
             Some(code) if code > 0 => format!("{name}: HTTP {code}, exit {rc} ({})", exit_meaning(tool, rc)),
             _ => format!("{name}: exit {rc} ({})", exit_meaning(tool, rc)),
@@ -385,6 +401,7 @@ impl Installer<'_, '_> {
 
     /// Zed's extract: `gunzip -f && chmod && mv` from the temp name to the
     /// final path, all or nothing. `label` names the transfer in `tried`.
+    /// A `.gz` that fails to extract is left for the caller.
     fn extract(&mut self, gz: &Path, label: &str) -> StepOutcome {
         let unpacked = gz.with_extension("");
         let result = (|| -> Result<(), String> {
@@ -399,7 +416,6 @@ impl Installer<'_, '_> {
         match result {
             Ok(()) => StepOutcome::Ok,
             Err(why) => {
-                let _ = std::fs::remove_file(gz);
                 let _ = std::fs::remove_file(&unpacked);
                 StepOutcome::Failed(format!("{label}: extracting the .gz failed ({why})"))
             }
@@ -416,6 +432,14 @@ impl Installer<'_, '_> {
             }
         }
         StepOutcome::Ok
+    }
+}
+
+/// A download tool's name, as `tried` names it.
+fn tool_name(tool: Downloader) -> &'static str {
+    match tool {
+        Downloader::Curl => "curl",
+        Downloader::Wget => "wget",
     }
 }
 

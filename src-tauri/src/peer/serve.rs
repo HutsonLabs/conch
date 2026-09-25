@@ -65,10 +65,11 @@ const MAX_WORKSPACE_LEN: usize = 64;
 /// build, and far short of filling a disk.
 const MAX_COPY_LEN: u64 = 256 * 1024 * 1024;
 
-/// How long a client's copy may go without a byte arriving before the
-/// upload is given up on: the stall limit this machine's own downloads
-/// have. A client asleep mid-upload leaves its link half-open, and nothing
-/// else would ever end the wait.
+/// How long a client asked for its copy may go without a word (a byte of
+/// it, or word that it is still fetching it) before it is given up on: the
+/// stall limit this machine's own downloads have. A client asleep
+/// mid-upload leaves its link half-open, and nothing else would ever end
+/// the wait.
 const UPLOAD_STALL: Duration = Duration::from_secs(crate::remote::install::STALL_SECS as u64);
 
 /// The request a client's first frame after the hellos makes, if it asks
@@ -175,7 +176,9 @@ where
     St: Stream<Item = Result<Message, WsError>> + Unpin,
 {
     let (asks, mut asked) = mpsc::unbounded_channel();
-    let fetches = asks.clone();
+    // Each fetch's id, which the client's answer carries.
+    let mut fetches = 0u64;
+    let fetcher = asks.clone();
     let starting = asks.clone();
     let mut installing = tokio::task::spawn_blocking(move || {
         let mut status = |status| {
@@ -184,7 +187,7 @@ where
         let mut fetch = |cached: bool, dest: &Path| {
             let gone = || "upload: the client went away".to_string();
             let (reply, answer) = std::sync::mpsc::channel();
-            fetches.send(Ask::Fetch { cached, dest: dest.to_path_buf(), reply }).map_err(|_| gone())?;
+            fetcher.send(Ask::Fetch { cached, dest: dest.to_path_buf(), reply }).map_err(|_| gone())?;
             answer.recv().unwrap_or_else(|_| Err(gone()))
         };
         crate::peer::install::install(&manifest, client_cached, &mut status, &mut fetch, |binary| {
@@ -209,30 +212,45 @@ where
                     let _ = sink.send(frame(json!({ "type": "status", "status": status }))).await;
                 }
                 Ask::Fetch { cached, dest, reply } => {
-                    let _ = reply.send(receive_copy(sink, frames, cached, &dest, UPLOAD_STALL).await);
+                    fetches += 1;
+                    let _ = reply.send(receive_copy(sink, frames, fetches, cached, &dest, UPLOAD_STALL).await);
                 }
             },
         }
     }
 }
 
-/// Ask the client for its copy of the release for this machine and write
-/// what arrives to `dest`, giving up once `stall` passes with nothing new
-/// arriving. `Err` is what the install's `tried` records: the client's own
-/// reason when it has no copy.
-async fn receive_copy<Si, St>(sink: &mut Si, frames: &mut St, cached: bool, dest: &Path, stall: Duration) -> Result<(), String>
+/// Ask the client for its copy of the release for this machine (fetch
+/// `id`) and write what arrives to `dest`, giving up once `stall` passes
+/// with nothing from the client. `Err` is what the install's `tried`
+/// records: the client's own reason when it has no copy.
+///
+/// The client may still be answering an earlier fetch this device gave up
+/// on: answers carry their fetch's id, and only this one's count. Its
+/// copy's bytes follow a `sending` frame with its id.
+async fn receive_copy<Si, St>(
+    sink: &mut Si,
+    frames: &mut St,
+    id: u64,
+    cached: bool,
+    dest: &Path,
+    stall: Duration,
+) -> Result<(), String>
 where
     Si: Sink<Message, Error = WsError> + Unpin,
     St: Stream<Item = Result<Message, WsError>> + Unpin,
 {
     let gone = || "upload: the client went away".to_string();
     let target = Target::host().map(Target::triple);
-    sink.send(frame(json!({ "type": "fetch", "target": target, "cached": cached }))).await.map_err(|_| gone())?;
+    sink.send(frame(json!({ "type": "fetch", "id": id, "target": target, "cached": cached }))).await.map_err(|_| gone())?;
     let written = |e: std::io::Error| format!("upload: {}: {e}", dest.display());
     let mut file = std::fs::File::create(dest).map_err(written)?;
     let mut received = 0u64;
-    // Only the copy's own frames count as progress: a link that answers
-    // pings but sends nothing is as stuck as a silent one.
+    // Whose copy the binary frames are: they follow their fetch's `sending`.
+    let mut sending = None;
+    // Only the client's own frames count as progress (its copy, earlier
+    // answers, word that it is fetching): a link that answers pings but
+    // sends nothing is as stuck as a silent one.
     let mut deadline = tokio::time::Instant::now() + stall;
     loop {
         let Ok(next) = tokio::time::timeout_at(deadline, frames.next()).await else {
@@ -241,6 +259,9 @@ where
         match next {
             Some(Ok(Message::Binary(bytes))) => {
                 deadline = tokio::time::Instant::now() + stall;
+                if sending != Some(id) {
+                    continue;
+                }
                 received += bytes.len() as u64;
                 if received > MAX_COPY_LEN {
                     return Err(format!("upload: the client's copy is over {MAX_COPY_LEN} bytes"));
@@ -249,11 +270,18 @@ where
             }
             Some(Ok(Message::Text(text))) => {
                 let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+                let ours = v["id"].as_u64() == Some(id);
                 match v["type"].as_str() {
-                    Some("fetched") => return file.sync_all().map_err(written),
-                    Some("fetch_failed") => return Err(v["why"].as_str().unwrap_or("upload: the client has no copy").to_string()),
-                    _ => {}
+                    Some("fetching") => {}
+                    Some("sending") => sending = v["id"].as_u64(),
+                    Some("fetched") if ours => return file.sync_all().map_err(written),
+                    Some("fetch_failed") if ours => {
+                        return Err(v["why"].as_str().unwrap_or("upload: the client has no copy").to_string())
+                    }
+                    Some("fetched" | "fetch_failed") => {}
+                    _ => continue,
                 }
+                deadline = tokio::time::Instant::now() + stall;
             }
             Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return Err(gone()),
             Some(Ok(_)) => {}

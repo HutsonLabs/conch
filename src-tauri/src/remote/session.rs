@@ -1130,14 +1130,24 @@ impl Registration {
 }
 
 /// What `cmd` with `args` registers or ends: a subscriber's tree watch, its
-/// open files, a repo's status watch. Keyed like the server keys them
-/// (by `clientId`, and the root for a status watch), and replayed as the
-/// same request.
+/// open files, a repo's status watch, a repo's worktree watch, a language
+/// server. Keyed like the server keys them (by `clientId`, the root for a
+/// status watch, the anchor for a worktree watch, the root and launch
+/// command for a language server), and replayed as the same request; a
+/// restarted server is replayed as started. Open documents need nothing:
+/// every document request carries its text, which the server syncs.
 fn registration(cmd: &str, args: &Value) -> Option<Registration> {
     let field = |key: &str| args.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
     let client = field("clientId");
     let record = |key: String| Some(Registration::Record(Intent { key, kind: cmd.to_string(), payload: args.clone() }));
     match cmd {
+        "lsp_start" | "lsp_restart" => Some(Registration::Record(Intent {
+            key: format!("lsp_start/{}/{}", field("root"), args.get("cmd").unwrap_or(&Value::Null)),
+            kind: "lsp_start".to_string(),
+            payload: args.clone(),
+        })),
+        "watch_worktrees" => record(format!("watch_worktrees/{}", field("anchorId"))),
+        "unwatch_worktrees" => Some(Registration::Forget(format!("watch_worktrees/{}", field("anchorId")))),
         "fs_watch" => record(format!("fs_watch/{client}")),
         "fs_unwatch" => Some(Registration::Forget(format!("fs_watch/{client}"))),
         "fs_watch_files" => record(format!("fs_watch_files/{client}")),

@@ -590,3 +590,28 @@ reads *test first → implementation*.
   - **Contract.** `remote_settings` fields that are left out keep their
     current value. Remedy names are accepted in snake_case or in variant
     form.
+- **2026-09-25, peer lane review follow-up.**
+  - **Peer fetches carry an id and a keepalive.** The device's `fetch` has
+    an `id`; the client answers under it with `fetching` right away and
+    every 5 s while its own download runs, then `sending`, the copy and
+    `fetched` (or `fetch_failed`). The device's 30 s upload stall counts any
+    of the client's own frames, and only the answer with the fetch's id is
+    taken, so a late answer to a fetch it gave up on is dropped.
+  - **Peer installs give up their turn while downloading,** the device's
+    own download included, not only while a client's copy arrives. A client
+    whose version is installed never waits on another's download.
+  - **Rehydration covers `lsp_start` (and `lsp_restart`, replayed as a
+    start) and `watch_worktrees`,** for SSH and peers alike. Open documents
+    need no replay: each document request carries its text.
+  - **Trust assumption, for a coordinator decision.** For peers the SHA-256
+    check gives integrity, not authenticity: the device checks the binary
+    against the manifest the client sends, and that client can also upload
+    it. Any paired client can have any binary run under
+    `~/.hut_server/hut-server-<channel>-<version>`. That is no escalation,
+    since pairing already means trusted to run code (`pty`, agents), but the
+    "Deviations from Zed" row's peer justification overstates it. Requiring
+    the device's own manifest's `binary_sha256` when the client's version and
+    channel equal it was not done: the peer harness gives the device no
+    `HUT_SERVER_MANIFEST` on purpose, so its embedded 26.9.10 manifest would
+    refuse this checkout's 26.9.10 build, and so would any dev build facing
+    a released device of the same version.
