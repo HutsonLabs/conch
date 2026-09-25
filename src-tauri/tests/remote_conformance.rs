@@ -1,62 +1,67 @@
 //! Remote conformance suite (docs/plans/remote-server.md, T0.1).
 //!
-//! One set of cases pins what a remote workspace's file, search and git
-//! commands return, and every transport must return the same thing. Each
-//! case runs once per [`Mode`]:
+//! One set of cases pins what a remote workspace's file, search, git, LSP and
+//! agent-launch commands return, and every transport must return the same
+//! thing. Each case runs once per [`Mode`]:
 //!
-//! - `legacy_ssh`: today's path. The app calls russh helpers directly
-//!   (SFTP plus `exec`, in `ssh.rs`). This is the only wired mode for now.
-//!   Its cases record current behavior, so they pass by design.
+//! - `legacy_ssh`: today's SSH path. The app calls russh helpers directly
+//!   (SFTP plus `exec`, in `ssh.rs`) against the docker sshd fixture.
+//! - `legacy_peer`: today's paired-device path. The app forwards the whole
+//!   invoke frame over the pinned mTLS peer link (`dispatch/1`) to a second
+//!   daemon, which runs it locally. See `support/peer.rs`.
 //! - `server_mem`, `server_ssh`, `server_peer`: the hut-server transports.
 //!   They are listed but `#[ignore]`d until their phase lands (T4.1 wires
 //!   Mem/Ssh, Phase 7 wires Peer). Wiring one means filling in its
 //!   [`Mode::connect`] arm and removing its `ignore`. The cases stay as they
 //!   are: the expectations here are the spec for every mode.
 //!
+//! Both legacy modes record current behavior, so they pass by design.
+//!
 //! ## The seam
 //!
-//! The command functions (`fs_list`, `content_search`, `git_status`, …) take
-//! `tauri::State` and live in the binary crate, so an integration test can't
-//! call them. Adding a `lib` target would change the app build. What this
-//! suite drives instead is the real `term-hut` binary running `th web`
-//! headless: it boots the app with an isolated `$HOME` and a Unix socket, then
-//! sends the same `{type:"invoke", cmd, args}` WebSocket frames a browser or a
-//! paired peer sends. Those frames land in `web::dispatch`, which calls the
-//! same command bodies the webview IPC does, with the `conn` argument
-//! routing them to `SshManager`. Nothing in the app changes for the test, and
-//! the path under test is the one users run. The isolated `$HOME` contains
-//! an `~/.ssh/config` host entry for the fixture, the fixture's pinned
-//! `known_hosts`, and no ssh-agent, so no personal keys or hosts leak in.
+//! The suite drives the real `term-hut` binary running `th web` headless,
+//! with an isolated `$HOME`, over its Unix socket (`support/daemon.rs`). It
+//! sends the same `{type:"invoke", cmd, args}` WebSocket frames a browser or
+//! a paired peer sends, and they land in `web::dispatch`, which calls the same
+//! command bodies the webview IPC does. The `conn` argument routes them: to
+//! `SshManager` for `{host}`, over the peer link for `{kind:"peer", id}`.
+//! Nothing in the app changes for the test, and the path under test is the
+//! one users run.
+//!
+//! Every mode has a [`Host`]: the machine the workspace lives on, with an
+//! oracle that inspects it independently of the code under test. For SSH
+//! modes that is the sshd container, reached with the system `ssh` client
+//! and the fixture's key. For peer modes it is the remote daemon's home on
+//! this machine, reached with `/bin/sh`. Each host is seeded with the same
+//! repo by docker/sshd-test/seed-repo.sh.
 //!
 //! ## Running it
 //!
 //! Gated behind `HUT_SSH_IT=1`. Without it, every case returns immediately
 //! and says why. With it, the suite starts (or reuses) the Debian sshd
 //! fixture through `scripts/sshd-fixture.sh`, as container
-//! `hut-conformance-<distro>`. Set `HUT_SSH_IT_DISTRO=alpine` to use the
-//! Alpine image instead. Setup and verification go through the system `ssh`
-//! client with the fixture's key. That oracle is independent of the code
-//! under test.
+//! `hut-conformance-<distro>`, and starts the two peer daemons. Set
+//! `HUT_SSH_IT_DISTRO=alpine` to use the Alpine image instead.
 //!
 //! ```sh
 //! HUT_SSH_IT=1 cargo test --test remote_conformance
 //! ```
 //!
-//! Read-only cases use the seeded `~/repo` (docker/sshd-test/seed-repo.sh).
-//! Cases that write get a fresh `~/work/<mode>/<case>` directory each.
-//! Legacy commands run one at a time (see `LEGACY_CALLS`). On Linux, `th web`
-//! still initializes GTK, so CI has to provide a display (Xvfb), as
-//! docker/entrypoint.sh does.
+//! Read-only cases use the seeded `~/repo`. Cases that write get a fresh
+//! `~/work/<mode>/<case>` directory each. Legacy SSH commands run one at a
+//! time (see `LEGACY_SSH_CALLS`). On Linux, `th web` still initializes GTK,
+//! so CI has to provide a display (Xvfb), as docker/entrypoint.sh does.
 //!
-//! T0.1 in the plan also lists LSP hover/diagnostics, `new_agent_launch`
-//! reports, and a peer (`dispatch/1`) run of these cases. None of those are
-//! covered here yet.
+//! The LSP cases use `hut-stub-lsp` (docker/sshd-test/stub-lsp.py), a
+//! deterministic server whose answers depend only on the document text. The
+//! agent-launch cases run the fixture's stub `th` over SSH, and the real
+//! `th agent run` on the peer, with a stub `claude`.
 //!
 //! ## Known legacy defects
 //!
-//! Characterizing the legacy path turned up behavior that is plainly wrong.
-//! Those cases pin the legacy result, so the suite stays green today, and
-//! require the correct result from every other mode. hut-server must not
+//! Characterizing the legacy SSH path turned up behavior that is plainly
+//! wrong. Those cases pin the legacy result, so the suite stays green today,
+//! and require the correct result from every other mode. hut-server must not
 //! inherit these defects. Each one is guarded by [`Ctx::legacy_defect`]:
 //!
 //! - **SFTP writes don't truncate.** `fs_write_text` over a longer file
@@ -86,19 +91,50 @@
 //!   rejects the flag, and the error and exit status are discarded, so every
 //!   search returns an empty result that looks like success
 //!   (`content_search_*` with `HUT_SSH_IT_DISTRO=alpine`).
+//! - **A missing remote language server reads as a crash.** The server runs
+//!   in a login shell over `exec`, so "not installed" arrives as an exit
+//!   before `initialize`, and the status says the server exited
+//!   (`lsp_start_missing_server`).
+//!
+//! ## Known legacy peer divergences
+//!
+//! A legacy peer runs every command through the *local* arm on the paired
+//! device, and the local arm doesn't always answer like the SSH arm. These
+//! are not bugs in the peer link, but hut-server has to pick one answer for
+//! every transport, so each one is pinned where it shows up, guarded by
+//! [`Ctx::legacy_peer`]:
+//!
+//! - **Errors are the OS's, not SFTP's.** A missing path is
+//!   "No such file or directory (os error 2)", not
+//!   "No such file: No such file", and listing a file is
+//!   "Not a directory (os error 20)".
+//! - **Local search follows directory symlinks**, so every hit under `src/`
+//!   comes back again under `link-to-src/` (`content_search_*`).
+//! - **`fs_trash` sends the path to the Finder's Trash** (macOS), where the
+//!   SSH arm deletes it for good, and so does `fs_rename` with `overwrite`
+//!   for the path it replaces. The suite never runs that half (see
+//!   [`Ctx::skip_finder`]): driving the Finder from a test would fill the
+//!   user's real Trash. Missing and refused paths are pinned; the local arm
+//!   checks existence first, so every refused path that doesn't exist
+//!   reports "path no longer exists".
+//! - **`ssh_realpath` has no local arm**: forwarded with `conn: null`, it
+//!   fails on the peer instead of resolving `~`.
+
+mod support;
 
 use std::collections::HashMap;
 use std::io::Write;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use tokio_tungstenite::tungstenite::{self, Message, WebSocket};
+
+use support::daemon::{Daemon, DaemonOpts, WsClient};
+use support::peer::PeerPair;
 
 // --- modes --------------------------------------------------------------------
 
@@ -108,6 +144,9 @@ use tokio_tungstenite::tungstenite::{self, Message, WebSocket};
 enum Mode {
     /// The current app: russh SFTP plus `exec`, driven from the laptop.
     LegacySsh,
+    /// The current app to a paired device: whole frames forwarded over the
+    /// mTLS peer link (`dispatch/1`) and run by the device's local arm.
+    LegacyPeer,
     /// hut-server in-process over `MemTransport` (Phase 4, T4.1).
     ServerMem,
     /// hut-server over a real SSH exec channel (Phase 4, T4.1).
@@ -121,17 +160,33 @@ impl Mode {
     fn slug(self) -> &'static str {
         match self {
             Mode::LegacySsh => "legacy-ssh",
+            Mode::LegacyPeer => "legacy-peer",
             Mode::ServerMem => "server-mem",
             Mode::ServerSsh => "server-ssh",
             Mode::ServerPeer => "server-peer",
         }
     }
 
+    /// The host this mode's workspace lives on.
+    fn host(self) -> &'static Host {
+        match self {
+            Mode::LegacyPeer | Mode::ServerPeer => peer_host(),
+            Mode::LegacySsh | Mode::ServerMem | Mode::ServerSsh => ssh_host(),
+        }
+    }
+
     /// A client for this mode: something that takes an app command name and
     /// its JSON args and returns the command's JSON result.
-    fn connect(self, fx: &Fixture) -> Box<dyn Remote> {
+    fn connect(self) -> Box<dyn Remote> {
         match self {
-            Mode::LegacySsh => Box::new(LegacySsh::connect(fx)),
+            Mode::LegacySsh => {
+                let client = ssh_app(ssh_host()).client();
+                Box::new(Legacy { client, conn: json!({ "host": HOST_ALIAS }), serialize: true })
+            }
+            Mode::LegacyPeer => {
+                let pair = peer_pair();
+                Box::new(Legacy { client: pair.client(), conn: pair.conn(), serialize: false })
+            }
             Mode::ServerMem | Mode::ServerSsh | Mode::ServerPeer => {
                 panic!("{self:?} is not wired yet; see the module docs")
             }
@@ -144,8 +199,12 @@ impl Mode {
 /// sees.
 trait Remote {
     fn call(&mut self, cmd: &str, args: Value) -> Result<Value, String>;
-    /// The `conn` value that routes a command to the fixture host.
+    /// The `conn` value that routes a command to the host.
     fn conn(&self) -> Value;
+    /// The first event named `name` whose payload satisfies `want`, within
+    /// `timeout`. Events are what the app pushes to every window, such as
+    /// `lsp://diagnostics`.
+    fn event(&mut self, name: &str, timeout: Duration, want: &dyn Fn(&Value) -> bool) -> Option<Value>;
 }
 
 // --- the gate ------------------------------------------------------------------
@@ -169,50 +228,93 @@ fn enabled() -> bool {
     false
 }
 
-// --- fixture -------------------------------------------------------------------
+// --- hosts ---------------------------------------------------------------------
 
-/// The running sshd container, as described by `sshd-fixture.sh up`.
-struct Fixture {
-    env: HashMap<String, String>,
+/// The machine a mode's workspace lives on, and the oracle that inspects it.
+struct Host {
+    /// The workspace user's home directory.
+    home: String,
+    /// "debian" or "alpine" for the sshd fixture, "local" for a peer on this
+    /// machine.
+    distro: String,
+    oracle: Oracle,
 }
 
-impl Fixture {
-    /// Start the fixture container, or reuse it, once per test process.
-    fn get() -> &'static Fixture {
-        static FX: OnceLock<Fixture> = OnceLock::new();
-        FX.get_or_init(|| {
-            let distro = std::env::var("HUT_SSH_IT_DISTRO").unwrap_or_else(|_| "debian".into());
-            let script = repo_root().join("scripts/sshd-fixture.sh");
-            let out = Command::new(&script)
-                .args(["up", "--distro", &distro, "--name", &format!("hut-conformance-{distro}")])
-                .output()
-                .unwrap_or_else(|e| panic!("cannot run {}: {e}", script.display()));
-            assert!(
-                out.status.success(),
-                "sshd-fixture.sh up failed:\n{}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            let env = String::from_utf8_lossy(&out.stdout)
-                .lines()
-                .filter_map(|l| l.split_once('='))
-                .map(|(k, v)| (k.to_string(), v.to_string()))
-                .collect();
-            Fixture { env }
+/// How the oracle reaches a host. Neither way goes through the app.
+enum Oracle {
+    /// The sshd container, over the system ssh client. Holds the fixture's
+    /// `sshd-fixture.sh up` environment.
+    Ssh(HashMap<String, String>),
+    /// This machine, as the peer daemon's user: `/bin/sh` with its `$HOME`.
+    Local,
+}
+
+/// The sshd fixture, started (or reused) once per test process.
+fn ssh_host() -> &'static Host {
+    static HOST: OnceLock<Host> = OnceLock::new();
+    HOST.get_or_init(|| {
+        let distro = std::env::var("HUT_SSH_IT_DISTRO").unwrap_or_else(|_| "debian".into());
+        let script = repo_root().join("scripts/sshd-fixture.sh");
+        let out = Command::new(&script)
+            .args(["up", "--distro", &distro, "--name", &format!("hut-conformance-{distro}")])
+            .output()
+            .unwrap_or_else(|e| panic!("cannot run {}: {e}", script.display()));
+        assert!(
+            out.status.success(),
+            "sshd-fixture.sh up failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let env: HashMap<String, String> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| l.split_once('='))
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        Host { home: env["HUT_SSH_IT_HOME"].clone(), distro, oracle: Oracle::Ssh(env) }
+    })
+}
+
+/// The paired devices, started and paired once per test process. A failed
+/// start is remembered, so every later case fails at once with the same
+/// reason instead of starting two more daemons each.
+fn peer_pair() -> &'static PeerPair {
+    static PAIR: OnceLock<Result<PeerPair, String>> = OnceLock::new();
+    let pair = PAIR.get_or_init(|| {
+        std::panic::catch_unwind(|| PeerPair::start("conformance")).map_err(|e| {
+            e.downcast_ref::<String>().cloned().unwrap_or_else(|| "peer harness panicked".into())
         })
-    }
+    });
+    pair.as_ref().unwrap_or_else(|e| panic!("the peer harness did not start: {e}"))
+}
 
+/// The remote peer's home, seeded with the same repo as the sshd fixture.
+fn peer_host() -> &'static Host {
+    static HOST: OnceLock<Host> = OnceLock::new();
+    HOST.get_or_init(|| {
+        let home = peer_pair().remote.home.to_string_lossy().into_owned();
+        let host = Host { home, distro: "local".into(), oracle: Oracle::Local };
+        let seed = repo_root().join("docker/sshd-test/seed-repo.sh");
+        host.sh(&format!("/bin/sh {} {}", q(&seed.to_string_lossy()), q(&host.repo())));
+        host
+    })
+}
+
+impl Host {
+    /// The oracle's ssh settings, for the SSH modes' app config.
     fn var(&self, key: &str) -> &str {
-        self.env.get(key).unwrap_or_else(|| panic!("fixture env has no {key}"))
+        match &self.oracle {
+            Oracle::Ssh(env) => env.get(key).unwrap_or_else(|| panic!("fixture env has no {key}")),
+            Oracle::Local => panic!("the local host has no {key}"),
+        }
     }
 
-    /// The fixture image flavour: "debian" or "alpine".
+    /// The fixture image flavour, or "local".
     fn distro(&self) -> &str {
-        self.var("HUT_SSH_IT_DISTRO")
+        &self.distro
     }
 
     /// The remote user's home directory.
     fn home(&self) -> &str {
-        self.var("HUT_SSH_IT_HOME")
+        &self.home
     }
 
     /// The seeded repo.
@@ -220,9 +322,8 @@ impl Fixture {
         format!("{}/repo", self.home())
     }
 
-    /// Run `script` on the fixture over the system ssh client (the oracle),
-    /// returning stdout. Panics on a non-zero exit: oracle setup failures are
-    /// harness bugs, not findings.
+    /// Run `script` on the host (the oracle), returning stdout. Panics on a
+    /// non-zero exit: oracle setup failures are harness bugs, not findings.
     fn sh(&self, script: &str) -> String {
         let out = self.sh_raw(script, None);
         assert!(
@@ -236,32 +337,43 @@ impl Fixture {
 
     /// `sh` with optional stdin, returning the raw output.
     fn sh_raw(&self, script: &str, stdin: Option<&[u8]>) -> std::process::Output {
-        let mut child = Command::new("ssh")
-            .args([
-                "-i",
-                self.var("HUT_SSH_IT_KEY"),
-                "-p",
-                self.var("HUT_SSH_IT_PORT"),
-                "-o",
-                "IdentitiesOnly=yes",
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                "StrictHostKeyChecking=yes",
-                "-o",
-                &format!("UserKnownHostsFile={}", self.var("HUT_SSH_IT_KNOWN_HOSTS")),
-                &format!("{}@{}", self.var("HUT_SSH_IT_USER"), self.var("HUT_SSH_IT_HOST")),
-                script,
-            ])
+        let mut cmd = match &self.oracle {
+            Oracle::Ssh(_) => {
+                let mut c = Command::new("ssh");
+                c.args([
+                    "-i",
+                    self.var("HUT_SSH_IT_KEY"),
+                    "-p",
+                    self.var("HUT_SSH_IT_PORT"),
+                    "-o",
+                    "IdentitiesOnly=yes",
+                    "-o",
+                    "BatchMode=yes",
+                    "-o",
+                    "StrictHostKeyChecking=yes",
+                    "-o",
+                    &format!("UserKnownHostsFile={}", self.var("HUT_SSH_IT_KNOWN_HOSTS")),
+                    &format!("{}@{}", self.var("HUT_SSH_IT_USER"), self.var("HUT_SSH_IT_HOST")),
+                    script,
+                ]);
+                c
+            }
+            Oracle::Local => {
+                let mut c = Command::new("/bin/sh");
+                c.args(["-c", script]).env("HOME", &self.home).current_dir(&self.home);
+                c
+            }
+        };
+        let mut child = cmd
             .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .expect("spawn ssh");
+            .expect("spawn oracle");
         if let Some(bytes) = stdin {
             child.stdin.take().unwrap().write_all(bytes).expect("write oracle stdin");
         }
-        child.wait_with_output().expect("wait ssh")
+        child.wait_with_output().expect("wait oracle")
     }
 
     /// SHA-256 of a remote file, per the oracle.
@@ -317,145 +429,65 @@ fn assert_remote_bytes(c: &Ctx, path: &str, want: &[u8]) {
     assert_eq!(got, want_sha, "{path} does not hold the expected {} bytes", want.len());
 }
 
-// --- legacy mode: `th web` over a Unix socket -----------------------------------
+// --- legacy modes: `th web` over a Unix socket -----------------------------------
 
-/// One headless `term-hut web` for the whole test process, with an isolated
-/// `$HOME` that knows exactly one ssh host: the fixture.
-struct WebApp {
-    sock: PathBuf,
-    log: PathBuf,
-    // Held so the wrapper shell's stdin stays open. When the test process
-    // exits the pipe closes, and the wrapper kills the app and removes the
-    // temp home, so no stray daemon outlives `cargo test`.
-    _stdin: Mutex<ChildStdin>,
-    _child: Mutex<Child>,
-}
-
-/// The ~/.ssh/config alias the isolated app knows the fixture by.
+/// The ~/.ssh/config alias the SSH-mode app knows the fixture by.
 const HOST_ALIAS: &str = "hut-conformance";
 
-impl WebApp {
-    fn get(fx: &Fixture) -> &'static WebApp {
-        static APP: OnceLock<WebApp> = OnceLock::new();
-        APP.get_or_init(|| WebApp::start(fx))
-    }
-
-    fn start(fx: &Fixture) -> WebApp {
-        // /tmp rather than $TMPDIR: the socket path must stay under the
-        // 104-byte sun_path limit, and macOS's $TMPDIR alone eats half of it.
-        let home = PathBuf::from(format!("/tmp/hut-conformance-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        let ssh = home.join(".ssh");
-        std::fs::create_dir_all(&ssh).unwrap();
-        std::fs::write(
-            ssh.join("config"),
-            format!(
-                "Host {HOST_ALIAS}\n  HostName {}\n  Port {}\n  User {}\n  IdentityFile {}\n",
-                fx.var("HUT_SSH_IT_HOST"),
-                fx.var("HUT_SSH_IT_PORT"),
-                fx.var("HUT_SSH_IT_USER"),
-                fx.var("HUT_SSH_IT_KEY"),
-            ),
-        )
-        .unwrap();
-        std::fs::copy(fx.var("HUT_SSH_IT_KNOWN_HOSTS"), ssh.join("known_hosts")).unwrap();
-
-        let sock = home.join("web.sock");
-        let log = home.join("web.log");
-        let mut child = Command::new("/bin/sh")
-            .args([
-                "-c",
-                r#""$0" web --socket-path "$1" --no-token >"$2" 2>&1 &
-                   pid=$!
-                   read _ || true
-                   kill "$pid" 2>/dev/null
-                   rm -rf "$3""#,
-                env!("CARGO_BIN_EXE_term-hut"),
-            ])
-            .arg(&sock)
-            .arg(&log)
-            .arg(&home)
-            .env("HOME", &home)
-            .env_remove("SSH_AUTH_SOCK")
-            .stdin(Stdio::piped())
-            .spawn()
-            .expect("spawn term-hut web");
-        let stdin = child.stdin.take().unwrap();
-
-        let deadline = Instant::now() + Duration::from_secs(60);
-        while UnixStream::connect(&sock).is_err() {
-            if Instant::now() > deadline {
-                panic!(
-                    "term-hut web never listened on {}:\n{}",
-                    sock.display(),
-                    std::fs::read_to_string(&log).unwrap_or_default()
-                );
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        WebApp { sock, log, _stdin: Mutex::new(stdin), _child: Mutex::new(child) }
-    }
+/// One headless `term-hut web` for the SSH modes, whose isolated `$HOME`
+/// knows exactly one ssh host, the fixture, and has no ssh-agent, so no
+/// personal keys or hosts leak in.
+fn ssh_app(fx: &Host) -> &'static Daemon {
+    static APP: OnceLock<Daemon> = OnceLock::new();
+    APP.get_or_init(|| {
+        Daemon::start("conformance", DaemonOpts::default(), |home| {
+            let ssh = home.join(".ssh");
+            std::fs::create_dir_all(&ssh).unwrap();
+            std::fs::write(
+                ssh.join("config"),
+                format!(
+                    "Host {HOST_ALIAS}\n  HostName {}\n  Port {}\n  User {}\n  IdentityFile {}\n",
+                    fx.var("HUT_SSH_IT_HOST"),
+                    fx.var("HUT_SSH_IT_PORT"),
+                    fx.var("HUT_SSH_IT_USER"),
+                    fx.var("HUT_SSH_IT_KEY"),
+                ),
+            )
+            .unwrap();
+            std::fs::copy(fx.var("HUT_SSH_IT_KNOWN_HOSTS"), ssh.join("known_hosts")).unwrap();
+        })
+    })
 }
 
-/// Legacy commands run one at a time across the whole suite. Each one opens a
-/// fresh channel on the app's single pooled SSH connection, and sshd refuses
-/// channels past `MaxSessions` (default 10) with "Failed to open channel
-/// (ConnectFailed)". The parallel cases would hit that limit. It is a real
-/// legacy limit, but not what these cases pin.
-static LEGACY_CALLS: Mutex<()> = Mutex::new(());
+/// Legacy SSH commands run one at a time across the whole suite. Each one
+/// opens a fresh channel on the app's single pooled SSH connection, and sshd
+/// refuses channels past `MaxSessions` (default 10) with "Failed to open
+/// channel (ConnectFailed)". The parallel cases would hit that limit. It is a
+/// real legacy limit, but not what these cases pin.
+static LEGACY_SSH_CALLS: Mutex<()> = Mutex::new(());
 
-/// A WebSocket client to the app's `web::dispatch`, one per case.
-struct LegacySsh {
-    ws: WebSocket<UnixStream>,
-    next_id: u64,
-    log: PathBuf,
+/// A legacy-mode client: a WebSocket to the app, with the mode's `conn`.
+struct Legacy {
+    client: WsClient,
+    conn: Value,
+    /// Hold `LEGACY_SSH_CALLS` for each call.
+    serialize: bool,
 }
 
-impl LegacySsh {
-    fn connect(fx: &Fixture) -> LegacySsh {
-        let app = WebApp::get(fx);
-        let stream = UnixStream::connect(&app.sock).expect("connect web socket");
-        // Generous but finite: a wedged command fails the case instead of
-        // hanging the run. The large-file cases move ~13 MB over SFTP.
-        stream.set_read_timeout(Some(Duration::from_secs(120))).unwrap();
-        let (mut ws, _) =
-            tungstenite::client::client("ws://localhost/ws", stream).expect("websocket handshake");
-        let hello = json!({ "type": "hello", "client": format!("conformance-{}", std::process::id()) });
-        ws.send(Message::text(hello.to_string())).unwrap();
-        LegacySsh { ws, next_id: 1, log: app.log.clone() }
-    }
-}
-
-impl Remote for LegacySsh {
+impl Remote for Legacy {
     fn call(&mut self, cmd: &str, args: Value) -> Result<Value, String> {
         // A panicking case poisons the lock but leaves nothing inconsistent.
-        let _one_at_a_time = LEGACY_CALLS.lock().unwrap_or_else(|p| p.into_inner());
-        let id = self.next_id;
-        self.next_id += 1;
-        let frame = json!({ "id": id, "type": "invoke", "cmd": cmd, "args": args });
-        self.ws.send(Message::text(frame.to_string())).expect("send invoke");
-        loop {
-            let msg = self.ws.read().unwrap_or_else(|e| {
-                panic!(
-                    "{cmd}: no reply ({e}); app log:\n{}",
-                    std::fs::read_to_string(&self.log).unwrap_or_default()
-                )
-            });
-            let Message::Text(text) = msg else { continue };
-            let v: Value = serde_json::from_str(&text).expect("reply is JSON");
-            // Broadcast events (ssh://state, …) share the socket; skip them.
-            if v.get("id") != Some(&json!(id)) {
-                continue;
-            }
-            if let Some(err) = v.get("err") {
-                return Err(err.as_str().map(String::from).unwrap_or_else(|| err.to_string()));
-            }
-            return Ok(v.get("ok").cloned().unwrap_or(Value::Null));
-        }
+        let _one_at_a_time =
+            self.serialize.then(|| LEGACY_SSH_CALLS.lock().unwrap_or_else(|p| p.into_inner()));
+        self.client.call(cmd, args)
     }
 
     fn conn(&self) -> Value {
-        json!({ "host": HOST_ALIAS })
+        self.conn.clone()
+    }
+
+    fn event(&mut self, name: &str, timeout: Duration, want: &dyn Fn(&Value) -> bool) -> Option<Value> {
+        self.client.wait_event(timeout, |n, p| n == name && want(p)).map(|(_, p)| p)
     }
 }
 
@@ -464,7 +496,8 @@ impl Remote for LegacySsh {
 /// What a case gets: a client for the mode under test, the oracle, and paths.
 struct Ctx {
     mode: Mode,
-    fx: &'static Fixture,
+    /// The host the workspace lives on, and its oracle.
+    fx: &'static Host,
     remote: Box<dyn Remote>,
 }
 
@@ -492,11 +525,40 @@ impl Ctx {
         self.fx.repo()
     }
 
-    /// True when the mode under test is the legacy path, which has the named
-    /// defect (listed in the module docs). The case then pins the legacy
-    /// result, and every other mode must get the correct one.
+    /// True when the mode under test is the legacy SSH path, which has the
+    /// named defect (listed in the module docs). The case then pins the
+    /// legacy result, and every other mode must get the correct one.
     fn legacy_defect(&self, _defect: &str) -> bool {
         self.mode == Mode::LegacySsh
+    }
+
+    /// True when the mode under test is the legacy peer path, whose local
+    /// arm answers differently in the named way (listed in the module docs).
+    /// The case then pins the local arm's answer.
+    fn legacy_peer(&self, _divergence: &str) -> bool {
+        self.mode == Mode::LegacyPeer
+    }
+
+    /// The error text for a path that doesn't exist, which depends on the
+    /// arm that ran the command.
+    fn no_such_file(&self) -> &'static str {
+        if self.legacy_peer("errors are the OS's, not SFTP's") {
+            "No such file or directory (os error 2)"
+        } else {
+            "No such file: No such file"
+        }
+    }
+
+    /// True, after saying so, when the case would make the legacy peer's
+    /// local arm drive the Finder (`fs_trash`, and `fs_rename` with
+    /// `overwrite`). That would fill the user's real Trash and can stop on a
+    /// macOS automation prompt, so the suite never does it.
+    fn skip_finder(&self, case: &str) -> bool {
+        if !self.legacy_peer("fs_trash sends the path to the Finder's Trash") {
+            return false;
+        }
+        let _ = writeln!(std::io::stderr(), "legacy_peer::{case}: skipped, it would drive the Finder");
+        true
     }
 
     /// A fresh, empty scratch directory for `case` in this mode.
@@ -526,6 +588,17 @@ impl Ctx {
             }),
         )
     }
+
+    /// The launch command for the stub language server on this mode's host.
+    fn stub_lsp(&self) -> Vec<String> {
+        match self.fx.oracle {
+            Oracle::Ssh(_) => vec!["hut-stub-lsp".into()],
+            Oracle::Local => vec![
+                "python3".into(),
+                repo_root().join("docker/sshd-test/stub-lsp.py").to_string_lossy().into_owned(),
+            ],
+        }
+    }
 }
 
 /// Run one case in one mode.
@@ -533,8 +606,8 @@ fn run(mode: Mode, case: fn(&mut Ctx)) {
     if !enabled() {
         return;
     }
-    let fx = Fixture::get();
-    let remote = mode.connect(fx);
+    let fx = mode.host();
+    let remote = mode.connect();
     let mut ctx = Ctx { mode, fx, remote };
     case(&mut ctx);
 }
@@ -545,6 +618,9 @@ macro_rules! conformance {
     ($($case:ident),* $(,)?) => {
         mod legacy_ssh {
             $( #[test] fn $case() { super::run(super::Mode::LegacySsh, super::cases::$case) } )*
+        }
+        mod legacy_peer {
+            $( #[test] fn $case() { super::run(super::Mode::LegacyPeer, super::cases::$case) } )*
         }
         mod server_mem {
             $(
@@ -617,6 +693,16 @@ conformance! {
     git_status_repo,
     git_status_not_a_repo,
     git_changed_files_repo,
+    lsp_start_reports_ready,
+    lsp_start_missing_server,
+    lsp_hover_word,
+    lsp_hover_after_emoji,
+    lsp_hover_off_a_word,
+    lsp_diagnostics_published,
+    new_agent_launch_write_only,
+    new_agent_launch_refused,
+    new_agent_launch_missing_cwd,
+    new_agent_launch_spawned,
 }
 
 // --- helpers for assertions ------------------------------------------------------
@@ -657,7 +743,7 @@ fn entry<'a>(listing: &'a Value, name: &str) -> &'a Value {
 /// Search hits as (path, line, text, ranges), sorted. The remote arm runs
 /// `grep -r` or `rg`, which walk in directory order. That order is not part
 /// of the contract (filesystems differ), so results are compared as a set.
-fn hits(result: &Value) -> Vec<(String, u64, String, Value)> {
+fn hits(result: &Value) -> Vec<Hit> {
     let mut v: Vec<_> = result["matches"]
         .as_array()
         .expect("matches array")
@@ -675,25 +761,54 @@ fn hits(result: &Value) -> Vec<(String, u64, String, Value)> {
     v
 }
 
-fn hit(path: &str, line: u64, text: &str, ranges: Value) -> (String, u64, String, Value) {
+/// One search hit: (path, line, text, ranges).
+type Hit = (String, u64, String, Value);
+
+fn hit(path: &str, line: u64, text: &str, ranges: Value) -> Hit {
     (path.to_string(), line, text.to_string(), ranges)
+}
+
+fn hit_path(h: &Hit) -> &str {
+    &h.0
+}
+
+/// The same hit, reported under another path.
+fn rehit(h: &Hit, path: String) -> Hit {
+    (path, h.1, h.2.clone(), h.3.clone())
 }
 
 /// The seeded repo's gitignored files that contain search hits.
 const IGNORED_HITS: [&str; 2] = ["build/out.txt", "debug.log"];
 
 /// The legacy search's expected hits, `want`, adjusted for `c`'s mode and
-/// host. Legacy returns hits in ignored files, and on busybox hosts returns
-/// nothing at all (both known defects). Every other mode must drop ignored
-/// files, as the local arm does, on every host.
-fn search_want<T>(c: &Ctx, want: Vec<T>, path: impl Fn(&T) -> &str) -> Vec<T> {
+/// host. Legacy SSH returns hits in ignored files, and on busybox hosts
+/// returns nothing at all (both known defects). Every other mode must drop
+/// ignored files, as the local arm does, on every host. The legacy peer's
+/// local arm also follows the `link-to-src` directory symlink, so every hit
+/// under `src/` comes back a second time under `link-to-src/`; `repath`
+/// makes that copy of a hit.
+fn search_want<T>(
+    c: &Ctx,
+    want: Vec<T>,
+    path: impl Fn(&T) -> &str,
+    repath: impl Fn(&T, String) -> T,
+) -> Vec<T> {
     if c.fx.distro() == "alpine" && c.legacy_defect("remote content search finds nothing on busybox") {
         return Vec::new();
     }
     if c.legacy_defect("remote content search ignores .gitignore") {
         return want;
     }
-    want.into_iter().filter(|h| !IGNORED_HITS.contains(&path(h))).collect()
+    let mut kept: Vec<T> = want.into_iter().filter(|h| !IGNORED_HITS.contains(&path(h))).collect();
+    if c.legacy_peer("local search follows directory symlinks") {
+        let linked: Vec<T> = kept
+            .iter()
+            .filter_map(|h| path(h).strip_prefix("src/").map(|rest| repath(h, format!("link-to-src/{rest}"))))
+            .collect();
+        kept.extend(linked);
+        kept.sort_by(|a, b| path(a).cmp(path(b)));
+    }
+    kept
 }
 
 // --- the cases ------------------------------------------------------------------
@@ -803,7 +918,7 @@ mod cases {
     pub fn fs_list_sort_mtime(c: &mut Ctx) {
         let dir = c.scratch("fs_list_sort_mtime");
         c.fx.sh(&format!(
-            "cd {} && mkdir d-old d-new && touch old new mid tie-b tie-a && \
+            "export TZ=UTC; cd {} && mkdir d-old d-new && touch old new mid tie-b tie-a && \
              touch -t 202001010000 old d-old && touch -t 202201010000 mid tie-a tie-b && \
              touch -t 202401010000 new d-new",
             q(&dir)
@@ -837,20 +952,29 @@ mod cases {
     pub fn fs_list_missing_dir(c: &mut Ctx) {
         let repo = c.repo();
         let e = c.err("fs_list", json!({ "path": format!("{repo}/nope") }));
-        assert_eq!(e, "No such file: No such file");
+        assert_eq!(e, c.no_such_file());
     }
 
     /// Listing a regular file fails with the same text as a missing path.
     /// OpenSSH's sftp-server maps ENOTDIR to the same `SSH_FX_NO_SUCH_FILE`
-    /// status as ENOENT.
+    /// status as ENOENT. The local arm says what the OS said.
     pub fn fs_list_not_a_dir(c: &mut Ctx) {
         let repo = c.repo();
         let e = c.err("fs_list", json!({ "path": format!("{repo}/README.md") }));
-        assert_eq!(e, "No such file: No such file");
+        if c.legacy_peer("errors are the OS's, not SFTP's") {
+            assert_eq!(e, "Not a directory (os error 20)");
+        } else {
+            assert_eq!(e, "No such file: No such file");
+        }
     }
 
     /// `~` resolves to the login user's absolute home.
     pub fn realpath_home(c: &mut Ctx) {
+        if c.legacy_peer("ssh_realpath has no local arm") {
+            let e = c.err("ssh_realpath", json!({ "path": "~" }));
+            assert_eq!(e, "bad arg conn: invalid type: null, expected struct SshConn");
+            return;
+        }
         let home = c.fx.home().to_string();
         assert_eq!(c.ok("ssh_realpath", json!({ "path": "~" })), json!(home));
         assert_eq!(c.ok("ssh_realpath", json!({ "path": "~/repo/src/.." })), json!(format!("{home}/repo")));
@@ -887,7 +1011,7 @@ mod cases {
     pub fn read_text_missing(c: &mut Ctx) {
         let repo = c.repo();
         let e = c.err("fs_read_text", json!({ "path": format!("{repo}/nope.txt") }));
-        assert_eq!(e, "No such file: No such file");
+        assert_eq!(e, c.no_such_file());
     }
 
     /// The text read cap is 12 MiB, checked against the size before any bytes
@@ -990,7 +1114,7 @@ mod cases {
         let dir = c.scratch("write_text_missing_refused");
         let path = format!("{dir}/new.txt");
         let e = c.err("fs_write_text", json!({ "path": path, "contents": "x" }));
-        assert_eq!(e, "No such file: No such file");
+        assert_eq!(e, c.no_such_file());
         assert!(!c.fx.exists(&path));
     }
 
@@ -1006,7 +1130,7 @@ mod cases {
         let dir = c.scratch("create_file_and_dir");
         assert_eq!(c.ok("fs_create", json!({ "path": format!("{dir}/a.txt"), "isDir": false })), Value::Null);
         assert_eq!(c.ok("fs_create", json!({ "path": format!("{dir}/sub"), "isDir": true })), Value::Null);
-        assert_eq!(c.fx.sh(&format!("cd {} && ls -p && wc -c < a.txt", q(&dir))), "a.txt\nsub/\n0\n");
+        assert_eq!(c.fx.sh(&format!("cd {} && ls -p && wc -c < a.txt | tr -d ' '", q(&dir))), "a.txt\nsub/\n0\n");
     }
 
     /// Create never clobbers. An existing name gets the machine-readable
@@ -1052,6 +1176,9 @@ mod cases {
     /// `overwrite` removes the destination permanently (the remote has no
     /// Trash) and moves the source into its place.
     pub fn rename_overwrite_file(c: &mut Ctx) {
+        if c.skip_finder("rename_overwrite_file") {
+            return;
+        }
         let dir = c.scratch("rename_overwrite_file");
         c.fx.sh(&format!("cd {} && printf src > a.txt && printf dst > b.txt", q(&dir)));
         let r = rename(c, &format!("{dir}/a.txt"), &format!("{dir}/b.txt"), true, false).unwrap();
@@ -1063,6 +1190,9 @@ mod cases {
     /// Overwriting a non-empty directory replaces it wholesale. Nothing is
     /// merged.
     pub fn rename_overwrite_dir(c: &mut Ctx) {
+        if c.skip_finder("rename_overwrite_dir") {
+            return;
+        }
         let dir = c.scratch("rename_overwrite_dir");
         c.fx.sh(&format!(
             "cd {} && mkdir -p s d/inner && printf new > s/only-src && printf old > d/inner/only-dst",
@@ -1104,6 +1234,9 @@ mod cases {
     /// Remote trash is a permanent recursive delete. Files and non-empty
     /// directories both go.
     pub fn trash_file_and_dir(c: &mut Ctx) {
+        if c.skip_finder("trash_file_and_dir") {
+            return;
+        }
         let dir = c.scratch("trash_file_and_dir");
         c.fx.sh(&format!("cd {} && printf x > f && mkdir -p d/e && printf y > d/e/g && printf k > keep", q(&dir)));
         assert_eq!(c.ok("fs_trash", json!({ "path": format!("{dir}/f") })), Value::Null);
@@ -1115,12 +1248,20 @@ mod cases {
     /// arm reports "path no longer exists" here: a known divergence.
     pub fn trash_missing_path(c: &mut Ctx) {
         let dir = c.scratch("trash_missing_path");
-        assert_eq!(c.ok("fs_trash", json!({ "path": format!("{dir}/ghost") })), Value::Null);
+        let r = c.call("fs_trash", json!({ "path": format!("{dir}/ghost") }));
+        if c.legacy_peer("fs_trash sends the path to the Finder's Trash") {
+            assert_eq!(r, Err("path no longer exists".into()));
+        } else {
+            assert_eq!(r, Ok(Value::Null));
+        }
     }
 
     /// The lexical guard refuses roots, home, relative paths, and anything
-    /// shallower than three components, before any command runs.
+    /// shallower than three components, before any command runs. The local
+    /// arm checks that the path exists first, and only `/` gets past that to
+    /// its own guard (which canonicalizes, so it has no lexical cases).
     pub fn trash_refuses_shallow_paths(c: &mut Ctx) {
+        let local = c.legacy_peer("fs_trash sends the path to the Finder's Trash");
         for (path, why) in [
             ("/", "refusing to delete a root path"),
             ("~", "refusing to delete a root path"),
@@ -1129,6 +1270,11 @@ mod cases {
             ("/home/nonexistent-conformance", "refusing to delete a top-level path"),
             ("/a/b/../../..", "refusing to delete a path that escapes its root"),
         ] {
+            let why = match (local, path) {
+                (false, _) => why,
+                (true, "/") => "refusing to delete the filesystem root",
+                (true, _) => "path no longer exists",
+            };
             assert_eq!(c.err("fs_trash", json!({ "path": path })), why, "{path}");
         }
     }
@@ -1152,14 +1298,15 @@ mod cases {
                 hit("src/main.rs", 7, "// needle1 needle22", json!([[3, 9], [11, 17]])),
                 hit("src/nested/deep.txt", 1, "needle deep", json!([[0, 6]])),
             ],
-            |h| h.0.as_str(),
+            hit_path,
+            rehit,
         );
         assert_eq!(hits(&r), want);
     }
 
     pub fn content_search_case_sensitive(c: &mut Ctx) {
         let r = c.search("Needle", false, true, false);
-        let want = search_want(c, vec![hit("src/main.rs", 2, "    let needle = \"Needle\";", json!([[18, 24]]))], |h| &h.0);
+        let want = search_want(c, vec![hit("src/main.rs", 2, "    let needle = \"Needle\";", json!([[18, 24]]))], hit_path, rehit);
         assert_eq!(hits(&r), want);
     }
 
@@ -1179,6 +1326,7 @@ mod cases {
                 ("src/nested/deep.txt".into(), 1, json!([[0, 6]])),
             ],
             |h: &(String, u64, Value)| h.0.as_str(),
+            |h, p| (p, h.1, h.2.clone()),
         );
         assert_eq!(h, want);
     }
@@ -1187,7 +1335,7 @@ mod cases {
     /// regex re-derives the ranges.
     pub fn content_search_regex(c: &mut Ctx) {
         let r = c.search("needle[0-9]+", true, true, false);
-        let want = search_want(c, vec![hit("src/main.rs", 7, "// needle1 needle22", json!([[3, 10], [11, 19]]))], |h| &h.0);
+        let want = search_want(c, vec![hit("src/main.rs", 7, "// needle1 needle22", json!([[3, 10], [11, 19]]))], hit_path, rehit);
         assert_eq!(hits(&r), want);
     }
 
@@ -1195,7 +1343,7 @@ mod cases {
     /// units, not its four UTF-8 bytes.
     pub fn content_search_utf16_ranges(c: &mut Ctx) {
         let r = c.search("after emoji", false, true, false);
-        let want = search_want(c, vec![hit("src/main.rs", 6, "// 🎉 needle after emoji", json!([[13, 24]]))], |h| &h.0);
+        let want = search_want(c, vec![hit("src/main.rs", 6, "// 🎉 needle after emoji", json!([[13, 24]]))], hit_path, rehit);
         assert_eq!(hits(&r), want);
     }
 
@@ -1205,7 +1353,7 @@ mod cases {
     pub fn content_search_ignored_and_excluded(c: &mut Ctx) {
         let r = c.search("needle in", false, true, false);
         let paths: Vec<_> = hits(&r).into_iter().map(|h| h.0).collect();
-        let want = search_want(c, vec!["build/out.txt".to_string(), "debug.log".to_string()], |p| p);
+        let want = search_want(c, vec!["build/out.txt".to_string(), "debug.log".to_string()], |p| p, |_, p| p);
         assert_eq!(paths, want);
     }
 
@@ -1274,5 +1422,217 @@ mod cases {
                 row("node_modules/", "U", "", "U"),
             ])
         );
+    }
+
+    // lsp ------------------------------------------------------------------------
+    //
+    // Every case gets its own document path (the stub never reads the disk),
+    // because cases run in parallel against one server per root, and two
+    // cases syncing different text into one document would race.
+
+    /// A position request's args for `path` with the live buffer `text`.
+    fn lsp_doc(c: &Ctx, path: &str, text: &str, line: u32, character: u32) -> Value {
+        json!({
+            "root": c.repo(), "path": path, "langId": "rust", "cmd": c.stub_lsp(),
+            "line": line, "character": character, "text": text,
+        })
+    }
+
+    /// `lsp_start` spawns the server, runs the handshake, and answers with
+    /// the status record. `lsp_status` then answers the same record.
+    pub fn lsp_start_reports_ready(c: &mut Ctx) {
+        let (root, cmd) = (c.repo(), c.stub_lsp());
+        let s = c.ok("lsp_start", json!({ "root": root, "cmd": cmd }));
+        assert_eq!(s["state"], "ready", "{s}");
+        let key = s["key"].as_str().expect("status key");
+        assert!(key.starts_with(&cmd.join(" ")) && key.ends_with(&root), "{key}");
+        assert_eq!(c.ok("lsp_status", json!({ "root": root, "cmd": cmd })), s);
+    }
+
+    /// A server that isn't installed is reported as failed, with the reason,
+    /// rather than as an error. Legacy SSH runs the command in a login shell
+    /// over `exec`, can't tell "not found" from a crash, and says the server
+    /// exited.
+    pub fn lsp_start_missing_server(c: &mut Ctx) {
+        let root = c.repo();
+        let s = c.ok("lsp_start", json!({ "root": root, "cmd": ["hut-no-such-lsp"] }));
+        assert_eq!(s["state"], "failed", "{s}");
+        let why = if c.legacy_defect("a missing remote language server reads as a crash") {
+            "server exited before answering initialize"
+        } else {
+            "hut-no-such-lsp not found"
+        };
+        assert_eq!(s["detail"], why, "{s}");
+    }
+
+    /// Hover returns the server's Hover verbatim: contents and range.
+    pub fn lsp_hover_word(c: &mut Ctx) {
+        let path = format!("{}/src/hover_word.rs", c.repo());
+        let text = "fn main() {\n    let needle = 1;\n}\n";
+        let h = c.ok("lsp_hover", lsp_doc(c, &path, text, 1, 9));
+        assert_eq!(
+            h,
+            json!({
+                "contents": { "kind": "markdown", "value": "`needle`" },
+                "range": { "start": { "line": 1, "character": 8 }, "end": { "line": 1, "character": 14 } },
+            })
+        );
+    }
+
+    /// Positions pass through in UTF-16 units: two emoji before the word are
+    /// four units, not eight bytes and not two characters.
+    pub fn lsp_hover_after_emoji(c: &mut Ctx) {
+        let path = format!("{}/src/hover_emoji.rs", c.repo());
+        let text = "// 🎉🎉 target here\n";
+        let h = c.ok("lsp_hover", lsp_doc(c, &path, text, 0, 9));
+        assert_eq!(h["contents"]["value"], "`target`");
+        assert_eq!(h["range"], json!({ "start": { "line": 0, "character": 8 }, "end": { "line": 0, "character": 14 } }));
+    }
+
+    /// Off a word, the server's null comes back as null.
+    pub fn lsp_hover_off_a_word(c: &mut Ctx) {
+        let path = format!("{}/src/hover_off.rs", c.repo());
+        let h = c.ok("lsp_hover", lsp_doc(c, &path, "a   b\n", 0, 2));
+        assert_eq!(h, Value::Null);
+    }
+
+    /// Diagnostics the server publishes for a synced document reach every
+    /// window as `lsp://diagnostics` { path, diagnostics }, with the path
+    /// turned back from the file URI.
+    pub fn lsp_diagnostics_published(c: &mut Ctx) {
+        let path = format!("{}/src/diag file.rs", c.repo());
+        let text = "fn main() {\n    // TODO: one\n    let x = 1; // TODO two\n}\n";
+        c.ok("lsp_hover", lsp_doc(c, &path, text, 0, 0));
+        let want_path = path.clone();
+        let d = c
+            .remote
+            .event("lsp://diagnostics", Duration::from_secs(20), &move |p| p["path"] == want_path.as_str())
+            .expect("no lsp://diagnostics event for the document");
+        let diag = |line: u64, ch: u64| {
+            json!({
+                "range": { "start": { "line": line, "character": ch }, "end": { "line": line, "character": ch + 4 } },
+                "severity": 2, "source": "hut-stub-lsp", "message": format!("TODO at {line}:{ch}"),
+            })
+        };
+        assert_eq!(d, json!({ "path": path, "diagnostics": [diag(1, 7), diag(2, 18)] }));
+    }
+
+    // new_agent_launch --------------------------------------------------------------
+
+    /// A prompt path of this mode's own, so modes sharing a host never collide.
+    fn prompt_path(c: &Ctx, name: &str) -> String {
+        format!("~/.term-hut/prompts/{name}-{}.md", c.mode.slug())
+    }
+
+    /// The new-agent dialog's printed line, as ui/src/newAgent.js assembles it.
+    fn agent_command(cwd: &str, prompt_path: &str) -> String {
+        format!(
+            "th agent run --cwd {cwd} --label \"conformance run\" --permission-mode default \
+             --effort low --prompt-file {prompt_path}"
+        )
+    }
+
+    /// A prompt that needs quoting on its way to the host.
+    const PROMPT: &str = "check the $HOME `tree` and don't \"stop\"\nsecond line";
+
+    /// `writeOnly` stages the prompt file on the host and runs nothing.
+    pub fn new_agent_launch_write_only(c: &mut Ctx) {
+        let pp = prompt_path(c, "write-only");
+        let r = c.ok(
+            "new_agent_launch",
+            json!({ "command": agent_command("~", &pp), "prompt": PROMPT, "promptPath": pp, "writeOnly": true }),
+        );
+        assert_eq!(r, json!({ "agentId": null, "pid": null, "report": [format!("prompt written to {pp}")] }));
+        let file = pp.replacen('~', c.fx.home(), 1);
+        assert_eq!(c.fx.cat(&file), PROMPT);
+    }
+
+    /// Anything that isn't the dialog's own `th agent run` line, a prompt path
+    /// outside the prompts dir, or an empty prompt is refused before anything
+    /// reaches the host.
+    pub fn new_agent_launch_refused(c: &mut Ctx) {
+        let pp = prompt_path(c, "refused");
+        let good = agent_command("~", &pp);
+        for (command, path, prompt, why) in [
+            ("th web stop".to_string(), pp.clone(), PROMPT, "not a `th agent run` command".to_string()),
+            (
+                format!("{good}; rm -rf ~"),
+                pp.clone(),
+                PROMPT,
+                "refusing shell metacharacter ';' in command".to_string(),
+            ),
+            (
+                good.clone(),
+                "~/elsewhere/x.md".to_string(),
+                PROMPT,
+                "prompt path must be ~/.term-hut/prompts/<slug>.md, got ~/elsewhere/x.md".to_string(),
+            ),
+            (good.clone(), pp.clone(), "  \n", "the prompt is empty — the agent would sit idle forever".to_string()),
+        ] {
+            let e = c.err("new_agent_launch", json!({ "command": command, "prompt": prompt, "promptPath": path }));
+            assert_eq!(e, why, "{command}");
+        }
+        assert!(!c.fx.exists(&pp.replacen('~', c.fx.home(), 1)), "a refused launch wrote its prompt");
+    }
+
+    /// When `th agent run` fails, its own error line is the reply. The prompt
+    /// file is written first, so it is there anyway.
+    pub fn new_agent_launch_missing_cwd(c: &mut Ctx) {
+        let pp = prompt_path(c, "missing-cwd");
+        let e = c.err(
+            "new_agent_launch",
+            json!({ "command": agent_command("~/no-such-dir", &pp), "prompt": PROMPT, "promptPath": pp }),
+        );
+        assert_eq!(e, format!("hut: --cwd {}/no-such-dir: No such file or directory (os error 2)", c.fx.home()));
+        assert_eq!(c.fx.cat(&pp.replacen('~', c.fx.home(), 1)), PROMPT);
+    }
+
+    /// A launch that spawns: the reply carries the agent id and pid parsed
+    /// from the CLI's report, and the report lines verbatim.
+    pub fn new_agent_launch_spawned(c: &mut Ctx) {
+        if let Some(claude) = real_claude(c) {
+            let _ = writeln!(
+                std::io::stderr(),
+                "{:?} new_agent_launch_spawned: skipped, the peer would spawn the real CLI at {claude}",
+                c.mode
+            );
+            return;
+        }
+        let pp = prompt_path(c, "spawned");
+        let r = c.ok(
+            "new_agent_launch",
+            json!({ "command": agent_command("~", &pp), "prompt": PROMPT, "promptPath": pp }),
+        );
+        let id = r["agentId"].as_str().expect("agent id").to_string();
+        let pid = r["pid"].as_u64().expect("pid");
+        if matches!(c.fx.oracle, Oracle::Local) {
+            // The peer really spawned an agent (the stub claude); stop it.
+            c.fx.sh(&format!("kill {pid} 2>/dev/null || true"));
+        }
+        assert!(!id.is_empty() && pid > 0, "{r}");
+        assert_eq!(
+            r["report"],
+            json!([
+                format!("{id} · spawned · pid {pid} · ~/.term-hut/agents/{id}/"),
+                "✓ detached — attach from any device with ⌘⇧A",
+            ])
+        );
+        assert_eq!(c.fx.cat(&pp.replacen('~', c.fx.home(), 1)), PROMPT);
+    }
+
+    /// On a peer on this machine, the Claude CLI the daemon would find, if it
+    /// isn't the harness's stub. cli.rs asks a login zsh first, and a login
+    /// shell puts the system paths back, so a CLI installed there would be
+    /// found despite the daemon's minimal PATH.
+    fn real_claude(c: &Ctx) -> Option<String> {
+        if !matches!(c.fx.oracle, Oracle::Local) || !Path::new("/bin/zsh").exists() {
+            return None;
+        }
+        let out = c.fx.sh_raw(
+            "PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/zsh -lc 'command -v claude' 2>/dev/null || true",
+            None,
+        );
+        let found = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        (!found.is_empty()).then_some(found)
     }
 }

@@ -118,6 +118,39 @@ curl $HUT_SSH_IT_ASSET_URL/_log          # every download: path, fault, bytes se
 Tests can call the same control endpoints directly: `POST /_fault?mode=&count=`,
 `GET /_log`, and `POST /_log/clear`.
 
+## Two-daemon peer harness
+
+The paired-device transport has no container: both ends are the app itself.
+`src-tauri/tests/support/peer.rs` starts two headless `term-hut web` daemons
+on this machine (`support/daemon.rs`), each with its own `$HOME` under
+`/tmp`, so each has its own device identity and pairing store. It pairs them
+through the real pairing flow (turn the experiment on, arm, dial, compare the
+six words, approve on both sides) and hands out a WebSocket client for the
+local daemon plus the `{kind: "peer", id}` conn that routes a command to the
+remote one over the real mTLS link.
+
+```rust
+mod support;
+let pair = support::peer::PeerPair::start("my-suite");
+let mut client = pair.client();
+client.call("fs_list", json!({ "path": "/tmp", "conn": pair.conn() }));
+```
+
+Details a suite needs to know:
+
+- The fixed peer ports (6769 RPC, 6770 pairing) can't serve two daemons on
+  one machine, so each daemon gets its own through `HUT_PEER_PORT` (the RPC
+  port; pairing is the one above it). The ports come from below the OS's
+  ephemeral range, because a daemon's own loopback sockets would shadow a
+  wildcard listener on the same port.
+- Local reaches remote at the address it was paired at, `127.0.0.1:<port>`.
+  mDNS plays no part, since both daemons advertise the same host name.
+- The remote daemon runs with a minimal `PATH` and a stub `claude` in
+  `~/.local/bin`, so an agent launched on it never starts the real CLI.
+- The conformance suite runs every case over this harness as `legacy_peer`,
+  seeding the remote home with `seed-repo.sh`. It needs no docker, but it is
+  gated behind `HUT_SSH_IT=1` with the rest of the suite.
+
 ## Docker notes
 
 - The state dir must be under `$HOME`. colima and Docker Desktop share only
