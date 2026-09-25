@@ -482,11 +482,15 @@ pub fn peer_sessions() -> Vec<SessionView> {
 
 /// Revoke a pairing. Dropping the entry is what revokes new access — the accept
 /// path re-reads this list per connection, and our dial to the device reads
-/// it per connect. A link either side already holds survives until it drops;
-/// its next connection is refused.
+/// it per connect. Our own live session with the device is closed at once
+/// (`Sessions::close`), so nothing keeps running there on a link made before
+/// the unpair.
 #[tauri::command(async)]
 pub fn peer_unpair(app: AppHandle, id: String) -> Result<(), String> {
     PairingStore::load()?.remove(&id)?;
+    if let Some(sessions) = crate::peer::transport::started_sessions() {
+        crate::ssh::block_on(sessions.close(&crate::peer::transport::PeerConn { id }));
+    }
     announce_change(&app);
     Ok(())
 }

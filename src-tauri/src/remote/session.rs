@@ -746,8 +746,33 @@ impl<K: SessionKey> Sessions<K> {
         self.sessions.lock().unwrap().contains_key(conn) && self.state(conn)["state"] == "connected"
     }
 
-    /// Close `conn`'s session now.
-    pub async fn close(&self, _conn: &K) {}
+    /// Close `conn`'s session now (its device was unpaired): drop the link,
+    /// so the far end's proxy sees EOF, fail whatever a held handle still
+    /// asks, show the chip idle, and forget the companion records and
+    /// releases that name it. The next command for `conn` opens a fresh
+    /// session. Nothing if it has none.
+    pub async fn close(&self, conn: &K) {
+        {
+            let mut routes = self.routes.lock().unwrap();
+            let routes = &mut *routes;
+            for records in [&mut routes.trees, &mut routes.files, &mut routes.anchors, &mut routes.installs] {
+                records.retain(|_, host| host != conn);
+            }
+            routes.releasing.retain(|(_, host), task| {
+                if host == conn {
+                    task.abort();
+                }
+                host != conn
+            });
+        }
+        let Some(session) = self.sessions.lock().unwrap().remove(conn) else { return };
+        // The link's last state changes are not the chip's any more.
+        if let Some(pumper) = session.pumper.lock().unwrap().take() {
+            pumper.abort();
+        }
+        session.client.shutdown().await;
+        session.show("idle", None, None);
+    }
 
     /// Run the remedy named `remedy` (a `hut_proto::Remedy` in its wire form,
     /// `retry`, or by its variant name, `Retry`) for `conn`: `Retry` starts a
