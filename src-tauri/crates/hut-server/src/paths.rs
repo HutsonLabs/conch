@@ -15,7 +15,11 @@
 // `/tmp/hut-<uid>/<id>/`. Those roots are shared places, so `prepare` creates
 // them 0700 and refuses one that is a symlink or not owned by us. The
 // identifier is encoded into a single path component, so an identifier like
-// `peer/workspace` (Phase 7) or `..` can never escape the state root.
+// `peer/workspace` (Phase 7) or `..` can never escape the state root. An
+// identifier whose encoding would not fit even under `/tmp/hut-<uid>` (a deep
+// Phase 7 workspace path) is shortened to a readable prefix plus a hash of
+// the whole identifier, so it still gets a daemon rather than one that can't
+// bind.
 
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -25,6 +29,10 @@ pub const MAX_SOCKET_PATH_LEN: usize = 100;
 
 /// The longest of the three socket names (`stderr.sock` is as long).
 const LONGEST_SOCKET: &str = "stdout.sock";
+
+/// How much of an over-long encoded identifier a shortened name keeps, for
+/// whoever lists the state root; the hash after it is what tells names apart.
+const SHORT_NAME_PREFIX: usize = 32;
 
 /// The parts of the environment path planning depends on, captured once so
 /// `ServerPaths::resolve` is pure.
@@ -81,15 +89,19 @@ impl ServerPaths {
     /// Plan the paths with the network-filesystem check's answer given, so
     /// the fallback can be planned (and tested) without a network mount.
     pub fn resolve_with(env: &PathEnv, identifier: &str, data_on_network_fs: bool) -> Self {
-        let name = encode_identifier(identifier);
         let fits = |dir: &Path| dir.join(LONGEST_SOCKET).as_os_str().len() <= MAX_SOCKET_PATH_LEN;
+        let tmp_root = PathBuf::from(format!("/tmp/hut-{}", env.uid));
+        let mut name = encode_identifier(identifier);
+        if !fits(&tmp_root.join(&name)) {
+            name = shorten(&name, identifier);
+        }
 
         let default = data_dir(env).join("server_state").join(&name);
         let (state_dir, fallback_root) = if !data_on_network_fs && fits(&default) {
             (default, None)
         } else {
             let runtime = env.xdg_runtime_dir.as_ref().map(|r| r.join("hut")).filter(|root| fits(&root.join(&name)));
-            let root = runtime.unwrap_or_else(|| PathBuf::from(format!("/tmp/hut-{}", env.uid)));
+            let root = runtime.unwrap_or(tmp_root);
             (root.join(&name), Some(root))
         };
         Self {
@@ -174,6 +186,21 @@ fn encode_identifier(identifier: &str) -> String {
         }
     }
     out
+}
+
+/// The name for an identifier whose encoding `encoded` is too long for any
+/// socket path: its first `SHORT_NAME_PREFIX` bytes, then `%h` and a 64-bit
+/// FNV-1a hash of the whole identifier in hex. `encode_identifier` never
+/// writes `%h` (its escapes are `%` and two uppercase hex digits), so a
+/// shortened name can't collide with a plain one, and two shortened ones
+/// only on a hash collision. FNV-1a because the name must be the same from
+/// every build that looks for this daemon, which std's hasher doesn't promise.
+fn shorten(encoded: &str, identifier: &str) -> String {
+    let hash = identifier
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    // The encoding is ASCII, so any byte offset is a char boundary.
+    format!("{}%h{hash:016x}", &encoded[..encoded.len().min(SHORT_NAME_PREFIX)])
 }
 
 /// `<data>`: the per-user term-hut data dir (see the module comment).

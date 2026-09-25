@@ -9,6 +9,16 @@
 // `FlushBufferedMessages` replays both directions. With no connection for
 // `IDLE_TIMEOUT` the daemon exits.
 //
+// The newest connection wins. After a sleep or a network change the old SSH
+// session is usually half-open on this side (sshd may not notice for hours),
+// so its proxy lives on, silent, or stalls with our writes to it blocked.
+// Zed serves such a connection until it closes, leaving the client's
+// reconnect waiting in the listen backlog; we deviate, as the plan's
+// forgiveness rules require: while serving, the daemon keeps looking for a
+// newer complete connection, between frames and while a write is blocked,
+// and when one arrives it closes the current one (its proxy exits) and
+// serves the newcomer from the same replay buffer.
+//
 // Plain threads and blocking sockets, no async runtime: there is one client
 // at a time, and keeping the binary small matters more than it would for the
 // app (it is downloaded to every host).
@@ -44,6 +54,10 @@ const REPLAY_CAPACITY: usize = usize::MAX;
 /// Once a proxy's stdin connection is accepted, how long its stdout and
 /// stderr connections may take to follow.
 const PAIR_WAIT: Duration = Duration::from_secs(5);
+
+/// While serving, how often the daemon looks for a newer connection: between
+/// frames from the client, and while a write to it is blocked.
+const TAKEOVER_CHECK: Duration = Duration::from_millis(100);
 
 /// A panic's exit status, the same as an unwinding panic out of `main`.
 const PANIC_EXIT: i32 = 101;
@@ -101,18 +115,23 @@ pub fn run(args: RunArgs) -> ExitCode {
     };
     let idle = idle_timeout();
     let mut session = Session { replay: ReplayBuffer::new(REPLAY_CAPACITY), faults };
+    let mut newer = None;
     let status = loop {
-        match listeners.accept(idle) {
-            Ok(Some(conn)) => session.serve(conn, server_log),
-            Ok(None) => {
-                log(Level::Info, format_args!("no connection for {idle:?}, exiting"));
-                break ExitCode::SUCCESS;
-            }
-            Err(e) => {
-                log(Level::Error, format_args!("accepting connections failed: {e}"));
-                break ExitCode::FAILURE;
-            }
-        }
+        let conn = match newer.take() {
+            Some(conn) => conn,
+            None => match listeners.accept(idle) {
+                Ok(Some(conn)) => conn,
+                Ok(None) => {
+                    log(Level::Info, format_args!("no connection for {idle:?}, exiting"));
+                    break ExitCode::SUCCESS;
+                }
+                Err(e) => {
+                    log(Level::Error, format_args!("accepting connections failed: {e}"));
+                    break ExitCode::FAILURE;
+                }
+            },
+        };
+        newer = session.serve(conn, &listeners, server_log);
     };
     remove_own_files(&args);
     status
@@ -233,13 +252,39 @@ impl Listeners {
             if !wait_readable(&self.stdin, deadline.saturating_duration_since(Instant::now()))? {
                 return Ok(None);
             }
-            let (stdin, _) = self.stdin.accept()?;
-            let pair_deadline = Instant::now() + PAIR_WAIT;
-            let stdout = accept_by(&self.stdout, pair_deadline)?;
-            let stderr = accept_by(&self.stderr, pair_deadline)?;
-            match (stdout, stderr) {
-                (Some(stdout), Some(stderr)) => return Ok(Some(Connection { stdin, stdout, stderr })),
-                _ => log(Level::Warn, "a client connected stdin but not stdout and stderr; dropped it"),
+            if let Some(conn) = self.accept_pending()? {
+                return Ok(Some(conn));
+            }
+        }
+    }
+
+    /// A newer proxy's connections, if all three are already waiting; never
+    /// blocks, so the current client is not held up by half a connection.
+    fn newcomer(&self) -> Option<Connection> {
+        let waiting = [&self.stdin, &self.stdout, &self.stderr]
+            .into_iter()
+            .all(|l| wait_readable(l, Duration::ZERO).unwrap_or(false));
+        if !waiting {
+            return None;
+        }
+        self.accept_pending().unwrap_or_else(|e| {
+            log(Level::Warn, format_args!("accepting a newer connection failed: {e}"));
+            None
+        })
+    }
+
+    /// Accept a connection whose stdin is waiting, pairing it with the
+    /// stdout and stderr connections that follow; `None` if they don't.
+    fn accept_pending(&self) -> std::io::Result<Option<Connection>> {
+        let (stdin, _) = self.stdin.accept()?;
+        let pair_deadline = Instant::now() + PAIR_WAIT;
+        let stdout = accept_by(&self.stdout, pair_deadline)?;
+        let stderr = accept_by(&self.stderr, pair_deadline)?;
+        match (stdout, stderr) {
+            (Some(stdout), Some(stderr)) => Ok(Some(Connection { stdin, stdout, stderr })),
+            _ => {
+                log(Level::Warn, "a client connected stdin but not stdout and stderr; dropped it");
+                Ok(None)
             }
         }
     }
@@ -316,9 +361,14 @@ struct Session {
     faults: Faults,
 }
 
-/// The stdout socket failed, which ends the connection; the reply stays
+/// Why serving a connection stopped mid-write; either way the reply stays
 /// buffered for replay.
-struct WriteFailed(std::io::Error);
+enum Stop {
+    /// The stdout socket failed.
+    WriteFailed(std::io::Error),
+    /// A newer connection arrived while the write was blocked.
+    Replaced(Connection),
+}
 
 /// A frame read from the client, or why reading stopped.
 enum Incoming {
@@ -327,8 +377,9 @@ enum Incoming {
 }
 
 impl Session {
-    /// Serve one proxy until it goes away.
-    fn serve(&mut self, conn: Connection, server_log: &ServerLog) {
+    /// Serve one proxy until it goes away or a newer one arrives; returns
+    /// the newer one.
+    fn serve(&mut self, conn: Connection, listeners: &Listeners, server_log: &ServerLog) -> Option<Connection> {
         server_log.set_stream(Some(conn.stderr));
         log(Level::Info, "client connected");
 
@@ -340,28 +391,48 @@ impl Session {
             }
             Err(e) => log(Level::Error, format_args!("cloning the stdin socket failed: {e}")),
         }
-        let mut stdout = conn.stdout;
-        for incoming in rx {
-            match incoming {
-                Incoming::Frame(env) => {
-                    if let Err(WriteFailed(e)) = self.handle(env, &mut stdout) {
-                        log(Level::Warn, format_args!("writing to the client failed: {e}"));
-                        break;
-                    }
-                }
-                Incoming::Bad(e) => {
-                    log(Level::Warn, format_args!("unreadable frame from the client, dropping the connection: {e:?}"));
-                    break;
-                }
-            }
+        // Bounded writes, so a blocked one can look for a newer connection.
+        if let Err(e) = conn.stdout.set_write_timeout(Some(TAKEOVER_CHECK)) {
+            log(Level::Warn, format_args!("setting the stdout socket's write timeout failed: {e}"));
         }
-        // Stops the reader thread if we ended the connection first.
+        let out = Out { stream: &conn.stdout, listeners };
+        let newer = loop {
+            // Checked before every frame too, so a client that never pauses
+            // can't keep a newer one waiting.
+            if let Some(newer) = listeners.newcomer() {
+                break Some(newer);
+            }
+            match rx.recv_timeout(TAKEOVER_CHECK) {
+                Ok(Incoming::Frame(env)) => match self.handle(env, &out) {
+                    Ok(()) => {}
+                    Err(Stop::WriteFailed(e)) => {
+                        log(Level::Warn, format_args!("writing to the client failed: {e}"));
+                        break None;
+                    }
+                    Err(Stop::Replaced(newer)) => break Some(newer),
+                },
+                Ok(Incoming::Bad(e)) => {
+                    log(Level::Warn, format_args!("unreadable frame from the client, dropping the connection: {e:?}"));
+                    break None;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break None,
+            }
+        };
+        // Stops the reader thread if we ended the connection first, and lets
+        // a displaced proxy see EOF and exit. Frames it had queued are
+        // dropped: the client resends them after its flush.
         let _ = conn.stdin.shutdown(std::net::Shutdown::Both);
+        let _ = conn.stdout.shutdown(std::net::Shutdown::Both);
+        if newer.is_some() {
+            log(Level::Info, "a newer client connected; dropped this one");
+        }
         log(Level::Info, "client disconnected");
         server_log.set_stream(None);
+        newer
     }
 
-    fn handle(&mut self, env: Envelope, out: &mut UnixStream) -> Result<(), WriteFailed> {
+    fn handle(&mut self, env: Envelope, out: &Out) -> Result<(), Stop> {
         if let Some(Payload::FlushBufferedMessages(_)) = env.payload {
             // The flush's id is a control message's, not part of the
             // sequence: the client's resends that follow have lower ids and
@@ -370,7 +441,7 @@ impl Session {
             self.replay.receive(&Envelope { id: 0, ack_id: env.ack_id, ..Default::default() });
             // Resend before stamping the Ack, or the Ack would be resent too.
             for resend in self.replay.flush() {
-                write_frame(out, &resend)?;
+                out.write_frame(&resend)?;
             }
             return self.reply(out, env.id, Payload::Ack(Ack {}));
         }
@@ -398,19 +469,48 @@ impl Session {
     }
 
     /// Send a buffered reply to message `to`.
-    fn reply(&mut self, out: &mut UnixStream, to: u32, payload: Payload) -> Result<(), WriteFailed> {
+    fn reply(&mut self, out: &Out, to: u32, payload: Payload) -> Result<(), Stop> {
         let env = self
             .replay
             .send(Envelope { responding_to: Some(to), payload: Some(payload), ..Default::default() })
             .expect("the replay buffer is unbounded (REPLAY_CAPACITY)");
-        write_frame(out, &env)
+        out.write_frame(&env)
     }
 }
 
-fn write_frame(out: &mut UnixStream, env: &Envelope) -> Result<(), WriteFailed> {
-    let frame = encode_frame(env)
-        .map_err(|e| WriteFailed(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{e:?}"))))?;
-    out.write_all(&frame).and_then(|()| out.flush()).map_err(WriteFailed)
+/// The current connection's stdout socket (with its `TAKEOVER_CHECK` write
+/// timeout), and where to look for a newer connection while a write to it
+/// is blocked.
+struct Out<'a> {
+    stream: &'a UnixStream,
+    listeners: &'a Listeners,
+}
+
+impl Out<'_> {
+    /// Write one whole frame. A write that times out is resumed where it
+    /// stopped, so a slow client still gets an intact stream; it only ends
+    /// if the socket fails or a newer connection is waiting.
+    fn write_frame(&self, env: &Envelope) -> Result<(), Stop> {
+        let frame = encode_frame(env).map_err(|e| {
+            Stop::WriteFailed(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{e:?}")))
+        })?;
+        let mut rest = &frame[..];
+        let mut stream = self.stream;
+        while !rest.is_empty() {
+            match stream.write(rest) {
+                Ok(0) => return Err(Stop::WriteFailed(std::io::ErrorKind::WriteZero.into())),
+                Ok(n) => rest = &rest[n..],
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                    if let Some(newer) = self.listeners.newcomer() {
+                        return Err(Stop::Replaced(newer));
+                    }
+                }
+                Err(e) => return Err(Stop::WriteFailed(e)),
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Decode frames from the stdin socket until EOF or a bad frame. Each
