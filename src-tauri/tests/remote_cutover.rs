@@ -358,15 +358,20 @@ fn server_peer_the_fleet_asks_a_device_only_on_its_open_session() {
 }
 
 /// Only the app that serves paired clients publishes its workspace
-/// document: an instance whose peer port is taken (another term.hut under
-/// the same home already serves) leaves the published copy alone, and one
-/// that serves publishes every change.
+/// document: an instance with pairing on whose peer port is taken (another
+/// term.hut under the same home already serves) leaves the published copy
+/// alone, and one that serves publishes every change.
 #[test]
 fn only_the_app_serving_peers_publishes_its_workspace_document() {
     if !enabled("remote_cutover") {
         return;
     }
     let _serial = serial();
+    // Pairing on from launch (`peer::gate`), so each app tries its peer port.
+    let pairing_on = |home: &Path| {
+        std::fs::create_dir_all(home.join(".term.hut/peer")).unwrap();
+        std::fs::write(home.join(".term.hut/peer/enabled"), "on\n").unwrap();
+    };
     let published = |home: &Path| home.join(".term-hut/server/anchors.json");
     let upsert = |home: &Path| {
         let path = home.to_string_lossy().into_owned();
@@ -376,14 +381,14 @@ fn only_the_app_serving_peers_publishes_its_workspace_document() {
     let taken = std::net::TcpListener::bind(("0.0.0.0", 0)).unwrap();
     let port = taken.local_addr().unwrap().port().to_string();
     let env = vec![("HUT_PEER_PORT".to_string(), port), ("HUT_PEER_MDNS".to_string(), "0".to_string())];
-    let second = Daemon::start("cutover-publish-taken", DaemonOpts { env, ..Default::default() }, |_| {});
+    let second = Daemon::start("cutover-publish-taken", DaemonOpts { env, ..Default::default() }, pairing_on);
     second.client().call("anchors_apply", upsert(&second.home)).expect("anchors_apply");
     assert!(!published(&second.home).exists(), "an app not serving peers published its document");
     drop(second);
 
     let free = std::net::TcpListener::bind(("0.0.0.0", 0)).unwrap().local_addr().unwrap().port().to_string();
     let env = vec![("HUT_PEER_PORT".to_string(), free), ("HUT_PEER_MDNS".to_string(), "0".to_string())];
-    let serving = Daemon::start("cutover-publish-serving", DaemonOpts { env, ..Default::default() }, |_| {});
+    let serving = Daemon::start("cutover-publish-serving", DaemonOpts { env, ..Default::default() }, pairing_on);
     let doc = serving.client().call("anchors_apply", upsert(&serving.home)).expect("anchors_apply");
     let copy: Value = serde_json::from_str(&std::fs::read_to_string(published(&serving.home)).expect("published"))
         .unwrap();
