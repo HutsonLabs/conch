@@ -422,6 +422,9 @@ struct Session {
     /// Whether the current connection may be written to: not until the
     /// client's first message, so a resync's resend goes out first.
     synced: bool,
+    /// This daemon's session, random per process: stated in `Hello`, and a
+    /// `FlushBufferedMessages` naming another is refused.
+    nonce: String,
 }
 
 /// Why serving a connection stopped mid-write; either way the reply stays
@@ -433,6 +436,9 @@ enum Stop {
     Stalled,
     /// A newer connection arrived while the write was blocked.
     Replaced(Connection),
+    /// The client resumed another daemon's session (its flush named one
+    /// that isn't ours); it was told, and is dropped.
+    Refused,
 }
 
 /// What the daemon waits for: a connection's frames (tagged with its
@@ -469,6 +475,7 @@ impl Session {
             sender,
             conn: 0,
             synced: false,
+            nonce: session_nonce(),
         }
     }
 
@@ -574,6 +581,7 @@ impl Session {
                     break None;
                 }
                 Err(Stop::Replaced(newer)) => break Some(newer),
+                Err(Stop::Refused) => break None,
             }
         };
         // Stops the reader thread if we ended the connection first, and lets
@@ -591,7 +599,23 @@ impl Session {
     }
 
     fn handle(&mut self, env: Envelope, out: &Out) -> Result<(), Stop> {
-        if let Some(Payload::FlushBufferedMessages(_)) = env.payload {
+        if let Some(Payload::FlushBufferedMessages(flush)) = &env.payload {
+            if !flush.session.is_empty() && flush.session != self.nonce {
+                // Another daemon's client (ours was killed and replaced, by
+                // another app's fresh connect or a restart): its ack and
+                // ids mean nothing here. Say whose session this is, outside
+                // the sequence (id 0, unbuffered), apply nothing, and drop
+                // the connection before its resends are read.
+                log(Level::Warn, "a client resumed another daemon's session; refused it");
+                let refusal = Envelope {
+                    id: 0,
+                    responding_to: Some(env.id),
+                    payload: Some(Payload::Ack(Ack { lost_events: 0, session: self.nonce.clone() })),
+                    ..Default::default()
+                };
+                out.write_frame(&refusal)?;
+                return Err(Stop::Refused);
+            }
             // The flush's id is a control message's, not part of the
             // sequence: the client's resends that follow have lower ids and
             // must not be dropped as duplicates. So only its ack counts;
@@ -627,7 +651,7 @@ impl Session {
                     proto: PROTO_VERSION,
                     build: env!("CARGO_PKG_VERSION").to_string(),
                     caps: handlers::served_caps(),
-                    session: String::new(),
+                    session: self.nonce.clone(),
                 };
                 self.reply(out, env.id, Payload::Hello(ours))
             }
@@ -813,4 +837,17 @@ fn read_frames(mut stdin: UnixStream, conn: u64, tx: mpsc::Sender<Input>) {
         }
     }
     let _ = tx.send(Input::Closed(conn));
+}
+
+/// A new daemon session's nonce: 16 random bytes as hex (the pid and the
+/// clock if `/dev/urandom` can't be read, which still differs between
+/// daemons).
+fn session_nonce() -> String {
+    let mut bytes = [0u8; 16];
+    let random = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).is_ok();
+    if !random {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        return format!("{:08x}{:024x}", std::process::id(), now.as_nanos());
+    }
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }

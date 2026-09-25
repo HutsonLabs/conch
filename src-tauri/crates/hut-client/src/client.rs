@@ -21,7 +21,10 @@
 // by `FlushBufferedMessages` and a resend of everything unacknowledged. The
 // flush's `Ack` counts the events the daemon had to drop while nobody was
 // attached (ours, not Zed's), reported as `EventsLost` so the app re-reads
-// what they would have said.
+// what they would have said. The flush names the daemon session the `Hello`
+// reported; a daemon holding another (ours was replaced under the
+// identifier) refuses it before applying anything, and the attempt goes on
+// as for a daemon that is gone: a restart, never a merged sequence.
 // Requests made meanwhile are queued, not failed. When the attempts run out
 // the workspace is `Disconnected`: queued and new requests fail with one
 // grouped incident, and a background retry (30 s doubling to 5 min, reset by
@@ -587,9 +590,13 @@ struct Inner {
     owed_since: Option<Duration>,
     /// The handshake waiting for the daemon's `Hello` answering this id.
     hello_waiter: Option<(u32, oneshot::Sender<Hello>)>,
-    /// A reconnect waiting for the `Ack` to its flush, and the events the
-    /// daemon says it dropped meanwhile.
-    flush_waiter: Option<oneshot::Sender<u64>>,
+    /// A reconnect waiting for the `Ack` to its flush: the events the
+    /// daemon says it dropped meanwhile, or `Err(its session)` if the daemon
+    /// reached is not the one this session is with.
+    flush_waiter: Option<oneshot::Sender<Result<u64, String>>>,
+    /// The session the current daemon stated in its `Hello` (empty from a
+    /// daemon that states none), which a resume names.
+    daemon_session: String,
 
     next_key: u64,
     pending: HashMap<u64, Pending>,
@@ -647,6 +654,7 @@ impl Inner {
             owed_since: None,
             hello_waiter: None,
             flush_waiter: None,
+            daemon_session: String::new(),
             next_key: 0,
             pending: HashMap::new(),
             by_wire: HashMap::new(),
@@ -1008,6 +1016,17 @@ impl Shared {
             // A superseded link, being torn down.
             return true;
         }
+        // A refused resume: the daemon reached is another daemon (another
+        // app's under our identifier, or ours restarted), answering outside
+        // its sequence with its own session. Nothing was applied there.
+        if env.id == 0 && env.responding_to == Some(FLUSH_ID) {
+            if let Some(Payload::Ack(ack)) = env.payload {
+                if let Some(tx) = i.flush_waiter.take() {
+                    let _ = tx.send(Err(ack.session));
+                }
+            }
+            return true;
+        }
         // The daemon stamps every envelope from one counter, so its ids are
         // consecutive; a skipped id is a frame lost on the way. Accepting
         // the next one would acknowledge the lost one forever, so the link
@@ -1050,7 +1069,7 @@ impl Shared {
         match env.payload {
             Some(Payload::Ack(ack)) if to == FLUSH_ID => {
                 if let Some(tx) = i.flush_waiter.take() {
-                    let _ = tx.send(ack.lost_events);
+                    let _ = tx.send(Ok(ack.lost_events));
                 }
             }
             Some(Payload::Hello(theirs)) => {
@@ -1163,7 +1182,10 @@ impl Shared {
             match reply {
                 Some(Ok(theirs)) => match negotiate(&self.config.hello, &theirs) {
                     Ok(negotiated) => {
-                        self.lock().negotiated = Some(negotiated.clone());
+                        let mut i = self.lock();
+                        i.negotiated = Some(negotiated.clone());
+                        i.daemon_session = theirs.session;
+                        drop(i);
                         return Ok((ends, negotiated));
                     }
                     Err(mismatch) => {
@@ -1342,7 +1364,9 @@ impl Shared {
                 let flush = Envelope {
                     id: FLUSH_ID,
                     ack_id: Some(i.replay.max_received()),
-                    payload: Some(Payload::FlushBufferedMessages(FlushBufferedMessages::default())),
+                    payload: Some(Payload::FlushBufferedMessages(FlushBufferedMessages {
+                        session: i.daemon_session.clone(),
+                    })),
                     ..Default::default()
                 };
                 i.write(flush);
@@ -1357,12 +1381,14 @@ impl Shared {
                 }
             }
             let resynced = tokio::select! {
+                // A refusal arrives just before the link closes: it wins.
+                biased;
                 acked = rx => Some(acked.ok()),
                 _ = ends.recv() => Some(None),
                 _ = tokio::time::sleep(self.config.timing.heartbeat_timeout) => None,
             };
             match resynced {
-                Some(Some(lost_events)) => {
+                Some(Some(Ok(lost_events))) => {
                     let mut i = self.lock();
                     self.go_live(&mut i);
                     return Ok((ends, Recovered::Resumed { lost_events }));
@@ -1381,6 +1407,12 @@ impl Shared {
                     if code != Some(ProxyExit::ServerNotRunning.code()) {
                         return Err(Failure::Attempt(remote_error_for_exit(code)));
                     }
+                }
+                // Our daemon is gone: another now holds the identifier. Its
+                // replies and sequence are not ours, so this is a restart
+                // (the fresh connect replaces that daemon), never a resume.
+                Some(Some(Err(_their_session))) => {
+                    self.teardown().await;
                 }
             }
             // The daemon is gone and its session with it.
