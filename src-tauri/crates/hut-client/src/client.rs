@@ -330,6 +330,13 @@ impl RemoteClient {
                     s.start_session(&mut i, Vec::new());
                     i.link.on_connected();
                     s.sync_state(&mut i);
+                    // A first connect made again (Retry, a wake) after an
+                    // earlier one failed ends that incident, as `recovered`
+                    // does: the next outage is a new one, with its own error.
+                    i.incidents.resolve(&s.config.workspace);
+                    i.incident = None;
+                    i.background = None;
+                    i.retry_now = false;
                 }
                 s.spawn_supervisor(Phase::Connected(ends));
                 Ok(negotiated)
