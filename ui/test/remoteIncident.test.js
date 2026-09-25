@@ -1,0 +1,279 @@
+// Pins ui/src/remoteIncident.js: the one message a remote failure earns
+// (docs/plans/remote-server.md "Failure handling and forgiveness" §4–§5).
+//
+// Three promises are pinned: the headline says in plain words what failed and
+// where, never a raw error string or a snake_case id; what was tried is there
+// but collapsed; and the buttons are the error's remedy plus the way in that
+// always works for an SSH host — a terminal. Then the dedupe: however many
+// commands fail inside one incident, the user sees one message.
+import { test, expect } from "bun:test";
+import {
+  REMEDY_LABELS,
+  headline,
+  incidentMessage,
+  createIncidentLog,
+  restartNote,
+  runRemedy,
+} from "../src/remoteIncident.js";
+
+/// A RemoteError as the backend serializes it (hut-proto error.rs).
+const err = (stage, over = {}) => ({
+  stage,
+  kind: "fixable",
+  retryable: false,
+  tried: [],
+  remedy: "retry",
+  detail: "",
+  status: null,
+  ...over,
+});
+
+const STAGES = [
+  "connect", "auth", "host_key", "probe", "download", "upload",
+  "verify", "install", "spawn", "handshake", "session", "command",
+];
+
+// --- remedy labels -------------------------------------------------------------
+
+test("every remedy the backend can send has its button text", () => {
+  expect(REMEDY_LABELS).toEqual({
+    retry: "Retry",
+    reinstall_server: "Reinstall server",
+    upload_instead_of_download: "Upload instead of download",
+    set_server_directory: "Set server directory…",
+    open_terminal_on_host: "Open terminal on host",
+    show_server_log: "Show server log",
+    copy_diagnostics: "Copy diagnostics",
+    copy_install_command: "Copy install command",
+  });
+});
+
+// --- headlines -----------------------------------------------------------------
+
+test("each stage has its own plain-language headline naming the host", () => {
+  expect(headline(err("connect"), "build-box")).toBe("Couldn't reach build-box");
+  expect(headline(err("auth"), "build-box")).toBe("Couldn't sign in to build-box");
+  expect(headline(err("host_key"), "build-box")).toBe("Couldn't verify build-box's identity");
+  expect(headline(err("probe"), "build-box")).toBe("Couldn't detect build-box's platform");
+  expect(headline(err("download"), "build-box")).toBe("Couldn't download term.hut's server on build-box");
+  expect(headline(err("upload"), "build-box")).toBe("Couldn't upload term.hut's server to build-box");
+  expect(headline(err("verify"), "build-box")).toBe("Couldn't verify term.hut's server on build-box");
+  expect(headline(err("install"), "build-box")).toBe("Couldn't install term.hut's server on build-box");
+  expect(headline(err("spawn"), "build-box")).toBe("Couldn't start term.hut's server on build-box");
+  expect(headline(err("handshake"), "build-box")).toBe("Couldn't talk to term.hut's server on build-box");
+  expect(headline(err("session"), "build-box")).toBe("Lost the connection to build-box");
+  expect(headline(err("command"), "build-box")).toBe("A request to build-box failed");
+});
+
+test("no two stages share a headline, and none leaks a stage id", () => {
+  const seen = new Set();
+  for (const s of STAGES) {
+    const h = headline(err(s), "build-box");
+    expect(h).toContain("build-box");
+    expect(h).not.toContain("_");
+    seen.add(h);
+  }
+  expect(seen.size).toBe(STAGES.length);
+});
+
+test("an unsupported host is said as what it is, not as a failed step", () => {
+  const e = err("probe", { kind: "unsupported", detail: "FreeBSD amd64" });
+  expect(headline(e, "bsd-box")).toBe("bsd-box can't run term.hut's server");
+});
+
+test("an unknown stage from a newer backend still gets a sentence, not undefined", () => {
+  const h = headline(err("teleport"), "build-box");
+  expect(h).toContain("build-box");
+  expect(h).not.toContain("undefined");
+  expect(h).not.toContain("teleport");
+});
+
+// --- the message ---------------------------------------------------------------
+
+test("the message carries the headline and the detail as its reason", () => {
+  const m = incidentMessage(
+    err("spawn", { detail: "$HOME is mounted noexec", remedy: "set_server_directory" }),
+    { host: "build-box", ssh: true },
+  );
+  expect(m.headline).toBe("Couldn't start term.hut's server on build-box");
+  expect(m.detail).toBe("$HOME is mounted noexec");
+});
+
+test("what was tried is kept, oldest first, but collapsed behind a count", () => {
+  const tried = ["curl: 403", "wget: not found", "upload: sftp ok, exec: noexec"];
+  const m = incidentMessage(err("download", { tried }), { host: "build-box", ssh: true });
+  expect(m.tried.collapsed).toBe(true);
+  expect(m.tried.items).toEqual(tried);
+  expect(m.tried.summary).toBe("Tried 3 things");
+});
+
+test("one attempt reads in the singular; none means no tried section at all", () => {
+  expect(incidentMessage(err("download", { tried: ["curl: 403"] }), { host: "h", ssh: true }).tried.summary)
+    .toBe("Tried 1 thing");
+  expect(incidentMessage(err("download"), { host: "h", ssh: true }).tried).toBeNull();
+});
+
+test("the error's own remedy is the primary button", () => {
+  const m = incidentMessage(err("download", { remedy: "upload_instead_of_download" }), { host: "h", ssh: true });
+  expect(m.actions[0]).toEqual({ remedy: "upload_instead_of_download", label: "Upload instead of download" });
+});
+
+test("an SSH workspace always offers a terminal on the host, because it works with the server down", () => {
+  for (const s of STAGES) {
+    const m = incidentMessage(err(s, { remedy: "reinstall_server" }), { host: "h", ssh: true });
+    expect(m.actions.map((a) => a.remedy)).toContain("open_terminal_on_host");
+  }
+});
+
+test("a paired device gets no terminal-on-host button: there is no SSH channel to open one on", () => {
+  const m = incidentMessage(err("spawn", { remedy: "show_server_log" }), { host: "studio", ssh: false });
+  expect(m.actions.map((a) => a.remedy)).not.toContain("open_terminal_on_host");
+});
+
+test("a retryable error offers Retry beside its remedy; a fixable one doesn't pretend retrying helps", () => {
+  const t = incidentMessage(
+    err("session", { kind: "transient", retryable: true, remedy: "show_server_log" }),
+    { host: "h", ssh: true },
+  );
+  expect(t.actions.map((a) => a.remedy)).toContain("retry");
+  const f = incidentMessage(err("install", { remedy: "set_server_directory" }), { host: "h", ssh: true });
+  expect(f.actions.map((a) => a.remedy)).not.toContain("retry");
+});
+
+test("copy diagnostics is always offered, and no button ever appears twice", () => {
+  const cases = [
+    err("spawn", { remedy: "open_terminal_on_host" }),
+    err("session", { kind: "transient", retryable: true, remedy: "retry" }),
+    err("handshake", { kind: "bug", remedy: "copy_diagnostics" }),
+  ];
+  for (const e of cases) {
+    const ids = incidentMessage(e, { host: "h", ssh: true }).actions.map((a) => a.remedy);
+    expect(ids).toContain("copy_diagnostics");
+    expect(new Set(ids).size).toBe(ids.length);
+  }
+});
+
+test("button order: remedy, retry, terminal, diagnostics", () => {
+  const m = incidentMessage(
+    err("session", { kind: "transient", retryable: true, remedy: "show_server_log" }),
+    { host: "h", ssh: true },
+  );
+  expect(m.actions.map((a) => a.remedy)).toEqual([
+    "show_server_log", "retry", "open_terminal_on_host", "copy_diagnostics",
+  ]);
+});
+
+test("a bug shows the panic text from the server log as its detail", () => {
+  const m = incidentMessage(
+    err("session", { kind: "bug", detail: "panicked at 'index out of bounds' (handlers.rs:212)", remedy: "show_server_log" }),
+    { host: "h", ssh: true },
+  );
+  expect(m.detail).toContain("panicked at");
+});
+
+// --- one incident, one message -------------------------------------------------
+
+test("however many commands fail inside one incident, only the first report is new", () => {
+  const log = createIncidentLog();
+  const first = log.report("dev@build-box:22", err("session", { kind: "transient", retryable: true }));
+  expect(first.isNew).toBe(true);
+  for (let i = 0; i < 5; i++) {
+    const again = log.report("dev@build-box:22", err("command"));
+    expect(again.isNew).toBe(false);
+    expect(again.id).toBe(first.id);
+  }
+});
+
+test("while an incident is open, per-command failures on that workspace are already explained", () => {
+  const log = createIncidentLog();
+  expect(log.covers("dev@build-box:22")).toBe(false);
+  log.report("dev@build-box:22", err("session"));
+  expect(log.covers("dev@build-box:22")).toBe(true);
+  // Another workspace's errors are its own news.
+  expect(log.covers("peer:p1")).toBe(false);
+});
+
+test("incidents are per workspace: two hosts failing at once get two messages", () => {
+  const log = createIncidentLog();
+  const a = log.report("dev@build-box:22", err("session"));
+  const b = log.report("peer:p1", err("session"));
+  expect(a.isNew && b.isNew).toBe(true);
+  expect(a.id).not.toBe(b.id);
+});
+
+test("once the workspace recovers, the next failure is a new incident with a new message", () => {
+  const log = createIncidentLog();
+  const a = log.report("dev@build-box:22", err("session"));
+  log.resolve("dev@build-box:22");
+  expect(log.covers("dev@build-box:22")).toBe(false);
+  const b = log.report("dev@build-box:22", err("session"));
+  expect(b.isNew).toBe(true);
+  expect(b.id).not.toBe(a.id);
+});
+
+test("a later, worse error inside the same incident updates the message instead of adding one", () => {
+  const log = createIncidentLog();
+  const a = log.report("k", err("session", { kind: "transient", retryable: true }));
+  const b = log.report("k", err("spawn", { kind: "bug", remedy: "show_server_log" }));
+  expect(b.isNew).toBe(false);
+  expect(b.id).toBe(a.id);
+  expect(log.current("k")).toMatchObject({ stage: "spawn", kind: "bug" });
+});
+
+// --- restarts -------------------------------------------------------------------
+
+test("a daemon restart is one short note naming the host", () => {
+  const n = restartNote("build-box", { docs: 3, watches: 1, ptys: 0 });
+  expect(n).toContain("build-box");
+  expect(n).toContain("restarted");
+  expect(restartNote("build-box", undefined)).toContain("build-box");
+});
+
+// --- remedy buttons ------------------------------------------------------------
+
+function fakeFx(answer = null) {
+  const fx = { calls: [], terminals: [], settings: [], copied: [] };
+  fx.invoke = (cmd, args) => (fx.calls.push([cmd, args]), Promise.resolve(answer));
+  fx.openTerminal = (conn) => fx.terminals.push(conn);
+  fx.openSettings = (pane) => fx.settings.push(pane);
+  fx.copy = (text) => fx.copied.push(text);
+  return fx;
+}
+const BOX = { host: "build-box", user: "dev", port: 22 };
+
+test("server-side remedies go to the backend as remote_remedy", async () => {
+  for (const remedy of ["retry", "reinstall_server", "upload_instead_of_download", "show_server_log"]) {
+    const fx = fakeFx();
+    await runRemedy(fx, BOX, remedy);
+    expect(fx.calls).toEqual([["remote_remedy", { conn: BOX, remedy }]]);
+  }
+});
+
+test("Open terminal on host opens a terminal locally and never waits on the server", async () => {
+  const fx = fakeFx();
+  await runRemedy(fx, BOX, "open_terminal_on_host");
+  expect(fx.terminals).toEqual([BOX]);
+  expect(fx.calls).toEqual([]);
+});
+
+test("the copy remedies copy what the backend produces (the doctor report, the install command)", async () => {
+  for (const remedy of ["copy_diagnostics", "copy_install_command"]) {
+    const fx = fakeFx(`report for ${remedy}`);
+    await runRemedy(fx, BOX, remedy);
+    expect(fx.calls).toEqual([["remote_remedy", { conn: BOX, remedy }]]);
+    expect(fx.copied).toEqual([`report for ${remedy}`]);
+  }
+});
+
+test("Set server directory opens the setting it names rather than guessing a path", async () => {
+  const fx = fakeFx();
+  await runRemedy(fx, BOX, "set_server_directory");
+  expect(fx.settings).toEqual(["remote"]);
+  expect(fx.calls).toEqual([]);
+});
+
+test("a remedy the backend rejects surfaces as a rejection, not a silent no-op", async () => {
+  const fx = fakeFx();
+  fx.invoke = () => Promise.reject("still no route to host");
+  await expect(runRemedy(fx, BOX, "retry")).rejects.toBe("still no route to host");
+});
