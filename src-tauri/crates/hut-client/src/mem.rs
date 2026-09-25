@@ -13,8 +13,10 @@
 // they will on a real host. The only thing SSH adds on top is the carrier.
 
 use std::path::PathBuf;
+use std::process::Stdio;
 
-use hut_proto::RemoteError;
+use hut_proto::{ConnectStatus, Kind, Remedy, RemoteError, Stage};
+use tokio::process::Command;
 
 use crate::transport::{BoxFuture, Connection, StatusSink, Transport};
 
@@ -54,7 +56,37 @@ impl Transport for MemTransport {
     /// stdio, and returns at once: whether the daemon came up shows in the
     /// stream and the exit status.
     fn connect(&self, reconnect: bool, status: StatusSink) -> BoxFuture<'_, Result<Connection, RemoteError>> {
-        let _ = (reconnect, status);
-        todo!("MemTransport::connect")
+        Box::pin(async move {
+            status.set(ConnectStatus::StartingProxy);
+            let mut cmd = Command::new(&self.server_bin);
+            cmd.args(["proxy", "--identifier", &self.identifier]);
+            if reconnect {
+                cmd.arg("--reconnect");
+            }
+            for key in SCRUBBED_ENV {
+                cmd.env_remove(key);
+            }
+            cmd.env("HOME", &self.home)
+                .envs(self.env.iter().map(|(k, v)| (k, v)))
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                // A connection dropped without waiting for its exit takes
+                // the proxy with it; the daemon it started lives on.
+                .kill_on_drop(true);
+            let mut child = cmd.spawn().map_err(|e| {
+                RemoteError::new(Stage::Spawn, Kind::Fixable, Remedy::ReinstallServer)
+                    .with_status(ConnectStatus::StartingProxy)
+                    .with_detail(format!("could not run {} proxy: {e}", self.server_bin.display()))
+            })?;
+            let stdin = child.stdin.take().expect("stdin is piped");
+            let stdout = child.stdout.take().expect("stdout is piped");
+            let stderr = child.stderr.take().expect("stderr is piped");
+            Ok(Connection {
+                stream: Box::new(tokio::io::join(stdout, stdin)),
+                log: Some(Box::new(stderr)),
+                exit: Box::pin(async move { child.wait().await.ok().and_then(|status| status.code()) }),
+            })
+        })
     }
 }
