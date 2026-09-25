@@ -21,7 +21,9 @@
 //! (its panic hook's `thread '…' panicked at` line) counts: a panic some
 //! child printed, relayed as an ordinary log line, is not a crash of the
 //! daemon, and a daemon that later dies without a panic of its own (killed,
-//! idled out, lost in a reboot) is simply restarted.
+//! idled out, lost in a reboot) is simply restarted. A daemon that panics
+//! before it answers `Hello` (at startup, or on the handshake) crashed just
+//! the same, whether a reconnect or the first connect started it.
 
 mod support;
 
@@ -217,4 +219,56 @@ async fn a_panic_line_the_daemon_relays_is_not_counted_as_its_crash() {
     assert_eq!(host.generation(), 4, "each death got a fresh daemon");
     assert!(events.incidents().is_empty(), "no crash was counted: {:?}", events.incidents());
     assert!(matches!(client.request("fs_list", json!({})).await, Ok(Outcome::Done(_))));
+}
+
+#[tokio::test(start_paused = true)]
+async fn daemons_that_panic_before_answering_hello_trip_the_breaker() {
+    let host = FakeHost::new();
+    let (client, events) = connected(Arc::new(host.clone()), "ws").await;
+    host.panic_on_hello(10);
+    // The daemon dies without a panic; every fresh one panics at startup.
+    host.kill_daemon();
+
+    assert!(
+        wait_for(Duration::from_secs(120), || client.error().is_some_and(|e| e.kind == Kind::Bug)).await,
+        "the breaker trips, got {:?}",
+        client.error()
+    );
+    let err = client.error().unwrap();
+    assert_eq!(err.stage, Stage::Session);
+    assert_eq!(err.remedy, Remedy::ShowServerLog);
+    assert!(err.detail.contains("injected fault: panic@hello"), "the panic text: {:?}", err.detail);
+    assert_eq!(host.hello_panics(), 3, "three crashes, then stop");
+    assert_eq!(client.state(), LinkState::Disconnected);
+    assert_eq!(events.incidents(), vec![err]);
+
+    let connects = host.connects().len();
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(host.connects().len(), connects, "a tripped breaker stops retrying on its own");
+    assert_eq!(host.hello_panics(), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_daemon_that_panics_at_the_first_connect_counts_as_a_crash() {
+    let host = FakeHost::new();
+    host.panic_on_hello(10);
+    let client = Arc::new(hut_client::RemoteClient::new(Arc::new(host.clone()), support::config("ws", &["fs"])));
+
+    client.connect().await.expect_err("the daemon panics on Hello");
+    assert_eq!(host.hello_panics(), 1);
+    assert_eq!(client.state(), LinkState::Disconnected);
+
+    // Two more crashes in the round Retry starts make three.
+    client.retry();
+    assert!(
+        wait_for(Duration::from_secs(120), || client.error().is_some_and(|e| e.kind == Kind::Bug)).await,
+        "the breaker trips, got {:?}",
+        client.error()
+    );
+    assert_eq!(host.hello_panics(), 3, "the first connect's crash was counted");
+    assert!(client.error().unwrap().detail.contains("injected fault: panic@hello"));
+
+    let connects = host.connects().len();
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(host.connects().len(), connects, "a tripped breaker stops retrying on its own");
 }

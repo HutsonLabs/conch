@@ -11,7 +11,9 @@
 //!
 //! The plan adds a background retry after Zed's attempts: a new round of
 //! attempts 30 s later, doubling to 5 min, reset by a wake or a network
-//! change; and a wake during a reconnect round restarts its budget.
+//! change; and a wake during a reconnect round restarts its budget. An
+//! attempt whose connect hangs (a host asleep mid-handshake) gives up on its
+//! own, so a round always ends.
 
 mod support;
 
@@ -21,7 +23,7 @@ use std::time::Duration;
 use hut_client::{ClientEvent, Outcome};
 use hut_proto::envelope::Payload;
 use hut_proto::heartbeat::LinkState;
-use hut_proto::{Kind, Remedy};
+use hut_proto::{ConnectStatus, Kind, Remedy, Stage};
 use serde_json::json;
 use support::fake::FakeHost;
 use support::faulty::{Dir, Fault, FaultyTransport};
@@ -186,6 +188,34 @@ async fn three_failed_attempts_leave_the_workspace_disconnected() {
     assert_eq!(err.remedy, Remedy::Retry);
     assert_eq!(err.tried.len(), 3, "each attempt's reason: {:?}", err.tried);
     assert_eq!(events.incidents().len(), 1, "one incident");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reconnect_attempt_whose_connect_hangs_times_out() {
+    let host = FakeHost::new();
+    let (client, events) = connected(Arc::new(host.clone()), "ws").await;
+    // A host that went to sleep: the TCP connect neither completes nor fails.
+    host.set_statuses(&[ConnectStatus::Connecting]);
+    host.set_connect_delay(Duration::from_secs(24 * 3600));
+    let t0 = Instant::now();
+    host.sever_link();
+
+    wait_state(&client, LinkState::Disconnected, Duration::from_secs(300)).await;
+    let took = t0.elapsed();
+    assert!(took <= Duration::from_secs(3 * 30 + 5), "three attempts of at most 30 s each, took {took:?}");
+    assert_eq!(host.connects().iter().filter(|c| c.reconnect).count(), 3, "Zed's MAX_RECONNECT_ATTEMPTS");
+    let err = client.error().expect("why it is disconnected");
+    assert_eq!(err.stage, Stage::Connect);
+    assert_eq!(err.kind, Kind::Transient);
+    assert_eq!(err.remedy, Remedy::Retry);
+    assert_eq!(err.status, Some(ConnectStatus::Connecting), "the stage that hung");
+    assert_eq!(err.tried.len(), 3, "each attempt's reason: {:?}", err.tried);
+    assert_eq!(events.incidents().len(), 1);
+
+    // The host wakes: the background retry gets the workspace back.
+    host.set_connect_delay(Duration::ZERO);
+    wait_state(&client, LinkState::Connected, Duration::from_secs(60)).await;
+    assert!(matches!(client.request("fs_list", json!({})).await, Ok(Outcome::Done(_))));
 }
 
 #[tokio::test(start_paused = true)]

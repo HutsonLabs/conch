@@ -22,7 +22,7 @@
 //! current link (a half-open TCP session after sleep: frames vanish both
 //! ways), sever it, kill the daemon, make the daemon panic on a command
 //! (the panic text goes down the log stream first, as `HUT_SERVER_FAULT`
-//! does), hold a command unanswered, speak a stale proto, and write any line
+//! does) or panic on the `Hello` before answering it, hold a command unanswered, speak a stale proto, and write any line
 //! down the log stream.
 
 use std::collections::{HashMap, HashSet};
@@ -95,6 +95,9 @@ struct HostState {
     stall_new_links: bool,
     hold: HashSet<String>,
     panic_on: HashMap<String, usize>,
+    /// The next this-many daemons panic on `Hello` instead of answering.
+    panic_on_hello: usize,
+    hello_panics: usize,
 
     generation: u32,
     daemon: Option<Daemon>,
@@ -140,6 +143,8 @@ impl FakeHost {
                 stall_new_links: false,
                 hold: HashSet::new(),
                 panic_on: HashMap::new(),
+                panic_on_hello: 0,
+                hello_panics: 0,
                 generation: 0,
                 daemon: None,
                 next_link: 0,
@@ -206,6 +211,12 @@ impl FakeHost {
         self.st.lock().unwrap().panic_on.insert(cmd.to_string(), times);
     }
 
+    /// The next `times` daemons panic on reading the client's `Hello`,
+    /// before answering it (a daemon that crashes at startup).
+    pub fn panic_on_hello(&self, times: usize) {
+        self.st.lock().unwrap().panic_on_hello = times;
+    }
+
     // ---- faults -----------------------------------------------------------------
 
     /// The current link goes silent both ways but stays open.
@@ -270,6 +281,11 @@ impl FakeHost {
     /// Every client frame any daemon read, in order.
     pub fn all_frames(&self) -> Vec<Envelope> {
         self.st.lock().unwrap().link_frames.iter().flatten().cloned().collect()
+    }
+
+    /// How many daemons panicked on `Hello`.
+    pub fn hello_panics(&self) -> usize {
+        self.st.lock().unwrap().hello_panics
     }
 
     /// When each `Ping` arrived.
@@ -472,6 +488,12 @@ fn handle(shared: &Arc<Mutex<HostState>>, id: u64, env: Envelope) {
     let generation = st.daemon.as_ref().unwrap().generation;
     match env.payload {
         Some(Payload::Hello(_)) => {
+            if st.panic_on_hello > 0 {
+                st.panic_on_hello -= 1;
+                st.hello_panics += 1;
+                crash(&mut st, "thread 'main' panicked at crates/hut-server/src/daemon.rs:1:1:\ninjected fault: panic@hello");
+                return;
+            }
             let stale = match st.mismatch {
                 Mismatch::None => false,
                 Mismatch::FirstDaemon => generation == 1,
@@ -494,11 +516,7 @@ fn handle(shared: &Arc<Mutex<HostState>>, id: u64, env: Envelope) {
                     "thread 'main' panicked at crates/hut-server/src/daemon.rs:1:1:\ninjected fault: panic@{}",
                     req.cmd
                 );
-                if let Some(link) = st.link.as_ref() {
-                    let _ = link.log.send(text);
-                }
-                st.daemon = None;
-                end_link(&mut st, Some(EXIT_SERVER_NOT_RUNNING));
+                crash(&mut st, &text);
                 return;
             }
             if st.hold.contains(&req.cmd) {
@@ -527,6 +545,16 @@ fn handle(shared: &Arc<Mutex<HostState>>, id: u64, env: Envelope) {
         }
         _ => {}
     }
+}
+
+/// The daemon panics: `text` goes down the log stream, then it dies and its
+/// link ends with 90.
+fn crash(st: &mut HostState, text: &str) {
+    if let Some(link) = st.link.as_ref() {
+        let _ = link.log.send(text.to_string());
+    }
+    st.daemon = None;
+    end_link(st, Some(EXIT_SERVER_NOT_RUNNING));
 }
 
 /// Buffer a reply to `to` and send it on the current link, if it carries

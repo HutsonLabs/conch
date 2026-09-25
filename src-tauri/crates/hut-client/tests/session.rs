@@ -112,7 +112,10 @@ async fn the_initial_connect_gives_up_after_60_seconds() {
     assert_eq!(err.kind, Kind::Transient);
     assert!(err.retryable);
     assert_eq!(err.remedy, Remedy::Retry);
+    assert_eq!(err.status, Some(ConnectStatus::Handshaking), "the stage showing when it gave up");
+    assert_eq!(err.stage, Stage::Handshake);
     assert_eq!(client.state(), LinkState::Disconnected);
+    assert_eq!(client.error(), Some(err));
     assert_eq!(host.connects().len(), 1, "no reconnect attempts for a link that never came up");
 }
 
