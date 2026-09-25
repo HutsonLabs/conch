@@ -21,6 +21,7 @@ mod support;
 use std::cell::RefCell;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use hut_core::fs::{self, Entry, OnConflict, Sort};
 use hut_core::CoreError;
@@ -92,6 +93,27 @@ impl Recorder {
 
 fn read(p: &Path) -> String {
     std::fs::read_to_string(p).unwrap()
+}
+
+/// Run the test named `test` again in a child copy of this test binary with
+/// the file-size limit at 32 KiB and SIGXFSZ ignored, so a write past the
+/// limit fails with EFBIG the way a write to a full disk fails with ENOSPC.
+/// The child finds `dir` in `HUT_CORE_FULL_DIR` and is the side that makes
+/// the call under test; the parent checks the aftermath.
+fn run_with_file_limit(test: &str, dir: &Path) {
+    let out = Command::new("/bin/sh")
+        .args(["-c", "trap '' XFSZ; ulimit -f 64; exec \"$0\" --exact \"$1\" --test-threads=1 --nocapture"])
+        .arg(std::env::current_exe().unwrap())
+        .arg(test)
+        .env("HUT_CORE_FULL_DIR", dir)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && stdout.contains("1 passed"),
+        "child {test} failed:\n{stdout}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 // --- exclusion sets ---------------------------------------------------------------
@@ -562,6 +584,20 @@ fn write_truncates() {
     assert_eq!(read(&p), "short");
     fs::write_text(&p, "", None).unwrap();
     assert_eq!(std::fs::read(&p).unwrap(), b"");
+}
+
+/// A file the user may write but not read (mode 0200) still saves when no
+/// base hash asks for a comparison, as the old `std::fs::write` arm did.
+#[test]
+fn write_without_a_base_hash_saves_a_write_only_file() {
+    let t = TempDir::new("w-wronly");
+    let p = t.join("drop.txt");
+    std::fs::write(&p, "old").unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o200)).unwrap();
+    let r = fs::write_text(&p, "new", None);
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(r.unwrap().hash, sha256_hex(b"new"));
+    assert_eq!(read(&p), "new");
 }
 
 /// Autosave never creates files, and never clobbers a directory.
@@ -1084,6 +1120,25 @@ fn copy_in_clears_a_partial_copy() {
     assert_eq!(sh(dst.path(), "ls -A"), "");
 }
 
+/// An Overwrite copy that fails partway loses nothing: the entry it was
+/// replacing is never discarded (on the server that discard is permanent),
+/// and no partial copy or scratch file is left beside it.
+#[test]
+fn copy_in_overwrite_that_fails_keeps_the_replaced_entry() {
+    let src = TempDir::new("cp-over-fail-src");
+    let dst = TempDir::new("cp-over-fail-dst");
+    sh(src.path(), "mkdir -p tree && printf a > tree/a && printf z > tree/z");
+    sh(dst.path(), "mkdir -p tree && printf mine > tree/keep");
+    std::fs::set_permissions(src.join("tree/z"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    let rec = Recorder::new();
+    let r = fs::copy_in(&src.join("tree"), dst.path(), OnConflict::Overwrite, &|p| rec.discard(p));
+    std::fs::set_permissions(src.join("tree/z"), std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(r.is_err(), "{r:?}");
+    assert_eq!(rec.calls(), Vec::<PathBuf>::new());
+    assert_eq!(sh(dst.path(), "find . | sort"), ".\n./tree\n./tree/keep\n");
+    assert_eq!(read(&dst.join("tree/keep")), "mine");
+}
+
 /// A dangling symlink at the target name is taken, as a listing shows it.
 #[test]
 fn copy_in_treats_a_dangling_symlink_target_as_taken() {
@@ -1122,6 +1177,32 @@ fn upload_writes_exact_bytes_under_the_rename_rules() {
     assert_eq!(got, t.join("blob.bin"));
     assert_eq!(rec.calls(), [t.join("blob.bin")]);
     assert_eq!(std::fs::read(&got).unwrap(), b"y");
+}
+
+/// An upload that runs out of space (plan fault row: disk full) fails
+/// without losing anything: an Overwrite never discards the file it was
+/// replacing, and no truncated file is left at the destination or beside
+/// it, so a stat before retry sees exactly what was there before.
+#[test]
+fn upload_that_runs_out_of_space_keeps_the_original() {
+    if let Some(dir) = std::env::var_os("HUT_CORE_FULL_DIR") {
+        let dir = PathBuf::from(dir);
+        let big = vec![7u8; 1 << 20];
+        let rec = Recorder::new();
+        let e = fs::upload(&dir.join("keep.bin"), &big, OnConflict::Overwrite, &|p| rec.discard(p)).unwrap_err();
+        assert!(matches!(e, CoreError::Io(_)), "{e:?}");
+        assert_eq!(rec.calls(), Vec::<PathBuf>::new());
+        let e = fs::upload(&dir.join("new.bin"), &big, OnConflict::Refuse, &no_discard).unwrap_err();
+        assert!(matches!(e, CoreError::Io(_)), "{e:?}");
+        let e = fs::upload(&dir.join("keep.bin"), &big, OnConflict::KeepBoth, &no_discard).unwrap_err();
+        assert!(matches!(e, CoreError::Io(_)), "{e:?}");
+        return;
+    }
+    let t = TempDir::new("up-full");
+    std::fs::write(t.join("keep.bin"), "original").unwrap();
+    run_with_file_limit("upload_that_runs_out_of_space_keeps_the_original", t.path());
+    assert_eq!(read(&t.join("keep.bin")), "original");
+    assert_eq!(sh(t.path(), "ls -A"), "keep.bin\n");
 }
 
 #[test]

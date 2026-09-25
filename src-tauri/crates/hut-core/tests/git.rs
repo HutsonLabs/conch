@@ -3,6 +3,10 @@
 
 mod support;
 
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
 use hut_core::git::{self, ChangedFile};
 use hut_core::CoreError;
 use serde_json::json;
@@ -174,6 +178,65 @@ fn changed_files_outside_a_repo_is_an_error() {
     let e = git::changed_files(t.path()).unwrap_err();
     assert!(matches!(e, CoreError::Git(_)), "{e:?}");
     assert!(e.to_string().starts_with("fatal: not a git repository"), "{e}");
+}
+
+// --- the runner ------------------------------------------------------------------------
+
+/// A stand-in `git` in `dir` running `body` (a shell script).
+fn stub_git(dir: &Path, body: &str) -> std::path::PathBuf {
+    let p = dir.join("git");
+    std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    p
+}
+
+/// The runner hands back git's output and exit status, and passes the
+/// prompt and lock switches through the environment.
+#[test]
+fn run_with_reports_output_and_exit_status() {
+    let t = TempDir::new("git-stub");
+    let git = stub_git(
+        t.path(),
+        "echo \"$GIT_TERMINAL_PROMPT$GIT_OPTIONAL_LOCKS $*\"; echo oops >&2; exit 3",
+    );
+    let o = git::run_with(&git, t.path(), &["status"], Duration::from_secs(5)).unwrap();
+    assert_eq!(o.stdout, format!("00 -C {} status\n", t.path().display()));
+    assert_eq!(o.stderr, "oops\n");
+    assert!(!o.success);
+}
+
+/// A git that hangs is killed at the deadline and reported as `Git`, not
+/// waited on forever.
+#[test]
+fn run_with_kills_a_hung_git_at_the_deadline() {
+    let t = TempDir::new("git-hang");
+    let git = stub_git(t.path(), "exec sleep 30");
+    let start = Instant::now();
+    let e = git::run_with(&git, t.path(), &["fetch"], Duration::from_secs(1)).unwrap_err();
+    assert_eq!(e, CoreError::Git("git fetch timed out after 1s".into()));
+    assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
+}
+
+/// No git to run is `Git` carrying the spawn error, not a panic or an
+/// empty "clean" answer.
+#[test]
+fn run_with_a_missing_git_is_a_git_error() {
+    let t = TempDir::new("git-missing");
+    let e = git::run_with(&t.join("git"), t.path(), &["status"], Duration::from_secs(5)).unwrap_err();
+    match e {
+        CoreError::Git(msg) => assert!(msg.contains("No such file or directory"), "{msg}"),
+        e => panic!("{e:?}"),
+    }
+}
+
+/// Network commands get a minute; local ones fifteen seconds.
+#[test]
+fn timeout_is_longer_for_network_commands() {
+    for cmd in ["push", "pull", "fetch"] {
+        assert_eq!(git::timeout(&[cmd]), Duration::from_secs(60), "{cmd}");
+    }
+    assert_eq!(git::timeout(&["status"]), Duration::from_secs(15));
+    assert_eq!(git::timeout(&[]), Duration::from_secs(15));
 }
 
 // --- the porcelain parser (ported from src-tauri's git_parse_tests) ------------------------
