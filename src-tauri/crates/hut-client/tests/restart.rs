@@ -17,7 +17,11 @@
 //!
 //! A crash is a daemon death with a panic in its log stream. Three within
 //! 5 min trip the breaker: `Disconnected` with a `Bug` carrying the panic
-//! text, and no more automatic attempts.
+//! text, and no more automatic attempts. Only the daemon's own panic record
+//! (its panic hook's `thread '…' panicked at` line) counts: a panic some
+//! child printed, relayed as an ordinary log line, is not a crash of the
+//! daemon, and a daemon that later dies without a panic of its own (killed,
+//! idled out, lost in a reboot) is simply restarted.
 
 mod support;
 
@@ -192,4 +196,25 @@ async fn crashes_more_than_5_minutes_apart_do_not_trip_the_breaker() {
     assert_eq!(host.generation(), 4);
     assert_eq!(events.count(restarted), 3);
     assert!(events.incidents().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_panic_line_the_daemon_relays_is_not_counted_as_its_crash() {
+    let host = FakeHost::new();
+    let (client, events) = connected(Arc::new(host.clone()), "ws").await;
+
+    for n in 1..=3 {
+        // A child (say rust-analyzer) panics; the daemon relays its stderr.
+        let line = format!("2026-09-25T10:00:0{n}.000Z WARN lsp: thread 'main' panicked at crates/ide/src/lib.rs:{n}:1:");
+        host.log_line(&line);
+        assert!(wait_for(Duration::from_secs(1), || events.server_log().contains(&line)).await, "line {n} arrived");
+        // Later the daemon dies with no panic of its own (kill -9).
+        host.kill_daemon();
+        assert!(wait_for(Duration::from_secs(5), || events.count(restarted) == n).await, "restart {n}");
+        wait_state(&client, LinkState::Connected, Duration::from_secs(5)).await;
+    }
+
+    assert_eq!(host.generation(), 4, "each death got a fresh daemon");
+    assert!(events.incidents().is_empty(), "no crash was counted: {:?}", events.incidents());
+    assert!(matches!(client.request("fs_list", json!({})).await, Ok(Outcome::Done(_))));
 }

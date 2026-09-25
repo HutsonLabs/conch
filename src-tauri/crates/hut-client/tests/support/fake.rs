@@ -22,7 +22,8 @@
 //! current link (a half-open TCP session after sleep: frames vanish both
 //! ways), sever it, kill the daemon, make the daemon panic on a command
 //! (the panic text goes down the log stream first, as `HUT_SERVER_FAULT`
-//! does), hold a command unanswered, and speak a stale proto.
+//! does), hold a command unanswered, speak a stale proto, and write any line
+//! down the log stream.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -226,6 +227,14 @@ impl FakeHost {
         let mut st = self.st.lock().unwrap();
         st.daemon = None;
         end_link(&mut st, Some(EXIT_SERVER_NOT_RUNNING));
+    }
+
+    /// The daemon writes `line` down the current link's log stream, as it
+    /// does for its own records and for what its children print.
+    pub fn log_line(&self, line: &str) {
+        if let Some(link) = self.st.lock().unwrap().link.as_ref() {
+            let _ = link.log.send(line.to_string());
+        }
     }
 
     // ---- observations -------------------------------------------------------------

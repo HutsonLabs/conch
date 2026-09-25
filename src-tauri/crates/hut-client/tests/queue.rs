@@ -7,13 +7,19 @@
 //! same incident, which is shown once (`IncidentLog`). A request made while
 //! already disconnected joins that incident at once. Recovery resolves the
 //! incident, so the next outage is a new one.
+//!
+//! A request already sent when the link dropped is settled when the
+//! workspace disconnects too, and never runs after that: a read fails with
+//! the incident, and a mutation (which the daemon may or may not have read)
+//! comes back `Outcome::Unverified` for the caller to check. The next
+//! reconnect to the same daemon must not resend either of them.
 
 mod support;
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use hut_client::{Outcome, RequestError};
+use hut_client::{ClientEvent, Outcome, RequestError};
 use hut_proto::heartbeat::LinkState;
 use hut_proto::{Kind, Stage};
 use serde_json::json;
@@ -116,4 +122,36 @@ async fn after_recovery_the_next_outage_is_a_new_incident() {
     };
     assert_ne!(first, second, "a new outage is a new incident");
     assert_eq!(events.incidents().len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn requests_in_flight_when_the_workspace_disconnects_never_run_later() {
+    let host = FakeHost::new();
+    let (client, events) = connected(Arc::new(host.clone()), "ws").await;
+    // The link goes half-open: both requests are sent and vanish.
+    host.stall_link();
+    let write = spawn_request(&client, "fs_write_text", json!({"path": "/w", "text": "new"}));
+    let read = spawn_request(&client, "fs_read_text", json!({"path": "/r"}));
+    assert!(wait_for(Duration::from_secs(1), || client.unacked() >= 2).await, "both were sent");
+    host.set_refusing(true);
+    host.sever_link();
+    wait_state(&client, LinkState::Disconnected, Duration::from_secs(10)).await;
+
+    assert_eq!(
+        write.await.unwrap(),
+        Ok(Outcome::Unverified { cmd: "fs_write_text".into(), args: json!({"path": "/w", "text": "new"}) }),
+        "a mutation that may have reached the daemon is handed back for verification"
+    );
+    assert!(matches!(read.await.unwrap(), Err(RequestError::Disconnected { .. })), "a read fails with the incident");
+
+    // The link comes back; the background retry resumes the same daemon.
+    host.set_refusing(false);
+    wait_state(&client, LinkState::Connected, Duration::from_secs(300)).await;
+    assert!(events.all().contains(&ClientEvent::Reconnected));
+    assert_eq!(host.generation(), 1, "the same daemon session was resumed");
+    let out = client.request("fs_list", json!({})).await.expect("works again");
+    assert!(matches!(out, Outcome::Done(_)), "{out:?}");
+
+    let cmds: Vec<String> = host.applied().into_iter().map(|a| a.cmd).collect();
+    assert_eq!(cmds, vec!["fs_list"], "nothing settled at the disconnect ran behind the caller's back");
 }
