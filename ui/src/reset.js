@@ -23,6 +23,8 @@ import { refreshTree } from "./tree.js";
 import { reloadActiveFile } from "./editor.js";
 import { refreshDashboard } from "./dashboard.js";
 import { toast } from "./toast.js";
+import { remoteStatus } from "./remoteUi.js";
+import { reconnectSession } from "./remoteStatus.js";
 
 // One entry per surface a reset can target. `files` isn't a pane — it's the
 // sidebar — but it's the surface people most often want rebuilt, so it earns
@@ -57,11 +59,14 @@ export async function resetTarget(name) {
 /// it keeps one shortcut from meaning two different things per workspace.
 export async function reconnectWorkspace() {
   const conn = activeConn();
+  let session = null;
   if (conn) {
     // Unconditional by design: a half-open link our keepalives haven't timed
     // out yet still looks open from here, and asking for a reconnect is the
-    // user telling us what we can't yet tell ourselves.
-    await invoke("ssh_disconnect", { conn }).catch(() => {});
+    // user telling us what we can't yet tell ourselves. The SSH pool (the
+    // terminals') is dropped, and the workspace's hut-server session runs
+    // its Retry: after a failed first connect nothing else would dial again.
+    session = await reconnectSession(conn, { invoke, store: remoteStatus });
   }
   // Each step is independent — a tree that won't list must not cost you the
   // terminals that would have come back fine.
@@ -76,6 +81,11 @@ export async function reconnectWorkspace() {
       failed.push(what);
     }
   }
-  if (failed.length) toast(`Reconnect incomplete — ${failed.join(", ")}`, "err");
+  if (session && session.state !== "connected") {
+    // The incident card and the chip carry the why; this only says the
+    // reconnect didn't land (yet).
+    if (session.state === "disconnected") toast(`Couldn't reconnect — ${connLabel(conn)}`, "err");
+    else toast(`Reconnecting — ${connLabel(conn)}…`);
+  } else if (failed.length) toast(`Reconnect incomplete — ${failed.join(", ")}`, "err");
   else toast(conn ? `Reconnected — ${connLabel(conn)}` : "Project reset");
 }

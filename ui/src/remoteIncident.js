@@ -51,8 +51,11 @@ export function headline(error, host) {
 /// actions }`. `tried` is null or `{ summary, items, collapsed }`; `actions`
 /// is `[{ remedy, label }]`, primary first.
 ///
-/// Buttons, in order and never twice: the error's own remedy; Retry when the
-/// error is retryable; "Open terminal on host" for SSH (it needs only the SSH
+/// Buttons, in order and never twice: the error's own remedy; Retry, for
+/// every error but an unsupported host (a fixable one is fixed elsewhere, by
+/// ssh-add, a trusted host key or the server directory, and a failed first
+/// connect or a tripped breaker never retries by itself, so Retry is how the
+/// workspace picks the fix up); "Open terminal on host" for SSH (it needs only the SSH
 /// channel, so it works with the server down — a paired device has no such
 /// channel); and "Copy diagnostics", always.
 export function incidentMessage(error, { host, ssh }) {
@@ -64,7 +67,7 @@ export function incidentMessage(error, { host, ssh }) {
     ids.push(id);
   };
   add(error?.remedy);
-  if (error?.retryable) add("retry");
+  if (error?.retryable || error?.kind !== "unsupported") add("retry");
   add("open_terminal_on_host");
   add("copy_diagnostics");
   return {

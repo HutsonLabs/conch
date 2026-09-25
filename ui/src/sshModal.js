@@ -22,7 +22,7 @@ import { confirmDialog } from "./toast.js";
 import { asDialog } from "./a11y.js";
 import { hostName, mountConnectStages, remoteStatus } from "./remoteUi.js";
 import { incidentMessage } from "./remoteIncident.js";
-import { remoteKey } from "./remoteStatus.js";
+import { remoteKey, retryIfDown } from "./remoteStatus.js";
 
 // How long a new workspace's dialog waits for the backend's first connect
 // report before closing: a backend that never reports one (the legacy SSH
@@ -304,6 +304,11 @@ class SshModal {
   // A path that doesn't exist fails here, while the modal is still open to fix.
   async state_ok(d) {
     this.result.appendChild(this.note("ok", `Connected using ${d.method}.`));
+    // SSH works now (a key added, a host key trusted): a workspace on this
+    // host whose connect failed waits for a Retry, so run it. Awaited, so a
+    // new workspace's path resolution below rides the fresh connect rather
+    // than getting the old failure back.
+    await retryIfDown(this.anchor?.connection ?? this.conn(), { invoke, store: remoteStatus });
     // Checking an existing workspace: nothing to resolve and nothing to hand
     // back, so the note above is the whole answer and the modal stays open.
     if (this.anchor) return;

@@ -215,3 +215,49 @@ export function chipModel(entry, host) {
 export function savesDeferred(entry) {
   return entry?.state === "disconnected";
 }
+
+/// Settled states: a Retry has finished one way or the other.
+const SETTLED = ["connected", "disconnected"];
+
+/// ⌘⇧R / "Reconnect project" on a remote workspace: drop the SSH pool (its
+/// terminals ride it; a paired device has none) and run the session's Retry,
+/// which is a first connect again when none ever succeeded, else a new round
+/// of reconnect attempts. Resolves once the store says how it went, or after
+/// `wait` ms, to `{ state, error }`: the caller says "reconnected" only for
+/// `connected`.
+export async function reconnectSession(conn, { invoke, store, wait = 15000 }) {
+  if (conn?.kind !== "peer") await invoke("ssh_disconnect", { conn }).catch(() => {});
+  let unsubscribe = () => {};
+  let started = false;
+  const settled = new Promise((resolve) => {
+    const key = remoteKey(conn);
+    unsubscribe = store.subscribe((k, entry) => {
+      if (k !== key) return;
+      // The Retry's own first state change starts it; anything settled after
+      // that is its outcome.
+      if (!SETTLED.includes(entry.state)) started = true;
+      else if (started) resolve(entry);
+    });
+    setTimeout(() => resolve(store.get(conn)), wait);
+  });
+  let failed = null;
+  await invoke("remote_remedy", { conn, remedy: "retry" }).catch((e) => {
+    failed = e;
+  });
+  // A Retry on a healthy workspace changes nothing: it is settled already.
+  if (failed == null && store.get(conn)?.state === "connected" && !started) {
+    unsubscribe();
+    return { state: "connected", error: null };
+  }
+  const entry = failed != null ? null : await settled;
+  unsubscribe();
+  if (failed != null) return { state: store.get(conn)?.state ?? "disconnected", error: failed };
+  return { state: entry?.state ?? "connecting", error: entry?.error ?? null };
+}
+
+/// The connection dialog checked `conn` and got in: if its workspace is down
+/// (a failed first connect waits for a Retry), retry it now.
+export async function retryIfDown(conn, { invoke, store }) {
+  if (store.get(conn)?.state !== "disconnected") return;
+  await invoke("remote_remedy", { conn, remedy: "retry" }).catch(() => {});
+}
