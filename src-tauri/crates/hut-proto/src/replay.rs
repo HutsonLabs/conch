@@ -19,6 +19,9 @@
 
 use std::collections::VecDeque;
 
+use prost::Message;
+
+use crate::envelope::Payload;
 use crate::Envelope;
 
 /// What to do with an incoming envelope.
@@ -44,12 +47,27 @@ pub struct ReplayBuffer {
     /// The id the next outgoing envelope gets.
     next_id: u32,
     max_received: u32,
+    /// The highest `ack_id` the peer has sent: everything up to it arrived,
+    /// so a resend is numbered on from here.
+    acked: u32,
+    /// Encoded bytes of the `Event` envelopes in `unacked`.
+    event_bytes: usize,
+    /// Events `trim_events` dropped since `take_lost_events` last asked.
+    lost_events: u64,
 }
 
 impl ReplayBuffer {
     /// A buffer holding at most `capacity` unacknowledged envelopes.
     pub fn new(capacity: usize) -> Self {
-        Self { capacity, unacked: VecDeque::new(), next_id: 1, max_received: 0 }
+        Self {
+            capacity,
+            unacked: VecDeque::new(),
+            next_id: 1,
+            max_received: 0,
+            acked: 0,
+            event_bytes: 0,
+            lost_events: 0,
+        }
     }
 
     /// Stamp an outgoing envelope (next id, `ack_id = max_received`), buffer a
@@ -62,6 +80,7 @@ impl ReplayBuffer {
         env.id = self.next_id;
         env.ack_id = Some(self.max_received);
         self.next_id += 1;
+        self.event_bytes += event_len(&env);
         self.unacked.push_back(env.clone());
         Ok(env)
     }
@@ -71,8 +90,11 @@ impl ReplayBuffer {
     /// peer's current watermark, whatever the envelope it rides on.
     pub fn receive(&mut self, env: &Envelope) -> Receipt {
         if let Some(ack) = env.ack_id {
+            self.acked = self.acked.max(ack);
             while self.unacked.front().is_some_and(|e| e.id <= ack) {
-                self.unacked.pop_front();
+                if let Some(e) = self.unacked.pop_front() {
+                    self.event_bytes -= event_len(&e);
+                }
             }
         }
         if env.id <= self.max_received {
@@ -84,11 +106,22 @@ impl ReplayBuffer {
 
     /// Everything still unacknowledged, oldest first, restamped with the
     /// current `ack_id` — what to resend after `FlushBufferedMessages`.
-    pub fn flush(&self) -> Vec<Envelope> {
-        self.unacked
-            .iter()
-            .map(|e| Envelope { ack_id: Some(self.max_received), ..e.clone() })
-            .collect()
+    ///
+    /// The resend is numbered consecutively from the peer's ack, and the
+    /// next send carries on after it, so ids a trim dropped leave no hole.
+    /// With nothing trimmed the ids are already consecutive from there and
+    /// keep their numbers. The buffered copies are restamped too: they are
+    /// what the peer now holds under those ids, and what a later ack trims.
+    pub fn flush(&mut self) -> Vec<Envelope> {
+        let mut id = self.acked;
+        for e in self.unacked.iter_mut() {
+            id += 1;
+            e.id = id;
+            e.ack_id = Some(self.max_received);
+        }
+        self.next_id = id + 1;
+        self.event_bytes = self.unacked.iter().map(event_len).sum();
+        self.unacked.iter().cloned().collect()
     }
 
     /// Highest incoming id delivered so far (0 before any).
@@ -107,19 +140,39 @@ impl ReplayBuffer {
 
     /// Encoded bytes of the buffered, unacknowledged `Event` envelopes.
     pub fn event_bytes(&self) -> usize {
-        todo!("ReplayBuffer::event_bytes")
+        self.event_bytes
     }
 
     /// Drop the oldest buffered events until [`Self::event_bytes`] is at
     /// most `budget`, counting each one lost. Nothing but events is ever
     /// dropped.
     pub fn trim_events(&mut self, budget: usize) {
-        todo!("ReplayBuffer::trim_events({budget})")
+        while self.event_bytes > budget {
+            let Some(oldest) = self.unacked.iter().position(is_event) else { break };
+            if let Some(e) = self.unacked.remove(oldest) {
+                self.event_bytes -= event_len(&e);
+                self.lost_events += 1;
+            }
+        }
     }
 
     /// Events dropped by [`Self::trim_events`] since the last call; resets
     /// the count.
     pub fn take_lost_events(&mut self) -> u64 {
-        todo!("ReplayBuffer::take_lost_events")
+        std::mem::take(&mut self.lost_events)
+    }
+}
+
+fn is_event(env: &Envelope) -> bool {
+    matches!(env.payload, Some(Payload::Event(_)))
+}
+
+/// What `env` adds to the event budget: its encoded length if it is an
+/// event, else nothing.
+fn event_len(env: &Envelope) -> usize {
+    if is_event(env) {
+        env.encoded_len()
+    } else {
+        0
     }
 }

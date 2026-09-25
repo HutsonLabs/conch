@@ -132,11 +132,12 @@ pub struct Event {
 impl Event {
     /// The event `name` with `payload` encoded.
     pub fn new(name: &str, payload: &serde_json::Value) -> Self {
-        todo!("Event::new({name}, {payload})")
+        let payload = serde_json::to_vec(payload).expect("a JSON value always serializes");
+        Self { name: name.to_string(), payload }
     }
 
     /// The payload decoded, or `None` when it isn't JSON.
     pub fn json(&self) -> Option<serde_json::Value> {
-        todo!("Event::json")
+        serde_json::from_slice(&self.payload).ok()
     }
 }
