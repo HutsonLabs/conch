@@ -12,8 +12,8 @@
 //!   and `pty://exit/<termId>` `{ gen }`.
 //!
 //! Each test runs its own tmux server (`HUT_SERVER_TMUX_SOCKET`, a unique
-//! `tmux -L` name) and kills it at the end; the user's `tmux -L hut` is never
-//! touched. Shells are `/bin/sh` (`SHELL`) in the test's temp `$HOME`.
+//! `tmux -L` name) and kills it at the end, removing its socket file; the
+//! user's `tmux -L hut` is never touched. Shells are `/bin/sh` (`SHELL`) in the test's temp `$HOME`.
 //!
 //! What is pinned (T6.3): spawn, output, resize, write, kill, exit; the
 //! tmux session outlives both the proxy and the daemon; failure paths (an
@@ -72,6 +72,28 @@ impl Fx {
         assert!(ok, "no {needle:?} in {name} within {timeout:?}; got {text:?}");
         text
     }
+}
+
+/// Test hygiene: a test's tmux server leaves no socket file behind once
+/// torn down (`kill-server` doesn't remove it, so every run would add a
+/// `hutsrv-*` to the tmux socket dir).
+#[test]
+fn a_torn_down_tmux_server_leaves_no_socket_file() {
+    let socket = {
+        let mut fx = Fx::new("hygiene");
+        let socket = fx.tmux.socket_path();
+        fx.spawn("t1", json!({ "session": "hut_hygiene", "project": "proj" }));
+        fx.write("t1", "echo up-$((20+22))\n");
+        fx.wait_output("t1", "up-42", WAIT);
+        let reported = fx.tmux.ctl(&["list-sessions", "-F", "#{socket_path}"]);
+        assert_eq!(
+            std::fs::canonicalize(reported.lines().next().unwrap_or_default()).ok(),
+            std::fs::canonicalize(&socket).ok(),
+            "the server's socket is where teardown looks for it"
+        );
+        socket
+    };
+    assert!(!socket.exists(), "{} was left behind", socket.display());
 }
 
 /// A plain shell: spawn answers the generation, keystrokes run, output is

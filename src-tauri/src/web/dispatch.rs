@@ -1188,10 +1188,11 @@ mod tests {
         assert_eq!(peer_target(&peer), Ok(Some("dev-7f3a".to_string())));
     }
 
-    /// A peer frame must be forwarded, never executed here — including for a
-    /// command this daemon does not even have. If interception ever slipped
-    /// below the match, THIS is what would happen: the local arm would answer
-    /// (or refuse) a question that was addressed to another machine.
+    /// A peer frame must be routed to the device's session (or refused),
+    /// never executed here — including for a command this daemon does not
+    /// even have. If interception ever slipped below the match, THIS is what
+    /// would happen: the local arm would answer (or refuse) a question that
+    /// was addressed to another machine.
     #[test]
     fn a_peer_conn_is_decided_before_the_command_match() {
         for cmd_args in [
@@ -1212,27 +1213,6 @@ mod tests {
                  exactly why interception has to happen above them"
             );
         }
-    }
-
-    /// The peer executes with `conn: null` — locally, on the machine that owns
-    /// the files. Nulling it on the SENDING side is also what makes a
-    /// forwarding loop unexpressible.
-    #[test]
-    fn a_forwarded_frame_carries_a_local_conn_and_nothing_else_changes() {
-        let a = json!({
-            "conn": { "kind": "peer", "id": "p1" },
-            "path": "/repo",
-            "includeIgnored": true,
-        });
-        let sent = local_conn(a);
-        assert_eq!(sent["conn"], Value::Null, "the peer runs it locally");
-        assert_eq!(sent["path"], json!("/repo"), "every other arg rides verbatim");
-        assert_eq!(sent["includeIgnored"], json!(true));
-        assert_eq!(
-            peer_target(&sent),
-            Ok(None),
-            "the forwarded frame can never be forwarded again"
-        );
     }
 
     /// A peer conn without an id is a caller bug, not a local command: it must

@@ -80,6 +80,15 @@ pub fn server_request(frame: &Message) -> Option<Value> {
     (v["type"] == "server").then_some(v)
 }
 
+/// The answer to a frame from a client that still speaks the `dispatch/1`
+/// bridge (a build from before the cut-over), which this device no longer
+/// runs: an invoke gets an error under its id that names the machine to
+/// update, the client; anything else gets nothing.
+pub fn dispatch_refusal(frame: &Message) -> Option<Message> {
+    let _ = frame;
+    todo!("Phase 8 cut-over: refuse dispatch/1 frames with the update error")
+}
+
 /// Serve one client's server link: install, run the proxy, pipe it.
 /// `client_fingerprint` is the certificate the client proved it holds.
 pub async fn serve<Si, St>(mut sink: Si, mut frames: St, client_fingerprint: String, request: Value)
@@ -455,6 +464,38 @@ mod tests {
     /// A sink that throws every frame away.
     fn drain() -> impl Sink<Message, Error = WsError> + Unpin {
         futures_util::sink::drain().sink_map_err(|e| -> WsError { match e {} })
+    }
+
+    /// T8.1: `dispatch/1` is gone. A client on a build from before the
+    /// cut-over still sends whole invoke frames over the link; each is
+    /// answered under its id with an error that tells the user to update
+    /// that client, and nothing runs here.
+    #[test]
+    fn a_dispatch_frame_is_refused_with_the_update_error() {
+        let invoke = Message::text(
+            json!({ "id": 7, "type": "invoke", "cmd": "fs_list", "args": { "path": "/", "conn": null } }).to_string(),
+        );
+        let reply = dispatch_refusal(&invoke).expect("an invoke is answered");
+        let Message::Text(reply) = reply else { panic!("a text frame, got {reply:?}") };
+        let reply: Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(reply["id"], 7, "answered under the frame's id: {reply}");
+        assert!(reply.get("ok").is_none(), "nothing ran: {reply}");
+        let err = reply["err"].as_str().unwrap_or_else(|| panic!("an error: {reply}"));
+        assert!(err.contains("update"), "names the fix: {err:?}");
+    }
+
+    /// Only invokes are answered: a ping, a server request or anything
+    /// unreadable on the old bridge gets nothing back.
+    #[test]
+    fn only_a_dispatch_invoke_is_answered() {
+        for frame in [
+            Message::text(json!({ "type": "ping" }).to_string()),
+            Message::text(json!({ "type": "server", "workspace": "w" }).to_string()),
+            Message::text("not json"),
+            Message::binary(vec![1u8, 2, 3]),
+        ] {
+            assert!(dispatch_refusal(&frame).is_none(), "{frame:?}");
+        }
     }
 
     /// A temp path for one test's copy.

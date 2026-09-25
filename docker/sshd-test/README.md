@@ -181,7 +181,7 @@ Details a suite needs to know:
   mDNS plays no part, since both daemons advertise the same host name.
 - The remote daemon runs with a minimal `PATH` and a stub `claude` in
   `~/.local/bin`, so an agent launched on it never starts the real CLI.
-- The conformance suite runs every case over this harness as `legacy_peer`,
+- The conformance suite runs every case over this harness as `server_peer`,
   seeding the remote home with `seed-repo.sh`. It needs no docker, but it is
   gated behind `HUT_SSH_IT=1` with the rest of the suite.
 

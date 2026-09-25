@@ -2004,6 +2004,18 @@ mod tests {
         assert!(!routes_through_server("no_such_command"));
     }
 
+    /// T8.1: an SSH workspace's session serves exactly the conn commands
+    /// the cut-over's routing sends it (`hut_proto::caps::carrier`), so
+    /// dispatch and the session manager can't disagree about a command.
+    #[test]
+    fn an_ssh_session_serves_what_the_cut_over_routes_to_it() {
+        use hut_proto::caps::{carrier, Carrier, ConnKind};
+        for c in command_caps() {
+            let want = carrier(c.name, ConnKind::Ssh) == Carrier::Session;
+            assert_eq!(<SshConn as SessionKey>::served(c.name), want, "{}", c.name);
+        }
+    }
+
     #[test]
     fn the_event_conn_is_the_anchor_with_only_the_fields_it_sets() {
         assert_eq!(conn_json(&conn("box")), json!({ "host": "box" }));

@@ -93,6 +93,41 @@ pub fn served_by_server(cmd: &str) -> bool {
         || command_cap(cmd).is_some_and(|c| matches!(c.route, Route::Cap(_) | Route::SshTerminal))
 }
 
+/// What a command's `conn` names: nothing (this machine), an SSH host, or a
+/// paired device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnKind {
+    Local,
+    Ssh,
+    Peer,
+}
+
+/// What carries a command to where it runs, once the legacy SSH arms and
+/// peer `dispatch/1` forwarding are gone (Phase 8): the app's `web::dispatch`
+/// and the session managers (`Sessions::route`) both decide by it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Carrier {
+    /// This app runs it: a local workspace's command, a local-only one, or
+    /// one whose arm takes no `conn` for an SSH workspace.
+    App,
+    /// The workspace's hut-server session (`remote::session::Sessions`).
+    Session,
+    /// The SSH workspace's own SSH channel: its terminals, kept off the
+    /// server as Zed keeps them, so "Open terminal on host" works while the
+    /// server is down.
+    SshChannel,
+    /// Nothing runs it. A paired device is reached only through its
+    /// hut-server, so a command the server doesn't serve can't go there,
+    /// and running it here would act on the wrong machine.
+    Refused,
+}
+
+/// Where `cmd` runs for a workspace whose `conn` is of kind `conn`.
+pub fn carrier(cmd: &str, conn: ConnKind) -> Carrier {
+    let _ = (cmd, conn);
+    todo!("Phase 8 cut-over: route every conn command by the cap table")
+}
+
 const fn read(name: &'static str, route: Route) -> CommandCap {
     CommandCap { name, route, class: RequestClass::Read }
 }

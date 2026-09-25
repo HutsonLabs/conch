@@ -571,6 +571,19 @@ mod tests {
 
     const FP: &str = "AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89";
 
+    /// T8.1: a paired device's session serves exactly what the cut-over's
+    /// routing sends it (`hut_proto::caps::carrier`), its terminals and the
+    /// companions included; nothing is left for `dispatch/1` to carry.
+    #[test]
+    fn a_device_session_serves_what_the_cut_over_routes_to_it() {
+        use hut_proto::caps::{carrier, command_caps, Carrier, ConnKind, COMPANIONS};
+        let names = command_caps().iter().map(|c| c.name).chain(COMPANIONS).chain(["cli_status", "no_such_command"]);
+        for cmd in names {
+            let want = carrier(cmd, ConnKind::Peer) == Carrier::Session;
+            assert_eq!(<PeerConn as crate::remote::session::SessionKey>::served(cmd), want, "{cmd}");
+        }
+    }
+
     /// The client half of the identifier is the prefix the peer's pairing
     /// id for that client carries, so the daemon a client reaches is keyed
     /// by who it proved it is.

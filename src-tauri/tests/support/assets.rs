@@ -194,6 +194,11 @@ impl AssetServer {
         self.state.lock().unwrap().trickle = Some(over);
     }
 
+    /// Send every file at full speed again, after [`AssetServer::trickle`].
+    pub fn steady(&self) {
+        self.state.lock().unwrap().trickle = None;
+    }
+
     /// Every request path so far.
     pub fn requests(&self) -> Vec<String> {
         self.state.lock().unwrap().log.clone()
