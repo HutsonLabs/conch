@@ -52,7 +52,7 @@ fn conn_commands(src: &str) -> BTreeSet<String> {
     let src = src.split("#[cfg(test)]").next().unwrap();
     let mut out = BTreeSet::new();
     let mut current: Option<(Vec<String>, String)> = None;
-    let mut flush = |arm: Option<(Vec<String>, String)>, out: &mut BTreeSet<String>| {
+    let flush = |arm: Option<(Vec<String>, String)>, out: &mut BTreeSet<String>| {
         if let Some((names, body)) = arm {
             if body.contains("\"conn\"") || body.contains("lsp_args!()") {
                 out.extend(names);
