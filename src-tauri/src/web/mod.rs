@@ -656,8 +656,26 @@ fn load_tls_config(
 //   browser holding a valid token can never dress up as a peer.
 
 /// Peer RPC port: one past `--sync-port`'s 6768. Advertised in the mDNS TXT
-/// record (`peerport`), so a peer discovers it rather than assuming it.
+/// record (`peerport`), so a peer discovers it rather than assuming it. This
+/// is the port every device listens on, and so the one assumed for a peer
+/// that says nothing else; this daemon's own is [`peer_port`].
 pub(crate) const PEER_PORT: u16 = 6769;
+
+/// The port this daemon's peer RPC listener binds: [`PEER_PORT`], unless
+/// `HUT_PEER_PORT` names another. The pairing port is always the one above
+/// it. The override exists for the two-daemon peer harness
+/// (src-tauri/tests/support/peer.rs): two daemons on one machine can't share
+/// a port. It is advertised like the default, so a peer finds it either way.
+pub(crate) fn peer_port() -> u16 {
+    static PORT: OnceLock<u16> = OnceLock::new();
+    *PORT.get_or_init(|| {
+        std::env::var("HUT_PEER_PORT")
+            .ok()
+            .and_then(|p| p.trim().parse::<u16>().ok())
+            .filter(|p| *p != 0 && *p < u16::MAX)
+            .unwrap_or(PEER_PORT)
+    })
+}
 
 /// A peer that connects and then says nothing must not hold a task (and a
 /// pairing slot's worth of attention) forever. Covers TLS + WS upgrade + hello.
@@ -692,10 +710,11 @@ pub(crate) fn ensure_peer_listener(app: &AppHandle) {
     // Fixed port, unlike the browser listener's fall-back-to-random: a peer
     // that can't find us is a peer we can't be reached on at all, and silently
     // moving would make that look like a pairing problem.
-    let listener = match std::net::TcpListener::bind(("0.0.0.0", PEER_PORT)) {
+    let port = peer_port();
+    let listener = match std::net::TcpListener::bind(("0.0.0.0", port)) {
         Ok(l) => l,
         Err(e) => {
-            eprintln!("hut: peer port {PEER_PORT} unavailable: {e}");
+            eprintln!("hut: peer port {port} unavailable: {e}");
             return;
         }
     };

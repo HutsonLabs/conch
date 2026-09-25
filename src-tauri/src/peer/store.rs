@@ -95,6 +95,35 @@ pub struct Pairing {
     pub address: Option<String>,
 }
 
+/// Where to reach a peer's RPC listener from a recorded address: a bare host
+/// means the default port, and a `host:port` (or `[v6]:port`) says otherwise.
+/// A bare IPv6 literal's colons are not a port. A suffix that doesn't parse
+/// as a port is left on the host, so the address fails to resolve instead of
+/// quietly meaning something else. `None` for an empty address.
+pub fn rpc_endpoint(address: &str) -> Option<(String, u16)> {
+    let addr = address.trim();
+    if addr.is_empty() {
+        return None;
+    }
+    let default = crate::web::PEER_PORT;
+    if let Some(rest) = addr.strip_prefix('[') {
+        if let Some((host, tail)) = rest.split_once(']') {
+            let port = match tail.strip_prefix(':') {
+                Some(p) => p.parse::<u16>().ok()?,
+                None => default,
+            };
+            return Some((host.to_string(), port));
+        }
+    }
+    Some(match addr.rsplit_once(':') {
+        Some((h, p)) if !h.contains(':') => match p.parse::<u16>() {
+            Ok(n) => (h.to_string(), n),
+            Err(_) => (addr.to_string(), default),
+        },
+        _ => (addr.to_string(), default),
+    })
+}
+
 impl Pairing {
     /// A new pairing, stamped now. `id` is derived from the fingerprint rather
     /// than randomly so re-pairing the same machine reuses the same handle and
@@ -519,5 +548,27 @@ mod tests {
             .collect();
         assert!(stray.is_empty(), "left behind {stray:?}");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_recorded_address_names_the_rpc_endpoint() {
+        let default = crate::web::PEER_PORT;
+        assert_eq!(rpc_endpoint("10.0.0.7"), Some(("10.0.0.7".into(), default)));
+        assert_eq!(rpc_endpoint(" mini.local "), Some(("mini.local".into(), default)));
+        assert_eq!(rpc_endpoint("127.0.0.1:24001"), Some(("127.0.0.1".into(), 24001)));
+        assert_eq!(rpc_endpoint("fe80::1"), Some(("fe80::1".into(), default)), "a bare v6 literal");
+        assert_eq!(rpc_endpoint("[fe80::1]:24001"), Some(("fe80::1".into(), 24001)));
+        assert_eq!(rpc_endpoint("[fe80::1]"), Some(("fe80::1".into(), default)));
+        assert_eq!(rpc_endpoint(""), None);
+        assert_eq!(rpc_endpoint("   "), None);
+    }
+
+    #[test]
+    fn a_suffix_that_is_not_a_port_stays_on_the_host() {
+        // So the address fails to resolve, rather than quietly meaning the
+        // host on the default port.
+        let default = crate::web::PEER_PORT;
+        assert_eq!(rpc_endpoint("127.0.0.1:notaport"), Some(("127.0.0.1:notaport".into(), default)));
+        assert_eq!(rpc_endpoint("[fe80::1]:x"), None);
     }
 }

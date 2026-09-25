@@ -782,7 +782,7 @@ fn mdns_props(
         ("name".to_string(), instance.to_string()),
         ("ws".to_string(), ws_name.to_string()),
         ("rev".to_string(), rev.to_string()),
-        ("peerport".to_string(), crate::web::PEER_PORT.to_string()),
+        ("peerport".to_string(), crate::web::peer_port().to_string()),
     ];
     if let Some(fp) = fingerprint {
         props.push(("fp".to_string(), fp.to_string()));
