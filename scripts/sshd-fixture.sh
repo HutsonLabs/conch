@@ -62,6 +62,20 @@
 # by side from one machine.
 set -euo pipefail
 
+# The owner watcher (`_release`, below) first closes whatever descriptors
+# its caller leaked into `up`: a test binary spawning from several threads
+# can leak another command's output pipe, whose reader would otherwise wait
+# on the watcher for as long as it lives (until the test binary exits:
+# a deadlock).
+if [ "${1:-}" = _release ]; then
+  for fd in $(ls /dev/fd 2>/dev/null); do
+    case "$fd" in
+      0|1|2|255) ;;
+      *) eval "exec $fd>&-" 2>/dev/null || true ;;
+    esac
+  done
+fi
+
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CTX="$ROOT/docker/sshd-test"
 # Under $HOME, not $TMPDIR: the asset tree is bind-mounted into a container,
