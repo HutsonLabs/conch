@@ -35,8 +35,8 @@
 //!   variables: a daemon is configured by its [`DaemonOpts`] only.
 //!
 //! When the test process exits, the wrapper stops the app, kills the tmux
-//! servers and hut-server daemons that ran under its home, and removes the
-//! home.
+//! servers and hut-server daemons that ran under its home (by the home's
+//! name in their command line), and removes the home.
 //!
 //! On Linux, `th web` still initializes GTK, so CI has to provide a display
 //! (Xvfb), as docker/entrypoint.sh does.
@@ -107,6 +107,10 @@ impl Daemon {
 
         let sock = home.join("web.sock");
         let log = home.join("web.log");
+        // The wrapper finds the hut-server daemons by the home's name in
+        // their command line (their log path): one whose state went to the
+        // shared /tmp/hut-<uid>, because the home is too long for its
+        // sockets, has no pid file under the home.
         let mut cmd = Command::new("/bin/sh");
         cmd.args([
             "-c",
@@ -120,8 +124,10 @@ impl Daemon {
                    [ -x "$t" ] && { "$t" -S "$s" kill-server 2>/dev/null; break; }
                  done
                done
-               find "$3" -name server.pid 2>/dev/null | while read -r f; do
-                 kill "$(cat "$f")" 2>/dev/null
+               for p in $(pgrep -f -- "${3##*/}/"); do
+                 case "$(ps -o comm= -p "$p")" in
+                   *hut-server*) kill "$p" 2>/dev/null ;;
+                 esac
                done
                rm -rf "$3""#,
             env!("CARGO_BIN_EXE_term-hut"),
