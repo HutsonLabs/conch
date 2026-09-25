@@ -223,11 +223,13 @@ function onChange(key, entry, fx) {
 
 /// Wire the store to the backend and the incident card to the store.
 /// `opts`: `{ openTerminal(), openSettings(pane), serverDir(),
-/// onServerDirChange(fn), refreshTree(), gitWatches() }` — `serverDir` and
+/// onServerDirChange(fn), relistTree(), gitWatches() }` — `serverDir` and
 /// `onServerDirChange` read and follow the `remote.server_dir` setting, which
 /// the backend is kept told of for every install (syncServerDir) and every
 /// remedy carries; the last two are what a `remote://refresh` re-reads (the
-/// file tree, and the git status watches as `[{root, conn}]`).
+/// file tree's listed directories, relisted in place so the selection, a
+/// pending cut or copy and the filter survive, and the git status watches as
+/// `[{root, conn}]`).
 export function initRemoteUi(opts) {
   syncServerDir({ invoke, serverDir: opts.serverDir, onChange: opts.onServerDirChange });
   const fx = remedyFx(opts);
@@ -235,10 +237,11 @@ export function initRemoteUi(opts) {
   remoteStatus.onRestarted((key, rehydrated) => {
     toast(restartNote(hostName(connFromKey(key)), rehydrated), "info");
   });
-  // Events the host's server had to drop while the link was down: re-read
-  // what they would have said. Quietly — nothing failed.
+  // Events from the host were lost (dropped while the link was down, or
+  // gone with a daemon that died): re-read what they would have said.
+  // Quietly and in place — nothing failed, and the user's tree state stays.
   remoteStatus.onRefresh((key) => {
-    refreshWorkspace(key, { activeConn, refreshTree: opts.refreshTree, gitWatches: opts.gitWatches, invoke });
+    refreshWorkspace(key, { activeConn, refreshTree: opts.relistTree, gitWatches: opts.gitWatches, invoke });
   });
   bindRemoteEvents(listen, remoteStatus).catch(() => {});
   // A page that loads (or a workspace that comes forward) after the events it

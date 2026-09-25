@@ -6,9 +6,11 @@
 // workspace's `RemoteClient` instead of the legacy SFTP/exec arms in ssh.rs;
 // terminals stay on their own SSH channel (plan §4, "Keep a way in"). The
 // conn-less companions of a watch or an install (`fs_unwatch`,
-// `fs_watch_files`, `unwatch_worktrees`, `lsp_install_cancel`) carry nothing
-// that names a host, so `Sessions::route` records where the command they
-// follow went and sends them there.
+// `unwatch_worktrees`, `lsp_install_cancel`, and an `fs_watch_files` that
+// names no `conn`) carry nothing that names a host, so `Sessions::route`
+// records where the command they follow went and sends them there. The
+// window's tree watch replaces its last one without an unwatch, so when a
+// client's tree moves off a host, `route` unwatches it there itself.
 //
 // The session for a conn is created lazily by its first command and
 // connected exactly once, whatever the number of commands that raced to
@@ -25,13 +27,19 @@
 //   `remote://restarted` {conn, rehydrated} when a fresh daemon replaced one
 //   that died, counting what it was given back (below). `conn` is the
 //   anchor's `{host, user?, port?}`;
-// - what the server pushes (`fs://changed`, `lsp://diagnostics`,
-//   `git://status`, `worktree://changed`, …) is re-emitted under its own
-//   name with its payload untouched, so the window can't tell a remote
-//   watcher from a local one; and `remote://refresh` {conn} once per resync
-//   after which the server said it had dropped events while the link was
-//   down: the window re-reads what they would have said (the tree, if it is
-//   on that host, and every status watch there);
+// - what the server pushes under the namespaces it serves an SSH workspace
+//   (`fs://changed`, `lsp://diagnostics`, `git://status`,
+//   `worktree://changed`, …; [`SERVER_EVENT_NAMESPACES`]) is re-emitted
+//   under its own name with its payload untouched, so the window can't tell
+//   a remote watcher from a local one. Any other name a host sends is
+//   dropped: the app's own events (`remote://*`, `file://open`, `peer://*`,
+//   …) and terminal output are never a host's to raise;
+// - `remote://refresh` {conn} whenever events from that host were lost: a
+//   resync after which the server said it had dropped some while the link
+//   was down, a fresh daemon that replaced a dead one (what the dead one
+//   held is gone, and nothing watched in between), or the session's own
+//   event queue overflowing. The window re-reads what they would have said
+//   (the tree, if it is on that host, and every status watch there);
 // - what a routed command asks the daemon to hold open is recorded as an
 //   intent (a tree watch or open-file set per web client, a status watch, a
 //   worktree watch, and every open LSP document with the text the editor
@@ -257,13 +265,20 @@ pub struct Sessions {
 #[derive(Default)]
 struct Companions {
     /// Each web client's tree watch (`fs_watch`), for its `fs_unwatch` and
-    /// `fs_watch_files`. Kept past an unwatch: the open files of a tree on
-    /// a host are still on that host.
+    /// a conn-less `fs_watch_files`. Kept past an unwatch: the open files of
+    /// a tree on a host are still on that host.
     trees: HashMap<String, SshConn>,
+    /// Each web client's open-file set (`fs_watch_files`), so a set that
+    /// moves elsewhere is cleared on the host it left.
+    files: HashMap<String, SshConn>,
     /// Each `watch_worktrees` anchor, for its `unwatch_worktrees`.
     anchors: HashMap<String, SshConn>,
     /// Each `lsp_install_start` id, for its `lsp_install_cancel`.
     installs: HashMap<String, SshConn>,
+    /// A client's watches being let go of on a host its tree or open files
+    /// left (`Sessions::release`), by client and host: a watch sent there
+    /// again waits for it, so the late unwatch can't undo the new watch.
+    releasing: HashMap<(String, SshConn), JoinHandle<()>>,
 }
 
 /// Record `key`'s target: `conn` for a host, nothing for the app.
@@ -399,44 +414,110 @@ impl Sessions {
     /// `crate::GUI_CLIENT`, or a browser tab's id): what the server keeps
     /// per subscriber is kept under `client` ([`session_args`]).
     pub async fn call_as(&self, client: &str, conn: &SshConn, cmd: &str, args: Value) -> Result<Value, String> {
+        if matches!(cmd, "fs_watch" | "fs_watch_files") {
+            let releasing = self.routes.lock().unwrap().releasing.remove(&(client.to_string(), conn.clone()));
+            if let Some(release) = releasing {
+                let _ = release.await;
+            }
+        }
         self.call(conn, cmd, session_args(client, cmd, args)).await
     }
 
     /// The SSH workspace whose session runs `cmd` for web client `client`,
     /// or `None` when the app runs it itself (a local or peer `conn`, a
     /// terminal, a command no capability serves). A command with a `conn`
-    /// goes where its `conn` says when [`routes_through_server`]; the
-    /// conn-less companions of a watch or an install go to the host that
-    /// watch or install lives on, as recorded when it was routed:
-    /// `fs_unwatch` and `fs_watch_files` follow `client`'s tree watch
-    /// (`fs_watch`), `unwatch_worktrees` its `anchorId`'s `watch_worktrees`,
-    /// and `lsp_install_cancel` its `id`'s `lsp_install_start`. The legacy
+    /// goes where its `conn` says when [`routes_through_server`], and so
+    /// does an `fs_watch_files` that names its paths' `conn` (the editor
+    /// sends its local tabs with `conn: null`). The conn-less companions of
+    /// a watch or an install go to the host that watch or install lives on,
+    /// as recorded when it was routed: `fs_unwatch` and a conn-less
+    /// `fs_watch_files` follow `client`'s tree watch (`fs_watch`),
+    /// `unwatch_worktrees` its `anchorId`'s `watch_worktrees`, and
+    /// `lsp_install_cancel` its `id`'s `lsp_install_start`.
+    ///
+    /// A client's tree watch or open-file set that goes anywhere but the
+    /// host it was on is let go of there ([`Sessions::release`]). The legacy
     /// switch (`HUT_REMOTE_LEGACY=1`) is the caller's to apply.
     pub fn route(&self, client: &str, cmd: &str, args: &Value) -> Option<SshConn> {
-        // Reading a record never consumes it: the webview's invokes are
-        // routed twice (`take_remote_invoke`, then `dispatch`).
+        // Reading a record never consumes it, and routing the same command
+        // again releases nothing: the webview's invokes are routed twice
+        // (`take_remote_invoke`, then `dispatch`).
         let key = |k: &str| args.get(k).and_then(Value::as_str);
-        let recorded = |map: fn(&Companions) -> &HashMap<String, SshConn>, k: Option<&str>| {
-            k.and_then(|k| map(&self.routes.lock().unwrap()).get(k).cloned())
-        };
+        let mut routes = self.routes.lock().unwrap();
         match cmd {
-            "fs_unwatch" | "fs_watch_files" => return recorded(|r| &r.trees, Some(client)),
-            "unwatch_worktrees" => return recorded(|r| &r.anchors, key("anchorId")),
-            "lsp_install_cancel" => return recorded(|r| &r.installs, key("id")),
+            "fs_unwatch" => return routes.trees.get(client).cloned(),
+            "unwatch_worktrees" => return key("anchorId").and_then(|k| routes.anchors.get(k).cloned()),
+            "lsp_install_cancel" => return key("id").and_then(|k| routes.installs.get(k).cloned()),
+            "fs_watch_files" => {
+                let conn = match args.get("conn") {
+                    Some(_) => ssh_conn(args),
+                    None => routes.trees.get(client).cloned(),
+                };
+                let left = routes.files.get(client).filter(|&was| Some(was) != conn.as_ref()).cloned();
+                remember(&mut routes.files, Some(client), &conn);
+                if let Some(left) = left {
+                    self.release(&mut routes, client, &left, &["fs_watch_files"]);
+                }
+                return conn;
+            }
             _ => {}
         }
         if !routes_through_server(cmd) {
             return None;
         }
         let conn = ssh_conn(args);
-        let mut routes = self.routes.lock().unwrap();
         match cmd {
-            "fs_watch" => remember(&mut routes.trees, Some(client), &conn),
+            "fs_watch" => {
+                let left = routes.trees.get(client).filter(|&was| Some(was) != conn.as_ref()).cloned();
+                remember(&mut routes.trees, Some(client), &conn);
+                if let Some(left) = left {
+                    // Open files that followed the tree there go with it.
+                    let files = routes.files.get(client) == Some(&left);
+                    if files {
+                        routes.files.remove(client);
+                    }
+                    self.release(&mut routes, client, &left, if files { &["fs_unwatch", "fs_watch_files"] } else { &["fs_unwatch"] });
+                }
+            }
             "watch_worktrees" => remember(&mut routes.anchors, key("anchorId"), &conn),
             "lsp_install_start" => remember(&mut routes.installs, key("id"), &conn),
             _ => {}
         }
         conn
+    }
+
+    /// Let go of `client`'s watches `cmds` (`fs_unwatch`, and
+    /// `fs_watch_files` with no paths) on host `left`, which its tree or
+    /// open files just moved off: their intents are forgotten now, so a
+    /// fresh daemon there is never given them back, and the requests go out
+    /// in the background, in order, after any earlier release there. A host
+    /// with no session never had them.
+    fn release(&self, routes: &mut Companions, client: &str, left: &SshConn, cmds: &[&'static str]) {
+        let Some(session) = self.sessions.lock().unwrap().get(left).cloned() else { return };
+        let requests: Vec<(&'static str, Value)> = cmds
+            .iter()
+            .map(|&cmd| {
+                let args = if cmd == "fs_watch_files" { json!({ "paths": [] }) } else { json!({}) };
+                (cmd, session_args(client, cmd, args))
+            })
+            .collect();
+        for (cmd, args) in &requests {
+            if let Some(Hold::Forget(key)) = hold(cmd, args) {
+                session.client.forget_intent(&key);
+            }
+        }
+        let key = (client.to_string(), left.clone());
+        let earlier = routes.releasing.remove(&key);
+        let client = session.client.clone();
+        let task = session.runtime.spawn(async move {
+            if let Some(earlier) = earlier {
+                let _ = earlier.await;
+            }
+            for (cmd, args) in requests {
+                let _ = client.request(cmd, args).await;
+            }
+        });
+        routes.releasing.insert(key, task);
     }
 
     /// The `remote_state` object for `conn`.
@@ -743,16 +824,24 @@ impl Session {
     }
 
     /// Handle every client event so far, in order: the chip's state, the
-    /// incident and restart notes, and the server log.
+    /// incident and restart notes, the server log, and what the server
+    /// pushed. Events the queue overflowed with before they were read are
+    /// lost like events the daemon dropped, so the window is asked to
+    /// re-read.
     fn pump(&self) {
         let mut events = self.events.lock().unwrap();
         loop {
             match events.try_recv() {
                 Ok(event) => self.on_event(event),
-                Err(TryRecvError::Lagged(_)) => continue,
+                Err(TryRecvError::Lagged(_)) => self.refresh(),
                 Err(TryRecvError::Empty | TryRecvError::Closed) => return,
             }
         }
+    }
+
+    /// `remote://refresh {conn}`: events from this host were lost.
+    fn refresh(&self) {
+        (self.emit)("remote://refresh", json!({ "conn": self.conn_json }));
     }
 
     fn on_event(&self, event: ClientEvent) {
@@ -772,8 +861,12 @@ impl Session {
             ClientEvent::Incident(error) => {
                 (self.emit)("remote://incident", json!({ "conn": self.conn_json, "error": error }));
             }
+            // Rehydration re-arms the watches, but the dead daemon's
+            // buffered events, and whatever changed while nothing watched,
+            // are gone.
             ClientEvent::ServerRestarted { rehydrated } => {
                 (self.emit)("remote://restarted", json!({ "conn": self.conn_json, "rehydrated": rehydrated }));
+                self.refresh();
             }
             ClientEvent::ServerLog(line) => {
                 let mut log = self.log.lock().unwrap();
@@ -783,10 +876,11 @@ impl Session {
                 log.push_back(line);
             }
             ClientEvent::Reconnected | ClientEvent::RehydrationFailed { .. } => {}
-            ClientEvent::ServerEvent { name, payload } => (self.emit)(&name, payload),
-            ClientEvent::EventsLost { .. } => {
-                (self.emit)("remote://refresh", json!({ "conn": self.conn_json }));
+            ClientEvent::ServerEvent { name, payload } if server_event(&name) => (self.emit)(&name, payload),
+            ClientEvent::ServerEvent { name, .. } => {
+                eprintln!("[remote] dropped an event {:?} from {}: not a namespace the server pushes", name, self.conn_json);
             }
+            ClientEvent::EventsLost { .. } => self.refresh(),
         }
     }
 
@@ -811,6 +905,20 @@ impl Drop for Session {
             pumper.abort();
         }
     }
+}
+
+/// The event namespaces hut-server pushes for an SSH workspace: its
+/// watchers (`fs://changed`, `fs://file-changed`), git status and worktree
+/// watches, and language servers (`lsp://diagnostics`, `lsp://status`,
+/// `lsp://install`, …). Not `pty://`: an SSH terminal is its own channel,
+/// never the server's. The peer route keeps a list like it
+/// (`relay_target` in src/peer/route.rs).
+const SERVER_EVENT_NAMESPACES: [&str; 4] = ["fs://", "git://", "lsp://", "worktree://"];
+
+/// Whether an event a host's server pushed is one to re-emit: named under
+/// one of [`SERVER_EVENT_NAMESPACES`].
+fn server_event(name: &str) -> bool {
+    SERVER_EVENT_NAMESPACES.iter().any(|ns| name.starts_with(ns))
 }
 
 /// The text a command gets while the workspace's server is unavailable:

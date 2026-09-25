@@ -2817,11 +2817,18 @@ function offerDiscard(tab, conn) {
 /// buffers are skipped — there's no notify over SSH, the same degrade as the
 /// tree's fs_watch. A tab that hasn't been activated yet has no conn bound,
 /// so it counts as remote whenever the anchor it belongs to is.
+/// Whether a tab's file is on this machine. A tab's conn is bound when it
+/// first loads, and `null` there means local (a scratch tab in a host's
+/// workspace is pinned so); only a tab never loaded yet (`undefined`) is
+/// the active workspace's.
+const isLocalTab = (t) => (t.conn === undefined ? activeConn() : t.conn) == null;
+
+/// Watch the open local files for outside changes. The set names its conn
+/// (this machine), so the backend never takes these paths to the host the
+/// tree is on.
 function syncFileWatch() {
-  const paths = tabs
-    .filter((t) => t.kind === "file" && (t.conn ?? activeConn()) == null)
-    .map((t) => t.path);
-  invoke("fs_watch_files", { paths }).catch(() => {});
+  const paths = tabs.filter((t) => t.kind === "file" && isLocalTab(t)).map((t) => t.path);
+  invoke("fs_watch_files", { paths, conn: null }).catch(() => {});
 }
 
 // Focus the editor (called by the view toggle when Editor becomes active).
@@ -2987,7 +2994,7 @@ export function initEditor() {
       pendingChanged = new Set();
       for (const path of paths) {
         const tab = fileTab(path);
-        if (!tab || (tab.conn ?? activeConn()) != null) continue;
+        if (!tab || !isLocalTab(tab)) continue;
         const decision = core.externalChange(tab);
         if (decision === "reload") reloadFromDisk(null);
         else if (decision === "refresh") { tab.state = null; tab.scrollTop = 0; }

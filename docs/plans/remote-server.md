@@ -595,14 +595,25 @@ reads *test first → implementation*.
     git's pushers (`git_status_watch`/`unwatch`/`poke`, `watch_worktrees`),
     run on its hut-server session. SSH terminals (`pty_*`) stay on their own
     SSH channel. The conn-less companions go where the command they follow
-    went: `fs_unwatch` and `fs_watch_files` follow the same web client's
-    `fs_watch`, `unwatch_worktrees` its anchor's `watch_worktrees`, and
+    went: `fs_unwatch` follows the same web client's `fs_watch`,
+    `unwatch_worktrees` its anchor's `watch_worktrees`, and
     `lsp_install_cancel` its id's `lsp_install_start`
     (`Sessions::route`; `HUT_REMOTE_LEGACY=1` still keeps the legacy arms).
+    `fs_watch_files` goes by the `conn` it names (the editor sends its local
+    tabs with `conn: null`, so they stay in the app); only one that names
+    none follows the client's `fs_watch`. A client's tree watch or open-file
+    set that moves off a host is unwatched there by the app (the window's
+    `fs_watch` replaces the last one without an unwatch), and its intents
+    there are forgotten.
   - **Contract.** Server events are re-emitted under their own names with
-    their payloads untouched. A resync whose `Ack` reports `lost_events`
-    emits one `remote://refresh {conn}`; the window then relists the tree
-    if it is on that host and pokes every git status watch there.
+    their payloads untouched, but only under `fs://`, `git://`, `lsp://` and
+    `worktree://` (`SERVER_EVENT_NAMESPACES`); anything else a host sends is
+    dropped, as the peer route's `relay_target` does. `remote://refresh
+    {conn}` goes out once per resync whose `Ack` reports `lost_events`,
+    after every daemon restart, and when the session's own event queue
+    overflowed; the window then relists the tree's listed directories in
+    place if it is on that host (selection, pending cut and filter kept) and
+    pokes every git status watch there.
   - **Rehydration intents** are tree and open-file watches (per client),
     status watches, worktree watches and open LSP documents (latest text
     only). `lsp_start` records none, since a document starts its own server.
