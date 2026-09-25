@@ -25,8 +25,19 @@
 //! a paired peer sends, and they land in `web::dispatch`, which calls the same
 //! command bodies the webview IPC does. The `conn` argument routes them: to
 //! `SshManager` for `{host}`, over the peer link for `{kind:"peer", id}`.
-//! Nothing in the app changes for the test, and the path under test is the
-//! one users run.
+//! The SSH path under test is exactly the one users run. The peer path needed
+//! two changes to the app before it could be driven from one machine, and
+//! `legacy_peer` pins the app with both of them in:
+//!
+//! - `HUT_PEER_PORT` moves a daemon's peer RPC listener (pairing is the port
+//!   above it), so two daemons can listen side by side. Unset, the ports are
+//!   the shipped 6769/6770.
+//! - A paired device is dialed at the address it was paired at when mDNS has
+//!   no answer for it, and a pairing made on a non-default port records that
+//!   port. Before this, a device mDNS couldn't see failed at once with "not on
+//!   the subnet". Now a device that is offline but has a recorded address
+//!   costs one dial: a refused connection fails at once, and a silent one
+//!   after the 10 s dial timeout. `tests/peer_recorded_address.rs` pins both.
 //!
 //! Every mode has a [`Host`]: the machine the workspace lives on, with an
 //! oracle that inspects it independently of the code under test. For SSH

@@ -15,7 +15,10 @@
 //! and its own agent directory. Nothing from the user's real home leaks in,
 //! and nothing the daemon writes leaks out. `/tmp` rather than `$TMPDIR`
 //! because the socket path must stay under the 104-byte `sun_path` limit, and
-//! macOS's `$TMPDIR` alone eats half of it.
+//! macOS's `$TMPDIR` alone eats half of it. `/tmp` is shared with every other
+//! user, so the home is made fresh, with an unguessable name, mode 0700, and
+//! never reused: nobody else can plant a `.ssh/config`, a stub `claude` or a
+//! pairing store in it first.
 //!
 //! On Linux, `th web` still initializes GTK, so CI has to provide a display
 //! (Xvfb), as docker/entrypoint.sh does.
@@ -54,13 +57,11 @@ pub struct DaemonOpts {
 }
 
 impl Daemon {
-    /// Start a daemon whose home is `/tmp/hut-<name>-<pid>`. `setup` runs on
-    /// the fresh, empty home before the app starts, to write whatever it
-    /// should find there (an ssh config, stub binaries, …).
+    /// Start a daemon whose home is a new `/tmp/hut-<name>-<pid>-<random>`.
+    /// `setup` runs on the fresh, empty home before the app starts, to write
+    /// whatever it should find there (an ssh config, stub binaries, …).
     pub fn start(name: &str, opts: DaemonOpts, setup: impl FnOnce(&Path)) -> Daemon {
-        let home = PathBuf::from(format!("/tmp/hut-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(&home).unwrap();
+        let home = private_home(name);
         setup(&home);
 
         let sock = home.join("web.sock");
@@ -121,6 +122,26 @@ impl Daemon {
     pub fn log(&self) -> String {
         std::fs::read_to_string(&self.log).unwrap_or_default()
     }
+}
+
+/// Create `/tmp/hut-<name>-<pid>-<random>`, mode 0700. The create is
+/// exclusive: a path that already exists, whoever made it, is never used, and
+/// another random suffix is tried instead.
+fn private_home(name: &str) -> PathBuf {
+    use std::hash::{BuildHasher, RandomState};
+    use std::os::unix::fs::DirBuilderExt;
+    for attempt in 0u32..100 {
+        // RandomState is seeded from the OS's randomness per process, and the
+        // attempt number varies it within one.
+        let suffix = RandomState::new().hash_one((attempt, Instant::now())) & 0xffff_ffff;
+        let home = PathBuf::from(format!("/tmp/hut-{name}-{}-{suffix:08x}", std::process::id()));
+        match std::fs::DirBuilder::new().mode(0o700).create(&home) {
+            Ok(()) => return home,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => panic!("cannot create {}: {e}", home.display()),
+        }
+    }
+    panic!("no free /tmp/hut-{name}-* home after 100 tries");
 }
 
 /// A WebSocket client to one daemon's `web::dispatch`.

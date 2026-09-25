@@ -15,9 +15,13 @@
 //! ```
 //!
 //! Each case starts its own container (`hut-fixself-<case>`) and removes it
-//! when it finishes. The asset server is shared by every fixture container,
-//! and its fault state is global, so the cases that touch it hold
-//! [`ASSETS`] for their whole run.
+//! when it finishes. Every case runs in its own fixture scope
+//! (`HUT_FIXTURE_SCOPE=selftest`), so the network and asset server it
+//! recreates and faults are never the ones a conformance run in the same
+//! worktree is using. Within the scope the asset server is shared by every
+//! container, and its fault state is global, so the cases that touch it hold
+//! [`ASSETS`] for their whole run. The cases call `up` from parallel threads;
+//! the script serializes them itself.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -48,9 +52,27 @@ fn script() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("scripts/sshd-fixture.sh")
 }
 
-/// Run `sshd-fixture.sh` with `args`, returning its raw output.
+/// The fixture scope the self-test runs in.
+const SCOPE: &str = "selftest";
+
+/// Run `sshd-fixture.sh` with `args` in the self-test's scope, returning its
+/// raw output.
 fn fixture(args: &[&str]) -> Output {
-    Command::new(script()).args(args).output().expect("run sshd-fixture.sh")
+    fixture_in(SCOPE, args)
+}
+
+/// Run `sshd-fixture.sh` with `args` in fixture scope `scope`.
+fn fixture_in(scope: &str, args: &[&str]) -> Output {
+    Command::new(script()).args(args).env("HUT_FIXTURE_SCOPE", scope).output().expect("run sshd-fixture.sh")
+}
+
+/// Parse `up`/`env` output into its `KEY=VALUE` pairs.
+fn parse_env(out: &Output) -> HashMap<String, String> {
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.split_once('='))
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
 }
 
 /// One fixture container, removed again when the case ends.
@@ -65,11 +87,7 @@ fn up(case: &str, switches: &[&str]) -> HashMap<String, String> {
     args.extend_from_slice(switches);
     let out = fixture(&args);
     assert!(out.status.success(), "up {switches:?} failed:\n{}", String::from_utf8_lossy(&out.stderr));
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|l| l.split_once('='))
-        .map(|(k, v)| (k.to_string(), v.to_string()))
-        .collect()
+    parse_env(&out)
 }
 
 impl Host {
@@ -182,7 +200,7 @@ fn no_egress_blocks_the_internet_but_not_the_assets() {
 
     // Recreate the asset server under the running container. The second `up`
     // is identical, so it reuses the sshd container.
-    let out = Command::new("docker").args(["rm", "-f", "hut-fixture-assets"]).output().unwrap();
+    let out = Command::new("docker").args(["rm", "-f", h.var("HUT_SSH_IT_ASSET_CONTAINER")]).output().unwrap();
     assert!(out.status.success());
     let again = up("no-egress", &["--no-egress"]);
     assert_eq!(again["HUT_SSH_IT_PORT"], h.var("HUT_SSH_IT_PORT"), "the sshd container was replaced");
@@ -379,4 +397,81 @@ fn a_user_state_dir_is_left_alone() {
     let mode = std::fs::metadata(&state).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o755, "the state dir's mode was changed");
     let _ = std::fs::remove_dir_all(&state);
+}
+
+// --- sharing the machine --------------------------------------------------------
+
+/// The names of the running containers, or the networks (`kind`), that `up`
+/// labelled with namespace `scope_label`.
+fn docker_names(kind: &str, scope_label: &str) -> Vec<String> {
+    let out = Command::new("docker")
+        .args([kind, "ls", "--format", "{{.Names}}", "--filter", &format!("label=hut.fixture.ns={scope_label}")])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).lines().map(str::to_string).collect()
+}
+
+/// Several `up`s at once on a scope with no network and no asset server yet
+/// all succeed: the script serializes them instead of racing to create the
+/// same network and container. Each scope gets its own docker names, and
+/// `down --all` removes its own scope's containers and nothing else.
+#[test]
+fn a_scope_is_its_own_and_parallel_ups_share_it_safely() {
+    if !enabled() {
+        return;
+    }
+    let scope = format!("selftest-cold-{}", std::process::id());
+    let _ = fixture_in(&scope, &["down", "--all"]);
+    let ups: Vec<_> = ["a", "b", "c"]
+        .into_iter()
+        .map(|n| {
+            let scope = scope.clone();
+            std::thread::spawn(move || fixture_in(&scope, &["up", "--name", &format!("hut-fixself-cold-{n}")]))
+        })
+        .collect();
+    let envs: Vec<_> = ups
+        .into_iter()
+        .map(|t| {
+            let out = t.join().unwrap();
+            assert!(out.status.success(), "a parallel up failed:\n{}", String::from_utf8_lossy(&out.stderr));
+            parse_env(&out)
+        })
+        .collect();
+
+    // One namespace for the scope, and names that carry it.
+    let ns = envs[0]["HUT_SSH_IT_NS"].clone();
+    assert!(envs.iter().all(|e| e["HUT_SSH_IT_NS"] == ns));
+    for e in &envs {
+        assert_eq!(e["HUT_SSH_IT_CONTAINER"], format!("{}-{ns}", e["HUT_SSH_IT_NAME"]));
+        assert_eq!(e["HUT_SSH_IT_ASSET_CONTAINER"], format!("hut-fixture-assets-{ns}"));
+    }
+    let other = parse_env(&fixture(&["up", "--name", "hut-fixself-other-scope"]));
+    assert_ne!(other["HUT_SSH_IT_NS"], ns, "two scopes share a namespace");
+    assert_ne!(other["HUT_SSH_IT_ASSET_CONTAINER"], envs[0]["HUT_SSH_IT_ASSET_CONTAINER"]);
+
+    // The image is the one for the platform the env names.
+    let image = Command::new("docker")
+        .args(["inspect", "-f", "{{.Config.Image}}", &envs[0]["HUT_SSH_IT_CONTAINER"]])
+        .output()
+        .unwrap();
+    let image = String::from_utf8_lossy(&image.stdout).trim().to_string();
+    let arch = envs[0]["HUT_SSH_IT_PLATFORM"].rsplit('/').next().unwrap().to_string();
+    assert!(image.contains(&format!("-{arch}-")), "image {image} is not tagged for {arch}");
+
+    let mut containers = docker_names("container", &ns);
+    containers.sort();
+    let mut want: Vec<String> = envs.iter().map(|e| e["HUT_SSH_IT_CONTAINER"].clone()).collect();
+    want.push(envs[0]["HUT_SSH_IT_ASSET_CONTAINER"].clone());
+    want.sort();
+    assert_eq!(containers, want);
+
+    let out = fixture_in(&scope, &["down", "--all"]);
+    assert!(out.status.success(), "down --all failed:\n{}", String::from_utf8_lossy(&out.stderr));
+    assert!(docker_names("container", &ns).is_empty(), "down --all left its scope's containers");
+    assert!(docker_names("network", &ns).is_empty(), "down --all left its scope's network");
+    assert!(
+        docker_names("container", &other["HUT_SSH_IT_NS"]).contains(&other["HUT_SSH_IT_CONTAINER"]),
+        "down --all in one scope removed another scope's container"
+    );
+    let _ = fixture(&["down", "--name", "hut-fixself-other-scope"]);
 }

@@ -634,6 +634,14 @@ mod tests {
             crate::peer::store::rpc_endpoint(&recorded_address("fe80::1", 24002)),
             Some(("fe80::1".to_string(), 24001))
         );
+        // A host typed already bracketed is bracketed once, not twice.
+        assert_eq!(recorded_address("[fe80::1]", 24002), "[fe80::1]:24001");
+        // A zone-scoped link-local address keeps its zone inside the brackets.
+        assert_eq!(recorded_address("fe80::1%en0", 24002), "[fe80::1%en0]:24001");
+        assert_eq!(
+            crate::peer::store::rpc_endpoint(&recorded_address("fe80::1%en0", 24002)),
+            Some(("fe80::1%en0".to_string(), 24001))
+        );
     }
 
     #[test]
