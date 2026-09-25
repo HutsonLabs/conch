@@ -253,6 +253,7 @@ async fn a_daemon_that_panics_at_the_first_connect_counts_as_a_crash() {
     let host = FakeHost::new();
     host.panic_on_hello(10);
     let client = Arc::new(hut_client::RemoteClient::new(Arc::new(host.clone()), support::config("ws", &["fs"])));
+    let events = support::Events::record(&client);
 
     client.connect().await.expect_err("the daemon panics on Hello");
     assert_eq!(host.hello_panics(), 1);
@@ -267,8 +268,56 @@ async fn a_daemon_that_panics_at_the_first_connect_counts_as_a_crash() {
     );
     assert_eq!(host.hello_panics(), 3, "the first connect's crash was counted");
     assert!(client.error().unwrap().detail.contains("injected fault: panic@hello"));
+    assert_tripped_incident_is_shown(&client, &events).await;
 
     let connects = host.connects().len();
     tokio::time::sleep(Duration::from_secs(600)).await;
     assert_eq!(host.connects().len(), connects, "a tripped breaker stops retrying on its own");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_breaker_trip_after_a_network_failure_replaces_the_transient_incident() {
+    let host = FakeHost::new();
+    let (client, events) = connected(Arc::new(host.clone()), "ws").await;
+
+    // The host becomes unreachable and the daemon dies with it: the round
+    // ends on the network, with a Transient incident open.
+    host.set_refusing(true);
+    host.kill_daemon();
+    wait_state(&client, LinkState::Disconnected, Duration::from_secs(120)).await;
+    let first = events.incidents();
+    assert_eq!(first.len(), 1, "one incident for the lost network: {first:?}");
+    assert_eq!(first[0].kind, Kind::Transient);
+
+    // The network is back, but every daemon started now panics on Hello.
+    host.set_refusing(false);
+    host.panic_on_hello(10);
+    client.retry();
+    assert!(
+        wait_for(Duration::from_secs(120), || client.error().is_some_and(|e| e.kind == Kind::Bug)).await,
+        "the breaker trips, got {:?}",
+        client.error()
+    );
+    assert_eq!(host.hello_panics(), 3, "three crashes, then stop");
+    assert_tripped_incident_is_shown(&client, &events).await;
+}
+
+/// After the breaker tripped, what the user sees and what a request gets
+/// are the same `Bug` with the panic text and the server-log remedy, even
+/// if an earlier incident was still open.
+async fn assert_tripped_incident_is_shown(client: &Arc<hut_client::RemoteClient>, events: &support::Events) {
+    let bug = client.error().expect("the tripped breaker's error");
+    assert_eq!(bug.kind, Kind::Bug);
+    assert_eq!(bug.remedy, Remedy::ShowServerLog);
+    assert!(bug.detail.contains("injected fault: panic@hello"), "the panic text: {:?}", bug.detail);
+    assert!(
+        wait_for(Duration::from_secs(1), || events.incidents().last() == Some(&bug)).await,
+        "the Bug is the incident shown, got {:?}",
+        events.incidents()
+    );
+    assert_eq!(events.incidents().iter().filter(|e| e.kind == Kind::Bug).count(), 1, "the Bug is shown once");
+    match client.request("fs_read_text", json!({"path": "/r"})).await {
+        Err(RequestError::Disconnected { error, .. }) => assert_eq!(error, bug, "a request fails with the Bug"),
+        other => panic!("a request fails with the incident, got {other:?}"),
+    }
 }
