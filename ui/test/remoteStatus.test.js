@@ -151,7 +151,7 @@ test("malformed events are ignored rather than creating a phantom workspace", ()
 
 // --- the transport -----------------------------------------------------------
 
-test("bindRemoteEvents subscribes to the three remote:// events and folds their payloads in", async () => {
+test("bindRemoteEvents subscribes to the four remote:// events and folds their payloads in", async () => {
   const handlers = new Map();
   const listen = (name, fn) => {
     handlers.set(name, fn);
@@ -159,7 +159,12 @@ test("bindRemoteEvents subscribes to the three remote:// events and folds their 
   };
   const s = createRemoteStatus();
   await bindRemoteEvents(listen, s);
-  expect([...handlers.keys()].sort()).toEqual(["remote://incident", "remote://restarted", "remote://state"]);
+  expect([...handlers.keys()].sort()).toEqual([
+    "remote://incident",
+    "remote://refresh",
+    "remote://restarted",
+    "remote://state",
+  ]);
   handlers.get("remote://state")({ payload: { conn: BOX, state: "reconnecting" } });
   handlers.get("remote://incident")({ payload: { conn: BOX, error: spawnFailed } });
   expect(s.get(BOX)).toMatchObject({ state: "reconnecting", error: spawnFailed });

@@ -98,6 +98,15 @@ export function createRemoteStatus() {
       restartSubs.add(fn);
       return () => restartSubs.delete(fn);
     },
+    /// `remote://refresh {conn}`: the server dropped events the window
+    /// never heard, so what they would have said must be re-read.
+    refresh(_p) {
+      throw new Error("remote://refresh: not implemented");
+    },
+    /// Run `fn(key)` for every `remote://refresh`; returns the unsubscribe.
+    onRefresh(_fn) {
+      throw new Error("onRefresh: not implemented");
+    },
   };
 }
 
@@ -110,6 +119,15 @@ export async function bindRemoteEvents(listen, store) {
     listen("remote://restarted", (e) => store.restarted(e?.payload)),
   ]);
   return () => offs.forEach((off) => off?.());
+}
+
+/// Re-read what a workspace's lost events would have told the window
+/// (`remote://refresh` for store key `key`): relist the file tree when the
+/// active anchor is on that host, and poke every git status watch on it so
+/// the service sends a fresh snapshot. `deps`: `{ activeConn(), refreshTree(),
+/// gitWatches() → [{root, conn}], invoke }`.
+export async function refreshWorkspace(_key, _deps) {
+  throw new Error("refreshWorkspace: not implemented");
 }
 
 /// Ask the backend (`remote_state {conn}`) where a workspace stands, for a

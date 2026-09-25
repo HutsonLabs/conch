@@ -208,6 +208,16 @@ pub enum ClientEvent {
     Incident(RemoteError),
     /// A line from the daemon's log stream.
     ServerLog(String),
+    /// Something the server pushed unasked (an `Event` envelope): the app's
+    /// own event name and JSON payload (`fs://changed`, `lsp://diagnostics`,
+    /// `git://status`, `pty://output/<term_id>`, …), exactly as sent, once
+    /// each and in the order the server sent them, for the app to re-emit
+    /// verbatim.
+    ServerEvent { name: String, payload: Value },
+    /// A resync found that the server dropped `count` events while no client
+    /// was attached (the flush `Ack`'s `lost_events`): whatever they would
+    /// have said must be re-read. Only reported when `count` > 0.
+    EventsLost { count: u64 },
 }
 
 /// A request's successful result.

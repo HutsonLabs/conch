@@ -31,8 +31,9 @@
 //! back to the legacy arms fails there.
 //!
 //! The LSP and agent-launch cases need the `lsp` and `agents` capabilities,
-//! which hut-server serves from Phase 6; until then they stay `#[ignore]`d in
-//! the server modes.
+//! which hut-server serves from Phase 6, when the app routes an SSH
+//! workspace's `lsp` and `agents` commands through its session as well; they
+//! run in every wired server mode.
 //!
 //! ## The seam
 //!
@@ -746,8 +747,8 @@ fn run(mode: Mode, case: fn(&mut Ctx)) {
 
 /// Declare the cases once and get one `#[test]` per case per mode, e.g.
 /// `legacy_ssh::fs_list_root` and `server_ssh::fs_list_root`. The first list
-/// is the `fs`/`search`/`git` cases, which every server mode serves now; the
-/// second (after `;`) needs capabilities hut-server serves from Phase 6.
+/// is the `fs`/`search`/`git` cases; the second (after `;`) needs the `lsp`
+/// and `agents` capabilities hut-server serves from Phase 6.
 macro_rules! conformance {
     ($($case:ident),* $(,)? ; $($later:ident),* $(,)?) => {
         mod legacy_ssh {
@@ -760,19 +761,11 @@ macro_rules! conformance {
         }
         mod server_mem {
             $( #[test] fn $case() { super::run(super::Mode::ServerMem, super::cases::$case) } )*
-            $(
-                #[test]
-                #[ignore = "hut-server serves lsp and agents in Phase 6"]
-                fn $later() { super::run(super::Mode::ServerMem, super::cases::$later) }
-            )*
+            $( #[test] fn $later() { super::run(super::Mode::ServerMem, super::cases::$later) } )*
         }
         mod server_ssh {
             $( #[test] fn $case() { super::run(super::Mode::ServerSsh, super::cases::$case) } )*
-            $(
-                #[test]
-                #[ignore = "hut-server serves lsp and agents in Phase 6"]
-                fn $later() { super::run(super::Mode::ServerSsh, super::cases::$later) }
-            )*
+            $( #[test] fn $later() { super::run(super::Mode::ServerSsh, super::cases::$later) } )*
         }
         mod server_peer {
             $(

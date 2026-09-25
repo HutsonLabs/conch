@@ -337,6 +337,20 @@ impl Sessions {
         self.call(conn, cmd, session_args(client, cmd, args)).await
     }
 
+    /// The SSH workspace whose session runs `cmd` for web client `client`,
+    /// or `None` when the app runs it itself (a local or peer `conn`, a
+    /// terminal, a command no capability serves). A command with a `conn`
+    /// goes where its `conn` says when [`routes_through_server`]; the
+    /// conn-less companions of a watch or an install go to the host that
+    /// watch or install lives on, as recorded when it was routed:
+    /// `fs_unwatch` and `fs_watch_files` follow `client`'s tree watch
+    /// (`fs_watch`), `unwatch_worktrees` its `anchorId`'s `watch_worktrees`,
+    /// and `lsp_install_cancel` its `id`'s `lsp_install_start`. The legacy
+    /// switch (`HUT_REMOTE_LEGACY=1`) is the caller's to apply.
+    pub fn route(&self, client: &str, cmd: &str, args: &Value) -> Option<SshConn> {
+        todo!("route {cmd} for {client} with {args}")
+    }
+
     /// The `remote_state` object for `conn`.
     pub fn state(&self, conn: &SshConn) -> Value {
         let session = self.sessions.lock().unwrap().get(conn).cloned();
@@ -681,6 +695,8 @@ impl Session {
                 log.push_back(line);
             }
             ClientEvent::Reconnected | ClientEvent::RehydrationFailed { .. } => {}
+            ClientEvent::ServerEvent { name, payload } => todo!("re-emit {name} {payload}"),
+            ClientEvent::EventsLost { count } => todo!("remote://refresh after {count} lost events"),
         }
     }
 
@@ -1241,12 +1257,20 @@ mod tests {
 
     // ---- routing -----------------------------------------------------------
 
+    /// Phase 6: every served capability routes through the server, `watch`,
+    /// `lsp` and `agents` included, and git's pushers with the rest of
+    /// `git`. SSH terminals stay on their own SSH channel (plan §4 "Keep a
+    /// way in"), and local-only commands stay local.
     #[test]
-    fn exactly_the_fs_search_and_git_commands_route_through_the_server() {
+    fn every_served_capability_but_the_terminal_routes_through_the_server() {
         for c in command_caps() {
-            let want = matches!(c.route, Route::Cap(Cap::Fs | Cap::Search | Cap::Git));
+            let want = matches!(c.route, Route::Cap(Cap::Fs | Cap::Search | Cap::Git | Cap::Watch | Cap::Lsp | Cap::Agents));
             assert_eq!(routes_through_server(c.name), want, "{}", c.name);
         }
+        for cmd in ["fs_watch", "lsp_hover", "lsp_start", "new_agent_launch", "agents_list", "git_status_watch", "git_status_unwatch", "git_status_poke", "watch_worktrees"] {
+            assert!(routes_through_server(cmd), "{cmd}");
+        }
+        assert!(!routes_through_server("pty_spawn"), "SSH terminals keep their own channel");
         // Commands that take no conn never reach a session.
         assert!(!routes_through_server("cli_status"));
         assert!(!routes_through_server("no_such_command"));
@@ -2109,5 +2133,466 @@ mod tests {
 
         assert_prefix(&verified(&home, "fs_trash", json!({ "path": at(&home, "half") })).await, "unverified:");
         assert_prefix(&verified(&home, "fs_trash", json!({ "path": at(&home, "file.txt") })).await, "not done:");
+    }
+
+    // ---- routing the conn-less companions (Phase 6) -------------------------------
+
+    fn box_conn() -> Value {
+        json!({ "host": "box" })
+    }
+
+    fn no_sessions() -> Sessions {
+        let transport_for: TransportFor = Arc::new(|conn: &SshConn| {
+            Arc::new(MemTransport::new(PathBuf::from("/nonexistent/hut-server"), PathBuf::from("/nonexistent"), identifier(conn)))
+                as Arc<dyn Transport>
+        });
+        Sessions::new(transport_for, Arc::new(|_: &str, _: Value| {}))
+    }
+
+    /// A command with a `conn` runs on that conn's session exactly when the
+    /// cap table sends its capability to the server: never a terminal, a
+    /// local-only command, a local workspace or a paired device.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_routed_command_runs_where_its_conn_says() {
+        let sessions = no_sessions();
+        for c in command_caps() {
+            let args = json!({ "conn": box_conn(), "path": "/r", "root": "/r" });
+            let want = routes_through_server(c.name).then(|| conn("box"));
+            assert_eq!(sessions.route("gui", c.name, &args), want, "{}", c.name);
+        }
+        let full = json!({ "conn": { "host": "box", "user": "me", "port": 2222 }, "path": "/r" });
+        assert_eq!(
+            sessions.route("gui", "fs_list", &full),
+            Some(SshConn { host: "box".into(), user: Some("me".into()), port: Some(2222) })
+        );
+        for local in [json!({ "path": "/r" }), json!({ "path": "/r", "conn": null })] {
+            assert_eq!(sessions.route("gui", "fs_list", &local), None, "{local}");
+            assert_eq!(sessions.route("gui", "lsp_hover", &local), None, "{local}");
+        }
+        let peer = json!({ "path": "/r", "conn": { "kind": "peer", "id": "p1" } });
+        assert_eq!(sessions.route("gui", "fs_list", &peer), None, "a peer conn is the peer route's");
+        assert_eq!(sessions.route("gui", "pty_spawn", &json!({ "termId": "t1", "conn": box_conn() })), None);
+        for companion in ["pty_write", "pty_resize", "pty_kill"] {
+            assert_eq!(sessions.route("gui", companion, &json!({ "termId": "t1" })), None, "{companion}");
+        }
+    }
+
+    /// `fs_unwatch` and `fs_watch_files` carry no conn: they go to the host
+    /// the same client's tree watch lives on, and stay in the app for a
+    /// client whose watch is local (or who has none). One client's record
+    /// never moves another's.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_clients_unwatch_and_open_files_follow_its_tree_watch() {
+        let sessions = no_sessions();
+        let files = json!({ "paths": ["/r/a.rs"] });
+        assert_eq!(sessions.route("tab-1", "fs_unwatch", &json!({})), None, "no watch yet: the app's");
+        assert_eq!(sessions.route("tab-1", "fs_watch_files", &files), None);
+
+        assert_eq!(sessions.route("tab-1", "fs_watch", &json!({ "path": "/r", "conn": box_conn() })), Some(conn("box")));
+        assert_eq!(sessions.route("tab-1", "fs_unwatch", &json!({})), Some(conn("box")));
+        assert_eq!(sessions.route("tab-1", "fs_watch_files", &files), Some(conn("box")));
+        assert_eq!(sessions.route("tab-2", "fs_unwatch", &json!({})), None, "another client's watch is its own");
+        assert_eq!(sessions.route("gui", "fs_watch_files", &files), None);
+
+        // The client's tree moves to another host, then to a local folder.
+        assert_eq!(sessions.route("tab-1", "fs_watch", &json!({ "path": "/s", "conn": { "host": "other" } })), Some(conn("other")));
+        assert_eq!(sessions.route("tab-1", "fs_unwatch", &json!({})), Some(conn("other")));
+        assert_eq!(sessions.route("tab-1", "fs_watch", &json!({ "path": "/l", "conn": null })), None);
+        assert_eq!(sessions.route("tab-1", "fs_unwatch", &json!({})), None);
+        assert_eq!(sessions.route("tab-1", "fs_watch_files", &files), None);
+    }
+
+    /// `unwatch_worktrees` follows its `anchorId`'s `watch_worktrees`, and
+    /// `lsp_install_cancel` its `id`'s `lsp_install_start`, whichever client
+    /// sends them.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn worktree_unwatches_and_install_cancels_follow_what_they_stop() {
+        let sessions = no_sessions();
+        let watch = json!({ "anchorId": "a1", "repoPath": "/r", "conn": box_conn() });
+        assert_eq!(sessions.route("gui", "watch_worktrees", &watch), Some(conn("box")));
+        assert_eq!(sessions.route("tab-1", "unwatch_worktrees", &json!({ "anchorId": "a1" })), Some(conn("box")));
+        assert_eq!(sessions.route("gui", "unwatch_worktrees", &json!({ "anchorId": "a2" })), None, "a local anchor's");
+
+        let install = json!({ "id": "i1", "server": "rust-analyzer", "command": "true", "conn": box_conn() });
+        assert_eq!(sessions.route("gui", "lsp_install_start", &install), Some(conn("box")));
+        assert_eq!(sessions.route("gui", "lsp_install_cancel", &json!({ "id": "i1" })), Some(conn("box")));
+        assert_eq!(sessions.route("gui", "lsp_install_cancel", &json!({ "id": "i9" })), None, "a local install's");
+    }
+
+    // ---- the server's events, re-emitted (Phase 6) --------------------------------
+
+    /// The stub language server (docker/sshd-test/stub-lsp.py), logging
+    /// every message it gets to `log` as "<pid> <method>".
+    fn stub_lsp(log: &Path) -> Vec<String> {
+        let stub = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("docker/sshd-test/stub-lsp.py");
+        vec![
+            "env".into(),
+            format!("HUT_STUB_LSP_LOG={}", log.display()),
+            "python3".into(),
+            stub.to_string_lossy().into_owned(),
+        ]
+    }
+
+    /// How many `method` messages the stub logged.
+    fn stub_count(log: &Path, method: &str) -> usize {
+        let text = std::fs::read_to_string(log).unwrap_or_default();
+        text.lines().filter(|l| l.split_whitespace().nth(1) == Some(method)).count()
+    }
+
+    /// An `lsp_hover` on `path` with `text` (the editor sends the live
+    /// buffer with every request).
+    fn hover(root: &Path, path: &Path, text: &str, cmd: &[String]) -> Value {
+        json!({
+            "root": root.to_string_lossy(), "path": path.to_string_lossy(), "langId": "rust",
+            "cmd": cmd, "line": 0, "character": 0, "text": text,
+        })
+    }
+
+    /// The stub's diagnostic for a "TODO" at `line`:`ch`.
+    fn todo_at(line: u64, ch: u64) -> Value {
+        json!({
+            "range": { "start": { "line": line, "character": ch }, "end": { "line": line, "character": ch + 4 } },
+            "severity": 2, "source": "hut-stub-lsp", "message": format!("TODO at {line}:{ch}"),
+        })
+    }
+
+    /// A git repo at `dir` with one commit.
+    fn git_repo(dir: &Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@t")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@t")
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join("README"), "hi\n").unwrap();
+        git(&["add", "README"]);
+        git(&["commit", "-q", "-m", "one"]);
+    }
+
+    /// Whether `h` emitted an `fs://changed` for `root` naming `dir`.
+    fn saw_change(events: &[Value], root: &Path, dir: &Path) -> bool {
+        events.iter().any(|p| {
+            p["root"] == root.to_string_lossy().as_ref()
+                && p["dirs"].as_array().is_some_and(|d| d.iter().any(|x| x == dir.to_string_lossy().as_ref()))
+        })
+    }
+
+    /// T6.1 through the session: a watch registered on the server turns a
+    /// file created under it into the app's own `fs://changed` event, name
+    /// and payload exactly as hut-core emitted them, within a second.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_watched_change_on_the_host_is_the_apps_fs_event() {
+        let home = Home::new();
+        let h = Harness::new(&home);
+        let c = conn("box");
+        let root = home.path().join("tree");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        h.sessions.call_as("gui", &c, "fs_watch", json!({ "path": root.to_string_lossy() })).await.expect("fs_watch");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        let touched = std::time::Instant::now();
+        std::fs::write(root.join("sub/new.txt"), "x").unwrap();
+        assert!(
+            eventually(|| saw_change(&h.events("fs://changed"), &root, &root.join("sub"))).await,
+            "no fs://changed: {:?}",
+            h.events.lock().unwrap()
+        );
+        assert!(touched.elapsed() < Duration::from_secs(1), "{:?} after the touch", touched.elapsed());
+        let event = h.events("fs://changed").into_iter().find(|p| saw_change(&[p.clone()], &root, &root.join("sub"))).unwrap();
+        let keys: Vec<&String> = event.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["dirs", "root"], "hut-core's payload, nothing added: {event}");
+    }
+
+    /// Diagnostics the server's language server publishes, and the git
+    /// status service's snapshot, reach the app under their own names with
+    /// hut-core's payloads.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn lsp_and_git_events_on_the_host_are_the_apps_events() {
+        let home = Home::new();
+        let h = Harness::new(&home);
+        let c = conn("box");
+        let repo = home.path().join("repo");
+        git_repo(&repo);
+        let log = home.path().join("stub.log");
+        let path = repo.join("src/main.rs");
+
+        let text = "fn main() {\n    // TODO: one\n}\n";
+        h.sessions.call_as("gui", &c, "lsp_hover", hover(&repo, &path, text, &stub_lsp(&log))).await.expect("lsp_hover");
+        let want = json!({ "path": path.to_string_lossy(), "diagnostics": [todo_at(1, 7)] });
+        assert!(
+            eventually(|| h.events("lsp://diagnostics").contains(&want)).await,
+            "no lsp://diagnostics {want}: {:?}",
+            h.events.lock().unwrap()
+        );
+
+        h.sessions.call_as("gui", &c, "git_status_watch", json!({ "root": repo.to_string_lossy() })).await.expect("git_status_watch");
+        std::fs::write(repo.join("README"), "changed\n").unwrap();
+        h.sessions.call_as("gui", &c, "git_status_poke", json!({ "root": repo.to_string_lossy() })).await.expect("git_status_poke");
+        assert!(
+            eventually(|| h.events("git://status").iter().any(|p| p["root"] == repo.to_string_lossy().as_ref() && p.get("snapshot").is_some())).await,
+            "no git://status for the repo: {:?}",
+            h.events.lock().unwrap()
+        );
+    }
+
+    // ---- intents and rehydration (T5.6, Phase 6) ------------------------------------
+
+    /// What a routed command asks the daemon to hold open is recorded as an
+    /// intent, so a fresh daemon can be given it back: a tree watch, a
+    /// status watch, and every open LSP document with the text the editor
+    /// last sent (one intent per document, however often it is edited).
+    /// Undoing it forgets the intent; a read, or a command that failed,
+    /// records nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_session_records_what_a_fresh_daemon_must_be_given_back() {
+        let home = Home::new();
+        let h = Harness::new(&home);
+        let c = conn("box");
+        let repo = home.path().join("repo");
+        git_repo(&repo);
+        let cmd = stub_lsp(&home.path().join("stub.log"));
+        let path = repo.join("src/lib.rs");
+        let repo_s = repo.to_string_lossy().into_owned();
+
+        h.sessions.call_as("gui", &c, "fs_list", json!({ "path": repo_s })).await.expect("fs_list");
+        let client = h.sessions.client(&c).await.expect("connected");
+        assert!(client.intents().is_empty(), "a read holds nothing open: {:?}", client.intents());
+
+        h.sessions.call_as("gui", &c, "fs_watch", json!({ "path": repo_s })).await.expect("fs_watch");
+        h.sessions.call_as("gui", &c, "git_status_watch", json!({ "root": repo_s })).await.expect("git_status_watch");
+        h.sessions.call_as("gui", &c, "lsp_hover", hover(&repo, &path, "fn first_version() {}\n", &cmd)).await.expect("hover v1");
+        h.sessions.call_as("gui", &c, "lsp_hover", hover(&repo, &path, "fn second_version() {}\n", &cmd)).await.expect("hover v2");
+        let intents = client.intents();
+        assert_eq!(intents.len(), 3, "{intents:?}");
+        let shown = format!("{intents:?}");
+        assert!(shown.contains("second_version") && !shown.contains("first_version"), "the latest text only: {shown}");
+
+        let missing = home.path().join("missing").to_string_lossy().into_owned();
+        h.sessions.call_as("tab-1", &c, "fs_watch", json!({ "path": missing })).await.expect_err("no such dir");
+        assert_eq!(client.intents().len(), 3, "a failed watch holds nothing: {:?}", client.intents());
+
+        h.sessions.call_as("gui", &c, "fs_unwatch", json!({})).await.expect("fs_unwatch");
+        h.sessions.call_as("gui", &c, "git_status_unwatch", json!({ "root": repo_s })).await.expect("git_status_unwatch");
+        let left = client.intents();
+        assert_eq!(left.len(), 1, "only the document is still open: {left:?}");
+        assert!(format!("{left:?}").contains("second_version"), "{left:?}");
+    }
+
+    /// The `hut-server run` daemon's pid for this home's only daemon.
+    fn daemon_pid(home: &Home) -> Option<i32> {
+        let mut stack = vec![home.path().to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if entry.file_name() == "server.pid" {
+                    return std::fs::read_to_string(&path).ok()?.trim().parse().ok();
+                }
+            }
+        }
+        None
+    }
+
+    fn kill_daemon(home: &Home) -> i32 {
+        let pid = daemon_pid(home).expect("a daemon's pid file");
+        let ok = std::process::Command::new("kill").args(["-9", &pid.to_string()]).status().unwrap().success();
+        assert!(ok, "kill -9 {pid}");
+        pid
+    }
+
+    /// T5.6/T6.x: a daemon killed with `-9` is replaced by a fresh one, which
+    /// is given back every recorded intent: the watch fires again, the status
+    /// watch reports again, and the language server is started anew with the
+    /// document's latest text, so its diagnostics come back without the
+    /// editor asking. `remote://restarted` counts the intents given back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_restarted_daemon_is_given_back_the_watches_and_documents() {
+        let home = Home::new();
+        let h = Harness::new(&home);
+        let c = conn("box");
+        let repo = home.path().join("repo");
+        git_repo(&repo);
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        let log = home.path().join("stub.log");
+        let cmd = stub_lsp(&log);
+        let path = repo.join("src/main.rs");
+        let repo_s = repo.to_string_lossy().into_owned();
+
+        h.sessions.call_as("gui", &c, "fs_watch", json!({ "path": repo_s })).await.expect("fs_watch");
+        h.sessions.call_as("gui", &c, "git_status_watch", json!({ "root": repo_s })).await.expect("git_status_watch");
+        h.sessions.call_as("gui", &c, "lsp_hover", hover(&repo, &path, "// TODO one\n", &cmd)).await.expect("hover v1");
+        let latest = "// TODO one\n// TODO two\n";
+        h.sessions.call_as("gui", &c, "lsp_hover", hover(&repo, &path, latest, &cmd)).await.expect("hover v2");
+        assert!(eventually(|| stub_count(&log, "initialize") == 1).await);
+        let before = daemon_pid(&home);
+        h.events.lock().unwrap().clear();
+
+        kill_daemon(&home);
+        let want = json!({ "conn": { "host": "box" }, "rehydrated": 3 });
+        assert!(
+            eventually(|| h.events("remote://restarted").contains(&want)).await,
+            "{want}: {:?}",
+            h.events("remote://restarted")
+        );
+        assert_ne!(daemon_pid(&home), before, "a fresh daemon");
+
+        // The document is open in the fresh daemon's language server, with
+        // the latest text: its diagnostics arrive unasked.
+        let diags = json!({ "path": path.to_string_lossy(), "diagnostics": [todo_at(0, 3), todo_at(1, 3)] });
+        assert!(
+            eventually(|| h.events("lsp://diagnostics").contains(&diags)).await,
+            "no rehydrated diagnostics {diags}: {:?}",
+            h.events("lsp://diagnostics")
+        );
+        assert_eq!(stub_count(&log, "initialize"), 2, "a fresh language server for the fresh daemon");
+        assert!(
+            eventually(|| h.events("git://status").iter().any(|p| p["root"] == repo_s.as_str())).await,
+            "the status watch reports again"
+        );
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        std::fs::create_dir_all(repo.join("after")).unwrap();
+        std::fs::write(repo.join("after/x.txt"), "x").unwrap();
+        assert!(eventually(|| saw_change(&h.events("fs://changed"), &repo, &repo.join("after"))).await, "the watch fires again");
+        assert_eq!(h.events("remote://restarted").len(), 1, "one note");
+    }
+
+    /// Sessions over `switch`, emitting into the returned log, with a short
+    /// heartbeat and background retry.
+    async fn switched_recording(
+        home: &Home,
+        c: &SshConn,
+        env: &[(&str, &str)],
+    ) -> (Arc<Sessions>, Arc<Switch>, Arc<Mutex<Vec<(String, Value)>>>) {
+        let mut switch = Switch::new(home, c);
+        {
+            let s = Arc::get_mut(&mut switch).unwrap();
+            for &(k, v) in env {
+                s.inner = s.inner.clone().with_env(k, v);
+            }
+        }
+        let t = switch.clone();
+        let transport_for: TransportFor = Arc::new(move |_: &SshConn| t.clone() as Arc<dyn Transport>);
+        let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+        let sink = events.clone();
+        let emit: Emit = Arc::new(move |name: &str, payload: Value| sink.lock().unwrap().push((name.to_string(), payload)));
+        let timing = Timing {
+            heartbeat_interval: Duration::from_millis(500),
+            heartbeat_timeout: Duration::from_millis(500),
+            reconnect_timeout: Duration::from_secs(2),
+            background_retry: Duration::from_millis(500),
+        };
+        let sessions = Arc::new(Sessions::new(transport_for, emit).with_timing(timing));
+        (sessions, switch, events)
+    }
+
+    fn named(events: &Mutex<Vec<(String, Value)>>, name: &str) -> Vec<Value> {
+        events.lock().unwrap().iter().filter(|(n, _)| n == name).map(|(_, p)| p.clone()).collect()
+    }
+
+    /// T6.2 through the session: a dropped link resumes the same daemon, and
+    /// a resumed daemon is given nothing again: the language server is still
+    /// the first one (`initialize` once, the document opened once), hover
+    /// answers within a second, the watch still fires, and there is no
+    /// "server restarted" note.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_plain_reconnect_replays_nothing_and_keeps_the_language_server() {
+        let home = Home::new();
+        let c = conn("box");
+        let (sessions, switch, events) = switched_recording(&home, &c, &[]).await;
+        let root = home.path().join("tree");
+        std::fs::create_dir_all(&root).unwrap();
+        let log = home.path().join("stub.log");
+        let cmd = stub_lsp(&log);
+        let path = root.join("a.rs");
+        let text = "fn needle() {}\n";
+
+        sessions.call_as("gui", &c, "fs_watch", json!({ "path": root.to_string_lossy() })).await.expect("fs_watch");
+        sessions.call_as("gui", &c, "lsp_hover", hover(&root, &path, text, &cmd)).await.expect("hover");
+        let opened = stub_count(&log, "textDocument/didOpen");
+        assert_eq!(stub_count(&log, "initialize"), 1);
+        let pid = daemon_pid(&home);
+
+        switch.cut_links();
+        assert!(eventually(|| named(&events, "remote://state").iter().any(|s| s["state"] == "reconnecting")).await);
+        assert!(eventually(|| sessions.state(&c)["state"] == "connected").await, "{}", sessions.state(&c));
+        assert_eq!(daemon_pid(&home), pid, "the same daemon");
+
+        let asked = std::time::Instant::now();
+        let mut args = hover(&root, &path, text, &cmd);
+        args["character"] = json!(4);
+        let h = sessions.call_as("gui", &c, "lsp_hover", args).await.expect("hover after the reconnect");
+        assert!(asked.elapsed() < Duration::from_secs(1), "hover took {:?}", asked.elapsed());
+        assert_eq!(h["contents"]["value"], "`needle`", "{h}");
+        assert_eq!(stub_count(&log, "initialize"), 1, "the language server stayed warm");
+        assert_eq!(stub_count(&log, "textDocument/didOpen"), opened, "nothing was opened again");
+        assert!(named(&events, "remote://restarted").is_empty(), "{:?}", events.lock().unwrap());
+
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        std::fs::create_dir_all(root.join("later")).unwrap();
+        std::fs::write(root.join("later/x"), "x").unwrap();
+        assert!(eventually(|| saw_change(&named(&events, "fs://changed"), &root, &root.join("later"))).await, "the watch survived");
+    }
+
+    /// Events the daemon had to drop while the link was down (its detached
+    /// budget, `HUT_SERVER_EVENT_BUDGET` here) can't be replayed, so the app
+    /// tells the window to re-read what they would have said:
+    /// `remote://refresh {conn}`, once per resync that lost any.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn lost_events_ask_the_window_to_refresh() {
+        let home = Home::new();
+        let c = conn("box");
+        let (sessions, switch, events) = switched_recording(&home, &c, &[("HUT_SERVER_EVENT_BUDGET", "1")]).await;
+        let root = home.path().join("tree");
+        std::fs::create_dir_all(&root).unwrap();
+        sessions.call_as("gui", &c, "fs_watch", json!({ "path": root.to_string_lossy() })).await.expect("fs_watch");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        switch.refuse(true);
+        switch.cut_links();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        for i in 0..20 {
+            std::fs::create_dir_all(root.join(format!("d{i}"))).unwrap();
+            std::fs::write(root.join(format!("d{i}/f")), "x").unwrap();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        switch.refuse(false);
+
+        let want = json!({ "conn": { "host": "box" } });
+        assert!(
+            eventually(|| named(&events, "remote://refresh").contains(&want)).await,
+            "no remote://refresh: {:?}",
+            events.lock().unwrap()
+        );
+        assert!(eventually(|| sessions.state(&c)["state"] == "connected").await);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(named(&events, "remote://refresh"), vec![want], "once");
+    }
+
+    /// A reconnect that lost nothing asks for no refresh.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_reconnect_that_lost_nothing_asks_for_no_refresh() {
+        let home = Home::new();
+        let c = conn("box");
+        let (sessions, switch, events) = switched_recording(&home, &c, &[]).await;
+        let root = home.path().join("tree");
+        std::fs::create_dir_all(&root).unwrap();
+        sessions.call_as("gui", &c, "fs_watch", json!({ "path": root.to_string_lossy() })).await.expect("fs_watch");
+        switch.cut_links();
+        assert!(eventually(|| named(&events, "remote://state").iter().any(|s| s["state"] == "reconnecting")).await);
+        assert!(eventually(|| sessions.state(&c)["state"] == "connected").await);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(named(&events, "remote://refresh").is_empty(), "{:?}", events.lock().unwrap());
     }
 }
