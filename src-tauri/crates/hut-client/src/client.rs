@@ -16,7 +16,10 @@
 // Requests made meanwhile are queued, not failed. When the attempts run out
 // the workspace is `Disconnected`: queued and new requests fail with one
 // grouped incident, and a background retry (30 s doubling to 5 min, reset by
-// `on_wake`/`on_network_change`) keeps trying. Requests already sent are
+// `on_wake`/`on_network_change`) keeps trying. Each attempt is bounded at
+// every step (the transport's connect, the flush, the `Hello`), so a host
+// that went to sleep mid-handshake cannot hold a round at one attempt.
+// Requests already sent are
 // settled then too (reads fail, mutations come back `Unverified`), so a later
 // resume of the same daemon must not run them: the flush resends their ids as
 // `Ping`s, keeping the sequence whole while executing nothing.
@@ -24,8 +27,12 @@
 // Daemon restart (the plan's, not Zed's): if `--reconnect` finds no daemon,
 // the client starts a fresh one, replays the rehydration registry into it,
 // resends unacknowledged reads, and hands every unacknowledged mutation back
-// as `Outcome::Unverified` for the caller to check. Three crashes in 5 min
-// trip the breaker, which stops with a `Bug` carrying the panic text.
+// as `Outcome::Unverified` for the caller to check. An intent the fresh
+// daemon rejects, or that cannot be sent, is reported, never dropped. A
+// crash is a daemon death with its panic record in the log stream, whether
+// it died in a session or before answering `Hello` (on any connect). Three
+// crashes in 5 min trip the breaker, which stops with a `Bug` carrying the
+// panic text.
 //
 // Shape: `RemoteClient` is a handle on shared state behind one mutex. Each
 // link (one proxy) has a reader task (frames in, plus the heartbeat tick), a
@@ -82,6 +89,11 @@ const HEARTBEAT_TICK: Duration = Duration::from_millis(100);
 /// How long a `FlushBufferedMessages` may go unanswered on a reconnect
 /// (Zed's `resync(HEARTBEAT_TIMEOUT)`).
 const RESYNC_TIMEOUT: Duration = HEARTBEAT_TIMEOUT;
+
+/// How long a reconnect attempt waits for the transport to hand over a
+/// running proxy: the `ConnectTimeout=30` Zed gives ssh. The initial connect
+/// has its own overall 60 s instead.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long a fresh daemon may take to answer `Hello` during a reconnect
 /// attempt: longer than the proxy's 10 s wait for a new daemon's sockets.
@@ -155,9 +167,13 @@ pub enum ClientEvent {
     /// A reconnect resumed the same daemon session.
     Reconnected,
     /// The daemon was gone and a fresh one now serves the workspace; the
-    /// user sees one "server restarted" note. `rehydrated` intents were
-    /// replayed into it.
+    /// user sees one "server restarted" note. `rehydrated` intents were sent
+    /// to it (those that could not be sent are not counted).
     ServerRestarted { rehydrated: usize },
+    /// An intent did not come back after a daemon restart: the fresh daemon
+    /// rejected its request, or the request could not be sent. The intent
+    /// stays recorded; its owner decides what to do (reopen, tell the user).
+    RehydrationFailed { key: String, message: String },
     /// A new incident to show: one per workspace per incident, never one per
     /// failed request.
     Incident(RemoteError),
@@ -204,6 +220,13 @@ pub struct Intent {
 /// Turns an intent into the request (`cmd`, `args`) that re-establishes it.
 pub type Rehydrator = Arc<dyn Fn(&Intent) -> (String, Value) + Send + Sync>;
 
+/// A rehydrator's request for the intent `key`.
+struct Rehydration {
+    key: String,
+    cmd: String,
+    args: Value,
+}
+
 /// One workspace's connection to hut-server.
 pub struct RemoteClient {
     shared: Arc<Shared>,
@@ -243,7 +266,7 @@ impl RemoteClient {
             i.last_status = None;
             s.sync_state(&mut i);
         }
-        match tokio::time::timeout(INITIAL_CONNECT_TIMEOUT, s.fresh_session(None)).await {
+        match tokio::time::timeout(INITIAL_CONNECT_TIMEOUT, s.fresh_session(false)).await {
             Ok(Ok((ends, negotiated))) => {
                 {
                     let mut i = s.lock();
@@ -254,10 +277,12 @@ impl RemoteClient {
                 s.spawn_supervisor(Phase::Connected(ends));
                 Ok(negotiated)
             }
-            Ok(Err(err)) => Err(s.initial_connect_failed(Some(err))),
+            // A first crash can't trip the breaker, but it is counted.
+            Ok(Err(Failure::Attempt(err) | Failure::Trip(err))) => Err(s.initial_connect_failed(err)),
             Err(_elapsed) => {
                 s.teardown().await;
-                Err(s.initial_connect_failed(None))
+                let showing = s.lock().last_status;
+                Err(s.initial_connect_failed(gave_up(showing, INITIAL_CONNECT_TIMEOUT)))
             }
         }
     }
@@ -459,6 +484,9 @@ struct Inner {
     pending: HashMap<u64, Pending>,
     /// The current session's envelope ids of the pending requests sent in it.
     by_wire: HashMap<u32, u64>,
+    /// The current session's envelope ids of rehydrated intents (by key)
+    /// the daemon has not answered yet.
+    rehydrating: HashMap<u32, String>,
     /// The current session's envelope ids of requests settled when the
     /// workspace went `Disconnected`, while still unacknowledged. A flush
     /// resends each as a `Ping`, so the caller's answer stays true.
@@ -508,6 +536,7 @@ impl Inner {
             next_key: 0,
             pending: HashMap::new(),
             by_wire: HashMap::new(),
+            rehydrating: HashMap::new(),
             cancelled: HashSet::new(),
             queue: VecDeque::new(),
             orphans: Vec::new(),
@@ -557,13 +586,19 @@ impl Inner {
         }
     }
 
-    /// Send a request nobody awaits (a rehydrated intent).
-    fn send_unowned(&mut self, cmd: String, args: Value) {
+    /// Send the request that re-establishes intent `key`. Nobody awaits it,
+    /// so its answer is watched for by id instead; `Err` says why it could
+    /// not be sent.
+    fn rehydrate(&mut self, key: String, cmd: String, args: Value) -> Result<(), String> {
         let args = serde_json::to_vec(&args).expect("a JSON value always serializes");
-        let env = Envelope { payload: Some(Payload::Request(Request { cmd, args })), ..Default::default() };
-        if let Ok(env) = self.replay.send(env) {
-            self.write(env);
+        if cmd.len() + args.len() + ENVELOPE_OVERHEAD > MAX_FRAME_LEN {
+            return Err(format!("{cmd}: the request is too large to send ({} bytes of args)", args.len()));
         }
+        let env = Envelope { payload: Some(Payload::Request(Request { cmd: cmd.clone(), args })), ..Default::default() };
+        let env = self.replay.send(env).map_err(|_overflow| format!("{cmd}: too many requests awaiting acknowledgement"))?;
+        self.rehydrating.insert(env.id, key);
+        self.write(env);
+        Ok(())
     }
 
     fn resolve(&mut self, key: u64, result: Result<Outcome, RequestError>) {
@@ -711,9 +746,14 @@ impl Shared {
     // ---- links ------------------------------------------------------------------
 
     /// Start a proxy, reporting the transport's stages live and in order.
-    async fn open(&self, reconnect: bool) -> Result<Connection, RemoteError> {
+    /// A connect still running after `limit` is dropped and fails as a
+    /// transient error at the stage that was showing.
+    async fn open(&self, reconnect: bool, limit: Option<Duration>) -> Result<Connection, RemoteError> {
+        self.lock().last_status = None;
         let (sink, mut stages) = StatusSink::channel();
         let mut connect = self.transport.connect(reconnect, sink);
+        let deadline = sleep_for(limit);
+        tokio::pin!(deadline);
         loop {
             tokio::select! {
                 biased;
@@ -723,6 +763,10 @@ impl Shared {
                         self.status(stage);
                     }
                     return result;
+                }
+                _ = &mut deadline => {
+                    let showing = self.lock().last_status;
+                    return Err(gave_up(showing, limit.unwrap_or_default()));
                 }
             }
         }
@@ -761,6 +805,7 @@ impl Shared {
             sent.sort_unstable();
             i.orphans.extend(sent.into_iter().map(|(_, key)| key));
             i.replay = ReplayBuffer::new(i.replay_capacity);
+            i.rehydrating.clear();
             i.cancelled.clear();
             i.established = false;
         }
@@ -857,13 +902,22 @@ impl Shared {
                     let _ = tx.send(theirs);
                 }
             }
-            Some(Payload::Response(response)) => i.answer(to, parse_result(&response.result)),
-            Some(Payload::Error(error)) => i.answer(to, Err(RequestError::Remote { message: error.message })),
+            Some(Payload::Response(response)) => self.settle(i, to, parse_result(&response.result)),
+            Some(Payload::Error(error)) => self.settle(i, to, Err(RequestError::Remote { message: error.message })),
             // A command with no result; a `Ping`'s answer matches nothing.
-            Some(Payload::Ack(_)) => i.answer(to, Ok(Outcome::Done(Value::Null))),
+            Some(Payload::Ack(_)) => self.settle(i, to, Ok(Outcome::Done(Value::Null))),
             _ => {}
         }
         true
+    }
+
+    /// The daemon answered envelope `to`: a caller's request, or a
+    /// rehydrated intent, whose failure is reported since nobody awaits it.
+    fn settle(&self, i: &mut Inner, to: u32, result: Result<Outcome, RequestError>) {
+        let Some(key) = i.rehydrating.remove(&to) else { return i.answer(to, result) };
+        if let Err(RequestError::Remote { message }) = result {
+            self.emit(ClientEvent::RehydrationFailed { key, message });
+        }
     }
 
     /// Poll the heartbeat; false once it gives up on the link.
@@ -922,13 +976,16 @@ impl Shared {
     /// Start a fresh proxy (killing any daemon for the workspace) and
     /// handshake with the new daemon: `Hello` first, and its `proto` must
     /// match ours. A mismatch restarts the daemon once (a stale daemon from
-    /// another build), then is a `Bug`. `hello_timeout` bounds the wait for
-    /// the daemon's `Hello`; the initial connect bounds the whole thing
+    /// another build), then is a `Bug`. A daemon that dies before answering
+    /// with its panic record in the log crashed, and the crash counts toward
+    /// the breaker. `bounded` (a reconnect attempt) limits the connect and
+    /// the wait for `Hello`; the initial connect bounds the whole thing
     /// instead.
-    async fn fresh_session(self: &Arc<Self>, hello_timeout: Option<Duration>) -> Result<(Ends, Negotiated), RemoteError> {
+    async fn fresh_session(self: &Arc<Self>, bounded: bool) -> Result<(Ends, Negotiated), Failure> {
         let mut recovery = HandshakeRecovery::new();
+        let hello_timeout = bounded.then_some(HANDSHAKE_TIMEOUT);
         loop {
-            let conn = self.open(false).await?;
+            let conn = self.open(false, bounded.then_some(CONNECT_TIMEOUT)).await.map_err(Failure::Attempt)?;
             let mut ends = self.install(conn, true);
             self.status(ConnectStatus::Handshaking);
             let (tx, rx) = oneshot::channel();
@@ -939,16 +996,10 @@ impl Shared {
                 i.hello_waiter = Some((hello.id, tx));
                 i.write(hello);
             }
-            let timeout = async {
-                match hello_timeout {
-                    Some(d) => tokio::time::sleep(d).await,
-                    None => std::future::pending().await,
-                }
-            };
             let reply = tokio::select! {
                 hello = rx => hello.ok().map(Ok),
                 _ = ends.recv() => None,
-                _ = timeout => Some(Err(())),
+                _ = sleep_for(hello_timeout) => Some(Err(())),
             };
             match reply {
                 Some(Ok(theirs)) => match negotiate(&self.config.hello, &theirs) {
@@ -960,20 +1011,25 @@ impl Shared {
                         self.teardown().await;
                         match recovery.on_mismatch(mismatch) {
                             HandshakeAction::RestartDaemon => continue,
-                            HandshakeAction::GiveUp(err) => return Err(err),
+                            HandshakeAction::GiveUp(err) => return Err(Failure::Attempt(err)),
                         }
                     }
                 },
                 Some(Err(())) => {
                     self.teardown().await;
                     let secs = hello_timeout.unwrap_or_default().as_secs();
-                    return Err(RemoteError::new(Stage::Handshake, Kind::Transient, Remedy::Retry)
-                        .with_status(ConnectStatus::Handshaking)
-                        .with_detail(format!("the server did not answer Hello within {secs} s")));
+                    return Err(Failure::Attempt(
+                        RemoteError::new(Stage::Handshake, Kind::Transient, Remedy::Retry)
+                            .with_status(ConnectStatus::Handshaking)
+                            .with_detail(format!("the server did not answer Hello within {secs} s")),
+                    ));
                 }
                 None => {
                     let code = self.teardown().await;
-                    return Err(remote_error_for_exit(code));
+                    if let Some(CrashAction::Trip(err)) = self.count_crash() {
+                        return Err(Failure::Trip(err));
+                    }
+                    return Err(Failure::Attempt(remote_error_for_exit(code)));
                 }
             }
         }
@@ -982,18 +1038,22 @@ impl Shared {
     /// A handshake succeeded: go live on the new session. After a restart,
     /// the registry's requests (`rehydrate`) go first, then the reads the
     /// dead daemon never answered; its unanswered mutations are handed back
-    /// as `Unverified`, never resent. `Some(intents replayed)` for a
-    /// restart.
-    fn start_session(&self, i: &mut Inner, rehydrate: Vec<(String, Value)>) -> Option<usize> {
+    /// as `Unverified`, never resent. `Some(intents sent)` for a restart;
+    /// one that could not be sent is reported as it is skipped.
+    fn start_session(&self, i: &mut Inner, rehydrate: Vec<Rehydration>) -> Option<usize> {
         let restart = i.sessions > 0;
         i.sessions += 1;
         i.established = true;
         let mut rehydrated = None;
         if restart {
-            rehydrated = Some(rehydrate.len());
-            for (cmd, args) in rehydrate {
-                i.send_unowned(cmd, args);
+            let mut sent = 0;
+            for Rehydration { key, cmd, args } in rehydrate {
+                match i.rehydrate(key.clone(), cmd, args) {
+                    Ok(()) => sent += 1,
+                    Err(message) => self.emit(ClientEvent::RehydrationFailed { key, message }),
+                }
             }
+            rehydrated = Some(sent);
             for key in std::mem::take(&mut i.orphans) {
                 let Some(p) = i.pending.get(&key) else { continue };
                 match after_daemon_restart(&p.cmd) {
@@ -1022,23 +1082,15 @@ impl Shared {
         i.heartbeat = Some(Heartbeat::new(self.now()));
     }
 
-    /// A first connect failed (`None`: it timed out): `Disconnected` with
-    /// the error, which names the stage that was showing.
-    fn initial_connect_failed(self: &Arc<Self>, err: Option<RemoteError>) -> RemoteError {
+    /// A first connect failed (or timed out): `Disconnected` with the
+    /// error, which names the stage that was showing.
+    fn initial_connect_failed(self: &Arc<Self>, mut err: RemoteError) -> RemoteError {
         let err = {
             let mut i = self.lock();
-            match err {
-                Some(mut err) => {
-                    if err.status.is_none() {
-                        err.status = i.last_status;
-                    }
-                    i.link.on_connect_failed(err);
-                }
-                None => {
-                    let now = self.now();
-                    i.link.poll(now);
-                }
+            if err.status.is_none() {
+                err.status = i.last_status;
             }
+            i.link.on_connect_failed(err);
             self.sync_state(&mut i);
             self.enter_disconnected(&mut i, false);
             i.link.error().cloned().expect("a Disconnected link records why")
@@ -1115,7 +1167,7 @@ impl Shared {
     async fn attempt(self: &Arc<Self>) -> Result<(Ends, Recovered), Failure> {
         let established = self.lock().established;
         if established {
-            let conn = self.open(true).await.map_err(Failure::Attempt)?;
+            let conn = self.open(true, Some(CONNECT_TIMEOUT)).await.map_err(Failure::Attempt)?;
             let mut ends = self.install(conn, false);
             let (tx, rx) = oneshot::channel();
             {
@@ -1166,24 +1218,24 @@ impl Shared {
                 }
             }
             // The daemon is gone and its session with it.
-            let crash = {
-                let mut guard = self.lock();
-                let i = &mut *guard;
-                let now = self.now();
-                i.last_panic.take().map(|panic| i.breaker.on_crash(now, &panic))
-            };
-            if let Some(CrashAction::Trip(err)) = crash {
+            if let Some(CrashAction::Trip(err)) = self.count_crash() {
                 return Err(Failure::Trip(err));
             }
         }
-        let (ends, _) = self.fresh_session(Some(HANDSHAKE_TIMEOUT)).await.map_err(Failure::Attempt)?;
+        let (ends, _) = self.fresh_session(true).await?;
         // Rehydrator calls run outside the lock: they are the caller's code.
         let (rehydrator, intents) = {
             let i = self.lock();
             (i.rehydrator.clone(), i.intents.clone())
         };
         let rehydrate = match rehydrator {
-            Some(rehydrator) => intents.iter().map(|intent| rehydrator(intent)).collect(),
+            Some(rehydrator) => intents
+                .iter()
+                .map(|intent| {
+                    let (cmd, args) = rehydrator(intent);
+                    Rehydration { key: intent.key.clone(), cmd, args }
+                })
+                .collect(),
             None => Vec::new(),
         };
         let mut i = self.lock();
@@ -1192,6 +1244,15 @@ impl Shared {
             None => Recovered::Started,
         };
         Ok((ends, recovered))
+    }
+
+    /// A daemon died: if it left its panic record, that is a crash for the
+    /// breaker. `None` for a death without one (killed, idled out).
+    fn count_crash(&self) -> Option<CrashAction> {
+        let mut guard = self.lock();
+        let i = &mut *guard;
+        let now = self.now();
+        i.last_panic.take().map(|panic| i.breaker.on_crash(now, &panic))
     }
 
     /// An attempt got the workspace back: the incident is over.
@@ -1279,6 +1340,23 @@ impl Shared {
             }
         }
     }
+}
+
+/// Sleep for `limit`, or forever without one.
+async fn sleep_for(limit: Option<Duration>) {
+    match limit {
+        Some(limit) => tokio::time::sleep(limit).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// A connect that ran out of `limit`: transient, at the stage that was
+/// showing (`Connecting` if the transport reported none).
+fn gave_up(showing: Option<ConnectStatus>, limit: Duration) -> RemoteError {
+    let status = showing.unwrap_or(ConnectStatus::Connecting);
+    RemoteError::new(status.stage(), Kind::Transient, Remedy::Retry)
+        .with_status(status)
+        .with_detail(format!("no connection within {} s", limit.as_secs()))
 }
 
 /// Whether a log line starts the daemon's own panic record: `thread '…'

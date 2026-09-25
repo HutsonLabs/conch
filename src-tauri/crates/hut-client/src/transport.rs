@@ -73,5 +73,10 @@ pub trait Transport: Send + Sync + 'static {
     /// failure before a proxy was running (connect, auth, install), with the
     /// stage it happened at; a proxy that starts and then fails reports
     /// through `Connection::exit`.
+    ///
+    /// A reconnect attempt drops the future if it has not resolved within
+    /// 30 s (Zed's ssh `ConnectTimeout`), so it must be safe to drop at any
+    /// await, and no reconnect may need longer: installing the server is the
+    /// first connect's work, which is bounded by its 60 s overall.
     fn connect(&self, reconnect: bool, status: StatusSink) -> BoxFuture<'_, Result<Connection, RemoteError>>;
 }
