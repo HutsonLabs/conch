@@ -1,0 +1,79 @@
+// The one message type on the wire, with Zed's field set
+// (zed-industries/zed `crates/proto/proto/zed.proto`, `Envelope`): a sender-
+// assigned `id`, the `id` this message answers (`responding_to`), the highest
+// id the sender has received (`ack_id`, piggybacked on every send so the peer
+// can trim its replay buffer), and a `payload` oneof.
+//
+// Hand-written prost structs, not generated code: the build has no protoc.
+
+/// A framed protocol message. Ids start at 1; 0 never names a real message,
+/// so `ack_id = 0` means "nothing received yet".
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Envelope {
+    #[prost(uint32, tag = "1")]
+    pub id: u32,
+    #[prost(uint32, optional, tag = "2")]
+    pub responding_to: Option<u32>,
+    #[prost(uint32, optional, tag = "266")]
+    pub ack_id: Option<u32>,
+    #[prost(oneof = "Payload", tags = "4, 5, 6, 7, 8, 9, 10")]
+    pub payload: Option<Payload>,
+}
+
+/// What an envelope carries.
+#[derive(Clone, PartialEq, prost::Oneof)]
+pub enum Payload {
+    /// Capability and version negotiation; the first message each way.
+    #[prost(message, tag = "4")]
+    Hello(crate::hello::Hello),
+    /// Reply to `FlushBufferedMessages` (and any request with no body).
+    #[prost(message, tag = "5")]
+    Ack(Ack),
+    /// A request failed on the far side.
+    #[prost(message, tag = "6")]
+    Error(ErrorPayload),
+    /// Heartbeat probe; answered with `Ack`.
+    #[prost(message, tag = "7")]
+    Ping(Ping),
+    /// Sent by the client first thing after a reconnect: both sides resend
+    /// every unacknowledged envelope.
+    #[prost(message, tag = "8")]
+    FlushBufferedMessages(FlushBufferedMessages),
+    /// A dispatch command: name plus its JSON args.
+    #[prost(message, tag = "9")]
+    Request(Request),
+    /// A dispatch command's JSON result.
+    #[prost(message, tag = "10")]
+    Response(Response),
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Ack {}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Ping {}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct FlushBufferedMessages {}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct ErrorPayload {
+    #[prost(string, tag = "1")]
+    pub message: String,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Request {
+    #[prost(string, tag = "1")]
+    pub cmd: String,
+    /// The command's args object, JSON-encoded.
+    #[prost(bytes = "vec", tag = "2")]
+    pub args: Vec<u8>,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Response {
+    /// The command's result, JSON-encoded.
+    #[prost(bytes = "vec", tag = "1")]
+    pub result: Vec<u8>,
+}
