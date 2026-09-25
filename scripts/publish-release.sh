@@ -18,16 +18,29 @@
 #
 # --dry-run runs every local check a publish runs (staged artifacts, the
 # manifest committed at the tag, each hut-server .gz against its hash, the tag
-# on origin), then prints each asset it would upload and the URL each
-# hut-server installer downloads from, and stops: it reads no credential,
-# writes no latest.json and makes no GitHub call.
+# on origin, checked over git), then prints each asset it would upload and the
+# URL each hut-server installer downloads from, and stops: it reads no
+# credential, writes no latest.json, makes no GitHub API call and uploads
+# nothing. It may appear before or after the version.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 USAGE="usage: scripts/publish-release.sh [--dry-run] <version>"
+# Arguments are parsed in full before anything runs: a misplaced or mistyped
+# flag must never fall through to a real publish.
 DRY_RUN=""
-if [[ "${1:-}" == "--dry-run" ]]; then DRY_RUN=1; shift; fi
-VERSION="${1:?$USAGE}"
+VERSION=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --dry-run)  DRY_RUN=1 ;;
+    -h|--help)  echo "$USAGE"; exit 0 ;;
+    -*)         echo "$USAGE" >&2; echo "unknown option: $1" >&2; exit 1 ;;
+    *)          [[ -z "$VERSION" ]] || { echo "$USAGE" >&2; echo "unexpected argument: $1" >&2; exit 1; }
+                VERSION="$1" ;;
+  esac
+  shift
+done
+[[ -n "$VERSION" ]] || { echo "$USAGE" >&2; exit 1; }
 TAG="v$VERSION"
 # The dmg is built locally and must be staged; the linux artifacts (both debs
 # and both Flatpak bundles) normally arrive on the release from CI
