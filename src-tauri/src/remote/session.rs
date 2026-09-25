@@ -387,30 +387,60 @@ impl Sessions {
     }
 }
 
+impl Sessions {
+    /// The window's own commands, `remote_state`, `remote_settings` and
+    /// `remote_remedy`, from their JSON args: the one reading of them both
+    /// the webview's invoke handler and the web dispatch use, so the two
+    /// can't drift apart. `None` for any other command.
+    pub async fn window_command(&self, cmd: &str, args: &Value) -> Option<Result<Value, String>> {
+        fn arg<T: serde::de::DeserializeOwned>(args: &Value, key: &str) -> Result<T, String> {
+            serde_json::from_value(args.get(key).cloned().unwrap_or(Value::Null)).map_err(|e| format!("bad arg {key}: {e}"))
+        }
+        Some(match cmd {
+            "remote_state" => arg(args, "conn").map(|conn: SshConn| self.state(&conn)),
+            "remote_settings" => (|| {
+                let upload: Option<bool> = arg(args, "uploadBinaryOverSsh")?;
+                let dir: Option<String> = arg(args, "serverDir")?;
+                self.set_install_options(InstallOptions {
+                    upload_binary_over_ssh: upload.unwrap_or(false),
+                    server_dir: dir.filter(|d| !d.trim().is_empty()),
+                });
+                Ok(Value::Null)
+            })(),
+            "remote_remedy" => match (arg::<SshConn>(args, "conn"), arg::<String>(args, "remedy")) {
+                (Ok(conn), Ok(remedy)) => self.remedy(&conn, &remedy).await,
+                (Err(e), _) | (_, Err(e)) => Err(e),
+            },
+            _ => return None,
+        })
+    }
+}
+
+/// The JSON args of a webview invoke.
+fn invoke_args(request: &tauri::ipc::Request<'_>) -> Value {
+    match request.body() {
+        tauri::ipc::InvokeBody::Json(v) => v.clone(),
+        _ => Value::Null,
+    }
+}
+
 /// `remote_state {conn}`: the workspace chip's state object.
 #[tauri::command]
-pub fn remote_state(sessions: tauri::State<'_, Sessions>, conn: SshConn) -> Value {
-    sessions.state(&conn)
+pub async fn remote_state(sessions: tauri::State<'_, Sessions>, request: tauri::ipc::Request<'_>) -> Result<Value, String> {
+    sessions.window_command("remote_state", &invoke_args(&request)).await.expect("a window command")
 }
 
 /// `remote_settings {uploadBinaryOverSsh?, serverDir?}`: the window's
-/// `remote.*` settings. An empty `serverDir` is unset.
+/// `remote.*` settings.
 #[tauri::command]
-pub fn remote_settings(
-    sessions: tauri::State<'_, Sessions>,
-    upload_binary_over_ssh: Option<bool>,
-    server_dir: Option<String>,
-) {
-    sessions.set_install_options(InstallOptions {
-        upload_binary_over_ssh: upload_binary_over_ssh.unwrap_or(false),
-        server_dir: server_dir.filter(|d| !d.trim().is_empty()),
-    });
+pub async fn remote_settings(sessions: tauri::State<'_, Sessions>, request: tauri::ipc::Request<'_>) -> Result<Value, String> {
+    sessions.window_command("remote_settings", &invoke_args(&request)).await.expect("a window command")
 }
 
-/// `remote_remedy {conn, remedy}`: run a remedy button's action.
+/// `remote_remedy {conn, remedy, serverDir?}`: run a remedy button's action.
 #[tauri::command]
-pub async fn remote_remedy(sessions: tauri::State<'_, Sessions>, conn: SshConn, remedy: String) -> Result<Value, String> {
-    sessions.remedy(&conn, &remedy).await
+pub async fn remote_remedy(sessions: tauri::State<'_, Sessions>, request: tauri::ipc::Request<'_>) -> Result<Value, String> {
+    sessions.window_command("remote_remedy", &invoke_args(&request)).await.expect("a window command")
 }
 
 /// One workspace's `RemoteClient` and what the app shows of it.
@@ -1716,6 +1746,98 @@ mod tests {
         assert!(!settings.take_reinstall(&conn("other")));
         assert!(!settings.options(&conn("dead")).upload_binary_over_ssh, "no upload unless asked");
         assert!(eventually(|| h.fresh_connects("dead") == 2).await, "and a new attempt runs");
+    }
+
+    // ---- the window's commands, as ui/src sends them -----------------------------
+
+    /// ui/src/remoteIncident.js `syncServerDir` sends `remote_settings
+    /// {serverDir}` at startup and on every change (null when unset), never
+    /// `uploadBinaryOverSsh`: a missing field leaves that setting as it was,
+    /// and a null `serverDir` unsets it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn remote_settings_takes_the_uis_server_dir_alone() {
+        let home = Home::new();
+        let h = Harness::new(&home);
+        let settings = |h: &Harness| h.sessions.install_settings().options(&conn("a"));
+        let run = |args: Value| {
+            let sessions = h.sessions.clone();
+            async move { sessions.window_command("remote_settings", &args).await.expect("a window command") }
+        };
+        run(json!({ "uploadBinaryOverSsh": true })).await.expect("upload alone");
+        run(json!({ "serverDir": "/opt/hut" })).await.expect("the UI's shape");
+        assert_eq!(settings(&h), InstallOptions { upload_binary_over_ssh: true, server_dir: Some("/opt/hut".into()) });
+        run(json!({ "serverDir": null })).await.expect("unset");
+        assert_eq!(settings(&h), InstallOptions { upload_binary_over_ssh: true, server_dir: None });
+        run(json!({})).await.expect("nothing at all");
+        assert_eq!(settings(&h), InstallOptions { upload_binary_over_ssh: true, server_dir: None });
+    }
+
+    /// ui/src/remoteIncident.js `runRemedy` sends `remote_remedy {conn,
+    /// remedy, serverDir?}` with the remedy as the incident names it (the
+    /// `Remedy` wire form, snake_case), and the server directory when set so
+    /// a Retry right after "Set server directory…" installs there.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn remote_remedy_takes_the_uis_remedy_names_and_server_dir() {
+        let home = Home::new();
+        let h = Harness::with_bin(&home, home.path().join("no-such-hut-server"));
+        let path = home.path().to_string_lossy().into_owned();
+        h.sessions.call(&conn("dead"), "fs_list", json!({ "path": path })).await.expect_err("down");
+        let remedy = |remedy: &str, extra: Value| {
+            let sessions = h.sessions.clone();
+            let mut args = json!({ "conn": { "host": "dead" }, "remedy": remedy });
+            if let Value::Object(m) = extra {
+                args.as_object_mut().unwrap().extend(m);
+            }
+            async move { sessions.window_command("remote_remedy", &args).await.expect("a window command") }
+        };
+
+        remedy("retry", json!({ "serverDir": "/opt/hut" })).await.expect("retry");
+        assert_eq!(h.sessions.install_settings().options(&conn("dead")).server_dir.as_deref(), Some("/opt/hut"));
+        assert!(eventually(|| h.fresh_connects("dead") == 2).await, "the retry runs");
+        assert!(remedy("show_server_log", json!({})).await.expect("show_server_log").is_string());
+        assert!(remedy("copy_diagnostics", json!({})).await.expect("copy_diagnostics").is_string());
+        remedy("reinstall_server", json!({})).await.expect("reinstall_server");
+        remedy("upload_instead_of_download", json!({})).await.expect("upload_instead_of_download");
+        assert!(h.sessions.install_settings().options(&conn("dead")).upload_binary_over_ssh);
+        // The variant names the route suite uses keep working.
+        remedy("Retry", json!({})).await.expect("Retry");
+        assert!(remedy("make_it_work", json!({})).await.is_err(), "not a remedy");
+    }
+
+    /// "Copy install command" copies what the backend composed: the
+    /// incident's install command.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn copy_install_command_answers_the_incidents_command() {
+        let home = Home::new();
+        let h = Harness::new(&home);
+        let session = h.sessions.session(&conn("box"));
+        let mut err = RemoteError::new(Stage::Install, Kind::Fixable, Remedy::CopyInstallCommand);
+        err.detail = "curl -fL https://example/hut-server.gz -o x".into();
+        session.show("disconnected", None, Some(err));
+        let args = json!({ "conn": { "host": "box" }, "remedy": "copy_install_command" });
+        let out = h.sessions.window_command("remote_remedy", &args).await.expect("a window command");
+        assert_eq!(out, Ok(json!("curl -fL https://example/hut-server.gz -o x")));
+    }
+
+    /// `remote_state {conn}` answers the chip's object, and a workspace's
+    /// first command shows `connecting` at once (the UI gives it 3 s).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn remote_state_and_the_first_connecting() {
+        let home = Home::new();
+        let h = Harness::new(&home);
+        let args = json!({ "conn": { "host": "box" } });
+        let idle = h.sessions.window_command("remote_state", &args).await.expect("a window command").unwrap();
+        assert_eq!(idle["state"], "idle");
+        let start = std::time::Instant::now();
+        let sessions = h.sessions.clone();
+        let path = home.path().to_string_lossy().into_owned();
+        let call = tokio::spawn(async move { sessions.call(&conn("box"), "fs_list", json!({ "path": path })).await });
+        assert!(eventually(|| !h.events("remote://state").is_empty()).await);
+        assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+        assert_eq!(h.events("remote://state")[0]["state"], "connecting");
+        call.await.unwrap().expect("served");
+        let now = h.sessions.window_command("remote_state", &args).await.expect("a window command").unwrap();
+        assert_eq!(now["state"], "connected");
     }
 
     // ---- verifying a mutation the daemon died on (T5.4) ---------------------------

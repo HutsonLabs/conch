@@ -112,20 +112,8 @@ pub async fn dispatch(
     if let Some(reply) = remote_route(app, client, cmd, &args).await {
         return reply;
     }
-    match cmd {
-        "remote_state" => return j(crate::remote::session::remote_state(app.state(), arg(&args, "conn")?)),
-        "remote_settings" => {
-            return j(crate::remote::session::remote_settings(
-                app.state(),
-                arg(&args, "uploadBinaryOverSsh")?,
-                arg(&args, "serverDir")?,
-            ))
-        }
-        "remote_remedy" => {
-            return crate::remote::session::remote_remedy(app.state(), arg(&args, "conn")?, arg(&args, "remedy")?)
-                .await
-        }
-        _ => {}
+    if let Some(reply) = app.state::<crate::remote::session::Sessions>().window_command(cmd, &args).await {
+        return reply;
     }
 
     // The genuinely-async commands: they await the language server over a
