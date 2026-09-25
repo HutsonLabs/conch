@@ -1,3 +1,12 @@
+# The app package is also the workspace root. The hut-server remote server
+# (docs/plans/remote-server.md) lives in crates/: hut-proto is the wire
+# protocol, hut-core the Tauri-free command implementations, hut-server the
+# binary a remote host runs. All share this Cargo.lock and target/, and
+# scripts/release.sh keeps every member's version in lockstep with the app.
+[workspace]
+members = [".", "crates/hut-proto", "crates/hut-core", "crates/hut-server"]
+resolver = "2"
+
 [package]
 name = "term-hut"
 version = "26.9.10"

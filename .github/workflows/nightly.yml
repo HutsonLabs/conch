@@ -110,7 +110,7 @@ jobs:
         run: |
           git config user.name "nightly-ci"
           git config user.email "hutson@qflow.com"
-          git add src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock
+          git add src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/crates/*/Cargo.toml src-tauri/Cargo.lock
           # Same commit shape as a hand-cut release: bullets since last tag.
           if [ -n "$LAST" ]; then BULLETS="$(git log --format='- %s' "$LAST"..HEAD)"; else BULLETS="- first nightly"; fi
           git commit -m "release $VERSION" -m "$BULLETS"

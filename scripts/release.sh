@@ -36,6 +36,13 @@ sed -i '' "s/^  \"version\": \"$CURRENT\",\$/  \"version\": \"$VERSION\",/" "$CO
 sed -i '' "s/^version = \"$CURRENT\"\$/version = \"$VERSION\"/" "$CARGO"
 grep -q "\"$VERSION\"" "$CONF" || { echo "version bump failed in tauri.conf.json" >&2; exit 1; }
 grep -q "^version = \"$VERSION\"" "$CARGO" || { echo "version bump failed in Cargo.toml" >&2; exit 1; }
+# Workspace crates (src-tauri/crates/*) move in lockstep with the app:
+# hut-server reports CARGO_PKG_VERSION, and the client only accepts a server
+# whose version matches its own exactly.
+for CRATE_TOML in "$ROOT"/src-tauri/crates/*/Cargo.toml; do
+  sed -i '' "s/^version = \"$CURRENT\"\$/version = \"$VERSION\"/" "$CRATE_TOML"
+  grep -q "^version = \"$VERSION\"" "$CRATE_TOML" || { echo "version bump failed in $CRATE_TOML" >&2; exit 1; }
+done
 
 # --- build (signing + notarization creds from .env) --------------------------
 if [[ -f "$ROOT/.env" ]]; then
