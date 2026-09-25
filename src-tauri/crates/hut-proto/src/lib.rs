@@ -16,6 +16,7 @@
 
 pub mod caps;
 pub mod codec;
+pub mod dev_build;
 pub mod envelope;
 pub mod error;
 pub mod heartbeat;

@@ -27,6 +27,7 @@
 // ```
 
 use crate::install::{binary_name, Channel, Target};
+use crate::recovery::StepOutcome;
 use serde::Deserialize;
 use std::sync::OnceLock;
 
@@ -52,10 +53,21 @@ pub struct Asset {
     pub binary_sha256: String,
 }
 
+/// Where the binary being verified came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    Release,
+    DevBuild { binary_sha256: String },
+}
+
 impl Manifest {
     /// The asset for `target`, if the manifest lists it.
     pub fn asset(&self, target: Target) -> Option<&Asset> {
         self.assets.iter().find(|a| a.target == target)
+    }
+
+    pub fn verify(&self, _target: Target, _source: Source, _actual_binary_sha256: &str) -> StepOutcome {
+        todo!()
     }
 }
 

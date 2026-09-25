@@ -55,6 +55,11 @@ impl Target {
         }
     }
 
+    /// The client's own platform, if it is a target.
+    pub fn host() -> Option<Target> {
+        todo!()
+    }
+
     /// Map `uname -s` and `uname -m` to a target. Intel Macs are not a
     /// target: no `x86_64-apple-darwin` asset is built.
     fn from_uname(os: &str, arch: &str) -> Option<Target> {
