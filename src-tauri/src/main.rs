@@ -2526,6 +2526,8 @@ fn main() {
             app.manage(ssh::SshManager::default());
             // SSH workspaces' hut-server sessions, made by their first command.
             app.manage(remote::session::for_app(app.handle().clone()));
+            // Which retry at once when the Mac wakes or its network changes.
+            remote::wake::observe(app.handle());
             // So the manager can announce connect/disconnect on `ssh://state`.
             app.state::<ssh::SshManager>().set_app(app.handle().clone());
             app.manage(TreeWatch::default());
@@ -2770,6 +2772,7 @@ fn main() {
             workspace::workspace_peers,
             workspace::workspace_subscribe,
             remote::session::remote_state,
+            remote::session::remote_settings,
             remote::session::remote_remedy
             ]);
             move |invoke| match web::dispatch::take_remote_invoke(invoke) {

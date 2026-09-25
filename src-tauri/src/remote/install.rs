@@ -52,16 +52,18 @@
 // before its hash has matched: the version check is in the same script,
 // behind the hash comparison.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
 use hut_proto::dev_build::{self, DevBuild};
 use hut_proto::install::{self as planner, Downloader, InstallPlan, Probe, Target};
 use hut_proto::manifest::{self, Manifest, Source};
 use hut_proto::recovery::{InstallAction, InstallRecovery, RecoveryEnv, ServerDir, StepOutcome, UploadVia};
 use hut_proto::{ConnectStatus, Kind, Remedy, RemoteError, Stage};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::ssh::{quote_arg as q, Diagnosis, DialFailure, SshConn, SshManager};
@@ -100,14 +102,72 @@ const STALE_TEMP_MINUTES: u32 = 10;
 const PRIVATE_DIR_FN: &str =
     r#"private() { [ -n "$(find "$1/." -prune -user "$(id -u)" ! -perm -020 ! -perm -002 2>/dev/null)" ]; }"#;
 
-/// The user's remote settings that steer the install.
-#[derive(Debug, Clone, Default)]
+/// The user's remote settings that steer the install. Deserializes from
+/// the window's `remote_settings` args (`uploadBinaryOverSsh`, `serverDir`;
+/// a missing one is its default).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct InstallOptions {
     /// `remote.upload_binary_over_ssh`: skip the host-side download.
     pub upload_binary_over_ssh: bool,
     /// `remote.server_dir`: where to install when the default dir and
     /// `$XDG_DATA_HOME` can't execute binaries.
     pub server_dir: Option<String>,
+}
+
+/// What every SSH workspace's install runs with: the window's `remote.*`
+/// settings (they live in the frontend, which sends them with
+/// `remote_settings`), plus what a remedy asked of one workspace. "Upload
+/// instead" forces the upload route for it from then on; "Upload instead"
+/// and "Reinstall" discard the binary its transport verified, so the next
+/// connect installs again. Read at each install, so a change applies to the
+/// next one without restarting anything.
+#[derive(Default)]
+pub struct InstallSettings {
+    state: Mutex<SettingsState>,
+}
+
+#[derive(Default)]
+struct SettingsState {
+    opts: InstallOptions,
+    /// Workspaces "Upload instead" was pressed for.
+    upload: HashSet<SshConn>,
+    /// Workspaces whose verified binary is to be discarded.
+    reinstall: HashSet<SshConn>,
+}
+
+impl InstallSettings {
+    /// Replace the window's settings.
+    pub fn set(&self, opts: InstallOptions) {
+        self.state.lock().unwrap().opts = opts;
+    }
+
+    /// The options `conn`'s next install runs with.
+    pub fn options(&self, conn: &SshConn) -> InstallOptions {
+        let state = self.state.lock().unwrap();
+        let mut opts = state.opts.clone();
+        opts.upload_binary_over_ssh |= state.upload.contains(conn);
+        opts
+    }
+
+    /// "Upload instead": install `conn`'s server by upload from now on, and
+    /// install again.
+    pub fn force_upload(&self, conn: &SshConn) {
+        let mut state = self.state.lock().unwrap();
+        state.upload.insert(conn.clone());
+        state.reinstall.insert(conn.clone());
+    }
+
+    /// "Reinstall": discard `conn`'s verified binary, so its next connect
+    /// installs (and verifies) again.
+    pub fn reinstall(&self, conn: &SshConn) {
+        self.state.lock().unwrap().reinstall.insert(conn.clone());
+    }
+
+    /// Whether a reinstall of `conn` was asked for since the last call.
+    pub fn take_reinstall(&self, conn: &SshConn) -> bool {
+        self.state.lock().unwrap().reinstall.remove(conn)
+    }
 }
 
 /// A verified, runnable `hut-server` on the host.

@@ -16,9 +16,13 @@
 //   `hut_proto::proxy_exit` (90 = the daemon is gone, start a fresh one);
 // - a reconnect (`--reconnect`) skips the install: the binary was verified
 //   by the connect that started the daemon, and a reconnect attempt must fit
-//   in Zed's 30 s.
+//   in Zed's 30 s;
+// - the verified binary is forgotten when running it fails at exec (sh's
+//   126 or 127: it was removed or replaced on the host since) and when a
+//   remedy asks for a reinstall, so the next attempt installs again instead
+//   of failing the same way until the app restarts.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hut_client::transport::BoxFuture;
@@ -30,7 +34,7 @@ use tauri::Manager;
 use tokio::io::{AsyncWriteExt, DuplexStream};
 use tokio::sync::oneshot;
 
-use super::install::{self, InstallOptions};
+use super::install::{self, InstallSettings};
 use crate::ssh::{quote_arg, ExecOpenError, SshConn, SshManager};
 
 /// Bytes buffered between the channel and the client, each way. Frames are
@@ -43,6 +47,10 @@ const PIPE: usize = 256 * 1024;
 /// connection anyway.
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
 
+/// The proxy's exit statuses that mean its binary didn't run: sh's "can't
+/// execute" (126) and "not found" (127).
+const EXEC_FAILED: [i32; 2] = [126, 127];
+
 /// Longest a reconnect waits for a channel on the pooled connection before
 /// taking that connection for dead and dialing a fresh one.
 const MAX_STALL: Duration = Duration::from_secs(5);
@@ -52,9 +60,11 @@ pub struct SshTransport {
     app: tauri::AppHandle,
     conn: SshConn,
     identifier: String,
-    opts: InstallOptions,
+    settings: Arc<InstallSettings>,
     /// The verified binary's path on the host, once a connect installed it.
-    binary: Mutex<Option<String>>,
+    /// Shared with the running proxies' channels, which forget it when it
+    /// fails to execute.
+    binary: Arc<Mutex<Option<String>>>,
     /// How long a reconnect lets the pooled connection stall (see
     /// `SshManager::open_exec`).
     stall: Duration,
@@ -62,10 +72,10 @@ pub struct SshTransport {
 
 impl SshTransport {
     /// A transport for `conn`'s workspace daemon `identifier`, installing
-    /// with the user's remote settings `opts`. The pooled connection comes
-    /// from `app`'s `SshManager`.
-    pub fn new(app: tauri::AppHandle, conn: SshConn, identifier: String, opts: InstallOptions) -> Self {
-        Self { app, conn, identifier, opts, binary: Mutex::new(None), stall: MAX_STALL }
+    /// with the options `settings` holds for `conn` at the time. The pooled
+    /// connection comes from `app`'s `SshManager`.
+    pub fn new(app: tauri::AppHandle, conn: SshConn, identifier: String, settings: Arc<InstallSettings>) -> Self {
+        Self { app, conn, identifier, settings, binary: Arc::default(), stall: MAX_STALL }
     }
 
     /// Fit the stall allowance into a reconnect attempt of
@@ -76,15 +86,20 @@ impl SshTransport {
         self
     }
 
-    /// The installed binary: the one a previous connect verified, or a fresh
-    /// install (every connection-UI stage reported on `status`). Install is
-    /// the blocking SSH pipeline of `install.rs`, so it runs on a blocking
-    /// worker.
+    /// The installed binary: the one a previous connect verified (unless a
+    /// remedy asked for a reinstall since), or a fresh install with the
+    /// current settings (every connection-UI stage reported on `status`).
+    /// Install is the blocking SSH pipeline of `install.rs`, so it runs on a
+    /// blocking worker.
     async fn binary(&self, status: &StatusSink) -> Result<String, RemoteError> {
+        if self.settings.take_reinstall(&self.conn) {
+            self.binary.lock().unwrap().take();
+        }
         if let Some(binary) = self.binary.lock().unwrap().clone() {
             return Ok(binary);
         }
-        let (app, conn, opts, sink) = (self.app.clone(), self.conn.clone(), self.opts.clone(), status.clone());
+        let opts = self.settings.options(&self.conn);
+        let (app, conn, sink) = (self.app.clone(), self.conn.clone(), status.clone());
         let installed = tokio::task::spawn_blocking(move || {
             let ssh = app.state::<SshManager>();
             install::install(&ssh, &conn, &opts, &mut |stage| sink.set(stage))
@@ -129,8 +144,26 @@ impl Transport for SshTransport {
                     .with_status(ConnectStatus::StartingProxy)
                     .with_detail(format!("opening the proxy channel: {why}")),
             })?;
-            Ok(wire(channel))
+            Ok(wire(channel, Forget { cache: self.binary.clone(), binary }))
         })
+    }
+}
+
+/// Forgets the transport's verified binary if this channel's proxy failed to
+/// execute it, unless a later install already replaced it.
+struct Forget {
+    cache: Arc<Mutex<Option<String>>>,
+    binary: String,
+}
+
+impl Forget {
+    fn on_exit(self, exit: Option<i32>) {
+        if exit.is_some_and(|code| EXEC_FAILED.contains(&code)) {
+            let mut cache = self.cache.lock().unwrap();
+            if cache.as_deref() == Some(self.binary.as_str()) {
+                *cache = None;
+            }
+        }
     }
 }
 
@@ -139,7 +172,7 @@ impl Transport for SshTransport {
 /// the exit status to `exit`); another moves the client's bytes to the
 /// channel and closes it once the client drops the stream, which is how the
 /// proxy learns the link is over.
-fn wire(channel: Channel<Msg>) -> Connection {
+fn wire(channel: Channel<Msg>, forget: Forget) -> Connection {
     let (mut read, write) = channel.split();
     let (stream, pipe) = tokio::io::duplex(PIPE);
     let (log, mut log_pipe) = tokio::io::duplex(PIPE);
@@ -170,6 +203,7 @@ fn wire(channel: Channel<Msg>) -> Connection {
         // killed by a signal or the channel just ended).
         let _ = to_client.shutdown().await;
         drop(log_pipe);
+        forget.on_exit(exit);
         let _ = exit_tx.send(exit);
     });
 

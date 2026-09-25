@@ -20,7 +20,15 @@
 // - `remote_state {conn}` answers the current state object (state `idle`
 //   for a workspace nothing has been asked of yet), and
 //   `remote_remedy {conn, remedy}` runs a `Remedy` by its variant name
-//   (`Retry`, `ShowServerLog`, `CopyDiagnostics`, ...) and answers its JSON;
+//   (`Retry`, `ShowServerLog`, `CopyDiagnostics`, `ReinstallServer`,
+//   `UploadInsteadOfDownload`) and answers its JSON. The rest are the
+//   window's: `SetServerDirectory` asks the user for a dir, sends it with
+//   `remote_settings` and then runs `Retry`;
+// - `remote_settings {uploadBinaryOverSsh?, serverDir?}` is how the window
+//   hands over its `remote.*` settings (they live in the frontend); every
+//   workspace's next install uses them;
+// - a wake from sleep or a network change (src/remote/wake.rs) retries every
+//   disconnected workspace now and resets its backoff (plan §2, D5.2);
 // - a first connect that fails is one incident: later commands fail with
 //   its error without connecting again, until Retry runs the first connect
 //   once more (so the chip reads `connecting`, and a crash loop there trips
@@ -62,11 +70,11 @@ use hut_proto::codec::MAX_FRAME_LEN;
 use hut_proto::heartbeat::LinkState;
 use hut_proto::{ConnectStatus, Kind, Remedy, RemoteError, Stage};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::sync::{broadcast, OwnedMutexGuard};
 use tokio::task::JoinHandle;
 
+use super::install::{InstallOptions, InstallSettings};
 use crate::ssh::SshConn;
 
 /// Keep the legacy SSH arms when set to `1`.
@@ -125,11 +133,11 @@ fn timing_from_env() -> Timing {
 }
 
 /// The app's sessions: SSH conns over `SshTransport` (installing with the
-/// default remote settings; the `remote.*` settings live in the frontend
-/// until the connect dialog passes them), or over `MemTransport` when
-/// `HUT_REMOTE_MEM_SERVER` is set. Events go to every window.
+/// settings the window sent with `remote_settings`), or over `MemTransport`
+/// when `HUT_REMOTE_MEM_SERVER` is set. Events go to every window.
 pub fn for_app(app: tauri::AppHandle) -> Sessions {
     let timing = timing_from_env();
+    let settings = Arc::new(InstallSettings::default());
     let transport_for: TransportFor = match std::env::var_os(MEM_SERVER_ENV) {
         Some(bin) => {
             let home = std::env::var_os(MEM_HOME_ENV).or_else(|| std::env::var_os("HOME")).unwrap_or_default();
@@ -139,13 +147,13 @@ pub fn for_app(app: tauri::AppHandle) -> Sessions {
             })
         }
         None => {
-            let app = app.clone();
+            let (app, settings) = (app.clone(), settings.clone());
             Arc::new(move |conn: &SshConn| {
                 let transport = super::transport::SshTransport::new(
                     app.clone(),
                     conn.clone(),
                     identifier(conn),
-                    super::install::InstallOptions::default(),
+                    settings.clone(),
                 )
                 .with_reconnect_timeout(timing.reconnect_timeout);
                 Arc::new(transport) as Arc<dyn Transport>
@@ -154,12 +162,14 @@ pub fn for_app(app: tauri::AppHandle) -> Sessions {
     };
     let events = app.clone();
     let emit: Emit = Arc::new(move |name: &str, payload: Value| crate::web::emit_all(&events, name, payload));
-    let mut sessions = Sessions::new(transport_for, emit).with_timing(timing);
+    let mut sessions = Sessions::new(transport_for, emit).with_timing(timing).with_install_settings(settings);
     if std::env::var_os(MEM_SERVER_ENV).is_none() {
+        // The doctor runs with the options the workspace's install would.
+        let settings = sessions.install_settings().clone();
         let diagnose: Diagnose = Arc::new(move |conn: &SshConn| {
             use tauri::Manager;
             let ssh = app.state::<crate::ssh::SshManager>();
-            doctor_text(&super::doctor::run(&ssh, conn, &super::install::InstallOptions::default()))
+            doctor_text(&super::doctor::run(&ssh, conn, &settings.options(conn)))
         });
         sessions = sessions.with_diagnose(diagnose);
     }
@@ -188,12 +198,20 @@ pub struct Sessions {
     emit: Emit,
     timing: Timing,
     diagnose: Option<Diagnose>,
+    settings: Arc<InstallSettings>,
     sessions: Mutex<HashMap<SshConn, Arc<Session>>>,
 }
 
 impl Sessions {
     pub fn new(transport_for: TransportFor, emit: Emit) -> Self {
-        Self { transport_for, emit, timing: Timing::default(), diagnose: None, sessions: Mutex::default() }
+        Self {
+            transport_for,
+            emit,
+            timing: Timing::default(),
+            diagnose: None,
+            settings: Arc::default(),
+            sessions: Mutex::default(),
+        }
     }
 
     /// Run sessions with `timing` instead of Zed's timers.
@@ -207,6 +225,42 @@ impl Sessions {
     pub fn with_diagnose(mut self, diagnose: Diagnose) -> Self {
         self.diagnose = Some(diagnose);
         self
+    }
+
+    /// Keep the install settings in `settings`, the store the transports
+    /// read theirs from.
+    pub fn with_install_settings(mut self, settings: Arc<InstallSettings>) -> Self {
+        self.settings = settings;
+        self
+    }
+
+    /// The install settings: the window's, and what remedies asked for.
+    pub fn install_settings(&self) -> &Arc<InstallSettings> {
+        &self.settings
+    }
+
+    /// The window's `remote.*` settings, for every workspace's next install.
+    pub fn set_install_options(&self, opts: InstallOptions) {
+        self.settings.set(opts);
+    }
+
+    /// The Mac woke from sleep: every session retries now if disconnected,
+    /// with its reconnect budget and background backoff reset.
+    pub fn on_wake(&self) {
+        for session in self.all() {
+            session.client.on_wake();
+        }
+    }
+
+    /// Network reachability changed: the same as a wake.
+    pub fn on_network_change(&self) {
+        for session in self.all() {
+            session.client.on_network_change();
+        }
+    }
+
+    fn all(&self) -> Vec<Arc<Session>> {
+        self.sessions.lock().unwrap().values().cloned().collect()
     }
 
     /// `conn`'s session, made (not connected) if it has none yet.
@@ -260,11 +314,24 @@ impl Sessions {
     }
 
     /// Run the remedy named `remedy` (a `hut_proto::Remedy` variant name)
-    /// for `conn`: `Retry` starts a new round of attempts, `ShowServerLog`
-    /// answers the daemon's log lines, `CopyDiagnostics` the doctor report.
+    /// for `conn`: `Retry` starts a new round of attempts, `ReinstallServer`
+    /// and `UploadInsteadOfDownload` do too after discarding the verified
+    /// binary (the latter installing by upload from then on),
+    /// `ShowServerLog` answers the daemon's log lines, `CopyDiagnostics` the
+    /// doctor report.
     pub async fn remedy(&self, conn: &SshConn, remedy: &str) -> Result<Value, String> {
         match remedy {
             "Retry" => {
+                self.session(conn).retry().await;
+                Ok(Value::Null)
+            }
+            "ReinstallServer" => {
+                self.settings.reinstall(conn);
+                self.session(conn).retry().await;
+                Ok(Value::Null)
+            }
+            "UploadInsteadOfDownload" => {
+                self.settings.force_upload(conn);
                 self.session(conn).retry().await;
                 Ok(Value::Null)
             }
@@ -284,10 +351,12 @@ impl Sessions {
                 };
                 Ok(json!(text))
             }
-            // Remedies the frontend carries out itself (it owns the settings
-            // and the terminals).
-            "ReinstallServer" | "UploadInsteadOfDownload" | "SetServerDirectory" | "OpenTerminalOnHost"
-            | "CopyInstallCommand" => Err(format!("{remedy} is carried out by the window, not the app")),
+            // Remedies the frontend carries out itself: it asks the user for
+            // the dir (then sends `remote_settings` and runs `Retry`), and it
+            // owns the terminals and the clipboard.
+            "SetServerDirectory" | "OpenTerminalOnHost" | "CopyInstallCommand" => {
+                Err(format!("{remedy} is carried out by the window, not the app"))
+            }
             _ => Err(format!("unknown remedy: {remedy}")),
         }
     }
@@ -297,6 +366,20 @@ impl Sessions {
 #[tauri::command]
 pub fn remote_state(sessions: tauri::State<'_, Sessions>, conn: SshConn) -> Value {
     sessions.state(&conn)
+}
+
+/// `remote_settings {uploadBinaryOverSsh?, serverDir?}`: the window's
+/// `remote.*` settings. An empty `serverDir` is unset.
+#[tauri::command]
+pub fn remote_settings(
+    sessions: tauri::State<'_, Sessions>,
+    upload_binary_over_ssh: Option<bool>,
+    server_dir: Option<String>,
+) {
+    sessions.set_install_options(InstallOptions {
+        upload_binary_over_ssh: upload_binary_over_ssh.unwrap_or(false),
+        server_dir: server_dir.filter(|d| !d.trim().is_empty()),
+    });
 }
 
 /// `remote_remedy {conn, remedy}`: run a remedy button's action.
@@ -517,7 +600,7 @@ impl Reply {
         match self {
             Reply::AsIs => v,
             Reply::WithHash => {
-                let hash = v.as_str().map(|text| sha256_hex(text.as_bytes()));
+                let hash = v.as_str().map(|text| hut_core::fs::content_hash(text.as_bytes()));
                 json!({ "text": v, "hash": hash })
             }
             Reply::Null => Value::Null,
@@ -592,18 +675,13 @@ fn add_drop_entry(path: &Path, rel: String, entries: &mut Vec<Value>, total: &mu
 
 /// A mutation that was in flight when its daemon died: check on the host
 /// whether it took effect, and answer as the command would have, or say it
-/// did not happen. Never resent: the user decides.
+/// did not happen. Never resent: the user decides. Anything the check can't
+/// pin down is "unverified", never "done".
 async fn verify(client: &RemoteClient, cmd: &str, args: &Value) -> Result<Value, String> {
     let not_done = || format!("not done: the server restarted before {cmd} ran; nothing changed, so it can be retried");
     let unknown = || format!("unverified: the server restarted while {cmd} was running; check the result before retrying");
     let path = |key: &str| args.get(key).and_then(Value::as_str).map(str::to_string);
-    let exists = |p: String| async move {
-        match client.request("ssh_realpath", json!({ "path": p })).await {
-            Ok(Outcome::Done(_)) => Some(true),
-            Err(RequestError::Remote { message }) if message.contains("os error 2") => Some(false),
-            _ => None,
-        }
-    };
+    let flag = |key: &str| args.get(key).and_then(Value::as_bool).unwrap_or(false);
     match cmd {
         "fs_write_text" => {
             let (Some(p), Some(contents)) = (path("path"), args.get("contents").and_then(Value::as_str)) else {
@@ -617,25 +695,49 @@ async fn verify(client: &RemoteClient, cmd: &str, args: &Value) -> Result<Value,
         }
         "fs_rename" => {
             let (Some(from), Some(to)) = (path("from"), path("to")) else { return Err(unknown()) };
-            match exists(from).await {
-                Some(true) => Err(not_done()),
-                Some(false) => Ok(json!({ "path": to })),
-                None => Err(unknown()),
+            match lookup(client, &from).await {
+                Found::Present(_) => Err(not_done()),
+                // A keep-both rename onto a taken name went to a suffixed
+                // sibling, which a check can't tell from one that was there.
+                Found::Absent if flag("keepBoth") => Err(unknown()),
+                Found::Absent => match lookup(client, &to).await {
+                    Found::Present(_) => Ok(json!({ "path": to })),
+                    Found::Absent | Found::Unknown => Err(unknown()),
+                },
+                Found::Unknown => Err(unknown()),
             }
         }
-        "fs_create" => match path("path") {
-            Some(p) => match exists(p).await {
-                Some(true) => Ok(Value::Null),
-                Some(false) => Err(not_done()),
-                None => Err(unknown()),
-            },
-            None => Err(unknown()),
-        },
+        "fs_create" => {
+            let Some(p) = path("path") else { return Err(unknown()) };
+            let is_dir = flag("isDir");
+            match lookup(client, &p).await {
+                Found::Absent => Err(not_done()),
+                // Only what the create makes counts: an empty file, or an
+                // empty directory. Anything else was there already (and the
+                // create would have failed with `exists:`) or changed since.
+                Found::Present(entry) if entry["symlink"] == false && entry["isDir"] == is_dir => {
+                    let empty = if is_dir {
+                        matches!(
+                            client.request("fs_list", json!({ "path": p, "includeIgnored": true })).await,
+                            Ok(Outcome::Done(listing)) if listing["total"] == 0
+                        )
+                    } else {
+                        entry["size"] == 0
+                    };
+                    if empty {
+                        Ok(Value::Null)
+                    } else {
+                        Err(unknown())
+                    }
+                }
+                Found::Present(_) | Found::Unknown => Err(unknown()),
+            }
+        }
         "fs_trash" => match path("path") {
-            Some(p) => match exists(p).await {
-                Some(false) => Ok(Value::Null),
-                Some(true) => Err(not_done()),
-                None => Err(unknown()),
+            Some(p) => match lookup(client, &p).await {
+                Found::Absent => Ok(Value::Null),
+                Found::Present(_) => Err(not_done()),
+                Found::Unknown => Err(unknown()),
             },
             None => Err(unknown()),
         },
@@ -643,8 +745,41 @@ async fn verify(client: &RemoteClient, cmd: &str, args: &Value) -> Result<Value,
     }
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+/// What `lookup` found at a path.
+enum Found {
+    /// The entry itself (a dangling symlink included): its `fs_list` row.
+    Present(Value),
+    Absent,
+    /// The check couldn't tell.
+    Unknown,
+}
+
+/// Whether `path` exists on the host, without following a final symlink:
+/// its row in a listing of its parent (a listing reads each entry with
+/// lstat). A name the listings exclude, a parent past the listing cap, or a
+/// failed listing can't be told apart from a missing entry, so they are
+/// `Unknown`.
+async fn lookup(client: &RemoteClient, path: &str) -> Found {
+    let p = Path::new(path);
+    let (Some(parent), Some(name)) = (p.parent(), p.file_name().and_then(|n| n.to_str())) else {
+        return Found::Unknown;
+    };
+    if hut_core::fs::excluded(name) {
+        return Found::Unknown;
+    }
+    let parent = parent.to_string_lossy();
+    let listing = match client.request("fs_list", json!({ "path": parent, "includeIgnored": true })).await {
+        Ok(Outcome::Done(listing)) => listing,
+        // No parent, so no entry.
+        Err(RequestError::Remote { message }) if message.contains("os error 2") => return Found::Absent,
+        _ => return Found::Unknown,
+    };
+    let entries = listing["entries"].as_array().map(Vec::as_slice).unwrap_or_default();
+    match entries.iter().find(|e| e["name"] == name) {
+        Some(entry) => Found::Present(entry.clone()),
+        None if listing["capped"] == false && listing["entries"].is_array() => Found::Absent,
+        None => Found::Unknown,
+    }
 }
 
 /// Whether `cmd` runs through hut-server for an SSH workspace: its

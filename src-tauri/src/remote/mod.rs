@@ -9,9 +9,11 @@
 // UI's "Copy diagnostics". `transport` is the `SshTransport` a
 // `RemoteClient` starts `hut-server proxy` with, and `session` keeps one
 // `RemoteClient` per SSH workspace and runs the fs/search/git commands
-// through it.
+// through it. `wake` retries those sessions when the Mac wakes or its
+// network changes.
 
 pub mod doctor;
 pub mod install;
 pub mod session;
 pub mod transport;
+pub mod wake;
