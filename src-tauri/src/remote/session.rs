@@ -1036,8 +1036,12 @@ pub const CLIENT_KEYED: [&str; 5] = ["fs_watch", "fs_unwatch", "fs_watch_files",
 
 /// `args` as `cmd` goes to the session on behalf of web client `client`:
 /// a [`CLIENT_KEYED`] command carries `clientId`.
-pub fn session_args(client: &str, cmd: &str, args: Value) -> Value {
-    let _ = (client, cmd);
+pub fn session_args(client: &str, cmd: &str, mut args: Value) -> Value {
+    if CLIENT_KEYED.contains(&cmd) {
+        if let Value::Object(m) = &mut args {
+            m.insert("clientId".into(), json!(client));
+        }
+    }
     args
 }
 
