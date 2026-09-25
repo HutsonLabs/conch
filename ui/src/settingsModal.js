@@ -293,7 +293,7 @@ const SECTIONS = [
         placeholder: "~/.hut_server (default)",
         hint: "Where term.hut installs its server on SSH hosts, for a host whose home " +
           "directory can't run programs (mounted noexec). An absolute path, or one under ~/. " +
-          "Used by the next connect's Retry or Reinstall.",
+          "Used for every install from the next connect on.",
         // The installer refuses anything else, and a remedy never sends it.
         validate: (v) => (v.trim() && !serverDirSetting(v) ? "Use an absolute path, or one under ~/" : "") },
     ],

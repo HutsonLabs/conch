@@ -20,10 +20,22 @@ import { copyText } from "./clipboard.js";
 import { div, el, mkBtn } from "./dom.js";
 import { confirmDialog } from "./toast.js";
 import { asDialog } from "./a11y.js";
-import { mountConnectStages } from "./remoteUi.js";
+import { hostName, mountConnectStages, remoteStatus } from "./remoteUi.js";
+import { incidentMessage } from "./remoteIncident.js";
+import { remoteKey } from "./remoteStatus.js";
+
+// How long a new workspace's dialog waits for the backend's first connect
+// report before closing: a backend that never reports one (the legacy SSH
+// arms) has no stages to show, and the probe already proved the connection.
+const FIRST_REPORT_MS = 3000;
 
 // Resolves to { host, user, port, path } once a probe succeeds, or null if the
 // user backs out. Only one modal exists at a time.
+//
+// Resolving doesn't close it: the caller creates the workspace, whose server
+// connect (proxy, download, install, handshake) only starts then, and the
+// modal stays up walking Zed's stages for it — closing once it's connected,
+// or showing the failed stage and why (follow).
 //
 // `anchor` switches the modal from "create a workspace" to "check this
 // workspace's connection": the fields start filled in and a successful probe no
@@ -41,7 +53,12 @@ export function openSshModal({ anchor = null } = {}) {
 
 class SshModal {
   constructor(done, anchor = null) {
-    this.done = done;
+    // Once: a new connect resolves before the modal closes (follow).
+    this.done = (value) => {
+      if (this.settled) return;
+      this.settled = true;
+      done(value);
+    };
     this.anchor = anchor;
     this.busy = false;
     // Set by the last probe; the fix actions read the resolved identity (which
@@ -67,7 +84,8 @@ class SshModal {
     // How far term.hut's server connect to this host got — Zed's stages, live
     // from the remote store — since a probe here only checks the SSH side.
     // An existing workspace shows its own from the start; a new connect
-    // shows the probed host's once a probe has named it (showStages).
+    // shows the typed host's once a probe has named it (showStages), and
+    // follows its first connect once the workspace exists (follow).
     this.stages = div("ssh-stages");
     this.panel.appendChild(this.stages);
     if (this.anchor?.connection) this.showStages(this.anchor.connection);
@@ -86,7 +104,7 @@ class SshModal {
       if (e.key === "Escape") {
         e.stopPropagation();
         this.close(null);
-      } else if (e.key === "Enter" && !this.busy && e.target.tagName === "INPUT") {
+      } else if (e.key === "Enter" && !this.busy && !this.following && e.target.tagName === "INPUT") {
         e.preventDefault();
         // Enter inside a fix's own input runs that fix, not a bare re-probe.
         (this.enterAction || (() => this.runProbe()))();
@@ -186,20 +204,58 @@ class SshModal {
       return this.showError(String(e));
     }
     this.setBusy(false);
-    // A new connect: the stages of the host the probe resolved (its real
-    // user and port, as the store keys it), not of the fields as typed.
+    // A new connect: the stages of the host as typed — the descriptor the
+    // workspace is opened with, and so the one the backend reports on —
+    // else, while that has none, of the host the probe resolved it to (its
+    // real user and port), where an earlier workspace may have reported.
     if (!this.anchor) {
       const p = this.probe;
-      this.showStages({ host: p.hostname, ...(p.user ? { user: p.user } : {}), ...(p.port ? { port: p.port } : {}) });
+      this.showStages(conn, { host: p.hostname, ...(p.user ? { user: p.user } : {}), ...(p.port ? { port: p.port } : {}) });
     }
     this.render();
   }
 
-  // (Re)point the stage list at `conn`. Nothing is drawn for a host the
-  // backend has never reported a connect for.
-  showStages(conn) {
+  // (Re)point the stage list at `conn` (or `alt`, while `conn` has nothing).
+  // Nothing is drawn for a host the backend has never reported a connect for.
+  showStages(conn, alt = null) {
     this.unmountStages?.();
-    this.unmountStages = mountConnectStages(this.stages, conn);
+    this.unmountStages = mountConnectStages(this.stages, conn, alt);
+  }
+
+  // The workspace for `conn` now exists: stay up through its server connect,
+  // as Zed's connection modal does. The form is done with; Cancel becomes
+  // Close (the workspace stays either way). Closes by itself once connected;
+  // a failure shows the failed stage and the incident's headline and detail,
+  // and waits for the user. A backend that reports nothing within
+  // FIRST_REPORT_MS has no stages to show, and the modal closes.
+  follow(conn) {
+    this.following = true;
+    for (const input of this.panel.querySelectorAll(".ssh-form input")) input.disabled = true;
+    this.connectBtn.hidden = true;
+    this.cancelBtn.textContent = "Close";
+    this.showStages(conn);
+    const key = remoteKey(conn);
+    const incident = div("ssh-incident");
+    this.stages.after(incident);
+    const onEntry = (entry) => {
+      if (entry?.state === "connected") return this.close(null);
+      incident.replaceChildren();
+      if (entry?.state !== "disconnected" || !entry.error) return;
+      const msg = incidentMessage(entry.error, { host: hostName(conn), ssh: true });
+      incident.appendChild(this.note("bad", msg.headline, msg.detail));
+    };
+    const quiet = setTimeout(() => this.close(null), FIRST_REPORT_MS);
+    const unsubscribe = remoteStatus.subscribe((k, entry) => {
+      if (k !== key) return;
+      clearTimeout(quiet);
+      onEntry(entry);
+    });
+    this.unfollow = () => {
+      clearTimeout(quiet);
+      unsubscribe();
+    };
+    // Already up: a workspace on this host was connected before this one.
+    if (remoteStatus.get(conn)?.state === "connected") this.close(null);
   }
 
   // Run a fix, then immediately re-probe — the step that closes the loop. The
@@ -263,7 +319,8 @@ class SshModal {
       return this.showError(`Can't open ${typed}: ${e}`, true);
     }
     this.setBusy(false);
-    this.close({ ...conn, path });
+    this.done({ ...conn, path });
+    this.follow(conn);
   }
 
   state_tcp(d) {
@@ -435,6 +492,9 @@ class SshModal {
   }
 
   close(value) {
+    if (this.closed) return;
+    this.closed = true;
+    this.unfollow?.();
     this.unmountStages?.();
     document.removeEventListener("keydown", this.onKey, true);
     this.releaseDialog?.();

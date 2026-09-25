@@ -147,8 +147,9 @@ export const DEFAULTS = {
   // hosts whose default directory can't run programs (a noexec $HOME) — the
   // `remote.server_dir` of docs/plans/remote-server.md §2, and what the
   // incident card's "Set server directory…" remedy opens. "" = the default.
-  // The backend reads it from here: every remote_remedy carries it as
-  // `serverDir` (remoteIncident.js runRemedy).
+  // The backend is told it at launch and on every change (remote_settings,
+  // remoteIncident.js syncServerDir), so every install uses it, and every
+  // remote_remedy carries it too (runRemedy).
   remoteServerDir: "",
   // Experiments — surfaces that are built but not yet good enough to be on for
   // everyone. Both ship OFF, and every entry point checks its flag rather than

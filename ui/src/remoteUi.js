@@ -19,7 +19,14 @@ import { announce } from "./a11y.js";
 import { copyText } from "./clipboard.js";
 import { div, el, mkBtn } from "./dom.js";
 import { createRemoteStatus, bindRemoteEvents, hydrate, remoteKey, savesDeferred } from "./remoteStatus.js";
-import { createIncidentBoard, incidentMessage, restartNote, runRemedy, REMEDY_LABELS } from "./remoteIncident.js";
+import {
+  createIncidentBoard,
+  incidentMessage,
+  restartNote,
+  runRemedy,
+  syncServerDir,
+  REMEDY_LABELS,
+} from "./remoteIncident.js";
 import { stageRows } from "./connectStages.js";
 import { createBackupStore } from "./remoteBackup.js";
 import { createRemoteSaver } from "./remoteSave.js";
@@ -85,12 +92,19 @@ export function connectProgress(conn) {
 /// Paint the stage list for `conn` into `host` and keep it live until the
 /// returned function is called. Nothing is drawn for a workspace the backend
 /// never reported a connect for (a legacy path, or a page loaded after it).
-export function mountConnectStages(host, conn) {
-  const key = remoteKey(conn);
+///
+/// `alt`, when given, is another spelling of the same host whose connect is
+/// shown while `conn` has none: the connect dialog's fields as typed (an
+/// ~/.ssh/config alias, no port) key a different entry than the host the
+/// probe resolved them to, and an earlier workspace may be on either.
+export function mountConnectStages(host, conn, alt = null) {
+  const keys = new Set([remoteKey(conn), alt && remoteKey(alt)].filter(Boolean));
+  const reported = (p) => p.seen.length || p.error || p.done;
   const paint = () => {
-    const progress = connectProgress(conn);
+    let progress = connectProgress(conn);
+    if (!reported(progress) && alt) progress = connectProgress(alt);
     host.replaceChildren();
-    if (!progress.seen.length && !progress.error && !progress.done) return;
+    if (!reported(progress)) return;
     const list = el("ol", "connect-stages");
     list.setAttribute("aria-label", "Connection stages");
     for (const row of stageRows(progress.seen, progress)) {
@@ -102,7 +116,7 @@ export function mountConnectStages(host, conn) {
   };
   paint();
   return remoteStatus.subscribe((k) => {
-    if (k === key) paint();
+    if (keys.has(k)) paint();
   });
 }
 
@@ -201,9 +215,12 @@ function onChange(key, entry, fx) {
 }
 
 /// Wire the store to the backend and the incident card to the store.
-/// `opts`: `{ openTerminal(), openSettings(pane), serverDir() }` — the last
-/// reads the `remote.server_dir` setting every remedy carries.
+/// `opts`: `{ openTerminal(), openSettings(pane), serverDir(),
+/// onServerDirChange(fn) }` — the last two read and follow the
+/// `remote.server_dir` setting, which the backend is kept told of for every
+/// install (syncServerDir) and every remedy carries.
 export function initRemoteUi(opts) {
+  syncServerDir({ invoke, serverDir: opts.serverDir, onChange: opts.onServerDirChange });
   const fx = remedyFx(opts);
   remoteStatus.subscribe((key, entry) => onChange(key, entry, fx));
   remoteStatus.onRestarted((key, rehydrated) => {

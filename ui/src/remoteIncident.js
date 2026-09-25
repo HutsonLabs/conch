@@ -179,6 +179,29 @@ export function serverDirSetting(value) {
   return dir.startsWith("/") || dir === "~" || dir.startsWith("~/") ? dir : null;
 }
 
+/// Keep the backend's copy of the `remote.server_dir` setting current:
+/// `remote_settings { serverDir }` now, and again whenever it changes (null
+/// when unset or spelled a way the installer refuses). The setting lives in
+/// the UI's settings, but the installer runs on every connect — the first,
+/// Zed's reconnect attempts, the slow background retry, a fresh connect after
+/// the host's daemon idled out — none of which the UI asks for, so the
+/// backend must already hold it. `fx`: `{ invoke, serverDir(), onChange(fn)
+/// }`; returns a function that stops the sync.
+///
+/// A backend without the command (an older build) is not an error: the
+/// remedies still carry the directory themselves (runRemedy).
+export function syncServerDir({ invoke, serverDir, onChange }) {
+  let sent;
+  const push = () => {
+    const dir = serverDirSetting(serverDir());
+    if (dir === sent) return;
+    sent = dir;
+    invoke("remote_settings", { serverDir: dir }).catch(() => {});
+  };
+  push();
+  return onChange(push);
+}
+
 /// Run a remedy button. `fx`: `{ invoke, openTerminal, openSettings, copy,
 /// serverDir? }`.
 ///
@@ -188,10 +211,10 @@ export function serverDirSetting(value) {
 /// the install command). Everything else is the backend's `remote_remedy`;
 /// its rejection is passed back so the caller can say the remedy failed.
 ///
-/// The server directory lives in the UI's settings, so every `remote_remedy`
-/// carries it (`serverDir`, when set and valid): that is how the Retry after
-/// "Set server directory…" installs where the user said, and how the copied
-/// install command names the same place.
+/// Every `remote_remedy` also carries the server directory (`serverDir`,
+/// when set and valid), so the Retry right after "Set server directory…"
+/// installs where the user said even if it outran syncServerDir's update,
+/// and the copied install command names the same place.
 export async function runRemedy(fx, conn, remedy) {
   if (remedy === "open_terminal_on_host") return fx.openTerminal(conn);
   if (remedy === "set_server_directory") return fx.openSettings("remote");

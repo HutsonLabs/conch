@@ -38,6 +38,15 @@ export function parseConflict(err) {
   return m ? { remoteHash: m[1] } : null;
 }
 
+/// Whether a failed read says the host doesn't have the file (hut-core's
+/// `NotFound`, "No such file or directory (os error 2)", or a legacy arm's
+/// "not found"), as opposed to a host that couldn't be asked. Only the first
+/// is a reason to offer dropping a backup of it.
+export function missingOnHost(err) {
+  const msg = typeof err === "string" ? err : err?.message;
+  return typeof msg === "string" && /no such file|not found/i.test(msg);
+}
+
 /// Lowercase hex SHA-256 of a string's UTF-8 bytes (hut-core's content_hash).
 ///
 /// WebCrypto when the page has it; the pure-JS digest below when it doesn't —
@@ -235,6 +244,30 @@ export function createRemoteSaver({ invoke, backups, isOffline }) {
     return { status: "saved", hash };
   }
 
+  /// A save with no base to check a write against (a buffer saved before the
+  /// saver ever read it, a backup written by one): the host's version is
+  /// read first. A host that already holds `text` settles without a write;
+  /// anything else is a conflict at the host's hash, for the user to settle —
+  /// never a blind overwrite. A failed read leaves the buffer dirty and
+  /// backed up, and is rethrown for the caller to report.
+  async function checkUnbased(b, text) {
+    let r;
+    try {
+      r = await read(b.path, b.conn);
+    } catch (e) {
+      b.state = "dirty";
+      backup(b, text);
+      throw e;
+    }
+    if (lf(r.text) === lf(text)) {
+      settle(b, r.text, r.hash);
+      return { status: "saved", hash: r.hash };
+    }
+    const backedUp = backup(b, text);
+    Object.assign(b, { state: "conflict", remoteHash: r.hash });
+    return held({ status: "conflict", remoteHash: r.hash }, backedUp);
+  }
+
   return {
     /// Read `path` for the editor and remember its hash as the save base.
     ///
@@ -283,6 +316,8 @@ export function createRemoteSaver({ invoke, backups, isOffline }) {
     /// Save `text`. Remote saves carry the base hash; a flagged buffer gets
     /// its conflict back without a write (only `resolve` settles it); while
     /// disconnected the save is deferred into the backup and nothing is sent.
+    /// A buffer with no base is checked against the host's version first
+    /// (checkUnbased), since a write without one would be unconditional.
     async save(path, conn, text) {
       if (!remoteKey(conn)) {
         await invoke("fs_write_text", { path, contents: text, conn });
@@ -294,6 +329,7 @@ export function createRemoteSaver({ invoke, backups, isOffline }) {
         b.state = "deferred";
         return held({ status: "deferred" }, backup(b, text));
       }
+      if (b.base === null) return checkUnbased(b, text);
       return write(b, text, b.base);
     },
 
@@ -328,9 +364,20 @@ export function createRemoteSaver({ invoke, backups, isOffline }) {
       });
     },
 
+    /// Forget `path` on `conn`: its tracking and its backup. The user's
+    /// answer to a backup of a file the host no longer has.
+    discard(path, conn) {
+      bufs.delete(keyOf(path, conn));
+      backups.remove(conn, path);
+    },
+
     /// After a reconnect: read (never write) every unsaved buffer on `conn`
     /// and flag those whose file changed on the host meanwhile. Nothing is
     /// saved until the user saves.
+    ///
+    /// A buffer with no base can't tell whether the host moved on: when the
+    /// host already holds its backed-up text there is nothing to save and it
+    /// settles clean; otherwise it is flagged, for the user to choose.
     async recheck(conn) {
       const key = remoteKey(conn);
       const out = [];
@@ -342,6 +389,14 @@ export function createRemoteSaver({ invoke, backups, isOffline }) {
         } catch (e) {
           out.push({ path: b.path, error: e });
           continue;
+        }
+        if (b.base === null) {
+          const kept = backups.get(b.conn, b.path);
+          if (kept && lf(kept.text) === lf(r.text)) {
+            settle(b, r.text, r.hash);
+            out.push({ path: b.path, changed: false });
+            continue;
+          }
         }
         const changed = r.hash !== b.base;
         if (changed) Object.assign(b, { state: "conflict", remoteHash: r.hash });

@@ -513,6 +513,9 @@ async function bootstrap() {
     },
     openSettings,
     serverDir: () => settings().remoteServerDir,
+    onServerDirChange: (fn) => onSettingsChange((changed) => {
+      if ("remoteServerDir" in changed) fn();
+    }),
   });
   initDashboard(); // wires #dashboard-btn / #more-btn; ⌘⇧D works even without this
   initNewAgent(); // claims the dashboard's new-agent-open contract (E10)
