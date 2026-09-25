@@ -203,12 +203,14 @@ export function syncServerDir({ invoke, serverDir, onChange }) {
 }
 
 /// Run a remedy button. `fx`: `{ invoke, openTerminal, openSettings, copy,
-/// serverDir? }`.
+/// showLog, serverDir? }`.
 ///
 /// "Open terminal on host" is local by design (it must work with the server
 /// down) and "Set server directory…" opens the setting rather than guessing a
 /// path. The copy remedies copy what the backend composes (the doctor report,
-/// the install command). Everything else is the backend's `remote_remedy`;
+/// the install command). "Show server log" hands the daemon's recent log
+/// lines the backend returns to `fx.showLog(text, conn)`, with a sentence in
+/// their place when there are none. Everything else is the backend's `remote_remedy`;
 /// its rejection is passed back so the caller can say the remedy failed.
 ///
 /// Every `remote_remedy` also carries the server directory (`serverDir`,
@@ -222,6 +224,10 @@ export async function runRemedy(fx, conn, remedy) {
   const out = await fx.invoke("remote_remedy", serverDir ? { conn, remedy, serverDir } : { conn, remedy });
   if (remedy === "copy_diagnostics" || remedy === "copy_install_command") {
     await fx.copy(String(out ?? ""));
+  }
+  if (remedy === "show_server_log") {
+    const text = String(out ?? "").trim() ? String(out) : "term.hut's server has written no log lines in this session yet.\n";
+    await fx.showLog(text, conn);
   }
   return out;
 }

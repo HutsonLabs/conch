@@ -46,6 +46,7 @@ import {
   closeActiveEditorTab,
   cycleEditorTab,
   selectEditorTabIndex,
+  openTextInEditor,
 } from "./editor.js";
 import { getUiState, saveUiState } from "./uistate.js";
 import {
@@ -512,6 +513,7 @@ async function bootstrap() {
       tabAction("open");
     },
     openSettings,
+    showText: openTextInEditor,
     serverDir: () => settings().remoteServerDir,
     onServerDirChange: (fn) => onSettingsChange((changed) => {
       if ("remoteServerDir" in changed) fn();

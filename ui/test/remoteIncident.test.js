@@ -240,6 +240,8 @@ function fakeFx(answer = null) {
   fx.openTerminal = (conn) => fx.terminals.push(conn);
   fx.openSettings = (pane) => fx.settings.push(pane);
   fx.copy = (text) => fx.copied.push(text);
+  fx.shown = [];
+  fx.showLog = (text, conn) => fx.shown.push([text, conn]);
   return fx;
 }
 const BOX = { host: "build-box", user: "dev", port: 22 };

@@ -133,6 +133,10 @@ function remedyFx(opts) {
     invoke,
     copy: copyText,
     openSettings: opts.openSettings,
+    // The daemon's log opens as a read-only-in-spirit editor tab (a scratch
+    // file), where it can be searched and copied: the panic text a Bug
+    // incident points at.
+    showLog: (text, conn) => opts.showText(`hut-server log ${hostName(conn)}`, "log", text),
     serverDir: opts.serverDir,
     // The terminal opens in the workspace the incident is about: switch to it
     // first when it isn't the one on screen.
@@ -222,7 +226,7 @@ function onChange(key, entry, fx) {
 }
 
 /// Wire the store to the backend and the incident card to the store.
-/// `opts`: `{ openTerminal(), openSettings(pane), serverDir(),
+/// `opts`: `{ openTerminal(), openSettings(pane), showText(title, ext, text), serverDir(),
 /// onServerDirChange(fn), relistTree(), gitWatches() }` — `serverDir` and
 /// `onServerDirChange` read and follow the `remote.server_dir` setting, which
 /// the backend is kept told of for every install (syncServerDir) and every
