@@ -458,7 +458,11 @@ async fn establish(app: &AppHandle, peer_id: &str) -> Result<Conn, String> {
     let pairing =
         crate::peer::store::get(peer_id).ok_or_else(|| format!("{peer_id} is not a paired peer"))?;
     let fingerprint = pairing.fingerprint.clone();
+    // mDNS first, as the authority on where a device is right now; then the
+    // address it was paired at, which is all there is for a device on a
+    // tailnet or a VPN, where multicast never arrives.
     let (ip, port) = crate::workspace::peer_addr_for_fingerprint(app, &fingerprint)
+        .or_else(|| pairing.address.as_deref().and_then(crate::peer::store::rpc_endpoint))
         .ok_or_else(|| format!("paired peer {peer_id} is not on the subnet"))?;
 
     let tls_cfg = client_tls(&fingerprint)?;

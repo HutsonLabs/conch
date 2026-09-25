@@ -61,9 +61,10 @@ pub fn identity_json() -> Result<String, String> {
 }
 
 fn peer_listener_port() -> u16 {
-    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], crate::web::PEER_PORT));
+    let port = crate::web::peer_port();
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     match std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(300)) {
-        Ok(_) => crate::web::PEER_PORT,
+        Ok(_) => port,
         Err(_) => 0,
     }
 }
@@ -160,17 +161,8 @@ const REACH_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(300)
 /// mTLS handshake decides and what `degraded` already reports.
 fn reachable_at(address: Option<&str>) -> bool {
     use std::net::ToSocketAddrs;
-    let Some(addr) = address.map(str::trim).filter(|a| !a.is_empty()) else { return false };
-    // A recorded address is usually a bare host. Split a `host:port` suffix,
-    // but not the colons inside a bare IPv6 literal.
-    let (host, port) = match addr.rsplit_once(':') {
-        Some((h, p)) if !h.contains(':') => match p.parse::<u16>() {
-            Ok(n) => (h, n),
-            Err(_) => (addr, crate::web::PEER_PORT),
-        },
-        _ => (addr, crate::web::PEER_PORT),
-    };
-    let Ok(candidates) = (host.trim_matches(['[', ']']), port).to_socket_addrs() else {
+    let Some((host, port)) = address.and_then(crate::peer::store::rpc_endpoint) else { return false };
+    let Ok(candidates) = (host.as_str(), port).to_socket_addrs() else {
         return false;
     };
     candidates.take(4).any(|sa| std::net::TcpStream::connect_timeout(&sa, REACH_TIMEOUT).is_ok())
