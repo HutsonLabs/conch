@@ -51,12 +51,16 @@ function makeHost(files) {
   return host;
 }
 
-/// Boot the page on the build-box workspace with `host` behind it.
-async function boot(host, { init } = {}) {
+/// A second, local workspace to switch to.
+const ELSEWHERE = { id: "a2", name: "elsewhere", path: "/tmp/elsewhere" };
+
+/// Boot the page on the build-box workspace with `host` behind it. `anchors`
+/// adds workspaces after it (not active).
+async function boot(host, { init, anchors = [] } = {}) {
   const ui = await openUi(pw, (b) => {
     b.on("font_families", () => []);
     b.on("anchors_load", () => ({
-      anchors: [{ id: "a1", name: "app", path: ROOT, connection: BOX }],
+      anchors: [{ id: "a1", name: "app", path: ROOT, connection: BOX }, ...anchors],
       activeAnchorId: "a1",
       rev: 1,
     }));
@@ -91,6 +95,20 @@ async function boot(host, { init } = {}) {
     await page.keyboard.type(text);
   };
   ui.writes = () => backend.callsOf("fs_write_text");
+  /// Make workspace `id` the active one, as a click in the workspace list does.
+  ui.switchTo = (id) => page.evaluate(async (a) => (await import("/src/anchors.js")).setActiveAnchor(a), id);
+  /// The live buffer's text, read from the view (it is there even while the
+  /// pane is hidden, when CodeMirror draws no lines).
+  ui.doc = () => page.evaluate(async () => (await import("/src/editor.js")).activeEditorView()?.state.doc.toString() ?? null);
+  /// The local backup of `path` on build-box, or null.
+  ui.backup = (path = F) => page.evaluate((k) => JSON.parse(localStorage.getItem(k) ?? "null"),
+    `termhut.remoteBackup.v1:dev@build-box:22\u0000${path}`);
+  /// The editor's tabs: `[{ name, active, dirty }]`.
+  ui.tabs = () => page.evaluate(() => [...document.querySelectorAll("#editor-pane .pane-tab")].map((t) => ({
+    name: t.querySelector(".tab-name")?.textContent,
+    active: t.getAttribute("aria-selected") === "true",
+    dirty: t.classList.contains("dirty"),
+  })));
   await page.waitForFunction(() => document.getElementById("editor-host"));
   return ui;
 }
@@ -273,6 +291,230 @@ describe.skipIf(!ready)("remote workspaces in the browser", () => {
       const stages = ui.page.locator(".ssh-modal .connect-stages");
       await stages.waitFor({ timeout: 5000 });
       expect(await stages.locator(".connect-stage.failed").textContent()).toBe("Connecting");
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  // --- a workspace switch inside the backup debounce ------------------------------
+
+  test("offline edits made just before a workspace switch stay backed up, and come back", async () => {
+    const host = makeHost({ [F]: "v1\n" });
+    const ui = await boot(host, { anchors: [ELSEWHERE] });
+    try {
+      await ui.state("connected");
+      await ui.open(F);
+      await ui.state("disconnected", { error: sessionLost });
+      await ui.typeAtStart("offline ");
+      await ui.switchTo("a2"); // well inside the backup debounce
+      await ui.page.waitForTimeout(1000); // past it, and past the autosave's
+      expect(ui.writes()).toEqual([]);
+      expect((await ui.backup())?.text).toBe("offline v1\n");
+      await ui.switchTo("a1");
+      expect(await until(async () => (await ui.doc()) === "offline v1\n")).toBe(true);
+      expect((await ui.backup())?.text).toBe("offline v1\n");
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("edits saved on a workspace switch are not later backed up stale, nor put back over the save", async () => {
+    const host = makeHost({ [F]: "v1\n" });
+    const ui = await boot(host, { anchors: [ELSEWHERE] });
+    try {
+      await ui.state("connected");
+      await ui.open(F);
+      await ui.typeAtStart("X");
+      await ui.switchTo("a2"); // the switch saves; the backup timer is still pending
+      expect(await until(() => host.files.get(F) === "Xv1\n")).toBe(true);
+      await ui.page.waitForTimeout(1000); // past the backup debounce
+      expect(await ui.backup()).toBeNull();
+      await ui.switchTo("a1");
+      expect(await until(async () => (await ui.doc()) === "Xv1\n")).toBe(true);
+      await ui.page.waitForTimeout(1200); // past the autosave debounce
+      expect(host.files.get(F)).toBe("Xv1\n");
+      expect(ui.writes().length).toBe(1);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("closing a tab inside the backup debounce keeps its latest offline edits", async () => {
+    const host = makeHost({ [F]: "v1\n" });
+    const ui = await boot(host);
+    try {
+      await ui.state("connected");
+      await ui.open(F);
+      await ui.state("disconnected", { error: sessionLost });
+      await ui.typeAtStart("offline ");
+      await ui.page.evaluate(async () => (await import("/src/editor.js")).closeActiveEditorTab());
+      await ui.page.waitForTimeout(1000);
+      expect(ui.writes()).toEqual([]);
+      expect((await ui.backup())?.text).toBe("offline v1\n");
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  // --- the server directory ---------------------------------------------------------
+
+  test("the server directory setting reaches the backend before the workspace connects, and again when it changes", async () => {
+    const host = makeHost({ [F]: "v1\n" });
+    const ui = await boot(host, {
+      init: [(dir) => localStorage.setItem("termhut.ui.v1", JSON.stringify({ settings: { remoteServerDir: dir } })), "/opt/hut"],
+    });
+    try {
+      const sent = () => ui.backend.callsOf("remote_settings");
+      expect(await until(() => sent().length >= 1)).toBe(true);
+      expect(sent()[0]).toEqual({ serverDir: "/opt/hut" });
+      // Before any command that would open the workspace's session.
+      const first = (pred) => ui.backend.calls.findIndex(pred);
+      const settingsAt = first((c) => c.cmd === "remote_settings");
+      const remoteAt = first((c) => c.args?.conn?.host === BOX.host);
+      expect(remoteAt === -1 || settingsAt < remoteAt).toBe(true);
+      await ui.page.evaluate(async () => (await import("/src/settings.js")).setSettings({ remoteServerDir: "~/tools/hut" }));
+      expect(await until(() => sent().length === 2)).toBe(true);
+      expect(sent()[1]).toEqual({ serverDir: "~/tools/hut" });
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  // --- the connect dialog during a first connect -------------------------------------
+
+  /// Open the SSH dialog and connect to the ~/.ssh/config alias `box`, which
+  /// the probe resolves to dev@build-box.lan:22. Resolves once the dialog has
+  /// handed the new workspace back (`window.__sshResult`).
+  async function connectToAlias(ui) {
+    ui.backend.on("ssh_probe", () => ({
+      user: "dev", hostname: "build-box.lan", port: 22, identities: ["~/.ssh/id_ed25519"], fromConfig: true,
+      diagnosis: { kind: "ok", method: "publickey" },
+    }));
+    ui.backend.on("ssh_realpath", () => "/srv/app");
+    await ui.page.evaluate(async () => {
+      (await import("/src/sshModal.js")).openSshModal().then((v) => (window.__sshResult = v));
+    });
+    await ui.page.fill(".ssh-modal input", "box");
+    await ui.page.getByRole("button", { name: "Connect", exact: true }).click();
+    expect(await until(() => ui.page.evaluate(() => window.__sshResult !== undefined))).toBe(true);
+    expect(await ui.page.evaluate(() => window.__sshResult)).toEqual({ host: "box", path: "/srv/app" });
+  }
+
+  /// The alias as the workspace carries it, and so as the backend reports it.
+  const ALIAS = { host: "box" };
+  const aliasState = async (ui, state, extra = {}) => {
+    ui.backend.emit("remote://state", { conn: ALIAS, state, status: null, error: null, ...extra });
+    await ui.page.waitForTimeout(50);
+  };
+
+  test("a first connect keeps the dialog up through the server's stages for the host as typed, until connected", async () => {
+    const host = makeHost({ [F]: "v1\n" });
+    const ui = await boot(host);
+    try {
+      await connectToAlias(ui);
+      const modal = ui.page.locator(".ssh-modal");
+      expect(await modal.count()).toBe(1); // the workspace exists; its server is still coming up
+      await aliasState(ui, "connecting", { status: "connecting" });
+      await aliasState(ui, "connecting", { status: "downloading_server" });
+      const active = modal.locator(".connect-stage.active");
+      await active.waitFor({ timeout: 5000 });
+      expect(await active.textContent()).toBe("Downloading remote development server on host");
+      await aliasState(ui, "connecting", { status: "handshaking" });
+      await aliasState(ui, "connected");
+      expect(await until(async () => (await modal.count()) === 0)).toBe(true);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("a first connect that fails shows the failed stage and what went wrong in the dialog", async () => {
+    const host = makeHost({ [F]: "v1\n" });
+    const ui = await boot(host);
+    try {
+      await connectToAlias(ui);
+      await aliasState(ui, "connecting", { status: "connecting" });
+      await aliasState(ui, "connecting", { status: "starting_proxy" });
+      await aliasState(ui, "disconnected", {
+        error: {
+          stage: "spawn", kind: "fixable", retryable: true, remedy: "reinstall_server", tried: [],
+          detail: "exited with status 127", status: "starting_proxy",
+        },
+      });
+      const modal = ui.page.locator(".ssh-modal");
+      const failed = modal.locator(".connect-stage.failed");
+      await failed.waitFor({ timeout: 5000 });
+      expect(await failed.textContent()).toBe("Starting proxy");
+      expect(await modal.textContent()).toContain("Couldn't start term.hut's server on box");
+      expect(await modal.textContent()).toContain("exited with status 127");
+      // It stays until the user closes it.
+      await ui.page.waitForTimeout(500);
+      expect(await modal.count()).toBe(1);
+      await modal.getByRole("button", { name: "Close", exact: true }).click();
+      expect(await until(async () => (await modal.count()) === 0)).toBe(true);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("a connect the backend reports no stages for (the legacy SSH path) closes the dialog as before", async () => {
+    const host = makeHost({ [F]: "v1\n" });
+    const ui = await boot(host);
+    try {
+      await connectToAlias(ui);
+      expect(await until(async () => (await ui.page.locator(".ssh-modal").count()) === 0, 8000)).toBe(true);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  // --- restoring backups when a workspace opens ----------------------------------
+
+  const LIB = `${ROOT}/lib.rs`;
+  const GONE = `${ROOT}/gone.rs`;
+  /// localStorage as a previous launch left it: main.rs in front of the
+  /// workspace, and unsaved backups for `backups` ({ path: text }).
+  const leftBehind = (backups) => [
+    ({ root, file, entries }) => {
+      localStorage.setItem("termhut.ui.v1", JSON.stringify({ editorFiles: { [root]: { file, cursor: 0 } } }));
+      for (const [k, v] of entries) localStorage.setItem(k, JSON.stringify(v));
+    },
+    {
+      root: ROOT,
+      file: F,
+      entries: Object.entries(backups).map(([path, text]) => [
+        `termhut.remoteBackup.v1:dev@build-box:22\u0000${path}`,
+        { conn: BOX, path, text, baseHash: h("old\n"), savedAt: 1 },
+      ]),
+    },
+  ];
+
+  test("restored buffers open behind the file the workspace had in front", async () => {
+    const host = makeHost({ [F]: "v1\n", [LIB]: "old\n" });
+    const ui = await boot(host, { init: leftBehind({ [LIB]: "lib edit\n" }) });
+    try {
+      expect(await until(async () => (await ui.tabs()).length === 2)).toBe(true);
+      await ui.page.waitForTimeout(300);
+      const tabs = await ui.tabs();
+      expect(tabs.find((t) => t.active)?.name).toBe("main.rs");
+      expect(tabs.find((t) => t.name === "lib.rs")?.dirty).toBe(true);
+      expect(await ui.doc()).toBe("v1\n");
+      expect(ui.writes()).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("a backup for a file the host no longer has can be discarded, and then stays gone", async () => {
+    const host = makeHost({ [F]: "v1\n" });
+    const ui = await boot(host, { init: leftBehind({ [GONE]: "orphan edit\n" }) });
+    try {
+      const card = ui.page.locator(".toast", { hasText: "gone.rs" }).filter({ has: ui.page.getByRole("button", { name: "Discard" }) });
+      await card.waitFor({ timeout: 5000 });
+      expect((await ui.backup(GONE))?.text).toBe("orphan edit\n"); // nothing dropped until the user says so
+      await card.getByRole("button", { name: "Discard" }).click();
+      expect(await until(async () => (await ui.backup(GONE)) === null)).toBe(true);
+      expect(await until(async () => !(await ui.tabs()).some((t) => t.name === "gone.rs"))).toBe(true);
+      expect((await ui.tabs()).find((t) => t.active)?.name).toBe("main.rs");
     } finally {
       await ui.close();
     }

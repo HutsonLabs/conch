@@ -15,6 +15,7 @@ import {
   restartNote,
   runRemedy,
   serverDirSetting,
+  syncServerDir,
   createIncidentBoard,
 } from "../src/remoteIncident.js";
 
@@ -310,6 +311,67 @@ test("an unset or invalid server directory is never sent", async () => {
     await runRemedy(fx, BOX, "retry");
     expect(fx.calls).toEqual([["remote_remedy", { conn: BOX, remedy: "retry" }]]);
   }
+});
+
+/// The setting's value, and a stand-in for settings.js's change feed.
+function dirSource(initial) {
+  const src = { value: initial, subs: new Set(), calls: [] };
+  src.set = (v) => {
+    src.value = v;
+    for (const fn of src.subs) fn();
+  };
+  src.fx = {
+    invoke: async (cmd, args) => void src.calls.push([cmd, args]),
+    serverDir: () => src.value,
+    onChange: (fn) => {
+      src.subs.add(fn);
+      return () => src.subs.delete(fn);
+    },
+  };
+  return src;
+}
+
+test("the server directory reaches the backend up front, so every connect and reconnect installs there", () => {
+  const src = dirSource("/opt/hut");
+  syncServerDir(src.fx);
+  expect(src.calls).toEqual([["remote_settings", { serverDir: "/opt/hut" }]]);
+});
+
+test("changing the server directory tells the backend again; clearing it sends null", () => {
+  const src = dirSource("");
+  syncServerDir(src.fx);
+  src.set("~/bin/hut");
+  src.set("   ");
+  expect(src.calls).toEqual([
+    ["remote_settings", { serverDir: null }],
+    ["remote_settings", { serverDir: "~/bin/hut" }],
+    ["remote_settings", { serverDir: null }],
+  ]);
+});
+
+test("an invalid server directory is sent as unset, and an unchanged one is not sent twice", () => {
+  const src = dirSource("relative/dir");
+  syncServerDir(src.fx);
+  src.set("also/relative");
+  src.set("/opt/hut");
+  src.set(" /opt/hut ");
+  expect(src.calls).toEqual([
+    ["remote_settings", { serverDir: null }],
+    ["remote_settings", { serverDir: "/opt/hut" }],
+  ]);
+});
+
+test("a backend that refuses the server directory doesn't break the page, and stopping the sync stops it", async () => {
+  const src = dirSource("/opt/hut");
+  src.fx.invoke = async (cmd, args) => {
+    src.calls.push([cmd, args]);
+    throw "unknown command";
+  };
+  const stop = syncServerDir(src.fx);
+  await new Promise((r) => setTimeout(r, 0));
+  stop();
+  src.set("/srv/hut");
+  expect(src.calls).toEqual([["remote_settings", { serverDir: "/opt/hut" }]]);
 });
 
 // --- the incident card's lifecycle ---------------------------------------------

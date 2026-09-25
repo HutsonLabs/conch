@@ -22,6 +22,7 @@ import {
   saveStatusText,
   createRemoteSaver,
   conflictDiffText,
+  missingOnHost,
 } from "../src/remoteSave.js";
 import { createBackupStore } from "../src/remoteBackup.js";
 
@@ -627,4 +628,110 @@ test("the conflict diff ignores line endings: a CRLF host file differs only wher
   // CodeMirror's text is LF-only whatever the file uses on the host.
   const d = conflictDiffText("a\r\nb\r\nc\r\n", "a\nB\nc\n");
   expect(d.split("\n")).toEqual(["@@ the host's version → yours @@", " a", "-b", "+B", " c", " "]);
+});
+
+// --- buffers with no known base ------------------------------------------------------
+// A buffer tracked without a base (a save on a buffer never opened through the
+// saver, a backup written by one) has nothing to check a write against, so it
+// must never be written blind: the host's version is read first, and a host
+// that holds something else is the user's call, not an overwrite.
+
+test("a save with no known base never writes blind: a host holding something else is a conflict", async () => {
+  const { host, saver, backups } = setup();
+  host.put(BOX, F, "theirs\n");
+  const r = await saver.save(F, BOX, "mine\n"); // never opened: no base
+  expect(r).toEqual({ status: "conflict", remoteHash: h("theirs\n") });
+  expect(host.writes()).toEqual([]);
+  expect(host.text(BOX, F)).toBe("theirs\n");
+  expect(saver.state(F, BOX)).toBe("conflict");
+  expect(backups.get(BOX, F).text).toBe("mine\n");
+  // Keep mine then writes over exactly the version the user was shown.
+  const kept = await saver.resolve(F, BOX, "keep_mine", "mine\n");
+  expect(kept.status).toBe("saved");
+  expect(host.writes()[0][1].baseHash).toBe(h("theirs\n"));
+  expect(host.text(BOX, F)).toBe("mine\n");
+});
+
+test("a save with no known base over a host that already holds that text settles without a write", async () => {
+  const { host, saver, backups } = setup();
+  host.put(BOX, F, "same\n");
+  const r = await saver.save(F, BOX, "same\n");
+  expect(r).toEqual({ status: "saved", hash: h("same\n") });
+  expect(host.writes()).toEqual([]);
+  expect(saver.state(F, BOX)).toBe("clean");
+  expect(saver.baseHash(F, BOX)).toBe(h("same\n"));
+  expect(backups.get(BOX, F)).toBeNull();
+});
+
+test("a restored backup with no base hash is conflict-checked too, never saved over the host", async () => {
+  const { host, saver, backups } = setup();
+  host.put(BOX, F, "v1\n");
+  backups.put(BOX, F, { text: "edit\n", baseHash: null });
+  saver.restore(BOX);
+  const r = await saver.save(F, BOX, "edit\n");
+  expect(r).toEqual({ status: "conflict", remoteHash: h("v1\n") });
+  expect(host.writes()).toEqual([]);
+  expect(host.text(BOX, F)).toBe("v1\n");
+});
+
+test("a save with no known base on an unreachable host keeps the text and reports the failure", async () => {
+  const { host, saver, backups } = setup();
+  host.failRead = "connection lost";
+  await expect(saver.save(F, BOX, "mine\n")).rejects.toBe("connection lost");
+  expect(host.writes()).toEqual([]);
+  expect(saver.state(F, BOX)).toBe("dirty");
+  expect(backups.get(BOX, F).text).toBe("mine\n");
+});
+
+test("the re-check of a restored backup with no base: a host already holding its text is not a conflict", async () => {
+  const backups = createBackupStore(memStorage());
+  backups.put(BOX, F, { text: "edit\n", baseHash: null });
+  const host = makeHost();
+  host.put(BOX, F, "edit\n");
+  const saver = createRemoteSaver({ invoke: host.invoke, backups, isOffline: () => false });
+  saver.restore(BOX);
+  expect(await saver.recheck(BOX)).toEqual([{ path: F, changed: false }]);
+  expect(saver.state(F, BOX)).toBe("clean");
+  expect(saver.baseHash(F, BOX)).toBe(h("edit\n"));
+  expect(backups.get(BOX, F)).toBeNull();
+  expect(host.writes()).toEqual([]);
+});
+
+test("the re-check of a restored backup with no base over different host text flags it for the user", async () => {
+  const backups = createBackupStore(memStorage());
+  backups.put(BOX, F, { text: "edit\n", baseHash: null });
+  const host = makeHost();
+  host.put(BOX, F, "v1\n");
+  const saver = createRemoteSaver({ invoke: host.invoke, backups, isOffline: () => false });
+  saver.restore(BOX);
+  expect(await saver.recheck(BOX)).toEqual([{ path: F, changed: true }]);
+  expect(saver.state(F, BOX)).toBe("conflict");
+  expect(backups.get(BOX, F).text).toBe("edit\n");
+  expect(host.writes()).toEqual([]);
+});
+
+// --- a backup the host can no longer serve -------------------------------------------
+
+test("missingOnHost tells a file the host doesn't have from a host that can't be reached", () => {
+  expect(missingOnHost("No such file or directory (os error 2)")).toBe(true);
+  expect(missingOnHost(`not found: ${F}`)).toBe(true);
+  expect(missingOnHost(new Error("no such file"))).toBe(true);
+  for (const e of ["connection lost", "timed out", "permission denied", null, undefined]) {
+    expect(missingOnHost(e)).toBe(false);
+  }
+});
+
+test("discarding a backup forgets the buffer: the backup goes and the re-check skips it", async () => {
+  const backups = createBackupStore(memStorage());
+  backups.put(BOX, F, { text: "edit\n", baseHash: h("v1\n") });
+  const host = makeHost(); // F is gone from the host
+  const saver = createRemoteSaver({ invoke: host.invoke, backups, isOffline: () => false });
+  saver.restore(BOX);
+  saver.discard(F, BOX);
+  expect(backups.get(BOX, F)).toBeNull();
+  expect(saver.state(F, BOX)).toBe("clean");
+  host.calls.length = 0;
+  expect(await saver.recheck(BOX)).toEqual([]);
+  expect(host.calls).toEqual([]);
+  expect(saver.restore(BOX)).toEqual([]);
 });
