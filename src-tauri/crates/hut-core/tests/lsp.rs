@@ -121,7 +121,13 @@ fn start_reports_ready() {
     assert_eq!(s, json!({ "key": st.key(), "state": "ready" }));
     assert_eq!(l.status(&st.root, &st.cmd), Some(s));
     assert_eq!(states(&rec, &st.key()), ["starting", "ready"]);
-    assert_eq!(st.methods(), ["initialize", "initialized"]);
+    // `initialized` is a notification: the stub logs it whenever it gets
+    // to it, so wait for the log rather than read it once.
+    assert!(
+        eventually(Duration::from_secs(5), || st.methods() == ["initialize", "initialized"]),
+        "{:?}",
+        st.methods()
+    );
     l.shutdown();
 }
 

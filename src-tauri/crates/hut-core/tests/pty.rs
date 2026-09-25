@@ -503,3 +503,107 @@ fn output_is_raw_bytes() {
     assert!(any.iter().all(|p| p["bytes"].is_array()));
     p.kill("t1");
 }
+
+// --- hanging up -----------------------------------------------------------------
+
+/// Hanging up a pane's client never types into the pane. Dropping the pty's
+/// writer sends `\n` and VEOF (portable-pty's Drop) unless it is disarmed,
+/// and a tmux client that hasn't acted on its SIGHUP yet forwards them as
+/// C-j C-d: the shell exits, and with it the window and (exit-empty) the
+/// server. It's a race, so it takes a few rounds to show: every one must
+/// find the same shell.
+#[test]
+fn hanging_up_never_types_into_the_pane() {
+    let srv = Server::new("noeof");
+    let (p, rec) = ptys(Some(&srv));
+    let g = p.spawn(req("t1", pane("hut_sh_eof"))).unwrap();
+    run(&p, "t1", "HUT_MARK=kept; echo set-$((4+4))");
+    assert!(saw(&rec, "t1", g, "set-8"));
+    for n in 0..40u32 {
+        p.kill("t1");
+        let g = p.spawn(req("t1", pane("hut_sh_eof"))).unwrap_or_else(|e| panic!("round {n}: {e}"));
+        run(&p, "t1", &format!("echo \"mark-{n}:$HUT_MARK:$(({n}+100))\""));
+        let want = format!("mark-{n}:kept:{}", n + 100);
+        assert!(saw(&rec, "t1", g, &want), "round {n}: {:?}", output(&rec, "t1", g));
+    }
+    p.kill("t1");
+}
+
+/// Dropping every terminal at once (the owner shutting down) leaves every
+/// pane's shell alive, for the same reason.
+#[test]
+fn dropping_the_terminals_leaves_the_shells() {
+    let srv = Server::new("dropall");
+    for n in 0..6u32 {
+        let (p, rec) = ptys(Some(&srv));
+        let ga = p.spawn(req("a", pane("hut_sh_da"))).unwrap_or_else(|e| panic!("round {n}: {e}"));
+        let gb = p.spawn(req("b", pane("hut_sh_db"))).unwrap_or_else(|e| panic!("round {n}: {e}"));
+        if n == 0 {
+            run(&p, "a", "HUT_MARK=a-kept");
+            run(&p, "b", "HUT_MARK=b-kept");
+        }
+        run(&p, "a", &format!("echo \"da-{n}:$HUT_MARK:$(({n}+200))\""));
+        run(&p, "b", &format!("echo \"db-{n}:$HUT_MARK:$(({n}+300))\""));
+        assert!(saw(&rec, "a", ga, &format!("da-{n}:a-kept:{}", n + 200)), "round {n}: {:?}", output(&rec, "a", ga));
+        assert!(saw(&rec, "b", gb, &format!("db-{n}:b-kept:{}", n + 300)), "round {n}: {:?}", output(&rec, "b", gb));
+        drop(p);
+    }
+    assert_eq!(srv.windows(), ["hut_sh_da", "hut_sh_db"]);
+}
+
+/// A foreground job that ignores SIGHUP and SIGTERM (a stuck TUI) does not
+/// outlive its terminal: it is escalated to SIGKILL even after the shell in
+/// front of it has gone, and the terminal then reports its exit.
+#[test]
+fn a_foreground_job_that_ignores_hangup_is_killed() {
+    let (p, rec) = ptys(None);
+    let gen = p.spawn(req("t1", None)).unwrap();
+    run(&p, "t1", "sh -c 'trap \"\" HUP TERM; echo \"fgpid-$$-x\"; exec sleep 60'");
+    // The echo of the typed line has `$$`, only the job's output has digits.
+    let pid_of = || {
+        output(&rec, "t1", gen)
+            .split("fgpid-")
+            .skip(1)
+            .find_map(|rest| rest.split_once("-x").and_then(|(n, _)| n.parse::<u32>().ok()))
+    };
+    assert!(eventually(WAIT, || pid_of().is_some()), "no pid: {:?}", output(&rec, "t1", gen));
+    let pid = pid_of().unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    p.kill("t1");
+    let gone = eventually(Duration::from_secs(10), || !support::alive(pid));
+    if !gone {
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    }
+    assert!(gone, "the foreground job {pid} outlived its terminal");
+    assert!(exited(&rec, "t1", gen), "no exit event");
+}
+
+/// Concurrent first spawns each write the config: every write succeeds and
+/// the file is always whole.
+#[test]
+fn concurrent_config_writes_all_succeed() {
+    let home = TempDir::new("pty-conf");
+    let want = hut_core::pty::render_conf(&Default::default(), "/usr/bin/tmux", "3.4");
+    let barrier = Arc::new(std::sync::Barrier::new(16));
+    let threads: Vec<_> = (0..16)
+        .map(|_| {
+            let home = home.path().to_path_buf();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                (0..20)
+                    .map(|_| hut_core::pty::write_conf(&home, &Default::default(), "/usr/bin/tmux", "3.4"))
+                    .find_map(|r| r.err())
+            })
+        })
+        .collect();
+    for t in threads {
+        if let Some(e) = t.join().unwrap() {
+            panic!("a concurrent write failed: {e}");
+        }
+    }
+    let conf = hut_core::pty::conf_path(home.path());
+    assert_eq!(std::fs::read_to_string(&conf).unwrap(), want);
+    let dir: Vec<_> = std::fs::read_dir(conf.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(dir, ["tmux.conf"], "temp files left behind");
+}

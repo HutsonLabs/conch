@@ -233,6 +233,21 @@ fn spawn_validates_before_anything_runs() {
     assert!(!fx.home().join(".term-hut/agents").exists(), "a refused spawn touched the disk");
 }
 
+/// Env names become shell structure (`export NAME=…`), so anything that is
+/// not a plain variable name is refused before any script runs.
+#[test]
+fn spawn_refuses_env_names_that_are_not_names() {
+    let fx = Fx::new("envname");
+    for bad in ["X=1;touch \"$HOME/pwned\";Y", "1ABC", "", "A-B", "A B"] {
+        let mut p = fx.params("ag_env1");
+        p.env = vec![("HUT_EXTRA".into(), "fine".into()), (bad.into(), "v".into())];
+        let e = agents::spawn(&fx.host, &p).unwrap_err();
+        assert_eq!(e.to_string(), format!("bad env name: {bad}"));
+    }
+    assert!(!fx.home().join("pwned").exists(), "an env name ran as shell");
+    assert!(!fx.home().join(".term-hut/agents").exists(), "a refused spawn touched the disk");
+}
+
 /// No claude on the host's PATH: the script's own error, not a generic one.
 #[test]
 fn spawn_without_claude_says_so() {
@@ -377,9 +392,12 @@ fn liveness_follows_the_fingerprint() {
 fn snapshot_reads_the_tails() {
     let fx = Fx::new("snap");
     let d = fx.fake_agent("ag_snap1", &[json!({})], 0, now());
-    let out: String = (0..2000).map(|i| format!("{{\"n\":{i:08}}}\n")).collect();
+    // 5000 lines of 15 bytes: bigger than the 64 KiB cap, so it's exercised.
+    let out: String = (0..5000).map(|i| format!("{{\"n\":{i:08}}}\n")).collect();
+    assert!(out.len() > 64 * 1024, "the fixture must exceed the cap");
     std::fs::write(d.join("out.ndjson"), &out).unwrap();
     let err: String = (0..1000).map(|i| format!("err {i:05}\n")).collect();
+    assert!(err.len() > 8 * 1024, "the fixture must exceed the cap");
     std::fs::write(d.join("err.log"), &err).unwrap();
     std::fs::write(d.join("heartbeat"), "1700000000\n").unwrap();
     std::fs::write(d.join("exit_code"), "3\n").unwrap();
