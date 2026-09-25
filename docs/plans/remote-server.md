@@ -48,12 +48,12 @@ laptop (term.hut app)                         remote host / paired device
 ```
 
 - **Crates**, with the repo converted to a Cargo workspace:
-  - `crates/hut-proto`: prost message definitions, codec, replay buffer,
+  - `src-tauri/crates/hut-proto`: prost message definitions, codec, replay buffer,
     heartbeat state machine, install planner. All pure logic.
-  - `crates/hut-core`: the command implementations (fs, search, git, watch,
+  - `src-tauri/crates/hut-core`: the command implementations (fs, search, git, watch,
     lsp, pty, agents), extracted from `src-tauri` with **no Tauri dependency**.
     The local app, `hut-server`, and therefore every peer all run the same code.
-  - `crates/hut-server`: the binary (`run`, `proxy`, `version`), built static
+  - `src-tauri/crates/hut-server`: the binary (`run`, `proxy`, `version`), built static
     (musl) for Linux and native for `aarch64-apple-darwin`.
 - **Transports.** There is one `RemoteClient` and a `Transport` trait with
   three implementations:
@@ -264,9 +264,9 @@ of these, or be declared local-only. A meta-test enforces this (T0.3).
      and pairing store, linked by the real mTLS code.
   5. *Chaos:* `iptables DROP`/`tc netem` inside the fixture; kill -9 the
      proxy and the daemon.
-  6. *UI:* vitest (`ui/test/`) and the headless Playwright smoke test.
+  6. *UI:* `bun test` (`ui/test/`) and the headless Playwright smoke test.
 - **Done means:** the new tests are green, `cargo test --workspace` and the
-  vitest suite are green, the conformance suite is green in every mode, the
+  `bun test` suite (in `ui/`) are green, the conformance suite is green in every mode, the
   item's Zed parity rows are ticked, **its failure-matrix rows pass**, and a
   `/code-review high` is clean.
 - **Failure-first ordering inside each item:** the Test agent writes the
@@ -279,9 +279,9 @@ of these, or be declared local-only. A meta-test enforces this (T0.3).
 | --- | --- | --- |
 | **Coordinator** (lead) | this plan, workspace `Cargo.toml`, `main.rs`, merges, test-change approvals, phase gates | — |
 | **Test agent** | every `red:` commit, the conformance suite, fixtures, chaos tests, the Zed parity tests, the failure matrix (`remote_faults.rs`, `FaultyTransport`, fixture fault switches) | implementation |
-| **Proto agent** (WS-A) | `crates/hut-proto`, including `RemoteError` and the recovery-policy state machines (pure) | everything else |
-| **Core agent** (WS-B) | `crates/hut-core`: extraction from `src-tauri` plus the new handlers | transport code |
-| **Server agent** (WS-C) | `crates/hut-server`: lifecycle, the proxy, the dispatch loop | `src-tauri` |
+| **Proto agent** (WS-A) | `src-tauri/crates/hut-proto`, including `RemoteError` and the recovery-policy state machines (pure) | everything else |
+| **Core agent** (WS-B) | `src-tauri/crates/hut-core`: extraction from `src-tauri` plus the new handlers | transport code |
+| **Server agent** (WS-C) | `src-tauri/crates/hut-server`: lifecycle, the proxy, the dispatch loop | `src-tauri` |
 | **Client agent** (WS-D) | `src-tauri/src/remote/` (RemoteClient, SshTransport, install and its self-healing, recovery policy, request queue, rehydration, `th remote doctor`) and `ssh.rs` | `crates/*` internals |
 | **Peer agent** (WS-E) | `src-tauri/src/peer/` (PeerTransport, on-peer install, retiring `dispatch/1`) | `ssh.rs` |
 | **Build agent** (WS-F) | cross builds, `.gz` + manifest assets, release upload, CI jobs, fixtures' images | runtime code |
@@ -357,7 +357,14 @@ reads *test first → implementation*.
   - `HUT_SERVER_FAULT=panic@<cmd>` injects panics for the failure matrix;
   - the proxy exits with distinct codes per failure class, which the client
     maps to `RemoteError`.
-- **F2.1** musl cross builds, `hut-server-{channel}-{version}-{target}.gz`,
+- **F2.1** Build order: the app embeds the manifest, so the server binaries
+  must exist first. `scripts/release.sh` cross-builds `hut-server` locally
+  (`cargo zigbuild` for the two musl targets, plus native `aarch64-apple-darwin`)
+  **before** the app build. It writes `src-tauri/hut-server-manifest.json`,
+  which the release commit includes, so the CI deb built at the same tag embeds
+  identical hashes. `publish-release.sh` uploads the `.gz` assets to
+  `HutsonLabs/termhut.hutsonlabs.com`, and the download URL points there.
+  Deliverables: musl cross builds, `hut-server-{channel}-{version}-{target}.gz`,
   `hut-server-manifest.json` (sha256 per target) embedded in the app, and CI
   uploads to the GitHub release. `HUT_BUILD_REMOTE_SERVER` dev path.
 - **F2.2** CI job on the `web-container` runner running `HUT_SSH_IT=1`.
@@ -422,7 +429,7 @@ reads *test first → implementation*.
 - **T5.7 → G5.7** UI: offline editing in `disconnected`; unsaved buffers
   survive a failed reconnect and an app restart; the incident message shows
   the stage, `tried[]`, and working remedy buttons; "Open terminal on host"
-  works while the server is down. Covered by vitest and Playwright.
+  works while the server is down. Covered by bun test and Playwright.
 
 ### Phase 6: `watch`, `lsp`, `pty`, `agents`
 - **T6.1 → B/C6.1** `watch`: a remote `touch` produces an `fs://` event
@@ -464,7 +471,7 @@ reads *test first → implementation*.
   `RemoteClient`.
 - **T8.2 → G8.2** UI: a workspace chip (`connected` / `reconnecting` /
   `disconnected`, with the failed stage and reason), plus the connect dialog's
-  stages. Covered by vitest and a Playwright smoke test against the fixture
+  stages. Covered by bun test and a Playwright smoke test against the fixture
   that cuts the link and recovers.
 - **Cut-over gate:** the full failure matrix is green over `server/Ssh` and
   `server/Peer`. Deleting the legacy path is blocked until it is.
