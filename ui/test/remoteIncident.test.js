@@ -381,3 +381,28 @@ test("cards are per workspace", () => {
   board.dismiss("a");
   expect(board.change("b", down(err("spawn", { kind: "bug" }))).card).toBe("update");
 });
+
+test("a comeback that walks the connect stages again is still a reconnect", () => {
+  // Down, then Retry (or a fresh connect) reports `connecting` statuses on the
+  // way back up: the state just before `connected` is `connecting`, but the
+  // workspace was down since it was last connected, so this is a comeback.
+  const board = createIncidentBoard();
+  const up = { state: "connected", status: null, error: null };
+  board.change("k", { state: "connecting", status: "connecting", error: null });
+  board.change("k", up);
+  board.change("k", down(err("session", { kind: "transient" })));
+  board.change("k", { state: "connecting", status: "connecting", error: null });
+  board.change("k", { state: "connecting", status: "handshaking", error: null });
+  expect(board.change("k", up)).toEqual({ card: "close", reconnected: true });
+  // …and only once: staying up is not another comeback.
+  expect(board.change("k", up).reconnected).toBe(false);
+});
+
+test("reconnecting that falls back to the connect stages is a reconnect too", () => {
+  const board = createIncidentBoard();
+  const up = { state: "connected", status: null, error: null };
+  board.change("k", up);
+  board.change("k", { state: "reconnecting", status: null, error: null });
+  board.change("k", { state: "connecting", status: "connecting", error: null });
+  expect(board.change("k", up).reconnected).toBe(true);
+});

@@ -549,3 +549,82 @@ test("a diff too large to align shows both versions whole rather than hanging", 
   expect(lines[1]).toBe("-line 0");
   expect(lines[3001]).toBe("+row 0");
 });
+
+// --- opening a file that has a pending backup ----------------------------------------
+
+test("opening a file with a pending backup hands the backup back, unsaved, at the base it was made on", async () => {
+  // The app launched while the host was down, so nothing could be restored;
+  // now the user opens the file from the tree. The host moved on meanwhile.
+  const { host, saver, backups } = setup();
+  host.put(BOX, F, "v2\n");
+  backups.put(BOX, F, { text: "offline edit\n", baseHash: h("v1\n") });
+  const r = await saver.open(F, BOX);
+  expect(r.text).toBe("v2\n");
+  expect(r.hash).toBe(h("v2\n"));
+  expect(r.backup).toBe("offline edit\n");
+  expect(saver.state(F, BOX)).toBe("dirty");
+  expect(saver.baseHash(F, BOX)).toBe(h("v1\n"));
+  expect(backups.get(BOX, F)?.text).toBe("offline edit\n"); // kept until it is saved
+  // Saving it is conflict-checked against the base the edits were made on:
+  // the host's v2 is never silently overwritten, and the backup survives.
+  const s = await saver.save(F, BOX, "offline edit\n");
+  expect(s.status).toBe("conflict");
+  expect(host.text(BOX, F)).toBe("v2\n");
+  expect(backups.get(BOX, F)?.text).toBe("offline edit\n");
+});
+
+test("a pending backup made on the host's current version saves straight through", async () => {
+  const { host, saver, backups } = setup();
+  host.put(BOX, F, "v1\n");
+  backups.put(BOX, F, { text: "offline edit\n", baseHash: h("v1\n") });
+  const r = await saver.open(F, BOX);
+  expect(r.backup).toBe("offline edit\n");
+  // Typing back to the host's text is clean again: the base text is known.
+  saver.edit(F, BOX, "v1\n");
+  expect(saver.state(F, BOX)).toBe("clean");
+  saver.edit(F, BOX, "offline edit\n");
+  expect((await saver.save(F, BOX, "offline edit\n")).status).toBe("saved");
+  expect(host.text(BOX, F)).toBe("offline edit\n");
+  expect(backups.get(BOX, F)).toBeNull();
+});
+
+test("a pending backup that matches what the host holds is dropped on open, and the file is clean", async () => {
+  const { host, saver, backups } = setup();
+  host.put(BOX, F, "a\r\nb\r\n");
+  backups.put(BOX, F, { text: "a\nb\n", baseHash: h("old\n") });
+  const r = await saver.open(F, BOX);
+  expect(r.backup).toBeUndefined();
+  expect(saver.state(F, BOX)).toBe("clean");
+  expect(saver.baseHash(F, BOX)).toBe(h("a\r\nb\r\n"));
+  expect(backups.get(BOX, F)).toBeNull();
+});
+
+test("restore with a root puts back only that workspace's backups", async () => {
+  const { saver, backups } = setup();
+  backups.put(BOX, "/srv/app/a.rs", { text: "a\n", baseHash: h("a0\n") });
+  backups.put(BOX, "/srv/other/b.rs", { text: "b\n", baseHash: h("b0\n") });
+  expect(saver.restore(BOX, "/srv/app").map((b) => b.path)).toEqual(["/srv/app/a.rs"]);
+  expect(saver.state("/srv/app/a.rs", BOX)).toBe("dirty");
+  expect(saver.state("/srv/other/b.rs", BOX)).toBe("clean"); // untracked: not re-tracked
+});
+
+test("restore never re-tracks a buffer that is already loaded and clean", async () => {
+  // A clean, loaded tab next to an older backup of the same file: the tab is
+  // what the user sees and it agrees with the host. Resetting it to the
+  // backup's old base would turn its next save into a spurious conflict.
+  const { host, saver, backups } = setup();
+  host.put(BOX, F, "v2\n");
+  await saver.open(F, BOX);
+  backups.put(BOX, F, { text: "stale\n", baseHash: h("v1\n") });
+  saver.restore(BOX, "/srv/app");
+  expect(saver.state(F, BOX)).toBe("clean");
+  expect(saver.baseHash(F, BOX)).toBe(h("v2\n"));
+  saver.edit(F, BOX, "next\n");
+  expect((await saver.save(F, BOX, "next\n")).status).toBe("saved");
+});
+
+test("the conflict diff ignores line endings: a CRLF host file differs only where the text does", () => {
+  // CodeMirror's text is LF-only whatever the file uses on the host.
+  const d = conflictDiffText("a\r\nb\r\nc\r\n", "a\nB\nc\n");
+  expect(d.split("\n")).toEqual(["@@ the host's version → yours @@", " a", "-b", "+B", " c", " "]);
+});

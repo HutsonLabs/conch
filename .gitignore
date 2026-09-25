@@ -19,3 +19,4 @@ flatpak/.flatpak-builder/
 flatpak/repo/
 flatpak/com.hutsonlabs.termhut.metainfo.xml
 *.flatpak
+ui/e2e/node_modules/
