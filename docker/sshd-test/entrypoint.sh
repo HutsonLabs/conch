@@ -1,0 +1,94 @@
+#!/bin/bash
+# sshd test fixture entrypoint (see scripts/sshd-fixture.sh, which is the only
+# supported way to start these containers). Runs as root, applies the fault
+# switches, seeds the `hut` user's home, then execs sshd in the foreground.
+#
+# Everything is driven by environment variables so one image covers every
+# failure-matrix row in docs/plans/remote-server.md:
+#
+#   HUT_FIXTURE_PUBKEY      (required) authorized_keys line for user `hut`
+#   HUT_FIXTURE_HOME        home directory for `hut` (default /home/hut); the
+#                           long-$HOME switch points this at a ~200-char path
+#   HUT_FIXTURE_NO_CURL=1   remove curl
+#   HUT_FIXTURE_NO_WGET=1   remove wget (GNU wget, or busybox's applet link)
+#   HUT_FIXTURE_NO_EGRESS=1 drop all outbound traffic except loopback, replies
+#                           to inbound connections (ssh), and the release-asset
+#                           server named by HUT_FIXTURE_ASSET_HOST. Needs
+#                           --cap-add NET_ADMIN.
+#   HUT_FIXTURE_ASSET_HOST  hostname of the asset server on the fixture network
+#   HUT_FIXTURE_FILL_HOME=1 after seeding, fill $HOME's filesystem to 100%
+#                           (pair with a small --tmpfs over $HOME: disk full)
+#   HUT_FIXTURE_SEED=0      skip seeding ~/repo
+#
+# The noexec-home and small-home switches are mounts, so they are applied by
+# `docker run --tmpfs` in sshd-fixture.sh; this script only makes the fresh
+# tmpfs usable (ownership, mode) before seeding it.
+set -euo pipefail
+
+: "${HUT_FIXTURE_PUBKEY:?HUT_FIXTURE_PUBKEY is required}"
+HOME_DIR="${HUT_FIXTURE_HOME:-/home/hut}"
+
+log() { echo "fixture: $*" >&2; }
+
+# --- account ----------------------------------------------------------------
+# Both distros create the account locked ("!" in shadow). With UsePAM off,
+# sshd refuses every login to a locked account, keys included, so unlock it
+# with a no-password marker.
+sed -i 's/^hut:![^:]*:/hut:*:/' /etc/shadow
+
+if [ "$HOME_DIR" != /home/hut ]; then
+  # Rewrite the passwd home field directly: usermod is not in Alpine's base.
+  sed -i "s#^\(hut:[^:]*:[^:]*:[^:]*:[^:]*:\)[^:]*:#\1${HOME_DIR}:#" /etc/passwd
+  log "home is $HOME_DIR (${#HOME_DIR} chars)"
+fi
+mkdir -p "$HOME_DIR"
+chown hut:hut "$HOME_DIR"
+chmod 0755 "$HOME_DIR"
+
+install -d -o hut -g hut -m 0700 "$HOME_DIR/.ssh"
+printf '%s\n' "$HUT_FIXTURE_PUBKEY" > "$HOME_DIR/.ssh/authorized_keys"
+chown hut:hut "$HOME_DIR/.ssh/authorized_keys"
+chmod 0600 "$HOME_DIR/.ssh/authorized_keys"
+
+# --- tool removal -------------------------------------------------------------
+remove_tool() {
+  local name="$1" p
+  while p="$(command -v "$name" 2>/dev/null)" && [ -n "$p" ]; do
+    rm -f "$p"
+    hash -r
+    log "removed $p"
+  done
+}
+[ "${HUT_FIXTURE_NO_CURL:-0}" = 1 ] && remove_tool curl
+[ "${HUT_FIXTURE_NO_WGET:-0}" = 1 ] && remove_tool wget
+
+# --- seeding -----------------------------------------------------------------
+if [ "${HUT_FIXTURE_SEED:-1}" = 1 ]; then
+  su hut -s /bin/sh -c "HOME='$HOME_DIR' /opt/fixture/seed-repo.sh '$HOME_DIR/repo'"
+fi
+
+if [ "${HUT_FIXTURE_FILL_HOME:-0}" = 1 ]; then
+  # dd stops with ENOSPC once the filesystem is full; that is the point.
+  su hut -s /bin/sh -c "dd if=/dev/zero of='$HOME_DIR/.fill' bs=64k 2>/dev/null || true"
+  log "filled $HOME_DIR: $(df -h "$HOME_DIR" | tail -1)"
+fi
+
+# --- egress -------------------------------------------------------------------
+if [ "${HUT_FIXTURE_NO_EGRESS:-0}" = 1 ]; then
+  iptables -P OUTPUT DROP
+  iptables -A OUTPUT -o lo -j ACCEPT
+  iptables -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+  if [ -n "${HUT_FIXTURE_ASSET_HOST:-}" ]; then
+    for ip in $(getent hosts "$HUT_FIXTURE_ASSET_HOST" | awk '{print $1}'); do
+      iptables -A OUTPUT -d "$ip" -j ACCEPT
+      log "egress allowed only to $HUT_FIXTURE_ASSET_HOST ($ip)"
+    done
+  fi
+  # Docker's embedded DNS answers on 127.0.0.11 (loopback, allowed above), so
+  # names still resolve; only the connections that follow are dropped.
+fi
+
+# --- sshd -----------------------------------------------------------------------
+ssh-keygen -A >/dev/null
+log "ready"
+exec /usr/sbin/sshd -D -e
