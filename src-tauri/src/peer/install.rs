@@ -26,7 +26,14 @@
 //   bad binary is deleted and reinstalled once, and deleted for good when
 //   the second one is bad too;
 // - a binary this home can't execute moves the install to
-//   `$XDG_DATA_HOME/term-hut/server`.
+//   `$XDG_DATA_HOME/term-hut/server`;
+// - a write that fails on a full disk (or quota) prunes old versions, and
+//   transfer temps left behind long ago, and tries once more.
+//
+// The stages are SSH's too: the device's own download, and the client's
+// while it downloads its copy, are `DownloadingServer`; the copy crossing
+// the link is `UploadingServer`, which the link reports as the first bytes
+// start across (`peer::serve`), since only it sees them.
 //
 // Installs run one at a time: two clients (or a reconnect racing a connect)
 // asking for the same version must not extract over each other, and the
@@ -54,7 +61,8 @@ use hut_proto::recovery::{InstallAction, InstallRecovery, RecoveryEnv, ServerDir
 use hut_proto::{ConnectStatus, Kind, Remedy, RemoteError, Stage};
 
 use crate::remote::install::{
-    exit_meaning, remote_url, sha256_file, wget_status, Statuses, CONNECT_TIMEOUT_SECS, STALL_SECS,
+    exit_meaning, remote_url, says_disk_full, sha256_file, wget_status, Statuses, CONNECT_TIMEOUT_SECS, LOW_SPACE,
+    STALE_TEMP_MINUTES, STALL_SECS,
 };
 use crate::ssh::quote_arg as q;
 
@@ -74,7 +82,9 @@ pub fn checked_binary_name(channel: Channel, version: &str) -> Result<String, Re
 
 /// The client's copy of the release, asked for over the link: `cached`
 /// asks for its verified cached `.gz` only, otherwise it downloads one. The
-/// `.gz` is written to the path given; `Err` is what `tried` records.
+/// `.gz` is written to the path given, which is created (and
+/// `UploadingServer` reported) only once the copy starts across; `Err` is
+/// what `tried` records.
 pub type Fetch<'a> = &'a mut dyn FnMut(bool, &Path) -> Result<(), String>;
 
 /// The install's turn: held from its first look at the server dir until
@@ -215,16 +225,17 @@ impl Installer<'_, '_> {
                         let _ = std::fs::remove_file(&gz);
                         extracted
                     }
-                    Err(why) => StepOutcome::Failed(why),
+                    Err(outcome) => outcome,
                 }
             }
-            // The client's copy is the download stage too, as it is for SSH.
+            // The client downloading its copy is the download stage, as it
+            // is for SSH; a cached copy only crosses the link.
             InstallAction::LocalDownload => {
                 self.statuses.enter(ConnectStatus::DownloadingServer);
                 self.fetch_from_client(false)
             }
             InstallAction::UseLocalCache => {
-                self.statuses.enter(ConnectStatus::DownloadingServer);
+                self.statuses.enter(ConnectStatus::UploadingServer);
                 self.fetch_from_client(true)
             }
             InstallAction::Upload { .. } => {
@@ -330,15 +341,16 @@ impl Installer<'_, '_> {
     }
 
     /// This machine downloads the asset with `tool` into a temp name, which
-    /// is returned for the extract; `Err` is what `tried` records.
-    fn download(&mut self, tool: Downloader) -> Result<PathBuf, String> {
+    /// is returned for the extract; `Err` is the step's outcome.
+    fn download(&mut self, tool: Downloader) -> Result<PathBuf, StepOutcome> {
         self.statuses.enter(ConnectStatus::DownloadingServer);
         let name = tool_name(tool);
         let Some((_, path)) = self.tools.iter().find(|(d, _)| *d == tool) else {
-            return Err(format!("{name}: not found on the device"));
+            return Err(StepOutcome::Failed(format!("{name}: not found on the device")));
         };
         if let Err(e) = std::fs::create_dir_all(&self.dir) {
-            return Err(format!("{name}: can't create {} ({e})", self.dir.display()));
+            let e = e.to_string();
+            return Err(self.write_failed(format!("{name}: can't create {} ({e})", self.dir.display()), &e, false));
         }
         let tmp = self.temp();
         let url = remote_url(self.manifest, self.target());
@@ -355,7 +367,8 @@ impl Installer<'_, '_> {
                 .arg(format!("--read-timeout={STALL_SECS}"))
                 .args(["--tries=1", "-nv", "-S", "-O"]),
         };
-        let out = cmd.arg(&tmp).arg(&url).stdin(Stdio::null()).output().map_err(|e| format!("{name}: {e}"))?;
+        let out =
+            cmd.arg(&tmp).arg(&url).stdin(Stdio::null()).output().map_err(|e| StepOutcome::Failed(format!("{name}: {e}")))?;
         if out.status.success() {
             return Ok(tmp);
         }
@@ -367,18 +380,22 @@ impl Installer<'_, '_> {
                 .find_map(|l| l.strip_prefix("http=")?.trim().parse::<u16>().ok()),
             Downloader::Wget => wget_status(&String::from_utf8_lossy(&out.stderr)),
         };
-        Err(match http {
+        let message = match http {
             Some(code) if code >= 400 => format!("{name}: HTTP {code}"),
             Some(code) if code > 0 => format!("{name}: HTTP {code}, exit {rc} ({})", exit_meaning(tool, rc)),
             _ => format!("{name}: exit {rc} ({})", exit_meaning(tool, rc)),
-        })
+        };
+        // A transfer that got a 2xx and then failed may have run out of room.
+        let wrote = http.is_some_and(|c| (200..300).contains(&c));
+        Err(self.write_failed(message, &String::from_utf8_lossy(&out.stderr), wrote))
     }
 
     /// Ask the client for its copy (its cache only, when `cached`), into a
     /// temp name the upload step extracts.
     fn fetch_from_client(&mut self, cached: bool) -> StepOutcome {
         if let Err(e) = std::fs::create_dir_all(&self.dir) {
-            return StepOutcome::Failed(format!("upload: can't create {} ({e})", self.dir.display()));
+            let e = e.to_string();
+            return self.write_failed(format!("upload: can't create {} ({e})", self.dir.display()), &e, false);
         }
         let tmp = self.temp();
         // Other installs go ahead while the client sends (see the module
@@ -387,6 +404,12 @@ impl Installer<'_, '_> {
         self.turn = None;
         let fetched = (self.fetch)(cached, &tmp);
         self.turn = Some(turn());
+        // The temp exists once the copy started across, when the link
+        // reported the upload stage.
+        let arrived = tmp.metadata().ok();
+        if arrived.is_some() {
+            self.statuses.entered(ConnectStatus::UploadingServer);
+        }
         match fetched {
             Ok(()) => {
                 self.artifact = Some(tmp);
@@ -394,7 +417,8 @@ impl Installer<'_, '_> {
             }
             Err(why) => {
                 let _ = std::fs::remove_file(&tmp);
-                StepOutcome::Failed(why)
+                let wrote = arrived.is_some_and(|m| m.len() > 0);
+                self.write_failed(why.clone(), &why, wrote)
             }
         }
     }
@@ -404,26 +428,40 @@ impl Installer<'_, '_> {
     /// A `.gz` that fails to extract is left for the caller.
     fn extract(&mut self, gz: &Path, label: &str) -> StepOutcome {
         let unpacked = gz.with_extension("");
-        let result = (|| -> Result<(), String> {
-            let out = Command::new("gunzip").arg("-f").arg(gz).stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
+        // `Err` is what `tried` gets, and the words that may say the disk
+        // is full (gunzip's stderr, or the OS error).
+        let result = (|| -> Result<(), (String, String)> {
+            let os = |e: std::io::Error| (e.to_string(), e.to_string());
+            let out = Command::new("gunzip").arg("-f").arg(gz).stdin(Stdio::null()).output().map_err(os)?;
             if !out.status.success() {
-                return Err(format!("exit {}", out.status.code().unwrap_or(-1)));
+                let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+                return Err((format!("exit {}", out.status.code().unwrap_or(-1)), stderr));
             }
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&unpacked, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
-            std::fs::rename(&unpacked, self.binary()).map_err(|e| e.to_string())
+            std::fs::set_permissions(&unpacked, std::fs::Permissions::from_mode(0o755)).map_err(os)?;
+            std::fs::rename(&unpacked, self.binary()).map_err(os)
         })();
         match result {
             Ok(()) => StepOutcome::Ok,
-            Err(why) => {
+            Err((why, said)) => {
                 let _ = std::fs::remove_file(&unpacked);
-                StepOutcome::Failed(format!("{label}: extracting the .gz failed ({why})"))
+                self.write_failed(format!("{label}: extracting the .gz failed ({why})"), &said, true)
             }
         }
     }
 
-    /// Delete old versions of this channel from the current dir.
+    /// Delete old versions of this channel, and stale transfer temps of any
+    /// version, from the current dir.
     fn prune(&mut self) -> StepOutcome {
+        let stale = std::time::Duration::from_secs(u64::from(STALE_TEMP_MINUTES) * 60);
+        for name in listing(&self.dir) {
+            let path = self.dir.join(&name);
+            let is_temp = name.starts_with("hut-server-") && name.contains("-download-");
+            let age = path.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+            if is_temp && age.is_some_and(|a| a > stale) {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
         let old = planner::prune_candidates(&listing(&self.dir), self.manifest.channel, &self.manifest.version);
         for name in old {
             let path = self.dir.join(&name);
@@ -433,6 +471,36 @@ impl Installer<'_, '_> {
         }
         StepOutcome::Ok
     }
+
+    /// A failed step that wrote to the install dir, as SSH's install judges
+    /// one: a full disk if `said` (the tool's stderr, or the OS error) says
+    /// so, or if `wrote` (the transfer was under way) and the dir's
+    /// filesystem is nearly out of space. Anything else is `message`.
+    fn write_failed(&self, message: String, said: &str, wrote: bool) -> StepOutcome {
+        let said_so = says_disk_full(said);
+        if said_so || wrote {
+            let free = free_bytes(&self.dir);
+            if said_so || free.is_some_and(|f| f < LOW_SPACE) {
+                return StepOutcome::DiskFull { path: self.dir.display().to_string(), free_bytes: free.unwrap_or(0) };
+            }
+        }
+        StepOutcome::Failed(message)
+    }
+}
+
+/// Free bytes on the filesystem holding `dir` (or its nearest existing
+/// ancestor), for this user.
+fn free_bytes(dir: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let existing = dir.ancestors().find(|d| d.is_dir())?;
+    let c_path = std::ffi::CString::new(existing.as_os_str().as_bytes()).ok()?;
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `c_path` is a NUL-terminated path and `stat` a writable statvfs.
+    if unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) } != 0 {
+        return None;
+    }
+    #[allow(clippy::unnecessary_cast)] // the field widths differ by platform
+    Some(stat.f_bavail as u64 * stat.f_frsize as u64)
 }
 
 /// A download tool's name, as `tried` names it.

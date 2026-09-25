@@ -89,12 +89,12 @@ pub(crate) const CONNECT_TIMEOUT_SECS: u32 = 10;
 pub(crate) const STALL_SECS: u32 = 30;
 
 /// Below this much free space, a failed write is a full disk.
-const LOW_SPACE: u64 = 1024 * 1024;
+pub(crate) const LOW_SPACE: u64 = 1024 * 1024;
 
 /// A transfer temp older than this is a leftover (the client quit or crashed
 /// mid-transfer), which a full disk may reclaim. A younger one may be another
 /// client's transfer still in flight.
-const STALE_TEMP_MINUTES: u32 = 10;
+pub(crate) const STALE_TEMP_MINUTES: u32 = 10;
 
 /// `private DIR`: succeeds when DIR (after symlinks) is owned by the user
 /// and not writable by group or others. `find` rather than `stat`, whose
@@ -240,6 +240,15 @@ impl<'a> Statuses<'a> {
         if self.current.is_none_or(|c| rank(s) > rank(c)) {
             self.current = Some(s);
             (self.report)(s);
+        }
+    }
+
+    /// `s` is showing, reported by someone else (a paired device's link,
+    /// once the client's copy starts across): later statuses rank from it,
+    /// and it isn't reported again.
+    pub(crate) fn entered(&mut self, s: ConnectStatus) {
+        if self.current.is_none_or(|c| rank(s) > rank(c)) {
+            self.current = Some(s);
         }
     }
 
@@ -930,7 +939,7 @@ printf 'out=%s\n' "$out""#,
     /// said so, or if `wrote` (the transfer was under way) and the dir's
     /// filesystem is nearly out of space. Anything else is `message`.
     fn write_failed(&self, message: String, stderr: &str, wrote: bool) -> StepOutcome {
-        let said_so = ["No space left", "Disk quota exceeded", "quota exceeded"].iter().any(|m| stderr.contains(m));
+        let said_so = says_disk_full(stderr);
         if said_so || wrote {
             let free = self.free_bytes();
             if said_so || free.is_some_and(|f| f < LOW_SPACE) {
@@ -950,6 +959,12 @@ printf 'out=%s\n' "$out""#,
         let kib: u64 = self.exec(&script).ok()?.trim().parse().ok()?;
         Some(kib * 1024)
     }
+}
+
+/// Whether a tool's (or an OS error's) words say the disk or the quota is
+/// full.
+pub(crate) fn says_disk_full(text: &str) -> bool {
+    ["No space left", "Disk quota exceeded", "quota exceeded"].iter().any(|m| text.contains(m))
 }
 
 /// A host script that didn't exit 0. Its `Display` is what `tried` gets:

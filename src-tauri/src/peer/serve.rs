@@ -227,7 +227,10 @@ where
 ///
 /// The client may still be answering an earlier fetch this device gave up
 /// on: answers carry their fetch's id, and only this one's count. Its
-/// copy's bytes follow a `sending` frame with its id.
+/// copy's bytes follow a `sending` frame with its id, which is when `dest`
+/// is created and, unless the copy is `cached` (which the install shows as
+/// the upload from the start), the upload stage reported: only the link
+/// sees the client's download end and its copy start across.
 async fn receive_copy<Si, St>(
     sink: &mut Si,
     frames: &mut St,
@@ -244,7 +247,8 @@ where
     let target = Target::host().map(Target::triple);
     sink.send(frame(json!({ "type": "fetch", "id": id, "target": target, "cached": cached }))).await.map_err(|_| gone())?;
     let written = |e: std::io::Error| format!("upload: {}: {e}", dest.display());
-    let mut file = std::fs::File::create(dest).map_err(written)?;
+    // Created at this fetch's `sending`.
+    let mut file: Option<std::fs::File> = None;
     let mut received = 0u64;
     // Whose copy the binary frames are: they follow their fetch's `sending`.
     let mut sending = None;
@@ -266,6 +270,7 @@ where
                 if received > MAX_COPY_LEN {
                     return Err(format!("upload: the client's copy is over {MAX_COPY_LEN} bytes"));
                 }
+                let Some(file) = file.as_mut() else { continue };
                 file.write_all(&bytes).map_err(written)?
             }
             Some(Ok(Message::Text(text))) => {
@@ -273,8 +278,19 @@ where
                 let ours = v["id"].as_u64() == Some(id);
                 match v["type"].as_str() {
                     Some("fetching") => {}
-                    Some("sending") => sending = v["id"].as_u64(),
-                    Some("fetched") if ours => return file.sync_all().map_err(written),
+                    Some("sending") => {
+                        sending = v["id"].as_u64();
+                        if ours && file.is_none() {
+                            file = Some(start_copy(sink, dest, cached).await.map_err(written)?);
+                        }
+                    }
+                    Some("fetched") if ours => {
+                        let file = match file {
+                            Some(file) => file,
+                            None => start_copy(sink, dest, cached).await.map_err(written)?,
+                        };
+                        return file.sync_all().map_err(written);
+                    }
                     Some("fetch_failed") if ours => {
                         return Err(v["why"].as_str().unwrap_or("upload: the client has no copy").to_string())
                     }
@@ -287,6 +303,19 @@ where
             Some(Ok(_)) => {}
         }
     }
+}
+
+/// The client's copy starts across: create `dest` for it, and report the
+/// upload stage unless the install already shows it (`cached`).
+async fn start_copy<Si>(sink: &mut Si, dest: &Path, cached: bool) -> std::io::Result<std::fs::File>
+where
+    Si: Sink<Message, Error = WsError> + Unpin,
+{
+    let file = std::fs::File::create(dest)?;
+    if !cached {
+        let _ = sink.send(frame(json!({ "type": "status", "status": ConnectStatus::UploadingServer }))).await;
+    }
+    Ok(file)
 }
 
 /// Pipe the running proxy and the link until either ends (see the module
