@@ -44,12 +44,25 @@ export function toast(message, kind = "info", ms) {
   el.addEventListener("click", drop);
   const parent = toastHost();
   parent.appendChild(el);
-  while (parent.childElementCount > TOAST_MAX) parent.firstElementChild.remove();
+  const transient = parent.querySelectorAll(".toast:not(.card)");
+  for (let i = 0; i < transient.length - TOAST_MAX; i++) transient[i].remove();
   // A toast appears in a corner nobody is looking at and leaves on a timer, so
   // it has no on-screen anchor a screen reader would reach on its own.
   announce(message, kind === "err");
   const timer = setTimeout(drop, ms ?? TOAST_MS[kind] ?? TOAST_MS.info);
   return drop;
+}
+
+/// Seat a caller-built card among the toasts: same corner, same chrome, but
+/// no timer and no click-to-dismiss — it stays until its owner calls the
+/// returned `drop` (the remote incident message, which leaves when the
+/// workspace recovers). Never trimmed by the TOAST_MAX cap either: the cap
+/// exists for bursts of superseded messages, and a card is the one message
+/// standing in for a whole burst.
+export function toastCard(el) {
+  el.classList.add("toast", "card");
+  toastHost().appendChild(el);
+  return () => el.remove();
 }
 
 /// Ask a yes/no question. Resolves true only if the confirm button is chosen;

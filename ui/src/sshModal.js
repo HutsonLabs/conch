@@ -20,6 +20,7 @@ import { copyText } from "./clipboard.js";
 import { div, el, mkBtn } from "./dom.js";
 import { confirmDialog } from "./toast.js";
 import { asDialog } from "./a11y.js";
+import { mountConnectStages } from "./remoteUi.js";
 
 // Resolves to { host, user, port, path } once a probe succeeds, or null if the
 // user backs out. Only one modal exists at a time.
@@ -62,6 +63,15 @@ class SshModal {
     // never disturbs what the user typed.
     this.result = div("ssh-result");
     this.panel.appendChild(this.result);
+
+    // An existing workspace also shows how far its term.hut server connect got
+    // — Zed's stages, live from the remote store — since a probe here only
+    // checks the SSH side.
+    if (this.anchor?.connection) {
+      const stages = div("ssh-stages");
+      this.panel.appendChild(stages);
+      this.unmountStages = mountConnectStages(stages, this.anchor.connection);
+    }
 
     const actions = div("modal-actions");
     this.cancelBtn = mkBtn("Cancel", "modal-btn", () => this.close(null));
@@ -413,6 +423,7 @@ class SshModal {
   }
 
   close(value) {
+    this.unmountStages?.();
     document.removeEventListener("keydown", this.onKey, true);
     this.releaseDialog?.();
     this.overlay.remove();

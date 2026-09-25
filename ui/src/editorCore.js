@@ -26,7 +26,10 @@
 //
 // fx contract:
 //   readText(path, conn) -> Promise<string>     read a file's text
-//   writeText(path, contents, conn) -> Promise  write a file's text
+//   writeText(path, contents, conn) -> Promise  write a file's text; may
+//                          resolve { status: "deferred" | "conflict" } when a
+//                          remote host didn't take the save
+//   saveHeld(tab, result)  optional: paint a save the host didn't take
 //   getConn() -> connection of the active anchor (null = local)
 //   getContents() -> the live buffer's text
 //   currentPath() / lastSavedDoc() / setLastSavedDoc(v)  shared editor state
@@ -98,7 +101,16 @@ export function createEditorCore(fx) {
     const p = (async () => {
       inFlightWrite = snap.path;
       try {
-        await fx.writeText(snap.path, snap.contents, snap.conn);
+        const r = await fx.writeText(snap.path, snap.contents, snap.conn);
+        // A remote save the host didn't take (remoteSave.js): `deferred`
+        // (disconnected; the text is kept locally) or `conflict` (the file
+        // changed underneath). Either way nothing landed, so the tab stays
+        // dirty; a conflict also pauses autosave like an external change.
+        if (r?.status === "deferred" || r?.status === "conflict") {
+          if (r.status === "conflict") markConflict(snap.tab);
+          fx.saveHeld?.(snap.tab, r);
+          return;
+        }
         // The watcher will report this write back to us; remember it so the
         // echo isn't mistaken for an external change (pruning keeps the map
         // bounded by the files touched within one window).

@@ -14,44 +14,162 @@
 // No DOM and no Tauri: the transport is injected (`bindRemoteEvents(listen,
 // …)`, `hydrate(invoke, …)`) so bun pins every rule here.
 
+import { headline, severity } from "./remoteIncident.js";
+import { CONNECT_STAGES, stageLabel } from "./connectStages.js";
+
 /// The four workspace states, in the backend's spelling.
-export const STATES = [];
+export const STATES = ["connecting", "connected", "reconnecting", "disconnected"];
 
 /// The store key for a connection: a key string passes through unchanged; a
 /// peer descriptor is `peer:<id>`; an SSH descriptor is `user@host:port`
 /// with the defaults spelled out (anchors.js connKey / SshConn::key()).
 /// null for a local workspace.
+///
+/// A copy of anchors.js's connKey rather than an import: anchors.js reaches
+/// Tauri and the DOM, and this module stays loadable under bun.
 export function remoteKey(conn) {
-  throw new Error("todo: remoteKey");
+  if (conn == null) return null;
+  if (typeof conn === "string") return conn;
+  if (conn.kind === "peer") return `peer:${conn.id}`;
+  return `${conn.user ?? ""}@${conn.host}:${conn.port ?? 0}`;
 }
 
 /// A fresh store. Entries are `{ state, status, error }` per connection key.
 /// `state(payload)`, `incident(payload)` and `restarted(payload)` take the
 /// three events' payloads; `get(conn)`, `subscribe(fn(key, entry))` and
 /// `onRestarted(fn(key, rehydrated))` read them back.
+///
+/// Entries are replaced, never mutated, so a reader holding one (hydrate's
+/// staleness check, a subscriber) sees a snapshot.
 export function createRemoteStatus() {
-  throw new Error("todo: createRemoteStatus");
+  const entries = new Map();
+  const subs = new Set();
+  const restartSubs = new Set();
+
+  const set = (key, entry) => {
+    entries.set(key, entry);
+    for (const fn of subs) fn(key, entry);
+  };
+
+  return {
+    state(p) {
+      const key = remoteKey(p?.conn);
+      if (!key || !STATES.includes(p.state)) return;
+      const prev = entries.get(key);
+      const connected = p.state === "connected";
+      set(key, {
+        state: p.state,
+        // The Zed stage is only news while a connect is walking them.
+        status: connected ? null : (p.status ?? null),
+        // Connected heals: the old failure must not reappear on the chip, nor
+        // resurface with the next outage that brings no error of its own.
+        error: connected ? null : (p.error ?? prev?.error ?? null),
+      });
+    },
+    incident(p) {
+      const key = remoteKey(p?.conn);
+      if (!key || !p.error) return;
+      const prev = entries.get(key);
+      // The failure is recorded; whether the workspace is down is the state
+      // event's to say, not this one's. A milder error doesn't displace the
+      // cause already on record: the per-command failures that follow a
+      // failed spawn are its symptoms.
+      const keep = prev?.error && severity(p.error) < severity(prev.error);
+      set(key, { state: prev?.state ?? null, status: prev?.status ?? null, error: keep ? prev.error : p.error });
+    },
+    restarted(p) {
+      const key = remoteKey(p?.conn);
+      if (!key) return;
+      for (const fn of restartSubs) fn(key, p.rehydrated);
+    },
+    get(conn) {
+      const key = remoteKey(conn);
+      return (key && entries.get(key)) || null;
+    },
+    subscribe(fn) {
+      subs.add(fn);
+      return () => subs.delete(fn);
+    },
+    onRestarted(fn) {
+      restartSubs.add(fn);
+      return () => restartSubs.delete(fn);
+    },
+  };
 }
 
 /// Wire the three backend events into `store` through the injected `listen`.
-export function bindRemoteEvents(listen, store) {
-  throw new Error("todo: bindRemoteEvents");
+/// Resolves once all three are subscribed, to a function that unsubscribes.
+export async function bindRemoteEvents(listen, store) {
+  const offs = await Promise.all([
+    listen("remote://state", (e) => store.state(e?.payload)),
+    listen("remote://incident", (e) => store.incident(e?.payload)),
+    listen("remote://restarted", (e) => store.restarted(e?.payload)),
+  ]);
+  return () => offs.forEach((off) => off?.());
 }
 
 /// Ask the backend (`remote_state {conn}`) where a workspace stands, for a
 /// page that loads after the events it would have heard.
-export function hydrate(invoke, store, conn) {
-  throw new Error("todo: hydrate");
+///
+/// Best effort: a backend without the command (or with nothing to say) leaves
+/// the store alone, and an answer that arrives after a fresher event for the
+/// same workspace is dropped — the event is newer than the snapshot.
+export async function hydrate(invoke, store, conn) {
+  if (!remoteKey(conn)) return;
+  const before = store.get(conn);
+  let answer;
+  try {
+    answer = await invoke("remote_state", { conn });
+  } catch {
+    return;
+  }
+  if (!answer || store.get(conn) !== before) return;
+  store.state({ ...answer, conn });
 }
 
 /// The workspace chip for one entry: `{ label, tone, tooltip }`, or null
 /// when there is nothing remote to report.
+///
+/// Tones: `busy` while connecting, `ok` connected, `warn` reconnecting
+/// (requests are queued, nothing has failed), `bad` disconnected. The tooltip
+/// never shows a raw stage id: an unknown status is left out rather than
+/// printed.
 export function chipModel(entry, host) {
-  throw new Error("todo: chipModel");
+  if (!entry || !STATES.includes(entry.state)) return null;
+  switch (entry.state) {
+    case "connecting": {
+      const known = CONNECT_STAGES.some((s) => s.id === entry.status);
+      return {
+        label: "Connecting…",
+        tone: "busy",
+        tooltip: known ? `Connecting to ${host} — ${stageLabel(entry.status)}` : `Connecting to ${host}`,
+      };
+    }
+    case "connected":
+      return { label: "Connected", tone: "ok", tooltip: `Connected to ${host}` };
+    case "reconnecting":
+      return {
+        label: "Reconnecting…",
+        tone: "warn",
+        tooltip: `Reconnecting to ${host} — changes are queued and go through once it's back`,
+      };
+    default: {
+      const e = entry.error;
+      if (!e) return { label: "Disconnected", tone: "bad", tooltip: `Disconnected from ${host}` };
+      const reason = e.detail || (e.tried?.length ? e.tried[e.tried.length - 1] : "");
+      return {
+        label: "Disconnected",
+        tone: "bad",
+        tooltip: reason ? `${headline(e, host)}\n${reason}` : headline(e, host),
+      };
+    }
+  }
 }
 
 /// Whether saves to this workspace must be deferred (kept locally) rather
 /// than sent: true only once the workspace has reached `disconnected`.
+/// While reconnecting a save still goes to the backend, which queues it
+/// behind the reconnect's flush.
 export function savesDeferred(entry) {
-  throw new Error("todo: savesDeferred");
+  return entry?.state === "disconnected";
 }

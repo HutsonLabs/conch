@@ -7,6 +7,8 @@
 // the old status readout.
 import { invoke, listen } from "./tauri.js";
 import { activePath, activeConn, connKey, connLabel, onAnchorChange } from "./anchors.js";
+import { remoteStatus, hostName } from "./remoteUi.js";
+import { chipModel } from "./remoteStatus.js";
 import { aheadBehind } from "./gitSnapshot.js";
 import { div, el, mkBtn, timeAgo, tildify } from "./dom.js";
 import { toast, confirmDialog, choiceDialog } from "./toast.js";
@@ -77,26 +79,42 @@ function toggleMenu(btn, menu, align = "left") {
   return true;
 }
 
-/// Mark the path button when the active workspace is remote: an `ssh` chip
-/// ahead of the path, with the destination in the button's tooltip. Painted
-/// straight from the anchor (no backend round-trip), so it's right even while
-/// the git/cwd readout below is still resolving.
-// Pool keys the backend has told us are down (`ssh://state`). A dead SSH
-// connection used to be invisible: the terminal stopped echoing, the editor
-// stopped saving and the tree stopped listing, all with nothing on screen to
-// connect the three — which is what made "reload the app" look like the
-// diagnosis. Now the chip says it, and the workspace menu offers the redial.
+/// Mark the path button when the active workspace is remote: a chip ahead of
+/// the path, with the destination in the button's tooltip. Painted straight
+/// from the anchor and the remote store (no backend round-trip), so it's right
+/// even while the git/cwd readout below is still resolving.
+// Pool keys the legacy transport has told us are down (`ssh://state`). A dead
+// SSH connection used to be invisible: the terminal stopped echoing, the
+// editor stopped saving and the tree stopped listing, all with nothing on
+// screen to connect the three — which is what made "reload the app" look like
+// the diagnosis. Now the chip says it, and the workspace menu offers the
+// redial. A workspace hut-server reports on (`remote://state`, remoteUi.js)
+// is read from the remote store instead, which also knows "connecting" and
+// "reconnecting" and which stage failed.
 const downConns = new Set();
+
+const CHIP_TONES = ["busy", "ok", "warn", "bad"];
 
 function paintConn() {
   const c = activeConn();
   const chip = connChip();
   chip.hidden = !c;
-  const down = !!c && downConns.has(connKey(c));
-  chip.classList.toggle("lost", down);
   // The chip names the transport, not merely "remote": which wire a workspace
   // is on is the distinction the whole peer feature exists to make.
-  chip.textContent = down ? "offline" : c?.kind === "peer" ? "remote" : "ssh";
+  const transport = c?.kind === "peer" ? "remote" : "ssh";
+  const model = c ? chipModel(remoteStatus.get(c), hostName(c)) : null;
+  for (const t of CHIP_TONES) chip.classList.toggle(`tone-${t}`, model?.tone === t);
+  if (model) {
+    chip.classList.remove("lost");
+    // Connected is quiet: the transport name, tinted. Anything else says
+    // where the workspace stands, and the tooltip says why.
+    chip.textContent = model.tone === "ok" ? transport : model.label;
+    pathBtn().title = model.tone === "bad" ? `${model.tooltip}\nReconnect from this menu` : model.tooltip;
+    return;
+  }
+  const down = !!c && downConns.has(connKey(c));
+  chip.classList.toggle("lost", down);
+  chip.textContent = down ? "offline" : transport;
   pathBtn().title = c
     ? down
       ? `Disconnected from ${connLabel(c)} — reconnect from this menu`
@@ -744,6 +762,11 @@ export function initTitlebar() {
     if (!key) return;
     if (up) downConns.delete(key);
     else downConns.add(key);
+    const c = activeConn();
+    if (c && connKey(c) === key) paintConn();
+  });
+  // The hut-server store: repaint when the workspace on screen moves.
+  remoteStatus.subscribe((key) => {
     const c = activeConn();
     if (c && connKey(c) === key) paintConn();
   });

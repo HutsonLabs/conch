@@ -10,26 +10,256 @@
 // written on reconnect until the user saves again, after the buffer has been
 // re-checked against the remote base hash.
 
+import { remoteKey } from "./remoteStatus.js";
+
 /// The conflict in a failed save's error, `{ remoteHash }`, or null when the
-/// error is anything else.
+/// error is anything else. Two spellings are accepted: hut-server's
+/// `conflict:{"remoteHash":"<hex>"}` and hut-core's local
+/// `conflict: <sentence> (now <hex>)`.
 export function parseConflict(err) {
-  throw new Error("todo: parseConflict");
+  const msg = typeof err === "string" ? err : err?.message;
+  if (typeof msg !== "string" || !msg.startsWith("conflict:")) return null;
+  const rest = msg.slice("conflict:".length).trim();
+  if (rest.startsWith("{")) {
+    try {
+      const { remoteHash } = JSON.parse(rest);
+      return typeof remoteHash === "string" ? { remoteHash } : null;
+    } catch {
+      return null;
+    }
+  }
+  const m = /\(now ([0-9a-f]+)\)\s*$/.exec(rest);
+  return m ? { remoteHash: m[1] } : null;
 }
 
 /// Lowercase hex SHA-256 of a string's UTF-8 bytes (hut-core's content_hash).
+///
+/// WebCrypto when the page has it; the pure-JS digest below when it doesn't —
+/// `crypto.subtle` exists only in secure contexts, and the browser UI can be
+/// served over plain http to another machine on the LAN.
 export async function sha256Hex(text) {
-  throw new Error("todo: sha256Hex");
+  const bytes = new TextEncoder().encode(text);
+  const digest = globalThis.crypto?.subtle
+    ? new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", bytes))
+    : sha256(bytes);
+  return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// FIPS 180-4 round constants.
+const K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+/// SHA-256 of `bytes`, for pages without WebCrypto.
+function sha256(bytes) {
+  const len = bytes.length;
+  const blocks = Math.ceil((len + 9) / 64);
+  const msg = new Uint8Array(blocks * 64);
+  msg.set(bytes);
+  msg[len] = 0x80;
+  const view = new DataView(msg.buffer);
+  view.setUint32(msg.length - 8, Math.floor(len / 0x20000000));
+  view.setUint32(msg.length - 4, (len << 3) >>> 0);
+  const H = new Uint32Array([
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+  ]);
+  const W = new Uint32Array(64);
+  const rotr = (x, n) => (x >>> n) | (x << (32 - n));
+  for (let off = 0; off < msg.length; off += 64) {
+    for (let i = 0; i < 16; i++) W[i] = view.getUint32(off + i * 4);
+    for (let i = 16; i < 64; i++) {
+      const s0 = rotr(W[i - 15], 7) ^ rotr(W[i - 15], 18) ^ (W[i - 15] >>> 3);
+      const s1 = rotr(W[i - 2], 17) ^ rotr(W[i - 2], 19) ^ (W[i - 2] >>> 10);
+      W[i] = W[i - 16] + s0 + W[i - 7] + s1;
+    }
+    let [a, b, c, d, e, f, g, h] = H;
+    for (let i = 0; i < 64; i++) {
+      const t1 = h + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + ((e & f) ^ (~e & g)) + K[i] + W[i];
+      const t2 = (rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
+      h = g; g = f; f = e; e = (d + t1) >>> 0;
+      d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+    }
+    H[0] += a; H[1] += b; H[2] += c; H[3] += d; H[4] += e; H[5] += f; H[6] += g; H[7] += h;
+  }
+  const out = new Uint8Array(32);
+  const ov = new DataView(out.buffer);
+  H.forEach((w, i) => ov.setUint32(i * 4, w));
+  return out;
 }
 
 /// The conflict dialog's choices, in order: `[{ id, label }]`.
-export const CONFLICT_CHOICES = [];
+export const CONFLICT_CHOICES = [
+  { id: "keep_mine", label: "Keep mine" },
+  { id: "take_theirs", label: "Take theirs" },
+  { id: "diff", label: "Show diff" },
+];
 
-/// The status line for a save result on `host`.
+/// The status line for a save result on `host`. A landed save says nothing
+/// (the editor's own "saved" dot covers it).
 export function saveStatusText(result, host) {
-  throw new Error("todo: saveStatusText");
+  switch (result?.status) {
+    case "deferred":
+      return `${host} is offline — kept locally, save again once it's back`;
+    case "conflict":
+      return `Changed on ${host} since you opened it — pick which version to keep`;
+    default:
+      return "";
+  }
 }
 
 /// The save flow. `fx`: `{ invoke, backups, isOffline(conn) }`.
-export function createRemoteSaver(fx) {
-  throw new Error("todo: createRemoteSaver");
+///
+/// Per (connection, path) it tracks the base hash (what the host held when
+/// the buffer last agreed with it), the text at that base (so editing back
+/// to it reads clean), and a state: `clean`, `dirty`, `deferred` (saved
+/// while disconnected, kept in the backup) or `conflict` (the host moved on;
+/// the user must choose). Local files (conn null) get the reads and writes
+/// but none of the bookkeeping: no backup, and no base hash sent.
+export function createRemoteSaver({ invoke, backups, isOffline }) {
+  const bufs = new Map(); // `${remoteKey}\0${path}` -> { conn, path, base, baseText, state, remoteHash }
+  const keyOf = (path, conn) => `${remoteKey(conn)}\u0000${path}`;
+  const buf = (path, conn) => bufs.get(keyOf(path, conn)) ?? null;
+  const track = (path, conn, fields) => {
+    const b = { conn, path, base: null, baseText: null, state: "clean", remoteHash: null, ...fields };
+    bufs.set(keyOf(path, conn), b);
+    return b;
+  };
+
+  /// The host's text and hash. A backend that answers `withHash` with the
+  /// bare text (the legacy arms) is hashed here, so the base is always known.
+  async function read(path, conn) {
+    const r = await invoke("fs_read_text", { path, conn, withHash: true });
+    if (typeof r === "string") return { text: r, hash: await sha256Hex(r) };
+    return { text: r.text, hash: r.hash ?? (await sha256Hex(r.text)) };
+  }
+
+  const backup = (b, text) => backups.put(b.conn, b.path, { text, baseHash: b.base });
+
+  /// The buffer now agrees with the host at `hash`.
+  function settle(b, text, hash) {
+    Object.assign(b, { base: hash, baseText: text, state: "clean", remoteHash: null });
+    backups.remove(b.conn, b.path);
+  }
+
+  /// One write against `baseHash`: `saved`, or `conflict` (flagging the
+  /// buffer and keeping the text backed up). Any other failure leaves the
+  /// buffer dirty and backed up, and is rethrown for the caller to report.
+  async function write(b, text, baseHash) {
+    let r;
+    try {
+      r = await invoke("fs_write_text", { path: b.path, contents: text, conn: b.conn, baseHash });
+    } catch (e) {
+      const c = parseConflict(e);
+      backup(b, text);
+      if (!c) {
+        b.state = "dirty";
+        throw e;
+      }
+      Object.assign(b, { state: "conflict", remoteHash: c.remoteHash });
+      return { status: "conflict", remoteHash: c.remoteHash };
+    }
+    const hash = r?.hash ?? (await sha256Hex(text));
+    settle(b, text, hash);
+    return { status: "saved", hash };
+  }
+
+  return {
+    /// Read `path` for the editor and remember its hash as the save base.
+    async open(path, conn) {
+      const r = await read(path, conn);
+      if (remoteKey(conn)) track(path, conn, { base: r.hash, baseText: r.text });
+      return r;
+    },
+
+    baseHash: (path, conn) => buf(path, conn)?.base ?? null,
+    state: (path, conn) => buf(path, conn)?.state ?? "clean",
+
+    /// The buffer changed: back it up while it differs from the base, drop
+    /// the backup once it's back to what the host holds.
+    edit(path, conn, text) {
+      const b = buf(path, conn);
+      if (!b) return;
+      if (b.baseText !== null && text === b.baseText && b.state !== "conflict") {
+        b.state = "clean";
+        backups.remove(conn, path);
+        return;
+      }
+      if (b.state === "clean") b.state = "dirty";
+      backup(b, text);
+    },
+
+    /// Save `text`. Remote saves carry the base hash; a flagged buffer gets
+    /// its conflict back without a write (only `resolve` settles it); while
+    /// disconnected the save is deferred into the backup and nothing is sent.
+    async save(path, conn, text) {
+      if (!remoteKey(conn)) {
+        await invoke("fs_write_text", { path, contents: text, conn });
+        return { status: "saved", hash: await sha256Hex(text) };
+      }
+      const b = buf(path, conn) ?? track(path, conn, { state: "dirty" });
+      if (b.state === "conflict") return { status: "conflict", remoteHash: b.remoteHash };
+      if (isOffline(conn)) {
+        b.state = "deferred";
+        backup(b, text);
+        return { status: "deferred" };
+      }
+      return write(b, text, b.base);
+    },
+
+    /// Settle a conflict. `keep_mine` writes `mine` over exactly the version
+    /// the conflict reported (another change since is another conflict);
+    /// `take_theirs` adopts the host's text and drops the backup; `diff`
+    /// fetches both sides and changes nothing.
+    async resolve(path, conn, choice, mine) {
+      const b = buf(path, conn);
+      if (!b) throw new Error(`no remote buffer for ${path}`);
+      if (choice === "keep_mine") return write(b, mine, b.remoteHash ?? b.base);
+      const theirs = await read(path, conn);
+      if (choice === "take_theirs") {
+        settle(b, theirs.text, theirs.hash);
+        return { status: "replaced", text: theirs.text };
+      }
+      return { status: "diff", mine, theirs: theirs.text };
+    },
+
+    /// Unsaved buffers `conn` left in the backup (a previous launch, a dead
+    /// link), re-tracked at the base they were loaded at so their eventual
+    /// save is still conflict-checked.
+    restore(conn) {
+      return backups.list(conn).map((e) => {
+        track(e.path, e.conn, { base: e.baseHash, state: "dirty" });
+        return { path: e.path, text: e.text, baseHash: e.baseHash };
+      });
+    },
+
+    /// After a reconnect: read (never write) every unsaved buffer on `conn`
+    /// and flag those whose file changed on the host meanwhile. Nothing is
+    /// saved until the user saves.
+    async recheck(conn) {
+      const key = remoteKey(conn);
+      const out = [];
+      for (const b of bufs.values()) {
+        if (remoteKey(b.conn) !== key || b.state === "clean") continue;
+        let r;
+        try {
+          r = await read(b.path, b.conn);
+        } catch (e) {
+          out.push({ path: b.path, error: e });
+          continue;
+        }
+        const changed = r.hash !== b.base;
+        if (changed) Object.assign(b, { state: "conflict", remoteHash: r.hash });
+        else if (b.state === "deferred") b.state = "dirty";
+        out.push({ path: b.path, changed });
+      }
+      return out;
+    },
+  };
 }
