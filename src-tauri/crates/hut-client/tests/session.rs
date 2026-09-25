@@ -120,6 +120,34 @@ async fn the_initial_connect_gives_up_after_60_seconds() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_60_seconds_start_when_the_server_does_not_during_its_install() {
+    // Zed bounds only the wait for the server with its 60 s: installing it
+    // (a slow uplink, a host with no egress falling back to an upload) has
+    // its own step limits and may take longer.
+    let host = FakeHost::new();
+    host.set_statuses(&[ConnectStatus::Connecting, ConnectStatus::Probing, ConnectStatus::UploadingServer, ConnectStatus::StartingProxy]);
+    host.set_install_delay(Duration::from_secs(90));
+    let (first, _events) = client(&host, &["fs"]);
+    first.connect().await.expect("a 90 s install then a quick start connects");
+    assert_eq!(first.state(), LinkState::Connected);
+
+    // And a server that never answers still gives up 60 s after it started.
+    let host = FakeHost::new();
+    host.set_statuses(&[ConnectStatus::Connecting, ConnectStatus::UploadingServer, ConnectStatus::StartingProxy]);
+    host.set_install_delay(Duration::from_secs(90));
+    host.set_stall_new_links(true);
+    let (client, _events) = client(&host, &["fs"]);
+    let started = Instant::now();
+    let err = client.connect().await.expect_err("nothing answers");
+    let took = started.elapsed();
+    assert!(
+        took >= Duration::from_secs(150) && took < Duration::from_secs(152),
+        "gave up {took:?} after the start, want 90 s of install + 60 s"
+    );
+    assert_eq!(err.status, Some(ConnectStatus::Handshaking));
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_failed_initial_connect_reports_its_stage_and_reason() {
     let host = FakeHost::new();
     host.set_statuses(&[ConnectStatus::Connecting, ConnectStatus::Authenticating, ConnectStatus::StartingProxy]);

@@ -86,6 +86,8 @@ struct HostState {
     mismatch: Mismatch,
     statuses: Vec<ConnectStatus>,
     connect_delay: Duration,
+    /// How long the stages before `StartingProxy` take (an install).
+    install_delay: Duration,
     refusing: bool,
     /// Returned by every connect while set, instead of the refusal.
     connect_error: Option<RemoteError>,
@@ -150,6 +152,7 @@ impl FakeHost {
                 mismatch: Mismatch::None,
                 statuses: vec![ConnectStatus::Connecting, ConnectStatus::StartingProxy],
                 connect_delay: Duration::ZERO,
+                install_delay: Duration::ZERO,
                 refusing: false,
                 connect_error: None,
                 fresh_exit: None,
@@ -188,6 +191,12 @@ impl FakeHost {
 
     pub fn set_connect_delay(&self, d: Duration) {
         self.st.lock().unwrap().connect_delay = d;
+    }
+
+    /// The stages before `StartingProxy` (dial, probe, install) take `d`
+    /// before it is reported.
+    pub fn set_install_delay(&self, d: Duration) {
+        self.st.lock().unwrap().install_delay = d;
     }
 
     /// Refuse connects (the host is unreachable) until turned off.
@@ -363,12 +372,17 @@ impl Default for FakeHost {
 impl Transport for FakeHost {
     fn connect(&self, reconnect: bool, status: StatusSink) -> BoxFuture<'_, Result<Connection, RemoteError>> {
         Box::pin(async move {
-            let (statuses, delay) = {
+            let (statuses, delay, install) = {
                 let mut st = self.st.lock().unwrap();
                 st.connects.push(ConnectCall { at: Instant::now(), reconnect });
-                (st.statuses.clone(), st.connect_delay)
+                (st.statuses.clone(), st.connect_delay, st.install_delay)
             };
+            let mut installed = install.is_zero();
             for s in statuses {
+                if !installed && matches!(s, ConnectStatus::StartingProxy | ConnectStatus::Handshaking) {
+                    tokio::time::sleep(install).await;
+                    installed = true;
+                }
                 status.set(s);
             }
             if !delay.is_zero() {
