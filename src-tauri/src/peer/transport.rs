@@ -672,6 +672,94 @@ mod tests {
         assert!(err.detail.contains("update"), "says what to do: {err:?}");
     }
 
+    /// The two ends of an in-memory websocket link: ours (the client's) and
+    /// the device's.
+    async fn link() -> (
+        tokio_tungstenite::WebSocketStream<tokio::io::DuplexStream>,
+        tokio_tungstenite::WebSocketStream<tokio::io::DuplexStream>,
+    ) {
+        use tokio_tungstenite::tungstenite::protocol::Role;
+        let (ours, theirs) = tokio::io::duplex(64 * 1024);
+        let ours = tokio_tungstenite::WebSocketStream::from_raw_socket(ours, Role::Client, None).await;
+        let theirs = tokio_tungstenite::WebSocketStream::from_raw_socket(theirs, Role::Server, None).await;
+        (ours, theirs)
+    }
+
+    /// The device's first frame: what the client asked it to apply.
+    async fn read_request(device: &mut tokio_tungstenite::WebSocketStream<tokio::io::DuplexStream>) -> Value {
+        loop {
+            match device.next().await {
+                Some(Ok(Message::Text(text))) => return serde_json::from_str(&text).unwrap(),
+                Some(Ok(_)) => continue,
+                other => panic!("the device got no request: {other:?}"),
+            }
+        }
+    }
+
+    const OPS: &str = r#"[{"op":"upsert","anchor":{"id":"a","path":"/srv/a"}}]"#;
+
+    /// The device is asked with one `anchors_apply` frame carrying the ops,
+    /// and its `anchors` answer is the document, its `error` answer the error.
+    #[tokio::test]
+    async fn an_anchors_request_answers_with_the_devices_document_or_its_error() {
+        let ops: Value = serde_json::from_str(OPS).unwrap();
+        for (answer, want) in [
+            (json!({ "type": "anchors", "doc": { "anchors": [], "rev": 4 } }), Ok(json!({ "anchors": [], "rev": 4 }))),
+            (json!({ "type": "error", "error": "no such folder" }), Err("no such folder".to_string())),
+        ] {
+            let (mut ours, mut device) = link().await;
+            let asked = tokio::spawn(async move {
+                let request = read_request(&mut device).await;
+                device.send(Message::text(answer.to_string())).await.unwrap();
+                let _ = device.next().await;
+                request
+            });
+            let got = anchors_exchange(&mut ours, "studio", ops.clone(), Duration::from_secs(5)).await;
+            assert_eq!(got, want);
+            assert_eq!(asked.await.unwrap(), json!({ "type": "anchors_apply", "ops": ops }));
+        }
+    }
+
+    /// Failure path: a device on a build without this request reads it as an
+    /// old client's frame and never answers. The client gives up after its
+    /// wait and says to update the device.
+    #[tokio::test]
+    async fn a_device_that_never_answers_is_told_to_update() {
+        let (mut ours, mut device) = link().await;
+        let silent = tokio::spawn(async move {
+            read_request(&mut device).await;
+            // Holds the link open, answering nothing, until the client closes it.
+            while let Some(Ok(frame)) = device.next().await {
+                if matches!(frame, Message::Close(_)) {
+                    break;
+                }
+            }
+        });
+        let err = anchors_exchange(&mut ours, "studio", serde_json::from_str(OPS).unwrap(), Duration::from_millis(300))
+            .await
+            .expect_err("no answer is an error");
+        assert!(err.starts_with("studio"), "names the device: {err}");
+        assert!(err.contains("update it"), "says what to do: {err}");
+        let _ = silent.await;
+    }
+
+    /// Failure path: a link that drops before the device answers is reported
+    /// as such, not as a device that needs updating (it may have applied the
+    /// ops; its next document says).
+    #[tokio::test]
+    async fn a_link_that_drops_before_the_answer_says_so() {
+        let (mut ours, mut device) = link().await;
+        let closing = tokio::spawn(async move {
+            read_request(&mut device).await;
+            device.close(None).await.unwrap();
+        });
+        let err = anchors_exchange(&mut ours, "studio", serde_json::from_str(OPS).unwrap(), Duration::from_secs(5))
+            .await
+            .expect_err("a dropped link is an error");
+        assert_eq!(err, "studio: the link dropped before the device answered");
+        closing.await.unwrap();
+    }
+
     /// A device that doesn't answer is one plain, retryable sentence, not a
     /// stack of transport errors.
     #[test]

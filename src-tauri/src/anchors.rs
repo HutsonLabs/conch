@@ -1057,6 +1057,31 @@ mod tests {
 
     /// The op vocabulary the frontend relies on: upsert replaces by id, patch
     /// merges fields, remove drops ids and a dangling active id heals.
+    /// Only the app that serves paired clients publishes its document for
+    /// hut-server (the one per-user copy), so another instance under the same
+    /// home never overwrites it: a store publishes nothing until it is told
+    /// to, then publishes what it answers at once and after every change.
+    #[test]
+    fn a_store_publishes_its_document_only_once_told_to() {
+        use hut_core::workspace_doc::{published, PUBLISHED};
+        let dir = tmp_dir("publish");
+        let home = dir.join("home");
+        let store = AnchorStore::new(dir.join("anchors.json"));
+        store.load().unwrap();
+        store.apply(&[json!({ "op": "upsert", "anchor": anchor("quiet") })]).unwrap();
+        assert!(!home.join(PUBLISHED).exists(), "a store nobody told to publish published");
+
+        store.publish_to(home.clone());
+        let doc = published(&home).expect("published once told to");
+        assert_eq!(doc["rev"], store.load().unwrap()["rev"], "{doc}");
+        assert_eq!(doc["anchors"][0]["id"], "quiet", "{doc}");
+
+        let after = store.apply(&[json!({ "op": "upsert", "anchor": anchor("loud") })]).unwrap();
+        let doc = published(&home).unwrap();
+        assert_eq!(doc["rev"], after["rev"], "every change is published: {doc}");
+        assert_eq!(doc["anchors"][1]["id"], "loud", "{doc}");
+    }
+
     #[test]
     fn apply_ops_upsert_patch_remove_set_active() {
         let mut doc = default_doc();

@@ -2567,8 +2567,7 @@ mod git_snapshot_tests {
         std::fs::write(dir.join("untracked file.txt"), "x\ny\nz").unwrap(); // 3 lines, no trailing \n
         std::fs::write(dir.join("blob.bin"), b"BIN\x00DATA").unwrap(); // binary → 0
 
-        let mgr = SshManager::default();
-        let snap = compute_snapshot(&mgr, &None, dir.to_str().unwrap());
+        let snap = compute_snapshot(dir.to_str().unwrap());
 
         assert_eq!(snap["branch"], "main");
         assert_eq!(snap["detached"], false);

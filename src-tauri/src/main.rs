@@ -38,9 +38,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use portable_pty::{native_pty_system, MasterPty, PtySize};
-// The terminal tests build their own commands.
-#[cfg(test)]
-use portable_pty::CommandBuilder;
 use tauri::{Emitter, Manager, State};
 
 // A live terminal is either a local PTY or a remote SSH channel. The frontend
@@ -3042,6 +3039,7 @@ mod reap_ownership_tests {
 #[cfg(test)]
 mod hangup_escalation_tests {
     use super::*;
+    use portable_pty::CommandBuilder;
     use std::time::{Duration, Instant};
 
     // Short ladder so the suite stays fast; the assertions only need the

@@ -13,6 +13,15 @@
 //!   for it, which language servers it has) is still answered by the
 //!   device, now through its hut-server: the same answer the device gives
 //!   itself.
+//! - The fleet listing asks an SSH host's and a paired device's hut-server
+//!   for their agents (`agents_list` with each agent's dir snapshot), and
+//!   derives each agent's state from the snapshot as it does for this
+//!   machine's. It asks only a host whose session is already connected:
+//!   opening the fleet never dials, installs on, or starts retrying a host
+//!   nobody opened a workspace on.
+//! - Only the app that serves paired clients publishes its workspace
+//!   document for hut-server, so another instance under the same home
+//!   can't overwrite the copy a paired client mirrors.
 //!
 //! `server_mem` runs the local `hut-server` over `MemTransport`
 //! (`HUT_REMOTE_MEM_SERVER`), so it needs no docker; the peer cases start a
@@ -25,6 +34,7 @@
 
 mod support;
 
+use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 use serde_json::{json, Value};
@@ -70,10 +80,7 @@ fn server_mem_the_legacy_switch_changes_nothing() {
         return;
     }
     let _serial = serial();
-    let mut env = vec![
-        ("HUT_REMOTE_MEM_SERVER".to_string(), support::server::server_bin().to_string_lossy().into_owned()),
-        ("HUT_REMOTE_MEM_HOME".to_string(), "{home}/remote".to_string()),
-    ];
+    let mut env = mem_env();
     env.extend(legacy_switches());
     let app = Daemon::start("cutover-mem", DaemonOpts { env, ..Default::default() }, |home| {
         std::fs::create_dir_all(home.join("remote/work")).unwrap();
@@ -202,4 +209,184 @@ fn server_peer_a_folder_added_on_the_device_lands_in_its_own_list() {
     assert!(!has(&own, &missing), "nothing was added on the device: {own}");
     let mine = c.call("anchors_load", json!({})).expect("local: anchors_load");
     assert!(!has(&mine, &missing), "nor here: {mine}");
+}
+
+/// The daemon environment that runs an SSH workspace's hut-server over
+/// `MemTransport`, in `{home}/remote`.
+fn mem_env() -> Vec<(String, String)> {
+    vec![
+        ("HUT_REMOTE_MEM_SERVER".to_string(), support::server::server_bin().to_string_lossy().into_owned()),
+        ("HUT_REMOTE_MEM_HOME".to_string(), "{home}/remote".to_string()),
+    ]
+}
+
+/// The heartbeat the agents below record, far from any file's mtime, so a
+/// `lastHeartbeat` equal to it came from the snapshot.
+const HEARTBEAT: u64 = 1_700_000_123;
+
+/// Two finished generic agents in `home`'s agent dir: `ag_fleetfail`
+/// exited 3 with a last stderr line, `ag_fleetdone` exited 0 with a last
+/// stdout line. Without their snapshots the fleet could only call them
+/// "exited".
+fn finished_agents(home: &Path) {
+    for (id, code, out, err) in [
+        ("ag_fleetfail", "3", "{\"step\":1}\n", "warming up\nboom: it broke\n"),
+        ("ag_fleetdone", "0", "starting\nall done\n", ""),
+    ] {
+        let dir = home.join(".term-hut/agents").join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("meta.jsonl"), "{\"runtime\":\"generic\",\"label\":\"fleet\"}\n").unwrap();
+        std::fs::write(dir.join("out.ndjson"), out).unwrap();
+        std::fs::write(dir.join("err.log"), err).unwrap();
+        std::fs::write(dir.join("heartbeat"), format!("{HEARTBEAT}\n")).unwrap();
+        std::fs::write(dir.join("exit_code"), format!("{code}\n")).unwrap();
+    }
+}
+
+/// The fleet's `hosts` row of kind `kind`, if it has one.
+fn fleet_host(fleet: &Value, kind: &str) -> Option<Value> {
+    fleet["hosts"].as_array()?.iter().find(|h| h["kind"] == kind).cloned()
+}
+
+/// The fleet's entry for agent `id`.
+fn fleet_agent(fleet: &Value, id: &str) -> Value {
+    fleet["agents"]
+        .as_array()
+        .and_then(|all| all.iter().find(|a| a["id"] == id))
+        .cloned()
+        .unwrap_or_else(|| panic!("no fleet entry for {id}: {fleet}"))
+}
+
+/// The states `finished_agents` must derive to on a remote host tagged
+/// `host`, from their snapshots: the failed one's error line and exit, the
+/// finished one's summary, and both heartbeats.
+fn assert_derived_from_snapshots(fleet: &Value, host: &str) {
+    let fail = fleet_agent(fleet, "ag_fleetfail");
+    assert_eq!(fail["host"], host, "{fail}");
+    assert_eq!(fail["state"], "error", "{fail}");
+    assert_eq!(fail["stateDetail"]["message"], "boom: it broke", "the last stderr line: {fail}");
+    assert_eq!(fail["lastHeartbeat"], HEARTBEAT, "the heartbeat file's: {fail}");
+    assert_eq!(fail["processGone"], true, "{fail}");
+    let done = fleet_agent(fleet, "ag_fleetdone");
+    assert_eq!(done["state"], "finished", "exit code 0: {done}");
+    assert_eq!(done["stateDetail"]["summary"], "all done", "the last stdout line: {done}");
+    assert_eq!(done["lastHeartbeat"], HEARTBEAT, "{done}");
+}
+
+/// An SSH host's agents reach the fleet from its hut-server, with states
+/// derived from their dir snapshots, once its workspace session is
+/// connected; before that the host isn't asked, and asking the fleet
+/// starts no session.
+#[test]
+fn server_mem_the_fleet_lists_a_connected_hosts_agents_from_their_snapshots() {
+    if !enabled("remote_cutover") {
+        return;
+    }
+    let _serial = serial();
+    let app = Daemon::start("cutover-fleet-mem", DaemonOpts { env: mem_env(), ..Default::default() }, |home| {
+        std::fs::create_dir_all(home.join("remote/work")).unwrap();
+        finished_agents(&home.join("remote"));
+    });
+    let conn = json!({ "host": MEM_ALIAS });
+    let work = std::fs::canonicalize(app.home.join("remote/work")).unwrap().to_string_lossy().into_owned();
+    let mut c = app.client();
+    let anchor = json!({ "id": "fleet-mem", "path": work, "connection": conn });
+    c.call("anchors_apply", json!({ "ops": [{ "op": "upsert", "anchor": anchor }] })).expect("anchors_apply");
+
+    let fleet = c.call("fleet_list", json!({})).expect("fleet_list");
+    assert_eq!(fleet_host(&fleet, "ssh"), None, "a host with no session is not asked: {fleet}");
+    let state = c.call("remote_state", json!({ "conn": conn })).expect("remote_state");
+    assert_eq!(state["state"], "idle", "the fleet started a session: {state}");
+
+    c.call("fs_list", json!({ "path": work, "conn": conn })).expect("open the workspace");
+    let fleet = c.call("fleet_list", json!({})).expect("fleet_list");
+    let host = fleet_host(&fleet, "ssh").unwrap_or_else(|| panic!("the connected host was not asked: {fleet}"));
+    assert_eq!(host["ok"], true, "{host}");
+    assert_derived_from_snapshots(&fleet, &format!("ssh {MEM_ALIAS}"));
+}
+
+/// An SSH host has no workspace document to mirror: `anchors_load` there
+/// is an error, never an empty list the UI would take for a host with no
+/// workspaces.
+#[test]
+fn server_mem_anchors_load_on_an_ssh_host_is_an_error() {
+    if !enabled("remote_cutover") {
+        return;
+    }
+    let _serial = serial();
+    let app = Daemon::start("cutover-anchors-ssh", DaemonOpts { env: mem_env(), ..Default::default() }, |home| {
+        std::fs::create_dir_all(home.join("remote")).unwrap();
+    });
+    let mut c = app.client();
+    let got = c.call("anchors_load", json!({ "conn": { "host": MEM_ALIAS } }));
+    let err = got.expect_err("anchors_load on an SSH host answered");
+    assert!(err.contains("published"), "the server's reason: {err}");
+}
+
+/// A paired device's agents reach the fleet from its hut-server, derived
+/// from their snapshots, once its session is connected. Before that the
+/// device is listed as not asked, and the fleet neither dials it nor
+/// leaves a session behind.
+#[test]
+fn server_peer_the_fleet_asks_a_device_only_on_its_open_session() {
+    if !enabled("remote_cutover") {
+        return;
+    }
+    let _serial = serial();
+    let assets = AssetServer::with(host_release());
+    let pair = pair("cutover-fleet-peer", &assets, |opts| {
+        opts.remote_setup = Some(Box::new(|home| finished_agents(home)));
+    });
+    let mut c = pair.client();
+
+    let fleet = c.call("fleet_list", json!({})).expect("fleet_list");
+    let device = fleet_host(&fleet, "peer").unwrap_or_else(|| panic!("the paired device is listed: {fleet}"));
+    assert_eq!(device["ok"], false, "a device with no session is not asked: {device}");
+    assert!(
+        !fleet["agents"].as_array().unwrap().iter().any(|a| a["hostKind"] == "peer"),
+        "no agents from a device not asked: {fleet}"
+    );
+    let state = at(&pair, &mut c, "remote_state", json!({})).expect("remote_state");
+    assert_eq!(state["state"], "idle", "the fleet started a session on the device: {state}");
+
+    at(&pair, &mut c, "fs_list", json!({ "path": pair.remote.home.to_string_lossy() })).expect("open the workspace");
+    let fleet = c.call("fleet_list", json!({})).expect("fleet_list");
+    let device = fleet_host(&fleet, "peer").unwrap();
+    assert_eq!(device["ok"], true, "{device}");
+    let tag = device["tag"].as_str().unwrap().to_string();
+    assert_derived_from_snapshots(&fleet, &tag);
+}
+
+/// Only the app that serves paired clients publishes its workspace
+/// document: an instance whose peer port is taken (another term.hut under
+/// the same home already serves) leaves the published copy alone, and one
+/// that serves publishes every change.
+#[test]
+fn only_the_app_serving_peers_publishes_its_workspace_document() {
+    if !enabled("remote_cutover") {
+        return;
+    }
+    let _serial = serial();
+    let published = |home: &Path| home.join(".term-hut/server/anchors.json");
+    let upsert = |home: &Path| {
+        let path = home.to_string_lossy().into_owned();
+        json!({ "ops": [{ "op": "upsert", "anchor": { "id": "published-anchor", "path": path } }] })
+    };
+
+    let taken = std::net::TcpListener::bind(("0.0.0.0", 0)).unwrap();
+    let port = taken.local_addr().unwrap().port().to_string();
+    let env = vec![("HUT_PEER_PORT".to_string(), port), ("HUT_PEER_MDNS".to_string(), "0".to_string())];
+    let second = Daemon::start("cutover-publish-taken", DaemonOpts { env, ..Default::default() }, |_| {});
+    second.client().call("anchors_apply", upsert(&second.home)).expect("anchors_apply");
+    assert!(!published(&second.home).exists(), "an app not serving peers published its document");
+    drop(second);
+
+    let free = std::net::TcpListener::bind(("0.0.0.0", 0)).unwrap().local_addr().unwrap().port().to_string();
+    let env = vec![("HUT_PEER_PORT".to_string(), free), ("HUT_PEER_MDNS".to_string(), "0".to_string())];
+    let serving = Daemon::start("cutover-publish-serving", DaemonOpts { env, ..Default::default() }, |_| {});
+    let doc = serving.client().call("anchors_apply", upsert(&serving.home)).expect("anchors_apply");
+    let copy: Value = serde_json::from_str(&std::fs::read_to_string(published(&serving.home)).expect("published"))
+        .unwrap();
+    assert_eq!(copy["rev"], doc["rev"], "the serving app's current document: {copy}");
+    drop(taken);
 }

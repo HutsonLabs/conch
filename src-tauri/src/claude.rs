@@ -490,9 +490,8 @@ mod registry_liveness_tests {
         // `claude agents --json` is documented as an array; anything else is a
         // shape we don't understand, and rewriting it would be worse than
         // passing it through.
-        let mgr = SshManager::default();
         let mut parsed = json!({ "error": "nope" });
-        stamp_registry_liveness(&mut parsed, &mgr, None);
+        stamp_registry_liveness(&mut parsed);
         assert_eq!(parsed, json!({ "error": "nope" }));
     }
 }
