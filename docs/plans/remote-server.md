@@ -761,3 +761,38 @@ reads *test first → implementation*.
     (`AnchorStore::publish_to`). Another term.hut under the same home whose
     bind fails, or that has pairing off, never overwrites the copy a paired
     client mirrors.
+- **2026-09-25, post-cut-over cleanup.**
+  - **Dead code.** The cut-over lanes had already deleted the legacy
+    helpers and their tests (the `dispatch/1` pool, `required_cap`,
+    `force_local_conn`, the remote LSP launch, the fleet's snapshot script,
+    `compute_snapshot`'s SSH parameter). What was left: one needless `mut`
+    in `tests/command_caps.rs`, and, once the sweep moved (below),
+    `SshManager::exec_deadline`, `deadline_or` and the remote `wc` script in
+    `worktrees.rs`. `cargo build --workspace --all-targets` now warns only
+    where main does (`sas_string`, `DeviceIdentity`'s pem accessors,
+    `peer/gate.rs`'s test import).
+  - **Unpairing a device closes its session at once** (`Sessions::close`),
+    superseding "Unpairing no longer cuts a live outbound link" above: the
+    link drops (the device's proxy sees EOF), a held handle's requests fail
+    as closed, the chip shows idle, the device's companion records go, and
+    the next command opens a fresh session (which fails as not paired).
+  - **The fleet asks a paired device on its session, opened for the
+    listing,** superseding "The fleet asks only connected sessions" for
+    devices: a device with no session, or whose last connect failed, gets
+    a Retry and then `agents_list`, within the fleet's per-host deadline.
+    One that can't be reached is listed like any offline host (not ok, the
+    reason, its last-known agents dimmed). SSH hosts are still asked only on
+    a connected session: dialing one can mean an authentication prompt.
+  - **The housekeeping sweep's SSH targets run on the host's hut-server,**
+    closing the exception above. New `git` rows `housekeep_scan_repo
+    {repo, exclude?, now?}` (read) and `housekeep_remove_leftover {kind,
+    repo, path?, branch?}` (mutation) serve one repo's scan and one
+    leftover's removal (`hut_core::housekeep::{scan_repo,
+    remove_leftover}`, which the app also runs for this machine's repos).
+    The drawer's own commands still take many targets and no `conn`; the
+    app sends each SSH target to its session. A removal the daemon died on
+    is verified: a branch row whose branch is still there is "not done", a
+    worktree gone from `list_worktrees` is done (its branch read from
+    `git_branches`), one still listed is "unverified". No SSH workspace
+    command runs git over exec any more; the SSH terminals (and their tmux
+    persistence, `shells.rs`) are the only workspace traffic off the server.
