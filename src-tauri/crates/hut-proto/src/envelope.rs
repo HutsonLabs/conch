@@ -4,6 +4,12 @@
 // id the sender has received (`ack_id`, piggybacked on every send so the peer
 // can trim its replay buffer), and a `payload` oneof.
 //
+// One payload is ours, not Zed's: `Event`, what the server says without
+// being asked (a watcher's change, a language server's diagnostics, a
+// shell's output). It carries the app's own event name and JSON payload
+// (`fs://changed`, `lsp://diagnostics`, `pty://output/<term_id>`,
+// `git://status`, …), so the client re-emits it to the frontend verbatim.
+//
 // Hand-written prost structs, not generated code: the build has no protoc.
 
 use crate::error::RemoteError;
@@ -18,7 +24,7 @@ pub struct Envelope {
     pub responding_to: Option<u32>,
     #[prost(uint32, optional, tag = "266")]
     pub ack_id: Option<u32>,
-    #[prost(oneof = "Payload", tags = "4, 5, 6, 7, 8, 9, 10")]
+    #[prost(oneof = "Payload", tags = "4, 5, 6, 7, 8, 9, 10, 11")]
     pub payload: Option<Payload>,
 }
 
@@ -47,10 +53,22 @@ pub enum Payload {
     /// A dispatch command's JSON result.
     #[prost(message, tag = "10")]
     Response(Response),
+    /// Something the server pushes unasked, under the app's event name.
+    #[prost(message, tag = "11")]
+    Event(Event),
 }
 
+/// The reply to `Ping`, to a request with no body, and to
+/// `FlushBufferedMessages`. On the flush's reply, `lost_events` counts the
+/// events the server dropped since the previous resync because they
+/// outgrew its replay budget while no client was attached (responses are
+/// never dropped), so the client knows to refresh what they would have
+/// told it. An empty `Ack` encodes to nothing, as it always did.
 #[derive(Clone, PartialEq, prost::Message)]
-pub struct Ack {}
+pub struct Ack {
+    #[prost(uint64, tag = "1")]
+    pub lost_events: u64,
+}
 
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct Ping {}
@@ -99,4 +117,26 @@ pub struct Response {
     /// The command's result, JSON-encoded.
     #[prost(bytes = "vec", tag = "1")]
     pub result: Vec<u8>,
+}
+
+/// A pushed event: the app's event name and its JSON payload.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Event {
+    #[prost(string, tag = "1")]
+    pub name: String,
+    /// The event's payload, JSON-encoded.
+    #[prost(bytes = "vec", tag = "2")]
+    pub payload: Vec<u8>,
+}
+
+impl Event {
+    /// The event `name` with `payload` encoded.
+    pub fn new(name: &str, payload: &serde_json::Value) -> Self {
+        todo!("Event::new({name}, {payload})")
+    }
+
+    /// The payload decoded, or `None` when it isn't JSON.
+    pub fn json(&self) -> Option<serde_json::Value> {
+        todo!("Event::json")
+    }
 }

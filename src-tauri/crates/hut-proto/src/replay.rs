@@ -8,6 +8,14 @@
 // reconnect, `FlushBufferedMessages` makes both sides resend what is still
 // buffered, in order. The buffer is bounded: overflowing it means the link has
 // been gone too long to replay, and the session must start fresh.
+//
+// Pushed events are the exception to "replay everything". A server with no
+// client attached keeps producing them (a build's watch events, a shell's
+// output), so their bytes are budgeted: `trim_events` drops the oldest
+// buffered events until they fit, never a response, and counts what it
+// dropped for the next resync to report. Dropping leaves holes in the ids,
+// and a receiver treats a hole as a lost frame, so `flush` renumbers what it
+// resends consecutively from the peer's ack.
 
 use std::collections::VecDeque;
 
@@ -95,5 +103,23 @@ impl ReplayBuffer {
 
     pub fn is_empty(&self) -> bool {
         self.unacked.is_empty()
+    }
+
+    /// Encoded bytes of the buffered, unacknowledged `Event` envelopes.
+    pub fn event_bytes(&self) -> usize {
+        todo!("ReplayBuffer::event_bytes")
+    }
+
+    /// Drop the oldest buffered events until [`Self::event_bytes`] is at
+    /// most `budget`, counting each one lost. Nothing but events is ever
+    /// dropped.
+    pub fn trim_events(&mut self, budget: usize) {
+        todo!("ReplayBuffer::trim_events({budget})")
+    }
+
+    /// Events dropped by [`Self::trim_events`] since the last call; resets
+    /// the count.
+    pub fn take_lost_events(&mut self) -> u64 {
+        todo!("ReplayBuffer::take_lost_events")
     }
 }

@@ -474,7 +474,7 @@ impl Session {
             for resend in self.replay.flush() {
                 out.write_frame(&resend)?;
             }
-            return self.reply(out, env.id, Payload::Ack(Ack {}));
+            return self.reply(out, env.id, Payload::Ack(Ack::default()));
         }
         if self.replay.receive(&env) == Receipt::Duplicate {
             return Ok(());
@@ -489,7 +489,7 @@ impl Session {
                 };
                 self.reply(out, env.id, Payload::Hello(ours))
             }
-            Some(Payload::Ping(_)) => self.reply(out, env.id, Payload::Ack(Ack {})),
+            Some(Payload::Ping(_)) => self.reply(out, env.id, Payload::Ack(Ack::default())),
             Some(Payload::Request(req)) => {
                 self.faults.fire(&req.cmd);
                 if let Err(e) = handlers::check(&req.cmd) {
