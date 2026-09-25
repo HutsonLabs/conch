@@ -746,6 +746,9 @@ impl<K: SessionKey> Sessions<K> {
         self.sessions.lock().unwrap().contains_key(conn) && self.state(conn)["state"] == "connected"
     }
 
+    /// Close `conn`'s session now.
+    pub async fn close(&self, _conn: &K) {}
+
     /// Run the remedy named `remedy` (a `hut_proto::Remedy` in its wire form,
     /// `retry`, or by its variant name, `Retry`) for `conn`: `Retry` starts a
     /// new round of attempts, `ReinstallServer` and `UploadInsteadOfDownload`
@@ -2029,6 +2032,39 @@ mod tests {
     }
 
     // ---- one session per conn (T3.2) -----------------------------------------
+
+    /// `close` ends a live session at once (unpairing a device does): its
+    /// link is dropped, a handle anyone still holds fails its requests, the
+    /// chip goes back to idle, its companion records go, and the next
+    /// command opens a fresh session. Another host's session is untouched.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn closing_a_session_drops_its_link_at_once() {
+        let home = Home::new();
+        let h = Harness::new(&home);
+        let dir = home.path().to_string_lossy().into_owned();
+        let list = json!({ "path": dir });
+        h.sessions.call(&conn("box"), "fs_list", list.clone()).await.expect("fs_list on box");
+        h.sessions.call(&conn("other"), "fs_list", list.clone()).await.expect("fs_list on other");
+        let held = h.sessions.client(&conn("box")).await.unwrap();
+        assert_eq!(h.sessions.route("c1", "fs_watch", &json!({ "conn": { "host": "box" } })), Some(conn("box")));
+        assert!(h.sessions.is_connected(&conn("box")));
+
+        h.sessions.close(&conn("box")).await;
+
+        assert!(!h.sessions.is_connected(&conn("box")), "a closed session reads as connected");
+        assert_eq!(h.sessions.state(&conn("box"))["state"], "idle");
+        match held.request("fs_list", list.clone()).await {
+            Err(RequestError::Disconnected { .. }) => {}
+            other => panic!("a closed session's handle still answered: {other:?}"),
+        }
+        let last = h.events("remote://state").into_iter().rev().find(|s| s["conn"] == json!({ "host": "box" }));
+        assert_eq!(last.map(|s| s["state"].clone()), Some(json!("idle")));
+        assert!(h.sessions.routes.lock().unwrap().trees.values().all(|c| c != &conn("box")), "its tree record stayed");
+
+        assert!(h.sessions.is_connected(&conn("other")), "closing one host closed another");
+        h.sessions.call(&conn("box"), "fs_list", list).await.expect("a fresh session after the close");
+        assert_eq!(h.fresh_connects("box"), 2);
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn five_concurrent_first_commands_open_one_session() {

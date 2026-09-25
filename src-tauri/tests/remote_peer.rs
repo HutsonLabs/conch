@@ -326,6 +326,33 @@ fn a_client_the_device_does_not_trust_gets_no_server() {
     assert_ne!(case.state()["state"], "connected");
 }
 
+/// Unpairing a device closes its live session at once: local's chip for it
+/// goes back to idle before the next command, and the device's proxy for
+/// the link exits, rather than the link surviving until it drops.
+#[test]
+fn unpairing_a_device_closes_its_live_session() {
+    if !enabled() {
+        return;
+    }
+    let case = Case::start("peer-unpair-live", |_, _| {});
+    let mut c = case.pair.client();
+    case.call(&mut c, "fs_list", json!({ "path": case.home().to_string_lossy() })).expect("fs_list at the device");
+    assert_eq!(case.state()["state"], "connected");
+    let proxies = || hut_servers(case.home()).into_iter().filter(|(_, a)| a.contains(" proxy")).count();
+    assert!(proxies() > 0, "no proxy on the device for the live link");
+
+    let mut obs = case.pair.client();
+    c.call("peer_unpair", json!({ "id": case.pair.peer_id })).expect("local: peer_unpair");
+
+    assert_eq!(case.state()["state"], "idle", "the unpaired device's session is still up");
+    assert!(case.wait_state(&mut obs, "idle", Duration::from_secs(5)).is_some(), "the chip was never told");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while proxies() > 0 {
+        assert!(Instant::now() < deadline, "the device still serves the unpaired link: {:?}", hut_servers(case.home()));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 /// A terminal on a paired device is a pty of the hut-server daemon there,
 /// and its output crosses to local verbatim as `pty://output/<termId>`.
 #[test]
