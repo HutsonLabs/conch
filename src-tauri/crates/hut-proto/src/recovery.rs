@@ -447,12 +447,21 @@ pub struct BackgroundRetry {
     next_at: Duration,
     /// The wait after the next failure.
     backoff: Duration,
+    /// The first wait, which a wake or network change starts over from.
+    initial: Duration,
 }
 
 impl BackgroundRetry {
     /// The link went `Disconnected` at `now`.
     pub fn new(now: Duration) -> Self {
-        Self { next_at: now + BACKGROUND_RETRY_INITIAL, backoff: Self::doubled(BACKGROUND_RETRY_INITIAL) }
+        Self::with_initial(now, BACKGROUND_RETRY_INITIAL)
+    }
+
+    /// Like [`BackgroundRetry::new`], with a first wait of `initial` instead
+    /// of 30 s (still doubling to at most 5 min). The app shortens it for
+    /// tests that walk a link through `Disconnected` and back.
+    pub fn with_initial(now: Duration, initial: Duration) -> Self {
+        Self { next_at: now + initial, backoff: Self::doubled(initial), initial }
     }
 
     /// When the next attempt is due.
@@ -469,7 +478,7 @@ impl BackgroundRetry {
     /// The Mac woke from sleep at `now`: retry now, and start the backoff over.
     pub fn on_wake(&mut self, now: Duration) {
         self.next_at = now;
-        self.backoff = BACKGROUND_RETRY_INITIAL;
+        self.backoff = self.initial;
     }
 
     /// Network reachability changed at `now`: same as a wake.

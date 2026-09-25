@@ -302,6 +302,40 @@ async fn a_breaker_trip_after_a_network_failure_replaces_the_transient_incident(
     assert_tripped_incident_is_shown(&client, &events).await;
 }
 
+/// The breaker can also trip on a first connect made again by hand (the
+/// app's session manager connects a workspace whose first connect failed
+/// when the user asks it to). The incident the earlier failures opened is
+/// still showing then, and the trip must replace it, not be folded into it.
+#[tokio::test(start_paused = true)]
+async fn a_breaker_trip_on_a_repeated_first_connect_replaces_the_open_incident() {
+    let host = FakeHost::new();
+    host.panic_on_hello(10);
+    let client = Arc::new(hut_client::RemoteClient::new(Arc::new(host.clone()), support::config("ws", &["fs"])));
+    let events = support::Events::record(&client);
+
+    // Two crashed first connects: one incident, not yet a Bug.
+    client.connect().await.expect_err("the daemon panics on Hello");
+    client.connect().await.expect_err("and again");
+    assert_eq!(host.hello_panics(), 2);
+    assert!(
+        wait_for(Duration::from_secs(1), || events.incidents().len() == 1).await,
+        "the first failure opened one incident, got {:?}",
+        events.incidents()
+    );
+    assert_ne!(events.incidents()[0].kind, Kind::Bug, "two crashes don't trip the breaker");
+
+    // The third crash trips it while that incident is open.
+    let err = client.connect().await.expect_err("the third crash trips the breaker");
+    assert_eq!(host.hello_panics(), 3);
+    assert_eq!(err.kind, Kind::Bug, "the connect reports the trip: {err:?}");
+    assert_eq!(client.state(), LinkState::Disconnected);
+    assert_tripped_incident_is_shown(&client, &events).await;
+
+    let connects = host.connects().len();
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(host.connects().len(), connects, "a tripped breaker stops retrying on its own");
+}
+
 /// After the breaker tripped, what the user sees and what a request gets
 /// are the same `Bug` with the panic text and the server-log remedy, even
 /// if an earlier incident was still open.

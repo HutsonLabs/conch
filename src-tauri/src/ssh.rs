@@ -308,6 +308,21 @@ impl ExecFold {
     }
 }
 
+/// Why `SshManager::open_exec` has no channel: the host couldn't be dialed,
+/// or the connection is up and the channel (or its exec) was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExecOpenError {
+    Dial(String),
+    Channel(String),
+}
+
+/// Open a session channel on `handle` and start `cmd` on it.
+async fn exec_on(handle: &Handle<Client>, cmd: &str) -> Result<Channel<client::Msg>, ExecOpenError> {
+    let channel = handle.channel_open_session().await.map_err(|e| ExecOpenError::Channel(e.to_string()))?;
+    channel.exec(true, cmd).await.map_err(|e| ExecOpenError::Channel(e.to_string()))?;
+    Ok(channel)
+}
+
 #[derive(Default)]
 pub struct SshManager {
     // ConnKey (user@host:port) -> authenticated handle, reused across commands.
@@ -563,6 +578,49 @@ impl SshManager {
             channel.exec(true, cmd).await.map_err(|e| e.to_string())?;
             Ok(channel)
         })
+    }
+
+    /// Open an exec channel running `cmd` on the pooled connection, without
+    /// blocking: the hut-server proxy's carrier (`remote::transport`), whose
+    /// connect is a future the client may drop at its deadline.
+    ///
+    /// With `stall`, a pooled connection that can't open the channel within
+    /// it is taken for one whose link went silent (a laptop that slept, a
+    /// cut): it is evicted, as `exec_deadline` does, and the channel is
+    /// opened on a fresh dial instead. The keepalives would only notice
+    /// after ~45 s, far past a reconnect attempt's budget.
+    pub async fn open_exec(
+        &self,
+        conn: &SshConn,
+        cmd: &str,
+        stall: Option<std::time::Duration>,
+    ) -> Result<Channel<client::Msg>, ExecOpenError> {
+        let handle = self.connection(conn).await.map_err(ExecOpenError::Dial)?;
+        let Some(stall) = stall else {
+            return exec_on(&handle, cmd).await;
+        };
+        if let Ok(opened) = tokio::time::timeout(stall, exec_on(&handle, cmd)).await {
+            return opened;
+        }
+        self.evict(conn, &handle);
+        let fresh = self.connection(conn).await.map_err(ExecOpenError::Dial)?;
+        exec_on(&fresh, cmd).await
+    }
+
+    /// Drop `handle` from the pool if it is still the one pooled for `conn`
+    /// (another caller may already have replaced it).
+    fn evict(&self, conn: &SshConn, handle: &Arc<Handle<Client>>) {
+        let key = conn.key();
+        let evicted = {
+            let mut pool = self.pool.lock().unwrap();
+            match pool.get(&key) {
+                Some(pooled) if Arc::ptr_eq(pooled, handle) => pool.remove(&key).is_some(),
+                _ => false,
+            }
+        };
+        if evicted {
+            self.emit_state(&key, false);
+        }
     }
 
     // Ask the remote to forward a port back to us, which our handler bridges to

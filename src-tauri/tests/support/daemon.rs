@@ -49,7 +49,8 @@ pub struct Daemon {
 /// How to start a daemon, beyond the isolated home every daemon gets.
 #[derive(Default)]
 pub struct DaemonOpts {
-    /// Extra environment for the daemon.
+    /// Extra environment for the daemon. `{home}` in a value becomes the
+    /// daemon's home, for settings that point inside it.
     pub env: Vec<(String, String)>,
     /// Replace the inherited `PATH` with this one. A daemon that may spawn
     /// agents must not find the user's real `claude`.
@@ -83,7 +84,7 @@ impl Daemon {
         .env_remove("SSH_AUTH_SOCK")
         .stdin(Stdio::piped());
         for (k, v) in &opts.env {
-            cmd.env(k, v);
+            cmd.env(k, v.replace("{home}", &home.to_string_lossy()));
         }
         if let Some(path) = &opts.path {
             cmd.env("PATH", path);

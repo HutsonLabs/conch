@@ -716,11 +716,22 @@ fn resolve_dest(
     src: Option<&Path>,
     on_conflict: OnConflict,
 ) -> Result<(PathBuf, bool), CoreError> {
+    resolve_dest_as(path, src, src.is_some_and(|s| s.is_dir()), on_conflict)
+}
+
+/// [`resolve_dest`] for an entry whose kind is known without a source path
+/// on this machine (a drop from another one): `is_dir` picks the keep-both
+/// suffix style.
+fn resolve_dest_as(
+    path: &Path,
+    src: Option<&Path>,
+    src_is_dir: bool,
+    on_conflict: OnConflict,
+) -> Result<(PathBuf, bool), CoreError> {
     let (name, parent) = dest_parts(path)?;
     let Ok(taken) = std::fs::symlink_metadata(path) else {
         return Ok((path.to_path_buf(), false));
     };
-    let src_is_dir = src.is_some_and(|s| s.is_dir());
     match on_conflict {
         OnConflict::KeepBoth => (2..1000)
             .map(|n| parent.join(keep_both_name(name, src_is_dir, n)))
@@ -935,6 +946,107 @@ pub fn copy_in(
     let scratch = stage(&target, |s| copy_claimed(src, s))?;
     place(&scratch, &target, replace, discard)?;
     Ok(target)
+}
+
+/// One entry of a file or folder dropped from another machine: its path
+/// relative to the dropped item (`""` for the item itself, `/`-separated
+/// below it) and what it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DropEntry {
+    pub path: String,
+    pub kind: DropKind,
+}
+
+/// A dropped directory, a file with its contents, or a file whose contents
+/// were already sent to this host and staged at a path (a file too large to
+/// travel with the rest of the drop). A staged file is moved into the drop
+/// when it can be, else copied; either way it is used up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DropKind {
+    Dir,
+    File(Vec<u8>),
+    Staged(PathBuf),
+}
+
+/// Lay out a file or folder dropped from another machine as `dest_dir/name`:
+/// the receiving end of a remote tree's drag-in, whose source is on the
+/// client. `entries` holds the item itself (path `""`) first, then, for a
+/// folder, everything under it with parents before children. The same
+/// conflict rules as [`rename`] apply to `name`. Everything is checked
+/// before anything is written: `name` must be one plain path component,
+/// every entry path must stay inside the drop (no `..`, `.`, empty or
+/// absolute components) and name a child of a folder listed before it, and
+/// nothing may be listed twice. The tree is built beside the destination and
+/// moved into place only once complete, so the whole drop lands or none of
+/// it does. Returns the path actually used.
+pub fn drop_in(
+    dest_dir: &Path,
+    name: &str,
+    entries: &[DropEntry],
+    on_conflict: OnConflict,
+    discard: Discard<'_>,
+) -> Result<PathBuf, CoreError> {
+    if name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\0') {
+        return Err(CoreError::InvalidName);
+    }
+    let root_is_dir = check_drop(entries)?;
+    let (target, replace) = resolve_dest_as(&dest_dir.join(name), None, root_is_dir, on_conflict)?;
+    let scratch = stage(&target, |s| {
+        for entry in entries {
+            let at = if entry.path.is_empty() { s.to_path_buf() } else { s.join(&entry.path) };
+            match &entry.kind {
+                DropKind::Dir => std::fs::create_dir(&at)?,
+                DropKind::File(bytes) => {
+                    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&at)?;
+                    f.write_all(bytes)?;
+                    f.sync_all()?;
+                }
+                DropKind::Staged(from) => {
+                    // A rename across filesystems fails; the copy covers it.
+                    if std::fs::rename(from, &at).is_err() {
+                        std::fs::copy(from, &at)?;
+                    }
+                    std::fs::File::open(&at)?.sync_all()?;
+                }
+            }
+        }
+        Ok(())
+    })?;
+    place(&scratch, &target, replace, discard)?;
+    Ok(target)
+}
+
+/// Validate a drop's entries (see [`drop_in`]); whether the item is a
+/// folder.
+fn check_drop(entries: &[DropEntry]) -> Result<bool, CoreError> {
+    let bad = |why: String| CoreError::Invalid(format!("bad drop: {why}"));
+    let (root, rest) = entries.split_first().ok_or_else(|| bad("no entries".into()))?;
+    if !root.path.is_empty() {
+        return Err(bad(format!("the first entry must be the dropped item itself, not {:?}", root.path)));
+    }
+    let root_is_dir = root.kind == DropKind::Dir;
+    let mut dirs: HashSet<&str> = HashSet::from([""]);
+    let mut seen: HashSet<&str> = HashSet::new();
+    for entry in rest {
+        if !root_is_dir {
+            return Err(bad(format!("{:?} is listed under a file", entry.path)));
+        }
+        let path = entry.path.as_str();
+        if path.split('/').any(|c| c.is_empty() || c == "." || c == ".." || c.contains('\0')) {
+            return Err(bad(format!("{path:?} is not a path inside the drop")));
+        }
+        let parent = path.rsplit_once('/').map_or("", |(p, _)| p);
+        if !dirs.contains(parent) {
+            return Err(bad(format!("{path:?} comes before its folder")));
+        }
+        if !seen.insert(path) {
+            return Err(bad(format!("{path:?} is listed twice")));
+        }
+        if entry.kind == DropKind::Dir {
+            dirs.insert(path);
+        }
+    }
+    Ok(root_is_dir)
 }
 
 /// Write `bytes` as a new file at `dest`: the receiving end of an upload

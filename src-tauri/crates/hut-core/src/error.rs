@@ -41,7 +41,9 @@ pub enum CoreError {
     /// path".
     Refused(String),
     /// A save whose base hash no longer matches the file on disk. Carries
-    /// the hash of what is there now. Displays with a `conflict:` prefix.
+    /// the hash of what is there now. Displays as `conflict: ` followed by
+    /// the JSON `{"remoteHash": <that hash>}`, the same for local and remote
+    /// files, since one editor handles both.
     Conflict { current_hash: String },
     /// A search pattern the regex engine rejected: "bad pattern: …".
     BadPattern(String),
@@ -88,11 +90,9 @@ impl fmt::Display for CoreError {
             CoreError::NoParent => f.write_str("parent directory does not exist"),
             CoreError::SourceGone => f.write_str("source no longer exists"),
             CoreError::NoAvailableName => f.write_str("no available name"),
+            // The editor parses what follows the prefix, so it is JSON.
             CoreError::Conflict { current_hash } => {
-                write!(
-                    f,
-                    "conflict: the file changed on disk since it was loaded (now {current_hash})"
-                )
+                write!(f, "conflict: {}", serde_json::json!({ "remoteHash": current_hash }))
             }
             CoreError::BadPattern(e) => write!(f, "bad pattern: {e}"),
         }

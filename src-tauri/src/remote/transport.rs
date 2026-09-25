@@ -1,0 +1,253 @@
+// `SshTransport`: how an SSH workspace's `RemoteClient` reaches hut-server
+// (docs/plans/remote-server.md, "Architecture" and D3.2).
+//
+// Zed's `SshRemoteConnection::start_proxy` runs
+// `<binary> proxy --identifier <id> [--reconnect]` on the host over ssh and
+// wires the process's stdio to the client. Here the carrier is an exec
+// channel on the pooled russh connection (`SshManager`), the ControlMaster
+// equivalent the plan's deviation table names:
+//
+// - a connect first makes sure the exact `hut-server` is installed
+//   (`install::install`, reporting every connection-UI stage), then opens an
+//   exec channel running the proxy command;
+// - the channel's stdout/stdin are the `Connection`'s framed stream, its
+//   extended data (stderr) is the daemon's log stream, and its exit status
+//   resolves `Connection::exit`, which the client maps through
+//   `hut_proto::proxy_exit` (90 = the daemon is gone, start a fresh one);
+// - a reconnect (`--reconnect`) skips the install: the binary was verified
+//   by the connect that started the daemon, and a reconnect attempt must fit
+//   in Zed's 30 s;
+// - the verified binary is forgotten when running it fails at exec (sh's
+//   126 or 127: it was removed or replaced on the host since) and when a
+//   remedy asks for a reinstall, so the next attempt installs again instead
+//   of failing the same way until the app restarts.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use hut_client::transport::BoxFuture;
+use hut_client::{Connection, StatusSink, Transport};
+use hut_proto::{ConnectStatus, Kind, Remedy, RemoteError, Stage};
+use russh::client::Msg;
+use russh::{Channel, ChannelMsg};
+use tauri::Manager;
+use tokio::io::{AsyncWriteExt, DuplexStream};
+use tokio::sync::oneshot;
+
+use super::install::{self, InstallSettings};
+use crate::ssh::{quote_arg, ExecOpenError, SshConn, SshManager};
+
+/// Bytes buffered between the channel and the client, each way. Frames are
+/// written whole by the client's writer; this only bounds how far one side
+/// can run ahead of the other.
+const PIPE: usize = 256 * 1024;
+
+/// How long closing a finished channel may take. On a link that went silent
+/// the close never gets an answer, and the channel is dropped with the
+/// connection anyway.
+const CLOSE_WAIT: Duration = Duration::from_secs(2);
+
+/// The proxy's exit statuses that mean its binary didn't run: sh's "can't
+/// execute" (126) and "not found" (127).
+const EXEC_FAILED: [i32; 2] = [126, 127];
+
+/// Longest a reconnect waits for a channel on the pooled connection before
+/// taking that connection for dead and dialing a fresh one.
+const MAX_STALL: Duration = Duration::from_secs(5);
+
+/// Starts `hut-server proxy` for one SSH workspace.
+pub struct SshTransport {
+    app: tauri::AppHandle,
+    conn: SshConn,
+    identifier: String,
+    settings: Arc<InstallSettings>,
+    /// The verified binary's path on the host, once a connect installed it.
+    /// Shared with the running proxies' channels, which forget it when it
+    /// fails to execute.
+    binary: Arc<Mutex<Option<String>>>,
+    /// How long a reconnect lets the pooled connection stall (see
+    /// `SshManager::open_exec`).
+    stall: Duration,
+}
+
+impl SshTransport {
+    /// A transport for `conn`'s workspace daemon `identifier`, installing
+    /// with the options `settings` holds for `conn` at the time. The pooled
+    /// connection comes from `app`'s `SshManager`.
+    pub fn new(app: tauri::AppHandle, conn: SshConn, identifier: String, settings: Arc<InstallSettings>) -> Self {
+        Self { app, conn, identifier, settings, binary: Arc::default(), stall: MAX_STALL }
+    }
+
+    /// Fit the stall allowance into a reconnect attempt of
+    /// `reconnect_timeout`: half of it at most, so an attempt on a dead
+    /// connection still has time to dial a fresh one.
+    pub fn with_reconnect_timeout(mut self, reconnect_timeout: Duration) -> Self {
+        self.stall = MAX_STALL.min(reconnect_timeout / 2);
+        self
+    }
+
+    /// The installed binary: the one a previous connect verified (unless a
+    /// remedy asked for a reinstall since), or a fresh install with the
+    /// current settings (every connection-UI stage reported on `status`).
+    /// Install is the blocking SSH pipeline of `install.rs`, so it runs on a
+    /// blocking worker.
+    async fn binary(&self, status: &StatusSink) -> Result<String, RemoteError> {
+        if self.settings.take_reinstall(&self.conn) {
+            self.binary.lock().unwrap().take();
+        }
+        if let Some(binary) = self.binary.lock().unwrap().clone() {
+            return Ok(binary);
+        }
+        let opts = self.settings.options(&self.conn);
+        let (app, conn, sink) = (self.app.clone(), self.conn.clone(), status.clone());
+        let installed = tokio::task::spawn_blocking(move || {
+            let ssh = app.state::<SshManager>();
+            install::install(&ssh, &conn, &opts, &mut |stage| sink.set(stage))
+        })
+        .await
+        .map_err(|e| {
+            RemoteError::new(Stage::Install, Kind::Bug, Remedy::CopyDiagnostics)
+                .with_detail(format!("the install task failed: {e}"))
+        })??;
+        *self.binary.lock().unwrap() = Some(installed.binary.clone());
+        Ok(installed.binary)
+    }
+}
+
+/// The command the exec channel runs: Zed's proxy invocation, every
+/// argument shell-quoted for the host's `sh -c`.
+pub fn proxy_command(binary: &str, identifier: &str, reconnect: bool) -> String {
+    let mut cmd = format!("{} proxy --identifier {}", quote_arg(binary), quote_arg(identifier));
+    if reconnect {
+        cmd.push_str(" --reconnect");
+    }
+    cmd
+}
+
+impl Transport for SshTransport {
+    /// A first connect (and a fresh daemon before anything was installed)
+    /// installs first; everything else reuses the verified binary. A
+    /// reconnect is a channel on the pooled connection, redialed if that
+    /// connection stalls.
+    fn connect(&self, reconnect: bool, status: StatusSink) -> BoxFuture<'_, Result<Connection, RemoteError>> {
+        Box::pin(async move {
+            let binary = self.binary(&status).await?;
+            status.set(ConnectStatus::StartingProxy);
+            let command = proxy_command(&binary, &self.identifier, reconnect);
+            let stall = reconnect.then_some(self.stall);
+            let ssh = self.app.state::<SshManager>();
+            let channel = ssh.open_exec(&self.conn, &command, stall).await.map_err(|e| match e {
+                ExecOpenError::Dial(why) => RemoteError::new(Stage::Connect, Kind::Transient, Remedy::Retry)
+                    .with_status(ConnectStatus::Connecting)
+                    .with_detail(why),
+                ExecOpenError::Channel(why) => RemoteError::new(Stage::Spawn, Kind::Transient, Remedy::Retry)
+                    .with_status(ConnectStatus::StartingProxy)
+                    .with_detail(format!("opening the proxy channel: {why}")),
+            })?;
+            Ok(wire(channel, Forget { cache: self.binary.clone(), binary }))
+        })
+    }
+}
+
+/// Forgets the transport's verified binary if this channel's proxy failed to
+/// execute it, unless a later install already replaced it.
+struct Forget {
+    cache: Arc<Mutex<Option<String>>>,
+    binary: String,
+}
+
+impl Forget {
+    fn on_exit(self, exit: Option<i32>) {
+        if exit.is_some_and(|code| EXEC_FAILED.contains(&code)) {
+            let mut cache = self.cache.lock().unwrap();
+            if cache.as_deref() == Some(self.binary.as_str()) {
+                *cache = None;
+            }
+        }
+    }
+}
+
+/// The `Connection` over a running proxy's channel. One task moves the
+/// channel's messages to the client (stdout to the stream, stderr to the log,
+/// the exit status to `exit`); another moves the client's bytes to the
+/// channel and closes it once the client drops the stream, which is how the
+/// proxy learns the link is over.
+fn wire(channel: Channel<Msg>, forget: Forget) -> Connection {
+    let (mut read, write) = channel.split();
+    let (stream, pipe) = tokio::io::duplex(PIPE);
+    let (log, mut log_pipe) = tokio::io::duplex(PIPE);
+    let (mut from_client, mut to_client) = tokio::io::split(pipe);
+    let (exit_tx, exit_rx) = oneshot::channel();
+
+    tokio::spawn(async move {
+        let mut exit = None;
+        while let Some(msg) = read.wait().await {
+            match msg {
+                ChannelMsg::Data { data } => {
+                    if to_client.write_all(&data).await.is_err() {
+                        break;
+                    }
+                }
+                // The log is best-effort: a client that stopped reading it
+                // (a link being torn down) must not stall the frames.
+                ChannelMsg::ExtendedData { data, ext: 1 } => {
+                    let _ = log_pipe.write_all(&data).await;
+                }
+                ChannelMsg::ExitStatus { exit_status } => exit = i32::try_from(exit_status).ok(),
+                ChannelMsg::Close => break,
+                _ => {}
+            }
+        }
+        // EOF on the stream (a shutdown: the read half lives on in the task
+        // below) and the log, then the status (`None` when the proxy was
+        // killed by a signal or the channel just ended).
+        let _ = to_client.shutdown().await;
+        drop(log_pipe);
+        forget.on_exit(exit);
+        let _ = exit_tx.send(exit);
+    });
+
+    tokio::spawn(async move {
+        let mut writer = write.make_writer();
+        let _ = tokio::io::copy(&mut from_client, &mut writer).await;
+        let _ = tokio::time::timeout(CLOSE_WAIT, async {
+            let _ = writer.shutdown().await;
+            let _ = write.close().await;
+        })
+        .await;
+    });
+
+    Connection {
+        stream: Box::new(stream) as Box<DuplexStream>,
+        log: Some(Box::new(log)),
+        exit: Box::pin(async move { exit_rx.await.ok().flatten() }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_proxy_command_is_zeds_invocation() {
+        let bin = "/home/hut/.hut_server/hut-server-stable-26.9.10";
+        assert_eq!(
+            proxy_command(bin, "workspace-1f2e3d", false),
+            format!("{} proxy --identifier {}", quote_arg(bin), quote_arg("workspace-1f2e3d"))
+        );
+        assert_eq!(
+            proxy_command(bin, "workspace-1f2e3d", true),
+            format!("{} proxy --identifier {} --reconnect", quote_arg(bin), quote_arg("workspace-1f2e3d"))
+        );
+    }
+
+    /// The binary path comes from the host (`remote.server_dir`, `$HOME`),
+    /// so it is quoted: a space or a quote can't split or break the command.
+    #[test]
+    fn the_proxy_command_quotes_the_binary_path() {
+        let bin = "/srv/my tools/it's/hut-server-stable-1";
+        let cmd = proxy_command(bin, "ws", false);
+        assert!(cmd.starts_with(&quote_arg(bin)), "{cmd}");
+        assert!(cmd.ends_with(" proxy --identifier ws") || cmd.ends_with(&format!(" proxy --identifier {}", quote_arg("ws"))), "{cmd}");
+    }
+}

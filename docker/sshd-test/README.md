@@ -13,6 +13,9 @@ scripts/sshd-fixture.sh down --all              # remove every fixture container
 
 HUT_SSH_IT=1 cargo test --test remote_conformance   # from src-tauri/
 HUT_SSH_IT=1 cargo test --test sshd_fixture         # the fixtures' own self-test
+HUT_SSH_IT=1 cargo test --test remote_route         # SSH workspaces through hut-server
+HUT_SSH_IT=1 cargo test --test remote_chaos         # link cuts, killed daemons (T5.x)
+HUT_SSH_IT=1 cargo test --test remote_perf -- --nocapture   # the Phase 4 perf gate
 ```
 
 The conformance suite (`src-tauri/tests/remote_conformance.rs`) runs `up`
@@ -94,8 +97,19 @@ Limits worth knowing:
   container is recreated, and a running sshd container can outlive it. The
   other fixture containers are reachable too.
 Every container gets `NET_ADMIN` so that the chaos tests can run
-`iptables`/`tc` inside it. The container still can't touch the host's
-network.
+`iptables`/`tc` inside it (both images carry `iproute2` for `tc netem`).
+The container still can't touch the host's network.
+
+sshd honours `~/.ssh/environment` for exactly `HUT_SERVER_FAULT` and
+`HUT_SERVER_IDLE_MS` (`PermitUserEnvironment`), so a test can inject a
+hut-server fault into the daemon an app starts without the app forwarding
+anything. `remote_chaos.rs` uses it to hang a daemon mid-request.
+
+The suites that drive an SSH workspace through hut-server end to end each
+run in a fixture scope of their own (`HUT_FIXTURE_SCOPE`), since they kill
+daemons, cut the link, or add latency: `remote_route.rs` (`route`),
+`remote_chaos.rs` (`chaos`) and `remote_perf.rs` (`perf`). Their harness is
+`src-tauri/tests/support/route.rs`.
 
 ## Release-asset server
 

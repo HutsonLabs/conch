@@ -135,8 +135,9 @@ function connect() {
   };
 }
 
-// The webview transport hands fs_read_bytes callers an ArrayBuffer; JSON
-// can't, so the server wraps bytes as { $bin: <base64> } and we unwrap here.
+// fs_read_bytes callers expect an ArrayBuffer; JSON can't carry one, so
+// web::dispatch wraps bytes as { $bin: <base64> } and both transports unwrap
+// here.
 function decodeOk(v) {
   if (v && typeof v === "object" && typeof v.$bin === "string") {
     const raw = atob(v.$bin);
@@ -191,8 +192,12 @@ const forPeer = (args) => args?.conn?.kind === "peer";
 /// The WebSocket transport needs none of this: its frames already land in
 /// dispatch, which is why the browser client had peer support and the app did
 /// not.
+///
+/// A reply dispatch produced (a peer's, or an SSH workspace's that the app
+/// routed to hut-server) is JSON, so bytes arrive as `{ $bin }` here too and
+/// are unwrapped exactly as the WebSocket transport does.
 const nativeInvoke = (cmd, args) =>
-  forPeer(args) ? T.core.invoke("peer_invoke", { cmd, args }) : T.core.invoke(cmd, args);
+  (forPeer(args) ? T.core.invoke("peer_invoke", { cmd, args }) : T.core.invoke(cmd, args)).then(decodeOk);
 
 export const invoke = T ? nativeInvoke : wsInvoke;
 export const listen = T ? T.event.listen : wsListen;

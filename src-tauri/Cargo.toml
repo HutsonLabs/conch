@@ -24,6 +24,9 @@ hut-core = { path = "crates/hut-core" }
 # The wire protocol, install planner, manifest and recovery policy that
 # src/remote/ drives (the SSH install, `th remote doctor`).
 hut-proto = { path = "crates/hut-proto" }
+# RemoteClient and the Transport trait: SSH workspaces reach hut-server
+# through src/remote/session.rs over an SshTransport (src/remote/transport.rs).
+hut-client = { path = "crates/hut-client" }
 # `devtools` keeps the webview inspector (right-click → Inspect Element) in
 # release builds, not just debug ones. On macOS this leans on a private
 # WKWebView API, which rules out the App Store — term.hut ships as a signed
@@ -61,6 +64,13 @@ sha2 = "0.11.0"
 rand = "0.10.2"
 tokio-rustls = "0.26.4"
 rustls-pki-types = "1.15.1"
+
+# The sleep/wake notification src/remote/wake.rs retries SSH workspaces on
+# (NSWorkspaceDidWakeNotification). Already in the graph through tauri.
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSNotification", "NSOperation", "NSString", "block2"] }
 
 [profile.release]
 lto = true

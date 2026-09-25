@@ -51,13 +51,13 @@ use std::time::Duration;
 use hut_proto::codec::{encode_frame, FrameDecoder, MAX_FRAME_LEN};
 use hut_proto::envelope::{FlushBufferedMessages, Payload, Ping, Request};
 use hut_proto::heartbeat::{
-    Heartbeat, HeartbeatAction, Link, LinkState, HEARTBEAT_TIMEOUT, INITIAL_CONNECT_TIMEOUT,
+    Heartbeat, HeartbeatAction, Link, LinkState, HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT, INITIAL_CONNECT_TIMEOUT,
 };
 use hut_proto::hello::{negotiate, Hello, Negotiated, PROTO_VERSION};
 use hut_proto::proxy_exit::{remote_error_for_exit, ProxyExit};
 use hut_proto::recovery::{
     after_daemon_restart, classify, BackgroundRetry, CrashAction, CrashBreaker, HandshakeAction, HandshakeRecovery,
-    IncidentLog, RequestClass, Unacked,
+    IncidentLog, RequestClass, Unacked, BACKGROUND_RETRY_INITIAL,
 };
 use hut_proto::replay::{Receipt, ReplayBuffer};
 use hut_proto::{ConnectStatus, Envelope, Kind, Remedy, RemoteError, Stage};
@@ -86,13 +86,10 @@ const EVENT_CAPACITY: usize = 4096;
 /// within a tick of Zed's 5 s.
 const HEARTBEAT_TICK: Duration = Duration::from_millis(100);
 
-/// How long a `FlushBufferedMessages` may go unanswered on a reconnect
-/// (Zed's `resync(HEARTBEAT_TIMEOUT)`).
-const RESYNC_TIMEOUT: Duration = HEARTBEAT_TIMEOUT;
-
 /// How long a reconnect attempt waits for the transport to hand over a
-/// running proxy: the `ConnectTimeout=30` Zed gives ssh. The initial connect
-/// has its own overall 60 s instead.
+/// running proxy by default (`Timing::reconnect_timeout`): the
+/// `ConnectTimeout=30` Zed gives ssh. The initial connect has its own
+/// overall 60 s instead.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long a fresh daemon may take to answer `Hello` during a reconnect
@@ -138,6 +135,37 @@ pub struct ClientConfig {
     pub hello: Hello,
     /// Most unacknowledged envelopes the client buffers for replay.
     pub replay_capacity: usize,
+    /// The recovery timers.
+    pub timing: Timing,
+}
+
+/// The timers of heartbeat and reconnect. The defaults are Zed's (and the
+/// plan's background retry); only tests that walk a real link through a
+/// cut, and must see it noticed and recovered in seconds, change them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Timing {
+    /// Silence before a `Ping` goes out (Zed: 5 s).
+    pub heartbeat_interval: Duration,
+    /// How long a `Ping`, and a reconnect's `FlushBufferedMessages`, may go
+    /// unanswered (Zed: 5 s, its `resync(HEARTBEAT_TIMEOUT)`).
+    pub heartbeat_timeout: Duration,
+    /// How long one reconnect attempt waits for the transport to hand over a
+    /// running proxy (Zed's ssh `ConnectTimeout=30`).
+    pub reconnect_timeout: Duration,
+    /// The first background retry after a round of attempts ran out (30 s,
+    /// doubling to 5 min).
+    pub background_retry: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            heartbeat_interval: HEARTBEAT_INTERVAL,
+            heartbeat_timeout: HEARTBEAT_TIMEOUT,
+            reconnect_timeout: CONNECT_TIMEOUT,
+            background_retry: BACKGROUND_RETRY_INITIAL,
+        }
+    }
 }
 
 impl ClientConfig {
@@ -152,6 +180,7 @@ impl ClientConfig {
                 caps: APP_CAPS.iter().map(|c| c.to_string()).collect(),
             },
             replay_capacity: REPLAY_CAPACITY,
+            timing: Timing::default(),
         }
     }
 }
@@ -278,7 +307,14 @@ impl RemoteClient {
                 Ok(negotiated)
             }
             // A first crash can't trip the breaker, but it is counted.
-            Ok(Err(Failure::Attempt(err) | Failure::Trip(err))) => Err(s.initial_connect_failed(err)),
+            Ok(Err(Failure::Attempt(err))) => Err(s.initial_connect_failed(err)),
+            // A first connect made again by hand (after an earlier one
+            // failed) can trip it. The trip ends the incident those failures
+            // opened, as in `recover`: the Bug must be what is shown.
+            Ok(Err(Failure::Trip(err))) => {
+                s.lock().incidents.resolve(&s.config.workspace);
+                Err(s.initial_connect_failed(err))
+            }
             Err(_elapsed) => {
                 s.teardown().await;
                 let showing = s.lock().last_status;
@@ -985,7 +1021,8 @@ impl Shared {
         let mut recovery = HandshakeRecovery::new();
         let hello_timeout = bounded.then_some(HANDSHAKE_TIMEOUT);
         loop {
-            let conn = self.open(false, bounded.then_some(CONNECT_TIMEOUT)).await.map_err(Failure::Attempt)?;
+            let limit = bounded.then_some(self.config.timing.reconnect_timeout);
+            let conn = self.open(false, limit).await.map_err(Failure::Attempt)?;
             let mut ends = self.install(conn, true);
             self.status(ConnectStatus::Handshaking);
             let (tx, rx) = oneshot::channel();
@@ -1079,7 +1116,8 @@ impl Shared {
             i.stamp(key);
         }
         i.live = true;
-        i.heartbeat = Some(Heartbeat::new(self.now()));
+        let timing = &self.config.timing;
+        i.heartbeat = Some(Heartbeat::with_timing(self.now(), timing.heartbeat_interval, timing.heartbeat_timeout));
     }
 
     /// A first connect failed (or timed out): `Disconnected` with the
@@ -1172,7 +1210,8 @@ impl Shared {
     async fn attempt(self: &Arc<Self>) -> Result<(Ends, Recovered), Failure> {
         let established = self.lock().established;
         if established {
-            let conn = self.open(true, Some(CONNECT_TIMEOUT)).await.map_err(Failure::Attempt)?;
+            let limit = Some(self.config.timing.reconnect_timeout);
+            let conn = self.open(true, limit).await.map_err(Failure::Attempt)?;
             let mut ends = self.install(conn, false);
             let (tx, rx) = oneshot::channel();
             {
@@ -1198,7 +1237,7 @@ impl Shared {
             let resynced = tokio::select! {
                 acked = rx => Some(acked.is_ok()),
                 _ = ends.recv() => Some(false),
-                _ = tokio::time::sleep(RESYNC_TIMEOUT) => None,
+                _ = tokio::time::sleep(self.config.timing.heartbeat_timeout) => None,
             };
             match resynced {
                 Some(true) => {
@@ -1210,8 +1249,8 @@ impl Shared {
                     self.teardown().await;
                     return Err(Failure::Attempt(
                         RemoteError::new(Stage::Session, Kind::Transient, Remedy::Retry).with_detail(format!(
-                            "no answer to FlushBufferedMessages within {} s",
-                            RESYNC_TIMEOUT.as_secs()
+                            "no answer to FlushBufferedMessages within {} ms",
+                            self.config.timing.heartbeat_timeout.as_millis()
                         )),
                     ));
                 }
@@ -1313,7 +1352,7 @@ impl Shared {
         let now = self.now();
         i.background = match (background, i.background.take()) {
             (false, _) => None,
-            (true, None) => Some(BackgroundRetry::new(now)),
+            (true, None) => Some(BackgroundRetry::with_initial(now, self.config.timing.background_retry)),
             (true, Some(mut retry)) => {
                 retry.on_failed(now);
                 Some(retry)

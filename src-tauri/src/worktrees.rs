@@ -1331,7 +1331,6 @@ pub fn git_commit_message(
     path: String,
     conn: Option<SshConn>,
 ) -> Result<String, String> {
-    use std::io::{BufRead, Write};
     let mgr = ssh_mgr.inner();
     let mut diff = git_out(mgr, &conn, &path, &["diff", "--cached"])?;
     if diff.trim().is_empty() {
@@ -1342,6 +1341,22 @@ pub fn git_commit_message(
         diff = format!("(diff too large — per-file summary instead)\n{stat}");
     }
     let log = git_out(mgr, &conn, &path, &["log", "--oneline", "-15"]).unwrap_or_default();
+    draft_commit_message(&app, path, conn.is_none(), &diff, &log)
+}
+
+/// The model half of [`git_commit_message`]: draft from the staged `diff`
+/// and recent subjects `log`, however they were read (locally, over the
+/// legacy exec arm, or from hut-server's `git_commit_message` inputs).
+/// `local` runs claude in the repo, which only exists on this machine for a
+/// local anchor.
+pub(crate) fn draft_commit_message(
+    app: &tauri::AppHandle,
+    path: String,
+    local: bool,
+    diff: &str,
+    log: &str,
+) -> Result<String, String> {
+    use std::io::{BufRead, Write};
     let prompt = format!(
         "Write a git commit message for the staged diff below. Match the style of the \
          recent commit subjects (short imperative summary; body only if genuinely needed). \
@@ -1369,7 +1384,7 @@ pub fn git_commit_message(
     ]);
     // Local anchor: run in the repo so claude picks up its config. Remote path
     // doesn't exist on this host, so skip cwd (message drafting doesn't need it).
-    if conn.is_none() {
+    if local {
         command.current_dir(&path);
     }
     let mut child = command
