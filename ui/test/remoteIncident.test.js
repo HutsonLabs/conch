@@ -14,6 +14,8 @@ import {
   createIncidentLog,
   restartNote,
   runRemedy,
+  serverDirSetting,
+  createIncidentBoard,
 } from "../src/remoteIncident.js";
 
 /// A RemoteError as the backend serializes it (hut-proto error.rs).
@@ -276,4 +278,106 @@ test("a remedy the backend rejects surfaces as a rejection, not a silent no-op",
   const fx = fakeFx();
   fx.invoke = () => Promise.reject("still no route to host");
   await expect(runRemedy(fx, BOX, "retry")).rejects.toBe("still no route to host");
+});
+
+// --- the server directory setting ------------------------------------------------
+
+test("the server directory setting takes what the installer takes: absolute, or under ~/", () => {
+  expect(serverDirSetting("/opt/hut")).toBe("/opt/hut");
+  expect(serverDirSetting("~/bin/hut")).toBe("~/bin/hut");
+  expect(serverDirSetting("~")).toBe("~");
+  expect(serverDirSetting("  /opt/hut  ")).toBe("/opt/hut");
+  // Relative paths would depend on the exec channel's working directory, and
+  // `~user/` is not a spelling the installer resolves.
+  for (const bad of ["opt/hut", "./hut", "~other/hut", "", "   ", null, undefined, 7]) {
+    expect(serverDirSetting(bad)).toBeNull();
+  }
+});
+
+test("a set server directory goes to the backend with every remedy, so Retry after setting it uses it", async () => {
+  for (const remedy of ["retry", "reinstall_server", "upload_instead_of_download", "copy_install_command"]) {
+    const fx = fakeFx();
+    fx.serverDir = () => "/opt/hut";
+    await runRemedy(fx, BOX, remedy);
+    expect(fx.calls).toEqual([["remote_remedy", { conn: BOX, remedy, serverDir: "/opt/hut" }]]);
+  }
+});
+
+test("an unset or invalid server directory is never sent", async () => {
+  for (const dir of ["", "relative/dir"]) {
+    const fx = fakeFx();
+    fx.serverDir = () => dir;
+    await runRemedy(fx, BOX, "retry");
+    expect(fx.calls).toEqual([["remote_remedy", { conn: BOX, remedy: "retry" }]]);
+  }
+});
+
+// --- the incident card's lifecycle ---------------------------------------------
+
+const down = (error) => ({ state: "disconnected", status: null, error });
+
+test("a workspace that goes down with an error gets one card; repeats of the same incident don't add cards", () => {
+  const board = createIncidentBoard();
+  const lost = err("session", { kind: "transient", retryable: true });
+  expect(board.change("k", down(lost))).toEqual({ card: "new", reconnected: false });
+  expect(board.current("k")).toEqual(lost);
+  expect(board.change("k", down(lost)).card).toBeNull();
+  expect(board.change("k", down(err("command", { kind: "transient" }))).card).toBeNull();
+});
+
+test("a worse error in the same incident redraws the card in place", () => {
+  const board = createIncidentBoard();
+  board.change("k", down(err("session", { kind: "transient" })));
+  const spawn = err("spawn", { kind: "bug" });
+  expect(board.change("k", down(spawn)).card).toBe("update");
+  expect(board.current("k")).toEqual(spawn);
+});
+
+test("a dismissed card stays dismissed for the rest of its incident", () => {
+  const board = createIncidentBoard();
+  board.change("k", down(err("session", { kind: "transient" })));
+  board.dismiss("k");
+  expect(board.change("k", down(err("spawn", { kind: "bug" }))).card).toBeNull();
+});
+
+test("while connecting or reconnecting failures are still being retried, and earn no card", () => {
+  const board = createIncidentBoard();
+  const e = err("connect", { kind: "transient" });
+  expect(board.change("k", { state: "connecting", status: "connecting", error: e }).card).toBeNull();
+  expect(board.change("k", { state: "reconnecting", status: null, error: e }).card).toBeNull();
+  expect(board.change("k", down(null)).card).toBeNull(); // down, but nothing to explain
+});
+
+test("recovering closes the card and fires the reconnect hook; the next failure is a new card", () => {
+  const board = createIncidentBoard();
+  board.change("k", down(err("session", { kind: "transient" })));
+  expect(board.change("k", { state: "connected", status: null, error: null })).toEqual({ card: "close", reconnected: true });
+  expect(board.current("k")).toBeNull();
+  expect(board.change("k", down(err("session", { kind: "transient" }))).card).toBe("new");
+});
+
+test("a dismissed incident still closes on recovery, and the next one is shown again", () => {
+  const board = createIncidentBoard();
+  board.change("k", down(err("session", { kind: "transient" })));
+  board.dismiss("k");
+  expect(board.change("k", { state: "connected", status: null, error: null })).toEqual({ card: null, reconnected: true });
+  expect(board.change("k", down(err("session", { kind: "transient" }))).card).toBe("new");
+});
+
+test("only a comeback is a reconnect: the first connect, or a repeated connected, is not", () => {
+  const board = createIncidentBoard();
+  const up = { state: "connected", status: null, error: null };
+  board.change("k", { state: "connecting", status: "connecting", error: null });
+  expect(board.change("k", up).reconnected).toBe(false);
+  expect(board.change("k", up).reconnected).toBe(false);
+  board.change("k", { state: "reconnecting", status: null, error: null });
+  expect(board.change("k", up).reconnected).toBe(true);
+});
+
+test("cards are per workspace", () => {
+  const board = createIncidentBoard();
+  expect(board.change("a", down(err("session"))).card).toBe("new");
+  expect(board.change("b", down(err("session"))).card).toBe("new");
+  board.dismiss("a");
+  expect(board.change("b", down(err("spawn", { kind: "bug" }))).card).toBe("update");
 });

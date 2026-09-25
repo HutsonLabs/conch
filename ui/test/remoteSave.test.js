@@ -21,6 +21,7 @@ import {
   CONFLICT_CHOICES,
   saveStatusText,
   createRemoteSaver,
+  conflictDiffText,
 } from "../src/remoteSave.js";
 import { createBackupStore } from "../src/remoteBackup.js";
 
@@ -444,4 +445,107 @@ test("local files take none of this: no backup, no hash bookkeeping on the host"
   await saver.open("/Users/me/a.txt", null);
   saver.edit("/Users/me/a.txt", null, "y\n");
   expect(backups.list()).toEqual([]);
+});
+
+// --- line endings ------------------------------------------------------------------
+
+test("a CRLF file edited back to what was loaded is clean: the editor's text is LF", async () => {
+  // CodeMirror hands the saver LF text whatever the file on the host uses.
+  const { host, saver, backups } = setup();
+  host.put(BOX, F, "a\r\nb\r\n");
+  await saver.open(F, BOX);
+  saver.edit(F, BOX, "a\nb\nX");
+  expect(saver.state(F, BOX)).toBe("dirty");
+  saver.edit(F, BOX, "a\nb\n");
+  expect(saver.state(F, BOX)).toBe("clean");
+  expect(backups.get(BOX, F)).toBeNull();
+});
+
+test("a CRLF file whose host copy moved on after take-theirs still reads clean when edited back", async () => {
+  const { host, saver } = setup();
+  host.put(BOX, F, "v1\r\n");
+  await saver.open(F, BOX);
+  saver.edit(F, BOX, "mine\n");
+  host.put(BOX, F, "theirs\r\n");
+  await saver.save(F, BOX, "mine\n"); // conflict
+  await saver.resolve(F, BOX, "take_theirs", "mine\n");
+  saver.edit(F, BOX, "theirs\n");
+  expect(saver.state(F, BOX)).toBe("clean");
+});
+
+// --- a backup that didn't land ---------------------------------------------------------
+
+function fullSetup() {
+  const host = makeHost();
+  const storage = memStorage();
+  storage.setItem = () => {
+    throw new Error("QuotaExceededError");
+  };
+  const saver = createRemoteSaver({ invoke: host.invoke, backups: createBackupStore(storage), isOffline: () => host.offline });
+  return { host, saver };
+}
+
+test("a deferred save whose backup didn't fit says so, instead of claiming the text is kept", async () => {
+  const { host, saver } = fullSetup();
+  host.put(BOX, F, "v1\n");
+  await saver.open(F, BOX);
+  host.offline = true;
+  const r = await saver.save(F, BOX, "big offline edit\n");
+  expect(r).toEqual({ status: "deferred", backedUp: false });
+  const text = saveStatusText(r, "build-box");
+  expect(text).toContain("build-box");
+  expect(text).not.toContain("kept locally");
+  expect(text.toLowerCase()).toContain("only in this window");
+});
+
+test("a conflict whose backup didn't fit says so too", async () => {
+  const { host, saver } = fullSetup();
+  host.put(BOX, F, "v1\n");
+  await saver.open(F, BOX);
+  host.put(BOX, F, "theirs\n");
+  const r = await saver.save(F, BOX, "mine\n");
+  expect(r).toEqual({ status: "conflict", remoteHash: h("theirs\n"), backedUp: false });
+  expect(saveStatusText(r, "build-box").toLowerCase()).toContain("only in this window");
+});
+
+// --- restoring next to live buffers --------------------------------------------------
+
+test("restore leaves a buffer that already carries unsaved edits (and its conflict) alone", async () => {
+  const { host, saver, backups } = setup();
+  host.put(BOX, F, "v1\n");
+  await saver.open(F, BOX);
+  saver.edit(F, BOX, "mine\n");
+  host.put(BOX, F, "theirs\n");
+  await saver.recheck(BOX);
+  expect(saver.state(F, BOX)).toBe("conflict");
+  // A backup left by a previous launch for another file, restored on reconnect.
+  backups.put(BOX, "/srv/app/old.rs", { text: "old edit\n", baseHash: h("o\n") });
+  saver.restore(BOX);
+  expect(saver.state(F, BOX)).toBe("conflict");
+  expect(saver.state("/srv/app/old.rs", BOX)).toBe("dirty");
+  const r = await saver.save(F, BOX, "mine\n");
+  expect(r.status).toBe("conflict");
+  expect(host.text(BOX, F)).toBe("theirs\n");
+});
+
+// --- the conflict diff -----------------------------------------------------------------
+
+test("the conflict diff is one unified hunk from the host's version to yours", () => {
+  const d = conflictDiffText("a\nb\nc", "a\nB\nc\nd");
+  expect(d.split("\n")).toEqual(["@@ the host's version → yours @@", " a", "-b", "+B", " c", "+d"]);
+});
+
+test("identical sides diff to context only; empty sides are all adds or all removes", () => {
+  expect(conflictDiffText("x\ny", "x\ny").split("\n").slice(1)).toEqual([" x", " y"]);
+  expect(conflictDiffText("", "new").split("\n").slice(1)).toEqual(["-", "+new"]);
+  expect(conflictDiffText("old", "").split("\n").slice(1)).toEqual(["-old", "+"]);
+});
+
+test("a diff too large to align shows both versions whole rather than hanging", () => {
+  const big = Array.from({ length: 3000 }, (_, i) => `line ${i}`).join("\n");
+  const other = Array.from({ length: 3000 }, (_, i) => `row ${i}`).join("\n");
+  const lines = conflictDiffText(big, other).split("\n");
+  expect(lines.length).toBe(1 + 3000 + 3000);
+  expect(lines[1]).toBe("-line 0");
+  expect(lines[3001]).toBe("+row 0");
 });

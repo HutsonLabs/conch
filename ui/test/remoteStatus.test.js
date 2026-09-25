@@ -88,6 +88,28 @@ test("reaching connected clears the old error, so the chip never shows a healed 
   expect(s.get(BOX).error).toBeNull();
 });
 
+test("a request that fails while connected never resurfaces as the cause of a later outage", () => {
+  // A per-command failure on a healthy link is its own, finished story: the
+  // next reconnect or disconnect that brings no error of its own must not be
+  // blamed on it.
+  const s = createRemoteStatus();
+  s.state({ conn: BOX, state: "connected" });
+  s.incident({ conn: BOX, error: { stage: "command", kind: "fixable", retryable: false, tried: [], detail: "EACCES" } });
+  s.state({ conn: BOX, state: "disconnected" });
+  expect(s.get(BOX).error).toBeNull();
+  expect(chipModel(s.get(BOX), "build-box").tooltip).not.toContain("request");
+});
+
+test("a command failure from the connected past doesn't outrank the outage's own milder error", () => {
+  const s = createRemoteStatus();
+  s.state({ conn: BOX, state: "connected" });
+  s.incident({ conn: BOX, error: { stage: "command", kind: "fixable", retryable: false, tried: [], detail: "EACCES" } });
+  s.state({ conn: BOX, state: "reconnecting" });
+  const lost = { stage: "session", kind: "transient", retryable: true, tried: [], detail: "broken pipe" };
+  s.incident({ conn: BOX, error: lost });
+  expect(s.get(BOX).error).toEqual(lost);
+});
+
 test("the connect status is dropped once connected; a stage is only news while connecting", () => {
   const s = createRemoteStatus();
   s.state({ conn: BOX, state: "connecting", status: "starting_proxy" });

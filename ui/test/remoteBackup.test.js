@@ -8,7 +8,7 @@
 // at (so the eventual save is still conflict-checked), and a storage that is
 // full or corrupt costs the backup, never the editor.
 import { test, expect } from "bun:test";
-import { createBackupStore } from "../src/remoteBackup.js";
+import { createBackupStore, backupsUnder } from "../src/remoteBackup.js";
 
 /// localStorage's interface over a Map, including the enumeration (length,
 /// key(i)) a restart needs to find what was left behind.
@@ -132,4 +132,17 @@ test("other things in localStorage are never mistaken for backups", () => {
   storage.setItem("termhut.ui.v1", JSON.stringify({ panels: [] }));
   storage.setItem("something-else", "{}");
   expect(createBackupStore(storage).list()).toEqual([]);
+});
+
+// --- which backups belong to a workspace -------------------------------------------
+
+test("a workspace's backups are the ones under its root, however the root is spelled", () => {
+  const e = (path) => ({ conn: BOX, path, text: "x", baseHash: null });
+  const all = [e("/srv/app/main.rs"), e("/srv/app/src/lib.rs"), e("/srv/application/x.rs"), e("/srv/app"), e("/etc/hosts")];
+  const paths = (root) => backupsUnder(all, root).map((b) => b.path);
+  expect(paths("/srv/app")).toEqual(["/srv/app/main.rs", "/srv/app/src/lib.rs"]);
+  // A trailing slash is the same root, not a root that matches nothing.
+  expect(paths("/srv/app/")).toEqual(["/srv/app/main.rs", "/srv/app/src/lib.rs"]);
+  // A workspace at the filesystem root owns every absolute path.
+  expect(paths("/")).toEqual(all.map((b) => b.path));
 });
