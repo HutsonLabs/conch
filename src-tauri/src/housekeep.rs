@@ -485,8 +485,8 @@ mod session_tree_tests {
 //
 // Every leftover worktree and branch across repos and hosts, each triaged:
 // dirty?, merged?, ahead-count, age. The read is agent-dir-free on purpose —
-// `git worktree list` on each repo (on its host, see "git on a sweep
-// target's host") is the source of truth, so leftovers from runs the app
+// `git worktree list` on each repo (on its host, see "the sweep's
+// host") is the source of truth, so leftovers from runs the app
 // never saw still show up. Triage policy (mockup header): clean+merged = safe,
 // pre-checked for one-click removal; clean+unmerged = keep or make a PR;
 // dirty = never auto-removed, review first.
