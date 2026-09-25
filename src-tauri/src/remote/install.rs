@@ -85,8 +85,8 @@ pub const MANIFEST_ENV: &str = "HUT_SERVER_MANIFEST";
 
 /// Zed's download timeouts: `--connect-timeout` for both tools. A transfer
 /// that stalls for `STALL_SECS` is abandoned rather than waited on forever.
-const CONNECT_TIMEOUT_SECS: u32 = 10;
-const STALL_SECS: u32 = 30;
+pub(crate) const CONNECT_TIMEOUT_SECS: u32 = 10;
+pub(crate) const STALL_SECS: u32 = 30;
 
 /// Below this much free space, a failed write is a full disk.
 const LOW_SPACE: u64 = 1024 * 1024;
@@ -194,7 +194,7 @@ pub fn install(
     opts: &InstallOptions,
     status: &mut dyn FnMut(ConnectStatus),
 ) -> Result<Installed, RemoteError> {
-    let mut statuses = Statuses { report: status, current: None };
+    let mut statuses = Statuses::new(status);
     let manifest = load_manifest()?;
     connect(ssh, conn, &mut statuses)?;
     statuses.enter(ConnectStatus::Probing);
@@ -225,13 +225,18 @@ fn rank(s: ConnectStatus) -> usize {
 /// does: a recovery that downloads again after extracting (a reinstall, a
 /// move to another dir) stays on the later status instead of flickering
 /// back, and each status is reported once.
-struct Statuses<'a> {
+pub(crate) struct Statuses<'a> {
     report: &'a mut dyn FnMut(ConnectStatus),
     current: Option<ConnectStatus>,
 }
 
-impl Statuses<'_> {
-    fn enter(&mut self, s: ConnectStatus) {
+impl<'a> Statuses<'a> {
+    /// Report through `report`, nothing reported yet.
+    pub(crate) fn new(report: &'a mut dyn FnMut(ConnectStatus)) -> Self {
+        Self { report, current: None }
+    }
+
+    pub(crate) fn enter(&mut self, s: ConnectStatus) {
         if self.current.is_none_or(|c| rank(s) > rank(c)) {
             self.current = Some(s);
             (self.report)(s);
@@ -239,7 +244,7 @@ impl Statuses<'_> {
     }
 
     /// `err`, stamped with the status that was showing when it happened.
-    fn error(&self, err: RemoteError) -> RemoteError {
+    pub(crate) fn error(&self, err: RemoteError) -> RemoteError {
         match self.current {
             Some(s) => err.with_status(s),
             None => err,
@@ -250,8 +255,8 @@ impl Statuses<'_> {
 // ---- connect and probe --------------------------------------------------------
 
 /// The manifest this client installs from: `MANIFEST_ENV`'s file, or the one
-/// compiled in.
-fn load_manifest() -> Result<Manifest, RemoteError> {
+/// compiled in. A paired device installs from it too (`peer::install`).
+pub(crate) fn load_manifest() -> Result<Manifest, RemoteError> {
     let Some(path) = std::env::var_os(MANIFEST_ENV) else {
         return Ok(manifest::embedded().clone());
     };
@@ -603,24 +608,14 @@ impl<'a> Installer<'a> {
         *self.facts.probe.target.as_ref().expect("only a supported host gets past the plan")
     }
 
-    fn asset_name(&self) -> String {
-        manifest::asset_name(self.manifest.channel, &self.manifest.version, self.target())
-    }
-
     /// The release asset's URL as the host sees it.
     fn remote_url(&self) -> String {
-        match std::env::var(RELEASE_BASE_ENV).ok().filter(|b| !b.is_empty()) {
-            Some(base) => format!("{}/v{}/{}", base.trim_end_matches('/'), self.manifest.version, self.asset_name()),
-            None => planner::download_url(self.manifest.channel, &self.manifest.version, self.target()),
-        }
+        remote_url(&self.manifest, self.target())
     }
 
     /// The release asset's URL as this machine sees it.
     fn local_url(&self) -> String {
-        match std::env::var(RELEASE_BASE_LOCAL_ENV).ok().filter(|b| !b.is_empty()) {
-            Some(base) => format!("{}/v{}/{}", base.trim_end_matches('/'), self.manifest.version, self.asset_name()),
-            None => self.remote_url(),
-        }
+        local_url(&self.manifest, self.target())
     }
 
     /// Run a host script; `Ok(stdout)` when it exited 0.
@@ -811,63 +806,20 @@ printf 'out=%s\n' "$out""#,
     /// Download the release asset on this machine into the server cache,
     /// verified against the manifest before it is kept.
     fn local_download(&mut self) -> StepOutcome {
-        let Some(dir) = cache_dir() else {
-            return StepOutcome::Failed("local download: $HOME is not set".to_string());
-        };
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            return StepOutcome::Failed(format!("local download: {}: {e}", dir.display()));
+        match download_to_cache(&self.manifest, self.target()) {
+            Ok(cached) => {
+                self.artifact = Some(Artifact { path: cached, compressed: true });
+                StepOutcome::Ok
+            }
+            Err(why) => StepOutcome::Failed(why),
         }
-        let asset = self.asset_name();
-        // One part file per transfer: two connects to hosts of the same
-        // target may download at once, and neither may write into the file
-        // the other is verifying or renaming.
-        static TRANSFERS: AtomicU64 = AtomicU64::new(0);
-        let n = TRANSFERS.fetch_add(1, Ordering::Relaxed);
-        let part = dir.join(format!(".{asset}.{}-{n}.part", std::process::id()));
-        let run = Command::new("curl")
-            .args(["-f", "-L", "-sS", "--connect-timeout", &CONNECT_TIMEOUT_SECS.to_string()])
-            .args(["--speed-limit", "1", "--speed-time", &STALL_SECS.to_string()])
-            .args(["-w", "%{http_code}", "-o"])
-            .arg(&part)
-            .arg(self.local_url())
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output();
-        let out = match run {
-            Ok(out) => out,
-            Err(e) => return StepOutcome::Failed(format!("local download: running curl: {e}")),
-        };
-        if !out.status.success() {
-            let _ = std::fs::remove_file(&part);
-            let rc = out.status.code().unwrap_or(-1);
-            let http: u16 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap_or(0);
-            return StepOutcome::Failed(match http {
-                code if code >= 400 => format!("local download: HTTP {code}"),
-                0 => format!("local download: exit {rc} ({})", exit_meaning(Downloader::Curl, rc)),
-                code => format!("local download: HTTP {code}, exit {rc} ({})", exit_meaning(Downloader::Curl, rc)),
-            });
-        }
-        let expected = self.manifest.asset(self.target()).map(|a| a.sha256.clone()).unwrap_or_default();
-        let actual = sha256_file(&part).unwrap_or_default();
-        if actual != expected {
-            let _ = std::fs::remove_file(&part);
-            return StepOutcome::Failed(format!("local download: the .gz's sha256 is {actual}, expected {expected}"));
-        }
-        let cached = dir.join(&asset);
-        if let Err(e) = std::fs::rename(&part, &cached) {
-            return StepOutcome::Failed(format!("local download: {}: {e}", cached.display()));
-        }
-        self.artifact = Some(Artifact { path: cached, compressed: true });
-        StepOutcome::Ok
     }
 
     /// The cached `.gz` for this release and host, if its hash is the
     /// manifest's. An unsupported host has none.
     fn valid_cache(&self) -> Option<PathBuf> {
         self.facts.probe.target.as_ref().ok()?;
-        let path = cache_dir()?.join(self.asset_name());
-        let expected = &self.manifest.asset(self.target())?.sha256;
-        (sha256_file(&path)? == *expected).then_some(path)
+        cached_release(&self.manifest, self.target())
     }
 
     /// Build hut-server from this checkout for the host (`dev_build`); its
@@ -1027,9 +979,95 @@ impl std::fmt::Display for ExecFailure {
     }
 }
 
+// ---- the release, as this machine gets it ----------------------------------------
+//
+// Shared with a paired device's install (`peer::install`), which downloads
+// the same asset from the same base on the device, and gets this machine's
+// copy (cached or downloaded here) when it can't.
+
+/// `manifest`'s asset for `target` at the release base: `RELEASE_BASE_ENV`'s
+/// when set, GitHub's otherwise. The URL the host (or device) downloads.
+pub(crate) fn remote_url(manifest: &Manifest, target: Target) -> String {
+    match std::env::var(RELEASE_BASE_ENV).ok().filter(|b| !b.is_empty()) {
+        Some(base) => format!(
+            "{}/v{}/{}",
+            base.trim_end_matches('/'),
+            manifest.version,
+            manifest::asset_name(manifest.channel, &manifest.version, target)
+        ),
+        None => planner::download_url(manifest.channel, &manifest.version, target),
+    }
+}
+
+/// The same asset as this machine sees it (`RELEASE_BASE_LOCAL_ENV`, else
+/// [`remote_url`]).
+fn local_url(manifest: &Manifest, target: Target) -> String {
+    match std::env::var(RELEASE_BASE_LOCAL_ENV).ok().filter(|b| !b.is_empty()) {
+        Some(base) => format!(
+            "{}/v{}/{}",
+            base.trim_end_matches('/'),
+            manifest.version,
+            manifest::asset_name(manifest.channel, &manifest.version, target)
+        ),
+        None => remote_url(manifest, target),
+    }
+}
+
+/// The cached `.gz` of `manifest`'s release for `target`, if its hash is the
+/// manifest's.
+pub(crate) fn cached_release(manifest: &Manifest, target: Target) -> Option<PathBuf> {
+    let path = cache_dir()?.join(manifest::asset_name(manifest.channel, &manifest.version, target));
+    let expected = &manifest.asset(target)?.sha256;
+    (sha256_file(&path)? == *expected).then_some(path)
+}
+
+/// Download `manifest`'s release for `target` on this machine into the
+/// server cache, verified against the manifest before it is kept. `Err` is
+/// what `tried` records (`local download: HTTP 403`).
+pub(crate) fn download_to_cache(manifest: &Manifest, target: Target) -> Result<PathBuf, String> {
+    let dir = cache_dir().ok_or("local download: $HOME is not set")?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("local download: {}: {e}", dir.display()))?;
+    let asset = manifest::asset_name(manifest.channel, &manifest.version, target);
+    // One part file per transfer: two connects to hosts of the same target
+    // may download at once, and neither may write into the file the other
+    // is verifying or renaming.
+    static TRANSFERS: AtomicU64 = AtomicU64::new(0);
+    let n = TRANSFERS.fetch_add(1, Ordering::Relaxed);
+    let part = dir.join(format!(".{asset}.{}-{n}.part", std::process::id()));
+    let out = Command::new("curl")
+        .args(["-f", "-L", "-sS", "--connect-timeout", &CONNECT_TIMEOUT_SECS.to_string()])
+        .args(["--speed-limit", "1", "--speed-time", &STALL_SECS.to_string()])
+        .args(["-w", "%{http_code}", "-o"])
+        .arg(&part)
+        .arg(local_url(manifest, target))
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| format!("local download: running curl: {e}"))?;
+    if !out.status.success() {
+        let _ = std::fs::remove_file(&part);
+        let rc = out.status.code().unwrap_or(-1);
+        let http: u16 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap_or(0);
+        return Err(match http {
+            code if code >= 400 => format!("local download: HTTP {code}"),
+            0 => format!("local download: exit {rc} ({})", exit_meaning(Downloader::Curl, rc)),
+            code => format!("local download: HTTP {code}, exit {rc} ({})", exit_meaning(Downloader::Curl, rc)),
+        });
+    }
+    let expected = manifest.asset(target).map(|a| a.sha256.clone()).unwrap_or_default();
+    let actual = sha256_file(&part).unwrap_or_default();
+    if actual != expected {
+        let _ = std::fs::remove_file(&part);
+        return Err(format!("local download: the .gz's sha256 is {actual}, expected {expected}"));
+    }
+    let cached = dir.join(&asset);
+    std::fs::rename(&part, &cached).map_err(|e| format!("local download: {}: {e}", cached.display()))?;
+    Ok(cached)
+}
+
 /// The status of the last response `wget -S` printed (the final hop of a
 /// redirect chain).
-fn wget_status(stderr: &str) -> Option<u16> {
+pub(crate) fn wget_status(stderr: &str) -> Option<u16> {
     stderr
         .lines()
         .filter_map(|l| l.trim().strip_prefix("HTTP/")?.split_whitespace().nth(1)?.parse().ok())
@@ -1037,7 +1075,7 @@ fn wget_status(stderr: &str) -> Option<u16> {
 }
 
 /// What a download tool's exit status means, for `tried`.
-fn exit_meaning(tool: Downloader, rc: i32) -> &'static str {
+pub(crate) fn exit_meaning(tool: Downloader, rc: i32) -> &'static str {
     match (tool, rc) {
         (Downloader::Curl, 6) => "couldn't resolve the host",
         (Downloader::Curl, 7) => "couldn't connect",
@@ -1071,7 +1109,7 @@ fn dev_hash_file(target: Target) -> Option<PathBuf> {
 }
 
 /// SHA-256 of a local file, lowercase hex.
-fn sha256_file(path: &Path) -> Option<String> {
+pub(crate) fn sha256_file(path: &Path) -> Option<String> {
     let bytes = std::fs::read(path).ok()?;
     Some(Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect())
 }

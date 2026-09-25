@@ -7,40 +7,376 @@
 // daemon accepts the upgrade only from a paired fingerprint, installs the
 // CLIENT's exact `hut-server` version if it lacks it (`peer::install`), and
 // pipes the stream into a locally spawned
-// `hut-server proxy --identifier peer-<clientFingerprintPrefix>/<workspace>`.
-// Everything above the `Connection` is shared with `SshTransport`: the server
-// can't tell which transport carried a message.
+// `hut-server proxy --identifier peer-<clientFingerprintPrefix>/<workspace>`
+// (`peer::serve`). Everything above the `Connection` is shared with
+// `SshTransport`: the server can't tell which transport carried a message.
 //
 // The identifier's client half is derived by the PEER from the certificate
 // the client proved it holds, never from anything the client says, so one
 // paired device can never attach to another's daemon.
+//
+// The link is the peer WebSocket (`/peer/ws`): the peer hellos both ways,
+// whose protocol must match exactly (E7.5: a device on protocol 1 is named
+// as the machine to update), then one text frame
+// `{type: "server", workspace, reconnect, manifest, cached}` turns it into
+// this workspace's server link. Until the device's proxy runs, the device
+// reports connection stages (`{type: "status"}`), may ask for the client's
+// copy of the release (`{type: "fetch", target, cached}`, answered with
+// binary frames and `{type: "fetched"}` or `{type: "fetch_failed", why}`),
+// and ends with `{type: "ready"}` or `{type: "error", error}`. From then on
+// binary frames are the proxy's stdin and stdout, and text frames its log
+// lines (`log`), its exit status (`exit`), and the device's own workspace
+// document (`event`), which crosses as `peer://anchors` (`peer::relay`).
+//
+// A device that doesn't answer (off, asleep, out of range) is one plain
+// `Transient` error at `Connect` that says "the device is offline or
+// asleep", whatever the dial saw. A dial is bounded by 10 s, and a
+// reconnect's by half the reconnect attempt, so an attempt on a sleeping
+// device fails with that sentence rather than being timed out without one.
+//
+// Paired devices' workspaces keep one session each in `sessions` (the same
+// `Sessions` as SSH workspaces', keyed by `PeerConn`), unless
+// `HUT_PEER_LEGACY=1` keeps `dispatch/1` forwarding until Phase 8 deletes it.
 
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
 use hut_client::transport::BoxFuture;
 use hut_client::{Connection, StatusSink, Transport};
-use hut_proto::RemoteError;
+use hut_proto::install::Target;
+use hut_proto::manifest::Manifest;
+use hut_proto::{ConnectStatus, Kind, Remedy, RemoteError, Stage};
+use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio_tungstenite::tungstenite::Message;
 
-use crate::peer::caps::Mismatch;
+use crate::peer::caps::{negotiate, Mismatch, PeerHello};
+use crate::peer::store::Pairing;
+use crate::remote::install::{cached_release, download_to_cache, load_manifest, InstallSettings};
+use crate::remote::session::{Emit, SessionKey, Sessions, TransportFor};
+
+/// Keeps `dispatch/1` forwarding for paired devices when set to `1` (the
+/// conformance suite's `legacy_peer` mode) until Phase 8 deletes it.
+pub const LEGACY_ENV: &str = "HUT_PEER_LEGACY";
+
+/// The workspace a paired device's conn names: a `{kind: "peer", id}` conn
+/// names the device, not a folder on it, so each client has one daemon per
+/// device.
+pub const DEVICE_WORKSPACE: &str = "device";
+
+/// Dial, TLS, WebSocket upgrade and the peer hellos, all in.
+const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Bytes buffered between the link and the client, each way.
+const PIPE: usize = 256 * 1024;
+
+/// How much of the client's release copy one frame carries.
+const COPY_CHUNK: usize = 1024 * 1024;
+
+/// How long closing a finished link may take, and then how long its reader
+/// may take to see the end, before it is stopped: a link that went silent
+/// never answers either.
+const CLOSE_WAIT: Duration = Duration::from_secs(2);
+
+type PeerWs = tokio_tungstenite::WebSocketStream<tokio_rustls::client::TlsStream<tokio::net::TcpStream>>;
+
+/// Whether paired devices keep `dispatch/1` forwarding (`HUT_PEER_LEGACY=1`).
+pub fn legacy() -> bool {
+    std::env::var(LEGACY_ENV).as_deref() == Ok("1")
+}
 
 /// Starts `hut-server proxy` on a paired device for one workspace.
 pub struct PeerTransport {
-    _app: tauri::AppHandle,
-    _peer_id: String,
-    _workspace: String,
+    app: tauri::AppHandle,
+    peer_id: String,
+    workspace: String,
+    /// How long a reconnect's dial may take.
+    reconnect_dial: Duration,
 }
 
 impl PeerTransport {
     /// A transport to the paired device `peer_id` (its id in our pairing
     /// store) for the workspace `workspace` on it.
     pub fn new(app: tauri::AppHandle, peer_id: String, workspace: String) -> Self {
-        let _ = (app, peer_id, workspace);
-        todo!("E7.1: PeerTransport::new")
+        Self { app, peer_id, workspace, reconnect_dial: DIAL_TIMEOUT }
+    }
+
+    /// Fit a reconnect's dial into an attempt of `reconnect_timeout`: half
+    /// of it at most, so a device that doesn't answer is reported as such
+    /// before the attempt is given up on.
+    pub fn with_reconnect_timeout(mut self, reconnect_timeout: Duration) -> Self {
+        self.reconnect_dial = DIAL_TIMEOUT.min(reconnect_timeout / 2);
+        self
+    }
+
+    /// The device's peer WebSocket, with the hellos exchanged: our
+    /// certificate, exactly its fingerprint pinned, and the same peer
+    /// protocol on both ends. Everything short of the device's hello is the
+    /// device not answering.
+    async fn dial(&self, limit: Duration) -> Result<PeerWs, RemoteError> {
+        use crate::peer::normalize_fingerprint as norm;
+        let pairing = crate::peer::store::get(&self.peer_id).ok_or_else(|| {
+            RemoteError::new(Stage::Connect, Kind::Fixable, Remedy::CopyDiagnostics)
+                .with_status(ConnectStatus::Connecting)
+                .with_detail(format!("{} is not a paired device", self.peer_id))
+        })?;
+        // mDNS first, as the authority on where a device is right now; then
+        // the address it was paired at (`peer::route` does the same).
+        let (ip, port) = crate::workspace::peer_addr_for_fingerprint(&self.app, &pairing.fingerprint)
+            .or_else(|| pairing.address.as_deref().and_then(crate::peer::store::rpc_endpoint))
+            .ok_or_else(|| offline_error("it isn't on the network, and has no address it was paired at"))?;
+        let tls = crate::peer::route::client_tls(&pairing.fingerprint).map_err(|e| {
+            RemoteError::new(Stage::Connect, Kind::Bug, Remedy::CopyDiagnostics).with_detail(format!("this device's TLS: {e}"))
+        })?;
+        let dialed = tokio::time::timeout(limit, async {
+            let tcp = tokio::net::TcpStream::connect((ip.as_str(), port))
+                .await
+                .map_err(|e| format!("cannot reach {ip}:{port}: {e}"))?;
+            let _ = tcp.set_nodelay(true);
+            let name = rustls_pki_types::ServerName::try_from(crate::peer::tls::PEER_SERVER_NAME)
+                .map_err(|e| format!("bad peer server name: {e}"))?;
+            let tls = tokio_rustls::TlsConnector::from(tls)
+                .connect(name, tcp)
+                .await
+                .map_err(|e| format!("TLS with {ip}:{port} failed: {e}"))?;
+            let presented = crate::peer::tls::presented_fingerprint(tls.get_ref().1)?;
+            let url = format!("ws://{}{}", crate::peer::tls::PEER_SERVER_NAME, crate::peer::route::PEER_WS_PATH);
+            let (mut ws, _) = tokio_tungstenite::client_async(url, tls)
+                .await
+                .map_err(|e| format!("the peer WebSocket was refused: {e}"))?;
+            ws.send(Message::text(crate::peer::route::local_hello()?.to_string()))
+                .await
+                .map_err(|e| format!("the hello was not sent: {e}"))?;
+            let greeting = loop {
+                match ws.next().await {
+                    Some(Ok(Message::Text(t))) => break Some(t.to_string()),
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                    // A device that closes on our hello refused it.
+                    _ => break None,
+                }
+            };
+            Ok::<_, String>((ws, presented, greeting))
+        })
+        .await;
+        let (ws, presented, greeting) = match dialed {
+            Ok(Ok(dialed)) => dialed,
+            Ok(Err(why)) => return Err(offline_error(&why)),
+            Err(_) => return Err(offline_error(&format!("no answer from {ip}:{port} within {} ms", limit.as_millis()))),
+        };
+        let handshake = |kind: Kind, detail: String| {
+            RemoteError::new(Stage::Handshake, kind, Remedy::CopyDiagnostics)
+                .with_status(ConnectStatus::Handshaking)
+                .with_detail(detail)
+        };
+        // The cert is the identity; the hello is a claim about it.
+        if norm(&presented) != norm(&pairing.fingerprint) {
+            return Err(handshake(Kind::Bug, format!("{} authenticated as {presented}, not its pairing", self.peer_id)));
+        }
+        let Some(greeting) = greeting else {
+            return Err(handshake(
+                Kind::Fixable,
+                "the device refused this device's hello: it is on a term.hut that can't serve this one — update the older machine".into(),
+            ));
+        };
+        let hello: Value = serde_json::from_str(&greeting).unwrap_or(Value::Null);
+        if hello["type"] != "hello" || hello["fingerprint"].as_str().map(norm) != Some(norm(&presented)) {
+            return Err(handshake(Kind::Bug, format!("{} greeted as a different device, or not at all", self.peer_id)));
+        }
+        let theirs: PeerHello = serde_json::from_value(hello["hello"].clone())
+            .map_err(|e| handshake(Kind::Bug, format!("the device's hello is unreadable: {e}")))?;
+        negotiate(&PeerHello::local(), &theirs).map_err(|m| mismatch_error(&m))?;
+        crate::peer::store::touch(&pairing.fingerprint);
+        Ok(ws)
+    }
+
+    /// Ask for the workspace's server on a dialed link, and see its install
+    /// through: report the device's stages, send our copy of the release
+    /// when it asks, and hand over the link once its proxy runs.
+    async fn start(&self, mut ws: PeerWs, reconnect: bool, status: &StatusSink) -> Result<Connection, RemoteError> {
+        let manifest = load_manifest()?;
+        let cached = {
+            let manifest = manifest.clone();
+            tokio::task::spawn_blocking(move || {
+                Target::ALL.into_iter().filter(|t| cached_release(&manifest, *t).is_some()).map(Target::triple).collect()
+            })
+            .await
+            .unwrap_or_else(|_| Vec::<&str>::new())
+        };
+        let request = json!({
+            "type": "server",
+            "workspace": self.workspace,
+            "reconnect": reconnect,
+            "manifest": manifest_json(&manifest),
+            "cached": cached,
+        });
+        ws.send(Message::text(request.to_string())).await.map_err(|e| link_lost(&e.to_string()))?;
+        loop {
+            let text = match ws.next().await {
+                Some(Ok(Message::Text(text))) => text,
+                Some(Ok(Message::Close(_))) | None => return Err(link_lost("the device closed the link")),
+                Some(Err(e)) => return Err(link_lost(&e.to_string())),
+                Some(Ok(_)) => continue,
+            };
+            let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+            match v["type"].as_str() {
+                Some("status") => {
+                    if let Ok(stage) = serde_json::from_value::<ConnectStatus>(v["status"].clone()) {
+                        status.set(stage);
+                    }
+                }
+                Some("fetch") => {
+                    let target = Target::ALL.into_iter().find(|t| v["target"] == t.triple());
+                    send_copy(&mut ws, &manifest, target, v["cached"] == true).await?;
+                }
+                Some("error") => {
+                    return Err(serde_json::from_value(v["error"].clone()).unwrap_or_else(|_| {
+                        RemoteError::new(Stage::Spawn, Kind::Bug, Remedy::CopyDiagnostics)
+                            .with_detail(format!("the device's error is unreadable: {text}"))
+                    }))
+                }
+                Some("ready") => return Ok(wire(ws, self.app.clone(), self.peer_id.clone())),
+                _ => {}
+            }
+        }
     }
 }
 
 impl Transport for PeerTransport {
+    /// Dial the device and start its proxy, fresh or `--reconnect`. The
+    /// device verifies (and if need be installs) the client's version
+    /// either way: checking a local file is cheap, and a reconnect then
+    /// never runs a binary that changed since.
     fn connect(&self, reconnect: bool, status: StatusSink) -> BoxFuture<'_, Result<Connection, RemoteError>> {
-        let _ = (reconnect, status);
-        todo!("E7.1: PeerTransport::connect")
+        Box::pin(async move {
+            status.set(ConnectStatus::Connecting);
+            let limit = if reconnect { self.reconnect_dial } else { DIAL_TIMEOUT };
+            let ws = self.dial(limit).await?;
+            self.start(ws, reconnect, &status).await
+        })
+    }
+}
+
+/// The manifest as the device parses it (`hut_proto::manifest::parse`).
+fn manifest_json(manifest: &Manifest) -> Value {
+    let assets: Vec<Value> = manifest
+        .assets
+        .iter()
+        .map(|a| json!({ "target": a.target.triple(), "name": a.name, "sha256": a.sha256, "binary_sha256": a.binary_sha256 }))
+        .collect();
+    json!({ "version": manifest.version, "channel": manifest.channel.as_str(), "assets": assets })
+}
+
+/// Answer the device's `fetch`: our verified copy of the release for its
+/// `target` (from the server cache only, when `cached`; else downloaded
+/// into it now), or why there is none, in the words `tried` records.
+async fn send_copy(ws: &mut PeerWs, manifest: &Manifest, target: Option<Target>, cached: bool) -> Result<(), RemoteError> {
+    let manifest = manifest.clone();
+    let copy = tokio::task::spawn_blocking(move || {
+        let target = target.ok_or("local download: the device named a target this build doesn't know")?;
+        let path = if cached {
+            cached_release(&manifest, target).ok_or("local cache: no verified copy")?
+        } else {
+            download_to_cache(&manifest, target)?
+        };
+        std::fs::read(&path).map_err(|e| format!("local download: {}: {e}", path.display()))
+    })
+    .await
+    .unwrap_or_else(|e| Err(format!("local download: {e}")));
+    let lost = |e: tokio_tungstenite::tungstenite::Error| link_lost(&e.to_string());
+    match copy {
+        Ok(bytes) => {
+            for chunk in bytes.chunks(COPY_CHUNK) {
+                ws.send(Message::binary(chunk.to_vec())).await.map_err(lost)?;
+            }
+            ws.send(Message::text(json!({ "type": "fetched" }).to_string())).await.map_err(lost)
+        }
+        Err(why) => ws.send(Message::text(json!({ "type": "fetch_failed", "why": why }).to_string())).await.map_err(lost),
+    }
+}
+
+/// The link dropped after the device answered, before its server ran.
+fn link_lost(why: &str) -> RemoteError {
+    RemoteError::new(Stage::Spawn, Kind::Transient, Remedy::Retry)
+        .with_status(ConnectStatus::StartingProxy)
+        .with_detail(format!("the link to the device dropped while its server was starting: {why}"))
+}
+
+/// The `Connection` over a link whose proxy runs. One task moves the
+/// device's frames to the client (stdout to the stream, log lines to the
+/// log, the exit status to `exit`, the device's document to the event bus);
+/// another moves the client's bytes to the device, and closes the link once
+/// the client drops the stream, which is how the device learns to stop the
+/// proxy.
+fn wire(ws: PeerWs, app: tauri::AppHandle, peer_id: String) -> Connection {
+    let (mut sink, mut frames) = ws.split();
+    let (stream, pipe) = tokio::io::duplex(PIPE);
+    let (log, mut log_pipe) = tokio::io::duplex(PIPE);
+    let (mut from_client, mut to_client) = tokio::io::split(pipe);
+    let (exit_tx, exit_rx) = tokio::sync::oneshot::channel();
+
+    let reader = tokio::spawn(async move {
+        let mut exit = None;
+        while let Some(Ok(frame)) = frames.next().await {
+            match frame {
+                Message::Binary(bytes) => {
+                    if to_client.write_all(&bytes).await.is_err() {
+                        break;
+                    }
+                }
+                Message::Text(text) => {
+                    let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+                    match v["type"].as_str() {
+                        // The log is best-effort: a client that stopped
+                        // reading it must not stall the frames.
+                        Some("log") => {
+                            let line = format!("{}\n", v["line"].as_str().unwrap_or_default());
+                            let _ = log_pipe.write_all(line.as_bytes()).await;
+                        }
+                        Some("exit") => exit = v["code"].as_i64().and_then(|c| i32::try_from(c).ok()),
+                        Some("event") => {
+                            let (event, payload) = (v["event"].as_str().unwrap_or_default(), v["payload"].clone());
+                            if let Some((name, payload)) = crate::peer::relay::relay(&peer_id, event, payload) {
+                                crate::web::emit_all(&app, &name, payload);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Message::Close(_) => break,
+                _ => {}
+            }
+        }
+        let _ = to_client.shutdown().await;
+        drop(log_pipe);
+        let _ = exit_tx.send(exit);
+    });
+
+    tokio::spawn(async move {
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            match from_client.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if sink.send(Message::binary(buf[..n].to_vec())).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = tokio::time::timeout(CLOSE_WAIT, sink.close()).await;
+        // The device ends the link once its proxy stops; one that went
+        // silent never does.
+        let stop = reader.abort_handle();
+        if tokio::time::timeout(CLOSE_WAIT, reader).await.is_err() {
+            stop.abort();
+        }
+    });
+
+    Connection {
+        stream: Box::new(stream),
+        log: Some(Box::new(log)),
+        exit: Box::pin(async move { exit_rx.await.ok().flatten() }),
     }
 }
 
@@ -48,22 +384,88 @@ impl Transport for PeerTransport {
 /// under: `peer-<clientFingerprintPrefix>/<workspace>`, where the prefix is
 /// the one the peer's pairing id for that client carries.
 pub fn peer_identifier(client_fingerprint: &str, workspace: &str) -> String {
-    let _ = (client_fingerprint, workspace);
-    todo!("E7.1: peer_identifier")
+    format!("{}/{workspace}", Pairing::new("", client_fingerprint, None).id)
 }
 
 /// The error a client reports when the paired device speaks another peer
 /// protocol (a v1 device, E7.5): one that names the machine to update.
 pub fn mismatch_error(mismatch: &Mismatch) -> RemoteError {
-    let _ = mismatch;
-    todo!("E7.5: mismatch_error")
+    RemoteError::new(Stage::Handshake, Kind::Fixable, Remedy::CopyDiagnostics)
+        .with_status(ConnectStatus::Handshaking)
+        .with_detail(mismatch.reason())
 }
 
 /// The error for a paired device that can't be reached at all (asleep,
 /// off, out of range): `why` is what the dial saw.
 pub fn offline_error(why: &str) -> RemoteError {
-    let _ = why;
-    todo!("E7.3: offline_error")
+    RemoteError::new(Stage::Connect, Kind::Transient, Remedy::Retry)
+        .with_status(ConnectStatus::Connecting)
+        .with_tried(vec![why.to_string()])
+        .with_detail(format!("the device is offline or asleep ({why})"))
+}
+
+// ---- sessions --------------------------------------------------------------------
+
+/// A paired device's conn: `{kind: "peer", id}`, `id` its pairing id here.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Deserialize)]
+pub struct PeerConn {
+    pub id: String,
+}
+
+impl SessionKey for PeerConn {
+    fn conn_json(&self) -> Value {
+        json!({ "kind": "peer", "id": self.id })
+    }
+
+    fn workspace(&self) -> String {
+        format!("{}/{DEVICE_WORKSPACE}", self.id)
+    }
+
+    fn host_label(&self) -> String {
+        crate::peer::store::get(&self.id).map_or_else(|| self.id.clone(), |p| p.display_name)
+    }
+
+    /// What a device may say here is `peer::relay`'s allowlist.
+    fn relay_event(&self, name: &str, payload: Value) -> Option<(String, Value)> {
+        crate::peer::relay::relay(&self.id, name, payload)
+    }
+
+    /// Nothing to set aside: the device verifies the binary on every
+    /// connect, reinstalling a bad one, and falls back to our copy by
+    /// itself when it can't download, so the Retry is the remedy.
+    fn install_remedy(&self, _settings: &InstallSettings, _remedy: Remedy) {}
+}
+
+static SESSIONS: OnceLock<Sessions<PeerConn>> = OnceLock::new();
+
+/// Every paired device's session, made on first use: over `PeerTransport`,
+/// with the chaos suite's timer hooks (`remote::session`), events to every
+/// window.
+pub fn sessions(app: &tauri::AppHandle) -> &'static Sessions<PeerConn> {
+    SESSIONS.get_or_init(|| {
+        let timing = crate::remote::session::timing_from_env();
+        let dialer = app.clone();
+        let transport_for: TransportFor<PeerConn> = Arc::new(move |conn: &PeerConn| {
+            let transport = PeerTransport::new(dialer.clone(), conn.id.clone(), DEVICE_WORKSPACE.to_string())
+                .with_reconnect_timeout(timing.reconnect_timeout);
+            Arc::new(transport) as Arc<dyn Transport>
+        });
+        let events = app.clone();
+        let emit: Emit = Arc::new(move |name: &str, payload: Value| crate::web::emit_all(&events, name, payload));
+        Sessions::new(transport_for, emit).with_timing(timing)
+    })
+}
+
+/// The Mac woke, or its network changed: every paired device's session
+/// retries now, as the SSH workspaces' do (`remote::wake`).
+pub fn on_wake(network_changed: bool) {
+    if let Some(sessions) = SESSIONS.get() {
+        if network_changed {
+            sessions.on_network_change();
+        } else {
+            sessions.on_wake();
+        }
+    }
 }
 
 #[cfg(test)]

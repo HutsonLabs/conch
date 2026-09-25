@@ -185,6 +185,13 @@ fn events() -> &'static broadcast::Sender<Arc<(String, Value)>> {
     EVENTS.get_or_init(|| broadcast::channel(4096).0)
 }
 
+/// Every event emitted from now on, as the WS fanout sees it: how a paired
+/// client's server link hears what this device says about itself
+/// (`peer::serve`).
+pub(crate) fn subscribe_events() -> broadcast::Receiver<Arc<(String, Value)>> {
+    events().subscribe()
+}
+
 /// The one emit the whole backend uses (every former `app.emit` call site).
 /// Keeps webview delivery byte-identical and adds WS fanout.
 pub fn emit_all<S: serde::Serialize + Clone>(app: &AppHandle, event: &str, payload: S) {
@@ -873,10 +880,15 @@ async fn peer_loop(
         _ => return,
     };
     let Ok(greeting) = serde_json::from_str::<Value>(&greeting) else { return };
+    let Ok(hello) = crate::peer::route::local_hello() else { return };
     let fingerprint = match bind_peer_identity(&tls_fingerprint, &greeting) {
         Ok(fp) => fp,
         Err(e) => {
             eprintln!("th web: peer refused: {e}");
+            // Our hello still goes out, so a dialer on another protocol can
+            // name the machine to update instead of seeing a dropped link.
+            // It says nothing the certificate didn't.
+            let _ = sink.send(WsMessage::text(hello.to_string())).await;
             return;
         }
     };
@@ -888,9 +900,15 @@ async fn peer_loop(
         return;
     };
     crate::peer::store::touch(&fingerprint); // identity proven: stamp last_seen
-    let Ok(hello) = crate::peer::route::local_hello() else { return };
     if sink.send(WsMessage::text(hello.to_string())).await.is_err() {
         return;
+    }
+    // A client asking for its workspace's hut-server says so first
+    // (`peer::transport`); the link is then that server's, not a
+    // `dispatch/1` bridge.
+    let Some(Ok(first)) = stream.next().await else { return };
+    if let Some(request) = crate::peer::serve::server_request(&first) {
+        return crate::peer::serve::serve(sink, stream, fingerprint, request).await;
     }
 
     let client_id = peer_client_id(&pairing.id);
@@ -913,8 +931,15 @@ async fn peer_loop(
     // only source, and that listener belongs to the process. It ends when the
     // socket does, which for a pinned peer is the only honest end condition:
     // stopping the browser surface is not a statement about a paired device.
+    let mut first = Some(first);
     loop {
-        let Some(Ok(msg)) = stream.next().await else { break };
+        let msg = match first.take() {
+            Some(msg) => msg,
+            None => match stream.next().await {
+                Some(Ok(msg)) => msg,
+                _ => break,
+            },
+        };
         let WsMessage::Text(text) = msg else { continue };
         let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
         match v.get("type").and_then(|t| t.as_str()) {

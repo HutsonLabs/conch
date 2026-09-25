@@ -34,6 +34,10 @@
 // crashes in 5 min trip the breaker, which stops with a `Bug` carrying the
 // panic text.
 //
+// Events: what the server pushes unasked (`Event` envelopes) goes to the
+// sink the caller set (`set_event_sink`), once each: replayed envelopes are
+// deduplicated like every other, so a resync never repeats a shell's output.
+//
 // Shape: `RemoteClient` is a handle on shared state behind one mutex. Each
 // link (one proxy) has a reader task (frames in, plus the heartbeat tick), a
 // writer task (frames out), and a log task (the daemon's stderr lines). One
@@ -249,6 +253,13 @@ pub struct Intent {
 /// Turns an intent into the request (`cmd`, `args`) that re-establishes it.
 pub type Rehydrator = Arc<dyn Fn(&Intent) -> (String, Value) + Send + Sync>;
 
+/// Where the server's pushed events go (`fs://changed`, `lsp://diagnostics`,
+/// `pty://output/<termId>`, ...): the event's name and JSON payload, each
+/// once, in the order the daemon sent them. A sink rather than a
+/// `ClientEvent`: a shell's output can outpace any bounded channel, and a
+/// lagging subscriber must never lose the chip's state changes to it.
+pub type EventSink = Arc<dyn Fn(&str, Value) + Send + Sync>;
+
 /// A rehydrator's request for the intent `key`.
 struct Rehydration {
     key: String,
@@ -442,6 +453,13 @@ impl RemoteClient {
         self.shared.lock().rehydrator = Some(rehydrator);
     }
 
+    /// Hand the server's pushed events to `sink` from now on. Without one
+    /// they are dropped. Events replayed after a resync are deduplicated
+    /// like every envelope, so each reaches the sink once.
+    pub fn set_event_sink(&self, sink: EventSink) {
+        self.shared.lock().event_sink = Some(sink);
+    }
+
     /// Close the session: drop the connection and stop every task.
     pub async fn shutdown(&self) {
         if let Some(link) = self.shared.stop() {
@@ -550,6 +568,7 @@ struct Inner {
     retry_now: bool,
     intents: Vec<Intent>,
     rehydrator: Option<Rehydrator>,
+    event_sink: Option<EventSink>,
     supervisor: Option<JoinHandle<()>>,
     closed: bool,
 }
@@ -587,6 +606,7 @@ impl Inner {
             retry_now: false,
             intents: Vec::new(),
             rehydrator: None,
+            event_sink: None,
             supervisor: None,
             closed: false,
         }
@@ -924,6 +944,15 @@ impl Shared {
         }
         if let Some(heartbeat) = i.heartbeat.as_mut() {
             heartbeat.on_traffic(self.now());
+        }
+        if let Some(Payload::Event(event)) = &env.payload {
+            // Outside the lock: the sink is the caller's code.
+            let sink = i.event_sink.clone();
+            drop(guard);
+            if let (Some(sink), Some(payload)) = (sink, event.json()) {
+                sink(&event.name, payload);
+            }
+            return true;
         }
         let Some(to) = env.responding_to else { return true };
         match env.payload {

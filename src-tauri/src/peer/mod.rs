@@ -6,7 +6,11 @@
 // keypair, `store` records which other machines we trust, and `tls` combines
 // the two into rustls configs that accept exactly those machines and nothing
 // else. Nothing here opens a socket — the pairing handshake lives in
-// `peer::invite`, the RPC transport in `peer::route` and `web::mod`.
+// `peer::invite`, the RPC transport in `peer::route` and `web::mod`, and a
+// paired device's workspace server link in `peer::transport` (the client)
+// and `peer::serve` (the device), with `peer::install` putting the client's
+// hut-server on the device and `peer::relay` deciding what the device's
+// events may say here.
 //
 // # The short authenticator string
 //
@@ -35,6 +39,7 @@ pub mod install;
 pub mod invite;
 pub mod relay;
 pub mod route;
+pub mod serve;
 pub mod store;
 pub mod tls;
 pub mod transport;

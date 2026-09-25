@@ -18,7 +18,7 @@
 // (pairing state, update checks, its SSH pool, its agent announcements)
 // stops here. An allowlist, because a denylist leaks every event added later.
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 /// A paired device's workspace document, tagged with whose it is.
 pub const PEER_ANCHORS_EVENT: &str = "peer://anchors";
@@ -28,8 +28,10 @@ pub const PEER_ANCHORS_EVENT: &str = "peer://anchors";
 /// `peer://anchors` with `{peerId, doc}` for the device's workspace
 /// document, and `None` for everything else.
 pub fn relay(peer_id: &str, event: &str, payload: Value) -> Option<(String, Value)> {
-    let _ = (peer_id, event, payload);
-    todo!("E7.4: relay")
+    match crate::peer::route::relay_target(event)? {
+        name if name == event => Some((event.to_string(), payload)),
+        name => Some((name.to_string(), json!({ "peerId": peer_id, "doc": payload }))),
+    }
 }
 
 #[cfg(test)]

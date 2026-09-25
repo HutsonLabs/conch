@@ -1,5 +1,5 @@
-// One hut-server session per SSH workspace (docs/plans/remote-server.md,
-// D3.2 and D4.1).
+// One hut-server session per remote workspace (docs/plans/remote-server.md,
+// D3.2, D4.1 and E7.1).
 //
 // Every SSH command whose `hut_proto::caps` route is `fs`, `search` or `git`
 // runs on the workspace's `RemoteClient` instead of the legacy SFTP/exec
@@ -8,6 +8,15 @@
 // raced to create it: the per-key gate pattern `SshManager` uses for its
 // pool, so five commands fired at launch open one proxy, not five (each
 // fresh proxy would kill the daemon the previous one started).
+//
+// Paired devices' workspaces get the same sessions, keyed by their
+// `{kind: "peer", id}` conn instead of an `SshConn` (`SessionKey`), over
+// `peer::transport::PeerTransport`. Each session also hands the server's
+// pushed events (`fs://changed`, `lsp://diagnostics`, `pty://output/<id>`,
+// ...) to every window, as its key relays them, and keeps what a command
+// registered with the server (a tree watch, the open files, a repo's status
+// watch) in the client's registry, so a daemon that replaced a dead one is
+// given them again.
 //
 // The app contract the UI builds against:
 // - events `remote://state` {conn, state, status?, error?} on every change
@@ -75,7 +84,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use base64::Engine as _;
-use hut_client::{ClientConfig, ClientEvent, MemTransport, Outcome, RemoteClient, RequestError, Timing, Transport};
+use hut_client::{ClientConfig, ClientEvent, Intent, MemTransport, Outcome, RemoteClient, RequestError, Timing, Transport};
 use hut_proto::caps::{command_cap, Cap, Route};
 use hut_proto::codec::MAX_FRAME_LEN;
 use hut_proto::heartbeat::LinkState;
@@ -125,14 +134,60 @@ const DROP_PART_LEN: u64 = 8 * 1024 * 1024;
 const _: () = assert!(DROP_INLINE_MAX * 2 <= MAX_FRAME_LEN as u64 && DROP_PART_LEN * 2 <= MAX_FRAME_LEN as u64);
 
 /// Makes the transport a conn's session runs over.
-pub type TransportFor = Arc<dyn Fn(&SshConn) -> Arc<dyn Transport> + Send + Sync>;
+pub type TransportFor<K = SshConn> = Arc<dyn Fn(&K) -> Arc<dyn Transport> + Send + Sync>;
 
 /// Emits an app event (`remote://state`, ...) to every window.
 pub type Emit = Arc<dyn Fn(&str, Value) + Send + Sync>;
 
 /// Produces the "Copy diagnostics" report for a conn (`th remote doctor`'s
 /// text). Blocking: it runs every stage of a connection.
-pub type Diagnose = Arc<dyn Fn(&SshConn) -> String + Send + Sync>;
+pub type Diagnose<K = SshConn> = Arc<dyn Fn(&K) -> String + Send + Sync>;
+
+/// What sessions are kept per: an SSH workspace's anchor (`SshConn`), or a
+/// paired device (`peer::transport::PeerConn`). Everything a session shows
+/// the window or needs from the conn goes through here, so the same
+/// session manager serves both transports.
+pub trait SessionKey: Clone + Eq + std::hash::Hash + Send + Sync + serde::de::DeserializeOwned + 'static {
+    /// The `conn` of the `remote://*` events and of `remote_state`.
+    fn conn_json(&self) -> Value;
+    /// The client's name for the workspace, which incidents are grouped by.
+    fn workspace(&self) -> String;
+    /// The machine the workspace is on, as a message names it.
+    fn host_label(&self) -> String;
+    /// What the server's pushed event `name` becomes on this machine's
+    /// event bus, if anything.
+    fn relay_event(&self, name: &str, payload: Value) -> Option<(String, Value)>;
+    /// The part of an install remedy (`ReinstallServer`,
+    /// `UploadInsteadOfDownload`) that comes before the Retry it implies.
+    fn install_remedy(&self, settings: &InstallSettings, remedy: Remedy);
+}
+
+impl SessionKey for SshConn {
+    fn conn_json(&self) -> Value {
+        conn_json(self)
+    }
+
+    fn workspace(&self) -> String {
+        identifier(self)
+    }
+
+    fn host_label(&self) -> String {
+        self.host.clone()
+    }
+
+    /// The host's events are this workspace's, verbatim.
+    fn relay_event(&self, name: &str, payload: Value) -> Option<(String, Value)> {
+        Some((name.to_string(), payload))
+    }
+
+    fn install_remedy(&self, settings: &InstallSettings, remedy: Remedy) {
+        match remedy {
+            Remedy::ReinstallServer => settings.reinstall(self),
+            Remedy::UploadInsteadOfDownload => settings.force_upload(self),
+            _ => {}
+        }
+    }
+}
 
 /// Whether the legacy SSH arms serve SSH workspaces (`HUT_REMOTE_LEGACY=1`,
 /// the conformance suite's `legacy_ssh` mode and the perf baseline).
@@ -141,7 +196,7 @@ pub fn legacy() -> bool {
 }
 
 /// The recovery timers, with the test hooks of the module comment applied.
-fn timing_from_env() -> Timing {
+pub(crate) fn timing_from_env() -> Timing {
     let ms = |key: &str| std::env::var(key).ok().and_then(|v| v.parse::<u64>().ok()).map(Duration::from_millis);
     let mut timing = Timing::default();
     if let Some(heartbeat) = ms(HEARTBEAT_ENV) {
@@ -217,18 +272,19 @@ fn doctor_text(report: &super::doctor::Report) -> String {
     out
 }
 
-/// Every SSH workspace's session.
-pub struct Sessions {
-    transport_for: TransportFor,
+/// Every remote workspace's session: the SSH workspaces' (keyed by their
+/// `SshConn`), or the paired devices' (`peer::transport::sessions`).
+pub struct Sessions<K: SessionKey = SshConn> {
+    transport_for: TransportFor<K>,
     emit: Emit,
     timing: Timing,
-    diagnose: Option<Diagnose>,
+    diagnose: Option<Diagnose<K>>,
     settings: Arc<InstallSettings>,
-    sessions: Mutex<HashMap<SshConn, Arc<Session>>>,
+    sessions: Mutex<HashMap<K, Arc<Session>>>,
 }
 
-impl Sessions {
-    pub fn new(transport_for: TransportFor, emit: Emit) -> Self {
+impl<K: SessionKey> Sessions<K> {
+    pub fn new(transport_for: TransportFor<K>, emit: Emit) -> Self {
         Self {
             transport_for,
             emit,
@@ -247,7 +303,7 @@ impl Sessions {
 
     /// What `CopyDiagnostics` runs (without one, it reports the session's
     /// own state).
-    pub fn with_diagnose(mut self, diagnose: Diagnose) -> Self {
+    pub fn with_diagnose(mut self, diagnose: Diagnose<K>) -> Self {
         self.diagnose = Some(diagnose);
         self
     }
@@ -290,16 +346,25 @@ impl Sessions {
         self.sessions.lock().unwrap().values().cloned().collect()
     }
 
-    /// `conn`'s session, made (not connected) if it has none yet.
-    fn session(&self, conn: &SshConn) -> Arc<Session> {
+    /// `conn`'s session, made (not connected) if it has none yet. Its
+    /// client hands the server's events to the window (as `conn` relays
+    /// them) and gives a fresh daemon the registrations it had.
+    fn session(&self, conn: &K) -> Arc<Session> {
         let mut sessions = self.sessions.lock().unwrap();
         sessions
             .entry(conn.clone())
             .or_insert_with(|| {
-                let mut config = ClientConfig::new(identifier(conn));
+                let mut config = ClientConfig::new(conn.workspace());
                 config.timing = self.timing;
                 let client = Arc::new(RemoteClient::new((self.transport_for)(conn), config));
-                Session::start(conn, client, self.emit.clone())
+                let (key, emit) = (conn.clone(), self.emit.clone());
+                client.set_event_sink(Arc::new(move |name: &str, payload: Value| {
+                    if let Some((name, payload)) = key.relay_event(name, payload) {
+                        emit(&name, payload);
+                    }
+                }));
+                client.set_rehydrator(Arc::new(|intent: &Intent| (intent.kind.clone(), intent.payload.clone())));
+                Session::start(conn.conn_json(), client, self.emit.clone())
             })
             .clone()
     }
@@ -307,7 +372,7 @@ impl Sessions {
     /// `conn`'s session, created and connected by the first caller; every
     /// concurrent caller waits for that one. A failed first connect leaves
     /// the session `disconnected` with its incident until a `Retry`.
-    pub async fn client(&self, conn: &SshConn) -> Result<Arc<RemoteClient>, RemoteError> {
+    pub async fn client(&self, conn: &K) -> Result<Arc<RemoteClient>, RemoteError> {
         let session = self.session(conn);
         session.ensure_connected().await?;
         Ok(session.client.clone())
@@ -315,15 +380,21 @@ impl Sessions {
 
     /// Run a routed command on `conn`'s session, with the app's result and
     /// error shapes (see the module comment).
-    pub async fn call(&self, conn: &SshConn, cmd: &str, args: Value) -> Result<Value, String> {
+    pub async fn call(&self, conn: &K, cmd: &str, args: Value) -> Result<Value, String> {
         let (mut args, reply, drop) = prepare(cmd, args).await?;
         let client = self.client(conn).await.map_err(|e| unavailable(&e))?;
         if let Some(drop) = drop {
             send_drop(&client, drop, &mut args).await?;
         }
+        let registration = registration(cmd, &args);
         let outcome = client.request(cmd, args).await;
         match outcome {
-            Ok(Outcome::Done(v)) => Ok(reply.shape(v)),
+            Ok(Outcome::Done(v)) => {
+                if let Some(registration) = registration {
+                    registration.apply(&client);
+                }
+                Ok(reply.shape(v))
+            }
             Ok(Outcome::Unverified { cmd, args }) => verify(&client, &cmd, &args).await,
             Err(RequestError::Remote { message }) => Err(message),
             Err(RequestError::Disconnected { error, .. }) => Err(unavailable(&error)),
@@ -333,12 +404,12 @@ impl Sessions {
     /// [`Sessions::call`] on behalf of web client `client` (the GUI's
     /// `crate::GUI_CLIENT`, or a browser tab's id): what the server keeps
     /// per subscriber is kept under `client` ([`session_args`]).
-    pub async fn call_as(&self, client: &str, conn: &SshConn, cmd: &str, args: Value) -> Result<Value, String> {
+    pub async fn call_as(&self, client: &str, conn: &K, cmd: &str, args: Value) -> Result<Value, String> {
         self.call(conn, cmd, session_args(client, cmd, args)).await
     }
 
     /// The `remote_state` object for `conn`.
-    pub fn state(&self, conn: &SshConn) -> Value {
+    pub fn state(&self, conn: &K) -> Value {
         let session = self.sessions.lock().unwrap().get(conn).cloned();
         match session {
             Some(session) => {
@@ -346,7 +417,7 @@ impl Sessions {
                 session.view.lock().unwrap().payload(&session.conn_json)
             }
             // Nothing has been asked of the host yet.
-            None => json!({ "conn": conn_json(conn), "state": "idle" }),
+            None => json!({ "conn": conn.conn_json(), "state": "idle" }),
         }
     }
 
@@ -357,20 +428,15 @@ impl Sessions {
     /// upload from then on), `ShowServerLog` answers the daemon's log lines,
     /// `CopyDiagnostics` the doctor report, `CopyInstallCommand` the install
     /// command of the failed install.
-    pub async fn remedy(&self, conn: &SshConn, remedy: &str) -> Result<Value, String> {
+    pub async fn remedy(&self, conn: &K, remedy: &str) -> Result<Value, String> {
         let Some(parsed) = parse_remedy(remedy) else { return Err(format!("unknown remedy: {remedy}")) };
         match parsed {
             Remedy::Retry => {
                 self.session(conn).retry().await;
                 Ok(Value::Null)
             }
-            Remedy::ReinstallServer => {
-                self.settings.reinstall(conn);
-                self.session(conn).retry().await;
-                Ok(Value::Null)
-            }
-            Remedy::UploadInsteadOfDownload => {
-                self.settings.force_upload(conn);
+            Remedy::ReinstallServer | Remedy::UploadInsteadOfDownload => {
+                conn.install_remedy(&self.settings, parsed);
                 self.session(conn).retry().await;
                 Ok(Value::Null)
             }
@@ -398,7 +464,7 @@ impl Sessions {
                 let view = session.view.lock().unwrap();
                 match &view.error {
                     Some(err) if err.remedy == Remedy::CopyInstallCommand && !err.detail.is_empty() => Ok(json!(err.detail)),
-                    _ => Err(format!("no install command: {} has no failed install to copy one from", conn.host)),
+                    _ => Err(format!("no install command: {} has no failed install to copy one from", conn.host_label())),
                 }
             }
             // Remedies the frontend carries out itself: it asks the user for
@@ -411,7 +477,7 @@ impl Sessions {
     }
 }
 
-impl Sessions {
+impl<K: SessionKey> Sessions<K> {
     /// The window's own commands, `remote_state`, `remote_settings` and
     /// `remote_remedy`, from their JSON args: the one reading of them both
     /// the webview's invoke handler and the web dispatch use, so the two
@@ -421,7 +487,7 @@ impl Sessions {
             serde_json::from_value(args.get(key).cloned().unwrap_or(Value::Null)).map_err(|e| format!("bad arg {key}: {e}"))
         }
         Some(match cmd {
-            "remote_state" => arg(args, "conn").map(|conn: SshConn| self.state(&conn)),
+            "remote_state" => arg(args, "conn").map(|conn: K| self.state(&conn)),
             // A field left out keeps its setting (the UI only ever sends
             // `serverDir`); a null or empty `serverDir` unsets it.
             "remote_settings" => (|| {
@@ -443,7 +509,7 @@ impl Sessions {
             // `serverDir`, when sent, is the setting as the window has it
             // now: a Retry right after "Set server directory…" must install
             // there even if it outran the `remote_settings` update.
-            "remote_remedy" => match (arg::<SshConn>(args, "conn"), arg::<String>(args, "remedy"), arg::<Option<String>>(args, "serverDir")) {
+            "remote_remedy" => match (arg::<K>(args, "conn"), arg::<String>(args, "remedy"), arg::<Option<String>>(args, "serverDir")) {
                 (Ok(conn), Ok(remedy), Ok(dir)) => {
                     if let Some(dir) = dir.filter(|d| !d.trim().is_empty()) {
                         self.settings.update(|opts| opts.server_dir = Some(dir));
@@ -552,9 +618,9 @@ impl View {
 }
 
 impl Session {
-    fn start(conn: &SshConn, client: Arc<RemoteClient>, emit: Emit) -> Arc<Self> {
+    fn start(conn_json: Value, client: Arc<RemoteClient>, emit: Emit) -> Arc<Self> {
         let session = Arc::new(Self {
-            conn_json: conn_json(conn),
+            conn_json,
             events: Mutex::new(client.subscribe()),
             client,
             gate: Arc::default(),
@@ -1043,6 +1109,42 @@ pub fn session_args(client: &str, cmd: &str, mut args: Value) -> Value {
         }
     }
     args
+}
+
+/// A registration a command makes or ends on the server, kept in the
+/// client's registry once the server has answered: a fresh daemon after a
+/// restart is given every recorded one again (plan §3, "Rehydration"), and
+/// one that ended is not.
+enum Registration {
+    Record(Intent),
+    Forget(String),
+}
+
+impl Registration {
+    fn apply(self, client: &RemoteClient) {
+        match self {
+            Registration::Record(intent) => client.record_intent(intent),
+            Registration::Forget(key) => client.forget_intent(&key),
+        }
+    }
+}
+
+/// What `cmd` with `args` registers or ends: a subscriber's tree watch, its
+/// open files, a repo's status watch. Keyed like the server keys them
+/// (by `clientId`, and the root for a status watch), and replayed as the
+/// same request.
+fn registration(cmd: &str, args: &Value) -> Option<Registration> {
+    let field = |key: &str| args.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+    let client = field("clientId");
+    let record = |key: String| Some(Registration::Record(Intent { key, kind: cmd.to_string(), payload: args.clone() }));
+    match cmd {
+        "fs_watch" => record(format!("fs_watch/{client}")),
+        "fs_unwatch" => Some(Registration::Forget(format!("fs_watch/{client}"))),
+        "fs_watch_files" => record(format!("fs_watch_files/{client}")),
+        "git_status_watch" => record(format!("git_status_watch/{client}/{}", field("root"))),
+        "git_status_unwatch" => Some(Registration::Forget(format!("git_status_watch/{client}/{}", field("root")))),
+        _ => None,
+    }
 }
 
 /// Whether `cmd` runs through hut-server for an SSH workspace: its

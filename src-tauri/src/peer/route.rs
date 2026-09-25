@@ -246,19 +246,16 @@ fn missing_cap(peer_id: &str, negotiated: &Negotiated, cmd: &str) -> Option<Stri
 /// Everything else — pairing state, update checks, that machine's SSH pool,
 /// its agent announcements — stops here.
 fn relay_event(app: &AppHandle, peer_id: &str, event: &str, payload: Value) {
-    match relay_target(event) {
-        Some(name) if name == event => crate::web::emit_all(app, event, payload),
-        Some(name) => {
-            crate::web::emit_all(app, name, json!({ "peerId": peer_id, "doc": payload }))
-        }
-        None => {}
+    if let Some((name, payload)) = crate::peer::relay::relay(peer_id, event, payload) {
+        crate::web::emit_all(app, &name, payload);
     }
 }
 
 /// The decision alone, so it can be asserted without an event bus. `Some(name)`
 /// is the local event to raise — the same name means verbatim, a different one
-/// means re-labelled and tagged with the device it describes.
-fn relay_target(event: &str) -> Option<&str> {
+/// means re-labelled and tagged with the device it describes. The hut-server
+/// link applies the same rule (`peer::relay`).
+pub(crate) fn relay_target(event: &str) -> Option<&str> {
     const VERBATIM: [&str; 4] = ["pty://", "lsp://", "fs://", "git://"];
     if VERBATIM.iter().any(|p| event.starts_with(p)) {
         return Some(event);
@@ -268,7 +265,7 @@ fn relay_target(event: &str) -> Option<&str> {
 
 /// A paired device's workspace document, tagged with whose it is. The frontend
 /// mirrors the local workspaces it names as workspaces *on that device*.
-pub const PEER_ANCHORS_EVENT: &str = "peer://anchors";
+pub use crate::peer::relay::PEER_ANCHORS_EVENT;
 
 // --- identity + handshake ---------------------------------------------------
 //
@@ -284,7 +281,7 @@ pub(crate) fn local_fingerprint() -> Result<String, String> {
 /// The mTLS config for dialing one specific peer: our device cert, and exactly
 /// one pinned fingerprint — this peer's. Pinning the whole store here would
 /// mean any paired machine could answer for any other.
-fn client_tls(fingerprint: &str) -> Result<Arc<tokio_rustls::rustls::ClientConfig>, String> {
+pub(crate) fn client_tls(fingerprint: &str) -> Result<Arc<tokio_rustls::rustls::ClientConfig>, String> {
     let id = load_or_create()?;
     Ok(Arc::new(crate::peer::tls::client_config(&id, &[fingerprint.to_string()])?))
 }

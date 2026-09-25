@@ -9,12 +9,16 @@
 // commands are genuine async fns and are awaited in place.
 //
 // Two command shapes never reach the match below as themselves. One is a
-// `conn` naming a paired peer. See `peer_target` — the whole frame is
-// forwarded to that peer's daemon, which runs it locally. When the peer link
-// is unusable (the device is asleep, or on a build this one cannot speak to),
-// that is the answer the caller gets — nothing substitutes a different
-// transport for it. The other is an SSH workspace's `fs`, `search` or `git`
-// command, which runs on the workspace's hut-server session (`remote_route`,
+// `conn` naming a paired peer. See `peer_target`: a command hut-server serves
+// runs on that device's hut-server session (`peer_route`,
+// src/peer/transport.rs), as do the session's own `remote_state` and
+// `remote_remedy`; anything else is forwarded whole to the device's daemon,
+// which runs it locally (`dispatch/1`, until Phase 8 retires it), and
+// `HUT_PEER_LEGACY=1` forwards everything. When the device can't be reached
+// (it is asleep, or on a build this one cannot speak to), that is the answer
+// the caller gets — nothing substitutes a different transport for it. The
+// other is an SSH workspace's `fs`, `search` or `git` command, which runs on
+// the workspace's hut-server session (`remote_route`,
 // src/remote/session.rs) unless `HUT_REMOTE_LEGACY=1` keeps the SSH arms
 // below. Everything else (`conn: null`, the rest of `conn: {host,…}`) is
 // exactly as it always was.
@@ -92,6 +96,9 @@ pub async fn dispatch(
     // `forward` is sync, like every other command-path helper here.
     let args = args;
     if let Some(peer_id) = peer_target(&args)? {
+        if let Some(reply) = peer_route(app, client, cmd, &args, &peer_id).await {
+            return reply;
+        }
         let (fwd_app, fwd_cmd, fwd_peer) = (app.clone(), cmd.to_string(), peer_id.clone());
         let frame = local_conn(args.clone());
         // Whatever comes back IS the answer, including a failure. A peer that
@@ -177,13 +184,34 @@ async fn remote_route(app: &AppHandle, client: &str, cmd: &str, args: &Value) ->
     })
 }
 
+/// Run a command for the paired device `peer_id` on its hut-server session
+/// (src/peer/transport.rs), with the same app-side parts as an SSH
+/// workspace's; `None` for a command hut-server doesn't serve, which is
+/// forwarded over `dispatch/1`, and for every command while
+/// `HUT_PEER_LEGACY=1` keeps that link for everything.
+async fn peer_route(app: &AppHandle, client: &str, cmd: &str, args: &Value, peer_id: &str) -> Option<Result<Value, String>> {
+    use crate::peer::transport::{self as peer, PeerConn};
+    if peer::legacy() {
+        return None;
+    }
+    let sessions = peer::sessions(app);
+    let device = PeerConn { id: peer_id.to_string() };
+    Some(match cmd {
+        "remote_state" | "remote_remedy" => sessions.window_command(cmd, args).await?,
+        _ if !hut_proto::caps::served_by_server(cmd) => return None,
+        "fs_list" => routed_fs_list(sessions, client, &device, args).await,
+        "git_commit_message" => routed_commit_message(app, sessions, &device, args).await,
+        _ => sessions.call_as(client, &device, cmd, args.clone()).await,
+    })
+}
+
 /// `fs_list` on the session, with the local arm's stale-token check around
 /// it: a listing overtaken by a newer one for the same path answers
 /// `{stale, token}`.
-async fn routed_fs_list(
-    sessions: &crate::remote::session::Sessions,
+async fn routed_fs_list<K: crate::remote::session::SessionKey>(
+    sessions: &crate::remote::session::Sessions<K>,
     client: &str,
-    conn: &SshConn,
+    conn: &K,
     args: &Value,
 ) -> Result<Value, String> {
     let path: String = arg(args, "path")?;
@@ -203,10 +231,10 @@ async fn routed_fs_list(
 
 /// `git_commit_message`: the staged diff and recent subjects from the
 /// server, then the draft on this machine ("local: AI").
-async fn routed_commit_message(
+async fn routed_commit_message<K: crate::remote::session::SessionKey>(
     app: &AppHandle,
-    sessions: &crate::remote::session::Sessions,
-    conn: &SshConn,
+    sessions: &crate::remote::session::Sessions<K>,
+    conn: &K,
     args: &Value,
 ) -> Result<Value, String> {
     let path: String = arg(args, "path")?;

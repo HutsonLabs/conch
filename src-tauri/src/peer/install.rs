@@ -10,18 +10,408 @@
 // uploads its cached copy over the link instead. Build skew between two
 // paired devices is harmless, and "update the older machine" is gone.
 //
+// The steps are the SSH install's (`remote::install`), run on this machine
+// instead of over exec, and driven by the same fallback chain
+// (`hut_proto::recovery::InstallRecovery`), so a device's install fails with
+// the same `RemoteError`s and the same `tried[]` as an SSH host's:
+//
+// - the device downloads `{base}/v{version}/{asset}` with `curl`, then
+//   `wget`, with the chain's backoff between tries, into a temp name beside
+//   the final path, and extracts it with Zed's `gunzip -f && chmod && mv`;
+// - the "local download" and the "local cache" are the client's: the device
+//   asks for the client's copy over the link (`fetch`), and extracts what
+//   arrives the same way;
+// - the installed binary's SHA-256 must be the client manifest's, and only
+//   then is it run, to check that `version` prints the client's version; a
+//   bad binary is deleted and reinstalled once, and deleted for good when
+//   the second one is bad too;
+// - a binary this home can't execute moves the install to
+//   `$XDG_DATA_HOME/term-hut/server`.
+//
+// Installs run one at a time: two clients (or a reconnect racing a connect)
+// asking for the same version must not extract over each other.
+//
 // The version names a file on this machine and comes from another one, so
 // it is checked before it is used as one.
 
-use hut_proto::install::Channel;
-use hut_proto::RemoteError;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+
+use hut_proto::install::{self as planner, Channel, Downloader, Probe, Target};
+use hut_proto::manifest::{Manifest, Source};
+use hut_proto::recovery::{InstallAction, InstallRecovery, RecoveryEnv, ServerDir, StepOutcome};
+use hut_proto::{ConnectStatus, Kind, Remedy, RemoteError, Stage};
+
+use crate::remote::install::{
+    exit_meaning, remote_url, sha256_file, wget_status, Statuses, CONNECT_TIMEOUT_SECS, STALL_SECS,
+};
+use crate::ssh::quote_arg as q;
 
 /// `hut-server-{channel}-{version}`, for a version a client sent: refused
 /// (as a protocol violation) when it could name anything but a file in the
 /// server dir.
 pub fn checked_binary_name(channel: Channel, version: &str) -> Result<String, RemoteError> {
-    let _ = (channel, version);
-    todo!("E7.2: checked_binary_name")
+    let plain = !version.starts_with('.')
+        && !version.is_empty()
+        && version.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'));
+    if !plain {
+        return Err(RemoteError::new(Stage::Install, Kind::Bug, Remedy::CopyDiagnostics)
+            .with_detail(format!("the client asked for hut-server version {version:?}, which is not a release version")));
+    }
+    Ok(planner::binary_name(channel, version))
+}
+
+/// The client's copy of the release, asked for over the link: `cached`
+/// asks for its verified cached `.gz` only, otherwise it downloads one. The
+/// `.gz` is written to the path given; `Err` is what `tried` records.
+pub type Fetch<'a> = &'a mut dyn FnMut(bool, &Path) -> Result<(), String>;
+
+/// Make sure the exact hut-server `manifest` names is installed on this
+/// machine, verified against `manifest`; the binary's path. `client_cached`
+/// says whether the client holds a verified copy for this machine's target.
+/// Each connection-UI stage is reported on `status` as it starts.
+pub fn install(
+    manifest: &Manifest,
+    client_cached: bool,
+    status: &mut dyn FnMut(ConnectStatus),
+    fetch: Fetch<'_>,
+) -> Result<PathBuf, RemoteError> {
+    static INSTALLS: Mutex<()> = Mutex::new(());
+    let _one_at_a_time = INSTALLS.lock().unwrap_or_else(|p| p.into_inner());
+    let mut statuses = Statuses::new(status);
+    statuses.enter(ConnectStatus::Probing);
+    let binary_name = checked_binary_name(manifest.channel, &manifest.version).map_err(|e| statuses.error(e))?;
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from).ok_or_else(|| {
+        statuses.error(RemoteError::new(Stage::Probe, Kind::Fixable, Remedy::CopyDiagnostics).with_detail("the device has no $HOME"))
+    })?;
+    let xdg_dir = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|d| d.is_absolute())
+        .unwrap_or_else(|| home.join(".local/share"))
+        .join("term-hut/server");
+    let default_dir = home.join(".hut_server");
+    // A home that can't execute binaries installed into the XDG dir last time.
+    let dir = if !default_dir.join(&binary_name).is_file() && xdg_dir.join(&binary_name).is_file() {
+        xdg_dir.clone()
+    } else {
+        default_dir
+    };
+    let tools: Vec<(Downloader, PathBuf)> =
+        [(Downloader::Curl, "curl"), (Downloader::Wget, "wget")].into_iter().filter_map(|(d, name)| Some((d, on_path(name)?))).collect();
+    let probe = Probe {
+        target: Target::host()
+            .ok_or_else(|| format!("unsupported platform: {} {}", std::env::consts::OS, std::env::consts::ARCH)),
+        installed: listing(&dir),
+        downloaders: tools.iter().map(|(d, _)| *d).collect(),
+    };
+    let plan = planner::plan_install(&probe, manifest.channel, &manifest.version, false);
+    let env = RecoveryEnv {
+        downloaders: probe.downloaders.clone(),
+        upload_forced: false,
+        cache_has_version: client_cached,
+        server_dir_setting: None,
+    };
+    let mut installer = Installer {
+        manifest,
+        target: probe.target.clone().ok(),
+        binary_name,
+        dir,
+        xdg_dir,
+        tools,
+        artifact: None,
+        statuses,
+        fetch,
+    };
+    installer.run(InstallRecovery::new(plan, env))
+}
+
+/// Performs the fallback chain's actions on this machine.
+struct Installer<'a, 'f> {
+    manifest: &'a Manifest,
+    /// `None` on a machine hut-server doesn't target, which the plan
+    /// refuses before any step needs it.
+    target: Option<Target>,
+    /// `hut-server-{channel}-{version}`.
+    binary_name: String,
+    /// The directory being installed into.
+    dir: PathBuf,
+    /// `$XDG_DATA_HOME/term-hut/server`, for a home that can't execute.
+    xdg_dir: PathBuf,
+    /// The download tools found on `$PATH`, in Zed's order.
+    tools: Vec<(Downloader, PathBuf)>,
+    /// The client's `.gz`, received and waiting to be extracted.
+    artifact: Option<PathBuf>,
+    statuses: Statuses<'a>,
+    fetch: Fetch<'f>,
+}
+
+impl Installer<'_, '_> {
+    /// Drive the chain to `Done` or `GiveUp`.
+    fn run(&mut self, mut recovery: InstallRecovery) -> Result<PathBuf, RemoteError> {
+        let mut action = recovery.start();
+        loop {
+            action = match action {
+                InstallAction::Done => return Ok(self.binary()),
+                InstallAction::GiveUp(mut err) => {
+                    // A binary that failed verification twice stays
+                    // unrunnable: nothing may find it at the final path.
+                    if err.stage == Stage::Verify {
+                        let _ = std::fs::remove_file(self.binary());
+                    }
+                    if err.remedy == Remedy::CopyInstallCommand {
+                        err.detail = self.install_command();
+                    }
+                    return Err(self.statuses.error(err));
+                }
+                step => {
+                    let outcome = self.perform(step);
+                    recovery.on(outcome)
+                }
+            };
+        }
+    }
+
+    fn perform(&mut self, action: InstallAction) -> StepOutcome {
+        match action {
+            InstallAction::Verify => self.verify(),
+            InstallAction::RemoteDownload { tool, delay } => {
+                std::thread::sleep(delay);
+                self.download(tool)
+            }
+            // The client's copy is the download stage too, as it is for SSH.
+            InstallAction::LocalDownload => {
+                self.statuses.enter(ConnectStatus::DownloadingServer);
+                self.fetch_from_client(false)
+            }
+            InstallAction::UseLocalCache => {
+                self.statuses.enter(ConnectStatus::DownloadingServer);
+                self.fetch_from_client(true)
+            }
+            InstallAction::Upload { .. } => {
+                self.statuses.enter(ConnectStatus::UploadingServer);
+                let Some(gz) = self.artifact.take() else {
+                    return StepOutcome::Failed("upload: nothing to upload".to_string());
+                };
+                self.statuses.enter(ConnectStatus::Installing);
+                self.extract(&gz, "upload")
+            }
+            InstallAction::DeleteInstalled => match std::fs::remove_file(self.binary()) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    StepOutcome::Failed(format!("delete {}: {e}", self.binary().display()))
+                }
+                _ => StepOutcome::Ok,
+            },
+            InstallAction::UseServerDir(ServerDir::XdgData) => {
+                self.dir = self.xdg_dir.clone();
+                match std::fs::create_dir_all(&self.dir) {
+                    Ok(()) => StepOutcome::Ok,
+                    Err(e) => StepOutcome::Failed(format!("{}: can't create it ({e})", self.dir.display())),
+                }
+            }
+            // The chain only moves there when the setting is set, and a
+            // paired device's install has none.
+            InstallAction::UseServerDir(ServerDir::Setting(dir)) => {
+                StepOutcome::Failed(format!("{dir}: a paired device has no remote.server_dir"))
+            }
+            InstallAction::PruneOldVersions => self.prune(),
+            InstallAction::Done | InstallAction::GiveUp(_) => unreachable!("run() finishes on these"),
+        }
+    }
+
+    /// The binary's final path in the current dir.
+    fn binary(&self) -> PathBuf {
+        self.dir.join(&self.binary_name)
+    }
+
+    fn target(&self) -> Target {
+        self.target.expect("only a supported machine gets past the plan")
+    }
+
+    /// Zed's temp name for a transfer, next to the final path so the `mv` is
+    /// atomic, plus a per-transfer counter.
+    fn temp(&self) -> PathBuf {
+        static TRANSFERS: AtomicU64 = AtomicU64::new(0);
+        let n = TRANSFERS.fetch_add(1, Ordering::Relaxed);
+        self.dir.join(format!("{}-download-{}-{n}.gz", self.binary_name, std::process::id()))
+    }
+
+    /// The command that installs this release by hand, the way the download
+    /// would have.
+    fn install_command(&self) -> String {
+        let tmp = self.dir.join(format!("{}-download", self.binary_name)).to_string_lossy().into_owned();
+        format!(
+            "mkdir -p {dir} && curl -fL {url} -o {gz} && gunzip -f {gz} && chmod 755 {tmp} && mv -f {tmp} {dst}",
+            dir = q(&self.dir.to_string_lossy()),
+            url = q(&remote_url(self.manifest, self.target())),
+            gz = q(&format!("{tmp}.gz")),
+            tmp = q(&tmp),
+            dst = q(&self.binary().to_string_lossy()),
+        )
+    }
+
+    /// Hash the installed binary; only if it is the one the client's
+    /// manifest names, run its `version`.
+    fn verify(&mut self) -> StepOutcome {
+        let binary = self.binary();
+        let Some(sha) = sha256_file(&binary) else {
+            return StepOutcome::Failed(format!("verify: {} is missing", binary.display()));
+        };
+        let hashed = self.manifest.verify(self.target(), Source::Release, &sha);
+        if hashed != StepOutcome::Ok {
+            return hashed;
+        }
+        let expected = format!("version {}", self.manifest.version);
+        match Command::new(&binary).arg("version").stdin(Stdio::null()).output() {
+            Ok(out) if out.status.success() => {
+                let printed = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if printed == self.manifest.version {
+                    StepOutcome::Ok
+                } else {
+                    StepOutcome::VerifyMismatch { expected, actual: format!("version {printed}") }
+                }
+            }
+            Ok(out) => StepOutcome::VerifyMismatch {
+                expected,
+                actual: format!("exit {}: {}", out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stderr).trim()),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                let _ = std::fs::remove_file(&binary);
+                StepOutcome::ExecDenied(format!(
+                    "exec denied: {} can't be executed (a noexec mount, or no exec permission)",
+                    binary.display()
+                ))
+            }
+            Err(e) => StepOutcome::VerifyMismatch { expected, actual: format!("not run: {e}") },
+        }
+    }
+
+    /// This machine downloads the asset with `tool` into a temp name, then
+    /// extracts it.
+    fn download(&mut self, tool: Downloader) -> StepOutcome {
+        self.statuses.enter(ConnectStatus::DownloadingServer);
+        let name = match tool {
+            Downloader::Curl => "curl",
+            Downloader::Wget => "wget",
+        };
+        let Some((_, path)) = self.tools.iter().find(|(d, _)| *d == tool) else {
+            return StepOutcome::Failed(format!("{name}: not found on the device"));
+        };
+        if let Err(e) = std::fs::create_dir_all(&self.dir) {
+            return StepOutcome::Failed(format!("{name}: can't create {} ({e})", self.dir.display()));
+        }
+        let tmp = self.temp();
+        let url = remote_url(self.manifest, self.target());
+        let mut cmd = Command::new(path);
+        match tool {
+            // Zed's flags, plus a stall limit and the status for `tried`.
+            Downloader::Curl => cmd
+                .args(["-f", "-L", "-sS", "--connect-timeout", &CONNECT_TIMEOUT_SECS.to_string()])
+                .args(["--speed-limit", "1", "--speed-time", &STALL_SECS.to_string()])
+                .args(["-w", "http=%{http_code}\n", "-o"]),
+            // `-S` prints the response headers, which carry the status.
+            Downloader::Wget => cmd
+                .arg(format!("--connect-timeout={CONNECT_TIMEOUT_SECS}"))
+                .arg(format!("--read-timeout={STALL_SECS}"))
+                .args(["--tries=1", "-nv", "-S", "-O"]),
+        };
+        let run = cmd.arg(&tmp).arg(&url).stdin(Stdio::null()).output();
+        let out = match run {
+            Ok(out) => out,
+            Err(e) => return StepOutcome::Failed(format!("{name}: {e}")),
+        };
+        if out.status.success() {
+            self.statuses.enter(ConnectStatus::Installing);
+            return self.extract(&tmp, name);
+        }
+        let _ = std::fs::remove_file(&tmp);
+        let rc = out.status.code().unwrap_or(-1);
+        let http = match tool {
+            Downloader::Curl => String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .find_map(|l| l.strip_prefix("http=")?.trim().parse::<u16>().ok()),
+            Downloader::Wget => wget_status(&String::from_utf8_lossy(&out.stderr)),
+        };
+        StepOutcome::Failed(match http {
+            Some(code) if code >= 400 => format!("{name}: HTTP {code}"),
+            Some(code) if code > 0 => format!("{name}: HTTP {code}, exit {rc} ({})", exit_meaning(tool, rc)),
+            _ => format!("{name}: exit {rc} ({})", exit_meaning(tool, rc)),
+        })
+    }
+
+    /// Ask the client for its copy (its cache only, when `cached`), into a
+    /// temp name the upload step extracts.
+    fn fetch_from_client(&mut self, cached: bool) -> StepOutcome {
+        if let Err(e) = std::fs::create_dir_all(&self.dir) {
+            return StepOutcome::Failed(format!("upload: can't create {} ({e})", self.dir.display()));
+        }
+        let tmp = self.temp();
+        match (self.fetch)(cached, &tmp) {
+            Ok(()) => {
+                self.artifact = Some(tmp);
+                StepOutcome::Ok
+            }
+            Err(why) => {
+                let _ = std::fs::remove_file(&tmp);
+                StepOutcome::Failed(why)
+            }
+        }
+    }
+
+    /// Zed's extract: `gunzip -f && chmod && mv` from the temp name to the
+    /// final path, all or nothing. `label` names the transfer in `tried`.
+    fn extract(&mut self, gz: &Path, label: &str) -> StepOutcome {
+        let unpacked = gz.with_extension("");
+        let result = (|| -> Result<(), String> {
+            let out = Command::new("gunzip").arg("-f").arg(gz).stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
+            if !out.status.success() {
+                return Err(format!("exit {}", out.status.code().unwrap_or(-1)));
+            }
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&unpacked, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+            std::fs::rename(&unpacked, self.binary()).map_err(|e| e.to_string())
+        })();
+        match result {
+            Ok(()) => StepOutcome::Ok,
+            Err(why) => {
+                let _ = std::fs::remove_file(gz);
+                let _ = std::fs::remove_file(&unpacked);
+                StepOutcome::Failed(format!("{label}: extracting the .gz failed ({why})"))
+            }
+        }
+    }
+
+    /// Delete old versions of this channel from the current dir.
+    fn prune(&mut self) -> StepOutcome {
+        let old = planner::prune_candidates(&listing(&self.dir), self.manifest.channel, &self.manifest.version);
+        for name in old {
+            let path = self.dir.join(&name);
+            if let Err(e) = std::fs::remove_file(&path) {
+                return StepOutcome::Failed(format!("prune {}: {e}", path.display()));
+            }
+        }
+        StepOutcome::Ok
+    }
+}
+
+/// The entry names in `dir`; none when it doesn't exist.
+fn listing(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+/// `name` on this process's `$PATH`, as `command -v` would find it.
+fn on_path(name: &str) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|p| p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
 }
 
 #[cfg(test)]
