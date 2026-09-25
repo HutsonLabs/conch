@@ -13,7 +13,7 @@ use hut_proto::hello::{negotiate, Hello, Negotiated, ProtoMismatch, PROTO_VERSIO
 use hut_proto::Envelope;
 
 fn hello(proto: u32, build: &str, caps: &[&str]) -> Hello {
-    Hello { proto, build: build.into(), caps: caps.iter().map(|c| c.to_string()).collect() }
+    Hello { proto, build: build.into(), caps: caps.iter().map(|c| c.to_string()).collect(), ..Default::default() }
 }
 
 mod zed_parity {

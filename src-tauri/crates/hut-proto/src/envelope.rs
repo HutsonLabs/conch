@@ -68,13 +68,25 @@ pub enum Payload {
 pub struct Ack {
     #[prost(uint64, tag = "1")]
     pub lost_events: u64,
+    /// Set only on a flush's refusal: the session of the daemon the client
+    /// reached, which is not the one it named (see `FlushBufferedMessages`).
+    #[prost(string, tag = "2")]
+    pub session: String,
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct Ping {}
 
+/// A resume. `session` is the daemon session the client means (the server
+/// `Hello`'s `session`); a daemon whose own differs (another daemon now
+/// holds the identifier) refuses: it answers with an out-of-sequence `Ack`
+/// (id 0) carrying its own session, applies nothing, and closes the
+/// connection. Empty names no session and is never refused.
 #[derive(Clone, PartialEq, prost::Message)]
-pub struct FlushBufferedMessages {}
+pub struct FlushBufferedMessages {
+    #[prost(string, tag = "1")]
+    pub session: String,
+}
 
 /// Why a request failed. `message` is the text the frontend shows (and, for
 /// a command, exactly what the local arm's error string would be: the UI

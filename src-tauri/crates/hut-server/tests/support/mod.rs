@@ -552,7 +552,7 @@ pub fn connect(p: &RunPaths) -> Link {
 // ---------------------------------------------------------------------------
 
 pub fn our_hello() -> Payload {
-    Payload::Hello(Hello { proto: PROTO_VERSION, build: env!("CARGO_PKG_VERSION").into(), caps: vec![] })
+    Payload::Hello(Hello { proto: PROTO_VERSION, build: env!("CARGO_PKG_VERSION").into(), caps: vec![], ..Default::default() })
 }
 
 pub fn ping() -> Payload {
@@ -591,7 +591,7 @@ impl Session {
             id,
             responding_to: None,
             ack_id: Some(self.replay.max_received()),
-            payload: Some(Payload::FlushBufferedMessages(FlushBufferedMessages {})),
+            payload: Some(Payload::FlushBufferedMessages(FlushBufferedMessages::default())),
         }
     }
 }

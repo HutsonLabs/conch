@@ -16,6 +16,11 @@ pub struct Hello {
     /// Capability names (`fs`, `search`, `git`, …).
     #[prost(string, repeated, tag = "3")]
     pub caps: Vec<String>,
+    /// The server's session: random per daemon process, so a client that
+    /// resumes with `FlushBufferedMessages` can say which daemon it means
+    /// (the flush's `session`). Empty in the client's `Hello`.
+    #[prost(string, tag = "4")]
+    pub session: String,
 }
 
 /// A successful handshake.

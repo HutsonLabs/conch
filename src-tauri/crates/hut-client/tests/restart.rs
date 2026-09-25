@@ -355,3 +355,38 @@ async fn assert_tripped_incident_is_shown(client: &Arc<hut_client::RemoteClient>
         other => panic!("a request fails with the incident, got {other:?}"),
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_resume_that_reaches_another_daemon_is_a_restart_not_a_merged_session() {
+    // Another app's fresh connect killed our daemon and started its own
+    // under the identifier. Our `--reconnect` finds that one running: its
+    // replies must never answer our requests, our resends must never run
+    // there, and the workspace comes back as after a restart.
+    let host = FakeHost::new();
+    let (client, events) = connected(Arc::new(host.clone()), "ws").await;
+    for i in 0..3 {
+        assert!(matches!(client.request("fs_list", json!({"i": i})).await, Ok(Outcome::Done(_))));
+    }
+    host.hold("fs_read_text");
+    let read = spawn_request(&client, "fs_read_text", json!({"path": "/mine"}));
+    assert!(wait_for(Duration::from_secs(1), || host.applied().iter().any(|a| a.cmd == "fs_read_text")).await);
+    host.unhold("fs_read_text");
+
+    host.replace_daemon(10);
+    assert!(
+        wait_for(Duration::from_secs(20), || events.count(restarted) == 1).await,
+        "a restart: {:?}",
+        events.all()
+    );
+    assert!(!events.all().contains(&ClientEvent::Reconnected), "not resumed: {:?}", events.all());
+    assert!(host.applied_in(2).is_empty(), "nothing of ours ran on the other daemon: {:?}", host.applied_in(2));
+    let out = read.await.unwrap().expect("the read is retried on our fresh daemon");
+    match out {
+        Outcome::Done(v) => {
+            assert_eq!(v["cmd"], "fs_read_text", "our own answer, not another app's: {v}");
+            assert_eq!(v["generation"], 3);
+        }
+        other => panic!("expected Done, got {other:?}"),
+    }
+    wait_state(&client, LinkState::Connected, Duration::from_secs(1)).await;
+}

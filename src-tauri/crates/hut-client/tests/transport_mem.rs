@@ -66,7 +66,7 @@ async fn a_fresh_proxy_speaks_framed_hut_proto_and_reports_starting_proxy() {
     let hello = Envelope {
         id: 1,
         ack_id: Some(0),
-        payload: Some(Payload::Hello(Hello { proto: PROTO_VERSION, build: "test".into(), caps: vec![] })),
+        payload: Some(Payload::Hello(Hello { proto: PROTO_VERSION, build: "test".into(), caps: vec![], ..Default::default() })),
         ..Default::default()
     };
     conn.stream.write_all(&encode_frame(&hello).unwrap()).await.unwrap();

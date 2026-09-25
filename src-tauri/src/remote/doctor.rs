@@ -153,7 +153,7 @@ async fn session_checks(channel: Channel<Msg>, mut report: Report) -> Report {
 
     // Spawn: the proxy answers at all. A proxy that exits first says why in
     // its exit status (`hut_proto::proxy_exit`).
-    let ours = Hello { proto: PROTO_VERSION, build: env!("CARGO_PKG_VERSION").to_string(), caps: Vec::new() };
+    let ours = Hello { proto: PROTO_VERSION, build: env!("CARGO_PKG_VERSION").to_string(), caps: Vec::new(), ..Default::default() };
     let reply = match session.request(Payload::Hello(ours.clone()), INITIAL_CONNECT_TIMEOUT).await {
         Ok(reply) => reply,
         Err(end) => {

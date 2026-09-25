@@ -77,7 +77,7 @@ fn an_event_is_no_reply() {
 
 #[test]
 fn ack_carries_lost_events() {
-    let env = Envelope { id: 4, responding_to: Some(7), ack_id: Some(2), payload: Some(Payload::Ack(Ack { lost_events: 1234 })) };
+    let env = Envelope { id: 4, responding_to: Some(7), ack_id: Some(2), payload: Some(Payload::Ack(Ack { lost_events: 1234, ..Default::default() })) };
     let back = round_trip(&env);
     assert_eq!(back, env);
     let Some(Payload::Ack(ack)) = back.payload else { panic!("not an ack") };

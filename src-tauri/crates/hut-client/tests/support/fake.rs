@@ -119,6 +119,17 @@ struct Daemon {
     replay: ReplayBuffer,
 }
 
+impl Daemon {
+    fn new(generation: u32) -> Self {
+        Self { generation, replay: ReplayBuffer::new(usize::MAX) }
+    }
+
+    /// Its session, as its `Hello` states it.
+    fn session(&self) -> String {
+        format!("fake-session-{}", self.generation)
+    }
+}
+
 struct Link {
     id: u64,
     /// Index into `link_frames`.
@@ -253,6 +264,30 @@ impl FakeHost {
         end_link(&mut st, None);
     }
 
+    /// Another app's fresh connect under the same identifier: our daemon is
+    /// killed and a new one (the other app's) now runs, with `replies`
+    /// answers to the other app's requests waiting in its replay buffer. Our
+    /// link ends as if the proxy relayed the death.
+    pub fn replace_daemon(&self, replies: u32) {
+        let mut st = self.st.lock().unwrap();
+        end_link(&mut st, Some(EXIT_FORWARDING));
+        st.generation += 1;
+        let mut daemon = Daemon::new(st.generation);
+        for to in 1..=replies {
+            let body = serde_json::to_vec(&json!({"cmd": "someone else's", "generation": st.generation})).unwrap();
+            daemon
+                .replay
+                .send(Envelope {
+                    responding_to: Some(to),
+                    payload: Some(Payload::Response(Response { result: body })),
+                    ..Default::default()
+                })
+                .expect("unbounded");
+        }
+        daemon.replay.receive(&Envelope { id: replies, ..Default::default() });
+        st.daemon = Some(daemon);
+    }
+
     /// `kill -9` the daemon: its session is gone, its link ends with 90.
     pub fn kill_daemon(&self) {
         let mut st = self.st.lock().unwrap();
@@ -360,7 +395,7 @@ impl Transport for FakeHost {
                 st.daemon = None;
                 end_link(&mut st, Some(EXIT_SERVER_NOT_RUNNING));
                 st.generation += 1;
-                st.daemon = Some(Daemon { generation: st.generation, replay: ReplayBuffer::new(usize::MAX) });
+                st.daemon = Some(Daemon::new(st.generation));
             }
             // The newest connection wins (the coordinator's wave-2 deviation).
             end_link(&mut st, Some(EXIT_FORWARDING));
@@ -492,7 +527,21 @@ fn handle(shared: &Arc<Mutex<HostState>>, id: u64, env: Envelope) {
         return;
     }
 
-    if let Some(Payload::FlushBufferedMessages(_)) = env.payload {
+    if let Some(Payload::FlushBufferedMessages(flush)) = &env.payload {
+        let ours = st.daemon.as_ref().unwrap().session();
+        if !flush.session.is_empty() && flush.session != ours {
+            // Another daemon's session: refuse out of sequence, apply
+            // nothing, and close, as `hut_server::daemon` does.
+            let refusal = Envelope {
+                id: 0,
+                responding_to: Some(env.id),
+                payload: Some(Payload::Ack(Ack { lost_events: 0, session: ours })),
+                ..Default::default()
+            };
+            write(&st, &refusal);
+            end_link(&mut st, Some(EXIT_FORWARDING));
+            return;
+        }
         let daemon = st.daemon.as_mut().unwrap();
         daemon.replay.receive(&Envelope { id: 0, ack_id: env.ack_id, ..Default::default() });
         let resends = daemon.replay.flush();
@@ -500,7 +549,7 @@ fn handle(shared: &Arc<Mutex<HostState>>, id: u64, env: Envelope) {
             write(&st, &resend);
         }
         let lost_events = std::mem::take(&mut st.lost_events);
-        reply(&mut st, env.id, Payload::Ack(Ack { lost_events }));
+        reply(&mut st, env.id, Payload::Ack(Ack { lost_events, ..Default::default() }));
         return;
     }
     if st.daemon.as_mut().unwrap().replay.receive(&env) == Receipt::Duplicate {
@@ -521,7 +570,8 @@ fn handle(shared: &Arc<Mutex<HostState>>, id: u64, env: Envelope) {
                 Mismatch::Always => true,
             };
             let proto = if stale { PROTO_VERSION + 1 } else { PROTO_VERSION };
-            let hello = Hello { proto, build: FAKE_BUILD.into(), caps: st.caps.clone() };
+            let session = st.daemon.as_ref().unwrap().session();
+            let hello = Hello { proto, build: FAKE_BUILD.into(), caps: st.caps.clone(), session };
             reply(&mut st, env.id, Payload::Hello(hello));
         }
         Some(Payload::Ping(_)) => {

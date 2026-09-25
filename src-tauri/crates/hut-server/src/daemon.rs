@@ -606,7 +606,7 @@ impl Session {
             if lost_events > 0 {
                 log(Level::Info, format_args!("{lost_events} events were dropped while no client was attached"));
             }
-            return self.reply(out, env.id, Payload::Ack(Ack { lost_events }));
+            return self.reply(out, env.id, Payload::Ack(Ack { lost_events, ..Default::default() }));
         }
         let receipt = self.replay.receive(&env);
         if !self.synced {
@@ -627,6 +627,7 @@ impl Session {
                     proto: PROTO_VERSION,
                     build: env!("CARGO_PKG_VERSION").to_string(),
                     caps: handlers::served_caps(),
+                    session: String::new(),
                 };
                 self.reply(out, env.id, Payload::Hello(ours))
             }

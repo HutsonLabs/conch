@@ -21,7 +21,7 @@ mod support;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use hut_proto::envelope::Payload;
+use hut_proto::envelope::{FlushBufferedMessages, Payload};
 use support::*;
 
 #[test]
@@ -133,4 +133,56 @@ fn reconnect_with_nothing_in_flight_resends_nothing() {
     let got = second.link.drain(Duration::from_millis(700));
     let replies: Vec<_> = got.iter().map(|e| e.responding_to).collect();
     assert_eq!(replies, vec![Some(flush.id)], "only the flush's Ack: {got:?}");
+}
+
+/// A resume that names another daemon's session (another app's daemon now
+/// holds the identifier, or ours restarted) is refused: an out-of-sequence
+/// `Ack` (id 0) with the daemon's own session, nothing applied (not the
+/// flush's ack, not the resends after it), and the connection closed. The
+/// right session still resumes afterwards.
+#[test]
+fn a_flush_naming_another_session_is_refused_and_applies_nothing() {
+    let home = Home::new();
+    let mut s = Session::new();
+    let mut first = Proxy::spawn(&home, "ws", false);
+    let theirs = handshake(&mut first.link, &mut s);
+    assert!(theirs.session.len() >= 16, "the daemon states its session: {theirs:?}");
+    // An answer we never read, so it stays unacked on the daemon.
+    let unread = s.stamp(ping());
+    first.link.send(&unread);
+    first.link.expect("Ack (to be discarded)");
+    first.kill9();
+
+    let mut second = Proxy::spawn(&home, "ws", true);
+    let mut flush = s.flush_request(50);
+    flush.ack_id = Some(99);
+    flush.payload = Some(Payload::FlushBufferedMessages(FlushBufferedMessages { session: "someone-else".into() }));
+    second.link.send(&flush);
+    let resent = s.stamp(ping());
+    second.link.send(&resent);
+    let refusal = second.link.expect("the refusal");
+    assert_eq!(refusal.id, 0, "out of sequence: {refusal:?}");
+    assert_eq!(refusal.responding_to, Some(50));
+    match refusal.payload {
+        Some(Payload::Ack(ack)) => assert_eq!(ack.session, theirs.session),
+        other => panic!("expected Ack, got {other:?}"),
+    }
+    assert!(second.link.frames_eof(WAIT), "the connection is closed");
+
+    let mut third = Proxy::spawn(&home, "ws", true);
+    let mut flush = s.flush_request(60);
+    flush.payload = Some(Payload::FlushBufferedMessages(FlushBufferedMessages { session: theirs.session.clone() }));
+    third.link.send(&flush);
+    for resend in s.replay.flush() {
+        third.link.send(&resend);
+    }
+    let got = third.link.drain(Duration::from_millis(700));
+    let replies: Vec<_> = got.iter().map(|e| e.responding_to).collect();
+    assert!(replies.contains(&Some(unread.id)), "the refused flush trimmed nothing: {replies:?}");
+    assert_eq!(
+        replies.iter().filter(|r| **r == Some(resent.id)).count(),
+        1,
+        "the ping sent behind the refused flush ran once, on the resume: {replies:?}"
+    );
+    assert!(replies.contains(&Some(60)), "resumed: {replies:?}");
 }

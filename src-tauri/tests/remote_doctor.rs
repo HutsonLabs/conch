@@ -204,7 +204,7 @@ fn a_protocol_mismatch_fails_the_handshake() {
         id: 1,
         responding_to: Some(1),
         ack_id: None,
-        payload: Some(Payload::Hello(Hello { proto: PROTO_VERSION + 1, build: "0.0.1".to_string(), caps: Vec::new() })),
+        payload: Some(Payload::Hello(Hello { proto: PROTO_VERSION + 1, build: "0.0.1".to_string(), caps: Vec::new(), ..Default::default() })),
     };
     let octal: String = encode_frame(&theirs).unwrap().iter().map(|b| format!("\\{b:03o}")).collect();
     let manifest = plant_server(&fx, &format!("printf '{octal}'; cat >/dev/null"));

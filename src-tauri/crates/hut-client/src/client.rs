@@ -198,6 +198,7 @@ impl ClientConfig {
                 proto: PROTO_VERSION,
                 build: env!("CARGO_PKG_VERSION").to_string(),
                 caps: APP_CAPS.iter().map(|c| c.to_string()).collect(),
+                session: String::new(),
             },
             replay_capacity: REPLAY_CAPACITY,
             timing: Timing::default(),
@@ -1341,7 +1342,7 @@ impl Shared {
                 let flush = Envelope {
                     id: FLUSH_ID,
                     ack_id: Some(i.replay.max_received()),
-                    payload: Some(Payload::FlushBufferedMessages(FlushBufferedMessages {})),
+                    payload: Some(Payload::FlushBufferedMessages(FlushBufferedMessages::default())),
                     ..Default::default()
                 };
                 i.write(flush);
