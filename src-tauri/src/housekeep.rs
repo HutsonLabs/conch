@@ -551,6 +551,7 @@ pub(crate) fn scan_repo(
 /// One repo's sweep, the per-host half of [`housekeep_scan`] as a workspace
 /// command: an SSH `conn` runs it on that host's hut-server (routed there
 /// before this arm), so here it is this machine's.
+#[tauri::command(async)]
 pub fn housekeep_scan_repo(
     repo: String,
     exclude: Option<Vec<String>>,
@@ -564,6 +565,7 @@ pub fn housekeep_scan_repo(
 
 /// One leftover's removal, the per-host half of [`housekeep_remove`] as a
 /// workspace command (see [`housekeep_scan_repo`]).
+#[tauri::command(async)]
 pub fn housekeep_remove_leftover(
     kind: String,
     repo: String,

@@ -2404,6 +2404,8 @@ fn main() {
             housekeep::housekeep_footprint,
             housekeep::housekeep_scan,
             housekeep::housekeep_remove,
+            housekeep::housekeep_scan_repo,
+            housekeep::housekeep_remove_leftover,
             housekeep::housekeep_autoclean,
             anchors::anchors_load,
             anchors::anchors_apply,
