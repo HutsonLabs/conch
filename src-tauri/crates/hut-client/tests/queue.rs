@@ -155,3 +155,34 @@ async fn requests_in_flight_when_the_workspace_disconnects_never_run_later() {
     let cmds: Vec<String> = host.applied().into_iter().map(|a| a.cmd).collect();
     assert_eq!(cmds, vec!["fs_list"], "nothing settled at the disconnect ran behind the caller's back");
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_first_connect_that_succeeds_on_a_second_try_closes_its_incident() {
+    // A workspace restored before the network is up: the first connect
+    // fails (incident 1), a later connect succeeds. The next outage must be
+    // a new incident with its own error, not the first connect's.
+    let host = FakeHost::new();
+    let client = Arc::new(hut_client::RemoteClient::new(Arc::new(host.clone()), support::config("ws", &["fs"])));
+    let events = support::Events::record(&client);
+    host.set_connect_error(Some(
+        hut_proto::RemoteError::new(Stage::Connect, Kind::Transient, hut_proto::Remedy::Retry).with_detail("FIRST"),
+    ));
+    client.connect().await.expect_err("the network is not up yet");
+    host.set_connect_error(None);
+    client.connect().await.expect("the second connect works");
+    assert_eq!(client.state(), LinkState::Connected);
+
+    host.set_refusing(true);
+    host.kill_daemon();
+    wait_state(&client, LinkState::Disconnected, Duration::from_secs(10)).await;
+    let incidents = events.incidents();
+    assert_eq!(incidents.len(), 2, "the new outage is shown: {incidents:?}");
+    assert_eq!(incidents[1].detail, "connection refused");
+    match client.request("fs_list", json!({})).await {
+        Err(RequestError::Disconnected { incident, error }) => {
+            assert_eq!(incident, 2, "a new incident");
+            assert_eq!(error.detail, "connection refused", "the new failure, not the first connect's");
+        }
+        other => panic!("expected Disconnected, got {other:?}"),
+    }
+}
