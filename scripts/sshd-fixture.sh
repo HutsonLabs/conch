@@ -11,6 +11,11 @@
 #                                            run a command on it as `hut`
 #   scripts/sshd-fixture.sh fault MODE [N]   set the asset server's fault
 #   scripts/sshd-fixture.sh down [--name N | --all [--assets]]
+#   scripts/sshd-fixture.sh gc [--hours N] [--ns NS]
+#                                            remove fixture containers and
+#                                            networks older than N hours
+#                                            (default 24), of every
+#                                            namespace or only NS
 #
 # `up` options:
 #   --distro debian|alpine   image flavour (default debian)
@@ -40,6 +45,17 @@
 # other's containers. `--name` stays the logical name; the env names the
 # docker one. `up` and `down` hold a lock on the state dir, so parallel calls
 # queue instead of racing to create the same objects.
+#
+# Owners: an `up` with $HUT_FIXTURE_OWNER set to a pid (the test suites pass
+# their own) holds the namespace for that process. Once the last live owner
+# has exited, however it exited, a watcher the first `up` of each owner left
+# behind runs `down --all` for the namespace, so a finished test binary
+# leaves no containers or network behind (leaked networks use up docker's
+# address pools). An `up` without an owner is held until `down` or `gc`.
+# `gc` is the sweep for whatever an older script, a crash of the watcher or
+# a manual `up` left: it removes containers and networks labelled
+# `hut.fixture.ns` (never anything by name alone) that are older than the
+# cutoff.
 #
 # Images are built for $DOCKER_DEFAULT_PLATFORM, or the docker host's own
 # architecture, and tagged with it, so amd64 and arm64 hosts can be run side
@@ -252,6 +268,42 @@ HUT_SSH_IT_ASSET_REPO=$ASSET_REPO
 EOF
 }
 
+# The live owners' lease files of this namespace.
+LEASES="$STATE/leases/$NS"
+
+# Hold the namespace for $HUT_FIXTURE_OWNER (under the lock): record its
+# lease, and on its first `up` leave a watcher that releases it once the
+# process is gone.
+hold_for_owner() {
+  local owner="${HUT_FIXTURE_OWNER:-}"
+  [ -n "$owner" ] || return 0
+  [[ "$owner" =~ ^[1-9][0-9]*$ ]] || die "bad HUT_FIXTURE_OWNER '$owner' (a pid)"
+  mkdir -p "$LEASES"
+  [ -e "$LEASES/$owner" ] && return 0
+  : > "$LEASES/$owner"
+  # Detached, and off the caller's pipes, so the caller's read of `up`'s
+  # output ends when `up` does.
+  HUT_FIXTURE_OWNER= nohup "$0" _release "$owner" </dev/null >/dev/null 2>&1 &
+}
+
+# Wait for `owner` to exit, then drop its lease, and tear the namespace
+# down unless another live owner still holds it.
+cmd_release() {
+  local owner="${1:?}" l p
+  while kill -0 "$owner" 2>/dev/null; do sleep 1; done
+  lock
+  rm -f "$LEASES/$owner"
+  for l in "$LEASES"/*; do
+    [ -e "$l" ] || continue
+    p="$(basename "$l")"
+    if kill -0 "$p" 2>/dev/null; then
+      return 0
+    fi
+    rm -f "$l"
+  done
+  down_all 0
+}
+
 cmd_up() {
   local distro=debian name="" rebuild=0 home=/home/hut
   local -a envs=() mounts=()
@@ -301,6 +353,7 @@ cmd_up() {
   local spec ctr
   ctr="$(container "$name")"
   spec="$(printf '%s ' "$(image_for "$distro")" "$home" "${envs[@]+"${envs[@]}"}" "${mounts[@]+"${mounts[@]}"}" | shasum | cut -c1-12)"
+  hold_for_owner
   if running "$ctr" && [ "$(docker inspect -f '{{index .Config.Labels "hut.fixture.spec"}}' "$ctr")" = "$spec" ] \
      && [ "$rebuild" = 0 ] && [ -f "$STATE/$name/env" ]; then
     cat "$STATE/$name/env"
@@ -379,24 +432,72 @@ remove_state() {
 # `--all` stays inside this namespace: its containers, its network, and the
 # per-container state whose env names it. Other worktrees and scopes are left
 # running.
+# This namespace's containers, network and per-container state; the asset
+# tree too when $1 is 1. The caller holds the lock.
+down_all() {
+  local assets="$1" d
+  docker ps -aq --filter "label=hut.fixture.ns=$NS" | xargs docker rm -f >/dev/null 2>&1 || true
+  docker network rm "$NET" >/dev/null 2>&1 || true
+  for d in "$STATE"/*/; do
+    d="$(basename "$d")"
+    [ "$d" = assets ] || [ "$d" = leases ] || ! [[ "$d" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] \
+      || ! grep -qx "HUT_SSH_IT_NS=$NS" "$STATE/$d/env" 2>/dev/null || remove_state "$d"
+  done
+  if [ "$assets" = 1 ]; then rm -rf "${STATE:?}/assets"; fi
+}
+
 cmd_down() {
   lock
   if [ "${1:-}" = --all ]; then
-    local assets=0 d
+    local assets=0
     [ "${2:-}" = --assets ] && assets=1
-    docker ps -aq --filter "label=hut.fixture.ns=$NS" | xargs docker rm -f >/dev/null 2>&1 || true
-    docker network rm "$NET" >/dev/null 2>&1 || true
-    for d in "$STATE"/*/; do
-      d="$(basename "$d")"
-      [ "$d" = assets ] || ! [[ "$d" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] \
-        || ! grep -qx "HUT_SSH_IT_NS=$NS" "$STATE/$d/env" 2>/dev/null || remove_state "$d"
-    done
-    [ "$assets" = 1 ] && rm -rf "${STATE:?}/assets"
+    down_all "$assets"
     return 0
   fi
   local name; name="$(name_arg "$@")"
   docker rm -f "$(container "$name")" >/dev/null 2>&1 || true
   remove_state "$name"
+}
+
+# Seconds since the epoch of a container's `Created` (RFC 3339, UTC; a
+# network's is a time, whose `.Unix` says it directly).
+epoch_of() {
+  local t="${1:0:19}"
+  date -u -j -f '%Y-%m-%dT%H:%M:%S' "$t" +%s 2>/dev/null || date -u -d "${t}Z" +%s
+}
+
+# Remove fixture containers, then networks, labelled `hut.fixture.ns` (of
+# namespace NS only, with --ns) and created more than N hours ago. A
+# network something younger still uses is left for the next sweep.
+cmd_gc() {
+  local hours=24 ns="" filter now cutoff id created
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --hours) hours="$2"; shift ;;
+      --hours=*) hours="${1#*=}" ;;
+      --ns) ns="$2"; shift ;;
+      --ns=*) ns="${1#*=}" ;;
+      *) die "gc: unknown option $1" ;;
+    esac
+    shift
+  done
+  [[ "$hours" =~ ^[0-9]+$ ]] || die "gc: --hours must be a whole number"
+  [ -z "$ns" ] || [[ "$ns" =~ ^[A-Za-z0-9]+$ ]] || die "gc: bad --ns '$ns'"
+  filter="label=hut.fixture.ns${ns:+=$ns}"
+  now="$(date -u +%s)"
+  cutoff=$((now - hours * 3600))
+  for id in $(docker ps -aq --filter "$filter"); do
+    created="$(epoch_of "$(docker inspect -f '{{.Created}}' "$id")")" || continue
+    if [ "$created" -le "$cutoff" ]; then
+      docker rm -f "$id" >/dev/null 2>&1 || true
+    fi
+  done
+  for id in $(docker network ls -q --filter "$filter"); do
+    created="$(docker network inspect -f '{{.Created.Unix}}' "$id")" || continue
+    if [ "$created" -le "$cutoff" ]; then
+      docker network rm "$id" >/dev/null 2>&1 || true
+    fi
+  done
 }
 
 sub="${1:-}"
@@ -408,5 +509,7 @@ case "$sub" in
   ssh) cmd_ssh "$@" ;;
   fault) cmd_fault "$@" ;;
   down) cmd_down "$@" ;;
+  gc) cmd_gc "$@" ;;
+  _release) cmd_release "$@" ;;
   *) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 2 ;;
 esac

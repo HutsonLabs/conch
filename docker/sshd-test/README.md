@@ -10,6 +10,7 @@ scripts/sshd-fixture.sh up                      # Debian host, prints its env
 scripts/sshd-fixture.sh up --distro alpine      # Alpine (musl, busybox) host
 scripts/sshd-fixture.sh ssh ls repo             # run a command as `hut`
 scripts/sshd-fixture.sh down --all              # remove every fixture container
+scripts/sshd-fixture.sh gc --hours 6            # sweep fixture containers/networks older than 6 h
 
 HUT_SSH_IT=1 cargo test --test remote_conformance   # from src-tauri/
 HUT_SSH_IT=1 cargo test --test sshd_fixture         # the fixtures' own self-test
@@ -21,8 +22,10 @@ HUT_SSH_IT=1 cargo test --test remote_perf -- --nocapture   # the Phase 4 perf g
 
 The conformance suite (`src-tauri/tests/remote_conformance.rs`) runs `up`
 itself, with `--name hut-conformance-<distro>`. By default it uses Debian;
-set `HUT_SSH_IT_DISTRO=alpine` for Alpine. It leaves the container running,
-so the next run starts fast.
+set `HUT_SSH_IT_DISTRO=alpine` for Alpine. The suites pass their own pid as
+`HUT_FIXTURE_OWNER`, so a scope's containers and network are removed once
+the test binary that brought them up has exited (see "Sharing one
+machine").
 
 ## What `up` gives you
 
@@ -207,6 +210,16 @@ at once:
   gone.
 - `down --all` stays in its namespace: it removes that namespace's
   containers and network, and the state of containers whose env names it.
+- An `up` with `HUT_FIXTURE_OWNER=<pid>` holds the namespace for that
+  process (a lease under `<state>/leases/<ns>/`). When the last live owner
+  has exited, however it exited, a watcher left by its first `up` runs
+  `down --all` for the namespace. Every test suite does this, so leaked
+  fixture networks no longer use up docker's address pools. An `up` without
+  an owner (by hand) stays until `down`.
+- `gc [--hours N] [--ns NS]` removes fixture containers and networks
+  created more than N hours ago (default 24), in every namespace of every
+  worktree, or only NS. It goes by the `hut.fixture.ns` label only: nothing
+  else on the docker host is touched, whatever its name.
 
 ## Docker notes
 

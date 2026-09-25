@@ -231,6 +231,8 @@ impl Fixture {
         let out = Command::new(repo_root().join("scripts/sshd-fixture.sh"))
             .args(&args)
             .env("HUT_FIXTURE_SCOPE", scope)
+            // The scope is torn down once this test binary exits.
+            .env("HUT_FIXTURE_OWNER", std::process::id().to_string())
             .output()
             .expect("run sshd-fixture.sh");
         assert!(out.status.success(), "sshd-fixture.sh up {switches:?} failed:\n{}", String::from_utf8_lossy(&out.stderr));

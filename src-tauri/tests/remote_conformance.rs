@@ -318,6 +318,8 @@ fn ssh_host() -> &'static Host {
         let script = repo_root().join("scripts/sshd-fixture.sh");
         let out = Command::new(&script)
             .args(["up", "--distro", &distro, "--name", &format!("hut-conformance-{distro}")])
+            // The fixture is torn down once this test binary exits.
+            .env("HUT_FIXTURE_OWNER", std::process::id().to_string())
             .output()
             .unwrap_or_else(|e| panic!("cannot run {}: {e}", script.display()));
         assert!(
