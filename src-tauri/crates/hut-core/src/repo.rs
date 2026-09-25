@@ -1,0 +1,1014 @@
+// repo: the rest of the git capability, the commands behind the git view
+// (diffs, history, blame, staging, commits, branches, stashes, remotes) and
+// Claude's worktrees, for hut-server to serve on the host that holds the
+// repo.
+//
+// Each is the app's local arm (src-tauri/src/worktrees.rs) with the same
+// git invocations, parsers and reply shapes, field names included, so the
+// frontend can't tell which one answered. The app's own copies move over to
+// these in a later B4.1 slice; until then a fix to one belongs in both.
+//
+// Every git failure is `CoreError::Git` with git's trimmed stderr, the text
+// the app has always shown. What the app computes locally (the AI commit
+// message draft, the status service's pushed snapshots, the worktree
+// watcher's events) stays out: `commit_message_inputs` returns only the
+// host-side inputs to the draft.
+
+use std::path::Path;
+
+use serde::Serialize;
+
+use crate::fs::looks_binary;
+use crate::git::{run, run_input, Output};
+use crate::CoreError;
+
+/// `git -C <path> <args>`, its stdout on success, `Git(stderr)` otherwise.
+fn git_out(path: &Path, args: &[&str]) -> Result<String, CoreError> {
+    let o = run(path, args)?;
+    if o.success {
+        Ok(o.stdout)
+    } else {
+        Err(git_error(&o))
+    }
+}
+
+/// A failed run's error: git's trimmed stderr.
+fn git_error(o: &Output) -> CoreError {
+    CoreError::Git(o.stderr.trim().to_string())
+}
+
+/// Whether `rev` names a commit (`rev-parse --verify --quiet`).
+fn rev_exists(path: &Path, rev: &str) -> bool {
+    run(path, &["rev-parse", "--verify", "--quiet", rev]).is_ok_and(|o| o.success)
+}
+
+/// A user-supplied revision must never parse as a git option.
+fn check_rev(rev: &str) -> Result<(), CoreError> {
+    if rev.is_empty() || rev.starts_with('-') {
+        return Err(CoreError::Refused(format!("invalid revision: {rev:?}")));
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Diffs
+// ---------------------------------------------------------------------------
+
+/// How many untracked files get individual line counts; past it,
+/// `untracked_capped` says so.
+const MAX_UNTRACKED: usize = 64;
+
+/// One file's line churn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FileStat {
+    pub path: String,
+    pub added: u64,
+    pub deleted: u64,
+}
+
+/// The titlebar's `+N −M` and the git view's per-row badges. snake_case on
+/// the wire, as the app has always sent it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DiffStat {
+    pub files: Vec<FileStat>,
+    pub added: u64,
+    pub deleted: u64,
+    pub files_changed: usize,
+    pub untracked_capped: bool,
+    pub untracked_total: usize,
+}
+
+/// Per-file and total added/deleted lines for the working tree: one
+/// `diff --numstat HEAD` (staged and unstaged together) plus the first
+/// [`MAX_UNTRACKED`] untracked files counted by reading them. Lenient: a
+/// non-repo or an unborn HEAD is "nothing changed", never an error.
+pub fn diff_stat(path: &Path) -> DiffStat {
+    let mut files = Vec::new();
+    if let Ok(o) = run(path, &["diff", "--numstat", "HEAD"]) {
+        if o.success {
+            parse_numstat(&o.stdout, &mut files);
+        }
+    }
+    let untracked: Vec<String> = run(path, &["ls-files", "--others", "--exclude-standard", "-z"])
+        .ok()
+        .filter(|o| o.success)
+        .map(|o| {
+            o.stdout
+                .split('\0')
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default();
+    for rel in untracked.iter().take(MAX_UNTRACKED) {
+        files.push(FileStat {
+            path: rel.clone(),
+            added: untracked_adds(path, rel),
+            deleted: 0,
+        });
+    }
+    DiffStat {
+        added: files.iter().map(|f| f.added).sum(),
+        deleted: files.iter().map(|f| f.deleted).sum(),
+        files_changed: files.len(),
+        untracked_capped: untracked.len() > MAX_UNTRACKED,
+        untracked_total: untracked.len(),
+        files,
+    }
+}
+
+/// Parse `diff --numstat` onto `files`. A binary file's `-` counts are 0:
+/// it's still a changed file.
+fn parse_numstat(out: &str, files: &mut Vec<FileStat>) {
+    for line in out.lines() {
+        let mut f = line.splitn(3, '\t');
+        let (Some(a), Some(d), Some(p)) = (f.next(), f.next(), f.next()) else {
+            continue;
+        };
+        files.push(FileStat {
+            path: numstat_path(p),
+            added: a.parse().unwrap_or(0),
+            deleted: d.parse().unwrap_or(0),
+        });
+    }
+}
+
+/// numstat spells a rename `old => new` or `pre{a => b}post`; the git view
+/// keys rows on the new path, so both collapse to it.
+fn numstat_path(p: &str) -> String {
+    let Some(arrow) = p.find(" => ") else {
+        return p.to_string();
+    };
+    if let (Some(open), Some(close)) = (p.find('{'), p.find('}')) {
+        if open < arrow && arrow < close {
+            let joined = format!("{}{}{}", &p[..open], &p[arrow + 4..close], &p[close + 1..]);
+            return joined.replace("//", "/");
+        }
+    }
+    p[arrow + 4..].to_string()
+}
+
+/// Lines an all-additions diff of an untracked file would count, read
+/// directly instead of a git run per file. Binary or over 1 MB is 0, like
+/// numstat's `-`.
+fn untracked_adds(root: &Path, rel: &str) -> u64 {
+    let p = root.join(rel);
+    let Ok(md) = std::fs::metadata(&p) else {
+        return 0;
+    };
+    if !md.is_file() || md.len() > 1_000_000 {
+        return 0;
+    }
+    let Ok(bytes) = std::fs::read(&p) else {
+        return 0;
+    };
+    if looks_binary(&bytes) || bytes.is_empty() {
+        return 0;
+    }
+    // git counts a final line without its newline too.
+    let nl = bytes.iter().filter(|&&b| b == b'\n').count() as u64;
+    if bytes.ends_with(b"\n") {
+        nl
+    } else {
+        nl + 1
+    }
+}
+
+/// One changed file's unified diff: index vs HEAD when `staged`, work tree
+/// vs index otherwise. An untracked file has no index side, so it gets an
+/// all-additions diff against /dev/null (which exits 1 whenever it prints,
+/// so its stdout is taken whatever the status).
+pub fn file_diff(path: &Path, file: &str, staged: bool) -> Result<String, CoreError> {
+    let text = if staged {
+        git_out(path, &["diff", "--cached", "--", file])?
+    } else {
+        git_out(path, &["diff", "--", file])?
+    };
+    if !text.is_empty() || staged {
+        return Ok(text);
+    }
+    Ok(run(path, &["diff", "--no-index", "--", "/dev/null", file])?.stdout)
+}
+
+/// `diff -U0` of one file, work tree vs index, for the editor's gutter
+/// marks: no context lines, and no pager, color or external diff tool
+/// whatever the user's config says. An untracked file yields "".
+pub fn gutter_diff(path: &Path, file: &str) -> Result<String, CoreError> {
+    git_out(
+        path,
+        &["diff", "--no-color", "--no-ext-diff", "-U0", "--", file],
+    )
+}
+
+// ---------------------------------------------------------------------------
+// History and blame
+// ---------------------------------------------------------------------------
+
+/// The per-commit fields, NUL-separated: hash, short hash, author, email,
+/// author time, subject, decorations.
+const LOG_FIELDS: &str = "%H%x00%h%x00%an%x00%ae%x00%at%x00%s%x00%D";
+
+/// One history entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Commit {
+    pub hash: String,
+    pub short_hash: String,
+    pub author: String,
+    pub email: String,
+    /// Author time, unix seconds.
+    pub date: i64,
+    pub subject: String,
+    /// Decorations ("HEAD -> main", "origin/main", "tag: v1"), verbatim.
+    pub refs: Vec<String>,
+}
+
+/// The seven [`LOG_FIELDS`] values as a [`Commit`].
+fn commit_from(f: &[&str]) -> Commit {
+    Commit {
+        hash: f[0].to_string(),
+        short_hash: f[1].to_string(),
+        author: f[2].to_string(),
+        email: f[3].to_string(),
+        date: f[4].trim().parse().unwrap_or(0),
+        subject: f[5].to_string(),
+        refs: f[6]
+            .split(", ")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect(),
+    }
+}
+
+/// Commit history, newest first: `limit` (default 50) from `skip` (default
+/// 0), or one file's with `--follow` so a rename doesn't end the trail. An
+/// unborn HEAD is empty history.
+pub fn log(
+    path: &Path,
+    limit: Option<u32>,
+    skip: Option<u32>,
+    file: Option<&str>,
+) -> Result<Vec<Commit>, CoreError> {
+    // \x01 separates records: a subject can hold anything but NUL and SOH.
+    let fmt = format!("--format={LOG_FIELDS}%x01");
+    let n = format!("-n{}", limit.unwrap_or(50));
+    let sk = format!("--skip={}", skip.unwrap_or(0));
+    let mut args = vec!["log", &n, &sk, &fmt];
+    if let Some(f) = file {
+        args.extend(["--follow", "--", f]);
+    }
+    let o = run(path, &args)?;
+    if !o.success {
+        if o.stderr.contains("does not have any commits") {
+            return Ok(Vec::new());
+        }
+        return Err(git_error(&o));
+    }
+    Ok(o.stdout
+        .split('\u{1}')
+        // git prints a newline after each record's expansion.
+        .map(|r| r.trim_start_matches(['\n', '\r']))
+        .filter(|r| !r.is_empty())
+        .filter_map(|rec| {
+            let f: Vec<&str> = rec.splitn(7, '\0').collect();
+            (f.len() == 7).then(|| commit_from(&f))
+        })
+        .collect())
+}
+
+/// One commit in full.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Shown {
+    pub meta: Commit,
+    /// The message body, "" for a subject-only commit.
+    pub body: String,
+    /// The commit's unified diff, or only `file`'s hunks.
+    pub diff: String,
+}
+
+/// A commit's meta, body and diff (only `file`'s part when given).
+pub fn show(path: &Path, hash: &str, file: Option<&str>) -> Result<Shown, CoreError> {
+    check_rev(hash)?;
+    let fmt = format!("--format={LOG_FIELDS}%x00%b");
+    let out = git_out(path, &["show", "--no-patch", &fmt, hash])?;
+    // splitn(8) keeps every byte after the seventh NUL in the body.
+    let f: Vec<&str> = out.splitn(8, '\0').collect();
+    if f.len() != 8 {
+        return Err(CoreError::Git("unparseable git show output".into()));
+    }
+    let mut args = vec!["show", "--format=", "--patch", hash];
+    if let Some(file) = file {
+        args.extend(["--", file]);
+    }
+    let diff = git_out(path, &args)?;
+    Ok(Shown {
+        meta: commit_from(&f[..7]),
+        body: f[7].trim().to_string(),
+        diff,
+    })
+}
+
+/// Who last touched one line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Blame {
+    pub hash: String,
+    pub short_hash: String,
+    pub author: String,
+    /// Author time, unix seconds.
+    pub date: i64,
+    pub subject: String,
+    /// The line isn't committed yet (git's all-zero hash).
+    pub is_uncommitted: bool,
+}
+
+/// `blame --porcelain` of 1-based `line` of `file`.
+pub fn blame_line(path: &Path, file: &str, line: u32) -> Result<Blame, CoreError> {
+    let range = format!("{line},{line}");
+    let out = git_out(path, &["blame", "--porcelain", "-L", &range, "--", file])?;
+    parse_blame(&out).ok_or_else(|| CoreError::Git("unparseable blame output".into()))
+}
+
+/// One porcelain blame block: the header's first token is the hash, then
+/// `author`/`author-time`/`summary` fields up to the tab-led content line.
+fn parse_blame(out: &str) -> Option<Blame> {
+    let mut lines = out.lines();
+    let hash = lines.next()?.split(' ').next()?.to_string();
+    if hash.is_empty() || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let (mut author, mut date, mut subject) = (String::new(), 0, String::new());
+    for l in lines {
+        if let Some(v) = l.strip_prefix("author ") {
+            author = v.to_string();
+        } else if let Some(v) = l.strip_prefix("author-time ") {
+            date = v.trim().parse().unwrap_or(0);
+        } else if let Some(v) = l.strip_prefix("summary ") {
+            subject = v.to_string();
+        } else if l.starts_with('\t') {
+            break;
+        }
+    }
+    Some(Blame {
+        short_hash: hash.get(..7).unwrap_or(&hash).to_string(),
+        is_uncommitted: hash.bytes().all(|b| b == b'0'),
+        hash,
+        author,
+        date,
+        subject,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Staging and committing
+// ---------------------------------------------------------------------------
+
+/// Stage one path (a file, or an untracked directory).
+pub fn stage(path: &Path, file: &str) -> Result<(), CoreError> {
+    git_out(path, &["add", "--", file]).map(drop)
+}
+
+/// Unstage one path. Only an unborn HEAD falls back to dropping the path
+/// from the index: with commits, `rm --cached` would untrack the file.
+pub fn unstage(path: &Path, file: &str) -> Result<(), CoreError> {
+    match git_out(path, &["restore", "--staged", "--", file]) {
+        Ok(_) => Ok(()),
+        Err(e) if rev_exists(path, "HEAD") => Err(e),
+        Err(_) => git_out(path, &["rm", "-r", "--cached", "-q", "--", file]).map(drop),
+    }
+}
+
+/// Throw away a tracked path's unstaged changes. (Untracked files are
+/// discarded through the fs cap instead.)
+pub fn discard(path: &Path, file: &str) -> Result<(), CoreError> {
+    git_out(path, &["restore", "--", file]).map(drop)
+}
+
+/// Apply `patch` (one hunk with its file headers) to the index only,
+/// reversed to unstage it.
+fn apply_to_index(path: &Path, patch: &str, reverse: bool) -> Result<(), CoreError> {
+    // git apply wants a final newline; hunks cut from a diff view may lack it.
+    let patch = if patch.ends_with('\n') {
+        patch.to_string()
+    } else {
+        format!("{patch}\n")
+    };
+    let mut args = vec!["apply", "--cached"];
+    if reverse {
+        args.push("-R");
+    }
+    args.extend(["--unidiff-zero", "-"]);
+    let o = run_input(path, &args, patch.as_bytes())?;
+    if o.success {
+        Ok(())
+    } else if o.stderr.trim().is_empty() {
+        Err(CoreError::Git("git apply failed".into()))
+    } else {
+        Err(git_error(&o))
+    }
+}
+
+/// Stage one hunk.
+pub fn stage_hunk(path: &Path, patch: &str) -> Result<(), CoreError> {
+    apply_to_index(path, patch, false)
+}
+
+/// Unstage one hunk; the work tree is untouched.
+pub fn unstage_hunk(path: &Path, patch: &str) -> Result<(), CoreError> {
+    apply_to_index(path, patch, true)
+}
+
+/// Commit the index; returns git's summary. `amend` rewrites HEAD, but
+/// never a HEAD some remote-tracking branch already contains. A failure
+/// carries stdout and stderr both: hooks report on either.
+pub fn commit(path: &Path, message: &str, amend: bool) -> Result<String, CoreError> {
+    if amend {
+        let published = run(path, &["branch", "--remotes", "--contains", "HEAD"])
+            .is_ok_and(|o| o.success && !o.stdout.trim().is_empty());
+        if published {
+            return Err(CoreError::Refused(
+                "HEAD is already pushed; amend would rewrite published history".into(),
+            ));
+        }
+    }
+    let args: &[&str] = if amend {
+        &["commit", "--amend", "-m", message]
+    } else {
+        &["commit", "-m", message]
+    };
+    let o = run(path, args)?;
+    if o.success {
+        return Ok(o.stdout.trim().to_string());
+    }
+    let msg = [o.stdout.trim(), o.stderr.trim()]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    Err(CoreError::Git(if msg.is_empty() {
+        "git commit failed".into()
+    } else {
+        msg
+    }))
+}
+
+/// What the AI commit-message draft is written from: the staged diff (a
+/// `--stat` summary when it's over 60 kB) and the recent subjects, whose
+/// style the draft copies. The model call itself runs in the app.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CommitMessageInputs {
+    pub diff: String,
+    pub log: String,
+}
+
+/// The inputs for a commit-message draft; `Refused("nothing staged")` when
+/// the index matches HEAD.
+pub fn commit_message_inputs(path: &Path) -> Result<CommitMessageInputs, CoreError> {
+    let mut diff = git_out(path, &["diff", "--cached"])?;
+    if diff.trim().is_empty() {
+        return Err(CoreError::Refused("nothing staged".into()));
+    }
+    if diff.len() > 60_000 {
+        let stat = git_out(path, &["diff", "--cached", "--stat"]).unwrap_or_default();
+        diff = format!("(diff too large — per-file summary instead)\n{stat}");
+    }
+    let log = git_out(path, &["log", "--oneline", "-15"]).unwrap_or_default();
+    Ok(CommitMessageInputs { diff, log })
+}
+
+/// `revert --no-edit <hash>`.
+pub fn revert(path: &Path, hash: &str) -> Result<(), CoreError> {
+    check_rev(hash)?;
+    git_out(path, &["revert", "--no-edit", hash]).map(drop)
+}
+
+/// `reset --soft|--mixed <hash>`. `--hard` is not offered: nothing in the
+/// app destroys work-tree edits without a way back.
+pub fn reset(path: &Path, hash: &str, mode: &str) -> Result<(), CoreError> {
+    check_rev(hash)?;
+    let flag = match mode {
+        "soft" => "--soft",
+        "mixed" => "--mixed",
+        _ => {
+            return Err(CoreError::Refused(format!(
+                "reset mode must be \"soft\" or \"mixed\", got {mode:?}"
+            )))
+        }
+    };
+    git_out(path, &["reset", flag, hash]).map(drop)
+}
+
+// ---------------------------------------------------------------------------
+// Branches
+// ---------------------------------------------------------------------------
+
+/// One `for-each-ref` line per ref, NUL between fields: refname, short
+/// name, HEAD marker, upstream, upstream track.
+const BRANCH_FMT: &str =
+    "%(refname)%00%(refname:short)%00%(HEAD)%00%(upstream:short)%00%(upstream:track)";
+
+/// A local branch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LocalBranch {
+    pub name: String,
+    pub current: bool,
+    pub upstream: Option<String>,
+    /// None without an upstream (or with one that's gone); 0 when in sync.
+    pub ahead: Option<i64>,
+    pub behind: Option<i64>,
+}
+
+/// The branch selector's list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Branches {
+    pub local: Vec<LocalBranch>,
+    /// Remote-tracking names ("origin/main"), symrefs left out.
+    pub remote: Vec<String>,
+}
+
+/// Local and remote-tracking branches, from one `for-each-ref`.
+pub fn branches(path: &Path) -> Result<Branches, CoreError> {
+    let fmt = format!("--format={BRANCH_FMT}");
+    let out = git_out(path, &["for-each-ref", &fmt, "refs/heads", "refs/remotes"])?;
+    let mut b = Branches {
+        local: Vec::new(),
+        remote: Vec::new(),
+    };
+    for line in out.lines() {
+        let f: Vec<&str> = line.splitn(5, '\0').collect();
+        let [refname, short, head, upstream, track] = f[..] else {
+            continue;
+        };
+        if refname.starts_with("refs/heads/") {
+            let (ahead, behind) = if upstream.is_empty() {
+                (None, None)
+            } else {
+                parse_track(track)
+            };
+            b.local.push(LocalBranch {
+                name: short.to_string(),
+                current: head == "*",
+                upstream: (!upstream.is_empty()).then(|| upstream.to_string()),
+                ahead,
+                behind,
+            });
+        } else if refname.starts_with("refs/remotes/") && !refname.ends_with("/HEAD") {
+            b.remote.push(short.to_string());
+        }
+    }
+    Ok(b)
+}
+
+/// `%(upstream:track)` as (ahead, behind): "" is in sync, `[gone]` unknown.
+fn parse_track(track: &str) -> (Option<i64>, Option<i64>) {
+    if track.contains("gone") {
+        return (None, None);
+    }
+    let (mut ahead, mut behind) = (0, 0);
+    for part in track
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .split(',')
+    {
+        let part = part.trim();
+        if let Some(v) = part.strip_prefix("ahead ") {
+            ahead = v.parse().unwrap_or(0);
+        } else if let Some(v) = part.strip_prefix("behind ") {
+            behind = v.parse().unwrap_or(0);
+        }
+    }
+    (Some(ahead), Some(behind))
+}
+
+/// Switch to `branch`. A remote-tracking name with no local branch of its
+/// short name makes a local tracking branch; anything else is a plain
+/// checkout (so an existing local `feat` is never hijacked).
+pub fn checkout(path: &Path, branch: &str) -> Result<(), CoreError> {
+    if !rev_exists(path, &format!("refs/heads/{branch}"))
+        && rev_exists(path, &format!("refs/remotes/{branch}"))
+    {
+        if let Some((_, short)) = branch.split_once('/') {
+            if !short.is_empty() && !rev_exists(path, &format!("refs/heads/{short}")) {
+                return git_out(path, &["checkout", "-b", short, "--track", branch]).map(drop);
+            }
+        }
+    }
+    git_out(path, &["checkout", branch]).map(drop)
+}
+
+/// Create a branch off HEAD, switching to it when `checkout`.
+pub fn branch_create(path: &Path, name: &str, checkout: bool) -> Result<(), CoreError> {
+    let args: &[&str] = if checkout {
+        &["checkout", "-b", name]
+    } else {
+        &["branch", "--", name]
+    };
+    git_out(path, args).map(drop)
+}
+
+/// Delete a local branch: `-d` refuses an unmerged one, `force` is `-D`.
+pub fn branch_delete(path: &Path, name: &str, force: bool) -> Result<(), CoreError> {
+    git_out(
+        path,
+        &["branch", if force { "-D" } else { "-d" }, "--", name],
+    )
+    .map(drop)
+}
+
+/// Rename a local branch.
+pub fn branch_rename(path: &Path, from: &str, to: &str) -> Result<(), CoreError> {
+    git_out(path, &["branch", "-m", "--", from, to]).map(drop)
+}
+
+// ---------------------------------------------------------------------------
+// Stashes
+// ---------------------------------------------------------------------------
+
+/// One stash.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Stash {
+    pub index: u64,
+    /// git's subject ("WIP on main: …", "On feat: <msg>").
+    pub message: String,
+    /// Unix seconds.
+    pub date: i64,
+}
+
+/// Stashes, newest first.
+pub fn stash_list(path: &Path) -> Result<Vec<Stash>, CoreError> {
+    let out = git_out(path, &["stash", "list", "--format=%gd%x00%at%x00%s%x01"])?;
+    Ok(out
+        .split('\u{1}')
+        .map(|r| r.trim_start_matches(['\n', '\r']))
+        .filter(|r| !r.is_empty())
+        .filter_map(|rec| {
+            let f: Vec<&str> = rec.splitn(3, '\0').collect();
+            let [sel, date, message] = f[..] else {
+                return None;
+            };
+            Some(Stash {
+                index: sel
+                    .strip_prefix("stash@{")?
+                    .strip_suffix('}')?
+                    .parse()
+                    .ok()?,
+                message: message.to_string(),
+                date: date.trim().parse().unwrap_or(0),
+            })
+        })
+        .collect())
+}
+
+/// `stash push [--include-untracked] [-m msg]`; a blank message keeps git's
+/// "WIP on <branch>".
+pub fn stash_push(
+    path: &Path,
+    message: Option<&str>,
+    include_untracked: bool,
+) -> Result<(), CoreError> {
+    let mut args = vec!["stash", "push"];
+    if include_untracked {
+        args.push("--include-untracked");
+    }
+    if let Some(m) = message.map(str::trim).filter(|m| !m.is_empty()) {
+        args.extend(["-m", m]);
+    }
+    git_out(path, &args).map(drop)
+}
+
+/// `stash apply|pop stash@{index}`.
+pub fn stash_apply(path: &Path, index: u32, pop: bool) -> Result<(), CoreError> {
+    let sel = format!("stash@{{{index}}}");
+    git_out(path, &["stash", if pop { "pop" } else { "apply" }, &sel]).map(drop)
+}
+
+/// `stash drop stash@{index}`.
+pub fn stash_drop(path: &Path, index: u32) -> Result<(), CoreError> {
+    let sel = format!("stash@{{{index}}}");
+    git_out(path, &["stash", "drop", &sel]).map(drop)
+}
+
+// ---------------------------------------------------------------------------
+// Remotes
+// ---------------------------------------------------------------------------
+
+/// Fetch from the default remote.
+pub fn fetch(path: &Path) -> Result<(), CoreError> {
+    git_out(path, &["fetch"]).map(drop)
+}
+
+/// Pull, fast-forward only (a diverged branch is an error, never a surprise
+/// merge); returns git's summary line.
+pub fn pull(path: &Path) -> Result<String, CoreError> {
+    git_out(path, &["pull", "--ff-only"]).map(|s| s.trim().to_string())
+}
+
+/// How a push landed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum Pushed {
+    /// The current branch was pushed: `{ fallback: false }`.
+    Direct { fallback: bool },
+    /// The branch is protected, so HEAD went to `branch` instead, with the
+    /// PR link the remote offered, if any: `{ fallback: true, branch, prUrl }`.
+    Fallback {
+        fallback: bool,
+        branch: String,
+        #[serde(rename = "prUrl")]
+        pr_url: Option<String>,
+    },
+}
+
+/// Push the current branch, setting `-u origin <branch>` on a first push.
+/// When the remote refuses because the branch is protected, push HEAD to
+/// `push/<branch>-<short sha>` instead (named from HEAD, so a retry of the
+/// same commit is idempotent), leaving local refs alone.
+pub fn push(path: &Path) -> Result<Pushed, CoreError> {
+    let direct = git_out(path, &["push"]).map(drop).or_else(|first| {
+        if !first.to_string().contains("no upstream") {
+            return Err(first);
+        }
+        let branch = git_out(path, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+        git_out(path, &["push", "-u", "origin", branch.trim()]).map(drop)
+    });
+    let err = match direct {
+        Ok(()) => return Ok(Pushed::Direct { fallback: false }),
+        Err(e) => e.to_string(),
+    };
+    if !looks_protected(&err) {
+        return Err(CoreError::Git(err));
+    }
+    let branch = git_out(path, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+    let short = git_out(path, &["rev-parse", "--short", "HEAD"])?;
+    let fallback = format!("push/{}-{}", branch.trim(), short.trim());
+    let o = run(
+        path,
+        &["push", "origin", &format!("HEAD:refs/heads/{fallback}")],
+    )?;
+    if !o.success {
+        return Err(CoreError::Git(format!(
+            "{err}\nfallback push to {fallback} also failed: {}",
+            o.stderr.trim()
+        )));
+    }
+    let pr_url = o
+        .stderr
+        .lines()
+        .filter(|l| l.trim_start().starts_with("remote:"))
+        .find_map(|l| l.find("https://").map(|i| l[i..].trim().to_string()));
+    Ok(Pushed::Fallback {
+        fallback: true,
+        branch: fallback,
+        pr_url,
+    })
+}
+
+/// Does a push failure read as "the branch is protected"? Forges word it
+/// differently; a plain non-fast-forward says "[rejected]", not "[remote
+/// rejected]", so it stays a real error.
+fn looks_protected(err: &str) -> bool {
+    let lower = err.to_lowercase();
+    lower.contains("protected")
+        || lower.contains("gh006")
+        || lower.contains("pre-receive hook declined")
+        || lower.contains("[remote rejected]")
+        || (lower.contains("refusing to update") && lower.contains("refs/heads"))
+}
+
+// ---------------------------------------------------------------------------
+// Submodules and LFS
+// ---------------------------------------------------------------------------
+
+/// One submodule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Submodule {
+    pub path: String,
+    /// Checked out at another commit than the index records, or conflicted.
+    pub dirty: bool,
+    pub initialized: bool,
+}
+
+/// Submodule states; [] without running git when there's no `.gitmodules`.
+pub fn submodule_status(path: &Path) -> Result<Vec<Submodule>, CoreError> {
+    if !path.join(".gitmodules").is_file() {
+        return Ok(Vec::new());
+    }
+    let out = git_out(path, &["submodule", "status", "--recursive"])?;
+    Ok(out.lines().filter_map(parse_submodule_line).collect())
+}
+
+/// `<prefix><sha> <path>[ (describe)]`: prefix ' ' clean, '+' moved, '-'
+/// uninitialized, 'U' conflicted.
+fn parse_submodule_line(line: &str) -> Option<Submodule> {
+    let prefix = *line.as_bytes().first()?;
+    if !matches!(prefix, b' ' | b'+' | b'-' | b'U') {
+        return None;
+    }
+    let (sha, mut sub) = line.get(1..)?.split_once(' ')?;
+    if sha.is_empty() || sub.is_empty() {
+        return None;
+    }
+    if sub.ends_with(')') {
+        if let Some(i) = sub.rfind(" (") {
+            sub = &sub[..i];
+        }
+    }
+    Some(Submodule {
+        path: sub.to_string(),
+        dirty: matches!(prefix, b'+' | b'U'),
+        initialized: prefix != b'-',
+    })
+}
+
+/// Whether `file` (under `path`) is a Git LFS pointer, from its first 200
+/// bytes. Missing or unreadable is false: the caller is deciding whether to
+/// warn.
+pub fn is_lfs_pointer(path: &Path, file: &str) -> bool {
+    use std::io::Read;
+    let Ok(f) = std::fs::File::open(path.join(file)) else {
+        return false;
+    };
+    let mut head = Vec::with_capacity(200);
+    if f.take(200).read_to_end(&mut head).is_err() {
+        return false;
+    }
+    String::from_utf8_lossy(&head).contains("version https://git-lfs.github.com/spec")
+}
+
+// ---------------------------------------------------------------------------
+// Worktrees
+// ---------------------------------------------------------------------------
+
+/// A worktree Claude (or `create_worktree`) made under
+/// `<repo>/.claude/worktrees/`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Worktree {
+    pub name: String,
+    pub path: String,
+    /// None for a detached worktree, and when git couldn't list them.
+    pub branch: Option<String>,
+}
+
+/// The worktrees under `.claude/worktrees`, from `git worktree list`; when
+/// git can't say (the anchor isn't a repo yet), the directory's
+/// subdirectories.
+pub fn list_worktrees(repo: &Path) -> Vec<Worktree> {
+    let Some(listed) = run(repo, &["worktree", "list", "--porcelain"])
+        .ok()
+        .filter(|o| o.success)
+    else {
+        return scan_worktrees(repo);
+    };
+    parse_worktree_list(&listed.stdout)
+        .into_iter()
+        .filter(|(p, _)| p.contains("/.claude/worktrees/"))
+        .map(|(p, branch)| Worktree {
+            name: p.rsplit('/').next().unwrap_or(&p).to_string(),
+            path: p,
+            branch,
+        })
+        .collect()
+}
+
+/// The subdirectories of `<repo>/.claude/worktrees`.
+fn scan_worktrees(repo: &Path) -> Vec<Worktree> {
+    let Ok(rd) = std::fs::read_dir(repo.join(".claude/worktrees")) else {
+        return Vec::new();
+    };
+    rd.flatten()
+        .filter(|e| e.path().is_dir())
+        .map(|e| Worktree {
+            name: e.file_name().to_string_lossy().into_owned(),
+            path: e.path().to_string_lossy().into_owned(),
+            branch: None,
+        })
+        .collect()
+}
+
+/// `git worktree list --porcelain` as (path, branch) pairs.
+fn parse_worktree_list(out: &str) -> Vec<(String, Option<String>)> {
+    let mut res = Vec::new();
+    let (mut path, mut branch) = (None, None);
+    for line in out.lines().chain(std::iter::once("")) {
+        if line.is_empty() {
+            if let Some(p) = path.take() {
+                res.push((p, branch.take()));
+            }
+            branch = None;
+        } else if let Some(p) = line.strip_prefix("worktree ") {
+            path = Some(p.to_string());
+        } else if let Some(b) = line.strip_prefix("branch ") {
+            branch = Some(b.strip_prefix("refs/heads/").unwrap_or(b).to_string());
+        }
+    }
+    res
+}
+
+/// A worktree just made.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CreatedWorktree {
+    pub path: String,
+    pub name: String,
+    pub branch: String,
+}
+
+/// Make a worktree for a background agent at
+/// `<repo>/.claude/worktrees/<slug>` on a new `hut/<slug>` branch off HEAD,
+/// the slug taken from `name` and numbered until both the directory and
+/// the branch are free.
+pub fn create_worktree(repo: &Path, name: &str) -> Result<CreatedWorktree, CoreError> {
+    let base = match slugify(name) {
+        s if s.is_empty() => "task".to_string(),
+        s => s,
+    };
+    let root = repo.join(".claude/worktrees");
+    std::fs::create_dir_all(&root)?;
+    let (slug, dir, branch) = (0..100)
+        .map(|n| {
+            if n == 0 {
+                base.clone()
+            } else {
+                format!("{base}-{n}")
+            }
+        })
+        .map(|slug| (root.join(&slug), format!("hut/{slug}"), slug))
+        .find(|(dir, branch, _)| {
+            !dir.exists() && !rev_exists(repo, &format!("refs/heads/{branch}"))
+        })
+        .map(|(dir, branch, slug)| (slug, dir, branch))
+        .ok_or_else(|| CoreError::Refused("too many worktrees with this name".into()))?;
+    let dir_s = dir.to_string_lossy().into_owned();
+    git_out(repo, &["worktree", "add", "-b", &branch, &dir_s, "HEAD"])?;
+    Ok(CreatedWorktree {
+        path: dir_s,
+        name: slug,
+        branch,
+    })
+}
+
+/// Lowercase alphanumeric slug, runs of anything else collapsed to one
+/// dash, capped near 40 bytes so a long task prompt still makes a tidy name.
+fn slugify(s: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for c in s.chars() {
+        if c.is_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+        if out.len() >= 40 {
+            break;
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
+/// What removing a worktree did to its branch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemovedWorktree {
+    pub branch: Option<String>,
+    /// Only a merged `hut/` branch is deleted; user branches never are.
+    pub branch_deleted: bool,
+}
+
+/// `worktree remove` (`--force` only when asked), `worktree prune`, then
+/// `branch -d` of its branch when that's a merged `hut/` one.
+pub fn remove_worktree(
+    repo: &Path,
+    worktree: &str,
+    force: bool,
+) -> Result<RemovedWorktree, CoreError> {
+    // The branch is looked up first: once removed, git no longer knows it.
+    let branch = run(repo, &["worktree", "list", "--porcelain"])
+        .ok()
+        .filter(|o| o.success)
+        .and_then(|o| {
+            parse_worktree_list(&o.stdout)
+                .into_iter()
+                .find(|(p, _)| p == worktree)
+        })
+        .and_then(|(_, b)| b);
+    let mut args = vec!["worktree", "remove"];
+    if force {
+        args.push("--force");
+    }
+    args.extend(["--", worktree]);
+    git_out(repo, &args)?;
+    let _ = run(repo, &["worktree", "prune"]);
+    let branch_deleted = match &branch {
+        Some(b) if b.starts_with("hut/") => {
+            run(repo, &["branch", "-d", "--", b]).is_ok_and(|o| o.success)
+        }
+        _ => false,
+    };
+    Ok(RemovedWorktree {
+        branch,
+        branch_deleted,
+    })
+}

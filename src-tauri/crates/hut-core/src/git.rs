@@ -6,7 +6,7 @@
 // because the app's other local git commands go through it too, until they
 // move here in later slices.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread::JoinHandle;
@@ -83,19 +83,52 @@ pub fn run_with(
     args: &[&str],
     limit: Duration,
 ) -> Result<Output, CoreError> {
+    spawn_git(program, path, args, limit, None)
+}
+
+/// [`run`] with `input` on git's stdin (`git apply -` reads its patch
+/// there).
+pub fn run_input(path: &Path, args: &[&str], input: &[u8]) -> Result<Output, CoreError> {
+    spawn_git(
+        Path::new("git"),
+        path,
+        args,
+        timeout(args),
+        Some(input.to_vec()),
+    )
+}
+
+/// The body of [`run_with`] and [`run_input`]: stdin is `input`, or null.
+fn spawn_git(
+    program: &Path,
+    path: &Path,
+    args: &[&str],
+    limit: Duration,
+    input: Option<Vec<u8>>,
+) -> Result<Output, CoreError> {
     let mut child = Command::new(program)
         .arg("-C")
         .arg(path)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| CoreError::Git(e.to_string()))?;
-    // Drain the pipes off-thread so a chatty command can't deadlock against
-    // a full pipe buffer while this thread polls for exit.
+    // Feed stdin and drain the pipes off-thread so a big patch or a chatty
+    // command can't deadlock against a full pipe buffer while this thread
+    // polls for exit. Dropping stdin once written is git's EOF.
+    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(&input);
+        });
+    }
     let out_h = drain(child.stdout.take());
     let err_h = drain(child.stderr.take());
     let deadline = Instant::now() + limit;

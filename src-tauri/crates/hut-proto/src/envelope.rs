@@ -75,13 +75,13 @@ impl ErrorPayload {
     /// The payload for `error`: its `detail` as the message, the whole
     /// error in `remote_error`.
     pub fn from_remote(error: &RemoteError) -> Self {
-        let _ = error;
-        todo!("C4.1: structured command errors")
+        let remote_error = serde_json::to_vec(error).expect("RemoteError is plain data and always serializes");
+        Self { message: error.detail.clone(), remote_error }
     }
 
     /// The structured error, if one was sent and it decodes.
     pub fn remote(&self) -> Option<RemoteError> {
-        todo!("C4.1: structured command errors")
+        serde_json::from_slice(&self.remote_error).ok()
     }
 }
 
