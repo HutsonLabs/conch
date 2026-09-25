@@ -148,6 +148,9 @@ fn pump(mut from: TcpStream, mut to: TcpStream, shared: &Shared, generation: u64
         }
         match from.read(&mut buf) {
             Ok(0) => break,
+            // Read as the relay stalled: never sent. Nothing a stalled
+            // connection carried is delivered later, as `open` cuts it.
+            Ok(_) if shared.stalled.load(Ordering::SeqCst) => continue,
             Ok(n) => {
                 // Up to the stall point exactly, then nothing more.
                 let mut n = n;
