@@ -18,7 +18,8 @@
 //! - T7.2: a device on another build installs the client's version; a
 //!   download the client's manifest doesn't vouch for is refused; a device
 //!   that can't reach the release host gets the client's copy over the link,
-//!   and a client that goes silent mid-upload holds up no other client.
+//!   waiting as long as the client's own download takes, and a client that
+//!   goes silent mid-upload holds up no other client.
 //! - T7.4a: install failures are `RemoteError`s with stage and `tried[]`,
 //!   and a device that isn't there is "the device is offline or asleep",
 //!   `Transient`, one incident; another machine answering at its address is
@@ -28,7 +29,7 @@
 //!   requests resolve exactly once after the flush, a device that sleeps
 //!   past the reconnect attempts comes back by itself, and a daemon killed
 //!   on the device is replaced without applying a mutation twice, with its
-//!   watches rehydrated.
+//!   watches and language servers rehydrated.
 //! - T7.4: what the device's events may say here: pty and fs events cross
 //!   verbatim, its workspace document arrives as `peer://anchors`, tagged.
 //!
@@ -482,6 +483,39 @@ fn a_device_that_cannot_reach_the_release_host_gets_the_clients_copy() {
     assert_eq!(sha256_hex(&std::fs::read(case.client_binary()).unwrap()), case.release.binary_sha256);
 }
 
+/// A client whose own download of the copy is slow (longer than the
+/// device's stall limit for an upload, 30 s) is waited on: it tells the
+/// device it is still fetching, and the device doesn't give up on it, so
+/// the workspace is served with the client's copy rather than failing with
+/// a made-up stall.
+#[test]
+fn a_client_slow_to_download_its_copy_is_waited_on() {
+    if !enabled() {
+        return;
+    }
+    let blocked = AssetServer::with(host_release());
+    blocked.fail_with(403);
+    let blocked_base = blocked.base();
+    let case = Case::start("peer-slow-local", |opts, open| {
+        for env in [&mut opts.local_env, &mut opts.remote_env] {
+            for (k, v) in env.iter_mut() {
+                if k == "HUT_SERVER_RELEASE_BASE" {
+                    *v = blocked_base.clone();
+                }
+            }
+        }
+        opts.local_env.push(("HUT_SERVER_RELEASE_BASE_LOCAL".into(), open.base()));
+        open.trickle(Duration::from_secs(34));
+    });
+    let started = Instant::now();
+    let mut c = case.pair.client();
+    case.call(&mut c, "fs_list", json!({ "path": case.home().to_string_lossy() }))
+        .expect("the client's slow copy serves the workspace");
+    assert!(started.elapsed() > Duration::from_secs(30), "the download wasn't slow: {:?}", started.elapsed());
+    assert_eq!(case.state()["state"], "connected");
+    assert_eq!(sha256_hex(&std::fs::read(case.client_binary()).unwrap()), case.release.binary_sha256);
+}
+
 /// A client that goes silent halfway through uploading its copy (a laptop
 /// that sleeps mid-upload, its half-open link never closing) holds up no
 /// other client of the device: a second paired client, which has to upload
@@ -898,6 +932,59 @@ fn a_restarted_daemon_on_the_device_gets_its_watches_back() {
     std::fs::write(dir.join("two.txt"), "2").unwrap();
     let changed = c.wait_event(Duration::from_secs(10), |n, p| n == "fs://changed" && p.to_string().contains("rehydrate"));
     assert!(changed.is_some(), "the fresh daemon doesn't watch the tree");
+}
+
+/// A language server outlives the daemon that ran it: after a kill -9 on
+/// the device, the fresh daemon starts it again with no new `lsp_start`
+/// from here, `lsp_status` shows it, and hover answers.
+#[test]
+fn a_restarted_daemon_on_the_device_gets_its_language_servers_back() {
+    if !enabled() {
+        return;
+    }
+    let case = Case::start("peer-rehydrate-lsp", |opts, _| {
+        opts.local_env.push(("HUT_REMOTE_HEARTBEAT_MS".into(), "1000".into()));
+    });
+    let root = case.scratch("lsp", &[("main.rs", "fn main() {}\n")]).to_string_lossy().into_owned();
+    let log = case.home().join("stub-lsp.log");
+    let stub = Path::new(env!("CARGO_MANIFEST_DIR")).join("../docker/sshd-test/stub-lsp.py");
+    let cmd = json!(["env", format!("HUT_STUB_LSP_LOG={}", log.display()), "python3", stub.to_string_lossy()]);
+    let initialized = || -> Vec<String> {
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.strip_suffix(" initialize").map(str::to_string))
+            .collect()
+    };
+    let mut c = case.pair.client();
+    let started = case.call(&mut c, "lsp_start", json!({ "root": root, "cmd": cmd })).expect("lsp_start at the device");
+    assert_eq!(started["state"], "ready", "{started}");
+    let before = case.daemons();
+    assert_eq!(before.len(), 1, "{before:?}");
+
+    let status = std::process::Command::new("kill").args(["-9", &before[0].0.to_string()]).status().unwrap();
+    assert!(status.success());
+    let (_, restarted) = c
+        .wait_event(Duration::from_secs(30), |n, p| n == "remote://restarted" && p["conn"] == case.conn())
+        .expect("remote://restarted");
+    assert!(restarted["rehydrated"].as_u64().unwrap_or(0) >= 1, "the server was given back: {restarted}");
+    assert!(
+        eventually(Duration::from_secs(10), || initialized().len() == 2),
+        "the fresh daemon never started the server: {:?}",
+        initialized()
+    );
+    let status = case.call(&mut c, "lsp_status", json!({ "root": root, "cmd": cmd })).expect("lsp_status");
+    assert_eq!(status["state"], "ready", "{status}");
+    let text = "fn main() {\n    let needle = 1;\n}\n";
+    let hover = case
+        .call(
+            &mut c,
+            "lsp_hover",
+            json!({ "root": root, "path": format!("{root}/main.rs"), "langId": "rust", "cmd": cmd, "line": 1, "character": 9, "text": text }),
+        )
+        .expect("lsp_hover");
+    assert_eq!(hover["contents"]["value"], "`needle`", "{hover}");
+    assert_eq!(initialized().len(), 2, "hover started yet another server: {:?}", initialized());
 }
 
 // --- T7.4: relay parity -------------------------------------------------------------------

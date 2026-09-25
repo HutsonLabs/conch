@@ -388,6 +388,22 @@ fn path_with_th() -> Option<OsString> {
 mod tests {
     use super::*;
     use futures_util::stream;
+    use std::sync::Arc;
+
+    /// A text frame as the link delivers it.
+    fn text(v: Value) -> Result<Message, WsError> {
+        Ok(Message::text(v.to_string()))
+    }
+
+    /// A sink that throws every frame away.
+    fn drain() -> impl Sink<Message, Error = WsError> + Unpin {
+        futures_util::sink::drain().sink_map_err(|e| -> WsError { match e {} })
+    }
+
+    /// A temp path for one test's copy.
+    fn dest(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("hut-serve-{name}-{}.gz", std::process::id()))
+    }
 
     /// A client that sends part of its copy and then goes silent (a laptop
     /// asleep mid-upload: its link half-open, never closing) is given up on
@@ -395,14 +411,115 @@ mod tests {
     /// can show, rather than waited on forever.
     #[tokio::test]
     async fn a_client_that_stops_sending_its_copy_is_given_up_on() {
-        let mut sink = futures_util::sink::drain().sink_map_err(|e| -> WsError { match e {} });
-        let mut frames = stream::iter(vec![Ok(Message::binary(vec![0u8; 1024]))]).chain(stream::pending());
-        let dest = std::env::temp_dir().join(format!("hut-serve-stall-{}.gz", std::process::id()));
+        let mut sink = drain();
+        let mut frames = stream::iter(vec![
+            text(json!({ "type": "sending", "id": 1 })),
+            Ok(Message::binary(vec![0u8; 1024])),
+        ])
+        .chain(stream::pending());
+        let dest = dest("stall");
         let stall = Duration::from_millis(200);
         let result =
-            tokio::time::timeout(Duration::from_secs(5), receive_copy(&mut sink, &mut frames, false, &dest, stall)).await;
+            tokio::time::timeout(Duration::from_secs(5), receive_copy(&mut sink, &mut frames, 1, false, &dest, stall)).await;
         let _ = std::fs::remove_file(&dest);
         let err = result.expect("still waiting on a silent client").expect_err("a partial copy was accepted");
         assert!(err.starts_with("upload: the client stopped sending"), "{err}");
+    }
+
+    /// A client still downloading the copy it was asked for says so while
+    /// it works, and is waited on for as long as it does: its own download
+    /// can take longer than the stall limit without the device giving up on
+    /// it.
+    #[tokio::test]
+    async fn a_client_still_fetching_its_copy_is_waited_on() {
+        let mut sink = drain();
+        let working = (0..6).map(|_| text(json!({ "type": "fetching", "id": 1 })));
+        let copy = [
+            text(json!({ "type": "sending", "id": 1 })),
+            Ok(Message::binary(b"the copy".to_vec())),
+            text(json!({ "type": "fetched", "id": 1 })),
+        ];
+        let mut frames = Box::pin(stream::iter(working.chain(copy)).then(|frame| async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            frame
+        }));
+        let dest = dest("working");
+        let stall = Duration::from_millis(250);
+        let result =
+            tokio::time::timeout(Duration::from_secs(5), receive_copy(&mut sink, &mut frames, 1, false, &dest, stall)).await;
+        let written = std::fs::read(&dest).unwrap_or_default();
+        let _ = std::fs::remove_file(&dest);
+        result.expect("still waiting").expect("a working client was given up on");
+        assert_eq!(written, b"the copy");
+    }
+
+    /// Each fetch has its own id, and only the answer to this one counts: a
+    /// late answer to an earlier fetch the device gave up on (its failure,
+    /// or its bytes) is not taken for this one's.
+    #[tokio::test]
+    async fn a_late_answer_to_an_earlier_fetch_is_not_taken_for_this_one() {
+        let mut sink = drain();
+        let mut frames = stream::iter(vec![
+            text(json!({ "type": "fetch_failed", "id": 1, "why": "local cache: no verified copy" })),
+            text(json!({ "type": "sending", "id": 1 })),
+            Ok(Message::binary(b"the old copy".to_vec())),
+            text(json!({ "type": "fetched", "id": 1 })),
+            text(json!({ "type": "sending", "id": 2 })),
+            Ok(Message::binary(b"the new copy".to_vec())),
+            text(json!({ "type": "fetched", "id": 2 })),
+        ])
+        .chain(stream::pending());
+        let dest = dest("late");
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            receive_copy(&mut sink, &mut frames, 2, false, &dest, Duration::from_secs(2)),
+        )
+        .await;
+        let written = std::fs::read(&dest).unwrap_or_default();
+        let _ = std::fs::remove_file(&dest);
+        result.expect("still waiting").expect("the answer to this fetch was not taken");
+        assert_eq!(String::from_utf8_lossy(&written), "the new copy");
+    }
+
+    /// Serve `request` over an in-memory link that says nothing more; every
+    /// frame the device sent.
+    async fn served(request: Value) -> Vec<Value> {
+        let sent: Arc<std::sync::Mutex<Vec<Value>>> = Arc::default();
+        let log = sent.clone();
+        let sink = Box::pin(futures_util::sink::unfold(log, |log, msg: Message| async move {
+            if let Message::Text(t) = &msg {
+                log.lock().unwrap().push(serde_json::from_str(t).unwrap_or(Value::Null));
+            }
+            Ok::<_, WsError>(log)
+        }));
+        let frames = stream::pending::<Result<Message, WsError>>();
+        tokio::time::timeout(Duration::from_secs(5), serve(sink, frames, "AB:CD".repeat(16), request))
+            .await
+            .expect("the serve never ended");
+        let frames = sent.lock().unwrap().clone();
+        frames
+    }
+
+    /// A request no client of this build would send (a workspace that could
+    /// name more than one plain directory entry, or a manifest that doesn't
+    /// parse) is answered with a `Handshake`/`Bug` error frame, and nothing
+    /// is installed or run for it: the error is the only frame.
+    #[tokio::test]
+    async fn a_malformed_request_gets_an_error_and_no_server() {
+        let manifest = serde_json::from_str::<Value>(include_str!("../../hut-server-manifest.json")).unwrap();
+        let long = "w".repeat(MAX_WORKSPACE_LEN + 1);
+        let mut requests: Vec<Value> = ["../x", ".hidden", "", "a/b", long.as_str()]
+            .into_iter()
+            .map(|workspace| json!({ "type": "server", "workspace": workspace, "manifest": manifest }))
+            .collect();
+        requests.push(json!({ "type": "server", "workspace": "device" }));
+        requests.push(json!({ "type": "server", "workspace": "device", "manifest": { "version": "26.9.10" } }));
+        for request in requests {
+            let frames = served(request.clone()).await;
+            assert_eq!(frames.len(), 1, "{request} got {frames:?}");
+            assert_eq!(frames[0]["type"], "error", "{request} got {frames:?}");
+            let e = &frames[0]["error"];
+            assert_eq!((e["stage"].as_str(), e["kind"].as_str()), (Some("handshake"), Some("bug")), "{request} got {e}");
+        }
     }
 }

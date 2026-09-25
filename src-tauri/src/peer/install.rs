@@ -459,4 +459,40 @@ mod tests {
             assert_eq!(err.kind, Kind::Bug, "a malformed version is a protocol violation: {bad:?} {err:?}");
         }
     }
+
+    /// The chain tries a failed upload a second time. On a paired device
+    /// both tries extract the client's copy, so `tried` shows what went
+    /// wrong each time, not a second, made-up "nothing to upload"; and the
+    /// copy is gone once the install gives up.
+    #[test]
+    fn a_copy_that_fails_to_extract_is_tried_again_and_then_removed() {
+        let dir = std::env::temp_dir().join(format!("hut-peer-install-retry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let manifest = hut_proto::manifest::embedded().clone();
+        let target = Target::host();
+        let probe = Probe { target: target.ok_or_else(|| "unsupported".to_string()), installed: vec![], downloaders: vec![] };
+        let plan = planner::plan_install(&probe, manifest.channel, &manifest.version, false);
+        let env = RecoveryEnv { downloaders: vec![], upload_forced: false, cache_has_version: true, server_dir_setting: None };
+        let mut report = |_| {};
+        let mut fetch = |_cached: bool, dest: &Path| std::fs::write(dest, b"not a gzip").map_err(|e| e.to_string());
+        let mut installer = Installer {
+            manifest: &manifest,
+            target,
+            binary_name: planner::binary_name(manifest.channel, &manifest.version),
+            dir: dir.clone(),
+            xdg_dir: dir.join("xdg"),
+            tools: vec![],
+            artifact: None,
+            statuses: Statuses::new(&mut report),
+            fetch: &mut fetch,
+            turn: None,
+        };
+        let err = installer.run(InstallRecovery::new(plan, env)).expect_err("a copy that isn't a .gz was installed");
+        drop(installer);
+        let left = listing(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(err.tried.len(), 2, "{:?}", err.tried);
+        assert!(err.tried.iter().all(|t| t.starts_with("upload: extracting the .gz failed")), "{:?}", err.tried);
+        assert!(left.iter().all(|n| !n.contains("-download-")), "the copy was left behind: {left:?}");
+    }
 }

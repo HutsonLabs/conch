@@ -2143,6 +2143,75 @@ mod tests {
         assert_eq!(h.events("remote://restarted")[0]["rehydrated"], 1, "{:?}", h.events("remote://restarted"));
     }
 
+    /// The stub language server (docker/sshd-test/stub-lsp.py) under
+    /// python3, logging each message it receives to `log` as
+    /// "<pid> <method>".
+    fn stub_lsp(log: &Path) -> Vec<String> {
+        let stub = Path::new(env!("CARGO_MANIFEST_DIR")).join("../docker/sshd-test/stub-lsp.py");
+        vec![
+            "env".to_string(),
+            format!("HUT_STUB_LSP_LOG={}", log.display()),
+            "python3".to_string(),
+            stub.to_string_lossy().into_owned(),
+        ]
+    }
+
+    /// The pids that sent the stub's `initialize` so far.
+    fn initialized(log: &Path) -> Vec<String> {
+        std::fs::read_to_string(log)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.strip_suffix(" initialize").map(str::to_string))
+            .collect()
+    }
+
+    /// A language server and a worktree watch outlive the daemon that ran
+    /// them, as tree watches do (plan §3 "Rehydration", T5.6): a daemon that
+    /// replaced a dead one starts the server again and watches the repo's
+    /// worktrees again, with no new `lsp_start` or `watch_worktrees` from
+    /// the window. An `unwatch_worktrees` forgets its watch.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_daemon_that_replaced_a_dead_one_is_given_its_language_servers_and_worktree_watches_back() {
+        let home = Home::new();
+        let repo = home.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = std::process::Command::new("git").args(["init", "-q"]).current_dir(&repo).status().unwrap();
+        assert!(git.success(), "git init");
+        let log = home.path().join("stub-lsp.log");
+        let h = Harness::new(&home);
+        let c = conn("box");
+        let root = repo.to_string_lossy().into_owned();
+        let cmd = stub_lsp(&log);
+        let started = h.sessions.call(&c, "lsp_start", json!({ "root": root, "cmd": cmd })).await.expect("lsp_start");
+        assert_eq!(started["state"], "ready", "{started}");
+        for anchor in ["a1", "a2"] {
+            h.sessions
+                .call(&c, "watch_worktrees", json!({ "anchorId": anchor, "repoPath": root }))
+                .await
+                .expect("watch_worktrees");
+        }
+        h.sessions.call(&c, "unwatch_worktrees", json!({ "anchorId": "a2" })).await.expect("unwatch_worktrees");
+        let client = h.sessions.client(&c).await.unwrap();
+        let mut keys: Vec<String> = client.intents().into_iter().map(|i| i.key).collect();
+        keys.sort();
+        assert_eq!(keys.len(), 2, "the language server and one worktree watch are kept: {keys:?}");
+        assert!(keys[0].starts_with("lsp_start/"), "{keys:?}");
+        assert_eq!(keys[1], "watch_worktrees/a1", "{keys:?}");
+        assert_eq!(initialized(&log).len(), 1, "{:?}", initialized(&log));
+
+        kill_daemons(&home);
+        assert!(
+            eventually(|| !h.events("remote://restarted").is_empty()).await,
+            "the daemon was never replaced"
+        );
+        assert_eq!(h.events("remote://restarted")[0]["rehydrated"], 2, "{:?}", h.events("remote://restarted"));
+        assert!(eventually(|| initialized(&log).len() == 2).await, "the fresh daemon never started the server: {:?}", initialized(&log));
+        let pids = initialized(&log);
+        assert_ne!(pids[0], pids[1], "a second server, for the fresh daemon");
+        let status = h.sessions.call(&c, "lsp_status", json!({ "root": root, "cmd": cmd })).await.expect("lsp_status");
+        assert_eq!(status["state"], "ready", "the fresh daemon runs the server: {status}");
+    }
+
     /// The text of a `pty://output/*` payload.
     fn pty_text(payload: &Value) -> String {
         match &payload["bytes"] {

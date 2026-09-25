@@ -10,7 +10,8 @@
 //! target. The server is in-process (std only), so the peer suites need no
 //! docker: it serves `{base}/v{version}/{asset}`, logs every request path,
 //! and can be told to answer every request with an error status, the way a
-//! rate-limited or forbidden GitHub does.
+//! rate-limited or forbidden GitHub does, or to send slowly, the way a poor
+//! link does.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -131,6 +132,8 @@ struct ServerState {
     log: Vec<String>,
     /// Answer every request with this status instead of the file.
     fail_with: Option<u16>,
+    /// Spread each file's first bytes over this long before the rest.
+    trickle: Option<Duration>,
     stopped: bool,
 }
 
@@ -184,6 +187,13 @@ impl AssetServer {
         self.state.lock().unwrap().fail_with = Some(status);
     }
 
+    /// Send each file slowly from now on: its first bytes a few at a time,
+    /// spread over `over`, then the rest. A download that is alive (fast
+    /// enough for curl's stall limit) but takes at least `over`.
+    pub fn trickle(&self, over: Duration) {
+        self.state.lock().unwrap().trickle = Some(over);
+    }
+
     /// Every request path so far.
     pub fn requests(&self) -> Vec<String> {
         self.state.lock().unwrap().log.clone()
@@ -220,10 +230,10 @@ fn serve(stream: TcpStream, root: &Path, state: &Mutex<ServerState>) {
         }
     }
     let path = request_line.split_whitespace().nth(1).unwrap_or("/").to_string();
-    let fail_with = {
+    let (fail_with, trickle) = {
         let mut st = state.lock().unwrap();
         st.log.push(path.clone());
-        st.fail_with
+        (st.fail_with, st.trickle)
     };
     let mut out = stream;
     let respond = |out: &mut TcpStream, status: u16, reason: &str, body: &[u8]| {
@@ -248,7 +258,33 @@ fn serve(stream: TcpStream, root: &Path, state: &Mutex<ServerState>) {
         let mut body = Vec::new();
         f.read_to_end(&mut body).map(|_| body)
     }) {
-        Ok(body) => respond(&mut out, 200, "OK", &body),
+        Ok(body) => match trickle {
+            None => respond(&mut out, 200, "OK", &body),
+            Some(over) => send_slowly(&mut out, &body, over),
+        },
         Err(_) => respond(&mut out, 404, "Not Found", b"not found\n"),
     }
+}
+
+/// A 200 for `body` whose first bytes go out 256 a second for `over`, and
+/// the rest at once.
+fn send_slowly(out: &mut TcpStream, body: &[u8], over: Duration) {
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    if out.write_all(head.as_bytes()).is_err() {
+        return;
+    }
+    let started = Instant::now();
+    let mut sent = 0;
+    while started.elapsed() < over && sent + 256 < body.len() {
+        if out.write_all(&body[sent..sent + 256]).and_then(|_| out.flush()).is_err() {
+            return;
+        }
+        sent += 256;
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    let _ = out.write_all(&body[sent..]);
+    let _ = out.flush();
 }
