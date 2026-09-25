@@ -1,5 +1,5 @@
 import { invoke, listen } from "./tauri.js";
-import { initTree, setFilesSidebar } from "./tree.js";
+import { gitWatches, initTree, setFilesSidebar, syncOpenDirs } from "./tree.js";
 import { initDnd } from "./dnd.js";
 import { initDashboard, focusFleetFilter, openNewAgent } from "./dashboard.js";
 import { initNewAgent } from "./newAgent.js";
@@ -516,6 +516,8 @@ async function bootstrap() {
     onServerDirChange: (fn) => onSettingsChange((changed) => {
       if ("remoteServerDir" in changed) fn();
     }),
+    relistTree: syncOpenDirs,
+    gitWatches,
   });
   initDashboard(); // wires #dashboard-btn / #more-btn; ⌘⇧D works even without this
   initNewAgent(); // claims the dashboard's new-agent-open contract (E10)

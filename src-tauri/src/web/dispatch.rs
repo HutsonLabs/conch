@@ -13,10 +13,11 @@
 // forwarded to that peer's daemon, which runs it locally. When the peer link
 // is unusable (the device is asleep, or on a build this one cannot speak to),
 // that is the answer the caller gets — nothing substitutes a different
-// transport for it. The other is an SSH workspace's `fs`, `search` or `git`
-// command, which runs on the workspace's hut-server session (`remote_route`,
-// src/remote/session.rs) unless `HUT_REMOTE_LEGACY=1` keeps the SSH arms
-// below. Everything else (`conn: null`, the rest of `conn: {host,…}`) is
+// transport for it. The other is an SSH workspace's `fs`, `search`, `git`,
+// `watch`, `lsp` or `agents` command, and the conn-less companions of its
+// watches and installs, which run on the workspace's hut-server session
+// (`remote_route`, src/remote/session.rs) unless `HUT_REMOTE_LEGACY=1` keeps
+// the SSH arms below. Everything else (`conn: null`, an SSH terminal) is
 // exactly as it always was.
 
 use base64::Engine;
@@ -90,7 +91,13 @@ pub async fn dispatch(
     // everything else, and a peer's language server has to run where its files
     // are). Forwarding rides the same blocking worker the sync commands use —
     // `forward` is sync, like every other command-path helper here.
+    //
+    // Routing's bookkeeping runs first, for every command, a peer's
+    // included: a client's tree or open files moving to a peer have left
+    // the SSH host they were on, and `Sessions::route` lets go of them
+    // there (a peer conn itself routes nowhere).
     let args = args;
+    let routed = remote_target(app, client, cmd, &args);
     if let Some(peer_id) = peer_target(&args)? {
         let (fwd_app, fwd_cmd, fwd_peer) = (app.clone(), cmd.to_string(), peer_id.clone());
         let frame = local_conn(args.clone());
@@ -105,12 +112,12 @@ pub async fn dispatch(
         .map_err(|e| format!("dispatch task failed: {e}"))?;
     }
 
-    // An SSH workspace's fs, search and git commands run on its hut-server
-    // session, as do the session's own `remote_state`/`remote_remedy`, and
+    // An SSH workspace's served commands run on its hut-server session, as
+    // do the session's own `remote_state`/`remote_remedy`, and
     // `remote_settings`, which the window sends its `remote.*` settings with.
     // Awaited here: a request on the session blocks no thread.
-    if let Some(reply) = remote_route(app, client, cmd, &args).await {
-        return reply;
+    if let Some(conn) = routed {
+        return remote_route(app, client, &conn, cmd, &args).await;
     }
     // The window's own remote commands, read by `Sessions::window_command`
     // exactly as the webview's invoke handler reads them.
@@ -136,45 +143,28 @@ pub async fn dispatch(
         .map_err(|e| format!("dispatch task failed: {e}"))?
 }
 
-/// `git` commands the app keeps serving itself until the protocol carries
-/// events (Phase 6): the status service's pollers and the worktree watcher
-/// push `git://status` and `worktree://changed`, which hut-server accepts
-/// and can't push yet.
-const APP_SIDE_UNTIL_EVENTS: [&str; 4] =
-    ["git_status_watch", "git_status_unwatch", "git_status_poke", "watch_worktrees"];
-
-/// The SSH workspace a command's `conn` names (`{host, user?, port?}`).
-fn ssh_conn(args: &Value) -> Option<SshConn> {
-    let conn = args.get("conn").filter(|c| c.get("host").is_some())?;
-    serde_json::from_value(conn.clone()).ok()
-}
-
-/// Whether `cmd` runs on an SSH workspace's hut-server session: the cap
-/// table routes it there and `args` names an SSH workspace, unless the legacy
-/// arms were asked for (`HUT_REMOTE_LEGACY=1`, until Phase 8 deletes them).
-fn remote_routed(cmd: &str, args: &Value) -> bool {
+/// The SSH workspace whose hut-server session runs `cmd` for web client
+/// `client` (`Sessions::route`), unless the legacy arms were asked for
+/// (`HUT_REMOTE_LEGACY=1`, until Phase 8 deletes them).
+fn remote_target(app: &AppHandle, client: &str, cmd: &str, args: &Value) -> Option<SshConn> {
     use crate::remote::session;
-    !session::legacy()
-        && session::routes_through_server(cmd)
-        && !APP_SIDE_UNTIL_EVENTS.contains(&cmd)
-        && ssh_conn(args).is_some()
-}
-
-/// Run a routed command on its workspace's session (src/remote/session.rs),
-/// or `None` for a command that isn't routed. The app-side parts stay here:
-/// `fs_list`'s stale-listing tokens (per client, like the local arm) and the
-/// commit-message draft, whose model call runs on this machine.
-async fn remote_route(app: &AppHandle, client: &str, cmd: &str, args: &Value) -> Option<Result<Value, String>> {
-    if !remote_routed(cmd, args) {
+    if session::legacy() {
         return None;
     }
-    let conn = ssh_conn(args)?;
+    app.state::<session::Sessions>().route(client, cmd, args)
+}
+
+/// Run a routed command on `conn`'s session (src/remote/session.rs). The
+/// app-side parts stay here: `fs_list`'s stale-listing tokens (per client,
+/// like the local arm) and the commit-message draft, whose model call runs
+/// on this machine.
+async fn remote_route(app: &AppHandle, client: &str, conn: &SshConn, cmd: &str, args: &Value) -> Result<Value, String> {
     let sessions = app.state::<crate::remote::session::Sessions>();
-    Some(match cmd {
-        "fs_list" => routed_fs_list(&sessions, client, &conn, args).await,
-        "git_commit_message" => routed_commit_message(app, &sessions, &conn, args).await,
-        _ => sessions.call_as(client, &conn, cmd, args.clone()).await,
-    })
+    match cmd {
+        "fs_list" => routed_fs_list(&sessions, client, conn, args).await,
+        "git_commit_message" => routed_commit_message(app, &sessions, conn, args).await,
+        _ => sessions.call_as(client, conn, cmd, args.clone()).await,
+    }
 }
 
 /// `fs_list` on the session, with the local arm's stale-token check around
@@ -231,11 +221,11 @@ pub fn take_remote_invoke(invoke: tauri::ipc::Invoke) -> Option<tauri::ipc::Invo
     let tauri::ipc::InvokeBody::Json(args) = invoke.message.payload() else {
         return Some(invoke);
     };
-    if !remote_routed(invoke.message.command(), args) {
+    let app = invoke.message.webview().app_handle().clone();
+    if remote_target(&app, crate::GUI_CLIENT, invoke.message.command(), args).is_none() {
         return Some(invoke);
     }
     let (cmd, args) = (invoke.message.command().to_string(), args.clone());
-    let app = invoke.message.webview().app_handle().clone();
     invoke.resolver.respond_async(async move {
         dispatch(&app, crate::GUI_CLIENT, &cmd, args).await.map_err(tauri::ipc::InvokeError::from)
     });
@@ -373,6 +363,8 @@ async fn lsp_dispatch(app: &AppHandle, cmd: &str, a: &Value) -> Result<Option<Va
             arg(a, "conn")?,
         )
         .await?)?,
+        // The editor closed the document's tab.
+        "lsp_close" => j(lsp::lsp_close(app.state(), arg(a, "root")?, arg(a, "path")?, arg(a, "cmd")?, arg(a, "conn")?).await?)?,
         // The status chip (ui/src/lspStatusUi.js). Its events —
         // `lsp://status`, like `lsp://diagnostics` and `lsp://apply-edit`
         // — already go through `web::emit_all`, so a browser sees the

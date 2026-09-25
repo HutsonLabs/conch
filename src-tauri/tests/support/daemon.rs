@@ -50,7 +50,10 @@ pub struct Daemon {
 #[derive(Default)]
 pub struct DaemonOpts {
     /// Extra environment for the daemon. `{home}` in a value becomes the
-    /// daemon's home, for settings that point inside it.
+    /// daemon's home, for settings that point inside it, and `{real_home}`
+    /// the same home with its links resolved (macOS's `/tmp` is a link to
+    /// `/private/tmp`), for a `$HOME` whose paths are compared with ones the
+    /// server resolved.
     pub env: Vec<(String, String)>,
     /// Replace the inherited `PATH` with this one. A daemon that may spawn
     /// agents must not find the user's real `claude`.
@@ -83,7 +86,9 @@ impl Daemon {
         .env("HOME", &home)
         .env_remove("SSH_AUTH_SOCK")
         .stdin(Stdio::piped());
+        let real_home = std::fs::canonicalize(&home).expect("canonical home");
         for (k, v) in &opts.env {
+            let v = v.replace("{real_home}", &real_home.to_string_lossy());
             cmd.env(k, v.replace("{home}", &home.to_string_lossy()));
         }
         if let Some(path) = &opts.path {

@@ -590,3 +590,74 @@ reads *test first → implementation*.
   - **Contract.** `remote_settings` fields that are left out keep their
     current value. Remedy names are accepted in snake_case or in variant
     form.
+- **2026-09-25, events lane green (Phase 6 client side over SSH).**
+  - **Routing.** An SSH workspace's `watch`, `lsp` and `agents` commands, and
+    git's pushers (`git_status_watch`/`unwatch`/`poke`, `watch_worktrees`),
+    run on its hut-server session. SSH terminals (`pty_*`) stay on their own
+    SSH channel. The conn-less companions go where the command they follow
+    went: `fs_unwatch` follows the same web client's `fs_watch`,
+    `unwatch_worktrees` its anchor's `watch_worktrees`, and
+    `lsp_install_cancel` its id's `lsp_install_start`
+    (`Sessions::route`; `HUT_REMOTE_LEGACY=1` still keeps the legacy arms).
+    `fs_watch_files` goes by the `conn` it names (the editor sends its local
+    tabs with `conn: null`, so they stay in the app); only one that names
+    none follows the client's `fs_watch`. A client's tree watch or open-file
+    set that moves off a host is unwatched there by the app (the window's
+    `fs_watch` replaces the last one without an unwatch), and its intents
+    there are forgotten. A web client that is gone for good (its disconnect
+    grace ran out, or the web surface closed) has its tree, open files and
+    status watches unwatched on every host and its records dropped
+    (`Sessions::release_client`). Companion records go with what they
+    follow: an anchor's once its `unwatch_worktrees` runs, an install's once
+    it is cancelled or its `lsp://install` says `done` or `failed`.
+  - **Contract.** Server events are re-emitted under their own names with
+    their payloads untouched, but only under `fs://`, `git://`, `lsp://` and
+    `worktree://` (`SERVER_EVENT_NAMESPACES`); anything else a host sends is
+    dropped, as the peer route's `relay_target` does. `remote://refresh
+    {conn}` goes out once per resync whose `Ack` reports `lost_events`,
+    after every daemon restart, and when the session's own event queue
+    overflowed; the window then relists the tree's listed directories in
+    place if it is on that host (selection, pending cut and filter kept) and
+    pokes every git status watch there. That is all a refresh re-reads:
+    lost `lsp://diagnostics` come back with the document's next edit (the
+    server's sync sends nothing for an unchanged buffer, so there is no way
+    to ask for a republish), and lost `worktree://changed` have no reader,
+    since the window doesn't watch a remote anchor's worktrees yet
+    (`registerWorktreeWatch` skips them). After a daemon restart the
+    rehydrated documents do publish again.
+  - **Rehydration intents** are tree and open-file watches (per client),
+    status watches, worktree watches and open LSP documents (latest text
+    only). `lsp_start` records none, since a document starts its own server.
+    The registry changes as a command goes out (and is taken back if the
+    server refuses it), so it holds what was last asked even of a daemon
+    that died unanswered; a watch registration or unwatch that comes back
+    `Unverified` is idempotent, so it is sent again rather than verified.
+    A document comes back through `lsp_document_symbols`, which opens it with
+    its latest text and so brings its diagnostics back unasked.
+  - **Mem-mode identifiers include the mem home.** Two apps whose homes are
+    too long for the sockets share `/tmp/hut-<uid>`, and one identifier there
+    would be one daemon for both.
+  - **New command `lsp_close {root, cmd, path, conn}`** (cap `lsp`,
+    mutation). The editor sends it for each server a closed tab's document
+    was synced to (including every tab when the pane empties). It sends
+    `didClose` there, is a no-op for a document that isn't open, and never
+    starts a server. The session forgets that document's intent, and holds
+    at most the 64 most recently used documents in any case.
+  - **`lsp://apply-edit` names its host.** Over hut-server, its WorkspaceEdit
+    also carries `conn`, and the editor applies it on that host's files,
+    whatever workspace is in front. Every other server event stays verbatim,
+    so `lsp://diagnostics` and `git://status` for the same path on two hosts
+    still can't be told apart. Edits from the app's own language servers
+    carry no `conn` and still go to the active workspace.
+  - **An agent launch the daemon died on is verified**, never relaunched.
+    If the staged prompt is missing, or holds another prompt, the answer is
+    "not done". A write-only launch with its prompt staged is done. Otherwise
+    it is done only if an agent with the launch's `--label` started no
+    earlier than the prompt was written; anything else is "unverified".
+  - **Routing runs before the peer interception** in `web::dispatch`, so a
+    browser tab's tree or open files that move to a peer are let go of on
+    the SSH host they left, as the GUI's already were.
+  - **Deferred: watching remote open files.** The editor still registers
+    only its local tabs (`fs_watch_files {conn: null}`), and the backend
+    keeps one open-file set per client, so remote buffers get no
+    outside-change notice yet. Wiring it needs a set per client per host.

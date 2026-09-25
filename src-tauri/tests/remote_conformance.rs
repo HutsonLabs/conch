@@ -31,8 +31,9 @@
 //! back to the legacy arms fails there.
 //!
 //! The LSP and agent-launch cases need the `lsp` and `agents` capabilities,
-//! which hut-server serves from Phase 6; until then they stay `#[ignore]`d in
-//! the server modes.
+//! which hut-server serves from Phase 6, when the app routes an SSH
+//! workspace's `lsp` and `agents` commands through its session as well; they
+//! run in every wired server mode.
 //!
 //! ## The seam
 //!
@@ -546,18 +547,32 @@ fn server_ssh_app(fx: &Host) -> &'static Daemon {
 const MEM_ALIAS: &str = "hut-conformance-mem";
 
 /// The `server_mem` app: SSH conns are served by the `hut-server` built from
-/// this checkout, run in `~/remote` of the app's own home.
+/// this checkout, run in `~/remote` of the app's own home. The fixture's
+/// `th` stub (docker/sshd-test/stub-th.sh) is first on its `PATH`, as it is
+/// on the fixture: the `new_agent_launch` cases run `th agent run` on the
+/// "host", which here is this machine, and must never reach a real `th`
+/// that would start a real agent. Its `$HOME` is the canonical path, as the
+/// fixture's is: the stub echoes the `--cwd` the shell expanded `~` to.
 fn mem_app() -> &'static Daemon {
     static APP: OnceLock<Daemon> = OnceLock::new();
     APP.get_or_init(|| {
+        let path = std::env::var("PATH").unwrap_or_default();
         let opts = DaemonOpts {
             env: vec![
                 ("HUT_REMOTE_MEM_SERVER".into(), support::server::server_bin().to_string_lossy().into_owned()),
-                ("HUT_REMOTE_MEM_HOME".into(), "{home}/remote".into()),
+                ("HUT_REMOTE_MEM_HOME".into(), "{real_home}/remote".into()),
+                ("PATH".into(), format!("{{real_home}}/bin:{path}")),
             ],
             ..Default::default()
         };
-        Daemon::start("conformance-mem", opts, |_| {})
+        Daemon::start("conformance-mem", opts, |home| {
+            use std::os::unix::fs::PermissionsExt;
+            let stub = Path::new(env!("CARGO_MANIFEST_DIR")).join("../docker/sshd-test/stub-th.sh");
+            let th = home.join("bin/th");
+            std::fs::create_dir_all(th.parent().unwrap()).unwrap();
+            std::fs::copy(&stub, &th).unwrap();
+            std::fs::set_permissions(&th, std::fs::Permissions::from_mode(0o755)).unwrap();
+        })
     })
 }
 
@@ -746,8 +761,8 @@ fn run(mode: Mode, case: fn(&mut Ctx)) {
 
 /// Declare the cases once and get one `#[test]` per case per mode, e.g.
 /// `legacy_ssh::fs_list_root` and `server_ssh::fs_list_root`. The first list
-/// is the `fs`/`search`/`git` cases, which every server mode serves now; the
-/// second (after `;`) needs capabilities hut-server serves from Phase 6.
+/// is the `fs`/`search`/`git` cases; the second (after `;`) needs the `lsp`
+/// and `agents` capabilities hut-server serves from Phase 6.
 macro_rules! conformance {
     ($($case:ident),* $(,)? ; $($later:ident),* $(,)?) => {
         mod legacy_ssh {
@@ -760,19 +775,11 @@ macro_rules! conformance {
         }
         mod server_mem {
             $( #[test] fn $case() { super::run(super::Mode::ServerMem, super::cases::$case) } )*
-            $(
-                #[test]
-                #[ignore = "hut-server serves lsp and agents in Phase 6"]
-                fn $later() { super::run(super::Mode::ServerMem, super::cases::$later) }
-            )*
+            $( #[test] fn $later() { super::run(super::Mode::ServerMem, super::cases::$later) } )*
         }
         mod server_ssh {
             $( #[test] fn $case() { super::run(super::Mode::ServerSsh, super::cases::$case) } )*
-            $(
-                #[test]
-                #[ignore = "hut-server serves lsp and agents in Phase 6"]
-                fn $later() { super::run(super::Mode::ServerSsh, super::cases::$later) }
-            )*
+            $( #[test] fn $later() { super::run(super::Mode::ServerSsh, super::cases::$later) } )*
         }
         mod server_peer {
             $(
@@ -844,6 +851,7 @@ conformance! {
     lsp_hover_after_emoji,
     lsp_hover_off_a_word,
     lsp_diagnostics_published,
+    lsp_close_then_the_next_request_reopens,
     new_agent_launch_write_only,
     new_agent_launch_refused,
     new_agent_launch_missing_cwd,
@@ -1733,6 +1741,18 @@ mod cases {
             })
         };
         assert_eq!(d, json!({ "path": path, "diagnostics": [diag(1, 7), diag(2, 18)] }));
+    }
+
+    /// Closing a document the editor closed answers null, and the next
+    /// request about it opens it again with the text it sends: hover still
+    /// answers, against that text.
+    pub fn lsp_close_then_the_next_request_reopens(c: &mut Ctx) {
+        let path = format!("{}/src/close_reopen.rs", c.repo());
+        let (root, cmd) = (c.repo(), c.stub_lsp());
+        c.ok("lsp_hover", lsp_doc(c, &path, "let needle = 1;\n", 0, 5));
+        assert_eq!(c.ok("lsp_close", json!({ "root": root, "cmd": cmd, "path": path })), Value::Null);
+        let h = c.ok("lsp_hover", lsp_doc(c, &path, "let haystack = 1;\n", 0, 5));
+        assert_eq!(h["contents"]["value"], "`haystack`", "{h}");
     }
 
     // new_agent_launch --------------------------------------------------------------

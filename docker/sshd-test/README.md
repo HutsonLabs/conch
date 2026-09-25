@@ -15,6 +15,7 @@ HUT_SSH_IT=1 cargo test --test remote_conformance   # from src-tauri/
 HUT_SSH_IT=1 cargo test --test sshd_fixture         # the fixtures' own self-test
 HUT_SSH_IT=1 cargo test --test remote_route         # SSH workspaces through hut-server
 HUT_SSH_IT=1 cargo test --test remote_chaos         # link cuts, killed daemons (T5.x)
+HUT_SSH_IT=1 cargo test --test remote_events        # watch/lsp/git events and rehydration (Phase 6)
 HUT_SSH_IT=1 cargo test --test remote_perf -- --nocapture   # the Phase 4 perf gate
 ```
 

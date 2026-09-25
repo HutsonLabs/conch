@@ -75,6 +75,18 @@ function orderEdits(edits) {
   return { edits: kept, dropped };
 }
 
+/// A server-pushed `lsp://apply-edit` → { edit, conn }: the WorkspaceEdit,
+/// and the machine to apply it on. A host's hut-server names its host as
+/// `conn` (null would be this machine), so an edit that arrives after the
+/// user switched workspaces lands on the files it was computed against; an
+/// edit that names none (the app's own language servers) is the active
+/// workspace's, `fallback`.
+export function editOrigin(payload, fallback) {
+  if (!payload || !("conn" in payload)) return { edit: payload, conn: fallback };
+  const { conn, ...edit } = payload;
+  return { edit, conn };
+}
+
 /// WorkspaceEdit → { files: [{ path, edits }], unsupported: [string], dropped }.
 /// `unsupported` holds one human-readable line per thing that can't be applied
 /// (a resource operation, a non-file URI) — the caller shows them rather than

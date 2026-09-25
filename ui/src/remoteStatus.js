@@ -1,7 +1,8 @@
 // Remote workspace liveness, pure: the per-connection store the backend's
-// `remote://state` / `remote://incident` / `remote://restarted` events fold
-// into, and the view model of the workspace chip that reads it
-// (docs/plans/remote-server.md, T8.2 → G8.2 and "Tell the user once").
+// `remote://state` / `remote://incident` / `remote://restarted` /
+// `remote://refresh` events fold into, and the view model of the workspace
+// chip that reads it (docs/plans/remote-server.md, T8.2 → G8.2, "Tell the
+// user once", and Phase 6).
 //
 // Why a store rather than the titlebar's old `downConns` set: with hut-server
 // required, "up or down" is no longer the whole story. A workspace is
@@ -45,6 +46,7 @@ export function createRemoteStatus() {
   const entries = new Map();
   const subs = new Set();
   const restartSubs = new Set();
+  const refreshSubs = new Set();
 
   const set = (key, entry) => {
     entries.set(key, entry);
@@ -98,18 +100,54 @@ export function createRemoteStatus() {
       restartSubs.add(fn);
       return () => restartSubs.delete(fn);
     },
+    /// `remote://refresh {conn}`: the server dropped events the window
+    /// never heard, so what they would have said must be re-read.
+    /// Where the workspace stands is unchanged: its events were lost, not
+    /// its link.
+    refresh(p) {
+      const key = remoteKey(p?.conn);
+      if (!key) return;
+      for (const fn of refreshSubs) fn(key);
+    },
+    /// Run `fn(key)` for every `remote://refresh`; returns the unsubscribe.
+    onRefresh(fn) {
+      refreshSubs.add(fn);
+      return () => refreshSubs.delete(fn);
+    },
   };
 }
 
-/// Wire the three backend events into `store` through the injected `listen`.
-/// Resolves once all three are subscribed, to a function that unsubscribes.
+/// Wire the four backend events into `store` through the injected `listen`.
+/// Resolves once all four are subscribed, to a function that unsubscribes.
 export async function bindRemoteEvents(listen, store) {
   const offs = await Promise.all([
     listen("remote://state", (e) => store.state(e?.payload)),
     listen("remote://incident", (e) => store.incident(e?.payload)),
     listen("remote://restarted", (e) => store.restarted(e?.payload)),
+    listen("remote://refresh", (e) => store.refresh(e?.payload)),
   ]);
   return () => offs.forEach((off) => off?.());
+}
+
+/// Re-read what a workspace's lost events would have told the window
+/// (`remote://refresh` for store key `key`): relist the file tree when the
+/// active anchor is on that host, and poke every git status watch on it so
+/// the service sends a fresh snapshot. `deps`: `{ activeConn(), refreshTree(),
+/// gitWatches() → [{root, conn}], invoke }`.
+///
+/// Nothing else can be re-read: lost diagnostics come back with the
+/// document's next edit (the server's LSP sync sends nothing for an
+/// unchanged buffer), and the window doesn't watch a remote anchor's
+/// worktrees yet.
+///
+/// Best effort, like every poke: one that fails (the link dropped again)
+/// doesn't keep the rest from going out.
+export async function refreshWorkspace(key, { activeConn, refreshTree, gitWatches, invoke }) {
+  const pokes = gitWatches()
+    .filter((w) => remoteKey(w.conn) === key)
+    .map((w) => invoke("git_status_poke", { root: w.root, conn: w.conn }).catch(() => {}));
+  const tree = remoteKey(activeConn()) === key ? Promise.resolve().then(refreshTree).catch(() => {}) : null;
+  await Promise.all([...pokes, tree]);
 }
 
 /// Ask the backend (`remote_state {conn}`) where a workspace stands, for a

@@ -177,6 +177,9 @@ static COMMAND_CAPS: &[CommandCap] = &[
     read("lsp_code_action_resolve", On(Lsp)),
     mutation("lsp_execute_command", On(Lsp)),
     read("lsp_document_symbols", On(Lsp)),
+    // `didClose` for a document whose editor tab closed. Changes what the
+    // server holds open, so a mutation; closing twice is harmless.
+    mutation("lsp_close", On(Lsp)),
     // Server discovery and auto-install act on the host that will run the
     // language server, which is the daemon's host.
     read("lsp_probe", On(Lsp)),

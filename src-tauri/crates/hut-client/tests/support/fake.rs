@@ -32,7 +32,7 @@ use std::time::Duration;
 use hut_client::transport::BoxFuture;
 use hut_client::{Connection, StatusSink, Transport};
 use hut_proto::codec::{encode_frame, FrameDecoder};
-use hut_proto::envelope::{Ack, ErrorPayload, Payload, Response};
+use hut_proto::envelope::{Ack, ErrorPayload, Event, Payload, Response};
 use hut_proto::hello::{Hello, PROTO_VERSION};
 use hut_proto::replay::{Receipt, ReplayBuffer};
 use hut_proto::{ConnectStatus, Envelope, Kind, Remedy, RemoteError, Stage};
@@ -98,6 +98,8 @@ struct HostState {
     /// The next this-many daemons panic on `Hello` instead of answering.
     panic_on_hello: usize,
     hello_panics: usize,
+    /// Reported as `lost_events` by the next flush's `Ack`, then cleared.
+    lost_events: u64,
 
     generation: u32,
     daemon: Option<Daemon>,
@@ -145,6 +147,7 @@ impl FakeHost {
                 panic_on: HashMap::new(),
                 panic_on_hello: 0,
                 hello_panics: 0,
+                lost_events: 0,
                 generation: 0,
                 daemon: None,
                 next_link: 0,
@@ -215,6 +218,23 @@ impl FakeHost {
     /// before answering it (a daemon that crashes at startup).
     pub fn panic_on_hello(&self, times: usize) {
         self.st.lock().unwrap().panic_on_hello = times;
+    }
+
+    /// The daemon pushes the event `name` with `payload`: buffered for
+    /// replay, and written now if a link is up.
+    pub fn push_event(&self, name: &str, payload: Value) {
+        let mut st = self.st.lock().unwrap();
+        let Some(daemon) = st.daemon.as_mut() else { return };
+        let env = daemon
+            .replay
+            .send(Envelope { payload: Some(Payload::Event(Event::new(name, &payload))), ..Default::default() })
+            .expect("unbounded");
+        write(&st, &env);
+    }
+
+    /// The next resync's `Ack` reports `count` events lost while detached.
+    pub fn set_lost_events(&self, count: u64) {
+        self.st.lock().unwrap().lost_events = count;
     }
 
     // ---- faults -----------------------------------------------------------------
@@ -479,7 +499,8 @@ fn handle(shared: &Arc<Mutex<HostState>>, id: u64, env: Envelope) {
         for resend in resends {
             write(&st, &resend);
         }
-        reply(&mut st, env.id, Payload::Ack(Ack::default()));
+        let lost_events = std::mem::take(&mut st.lost_events);
+        reply(&mut st, env.id, Payload::Ack(Ack { lost_events }));
         return;
     }
     if st.daemon.as_mut().unwrap().replay.receive(&env) == Receipt::Duplicate {

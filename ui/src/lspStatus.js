@@ -139,6 +139,30 @@ export function launchKey(cmd, root, conn = null) {
   return `${cmd.join(" ")}@${tag ? `${tag}:` : ""}${root}`;
 }
 
+/// Which language servers each open document was synced to, so closing its
+/// tab can close it on each of them (`lsp_close`) and on no other host: a
+/// host's hut-server gives a restarted daemon back only the documents still
+/// open. A document is `path` on `conn` (the same path on two hosts is two
+/// documents); `take` answers its servers, each `{ root, cmd, conn }` once,
+/// and forgets them.
+export function createOpenDocs() {
+  const docs = new Map(); // `${connTag}\n${path}` -> Map(launch key -> { root, cmd, conn })
+  const docKey = (path, conn) => `${connTag(conn)}\n${path}`;
+  return {
+    note(path, { root, cmd, conn = null }) {
+      const key = docKey(path, conn);
+      if (!docs.has(key)) docs.set(key, new Map());
+      docs.get(key).set(launchKey(cmd, root, conn), { root, cmd, conn });
+    },
+    take(path, conn = null) {
+      const key = docKey(path, conn);
+      const servers = [...(docs.get(key)?.values() ?? [])];
+      docs.delete(key);
+      return servers;
+    },
+  };
+}
+
 /// One "is this binary installed" answer per (host, name) for the run: a
 /// probe is a round trip — an ssh exec, on a remote — and the answer only
 /// changes when something gets installed, which is what probeFresh is for.
