@@ -16,9 +16,9 @@
 //! - The fleet listing asks an SSH host's and a paired device's hut-server
 //!   for their agents (`agents_list` with each agent's dir snapshot), and
 //!   derives each agent's state from the snapshot as it does for this
-//!   machine's. It asks only a host whose session is already connected:
-//!   opening the fleet never dials, installs on, or starts retrying a host
-//!   nobody opened a workspace on.
+//!   machine's. An SSH host is asked only if its session is already
+//!   connected; a paired device's session is opened for the listing if it
+//!   has none (bounded by the fleet's per-host deadline).
 //! - Only the app that serves paired clients publishes its workspace
 //!   document for hut-server, so another instance under the same home
 //!   can't overwrite the copy a paired client mirrors.
@@ -324,11 +324,13 @@ fn server_mem_anchors_load_on_an_ssh_host_is_an_error() {
 }
 
 /// A paired device's agents reach the fleet from its hut-server, derived
-/// from their snapshots, once its session is connected. Before that the
-/// device is listed as not asked, and the fleet neither dials it nor
-/// leaves a session behind.
+/// from their snapshots, even before any workspace on it is open: the
+/// listing opens the device's session for itself, bounded by the fleet's
+/// per-host deadline. A device that can't be reached is listed the way an
+/// offline host is (not ok, with why, and no agents), and the next listing
+/// once it is back asks it again.
 #[test]
-fn server_peer_the_fleet_asks_a_device_only_on_its_open_session() {
+fn server_peer_the_fleet_opens_a_devices_session_to_list_its_agents() {
     if !enabled("remote_cutover") {
         return;
     }
@@ -339,20 +341,29 @@ fn server_peer_the_fleet_asks_a_device_only_on_its_open_session() {
     });
     let mut c = pair.client();
 
+    // The device's recorded address, pointed at a port nothing listens on.
+    let pairings = pair.local.home.join(".term.hut/peer/pairings.json");
+    let recorded = std::fs::read_to_string(&pairings).unwrap();
+    let doc: Value = serde_json::from_str(&recorded).unwrap();
+    let address = doc["pairings"][0]["address"].as_str().expect("a recorded address").to_string();
+    let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
+    std::fs::write(&pairings, recorded.replace(&address, &dead)).unwrap();
+
+    let asked = std::time::Instant::now();
     let fleet = c.call("fleet_list", json!({})).expect("fleet_list");
+    assert!(asked.elapsed() < std::time::Duration::from_secs(15), "an offline device held up the fleet");
     let device = fleet_host(&fleet, "peer").unwrap_or_else(|| panic!("the paired device is listed: {fleet}"));
-    assert_eq!(device["ok"], false, "a device with no session is not asked: {device}");
+    assert_eq!(device["ok"], false, "an unreachable device answered: {device}");
+    assert!(device["error"].as_str().is_some_and(|e| !e.is_empty()), "no reason given: {device}");
     assert!(
         !fleet["agents"].as_array().unwrap().iter().any(|a| a["hostKind"] == "peer"),
-        "no agents from a device not asked: {fleet}"
+        "agents from a device never reached: {fleet}"
     );
-    let state = at(&pair, &mut c, "remote_state", json!({})).expect("remote_state");
-    assert_eq!(state["state"], "idle", "the fleet started a session on the device: {state}");
 
-    at(&pair, &mut c, "fs_list", json!({ "path": pair.remote.home.to_string_lossy() })).expect("open the workspace");
+    std::fs::write(&pairings, recorded).unwrap();
     let fleet = c.call("fleet_list", json!({})).expect("fleet_list");
     let device = fleet_host(&fleet, "peer").unwrap();
-    assert_eq!(device["ok"], true, "{device}");
+    assert_eq!(device["ok"], true, "the device was not asked once back: {device}");
     let tag = device["tag"].as_str().unwrap().to_string();
     assert_derived_from_snapshots(&fleet, &tag);
 }
