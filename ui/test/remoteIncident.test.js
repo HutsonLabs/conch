@@ -268,6 +268,22 @@ test("the copy remedies copy what the backend produces (the doctor report, the i
   }
 });
 
+test("Show server log shows the log lines the backend returns, and says so when there are none", async () => {
+  const fx = fakeFx("line one\nthread 'main' panicked at handlers.rs:212");
+  fx.shown = [];
+  fx.showLog = (text, conn) => fx.shown.push([text, conn]);
+  await runRemedy(fx, BOX, "show_server_log");
+  expect(fx.calls).toEqual([["remote_remedy", { conn: BOX, remedy: "show_server_log" }]]);
+  expect(fx.shown).toEqual([["line one\nthread 'main' panicked at handlers.rs:212", BOX]]);
+
+  const empty = fakeFx("");
+  empty.shown = [];
+  empty.showLog = (text) => empty.shown.push(text);
+  await runRemedy(empty, BOX, "show_server_log");
+  expect(empty.shown.length).toBe(1);
+  expect(empty.shown[0]).toMatch(/no log lines/i);
+});
+
 test("Set server directory opens the setting it names rather than guessing a path", async () => {
   const fx = fakeFx();
   await runRemedy(fx, BOX, "set_server_directory");
