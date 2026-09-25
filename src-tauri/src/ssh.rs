@@ -1074,13 +1074,7 @@ impl SshManager {
         }
         // Only one connect per host at a time. Everyone else queues here and
         // then finds the finished handle in the pool on the re-check below.
-        let gate = {
-            let mut gates = self.gates.lock().unwrap();
-            gates
-                .entry(key.clone())
-                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-                .clone()
-        };
+        let gate = self.gate(&key);
         let _held = gate.lock().await;
         if let Some(h) = self.pooled(&key) {
             return Ok(h);
@@ -1089,6 +1083,13 @@ impl SshManager {
         self.pool.lock().unwrap().insert(key.clone(), handle.clone());
         self.emit_state(&key, true);
         Ok(handle)
+    }
+
+    // The per-host connect gate: whoever holds it is the only one dialing
+    // that host.
+    fn gate(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut gates = self.gates.lock().unwrap();
+        gates.entry(key.to_string()).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))).clone()
     }
 
     // A pooled handle for this key, if it's still open. A closed one is evicted
@@ -1132,18 +1133,31 @@ impl SshManager {
     /// connection is reused (and `authenticating` still called, so the
     /// statuses read the same); a new one joins the pool, where every later
     /// exec and SFTP call finds it.
+    ///
+    /// It queues on the same per-host gate as every other connect, so it
+    /// never dials a second session alongside one already being made.
     pub fn connect_reporting(&self, conn: &SshConn, authenticating: impl FnOnce()) -> Result<(), DialFailure> {
         let key = conn.key();
         if self.pooled(&key).is_some() {
             authenticating();
             return Ok(());
         }
-        let r = resolve(conn);
-        let (handle, _) = block_on(self.dial(&r, HostKeyPolicy::Strict, authenticating))
-            .map_err(|diagnosis| DialFailure { message: diagnosis.message(&r), diagnosis })?;
-        self.pool.lock().unwrap().insert(key.clone(), Arc::new(handle));
-        self.emit_state(&key, true);
-        Ok(())
+        block_on(async {
+            let gate = self.gate(&key);
+            let _held = gate.lock().await;
+            if self.pooled(&key).is_some() {
+                authenticating();
+                return Ok(());
+            }
+            let r = resolve(conn);
+            let (handle, _) = self
+                .dial(&r, HostKeyPolicy::Strict, authenticating)
+                .await
+                .map_err(|diagnosis| DialFailure { message: diagnosis.message(&r), diagnosis })?;
+            self.pool.lock().unwrap().insert(key.clone(), Arc::new(handle));
+            self.emit_state(&key, true);
+            Ok(())
+        })
     }
 
     // One connection attempt, reporting *why* it failed rather than just that

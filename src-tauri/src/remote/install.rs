@@ -20,9 +20,11 @@
 //   print the manifest's version; a bad binary is deleted and reinstalled
 //   once;
 // - a `noexec` install dir moves to `$XDG_DATA_HOME/term-hut/server`, then to
-//   the `remote.server_dir` setting; a full disk prunes old
-//   `hut-server-*` versions (keeping the current and previous) and retries
-//   once;
+//   the `remote.server_dir` setting, which must be absolute (or under `~/`)
+//   and private to the user, since nobody else may swap the binary between
+//   its verification and its launch; a full disk prunes old `hut-server-*`
+//   versions (keeping the current and previous) and stale transfer temps,
+//   and retries once;
 // - a host outside the supported targets is refused at `Probe`, before a
 //   single byte moves.
 //
@@ -46,6 +48,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use hut_proto::dev_build::{self, DevBuild};
 use hut_proto::install::{self as planner, Downloader, InstallPlan, Probe, Target};
@@ -79,6 +82,17 @@ const STALL_SECS: u32 = 30;
 
 /// Below this much free space, a failed write is a full disk.
 const LOW_SPACE: u64 = 1024 * 1024;
+
+/// A transfer temp older than this is a leftover (the client quit or crashed
+/// mid-transfer), which a full disk may reclaim. A younger one may be another
+/// client's transfer still in flight.
+const STALE_TEMP_MINUTES: u32 = 10;
+
+/// `private DIR`: succeeds when DIR (after symlinks) is owned by the user
+/// and not writable by group or others. `find` rather than `stat`, whose
+/// flags differ between GNU, BSD and busybox.
+const PRIVATE_DIR_FN: &str =
+    r#"private() { [ -n "$(find "$1/." -prune -user "$(id -u)" ! -perm -020 ! -perm -002 2>/dev/null)" ]; }"#;
 
 /// The user's remote settings that steer the install.
 #[derive(Debug, Clone, Default)]
@@ -221,19 +235,21 @@ struct Facts {
 /// download tools, the default install dir's listing, and which alternate
 /// dirs already hold this version.
 fn probe(ssh: &SshManager, conn: &SshConn, manifest: &Manifest, opts: &InstallOptions) -> Result<Facts, RemoteError> {
-    let binary = planner::binary_name(manifest.channel, &manifest.version);
-    let mut alternates = vec![r#""${XDG_DATA_HOME:-$HOME/.local/share}/term-hut/server""#.to_string()];
-    alternates.extend(opts.server_dir.as_deref().map(host_path_expr));
+    let binary = q(&planner::binary_name(manifest.channel, &manifest.version));
+    // The setting's dir only counts when it is one the install would accept.
+    let setting = opts.server_dir.as_deref().and_then(host_path_expr).map(|d| {
+        format!("\nd={d}; [ -f \"$d\"/{binary} ] && private \"$d\" && echo \"alt=$d\"")
+    });
     let script = format!(
-        r#"echo "home=$HOME"
+        r#"{PRIVATE_DIR_FN}
+echo "home=$HOME"
 echo "xdg=${{XDG_DATA_HOME:-$HOME/.local/share}}/term-hut/server"
 echo "uname=$(uname -sm 2>/dev/null)"
 for t in curl wget; do p=$(command -v "$t" 2>/dev/null) && echo "tool=$p"; done
 ls -1 "$HOME/.hut_server" 2>/dev/null | sed 's/^/ls=/'
-for d in {alternates}; do [ -f "$d"/{binary} ] && echo "alt=$d"; done
+d="${{XDG_DATA_HOME:-$HOME/.local/share}}/term-hut/server"; [ -f "$d"/{binary} ] && echo "alt=$d"{setting}
 exit 0"#,
-        alternates = alternates.join(" "),
-        binary = q(&binary),
+        setting = setting.unwrap_or_default(),
     );
     let (out, err, code) = ssh.exec(conn, &sh(&script)).map_err(probe_failed)?;
     if code != 0 {
@@ -275,21 +291,25 @@ fn probe_failed(why: String) -> RemoteError {
 }
 
 /// A shell word for a user-typed host path: `~` and `~/…` are the host's
-/// `$HOME`, everything else is literal.
-fn host_path_expr(path: &str) -> String {
+/// `$HOME`, an absolute path is literal, and anything else (a relative path,
+/// which would depend on the exec channel's working directory) is `None`.
+fn host_path_expr(path: &str) -> Option<String> {
     match path.strip_prefix('~') {
-        Some("") => r#""$HOME""#.to_string(),
-        Some(rest) if rest.starts_with('/') => format!(r#""$HOME"{}"#, q(rest)),
-        _ => q(path),
+        Some("") => Some(r#""$HOME""#.to_string()),
+        Some(rest) if rest.starts_with('/') => Some(format!(r#""$HOME"{}"#, q(rest))),
+        _ if path.starts_with('/') => Some(q(path)),
+        _ => None,
     }
 }
 
-/// `path` with a leading `~` resolved against the host's `home`.
-fn host_path(path: &str, home: &str) -> String {
+/// `path` with a leading `~` resolved against the host's `home`; `None`
+/// unless that makes it absolute.
+fn host_path(path: &str, home: &str) -> Option<String> {
     match path.strip_prefix('~') {
-        Some("") => home.to_string(),
-        Some(rest) if rest.starts_with('/') => format!("{home}{rest}"),
-        _ => path.to_string(),
+        Some("") => Some(home.to_string()),
+        Some(rest) if rest.starts_with('/') => Some(format!("{home}{rest}")),
+        _ if path.starts_with('/') => Some(path.to_string()),
+        _ => None,
     }
 }
 
@@ -434,32 +454,32 @@ impl<'a> Installer<'a> {
                 std::thread::sleep(delay);
                 self.remote_download(tool)
             }
-            InstallAction::LocalDownload => match self.dev.clone() {
-                Some(dev) => self.build_dev(&dev),
-                None => self.local_download(),
-            },
-            InstallAction::UseLocalCache => match self.valid_cache() {
-                Some(path) => {
-                    self.artifact = Some(Artifact { path, compressed: true });
-                    StepOutcome::Ok
+            // Fetching the copy to upload is the download stage too, whether
+            // it is downloaded here, read from the cache, or built.
+            InstallAction::LocalDownload => {
+                self.statuses.enter(ConnectStatus::DownloadingServer);
+                match self.dev.clone() {
+                    Some(dev) => self.build_dev(&dev),
+                    None => self.local_download(),
                 }
-                None => StepOutcome::Failed("local cache: no verified copy".to_string()),
-            },
+            }
+            InstallAction::UseLocalCache => {
+                self.statuses.enter(ConnectStatus::DownloadingServer);
+                self.use_local_cache()
+            }
             InstallAction::Upload { via } => self.upload(via),
             InstallAction::DeleteInstalled => match self.exec(&format!("rm -f {}", q(&self.binary()))) {
                 Ok(_) => StepOutcome::Ok,
                 Err(why) => StepOutcome::Failed(format!("delete {}: {why}", self.binary())),
             },
-            InstallAction::UseServerDir(dir) => {
-                self.dir = match dir {
-                    ServerDir::XdgData => self.facts.xdg_dir.clone(),
-                    ServerDir::Setting(dir) => host_path(&dir, &self.facts.home),
-                };
+            InstallAction::UseServerDir(ServerDir::XdgData) => {
+                self.dir = self.facts.xdg_dir.clone();
                 match self.exec(&format!("mkdir -p {}", q(&self.dir))) {
                     Ok(_) => StepOutcome::Ok,
                     Err(why) => StepOutcome::Failed(format!("{}: {why}", self.dir)),
                 }
             }
+            InstallAction::UseServerDir(ServerDir::Setting(dir)) => self.use_setting_dir(&dir),
             InstallAction::PruneOldVersions => self.prune(),
             InstallAction::Done | InstallAction::GiveUp(_) => unreachable!("run() finishes on these"),
         }
@@ -471,10 +491,14 @@ impl<'a> Installer<'a> {
     }
 
     /// Zed's temp name for a transfer, next to the final path so the `mv`
-    /// is atomic.
+    /// is atomic, plus a per-transfer counter: the daemon is one long-lived
+    /// process, and two connects to the same host (or doctor during a
+    /// connect) must not write, extract or delete each other's temp.
     fn temp(&self, compressed: bool) -> String {
+        static TRANSFERS: AtomicU64 = AtomicU64::new(0);
+        let n = TRANSFERS.fetch_add(1, Ordering::Relaxed);
         let ext = if compressed { ".gz" } else { "" };
-        format!("{}/{}-download-{}{ext}", self.dir, self.binary_name, std::process::id())
+        format!("{}/{}-download-{}-{n}{ext}", self.dir, self.binary_name, std::process::id())
     }
 
     fn target(&self) -> Target {
@@ -524,8 +548,11 @@ impl<'a> Installer<'a> {
             Source::Release => self.manifest.asset(self.target()).map(|a| a.binary_sha256.clone()).unwrap_or_default(),
             Source::DevBuild { binary_sha256 } => binary_sha256.clone(),
         };
+        // `C` messages: exec denied is recognized by its text below, which a
+        // host whose login sets another language would translate.
         let script = format!(
-            r#"b={b}
+            r#"export LC_ALL=C
+b={b}
 [ -f "$b" ] || {{ echo missing; exit 0; }}
 if command -v sha256sum >/dev/null 2>&1; then h=$(sha256sum "$b"); else h=$(shasum -a 256 "$b"); fi
 h=${{h%% *}}
@@ -639,6 +666,43 @@ printf 'out=%s\n' "$out""#,
                 self.write_failed(format!("{label}: {what} failed (exit {rc})"), &err, true)
             }
             Err(why) => StepOutcome::Failed(format!("{label}: extracting: {why}")),
+        }
+    }
+
+    /// Upload from the verified copy in the client's cache.
+    fn use_local_cache(&mut self) -> StepOutcome {
+        match self.valid_cache() {
+            Some(path) => {
+                self.artifact = Some(Artifact { path, compressed: true });
+                StepOutcome::Ok
+            }
+            None => StepOutcome::Failed("local cache: no verified copy".to_string()),
+        }
+    }
+
+    /// Move to the `remote.server_dir` setting's dir. It must be absolute
+    /// (or under `~/`), and private: owned by the user and writable by no one
+    /// else, or another user could swap the binary after it was verified. A
+    /// dir the install creates is created 0700.
+    fn use_setting_dir(&mut self, setting: &str) -> StepOutcome {
+        let Some(dir) = host_path(setting, &self.facts.home) else {
+            return StepOutcome::Failed(format!(
+                "remote.server_dir {setting:?} is not an absolute path (or one under ~/)"
+            ));
+        };
+        self.dir = dir;
+        let script = format!(
+            "{PRIVATE_DIR_FN}\nd={d}\nmkdir -p -m 700 \"$d\" || exit 1\nprivate \"$d\" || exit 3",
+            d = q(&self.dir)
+        );
+        match self.ssh.exec(self.conn, &sh(&script)) {
+            Ok((_, _, 0)) => StepOutcome::Ok,
+            Ok((_, _, 3)) => StepOutcome::Failed(format!(
+                "{}: not owned by you, or writable by other users; remote.server_dir must be private",
+                self.dir
+            )),
+            Ok((_, err, rc)) => StepOutcome::Failed(format!("{}: can't create it (exit {rc}): {}", self.dir, err.trim())),
+            Err(why) => StepOutcome::Failed(format!("{}: {why}", self.dir)),
         }
     }
 
@@ -771,9 +835,15 @@ printf 'out=%s\n' "$out""#,
         self.extract(&tmp, compressed, "upload")
     }
 
-    /// Delete old versions of this channel from the current dir.
+    /// Delete old versions of this channel, and stale transfer temps of any
+    /// version, from the current dir.
     fn prune(&mut self) -> StepOutcome {
-        let listing = match self.exec(&format!("ls -1 {}", q(&self.dir))) {
+        let script = format!(
+            "find {d} -maxdepth 1 -type f -name 'hut-server-*-download-*' -mmin +{STALE_TEMP_MINUTES} \
+             -exec rm -f {{}} \\; 2>/dev/null\nls -1 {d}",
+            d = q(&self.dir)
+        );
+        let listing = match self.exec(&script) {
             Ok(out) => out,
             Err(why) => return StepOutcome::Failed(format!("prune {}: {why}", self.dir)),
         };
