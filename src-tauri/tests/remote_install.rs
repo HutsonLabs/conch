@@ -48,6 +48,16 @@ fn assert_runs(fx: &Fixture, binary: &str) {
     assert_eq!(fx.sh(&format!("{} version", support::install::q(binary))).trim(), fx.release.version);
 }
 
+/// `CopyInstallCommand`'s detail is the command to copy: it fetches the
+/// release asset the host would have downloaded and installs it at the
+/// default binary path.
+fn assert_install_command(fx: &Fixture, detail: &str) {
+    let url = format!("{}/v{}/{}", fx.remote_base(), fx.release.version, fx.release.asset);
+    assert!(detail.contains(&url), "the install command doesn't fetch {url}: {detail:?}");
+    let binary = fx.default_binary();
+    assert!(detail.contains(&binary), "the install command doesn't install {binary}: {detail:?}");
+}
+
 // --- T3.1: first connect ------------------------------------------------------------
 
 /// The host downloads the asset itself with `curl`, into a temp name, and
@@ -209,6 +219,7 @@ fn a_failed_client_download_fails_during_downloading() {
         "{err:?}"
     );
     assert_eq!(err.status, Some(ConnectStatus::DownloadingServer), "{err:?}");
+    assert_install_command(&fx, &err.detail);
     assert_failed_during_last_stage(&run, &err);
     let (remote, local) = fx.split_log();
     assert!(remote.is_empty(), "the host downloaded: {remote:?}");
@@ -313,6 +324,7 @@ fn an_interrupted_transfer_leaves_no_binary() {
     assert_eq!(err.tried.len(), 5, "{:?}", err.tried);
     assert!(err.tried[..3].iter().all(|t| t.contains("curl")), "{:?}", err.tried);
     assert!(err.tried[3].contains("wget"), "{:?}", err.tried);
+    assert_install_command(&fx, &err.detail);
     let (remote, local) = fx.split_log();
     assert_eq!((remote.len(), local.len()), (4, 1), "remote {remote:?}, local {local:?}");
     assert!(fx.log().iter().all(|d| d.fault == "truncate"));
@@ -401,6 +413,7 @@ fn forbidden_everywhere_gives_up_with_the_install_command() {
     assert!(err.tried[..3].iter().all(|t| t.contains("curl")), "{:?}", err.tried);
     assert!(err.tried[3].contains("wget"), "{:?}", err.tried);
     assert!(!fx.exists(&fx.default_binary()));
+    assert_install_command(&fx, &err.detail);
     let (remote, local) = fx.split_log();
     assert_eq!((remote.len(), local.len()), (4, 1), "remote {remote:?}, local {local:?}");
     assert_failed_during_last_stage(&run, &err);
@@ -552,6 +565,33 @@ fn a_relative_server_dir_is_refused() {
     assert!(refused[0].contains("hut-relative"), "{:?}", err.tried);
     assert!(!fx.exists(&format!("{}/hut-relative", fx.home())), "the relative dir was created");
     assert_failed_during_last_stage(&run, &err);
+}
+
+/// A `remote.server_dir` that can't be created is reported by its exit
+/// status alone: `tried` never carries the host's raw stderr, which may be
+/// localized or name things that differ from run to run.
+#[test]
+fn an_uncreatable_server_dir_is_reported_without_stderr() {
+    if !enabled(SUITE) {
+        return;
+    }
+    let _serial = serial();
+    let fx = Fixture::up("noexec", &["--noexec-home"]);
+    let client = Client::new(&fx);
+
+    let run = client.install(&fx, &["--server-dir", "/proc/hut-uncreatable"], &[]);
+    let err = run.assert_err();
+    assert_eq!(
+        (err.stage, err.kind, err.remedy),
+        (Stage::Install, Kind::Fixable, Remedy::SetServerDirectory),
+        "{err:?}"
+    );
+    let refused = mentioning(&err.tried, "/proc/hut-uncreatable");
+    assert_eq!(refused.len(), 1, "the setting's dir wasn't tried: {:?}", err.tried);
+    assert!(refused[0].contains("exit"), "no exit status: {:?}", err.tried);
+    for raw in ["mkdir", "No such file", "can't create directory", "Permission denied"] {
+        assert!(!refused[0].contains(raw), "raw stderr ({raw:?}) in tried: {:?}", err.tried);
+    }
 }
 
 /// A `remote.server_dir` that other users can write to would let them swap
@@ -763,4 +803,30 @@ fn the_dev_build_never_value_installs_the_release() {
     let binary = run.assert_ok();
     assert_eq!(fx.sha256(&binary), fx.release.binary_sha256);
     assert_eq!(fx.log().len(), 1, "{:?}", fx.log());
+}
+
+/// An off value (`0`, as Zed's `false`/`no`/`off`/`0`) builds only when the
+/// host has no binary: a dev build already installed is reused as it is,
+/// not replaced by the release, and nothing is downloaded.
+#[test]
+fn the_dev_build_off_value_reuses_an_installed_dev_build() {
+    if !enabled(SUITE) {
+        return;
+    }
+    let _serial = serial();
+    let fx = Fixture::up("plain", &[]);
+    let client = Client::new(&fx);
+
+    let binary = client.install(&fx, &[], &[("HUT_BUILD_REMOTE_SERVER", "1")]).assert_ok();
+    let dev_sha = fx.sha256(&binary);
+    assert_ne!(dev_sha, fx.release.binary_sha256, "the release binary was installed, not a dev build");
+    fx.clear_log();
+
+    let run = client.install(&fx, &[], &[("HUT_BUILD_REMOTE_SERVER", "0")]);
+    let reused = run.assert_ok();
+    assert_eq!(reused, binary);
+    assert_eq!(fx.sha256(&reused), dev_sha, "the dev build was replaced");
+    assert!(fx.log().is_empty(), "downloaded despite the installed dev build: {:?}", fx.log());
+    assert!(run.tried().is_empty(), "{:?}", run.tried());
+    assert!(!run.stages().contains(&ConnectStatus::UploadingServer), "{:?}", run.stages());
 }
