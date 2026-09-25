@@ -179,6 +179,34 @@ yet, `lsregister -f <path>.app` (under
 `/System/Library/Frameworks/CoreServices.framework/…/LaunchServices.framework/Support/`)
 forces the scan.
 
+## Remote development
+
+Open a workspace on an SSH host and term.hut runs `hut-server` there, a small
+resident server modeled on Zed's remote server. It serves files, git, search,
+file watching and language servers. Because it outlives the connection, a
+laptop that sleeps or changes networks reconnects to the same server, nothing
+in flight is lost, and language servers stay warm.
+
+- **Install.** The first connect installs the server to
+  `~/.hut_server/hut-server-stable-<version>`, at exactly the app's version.
+  The host downloads it from the term.hut GitHub releases with `curl` or
+  `wget`, and term.hut checks its SHA-256 against a manifest built into the
+  app before running it.
+- **Hosts.** Linux (`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`,
+  static, so any distro) and Apple Silicon macOS (`aarch64-apple-darwin`).
+- **Settings.** `remote.upload_binary_over_ssh` downloads on your machine and
+  uploads, for hosts with no internet access. `remote.server_dir` (Settings ▸
+  Remote) installs somewhere else when the home directory is mounted `noexec`.
+- **Terminals don't need it.** SSH terminals use their own channel and tmux,
+  so they still work when the server is down. Use one to fix the host.
+- **When it fails,** term.hut retries on its own first, then shows one message
+  per workspace with buttons (Retry, Reinstall server, Copy diagnostics, …).
+  `th remote doctor <host>` checks each stage of the connection from the
+  command line.
+
+See [docs/remote-server.md](docs/remote-server.md) for what each button does
+and for troubleshooting.
+
 ## Run
 
 ```sh

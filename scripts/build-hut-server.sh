@@ -9,15 +9,24 @@
 # tag then embed the same hashes without rebuilding the server.
 #
 # Usage: scripts/build-hut-server.sh --out DIR [--manifest FILE] [--channel stable|nightly]
+#                                     [--version YY.M.build]
 #
 #   --out DIR        receives hut-server-{channel}-{version}-{target}.gz, one
 #                    per target, and nothing else
 #   --manifest FILE  where to write the manifest (default
 #                    src-tauri/hut-server-manifest.json)
 #   --channel C      stable (default) or nightly; part of every asset name
+#   --version V      build as release V instead of the checkout's version, to
+#                    rehearse a release that hasn't been cut; needs --manifest
 #
 # The version is hut-server's Cargo.toml version, which release.sh keeps in
-# lockstep with the app. Targets, as Zed ships its remote server:
+# lockstep with the app. With --version, the build runs in a scratch copy of
+# src-tauri/ whose workspace crates are bumped to V (hut-server reports
+# CARGO_PKG_VERSION, which no environment variable can override), so no
+# tracked file changes; the copy is removed when the script exits. The
+# committed manifest describes the checkout's own version, which is why a
+# rehearsal must write its manifest elsewhere. Targets, as Zed ships its
+# remote server:
 #
 #   x86_64-unknown-linux-musl, aarch64-unknown-linux-musl
 #       static binaries via `cargo zigbuild`, so they run on any glibc or musl
@@ -38,19 +47,22 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TAURI="$ROOT/src-tauri"
 LINUX_TARGETS=(x86_64-unknown-linux-musl aarch64-unknown-linux-musl)
 MAC_TARGET=aarch64-apple-darwin
-USAGE="usage: scripts/build-hut-server.sh --out DIR [--manifest FILE] [--channel stable|nightly]"
+USAGE="usage: scripts/build-hut-server.sh --out DIR [--manifest FILE] [--channel stable|nightly] [--version YY.M.build]"
 
 die() { echo "build-hut-server.sh: $*" >&2; exit 1; }
 
 # --- arguments: all validated before anything is built or written -------------
 OUT=""
 MANIFEST="$TAURI/hut-server-manifest.json"
+MANIFEST_SET=""
 CHANNEL=stable
+VERSION=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --out)      [[ $# -ge 2 ]] || die "--out needs a directory"; OUT="$2"; shift 2 ;;
-    --manifest) [[ $# -ge 2 ]] || die "--manifest needs a file"; MANIFEST="$2"; shift 2 ;;
+    --manifest) [[ $# -ge 2 ]] || die "--manifest needs a file"; MANIFEST="$2"; MANIFEST_SET=1; shift 2 ;;
     --channel)  [[ $# -ge 2 ]] || die "--channel needs a value"; CHANNEL="$2"; shift 2 ;;
+    --version)  [[ $# -ge 2 ]] || die "--version needs a value"; VERSION="$2"; shift 2 ;;
     -h|--help)  echo "$USAGE"; exit 0 ;;
     *)          echo "$USAGE" >&2; die "unknown argument: $1" ;;
   esac
@@ -60,12 +72,17 @@ case "$CHANNEL" in
   stable|nightly) ;;
   *) die "unknown channel '$CHANNEL' (expected stable or nightly)" ;;
 esac
+if [[ -n "$VERSION" ]]; then
+  [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "--version '$VERSION' is not a release version (expected YY.M.build, e.g. 26.9.11)"
+  [[ -n "$MANIFEST_SET" ]] || die "--version needs --manifest: src-tauri/hut-server-manifest.json is the checkout's own release"
+fi
 MANIFEST_DIR="$(dirname "$MANIFEST")"
 [[ -d "$MANIFEST_DIR" && -w "$MANIFEST_DIR" ]] \
   || die "--manifest: directory $MANIFEST_DIR does not exist or is not writable"
 
-VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$TAURI/crates/hut-server/Cargo.toml" | head -1)"
-[[ -n "$VERSION" ]] || die "could not read the version from crates/hut-server/Cargo.toml"
+CURRENT="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$TAURI/crates/hut-server/Cargo.toml" | head -1)"
+[[ -n "$CURRENT" ]] || die "could not read the version from crates/hut-server/Cargo.toml"
+VERSION="${VERSION:-$CURRENT}"
 
 command -v cargo-zigbuild >/dev/null || die "cargo-zigbuild not found (cargo install cargo-zigbuild; brew install zig)"
 INSTALLED_TARGETS="$(rustup target list --installed)"
@@ -77,6 +94,38 @@ done
 # which is src-tauri/ below.
 TARGET_DIR="${CARGO_TARGET_DIR:-$TAURI/target}"
 [[ "$TARGET_DIR" == /* ]] || TARGET_DIR="$TAURI/$TARGET_DIR"
+export CARGO_TARGET_DIR="$TARGET_DIR"
+
+# Removed on exit, whichever step stops the script: the rehearsal copy, and
+# the staged assets and manifest below.
+# (The expansion guards an empty array, which bash 3.2's `set -u` rejects.)
+SCRATCH=()
+trap 'rm -rf ${SCRATCH[@]+"${SCRATCH[@]}"}' EXIT
+
+# --- another version: build a bumped copy ----------------------------------------
+# Everything cargo reads is copied, but no target dir (the build still uses the
+# checkout's target dir, so dependencies stay cached). Every workspace member
+# moves to V together, as release.sh bumps them, and cargo updates the copy's
+# Cargo.lock to match. The copy sits at <scratch>/src-tauri, so ROOT's path
+# remap below keeps its source paths the same as a checkout build's.
+WORK=""
+if [[ "$VERSION" != "$CURRENT" ]]; then
+  WORK="$(mktemp -d "${TMPDIR:-/tmp}/hut-server-build.XXXXXX")"
+  SCRATCH+=("$WORK")
+  mkdir "$WORK/src-tauri"
+  for entry in "$TAURI"/* "$TAURI"/.[!.]*; do
+    case "$(basename "$entry")" in target|target-*) continue ;; esac
+    [[ -e "$entry" ]] || continue
+    cp -R "$entry" "$WORK/src-tauri/"
+  done
+  for toml in "$WORK/src-tauri/Cargo.toml" "$WORK"/src-tauri/crates/*/Cargo.toml; do
+    sed "s/^version = \"$CURRENT\"\$/version = \"$VERSION\"/" "$toml" > "$toml.bumped"
+    mv "$toml.bumped" "$toml"
+    grep -q "^version = \"$VERSION\"\$" "$toml" || die "version bump failed in the copy of ${toml#"$WORK/"}"
+  done
+  ROOT="$WORK"
+  TAURI="$WORK/src-tauri"
+fi
 
 # --- source paths -------------------------------------------------------------
 # rustc embeds source paths in panic locations and debug info: this checkout,
@@ -107,7 +156,7 @@ CARGO_ENCODED_RUSTFLAGS="${CARGO_ENCODED_RUSTFLAGS:+$CARGO_ENCODED_RUSTFLAGS$SEP
 export CARGO_ENCODED_RUSTFLAGS
 
 # --- build ------------------------------------------------------------------
-echo "==> building hut-server $VERSION ($CHANNEL)"
+echo "==> building hut-server $VERSION ($CHANNEL)${WORK:+ in a scratch copy at $VERSION}"
 # Strip through cargo rather than a host `strip`, which can't read the linux
 # ELFs; rustc strips each binary at link time for its own target.
 export CARGO_PROFILE_RELEASE_STRIP=symbols
@@ -122,7 +171,7 @@ for t in "${LINUX_TARGETS[@]}"; do LINUX_ARGS+=(--target "$t"); done
 mkdir -p "$OUT"
 STAGE="$(mktemp -d "$OUT/.hut-server-build.XXXXXX")"
 MANIFEST_TMP="$(mktemp "$MANIFEST_DIR/.hut-server-manifest.XXXXXX")"
-trap 'rm -rf "$STAGE" "$MANIFEST_TMP"' EXIT
+SCRATCH+=("$STAGE" "$MANIFEST_TMP")
 
 sha256() { shasum -a 256 "$1" | cut -d' ' -f1; }
 
