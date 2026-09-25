@@ -533,3 +533,28 @@ reads *test first → implementation*.
     - more than 10 concurrent commands hit sshd `MaxSessions`.
   - **Known TDD blemish:** `59f97bc` contains implementer-written unit tests.
     They were accepted and not rewritten.
+- **2026-09-25, wave 2 (Phase 2, F2.1/F2.2, protofix, B4.1 slice 1)
+  merged.** Approved deviations from Zed:
+  - **Liveness from a lock.** The pid file is flock-held, and liveness means
+    the lock is held. A fresh connect never kills an unrelated process that
+    happens to reuse the pid.
+  - **Newest connection wins.** The newest complete proxy connection takes
+    over from an attached or stalled one. The §2 sleep/Wi-Fi row needs this.
+  - **Long identifiers are shortened** (prefix + FNV-1a-64 hash) so the
+    socket paths stay bindable.
+  - **Log backlog cap.** The log backlog held for the next client is capped at
+    64 KiB; the log file keeps everything.
+  - **Nightlies use the stable channel,** because they share the stable
+    version train and `latest.json`.
+  - **`HUT_BUILD_REMOTE_SERVER` is opt-in** in every build, and there is no
+    `nomusl`.
+  - **`Link::on_reconnect_failed` takes the attempt's `RemoteError`,** so
+    `tried[]` carries real reasons. The transport must pass meaningful
+    details.
+
+  Follow-ups:
+  - add `--remap-path-prefix` to release builds;
+  - bound the disconnected replay buffer by bytes once pty/watch/lsp push
+    output (Phase 6);
+  - the SSH trash arm still has only the lexical guard until it routes
+    through hut-server.
