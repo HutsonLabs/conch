@@ -1153,6 +1153,11 @@ impl Shared {
                     i.link = Link::new(self.now());
                     i.link.on_connect_failed(err);
                     self.sync_state(&mut i);
+                    // The trip ends whatever incident was showing (a failed
+                    // round, a first connect that crashed): its Retry no
+                    // longer applies, and the Bug must be what the user and
+                    // every request see.
+                    i.incidents.resolve(&self.config.workspace);
                     self.enter_disconnected(&mut i, false);
                     return Phase::Waiting;
                 }
