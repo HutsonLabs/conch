@@ -9,10 +9,16 @@
 // envelope with `responding_to` = that id arrives. Every send carries
 // `ack_id` = the highest id received, so each side trims its replay buffer.
 // A `Ping` goes out after 5 s of silence and must be answered within 5 s;
-// five misses in a row, or the stream ending, start a reconnect.
+// five misses in a row, or the stream ending, start a reconnect. What the
+// server says unasked (an `Event`: a watcher's change, diagnostics, a status
+// snapshot, a shell's output) goes to subscribers as it arrives, once each
+// and in order, whether live or replayed by a resync.
 //
 // Reconnect (Zed's): up to 3 attempts with `proxy --reconnect`, each followed
-// by `FlushBufferedMessages` and a resend of everything unacknowledged.
+// by `FlushBufferedMessages` and a resend of everything unacknowledged. The
+// flush's `Ack` counts the events the daemon had to drop while nobody was
+// attached (ours, not Zed's), reported as `EventsLost` so the app re-reads
+// what they would have said.
 // Requests made meanwhile are queued, not failed. When the attempts run out
 // the workspace is `Disconnected`: queued and new requests fail with one
 // grouped incident, and a background retry (30 s doubling to 5 min, reset by
@@ -523,8 +529,9 @@ struct Inner {
     heartbeat: Option<Heartbeat>,
     /// The handshake waiting for the daemon's `Hello` answering this id.
     hello_waiter: Option<(u32, oneshot::Sender<Hello>)>,
-    /// A reconnect waiting for the `Ack` to its flush.
-    flush_waiter: Option<oneshot::Sender<()>>,
+    /// A reconnect waiting for the `Ack` to its flush, and the events the
+    /// daemon says it dropped meanwhile.
+    flush_waiter: Option<oneshot::Sender<u64>>,
 
     next_key: u64,
     pending: HashMap<u64, Pending>,
@@ -730,8 +737,9 @@ enum Failure {
 
 /// What a successful reconnect attempt reached.
 enum Recovered {
-    /// The same daemon session, resumed by the flush.
-    Resumed,
+    /// The same daemon session, resumed by the flush, which said how many
+    /// events the daemon dropped while no client was attached.
+    Resumed { lost_events: u64 },
     /// A fresh daemon replacing one that was gone, with this many intents
     /// replayed into it.
     Restarted(usize),
@@ -935,11 +943,20 @@ impl Shared {
         if let Some(heartbeat) = i.heartbeat.as_mut() {
             heartbeat.on_traffic(self.now());
         }
-        let Some(to) = env.responding_to else { return true };
+        let Some(to) = env.responding_to else {
+            // Said unasked: an event, handed on as sent. A payload that
+            // isn't JSON can't be re-emitted as the app's event, so it goes.
+            if let Some(Payload::Event(event)) = &env.payload {
+                if let Some(payload) = event.json() {
+                    self.emit(ClientEvent::ServerEvent { name: event.name.clone(), payload });
+                }
+            }
+            return true;
+        };
         match env.payload {
-            Some(Payload::Ack(_)) if to == FLUSH_ID => {
+            Some(Payload::Ack(ack)) if to == FLUSH_ID => {
                 if let Some(tx) = i.flush_waiter.take() {
-                    let _ = tx.send(());
+                    let _ = tx.send(ack.lost_events);
                 }
             }
             Some(Payload::Hello(theirs)) => {
@@ -1245,15 +1262,15 @@ impl Shared {
                 }
             }
             let resynced = tokio::select! {
-                acked = rx => Some(acked.is_ok()),
-                _ = ends.recv() => Some(false),
+                acked = rx => Some(acked.ok()),
+                _ = ends.recv() => Some(None),
                 _ = tokio::time::sleep(self.config.timing.heartbeat_timeout) => None,
             };
             match resynced {
-                Some(true) => {
+                Some(Some(lost_events)) => {
                     let mut i = self.lock();
                     self.go_live(&mut i);
-                    return Ok((ends, Recovered::Resumed));
+                    return Ok((ends, Recovered::Resumed { lost_events }));
                 }
                 None => {
                     self.teardown().await;
@@ -1264,7 +1281,7 @@ impl Shared {
                         )),
                     ));
                 }
-                Some(false) => {
+                Some(None) => {
                     let code = self.teardown().await;
                     if code != Some(ProxyExit::ServerNotRunning.code()) {
                         return Err(Failure::Attempt(remote_error_for_exit(code)));
@@ -1320,7 +1337,12 @@ impl Shared {
         i.last_panic = None;
         i.retry_now = false;
         match recovered {
-            Recovered::Resumed => self.emit(ClientEvent::Reconnected),
+            Recovered::Resumed { lost_events } => {
+                self.emit(ClientEvent::Reconnected);
+                if lost_events > 0 {
+                    self.emit(ClientEvent::EventsLost { count: lost_events });
+                }
+            }
             Recovered::Restarted(rehydrated) => self.emit(ClientEvent::ServerRestarted { rehydrated }),
             Recovered::Started => {}
         }

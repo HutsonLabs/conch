@@ -590,3 +590,24 @@ reads *test first → implementation*.
   - **Contract.** `remote_settings` fields that are left out keep their
     current value. Remedy names are accepted in snake_case or in variant
     form.
+- **2026-09-25, events lane green (Phase 6 client side over SSH).**
+  - **Routing.** An SSH workspace's `watch`, `lsp` and `agents` commands, and
+    git's pushers (`git_status_watch`/`unwatch`/`poke`, `watch_worktrees`),
+    run on its hut-server session. SSH terminals (`pty_*`) stay on their own
+    SSH channel. The conn-less companions go where the command they follow
+    went: `fs_unwatch` and `fs_watch_files` follow the same web client's
+    `fs_watch`, `unwatch_worktrees` its anchor's `watch_worktrees`, and
+    `lsp_install_cancel` its id's `lsp_install_start`
+    (`Sessions::route`; `HUT_REMOTE_LEGACY=1` still keeps the legacy arms).
+  - **Contract.** Server events are re-emitted under their own names with
+    their payloads untouched. A resync whose `Ack` reports `lost_events`
+    emits one `remote://refresh {conn}`; the window then relists the tree
+    if it is on that host and pokes every git status watch there.
+  - **Rehydration intents** are tree and open-file watches (per client),
+    status watches, worktree watches and open LSP documents (latest text
+    only). `lsp_start` records none, since a document starts its own server.
+    A document comes back through `lsp_document_symbols`, which opens it with
+    its latest text and so brings its diagnostics back unasked.
+  - **Mem-mode identifiers include the mem home.** Two apps whose homes are
+    too long for the sockets share `/tmp/hut-<uid>`, and one identifier there
+    would be one daemon for both.

@@ -13,10 +13,11 @@
 // forwarded to that peer's daemon, which runs it locally. When the peer link
 // is unusable (the device is asleep, or on a build this one cannot speak to),
 // that is the answer the caller gets — nothing substitutes a different
-// transport for it. The other is an SSH workspace's `fs`, `search` or `git`
-// command, which runs on the workspace's hut-server session (`remote_route`,
-// src/remote/session.rs) unless `HUT_REMOTE_LEGACY=1` keeps the SSH arms
-// below. Everything else (`conn: null`, the rest of `conn: {host,…}`) is
+// transport for it. The other is an SSH workspace's `fs`, `search`, `git`,
+// `watch`, `lsp` or `agents` command, and the conn-less companions of its
+// watches and installs, which run on the workspace's hut-server session
+// (`remote_route`, src/remote/session.rs) unless `HUT_REMOTE_LEGACY=1` keeps
+// the SSH arms below. Everything else (`conn: null`, an SSH terminal) is
 // exactly as it always was.
 
 use base64::Engine;
@@ -105,8 +106,8 @@ pub async fn dispatch(
         .map_err(|e| format!("dispatch task failed: {e}"))?;
     }
 
-    // An SSH workspace's fs, search and git commands run on its hut-server
-    // session, as do the session's own `remote_state`/`remote_remedy`, and
+    // An SSH workspace's served commands run on its hut-server session, as
+    // do the session's own `remote_state`/`remote_remedy`, and
     // `remote_settings`, which the window sends its `remote.*` settings with.
     // Awaited here: a request on the session blocks no thread.
     if let Some(reply) = remote_route(app, client, cmd, &args).await {
@@ -136,28 +137,15 @@ pub async fn dispatch(
         .map_err(|e| format!("dispatch task failed: {e}"))?
 }
 
-/// `git` commands the app keeps serving itself until the protocol carries
-/// events (Phase 6): the status service's pollers and the worktree watcher
-/// push `git://status` and `worktree://changed`, which hut-server accepts
-/// and can't push yet.
-const APP_SIDE_UNTIL_EVENTS: [&str; 4] =
-    ["git_status_watch", "git_status_unwatch", "git_status_poke", "watch_worktrees"];
-
-/// The SSH workspace a command's `conn` names (`{host, user?, port?}`).
-fn ssh_conn(args: &Value) -> Option<SshConn> {
-    let conn = args.get("conn").filter(|c| c.get("host").is_some())?;
-    serde_json::from_value(conn.clone()).ok()
-}
-
-/// Whether `cmd` runs on an SSH workspace's hut-server session: the cap
-/// table routes it there and `args` names an SSH workspace, unless the legacy
-/// arms were asked for (`HUT_REMOTE_LEGACY=1`, until Phase 8 deletes them).
-fn remote_routed(cmd: &str, args: &Value) -> bool {
+/// The SSH workspace whose hut-server session runs `cmd` for web client
+/// `client` (`Sessions::route`), unless the legacy arms were asked for
+/// (`HUT_REMOTE_LEGACY=1`, until Phase 8 deletes them).
+fn remote_target(app: &AppHandle, client: &str, cmd: &str, args: &Value) -> Option<SshConn> {
     use crate::remote::session;
-    !session::legacy()
-        && session::routes_through_server(cmd)
-        && !APP_SIDE_UNTIL_EVENTS.contains(&cmd)
-        && ssh_conn(args).is_some()
+    if session::legacy() {
+        return None;
+    }
+    app.state::<session::Sessions>().route(client, cmd, args)
 }
 
 /// Run a routed command on its workspace's session (src/remote/session.rs),
@@ -165,10 +153,7 @@ fn remote_routed(cmd: &str, args: &Value) -> bool {
 /// `fs_list`'s stale-listing tokens (per client, like the local arm) and the
 /// commit-message draft, whose model call runs on this machine.
 async fn remote_route(app: &AppHandle, client: &str, cmd: &str, args: &Value) -> Option<Result<Value, String>> {
-    if !remote_routed(cmd, args) {
-        return None;
-    }
-    let conn = ssh_conn(args)?;
+    let conn = remote_target(app, client, cmd, args)?;
     let sessions = app.state::<crate::remote::session::Sessions>();
     Some(match cmd {
         "fs_list" => routed_fs_list(&sessions, client, &conn, args).await,
@@ -231,11 +216,11 @@ pub fn take_remote_invoke(invoke: tauri::ipc::Invoke) -> Option<tauri::ipc::Invo
     let tauri::ipc::InvokeBody::Json(args) = invoke.message.payload() else {
         return Some(invoke);
     };
-    if !remote_routed(invoke.message.command(), args) {
+    let app = invoke.message.webview().app_handle().clone();
+    if remote_target(&app, crate::GUI_CLIENT, invoke.message.command(), args).is_none() {
         return Some(invoke);
     }
     let (cmd, args) = (invoke.message.command().to_string(), args.clone());
-    let app = invoke.message.webview().app_handle().clone();
     invoke.resolver.respond_async(async move {
         dispatch(&app, crate::GUI_CLIENT, &cmd, args).await.map_err(tauri::ipc::InvokeError::from)
     });

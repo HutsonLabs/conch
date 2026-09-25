@@ -1,13 +1,20 @@
 // One hut-server session per SSH workspace (docs/plans/remote-server.md,
-// D3.2 and D4.1).
+// D3.2, D4.1 and Phase 6).
 //
-// Every SSH command whose `hut_proto::caps` route is `fs`, `search` or `git`
-// runs on the workspace's `RemoteClient` instead of the legacy SFTP/exec
-// arms in ssh.rs. The session for a conn is created lazily by its first
-// command and connected exactly once, whatever the number of commands that
-// raced to create it: the per-key gate pattern `SshManager` uses for its
-// pool, so five commands fired at launch open one proxy, not five (each
-// fresh proxy would kill the daemon the previous one started).
+// Every SSH command whose `hut_proto::caps` route is a capability the server
+// serves (`fs`, `search`, `git`, `watch`, `lsp`, `agents`) runs on the
+// workspace's `RemoteClient` instead of the legacy SFTP/exec arms in ssh.rs;
+// terminals stay on their own SSH channel (plan §4, "Keep a way in"). The
+// conn-less companions of a watch or an install (`fs_unwatch`,
+// `fs_watch_files`, `unwatch_worktrees`, `lsp_install_cancel`) carry nothing
+// that names a host, so `Sessions::route` records where the command they
+// follow went and sends them there.
+//
+// The session for a conn is created lazily by its first command and
+// connected exactly once, whatever the number of commands that raced to
+// create it: the per-key gate pattern `SshManager` uses for its pool, so five
+// commands fired at launch open one proxy, not five (each fresh proxy would
+// kill the daemon the previous one started).
 //
 // The app contract the UI builds against:
 // - events `remote://state` {conn, state, status?, error?} on every change
@@ -16,7 +23,21 @@
 //   `status` (a `ConnectStatus`) and the `RemoteError` when disconnected;
 //   `remote://incident` {conn, error} once per incident; and
 //   `remote://restarted` {conn, rehydrated} when a fresh daemon replaced one
-//   that died. `conn` is the anchor's `{host, user?, port?}`;
+//   that died, counting what it was given back (below). `conn` is the
+//   anchor's `{host, user?, port?}`;
+// - what the server pushes (`fs://changed`, `lsp://diagnostics`,
+//   `git://status`, `worktree://changed`, …) is re-emitted under its own
+//   name with its payload untouched, so the window can't tell a remote
+//   watcher from a local one; and `remote://refresh` {conn} once per resync
+//   after which the server said it had dropped events while the link was
+//   down: the window re-reads what they would have said (the tree, if it is
+//   on that host, and every status watch there);
+// - what a routed command asks the daemon to hold open is recorded as an
+//   intent (a tree watch or open-file set per web client, a status watch, a
+//   worktree watch, and every open LSP document with the text the editor
+//   last sent), and forgotten when undone. A fresh daemon that replaced a
+//   dead one is given them all back; a plain reconnect finds the daemon
+//   still holding them and replays nothing;
 // - `remote_state {conn}` answers the current state object (state `idle`
 //   for a workspace nothing has been asked of yet), and
 //   `remote_remedy {conn, remedy, serverDir?}` runs a `Remedy` named as the
@@ -75,7 +96,9 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use base64::Engine as _;
-use hut_client::{ClientConfig, ClientEvent, MemTransport, Outcome, RemoteClient, RequestError, Timing, Transport};
+use hut_client::{
+    ClientConfig, ClientEvent, Intent, MemTransport, Outcome, RemoteClient, RequestError, Timing, Transport,
+};
 use hut_proto::caps::{command_cap, Cap, Route};
 use hut_proto::codec::MAX_FRAME_LEN;
 use hut_proto::heartbeat::LinkState;
@@ -168,7 +191,7 @@ pub fn for_app(app: tauri::AppHandle) -> Sessions {
             let home = std::env::var_os(MEM_HOME_ENV).or_else(|| std::env::var_os("HOME")).unwrap_or_default();
             let (bin, home) = (PathBuf::from(bin), PathBuf::from(home));
             Arc::new(move |conn: &SshConn| {
-                Arc::new(MemTransport::new(bin.clone(), home.clone(), identifier(conn))) as Arc<dyn Transport>
+                Arc::new(MemTransport::new(bin.clone(), home.clone(), mem_identifier(conn, &home))) as Arc<dyn Transport>
             })
         }
         None => {
@@ -225,6 +248,38 @@ pub struct Sessions {
     diagnose: Option<Diagnose>,
     settings: Arc<InstallSettings>,
     sessions: Mutex<HashMap<SshConn, Arc<Session>>>,
+    routes: Mutex<Companions>,
+}
+
+/// Where the conn-less companions go: the host of what each one acts on,
+/// recorded when that was routed. A local (or peer) target is recorded by
+/// its absence, so its companions stay in the app.
+#[derive(Default)]
+struct Companions {
+    /// Each web client's tree watch (`fs_watch`), for its `fs_unwatch` and
+    /// `fs_watch_files`. Kept past an unwatch: the open files of a tree on
+    /// a host are still on that host.
+    trees: HashMap<String, SshConn>,
+    /// Each `watch_worktrees` anchor, for its `unwatch_worktrees`.
+    anchors: HashMap<String, SshConn>,
+    /// Each `lsp_install_start` id, for its `lsp_install_cancel`.
+    installs: HashMap<String, SshConn>,
+}
+
+/// Record `key`'s target: `conn` for a host, nothing for the app.
+fn remember(map: &mut HashMap<String, SshConn>, key: Option<&str>, conn: &Option<SshConn>) {
+    let Some(key) = key else { return };
+    match conn {
+        Some(conn) => map.insert(key.to_string(), conn.clone()),
+        None => map.remove(key),
+    };
+}
+
+/// The SSH workspace a command's `conn` names (`{host, user?, port?}`); a
+/// local (null or absent) or peer (`{kind, id}`) conn names none.
+fn ssh_conn(args: &Value) -> Option<SshConn> {
+    let conn = args.get("conn").filter(|c| c.get("host").is_some())?;
+    serde_json::from_value(conn.clone()).ok()
 }
 
 impl Sessions {
@@ -236,6 +291,7 @@ impl Sessions {
             diagnose: None,
             settings: Arc::default(),
             sessions: Mutex::default(),
+            routes: Mutex::default(),
         }
     }
 
@@ -299,6 +355,7 @@ impl Sessions {
                 let mut config = ClientConfig::new(identifier(conn));
                 config.timing = self.timing;
                 let client = Arc::new(RemoteClient::new((self.transport_for)(conn), config));
+                client.set_rehydrator(Arc::new(rehydrate));
                 Session::start(conn, client, self.emit.clone())
             })
             .clone()
@@ -321,9 +378,17 @@ impl Sessions {
         if let Some(drop) = drop {
             send_drop(&client, drop, &mut args).await?;
         }
+        let held = hold(cmd, &args);
         let outcome = client.request(cmd, args).await;
         match outcome {
-            Ok(Outcome::Done(v)) => Ok(reply.shape(v)),
+            Ok(Outcome::Done(v)) => {
+                match held {
+                    Some(Hold::Record(intent)) => client.record_intent(intent),
+                    Some(Hold::Forget(key)) => client.forget_intent(&key),
+                    None => {}
+                }
+                Ok(reply.shape(v))
+            }
             Ok(Outcome::Unverified { cmd, args }) => verify(&client, &cmd, &args).await,
             Err(RequestError::Remote { message }) => Err(message),
             Err(RequestError::Disconnected { error, .. }) => Err(unavailable(&error)),
@@ -348,7 +413,30 @@ impl Sessions {
     /// and `lsp_install_cancel` its `id`'s `lsp_install_start`. The legacy
     /// switch (`HUT_REMOTE_LEGACY=1`) is the caller's to apply.
     pub fn route(&self, client: &str, cmd: &str, args: &Value) -> Option<SshConn> {
-        todo!("route {cmd} for {client} with {args}")
+        // Reading a record never consumes it: the webview's invokes are
+        // routed twice (`take_remote_invoke`, then `dispatch`).
+        let key = |k: &str| args.get(k).and_then(Value::as_str);
+        let recorded = |map: fn(&Companions) -> &HashMap<String, SshConn>, k: Option<&str>| {
+            k.and_then(|k| map(&self.routes.lock().unwrap()).get(k).cloned())
+        };
+        match cmd {
+            "fs_unwatch" | "fs_watch_files" => return recorded(|r| &r.trees, Some(client)),
+            "unwatch_worktrees" => return recorded(|r| &r.anchors, key("anchorId")),
+            "lsp_install_cancel" => return recorded(|r| &r.installs, key("id")),
+            _ => {}
+        }
+        if !routes_through_server(cmd) {
+            return None;
+        }
+        let conn = ssh_conn(args);
+        let mut routes = self.routes.lock().unwrap();
+        match cmd {
+            "fs_watch" => remember(&mut routes.trees, Some(client), &conn),
+            "watch_worktrees" => remember(&mut routes.anchors, key("anchorId"), &conn),
+            "lsp_install_start" => remember(&mut routes.installs, key("id"), &conn),
+            _ => {}
+        }
+        conn
     }
 
     /// The `remote_state` object for `conn`.
@@ -695,8 +783,10 @@ impl Session {
                 log.push_back(line);
             }
             ClientEvent::Reconnected | ClientEvent::RehydrationFailed { .. } => {}
-            ClientEvent::ServerEvent { name, payload } => todo!("re-emit {name} {payload}"),
-            ClientEvent::EventsLost { count } => todo!("remote://refresh after {count} lost events"),
+            ClientEvent::ServerEvent { name, payload } => (self.emit)(&name, payload),
+            ClientEvent::EventsLost { .. } => {
+                (self.emit)("remote://refresh", json!({ "conn": self.conn_json }));
+            }
         }
     }
 
@@ -1062,9 +1152,85 @@ pub fn session_args(client: &str, cmd: &str, mut args: Value) -> Value {
 }
 
 /// Whether `cmd` runs through hut-server for an SSH workspace: its
-/// `COMMAND_CAPS` route is the `fs`, `search` or `git` capability.
+/// `COMMAND_CAPS` route is a capability the server serves for one. Not
+/// `pty`: an SSH terminal is its own SSH channel, so it works while the
+/// server is down.
 pub fn routes_through_server(cmd: &str) -> bool {
-    command_cap(cmd).is_some_and(|c| matches!(c.route, Route::Cap(Cap::Fs | Cap::Search | Cap::Git)))
+    command_cap(cmd).is_some_and(|c| {
+        matches!(c.route, Route::Cap(Cap::Fs | Cap::Search | Cap::Git | Cap::Watch | Cap::Lsp | Cap::Agents))
+    })
+}
+
+/// The `lsp` commands about one document: each syncs the editor's live
+/// buffer into the language server before it asks, which opens the document
+/// there.
+const LSP_DOCUMENT_COMMANDS: [&str; 10] = [
+    "lsp_hover",
+    "lsp_definition",
+    "lsp_completion",
+    "lsp_references",
+    "lsp_signature_help",
+    "lsp_prepare_rename",
+    "lsp_rename",
+    "lsp_formatting",
+    "lsp_code_action",
+    "lsp_document_symbols",
+];
+
+/// The intent kind of an open LSP document; the other kinds are the command
+/// that re-establishes them.
+const LSP_DOCUMENT: &str = "lsp_document";
+
+/// What a routed command, once it succeeded, changes about what the daemon
+/// holds open for us.
+enum Hold {
+    Record(Intent),
+    Forget(String),
+}
+
+/// What `cmd` with the server's `args` (clientId included) holds open or
+/// lets go of, or `None` for a command that does neither.
+fn hold(cmd: &str, args: &Value) -> Option<Hold> {
+    let s = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or_default();
+    let record = |key: String| Some(Hold::Record(Intent { key, kind: cmd.to_string(), payload: args.clone() }));
+    match cmd {
+        "fs_watch" => record(format!("fs_watch:{}", s("clientId"))),
+        "fs_unwatch" => Some(Hold::Forget(format!("fs_watch:{}", s("clientId")))),
+        "fs_watch_files" => {
+            let key = format!("fs_watch_files:{}", s("clientId"));
+            match args.get("paths").and_then(Value::as_array) {
+                Some(paths) if !paths.is_empty() => record(key),
+                _ => Some(Hold::Forget(key)),
+            }
+        }
+        "git_status_watch" => record(format!("git_status:{}:{}", s("clientId"), s("root"))),
+        "git_status_unwatch" => Some(Hold::Forget(format!("git_status:{}:{}", s("clientId"), s("root")))),
+        "watch_worktrees" => record(format!("worktrees:{}", s("anchorId"))),
+        "unwatch_worktrees" => Some(Hold::Forget(format!("worktrees:{}", s("anchorId")))),
+        _ if LSP_DOCUMENT_COMMANDS.contains(&cmd) => {
+            // One per document of one language server, holding the text the
+            // editor sent last.
+            let doc = json!({
+                "root": args.get("root"), "cmd": args.get("cmd"), "path": args.get("path"),
+                "langId": args.get("langId"), "text": args.get("text"),
+            });
+            let key = format!("{LSP_DOCUMENT}:{}", json!([doc["cmd"], doc["root"], doc["path"]]));
+            Some(Hold::Record(Intent { key, kind: LSP_DOCUMENT.to_string(), payload: doc }))
+        }
+        _ => None,
+    }
+}
+
+/// The request that gives a fresh daemon an intent back: a watch is its own
+/// command again; a document is synced with a request that only reads
+/// (`lsp_document_symbols`), which starts its language server and opens it
+/// with its latest text, so the server's diagnostics come without the
+/// editor asking.
+fn rehydrate(intent: &Intent) -> (String, Value) {
+    match intent.kind.as_str() {
+        LSP_DOCUMENT => ("lsp_document_symbols".to_string(), intent.payload.clone()),
+        cmd => (cmd.to_string(), intent.payload.clone()),
+    }
 }
 
 /// The `conn` of the `remote://*` events: `{host, user?, port?}`, the
@@ -1091,9 +1257,24 @@ const IDENTIFIER_LEN: usize = 7;
 /// distinct between anchors, and short and plain enough for a socket path
 /// (Zed's `workspace-<id>`, shortened as [`IDENTIFIER_LEN`] explains).
 pub fn identifier(conn: &SshConn) -> String {
-    // FNV-1a 64 of the pool key: stable across runs and builds, unlike
-    // `DefaultHasher`, so a restarted app finds the daemon it left running.
-    let mut hash = conn.key().bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    short_name(&conn.key())
+}
+
+/// The identifier of `conn`'s daemon when every session runs the local
+/// `hut-server` in `home` (`HUT_REMOTE_MEM_HOME`): the anchor's, told apart
+/// by the home too. Apps on one machine with homes of their own are
+/// separate hosts, but a home too long for the sockets sends their state
+/// dirs to the one shared `/tmp/hut-<uid>`, where the same identifier
+/// would be the same daemon, and each fresh connect would kill the other's.
+fn mem_identifier(conn: &SshConn, home: &Path) -> String {
+    short_name(&format!("{}\0{}", conn.key(), home.display()))
+}
+
+/// [`IDENTIFIER_LEN`] base-36 digits of the FNV-1a 64 hash of `key`: stable
+/// across runs and builds, unlike `DefaultHasher`, so a restarted app finds
+/// the daemon it left running.
+fn short_name(key: &str) -> String {
+    let mut hash = key.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
     const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
     (0..IDENTIFIER_LEN)
         .map(|_| {

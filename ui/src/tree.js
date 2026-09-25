@@ -203,6 +203,12 @@ function ensureGitWatch(path, conn) {
   }
 }
 
+/// The status watches this window holds, as `[{root, conn}]`: the one on
+/// the active root, if any. A `remote://refresh` pokes them (remoteUi.js).
+export function gitWatches() {
+  return watchedRoot ? [{ root: watchedRoot, conn: watchedConn }] : [];
+}
+
 /// Ask the service for an immediate (backend-debounced) tick. Every
 /// post-action invalidation funnels through here — the repaint arrives as
 /// the resulting git://status event, or not at all if nothing changed.

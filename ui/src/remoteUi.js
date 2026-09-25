@@ -18,7 +18,14 @@ import { toast, toastCard } from "./toast.js";
 import { announce } from "./a11y.js";
 import { copyText } from "./clipboard.js";
 import { div, el, mkBtn } from "./dom.js";
-import { createRemoteStatus, bindRemoteEvents, hydrate, remoteKey, savesDeferred } from "./remoteStatus.js";
+import {
+  createRemoteStatus,
+  bindRemoteEvents,
+  hydrate,
+  refreshWorkspace,
+  remoteKey,
+  savesDeferred,
+} from "./remoteStatus.js";
 import {
   createIncidentBoard,
   incidentMessage,
@@ -216,15 +223,22 @@ function onChange(key, entry, fx) {
 
 /// Wire the store to the backend and the incident card to the store.
 /// `opts`: `{ openTerminal(), openSettings(pane), serverDir(),
-/// onServerDirChange(fn) }` — the last two read and follow the
-/// `remote.server_dir` setting, which the backend is kept told of for every
-/// install (syncServerDir) and every remedy carries.
+/// onServerDirChange(fn), refreshTree(), gitWatches() }` — `serverDir` and
+/// `onServerDirChange` read and follow the `remote.server_dir` setting, which
+/// the backend is kept told of for every install (syncServerDir) and every
+/// remedy carries; the last two are what a `remote://refresh` re-reads (the
+/// file tree, and the git status watches as `[{root, conn}]`).
 export function initRemoteUi(opts) {
   syncServerDir({ invoke, serverDir: opts.serverDir, onChange: opts.onServerDirChange });
   const fx = remedyFx(opts);
   remoteStatus.subscribe((key, entry) => onChange(key, entry, fx));
   remoteStatus.onRestarted((key, rehydrated) => {
     toast(restartNote(hostName(connFromKey(key)), rehydrated), "info");
+  });
+  // Events the host's server had to drop while the link was down: re-read
+  // what they would have said. Quietly — nothing failed.
+  remoteStatus.onRefresh((key) => {
+    refreshWorkspace(key, { activeConn, refreshTree: opts.refreshTree, gitWatches: opts.gitWatches, invoke });
   });
   bindRemoteEvents(listen, remoteStatus).catch(() => {});
   // A page that loads (or a workspace that comes forward) after the events it
