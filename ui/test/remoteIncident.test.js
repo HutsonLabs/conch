@@ -246,6 +246,15 @@ test("a daemon restart is one short note naming the host", () => {
   expect(restartNote("build-box", undefined)).toContain("build-box");
 });
 
+test("the restart note reads the backend's count of what was restored, and the terminals re-attached", () => {
+  // remote://restarted carries `rehydrated` as the number of intents sent.
+  const n = restartNote("studio", 3, 2);
+  expect(n).toContain("restored 3 open items");
+  expect(n).toContain("2 terminals");
+  expect(restartNote("studio", 0, 0)).toBe("term.hut's server on studio restarted");
+  expect(restartNote("studio", 1, 1)).toContain("1 open item, 1 terminal");
+});
+
 // --- remedy buttons ------------------------------------------------------------
 
 function fakeFx(answer = null) {

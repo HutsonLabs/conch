@@ -18,6 +18,7 @@ import {
   savesDeferred,
   reconnectSession,
   retryIfDown,
+  reattachesTerminals,
 } from "../src/remoteStatus.js";
 
 const BOX = { host: "build-box", user: "dev", port: 22 };
@@ -358,4 +359,13 @@ test("the connection dialog's successful check retries a workspace that is down,
   store.state({ conn: BOX, state: "disconnected", error: spawnFailed });
   await retryIfDown(BOX, { invoke, store });
   expect(calls).toEqual([["remote_remedy", { conn: BOX, remedy: "retry" }]]);
+});
+
+test("a paired device's server restart re-attaches the terminals on screen: they ran on the dead daemon", () => {
+  // A device's terminals run on its hut-server; an SSH host's run over the
+  // SSH pool, which a hut-server restart doesn't touch.
+  expect(reattachesTerminals("peer:p1", PEER)).toBe(true);
+  expect(reattachesTerminals("peer:p2", PEER)).toBe(false);
+  expect(reattachesTerminals(BOX_KEY, BOX)).toBe(false);
+  expect(reattachesTerminals("peer:p1", null)).toBe(false);
 });
