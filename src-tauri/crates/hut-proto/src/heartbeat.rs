@@ -106,8 +106,8 @@ pub struct Link {
     started_at: Duration,
     /// Why the link is `Disconnected`: always the most recent failure.
     error: Option<RemoteError>,
-    /// What each failed attempt of the current reconnect round was, for the
-    /// error recorded when the round runs out.
+    /// What each failed attempt of the current reconnect round ran into, for
+    /// the error recorded when the round runs out.
     tried: Vec<String>,
 }
 
@@ -154,21 +154,19 @@ impl Link {
         }
     }
 
-    /// The current reconnect attempt failed. The last one of the round
-    /// leaves the link `Disconnected` with a transient connect error listing
-    /// every attempt, replacing whatever an earlier round recorded.
-    pub fn on_reconnect_failed(&mut self) {
+    /// The current reconnect attempt failed with `err`. Its detail joins the
+    /// round's `tried` list; the last attempt of the round leaves the link
+    /// `Disconnected` with that attempt's error (so an auth or host-key
+    /// failure shows its own remedy, not Retry) carrying every attempt's
+    /// detail, replacing whatever an earlier round recorded.
+    pub fn on_reconnect_failed(&mut self, err: RemoteError) {
         if let LinkState::Reconnecting { attempt } = self.state {
-            self.tried.push(format!("reconnect attempt {attempt} failed"));
+            self.tried.push(format!("reconnect attempt {attempt}: {}", err.detail));
             if attempt < MAX_RECONNECT_ATTEMPTS {
                 self.state = LinkState::Reconnecting { attempt: attempt + 1 };
             } else {
                 self.state = LinkState::Disconnected;
-                self.error = Some(
-                    connect_gave_up()
-                        .with_tried(std::mem::take(&mut self.tried))
-                        .with_detail(format!("{MAX_RECONNECT_ATTEMPTS} reconnect attempts failed")),
-                );
+                self.error = Some(err.with_tried(std::mem::take(&mut self.tried)));
             }
         }
     }
@@ -222,8 +220,8 @@ impl Link {
     }
 }
 
-/// The error for a connect the link gave up on without a more specific
-/// failure from the transport: transient, so Retry is the remedy.
+/// The error for an initial connect that timed out, the one failure with no
+/// transport error to report: transient, so Retry is the remedy.
 fn connect_gave_up() -> RemoteError {
     RemoteError::new(Stage::Connect, Kind::Transient, Remedy::Retry).with_status(ConnectStatus::Connecting)
 }
