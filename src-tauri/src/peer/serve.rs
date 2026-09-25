@@ -512,6 +512,50 @@ mod tests {
         }
     }
 
+    /// A client's request to change this device's workspace list is its
+    /// first frame, `{type: "anchors_apply", ops}`, and is read as nothing
+    /// else: a server request or an old client's invoke isn't one.
+    #[test]
+    fn an_anchors_request_is_read_from_the_first_frame() {
+        let ops = json!([{ "op": "upsert", "anchor": { "id": "a", "path": "/w" } }]);
+        let request = Message::text(json!({ "type": "anchors_apply", "ops": ops }).to_string());
+        assert_eq!(anchors_request(&request), Some(Ok(ops.as_array().unwrap().clone())));
+        for other in [
+            Message::text(json!({ "type": "server", "workspace": "device" }).to_string()),
+            Message::text(json!({ "id": 1, "type": "invoke", "cmd": "anchors_apply", "args": {} }).to_string()),
+            Message::text("not json"),
+            Message::binary(vec![1u8]),
+        ] {
+            assert_eq!(anchors_request(&other), None, "{other:?}");
+        }
+    }
+
+    /// A request whose ops aren't a list is answered with an error, and
+    /// nothing is applied.
+    #[test]
+    fn an_anchors_request_without_a_list_of_ops_is_an_error() {
+        for ops in [json!(null), json!("upsert"), json!({ "op": "upsert" })] {
+            let request = Message::text(json!({ "type": "anchors_apply", "ops": ops }).to_string());
+            let answer = anchors_request(&request).expect("still an anchors request");
+            assert!(answer.is_err(), "{ops}: {answer:?}");
+        }
+    }
+
+    /// The device's answer reaches the client as what its own
+    /// `anchors_apply` returned: the document, or the device's error text.
+    #[test]
+    fn an_anchors_answer_reads_back_on_the_client() {
+        let doc = json!({ "anchors": [{ "id": "a", "path": "/w" }], "rev": 3 });
+        let back = |answer: Message| {
+            let Message::Text(text) = answer else { panic!("a text frame") };
+            crate::peer::transport::anchors_reply(&text).expect("an anchors answer")
+        };
+        assert_eq!(back(anchors_answer(Ok(doc.clone()))), Ok(doc));
+        let why = "not a directory: /w/missing".to_string();
+        assert_eq!(back(anchors_answer(Err(why.clone()))), Err(why));
+        assert_eq!(crate::peer::transport::anchors_reply(r#"{"type":"log","line":"x"}"#), None);
+    }
+
     /// A temp path for one test's copy.
     fn dest(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("hut-serve-{name}-{}.gz", std::process::id()))

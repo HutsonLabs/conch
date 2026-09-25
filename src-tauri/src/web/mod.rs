@@ -1371,31 +1371,6 @@ mod tests {
         release_term(term);
     }
 
-    /// A peer is just another client id: its claims live in the same map, in a
-    /// namespace of its own, so the arbitration that already stops two browsers
-    /// driving one terminal covers a peer and a browser too — and a browser's
-    /// departure hangs up only ITS shells, never the ones a peer is driving.
-    #[test]
-    fn a_peer_claims_terminals_as_a_client_of_its_own() {
-        let (browser, peer) = (ws_client_id("page-1"), peer_client_id("dev-7f3a"));
-        assert_ne!(browser, peer, "a peer id can never collide with a browser's");
-        claim_term(&browser, "t-browser-owned");
-        claim_term(&peer, "t-peer-owned");
-        assert!(
-            is_web_owned("t-peer-owned"),
-            "a peer's terminal is reap-protected exactly like a browser's"
-        );
-
-        let hung = expire_client_for_test(&browser);
-        assert_eq!(hung, vec!["t-browser-owned".to_string()], "only the browser's own shells");
-        assert!(
-            is_web_owned("t-peer-owned"),
-            "another client's departure must not touch the peer's terminal"
-        );
-        release_term("t-peer-owned");
-        release_term("t-browser-owned");
-    }
-
     fn greeting(claimed_fingerprint: &str) -> Value {
         json!({
             "type": "hello",
@@ -1435,33 +1410,6 @@ mod tests {
     fn a_bound_identity_still_requires_a_usable_hello() {
         let fp = "d".repeat(64);
         assert!(bind_peer_identity(&fp, &json!({ "type": "invoke" })).is_err());
-    }
-
-    /// A frame off the peer socket executes locally, whatever conn it claims.
-    /// The peer-shaped case is the forwarding loop; the SSH-shaped case is the
-    /// one that matters most — a peer must never reach a third machine on this
-    /// machine's SSH keys — and it is exactly the shape `Option<SshConn>`
-    /// WOULD deserialize, so nothing downstream catches it if this doesn't.
-    #[test]
-    fn a_peers_invoke_conn_is_forced_local_whatever_its_shape() {
-        for conn in [
-            json!({ "kind": "peer", "id": "p1" }),
-            json!({ "host": "third-box", "user": "hutson", "port": 22 }),
-        ] {
-            let mut args = json!({ "conn": conn, "path": "/repo" });
-            force_local_conn(&mut args);
-            assert_eq!(args["conn"], Value::Null, "every non-null conn is nulled");
-            assert_eq!(args["path"], json!("/repo"), "the rest of the frame rides verbatim");
-        }
-
-        // The honest cases are left exactly as they arrived: null stays null,
-        // and a missing key is not conjured into an explicit one.
-        let mut nulled = json!({ "conn": Value::Null, "path": "/repo" });
-        force_local_conn(&mut nulled);
-        assert_eq!(nulled, json!({ "conn": Value::Null, "path": "/repo" }));
-        let mut absent = json!({ "path": "/repo" });
-        force_local_conn(&mut absent);
-        assert_eq!(absent, json!({ "path": "/repo" }));
     }
 
     /// The pairing-lifecycle property of the peer listener: the pin set is

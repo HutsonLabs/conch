@@ -441,10 +441,9 @@ pub fn spawn_with(
 mod liveness_tests {
     use super::*;
     use std::path::{Path, PathBuf};
-    use std::process::Child;
     use std::time::Duration;
 
-    // A scratch $HOME with one populated agent dir, unique per test.
+    // A scratch $HOME, unique per test.
     fn temp_home(test: &str) -> PathBuf {
         let h = std::env::temp_dir().join(format!(
             "hut_agents_{}_{}_{}",
@@ -457,15 +456,6 @@ mod liveness_tests {
         ));
         std::fs::create_dir_all(&h).unwrap();
         h
-    }
-
-    fn mk_agent_dir(home: &Path, id: &str) -> PathBuf {
-        let d = home.join(".term-hut/agents").join(id);
-        std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("meta.jsonl"), format!("{{\"agent_id\":\"{id}\"}}\n")).unwrap();
-        std::fs::write(d.join("out.ndjson"), "").unwrap();
-        std::fs::write(d.join("err.log"), "").unwrap();
-        d
     }
 
     // Run a snippet exactly the way run_script's local arm does, but under a
@@ -520,139 +510,15 @@ mod liveness_tests {
         format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default())
     }
 
-    // A fake /proc/<pid>/stat whose starttime (field 22) is 424242 jiffies.
-    // The comm field contains a space on purpose — parsers must strip past ')'.
-    fn fake_proc(home: &Path, pid: u32) -> String {
-        let proc_root = home.join("fakeproc");
-        let d = proc_root.join(pid.to_string());
-        std::fs::create_dir_all(&d).unwrap();
-        let rest = ["0"; 18].join(" ");
-        std::fs::write(
-            d.join("stat"),
-            format!("{pid} (sleep 30) S {rest} 424242 0 0\n"),
-        )
-        .unwrap();
-        proc_root.to_string_lossy().into_owned()
+    // One agent's row as hut-core's listing reports it (the app's agents_list
+    // serves cards from it), under the scratch $HOME.
+    fn listed(home: &Path, id: &str) -> serde_json::Value {
+        let host = hut_core::agents::Host { home: home.to_path_buf(), path: std::env::var("PATH").unwrap_or_default() };
+        let rows = hut_core::agents::list(&host).expect("list agents");
+        rows.into_iter().find(|r| r["id"] == id).unwrap_or_else(|| panic!("no list row for {id}"))
     }
 
-    // A live process that is *not* an agent we launched (stands in for a
-    // recycled pid after reboot / wraparound).
-    fn unrelated_live_child() -> Child {
-        Command::new("/bin/sh")
-            .arg("-c")
-            .arg("sleep 30")
-            .spawn()
-            .expect("spawn sleep")
-    }
-
-    // One agent's row out of list_script — the only surface the liveness
-    // fingerprint has left, so every probe assertion below reads it.
-    fn list_line_env(home: &Path, id: &str, env: &[(&str, String)]) -> String {
-        let (out, err) = sh_home_env(home, &list_script(), env);
-        out.lines()
-            .find(|l| l.contains(&format!("\"id\":\"{id}\"")))
-            .unwrap_or_else(|| panic!("no list line for {id}; stdout={out:?} stderr={err:?}"))
-            .to_string()
-    }
-
-    fn list_line_for(home: &Path, id: &str) -> String {
-        list_line_env(home, id, &[])
-    }
-
-    // --- pid-reuse liveness --------------------------------------------------
-
-    #[test]
-    fn missing_fingerprint_is_backfilled_then_enforced() {
-        // A pre-upgrade agent has a pid but no fp file. Declaring it dead
-        // would orphan a running (token-burning) agent, so the probe adopts
-        // it: one kill -0-equivalent check, then a recorded fingerprint that
-        // every later probe enforces.
-        let home = temp_home("fp_backfill");
-        let d = mk_agent_dir(&home, "ag_legacy1");
-        let mut imp = unrelated_live_child();
-        std::fs::write(d.join("pid"), format!("{}\n", imp.id())).unwrap();
-        let line = list_line_for(&home, "ag_legacy1");
-        assert!(
-            line.contains("\"live\":true"),
-            "a live pre-upgrade agent (no fp yet) must stay reachable: {line}"
-        );
-        let fp = std::fs::read_to_string(d.join("fp")).unwrap_or_default();
-        assert_eq!(
-            fp.trim(),
-            lstart_of(imp.id()),
-            "the probe must backfill fp from the live process"
-        );
-        // Second check must *use* the fingerprint, not re-backfill: a stale fp
-        // on the same live pid now reads dead.
-        std::fs::write(d.join("fp"), "Thu Jan  1 00:00:00 1970\n").unwrap();
-        let line = list_line_for(&home, "ag_legacy1");
-        let _ = imp.kill();
-        let _ = imp.wait();
-        let _ = std::fs::remove_dir_all(&home);
-        assert!(
-            line.contains("\"live\":false"),
-            "once fp exists it must be enforced, not overwritten: {line}"
-        );
-    }
-
-    #[test]
-    fn fingerprint_falls_back_to_proc_when_ps_lacks_lstart() {
-        // busybox/alpine: `ps -o lstart=` fails. hut_fp must fall back to
-        // /proc/<pid>/stat starttime (jiffies, field 22) so remote Linux
-        // agents aren't bricked with an empty fingerprint.
-        let home = temp_home("fp_fallback");
-        let d = mk_agent_dir(&home, "ag_bb1");
-        let mut imp = unrelated_live_child();
-        std::fs::write(d.join("pid"), format!("{}\n", imp.id())).unwrap();
-        let env = [
-            ("PATH", stub_ps_dir(&home)),
-            ("HUT_PROC", fake_proc(&home, imp.id())),
-        ];
-        let line = list_line_env(&home, "ag_bb1", &env);
-        let fp = std::fs::read_to_string(d.join("fp")).unwrap_or_default();
-        // Stable across probes: a second run against the same fake proc must
-        // still agree with the backfilled fp.
-        let line2 = list_line_env(&home, "ag_bb1", &env);
-        let _ = imp.kill();
-        let _ = imp.wait();
-        let _ = std::fs::remove_dir_all(&home);
-        assert!(
-            line.contains("\"live\":true"),
-            "fallback fingerprint must keep a live agent live: {line}"
-        );
-        assert!(
-            fp.trim() == "j424242",
-            "fp must be the /proc starttime fingerprint, got {fp:?}"
-        );
-        assert!(
-            line2.contains("\"live\":true"),
-            "fallback must be stable across probes: {line2}"
-        );
-    }
-
-    #[test]
-    fn fingerprint_survives_locale_change() {
-        // lstart's day/month names localize via LC_TIME ("Mon Aug" vs
-        // "lun. août"): a LANG change between spawn and probe must not
-        // false-dead a live agent. (Trivially green on hosts without the
-        // fr_FR locale, where both renderings collapse to C.)
-        let home = temp_home("fp_locale");
-        let d = mk_agent_dir(&home, "ag_loc1");
-        let mut imp = unrelated_live_child();
-        std::fs::write(d.join("pid"), format!("{}\n", imp.id())).unwrap();
-        // Record (via backfill) under the C locale…
-        let line = list_line_env(&home, "ag_loc1", &[("LC_ALL", "C".into())]);
-        assert!(line.contains("\"live\":true"), "precondition: live under the recording locale");
-        // …then probe under a different one.
-        let line = list_line_env(&home, "ag_loc1", &[("LC_ALL", "fr_FR.UTF-8".into())]);
-        let _ = imp.kill();
-        let _ = imp.wait();
-        let _ = std::fs::remove_dir_all(&home);
-        assert!(
-            line.contains("\"live\":true"),
-            "a locale change must not change a live agent's fingerprint: {line}"
-        );
-    }
+    // --- fingerprints at spawn -----------------------------------------------
 
     #[test]
     fn spawn_fails_loudly_when_fingerprint_unavailable() {
@@ -692,54 +558,6 @@ mod liveness_tests {
     }
 
     #[test]
-    fn list_reports_stale_fingerprint_as_dead() {
-        let home = temp_home("reuse_stalefp");
-        let d = mk_agent_dir(&home, "ag_reuse2");
-        let mut imp = unrelated_live_child();
-        std::fs::write(d.join("pid"), format!("{}\n", imp.id())).unwrap();
-        std::fs::write(d.join("fp"), "Thu Jan  1 00:00:00 1970\n").unwrap();
-        let line = list_line_for(&home, "ag_reuse2");
-        let _ = imp.kill();
-        let _ = imp.wait();
-        let _ = std::fs::remove_dir_all(&home);
-        assert!(
-            line.contains("\"live\":false"),
-            "a fingerprint mismatch must read as dead: {line}"
-        );
-    }
-
-    #[test]
-    fn list_reports_matching_fingerprint_as_live() {
-        let home = temp_home("fp_match");
-        let d = mk_agent_dir(&home, "ag_match1");
-        let mut imp = unrelated_live_child();
-        std::fs::write(d.join("pid"), format!("{}\n", imp.id())).unwrap();
-        std::fs::write(d.join("fp"), format!("{}\n", lstart_of(imp.id()))).unwrap();
-        let line = list_line_for(&home, "ag_match1");
-        let _ = imp.kill();
-        let _ = imp.wait();
-        let _ = std::fs::remove_dir_all(&home);
-        assert!(
-            line.contains("\"live\":true"),
-            "a matching fingerprint on a live pid must read as live: {line}"
-        );
-    }
-
-    #[test]
-    fn list_reports_missing_pid_file_as_dead() {
-        // `kill -0 0` signals the shell's own process group and always
-        // succeeds, so a missing pid file must not fall through to pid=0.
-        let home = temp_home("nopid");
-        mk_agent_dir(&home, "ag_nopid1");
-        let line = list_line_for(&home, "ag_nopid1");
-        let _ = std::fs::remove_dir_all(&home);
-        assert!(
-            line.contains("\"live\":false"),
-            "an agent dir with no pid file must read as dead: {line}"
-        );
-    }
-
-    #[test]
     fn spawned_agent_records_fingerprint_and_reads_live_until_killed() {
         // The real spawn_script, with /bin/cat standing in for claude (it
         // blocks on the FIFO exactly like the CLI does).
@@ -755,13 +573,13 @@ mod liveness_tests {
         assert!(!fp.trim().is_empty(), "spawn must record a start-time fingerprint");
         assert_eq!(fp.trim(), lstart_of(pid), "recorded fingerprint must be the process start time");
         assert!(
-            list_line_for(&home, "ag_spawn1").contains("\"live\":true"),
+            listed(&home, "ag_spawn1")["live"] == true,
             "a genuinely live agent must still read live"
         );
         unsafe { libc::kill(pid as i32, libc::SIGKILL) };
         std::thread::sleep(Duration::from_millis(200));
         assert!(
-            list_line_for(&home, "ag_spawn1").contains("\"live\":false"),
+            listed(&home, "ag_spawn1")["live"] == false,
             "a killed agent must read dead on the very next list"
         );
         let _ = std::fs::remove_dir_all(&home);
@@ -975,9 +793,9 @@ mod headless_spawn_tests {
     #[test]
     fn provenance_roundtrips_from_spawn_to_an_unattached_reader() {
         // The #24 contract end to end: spawn writes started_by/started_at in
-        // meta and the script appends the executing host's name; list_script
-        // + merge_meta — the exact path agents_list serves cards from — must
-        // hand all three back without anyone ever attaching.
+        // meta and the script appends the executing host's name; hut-core's
+        // listing — the exact path agents_list serves cards from — must hand
+        // all three back without anyone ever attaching.
         let home = temp_home("prov");
         let p = SpawnParams {
             agent_id: "ag_prov1".into(),
@@ -987,27 +805,16 @@ mod headless_spawn_tests {
             ..Default::default()
         };
         let pid = spawn_with(&p, home_runner(&home)).expect("spawn");
-        let (out, err) = Command::new("/bin/sh")
-            .arg("-c")
-            .arg(list_script())
-            .env("HOME", &home)
-            .output()
-            .map(|o| {
-                (
-                    String::from_utf8_lossy(&o.stdout).into_owned(),
-                    String::from_utf8_lossy(&o.stderr).into_owned(),
-                )
-            })
-            .unwrap();
+        let host = hut_core::agents::Host { home: home.clone(), path: std::env::var("PATH").unwrap_or_default() };
+        let rows = hut_core::agents::list(&host);
         unsafe { libc::kill(pid as i32, libc::SIGKILL) };
         let _ = std::fs::remove_dir_all(&home);
-        let row: serde_json::Value = serde_json::from_str(
-            out.lines()
-                .find(|l| l.contains("ag_prov1"))
-                .unwrap_or_else(|| panic!("no list row; out={out:?} err={err:?}")),
-        )
-        .unwrap();
-        let meta = merge_meta(row.get("meta"));
+        let row = rows
+            .expect("list agents")
+            .into_iter()
+            .find(|r| r["id"] == "ag_prov1")
+            .unwrap_or_else(|| panic!("no list row for ag_prov1"));
+        let meta = &row["meta"];
         assert_eq!(meta["started_by"], "cron", "provenance must survive the list: {meta}");
         assert!(meta["started_at"].as_u64().unwrap() > 0);
         let host = meta["host"].as_str().unwrap_or_default();

@@ -545,3 +545,41 @@ mod reachable_tests {
         assert!(!reachable_at(Some("127.0.0.1:notaport")));
     }
 }
+
+/// What the pane's `degraded` badge reads: the device's hut-server session.
+#[cfg(test)]
+mod degraded_tests {
+    use super::*;
+    use hut_proto::{ConnectStatus, Kind, Remedy, RemoteError, Stage};
+    use serde_json::json;
+
+    fn disconnected(error: RemoteError) -> serde_json::Value {
+        json!({ "conn": { "kind": "peer", "id": "p" }, "state": "disconnected", "error": error })
+    }
+
+    /// A session that ended on a handshake the device refused (another
+    /// protocol, another certificate) is degraded, and says why: the fix
+    /// is on a machine, and retrying can't make it.
+    #[test]
+    fn a_session_the_device_refused_at_the_handshake_is_degraded_with_its_reason() {
+        let refused = RemoteError::new(Stage::Handshake, Kind::Fixable, Remedy::CopyDiagnostics)
+            .with_status(ConnectStatus::Handshaking)
+            .with_detail("the device is on protocol 1: update the older machine");
+        assert_eq!(
+            degraded_reason(&disconnected(refused)).as_deref(),
+            Some("the device is on protocol 1: update the older machine")
+        );
+    }
+
+    /// An asleep or unreachable device is offline, which `online` says, not
+    /// degraded; nor is a session that is connected, retrying or unused.
+    #[test]
+    fn an_offline_device_or_a_working_session_is_not_degraded() {
+        let asleep = RemoteError::new(Stage::Connect, Kind::Transient, Remedy::Retry)
+            .with_detail("the device is offline or asleep (no answer)");
+        assert_eq!(degraded_reason(&disconnected(asleep)), None);
+        for state in ["connected", "reconnecting", "connecting", "idle"] {
+            assert_eq!(degraded_reason(&json!({ "state": state })), None, "{state}");
+        }
+    }
+}

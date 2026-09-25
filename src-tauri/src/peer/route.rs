@@ -302,85 +302,6 @@ fn reader_exited(peer: &str, pending: &Pending, closed: &Arc<AtomicBool>) {
 mod tests {
     use super::*;
 
-    /// A `Conn` for pool-shape tests: real channels, no socket. The returned
-    /// receiver must stay alive for the duration — a dropped receiver makes
-    /// `tx.is_closed()` true, which `pooled()` reads as a dead connection.
-    fn test_conn(caps: &[&str]) -> (Arc<Conn>, mpsc::UnboundedReceiver<String>) {
-        let (tx, rx) = mpsc::unbounded_channel();
-        let conn = Conn {
-            tx,
-            pending: Arc::new(Mutex::new(HashMap::new())),
-            next_id: AtomicU64::new(1),
-            closed: Arc::new(AtomicBool::new(false)),
-            negotiated: Negotiated {
-                proto: 1,
-                caps: caps.iter().map(|c| c.to_string()).collect(),
-                peer_build: "26.9.0-test".into(),
-            },
-        };
-        (Arc::new(conn), rx)
-    }
-
-    /// The degradation record is the "log once" gate the plan asks for: a peer
-    /// that is down for a hundred commands must not print a hundred lines, and
-    /// a peer that comes back must clear.
-    #[test]
-    fn a_degraded_peer_is_recorded_once_and_clears_on_reconnect() {
-        let peer = "peer-degrade-test";
-        assert!(degradation(peer).is_none(), "an unknown peer is not degraded");
-        let first = degrade(peer, "transport failure".into());
-        assert_eq!(first, "transport failure", "the caller reports the reason verbatim");
-        assert!(degradation(peer).is_some());
-        degrade(peer, "transport failure".into());
-        pool().degraded.lock().unwrap().remove(peer);
-        assert!(degradation(peer).is_none(), "a reconnect retires the degradation");
-    }
-
-    /// The negative cache: a peer that just failed is fail-fast — no dial —
-    /// until the retry deadline, and past it exactly the *dial* is permitted
-    /// again while the status record stays until a connection succeeds. The
-    /// two lifetimes are different on purpose: retrying is cheap to re-earn,
-    /// "degraded" in the UI is only retired by an actual reconnect.
-    #[test]
-    fn a_fresh_failure_fails_fast_and_an_expired_one_permits_a_redial() {
-        let peer = "peer-failfast-test";
-        degrade(peer, "cannot reach 10.0.0.9:6769".into());
-        let reason = recently_degraded(peer).expect("a fresh failure short-circuits the dial");
-        assert!(reason.contains("cannot reach"), "the cached reason is the original one");
-        // Reading the cache must not refresh the deadline, or steady traffic
-        // would pin the peer down forever; pin that by expiring the entry
-        // manually and observing the read-side flip.
-        pool().degraded.lock().unwrap().get_mut(peer).expect("recorded").retry_at = Instant::now();
-        assert!(recently_degraded(peer).is_none(), "past the deadline, one prober may dial");
-        assert!(degradation(peer).is_some(), "but the status record stays until a reconnect");
-        pool().degraded.lock().unwrap().remove(peer);
-    }
-
-    /// The redial race: a dead conn's reader task may report the death *after*
-    /// a forward() has already evicted the corpse and pooled a replacement.
-    /// Eviction must be by connection identity, not by key, or the exit path
-    /// throws away the live replacement and the next command re-dials for
-    /// nothing.
-    #[test]
-    fn a_late_death_report_cannot_evict_the_replacement_connection() {
-        let peer = "peer-evict-race-test";
-        let (old, _old_rx) = test_conn(&[]);
-        let (new, _new_rx) = test_conn(&[]);
-        pool().conns.lock().unwrap().insert(peer.to_string(), new.clone());
-
-        evict_exact(peer, &old.closed); // the old conn's reader, arriving late
-        assert!(
-            pool().conns.lock().unwrap().contains_key(peer),
-            "the old conn's death must not evict its replacement"
-        );
-
-        evict_exact(peer, &new.closed); // the new conn reporting its own death
-        assert!(
-            !pool().conns.lock().unwrap().contains_key(peer),
-            "a conn reporting its own death is evicted"
-        );
-    }
-
     /// A hello that isn't one must be refused before any command rides the
     /// socket — the version-skew guard is worthless if a garbage greeting
     /// counts as agreement.
@@ -388,28 +309,6 @@ mod tests {
     fn a_malformed_greeting_is_refused() {
         assert!(check_hello(&json!({ "type": "invoke" })).is_err());
         assert!(check_hello(&json!({ "type": "hello" })).is_err(), "no fingerprint");
-    }
-
-    /// In-flight calls on a dying socket must resolve as errors rather than
-    /// hang: the reader's exit path is what turns "the peer vanished
-    /// mid-fs_list" into an answer for every waiter, and records the peer down
-    /// so the next command fails fast instead of dialing a corpse.
-    #[test]
-    fn a_dying_connection_fails_its_waiters_and_records_the_peer_down() {
-        let peer = "peer-reader-exit-test";
-        let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
-        let closed = Arc::new(AtomicBool::new(false));
-        let (tx, rx) = oneshot::channel();
-        pending.lock().unwrap().insert(1, tx);
-
-        reader_exited(peer, &pending, &closed);
-
-        let err = rx.blocking_recv().expect("waiter resolved").expect_err("with an error");
-        assert!(!err.is_empty(), "the waiter is told why: {err}");
-        assert!(pending.lock().unwrap().is_empty());
-        assert!(closed.load(Ordering::SeqCst), "the conn is marked dead for `pooled()`");
-        assert!(degradation(peer).is_some(), "and the peer is recorded down for fail-fast");
-        pool().degraded.lock().unwrap().remove(peer);
     }
 
     /// The event filter is a security boundary, not a tidiness one: a peer's
@@ -443,32 +342,4 @@ mod tests {
             assert_eq!(relay_target(allowed), Some(allowed), "{allowed} must cross");
         }
     }
-
-    /// The per-command cap gate: a family the peer dropped is refused up
-    /// front WITHOUT branding the whole link degraded — the peer still serves
-    /// every family it negotiated.
-    #[test]
-    fn a_command_whose_cap_the_peer_lost_is_refused_without_degrading_the_link() {
-        use crate::peer::caps::{CAP_DISPATCH, CAP_FS};
-        let peer = "peer-capgate-test";
-        let (conn, _rx) = test_conn(&[CAP_DISPATCH, CAP_FS]);
-
-        let refusal = missing_cap(peer, &conn.negotiated, "lsp_definition")
-            .expect("a family outside the negotiation is refused");
-        assert!(
-            refusal.contains("update it"),
-            "the refusal names the only thing the user can do: {refusal}"
-        );
-
-        assert!(missing_cap(peer, &conn.negotiated, "fs_list").is_none(), "a negotiated cap passes");
-        assert!(
-            missing_cap(peer, &conn.negotiated, "git_status").is_none(),
-            "an ungated family needs only dispatch/1"
-        );
-        assert!(
-            degradation(peer).is_none(),
-            "a cap refusal is per-family; it must not fail-fast the whole peer"
-        );
-    }
-
 }

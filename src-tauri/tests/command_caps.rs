@@ -10,7 +10,9 @@
 //! workspace's hut-server session (`remote::session::Sessions`) for SSH
 //! hosts and paired devices alike (`hut_proto::caps::carrier`), with two
 //! exceptions the plan names: an SSH workspace's terminals keep their own
-//! SSH channel, and local-only commands stay in the app. Nothing is left of
+//! SSH channel, and local-only commands stay in the app. A paired device has
+//! one more: a change to its own workspace list runs in its app, the only
+//! place that list lives (`Carrier::Device`). Nothing is left of
 //! the legacy SSH arms, peer `dispatch/1` forwarding, or the
 //! `HUT_REMOTE_LEGACY`/`HUT_PEER_LEGACY` switches that kept them.
 //!
@@ -210,6 +212,49 @@ const UI_PEER_COMMANDS: &[(&str, &str)] = &[
     ("nav_probe", "ui/src/lsp.js probes: which language servers the device has installed"),
 ];
 
+/// The rest of a call's argument list: `src` up to the `)` that closes the
+/// call, matching the parentheses nested in it (`makeAnchor(path)`), and
+/// not counting any inside a string or template literal.
+fn call_args(src: &str) -> &str {
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (i, c) in src.char_indices() {
+        match quote {
+            Some(_) if escaped => escaped = false,
+            Some(_) if c == '\\' => escaped = true,
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None => match c {
+                '"' | '\'' | '`' => quote = Some(c),
+                '(' => depth += 1,
+                ')' if depth == 0 => return &src[..i],
+                ')' => depth -= 1,
+                _ => {}
+            },
+        }
+    }
+    src
+}
+
+#[test]
+fn the_ui_scan_reads_a_whole_argument_list() {
+    // addPeerFolder's call: a nested call before the `conn` must not end
+    // the argument list, and a `)` in a string must not either.
+    let args = call_args(r#", { ops: [{ op: "upsert", anchor: makeAnchor(path) }], conn });\nnext(conn)"#);
+    assert!(args.ends_with("conn }"), "{args:?}");
+    let args = call_args(r#", { label: "a)", conn }) + other(conn)"#);
+    assert!(args.ends_with("conn }"), "{args:?}");
+}
+
+/// UI commands the frontend sends with a paired device's `conn` to change
+/// the device's own state, which lives in its app, not in anything its
+/// hut-server serves. Each used to reach the device over `dispatch/1`;
+/// after the cut-over each must run in the device's app (`Carrier::Device`),
+/// or the feature breaks.
+const UI_DEVICE_COMMANDS: &[(&str, &str)] =
+    &[("anchors_apply", "ui/src/anchors.js addPeerFolder: a folder added to the device's own workspace list")];
+
 /// Every `invoke("<cmd>", …)` in ui/src whose argument list names `conn`.
 fn ui_conn_commands() -> BTreeSet<String> {
     fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
@@ -236,8 +281,7 @@ fn ui_conn_commands() -> BTreeSet<String> {
             if name.is_empty() || !name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
                 continue;
             }
-            let args = &rest[1 + end + 1..];
-            let args = &args[..args.find(')').unwrap_or(args.len())];
+            let args = call_args(&rest[1 + end + 1..]);
             let names_conn = args.match_indices("conn").any(|(i, _)| {
                 let before = args[..i].chars().next_back();
                 let after = args[i + 4..].chars().next();
@@ -254,7 +298,7 @@ fn ui_conn_commands() -> BTreeSet<String> {
 #[test]
 fn every_command_the_ui_sends_with_a_conn_is_routed_by_the_cap_table() {
     let ui = ui_conn_commands();
-    for cmd in ["fs_list", "anchors_load", "resolve_local_dir", "nav_probe", "tmux_list_remote"] {
+    for cmd in ["fs_list", "anchors_load", "anchors_apply", "resolve_local_dir", "nav_probe", "tmux_list_remote"] {
         assert!(ui.contains(cmd), "the ui scan missed {cmd}; found {ui:?}");
     }
     let dispatched = conn_commands(DISPATCH);
@@ -262,6 +306,7 @@ fn every_command_the_ui_sends_with_a_conn_is_routed_by_the_cap_table() {
         .iter()
         .filter(|c| !dispatched.contains(*c) && !COMPANIONS.contains(&c.as_str()))
         .filter(|c| !UI_CONN_NOT_DISPATCHED.iter().any(|(n, _)| n == c))
+        .filter(|c| carrier(c, ConnKind::Peer) != Carrier::Device)
         .collect();
     assert!(
         unrouted.is_empty(),
@@ -280,6 +325,38 @@ fn what_the_ui_sends_a_paired_device_runs_on_its_server() {
         assert!(ui.contains(*cmd), "{cmd} is no longer sent with a conn ({why}); drop it here");
         assert_eq!(carrier(cmd, ConnKind::Peer), Carrier::Session, "{cmd} ({why})");
     }
+    for (cmd, why) in UI_DEVICE_COMMANDS {
+        assert!(ui.contains(*cmd), "{cmd} is no longer sent with a conn ({why}); drop it here");
+        assert_eq!(carrier(cmd, ConnKind::Peer), Carrier::Device, "{cmd} ({why})");
+    }
+}
+
+#[test]
+fn a_devices_own_state_changes_in_its_app_and_nothing_else_does() {
+    // The device's app runs exactly these for a client, and only for a
+    // paired device: an SSH workspace's (and a local one's) workspace list
+    // is this machine's own.
+    let device: Vec<&str> = ["anchors_apply", "anchors_load", "fs_list", "cli_status", "peer_list", "no_such_command"]
+        .into_iter()
+        .filter(|c| carrier(c, ConnKind::Peer) == Carrier::Device)
+        .collect();
+    assert_eq!(device, ["anchors_apply"], "the commands a device's app runs for a client");
+    for kind in [ConnKind::Local, ConnKind::Ssh] {
+        assert_eq!(carrier("anchors_apply", kind), Carrier::App, "anchors_apply over {kind:?}");
+    }
+}
+
+#[test]
+fn nothing_the_ui_sends_a_paired_device_is_refused() {
+    // The scan can't tell which conn a call carries, so this holds every
+    // conn command the UI sends to it, less those only ever sent with an SSH
+    // conn (`UI_CONN_NOT_DISPATCHED`).
+    let refused: Vec<String> = ui_conn_commands()
+        .into_iter()
+        .filter(|c| !UI_CONN_NOT_DISPATCHED.iter().any(|(n, _)| n == c))
+        .filter(|c| carrier(c, ConnKind::Peer) == Carrier::Refused)
+        .collect();
+    assert!(refused.is_empty(), "the UI sends these to a paired device, which refuses them: {refused:?}");
 }
 
 /// `src/` of the app, every `.rs` file but the tests at the bottom of each.

@@ -1057,58 +1057,6 @@ mod state_tests {
         assert_eq!(dead["lastHeartbeat"], 5);
     }
 
-    // --- the SSH snapshot round trip -----------------------------------------
-
-    #[test]
-    fn the_snapshot_script_round_trips_through_a_real_shell() {
-        // Run the actual script under a scratch $HOME, exactly as the SSH leg
-        // would on the remote, and parse what comes back.
-        let home = fixture_dir("script_home");
-        let d = home.join(".term-hut/agents/ag_rt1");
-        std::fs::create_dir_all(&d).unwrap();
-        write_out(&d, &[result_ok("Round-tripped — naïve UTF-8 too. ✓")]);
-        std::fs::write(d.join("err.log"), "boom: last line\n").unwrap();
-        std::fs::write(d.join("heartbeat"), "1755301234\n").unwrap();
-        std::fs::write(d.join("exit_code"), "3\n").unwrap();
-
-        let out = std::process::Command::new("/bin/sh")
-            .arg("-c")
-            .arg(snapshot_script(&["ag_rt1".into(), "ag_missing".into()]))
-            .env("HOME", &home)
-            .output()
-            .expect("run snapshot script");
-        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-        let snaps = parse_snapshots(&stdout);
-        let _ = std::fs::remove_dir_all(&home);
-
-        assert_eq!(snaps.len(), 1, "a missing dir contributes nothing: {stdout:?}");
-        let snap = snaps.get("ag_rt1").expect("ag_rt1 snapshot");
-        assert_eq!(snap.heartbeat, Some(1755301234));
-        assert_eq!(snap.exit_code, Some(3), "a recorded status survives the shell");
-        assert_eq!(snap.err_tail.trim(), "boom: last line");
-        let mut e = json!({ "id": "ag_rt1", "live": false, "mtime": 1 });
-        enrich_entry(&mut e, Some(snap));
-        assert_eq!(e["state"], "finished");
-        assert_eq!(e["stateDetail"]["summary"], "Round-tripped — naïve UTF-8 too. ✓");
-    }
-
-    #[test]
-    fn a_dir_with_no_exit_code_file_reports_none() {
-        let home = fixture_dir("script_home_noexit");
-        let d = home.join(".term-hut/agents/ag_rt2");
-        std::fs::create_dir_all(&d).unwrap();
-        write_out(&d, &[result_ok("done")]);
-        let out = std::process::Command::new("/bin/sh")
-            .arg("-c")
-            .arg(snapshot_script(&["ag_rt2".into()]))
-            .env("HOME", &home)
-            .output()
-            .expect("run snapshot script");
-        let snaps = parse_snapshots(&String::from_utf8_lossy(&out.stdout));
-        let _ = std::fs::remove_dir_all(&home);
-        assert_eq!(snaps.get("ag_rt2").expect("snapshot").exit_code, None);
-    }
-
     #[test]
     fn only_safe_ids_reach_the_script() {
         assert!(safe_id("ag_x2c81mfq0d"));

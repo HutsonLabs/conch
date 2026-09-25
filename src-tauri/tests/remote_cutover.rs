@@ -160,3 +160,46 @@ fn server_peer_the_devices_document_folders_and_probes_still_answer() {
     let state = at(&pair, &mut c, "remote_state", json!({})).expect("remote_state");
     assert_eq!(state["state"], "connected", "answered through the device's hut-server session: {state}");
 }
+
+/// "Add folder on <device>" (anchors.js addPeerFolder) changes the device's
+/// own workspace list, which lives in the device's app: the client's
+/// `anchors_apply` with the device's conn runs there and answers with the
+/// device's document, the device itself sees the folder, and this machine's
+/// list is untouched. A folder the device doesn't have is refused with the
+/// device's own reason, and nothing is added anywhere.
+#[test]
+fn server_peer_a_folder_added_on_the_device_lands_in_its_own_list() {
+    if !enabled("remote_cutover") {
+        return;
+    }
+    let _serial = serial();
+    let assets = AssetServer::with(host_release());
+    let pair = pair("cutover-peer-add", &assets, |opts| {
+        opts.remote_setup = Some(Box::new(|home| std::fs::create_dir_all(home.join("work/added")).unwrap()));
+    });
+    let folder = pair.remote.home.join("work/added").to_string_lossy().into_owned();
+    let mut c = pair.client();
+    let mut device = pair.remote.client();
+    let has = |doc: &Value, path: &str| {
+        doc["anchors"].as_array().is_some_and(|all| all.iter().any(|a| a["path"] == path))
+    };
+
+    let upsert = |id: &str, path: &str| json!({ "ops": [{ "op": "upsert", "anchor": { "id": id, "path": path } }] });
+    let doc = at(&pair, &mut c, "anchors_apply", upsert("cutover-added", &folder))
+        .expect("anchors_apply at the device");
+    assert!(has(&doc, &folder), "the answer is the device's document with the folder: {doc}");
+    let own = device.call("anchors_load", json!({})).expect("remote: anchors_load");
+    assert!(has(&own, &folder), "the device's own list has the folder: {own}");
+    assert_eq!(doc["rev"], own["rev"], "the answer is the device's current document: {doc} vs {own}");
+    let mine = c.call("anchors_load", json!({})).expect("local: anchors_load");
+    assert!(!has(&mine, &folder), "this machine's list is untouched: {mine}");
+
+    let missing = pair.remote.home.join("work/no-such-folder").to_string_lossy().into_owned();
+    let err = at(&pair, &mut c, "anchors_apply", upsert("cutover-missing", &missing))
+        .expect_err("a folder the device doesn't have");
+    assert!(!err.contains("can't run on a paired device"), "refused by the device, not here: {err}");
+    let own = device.call("anchors_load", json!({})).expect("remote: anchors_load");
+    assert!(!has(&own, &missing), "nothing was added on the device: {own}");
+    let mine = c.call("anchors_load", json!({})).expect("local: anchors_load");
+    assert!(!has(&mine, &missing), "nor here: {mine}");
+}

@@ -263,7 +263,7 @@ mod tests {
         assert_eq!(n.proto, PROTO_VERSION);
         assert_eq!(n.caps, local.caps);
         assert!(n.has(CAP_DISPATCH));
-        assert!(Degradation::from_negotiation(&Ok(n)).is_full());
+        assert_eq!(Degradation::from_negotiation(&Ok(n)), Degradation::Full);
     }
 
     // The point of cap strings: an older peer that never heard of lsp/1 keeps
@@ -294,7 +294,7 @@ mod tests {
         let m = negotiate(&local, &remote).expect_err("differing proto must not negotiate");
         assert_eq!((m.local_proto, m.remote_proto), (2, 1));
         let d = Degradation::from_negotiation(&Err(m));
-        assert!(!d.is_full());
+        assert_ne!(d, Degradation::Full);
         let reason = d.reason().expect("an unusable link must explain itself");
         // The reason has to name the older side, or the user is left staring at
         // an unusable device with no action to take.
@@ -319,30 +319,12 @@ mod tests {
         )
         .unwrap();
         let d = Degradation::from_negotiation(&Ok(n));
-        assert!(!d.is_full());
+        assert_ne!(d, Degradation::Full);
         // The reason is written for the person who has to fix it, so it names
         // the build to update rather than the cap string that went missing.
         let reason = d.reason().unwrap();
         assert!(reason.contains("26.9.0-fork"), "{reason}");
         assert!(reason.contains("update"), "{reason}");
-    }
-
-    // The gate maps command *families*, and only the families that have a cap
-    // string at all — an unknown command still needs dispatch/1 and nothing
-    // else, or a new command added on one side would refuse to forward until
-    // both fleets upgrade, recreating the atomic-upgrade problem caps exist to
-    // avoid.
-    #[test]
-    fn commands_map_to_the_cap_of_their_family_or_to_none() {
-        assert_eq!(required_cap("fs_list"), Some(CAP_FS));
-        assert_eq!(required_cap("fs_write_text"), Some(CAP_FS));
-        assert_eq!(required_cap("pty_spawn"), Some(CAP_PTY));
-        assert_eq!(required_cap("lsp_definition"), Some(CAP_LSP));
-        assert_eq!(required_cap("agent_spawn"), Some(CAP_AGENTS));
-        assert_eq!(required_cap("agents_list"), Some(CAP_AGENTS));
-        for ungated in ["git_status", "content_search", "sessions_list", "workspace_load", "never_heard_of_it"] {
-            assert_eq!(required_cap(ungated), None, "{ungated} needs only dispatch/1");
-        }
     }
 
     /// E7.5: moving peers onto hut-server is a breaking change to what the

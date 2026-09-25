@@ -1257,8 +1257,7 @@ mod tests {
             .map(String::from)
             .to_vec();
         let book = StatusBook::default();
-        let ssh = crate::ssh::SshManager::default();
-        let target = Target { root: &root, cmd: &cmd, conn: None, ssh: &ssh };
+        let target = Target { root: &root, cmd: &cmd, conn: None };
         let server = spawn_server(&target, None, &book).unwrap();
         assert_eq!(book.get(&server.key).unwrap()["state"], "starting");
         assert!(server.ensure_init(&root).await.unwrap());
@@ -1411,72 +1410,6 @@ mod tests {
         fake.join().unwrap();
         wait_dead(&server);
         assert_eq!(book.get(key).unwrap()["state"], "exited");
-    }
-
-    // --- Remote launch -------------------------------------------------------
-
-    /// The remote command: cd into the root, then a login shell (so the
-    /// host's brew/bun/cargo PATH applies) running the server. `xcrun:` is the
-    /// local Xcode lookup; on a remote it's the bare tool on PATH.
-    #[test]
-    fn remote_launch_cmd_shape() {
-        assert_eq!(
-            remote_launch_cmd(&["rust-analyzer".into()], "/srv/app"),
-            "cd '/srv/app' && exec \"${SHELL:-/bin/sh}\" -lc 'rust-analyzer'"
-        );
-        assert_eq!(
-            remote_launch_cmd(&["xcrun:clangd".into()], "/srv/app"),
-            "cd '/srv/app' && exec \"${SHELL:-/bin/sh}\" -lc 'clangd'"
-        );
-    }
-
-    /// Quoting proven the only way that counts: through a shell. Spaces, a
-    /// single quote, a dollar and a backslash reach the program as the
-    /// arguments they were, and it runs in the root — which has a quote in
-    /// its name too.
-    #[test]
-    fn remote_launch_cmd_survives_a_shell() {
-        let dir = std::env::temp_dir()
-            .join(format!("termhut-lsp-quote-{}", std::process::id()))
-            .join("it's a root");
-        std::fs::create_dir_all(&dir).unwrap();
-        let root = dir.to_string_lossy().into_owned();
-        let run = |cmd: &[&str]| {
-            let cmd: Vec<String> = cmd.iter().map(|s| s.to_string()).collect();
-            let out = Command::new("/bin/sh")
-                .arg("-c")
-                .arg(remote_launch_cmd(&cmd, &root))
-                .env_remove("SHELL") // the `${SHELL:-/bin/sh}` fallback, not this machine's zsh
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-            String::from_utf8(out.stdout).unwrap()
-        };
-        assert_eq!(
-            run(&["printf", "%s\\n", "a b", "it's", "$X", "back\\slash"]),
-            "a b\nit's\n$X\nback\\slash\n"
-        );
-        assert_eq!(run(&["pwd"]).trim_end(), root);
-        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
-    }
-
-    /// The remote probe is `command -v` under the same login shell the
-    /// launch uses, so the answer and the launch agree on PATH.
-    #[test]
-    fn remote_probe_cmd_through_a_shell() {
-        let ok = |bin: &str| {
-            Command::new("/bin/sh")
-                .arg("-c")
-                .arg(remote_probe_cmd(bin))
-                .env_remove("SHELL")
-                .status()
-                .unwrap()
-                .success()
-        };
-        assert!(ok("sh"));
-        assert!(ok("xcrun:sh"), "xcrun: is stripped on a remote");
-        assert!(!ok("no-such-binary-termhut"));
-        assert!(!ok("it's; touch /tmp/pwned"), "quoted, not interpolated");
     }
 
     /// The server map key: `cmd@root` locally, `cmd@user@host:port:root` over

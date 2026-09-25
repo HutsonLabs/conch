@@ -1769,7 +1769,7 @@ mod remote_trash_guard_tests {
     use super::*;
 
     #[test]
-    fn split_posix_inverts_join_posix() {
+    fn split_posix_splits_off_the_last_component() {
         assert_eq!(split_posix("/home/user/f.txt"), ("/home/user", "f.txt"));
         assert_eq!(split_posix("/top"), ("/", "top"));
         assert_eq!(split_posix("/home/user/dir/"), ("/home/user", "dir"));

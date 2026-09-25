@@ -2557,10 +2557,11 @@ mod tests {
         let h = Harness::new(&home);
         assert_eq!(h.sessions.install_settings().options(&conn("a")), InstallOptions::default());
         let opts = InstallOptions { upload_binary_over_ssh: true, server_dir: Some("/opt/hut".into()) };
-        h.sessions.set_install_options(opts.clone());
+        let settings = |upload: bool, dir: Option<&str>| json!({ "uploadBinaryOverSsh": upload, "serverDir": dir });
+        h.sessions.window_command("remote_settings", &settings(true, Some("/opt/hut"))).await.expect("a window command").expect("set");
         assert_eq!(h.sessions.install_settings().options(&conn("a")), opts);
         assert_eq!(h.sessions.install_settings().options(&conn("b")), opts);
-        h.sessions.set_install_options(InstallOptions::default());
+        h.sessions.window_command("remote_settings", &settings(false, None)).await.expect("a window command").expect("set");
         assert_eq!(h.sessions.install_settings().options(&conn("a")), InstallOptions::default());
     }
 
@@ -2583,7 +2584,8 @@ mod tests {
         assert!(eventually(|| h.fresh_connects("dead") == 2).await, "and a new attempt runs");
 
         // A later setting change keeps the workspace's forced upload.
-        h.sessions.set_install_options(InstallOptions { upload_binary_over_ssh: false, server_dir: Some("/opt/hut".into()) });
+        let later = json!({ "uploadBinaryOverSsh": false, "serverDir": "/opt/hut" });
+        h.sessions.window_command("remote_settings", &later).await.expect("a window command").expect("set");
         let opts = settings.options(&conn("dead"));
         assert!(opts.upload_binary_over_ssh && opts.server_dir.as_deref() == Some("/opt/hut"), "{opts:?}");
     }

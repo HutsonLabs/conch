@@ -511,35 +511,6 @@ mod tests {
     }
 
     #[test]
-    fn remote_command_runs_the_login_shell_and_quotes() {
-        let cmd = remote_command("brew install pyright && echo it's");
-        assert_eq!(cmd, r#""$SHELL" -lc 'brew install pyright && echo it'\''s'"#);
-    }
-
-    #[test]
-    fn find_command_prunes_and_caps() {
-        let cmd = find_command("/srv/it's", 20_000);
-        assert!(cmd.starts_with("find '/srv/it'\\''s' "), "{cmd}");
-        for d in SKIP_DIRS {
-            assert!(cmd.contains(&format!("-name '{d}'")), "{cmd} lacks {d}");
-        }
-        assert!(cmd.contains("-prune"));
-        assert!(cmd.contains("-type f"));
-        assert!(cmd.ends_with("| head -n 20000"), "{cmd}");
-    }
-
-    #[test]
-    fn probe_script_and_its_parse() {
-        let s = probe_script(&["bun".into(), "xcrun:clangd".into()]);
-        assert!(s.contains("'bun'"), "{s}");
-        assert!(s.contains("'xcrun:clangd'"), "{s}");
-        assert!(s.contains("xcrun --find"), "{s}");
-        assert_eq!(parse_probe_output("1\n0\n", 2), vec![true, false]);
-        assert_eq!(parse_probe_output("1\n", 3), vec![true, false, false]);
-        assert_eq!(parse_probe_output("", 1), vec![false]);
-    }
-
-    #[test]
     fn event_payload_shapes() {
         let running = install_event("i1", "python", InstallState::Running { line: "Pouring…" });
         assert_eq!(

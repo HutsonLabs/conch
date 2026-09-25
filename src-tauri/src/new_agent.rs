@@ -333,30 +333,6 @@ mod tests {
     }
 
     #[test]
-    fn the_host_script_runs_the_printed_line_verbatim() {
-        let s = host_script(Some(MOCKUP_CMD), "do the thing", "~/.term-hut/prompts/seed-audit.md");
-        assert!(s.ends_with(&format!("&& {MOCKUP_CMD}")), "command not verbatim: {s}");
-        assert!(s.contains("mkdir -p ~/.term-hut/prompts"));
-        assert!(s.contains("printf '%s' 'do the thing' > ~/.term-hut/prompts/seed-audit.md"));
-        // The provenance guard: no TERM would read as "started by cron".
-        assert!(s.contains("TERM"));
-    }
-
-    #[test]
-    fn write_only_scripts_stage_the_prompt_and_run_nothing() {
-        let s = host_script(None, "p", "~/.term-hut/prompts/x.md");
-        assert!(s.contains("HUT_PROMPT_OK"));
-        assert!(!s.contains("th agent run"));
-    }
-
-    #[test]
-    fn prompt_quoting_survives_hostile_prompts() {
-        let s = host_script(None, "a'; rm -rf ~ #", "~/.term-hut/prompts/x.md");
-        // agents::q's close-escape-reopen: the quote is data.
-        assert!(s.contains(r#"'a'\''; rm -rf ~ #'"#), "bad quoting: {s}");
-    }
-
-    #[test]
     fn spawn_output_parses_to_id_and_pid() {
         let out = "ag_m1x2y3abcdef · spawned · pid 4242 · ~/.term-hut/agents/ag_m1x2y3abcdef/\n\
                    ✓ detached — attach from any device with ⌘⇧A\n";
