@@ -237,22 +237,13 @@ fn sq(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-/// How long a git invocation may run before it's declared hung. Network
-/// commands get a longer leash; everything else is local index/tree work
-/// where 15s already means something is wedged.
-fn git_timeout(args: &[&str]) -> std::time::Duration {
-    match args.first() {
-        Some(&"push") | Some(&"pull") | Some(&"fetch") => std::time::Duration::from_secs(60),
-        _ => std::time::Duration::from_secs(15),
-    }
-}
-
 /// Run `git -C <path> <args>`, locally or on the remote host, and return
-/// (stdout, stderr, success). The remote arm rebuilds the same argv, shell-
-/// quoted, over ssh `exec`, so stdout parses byte-for-byte like the local path.
+/// (stdout, stderr, success). The local arm is hut_core::git::run; the remote
+/// arm rebuilds the same argv, shell-quoted, over ssh `exec`, so stdout parses
+/// byte-for-byte like the local path.
 ///
 /// Every invocation runs with GIT_TERMINAL_PROMPT=0 and under a deadline
-/// (git_timeout): a credential prompt or a hung remote must fail fast with a
+/// (hut_core::git::timeout): a credential prompt or a hung remote must fail fast with a
 /// clear error instead of parking a runtime worker behind a spinner.
 /// GIT_OPTIONAL_LOCKS=0 rides along on every call too: the status service
 /// polls repos every few seconds, and an optional-lock status run rewrites
@@ -266,57 +257,10 @@ pub(crate) fn git_raw(
     path: &str,
     args: &[&str],
 ) -> Result<(String, String, bool), String> {
-    let timeout = git_timeout(args);
-    let timed_out = || {
-        format!("git {} timed out after {}s", args.first().unwrap_or(&""), timeout.as_secs())
-    };
     match conn {
         None => {
-            use std::io::Read;
-            let mut child = std::process::Command::new("git")
-                .arg("-C")
-                .arg(path)
-                .args(args)
-                .env("GIT_TERMINAL_PROMPT", "0")
-                .env("GIT_OPTIONAL_LOCKS", "0")
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .spawn()
-                .map_err(|e| e.to_string())?;
-            // Drain the pipes off-thread so a chatty command can't deadlock
-            // against a full pipe buffer while this thread polls for exit.
-            let mut stdout = child.stdout.take().ok_or("no stdout")?;
-            let mut stderr = child.stderr.take().ok_or("no stderr")?;
-            let out_h = std::thread::spawn(move || {
-                let mut b = Vec::new();
-                let _ = stdout.read_to_end(&mut b);
-                b
-            });
-            let err_h = std::thread::spawn(move || {
-                let mut b = Vec::new();
-                let _ = stderr.read_to_end(&mut b);
-                b
-            });
-            let deadline = std::time::Instant::now() + timeout;
-            let status = loop {
-                match child.try_wait().map_err(|e| e.to_string())? {
-                    Some(s) => break s,
-                    None if std::time::Instant::now() >= deadline => {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return Err(timed_out());
-                    }
-                    None => std::thread::sleep(std::time::Duration::from_millis(25)),
-                }
-            };
-            let out = out_h.join().unwrap_or_default();
-            let err = err_h.join().unwrap_or_default();
-            Ok((
-                String::from_utf8_lossy(&out).into_owned(),
-                String::from_utf8_lossy(&err).into_owned(),
-                status.success(),
-            ))
+            let o = hut_core::git::run(std::path::Path::new(path), args).map_err(|e| e.to_string())?;
+            Ok((o.stdout, o.stderr, o.success))
         }
         Some(c) => {
             let mut cmd = format!("GIT_TERMINAL_PROMPT=0 GIT_OPTIONAL_LOCKS=0 git -C {}", sq(path));
@@ -326,9 +270,14 @@ pub(crate) fn git_raw(
             }
             // exec_deadline evicts the pooled connection on expiry — the same
             // self-healing "Reconnect workspace" relies on.
+            let timeout = hut_core::git::timeout(args);
             match mgr.exec_deadline(c, &cmd, timeout)? {
                 Some((out, err, code)) => Ok((out, err, code == 0)),
-                None => Err(timed_out()),
+                None => Err(format!(
+                    "git {} timed out after {}s",
+                    args.first().unwrap_or(&""),
+                    timeout.as_secs()
+                )),
             }
         }
     }
@@ -356,23 +305,7 @@ pub(crate) fn git_out(
 /// markers. Remote: the probes collapse into one shell line, one ssh exec.
 fn repo_op_state(mgr: &SshManager, conn: &Option<SshConn>, path: &str) -> Option<&'static str> {
     match conn {
-        None => {
-            let (out, _, ok) =
-                git_raw(mgr, conn, path, &["rev-parse", "--absolute-git-dir"]).ok()?;
-            if !ok {
-                return None;
-            }
-            let gd = std::path::PathBuf::from(out.trim());
-            if gd.join("MERGE_HEAD").exists() {
-                Some("merge")
-            } else if gd.join("rebase-merge").exists() || gd.join("rebase-apply").exists() {
-                Some("rebase")
-            } else if gd.join("CHERRY_PICK_HEAD").exists() {
-                Some("cherry-pick")
-            } else {
-                None
-            }
-        }
+        None => hut_core::git::operation(std::path::Path::new(path)),
         Some(c) => {
             let cmd = format!(
                 "d=$(GIT_TERMINAL_PROMPT=0 GIT_OPTIONAL_LOCKS=0 git -C {} rev-parse --absolute-git-dir 2>/dev/null) || exit 0; \
@@ -418,6 +351,10 @@ pub fn git_status(
             "branch": branch, "dirty": s["dirty"], "error": s["error"], "op": s["op"],
         }));
     }
+    if conn.is_none() {
+        return serde_json::to_value(hut_core::git::status(std::path::Path::new(&path)))
+            .map_err(|e| e.to_string());
+    }
     let mgr = ssh_mgr.inner();
     // Branch stays lenient: an unborn HEAD or a non-repo reads as "no branch".
     let branch = git_raw(mgr, &conn, &path, &["rev-parse", "--abbrev-ref", "HEAD"])
@@ -432,73 +369,6 @@ pub fn git_status(
     };
     let op = if error.is_none() { repo_op_state(mgr, &conn, &path) } else { None };
     Ok(serde_json::json!({ "branch": branch, "dirty": dirty, "error": error, "op": op }))
-}
-
-/// Porcelain status byte -> the single letter the sidebar shows. `U` (an
-/// unmerged side) maps to "C" — conflicts must not masquerade as plain edits.
-fn status_letter(c: u8) -> &'static str {
-    match c {
-        b'M' | b'T' => "M",
-        b'A' | b'C' => "A",
-        b'D' => "D",
-        b'R' => "R",
-        b'U' => "C",
-        _ => "",
-    }
-}
-
-/// The porcelain XY pairs that mean "unmerged" (git-status(1)): both-modified,
-/// both-added, both-deleted, and the added/deleted-by-us/them mixes.
-fn is_conflict(xy: &str) -> bool {
-    matches!(xy, "DD" | "AU" | "UD" | "UA" | "DU" | "AA" | "UU")
-}
-
-/// Parse `git status --porcelain -z` output. Records are NUL-delimited with
-/// paths verbatim — no core.quotePath quoting, so spaces, quotes, and UTF-8
-/// survive. A rename/copy record is followed by one extra NUL-separated
-/// record holding the ORIGINAL path; the entry reports the new path.
-fn parse_status_z(stdout: &str) -> Vec<serde_json::Value> {
-    let mut files = vec![];
-    let mut records = stdout.split('\0');
-    while let Some(rec) = records.next() {
-        if rec.len() < 4 || rec.as_bytes()[2] != b' ' {
-            continue;
-        }
-        let (xy, rest) = rec.split_at(2);
-        let p = &rest[1..];
-        let (x, y) = (xy.as_bytes()[0], xy.as_bytes()[1]);
-        let orig = if x == b'R' || x == b'C' || y == b'R' || y == b'C' {
-            records.next().filter(|o| !o.is_empty())
-        } else {
-            None
-        };
-        let conflicted = is_conflict(xy);
-        let status = if conflicted {
-            "C"
-        } else {
-            match xy {
-                "??" => "U",
-                s if s.contains('D') => "D",
-                s if s.contains('R') => "R",
-                s if s.contains('A') => "A",
-                _ => "M",
-            }
-        };
-        // A conflicted path isn't meaningfully "staged"; show it on the
-        // working side only, so the stage button doesn't invite a half-merge.
-        let (index, work) = if conflicted {
-            ("", "C")
-        } else if xy == "??" {
-            ("", "U")
-        } else {
-            (status_letter(x), status_letter(y))
-        };
-        files.push(serde_json::json!({
-            "path": p, "status": status, "index": index, "work": work,
-            "conflicted": conflicted, "orig": orig,
-        }));
-    }
-    files
 }
 
 /// Changed files for the sidebar git view: porcelain status entries as
@@ -522,8 +392,16 @@ pub fn git_changed_files(
         }
         return Ok(s["entries"].as_array().cloned().unwrap_or_default());
     }
-    let stdout = git_out(ssh_mgr.inner(), &conn, &path, &["status", "--porcelain", "-z"])?;
-    Ok(parse_status_z(&stdout))
+    let files = match &conn {
+        None => hut_core::git::changed_files(std::path::Path::new(&path)).map_err(|e| e.to_string())?,
+        Some(_) => hut_core::git::parse_status_z(&git_out(
+            ssh_mgr.inner(),
+            &conn,
+            &path,
+            &["status", "--porcelain", "-z"],
+        )?),
+    };
+    files.into_iter().map(|f| serde_json::to_value(f).map_err(|e| e.to_string())).collect()
 }
 
 /// numstat spells renames as `old => new` or `pre{a => b}post`. The sidebar
@@ -761,7 +639,7 @@ fn v2_entry(
         ("", "U")
     } else {
         let b = xy.as_bytes();
-        (status_letter(b[0]), status_letter(b[1]))
+        (hut_core::git::status_letter(b[0]), hut_core::git::status_letter(b[1]))
     };
     serde_json::json!({
         "path": path, "status": status, "index": index, "work": work,
@@ -2430,77 +2308,8 @@ pub fn unwatch_worktrees(state: State<'_, WatchState>, anchor_id: String) -> Res
 mod git_parse_tests {
     use super::*;
 
-    #[test]
-    fn status_letter_maps_each_porcelain_byte() {
-        assert_eq!(status_letter(b'M'), "M");
-        assert_eq!(status_letter(b'T'), "M");
-        assert_eq!(status_letter(b'A'), "A");
-        assert_eq!(status_letter(b'C'), "A");
-        assert_eq!(status_letter(b'D'), "D");
-        assert_eq!(status_letter(b'R'), "R");
-        assert_eq!(status_letter(b'U'), "C", "an unmerged side must not read as a plain edit");
-        assert_eq!(status_letter(b' '), "");
-        assert_eq!(status_letter(b'?'), "");
-    }
-
-    #[test]
-    fn porcelain_z_paths_are_verbatim_spaces_quotes_utf8() {
-        let out = "?? my file.txt\0 M \"quoted\" naïve — файл.rs\0";
-        let files = parse_status_z(out);
-        assert_eq!(files.len(), 2);
-        assert_eq!(files[0]["path"], "my file.txt");
-        assert_eq!(files[0]["status"], "U");
-        assert_eq!(files[0]["index"], "");
-        assert_eq!(files[0]["work"], "U");
-        assert_eq!(files[0]["conflicted"], false);
-        assert_eq!(files[1]["path"], "\"quoted\" naïve — файл.rs");
-        assert_eq!(files[1]["status"], "M");
-        assert_eq!(files[1]["index"], "");
-        assert_eq!(files[1]["work"], "M");
-    }
-
-    #[test]
-    fn porcelain_z_rename_consumes_the_origin_record() {
-        // -z renames are two records: "R  <new>" then "<old>". A filename
-        // containing " -> " must survive — the old line-splitting choked on it.
-        let out = "R  new -> name.rs\0old name.rs\0M  other.rs\0";
-        let files = parse_status_z(out);
-        assert_eq!(files.len(), 2, "the origin record must not parse as its own entry");
-        assert_eq!(files[0]["path"], "new -> name.rs");
-        assert_eq!(files[0]["status"], "R");
-        assert_eq!(files[0]["index"], "R");
-        assert_eq!(files[0]["work"], "");
-        assert_eq!(files[0]["orig"], "old name.rs");
-        assert_eq!(files[1]["path"], "other.rs");
-        assert_eq!(files[1]["status"], "M");
-        assert_eq!(files[1]["index"], "M");
-    }
-
-    #[test]
-    fn conflict_codes_map_to_c_and_conflicted() {
-        for xy in ["UU", "AA", "DU", "UD", "AU", "UA", "DD"] {
-            let out = format!("{xy} clash.rs\0");
-            let files = parse_status_z(&out);
-            assert_eq!(files.len(), 1, "{xy}");
-            assert_eq!(files[0]["status"], "C", "{xy} must surface as a conflict");
-            assert_eq!(files[0]["conflicted"], true, "{xy}");
-            assert_eq!(files[0]["index"], "", "{xy}: a conflict is not 'staged'");
-            assert_eq!(files[0]["work"], "C", "{xy}");
-        }
-        // …while ordinary two-letter states stay unconflicted.
-        let files = parse_status_z("MM both.rs\0");
-        assert_eq!(files[0]["status"], "M");
-        assert_eq!(files[0]["conflicted"], false);
-        assert_eq!(files[0]["index"], "M");
-        assert_eq!(files[0]["work"], "M");
-    }
-
-    #[test]
-    fn porcelain_z_skips_malformed_records() {
-        let files = parse_status_z("\0M\0 M ok.rs\0");
-        assert_eq!(files.len(), 1);
-        assert_eq!(files[0]["path"], "ok.rs");
-    }
+    // The porcelain -z parser moved to hut-core with git_changed_files
+    // (crates/hut-core/tests/git.rs).
 
     #[test]
     fn numstat_path_collapses_both_rename_spellings() {

@@ -718,41 +718,6 @@ fn resize_session(state: &AppState, term_id: &str, cols: u16, rows: u16) -> Resu
     remote.resize(cols, rows)
 }
 
-/// Names the file layer never shows and never traverses — the one shared
-/// exclusion set for fs_list (dropped before the cap so a huge node_modules
-/// can't crowd real entries out of the 500-entry window) and the tree watcher
-/// (events under these never reach a payload). The frontend keeps no copy.
-pub(crate) const FS_EXCLUDED: [&str; 3] = [".git", "node_modules", ".DS_Store"];
-
-/// Extra names only the *walking* surfaces skip (fs_search, content_search,
-/// nav::find_definition): big generated trees still worth *showing* in the
-/// sidebar but never worth scanning. `fs_walk_excluded` checks FS_EXCLUDED
-/// too, so the walk set is a strict superset by construction.
-pub(crate) const FS_WALK_EXCLUDED_EXTRA: [&str; 3] = ["target", "dist", ".claude"];
-
-pub(crate) fn fs_excluded(name: &str) -> bool {
-    FS_EXCLUDED.contains(&name)
-}
-
-pub(crate) fn fs_walk_excluded(name: &str) -> bool {
-    fs_excluded(name) || FS_WALK_EXCLUDED_EXTRA.contains(&name)
-}
-
-/// How many entries one listing may carry to the frontend.
-const FS_LIST_CAP: usize = 500;
-
-/// One row of an fs_list reply. `size` is null for directories and for
-/// symlinks that don't resolve; `mtime` is unix seconds; `symlink` marks the
-/// entry itself being a link (isDir/size/mtime then describe the *target*
-/// when it resolves, matching how the tree opens a dir-link as a dir).
-pub(crate) struct FsEntry {
-    pub name: String,
-    pub is_dir: bool,
-    pub size: Option<u64>,
-    pub mtime: Option<u64>,
-    pub symlink: bool,
-}
-
 /// Newest fs_list token seen per (client, listed path). fs_list echoes its
 /// token back and uses this to detect being overtaken: a call whose token is
 /// older than the newest one started for the same key returns the cheap
@@ -791,87 +756,51 @@ fn fs_list_token_stale(client: &str, path: &str, token: u64) -> bool {
         .is_some_and(|latest| *latest > token)
 }
 
-/// Extension sort key: lowercase extension, empty for extensionless names and
-/// dotfiles (a leading dot is a hidden-file marker, not an extension —
-/// matching keep_both_name's reading).
-fn ext_key(name: &str) -> String {
-    match name.rsplit_once('.') {
-        Some((stem, ext)) if !stem.is_empty() => ext.to_ascii_lowercase(),
-        _ => String::new(),
-    }
-}
-
-/// Order a listing. Dirs always come first; within each group `sort` picks:
-/// "name" (default, case-insensitive), "mtime" (newest first, entries without
-/// a timestamp last), or "type" (extension, then name; dirs stay
-/// name-ordered since they have no extension worth grouping by). Runs before
-/// the cap so the cap keeps the right entries.
-fn sort_entries(entries: &mut [FsEntry], sort: Option<&str>) {
-    match sort {
-        Some("mtime") => entries.sort_by(|a, b| {
-            b.is_dir
-                .cmp(&a.is_dir)
-                .then(b.mtime.cmp(&a.mtime))
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-        }),
-        Some("type") => entries.sort_by(|a, b| {
-            b.is_dir
-                .cmp(&a.is_dir)
-                .then_with(|| ext_key(&a.name).cmp(&ext_key(&b.name)))
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-        }),
-        _ => entries.sort_by(|a, b| {
-            b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-        }),
-    }
-}
-
-/// The local read_dir → FsEntry walk. DirEntry::metadata is an lstat (never
-/// follows links), which is exactly the symlink probe we want; for a link the
-/// target is stat'd once so size/mtime/isDir describe what it opens as, and a
-/// broken link keeps symlink=true with nulls.
-fn local_list(path: &str) -> Result<Vec<FsEntry>, String> {
-    let rd = std::fs::read_dir(path).map_err(|e| e.to_string())?;
-    Ok(rd
-        .filter_map(|e| e.ok())
-        .map(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            let lmeta = e.metadata().ok();
-            let symlink = lmeta.as_ref().is_some_and(|m| m.file_type().is_symlink());
-            let meta = if symlink { std::fs::metadata(e.path()).ok() } else { lmeta };
-            let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
-            let size = meta.as_ref().filter(|m| !m.is_dir()).map(|m| m.len());
-            let mtime = meta
-                .as_ref()
-                .and_then(|m| m.modified().ok())
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs());
-            FsEntry { name, is_dir, size, mtime, symlink }
-        })
-        .collect())
-}
-
-/// The subset of `entries` that git ignores in `dir`, either arm. Remote:
-/// the batched check-ignore exec, chunked so a hide-ignored listing of a huge
+/// The subset of a remote listing's `entries` that git ignores in `dir`: the
+/// batched check-ignore exec, chunked so a hide-ignored listing of a huge
 /// directory can't overrun the arg-length limit (each chunk is one exec
-/// round-trip — the documented SSH degradation). Local: the cached matchers.
-fn ignored_of(
+/// round-trip, the documented SSH degradation).
+fn remote_ignored(
     ssh_mgr: &ssh::SshManager,
-    conn: Option<&SshConn>,
+    conn: &SshConn,
     dir: &str,
-    entries: &[FsEntry],
+    entries: &[hut_core::fs::Entry],
 ) -> std::collections::HashSet<String> {
-    match conn {
-        Some(c) => {
-            let names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
-            let mut out = std::collections::HashSet::new();
-            for chunk in names.chunks(500) {
-                out.extend(ssh_mgr.remote_git_ignored(c, dir, chunk));
-            }
-            out
-        }
-        None => git_ignored(dir, entries.iter().map(|e| (e.is_dir, e.name.as_str()))),
+    let names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
+    let mut out = std::collections::HashSet::new();
+    for chunk in names.chunks(500) {
+        out.extend(ssh_mgr.remote_git_ignored(conn, dir, chunk));
     }
+    out
+}
+
+/// The SSH arm's listing: SFTP readdir through the same exclude / sort /
+/// hide-ignored / cap / flag pipeline hut_core::fs::list runs locally, with
+/// the remote check-ignore standing in for the cached matchers.
+fn remote_list(
+    ssh_mgr: &ssh::SshManager,
+    conn: &SshConn,
+    path: &str,
+    include_ignored: bool,
+    sort: hut_core::fs::Sort,
+) -> Result<hut_core::fs::Listing, String> {
+    let mut entries = ssh_mgr.sftp_list(conn, path)?;
+    entries.retain(|e| !hut_core::fs::excluded(&e.name));
+    hut_core::fs::sort_entries(&mut entries, sort);
+    if !include_ignored {
+        let ig = remote_ignored(ssh_mgr, conn, path, &entries);
+        entries.retain(|e| !ig.contains(&e.name));
+    }
+    let total = entries.len();
+    let capped = total > hut_core::fs::LIST_CAP;
+    entries.truncate(hut_core::fs::LIST_CAP);
+    if include_ignored {
+        let ig = remote_ignored(ssh_mgr, conn, path, &entries);
+        for e in &mut entries {
+            e.ignored = ig.contains(&e.name);
+        }
+    }
+    Ok(hut_core::fs::Listing { entries, capped, total })
 }
 
 /// List a directory for the file tree. Dirs first, then files, capped.
@@ -917,248 +846,32 @@ pub(crate) fn fs_list_impl(
             return Ok(stale(t));
         }
     }
-    // Remote: SFTP readdir; local: the std::fs walk. Both feed the same
-    // filter/sort/truncate/ignored/JSON pipeline so the shape is identical.
-    let mut entries: Vec<FsEntry> = match conn {
-        Some(c) => ssh_mgr.sftp_list(c, path)?,
-        None => local_list(path)?,
-    };
-    entries.retain(|e| !fs_excluded(&e.name));
-    sort_entries(&mut entries, sort.as_deref());
+    // Remote: SFTP readdir; local: hut-core. Both run the same filter / sort /
+    // truncate / ignored pipeline, so the shape is identical.
     let include_ignored = include_ignored.unwrap_or(true);
-    if !include_ignored {
-        // Hide-ignored drops before the cap; the flags on what remains are
-        // then all false by definition, so the per-entry check below is
-        // skipped via the empty set.
-        let ig = ignored_of(ssh_mgr, conn, path, &entries);
-        entries.retain(|e| !ig.contains(&e.name));
-    }
-    let total = entries.len();
-    let capped = total > FS_LIST_CAP;
-    entries.truncate(FS_LIST_CAP);
-    // Default arm only needs flags for the entries actually shipped, so it
-    // checks after the cap (500 names max per matcher pass / remote exec).
-    let ignored = if include_ignored {
-        ignored_of(ssh_mgr, conn, path, &entries)
-    } else {
-        std::collections::HashSet::new()
+    let sort = hut_core::fs::Sort::parse(sort.as_deref());
+    let listing = match conn {
+        Some(c) => remote_list(ssh_mgr, c, path, include_ignored, sort)?,
+        None => hut_core::fs::list(std::path::Path::new(path), include_ignored, sort)
+            .map_err(|e| e.to_string())?,
     };
     if let Some(t) = token {
         if fs_list_token_stale(client, path, t) {
             return Ok(stale(t));
         }
     }
-    let list: Vec<serde_json::Value> = entries
-        .into_iter()
-        .map(|e| {
-            serde_json::json!({
-                "name": e.name,
-                "isDir": e.is_dir,
-                "ignored": ignored.contains(&e.name),
-                "size": e.size,
-                "mtime": e.mtime,
-                "symlink": e.symlink,
-            })
-        })
-        .collect();
-    Ok(serde_json::json!({ "entries": list, "capped": capped, "total": total, "token": token }))
-}
-
-// --- Cached gitignore matching (local anchors) ------------------------------
-//
-// git_ignored used to spawn `git check-ignore --stdin -z` per directory
-// listing — 20 expanded folders meant 20 process spawns, re-paid on every
-// watcher-driven reload. Local anchors now match against compiled matchers
-// from the `ignore` crate (ripgrep's gitignore engine), cached per gitignore
-// *file* (each file belongs to exactly one repo root, so this is the per-root
-// cache at file grain). Invalidation is an mtime/existence stat on each
-// consulted file at access time: a handful of stats per listing instead of a
-// process spawn, no watcher plumbing, and an edit to any .gitignore or
-// .git/info/exclude under the root takes effect on the very next listing.
-//
-// Precedence mirrors git: the deepest .gitignore between the listed dir and
-// the repo root wins, then shallower ones, then .git/info/exclude, then the
-// global core.excludesFile matcher (loaded once per process; edits to it need
-// a restart). Ancestor-ignored propagation comes from
-// matched_path_or_any_parents. Known degradations vs check-ignore, both
-// deliberate: tracked-ness is not consulted (neither does check-ignore), and
-// a linked worktree's info/exclude in the common gitdir is not read (its
-// .git is a file, so the join simply doesn't exist).
-
-struct CachedGitignore {
-    /// Modified time when compiled; None = the file didn't exist then.
-    mtime: Option<std::time::SystemTime>,
-    /// None when the file didn't exist (nothing to match against).
-    matcher: Option<ignore::gitignore::Gitignore>,
-}
-
-static IGNORE_FILES: std::sync::LazyLock<Mutex<HashMap<std::path::PathBuf, CachedGitignore>>> =
-    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
-
-static GLOBAL_IGNORE: std::sync::LazyLock<ignore::gitignore::Gitignore> =
-    std::sync::LazyLock::new(|| ignore::gitignore::Gitignore::global().0);
-
-/// The compiled matcher for one gitignore-format file, rebuilt when its mtime
-/// (or existence) changed since compilation. None = file absent. `root` is the
-/// directory the patterns anchor to — the file's own directory for a
-/// .gitignore, but the *repo root* for .git/info/exclude: its patterns are
-/// root-relative, and a matcher rooted at .git/info would trip
-/// matched_path_or_any_parents' under-the-root assert on every listed path.
-fn cached_matcher(
-    file: &std::path::Path,
-    root: &std::path::Path,
-) -> Option<ignore::gitignore::Gitignore> {
-    let mtime = std::fs::symlink_metadata(file).ok().and_then(|m| m.modified().ok());
-    let mut g = IGNORE_FILES.lock().unwrap();
-    if let Some(c) = g.get(file) {
-        if c.mtime == mtime {
-            return c.matcher.clone();
-        }
-    }
-    let matcher = mtime.is_some().then(|| {
-        let mut b = ignore::gitignore::GitignoreBuilder::new(root);
-        b.add(file);
-        b.build().ok()
-    }).flatten();
-    // Same wholesale-reset bound as FS_LIST_TOKENS: compiled matchers are
-    // small, but roots come and go with anchors.
-    if g.len() > 512 {
-        g.clear();
-    }
-    g.insert(file.to_path_buf(), CachedGitignore { mtime, matcher: matcher.clone() });
-    matcher
-}
-
-/// Nearest ancestor of `dir` (inclusive) containing `.git` — dir or worktree
-/// file alike. None = not in a repo, so nothing is ignored, matching what
-/// check-ignore's exit-128 read as.
-fn repo_root_of(dir: &std::path::Path) -> Option<std::path::PathBuf> {
-    dir.ancestors().find(|a| a.join(".git").exists()).map(|p| p.to_path_buf())
-}
-
-/// The subset of `entries` (direct children of `dir`) that git ignores,
-/// from the cached matchers. Empty outside a repo.
-fn git_ignored<'a>(
-    dir: &str,
-    entries: impl IntoIterator<Item = (bool, &'a str)>,
-) -> std::collections::HashSet<String> {
-    let dir_path = std::path::Path::new(dir);
-    let Some(root) = repo_root_of(dir_path) else {
-        return std::collections::HashSet::new();
-    };
-    // Matchers governing `dir`, deepest first — the order the verdict walk
-    // below relies on for git's "closest file wins" rule.
-    let mut matchers: Vec<ignore::gitignore::Gitignore> = Vec::new();
-    for anc in dir_path.ancestors() {
-        if let Some(m) = cached_matcher(&anc.join(".gitignore"), anc) {
-            matchers.push(m);
-        }
-        if anc == root {
-            break;
-        }
-    }
-    if let Some(m) = cached_matcher(&root.join(".git").join("info").join("exclude"), &root) {
-        matchers.push(m);
-    }
-    let mut out = std::collections::HashSet::new();
-    for (is_dir, name) in entries {
-        let p = dir_path.join(name);
-        let mut verdict: Option<bool> = None;
-        for m in &matchers {
-            match m.matched_path_or_any_parents(&p, is_dir) {
-                ignore::Match::None => continue,
-                ignore::Match::Ignore(_) => {
-                    verdict = Some(true);
-                    break;
-                }
-                ignore::Match::Whitelist(_) => {
-                    verdict = Some(false);
-                    break;
-                }
-            }
-        }
-        // The global matcher was built rootless, so it gets the repo-relative
-        // path (an absolute one would trip its under-the-root assertion).
-        let ignored = verdict.unwrap_or_else(|| {
-            p.strip_prefix(&root)
-                .is_ok_and(|rel| GLOBAL_IGNORE.matched(rel, is_dir).is_ignore())
-        });
-        if ignored {
-            out.insert(name.to_string());
-        }
-    }
-    out
+    let mut reply = serde_json::to_value(listing).map_err(|e| e.to_string())?;
+    reply["token"] = serde_json::json!(token);
+    Ok(reply)
 }
 
 #[cfg(test)]
 mod fs_list_tests {
     use super::*;
 
-    fn file(name: &str, mtime: Option<u64>) -> FsEntry {
-        FsEntry { name: name.into(), is_dir: false, size: Some(1), mtime, symlink: false }
-    }
-
-    fn dir(name: &str) -> FsEntry {
-        FsEntry { name: name.into(), is_dir: true, size: None, mtime: Some(0), symlink: false }
-    }
-
-    fn names(entries: &[FsEntry]) -> Vec<&str> {
-        entries.iter().map(|e| e.name.as_str()).collect()
-    }
-
-    fn temp_root(tag: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("hut-fslist-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    #[test]
-    fn walk_exclusions_are_a_superset_of_tree_exclusions() {
-        for name in FS_EXCLUDED {
-            assert!(fs_excluded(name));
-            assert!(fs_walk_excluded(name), "{name} must be skipped by walks too");
-        }
-        for name in FS_WALK_EXCLUDED_EXTRA {
-            assert!(fs_walk_excluded(name));
-            assert!(!fs_excluded(name), "{name} is walk-only, the tree still shows it");
-        }
-    }
-
-    #[test]
-    fn default_sort_is_dirs_first_then_name() {
-        let mut e = vec![file("b.txt", None), dir("zeta"), file("A.txt", None), dir("alpha")];
-        sort_entries(&mut e, None);
-        assert_eq!(names(&e), ["alpha", "zeta", "A.txt", "b.txt"]);
-    }
-
-    #[test]
-    fn mtime_sort_before_the_cap_keeps_the_newest_entries() {
-        let mut e = vec![
-            file("old.txt", Some(100)),
-            file("new.txt", Some(300)),
-            file("mid.txt", Some(200)),
-            file("unstamped.txt", None),
-        ];
-        sort_entries(&mut e, Some("mtime"));
-        assert_eq!(names(&e), ["new.txt", "mid.txt", "old.txt", "unstamped.txt"]);
-        // The cap runs after the sort, so it keeps the right (newest) rows.
-        e.truncate(2);
-        assert_eq!(names(&e), ["new.txt", "mid.txt"]);
-    }
-
-    #[test]
-    fn type_sort_groups_by_extension_dirs_still_first() {
-        let mut e = vec![
-            file("main.rs", None),
-            file("readme.md", None),
-            file("lib.RS", None),
-            file("Makefile", None),
-            dir("src"),
-        ];
-        sort_entries(&mut e, Some("type"));
-        assert_eq!(names(&e), ["src", "Makefile", "readme.md", "lib.RS", "main.rs"]);
-    }
+    // The listing itself (exclusions, sort, gitignore, symlinks) is tested
+    // in hut-core (crates/hut-core/tests/fs.rs); the per-client tokens stay
+    // here with the command.
 
     #[test]
     fn tokens_echo_and_go_stale() {
@@ -1171,104 +884,6 @@ mod fs_list_tests {
         assert!(!fs_list_token_stale(c, p, 2));
         // Another client's generations are independent.
         assert!(!fs_list_token_start("test-client-other", p, 1));
-    }
-
-    #[test]
-    fn cached_matcher_honors_gitignore_chain_and_negation() {
-        let root = temp_root("ignore");
-        std::fs::create_dir(root.join(".git")).unwrap();
-        std::fs::write(root.join(".gitignore"), "build/\n*.log\n!keep.log\n").unwrap();
-        std::fs::create_dir(root.join("sub")).unwrap();
-        std::fs::write(root.join("sub").join(".gitignore"), "secret.txt\n").unwrap();
-
-        let dir = root.to_string_lossy().into_owned();
-        let ig = git_ignored(
-            &dir,
-            [(true, "build"), (false, "app.log"), (false, "keep.log"), (true, "src")],
-        );
-        assert!(ig.contains("build"));
-        assert!(ig.contains("app.log"));
-        assert!(!ig.contains("keep.log"), "negation wins");
-        assert!(!ig.contains("src"));
-
-        // The subdir consults its own .gitignore first, plus the root's.
-        let sub = root.join("sub").to_string_lossy().into_owned();
-        let ig = git_ignored(&sub, [(false, "secret.txt"), (false, "sub.log"), (false, "ok.rs")]);
-        assert!(ig.contains("secret.txt"));
-        assert!(ig.contains("sub.log"), "root patterns apply below");
-        assert!(!ig.contains("ok.rs"));
-
-        // Outside a repo nothing is ignored, like check-ignore's exit 128.
-        let bare = temp_root("ignore-norepo");
-        let ig = git_ignored(&bare.to_string_lossy(), [(false, "app.log")]);
-        assert!(ig.is_empty());
-    }
-
-    #[test]
-    fn info_exclude_matches_without_panicking() {
-        // Regression: `git init` creates .git/info/exclude, and a matcher
-        // rooted at .git/info (Gitignore::new's default) tripped the ignore
-        // crate's under-the-root assert on the first listed entry — the
-        // fs_list command never resolved and the tree skeleton spun forever.
-        let root = temp_root("ignore-exclude");
-        std::fs::create_dir_all(root.join(".git").join("info")).unwrap();
-        std::fs::write(root.join(".git").join("info").join("exclude"), "scratch/\n").unwrap();
-        std::fs::write(root.join(".gitignore"), "*.log\n").unwrap();
-
-        let dir = root.to_string_lossy().into_owned();
-        let ig = git_ignored(&dir, [(true, "scratch"), (false, "app.log"), (true, "src")]);
-        assert!(ig.contains("scratch"), "info/exclude patterns apply");
-        assert!(ig.contains("app.log"));
-        assert!(!ig.contains("src"));
-    }
-
-    #[test]
-    fn cached_matcher_reloads_when_the_gitignore_changes() {
-        let root = temp_root("ignore-reload");
-        std::fs::create_dir(root.join(".git")).unwrap();
-        let gi = root.join(".gitignore");
-        std::fs::write(&gi, "*.tmp\n").unwrap();
-        let dir = root.to_string_lossy().into_owned();
-        assert!(git_ignored(&dir, [(false, "a.tmp")]).contains("a.tmp"));
-
-        // Rewrite with a mtime guaranteed to differ from the cached one, so
-        // the test can't race filesystem timestamp granularity.
-        std::fs::write(&gi, "*.bak\n").unwrap();
-        let f = std::fs::OpenOptions::new().write(true).open(&gi).unwrap();
-        f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5)).unwrap();
-        let ig = git_ignored(&dir, [(false, "a.tmp"), (false, "b.bak")]);
-        assert!(!ig.contains("a.tmp"), "old rule gone after reload");
-        assert!(ig.contains("b.bak"), "new rule live without restart");
-    }
-
-    #[test]
-    fn local_list_reports_symlinks_and_metadata() {
-        use std::os::unix::fs::symlink;
-        let root = temp_root("locallist");
-        std::fs::write(root.join("a.txt"), "hi").unwrap();
-        std::fs::create_dir(root.join("sub")).unwrap();
-        symlink(root.join("a.txt"), root.join("link")).unwrap();
-        symlink(root.join("missing"), root.join("dead")).unwrap();
-
-        let mut entries = local_list(&root.to_string_lossy()).unwrap();
-        sort_entries(&mut entries, None);
-        let get = |n: &str| entries.iter().find(|e| e.name == n).unwrap();
-
-        let a = get("a.txt");
-        assert!(!a.is_dir && !a.symlink);
-        assert_eq!(a.size, Some(2));
-        assert!(a.mtime.is_some());
-
-        let sub = get("sub");
-        assert!(sub.is_dir && sub.size.is_none() && sub.mtime.is_some());
-
-        let link = get("link");
-        assert!(link.symlink && !link.is_dir);
-        assert_eq!(link.size, Some(2), "resolvable link carries the target's size");
-
-        let dead = get("dead");
-        assert!(dead.symlink && !dead.is_dir);
-        assert!(dead.size.is_none() && dead.mtime.is_none(), "broken link keeps nulls");
     }
 }
 
@@ -1294,7 +909,7 @@ pub(crate) struct TreeWatch {
 /// Registry seam: register `client`'s recursive watch on `path`. Changed
 /// paths are reported to `emit` as the fs://changed payload
 /// `{ root, dirs }` — the parent dirs of changed paths, sorted and deduped,
-/// with anything under an FS_EXCLUDED subtree dropped before it can cross
+/// with anything under a hut_core::fs::EXCLUDED subtree dropped before it can cross
 /// into a payload. Replaces only THIS client's previous watcher (one tree
 /// root per client at a time).
 pub(crate) fn tree_watch_for(
@@ -1315,7 +930,7 @@ pub(crate) fn tree_watch_for(
             .paths
             .iter()
             .filter(|p| {
-                !p.components().any(|c| c.as_os_str().to_str().is_some_and(fs_excluded))
+                !p.components().any(|c| c.as_os_str().to_str().is_some_and(hut_core::fs::excluded))
             })
             .filter_map(|p| p.parent())
             .map(|p| p.to_string_lossy().into_owned())
@@ -1537,102 +1152,54 @@ fn fs_read_text(
     if let Some(c) = &conn {
         return ssh_mgr.sftp_read_text(c, &path);
     }
-    const MAX: u64 = 12 * 1024 * 1024; // 12 MB
-    let meta = std::fs::metadata(&path).map_err(|e| e.to_string())?;
-    if meta.is_dir() {
-        return Err("path is a directory".into());
-    }
-    if meta.len() > MAX {
-        return Err(format!("file too large ({} bytes)", meta.len()));
-    }
-    let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-    String::from_utf8(bytes).map_err(|_| "not a UTF-8 text file".into())
+    hut_core::fs::read_text(std::path::Path::new(&path)).map_err(|e| e.to_string())
 }
 
 /// Write the editor buffer back to disk (autosave). Refuses to create a new
 /// file or clobber a directory — the path must already be a regular file.
+/// With `base_hash` (hex SHA-256 of what the editor loaded) a file that
+/// changed underneath is refused with a `conflict:` error instead of being
+/// overwritten; without it the save is unconditional. The SSH arm doesn't
+/// check the hash yet: hut-server takes that over (plan Phase 4, C4.1).
 #[tauri::command(async)]
 fn fs_write_text(
     ssh_mgr: State<'_, ssh::SshManager>,
     path: String,
     contents: String,
+    base_hash: Option<String>,
     conn: Option<SshConn>,
 ) -> Result<(), String> {
     if let Some(c) = &conn {
         return ssh_mgr.sftp_write_text(c, &path, &contents);
     }
-    match std::fs::metadata(&path) {
-        Ok(m) if m.is_dir() => return Err("path is a directory".into()),
-        Ok(_) => {}
-        Err(e) => return Err(e.to_string()),
-    }
-    std::fs::write(&path, contents).map_err(|e| e.to_string())
+    hut_core::fs::write_text(std::path::Path::new(&path), &contents, base_hash.as_deref())
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 /// The machine-detectable "target taken" error: the frontend matches the
 /// `exists:` prefix to offer replace / keep-both instead of a dead-end toast.
+/// hut-core owns the text; the SSH arm borrows it from there.
 pub(crate) fn err_exists(name: &str) -> String {
-    format!("exists: \"{name}\" already exists")
+    hut_core::CoreError::Exists(name.to_string()).to_string()
 }
 
-/// The keep-both sibling of `name` for attempt `n`: "report.txt" → "report
-/// 2.txt", while directories and extensionless names get a plain "report 2".
-/// A leading dot is a hidden-file marker, not an extension (".env" → ".env 2").
-pub(crate) fn keep_both_name(name: &str, is_dir: bool, n: u32) -> String {
-    if !is_dir {
-        if let Some(dot) = name.rfind('.').filter(|&i| i > 0) {
-            return format!("{} {n}{}", &name[..dot], &name[dot..]);
-        }
+/// The rename/copy-in conflict flags as hut-core's option. keep-both wins
+/// over overwrite when both are set, as it always has.
+fn on_conflict(overwrite: bool, keep_both: bool) -> hut_core::fs::OnConflict {
+    use hut_core::fs::OnConflict;
+    match (overwrite, keep_both) {
+        (_, true) => OnConflict::KeepBoth,
+        (true, false) => OnConflict::Overwrite,
+        (false, false) => OnConflict::Refuse,
     }
-    format!("{name} {n}")
 }
 
-/// Reject paths the sidebar should never act on: a missing/odd final component,
-/// or a parent that doesn't exist. Callers pass a full path whose basename is
-/// the user-typed name, so this is where typos like `foo/bar` get caught.
-fn check_new_path(path: &str) -> Result<std::path::PathBuf, String> {
-    resolve_dest(path, false, false, false)
-}
-
-/// check_new_path plus conflict resolution for rename/copy: on an existing
-/// target, `keep_both` picks the first free "name 2"-style sibling
-/// (`src_is_dir` decides the suffix style), `overwrite` trashes the target,
-/// and otherwise the `exists:` error asks the frontend to choose.
-fn resolve_dest(
-    path: &str,
-    src_is_dir: bool,
-    overwrite: bool,
-    keep_both: bool,
-) -> Result<std::path::PathBuf, String> {
-    let p = std::path::PathBuf::from(path);
-    let name = p
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or("invalid name")?;
-    if name.is_empty() || name == "." || name == ".." || name.contains('/') {
-        return Err("invalid name".into());
-    }
-    let parent = p.parent().ok_or("invalid path")?;
-    if !parent.is_dir() {
-        return Err("parent directory does not exist".into());
-    }
-    if !p.exists() {
-        return Ok(p);
-    }
-    if keep_both {
-        for n in 2..1000 {
-            let cand = parent.join(keep_both_name(name, src_is_dir, n));
-            if !cand.exists() {
-                return Ok(cand);
-            }
-        }
-        return Err("no available name".into());
-    }
-    if overwrite {
-        trash_guarded(&p)?;
-        return Ok(p);
-    }
-    Err(err_exists(name))
+/// How the local app discards a destination being overwritten: into the
+/// Finder's Trash behind the guard, never a permanent delete (short of a
+/// dangling symlink, which [`trash_guarded`] unlinks).
+fn trash_discard(p: &std::path::Path) -> Result<(), hut_core::CoreError> {
+    trash_guarded(p).map_err(hut_core::CoreError::Io)
 }
 
 /// Validate just the basename of a remote path (no local-fs parent/exists
@@ -1659,18 +1226,7 @@ fn fs_create(
         check_remote_name(&path)?;
         return ssh_mgr.sftp_create(c, &path, is_dir);
     }
-    let p = check_new_path(&path)?;
-    if is_dir {
-        std::fs::create_dir(&p).map_err(|e| e.to_string())
-    } else {
-        std::fs::File::create(&p).map(|_| ()).map_err(|e| e.to_string())
-    }
-}
-
-/// EXDEV, the "invalid cross-device link" errno std::fs::rename reports when
-/// source and destination live on different filesystems. 18 on macOS and Linux.
-fn is_cross_device(e: &std::io::Error) -> bool {
-    e.kind() == std::io::ErrorKind::CrossesDevices || e.raw_os_error() == Some(18)
+    hut_core::fs::create(std::path::Path::new(&path), is_dir).map_err(|e| e.to_string())
 }
 
 /// Rename/move a tree entry. An existing `to` errs with `exists:` unless the
@@ -1693,31 +1249,13 @@ fn fs_rename(
         let dest = ssh_mgr.sftp_rename(c, &from, &to, overwrite, keep_both)?;
         return Ok(serde_json::json!({ "path": dest }));
     }
-    let src = std::path::Path::new(&from);
-    if !src.exists() {
-        return Err("source no longer exists".into());
-    }
-    let dest = resolve_dest(&to, src.is_dir(), overwrite, keep_both)?;
-    match std::fs::rename(&from, &dest) {
-        Ok(()) => {}
-        Err(e) if is_cross_device(&e) => {
-            if let Err(ce) = copy_recursive(src, &dest) {
-                // A partial copy is worse than a failed move; clear it.
-                let _ = if dest.is_dir() {
-                    std::fs::remove_dir_all(&dest)
-                } else {
-                    std::fs::remove_file(&dest)
-                };
-                return Err(ce.to_string());
-            }
-            if src.is_dir() {
-                std::fs::remove_dir_all(src).map_err(|e| e.to_string())?;
-            } else {
-                std::fs::remove_file(src).map_err(|e| e.to_string())?;
-            }
-        }
-        Err(e) => return Err(e.to_string()),
-    }
+    let dest = hut_core::fs::rename(
+        std::path::Path::new(&from),
+        std::path::Path::new(&to),
+        on_conflict(overwrite, keep_both),
+        &trash_discard,
+    )
+    .map_err(|e| e.to_string())?;
     Ok(serde_json::json!({ "path": dest.to_string_lossy() }))
 }
 
@@ -1744,13 +1282,32 @@ fn fs_trash(
 /// Guard + trash: canonicalize (so `..` segments and symlinks can't disguise
 /// a protected path), refuse the untouchables, then Finder-trash the path as
 /// given (a symlink is trashed as the link, not its target).
+///
+/// A dangling symlink has no target to canonicalize, so it's guarded by
+/// where the link itself really is (its parent canonicalized) and then
+/// unlinked: all it holds is the path it points at, and hut-core treats such
+/// a link as a taken destination, so an overwrite's Replace must be able to
+/// clear it.
 fn trash_guarded(p: &std::path::Path) -> Result<(), String> {
-    let canon = std::fs::canonicalize(p).map_err(|e| e.to_string())?;
+    let dangling = std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink())
+        && std::fs::metadata(p).is_err();
+    let canon = if dangling {
+        let (Some(parent), Some(name)) = (p.parent(), p.file_name()) else {
+            return Err("refusing to delete a root path".into());
+        };
+        std::fs::canonicalize(parent).map(|d| d.join(name))
+    } else {
+        std::fs::canonicalize(p)
+    }
+    .map_err(|e| e.to_string())?;
     let home = std::env::var_os("HOME")
         .map(std::path::PathBuf::from)
         .and_then(|h| std::fs::canonicalize(h).ok());
     if let Some(reason) = trash_refusal(&canon, home.as_deref()) {
         return Err(reason);
+    }
+    if dangling {
+        return std::fs::remove_file(&canon).map_err(|e| e.to_string());
     }
     trash_local(&p.to_string_lossy())
 }
@@ -1890,29 +1447,14 @@ fn fs_copy_in(
         let dest = ssh_mgr.sftp_upload(c, &src, &target, overwrite, keep_both)?;
         return Ok(serde_json::json!({ "path": dest }));
     }
-    let src_path = std::path::Path::new(&src);
-    if !src_path.exists() {
-        return Err("source no longer exists".into());
-    }
-    let target =
-        resolve_dest(&format!("{dest_dir}/{name}"), src_path.is_dir(), overwrite, keep_both)?;
-    copy_recursive(src_path, &target).map_err(|e| e.to_string())?;
+    let target = hut_core::fs::copy_in(
+        std::path::Path::new(&src),
+        std::path::Path::new(&dest_dir),
+        on_conflict(overwrite, keep_both),
+        &trash_discard,
+    )
+    .map_err(|e| e.to_string())?;
     Ok(serde_json::json!({ "path": target.to_string_lossy() }))
-}
-
-/// Recursive copy for fs_copy_in. Follows symlinks — a linked directory
-/// arrives as a real one — matching what a Finder drag-copy does by default.
-fn copy_recursive(src: &std::path::Path, dest: &std::path::Path) -> std::io::Result<()> {
-    if src.is_dir() {
-        std::fs::create_dir(dest)?;
-        for entry in std::fs::read_dir(src)? {
-            let entry = entry?;
-            copy_recursive(&entry.path(), &dest.join(entry.file_name()))?;
-        }
-        Ok(())
-    } else {
-        std::fs::copy(src, dest).map(|_| ())
-    }
 }
 
 /// Raw bytes of a local file, for a Finder drop onto the window. Tauri's
@@ -1930,21 +1472,9 @@ fn fs_read_bytes(
     if let Some(c) = &conn {
         return ssh_mgr.sftp_read_bytes(c, &path).map(tauri::ipc::Response::new);
     }
-    fs_read_bytes_impl(&path).map(tauri::ipc::Response::new)
-}
-
-/// Shared by the Tauri command above and the web bridge (which returns the
-/// bytes base64-framed — a browser client has no raw-bytes IPC channel).
-pub(crate) fn fs_read_bytes_impl(path: &str) -> Result<Vec<u8>, String> {
-    const MAX: u64 = 20 * 1024 * 1024; // 20 MB — past this the message payload is absurd anyway
-    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
-    if meta.is_dir() {
-        return Err("path is a directory".into());
-    }
-    if meta.len() > MAX {
-        return Err(format!("file too large ({} bytes)", meta.len()));
-    }
-    std::fs::read(path).map_err(|e| e.to_string())
+    hut_core::fs::read_bytes(std::path::Path::new(&path))
+        .map(tauri::ipc::Response::new)
+        .map_err(|e| e.to_string())
 }
 
 /// Reveal an entry in Finder, selected in its enclosing folder.
@@ -2000,7 +1530,7 @@ fn fs_search(
         for entry in rd.flatten() {
             visited += 1;
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') || fs_walk_excluded(&name) {
+            if name.starts_with('.') || hut_core::fs::walk_excluded(&name) {
                 continue;
             }
             let path = entry.path();
@@ -2020,80 +1550,16 @@ fn fs_search(
 
 // --- Project-wide content search (⌘⇧F) -------------------------------------
 //
-// fs_search above matches *names*; this matches *contents*. Same bounded-walk
-// spirit, but gitignore-aware (batched `git check-ignore` per directory, the
-// same call the tree's dimming uses) and binary-safe (NUL sniff). One compiled
-// regex covers all four mode combinations — a literal query is just an escaped
-// pattern — so local and remote arms can't disagree about what "a match" is.
+// fs_search above matches *names*; this matches *contents*. The local arm is
+// hut_core::search (a gitignore-aware, binary-safe walk). The remote arm runs
+// the host's own grep/rg and re-derives the ranges with hut-core's matcher,
+// so the two arms can't disagree about what "a match" is.
 
-/// Hard cap on returned matches. The reply carries `capped: true` when hit, so
-/// the frontend can say "first 2000" instead of silently lying.
-const CONTENT_CAP: usize = 2000;
-/// Longest line (bytes) we'll ship back; minified bundles routinely have
-/// megabyte lines and the panel truncates visually anyway.
-const CONTENT_MAX_LINE: usize = 500;
-/// Per-file size ceiling; anything bigger is skipped, not sampled.
-const CONTENT_MAX_FILE: u64 = 2 * 1024 * 1024;
-
-/// Compile the query into the one matcher both arms share. Literal queries are
-/// escaped; whole-word wraps in \b; case folds via the builder.
-fn content_regex(
-    query: &str,
-    is_regex: bool,
-    case_sensitive: bool,
-    whole_word: bool,
-) -> Result<regex::Regex, String> {
-    let mut pat = if is_regex { query.to_string() } else { regex::escape(query) };
-    if whole_word {
-        pat = format!(r"\b(?:{pat})\b");
-    }
-    regex::RegexBuilder::new(&pat)
-        .case_insensitive(!case_sensitive)
-        .size_limit(1 << 20)
-        .build()
-        .map_err(|e| format!("bad pattern: {e}"))
-}
-
-/// Match ranges as UTF-16 code-unit offsets — what the JS side's slice() and
-/// highlight spans index by — never raw UTF-8 byte offsets.
-fn content_ranges(re: &regex::Regex, line: &str) -> Vec<(usize, usize)> {
-    re.find_iter(line)
-        .take(50)
-        .map(|m| {
-            (line[..m.start()].encode_utf16().count(), line[..m.end()].encode_utf16().count())
-        })
-        .collect()
-}
-
-/// One result entry. Long lines are cut at a char boundary and the ranges
-/// clipped with them, so the frontend can trust every range to be in-bounds.
-fn content_entry(rel: &str, line_number: usize, line: &str, re: &regex::Regex) -> serde_json::Value {
-    let mut text = line;
-    if text.len() > CONTENT_MAX_LINE {
-        let mut cut = CONTENT_MAX_LINE;
-        while !text.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        text = &text[..cut];
-    }
-    let limit = text.encode_utf16().count();
-    let ranges: Vec<_> = content_ranges(re, line)
-        .into_iter()
-        .filter(|(s, _)| *s < limit)
-        .map(|(s, e)| vec![s, e.min(limit)])
-        .collect();
-    serde_json::json!({
-        "path": rel,
-        "lineNumber": line_number,
-        "lineText": text,
-        "ranges": ranges,
-    })
-}
-
-/// Search file *contents* under `root` for the ⌘⇧F panel. Local: a gitignore-
-/// respecting walk (plus the usual heavy-dir skips) over UTF-8 text files.
-/// Remote: rg/grep over one exec (ssh.rs), ranges recomputed here. Returns
-/// `{ matches: [{path, lineNumber, lineText, ranges}], capped }`.
+/// Search file *contents* under `root` for the ⌘⇧F panel. Local: hut-core's
+/// walk, following symlinks as the local arm always has (a linked directory's
+/// hits come back under the link too). Remote: rg/grep over one exec
+/// (ssh.rs), ranges recomputed here. Returns `{ matches: [{path, lineNumber,
+/// lineText, ranges}], capped }`.
 #[tauri::command(async)]
 fn content_search(
     ssh_mgr: State<'_, ssh::SshManager>,
@@ -2104,82 +1570,35 @@ fn content_search(
     whole_word: bool,
     conn: Option<SshConn>,
 ) -> Result<serde_json::Value, String> {
-    if query.is_empty() {
-        return Ok(serde_json::json!({ "matches": [], "capped": false }));
-    }
-    let re = content_regex(&query, is_regex, case_sensitive, whole_word)?;
-    let mut matches: Vec<serde_json::Value> = Vec::new();
-    let mut capped = false;
-
-    if let Some(c) = &conn {
-        // Remote hosts run their own grep/rg (a per-file SFTP read would be
-        // thousands of round-trips); the shared regex re-derives the ranges.
-        let hits =
-            ssh_mgr.remote_content_search(c, &root, &query, is_regex, case_sensitive, whole_word)?;
-        for (rel, ln, text) in hits {
-            if matches.len() >= CONTENT_CAP {
-                capped = true;
-                break;
-            }
-            matches.push(content_entry(&rel, ln, &text, &re));
-        }
-        return Ok(serde_json::json!({ "matches": matches, "capped": capped }));
-    }
-
-    let root_path = std::path::PathBuf::from(&root);
-    let mut stack = vec![root_path.clone()];
-    let mut visited = 0usize;
-    'walk: while let Some(dir) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-        // Collect the dir first so gitignore checks batch into one matcher
-        // pass (the same shape fs_list uses for tree dimming).
-        let entries: Vec<(bool, String)> = rd
-            .flatten()
-            .map(|e| (e.path().is_dir(), e.file_name().to_string_lossy().into_owned()))
-            .filter(|(_, n)| !n.starts_with('.') && !fs_walk_excluded(n))
-            .collect();
-        let ignored =
-            git_ignored(&dir.to_string_lossy(), entries.iter().map(|(d, n)| (*d, n.as_str())));
-        for (is_dir, name) in entries {
-            if ignored.contains(&name) {
-                continue;
-            }
-            visited += 1;
-            if visited > 50_000 || matches.len() >= CONTENT_CAP {
-                capped = true;
-                break 'walk;
-            }
-            let path = dir.join(&name);
-            if is_dir {
-                stack.push(path);
-                continue;
-            }
-            // Binaries and non-UTF-8 files are skipped, not lossy-decoded —
-            // a range into replacement characters would misalign highlights.
-            let Ok(meta) = path.metadata() else { continue };
-            if meta.len() > CONTENT_MAX_FILE {
-                continue;
-            }
-            let Ok(bytes) = std::fs::read(&path) else { continue };
-            if bytes[..bytes.len().min(8192)].contains(&0) {
-                continue;
-            }
-            let Ok(text) = String::from_utf8(bytes) else { continue };
-            let Ok(rel) = path.strip_prefix(&root_path) else { continue };
-            let rel = rel.to_string_lossy();
-            for (i, line) in text.lines().enumerate() {
-                if !re.is_match(line) {
-                    continue;
+    use hut_core::search;
+    let q = search::Query { text: query, is_regex, case_sensitive, whole_word };
+    let results = match &conn {
+        None => search::content_search(
+            std::path::Path::new(&root),
+            &q,
+            search::Options { follow_symlinks: true },
+        )
+        .map_err(|e| e.to_string())?,
+        Some(c) => {
+            let mut results = search::Results { matches: Vec::new(), capped: false };
+            if !q.text.is_empty() {
+                let re = search::compile(&q).map_err(|e| e.to_string())?;
+                // Remote hosts run their own grep/rg (a per-file SFTP read
+                // would be thousands of round-trips).
+                let hits = ssh_mgr
+                    .remote_content_search(c, &root, &q.text, is_regex, case_sensitive, whole_word)?;
+                for (rel, ln, text) in hits {
+                    if results.matches.len() >= search::CAP {
+                        results.capped = true;
+                        break;
+                    }
+                    results.matches.push(search::entry(&rel, ln, &text, &re));
                 }
-                if matches.len() >= CONTENT_CAP {
-                    capped = true;
-                    break 'walk;
-                }
-                matches.push(content_entry(&rel, i + 1, line, &re));
             }
+            results
         }
-    }
-    Ok(serde_json::json!({ "matches": matches, "capped": capped }))
+    };
+    serde_json::to_value(results).map_err(|e| e.to_string())
 }
 
 /// Subsequence match with a small bonus for a contiguous/prefix hit. None if no
@@ -2723,7 +2142,7 @@ struct PendingOpen(Mutex<Vec<serde_json::Value>>);
 /// LSP line up with the file the user just opened.
 fn anchor_for(path: &std::path::Path) -> std::path::PathBuf {
     let dir = if path.is_dir() { path } else { path.parent().unwrap_or(path) };
-    repo_root_of(dir).unwrap_or_else(|| dir.to_path_buf())
+    hut_core::fs::repo_root(dir).unwrap_or(dir).to_path_buf()
 }
 
 /// Queue paths for the frontend, put a window on screen, and nudge it.
@@ -3460,20 +2879,9 @@ fn main() {
 mod fs_ops_tests {
     use super::*;
 
-    #[test]
-    fn keep_both_suffixes_files_before_the_extension() {
-        assert_eq!(keep_both_name("report.txt", false, 2), "report 2.txt");
-        assert_eq!(keep_both_name("archive.tar.gz", false, 3), "archive.tar 3.gz");
-        assert_eq!(keep_both_name("Makefile", false, 2), "Makefile 2");
-        // A leading dot is a hidden-file marker, not an extension.
-        assert_eq!(keep_both_name(".env", false, 2), ".env 2");
-    }
-
-    #[test]
-    fn keep_both_suffixes_directories_after_the_whole_name() {
-        assert_eq!(keep_both_name("v1.2", true, 2), "v1.2 2");
-        assert_eq!(keep_both_name("src", true, 4), "src 4");
-    }
+    // keep-both naming and destination resolution moved to hut-core with
+    // rename and copy-in (crates/hut-core/tests/fs.rs). The Finder trash
+    // guard stays with the app.
 
     #[test]
     fn trash_refuses_root_home_and_ancestors() {
@@ -3488,95 +2896,62 @@ mod fs_ops_tests {
         assert!(!refuse("/Users/hutson/repos/x/file.txt"));
     }
 
+    /// A fresh temp dir, canonicalized (macOS's temp dir is behind the
+    /// /var → /private/var link).
+    fn discard_root(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("hut-discard-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::canonicalize(dir).unwrap()
+    }
+
+    // A dangling symlink at the destination is a conflict (hut-core lstats
+    // it), so Replace must be able to discard it. There's no target to
+    // canonicalize; the link is guarded by its own path and unlinked, never
+    // handed to the Finder, so these tests stay clear of osascript.
+
+    #[test]
+    fn overwrite_rename_replaces_a_dangling_symlink() {
+        let root = discard_root("rename");
+        std::fs::write(root.join("a.txt"), "new").unwrap();
+        std::os::unix::fs::symlink("nowhere", root.join("b.txt")).unwrap();
+        let dest = hut_core::fs::rename(
+            &root.join("a.txt"),
+            &root.join("b.txt"),
+            hut_core::fs::OnConflict::Overwrite,
+            &trash_discard,
+        )
+        .unwrap();
+        assert_eq!(dest, root.join("b.txt"));
+        assert_eq!(std::fs::read_to_string(root.join("b.txt")).unwrap(), "new");
+        assert!(!root.join("a.txt").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn overwrite_copy_in_replaces_a_dangling_symlink() {
+        let root = discard_root("copy-in");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(root.join("dst")).unwrap();
+        std::fs::write(root.join("src/a.txt"), "new").unwrap();
+        std::os::unix::fs::symlink("nowhere", root.join("dst/a.txt")).unwrap();
+        let dest = hut_core::fs::copy_in(
+            &root.join("src/a.txt"),
+            &root.join("dst"),
+            hut_core::fs::OnConflict::Overwrite,
+            &trash_discard,
+        )
+        .unwrap();
+        assert_eq!(dest, root.join("dst/a.txt"));
+        assert_eq!(std::fs::read_to_string(root.join("dst/a.txt")).unwrap(), "new");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn trash_depth_guard_holds_without_a_home() {
         use std::path::Path;
         assert!(trash_refusal(Path::new("/tmp"), None).is_some());
         assert!(trash_refusal(Path::new("/private/tmp/scratch"), None).is_none());
-    }
-
-    #[test]
-    fn resolve_dest_reports_exists_machine_detectably() {
-        let dir = std::env::temp_dir().join(format!("hut-exists-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("taken.txt")).unwrap();
-        let target = dir.join("taken.txt");
-        let err = resolve_dest(&target.to_string_lossy(), false, false, false).unwrap_err();
-        assert!(err.starts_with("exists:"), "got: {err}");
-        assert!(err.contains("\"taken.txt\""));
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn resolve_dest_keep_both_picks_the_first_free_suffix() {
-        let dir = std::env::temp_dir().join(format!("hut-keepboth-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("a.txt"), b"x").unwrap();
-        std::fs::write(dir.join("a 2.txt"), b"x").unwrap();
-        let got =
-            resolve_dest(&dir.join("a.txt").to_string_lossy(), false, false, true).unwrap();
-        assert_eq!(got, dir.join("a 3.txt"), "2 is taken, so 3");
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn resolve_dest_passes_a_free_target_through_untouched() {
-        let dir = std::env::temp_dir().join(format!("hut-free-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let target = dir.join("fresh.txt");
-        // Even with the options on, a free name is used as-is.
-        let got = resolve_dest(&target.to_string_lossy(), false, true, true).unwrap();
-        assert_eq!(got, target);
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-}
-
-#[cfg(test)]
-mod content_search_tests {
-    use super::*;
-
-    #[test]
-    fn literal_queries_are_escaped_and_case_folds_by_flag() {
-        let re = content_regex("a.b", false, false, false).unwrap();
-        assert!(re.is_match("xA.By"));
-        assert!(!re.is_match("axb")); // the dot is literal, not a wildcard
-        let cs = content_regex("a.b", false, true, false).unwrap();
-        assert!(!cs.is_match("A.B"));
-    }
-
-    #[test]
-    fn whole_word_wraps_in_boundaries_for_both_modes() {
-        let re = content_regex("cat", false, true, true).unwrap();
-        assert!(re.is_match("a cat sat"));
-        assert!(!re.is_match("concatenate"));
-        let rx = content_regex("ca+t", true, true, true).unwrap();
-        assert!(rx.is_match("a caat sat"));
-        assert!(!rx.is_match("scaats"));
-    }
-
-    #[test]
-    fn a_bad_pattern_is_an_error_not_a_panic() {
-        assert!(content_regex("(unclosed", true, true, false).is_err());
-    }
-
-    #[test]
-    fn ranges_are_utf16_offsets_not_bytes() {
-        // "é" is 2 bytes in UTF-8 but 1 UTF-16 unit; "😀" is 4 bytes / 2 units.
-        let re = content_regex("x", false, true, false).unwrap();
-        assert_eq!(content_ranges(&re, "éx"), vec![(1, 2)]);
-        assert_eq!(content_ranges(&re, "😀x"), vec![(2, 3)]);
-    }
-
-    #[test]
-    fn long_lines_are_cut_and_their_ranges_clipped() {
-        let line = format!("hit {}hit", "a".repeat(CONTENT_MAX_LINE));
-        let re = content_regex("hit", false, true, false).unwrap();
-        let v = content_entry("f.txt", 3, &line, &re);
-        let text = v["lineText"].as_str().unwrap();
-        assert!(text.len() <= CONTENT_MAX_LINE);
-        // Only the in-window hit survives; the one past the cut is dropped.
-        assert_eq!(v["ranges"], serde_json::json!([[0, 3]]));
-        assert_eq!(v["lineNumber"], 3);
-        assert_eq!(v["path"], "f.txt");
     }
 }
 

@@ -419,6 +419,7 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             app.state(),
             arg(&a, "path")?,
             arg(&a, "contents")?,
+            arg(&a, "baseHash")?,
             arg(&a, "conn")?,
         )?),
         "fs_create" => j(crate::fs_create(
@@ -450,7 +451,7 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             let path = arg::<String>(&a, "path")?;
             let bytes = match arg::<Option<SshConn>>(&a, "conn")? {
                 Some(c) => app.state::<crate::ssh::SshManager>().sftp_read_bytes(&c, &path)?,
-                None => crate::fs_read_bytes_impl(&path)?,
+                None => hut_core::fs::read_bytes(std::path::Path::new(&path)).map_err(|e| e.to_string())?,
             };
             Ok(json!({ "$bin": base64::engine::general_purpose::STANDARD.encode(bytes) }))
         }

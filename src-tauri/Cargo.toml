@@ -17,6 +17,9 @@ license = "PolyForm-Noncommercial-1.0.0"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+# The Tauri-free command implementations (fs, search, git) the local arms
+# call, the same code hut-server runs on a remote host.
+hut-core = { path = "crates/hut-core" }
 # `devtools` keeps the webview inspector (right-click → Inspect Element) in
 # release builds, not just debug ones. On macOS this leans on a private
 # WKWebView API, which rules out the App Store — term.hut ships as a signed
@@ -46,14 +49,8 @@ include_dir = "0.7"
 base64 = "0.22"
 mdns-sd = "0.13"
 if-addrs = "0.13"
-# Project-wide content search (⌘⇧F): one matcher covers all four mode
-# combinations (literal/regex × case × whole-word) locally, and re-derives
-# match ranges from remote grep/rg output so both arms highlight identically.
-regex = "1"
-# Cached gitignore matching for local anchors: fs_list used to spawn one
-# `git check-ignore --stdin` per directory listing; the compiled matchers
-# (built by ripgrep's own gitignore engine) replace that entirely. SSH keeps
-# the batched remote check-ignore exec.
+# gitignore-aware walks outside hut-core (lsp_install's workspace language
+# scan); listings and content search get theirs through hut-core.
 ignore = "0.4"
 rcgen = { version = "0.14.9", default-features = false, features = ["pem", "aws_lc_rs"] }
 sha2 = "0.11.0"
