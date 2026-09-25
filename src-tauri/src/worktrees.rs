@@ -2430,77 +2430,8 @@ pub fn unwatch_worktrees(state: State<'_, WatchState>, anchor_id: String) -> Res
 mod git_parse_tests {
     use super::*;
 
-    #[test]
-    fn status_letter_maps_each_porcelain_byte() {
-        assert_eq!(status_letter(b'M'), "M");
-        assert_eq!(status_letter(b'T'), "M");
-        assert_eq!(status_letter(b'A'), "A");
-        assert_eq!(status_letter(b'C'), "A");
-        assert_eq!(status_letter(b'D'), "D");
-        assert_eq!(status_letter(b'R'), "R");
-        assert_eq!(status_letter(b'U'), "C", "an unmerged side must not read as a plain edit");
-        assert_eq!(status_letter(b' '), "");
-        assert_eq!(status_letter(b'?'), "");
-    }
-
-    #[test]
-    fn porcelain_z_paths_are_verbatim_spaces_quotes_utf8() {
-        let out = "?? my file.txt\0 M \"quoted\" naïve — файл.rs\0";
-        let files = parse_status_z(out);
-        assert_eq!(files.len(), 2);
-        assert_eq!(files[0]["path"], "my file.txt");
-        assert_eq!(files[0]["status"], "U");
-        assert_eq!(files[0]["index"], "");
-        assert_eq!(files[0]["work"], "U");
-        assert_eq!(files[0]["conflicted"], false);
-        assert_eq!(files[1]["path"], "\"quoted\" naïve — файл.rs");
-        assert_eq!(files[1]["status"], "M");
-        assert_eq!(files[1]["index"], "");
-        assert_eq!(files[1]["work"], "M");
-    }
-
-    #[test]
-    fn porcelain_z_rename_consumes_the_origin_record() {
-        // -z renames are two records: "R  <new>" then "<old>". A filename
-        // containing " -> " must survive — the old line-splitting choked on it.
-        let out = "R  new -> name.rs\0old name.rs\0M  other.rs\0";
-        let files = parse_status_z(out);
-        assert_eq!(files.len(), 2, "the origin record must not parse as its own entry");
-        assert_eq!(files[0]["path"], "new -> name.rs");
-        assert_eq!(files[0]["status"], "R");
-        assert_eq!(files[0]["index"], "R");
-        assert_eq!(files[0]["work"], "");
-        assert_eq!(files[0]["orig"], "old name.rs");
-        assert_eq!(files[1]["path"], "other.rs");
-        assert_eq!(files[1]["status"], "M");
-        assert_eq!(files[1]["index"], "M");
-    }
-
-    #[test]
-    fn conflict_codes_map_to_c_and_conflicted() {
-        for xy in ["UU", "AA", "DU", "UD", "AU", "UA", "DD"] {
-            let out = format!("{xy} clash.rs\0");
-            let files = parse_status_z(&out);
-            assert_eq!(files.len(), 1, "{xy}");
-            assert_eq!(files[0]["status"], "C", "{xy} must surface as a conflict");
-            assert_eq!(files[0]["conflicted"], true, "{xy}");
-            assert_eq!(files[0]["index"], "", "{xy}: a conflict is not 'staged'");
-            assert_eq!(files[0]["work"], "C", "{xy}");
-        }
-        // …while ordinary two-letter states stay unconflicted.
-        let files = parse_status_z("MM both.rs\0");
-        assert_eq!(files[0]["status"], "M");
-        assert_eq!(files[0]["conflicted"], false);
-        assert_eq!(files[0]["index"], "M");
-        assert_eq!(files[0]["work"], "M");
-    }
-
-    #[test]
-    fn porcelain_z_skips_malformed_records() {
-        let files = parse_status_z("\0M\0 M ok.rs\0");
-        assert_eq!(files.len(), 1);
-        assert_eq!(files[0]["path"], "ok.rs");
-    }
+    // The porcelain -z parser moved to hut-core with git_changed_files
+    // (crates/hut-core/tests/git.rs).
 
     #[test]
     fn numstat_path_collapses_both_rename_spellings() {

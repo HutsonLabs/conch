@@ -1094,71 +1094,9 @@ fn git_ignored<'a>(
 mod fs_list_tests {
     use super::*;
 
-    fn file(name: &str, mtime: Option<u64>) -> FsEntry {
-        FsEntry { name: name.into(), is_dir: false, size: Some(1), mtime, symlink: false }
-    }
-
-    fn dir(name: &str) -> FsEntry {
-        FsEntry { name: name.into(), is_dir: true, size: None, mtime: Some(0), symlink: false }
-    }
-
-    fn names(entries: &[FsEntry]) -> Vec<&str> {
-        entries.iter().map(|e| e.name.as_str()).collect()
-    }
-
-    fn temp_root(tag: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("hut-fslist-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    #[test]
-    fn walk_exclusions_are_a_superset_of_tree_exclusions() {
-        for name in FS_EXCLUDED {
-            assert!(fs_excluded(name));
-            assert!(fs_walk_excluded(name), "{name} must be skipped by walks too");
-        }
-        for name in FS_WALK_EXCLUDED_EXTRA {
-            assert!(fs_walk_excluded(name));
-            assert!(!fs_excluded(name), "{name} is walk-only, the tree still shows it");
-        }
-    }
-
-    #[test]
-    fn default_sort_is_dirs_first_then_name() {
-        let mut e = vec![file("b.txt", None), dir("zeta"), file("A.txt", None), dir("alpha")];
-        sort_entries(&mut e, None);
-        assert_eq!(names(&e), ["alpha", "zeta", "A.txt", "b.txt"]);
-    }
-
-    #[test]
-    fn mtime_sort_before_the_cap_keeps_the_newest_entries() {
-        let mut e = vec![
-            file("old.txt", Some(100)),
-            file("new.txt", Some(300)),
-            file("mid.txt", Some(200)),
-            file("unstamped.txt", None),
-        ];
-        sort_entries(&mut e, Some("mtime"));
-        assert_eq!(names(&e), ["new.txt", "mid.txt", "old.txt", "unstamped.txt"]);
-        // The cap runs after the sort, so it keeps the right (newest) rows.
-        e.truncate(2);
-        assert_eq!(names(&e), ["new.txt", "mid.txt"]);
-    }
-
-    #[test]
-    fn type_sort_groups_by_extension_dirs_still_first() {
-        let mut e = vec![
-            file("main.rs", None),
-            file("readme.md", None),
-            file("lib.RS", None),
-            file("Makefile", None),
-            dir("src"),
-        ];
-        sort_entries(&mut e, Some("type"));
-        assert_eq!(names(&e), ["src", "Makefile", "readme.md", "lib.RS", "main.rs"]);
-    }
+    // The listing itself (exclusions, sort, gitignore, symlinks) is tested
+    // in hut-core (crates/hut-core/tests/fs.rs); the per-client tokens stay
+    // here with the command.
 
     #[test]
     fn tokens_echo_and_go_stale() {
@@ -1171,104 +1109,6 @@ mod fs_list_tests {
         assert!(!fs_list_token_stale(c, p, 2));
         // Another client's generations are independent.
         assert!(!fs_list_token_start("test-client-other", p, 1));
-    }
-
-    #[test]
-    fn cached_matcher_honors_gitignore_chain_and_negation() {
-        let root = temp_root("ignore");
-        std::fs::create_dir(root.join(".git")).unwrap();
-        std::fs::write(root.join(".gitignore"), "build/\n*.log\n!keep.log\n").unwrap();
-        std::fs::create_dir(root.join("sub")).unwrap();
-        std::fs::write(root.join("sub").join(".gitignore"), "secret.txt\n").unwrap();
-
-        let dir = root.to_string_lossy().into_owned();
-        let ig = git_ignored(
-            &dir,
-            [(true, "build"), (false, "app.log"), (false, "keep.log"), (true, "src")],
-        );
-        assert!(ig.contains("build"));
-        assert!(ig.contains("app.log"));
-        assert!(!ig.contains("keep.log"), "negation wins");
-        assert!(!ig.contains("src"));
-
-        // The subdir consults its own .gitignore first, plus the root's.
-        let sub = root.join("sub").to_string_lossy().into_owned();
-        let ig = git_ignored(&sub, [(false, "secret.txt"), (false, "sub.log"), (false, "ok.rs")]);
-        assert!(ig.contains("secret.txt"));
-        assert!(ig.contains("sub.log"), "root patterns apply below");
-        assert!(!ig.contains("ok.rs"));
-
-        // Outside a repo nothing is ignored, like check-ignore's exit 128.
-        let bare = temp_root("ignore-norepo");
-        let ig = git_ignored(&bare.to_string_lossy(), [(false, "app.log")]);
-        assert!(ig.is_empty());
-    }
-
-    #[test]
-    fn info_exclude_matches_without_panicking() {
-        // Regression: `git init` creates .git/info/exclude, and a matcher
-        // rooted at .git/info (Gitignore::new's default) tripped the ignore
-        // crate's under-the-root assert on the first listed entry — the
-        // fs_list command never resolved and the tree skeleton spun forever.
-        let root = temp_root("ignore-exclude");
-        std::fs::create_dir_all(root.join(".git").join("info")).unwrap();
-        std::fs::write(root.join(".git").join("info").join("exclude"), "scratch/\n").unwrap();
-        std::fs::write(root.join(".gitignore"), "*.log\n").unwrap();
-
-        let dir = root.to_string_lossy().into_owned();
-        let ig = git_ignored(&dir, [(true, "scratch"), (false, "app.log"), (true, "src")]);
-        assert!(ig.contains("scratch"), "info/exclude patterns apply");
-        assert!(ig.contains("app.log"));
-        assert!(!ig.contains("src"));
-    }
-
-    #[test]
-    fn cached_matcher_reloads_when_the_gitignore_changes() {
-        let root = temp_root("ignore-reload");
-        std::fs::create_dir(root.join(".git")).unwrap();
-        let gi = root.join(".gitignore");
-        std::fs::write(&gi, "*.tmp\n").unwrap();
-        let dir = root.to_string_lossy().into_owned();
-        assert!(git_ignored(&dir, [(false, "a.tmp")]).contains("a.tmp"));
-
-        // Rewrite with a mtime guaranteed to differ from the cached one, so
-        // the test can't race filesystem timestamp granularity.
-        std::fs::write(&gi, "*.bak\n").unwrap();
-        let f = std::fs::OpenOptions::new().write(true).open(&gi).unwrap();
-        f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5)).unwrap();
-        let ig = git_ignored(&dir, [(false, "a.tmp"), (false, "b.bak")]);
-        assert!(!ig.contains("a.tmp"), "old rule gone after reload");
-        assert!(ig.contains("b.bak"), "new rule live without restart");
-    }
-
-    #[test]
-    fn local_list_reports_symlinks_and_metadata() {
-        use std::os::unix::fs::symlink;
-        let root = temp_root("locallist");
-        std::fs::write(root.join("a.txt"), "hi").unwrap();
-        std::fs::create_dir(root.join("sub")).unwrap();
-        symlink(root.join("a.txt"), root.join("link")).unwrap();
-        symlink(root.join("missing"), root.join("dead")).unwrap();
-
-        let mut entries = local_list(&root.to_string_lossy()).unwrap();
-        sort_entries(&mut entries, None);
-        let get = |n: &str| entries.iter().find(|e| e.name == n).unwrap();
-
-        let a = get("a.txt");
-        assert!(!a.is_dir && !a.symlink);
-        assert_eq!(a.size, Some(2));
-        assert!(a.mtime.is_some());
-
-        let sub = get("sub");
-        assert!(sub.is_dir && sub.size.is_none() && sub.mtime.is_some());
-
-        let link = get("link");
-        assert!(link.symlink && !link.is_dir);
-        assert_eq!(link.size, Some(2), "resolvable link carries the target's size");
-
-        let dead = get("dead");
-        assert!(dead.symlink && !dead.is_dir);
-        assert!(dead.size.is_none() && dead.mtime.is_none(), "broken link keeps nulls");
     }
 }
 
@@ -3460,20 +3300,9 @@ fn main() {
 mod fs_ops_tests {
     use super::*;
 
-    #[test]
-    fn keep_both_suffixes_files_before_the_extension() {
-        assert_eq!(keep_both_name("report.txt", false, 2), "report 2.txt");
-        assert_eq!(keep_both_name("archive.tar.gz", false, 3), "archive.tar 3.gz");
-        assert_eq!(keep_both_name("Makefile", false, 2), "Makefile 2");
-        // A leading dot is a hidden-file marker, not an extension.
-        assert_eq!(keep_both_name(".env", false, 2), ".env 2");
-    }
-
-    #[test]
-    fn keep_both_suffixes_directories_after_the_whole_name() {
-        assert_eq!(keep_both_name("v1.2", true, 2), "v1.2 2");
-        assert_eq!(keep_both_name("src", true, 4), "src 4");
-    }
+    // keep-both naming and destination resolution moved to hut-core with
+    // rename and copy-in (crates/hut-core/tests/fs.rs). The Finder trash
+    // guard stays with the app.
 
     #[test]
     fn trash_refuses_root_home_and_ancestors() {
@@ -3493,90 +3322,6 @@ mod fs_ops_tests {
         use std::path::Path;
         assert!(trash_refusal(Path::new("/tmp"), None).is_some());
         assert!(trash_refusal(Path::new("/private/tmp/scratch"), None).is_none());
-    }
-
-    #[test]
-    fn resolve_dest_reports_exists_machine_detectably() {
-        let dir = std::env::temp_dir().join(format!("hut-exists-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("taken.txt")).unwrap();
-        let target = dir.join("taken.txt");
-        let err = resolve_dest(&target.to_string_lossy(), false, false, false).unwrap_err();
-        assert!(err.starts_with("exists:"), "got: {err}");
-        assert!(err.contains("\"taken.txt\""));
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn resolve_dest_keep_both_picks_the_first_free_suffix() {
-        let dir = std::env::temp_dir().join(format!("hut-keepboth-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("a.txt"), b"x").unwrap();
-        std::fs::write(dir.join("a 2.txt"), b"x").unwrap();
-        let got =
-            resolve_dest(&dir.join("a.txt").to_string_lossy(), false, false, true).unwrap();
-        assert_eq!(got, dir.join("a 3.txt"), "2 is taken, so 3");
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn resolve_dest_passes_a_free_target_through_untouched() {
-        let dir = std::env::temp_dir().join(format!("hut-free-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let target = dir.join("fresh.txt");
-        // Even with the options on, a free name is used as-is.
-        let got = resolve_dest(&target.to_string_lossy(), false, true, true).unwrap();
-        assert_eq!(got, target);
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-}
-
-#[cfg(test)]
-mod content_search_tests {
-    use super::*;
-
-    #[test]
-    fn literal_queries_are_escaped_and_case_folds_by_flag() {
-        let re = content_regex("a.b", false, false, false).unwrap();
-        assert!(re.is_match("xA.By"));
-        assert!(!re.is_match("axb")); // the dot is literal, not a wildcard
-        let cs = content_regex("a.b", false, true, false).unwrap();
-        assert!(!cs.is_match("A.B"));
-    }
-
-    #[test]
-    fn whole_word_wraps_in_boundaries_for_both_modes() {
-        let re = content_regex("cat", false, true, true).unwrap();
-        assert!(re.is_match("a cat sat"));
-        assert!(!re.is_match("concatenate"));
-        let rx = content_regex("ca+t", true, true, true).unwrap();
-        assert!(rx.is_match("a caat sat"));
-        assert!(!rx.is_match("scaats"));
-    }
-
-    #[test]
-    fn a_bad_pattern_is_an_error_not_a_panic() {
-        assert!(content_regex("(unclosed", true, true, false).is_err());
-    }
-
-    #[test]
-    fn ranges_are_utf16_offsets_not_bytes() {
-        // "é" is 2 bytes in UTF-8 but 1 UTF-16 unit; "😀" is 4 bytes / 2 units.
-        let re = content_regex("x", false, true, false).unwrap();
-        assert_eq!(content_ranges(&re, "éx"), vec![(1, 2)]);
-        assert_eq!(content_ranges(&re, "😀x"), vec![(2, 3)]);
-    }
-
-    #[test]
-    fn long_lines_are_cut_and_their_ranges_clipped() {
-        let line = format!("hit {}hit", "a".repeat(CONTENT_MAX_LINE));
-        let re = content_regex("hit", false, true, false).unwrap();
-        let v = content_entry("f.txt", 3, &line, &re);
-        let text = v["lineText"].as_str().unwrap();
-        assert!(text.len() <= CONTENT_MAX_LINE);
-        // Only the in-window hit survives; the one past the cut is dropped.
-        assert_eq!(v["ranges"], serde_json::json!([[0, 3]]));
-        assert_eq!(v["lineNumber"], 3);
-        assert_eq!(v["path"], "f.txt");
     }
 }
 
