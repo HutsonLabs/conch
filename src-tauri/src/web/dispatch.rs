@@ -112,8 +112,16 @@ pub async fn dispatch(
     if let Some(reply) = remote_route(app, client, cmd, &args).await {
         return reply;
     }
-    if let Some(reply) = app.state::<crate::remote::session::Sessions>().window_command(cmd, &args).await {
-        return reply;
+    // The window's own remote commands, read by `Sessions::window_command`
+    // exactly as the webview's invoke handler reads them.
+    let sessions = app.state::<crate::remote::session::Sessions>();
+    match cmd {
+        "remote_settings" => return sessions.window_command(cmd, &args).await.expect("a window command"),
+        "remote_state" | "remote_remedy" => {
+            arg::<SshConn>(&args, "conn")?;
+            return sessions.window_command(cmd, &args).await.expect("a window command");
+        }
+        _ => {}
     }
 
     // The genuinely-async commands: they await the language server over a
