@@ -7,18 +7,23 @@
 #
 # curl, wget, git, tmux and iptables are all present so that every "tool is
 # missing" case is a runtime switch (entrypoint.sh) rather than another image.
+# python3 runs the stub language server (`hut-stub-lsp`, stub-lsp.py), and
+# `th` is a stub of the term.hut CLI (stub-th.sh) for the new-agent cases.
 FROM debian:bookworm-slim
 
 RUN apt-get update -qq \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
       openssh-server git curl wget ca-certificates iptables procps tmux gzip coreutils \
+      python3 \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --uid 1000 --create-home --home-dir /home/hut --shell /bin/bash hut \
  && mkdir -p /run/sshd
 
 COPY sshd_config /etc/ssh/sshd_config
 COPY entrypoint.sh seed-repo.sh /opt/fixture/
-RUN chmod 0755 /opt/fixture/*.sh
+COPY stub-lsp.py /usr/local/bin/hut-stub-lsp
+COPY stub-th.sh /usr/local/bin/th
+RUN chmod 0755 /opt/fixture/*.sh /usr/local/bin/hut-stub-lsp /usr/local/bin/th
 
 EXPOSE 22
 ENTRYPOINT ["/opt/fixture/entrypoint.sh"]

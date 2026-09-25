@@ -27,11 +27,15 @@ endpoint, which the tests and `scripts/sshd-fixture.sh fault` use):
                     half the body, then the connection closes
           stall     headers, then no body until the client gives up
     GET  /_fault    current mode and remaining count, as JSON
-    GET  /_log      every download request served so far, as JSON lines
-                    (lets a test assert "zero bytes were fetched")
+    GET  /_log      every download GET served so far, as JSON lines with the
+                    fault applied and the body bytes actually sent (lets a
+                    test assert "zero bytes were fetched")
     POST /_log/clear
 
-The control endpoints are never faulted.
+The control endpoints are never faulted. HEAD requests answer like GET but
+never consume a fault count and are never logged: a client that probes before
+downloading (`curl -I`, `wget --spider`) must not use up the fault meant for
+the download itself, or show up in /_log as a fetch that moved no bytes.
 """
 
 import argparse
@@ -110,7 +114,12 @@ class Handler(BaseHTTPRequestHandler):
             mode = q.get("mode", ["ok"])[0]
             if mode not in ("ok", "403", "404", "429", "500", "truncate", "stall"):
                 return self.send_json(400, {"error": f"unknown mode {mode}"})
-            count = int(q["count"][0]) if "count" in q else None
+            try:
+                count = int(q["count"][0]) if "count" in q else None
+            except ValueError:
+                return self.send_json(400, {"error": f"bad count {q['count'][0]}"})
+            if count is not None and count < 0:
+                return self.send_json(400, {"error": f"bad count {count}"})
             with STATE_LOCK:
                 STATE.update(mode=mode, count=count)
             return self.send_json(200, dict(STATE))
@@ -154,15 +163,30 @@ class Handler(BaseHTTPRequestHandler):
         self.send_plain(404, "not found\n")
 
     def serve_object(self, path):
+        if self.command == "HEAD":
+            self.send_object(path, "ok")
+            return
         fault = take_fault()
+        # Logged before answering, so a stalled download is visible while it
+        # stalls; `bytes` is filled in once the body has been sent.
+        entry = {"path": self.path, "fault": fault, "bytes": 0, "t": time.time()}
         with STATE_LOCK:
-            LOG.append({"path": self.path, "method": self.command, "fault": fault, "t": time.time()})
+            LOG.append(entry)
+        sent = self.send_object(path, fault)
+        with STATE_LOCK:
+            entry["bytes"] = sent
+
+    def send_object(self, path, fault):
+        """Answer one object request under `fault`; return the body bytes sent."""
         if fault in ("403", "404", "500"):
-            return self.send_plain(int(fault), f"fixture fault {fault}\n")
+            self.send_plain(int(fault), f"fixture fault {fault}\n")
+            return 0
         if fault == "429":
-            return self.send_plain(429, "rate limited\n", headers=[("Retry-After", "1")])
+            self.send_plain(429, "rate limited\n", headers=[("Retry-After", "1")])
+            return 0
         if not path or not os.path.isfile(path):
-            return self.send_plain(404, "not found\n")
+            self.send_plain(404, "not found\n")
+            return 0
         with open(path, "rb") as f:
             data = f.read()
         self.send_response(200)
@@ -170,16 +194,18 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         if self.command == "HEAD":
-            return
+            return 0
         if fault == "truncate":
-            self.wfile.write(data[: len(data) // 2])
+            body = data[: len(data) // 2]
+            self.wfile.write(body)
             self.wfile.flush()
             self.close_connection = True
-            return
+            return len(body)
         if fault == "stall":
             time.sleep(3600)
-            return
+            return 0
         self.wfile.write(data)
+        return len(data)
 
 
 def main():

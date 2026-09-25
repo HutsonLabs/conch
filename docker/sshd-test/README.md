@@ -12,6 +12,7 @@ scripts/sshd-fixture.sh ssh ls repo             # run a command as `hut`
 scripts/sshd-fixture.sh down --all              # remove every fixture container
 
 HUT_SSH_IT=1 cargo test --test remote_conformance   # from src-tauri/
+HUT_SSH_IT=1 cargo test --test sshd_fixture         # the fixtures' own self-test
 ```
 
 The conformance suite (`src-tauri/tests/remote_conformance.rs`) runs `up`
@@ -35,6 +36,12 @@ so the next run starts fast.
   against this tree, so if you change the script, update those tests too.
 - The release-asset server `hut-fixture-assets` (see below), which every sshd
   container can reach as `assets.hut.test:8080`.
+- Two stubs on the remote `PATH`, for the conformance suite: `hut-stub-lsp`
+  (`stub-lsp.py`), a deterministic language server that answers hover and
+  publishes a diagnostic per `TODO`, and `th` (`stub-th.sh`), which prints
+  exactly what the real `th agent run` prints, without spawning anything, and
+  logs each call to `~/.term-hut/stub-th.log`. `python3` is installed for the
+  stub server.
 - `up` prints `KEY=VALUE` lines. `env` prints the same lines again later.
 
 | Variable | Meaning |
@@ -56,14 +63,27 @@ container. If the switches differ, it replaces the container.
 | `up` flag | Effect | Mechanism |
 | --- | --- | --- |
 | `--no-curl` | no `curl` on the host | binary deleted at start |
-| `--no-wget` | no `wget` (GNU wget, or busybox's applet link) | binary deleted at start |
-| `--no-egress` | all outbound traffic dropped, except the asset server | `iptables -P OUTPUT DROP` (the container runs with `NET_ADMIN`) |
+| `--no-wget` | no `wget` on `PATH` (GNU wget, or busybox's applet link); see the note below | binary deleted at start |
+| `--no-egress` | all outbound traffic dropped, except to the fixture network, where the asset server lives | `iptables -P OUTPUT DROP` plus an accept for the network's subnet (the container runs with `NET_ADMIN`) |
 | `--noexec-home` | `$HOME` is mounted `noexec` | `--tmpfs $HOME:noexec` |
 | `--small-home[=SIZE]` | `$HOME` is a small tmpfs (4m by default) | `--tmpfs $HOME:size=` |
 | `--full-home` | `$HOME` is 100% full after seeding | small tmpfs, then `dd` until ENOSPC |
 | `--long-home` | `$HOME` is a 193-character path, too long for a Unix socket | the `passwd` entry is rewritten at start |
 
 You can combine switches, for example `--distro alpine --no-curl --no-egress`.
+
+Limits worth knowing:
+
+- On Alpine, `--no-wget` removes only the `wget` applet link. `busybox wget`
+  still works, because the applet is inside the busybox binary. An installer
+  that fell back to `busybox wget` would pass the "neither curl nor wget" row
+  without meaning to, so the install tests (T3.x) must also assert that the
+  installer calls only `curl` and `wget`, by name. `tests/sshd_fixture.rs`
+  pins this limit.
+- `--no-egress` allows the whole fixture network rather than the asset
+  server's address, because that address changes whenever the asset
+  container is recreated, and a running sshd container can outlive it. The
+  other fixture containers are reachable too.
 Every container gets `NET_ADMIN` so that the chaos tests can run
 `iptables`/`tc` inside it. The container still can't touch the host's
 network.
@@ -81,8 +101,10 @@ GitHub releases:
 To publish a fake release, put files at
 `$HUT_SSH_IT_ASSET_DIR/HutsonLabs/term.hut/releases/download/<tag>/`.
 
-Faults are set at runtime and apply to the next N downloads, or to every
-download if no N is given:
+Faults are set at runtime and apply to the next N downloads (GETs), or to
+every download if no N is given. `HEAD` requests are never faulted and never
+logged, so a client that probes first doesn't use up the fault meant for its
+download:
 
 ```sh
 scripts/sshd-fixture.sh fault 429 2      # next two downloads get 429 + Retry-After: 1
@@ -90,7 +112,7 @@ scripts/sshd-fixture.sh fault 403
 scripts/sshd-fixture.sh fault truncate   # full Content-Length, half the body
 scripts/sshd-fixture.sh fault stall      # headers, then silence
 scripts/sshd-fixture.sh fault ok
-curl $HUT_SSH_IT_ASSET_URL/_log          # every download served (JSON lines)
+curl $HUT_SSH_IT_ASSET_URL/_log          # every download: path, fault, bytes sent (JSON lines)
 ```
 
 Tests can call the same control endpoints directly: `POST /_fault?mode=&count=`,
@@ -101,7 +123,15 @@ Tests can call the same control endpoints directly: `POST /_fault?mode=&count=`,
 - The state dir must be under `$HOME`. colima and Docker Desktop share only
   the home directory with their VM, and a bind mount of any other path
   silently comes up empty.
-- The images build on first use. `up --rebuild` forces a rebuild.
+- The images build on first use. Their tags carry a hash of the build
+  context, so a change to a Dockerfile, the entrypoint or a stub is picked up
+  on the next `up`, and worktrees on different revisions don't share stale
+  images. `up --rebuild` forces a rebuild anyway.
+- `down --all` removes every fixture container and the per-container state
+  (pinned host keys, env files). It keeps the login key and the asset tree,
+  where tests publish fake releases, unless you add `--assets`. If you point
+  `HUT_FIXTURE_STATE` at your own directory, the script never changes that
+  directory's mode and never removes it.
 - The images are native to the host architecture. For the amd64 variants the
   plan calls for, build them in CI or under emulation
   (`DOCKER_DEFAULT_PLATFORM=linux/amd64`).

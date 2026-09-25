@@ -12,10 +12,13 @@
 #   HUT_FIXTURE_NO_CURL=1   remove curl
 #   HUT_FIXTURE_NO_WGET=1   remove wget (GNU wget, or busybox's applet link)
 #   HUT_FIXTURE_NO_EGRESS=1 drop all outbound traffic except loopback, replies
-#                           to inbound connections (ssh), and the release-asset
-#                           server named by HUT_FIXTURE_ASSET_HOST. Needs
-#                           --cap-add NET_ADMIN.
-#   HUT_FIXTURE_ASSET_HOST  hostname of the asset server on the fixture network
+#                           to inbound connections (ssh), and the fixture
+#                           network HUT_FIXTURE_FIXTURE_NET, where the
+#                           release-asset server lives. Needs --cap-add NET_ADMIN.
+#   HUT_FIXTURE_FIXTURE_NET the fixture network's subnet (CIDR). The whole
+#                           subnet is allowed, not the asset server's address:
+#                           that address changes whenever the asset container is
+#                           recreated, and this container may outlive it.
 #   HUT_FIXTURE_FILL_HOME=1 after seeding, fill $HOME's filesystem to 100%
 #                           (pair with a small --tmpfs over $HOME: disk full)
 #   HUT_FIXTURE_SEED=0      skip seeding ~/repo
@@ -78,11 +81,9 @@ if [ "${HUT_FIXTURE_NO_EGRESS:-0}" = 1 ]; then
   iptables -P OUTPUT DROP
   iptables -A OUTPUT -o lo -j ACCEPT
   iptables -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
-  if [ -n "${HUT_FIXTURE_ASSET_HOST:-}" ]; then
-    for ip in $(getent hosts "$HUT_FIXTURE_ASSET_HOST" | awk '{print $1}'); do
-      iptables -A OUTPUT -d "$ip" -j ACCEPT
-      log "egress allowed only to $HUT_FIXTURE_ASSET_HOST ($ip)"
-    done
+  if [ -n "${HUT_FIXTURE_FIXTURE_NET:-}" ]; then
+    iptables -A OUTPUT -d "$HUT_FIXTURE_FIXTURE_NET" -j ACCEPT
+    log "egress allowed only to the fixture network ($HUT_FIXTURE_FIXTURE_NET)"
   fi
   # Docker's embedded DNS answers on 127.0.0.11 (loopback, allowed above), so
   # names still resolve; only the connections that follow are dropped.

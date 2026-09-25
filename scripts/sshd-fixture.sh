@@ -10,7 +10,7 @@
 #   scripts/sshd-fixture.sh ssh [--name N] [cmd...]
 #                                            run a command on it as `hut`
 #   scripts/sshd-fixture.sh fault MODE [N]   set the asset server's fault
-#   scripts/sshd-fixture.sh down [--name N | --all]
+#   scripts/sshd-fixture.sh down [--name N | --all [--assets]]
 #
 # `up` options:
 #   --distro debian|alpine   image flavour (default debian)
@@ -27,7 +27,9 @@
 # different options it replaces it. The login key is generated on first use
 # into the state dir ($HUT_FIXTURE_STATE, default ~/.cache/hut-sshd-fixture) and
 # never leaves this machine; host keys are minted per container start and
-# pinned into a per-container known_hosts file.
+# pinned into a per-container known_hosts file. `down --all` removes every
+# container and its per-container state, but keeps the login key and the asset
+# tree (fake releases a test published) unless `--assets` is given.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -39,11 +41,15 @@ STATE="${HUT_FIXTURE_STATE:-${XDG_CACHE_HOME:-$HOME/.cache}/hut-sshd-fixture}"
 NET=hut-fixture
 ASSETS_NAME=hut-fixture-assets
 ASSETS_HOST=assets.hut.test
-ASSETS_IMAGE=hut-fixture-assets:latest
 # Canonical (symlink-free) path, for the same reason: the VM shares the
-# real path, not whatever alias the caller used to reach it.
-mkdir -p "$STATE"
-chmod 0700 "$STATE"
+# real path, not whatever alias the caller used to reach it. Only the default
+# state dir is created and locked down here: a user-supplied HUT_FIXTURE_STATE
+# is theirs, so its root is never chmodded or removed (see cmd_down).
+if [ -z "${HUT_FIXTURE_STATE:-}" ]; then
+  mkdir -p "$STATE"
+  chmod 0700 "$STATE"
+fi
+[ -d "$STATE" ] || { echo "sshd-fixture: HUT_FIXTURE_STATE $STATE is not a directory" >&2; exit 1; }
 STATE="$(cd "$STATE" && pwd -P)"
 KEY="$STATE/id_ed25519"
 # Owner/repo the asset tree is laid out under, matching the real release repo.
@@ -54,7 +60,28 @@ die() { echo "sshd-fixture: $*" >&2; exit 1; }
 command -v docker >/dev/null || die "docker is not installed"
 docker info >/dev/null 2>&1 || die "docker daemon is not reachable"
 
-image_for() { echo "hut-sshd-test:$1"; }
+# Image tags carry a hash of their build context, so a changed Dockerfile,
+# entrypoint or stub is picked up on the next `up` without --rebuild, and
+# worktrees on different revisions never run each other's images.
+# The sshd context skips assets/, which is the asset server's own image, and
+# the docs, which no image contains.
+context_hash() {
+  (cd "$1" && find . -path ./assets -prune -o -type f ! -name '*.md' -print \
+    | LC_ALL=C sort | xargs shasum | shasum | cut -c1-12)
+}
+SSHD_HASH="$(context_hash "$CTX")"
+ASSETS_IMAGE="hut-fixture-assets:$(context_hash "$CTX/assets")"
+
+image_for() { echo "hut-sshd-test:$1-$SSHD_HASH"; }
+
+# A container name doubles as a directory under $STATE, so it must be one plain
+# path component: no `..`, no slashes, and not the shared `assets` tree.
+check_name() {
+  case "$1" in
+    assets) die "--name assets is reserved for the asset tree" ;;
+  esac
+  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || die "bad --name '$1' (letters, digits, _ . - only)"
+}
 
 build_images() {
   local force="$1" distro
@@ -78,17 +105,34 @@ ensure_network() {
   docker network inspect "$NET" >/dev/null 2>&1 || docker network create "$NET" >/dev/null
 }
 
+# The fixture network's subnet: what --no-egress still allows, so the asset
+# server stays reachable at whatever address it gets when it is recreated.
+network_subnet() {
+  docker network inspect -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}' "$NET" | awk '{print $1}'
+}
+
 running() { [ "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" = true ]; }
 
 host_port() { docker port "$1" "$2/tcp" | head -1 | sed 's/.*://'; }
 
 ensure_assets() {
   mkdir -p "$STATE/assets/$ASSET_REPO/releases/download"
-  if ! running "$ASSETS_NAME"; then
+  # Replaced when stopped, or when it runs an older server.py.
+  if ! running "$ASSETS_NAME" \
+     || [ "$(docker inspect -f '{{.Config.Image}}' "$ASSETS_NAME")" != "$ASSETS_IMAGE" ]; then
     docker rm -f "$ASSETS_NAME" >/dev/null 2>&1 || true
     docker run -d --name "$ASSETS_NAME" --network "$NET" --network-alias "$ASSETS_HOST" \
       -p 127.0.0.1::8080 -v "$STATE/assets:/srv/releases" "$ASSETS_IMAGE" >/dev/null
   fi
+  # A fresh container takes a moment to start python; `up` returns only once
+  # the server answers, so a test's first download is never refused.
+  local url="http://127.0.0.1:$(host_port "$ASSETS_NAME" 8080)/_fault" _
+  for _ in $(seq 1 100); do
+    curl -fsS -o /dev/null "$url" 2>/dev/null && return 0
+    sleep 0.1
+  done
+  docker logs "$ASSETS_NAME" >&2
+  die "asset server never answered on $url"
 }
 
 # Wait for sshd to answer, then pin its freshly minted host keys.
@@ -152,6 +196,7 @@ cmd_up() {
   done
   case "$distro" in debian|alpine) ;; *) die "up: --distro must be debian or alpine" ;; esac
   name="${name:-hut-sshd-$distro}"
+  check_name "$name"
   # docker's --tmpfs defaults to noexec, so every tmpfs home says which it is.
   if [ -n "$tmpfs_opts" ]; then
     if [ "$noexec" = 1 ]; then
@@ -169,14 +214,14 @@ cmd_up() {
   # Reuse only an identical, running container: the options are recorded as
   # a label so a changed switch set replaces it instead of silently reusing.
   local spec
-  spec="$(printf '%s ' "$distro" "$home" "${envs[@]+"${envs[@]}"}" "${mounts[@]+"${mounts[@]}"}" | shasum | cut -c1-12)"
+  spec="$(printf '%s ' "$(image_for "$distro")" "$home" "${envs[@]+"${envs[@]}"}" "${mounts[@]+"${mounts[@]}"}" | shasum | cut -c1-12)"
   if running "$name" && [ "$(docker inspect -f '{{index .Config.Labels "hut.fixture.spec"}}' "$name")" = "$spec" ] \
      && [ "$rebuild" = 0 ] && [ -f "$STATE/$name/env" ]; then
     cat "$STATE/$name/env"
     return 0
   fi
   docker rm -f "$name" >/dev/null 2>&1 || true
-  rm -rf "${STATE:?}/$name"
+  remove_state "$name"
   # NET_ADMIN is for the no-egress switch and the chaos tests (iptables/tc
   # inside the container); the container can't touch the host's network.
   docker run -d --name "$name" --hostname "$name" --network "$NET" \
@@ -184,7 +229,7 @@ cmd_up() {
     -p 127.0.0.1::22 \
     -e "HUT_FIXTURE_PUBKEY=$(cat "$KEY.pub")" \
     -e "HUT_FIXTURE_HOME=$home" \
-    -e "HUT_FIXTURE_ASSET_HOST=$ASSETS_HOST" \
+    -e "HUT_FIXTURE_FIXTURE_NET=$(network_subnet)" \
     "${envs[@]+"${envs[@]}"}" "${mounts[@]+"${mounts[@]}"}" \
     "$(image_for "$distro")" >/dev/null
   wait_and_pin "$name" "$(host_port "$name" 22)"
@@ -202,6 +247,7 @@ name_arg() {
     esac
     shift
   done
+  check_name "$name"
   echo "$name"
 }
 
@@ -222,6 +268,7 @@ cmd_port() {
 cmd_ssh() {
   local name=hut-sshd-debian
   if [ "${1:-}" = --name ]; then name="$2"; shift 2; fi
+  check_name "$name"
   running "$name" || die "$name is not up"
   exec ssh -i "$KEY" -p "$(host_port "$name" 22)" -o IdentitiesOnly=yes -o BatchMode=yes \
     -o UserKnownHostsFile="$STATE/$name/known_hosts" -o StrictHostKeyChecking=yes \
@@ -234,17 +281,32 @@ cmd_fault() {
   curl -fsS -X POST "http://127.0.0.1:$(host_port "$ASSETS_NAME" 8080)/_fault?mode=$mode${count:+&count=$count}"
 }
 
+# Remove one container's state: only a directory that `up` created (it holds
+# the pinned known_hosts), never anything else a user keeps under $STATE.
+remove_state() {
+  local dir="$STATE/$1"
+  if [ -d "$dir" ] && { [ -f "$dir/known_hosts" ] || [ -f "$dir/env" ]; }; then
+    rm -rf "${dir:?}"
+  fi
+}
+
 cmd_down() {
   if [ "${1:-}" = --all ]; then
+    local assets=0 d
+    [ "${2:-}" = --assets ] && assets=1
     docker ps -aq --filter label=hut.fixture.spec | xargs docker rm -f >/dev/null 2>&1 || true
     docker rm -f "$ASSETS_NAME" >/dev/null 2>&1 || true
     docker network rm "$NET" >/dev/null 2>&1 || true
-    rm -rf "${STATE:?}"
+    for d in "$STATE"/*/; do
+      d="$(basename "$d")"
+      [ "$d" = assets ] || ! [[ "$d" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || remove_state "$d"
+    done
+    [ "$assets" = 1 ] && rm -rf "${STATE:?}/assets"
     return 0
   fi
   local name; name="$(name_arg "$@")"
   docker rm -f "$name" >/dev/null 2>&1 || true
-  rm -rf "${STATE:?}/$name"
+  remove_state "$name"
 }
 
 sub="${1:-}"
@@ -256,5 +318,5 @@ case "$sub" in
   ssh) cmd_ssh "$@" ;;
   fault) cmd_fault "$@" ;;
   down) cmd_down "$@" ;;
-  *) sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 2 ;;
 esac
