@@ -78,6 +78,23 @@ done
 TARGET_DIR="${CARGO_TARGET_DIR:-$TAURI/target}"
 [[ "$TARGET_DIR" == /* ]] || TARGET_DIR="$TAURI/$TARGET_DIR"
 
+# --- source paths -------------------------------------------------------------
+# rustc embeds source paths in panic locations and debug info: this checkout,
+# every dependency under the cargo registry, and the toolchain. Remap the
+# $HOME-rooted ones, so a release publishes neither the builder's user name
+# nor their directory layout. When several prefixes match, rustc applies the
+# last one, so $HOME itself (the catch-all) comes first. The flags go in
+# CARGO_ENCODED_RUSTFLAGS (0x1f-separated), which survives spaces in a path.
+REMAP=(
+  "--remap-path-prefix=$HOME=/home"
+  "--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
+  "--remap-path-prefix=${RUSTUP_HOME:-$HOME/.rustup}=/rustup"
+  "--remap-path-prefix=$ROOT=/term.hut"
+)
+SEP=$'\x1f'
+CARGO_ENCODED_RUSTFLAGS="${CARGO_ENCODED_RUSTFLAGS:+$CARGO_ENCODED_RUSTFLAGS$SEP}$(IFS="$SEP"; echo "${REMAP[*]}")"
+export CARGO_ENCODED_RUSTFLAGS
+
 # --- build ------------------------------------------------------------------
 echo "==> building hut-server $VERSION ($CHANNEL)"
 # Strip through cargo rather than a host `strip`, which can't read the linux

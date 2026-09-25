@@ -33,11 +33,29 @@
 // Every failure comes back as one `RemoteError` whose `tried` lists each
 // recovery that ran, and every connection-UI status (`ConnectStatus`) is
 // reported, in Zed's order, as it starts.
+//
+// `tried` entries are built from exit codes and HTTP statuses, never from a
+// tool's raw stderr: they name no temp file, pid or byte count, so the same
+// host in the same state always gives the same `RemoteError`. `th remote
+// doctor` relies on that to report exactly what a connect reports.
+//
+// Every host-side step runs as one `sh -c` script, so a user whose login
+// shell is fish or zsh gets the same POSIX behavior. The binary is never run
+// before its hash has matched: the version check is in the same script,
+// behind the hash comparison.
 
-use hut_proto::{ConnectStatus, RemoteError};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use hut_proto::dev_build::{self, DevBuild};
+use hut_proto::install::{self as planner, Downloader, InstallPlan, Probe, Target};
+use hut_proto::manifest::{self, Manifest, Source};
+use hut_proto::recovery::{InstallAction, InstallRecovery, RecoveryEnv, ServerDir, StepOutcome, UploadVia};
+use hut_proto::{ConnectStatus, Kind, Remedy, RemoteError, Stage};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
-use crate::ssh::{SshConn, SshManager};
+use crate::ssh::{quote_arg as q, Diagnosis, DialFailure, SshConn, SshManager};
 
 /// Overrides the release download base
 /// (`https://github.com/HutsonLabs/termhut.hutsonlabs.com/releases/download`)
@@ -53,6 +71,14 @@ pub const RELEASE_BASE_LOCAL_ENV: &str = "HUT_SERVER_RELEASE_BASE_LOCAL";
 
 /// A manifest file to use instead of the embedded one. Tests only.
 pub const MANIFEST_ENV: &str = "HUT_SERVER_MANIFEST";
+
+/// Zed's download timeouts: `--connect-timeout` for both tools. A transfer
+/// that stalls for `STALL_SECS` is abandoned rather than waited on forever.
+const CONNECT_TIMEOUT_SECS: u32 = 10;
+const STALL_SECS: u32 = 30;
+
+/// Below this much free space, a failed write is a full disk.
+const LOW_SPACE: u64 = 1024 * 1024;
 
 /// The user's remote settings that steer the install.
 #[derive(Debug, Clone, Default)]
@@ -83,6 +109,753 @@ pub fn install(
     opts: &InstallOptions,
     status: &mut dyn FnMut(ConnectStatus),
 ) -> Result<Installed, RemoteError> {
-    let _ = (ssh, conn, opts, status);
-    todo!("D3.1: install hut-server over SSH")
+    let mut statuses = Statuses { report: status, current: None };
+    let manifest = load_manifest()?;
+    connect(ssh, conn, &mut statuses)?;
+    statuses.enter(ConnectStatus::Probing);
+    let facts = probe(ssh, conn, &manifest, opts).map_err(|e| statuses.error(e))?;
+    let mut installer = Installer::new(ssh, conn, statuses, manifest, facts, opts);
+    installer.run()
+}
+
+// ---- connection statuses ----------------------------------------------------
+
+/// Zed's order of connection statuses, `ConnectStatus`'s declaration order.
+const STATUS_ORDER: [ConnectStatus; 8] = [
+    ConnectStatus::Connecting,
+    ConnectStatus::Authenticating,
+    ConnectStatus::Probing,
+    ConnectStatus::DownloadingServer,
+    ConnectStatus::UploadingServer,
+    ConnectStatus::Installing,
+    ConnectStatus::StartingProxy,
+    ConnectStatus::Handshaking,
+];
+
+fn rank(s: ConnectStatus) -> usize {
+    STATUS_ORDER.iter().position(|x| *x == s).expect("every status is ranked")
+}
+
+/// The statuses reported so far. They only move forward, as Zed's dialog
+/// does: a recovery that downloads again after extracting (a reinstall, a
+/// move to another dir) stays on the later status instead of flickering
+/// back, and each status is reported once.
+struct Statuses<'a> {
+    report: &'a mut dyn FnMut(ConnectStatus),
+    current: Option<ConnectStatus>,
+}
+
+impl Statuses<'_> {
+    fn enter(&mut self, s: ConnectStatus) {
+        if self.current.is_none_or(|c| rank(s) > rank(c)) {
+            self.current = Some(s);
+            (self.report)(s);
+        }
+    }
+
+    /// `err`, stamped with the status that was showing when it happened.
+    fn error(&self, err: RemoteError) -> RemoteError {
+        match self.current {
+            Some(s) => err.with_status(s),
+            None => err,
+        }
+    }
+}
+
+// ---- connect and probe --------------------------------------------------------
+
+/// The manifest this client installs from: `MANIFEST_ENV`'s file, or the one
+/// compiled in.
+fn load_manifest() -> Result<Manifest, RemoteError> {
+    let Some(path) = std::env::var_os(MANIFEST_ENV) else {
+        return Ok(manifest::embedded().clone());
+    };
+    let unusable = |why: String| {
+        RemoteError::new(Stage::Verify, Kind::Bug, Remedy::CopyDiagnostics)
+            .with_detail(format!("{MANIFEST_ENV} ({}): {why}", Path::new(&path).display()))
+    };
+    let json = std::fs::read_to_string(&path).map_err(|e| unusable(e.to_string()))?;
+    manifest::parse(&json).map_err(unusable)
+}
+
+/// Connect and authenticate, reporting `Connecting` then `Authenticating`.
+fn connect(ssh: &SshManager, conn: &SshConn, statuses: &mut Statuses) -> Result<(), RemoteError> {
+    statuses.enter(ConnectStatus::Connecting);
+    let dialed = ssh.connect_reporting(conn, || statuses.enter(ConnectStatus::Authenticating));
+    dialed.map_err(|failure| statuses.error(dial_error(failure)))
+}
+
+/// The `RemoteError` for a failed dial. Host keys and credentials are the
+/// user's to fix (the connect dialog trusts keys and installs our key); a
+/// connection that couldn't be made may work next time.
+fn dial_error(failure: DialFailure) -> RemoteError {
+    let (stage, kind, remedy) = match failure.diagnosis {
+        Diagnosis::Tcp { .. } => (Stage::Connect, Kind::Transient, Remedy::Retry),
+        Diagnosis::HostKeyUnknown { .. } | Diagnosis::HostKeyChanged { .. } => {
+            (Stage::HostKey, Kind::Fixable, Remedy::CopyDiagnostics)
+        }
+        Diagnosis::NoIdentities | Diagnosis::KeyEncrypted { .. } | Diagnosis::AuthRejected { .. } => {
+            (Stage::Auth, Kind::Fixable, Remedy::CopyDiagnostics)
+        }
+        Diagnosis::Ok { .. } => unreachable!("a failed dial always has a failure diagnosis"),
+    };
+    RemoteError::new(stage, kind, remedy).with_detail(failure.message)
+}
+
+/// What the probe learned about the host.
+struct Facts {
+    home: String,
+    /// `$XDG_DATA_HOME/term-hut/server`, resolved on the host.
+    xdg_dir: String,
+    /// The planner's view: target, the default dir's listing, tools.
+    probe: Probe,
+    /// Absolute paths of the download tools, as `command -v` found them.
+    tools: Vec<(Downloader, String)>,
+    /// An alternate install dir (the XDG dir, then the setting) that already
+    /// holds this version, when the default dir doesn't: a `noexec` home
+    /// installed there last time.
+    existing_alternate: Option<String>,
+}
+
+/// Run the probe script: `$HOME`, the XDG data dir, `uname -sm`, the
+/// download tools, the default install dir's listing, and which alternate
+/// dirs already hold this version.
+fn probe(ssh: &SshManager, conn: &SshConn, manifest: &Manifest, opts: &InstallOptions) -> Result<Facts, RemoteError> {
+    let binary = planner::binary_name(manifest.channel, &manifest.version);
+    let mut alternates = vec![r#""${XDG_DATA_HOME:-$HOME/.local/share}/term-hut/server""#.to_string()];
+    alternates.extend(opts.server_dir.as_deref().map(host_path_expr));
+    let script = format!(
+        r#"echo "home=$HOME"
+echo "xdg=${{XDG_DATA_HOME:-$HOME/.local/share}}/term-hut/server"
+echo "uname=$(uname -sm 2>/dev/null)"
+for t in curl wget; do p=$(command -v "$t" 2>/dev/null) && echo "tool=$p"; done
+ls -1 "$HOME/.hut_server" 2>/dev/null | sed 's/^/ls=/'
+for d in {alternates}; do [ -f "$d"/{binary} ] && echo "alt=$d"; done
+exit 0"#,
+        alternates = alternates.join(" "),
+        binary = q(&binary),
+    );
+    let (out, err, code) = ssh.exec(conn, &sh(&script)).map_err(probe_failed)?;
+    if code != 0 {
+        return Err(probe_failed(format!("the probe exited {code}: {}", err.trim())));
+    }
+
+    let field = |key: &'static str| fields(&out, key);
+    let home = field("home").next().unwrap_or_default().to_string();
+    if !home.starts_with('/') {
+        return Err(probe_failed(format!("the host reported no usable $HOME ({home:?})")));
+    }
+    let xdg_dir = field("xdg").next().unwrap_or_default().to_string();
+    let uname = field("uname").next().unwrap_or_default();
+    // Only absolute paths: a shell that runs busybox applets by name
+    // reports a bare `wget` for an applet whose link was removed.
+    let tool_paths: Vec<&str> = field("tool").filter(|p| p.starts_with('/')).collect();
+    let listing: Vec<&str> = field("ls").collect();
+    let probe = Probe::parse(uname, &listing.join("\n"), &tool_paths.join("\n"));
+    let tools = probe
+        .downloaders
+        .iter()
+        .filter_map(|d| {
+            let name = tool_name(*d);
+            let path = tool_paths.iter().find(|p| p.rsplit('/').next() == Some(name))?;
+            Some((*d, path.to_string()))
+        })
+        .collect();
+    let existing_alternate = field("alt").next().map(str::to_string);
+    Ok(Facts { home, xdg_dir, probe, tools, existing_alternate })
+}
+
+/// The values of every `key=value` line in a script's output.
+fn fields<'a>(out: &'a str, key: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+    out.lines().filter_map(move |l| l.strip_prefix(key)?.strip_prefix('='))
+}
+
+fn probe_failed(why: String) -> RemoteError {
+    RemoteError::new(Stage::Probe, Kind::Transient, Remedy::Retry).with_detail(why)
+}
+
+/// A shell word for a user-typed host path: `~` and `~/…` are the host's
+/// `$HOME`, everything else is literal.
+fn host_path_expr(path: &str) -> String {
+    match path.strip_prefix('~') {
+        Some("") => r#""$HOME""#.to_string(),
+        Some(rest) if rest.starts_with('/') => format!(r#""$HOME"{}"#, q(rest)),
+        _ => q(path),
+    }
+}
+
+/// `path` with a leading `~` resolved against the host's `home`.
+fn host_path(path: &str, home: &str) -> String {
+    match path.strip_prefix('~') {
+        Some("") => home.to_string(),
+        Some(rest) if rest.starts_with('/') => format!("{home}{rest}"),
+        _ => path.to_string(),
+    }
+}
+
+/// `sh -c <script>`: every host step runs under POSIX sh, whatever the
+/// user's login shell is.
+fn sh(script: &str) -> String {
+    format!("sh -c {}", q(script))
+}
+
+fn tool_name(tool: Downloader) -> &'static str {
+    match tool {
+        Downloader::Curl => "curl",
+        Downloader::Wget => "wget",
+    }
+}
+
+// ---- the install --------------------------------------------------------------
+
+/// A binary on this machine, ready to upload.
+struct Artifact {
+    path: PathBuf,
+    /// A `.gz` to extract on the host, or the raw binary (a `nocompress` dev
+    /// build).
+    compressed: bool,
+}
+
+/// Performs the fallback chain's actions against one host.
+struct Installer<'a> {
+    ssh: &'a SshManager,
+    conn: &'a SshConn,
+    statuses: Statuses<'a>,
+    manifest: Manifest,
+    facts: Facts,
+    opts: InstallOptions,
+    /// `hut-server-{channel}-{version}`.
+    binary_name: String,
+    /// The directory being installed into.
+    dir: String,
+    /// The `HUT_BUILD_REMOTE_SERVER` build to upload instead of a release.
+    dev: Option<DevBuild>,
+    /// What the installed binary's hash is checked against.
+    source: Source,
+    /// The local copy the next upload sends.
+    artifact: Option<Artifact>,
+}
+
+impl<'a> Installer<'a> {
+    fn new(
+        ssh: &'a SshManager,
+        conn: &'a SshConn,
+        statuses: Statuses<'a>,
+        manifest: Manifest,
+        facts: Facts,
+        opts: &InstallOptions,
+    ) -> Self {
+        let binary_name = planner::binary_name(manifest.channel, &manifest.version);
+        let dir = facts.existing_alternate.clone().unwrap_or_else(|| format!("{}/.hut_server", facts.home));
+        let exists = facts.existing_alternate.is_some() || facts.probe.installed.contains(&binary_name);
+        let dev = facts.probe.target.as_ref().ok().and_then(|target| {
+            let value = std::env::var(dev_build::ENV_VAR).ok();
+            dev_build::plan(value.as_deref(), *target, Target::host(), exists)
+        });
+        Installer {
+            ssh,
+            conn,
+            statuses,
+            manifest,
+            facts,
+            opts: opts.clone(),
+            binary_name,
+            dir,
+            dev,
+            source: Source::Release,
+            artifact: None,
+        }
+    }
+
+    /// Plan, then drive the fallback chain to `Done` or `GiveUp`.
+    fn run(&mut self) -> Result<Installed, RemoteError> {
+        let mut recovery = InstallRecovery::new(self.plan(), self.recovery_env());
+        let mut action = recovery.start();
+        loop {
+            action = match action {
+                InstallAction::Done => {
+                    return Ok(Installed { binary: self.binary(), tried: recovery.tried().to_vec() });
+                }
+                InstallAction::GiveUp(err) => {
+                    // A binary that failed verification twice stays unrunnable:
+                    // nothing may find it at the final path later.
+                    if err.stage == Stage::Verify {
+                        let _ = self.exec(&format!("rm -f {}", q(&self.binary())));
+                    }
+                    return Err(self.statuses.error(err));
+                }
+                step => {
+                    let outcome = self.perform(step);
+                    recovery.on(outcome)
+                }
+            };
+        }
+    }
+
+    /// The planner's decision. A dev build replaces the release entirely:
+    /// it is "downloaded" by building it here, then uploaded.
+    fn plan(&self) -> InstallPlan {
+        if self.dev.is_some() {
+            return InstallPlan::LocalDownloadThenUpload { url: self.local_url() };
+        }
+        planner::plan_install(
+            &self.probe_for_planner(),
+            self.manifest.channel,
+            &self.manifest.version,
+            self.opts.upload_binary_over_ssh,
+        )
+    }
+
+    /// The probe as the planner should see it: the listing of the dir being
+    /// installed into, which is an alternate dir when that is where this
+    /// version already lives.
+    fn probe_for_planner(&self) -> Probe {
+        let mut probe = self.facts.probe.clone();
+        if self.facts.existing_alternate.is_some() {
+            probe.installed = vec![self.binary_name.clone()];
+        }
+        probe
+    }
+
+    fn recovery_env(&self) -> RecoveryEnv {
+        let dev = self.dev.is_some();
+        RecoveryEnv {
+            downloaders: if dev { Vec::new() } else { self.facts.probe.downloaders.clone() },
+            upload_forced: self.opts.upload_binary_over_ssh || dev,
+            cache_has_version: !dev && self.valid_cache().is_some(),
+            server_dir_setting: self.opts.server_dir.clone(),
+        }
+    }
+
+    fn perform(&mut self, action: InstallAction) -> StepOutcome {
+        match action {
+            InstallAction::Verify => self.verify(),
+            InstallAction::RemoteDownload { tool, delay } => {
+                std::thread::sleep(delay);
+                self.remote_download(tool)
+            }
+            InstallAction::LocalDownload => match self.dev.clone() {
+                Some(dev) => self.build_dev(&dev),
+                None => self.local_download(),
+            },
+            InstallAction::UseLocalCache => match self.valid_cache() {
+                Some(path) => {
+                    self.artifact = Some(Artifact { path, compressed: true });
+                    StepOutcome::Ok
+                }
+                None => StepOutcome::Failed("local cache: no verified copy".to_string()),
+            },
+            InstallAction::Upload { via } => self.upload(via),
+            InstallAction::DeleteInstalled => match self.exec(&format!("rm -f {}", q(&self.binary()))) {
+                Ok(_) => StepOutcome::Ok,
+                Err(why) => StepOutcome::Failed(format!("delete {}: {why}", self.binary())),
+            },
+            InstallAction::UseServerDir(dir) => {
+                self.dir = match dir {
+                    ServerDir::XdgData => self.facts.xdg_dir.clone(),
+                    ServerDir::Setting(dir) => host_path(&dir, &self.facts.home),
+                };
+                match self.exec(&format!("mkdir -p {}", q(&self.dir))) {
+                    Ok(_) => StepOutcome::Ok,
+                    Err(why) => StepOutcome::Failed(format!("{}: {why}", self.dir)),
+                }
+            }
+            InstallAction::PruneOldVersions => self.prune(),
+            InstallAction::Done | InstallAction::GiveUp(_) => unreachable!("run() finishes on these"),
+        }
+    }
+
+    /// The binary's final path in the current dir.
+    fn binary(&self) -> String {
+        format!("{}/{}", self.dir, self.binary_name)
+    }
+
+    /// Zed's temp name for a transfer, next to the final path so the `mv`
+    /// is atomic.
+    fn temp(&self, compressed: bool) -> String {
+        let ext = if compressed { ".gz" } else { "" };
+        format!("{}/{}-download-{}{ext}", self.dir, self.binary_name, std::process::id())
+    }
+
+    fn target(&self) -> Target {
+        *self.facts.probe.target.as_ref().expect("only a supported host gets past the plan")
+    }
+
+    fn asset_name(&self) -> String {
+        manifest::asset_name(self.manifest.channel, &self.manifest.version, self.target())
+    }
+
+    /// The release asset's URL as the host sees it.
+    fn remote_url(&self) -> String {
+        match std::env::var(RELEASE_BASE_ENV).ok().filter(|b| !b.is_empty()) {
+            Some(base) => format!("{}/v{}/{}", base.trim_end_matches('/'), self.manifest.version, self.asset_name()),
+            None => planner::download_url(self.manifest.channel, &self.manifest.version, self.target()),
+        }
+    }
+
+    /// The release asset's URL as this machine sees it.
+    fn local_url(&self) -> String {
+        match std::env::var(RELEASE_BASE_LOCAL_ENV).ok().filter(|b| !b.is_empty()) {
+            Some(base) => format!("{}/v{}/{}", base.trim_end_matches('/'), self.manifest.version, self.asset_name()),
+            None => self.remote_url(),
+        }
+    }
+
+    /// Run a host script; `Ok(stdout)` when it exited 0, else its stderr (or
+    /// the exit status when it printed nothing).
+    fn exec(&self, script: &str) -> Result<String, String> {
+        let (out, err, code) = self.ssh.exec(self.conn, &sh(script))?;
+        match code {
+            0 => Ok(out),
+            _ if err.trim().is_empty() => Err(format!("exit {code}")),
+            _ => Err(err.trim().to_string()),
+        }
+    }
+
+    // ---- steps ----
+
+    /// Hash the installed binary; only if it is the one expected, run its
+    /// `version`. A binary that can't be executed at all is removed, since
+    /// the chain moves on to another dir and nothing should run it from
+    /// here.
+    fn verify(&mut self) -> StepOutcome {
+        let binary = self.binary();
+        let expected = match &self.source {
+            Source::Release => self.manifest.asset(self.target()).map(|a| a.binary_sha256.clone()).unwrap_or_default(),
+            Source::DevBuild { binary_sha256 } => binary_sha256.clone(),
+        };
+        let script = format!(
+            r#"b={b}
+[ -f "$b" ] || {{ echo missing; exit 0; }}
+if command -v sha256sum >/dev/null 2>&1; then h=$(sha256sum "$b"); else h=$(shasum -a 256 "$b"); fi
+h=${{h%% *}}
+echo "sha=$h"
+[ "$h" = {expected} ] || exit 0
+out=$("$b" version 2>&1)
+echo "rc=$?"
+printf 'out=%s\n' "$out""#,
+            b = q(&binary),
+            expected = q(&expected),
+        );
+        let out = match self.exec(&script) {
+            Ok(out) => out,
+            Err(why) => return StepOutcome::Failed(format!("verify {binary}: {why}")),
+        };
+        if out.trim() == "missing" {
+            return StepOutcome::Failed(format!("verify: {binary} is missing"));
+        }
+        let sha = fields(&out, "sha").next().unwrap_or_default().to_string();
+        let hashed = self.manifest.verify(self.target(), self.source.clone(), &sha);
+        if hashed != StepOutcome::Ok {
+            return hashed;
+        }
+        let rc: i32 = fields(&out, "rc").next().and_then(|rc| rc.parse().ok()).unwrap_or(-1);
+        let printed = out.split_once("out=").map(|(_, rest)| rest.trim().to_string()).unwrap_or_default();
+        if rc == 0 && printed == self.manifest.version {
+            return StepOutcome::Ok;
+        }
+        if rc == 126 && printed.contains("ermission denied") {
+            let _ = self.exec(&format!("rm -f {}", q(&binary)));
+            return StepOutcome::ExecDenied(format!(
+                "exec denied: {binary} can't be executed (a noexec mount, or no exec permission)"
+            ));
+        }
+        StepOutcome::VerifyMismatch {
+            expected: format!("version {}", self.manifest.version),
+            actual: if rc == 0 { format!("version {printed}") } else { format!("exit {rc}: {printed}") },
+        }
+    }
+
+    /// The host downloads the asset with `tool` into a temp name, then
+    /// extracts it.
+    fn remote_download(&mut self, tool: Downloader) -> StepOutcome {
+        self.statuses.enter(ConnectStatus::DownloadingServer);
+        let name = tool_name(tool);
+        let Some((_, path)) = self.facts.tools.iter().find(|(d, _)| *d == tool) else {
+            return StepOutcome::Failed(format!("{name}: not found on the host"));
+        };
+        let tmp = self.temp(true);
+        let fetch = match tool {
+            // Zed's flags, plus a stall limit and the status for `tried`.
+            Downloader::Curl => format!(
+                "{path} -f -L -sS --connect-timeout {CONNECT_TIMEOUT_SECS} --speed-limit 1 \
+                 --speed-time {STALL_SECS} -w 'http=%{{http_code}}\\n' -o \"$tmp\" {url}",
+                path = q(path),
+                url = q(&self.remote_url()),
+            ),
+            // `-S` prints the response headers, which carry the status.
+            Downloader::Wget => format!(
+                "{path} --connect-timeout={CONNECT_TIMEOUT_SECS} --read-timeout={STALL_SECS} --tries=1 \
+                 -nv -S -O \"$tmp\" {url}",
+                path = q(path),
+                url = q(&self.remote_url()),
+            ),
+        };
+        let script = format!(
+            "tmp={tmp}\nmkdir -p {dir} || exit 90\n{fetch}\nrc=$?\n[ $rc -eq 0 ] || rm -f \"$tmp\"\nexit $rc",
+            tmp = q(&tmp),
+            dir = q(&self.dir),
+        );
+        let (out, err, rc) = match self.ssh.exec(self.conn, &sh(&script)) {
+            Ok(r) => r,
+            Err(why) => return StepOutcome::Failed(format!("{name}: {why}")),
+        };
+        if rc == 0 {
+            self.statuses.enter(ConnectStatus::Installing);
+            return self.extract(&tmp, true, name);
+        }
+        if rc == 90 {
+            return self.write_failed(format!("{name}: can't create {}", self.dir), &err, false);
+        }
+        let http = match tool {
+            Downloader::Curl => out.lines().find_map(|l| l.strip_prefix("http=")?.trim().parse::<u16>().ok()),
+            Downloader::Wget => wget_status(&err),
+        };
+        let message = match http {
+            Some(code) if code >= 400 => format!("{name}: HTTP {code}"),
+            Some(code) if code > 0 => format!("{name}: HTTP {code}, exit {rc} ({})", exit_meaning(tool, rc)),
+            _ => format!("{name}: exit {rc} ({})", exit_meaning(tool, rc)),
+        };
+        // A transfer that got a 2xx and then failed may have run out of room.
+        let wrote = http.is_some_and(|c| (200..300).contains(&c));
+        self.write_failed(message, &err, wrote)
+    }
+
+    /// Zed's extract: `gunzip -f && chmod && mv` from the temp name to the
+    /// final path, all or nothing. `label` names the transfer in `tried`.
+    fn extract(&mut self, tmp: &str, compressed: bool, label: &str) -> StepOutcome {
+        let unpacked = tmp.strip_suffix(".gz").filter(|_| compressed).unwrap_or(tmp);
+        let unzip = if compressed { format!("gunzip -f {} && ", q(tmp)) } else { String::new() };
+        let script = format!(
+            "{unzip}chmod 755 {bin} && mv -f {bin} {dst} || {{ rc=$?; rm -f {tmp} {bin}; exit $rc; }}",
+            bin = q(unpacked),
+            dst = q(&self.binary()),
+            tmp = q(tmp),
+        );
+        match self.ssh.exec(self.conn, &sh(&script)) {
+            Ok((_, _, 0)) => StepOutcome::Ok,
+            Ok((_, err, rc)) => {
+                let what = if compressed { "extracting the .gz" } else { "installing the binary" };
+                self.write_failed(format!("{label}: {what} failed (exit {rc})"), &err, true)
+            }
+            Err(why) => StepOutcome::Failed(format!("{label}: extracting: {why}")),
+        }
+    }
+
+    /// Download the release asset on this machine into the server cache,
+    /// verified against the manifest before it is kept.
+    fn local_download(&mut self) -> StepOutcome {
+        let Some(dir) = cache_dir() else {
+            return StepOutcome::Failed("local download: $HOME is not set".to_string());
+        };
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            return StepOutcome::Failed(format!("local download: {}: {e}", dir.display()));
+        }
+        let asset = self.asset_name();
+        let part = dir.join(format!(".{asset}.part"));
+        let run = Command::new("curl")
+            .args(["-f", "-L", "-sS", "--connect-timeout", &CONNECT_TIMEOUT_SECS.to_string()])
+            .args(["--speed-limit", "1", "--speed-time", &STALL_SECS.to_string()])
+            .args(["-w", "%{http_code}", "-o"])
+            .arg(&part)
+            .arg(self.local_url())
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output();
+        let out = match run {
+            Ok(out) => out,
+            Err(e) => return StepOutcome::Failed(format!("local download: running curl: {e}")),
+        };
+        if !out.status.success() {
+            let _ = std::fs::remove_file(&part);
+            let rc = out.status.code().unwrap_or(-1);
+            let http: u16 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap_or(0);
+            return StepOutcome::Failed(match http {
+                code if code >= 400 => format!("local download: HTTP {code}"),
+                0 => format!("local download: exit {rc} ({})", exit_meaning(Downloader::Curl, rc)),
+                code => format!("local download: HTTP {code}, exit {rc} ({})", exit_meaning(Downloader::Curl, rc)),
+            });
+        }
+        let expected = self.manifest.asset(self.target()).map(|a| a.sha256.clone()).unwrap_or_default();
+        let actual = sha256_file(&part).unwrap_or_default();
+        if actual != expected {
+            let _ = std::fs::remove_file(&part);
+            return StepOutcome::Failed(format!("local download: the .gz's sha256 is {actual}, expected {expected}"));
+        }
+        let cached = dir.join(&asset);
+        if let Err(e) = std::fs::rename(&part, &cached) {
+            return StepOutcome::Failed(format!("local download: {}: {e}", cached.display()));
+        }
+        self.artifact = Some(Artifact { path: cached, compressed: true });
+        StepOutcome::Ok
+    }
+
+    /// The cached `.gz` for this release and host, if its hash is the
+    /// manifest's. An unsupported host has none.
+    fn valid_cache(&self) -> Option<PathBuf> {
+        self.facts.probe.target.as_ref().ok()?;
+        let path = cache_dir()?.join(self.asset_name());
+        let expected = &self.manifest.asset(self.target())?.sha256;
+        (sha256_file(&path)? == *expected).then_some(path)
+    }
+
+    /// Build hut-server from this checkout for the host (`dev_build`); its
+    /// own hash becomes the one verification expects.
+    fn build_dev(&mut self, dev: &DevBuild) -> StepOutcome {
+        let fail = |why: String| StepOutcome::Failed(format!("dev build: {why}"));
+        let src = Path::new(env!("CARGO_MANIFEST_DIR"));
+        if !src.join("crates/hut-server/Cargo.toml").is_file() {
+            return fail(format!("no hut-server source checkout at {}", src.display()));
+        }
+        let target_dir = match std::env::var_os("CARGO_TARGET_DIR") {
+            Some(dir) => src.join(dir),
+            None => src.join("target"),
+        }
+        .join("hut-server-dev");
+        // Cargo's own output goes to stderr: stdout is the caller's report.
+        let status = Command::new("cargo")
+            .args(dev.cargo_args(&target_dir))
+            .current_dir(src)
+            .stdin(Stdio::null())
+            .stdout(std::io::stderr())
+            .status();
+        match status {
+            Ok(s) if s.success() => {}
+            Ok(s) => return fail(format!("cargo {} failed ({s})", dev.cargo_args(&target_dir).join(" "))),
+            Err(e) => return fail(format!("running cargo: {e}")),
+        }
+        let bin = dev.binary_path(&target_dir);
+        let Some(binary_sha256) = sha256_file(&bin) else {
+            return fail(format!("no binary at {}", bin.display()));
+        };
+        self.source = Source::DevBuild { binary_sha256 };
+        if !dev.compress {
+            self.artifact = Some(Artifact { path: bin, compressed: false });
+            return StepOutcome::Ok;
+        }
+        let gz = bin.with_extension("gz");
+        let zipped = std::fs::File::create(&gz).map_err(|e| e.to_string()).and_then(|file| {
+            let status = Command::new("gzip").args(["-n", "-c"]).arg(&bin).stdout(file).status();
+            match status {
+                Ok(s) if s.success() => Ok(()),
+                Ok(s) => Err(format!("gzip failed ({s})")),
+                Err(e) => Err(e.to_string()),
+            }
+        });
+        if let Err(why) = zipped {
+            return fail(format!("compressing {}: {why}", bin.display()));
+        }
+        self.artifact = Some(Artifact { path: gz, compressed: true });
+        StepOutcome::Ok
+    }
+
+    /// Upload the local copy to a temp name on the host, then extract it.
+    fn upload(&mut self, via: UploadVia) -> StepOutcome {
+        self.statuses.enter(ConnectStatus::UploadingServer);
+        let Some((path, compressed)) = self.artifact.as_ref().map(|a| (a.path.clone(), a.compressed)) else {
+            return StepOutcome::Failed("upload: nothing to upload".to_string());
+        };
+        if let Err(why) = self.exec(&format!("mkdir -p {}", q(&self.dir))) {
+            return self.write_failed(format!("upload: can't create {}", self.dir), &why, false);
+        }
+        let tmp = self.temp(compressed);
+        let sent = match via {
+            UploadVia::Sftp => self.ssh.upload_sftp(self.conn, &path, &tmp),
+            UploadVia::Scp => self.ssh.upload_scp(self.conn, &path, &tmp),
+        };
+        if let Err(why) = sent {
+            let _ = self.exec(&format!("rm -f {}", q(&tmp)));
+            return self.write_failed(format!("upload: {why}"), &why, true);
+        }
+        self.statuses.enter(ConnectStatus::Installing);
+        self.extract(&tmp, compressed, "upload")
+    }
+
+    /// Delete old versions of this channel from the current dir.
+    fn prune(&mut self) -> StepOutcome {
+        let listing = match self.exec(&format!("ls -1 {}", q(&self.dir))) {
+            Ok(out) => out,
+            Err(why) => return StepOutcome::Failed(format!("prune {}: {why}", self.dir)),
+        };
+        let installed: Vec<String> = listing.lines().map(str::to_string).collect();
+        let old = planner::prune_candidates(&installed, self.manifest.channel, &self.manifest.version);
+        if old.is_empty() {
+            return StepOutcome::Ok;
+        }
+        let paths: Vec<String> = old.iter().map(|name| q(&format!("{}/{name}", self.dir))).collect();
+        match self.exec(&format!("rm -f {}", paths.join(" "))) {
+            Ok(_) => StepOutcome::Ok,
+            Err(why) => StepOutcome::Failed(format!("prune {}: {why}", self.dir)),
+        }
+    }
+
+    // ---- full disks ----
+
+    /// A failed step that wrote to the install dir: a full disk if the tool
+    /// said so, or if `wrote` (the transfer was under way) and the dir's
+    /// filesystem is nearly out of space. Anything else is `message`.
+    fn write_failed(&self, message: String, stderr: &str, wrote: bool) -> StepOutcome {
+        let said_so = ["No space left", "Disk quota exceeded", "quota exceeded"].iter().any(|m| stderr.contains(m));
+        if said_so || wrote {
+            let free = self.free_bytes();
+            if said_so || free.is_some_and(|f| f < LOW_SPACE) {
+                return StepOutcome::DiskFull { path: self.dir.clone(), free_bytes: free.unwrap_or(0) };
+            }
+        }
+        StepOutcome::Failed(message)
+    }
+
+    /// Free bytes on the filesystem holding the install dir (or its nearest
+    /// existing ancestor).
+    fn free_bytes(&self) -> Option<u64> {
+        let script = format!(
+            "d={}\nwhile [ ! -d \"$d\" ]; do d=$(dirname \"$d\"); done\ndf -Pk \"$d\" | awk 'NR==2 {{print $4}}'",
+            q(&self.dir)
+        );
+        let kib: u64 = self.exec(&script).ok()?.trim().parse().ok()?;
+        Some(kib * 1024)
+    }
+}
+
+/// The status of the last response `wget -S` printed (the final hop of a
+/// redirect chain).
+fn wget_status(stderr: &str) -> Option<u16> {
+    stderr
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("HTTP/")?.split_whitespace().nth(1)?.parse().ok())
+        .last()
+}
+
+/// What a download tool's exit status means, for `tried`.
+fn exit_meaning(tool: Downloader, rc: i32) -> &'static str {
+    match (tool, rc) {
+        (Downloader::Curl, 6) => "couldn't resolve the host",
+        (Downloader::Curl, 7) => "couldn't connect",
+        (Downloader::Curl, 18) => "partial file",
+        (Downloader::Curl, 22) => "HTTP error",
+        (Downloader::Curl, 23) => "write error",
+        (Downloader::Curl, 28) => "timed out",
+        (Downloader::Curl, 35) => "TLS handshake failed",
+        (Downloader::Curl, 56) => "receive error",
+        (Downloader::Curl, 60) => "certificate problem",
+        (Downloader::Wget, 3) => "file I/O error",
+        (Downloader::Wget, 4) => "network failure",
+        (Downloader::Wget, 5) => "TLS verification failed",
+        (Downloader::Wget, 8) => "server error response",
+        (_, 126 | 127) => "couldn't run the tool",
+        _ => "failed",
+    }
+}
+
+/// `~/.term-hut/server-cache`: verified release assets, kept for the next
+/// host that needs the same one.
+fn cache_dir() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
+    Some(PathBuf::from(home).join(".term-hut/server-cache"))
+}
+
+/// SHA-256 of a local file, lowercase hex.
+fn sha256_file(path: &Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    Some(Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect())
 }

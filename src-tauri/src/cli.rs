@@ -357,16 +357,105 @@ pub fn parse() -> Launch {
 /// printing the stages as they start and the result. Exits non-zero when the
 /// install gave up.
 fn remote_install(host: &str, opts: &RemoteOpts, json: bool) -> Result<(), String> {
-    let _ = (host, opts, json);
-    todo!("D3.1: th remote install")
+    let ssh = crate::ssh::SshManager::default();
+    let mut stages = Vec::new();
+    let result = crate::remote::install::install(&ssh, &ssh_conn(host), &opts.install(), &mut |status| {
+        if !json {
+            eprintln!("{}…", status.label());
+        }
+        stages.push(status);
+    });
+    let summary = match &result {
+        Ok(installed) => serde_json::json!({
+            "ok": true, "binary": installed.binary, "tried": installed.tried, "stages": stages,
+        }),
+        Err(err) => serde_json::json!({ "ok": false, "error": err, "stages": stages }),
+    };
+    if json {
+        println!("{summary}");
+    }
+    match result {
+        Ok(installed) => {
+            if !json {
+                for step in &installed.tried {
+                    println!("recovered from: {step}");
+                }
+                println!("installed {}", installed.binary);
+            }
+            Ok(())
+        }
+        Err(err) => {
+            if !json {
+                println!("{}", err.detail);
+                print_remote_error("", &err);
+            }
+            Err(format!("installing hut-server on {host} failed at {}", snake(&err.stage)))
+        }
+    }
 }
 
 /// `th remote doctor`: run `remote::doctor::run` against `host` and print
 /// each stage with pass/fail and its error. Exits non-zero when a stage
 /// failed.
 fn remote_doctor(host: &str, opts: &RemoteOpts, json: bool) -> Result<(), String> {
-    let _ = (host, opts, json);
-    todo!("D3.5: th remote doctor")
+    let ssh = crate::ssh::SshManager::default();
+    let report = crate::remote::doctor::run(&ssh, &ssh_conn(host), &opts.install());
+    if json {
+        println!("{}", serde_json::to_string(&report).map_err(|e| e.to_string())?);
+    } else {
+        for row in &report.checks {
+            match &row.error {
+                None => println!("{:<10} pass", row.check.name()),
+                Some(err) => {
+                    println!("{:<10} fail  {}", row.check.name(), err.detail);
+                    print_remote_error("           ", err);
+                }
+            }
+        }
+    }
+    if report.ok {
+        Ok(())
+    } else {
+        Err(format!("{host}: a check failed"))
+    }
+}
+
+/// The parts of a `RemoteError` beyond its detail, indented under it: its
+/// kind and stage, what was tried, and the remedy.
+fn print_remote_error(indent: &str, err: &hut_proto::RemoteError) {
+    println!("{indent}{} failure at {}", snake(&err.kind), snake(&err.stage));
+    for step in &err.tried {
+        println!("{indent}tried: {step}");
+    }
+    println!("{indent}remedy: {}", snake(&err.remedy));
+}
+
+/// A `RemoteError` field's stable snake_case name (`host_key`, `fixable`).
+fn snake(value: &impl serde::Serialize) -> String {
+    serde_json::to_value(value).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default()
+}
+
+/// `[user@]host[:port]` (or a ~/.ssh/config alias) as the connection the
+/// ssh module resolves against ~/.ssh/config.
+fn ssh_conn(spec: &str) -> crate::ssh::SshConn {
+    let (user, rest) = match spec.split_once('@') {
+        Some((user, rest)) => (Some(user.to_string()), rest),
+        None => (None, spec),
+    };
+    let (host, port) = match rest.rsplit_once(':') {
+        Some((host, port)) if port.parse::<u16>().is_ok() => (host, port.parse().ok()),
+        _ => (rest, None),
+    };
+    crate::ssh::SshConn { host: host.to_string(), user, port }
+}
+
+impl RemoteOpts {
+    fn install(&self) -> crate::remote::install::InstallOptions {
+        crate::remote::install::InstallOptions {
+            upload_binary_over_ssh: self.upload_binary_over_ssh,
+            server_dir: self.server_dir.clone(),
+        }
+    }
 }
 
 // --- `th agent run` --------------------------------------------------------
