@@ -63,7 +63,7 @@ fn fixture(args: &[&str]) -> Output {
 
 /// Run `sshd-fixture.sh` with `args` in fixture scope `scope`.
 fn fixture_in(scope: &str, args: &[&str]) -> Output {
-    Command::new(script()).args(args).env("HUT_FIXTURE_SCOPE", scope).output().expect("run sshd-fixture.sh")
+    fixture_for(std::process::id(), scope, args)
 }
 
 /// Parse `up`/`env` output into its `KEY=VALUE` pairs.
@@ -482,14 +482,123 @@ fn a_user_state_dir_is_left_alone() {
 
 // --- sharing the machine --------------------------------------------------------
 
-/// The names of the running containers, or the networks (`kind`), that `up`
-/// labelled with namespace `scope_label`.
+/// The names of the containers (running or not), or the networks (`kind`),
+/// that `up` labelled with namespace `scope_label`.
 fn docker_names(kind: &str, scope_label: &str) -> Vec<String> {
-    let out = Command::new("docker")
-        .args([kind, "ls", "--format", "{{.Names}}", "--filter", &format!("label=hut.fixture.ns={scope_label}")])
+    let filter = format!("label=hut.fixture.ns={scope_label}");
+    let args: Vec<&str> = match kind {
+        "container" => vec!["container", "ls", "-a", "--format", "{{.Names}}", "--filter", &filter],
+        _ => vec!["network", "ls", "--format", "{{.Name}}", "--filter", &filter],
+    };
+    let out = Command::new("docker").args(&args).output().unwrap();
+    assert!(out.status.success(), "docker {args:?} failed:\n{}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).lines().map(str::to_string).collect()
+}
+
+/// Run `sshd-fixture.sh` with `args` in fixture scope `scope` on behalf of
+/// the process `owner` (`HUT_FIXTURE_OWNER`).
+fn fixture_for(owner: u32, scope: &str, args: &[&str]) -> Output {
+    Command::new(script())
+        .args(args)
+        .env("HUT_FIXTURE_SCOPE", scope)
+        .env("HUT_FIXTURE_OWNER", owner.to_string())
+        .output()
+        .expect("run sshd-fixture.sh")
+}
+
+/// Wait up to `secs` seconds for `done`.
+fn eventually(secs: u64, done: impl Fn() -> bool) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    while std::time::Instant::now() < deadline {
+        if done() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    done()
+}
+
+/// A scope's containers and network go once the last process that brought
+/// it up (`HUT_FIXTURE_OWNER`) has exited, however it exited: a test binary
+/// that finishes, panics or is killed never leaves them behind (leaked
+/// networks exhaust docker's address pools). While any owner is alive they
+/// stay.
+#[test]
+fn a_scope_is_torn_down_once_the_last_process_using_it_exits() {
+    if !enabled() {
+        return;
+    }
+    let scope = format!("selftest-owner-{}", std::process::id());
+    let spawn = || Command::new("sleep").arg("600").spawn().expect("spawn sleep");
+    let (mut first, mut second) = (spawn(), spawn());
+    let up = |owner: u32| {
+        let out = fixture_for(owner, &scope, &["up", "--name", "hut-fixself-owner"]);
+        assert!(out.status.success(), "up failed:\n{}", String::from_utf8_lossy(&out.stderr));
+        parse_env(&out)
+    };
+    let env = up(first.id());
+    up(second.id());
+    let ns = env["HUT_SSH_IT_NS"].clone();
+    assert!(!docker_names("network", &ns).is_empty(), "no network labelled {ns}");
+
+    let _ = first.kill();
+    let _ = first.wait();
+    std::thread::sleep(std::time::Duration::from_secs(5));
+    assert_eq!(docker_names("container", &ns).len(), 2, "torn down while an owner is alive");
+    assert!(!docker_names("network", &ns).is_empty(), "the network went while an owner is alive");
+
+    let _ = second.kill();
+    let _ = second.wait();
+    assert!(
+        eventually(60, || docker_names("container", &ns).is_empty() && docker_names("network", &ns).is_empty()),
+        "left behind: {:?} {:?}",
+        docker_names("container", &ns),
+        docker_names("network", &ns)
+    );
+}
+
+/// `gc --hours N` removes fixture containers and networks (those `up`
+/// labelled) created more than N hours ago, and nothing younger; `--ns`
+/// keeps it to one namespace. It goes by the label, never by name: a
+/// container named like a fixture but not labelled as one is left alone.
+#[test]
+fn gc_removes_fixture_objects_older_than_the_cutoff_and_nothing_else() {
+    if !enabled() {
+        return;
+    }
+    let scope = format!("selftest-gc-{}", std::process::id());
+    let out = fixture_in(&scope, &["up", "--name", "hut-fixself-gc"]);
+    assert!(out.status.success(), "up failed:\n{}", String::from_utf8_lossy(&out.stderr));
+    let env = parse_env(&out);
+    let ns = env["HUT_SSH_IT_NS"].clone();
+    let image = Command::new("docker")
+        .args(["inspect", "-f", "{{.Config.Image}}", &env["HUT_SSH_IT_ASSET_CONTAINER"]])
         .output()
         .unwrap();
-    String::from_utf8_lossy(&out.stdout).lines().map(str::to_string).collect()
+    let image = String::from_utf8_lossy(&image.stdout).trim().to_string();
+    let bystander = format!("hut-fixself-bystander-{ns}");
+    let made = Command::new("docker")
+        .args(["run", "-d", "--name", &bystander, "--entrypoint", "sleep", &image, "600"])
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "bystander: {}", String::from_utf8_lossy(&made.stderr));
+    let exists = |name: &str| {
+        Command::new("docker").args(["inspect", name]).output().map(|o| o.status.success()).unwrap_or(false)
+    };
+
+    let kept = fixture_in(&scope, &["gc", "--hours", "1", "--ns", &ns]);
+    assert!(kept.status.success(), "gc failed:\n{}", String::from_utf8_lossy(&kept.stderr));
+    assert_eq!(docker_names("container", &ns).len(), 2, "gc removed a young container");
+    assert!(!docker_names("network", &ns).is_empty(), "gc removed a young network");
+
+    let gone = fixture_in(&scope, &["gc", "--hours", "0", "--ns", &ns]);
+    assert!(gone.status.success(), "gc failed:\n{}", String::from_utf8_lossy(&gone.stderr));
+    let (containers, networks) = (docker_names("container", &ns), docker_names("network", &ns));
+    let bystander_left = exists(&bystander);
+    let _ = Command::new("docker").args(["rm", "-f", &bystander]).output();
+    assert!(containers.is_empty(), "gc left containers: {containers:?}");
+    assert!(networks.is_empty(), "gc left networks: {networks:?}");
+    assert!(bystander_left, "gc removed a container it didn't label");
 }
 
 /// Several `up`s at once on a scope with no network and no asset server yet
