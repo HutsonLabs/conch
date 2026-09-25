@@ -11,6 +11,15 @@ import { remoteKey } from "./remoteStatus.js";
 /// format change can't be misread as today's.
 const PREFIX = "termhut.remoteBackup.v1:";
 
+/// The entries in `entries` under the workspace rooted at `root`. The root
+/// may be spelled with a trailing slash, and may be `/` itself — a naive
+/// `root + "/"` prefix would be `//` there and match nothing, stranding the
+/// backups for good.
+export function backupsUnder(entries, root) {
+  const prefix = root.endsWith("/") ? root : `${root}/`;
+  return entries.filter((e) => e.path.startsWith(prefix));
+}
+
 /// A backup store over `storage` (localStorage's interface). `put`, `get`,
 /// `remove`, and `list(conn?)` of `{ conn, path, text, baseHash, savedAt }`.
 ///

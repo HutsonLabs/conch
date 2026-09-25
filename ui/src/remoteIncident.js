@@ -111,6 +111,45 @@ export function createIncidentLog() {
   };
 }
 
+/// The incident card's lifecycle, per workspace: which store changes put a
+/// card up, redraw it or take it down, and which are a comeback.
+/// `change(key, entry)` → `{ card, reconnected }`, where `card` is `"new"`,
+/// `"update"`, `"close"` or null; `dismiss(key)` is the card's close button;
+/// `current(key)` is the error the card shows.
+///
+/// While a workspace is connecting or reconnecting its failures are still
+/// being retried (requests queue behind the flush), so they earn no card yet.
+/// A dismissed card stays dismissed until its incident ends; recovering ends
+/// it, so the next failure is a new card.
+export function createIncidentBoard() {
+  const log = createIncidentLog();
+  const lastState = new Map(); // key -> the state before the latest change
+  const shown = new Set(); // keys whose card is on screen
+  return {
+    change(key, entry) {
+      const prev = lastState.get(key);
+      lastState.set(key, entry.state);
+      if (entry.state === "connected") {
+        log.resolve(key);
+        const card = shown.delete(key) ? "close" : null;
+        return { card, reconnected: prev === "reconnecting" || prev === "disconnected" };
+      }
+      const retrying = entry.state === "connecting" || entry.state === "reconnecting";
+      if (!entry.error || retrying) return { card: null, reconnected: false };
+      const before = log.current(key);
+      const { isNew } = log.report(key, entry.error);
+      if (isNew) {
+        shown.add(key);
+        return { card: "new", reconnected: false };
+      }
+      const changed = shown.has(key) && log.current(key) !== before;
+      return { card: changed ? "update" : null, reconnected: false };
+    },
+    dismiss: (key) => void shown.delete(key),
+    current: (key) => log.current(key),
+  };
+}
+
 /// The one note a daemon restart earns (`remote://restarted`): the server was
 /// restarted and the session picked back up, naming what was restored when
 /// the backend says.
@@ -126,17 +165,34 @@ export function restartNote(host, rehydrated) {
   return parts.length ? `${note} — restored ${parts.join(", ")}` : note;
 }
 
-/// Run a remedy button. `fx`: `{ invoke, openTerminal, openSettings, copy }`.
+/// The `remote.server_dir` setting as the installer takes it: absolute, `~`,
+/// or under `~/` (install.rs host_path_expr), trimmed; null when unset or
+/// spelled any other way. A relative path would depend on the exec channel's
+/// working directory, and `~user/` is not resolved, so neither is ever sent.
+export function serverDirSetting(value) {
+  if (typeof value !== "string") return null;
+  const dir = value.trim();
+  return dir.startsWith("/") || dir === "~" || dir.startsWith("~/") ? dir : null;
+}
+
+/// Run a remedy button. `fx`: `{ invoke, openTerminal, openSettings, copy,
+/// serverDir? }`.
 ///
 /// "Open terminal on host" is local by design (it must work with the server
 /// down) and "Set server directory…" opens the setting rather than guessing a
 /// path. The copy remedies copy what the backend composes (the doctor report,
 /// the install command). Everything else is the backend's `remote_remedy`;
 /// its rejection is passed back so the caller can say the remedy failed.
+///
+/// The server directory lives in the UI's settings, so every `remote_remedy`
+/// carries it (`serverDir`, when set and valid): that is how the Retry after
+/// "Set server directory…" installs where the user said, and how the copied
+/// install command names the same place.
 export async function runRemedy(fx, conn, remedy) {
   if (remedy === "open_terminal_on_host") return fx.openTerminal(conn);
   if (remedy === "set_server_directory") return fx.openSettings("remote");
-  const out = await fx.invoke("remote_remedy", { conn, remedy });
+  const serverDir = serverDirSetting(fx.serverDir?.());
+  const out = await fx.invoke("remote_remedy", serverDir ? { conn, remedy, serverDir } : { conn, remedy });
   if (remedy === "copy_diagnostics" || remedy === "copy_install_command") {
     await fx.copy(String(out ?? ""));
   }

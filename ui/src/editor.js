@@ -38,8 +38,9 @@ import { mapCodeActions, renameTarget, validateRename, renameName } from "./lspM
 import { COLOR_RE, parseColor, openColorPicker, closeColorPicker } from "./colorpicker.js";
 import { TabStrip } from "./tabstrip.js";
 import { createEditorCore } from "./editorCore.js";
-import { remoteSaver, remoteBackups, onRemoteReconnected, hostName, conflictDiffText } from "./remoteUi.js";
-import { saveStatusText, CONFLICT_CHOICES } from "./remoteSave.js";
+import { remoteSaver, remoteBackups, onRemoteReconnected, hostName } from "./remoteUi.js";
+import { saveStatusText, conflictDiffText, CONFLICT_CHOICES } from "./remoteSave.js";
+import { backupsUnder } from "./remoteBackup.js";
 import { remoteKey } from "./remoteStatus.js";
 import { isSyntaxMark, usesProseFont } from "./mdStyle.js";
 import {
@@ -1799,9 +1800,10 @@ function baseExtensions(lang, readOnly = false, prose = false) {
         }
         // A restored backup is put back without saving: nothing is written
         // to a host until the user saves (remote-server.md §3).
-        if (restoringBackup) return;
-        if (owner?.conn) scheduleBackup(owner);
-        core.scheduleSave();
+        if (!restoringBackup) {
+          if (owner?.conn) scheduleBackup(owner);
+          core.scheduleSave();
+        }
       }
       if (u.docChanged || u.selectionSet) scheduleCursorPersist();
       if (u.selectionSet) scheduleBlame(false); // caret moved lines → re-blame
@@ -2661,8 +2663,14 @@ function scheduleBackup(tab) {
 }
 
 /// A remote workspace is back: re-check its unsaved buffers against the host
-/// and flag the ones that changed there. Nothing is saved until the user
-/// saves.
+/// and flag the ones that changed there, then — for the workspace on screen —
+/// put back the backups no tab holds yet (a launch while the host was
+/// unreachable couldn't open them). Nothing is saved until the user saves.
+async function remoteReconnected(conn) {
+  await recheckRemoteBuffers(conn);
+  if (activeRoot && remoteKey(activeConn()) === remoteKey(conn)) await restoreRemoteBuffers(conn, activeRoot);
+}
+
 async function recheckRemoteBuffers(conn) {
   const key = remoteKey(conn);
   let results;
@@ -2685,9 +2693,14 @@ async function recheckRemoteBuffers(conn) {
 /// the workspace at `root` on `conn`: each opens in its tab with the backed-up
 /// text, unsaved, and is tracked at its original base hash so the save the
 /// user eventually makes is still conflict-checked. A file the host can't
-/// serve right now keeps its backup for next time.
+/// serve right now keeps its backup for next time. A file already loaded in
+/// a tab (a restore on reconnect, next to live buffers) is left alone: its
+/// buffer is newer than its backup.
 async function restoreRemoteBuffers(conn, root) {
-  const left = remoteBackups.list(conn).filter((b) => b.path.startsWith(root + "/"));
+  const key = remoteKey(conn);
+  const loaded = (path) => tabs.some((t) =>
+    t.kind === "file" && t.path === path && (t === core.viewTab || t.state) && remoteKey(t.conn) === key);
+  const left = backupsUnder(remoteBackups.list(conn), root).filter((b) => !loaded(b.path));
   let restored = 0;
   for (const b of left) {
     if (activeRoot !== root) return; // switched away mid-restore
@@ -2872,7 +2885,7 @@ export function initEditor() {
     const tab = core.viewTab;
     if (tab?.conflict && tab.conn) resolveRemoteConflict(tab, "diff");
   });
-  onRemoteReconnected(recheckRemoteBuffers);
+  onRemoteReconnected(remoteReconnected);
 
   // External file changes for open buffers. Coalesced like the tree's watcher
   // — git checkouts and saves land in bursts — then each touched open tab

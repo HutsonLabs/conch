@@ -70,6 +70,10 @@ export function createRemoteStatus() {
       const key = remoteKey(p?.conn);
       if (!key || !p.error) return;
       const prev = entries.get(key);
+      // A failure on a healthy link (one request refused) is finished news:
+      // recorded, it would be inherited as the cause of the next outage that
+      // brings no error of its own, and would outrank that outage's real one.
+      if (prev?.state === "connected") return;
       // The failure is recorded; whether the workspace is down is the state
       // event's to say, not this one's. A milder error doesn't displace the
       // cause already on record: the per-command failures that follow a

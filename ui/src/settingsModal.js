@@ -38,6 +38,7 @@ import { invoke, listen } from "./tauri.js";
 import { BUILTIN_THEMES } from "./themes.js";
 import { peerBadge, ensurePeerStyles, openPeerPair } from "./peerPair.js";
 import { confirmDialog, toast } from "./toast.js";
+import { serverDirSetting } from "./remoteIncident.js";
 import { unbindAnchorPeer } from "./anchors.js";
 
 // The row types that are not a stored preference: each reports on something
@@ -291,7 +292,10 @@ const SECTIONS = [
       { key: "remoteServerDir", type: "text", label: "Server directory",
         placeholder: "~/.hut_server (default)",
         hint: "Where term.hut installs its server on SSH hosts, for a host whose home " +
-          "directory can't run programs (mounted noexec). An absolute path, or one under ~/." },
+          "directory can't run programs (mounted noexec). An absolute path, or one under ~/. " +
+          "Used by the next connect's Retry or Reinstall.",
+        // The installer refuses anything else, and a remedy never sends it.
+        validate: (v) => (v.trim() && !serverDirSetting(v) ? "Use an absolute path, or one under ~/" : "") },
     ],
   },
   {
@@ -1152,7 +1156,19 @@ class SettingsModal {
     input.autocapitalize = "off";
     input.placeholder = f.placeholder ?? "";
     input.value = settings()[f.key];
-    input.addEventListener("input", () => setSettings({ [f.key]: input.value }));
+    // A field with `validate(value) -> message` flags what it would refuse
+    // as you type; the value is still stored, so a half-typed path survives.
+    // (ariaInvalid reflects the attribute; null removes it.)
+    const check = () => {
+      const problem = f.validate(input.value);
+      input.title = problem;
+      input.ariaInvalid = problem ? "true" : null;
+    };
+    input.addEventListener("input", () => {
+      setSettings({ [f.key]: input.value });
+      if (f.validate) check();
+    });
+    if (f.validate) check();
     return input;
   }
 

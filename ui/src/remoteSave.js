@@ -102,26 +102,77 @@ export const CONFLICT_CHOICES = [
 ];
 
 /// The status line for a save result on `host`. A landed save says nothing
-/// (the editor's own "saved" dot covers it).
+/// (the editor's own "saved" dot covers it). A result whose local backup
+/// didn't land (`backedUp: false`, a full localStorage) says the text exists
+/// only in this window, rather than promising it is kept.
 export function saveStatusText(result, host) {
+  const unsafe = result?.backedUp === false;
   switch (result?.status) {
     case "deferred":
-      return `${host} is offline — kept locally, save again once it's back`;
+      return unsafe
+        ? `${host} is offline and the local backup is full — your edits exist only in this window; save again once it's back`
+        : `${host} is offline — kept locally, save again once it's back`;
     case "conflict":
-      return `Changed on ${host} since you opened it — pick which version to keep`;
+      return unsafe
+        ? `Changed on ${host} since you opened it — pick which version to keep (your edits exist only in this window)`
+        : `Changed on ${host} since you opened it — pick which version to keep`;
     default:
       return "";
   }
 }
 
+/// Past this many line pairs the save-conflict diff stops aligning lines and
+/// shows the two versions whole: the LCS table is rows × columns.
+const DIFF_CELLS = 4_000_000;
+
+/// A unified-style diff from `from` to `to` (whole files, one hunk), for the
+/// save-conflict dialog's "Show diff". Rendered by diff.js like any diff tab.
+export function conflictDiffText(from, to) {
+  const a = from.split("\n");
+  const b = to.split("\n");
+  const out = ["@@ the host's version → yours @@"];
+  if (a.length * b.length > DIFF_CELLS) {
+    for (const l of a) out.push("-" + l);
+    for (const l of b) out.push("+" + l);
+    return out.join("\n");
+  }
+  // lcs[i][j]: common lines between a[i..] and b[j..], filled back to front.
+  const w = b.length + 1;
+  const lcs = new Uint32Array((a.length + 1) * w);
+  for (let i = a.length - 1; i >= 0; i--)
+    for (let j = b.length - 1; j >= 0; j--)
+      lcs[i * w + j] = a[i] === b[j]
+        ? lcs[(i + 1) * w + j + 1] + 1
+        : Math.max(lcs[(i + 1) * w + j], lcs[i * w + j + 1]);
+  let i = 0;
+  let j = 0;
+  while (i < a.length || j < b.length) {
+    if (i < a.length && j < b.length && a[i] === b[j]) {
+      out.push(" " + a[i++]);
+      j++;
+    } else if (i < a.length && (j === b.length || lcs[(i + 1) * w + j] >= lcs[i * w + j + 1])) {
+      out.push("-" + a[i++]); // removals first, as git prints them
+    } else {
+      out.push("+" + b[j++]);
+    }
+  }
+  return out.join("\n");
+}
+
+/// `text` with CRLF (and lone CR) line breaks as LF: what CodeMirror's
+/// `doc.toString()` gives back for any file, so the host's text must be
+/// compared in this form to tell whether a buffer still matches it.
+const lf = (text) => text.replace(/\r\n?/g, "\n");
+
 /// The save flow. `fx`: `{ invoke, backups, isOffline(conn) }`.
 ///
 /// Per (connection, path) it tracks the base hash (what the host held when
-/// the buffer last agreed with it), the text at that base (so editing back
-/// to it reads clean), and a state: `clean`, `dirty`, `deferred` (saved
-/// while disconnected, kept in the backup) or `conflict` (the host moved on;
-/// the user must choose). Local files (conn null) get the reads and writes
-/// but none of the bookkeeping: no backup, and no base hash sent.
+/// the buffer last agreed with it), the text at that base, LF-normalized as
+/// the editor holds it (so editing back to it reads clean), and a state:
+/// `clean`, `dirty`, `deferred` (saved while disconnected, kept in the
+/// backup) or `conflict` (the host moved on; the user must choose). Local
+/// files (conn null) get the reads and writes but none of the bookkeeping:
+/// no backup, and no base hash sent.
 export function createRemoteSaver({ invoke, backups, isOffline }) {
   const bufs = new Map(); // `${remoteKey}\0${path}` -> { conn, path, base, baseText, state, remoteHash }
   const keyOf = (path, conn) => `${remoteKey(conn)}\u0000${path}`;
@@ -140,11 +191,15 @@ export function createRemoteSaver({ invoke, backups, isOffline }) {
     return { text: r.text, hash: r.hash ?? (await sha256Hex(r.text)) };
   }
 
+  /// Back `text` up; true when the backup landed (a full localStorage
+  /// refuses it, and the save's result must then say so).
   const backup = (b, text) => backups.put(b.conn, b.path, { text, baseHash: b.base });
+  /// `result`, marked when its text couldn't be backed up.
+  const held = (result, backedUp) => (backedUp ? result : { ...result, backedUp: false });
 
   /// The buffer now agrees with the host at `hash`.
   function settle(b, text, hash) {
-    Object.assign(b, { base: hash, baseText: text, state: "clean", remoteHash: null });
+    Object.assign(b, { base: hash, baseText: lf(text), state: "clean", remoteHash: null });
     backups.remove(b.conn, b.path);
   }
 
@@ -157,13 +212,13 @@ export function createRemoteSaver({ invoke, backups, isOffline }) {
       r = await invoke("fs_write_text", { path: b.path, contents: text, conn: b.conn, baseHash });
     } catch (e) {
       const c = parseConflict(e);
-      backup(b, text);
+      const backedUp = backup(b, text);
       if (!c) {
         b.state = "dirty";
         throw e;
       }
       Object.assign(b, { state: "conflict", remoteHash: c.remoteHash });
-      return { status: "conflict", remoteHash: c.remoteHash };
+      return held({ status: "conflict", remoteHash: c.remoteHash }, backedUp);
     }
     const hash = r?.hash ?? (await sha256Hex(text));
     settle(b, text, hash);
@@ -174,7 +229,7 @@ export function createRemoteSaver({ invoke, backups, isOffline }) {
     /// Read `path` for the editor and remember its hash as the save base.
     async open(path, conn) {
       const r = await read(path, conn);
-      if (remoteKey(conn)) track(path, conn, { base: r.hash, baseText: r.text });
+      if (remoteKey(conn)) track(path, conn, { base: r.hash, baseText: lf(r.text) });
       return r;
     },
 
@@ -182,11 +237,12 @@ export function createRemoteSaver({ invoke, backups, isOffline }) {
     state: (path, conn) => buf(path, conn)?.state ?? "clean",
 
     /// The buffer changed: back it up while it differs from the base, drop
-    /// the backup once it's back to what the host holds.
+    /// the backup once it's back to what the host holds (line endings aside:
+    /// the editor's text is always LF).
     edit(path, conn, text) {
       const b = buf(path, conn);
       if (!b) return;
-      if (b.baseText !== null && text === b.baseText && b.state !== "conflict") {
+      if (b.baseText !== null && lf(text) === b.baseText && b.state !== "conflict") {
         b.state = "clean";
         backups.remove(conn, path);
         return;
@@ -207,8 +263,7 @@ export function createRemoteSaver({ invoke, backups, isOffline }) {
       if (b.state === "conflict") return { status: "conflict", remoteHash: b.remoteHash };
       if (isOffline(conn)) {
         b.state = "deferred";
-        backup(b, text);
-        return { status: "deferred" };
+        return held({ status: "deferred" }, backup(b, text));
       }
       return write(b, text, b.base);
     },
@@ -231,10 +286,14 @@ export function createRemoteSaver({ invoke, backups, isOffline }) {
 
     /// Unsaved buffers `conn` left in the backup (a previous launch, a dead
     /// link), re-tracked at the base they were loaded at so their eventual
-    /// save is still conflict-checked.
+    /// save is still conflict-checked. A buffer already carrying unsaved
+    /// edits here keeps its own tracking: its state (a flagged conflict, a
+    /// deferred save) is newer than any backup.
     restore(conn) {
       return backups.list(conn).map((e) => {
-        track(e.path, e.conn, { base: e.baseHash, state: "dirty" });
+        if ((buf(e.path, e.conn)?.state ?? "clean") === "clean") {
+          track(e.path, e.conn, { base: e.baseHash, state: "dirty" });
+        }
         return { path: e.path, text: e.text, baseHash: e.baseHash };
       });
     },
