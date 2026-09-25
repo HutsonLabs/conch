@@ -1,0 +1,285 @@
+// Pins ui/src/remoteStatus.js: the per-workspace liveness store the backend's
+// remote:// events fold into, and the workspace chip read off it
+// (docs/plans/remote-server.md T8.2 → G8.2).
+//
+// The chip is the one place a user sees that a workspace is on its way up,
+// queued behind a reconnect, or down — and when it is down, which stage
+// failed and why. Everything here is about that readout never lying: no
+// stale error after recovery, no state for a local folder, one key per
+// connection whichever way the event spells it.
+import { test, expect } from "bun:test";
+import {
+  STATES,
+  remoteKey,
+  createRemoteStatus,
+  bindRemoteEvents,
+  hydrate,
+  chipModel,
+  savesDeferred,
+} from "../src/remoteStatus.js";
+
+const BOX = { host: "build-box", user: "dev", port: 22 };
+const BOX_KEY = "dev@build-box:22";
+const PEER = { kind: "peer", id: "p1" };
+
+const spawnFailed = {
+  stage: "spawn",
+  kind: "fixable",
+  retryable: false,
+  tried: ["exec ~/.hut_server/hut-server-stable-1.2.3: permission denied", "alt dir: noexec"],
+  remedy: "set_server_directory",
+  detail: "$HOME is mounted noexec",
+  status: "starting_proxy",
+};
+
+// --- keys --------------------------------------------------------------------
+
+test("the store key matches the backend's pool key for every connection spelling", () => {
+  expect(remoteKey(BOX)).toBe(BOX_KEY);
+  // Defaults spelled out, never omitted: `@host:0` is what SshConn::key() emits.
+  expect(remoteKey({ host: "h" })).toBe("@h:0");
+  expect(remoteKey(PEER)).toBe("peer:p1");
+  // Events may carry the key itself; it passes through untouched.
+  expect(remoteKey(BOX_KEY)).toBe(BOX_KEY);
+  expect(remoteKey(null)).toBeNull();
+});
+
+test("the four states are the backend's, in its spelling", () => {
+  expect(STATES).toEqual(["connecting", "connected", "reconnecting", "disconnected"]);
+});
+
+// --- the store ---------------------------------------------------------------
+
+test("a local workspace, or one never heard about, has no entry", () => {
+  const s = createRemoteStatus();
+  expect(s.get(null)).toBeNull();
+  expect(s.get(BOX)).toBeNull();
+});
+
+test("state events land under the connection's key, however the conn is spelled", () => {
+  const s = createRemoteStatus();
+  s.state({ conn: BOX, state: "connecting", status: "downloading_server" });
+  expect(s.get(BOX)).toMatchObject({ state: "connecting", status: "downloading_server", error: null });
+  expect(s.get(BOX_KEY)).toMatchObject({ state: "connecting" });
+  s.state({ conn: BOX_KEY, state: "connected" });
+  expect(s.get(BOX).state).toBe("connected");
+});
+
+test("an incident records its error without inventing a state change", () => {
+  const s = createRemoteStatus();
+  s.state({ conn: BOX, state: "reconnecting" });
+  s.incident({ conn: BOX, error: spawnFailed });
+  expect(s.get(BOX)).toMatchObject({ state: "reconnecting", error: spawnFailed });
+});
+
+test("a state event may carry the error that caused it", () => {
+  const s = createRemoteStatus();
+  s.state({ conn: BOX, state: "disconnected", error: spawnFailed });
+  expect(s.get(BOX)).toMatchObject({ state: "disconnected", error: spawnFailed });
+});
+
+test("reaching connected clears the old error, so the chip never shows a healed failure", () => {
+  const s = createRemoteStatus();
+  s.state({ conn: BOX, state: "disconnected", error: spawnFailed });
+  s.state({ conn: BOX, state: "connected" });
+  expect(s.get(BOX).error).toBeNull();
+  // And the next outage without a fresh error doesn't resurrect it.
+  s.state({ conn: BOX, state: "reconnecting" });
+  expect(s.get(BOX).error).toBeNull();
+});
+
+test("a request that fails while connected never resurfaces as the cause of a later outage", () => {
+  // A per-command failure on a healthy link is its own, finished story: the
+  // next reconnect or disconnect that brings no error of its own must not be
+  // blamed on it.
+  const s = createRemoteStatus();
+  s.state({ conn: BOX, state: "connected" });
+  s.incident({ conn: BOX, error: { stage: "command", kind: "fixable", retryable: false, tried: [], detail: "EACCES" } });
+  s.state({ conn: BOX, state: "disconnected" });
+  expect(s.get(BOX).error).toBeNull();
+  expect(chipModel(s.get(BOX), "build-box").tooltip).not.toContain("request");
+});
+
+test("a command failure from the connected past doesn't outrank the outage's own milder error", () => {
+  const s = createRemoteStatus();
+  s.state({ conn: BOX, state: "connected" });
+  s.incident({ conn: BOX, error: { stage: "command", kind: "fixable", retryable: false, tried: [], detail: "EACCES" } });
+  s.state({ conn: BOX, state: "reconnecting" });
+  const lost = { stage: "session", kind: "transient", retryable: true, tried: [], detail: "broken pipe" };
+  s.incident({ conn: BOX, error: lost });
+  expect(s.get(BOX).error).toEqual(lost);
+});
+
+test("the connect status is dropped once connected; a stage is only news while connecting", () => {
+  const s = createRemoteStatus();
+  s.state({ conn: BOX, state: "connecting", status: "starting_proxy" });
+  s.state({ conn: BOX, state: "connected" });
+  expect(s.get(BOX).status ?? null).toBeNull();
+});
+
+test("two hosts never share an entry", () => {
+  const s = createRemoteStatus();
+  s.state({ conn: BOX, state: "disconnected", error: spawnFailed });
+  s.state({ conn: PEER, state: "connected" });
+  expect(s.get(BOX).state).toBe("disconnected");
+  expect(s.get(PEER)).toMatchObject({ state: "connected", error: null });
+});
+
+test("subscribers hear every change with the key and the new entry, and can leave", () => {
+  const s = createRemoteStatus();
+  const heard = [];
+  const off = s.subscribe((key, entry) => heard.push([key, entry.state]));
+  s.state({ conn: BOX, state: "connecting" });
+  s.incident({ conn: BOX, error: spawnFailed });
+  s.state({ conn: BOX, state: "disconnected" });
+  off();
+  s.state({ conn: BOX, state: "connected" });
+  expect(heard).toEqual([
+    [BOX_KEY, "connecting"],
+    [BOX_KEY, "connecting"],
+    [BOX_KEY, "disconnected"],
+  ]);
+});
+
+test("malformed events are ignored rather than creating a phantom workspace", () => {
+  const s = createRemoteStatus();
+  s.state({ state: "connected" }); // no conn
+  s.state({ conn: BOX, state: "exploded" }); // not a state
+  s.incident({ conn: BOX }); // no error
+  expect(s.get(BOX)).toBeNull();
+});
+
+// --- the transport -----------------------------------------------------------
+
+test("bindRemoteEvents subscribes to the three remote:// events and folds their payloads in", async () => {
+  const handlers = new Map();
+  const listen = (name, fn) => {
+    handlers.set(name, fn);
+    return Promise.resolve(() => {});
+  };
+  const s = createRemoteStatus();
+  await bindRemoteEvents(listen, s);
+  expect([...handlers.keys()].sort()).toEqual(["remote://incident", "remote://restarted", "remote://state"]);
+  handlers.get("remote://state")({ payload: { conn: BOX, state: "reconnecting" } });
+  handlers.get("remote://incident")({ payload: { conn: BOX, error: spawnFailed } });
+  expect(s.get(BOX)).toMatchObject({ state: "reconnecting", error: spawnFailed });
+});
+
+test("a restart is announced to subscribers but doesn't disturb the state", async () => {
+  const handlers = new Map();
+  const listen = (name, fn) => (handlers.set(name, fn), Promise.resolve(() => {}));
+  const s = createRemoteStatus();
+  const restarts = [];
+  s.onRestarted((key, rehydrated) => restarts.push([key, rehydrated]));
+  await bindRemoteEvents(listen, s);
+  handlers.get("remote://state")({ payload: { conn: BOX, state: "connected" } });
+  handlers.get("remote://restarted")({ payload: { conn: BOX, rehydrated: { docs: 3, watches: 1, ptys: 0 } } });
+  expect(restarts).toEqual([[BOX_KEY, { docs: 3, watches: 1, ptys: 0 }]]);
+  expect(s.get(BOX).state).toBe("connected");
+});
+
+test("hydrate asks remote_state for the workspace and adopts the answer", async () => {
+  const calls = [];
+  const invoke = (cmd, args) => {
+    calls.push([cmd, args]);
+    return Promise.resolve({ state: "disconnected", error: spawnFailed });
+  };
+  const s = createRemoteStatus();
+  await hydrate(invoke, s, BOX);
+  expect(calls).toEqual([["remote_state", { conn: BOX }]]);
+  expect(s.get(BOX)).toMatchObject({ state: "disconnected", error: spawnFailed });
+});
+
+test("hydrate against a backend that can't answer leaves no entry and doesn't throw", async () => {
+  const s = createRemoteStatus();
+  await hydrate(() => Promise.reject("unknown command"), s, BOX);
+  expect(s.get(BOX)).toBeNull();
+});
+
+test("hydrate never asks about a local workspace", async () => {
+  let asked = 0;
+  const s = createRemoteStatus();
+  await hydrate(() => (asked++, Promise.resolve(null)), s, null);
+  expect(asked).toBe(0);
+});
+
+test("a late hydrate answer never overwrites a fresher event", async () => {
+  let answer;
+  const invoke = () => new Promise((r) => (answer = r));
+  const s = createRemoteStatus();
+  const pending = hydrate(invoke, s, BOX);
+  s.state({ conn: BOX, state: "connected" });
+  answer({ state: "connecting", status: "connecting" });
+  await pending;
+  expect(s.get(BOX).state).toBe("connected");
+});
+
+// --- the chip ----------------------------------------------------------------
+
+test("no entry, no chip", () => {
+  expect(chipModel(null, "build-box")).toBeNull();
+});
+
+test("connecting names the Zed stage it is on", () => {
+  const c = chipModel({ state: "connecting", status: "downloading_server", error: null }, "build-box");
+  expect(c.label).toBe("Connecting…");
+  expect(c.tone).toBe("busy");
+  expect(c.tooltip).toContain("build-box");
+  expect(c.tooltip).toContain("Downloading remote development server on host");
+});
+
+test("connected is quiet and green", () => {
+  const c = chipModel({ state: "connected", status: null, error: null }, "build-box");
+  expect(c.label).toBe("Connected");
+  expect(c.tone).toBe("ok");
+  expect(c.tooltip).toContain("build-box");
+});
+
+test("reconnecting is a warning, not an error: requests are queued, not failing", () => {
+  const c = chipModel({ state: "reconnecting", status: null, error: null }, "build-box");
+  expect(c.label).toBe("Reconnecting…");
+  expect(c.tone).toBe("warn");
+  expect(c.tooltip).toContain("build-box");
+  expect(c.tooltip.toLowerCase()).not.toContain("failed");
+});
+
+test("disconnected says which stage failed and why", () => {
+  const c = chipModel({ state: "disconnected", status: null, error: spawnFailed }, "build-box");
+  expect(c.label).toBe("Disconnected");
+  expect(c.tone).toBe("bad");
+  expect(c.tooltip).toContain("Couldn't start term.hut's server on build-box");
+  expect(c.tooltip).toContain("$HOME is mounted noexec");
+});
+
+test("with no detail, the reason is the last thing tried", () => {
+  const err = { ...spawnFailed, detail: "" };
+  const c = chipModel({ state: "disconnected", error: err }, "build-box");
+  expect(c.tooltip).toContain("alt dir: noexec");
+});
+
+test("disconnected with no error recorded still says so, without inventing a stage", () => {
+  const c = chipModel({ state: "disconnected", status: null, error: null }, "build-box");
+  expect(c.label).toBe("Disconnected");
+  expect(c.tooltip).toContain("build-box");
+  expect(c.tooltip).not.toContain("undefined");
+  expect(c.tooltip).not.toContain("null");
+});
+
+test("the tooltip never leaks a raw snake_case stage id", () => {
+  for (const status of ["downloading_server", "starting_proxy", "uploading_server"]) {
+    const c = chipModel({ state: "connecting", status, error: null }, "build-box");
+    expect(c.tooltip).not.toContain(status);
+  }
+  const d = chipModel({ state: "disconnected", error: { ...spawnFailed, stage: "host_key" } }, "build-box");
+  expect(d.tooltip).not.toContain("host_key");
+});
+
+// --- offline save policy -----------------------------------------------------
+
+test("saves are deferred only once disconnected; while reconnecting they queue behind the flush", () => {
+  expect(savesDeferred(null)).toBe(false); // local
+  expect(savesDeferred({ state: "connecting" })).toBe(false);
+  expect(savesDeferred({ state: "connected" })).toBe(false);
+  expect(savesDeferred({ state: "reconnecting" })).toBe(false);
+  expect(savesDeferred({ state: "disconnected" })).toBe(true);
+});

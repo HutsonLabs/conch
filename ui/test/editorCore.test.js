@@ -19,7 +19,7 @@ async function ticks(n = 10) {
 // A fake editor around the core: plain fields stand in for the CodeMirror
 // view (doc), the module globals (currentPath/lastSavedDoc) and the active
 // anchor (conn). Reads and writes are deferreds the test resolves by hand.
-function makeHarness({ conn = { host: "h1" }, beforeSave } = {}) {
+function makeHarness({ conn = { host: "h1" }, beforeSave, saveHeld } = {}) {
   const h = {
     currentPath: null,
     lastSavedDoc: "",
@@ -72,6 +72,7 @@ function makeHarness({ conn = { host: "h1" }, beforeSave } = {}) {
     status: () => {},
     onTabsChanged: () => {},
     beforeSave,
+    saveHeld,
   });
   return h;
 }
@@ -428,4 +429,47 @@ test("a clean buffer that the formatter would rewrite is still saved", async () 
   expect(h.writes[0].contents).toBe("formatted");
   h.writes[0].d.resolve();
   await p;
+});
+
+// --- remote saves the host didn't take (remoteSave.js) ----------------------------
+
+test("a deferred remote save leaves the tab dirty, credits nothing, and says why", async () => {
+  const held = [];
+  const h = makeHarness({ saveHeld: (tab, r) => held.push([tab, r]) });
+  const x = fileTab("/remote/proj/a.txt");
+  await open(h, x, "v1");
+  h.doc = "offline edit";
+  x.dirty = true;
+  const p = h.core.saveNow();
+  await ticks();
+  h.writes[0].d.resolve({ status: "deferred" });
+  await p;
+  expect(x.dirty).toBe(true);
+  expect(x.lastSaved).toBe("v1");
+  expect(h.lastSavedDoc).toBe("v1");
+  expect(held).toEqual([[x, { status: "deferred" }]]);
+  expect(x.conflict).toBe(false);
+  // Not remembered as our own write: nothing was written.
+  expect(h.core.externalChange(x)).toBe("conflict");
+});
+
+test("a remote save conflict flags the tab and pauses autosave until the user picks", async () => {
+  const held = [];
+  const h = makeHarness({ saveHeld: (tab, r) => held.push(r.status) });
+  const x = fileTab("/remote/proj/a.txt");
+  await open(h, x, "v1");
+  h.doc = "mine";
+  x.dirty = true;
+  const p = h.core.saveNow();
+  await ticks();
+  h.writes[0].d.resolve({ status: "conflict", remoteHash: "abc" });
+  await p;
+  expect(x.conflict).toBe(true);
+  expect(x.dirty).toBe(true);
+  expect(held).toEqual(["conflict"]);
+  h.doc = "mine, more";
+  h.core.scheduleSave();
+  await new Promise((r) => setTimeout(r, 25)); // autosaveMs is 5
+  await h.core.saveNow();
+  expect(h.writes.length).toBe(1);
 });

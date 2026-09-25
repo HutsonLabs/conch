@@ -1,0 +1,135 @@
+// A headless term.hut page with a fake backend, for the Playwright suites
+// under ui/e2e (docs/plans/remote-server.md T5.7 / T8.2: "Covered by bun test
+// and Playwright").
+//
+// No daemon: the page is the working tree's ui/ served by page.route on a
+// made-up origin, and the browser transport's WebSocket (tauri.js: invoke and
+// listen ride <base>/ws) is answered by page.routeWebSocket. A test scripts
+// the backend per command and pushes backend events, so it can drive states a
+// real host won't produce on cue — a link cut mid-save, a slow keep-mine —
+// and never touches the user's real ~/.term-hut, ~/.ssh or hosts.
+//
+// Chromium comes from Playwright's cache (~/Library/Caches/ms-playwright);
+// `browserPath()` is null when there is none, and the suites skip.
+
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { extname, join, normalize } from "node:path";
+
+const UI = join(import.meta.dir, "..");
+const ORIGIN = "http://hut.test";
+
+const TYPES = {
+  ".html": "text/html",
+  ".js": "text/javascript",
+  ".mjs": "text/javascript",
+  ".css": "text/css",
+  ".json": "application/json",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".woff2": "font/woff2",
+  ".webmanifest": "application/manifest+json",
+};
+
+/// Playwright's cached Chromium (the newest headless shell, else the newest
+/// full build), or $HUT_CHROMIUM; null when neither exists.
+export function browserPath() {
+  if (process.env.HUT_CHROMIUM) return existsSync(process.env.HUT_CHROMIUM) ? process.env.HUT_CHROMIUM : null;
+  const cache = join(homedir(), "Library/Caches/ms-playwright");
+  if (!existsSync(cache)) return null;
+  const pick = (prefix, rel) =>
+    readdirSync(cache)
+      .filter((d) => d.startsWith(prefix))
+      .sort((a, b) => Number(b.split("-").pop()) - Number(a.split("-").pop()))
+      .flatMap((d) => rel.map((r) => join(cache, d, r)))
+      .find(existsSync) ?? null;
+  return (
+    pick("chromium_headless_shell-", [
+      "chrome-headless-shell-mac-arm64/chrome-headless-shell",
+      "chrome-headless-shell-mac-x64/chrome-headless-shell",
+      "chrome-headless-shell-linux64/chrome-headless-shell",
+    ]) ??
+    pick("chromium-", [
+      "chrome-mac-arm64/Chromium.app/Contents/MacOS/Chromium",
+      "chrome-mac/Chromium.app/Contents/MacOS/Chromium",
+      "chrome-linux/chrome",
+    ])
+  );
+}
+
+/// playwright-core, or null when ui/e2e's `bun install` hasn't been run.
+export async function playwright() {
+  try {
+    return await import("playwright-core");
+  } catch {
+    return null;
+  }
+}
+
+/// A fake backend: `on(cmd, fn(args))` scripts a command (return a value, or
+/// throw a string for the `{ err }` reply); unscripted commands answer null.
+/// `emit(event, payload)` pushes a backend event; `calls` logs every invoke.
+function fakeBackend() {
+  const handlers = new Map();
+  const sockets = new Set();
+  const calls = [];
+  return {
+    calls,
+    on: (cmd, fn) => handlers.set(cmd, fn),
+    emit(event, payload) {
+      for (const ws of sockets) ws.send(JSON.stringify({ type: "event", event, payload }));
+    },
+    callsOf: (cmd) => calls.filter((c) => c.cmd === cmd).map((c) => c.args),
+    attach(ws) {
+      sockets.add(ws);
+      ws.onClose(() => sockets.delete(ws));
+      ws.onMessage(async (raw) => {
+        let m;
+        try {
+          m = JSON.parse(String(raw));
+        } catch {
+          return;
+        }
+        if (m.type !== "invoke") return;
+        calls.push({ cmd: m.cmd, args: m.args });
+        const fn = handlers.get(m.cmd);
+        try {
+          const ok = fn ? await fn(m.args ?? {}) : null;
+          ws.send(JSON.stringify({ id: m.id, ok: ok ?? null }));
+        } catch (e) {
+          ws.send(JSON.stringify({ id: m.id, err: String(e) }));
+        }
+      });
+    },
+  };
+}
+
+/// Launch Chromium on the working tree's ui/ with a fake backend. Returns
+/// `{ browser, page, backend, errors, close }`; `errors` collects uncaught
+/// page errors, which a suite should expect to stay empty. `setup(backend)`
+/// runs before the page loads, so boot-time commands are already scripted;
+/// `init`, a `[fn, arg]` pair, runs in the page before any of its scripts
+/// (seeding localStorage as a previous launch left it).
+export async function openUi(pw, setup, init) {
+  const browser = await pw.chromium.launch({ executablePath: browserPath(), headless: true });
+  const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+  if (init) await page.addInitScript(...init);
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(String(e?.stack ?? e)));
+  const backend = fakeBackend();
+  await setup?.(backend);
+  await page.routeWebSocket(/\/ws$/, (ws) => backend.attach(ws));
+  await page.route(`${ORIGIN}/**`, (route) => {
+    const url = new URL(route.request().url());
+    const rel = url.pathname === "/" ? "index.html" : decodeURIComponent(url.pathname.slice(1));
+    const file = normalize(join(UI, rel));
+    if (!file.startsWith(UI) || !existsSync(file)) return route.fulfill({ status: 404, body: "" });
+    return route.fulfill({
+      status: 200,
+      contentType: TYPES[extname(file)] ?? "application/octet-stream",
+      body: readFileSync(file),
+    });
+  });
+  await page.goto(`${ORIGIN}/`);
+  return { browser, page, backend, errors, close: () => browser.close() };
+}
