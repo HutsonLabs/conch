@@ -364,11 +364,13 @@ fn server_peer_pair() -> &'static PeerPair {
     &pair.as_ref().unwrap_or_else(|e| panic!("the server_peer harness did not start: {e}")).0
 }
 
-/// The `server_peer` device's home, seeded like [`peer_host`].
+/// The `server_peer` device's home, seeded like [`peer_host`]. Canonical,
+/// as [`mem_host`]'s is: hut-server resolves `~` to a real path, and the
+/// device's home is under macOS's `/tmp`, which is a link.
 fn server_peer_host() -> &'static Host {
     static HOST: OnceLock<Host> = OnceLock::new();
     HOST.get_or_init(|| {
-        let home = server_peer_pair().remote.home.to_string_lossy().into_owned();
+        let home = std::fs::canonicalize(&server_peer_pair().remote.home).unwrap().to_string_lossy().into_owned();
         let host = Host { home, distro: "local".into(), oracle: Oracle::Local };
         let seed = repo_root().join("docker/sshd-test/seed-repo.sh");
         host.sh(&format!("/bin/sh {} {}", q(&seed.to_string_lossy()), q(&host.repo())));

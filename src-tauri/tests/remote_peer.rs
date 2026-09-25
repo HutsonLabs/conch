@@ -17,10 +17,12 @@
 //!   one; a terminal runs under that daemon.
 //! - T7.2: a device on another build installs the client's version; a
 //!   download the client's manifest doesn't vouch for is refused; a device
-//!   that can't reach the release host gets the client's copy over the link.
+//!   that can't reach the release host gets the client's copy over the link,
+//!   and a client that goes silent mid-upload holds up no other client.
 //! - T7.4a: install failures are `RemoteError`s with stage and `tried[]`,
 //!   and a device that isn't there is "the device is offline or asleep",
-//!   `Transient`, one incident.
+//!   `Transient`, one incident; another machine answering at its address is
+//!   a pairing problem, not a sleeping device.
 //! - T7.3: Phase 5 over mTLS: a silent link (a relay between the daemons,
 //!   `support/relay.rs`, stops moving bytes) is noticed by the heartbeat,
 //!   requests resolve exactly once after the flush, a device that sleeps
@@ -55,7 +57,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use support::assets::{dead_base, host_release, sha256_hex, AssetServer, HostRelease, WRONG_SHA};
-use support::peer::{PairOpts, PeerPair};
+use support::peer::{relay_for, PairOpts, PeerPair};
 use support::route::{drain_events, named};
 
 /// Whether the suite should run. Otherwise it says why, once.
@@ -396,11 +398,9 @@ fn a_device_on_another_build_serves_the_clients_version() {
         .expect("the client's version serves the workspace");
     assert!(listing["entries"].is_array());
     assert_eq!(case.state()["state"], "connected");
-    assert_eq!(
-        case.installed(),
-        vec![case.release.binary_name(), format!("hut-server-stable-{OLDER}")],
-        "the client's version beside the device's own"
-    );
+    let mut expected = vec![case.release.binary_name(), format!("hut-server-stable-{OLDER}")];
+    expected.sort();
+    assert_eq!(case.installed(), expected, "the client's version beside the device's own");
     assert_eq!(sha256_hex(&std::fs::read(case.client_binary()).unwrap()), case.release.binary_sha256);
     let daemons = case.daemons();
     assert_eq!(daemons.len(), 1, "{daemons:?}");
@@ -480,6 +480,75 @@ fn a_device_that_cannot_reach_the_release_host_gets_the_clients_copy() {
     let cached = case.pair.local.home.join(".term-hut/server-cache").join(&case.release.asset);
     assert_eq!(sha256_hex(&std::fs::read(&cached).expect("the client cached it")), case.release.gz_sha256);
     assert_eq!(sha256_hex(&std::fs::read(case.client_binary()).unwrap()), case.release.binary_sha256);
+}
+
+/// A client that goes silent halfway through uploading its copy (a laptop
+/// that sleeps mid-upload, its half-open link never closing) holds up no
+/// other client of the device: a second paired client, which has to upload
+/// too, is served while the first is still silent. The device stops
+/// waiting on the silent upload by itself, and its partial copy goes.
+#[test]
+fn a_client_silent_mid_upload_does_not_hold_up_another() {
+    if !enabled() {
+        return;
+    }
+    let dead = dead_base();
+    let case = Case::start("peer-silent-upload", |opts, _| {
+        for env in [&mut opts.local_env, &mut opts.remote_env] {
+            for (k, v) in env.iter_mut() {
+                if k == "HUT_SERVER_RELEASE_BASE" {
+                    *v = dead.clone();
+                }
+            }
+        }
+    });
+    // Neither machine can download; both clients hold the release in their
+    // cache, so each connect uploads it.
+    let seed = |home: &Path| {
+        let cache = home.join(".term-hut/server-cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::copy(&case.release.gz, cache.join(&case.release.asset)).unwrap();
+    };
+    seed(&case.pair.local.home);
+    let sleeper = case.pair.add_client(
+        "peer-silent-upload-sleeper",
+        vec![
+            ("HUT_SERVER_RELEASE_BASE".into(), dead.clone()),
+            ("HUT_SERVER_MANIFEST".into(), case.release.manifest.to_string_lossy().into_owned()),
+        ],
+    );
+    seed(&sleeper.daemon.home);
+    let partial = |installed: &[String]| installed.iter().any(|n| n.contains("-download-"));
+
+    // The sleeper's link goes silent once a megabyte of its upload is out.
+    let relay = relay_for(&sleeper.daemon);
+    relay.stall_after(1024 * 1024);
+    let mut s = sleeper.daemon.client();
+    let args = json!({ "path": case.home().to_string_lossy(), "conn": { "kind": "peer", "id": sleeper.peer_id } });
+    let stuck = std::thread::spawn(move || s.call("fs_list", args));
+    assert!(
+        eventually(Duration::from_secs(30), || relay.is_stalled() && partial(&case.installed())),
+        "the sleeper's upload never started: {:?}",
+        case.installed()
+    );
+
+    let started = Instant::now();
+    let mut c = case.pair.client();
+    case.call(&mut c, "fs_list", json!({ "path": case.home().to_string_lossy() }))
+        .expect("the second client is served while the first is silent");
+    assert!(started.elapsed() < Duration::from_secs(20), "the second client waited {:?}", started.elapsed());
+    assert!(relay.is_stalled(), "the first client was silent all along");
+    assert_eq!(case.state()["state"], "connected");
+    assert_eq!(sha256_hex(&std::fs::read(case.client_binary()).unwrap()), case.release.binary_sha256);
+
+    assert!(
+        eventually(Duration::from_secs(120), || !partial(&case.installed())),
+        "the device still waits on the silent upload: {:?}",
+        case.installed()
+    );
+    // The sleeper's own call ends when its connect gives up; nothing here
+    // waits for it.
+    drop(stuck);
 }
 
 /// No route to a release host from either machine: the client's cached copy
@@ -587,6 +656,36 @@ fn an_offline_device_is_one_transient_incident() {
     let state = local.client().call("remote_state", json!({ "conn": conn })).expect("remote_state");
     assert_eq!(state["state"], "disconnected", "{state}");
     assert_eq!(state["error"], *error);
+}
+
+/// Another machine answering at the device's address (here, local's own
+/// peer port, whose certificate is local's) is not a sleeping device: the
+/// pinned certificate didn't match, which retrying can't fix. It is a
+/// `Handshake` error that says so, not "offline or asleep".
+#[test]
+fn another_machine_at_the_devices_address_is_a_pairing_problem() {
+    if !enabled() {
+        return;
+    }
+    let case = Case::start("peer-imposter", |_, _| {});
+    let path = case.pair.local.home.join(".term.hut/peer/pairings.json");
+    let mut doc: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    doc["pairings"][0]["address"] = json!(format!("127.0.0.1:{}", case.pair.local_port));
+    std::fs::write(&path, doc.to_string()).unwrap();
+
+    let mut c = case.pair.client();
+    let err = case
+        .call(&mut c, "fs_list", json!({ "path": case.home().to_string_lossy() }))
+        .expect_err("another machine served the device's workspace");
+    assert!(!err.contains("offline or asleep"), "{err:?}");
+
+    let state = case.state();
+    assert_eq!(state["state"], "disconnected", "{state}");
+    let e = &state["error"];
+    assert_eq!((e["stage"].as_str(), e["kind"].as_str()), (Some("handshake"), Some("fixable")), "{state}");
+    assert_eq!(e["retryable"], false, "{state}");
+    assert!(e["detail"].as_str().unwrap_or_default().contains("certificate"), "names the mismatch: {state}");
+    assert!(hut_servers(case.home()).is_empty(), "{:?}", hut_servers(case.home()));
 }
 
 /// A device that is asleep answers nothing at all: the first command still

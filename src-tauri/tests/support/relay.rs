@@ -10,7 +10,10 @@
 //!   closed, as when a laptop sleeps or its Wi-Fi drops. New connections are
 //!   accepted by the kernel and then never answered;
 //! - **open** it again: stalled connections are cut (their TLS state is
-//!   long gone on the client's side), and new ones are relayed.
+//!   long gone on the client's side), and new ones are relayed;
+//! - **stall it partway** ([`Relay::stall_after`]): relay until the client
+//!   has sent so many bytes, then stall, as when a laptop sleeps in the
+//!   middle of an upload.
 //!
 //! The relay knows nothing about TLS; it moves bytes.
 
@@ -29,6 +32,10 @@ pub struct Relay {
 struct Shared {
     upstream: SocketAddr,
     stalled: AtomicBool,
+    /// Stall once this many bytes have gone upstream in total (0: never).
+    stall_after: AtomicU64,
+    /// Bytes relayed from clients to the upstream so far.
+    sent_upstream: AtomicU64,
     /// Bumped by `open`: connections from an older generation end.
     generation: AtomicU64,
     stopped: AtomicBool,
@@ -43,6 +50,8 @@ impl Relay {
         let shared = Arc::new(Shared {
             upstream,
             stalled: AtomicBool::new(false),
+            stall_after: AtomicU64::new(0),
+            sent_upstream: AtomicU64::new(0),
             generation: AtomicU64::new(0),
             stopped: AtomicBool::new(false),
         });
@@ -69,6 +78,18 @@ impl Relay {
     /// Go silent: nothing moves, nothing closes.
     pub fn stall(&self) {
         self.shared.stalled.store(true, Ordering::SeqCst);
+    }
+
+    /// Relay until clients have sent `bytes` upstream in all (counting what
+    /// they sent already), then stall as [`Relay::stall`] does.
+    pub fn stall_after(&self, bytes: u64) {
+        self.shared.stall_after.store(bytes, Ordering::SeqCst);
+    }
+
+    /// Whether the relay is stalled now, by [`Relay::stall`] or by reaching
+    /// [`Relay::stall_after`]'s count.
+    pub fn is_stalled(&self) -> bool {
+        self.shared.stalled.load(Ordering::SeqCst)
     }
 
     /// Come back: cut every connection that was stalled, and relay new ones.
@@ -106,14 +127,15 @@ fn relay_one(client: TcpStream, shared: &Arc<Shared>) {
     let _ = client.set_nodelay(true);
     let (c2, u2) = (client.try_clone().unwrap(), upstream.try_clone().unwrap());
     let up_shared = shared.clone();
-    let up = std::thread::spawn(move || pump(c2, u2, &up_shared, generation));
-    pump(upstream, client, shared, generation);
+    let up = std::thread::spawn(move || pump(c2, u2, &up_shared, generation, true));
+    pump(upstream, client, shared, generation, false);
     let _ = up.join();
 }
 
-/// Move bytes one way until either side ends or the relay cuts this
-/// connection's generation; while stalled, move nothing.
-fn pump(mut from: TcpStream, mut to: TcpStream, shared: &Shared, generation: u64) {
+/// Move bytes one way (`upstream`: from the client) until either side ends
+/// or the relay cuts this connection's generation; while stalled, move
+/// nothing.
+fn pump(mut from: TcpStream, mut to: TcpStream, shared: &Shared, generation: u64, upstream: bool) {
     let _ = from.set_read_timeout(Some(Duration::from_millis(20)));
     let mut buf = [0u8; 64 * 1024];
     loop {
@@ -127,6 +149,17 @@ fn pump(mut from: TcpStream, mut to: TcpStream, shared: &Shared, generation: u64
         match from.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {
+                // Up to the stall point exactly, then nothing more.
+                let mut n = n;
+                if upstream {
+                    let limit = shared.stall_after.load(Ordering::SeqCst);
+                    let sent = shared.sent_upstream.fetch_add(n as u64, Ordering::SeqCst);
+                    if limit > 0 && sent + n as u64 >= limit {
+                        n = limit.saturating_sub(sent) as usize;
+                        shared.stall_after.store(0, Ordering::SeqCst);
+                        shared.stalled.store(true, Ordering::SeqCst);
+                    }
+                }
                 if to.write_all(&buf[..n]).is_err() {
                     break;
                 }

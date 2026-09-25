@@ -189,7 +189,7 @@ where
                     let _ = sink.send(frame(json!({ "type": "status", "status": status }))).await;
                 }
                 Ask::Fetch { cached, dest, reply } => {
-                    let _ = reply.send(receive_copy(sink, frames, cached, &dest).await);
+                    let _ = reply.send(receive_copy(sink, frames, cached, &dest, Duration::from_secs(u64::from(crate::remote::install::STALL_SECS))).await);
                 }
             },
         }
@@ -199,7 +199,7 @@ where
 /// Ask the client for its copy of the release for this machine and write
 /// what arrives to `dest`. `Err` is what the install's `tried` records: the
 /// client's own reason when it has no copy.
-async fn receive_copy<Si, St>(sink: &mut Si, frames: &mut St, cached: bool, dest: &Path) -> Result<(), String>
+async fn receive_copy<Si, St>(sink: &mut Si, frames: &mut St, cached: bool, dest: &Path, _stall: Duration) -> Result<(), String>
 where
     Si: Sink<Message, Error = WsError> + Unpin,
     St: Stream<Item = Result<Message, WsError>> + Unpin,
@@ -354,4 +354,27 @@ fn path_with_th() -> Option<OsString> {
     }
     let inherited = std::env::var_os("PATH").unwrap_or_default();
     std::env::join_paths(std::iter::once(dir).chain(std::env::split_paths(&inherited))).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::stream;
+
+    /// A client that sends part of its copy and then goes silent (a laptop
+    /// asleep mid-upload: its link half-open, never closing) is given up on
+    /// once nothing has arrived for the stall limit, with a reason `tried`
+    /// can show, rather than waited on forever.
+    #[tokio::test]
+    async fn a_client_that_stops_sending_its_copy_is_given_up_on() {
+        let mut sink = futures_util::sink::drain().sink_map_err(|e| -> WsError { match e {} });
+        let mut frames = stream::iter(vec![Ok(Message::binary(vec![0u8; 1024]))]).chain(stream::pending());
+        let dest = std::env::temp_dir().join(format!("hut-serve-stall-{}.gz", std::process::id()));
+        let stall = Duration::from_millis(200);
+        let result =
+            tokio::time::timeout(Duration::from_secs(5), receive_copy(&mut sink, &mut frames, false, &dest, stall)).await;
+        let _ = std::fs::remove_file(&dest);
+        let err = result.expect("still waiting on a silent client").expect_err("a partial copy was accepted");
+        assert!(err.starts_with("upload: the client stopped sending"), "{err}");
+    }
 }

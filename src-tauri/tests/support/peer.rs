@@ -31,8 +31,13 @@
 //! through `HUT_PEER_PORT`, the RPC port, with pairing one above it. Local
 //! dials remote's pairing port by address, so the pairing records that
 //! address, and local reaches remote's RPC port through it. mDNS plays no
-//! part: both daemons advertise the same host name, so each takes the other's
-//! advertisement for its own.
+//! part: every daemon runs with `HUT_PEER_MDNS=0`, which keeps it off mDNS
+//! altogether. On a network where multicast works, each daemon would
+//! otherwise discover the other at its LAN address, and a dial prefers what
+//! mDNS says over the recorded address, bypassing any relay a case put there.
+//!
+//! More clients than `local` can be paired with the same device
+//! ([`PeerPair::add_client`]), for cases about one device serving several.
 //!
 //! The remote daemon runs with a minimal `PATH` plus a stub `claude` in
 //! `~/.local/bin`, so an agent launch on it spawns the stub, never the user's
@@ -57,7 +62,23 @@ pub struct PeerPair {
     /// The remote device's id in local's pairing store: the `id` of the
     /// `{kind: "peer", id}` conn.
     pub peer_id: String,
+    /// Local's peer RPC port (`HUT_PEER_PORT`).
+    pub local_port: u16,
+    /// Remote's peer RPC port; its pairing port is one above.
+    pub remote_port: u16,
+    /// Remote's own environment, which extra clients' installs rely on too.
+    remote_env: Vec<(String, String)>,
 }
+
+/// A client daemon paired with a pair's device after the fact.
+pub struct ExtraClient {
+    pub daemon: Daemon,
+    /// The device's id in this client's pairing store.
+    pub peer_id: String,
+}
+
+/// Keeps a daemon off mDNS (see the module comment).
+const NO_MDNS: (&str, &str) = ("HUT_PEER_MDNS", "0");
 
 /// A stand-in for the Claude CLI: it echoes its stdin (the agent's FIFO) to
 /// stdout (the agent's out.ndjson), line by line, like the one cli.rs's own
@@ -110,16 +131,17 @@ impl PeerPair {
     pub fn start_with(name: &str, opts: PairOpts) -> PeerPair {
         let (local_port, remote_port) = free_port_pairs();
         let legacy = || opts.legacy.then(|| ("HUT_PEER_LEGACY".to_string(), "1".to_string()));
-        let mut remote_env = vec![("HUT_PEER_PORT".to_string(), remote_port.to_string())];
+        let no_mdns = || (NO_MDNS.0.to_string(), NO_MDNS.1.to_string());
+        let mut remote_env = vec![("HUT_PEER_PORT".to_string(), remote_port.to_string()), no_mdns()];
         remote_env.extend(legacy());
         remote_env.extend(opts.remote_env.iter().cloned());
-        let mut local_env = vec![("HUT_PEER_PORT".to_string(), local_port.to_string())];
+        let mut local_env = vec![("HUT_PEER_PORT".to_string(), local_port.to_string()), no_mdns()];
         local_env.extend(legacy());
         local_env.extend(opts.local_env.iter().cloned());
         let remote_setup = opts.remote_setup;
         let remote = Daemon::start(
             &format!("{name}-remote"),
-            DaemonOpts { env: remote_env, path: Some(minimal_path()) },
+            DaemonOpts { env: remote_env.clone(), path: Some(minimal_path()) },
             |home| {
                 let bin = home.join(".local/bin");
                 std::fs::create_dir_all(&bin).unwrap();
@@ -130,40 +152,24 @@ impl PeerPair {
             },
         );
         let local = Daemon::start(&format!("{name}-local"), DaemonOpts { env: local_env, path: None }, |_| {});
+        let mut r = remote.client();
+        r.call("pairing_set_enabled", json!({ "enabled": true }))
+            .unwrap_or_else(|e| panic!("remote: pairing_set_enabled: {e}"));
+        let peer_id = pair(&local, &remote, remote_port);
+        PeerPair { local, remote, peer_id, local_port, remote_port, remote_env }
+    }
 
-        let (mut l, mut r) = (local.client(), remote.client());
-        for (who, c) in [("local", &mut l), ("remote", &mut r)] {
-            c.call("pairing_set_enabled", json!({ "enabled": true }))
-                .unwrap_or_else(|e| panic!("{who}: pairing_set_enabled: {e}"));
-        }
-        r.call("peer_arm", json!({})).unwrap_or_else(|e| panic!("remote: peer_arm: {e}\n{}", remote.log()));
-
-        let ours = l
-            .call("peer_pair_start", json!({ "host": "127.0.0.1", "port": remote_port + 1 }))
-            .unwrap_or_else(|e| {
-                panic!("local: peer_pair_start: {e}\nlocal:\n{}\nremote:\n{}", local.log(), remote.log())
-            });
-        let theirs = wait_for_session(&mut r);
-        assert_eq!(ours["sas"], theirs["sas"], "the two screens show different words");
-        assert_eq!(ours["initiated"], true);
-        assert_eq!(theirs["initiated"], false);
-
-        // Each answer blocks until both sides have answered, so remote's runs
-        // on its own thread and connection.
-        let remote_session = theirs["sessionId"].as_str().unwrap().to_string();
-        let mut r2 = remote.client();
-        let remote_answer = std::thread::spawn(move || {
-            r2.call("peer_pair_answer", json!({ "sessionId": remote_session, "approved": true }))
-        });
-        let outcome = l
-            .call("peer_pair_answer", json!({ "sessionId": ours["sessionId"], "approved": true }))
-            .unwrap_or_else(|e| panic!("local: peer_pair_answer: {e}\n{}", local.log()));
-        let remote_outcome = remote_answer.join().unwrap().expect("remote: peer_pair_answer");
-        assert_eq!(outcome["paired"], true, "local did not pair: {outcome}");
-        assert_eq!(remote_outcome["paired"], true, "remote did not pair: {remote_outcome}");
-        let peer_id = outcome["id"].as_str().expect("pairing id").to_string();
-
-        PeerPair { local, remote, peer_id }
+    /// Start one more client daemon, `name`, with `env` (plus what every
+    /// daemon here gets, and the legacy switch if the device has it), and
+    /// pair it with the device the way `local` was.
+    pub fn add_client(&self, name: &str, env: Vec<(String, String)>) -> ExtraClient {
+        let (port, _) = free_port_pairs();
+        let mut all = vec![("HUT_PEER_PORT".to_string(), port.to_string()), (NO_MDNS.0.to_string(), NO_MDNS.1.to_string())];
+        all.extend(self.remote_env.iter().filter(|(k, _)| k == "HUT_PEER_LEGACY").cloned());
+        all.extend(env);
+        let daemon = Daemon::start(name, DaemonOpts { env: all, path: None }, |_| {});
+        let peer_id = pair(&daemon, &self.remote, self.remote_port);
+        ExtraClient { daemon, peer_id }
     }
 
     /// The `conn` that routes a command from local to remote.
@@ -190,23 +196,66 @@ impl PeerPair {
     /// local's pairing is re-pointed at the relay, which forwards to the
     /// address the pairing recorded.
     pub fn relay(&self) -> Relay {
-        let path = self.local.home.join(".term.hut/peer/pairings.json");
-        let mut doc: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        let recorded = doc["pairings"][0]["address"].as_str().expect("a recorded address").to_string();
-        let upstream: SocketAddr = recorded.parse().unwrap_or_else(|e| panic!("recorded address {recorded}: {e}"));
-        let relay = Relay::start(upstream);
-        doc["pairings"][0]["address"] = json!(relay.addr().to_string());
-        std::fs::write(&path, doc.to_string()).unwrap();
-        relay
+        relay_for(&self.local)
     }
 }
 
-/// The pairing session remote shows once local has dialed it.
-fn wait_for_session(remote: &mut WsClient) -> Value {
+/// Re-point `client`'s (only) pairing at a new relay to the address it
+/// recorded.
+pub fn relay_for(client: &Daemon) -> Relay {
+    let path = client.home.join(".term.hut/peer/pairings.json");
+    let mut doc: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let recorded = doc["pairings"][0]["address"].as_str().expect("a recorded address").to_string();
+    let upstream: SocketAddr = recorded.parse().unwrap_or_else(|e| panic!("recorded address {recorded}: {e}"));
+    let relay = Relay::start(upstream);
+    doc["pairings"][0]["address"] = json!(relay.addr().to_string());
+    std::fs::write(&path, doc.to_string()).unwrap();
+    relay
+}
+
+/// Pair `client` with `remote` (whose pairing is already enabled, its RPC
+/// port `remote_port`) through the real flow: remote arms, the client dials
+/// its pairing port, both screens show the same words, and both approve.
+/// The device's id in the client's pairing store.
+fn pair(client: &Daemon, remote: &Daemon, remote_port: u16) -> String {
+    let (mut l, mut r) = (client.client(), remote.client());
+    l.call("pairing_set_enabled", json!({ "enabled": true }))
+        .unwrap_or_else(|e| panic!("client: pairing_set_enabled: {e}"));
+    let before: Vec<Value> = r.call("peer_sessions", json!({})).expect("peer_sessions").as_array().cloned().unwrap_or_default();
+    r.call("peer_arm", json!({})).unwrap_or_else(|e| panic!("remote: peer_arm: {e}\n{}", remote.log()));
+
+    let ours = l
+        .call("peer_pair_start", json!({ "host": "127.0.0.1", "port": remote_port + 1 }))
+        .unwrap_or_else(|e| panic!("client: peer_pair_start: {e}\nclient:\n{}\nremote:\n{}", client.log(), remote.log()));
+    let theirs = wait_for_session(&mut r, &before);
+    assert_eq!(ours["sas"], theirs["sas"], "the two screens show different words");
+    assert_eq!(ours["initiated"], true);
+    assert_eq!(theirs["initiated"], false);
+
+    // Each answer blocks until both sides have answered, so remote's runs
+    // on its own thread and connection.
+    let remote_session = theirs["sessionId"].as_str().unwrap().to_string();
+    let mut r2 = remote.client();
+    let remote_answer = std::thread::spawn(move || {
+        r2.call("peer_pair_answer", json!({ "sessionId": remote_session, "approved": true }))
+    });
+    let outcome = l
+        .call("peer_pair_answer", json!({ "sessionId": ours["sessionId"], "approved": true }))
+        .unwrap_or_else(|e| panic!("client: peer_pair_answer: {e}\n{}", client.log()));
+    let remote_outcome = remote_answer.join().unwrap().expect("remote: peer_pair_answer");
+    assert_eq!(outcome["paired"], true, "the client did not pair: {outcome}");
+    assert_eq!(remote_outcome["paired"], true, "remote did not pair: {remote_outcome}");
+    outcome["id"].as_str().expect("pairing id").to_string()
+}
+
+/// The pairing session remote shows once a client has dialed it: the first
+/// one not among `before`.
+fn wait_for_session(remote: &mut WsClient, before: &[Value]) -> Value {
     let deadline = Instant::now() + Duration::from_secs(20);
+    let known = |s: &Value| before.iter().any(|b| b["sessionId"] == s["sessionId"]);
     loop {
         let sessions = remote.call("peer_sessions", json!({})).expect("peer_sessions");
-        if let Some(s) = sessions.as_array().and_then(|a| a.first()) {
+        if let Some(s) = sessions.as_array().and_then(|a| a.iter().find(|s| !known(s))) {
             return s.clone();
         }
         assert!(Instant::now() < deadline, "no pairing session opened on the remote daemon");

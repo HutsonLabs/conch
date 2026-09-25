@@ -92,7 +92,7 @@ fn a_refused_recorded_address_fails_at_once() {
     }
     let pair = PeerPair::start_legacy("offline-refused");
     let conn = pair.conn();
-    let PeerPair { local, remote, peer_id } = pair;
+    let PeerPair { local, remote, .. } = pair;
     let address = recorded_address(&local.home);
     // Closing the remote's stdin makes its wrapper kill it; wait until its
     // port refuses.
@@ -121,7 +121,7 @@ fn a_silent_recorded_address_degrades_after_the_dial_timeout() {
     }
     let pair = PeerPair::start_legacy("offline-silent");
     let conn = pair.conn();
-    let PeerPair { local, remote, peer_id } = pair;
+    let PeerPair { local, remote, peer_id, .. } = pair;
     drop(remote);
     // The kernel completes the TCP handshake from the backlog; nothing ever
     // answers the TLS hello.
