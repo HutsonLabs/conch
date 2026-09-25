@@ -39,7 +39,10 @@ server needs from a host, and what to do when it can't start.
   `$XDG_RUNTIME_DIR/hut/` or `/tmp/hut-<uid>/`. The log is
   `server-<id>.log`, in `~/.local/share/term-hut/logs/` on Linux or
   `~/Library/Logs/term-hut/` on macOS. An idle server exits after 10 minutes
-  with no connection.
+  with no connection. `<id>` is a short hash of the host and of this app
+  install (a random id kept in `~/.term.hut/remote/` on your Mac), so two Macs,
+  or a release and a dev build, working on the same account each run their own
+  server instead of replacing each other's.
 
 ## Settings
 
@@ -87,9 +90,12 @@ replaces a workspace's running server. It exits non-zero when a stage fails.
 ### Retry
 
 Tries the whole connection again right away: connect, install if needed, start
-the server, and resend queued requests. It is offered whenever the failure
-might be temporary, such as a timeout, a dropped network, or a busy host. Waking
-your Mac or changing networks triggers the same retry on its own.
+the server, and resend queued requests. Every failure message offers it except
+a host that can't run the server at all: after you fix the cause elsewhere
+(add your key with `ssh-add`, trust the host key, set the server directory),
+Retry is how the workspace picks the fix up. Waking your Mac or changing
+networks triggers the same retry on its own, and so do "Reconnect project"
+(⌘⇧R) and a successful check in the SSH connection dialog.
 
 ### Reinstall server
 
@@ -124,8 +130,10 @@ paired device has no separate terminal channel, so it isn't offered there.
 
 ### Show server log
 
-Shows the server's recent log lines, which the server streams to the app. It
-is offered when the server started but then stopped answering or crashed. The
+Opens the server's recent log lines, which the server streams to the app, in
+an editor tab, where you can search and copy them (a crash's panic text is
+there). It is offered when the server started but then stopped answering or
+crashed. The
 full log is `server-<id>.log` on the host (see "Runtime state" above).
 
 ### Copy diagnostics

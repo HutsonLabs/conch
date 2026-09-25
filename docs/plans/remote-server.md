@@ -796,3 +796,43 @@ reads *test first → implementation*.
     `git_branches`), one still listed is "unverified". No SSH workspace
     command runs git over exec any more; the SSH terminals (and their tmux
     persistence, `shells.rs`) are the only workspace traffic off the server.
+- **2026-09-25, final-review fixes.**
+  - **The SSH identifier is per app install.** `identifier(conn)` hashes a
+    random id kept in `~/.term.hut/remote/install-id` (`install-id-dev` for a
+    debug build) with the anchor's key, as the peer path's `peer-<clientFp>`
+    does, so two Macs or a dev and a release build on one user@host no longer
+    kill each other's daemon on every fresh connect. Daemons started under
+    the old identifiers idle out; their state dirs stay on the host.
+  - **Daemon session nonce.** Each daemon states a random `session` in its
+    `Hello`; the client's `FlushBufferedMessages` names it, and a daemon
+    holding another refuses before applying anything: an out-of-sequence
+    `Ack` (id 0) with its own session, then it closes the connection
+    (`Stop::Refused`). The client treats a refused resume as a daemon that is
+    gone (a restart: orphans, rehydration, `Unverified`), never a merged
+    sequence. Empty on either side means unknown and is never refused.
+  - **Acks under a busy stream.** The client acknowledges with a `Ping`
+    within a heartbeat interval of an unacked event and after every 256
+    envelopes, so a connected daemon's replay buffer stays bounded while a
+    shell or watcher streams and the user sends nothing.
+  - **A first connect that succeeds on Retry closes its incident**, so the
+    next outage is a new incident with its own error.
+  - **Retry is on every incident card** but an unsupported host's, since a
+    Fixable error (auth, host key, noexec) is fixed elsewhere and a failed
+    first connect never retries by itself. ⌘⇧R runs the session's Retry (and
+    says "Reconnected" only once the session is connected), and a successful
+    check in the SSH dialog retries a workspace that is down.
+  - **Show server log** opens the daemon's recent log lines in an editor tab.
+  - **Peer terminals after a daemon restart.** Deviation: ptys are not in the
+    rehydration registry. The window re-attaches a paired device's terminals
+    itself on `remote://restarted` (the active workspace's now, parked ones
+    when they come back): an ordinary `pty_spawn`, which puts a tmux client
+    back on the surviving window, with the pane's generation gate restarted
+    for the fresh daemon's counter. The restart note reads `rehydrated` as
+    the count it is and adds the terminals re-attached.
+  - **Registrations made while Disconnected** reach a resumed daemon: a
+    resume after a Disconnected spell replays the registry into the same
+    daemon.
+  - **Initial connect timeout.** Zed's 60 s now starts when the transport
+    reports `StartingProxy` (or the handshake starts); the dial, probe and
+    install before it have their own step limits under a 10 min cap.
+
