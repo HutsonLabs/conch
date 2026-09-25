@@ -260,11 +260,18 @@ fn a_killed_daemon_never_applies_an_unanswered_mutation_twice() {
     assert_eq!(case.cat(&format!("{dir}/a.txt")).as_deref(), Some("rename me\n"), "never resent blindly");
     assert_eq!(case.cat(&format!("{dir}/b.txt")), None);
     // The write may or may not have reached disk; the answer must say which.
+    // It carries no baseHash, so nothing proves it never ran: a save killed
+    // partway leaves the file anywhere from empty to half written (plan §3),
+    // and the only honest answers are "done" or "unverified", never "not
+    // done".
     let wrote = write.join().unwrap();
     let on_disk = case.cat(&format!("{dir}/w.txt"));
     match &wrote {
         Ok(Value::Null) => assert_eq!(on_disk.as_deref(), Some("new\n"), "reported done, so it is on disk"),
-        Err(_) => assert_eq!(on_disk.as_deref(), Some("old\n"), "reported not done, so the file is untouched"),
+        Err(e) => assert!(
+            e.contains("unverified") && !e.contains("not done"),
+            "a save without a base hash that can't be confirmed is reported as unverified: {e:?} (on disk: {on_disk:?})"
+        ),
         other => panic!("fs_write_text answered {other:?}"),
     }
 
