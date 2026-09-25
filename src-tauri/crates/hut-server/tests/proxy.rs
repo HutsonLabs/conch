@@ -355,3 +355,29 @@ fn walk(root: &std::path::Path) -> Vec<std::path::PathBuf> {
     }
     out
 }
+
+/// End to end: an identifier far too long for any socket path (a deep
+/// Phase 7 workspace path) still gets a working daemon, and reconnect finds
+/// the same one.
+#[test]
+fn a_very_long_identifier_still_gets_a_daemon() {
+    let id = format!("peer/Users/u/{}", "deep/".repeat(40));
+    let mut home = Home::new();
+    // Even shortened, the name is too long for the data dir under a temp
+    // home; keep the fallback inside the test's tree, not the real /tmp.
+    let runtime = home.scratch("rt");
+    home.set_env("XDG_RUNTIME_DIR", &runtime);
+    home.also_sweep(&runtime);
+
+    let mut proxy = Proxy::spawn(&home, &id, false);
+    let mut s = Session::new();
+    handshake(&mut proxy.link, &mut s);
+    let dirs: Vec<_> = std::fs::read_dir(runtime.join("hut")).unwrap().flatten().map(|e| e.path()).collect();
+    assert_eq!(dirs.len(), 1, "{dirs:?}");
+    assert!(dirs[0].join("stdout.sock").as_os_str().len() <= hut_server::paths::MAX_SOCKET_PATH_LEN);
+    proxy.kill9();
+
+    let mut again = Proxy::spawn(&home, &id, true);
+    again.link.send(&s.flush_request(1000));
+    assert!(matches!(again.link.expect("Ack").payload, Some(Payload::Ack(_))), "{}", again.link.side_text());
+}

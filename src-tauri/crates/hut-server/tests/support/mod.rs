@@ -241,7 +241,23 @@ pub fn read_pid(path: &Path) -> Option<u32> {
     std::fs::read_to_string(path).ok()?.trim().parse().ok()
 }
 
-/// `ps` state and command for a pid, or `None` if there is no such process.
+/// State and command line for a pid, or `None` if there is no such process.
+///
+/// On Linux this reads `/proc` rather than running `ps`: BusyBox `ps` (Alpine,
+/// one of the target hosts) has no `-p`, and the suite must run there too.
+#[cfg(target_os = "linux")]
+fn ps(pid: u32) -> Option<(String, String)> {
+    // `<pid> (<comm>) <state> …`; comm may itself contain ") ", so split
+    // at the last one.
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let state = stat.rsplit_once(") ")?.1.split_whitespace().next()?.to_string();
+    let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+    let cmd = String::from_utf8_lossy(&cmdline).replace('\0', " ").trim().to_string();
+    Some((state, cmd))
+}
+
+/// State and command line for a pid, or `None` if there is no such process.
+#[cfg(not(target_os = "linux"))]
 fn ps(pid: u32) -> Option<(String, String)> {
     let out = Command::new("ps").args(["-o", "stat=", "-o", "command=", "-p", &pid.to_string()]).output().ok()?;
     let line = String::from_utf8_lossy(&out.stdout).trim().to_string();

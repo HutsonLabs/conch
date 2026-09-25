@@ -188,3 +188,39 @@ fn identifiers_are_encoded_as_one_distinct_component() {
     logs.dedup();
     assert_eq!(logs.len(), ids.len(), "log files collide");
 }
+
+/// Phase 7 identifiers (`<peer>/<workspace path>`) can be long, and escaping
+/// triples every `/`. One too long for even `/tmp/hut-<uid>` must still get
+/// bindable socket paths and a log name within `NAME_MAX`, rather than a
+/// daemon that can't bind; distinct long identifiers must still get distinct
+/// daemons, and the same one the same daemon every time.
+#[test]
+fn an_identifier_too_long_for_every_root_still_gets_short_distinct_paths() {
+    let workspace = format!("/Users/u/{}", "deep/".repeat(40));
+    let ids = [format!("peer/{workspace}a"), format!("peer/{workspace}b"), format!("other/{workspace}a"), "x".repeat(300)];
+    let mut e = env(&long_home());
+    e.xdg_runtime_dir = Some("/run/user/501".into());
+    let mut dirs = Vec::new();
+    for id in &ids {
+        for env in [env("/Users/u"), e.clone()] {
+            let p = ServerPaths::resolve(&env, id);
+            assert!(socket_lens(&p).iter().all(|&l| l <= MAX_SOCKET_PATH_LEN), "{id:?}: {:?}", p.stdout_socket);
+            let name = p.state_dir.file_name().unwrap().to_string_lossy().into_owned();
+            assert!(name.len() <= 255, "{id:?}: state dir component is {} bytes", name.len());
+            let log = p.log_file.file_name().unwrap().to_string_lossy().into_owned();
+            assert!(log.len() <= 255, "{id:?}: log name is {} bytes", log.len());
+            assert!(log.starts_with("server-") && log.ends_with(".log"), "{log:?}");
+            assert_eq!(p.log_file.parent(), Some(logs_dir(&env).as_path()));
+            assert_eq!(p, ServerPaths::resolve(&env, id), "{id:?}: stable");
+        }
+        dirs.push(ServerPaths::resolve(&e, id).state_dir);
+    }
+    let mut d = dirs.clone();
+    d.sort();
+    d.dedup();
+    assert_eq!(d.len(), ids.len(), "long identifiers collide: {dirs:?}");
+    // And none collides with a short identifier's plain encoding.
+    for short in ["peer", "x", "ws"] {
+        assert!(!dirs.contains(&ServerPaths::resolve(&e, short).state_dir), "{short:?} collides with a long identifier");
+    }
+}
