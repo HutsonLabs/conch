@@ -401,11 +401,14 @@ async fn start_async(app: AppHandle, host: String, port: u16) -> Result<SessionV
 /// The address the initiator records for the device it paired with: the host
 /// it dialed, plus the RPC port when pairing ran on a port other than the
 /// default. The RPC port is always the one below the pairing port, so a
-/// device reached on a non-default port stays reachable after pairing.
+/// device reached on a non-default port stays reachable after pairing. An
+/// IPv6 host is bracketed exactly once, whether or not it was typed with
+/// brackets, and a zone (`%en0`) stays inside them.
 fn recorded_address(host: &str, pair_port: u16) -> String {
     if pair_port == PAIR_PORT {
         return host.to_string();
     }
+    let host = host.trim_matches(['[', ']']);
     let rpc = pair_port.saturating_sub(1);
     if host.contains(':') {
         format!("[{host}]:{rpc}")

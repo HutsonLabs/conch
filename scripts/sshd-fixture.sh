@@ -25,11 +25,23 @@
 #
 # An `up` with the same name and options reuses the running container; with
 # different options it replaces it. The login key is generated on first use
-# into the state dir ($HUT_FIXTURE_STATE, default ~/.cache/hut-sshd-fixture) and
-# never leaves this machine; host keys are minted per container start and
-# pinned into a per-container known_hosts file. `down --all` removes every
-# container and its per-container state, but keeps the login key and the asset
-# tree (fake releases a test published) unless `--assets` is given.
+# into the state dir ($HUT_FIXTURE_STATE, default
+# ~/.cache/hut-sshd-fixture/<worktree hash>) and never leaves this machine;
+# host keys are minted per container start and pinned into a per-container
+# known_hosts file. `down --all` removes every container of this namespace and
+# its per-container state, but keeps the login key and the asset tree (fake
+# releases a test published) unless `--assets` is given.
+#
+# Namespaces: every docker object the script makes (network, asset server,
+# sshd containers) carries a suffix derived from the state dir and
+# $HUT_FIXTURE_SCOPE, so worktrees, and scopes within one, never replace each
+# other's containers. `--name` stays the logical name; the env names the
+# docker one. `up` and `down` hold a lock on the state dir, so parallel calls
+# queue instead of racing to create the same objects.
+#
+# Images are built for $DOCKER_DEFAULT_PLATFORM, or the docker host's own
+# architecture, and tagged with it, so amd64 and arm64 hosts can be run side
+# by side from one machine.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -37,9 +49,11 @@ CTX="$ROOT/docker/sshd-test"
 # Under $HOME, not $TMPDIR: the asset tree is bind-mounted into a container,
 # and colima (and Docker Desktop's defaults) only share the home directory
 # with the VM. A mount of an unshared path silently yields an empty directory.
-STATE="${HUT_FIXTURE_STATE:-${XDG_CACHE_HOME:-$HOME/.cache}/hut-sshd-fixture}"
-NET=hut-fixture
-ASSETS_NAME=hut-fixture-assets
+# One default state dir per worktree, so two checkouts never share
+# per-container state.
+short_hash() { shasum | cut -c1-"$1"; }
+DEFAULT_STATE_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/hut-sshd-fixture"
+STATE="${HUT_FIXTURE_STATE:-$DEFAULT_STATE_ROOT/$(printf '%s' "$ROOT" | short_hash 12)}"
 ASSETS_HOST=assets.hut.test
 # Canonical (symlink-free) path, for the same reason: the VM shares the
 # real path, not whatever alias the caller used to reach it. Only the default
@@ -47,11 +61,20 @@ ASSETS_HOST=assets.hut.test
 # is theirs, so its root is never chmodded or removed (see cmd_down).
 if [ -z "${HUT_FIXTURE_STATE:-}" ]; then
   mkdir -p "$STATE"
-  chmod 0700 "$STATE"
+  chmod 0700 "$DEFAULT_STATE_ROOT" "$STATE"
 fi
 [ -d "$STATE" ] || { echo "sshd-fixture: HUT_FIXTURE_STATE $STATE is not a directory" >&2; exit 1; }
 STATE="$(cd "$STATE" && pwd -P)"
 KEY="$STATE/id_ed25519"
+LOCK="$STATE/.lock"
+
+SCOPE="${HUT_FIXTURE_SCOPE:-}"
+[[ -z "$SCOPE" || "$SCOPE" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] \
+  || { echo "sshd-fixture: bad HUT_FIXTURE_SCOPE '$SCOPE' (letters, digits, _ . - only)" >&2; exit 1; }
+# The namespace suffix on every docker name, and the label `down --all` goes by.
+NS="$(printf '%s\n%s' "$STATE" "$SCOPE" | short_hash 10)"
+NET="hut-fixture-$NS"
+ASSETS_NAME="hut-fixture-assets-$NS"
 # Owner/repo the asset tree is laid out under, matching the real release repo.
 ASSET_REPO="HutsonLabs/term.hut"
 LONG_HOME="/home/hut/$(printf 'long-home-%.0s' $(seq 1 18))end"
@@ -59,6 +82,47 @@ LONG_HOME="/home/hut/$(printf 'long-home-%.0s' $(seq 1 18))end"
 die() { echo "sshd-fixture: $*" >&2; exit 1; }
 command -v docker >/dev/null || die "docker is not installed"
 docker info >/dev/null 2>&1 || die "docker daemon is not reachable"
+
+# The platform images are built for and containers run as: linux/<arch>, from
+# DOCKER_DEFAULT_PLATFORM when set (any variant, like arm64/v8, is dropped),
+# else the docker host's own.
+platform() {
+  local arch
+  if [ -n "${DOCKER_DEFAULT_PLATFORM:-}" ]; then
+    arch="$(echo "$DOCKER_DEFAULT_PLATFORM" | cut -d/ -f2)"
+  else
+    arch="$(docker info -f '{{.Architecture}}')"
+  fi
+  case "$arch" in
+    x86_64|amd64) echo linux/amd64 ;;
+    aarch64|arm64) echo linux/arm64 ;;
+    *) die "unsupported architecture '$arch'" ;;
+  esac
+}
+PLATFORM="$(platform)"
+ARCH="${PLATFORM#linux/}"
+
+# Serialize `up` and `down` per state dir: `mkdir` is atomic, and the lock
+# holds the owner's pid so one left behind by a killed run is taken over.
+# Waits up to ten minutes, since the holder may be building images.
+lock() {
+  local holder _
+  for _ in $(seq 1 6000); do
+    if mkdir "$LOCK" 2>/dev/null; then
+      echo $$ > "$LOCK/pid"
+      trap 'rm -rf "$LOCK"' EXIT
+      return 0
+    fi
+    holder="$(cat "$LOCK/pid" 2>/dev/null || true)"
+    if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null \
+       && [ "$(cat "$LOCK/pid" 2>/dev/null || true)" = "$holder" ]; then
+      rm -rf "$LOCK"
+      continue
+    fi
+    sleep 0.1
+  done
+  die "timed out waiting for $LOCK (held by pid ${holder:-unknown}); remove it if that process is gone"
+}
 
 # Image tags carry a hash of their build context, so a changed Dockerfile,
 # entrypoint or stub is picked up on the next `up` without --rebuild, and
@@ -70,9 +134,12 @@ context_hash() {
     | LC_ALL=C sort | xargs shasum | shasum | cut -c1-12)
 }
 SSHD_HASH="$(context_hash "$CTX")"
-ASSETS_IMAGE="hut-fixture-assets:$(context_hash "$CTX/assets")"
+ASSETS_IMAGE="hut-fixture-assets:$ARCH-$(context_hash "$CTX/assets")"
 
-image_for() { echo "hut-sshd-test:$1-$SSHD_HASH"; }
+image_for() { echo "hut-sshd-test:$1-$ARCH-$SSHD_HASH"; }
+
+# The docker name of the container `--name` calls NAME.
+container() { echo "$1-$NS"; }
 
 # A container name doubles as a directory under $STATE, so it must be one plain
 # path component: no `..`, no slashes, and not the shared `assets` tree.
@@ -88,12 +155,12 @@ build_images() {
   for distro in debian alpine; do
     if [ "$force" = 1 ] || ! docker image inspect "$(image_for $distro)" >/dev/null 2>&1; then
       echo "sshd-fixture: building $(image_for $distro)" >&2
-      docker build -q -t "$(image_for $distro)" -f "$CTX/$distro.Dockerfile" "$CTX" >/dev/null
+      docker build -q --platform "$PLATFORM" -t "$(image_for $distro)" -f "$CTX/$distro.Dockerfile" "$CTX" >/dev/null
     fi
   done
   if [ "$force" = 1 ] || ! docker image inspect "$ASSETS_IMAGE" >/dev/null 2>&1; then
     echo "sshd-fixture: building $ASSETS_IMAGE" >&2
-    docker build -q -t "$ASSETS_IMAGE" "$CTX/assets" >/dev/null
+    docker build -q --platform "$PLATFORM" -t "$ASSETS_IMAGE" "$CTX/assets" >/dev/null
   fi
 }
 
@@ -101,8 +168,13 @@ ensure_key() {
   [ -f "$KEY" ] || ssh-keygen -q -t ed25519 -N '' -C hut-sshd-fixture -f "$KEY"
 }
 
+# Tolerates losing a create race to a caller that doesn't hold the lock: what
+# matters is that the network exists afterwards.
 ensure_network() {
-  docker network inspect "$NET" >/dev/null 2>&1 || docker network create "$NET" >/dev/null
+  docker network inspect "$NET" >/dev/null 2>&1 \
+    || docker network create --label "hut.fixture.ns=$NS" "$NET" >/dev/null 2>&1 \
+    || docker network inspect "$NET" >/dev/null 2>&1 \
+    || die "cannot create network $NET"
 }
 
 # The fixture network's subnet: what --no-egress still allows, so the asset
@@ -121,8 +193,10 @@ ensure_assets() {
   if ! running "$ASSETS_NAME" \
      || [ "$(docker inspect -f '{{.Config.Image}}' "$ASSETS_NAME")" != "$ASSETS_IMAGE" ]; then
     docker rm -f "$ASSETS_NAME" >/dev/null 2>&1 || true
-    docker run -d --name "$ASSETS_NAME" --network "$NET" --network-alias "$ASSETS_HOST" \
-      -p 127.0.0.1::8080 -v "$STATE/assets:/srv/releases" "$ASSETS_IMAGE" >/dev/null
+    docker run -d --name "$ASSETS_NAME" --platform "$PLATFORM" --label "hut.fixture.ns=$NS" \
+      --network "$NET" --network-alias "$ASSETS_HOST" \
+      -p 127.0.0.1::8080 -v "$STATE/assets:/srv/releases" "$ASSETS_IMAGE" >/dev/null 2>&1 \
+      || running "$ASSETS_NAME" || die "cannot start $ASSETS_NAME"
   fi
   # A fresh container takes a moment to start python; `up` returns only once
   # the server answers, so a test's first download is never refused.
@@ -137,26 +211,31 @@ ensure_assets() {
 
 # Wait for sshd to answer, then pin its freshly minted host keys.
 wait_and_pin() {
-  local name="$1" port="$2" kh="$STATE/$1/known_hosts"
+  local name="$1" port="$2" kh="$STATE/$1/known_hosts" ctr
+  ctr="$(container "$name")"
   mkdir -p "$STATE/$name"
   for _ in $(seq 1 100); do
     if ssh-keyscan -T 2 -p "$port" 127.0.0.1 2>/dev/null | grep -v '^#' > "$kh.tmp" && [ -s "$kh.tmp" ]; then
       mv "$kh.tmp" "$kh"
       return 0
     fi
-    running "$name" || { docker logs "$name" >&2; die "$name exited during start"; }
+    running "$ctr" || { docker logs "$ctr" >&2; die "$ctr exited during start"; }
     sleep 0.2
   done
-  docker logs "$name" >&2
-  die "$name: sshd never answered on port $port"
+  docker logs "$ctr" >&2
+  die "$ctr: sshd never answered on port $port"
 }
 
 write_env() {
   local name="$1" distro="$2" home="$3" port assets_port
-  port="$(host_port "$name" 22)"
+  port="$(host_port "$(container "$name")" 22)"
   assets_port="$(host_port "$ASSETS_NAME" 8080)"
   cat > "$STATE/$name/env" <<EOF
 HUT_SSH_IT_NAME=$name
+HUT_SSH_IT_CONTAINER=$(container "$name")
+HUT_SSH_IT_NS=$NS
+HUT_SSH_IT_PLATFORM=$PLATFORM
+HUT_SSH_IT_ASSET_CONTAINER=$ASSETS_NAME
 HUT_SSH_IT_DISTRO=$distro
 HUT_SSH_IT_HOST=127.0.0.1
 HUT_SSH_IT_PORT=$port
@@ -206,6 +285,7 @@ cmd_up() {
     fi
   fi
 
+  lock
   build_images "$rebuild"
   ensure_key
   ensure_network
@@ -213,26 +293,27 @@ cmd_up() {
 
   # Reuse only an identical, running container: the options are recorded as
   # a label so a changed switch set replaces it instead of silently reusing.
-  local spec
+  local spec ctr
+  ctr="$(container "$name")"
   spec="$(printf '%s ' "$(image_for "$distro")" "$home" "${envs[@]+"${envs[@]}"}" "${mounts[@]+"${mounts[@]}"}" | shasum | cut -c1-12)"
-  if running "$name" && [ "$(docker inspect -f '{{index .Config.Labels "hut.fixture.spec"}}' "$name")" = "$spec" ] \
+  if running "$ctr" && [ "$(docker inspect -f '{{index .Config.Labels "hut.fixture.spec"}}' "$ctr")" = "$spec" ] \
      && [ "$rebuild" = 0 ] && [ -f "$STATE/$name/env" ]; then
     cat "$STATE/$name/env"
     return 0
   fi
-  docker rm -f "$name" >/dev/null 2>&1 || true
+  docker rm -f "$ctr" >/dev/null 2>&1 || true
   remove_state "$name"
   # NET_ADMIN is for the no-egress switch and the chaos tests (iptables/tc
   # inside the container); the container can't touch the host's network.
-  docker run -d --name "$name" --hostname "$name" --network "$NET" \
-    --label "hut.fixture.spec=$spec" --cap-add NET_ADMIN \
+  docker run -d --name "$ctr" --hostname "$name" --network "$NET" --platform "$PLATFORM" \
+    --label "hut.fixture.spec=$spec" --label "hut.fixture.ns=$NS" --cap-add NET_ADMIN \
     -p 127.0.0.1::22 \
     -e "HUT_FIXTURE_PUBKEY=$(cat "$KEY.pub")" \
     -e "HUT_FIXTURE_HOME=$home" \
     -e "HUT_FIXTURE_FIXTURE_NET=$(network_subnet)" \
     "${envs[@]+"${envs[@]}"}" "${mounts[@]+"${mounts[@]}"}" \
     "$(image_for "$distro")" >/dev/null
-  wait_and_pin "$name" "$(host_port "$name" 22)"
+  wait_and_pin "$name" "$(host_port "$ctr" 22)"
   write_env "$name" "$distro" "$home"
   cat "$STATE/$name/env"
 }
@@ -253,7 +334,7 @@ name_arg() {
 
 cmd_env() {
   local name; name="$(name_arg "$@")"
-  if ! [ -f "$STATE/$name/env" ] || ! running "$name"; then
+  if ! [ -f "$STATE/$name/env" ] || ! running "$(container "$name")"; then
     die "$name is not up (scripts/sshd-fixture.sh up)"
   fi
   cat "$STATE/$name/env"
@@ -261,16 +342,16 @@ cmd_env() {
 
 cmd_port() {
   local name; name="$(name_arg "$@")"
-  running "$name" || die "$name is not up"
-  host_port "$name" 22
+  running "$(container "$name")" || die "$name is not up"
+  host_port "$(container "$name")" 22
 }
 
 cmd_ssh() {
   local name=hut-sshd-debian
   if [ "${1:-}" = --name ]; then name="$2"; shift 2; fi
   check_name "$name"
-  running "$name" || die "$name is not up"
-  exec ssh -i "$KEY" -p "$(host_port "$name" 22)" -o IdentitiesOnly=yes -o BatchMode=yes \
+  running "$(container "$name")" || die "$name is not up"
+  exec ssh -i "$KEY" -p "$(host_port "$(container "$name")" 22)" -o IdentitiesOnly=yes -o BatchMode=yes \
     -o UserKnownHostsFile="$STATE/$name/known_hosts" -o StrictHostKeyChecking=yes \
     hut@127.0.0.1 "$@"
 }
@@ -290,22 +371,26 @@ remove_state() {
   fi
 }
 
+# `--all` stays inside this namespace: its containers, its network, and the
+# per-container state whose env names it. Other worktrees and scopes are left
+# running.
 cmd_down() {
+  lock
   if [ "${1:-}" = --all ]; then
     local assets=0 d
     [ "${2:-}" = --assets ] && assets=1
-    docker ps -aq --filter label=hut.fixture.spec | xargs docker rm -f >/dev/null 2>&1 || true
-    docker rm -f "$ASSETS_NAME" >/dev/null 2>&1 || true
+    docker ps -aq --filter "label=hut.fixture.ns=$NS" | xargs docker rm -f >/dev/null 2>&1 || true
     docker network rm "$NET" >/dev/null 2>&1 || true
     for d in "$STATE"/*/; do
       d="$(basename "$d")"
-      [ "$d" = assets ] || ! [[ "$d" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || remove_state "$d"
+      [ "$d" = assets ] || ! [[ "$d" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] \
+        || ! grep -qx "HUT_SSH_IT_NS=$NS" "$STATE/$d/env" 2>/dev/null || remove_state "$d"
     done
     [ "$assets" = 1 ] && rm -rf "${STATE:?}/assets"
     return 0
   fi
   local name; name="$(name_arg "$@")"
-  docker rm -f "$name" >/dev/null 2>&1 || true
+  docker rm -f "$(container "$name")" >/dev/null 2>&1 || true
   remove_state "$name"
 }
 
