@@ -1,0 +1,60 @@
+// `MemTransport`: the test transport (docs/plans/remote-server.md, test
+// layer 2: "client ↔ daemon over MemTransport and a real Unix socket pair in
+// a tempdir").
+//
+// It runs the real `hut-server proxy` binary as a child process with `HOME`
+// pointed at a temp dir, so the daemon, its pid file, and its three Unix
+// sockets all live in that isolated home. The daemon can't be hosted
+// in-process: `hut_server::daemon::run` installs a process-wide panic hook
+// that exits the process (a panic is how the failure matrix crashes it),
+// initializes the process-global `ServerLog`, and serves blocking sockets on
+// its own threads until it idles out. A child process is also the only way
+// the proxy's exit codes, `kill -9`, and `HUT_SERVER_FAULT` behave exactly as
+// they will on a real host. The only thing SSH adds on top is the carrier.
+
+use std::path::PathBuf;
+
+use hut_proto::RemoteError;
+
+use crate::transport::{BoxFuture, Connection, StatusSink, Transport};
+
+/// Env vars never inherited from the developer's shell: they would move the
+/// daemon's files out of the temp home or inject faults nobody asked for.
+pub const SCRUBBED_ENV: [&str; 5] =
+    ["XDG_DATA_HOME", "XDG_RUNTIME_DIR", "XDG_STATE_HOME", "HUT_SERVER_FAULT", "HUT_SERVER_IDLE_MS"];
+
+/// Runs `hut-server proxy --identifier <id> [--reconnect]` locally.
+#[derive(Debug, Clone)]
+pub struct MemTransport {
+    /// The `hut-server` binary.
+    pub server_bin: PathBuf,
+    /// `$HOME` for the proxy and the daemon it spawns.
+    pub home: PathBuf,
+    /// The `--identifier`, one daemon per identifier.
+    pub identifier: String,
+    /// Extra environment (after `SCRUBBED_ENV` is removed), e.g.
+    /// `HUT_SERVER_FAULT` or `HUT_SERVER_IDLE_MS`.
+    pub env: Vec<(String, String)>,
+}
+
+impl MemTransport {
+    pub fn new(server_bin: PathBuf, home: PathBuf, identifier: impl Into<String>) -> Self {
+        Self { server_bin, home, identifier: identifier.into(), env: Vec::new() }
+    }
+
+    /// Add an environment variable for the proxy (and so the daemon).
+    pub fn with_env(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.env.push((key.into(), value.into()));
+        self
+    }
+}
+
+impl Transport for MemTransport {
+    /// Reports `ConnectStatus::StartingProxy`, spawns the proxy with piped
+    /// stdio, and returns at once: whether the daemon came up shows in the
+    /// stream and the exit status.
+    fn connect(&self, reconnect: bool, status: StatusSink) -> BoxFuture<'_, Result<Connection, RemoteError>> {
+        let _ = (reconnect, status);
+        todo!("MemTransport::connect")
+    }
+}
