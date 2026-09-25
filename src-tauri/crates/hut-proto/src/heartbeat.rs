@@ -38,20 +38,30 @@ pub struct Heartbeat {
     /// When the outstanding ping times out.
     ping_deadline: Option<Duration>,
     missed: u32,
+    interval: Duration,
+    timeout: Duration,
 }
 
 impl Heartbeat {
     /// A freshly connected link at time `now`: the first ping is due one
     /// interval later.
     pub fn new(now: Duration) -> Self {
-        Self { next_ping_at: now + HEARTBEAT_INTERVAL, ping_deadline: None, missed: 0 }
+        Self::with_timing(now, HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT)
+    }
+
+    /// Like [`Heartbeat::new`], pinging after `interval` of silence and
+    /// waiting `timeout` for each answer instead of Zed's 5 s and 5 s. The
+    /// app shortens both for tests that cut a link and must see it noticed
+    /// quickly; the miss limit stays Zed's.
+    pub fn with_timing(now: Duration, interval: Duration, timeout: Duration) -> Self {
+        Self { next_ping_at: now + interval, ping_deadline: None, missed: 0, interval, timeout }
     }
 
     /// Any incoming envelope (including the ping's answer) arrived at `now`.
     pub fn on_traffic(&mut self, now: Duration) {
         self.missed = 0;
         self.ping_deadline = None;
-        self.next_ping_at = now + HEARTBEAT_INTERVAL;
+        self.next_ping_at = now + self.interval;
     }
 
     /// Advance to `now` and say what is due. Once the misses reach
@@ -65,7 +75,7 @@ impl Heartbeat {
             Some(deadline) if now >= deadline => {
                 self.missed += 1;
                 self.ping_deadline = None;
-                self.next_ping_at = deadline + HEARTBEAT_INTERVAL;
+                self.next_ping_at = deadline + self.interval;
                 if self.missed >= MAX_MISSED_HEARTBEATS {
                     HeartbeatAction::Reconnect
                 } else {
@@ -74,7 +84,7 @@ impl Heartbeat {
             }
             Some(_) => HeartbeatAction::Wait,
             None if now >= self.next_ping_at => {
-                self.ping_deadline = Some(now + HEARTBEAT_TIMEOUT);
+                self.ping_deadline = Some(now + self.timeout);
                 HeartbeatAction::SendPing
             }
             None => HeartbeatAction::Wait,

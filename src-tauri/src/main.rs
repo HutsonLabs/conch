@@ -741,7 +741,7 @@ static FS_LIST_TOKENS: std::sync::LazyLock<Mutex<HashMap<(String, String), u64>>
 
 /// Record `token` as the newest starter for (client, path). True = a newer
 /// listing already started, so this one is stale before it begins.
-fn fs_list_token_start(client: &str, path: &str, token: u64) -> bool {
+pub(crate) fn fs_list_token_start(client: &str, path: &str, token: u64) -> bool {
     let mut g = FS_LIST_TOKENS.lock().unwrap();
     // The map holds one u64 per listed path; a burst of anchors could still
     // grow it without bound, so reset wholesale past a generous ceiling
@@ -759,7 +759,7 @@ fn fs_list_token_start(client: &str, path: &str, token: u64) -> bool {
 
 /// True when a newer fs_list for the same (client, path) started after the
 /// one holding `token`.
-fn fs_list_token_stale(client: &str, path: &str, token: u64) -> bool {
+pub(crate) fn fs_list_token_stale(client: &str, path: &str, token: u64) -> bool {
     FS_LIST_TOKENS
         .lock()
         .unwrap()
@@ -1102,16 +1102,25 @@ fn fs_watch_files(
 
 /// Read a text file for the editor pane. Caps size and rejects non-UTF-8
 /// (binary) files so the webview never tries to load a huge/garbage buffer.
+/// With `with_hash` the reply is `{text, hash}`, the hash being the base
+/// hash a conflict-checked save sends back (the same contract as an SSH
+/// workspace served by hut-server).
 #[tauri::command(async)]
 fn fs_read_text(
     ssh_mgr: State<'_, ssh::SshManager>,
     path: String,
+    with_hash: Option<bool>,
     conn: Option<SshConn>,
-) -> Result<String, String> {
-    if let Some(c) = &conn {
-        return ssh_mgr.sftp_read_text(c, &path);
+) -> Result<serde_json::Value, String> {
+    let text = match &conn {
+        Some(c) => ssh_mgr.sftp_read_text(c, &path)?,
+        None => hut_core::fs::read_text(std::path::Path::new(&path)).map_err(|e| e.to_string())?,
+    };
+    if with_hash == Some(true) {
+        let hash = hut_core::fs::content_hash(text.as_bytes());
+        return Ok(serde_json::json!({ "text": text, "hash": hash }));
     }
-    hut_core::fs::read_text(std::path::Path::new(&path)).map_err(|e| e.to_string())
+    Ok(serde_json::Value::String(text))
 }
 
 /// Write the editor buffer back to disk (autosave). Refuses to create a new
@@ -2515,6 +2524,8 @@ fn main() {
             app.manage(UpdateAvailable::default());
             app.manage(workspace::WorkspaceState::default());
             app.manage(ssh::SshManager::default());
+            // SSH workspaces' hut-server sessions, made by their first command.
+            app.manage(remote::session::for_app(app.handle().clone()));
             // So the manager can announce connect/disconnect on `ssh://state`.
             app.state::<ssh::SshManager>().set_app(app.handle().clone());
             app.manage(TreeWatch::default());
@@ -2585,7 +2596,11 @@ fn main() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
+        // The webview's invokes reach the commands below directly, skipping
+        // `web::dispatch`; an SSH workspace's routed command takes the one
+        // hop into it that its hut-server session lives behind.
+        .invoke_handler({
+            let commands: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> = Box::new(tauri::generate_handler![
             cli::cli_status,
             cli::cli_install,
             pty_spawn,
@@ -2753,8 +2768,15 @@ fn main() {
             workspace::workspace_load,
             workspace::workspace_update,
             workspace::workspace_peers,
-            workspace::workspace_subscribe
-        ])
+            workspace::workspace_subscribe,
+            remote::session::remote_state,
+            remote::session::remote_remedy
+            ]);
+            move |invoke| match web::dispatch::take_remote_invoke(invoke) {
+                Some(invoke) => commands(invoke),
+                None => true,
+            }
+        })
         .build(tauri::generate_context!())
         .expect("error while building term.hut")
         .run(|app, event| {

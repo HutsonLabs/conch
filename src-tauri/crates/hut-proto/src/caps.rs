@@ -212,6 +212,10 @@ static COMMAND_CAPS: &[CommandCap] = &[
     mutation("ssh_probe", LocalOnly),
     mutation("ssh_disconnect", LocalOnly),
     mutation("ssh_install_key", LocalOnly),
+    // The session itself: the chip's state and the remedy buttons, answered
+    // by the app's session manager whether or not the server is reachable.
+    read("remote_state", LocalOnly),
+    mutation("remote_remedy", LocalOnly),
     // Drive the local Finder / LaunchServices; for a remote path they are a
     // no-op or an error by design (main.rs).
     mutation("fs_reveal", LocalOnly),

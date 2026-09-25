@@ -20,6 +20,9 @@
 //   directory's hits must not come back twice);
 // - `fs_read_bytes` answers `{"$bin": <base64>}`, the web dispatch's
 //   framing, since a reply is JSON;
+// - `fs_copy_in` (a Finder drop onto a remote tree) carries the dropped
+//   file or folder's contents as `entries`, since its source is on the
+//   client, and lays them out with `fs::drop_in`;
 // - `git_commit_message` returns the draft's inputs (staged diff and recent
 //   subjects), and the AI call runs in the app ("local: AI");
 // - the protocol has no event payload until Phase 6, so `git_status_watch`,
@@ -170,6 +173,30 @@ fn done(r: Result<(), CoreError>) -> Result<Value, RemoteError> {
     r.map(|()| Value::Null).map_err(failed)
 }
 
+/// `fs_copy_in`'s `entries`: `{ path, dir: true }` for a folder,
+/// `{ path, "$bin": <base64> }` for a file. The dropped item is on the
+/// client, so a request without entries (the old shape, naming a `src`
+/// path) is malformed: that path would be read on this host instead.
+fn drop_entries(a: &Args) -> Result<Vec<fs::DropEntry>, RemoteError> {
+    let raw: Option<Vec<Value>> = a.get("entries")?;
+    let raw = raw.ok_or_else(|| bug("fs_copy_in: no entries (the dropped item's contents come with the request)".into()))?;
+    raw.iter()
+        .map(|e| {
+            let path = e.get("path").and_then(Value::as_str).ok_or_else(|| bug(format!("fs_copy_in: entry without a path: {e}")))?;
+            let kind = match (e.get("dir").and_then(Value::as_bool), e.get("$bin").and_then(Value::as_str)) {
+                (Some(true), None) => fs::DropKind::Dir,
+                (None | Some(false), Some(b64)) => fs::DropKind::File(
+                    base64::engine::general_purpose::STANDARD
+                        .decode(b64)
+                        .map_err(|err| bug(format!("fs_copy_in: {path:?} has bad base64: {err}")))?,
+                ),
+                _ => return Err(bug(format!("fs_copy_in: {path:?} is neither a folder nor a file with contents"))),
+            };
+            Ok(fs::DropEntry { path: path.to_string(), kind })
+        })
+        .collect()
+}
+
 fn dispatch(cmd: &str, a: &Args) -> Result<Value, RemoteError> {
     // What an overwrite does with the target it replaces: a guarded
     // permanent delete, since a remote host has no Trash.
@@ -210,7 +237,10 @@ fn dispatch(cmd: &str, a: &Args) -> Result<Value, RemoteError> {
         "fs_create" => done(fs::create(&a.path("path")?, a.get("isDir")?)),
         "fs_rename" => dest(fs::rename(&a.path("from")?, &a.path("to")?, on_conflict(a)?, &discard)),
         "fs_trash" => done(fs::remove(&a.get::<String>("path")?, &home()?)),
-        "fs_copy_in" => dest(fs::copy_in(&a.path("src")?, &a.path("destDir")?, on_conflict(a)?, &discard)),
+        "fs_copy_in" => {
+            let entries = drop_entries(a)?;
+            dest(fs::drop_in(&a.path("destDir")?, &a.get::<String>("name")?, &entries, on_conflict(a)?, &discard))
+        }
         "ssh_realpath" => {
             let real = fs::realpath(&a.get::<String>("path")?, &home()?).map_err(failed)?;
             Ok(json!(real.to_string_lossy()))

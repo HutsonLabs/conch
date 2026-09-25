@@ -17,9 +17,18 @@
 //   `remote://incident` {conn, error} once per incident; and
 //   `remote://restarted` {conn, rehydrated} when a fresh daemon replaced one
 //   that died. `conn` is the anchor's `{host, user?, port?}`;
-// - `remote_state {conn}` answers the current state object, and
+// - `remote_state {conn}` answers the current state object (state `idle`
+//   for a workspace nothing has been asked of yet), and
 //   `remote_remedy {conn, remedy}` runs a `Remedy` by its variant name
 //   (`Retry`, `ShowServerLog`, `CopyDiagnostics`, ...) and answers its JSON;
+// - a first connect that fails is one incident: later commands fail with
+//   its error without connecting again, until Retry runs the first connect
+//   once more (so the chip reads `connecting`, and a crash loop there trips
+//   the breaker). Once a session has been up, the client's own reconnect,
+//   background retry and Retry take over;
+// - a mutation the client hands back `Unverified` (its daemon died before
+//   answering) is checked on the host before anything is reported: done,
+//   "not done" (safe to retry), or "unverified" when the check can't tell;
 // - results and error strings are the ones the legacy arms return, so the
 //   frontend can't tell the carrier apart, except where hut-server is right
 //   and legacy was not (saves truncate and land before the reply, gitignore
@@ -41,11 +50,22 @@
 //   reconnect attempt, and the first 30 s background retry, so the chaos
 //   suite can walk a link through disconnected and back in seconds.
 
-use std::sync::Arc;
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
-use hut_client::{RemoteClient, Transport};
-use hut_proto::RemoteError;
-use serde_json::Value;
+use base64::Engine as _;
+use hut_client::{ClientConfig, ClientEvent, MemTransport, Outcome, RemoteClient, RequestError, Timing, Transport};
+use hut_proto::caps::{command_cap, Cap, Route};
+use hut_proto::codec::MAX_FRAME_LEN;
+use hut_proto::heartbeat::LinkState;
+use hut_proto::{ConnectStatus, Kind, Remedy, RemoteError, Stage};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use tokio::sync::broadcast::error::{RecvError, TryRecvError};
+use tokio::sync::{broadcast, OwnedMutexGuard};
+use tokio::task::JoinHandle;
 
 use crate::ssh::SshConn;
 
@@ -63,66 +83,611 @@ pub const RECONNECT_TIMEOUT_ENV: &str = "HUT_REMOTE_RECONNECT_TIMEOUT_MS";
 /// (30000, doubling to 5 min).
 pub const BACKGROUND_RETRY_ENV: &str = "HUT_REMOTE_BACKGROUND_RETRY_MS";
 
+/// Server log lines kept per session for "Show server log". The daemon's
+/// log file keeps everything; this is what the incident message can show.
+const LOG_LINES: usize = 2000;
+
+/// The largest drop `fs_copy_in` sends: it is one request, and base64 grows
+/// the contents by a third on the way into a `MAX_FRAME_LEN` frame.
+const DROP_MAX: u64 = (MAX_FRAME_LEN as u64 / 4) * 3 - 1024 * 1024;
+
 /// Makes the transport a conn's session runs over.
 pub type TransportFor = Arc<dyn Fn(&SshConn) -> Arc<dyn Transport> + Send + Sync>;
 
 /// Emits an app event (`remote://state`, ...) to every window.
 pub type Emit = Arc<dyn Fn(&str, Value) + Send + Sync>;
 
+/// Produces the "Copy diagnostics" report for a conn (`th remote doctor`'s
+/// text). Blocking: it runs every stage of a connection.
+pub type Diagnose = Arc<dyn Fn(&SshConn) -> String + Send + Sync>;
+
+/// Whether the legacy SSH arms serve SSH workspaces (`HUT_REMOTE_LEGACY=1`,
+/// the conformance suite's `legacy_ssh` mode and the perf baseline).
+pub fn legacy() -> bool {
+    std::env::var(LEGACY_ENV).as_deref() == Ok("1")
+}
+
+/// The recovery timers, with the test hooks of the module comment applied.
+fn timing_from_env() -> Timing {
+    let ms = |key: &str| std::env::var(key).ok().and_then(|v| v.parse::<u64>().ok()).map(Duration::from_millis);
+    let mut timing = Timing::default();
+    if let Some(heartbeat) = ms(HEARTBEAT_ENV) {
+        timing.heartbeat_interval = heartbeat;
+        timing.heartbeat_timeout = heartbeat;
+    }
+    if let Some(reconnect) = ms(RECONNECT_TIMEOUT_ENV) {
+        timing.reconnect_timeout = reconnect;
+    }
+    if let Some(retry) = ms(BACKGROUND_RETRY_ENV) {
+        timing.background_retry = retry;
+    }
+    timing
+}
+
+/// The app's sessions: SSH conns over `SshTransport` (installing with the
+/// default remote settings; the `remote.*` settings live in the frontend
+/// until the connect dialog passes them), or over `MemTransport` when
+/// `HUT_REMOTE_MEM_SERVER` is set. Events go to every window.
+pub fn for_app(app: tauri::AppHandle) -> Sessions {
+    let timing = timing_from_env();
+    let transport_for: TransportFor = match std::env::var_os(MEM_SERVER_ENV) {
+        Some(bin) => {
+            let home = std::env::var_os(MEM_HOME_ENV).or_else(|| std::env::var_os("HOME")).unwrap_or_default();
+            let (bin, home) = (PathBuf::from(bin), PathBuf::from(home));
+            Arc::new(move |conn: &SshConn| {
+                Arc::new(MemTransport::new(bin.clone(), home.clone(), identifier(conn))) as Arc<dyn Transport>
+            })
+        }
+        None => {
+            let app = app.clone();
+            Arc::new(move |conn: &SshConn| {
+                let transport = super::transport::SshTransport::new(
+                    app.clone(),
+                    conn.clone(),
+                    identifier(conn),
+                    super::install::InstallOptions::default(),
+                )
+                .with_reconnect_timeout(timing.reconnect_timeout);
+                Arc::new(transport) as Arc<dyn Transport>
+            })
+        }
+    };
+    let events = app.clone();
+    let emit: Emit = Arc::new(move |name: &str, payload: Value| crate::web::emit_all(&events, name, payload));
+    let mut sessions = Sessions::new(transport_for, emit).with_timing(timing);
+    if std::env::var_os(MEM_SERVER_ENV).is_none() {
+        let diagnose: Diagnose = Arc::new(move |conn: &SshConn| {
+            use tauri::Manager;
+            let ssh = app.state::<crate::ssh::SshManager>();
+            doctor_text(&super::doctor::run(&ssh, conn, &super::install::InstallOptions::default()))
+        });
+        sessions = sessions.with_diagnose(diagnose);
+    }
+    sessions
+}
+
+/// The doctor report as the text "Copy diagnostics" puts on the clipboard:
+/// one line per check, the failure's error under it.
+fn doctor_text(report: &super::doctor::Report) -> String {
+    let mut out = String::new();
+    for row in &report.checks {
+        match &row.error {
+            None => out.push_str(&format!("{:<10} pass\n", row.check.name())),
+            Some(err) => {
+                out.push_str(&format!("{:<10} fail  {}\n", row.check.name(), err.detail));
+                out.push_str(&format!("{:>10}  {}\n", "", serde_json::to_string(err).unwrap_or_default()));
+            }
+        }
+    }
+    out
+}
+
 /// Every SSH workspace's session.
 pub struct Sessions {
     transport_for: TransportFor,
     emit: Emit,
+    timing: Timing,
+    diagnose: Option<Diagnose>,
+    sessions: Mutex<HashMap<SshConn, Arc<Session>>>,
 }
 
 impl Sessions {
     pub fn new(transport_for: TransportFor, emit: Emit) -> Self {
-        Self { transport_for, emit }
+        Self { transport_for, emit, timing: Timing::default(), diagnose: None, sessions: Mutex::default() }
+    }
+
+    /// Run sessions with `timing` instead of Zed's timers.
+    pub fn with_timing(mut self, timing: Timing) -> Self {
+        self.timing = timing;
+        self
+    }
+
+    /// What `CopyDiagnostics` runs (without one, it reports the session's
+    /// own state).
+    pub fn with_diagnose(mut self, diagnose: Diagnose) -> Self {
+        self.diagnose = Some(diagnose);
+        self
+    }
+
+    /// `conn`'s session, made (not connected) if it has none yet.
+    fn session(&self, conn: &SshConn) -> Arc<Session> {
+        let mut sessions = self.sessions.lock().unwrap();
+        sessions
+            .entry(conn.clone())
+            .or_insert_with(|| {
+                let mut config = ClientConfig::new(identifier(conn));
+                config.timing = self.timing;
+                let client = Arc::new(RemoteClient::new((self.transport_for)(conn), config));
+                Session::start(conn, client, self.emit.clone())
+            })
+            .clone()
     }
 
     /// `conn`'s session, created and connected by the first caller; every
     /// concurrent caller waits for that one. A failed first connect leaves
     /// the session `disconnected` with its incident until a `Retry`.
     pub async fn client(&self, conn: &SshConn) -> Result<Arc<RemoteClient>, RemoteError> {
-        todo!("Sessions::client {conn:?}")
+        let session = self.session(conn);
+        session.ensure_connected().await?;
+        Ok(session.client.clone())
     }
 
     /// Run a routed command on `conn`'s session, with the app's result and
     /// error shapes (see the module comment).
     pub async fn call(&self, conn: &SshConn, cmd: &str, args: Value) -> Result<Value, String> {
-        todo!("Sessions::call {conn:?} {cmd} {args}")
+        let (args, reply) = prepare(cmd, args).await?;
+        let client = self.client(conn).await.map_err(|e| unavailable(&e))?;
+        let outcome = client.request(cmd, args).await;
+        match outcome {
+            Ok(Outcome::Done(v)) => Ok(reply.shape(v)),
+            Ok(Outcome::Unverified { cmd, args }) => verify(&client, &cmd, &args).await,
+            Err(RequestError::Remote { message }) => Err(message),
+            Err(RequestError::Disconnected { error, .. }) => Err(unavailable(&error)),
+        }
     }
 
     /// The `remote_state` object for `conn`.
     pub fn state(&self, conn: &SshConn) -> Value {
-        todo!("Sessions::state {conn:?}")
+        let session = self.sessions.lock().unwrap().get(conn).cloned();
+        match session {
+            Some(session) => {
+                session.pump();
+                session.view.lock().unwrap().payload(&session.conn_json)
+            }
+            // Nothing has been asked of the host yet.
+            None => json!({ "conn": conn_json(conn), "state": "idle" }),
+        }
     }
 
     /// Run the remedy named `remedy` (a `hut_proto::Remedy` variant name)
     /// for `conn`: `Retry` starts a new round of attempts, `ShowServerLog`
     /// answers the daemon's log lines, `CopyDiagnostics` the doctor report.
     pub async fn remedy(&self, conn: &SshConn, remedy: &str) -> Result<Value, String> {
-        todo!("Sessions::remedy {conn:?} {remedy}")
+        match remedy {
+            "Retry" => {
+                self.session(conn).retry().await;
+                Ok(Value::Null)
+            }
+            "ShowServerLog" => {
+                let session = self.session(conn);
+                session.pump();
+                let log = session.log.lock().unwrap();
+                Ok(json!(log.iter().map(String::as_str).collect::<Vec<_>>().join("\n")))
+            }
+            "CopyDiagnostics" => {
+                let text = match &self.diagnose {
+                    Some(diagnose) => {
+                        let (diagnose, conn) = (diagnose.clone(), conn.clone());
+                        tokio::task::spawn_blocking(move || diagnose(&conn)).await.map_err(|e| e.to_string())?
+                    }
+                    None => format!("hut-server session: {}\n", self.state(conn)),
+                };
+                Ok(json!(text))
+            }
+            // Remedies the frontend carries out itself (it owns the settings
+            // and the terminals).
+            "ReinstallServer" | "UploadInsteadOfDownload" | "SetServerDirectory" | "OpenTerminalOnHost"
+            | "CopyInstallCommand" => Err(format!("{remedy} is carried out by the window, not the app")),
+            _ => Err(format!("unknown remedy: {remedy}")),
+        }
     }
+}
+
+/// `remote_state {conn}`: the workspace chip's state object.
+#[tauri::command]
+pub fn remote_state(sessions: tauri::State<'_, Sessions>, conn: SshConn) -> Value {
+    sessions.state(&conn)
+}
+
+/// `remote_remedy {conn, remedy}`: run a remedy button's action.
+#[tauri::command]
+pub async fn remote_remedy(sessions: tauri::State<'_, Sessions>, conn: SshConn, remedy: String) -> Result<Value, String> {
+    sessions.remedy(&conn, &remedy).await
+}
+
+/// One workspace's `RemoteClient` and what the app shows of it.
+struct Session {
+    conn_json: Value,
+    client: Arc<RemoteClient>,
+    /// Held by whoever runs a first connect (the first command, or a Retry
+    /// of a first connect that failed); every other command waits on it.
+    gate: Arc<tokio::sync::Mutex<Gate>>,
+    /// The client's events, handled in order by `pump`.
+    events: Mutex<broadcast::Receiver<ClientEvent>>,
+    view: Mutex<View>,
+    log: Mutex<VecDeque<String>>,
+    emit: Emit,
+    /// Pumps the events as they come, for the changes nobody asks about
+    /// (a reconnect in the background).
+    pumper: Mutex<Option<JoinHandle<()>>>,
+}
+
+/// Where a session's first connect stands.
+#[derive(Default)]
+struct Gate {
+    /// A first connect has run.
+    tried: bool,
+    /// A connect succeeded once; from then on the client recovers by itself.
+    connected: bool,
+}
+
+/// The chip's state as last emitted on `remote://state`.
+struct View {
+    state: &'static str,
+    status: Option<ConnectStatus>,
+    error: Option<RemoteError>,
+}
+
+impl View {
+    fn payload(&self, conn: &Value) -> Value {
+        let mut v = json!({ "conn": conn, "state": self.state });
+        if let Some(status) = self.status {
+            v["status"] = json!(status);
+        }
+        if let Some(error) = &self.error {
+            v["error"] = json!(error);
+        }
+        v
+    }
+}
+
+impl Session {
+    fn start(conn: &SshConn, client: Arc<RemoteClient>, emit: Emit) -> Arc<Self> {
+        let session = Arc::new(Self {
+            conn_json: conn_json(conn),
+            events: Mutex::new(client.subscribe()),
+            client,
+            gate: Arc::default(),
+            view: Mutex::new(View { state: "idle", status: None, error: None }),
+            log: Mutex::default(),
+            emit,
+            pumper: Mutex::default(),
+        });
+        let mut wake = session.client.subscribe();
+        let weak: Weak<Self> = Arc::downgrade(&session);
+        let pumper = tokio::spawn(async move {
+            loop {
+                match wake.recv().await {
+                    Ok(_) | Err(RecvError::Lagged(_)) => match weak.upgrade() {
+                        Some(session) => session.pump(),
+                        None => return,
+                    },
+                    Err(RecvError::Closed) => return,
+                }
+            }
+        });
+        *session.pumper.lock().unwrap() = Some(pumper);
+        session
+    }
+
+    /// Connect if no connect has run yet. After a failed first connect,
+    /// fail with its error until a Retry, instead of trying again for every
+    /// command.
+    async fn ensure_connected(&self) -> Result<(), RemoteError> {
+        let mut gate = self.gate.lock().await;
+        if !gate.tried {
+            return self.first_connect(&mut gate).await;
+        }
+        if gate.connected {
+            return Ok(());
+        }
+        self.pump();
+        Err(self.client.error().unwrap_or_else(|| {
+            RemoteError::new(Stage::Connect, Kind::Transient, Remedy::Retry).with_detail("not connected")
+        }))
+    }
+
+    /// Run a first connect, holding the gate.
+    async fn first_connect(&self, gate: &mut Gate) -> Result<(), RemoteError> {
+        gate.tried = true;
+        self.pump();
+        self.show("connecting", None, None);
+        let result = self.client.connect().await;
+        self.pump();
+        gate.connected = result.is_ok();
+        result.map(|_| ())
+    }
+
+    /// Retry: a first connect again if none ever succeeded (so the chip
+    /// reads `connecting`, and a crash loop there trips the breaker), else a
+    /// new round of the client's reconnect attempts. Returns once it is
+    /// under way.
+    async fn retry(self: &Arc<Self>) {
+        let mut gate: OwnedMutexGuard<Gate> = self.gate.clone().lock_owned().await;
+        if gate.connected {
+            self.client.retry();
+            return;
+        }
+        let session = self.clone();
+        tokio::spawn(async move {
+            let _ = session.first_connect(&mut gate).await;
+        });
+    }
+
+    /// Handle every client event so far, in order: the chip's state, the
+    /// incident and restart notes, and the server log.
+    fn pump(&self) {
+        let mut events = self.events.lock().unwrap();
+        loop {
+            match events.try_recv() {
+                Ok(event) => self.on_event(event),
+                Err(TryRecvError::Lagged(_)) => continue,
+                Err(TryRecvError::Empty | TryRecvError::Closed) => return,
+            }
+        }
+    }
+
+    fn on_event(&self, event: ClientEvent) {
+        match event {
+            ClientEvent::Status(status) => {
+                let state = self.view.lock().unwrap().state;
+                if matches!(state, "connecting" | "reconnecting") {
+                    self.show(state, Some(status), None);
+                }
+            }
+            ClientEvent::State(state) => match state {
+                LinkState::Connecting => self.show("connecting", None, None),
+                LinkState::Connected => self.show("connected", None, None),
+                LinkState::Reconnecting { .. } => self.show("reconnecting", None, None),
+                LinkState::Disconnected => self.show("disconnected", None, self.client.error()),
+            },
+            ClientEvent::Incident(error) => {
+                (self.emit)("remote://incident", json!({ "conn": self.conn_json, "error": error }));
+            }
+            ClientEvent::ServerRestarted { rehydrated } => {
+                (self.emit)("remote://restarted", json!({ "conn": self.conn_json, "rehydrated": rehydrated }));
+            }
+            ClientEvent::ServerLog(line) => {
+                let mut log = self.log.lock().unwrap();
+                if log.len() == LOG_LINES {
+                    log.pop_front();
+                }
+                log.push_back(line);
+            }
+            ClientEvent::Reconnected | ClientEvent::RehydrationFailed { .. } => {}
+        }
+    }
+
+    /// Show the chip as `state`, emitting `remote://state` if that changes
+    /// what it shows.
+    fn show(&self, state: &'static str, status: Option<ConnectStatus>, error: Option<RemoteError>) {
+        let payload = {
+            let mut view = self.view.lock().unwrap();
+            if view.state == state && view.status == status && view.error == error {
+                return;
+            }
+            *view = View { state, status, error };
+            view.payload(&self.conn_json)
+        };
+        (self.emit)("remote://state", payload);
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(pumper) = self.pumper.lock().unwrap().take() {
+            pumper.abort();
+        }
+    }
+}
+
+/// The text a command gets while the workspace's server is unavailable:
+/// the incident's, the same for every command it failed.
+fn unavailable(error: &RemoteError) -> String {
+    let stage = serde_json::to_value(error.stage).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
+    if error.detail.is_empty() {
+        format!("hut-server unavailable: the {stage} step failed")
+    } else {
+        format!("hut-server unavailable: the {stage} step failed: {}", error.detail)
+    }
+}
+
+/// How a command's server result becomes the app's.
+enum Reply {
+    /// Unchanged.
+    AsIs,
+    /// `fs_read_text` asked `withHash`: `{text, hash}`.
+    WithHash,
+    /// `fs_write_text`: null, as the local arm returns.
+    Null,
+}
+
+impl Reply {
+    fn shape(self, v: Value) -> Value {
+        match self {
+            Reply::AsIs => v,
+            Reply::WithHash => {
+                let hash = v.as_str().map(|text| sha256_hex(text.as_bytes()));
+                json!({ "text": v, "hash": hash })
+            }
+            Reply::Null => Value::Null,
+        }
+    }
+}
+
+/// The request args for the server (`conn` only routes, and `withHash` is
+/// answered here), and how to shape its reply. `fs_copy_in` reads the
+/// dropped file or folder here, on the machine it was dropped from.
+async fn prepare(cmd: &str, mut args: Value) -> Result<(Value, Reply), String> {
+    let Some(obj) = args.as_object_mut() else { return Ok((args, Reply::AsIs)) };
+    obj.remove("conn");
+    let reply = match cmd {
+        "fs_read_text" => match obj.remove("withHash") {
+            Some(Value::Bool(true)) => Reply::WithHash,
+            _ => Reply::AsIs,
+        },
+        "fs_write_text" => Reply::Null,
+        "fs_copy_in" => {
+            let src = obj.remove("src").and_then(|v| v.as_str().map(str::to_string)).ok_or("bad arg src: missing")?;
+            let (name, entries) = tokio::task::spawn_blocking(move || read_drop(Path::new(&src)))
+                .await
+                .map_err(|e| e.to_string())??;
+            obj.insert("name".into(), json!(name));
+            obj.insert("entries".into(), Value::Array(entries));
+            Reply::AsIs
+        }
+        _ => Reply::AsIs,
+    };
+    Ok((args, reply))
+}
+
+/// The dropped file or folder at `src` on this machine as `fs_copy_in`'s
+/// `name` and `entries`: the item itself first, then everything under it,
+/// parents before children, symlinks followed (as a Finder copy does).
+fn read_drop(src: &Path) -> Result<(String, Vec<Value>), String> {
+    let name = src.file_name().and_then(|n| n.to_str()).ok_or("invalid source name")?.to_string();
+    let mut entries = Vec::new();
+    let mut total = 0u64;
+    add_drop_entry(src, String::new(), &mut entries, &mut total)?;
+    Ok((name, entries))
+}
+
+fn add_drop_entry(path: &Path, rel: String, entries: &mut Vec<Value>, total: &mut u64) -> Result<(), String> {
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    if meta.is_dir() {
+        entries.push(json!({ "path": rel, "dir": true }));
+        let mut children: Vec<_> = std::fs::read_dir(path)
+            .map_err(|e| e.to_string())?
+            .map(|e| e.map(|e| e.file_name()).map_err(|e| e.to_string()))
+            .collect::<Result<_, _>>()?;
+        children.sort();
+        for child in children {
+            let child_name = child.to_str().ok_or_else(|| format!("{}: not a UTF-8 name", path.join(&child).display()))?;
+            let child_rel = if rel.is_empty() { child_name.to_string() } else { format!("{rel}/{child_name}") };
+            add_drop_entry(&path.join(&child), child_rel, entries, total)?;
+        }
+        return Ok(());
+    }
+    if !meta.is_file() {
+        return Err(format!("{}: not a regular file", path.display()));
+    }
+    *total += meta.len();
+    if *total > DROP_MAX {
+        return Err(format!("the drop is too large to copy in one piece (the limit is {} MiB)", DROP_MAX >> 20));
+    }
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    entries.push(json!({ "path": rel, "$bin": base64::engine::general_purpose::STANDARD.encode(bytes) }));
+    Ok(())
+}
+
+/// A mutation that was in flight when its daemon died: check on the host
+/// whether it took effect, and answer as the command would have, or say it
+/// did not happen. Never resent: the user decides.
+async fn verify(client: &RemoteClient, cmd: &str, args: &Value) -> Result<Value, String> {
+    let not_done = || format!("not done: the server restarted before {cmd} ran; nothing changed, so it can be retried");
+    let unknown = || format!("unverified: the server restarted while {cmd} was running; check the result before retrying");
+    let path = |key: &str| args.get(key).and_then(Value::as_str).map(str::to_string);
+    let exists = |p: String| async move {
+        match client.request("ssh_realpath", json!({ "path": p })).await {
+            Ok(Outcome::Done(_)) => Some(true),
+            Err(RequestError::Remote { message }) if message.contains("os error 2") => Some(false),
+            _ => None,
+        }
+    };
+    match cmd {
+        "fs_write_text" => {
+            let (Some(p), Some(contents)) = (path("path"), args.get("contents").and_then(Value::as_str)) else {
+                return Err(unknown());
+            };
+            match client.request("fs_read_text", json!({ "path": p })).await {
+                Ok(Outcome::Done(Value::String(now))) if now == contents => Ok(Value::Null),
+                Ok(Outcome::Done(Value::String(_))) => Err(not_done()),
+                _ => Err(unknown()),
+            }
+        }
+        "fs_rename" => {
+            let (Some(from), Some(to)) = (path("from"), path("to")) else { return Err(unknown()) };
+            match exists(from).await {
+                Some(true) => Err(not_done()),
+                Some(false) => Ok(json!({ "path": to })),
+                None => Err(unknown()),
+            }
+        }
+        "fs_create" => match path("path") {
+            Some(p) => match exists(p).await {
+                Some(true) => Ok(Value::Null),
+                Some(false) => Err(not_done()),
+                None => Err(unknown()),
+            },
+            None => Err(unknown()),
+        },
+        "fs_trash" => match path("path") {
+            Some(p) => match exists(p).await {
+                Some(false) => Ok(Value::Null),
+                Some(true) => Err(not_done()),
+                None => Err(unknown()),
+            },
+            None => Err(unknown()),
+        },
+        _ => Err(unknown()),
+    }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Whether `cmd` runs through hut-server for an SSH workspace: its
 /// `COMMAND_CAPS` route is the `fs`, `search` or `git` capability.
 pub fn routes_through_server(cmd: &str) -> bool {
-    todo!("routes_through_server {cmd}")
+    command_cap(cmd).is_some_and(|c| matches!(c.route, Route::Cap(Cap::Fs | Cap::Search | Cap::Git)))
 }
 
 /// The `conn` of the `remote://*` events: `{host, user?, port?}`, the
 /// optional fields only when the anchor sets them.
 pub fn conn_json(conn: &SshConn) -> Value {
-    todo!("conn_json {conn:?}")
+    let mut v = json!({ "host": conn.host });
+    if let Some(user) = &conn.user {
+        v["user"] = json!(user);
+    }
+    if let Some(port) = conn.port {
+        v["port"] = json!(port);
+    }
+    v
 }
+
+/// Characters in an identifier. The daemon's sockets live under the data
+/// dir (`~/Library/Application Support/term-hut/server_state/<id>/` on a
+/// Mac, which a peer is), and a socket path over 100 bytes moves them to the
+/// shared `/tmp/hut-<uid>` instead; 7 keeps them in the home dir for homes
+/// up to 30 bytes long. 36^7 names are plenty for one user's hosts.
+const IDENTIFIER_LEN: usize = 7;
 
 /// The `--identifier` of `conn`'s workspace daemon: stable for the anchor,
 /// distinct between anchors, and short and plain enough for a socket path
-/// (Zed's `workspace-<id>`).
+/// (Zed's `workspace-<id>`, shortened as [`IDENTIFIER_LEN`] explains).
 pub fn identifier(conn: &SshConn) -> String {
-    todo!("identifier {conn:?}")
+    // FNV-1a 64 of the pool key: stable across runs and builds, unlike
+    // `DefaultHasher`, so a restarted app finds the daemon it left running.
+    let mut hash = conn.key().bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    (0..IDENTIFIER_LEN)
+        .map(|_| {
+            let d = DIGITS[(hash % 36) as usize] as char;
+            hash /= 36;
+            d
+        })
+        .collect()
 }
 
 #[cfg(test)]

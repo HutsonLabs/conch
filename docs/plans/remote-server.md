@@ -563,6 +563,9 @@ reads *test first → implementation*.
     netem, median of 5): legacy `fs_list` of 2,000 entries 3,235 ms; legacy
     repo-wide `content_search` 222 ms. Server numbers go here when the lane
     is green.
+  - **Perf gate, route lane green** (same setup): `fs_list` legacy 3,300 ms,
+    server 119 ms (27.7×); `content_search` legacy 215 ms, server 104 ms
+    (2.1×).
   - **The search half of the gate can't be 3×.** Legacy search is one exec
     channel, two round trips; a request on an open session is still one, so
     about 2× is the ceiling. The test holds search to 1.5× and `fs_list` to
