@@ -16,11 +16,13 @@
 
 pub mod caps;
 pub mod codec;
+pub mod dev_build;
 pub mod envelope;
 pub mod error;
 pub mod heartbeat;
 pub mod hello;
 pub mod install;
+pub mod manifest;
 pub mod proxy_exit;
 pub mod recovery;
 pub mod replay;

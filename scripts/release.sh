@@ -44,13 +44,23 @@ for CRATE_TOML in "$ROOT"/src-tauri/crates/*/Cargo.toml; do
   grep -q "^version = \"$VERSION\"" "$CRATE_TOML" || { echo "version bump failed in $CRATE_TOML" >&2; exit 1; }
 done
 
+# --- hut-server --------------------------------------------------------------
+# zig (for cargo zigbuild) comes from Homebrew, which a CI runner's PATH may lack.
+export PATH="$HOME/.cargo/bin:$PATH:/opt/homebrew/bin"
+# The app embeds src-tauri/hut-server-manifest.json (the hashes of the server
+# binaries it will install on remote hosts), so the server is cross-built
+# first, at the bumped version. The release commit includes the manifest, and
+# the CI debs built at the tag embed it as committed. The .gz assets are staged
+# in releases/ for publish-release.sh. HUT_SERVER_CHANNEL=nightly is for a
+# separate nightly train; today's nightlies are stable-channel releases.
+"$ROOT/scripts/build-hut-server.sh" --out "$ROOT/releases" --channel "${HUT_SERVER_CHANNEL:-stable}"
+
 # --- build (signing + notarization creds from .env) --------------------------
 if [[ -f "$ROOT/.env" ]]; then
   set -a; . "$ROOT/.env"; set +a
 else
   echo "warning: .env not found — notarization will likely fail" >&2
 fi
-export PATH="$HOME/.cargo/bin:$PATH"
 
 # On a machine provisioned by scripts/setup-signing-keychain.sh, the Developer
 # ID identity and the updater key live in a dedicated keychain that unlocks
@@ -117,6 +127,7 @@ echo "==> staged releases/term.hut_${VERSION}_aarch64.app.tar.gz (+ .sig)"
 # runner and attaches it to the release itself. build-linux.sh remains as a
 # manual fallback if CI is down.
 
-echo "==> Done. Next: commit 'release $VERSION', tag v$VERSION, push (the tag"
+echo "==> Done. Next: commit 'release $VERSION' (including"
+echo "    src-tauri/hut-server-manifest.json), tag v$VERSION, push (the tag"
 echo "    kicks off the linux deb in GitHub Actions), then"
-echo "    scripts/publish-release.sh $VERSION to upload the dmg."
+echo "    scripts/publish-release.sh $VERSION to upload the dmg and hut-server."

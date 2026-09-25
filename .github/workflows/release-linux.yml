@@ -106,6 +106,10 @@ jobs:
           key: cargo-bookworm-${{ matrix.arch }}-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: cargo-bookworm-${{ matrix.arch }}-
 
+      # No hut-server build here: the app embeds src-tauri/hut-server-manifest.json
+      # (hut_proto::manifest, via include_str!), which release.sh wrote and the
+      # release commit includes, so the deb built at this tag carries the same
+      # server hashes as the dmg. The server assets come from publish-release.sh.
       - name: build deb
         working-directory: src-tauri
         run: |
