@@ -410,10 +410,19 @@ fn pty_spawn(
         drop(pair.slave);
 
         let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
-        let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+        let writer = Arc::new(Mutex::new(pair.master.take_writer().map_err(|e| e.to_string())?));
 
         // Reader loop: forward raw PTY bytes to the webview. Sending bytes (not a
         // lossy String) keeps multi-byte UTF-8 sequences intact across chunk splits.
+        //
+        // It also holds the writer until the read side ends, i.e. until no
+        // process has the slave open. The writer's last drop types `\n` and
+        // VEOF into the pty (portable-pty's Drop), and a tmux client that has
+        // not yet acted on its SIGHUP lets the tmux server read those as C-j
+        // C-d and hand them to the pane: the persistent shell exits, and with
+        // exit-empty the whole `tmux -L hut` server. Held here, the last drop
+        // comes after the client is gone (hut_core::pty does the same).
+        let keep_writer = writer.clone();
         let app_reader = app.clone();
         let out_event = format!("pty://output/{term_id}");
         let exit_event = format!("pty://exit/{term_id}");
@@ -431,6 +440,7 @@ fn pty_spawn(
                     }
                 }
             }
+            drop(keep_writer);
             web::emit_all(&app_reader, &exit_event, serde_json::json!({ "gen": my_gen }));
         });
 
@@ -442,7 +452,7 @@ fn pty_spawn(
 
         Ok(PtyKind::Local {
             master: pair.master,
-            writer: Arc::new(Mutex::new(writer)),
+            writer,
             shell_pid,
             hangup,
         })

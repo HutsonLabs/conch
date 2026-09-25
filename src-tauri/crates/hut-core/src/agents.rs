@@ -1,6 +1,9 @@
 // agents: detached agents on this machine (plan, "Capabilities": `agents`),
-// moved out of src-tauri/src/agents.rs, new_agent.rs and fleet.rs's
-// dir snapshot. See docs/detached-agents.md for the design.
+// from src-tauri/src/agents.rs, new_agent.rs and fleet.rs's dir snapshot.
+// See docs/detached-agents.md for the design. The app's local list, stop
+// and forget run through here; its spawn, the new-agent launch and the
+// fleet snapshot still run the app's own copies, because the same snippets
+// drive its ssh arm until SSH hosts route through hut-server.
 //
 // An agent is a process in a directory: `$HOME/.term-hut/agents/<id>/`
 // holds the FIFO it reads (`in`), its NDJSON stream (`out.ndjson`),
@@ -137,6 +140,20 @@ fn check_id(id: &str) -> Result<(), CoreError> {
         Ok(())
     } else {
         Err(CoreError::Invalid(format!("bad agent id: {id}")))
+    }
+}
+
+/// Env names are spliced into the spawn script as `export NAME=…` (only the
+/// value is quoted), so a name must be a plain shell variable name:
+/// `[A-Za-z_][A-Za-z0-9_]*`. Anything else would be shell structure.
+fn check_env_name(name: &str) -> Result<(), CoreError> {
+    let mut chars = name.chars();
+    let ok = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if ok {
+        Ok(())
+    } else {
+        Err(CoreError::Invalid(format!("bad env name: {name}")))
     }
 }
 
@@ -423,10 +440,13 @@ fn spawn_meta(p: &SpawnParams) -> String {
     .to_string()
 }
 
-/// Spawn a detached agent on `host`. Returns its pid. Ids and options are
-/// validated before any script runs.
+/// Spawn a detached agent on `host`. Returns its pid. Ids, env names and
+/// options are validated before any script runs.
 pub fn spawn(host: &Host, p: &SpawnParams) -> Result<u32, CoreError> {
     check_id(&p.agent_id)?;
+    for (k, _) in &p.env {
+        check_env_name(k)?;
+    }
     let args = spawn_args(p)?;
     let script = spawn_script(&p.agent_id, &p.cwd, &p.claude_bin, &args, &spawn_meta(p), &p.env);
     let (out, err) = host.run(&script)?;

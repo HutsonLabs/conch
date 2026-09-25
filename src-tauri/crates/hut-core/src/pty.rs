@@ -1,7 +1,14 @@
 // pty: shells on this machine, persistent through tmux (plan,
 // "Capabilities": `pty`, used by peers; SSH terminals keep their
-// tmux-over-SSH-channel path). Moved out of main.rs's pty_spawn local arm
-// and shells.rs's local tier.
+// tmux-over-SSH-channel path).
+//
+// The tmux half (names, finding tmux, the generated config, the attach
+// argv, `Tmux`) moved here out of shells.rs, which now calls it. `Ptys` is
+// a port of main.rs's pty_spawn local arm for hut-server: the app's local
+// terminals do not run through it yet, since theirs also carry the Flatpak
+// host-spawn and responsibility-disclaim wrapping this crate has no part
+// in. The hangup behavior is the app's (see `supervise`), so a terminal
+// ends the same way on either side.
 //
 // The tmux layout is shells.rs's, unchanged:
 //
@@ -31,8 +38,8 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use serde_json::json;
@@ -333,12 +340,16 @@ pub fn conf_path(home: &Path) -> PathBuf {
 
 /// Write the config under `home` atomically: a client can start at any
 /// moment, and one that reads a half-written file would start a server with
-/// half a config.
+/// half a config. Safe to call concurrently; the last write wins whole.
 pub fn write_conf(home: &Path, style: &TmuxStyle, tmux_bin: &str, version: &str) -> Result<PathBuf, CoreError> {
     let path = conf_path(home);
     let dir = path.parent().expect("conf_path has a parent");
     std::fs::create_dir_all(dir)?;
-    let tmp = dir.join("tmux.conf.tmp");
+    // A temp name of its own per write: concurrent first spawns each write
+    // the config, and a shared temp would let one rename another's
+    // half-written file into place (or find it already renamed away).
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let tmp = dir.join(format!("tmux.conf.{}.{}.tmp", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
     std::fs::write(&tmp, render_conf(style, tmux_bin, version))?;
     std::fs::rename(&tmp, &path)?;
     Ok(path)
@@ -612,43 +623,138 @@ pub struct SpawnPty {
 const HUP_GRACE: Duration = Duration::from_secs(3);
 const TERM_GRACE: Duration = Duration::from_secs(2);
 
+/// The seam between a terminal and its child's supervisor thread. `hangup`
+/// records the request (with the foreground group captured while the
+/// master was still live) and returns at once; the supervisor, the sole
+/// owner of the child, sees the escalation through off the caller's thread.
+#[derive(Default)]
+struct Supervision {
+    state: Mutex<SupervisionState>,
+    cv: Condvar,
+}
+
+#[derive(Default)]
+struct SupervisionState {
+    /// Set once by `hangup`: Some(foreground group at hangup time, if any).
+    hangup: Option<Option<libc::pid_t>>,
+    /// Set once the child is reaped. From then its pid may be reused, so
+    /// nothing may signal the shell's group again.
+    reaped: bool,
+}
+
+/// Own `child` for its whole life: reap it (no zombies), and once a hangup
+/// is requested, see that the shell's group AND the foreground group both
+/// die, escalating SIGTERM then SIGKILL for whatever ignores HUP. The
+/// foreground group matters on its own: a TUI in its own group that ignores
+/// HUP keeps the slave open after its shell has gone, and with it the
+/// reader thread and the master forever.
+///
+/// Signal safety: the shell's group is only signalled while the child is
+/// unreaped (`try_wait` said so), so its pid can't have been reused. A
+/// foreground group of its own is signalled only while `killpg(pg, 0)` says
+/// it still has members, within the few seconds the ladder lasts.
+fn supervise(mut child: Box<dyn portable_pty::Child + Send + Sync>, shell_pid: Option<u32>, sup: Arc<Supervision>) {
+    std::thread::spawn(move || {
+        let shell_pg = shell_pid.map(|p| p as libc::pid_t);
+        let mut hangup_at: Option<(Instant, Option<libc::pid_t>)> = None;
+        let (mut sent_term, mut sent_kill) = (false, false);
+        loop {
+            let exited = !matches!(child.try_wait(), Ok(None));
+            {
+                let mut st = sup.state.lock().unwrap();
+                if exited {
+                    st.reaped = true;
+                }
+                if hangup_at.is_none() {
+                    if let Some(fg) = st.hangup {
+                        hangup_at = Some((Instant::now(), fg));
+                    }
+                }
+            }
+            let Some((t0, fg)) = hangup_at else {
+                if exited {
+                    return; // a natural exit: nothing to escalate
+                }
+                let st = sup.state.lock().unwrap();
+                let _ = sup.cv.wait_timeout(st, Duration::from_millis(100));
+                continue;
+            };
+            // When the foreground group is the shell's own, its liveness is
+            // the child's: the instant after the reap that pgid is reusable.
+            let fg_alive = match fg {
+                Some(pg) if Some(pg) == shell_pg => !exited,
+                Some(pg) => unsafe { libc::killpg(pg, 0) == 0 },
+                None => false,
+            };
+            if exited && !fg_alive {
+                return;
+            }
+            let elapsed = t0.elapsed();
+            let signal = |sig| {
+                if !exited {
+                    if let Some(pg) = shell_pg {
+                        unsafe { libc::killpg(pg, sig) };
+                    }
+                }
+                if fg_alive {
+                    if let Some(pg) = fg.filter(|pg| Some(*pg) != shell_pg) {
+                        unsafe { libc::killpg(pg, sig) };
+                    }
+                }
+            };
+            if elapsed >= HUP_GRACE && !sent_term {
+                sent_term = true;
+                signal(libc::SIGTERM);
+            }
+            if elapsed >= HUP_GRACE + TERM_GRACE && !sent_kill {
+                sent_kill = true;
+                signal(libc::SIGKILL);
+            }
+            // SIGKILL can't be refused; a group that still reads alive well
+            // past it (an unkillable D-state process) is left, not spun on.
+            if sent_kill && elapsed >= HUP_GRACE + TERM_GRACE + Duration::from_secs(2) {
+                return;
+            }
+            let st = sup.state.lock().unwrap();
+            let _ = sup.cv.wait_timeout(st, Duration::from_millis(50));
+        }
+    });
+}
+
 /// One live terminal.
 struct Term {
     gen: u64,
     master: Box<dyn MasterPty + Send>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     shell_pid: Option<u32>,
-    /// Set by the reaper once the child is reaped: from then its pid may
-    /// belong to someone else, and nothing may signal its group again.
-    reaped: Arc<Mutex<bool>>,
+    sup: Arc<Supervision>,
 }
 
 impl Term {
     /// Hang up: SIGHUP the foreground group (a TUI, if one is running) and
-    /// the shell's own group, then escalate off-thread for whatever ignores
-    /// it. Dropping the master alone can't do this: the reader holds a dup
-    /// of it, so the kernel never sees the last reference close.
+    /// the shell's own group, and hand the rest of the ladder to the
+    /// supervisor. Dropping the master alone can't do this: the reader
+    /// holds a dup of it, so the kernel never sees the last reference close.
+    ///
+    /// Dropping this Term never writes into the pty: the reader thread
+    /// holds the writer until the slave is closed (see `pump`).
     fn hangup(self) {
         let fg = self.master.process_group_leader();
         if let Some(pg) = fg {
             unsafe { libc::killpg(pg, libc::SIGHUP) };
         }
-        let Some(pid) = self.shell_pid.map(|p| p as libc::pid_t) else { return };
-        if !*self.reaped.lock().unwrap() && fg != Some(pid) {
-            unsafe { libc::killpg(pid, libc::SIGHUP) };
-        }
-        let reaped = self.reaped;
-        std::thread::spawn(move || {
-            for (wait, sig) in [(HUP_GRACE, libc::SIGTERM), (TERM_GRACE, libc::SIGKILL)] {
-                std::thread::sleep(wait);
-                // Under the reaper's lock: the pid is ours until it's reaped.
-                let r = reaped.lock().unwrap();
-                if *r {
-                    return;
-                }
-                unsafe { libc::killpg(pid, sig) };
+        let mut st = self.sup.state.lock().unwrap();
+        if let Some(pid) = self.shell_pid.map(|p| p as libc::pid_t) {
+            // Never the group of a reaped child: its pid may be someone
+            // else's by now.
+            if !st.reaped && fg != Some(pid) {
+                unsafe { libc::killpg(pid, libc::SIGHUP) };
             }
-        });
+        }
+        if st.hangup.is_none() {
+            st.hangup = Some(fg);
+            self.sup.cv.notify_all();
+        }
     }
 }
 
@@ -725,32 +831,37 @@ impl Ptys {
         let pair = native_pty_system()
             .openpty(PtySize { rows: req.rows, cols: req.cols, pixel_width: 0, pixel_height: 0 })
             .map_err(pty_err)?;
-        let mut child = pair.slave.spawn_command(cmd).map_err(pty_err)?;
+        let child = pair.slave.spawn_command(cmd).map_err(pty_err)?;
         let shell_pid = child.process_id();
         drop(pair.slave);
         let reader = pair.master.try_clone_reader().map_err(pty_err)?;
-        let writer = pair.master.take_writer().map_err(pty_err)?;
+        let writer = Arc::new(Mutex::new(pair.master.take_writer().map_err(pty_err)?));
 
-        // The reaper owns the child: no zombies, and the mark that stops
-        // any escalation from signalling a pid that is no longer ours.
-        let reaped = Arc::new(Mutex::new(false));
-        let mark = reaped.clone();
-        std::thread::spawn(move || {
-            let _ = child.wait();
-            *mark.lock().unwrap() = true;
-        });
+        // The supervisor owns the child: it reaps it and, on hangup, sees
+        // the escalation through (see `supervise`).
+        let sup = Arc::new(Supervision::default());
+        supervise(child, shell_pid, sup.clone());
 
         self.terms.lock().unwrap().insert(
             req.term_id.clone(),
-            Term { gen, master: pair.master, writer: Arc::new(Mutex::new(writer)), shell_pid, reaped },
+            Term { gen, master: pair.master, writer: writer.clone(), shell_pid, sup },
         );
-        self.pump(&req.term_id, gen, reader);
+        self.pump(&req.term_id, gen, reader, writer);
         Ok(gen)
     }
 
     /// Forward the pty's raw bytes (never a lossy string: a UTF-8 sequence
     /// split across reads must arrive whole once joined), then the exit.
-    fn pump(&self, term_id: &str, gen: u64, mut reader: Box<dyn Read + Send>) {
+    ///
+    /// The pump also keeps the terminal's writer alive until the read side
+    /// ends, which is when no process has the slave open any more. The
+    /// writer's last drop types `\n` and VEOF into the pty (portable-pty's
+    /// Drop, to hang up a canonical-mode shell), and while a tmux client is
+    /// still attached the tmux server reads those as C-j C-d and hands them
+    /// to the pane: the shell exits, and with exit-empty the whole server.
+    /// Held here, the last drop comes after the client has gone, so a
+    /// hangup or a drop of every terminal never reaches a pane's shell.
+    fn pump(&self, term_id: &str, gen: u64, mut reader: Box<dyn Read + Send>, writer: Arc<Mutex<Box<dyn Write + Send>>>) {
         let sink = self.sink.clone();
         let terms = self.terms.clone();
         let term_id = term_id.to_string();
@@ -763,6 +874,7 @@ impl Ptys {
                     Ok(n) => sink.emit(&out_event, json!({ "gen": gen, "bytes": buf[..n].to_vec() })),
                 }
             }
+            drop(writer);
             // The terminal is over: forget it, unless a respawn already
             // took its id.
             {

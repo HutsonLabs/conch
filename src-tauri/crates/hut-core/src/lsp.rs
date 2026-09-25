@@ -1,5 +1,7 @@
 // lsp: language servers owned by whoever runs hut-core (plan,
-// "Capabilities": `lsp`), moved out of src-tauri/src/lsp.rs's local path.
+// "Capabilities": `lsp`), ported from src-tauri/src/lsp.rs's local path
+// for hut-server. The app's own local language servers still run through
+// src-tauri/src/lsp.rs; routing them here is B4.1's remaining work.
 //
 // One server process per (launch command, workspace root), spawned on this
 // machine and spoken to over stdio with LSP's Content-Length framing. The
@@ -27,7 +29,7 @@
 //
 // Everything is blocking and std-only: a reader thread per server routes
 // replies to waiting callers over channels. hut-server calls it from its
-// own worker threads; the local app from its blocking command pool.
+// own worker threads (and the local app will, from its blocking pool).
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
