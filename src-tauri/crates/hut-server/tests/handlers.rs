@@ -786,6 +786,40 @@ fn a_new_upload_sweeps_abandoned_ones() {
     assert_eq!(left, ["new", "recent"]);
 }
 
+/// A drop being staged can be private (a dropped `.env`, a key), and may
+/// sit on the host for a day if abandoned: the staging dirs are 0700 and
+/// the staged files 0600, whatever the umask, like the server's state dirs.
+#[test]
+fn staged_drops_are_private_to_the_user() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut server = Server::start();
+    // A drops dir left open by an older server is tightened too.
+    let drops = server.home.data_dir().join("drops");
+    std::fs::create_dir_all(&drops).unwrap();
+    std::fs::set_permissions(&drops, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    server.ok("fs_copy_in", part("secret", 0, 0, b"TOKEN=hunter2\n"));
+    let mode = |p: &Path| std::fs::symlink_metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&drops), 0o700, "drops/");
+    assert_eq!(mode(&drops.join("secret")), 0o700, "drops/<upload>/");
+    assert_eq!(mode(&drops.join("secret/0")), 0o600, "the staged file");
+}
+
+/// A `drops` dir that is a symlink is refused, never followed: the staged
+/// bytes can't be steered somewhere else on the host.
+#[test]
+fn a_symlinked_drops_dir_is_refused() {
+    let mut server = Server::start();
+    let elsewhere = server.dir("drops-elsewhere");
+    let data = server.home.data_dir();
+    std::fs::create_dir_all(&data).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, data.join("drops")).unwrap();
+
+    let e = server.err("fs_copy_in", part("u4", 0, 0, b"x"));
+    assert_eq!(remote(&e).stage, Stage::Command, "{e:?}");
+    assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0, "nothing staged through the link");
+}
+
 // ---------------------------------------------------------------------------
 // Saves (plan §3, "Saves are conflict-checked")
 // ---------------------------------------------------------------------------

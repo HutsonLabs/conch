@@ -1782,4 +1782,79 @@ mod tests {
         assert_prefix(&verified(&home, "fs_create", create("dir", false)).await, "unverified:");
         assert_prefix(&verified(&home, "fs_create", create("empty.txt", true)).await, "unverified:");
     }
+
+    /// A save rewrites the file in place (truncate, then write), so a daemon
+    /// killed partway can leave it empty or half written. Without a base
+    /// hash nothing tells that apart from a save that never ran: only the
+    /// saved contents themselves are an answer.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn verifying_a_save_without_a_base_hash_never_claims_nothing_changed() {
+        let home = Home::new();
+        std::fs::write(home.path().join("saved.txt"), "new\n").unwrap();
+        std::fs::write(home.path().join("truncated.txt"), "").unwrap();
+        std::fs::write(home.path().join("partial.txt"), "ne").unwrap();
+        std::fs::write(home.path().join("old.txt"), "old\n").unwrap();
+
+        let save = |name: &str| json!({ "path": at(&home, name), "contents": "new\n" });
+        assert_eq!(verified(&home, "fs_write_text", save("saved.txt")).await, Ok(Value::Null));
+        assert_prefix(&verified(&home, "fs_write_text", save("truncated.txt")).await, "unverified:");
+        assert_prefix(&verified(&home, "fs_write_text", save("partial.txt")).await, "unverified:");
+        assert_prefix(&verified(&home, "fs_write_text", save("old.txt")).await, "unverified:");
+    }
+
+    /// With a base hash the check can tell: the file still hashing to the
+    /// base was never touched, and anything else (a truncated or partial
+    /// file) is unverified.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn verifying_a_save_with_a_base_hash_says_not_done_only_for_the_base() {
+        let home = Home::new();
+        std::fs::write(home.path().join("untouched.txt"), "old\n").unwrap();
+        std::fs::write(home.path().join("truncated.txt"), "").unwrap();
+        std::fs::write(home.path().join("partial.txt"), "ne").unwrap();
+        std::fs::write(home.path().join("saved.txt"), "new\n").unwrap();
+
+        let base = hut_core::fs::content_hash(b"old\n");
+        let save = |name: &str| json!({ "path": at(&home, name), "contents": "new\n", "baseHash": base });
+        assert_prefix(&verified(&home, "fs_write_text", save("untouched.txt")).await, "not done:");
+        assert_eq!(verified(&home, "fs_write_text", save("saved.txt")).await, Ok(Value::Null));
+        assert_prefix(&verified(&home, "fs_write_text", save("truncated.txt")).await, "unverified:");
+        assert_prefix(&verified(&home, "fs_write_text", save("partial.txt")).await, "unverified:");
+    }
+
+    /// An overwrite rename discards its target before moving the source, so
+    /// a source still there with its target gone may have lost the target:
+    /// unverified. So is a source still there beside a taken `to` (a
+    /// cross-device move places the copy, then removes the source).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn verifying_a_rename_that_may_have_discarded_its_target_is_unverified() {
+        let home = Home::new();
+        std::fs::write(home.path().join("a.txt"), "source\n").unwrap();
+        std::fs::write(home.path().join("c.txt"), "copied\n").unwrap();
+        std::fs::write(home.path().join("d.txt"), "placed\n").unwrap();
+
+        let rename = |from: &str, to: &str, overwrite: bool| {
+            json!({ "from": at(&home, from), "to": at(&home, to), "overwrite": overwrite, "keepBoth": false })
+        };
+        // The target was already discarded.
+        assert_prefix(&verified(&home, "fs_rename", rename("a.txt", "b.txt", true)).await, "unverified:");
+        // Both ends there, with or without overwrite.
+        assert_prefix(&verified(&home, "fs_rename", rename("c.txt", "d.txt", true)).await, "unverified:");
+        assert_prefix(&verified(&home, "fs_rename", rename("c.txt", "d.txt", false)).await, "unverified:");
+        // A plain rename whose source is there and target free never ran.
+        assert_prefix(&verified(&home, "fs_rename", rename("a.txt", "b.txt", false)).await, "not done:");
+    }
+
+    /// A trash removes a directory tree entry by entry, so a directory still
+    /// there may be missing some of its children: unverified. A file still
+    /// there (one unlink, all or nothing) was not trashed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn verifying_a_trash_of_a_directory_still_there_is_unverified() {
+        let home = Home::new();
+        std::fs::create_dir_all(home.path().join("half/left")).unwrap();
+        std::fs::write(home.path().join("half/left/kept.txt"), "kept\n").unwrap();
+        std::fs::write(home.path().join("file.txt"), "kept\n").unwrap();
+
+        assert_prefix(&verified(&home, "fs_trash", json!({ "path": at(&home, "half") })).await, "unverified:");
+        assert_prefix(&verified(&home, "fs_trash", json!({ "path": at(&home, "file.txt") })).await, "not done:");
+    }
 }

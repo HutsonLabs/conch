@@ -173,7 +173,8 @@ fn a_killed_proxy_resumes_the_same_daemon_with_reconnect() {
     assert_eq!(before.len(), 1);
     let mut obs = app.client();
 
-    fx.exec_as("root", "pkill -9 -f ' proxy --identifier '");
+    // `[ ]` keeps the pattern from matching the `sh -c` running this pkill.
+    fx.exec_as("root", "pkill -9 -f '[ ]proxy --identifier '");
     assert!(wait_state(&mut obs, &conn(), "reconnecting", Duration::from_secs(20)).is_some(), "the chip says reconnecting");
     assert!(wait_state(&mut obs, &conn(), "connected", Duration::from_secs(40)).is_some(), "and recovers");
 
