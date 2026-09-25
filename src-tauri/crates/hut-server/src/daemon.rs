@@ -74,8 +74,10 @@ use crate::{EVENT_BUDGET, EVENT_BUDGET_ENV, FAULT_ENV, IDLE_ENV, IDLE_TIMEOUT, S
 /// between heartbeats while the server streams (pty output, watch and lsp
 /// events send far more than any fixed count between two acks), and losing
 /// the session to a busy connected client is the worst outcome. What bounds
-/// the buffer is time: a connected client acks with every heartbeat, and a
-/// disconnected daemon exits after `IDLE_TIMEOUT`.
+/// the buffer is time: a connected client acks within a heartbeat interval
+/// of any event it receives (and after every 256 envelopes), even while the
+/// stream keeps its heartbeat quiet, and a disconnected daemon exits after
+/// `IDLE_TIMEOUT`.
 const REPLAY_CAPACITY: usize = usize::MAX;
 
 /// Once a proxy's stdin connection is accepted, how long its stdout and

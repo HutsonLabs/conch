@@ -9,7 +9,10 @@
 // envelope with `responding_to` = that id arrives. Every send carries
 // `ack_id` = the highest id received, so each side trims its replay buffer.
 // A `Ping` goes out after 5 s of silence and must be answered within 5 s;
-// five misses in a row, or the stream ending, start a reconnect. What the
+// five misses in a row, or the stream ending, start a reconnect. A stream of
+// events is acknowledged (with a `Ping`) within 5 s of its first unacked
+// event, and after every 256 envelopes, even though its traffic keeps the
+// heartbeat quiet: the daemon holds whatever is unacked. What the
 // server says unasked (an `Event`: a watcher's change, diagnostics, a status
 // snapshot, a shell's output) goes to the event sink (below) as it arrives, once each
 // and in order, whether live or replayed by a resync.
@@ -87,6 +90,12 @@ const APP_CAPS: [&str; 7] = ["fs", "search", "git", "watch", "lsp", "pty", "agen
 /// envelope it reads, so only a link that is down for a long time with a
 /// busy client gets anywhere near it.
 const REPLAY_CAPACITY: usize = 10_000;
+
+/// Envelopes received without acknowledging them before the client sends
+/// an acknowledgement on its own (a `Ping`): the daemon keeps everything it
+/// sent until it is acked, and a busy stream (a shell's output, a watcher)
+/// keeps the heartbeat from ever pinging.
+const ACK_EVERY: u32 = 256;
 
 /// Events a slow subscriber may fall behind by. A fresh daemon's log backlog
 /// arrives as a burst of `ServerLog` lines.
@@ -569,6 +578,12 @@ struct Inner {
     next_link: u64,
     /// Liveness of the live link.
     heartbeat: Option<Heartbeat>,
+    /// The highest `ack_id` written in this session.
+    ack_sent: u32,
+    /// Since when an event the daemon pushed has gone unacknowledged. A
+    /// busy stream keeps the heartbeat quiet, so without an ack of our own
+    /// the daemon would keep every event (its replay buffer has no limit).
+    owed_since: Option<Duration>,
     /// The handshake waiting for the daemon's `Hello` answering this id.
     hello_waiter: Option<(u32, oneshot::Sender<Hello>)>,
     /// A reconnect waiting for the `Ack` to its flush, and the events the
@@ -627,6 +642,8 @@ impl Inner {
             current: None,
             next_link: 0,
             heartbeat: None,
+            ack_sent: 0,
+            owed_since: None,
             hello_waiter: None,
             flush_waiter: None,
             next_key: 0,
@@ -655,9 +672,23 @@ impl Inner {
 
     /// Put `env` on the current link, if there is one. A dead link's writer
     /// is gone and the send is dropped; the replay buffer still has it.
-    fn write(&self, env: Envelope) {
+    fn write(&mut self, env: Envelope) {
         if let Some(link) = &self.current {
+            if let Some(ack) = env.ack_id.filter(|ack| *ack >= self.ack_sent) {
+                self.ack_sent = ack;
+                if ack >= self.replay.max_received() {
+                    self.owed_since = None;
+                }
+            }
             let _ = link.out.send(env);
+        }
+    }
+
+    /// Acknowledge what arrived with a `Ping` (buffered like the heartbeat's;
+    /// a full buffer skips it, and the next tick tries again).
+    fn send_ack(&mut self) {
+        if let Ok(ping) = self.replay.send(Envelope { payload: Some(Payload::Ping(Ping {})), ..Default::default() }) {
+            self.write(ping);
         }
     }
 
@@ -903,6 +934,8 @@ impl Shared {
             sent.sort_unstable();
             i.orphans.extend(sent.into_iter().map(|(_, key)| key));
             i.replay = ReplayBuffer::new(i.replay_capacity);
+            i.ack_sent = 0;
+            i.owed_since = None;
             i.rehydrating.clear();
             i.cancelled.clear();
             i.established = false;
@@ -988,6 +1021,15 @@ impl Shared {
             heartbeat.on_traffic(self.now());
         }
         let Some(to) = env.responding_to else {
+            // An event: owed an acknowledgement, which a busy stream gets
+            // without waiting for the heartbeat (`on_tick`), and at once
+            // once `ACK_EVERY` envelopes are waiting.
+            if i.owed_since.is_none() {
+                i.owed_since = Some(self.now());
+            }
+            if i.live && i.replay.max_received().saturating_sub(i.ack_sent) >= ACK_EVERY {
+                i.send_ack();
+            }
             // Said unasked: an event, handed on as sent: to the sink when
             // the caller set one (outside the lock: the sink is the caller's
             // code), to subscribers otherwise. A payload that isn't JSON
@@ -1042,15 +1084,16 @@ impl Shared {
             return true;
         }
         let now = self.now();
+        if i.live && i.owed_since.is_some_and(|since| now.saturating_sub(since) >= self.config.timing.heartbeat_interval) {
+            i.send_ack();
+        }
         let Some(heartbeat) = i.heartbeat.as_mut() else { return true };
         match heartbeat.poll(now) {
             HeartbeatAction::Wait => true,
             HeartbeatAction::SendPing => {
                 // Buffered like any request, as Zed's are. A full buffer
                 // skips the ping, which then counts as a miss.
-                if let Ok(ping) = i.replay.send(Envelope { payload: Some(Payload::Ping(Ping {})), ..Default::default() }) {
-                    i.write(ping);
-                }
+                i.send_ack();
                 true
             }
             HeartbeatAction::Reconnect => false,
