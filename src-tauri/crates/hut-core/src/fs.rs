@@ -10,8 +10,11 @@
 //   (`CoreError::Conflict`) when the file changed underneath. It truncates,
 //   and the bytes are flushed and fsynced before it returns, so an ack means
 //   the save is on disk.
-// - `remove` is a permanent recursive delete behind a lexical guard, the
-//   semantics the SSH arm always had (a remote host has no Trash). The local
+// - `remove` is a permanent recursive delete, the semantics the SSH arm
+//   always had (a remote host has no Trash). Its guard is the SSH arm's
+//   lexical one plus a check on the real path, symlinked parents resolved,
+//   that refuses the home directory and its ancestors however deep they
+//   are: with nothing to recover from, a disguised path must not pass. The local
 //   app keeps sending its own deletes to the Finder's Trash; `rename` and
 //   `copy_in` therefore take the "discard the replaced target" step as a
 //   parameter instead of hard-wiring either one.
@@ -23,6 +26,11 @@
 // disk, an unreadable source file) therefore removes only its own scratch
 // entry: the destination holds exactly what it held before, whether that
 // was nothing or the file an Overwrite was about to replace.
+//
+// Nothing opens a file that isn't a regular one. An open(2) of a named pipe
+// blocks until the other end appears, and a server worker stuck there never
+// answers; readers, saves and copies refuse such files ("not a regular
+// file"), and search skips them.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, Write};
@@ -371,26 +379,58 @@ pub fn stat(path: &Path) -> Result<Stat, CoreError> {
 
 /// The base hash of some file contents: lowercase hex SHA-256.
 pub fn content_hash(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    hex(Sha256::digest(bytes).as_slice())
 }
 
-/// The base hash of the file at `path` now. A directory is `IsADirectory`.
-pub fn hash_file(path: &Path) -> Result<String, CoreError> {
-    if std::fs::metadata(path)?.is_dir() {
-        return Err(CoreError::IsADirectory);
+fn hex(digest: &[u8]) -> String {
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// [`content_hash`] of everything `r` yields, streamed through the hasher
+/// in chunks so a file of any size hashes in constant memory.
+fn hash_stream(mut r: impl Read) -> std::io::Result<String> {
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        match r.read(&mut buf) {
+            Ok(0) => return Ok(hex(hasher.finalize().as_slice())),
+            Ok(n) => hasher.update(&buf[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
     }
-    Ok(content_hash(&std::fs::read(path)?))
 }
 
-/// Read a whole file after the directory and size checks the readers share.
-fn read_capped(path: &Path, max: u64) -> Result<Vec<u8>, CoreError> {
+/// The error for a file that exists but isn't a regular one (a named pipe,
+/// a socket, a device), which nothing here opens.
+fn not_regular() -> std::io::Error {
+    std::io::Error::other("not a regular file")
+}
+
+/// Stat `path` (following symlinks) as a file about to be opened: a
+/// directory is `IsADirectory`, and anything else that isn't a regular file
+/// is refused before an open could block on it.
+fn regular_file(path: &Path) -> Result<std::fs::Metadata, CoreError> {
     let meta = std::fs::metadata(path)?;
     if meta.is_dir() {
         return Err(CoreError::IsADirectory);
     }
+    if !meta.is_file() {
+        return Err(not_regular().into());
+    }
+    Ok(meta)
+}
+
+/// The base hash of the file at `path` now. A directory is `IsADirectory`;
+/// other non-regular files are refused.
+pub fn hash_file(path: &Path) -> Result<String, CoreError> {
+    regular_file(path)?;
+    Ok(hash_stream(std::fs::File::open(path)?)?)
+}
+
+/// Read a whole file after the kind and size checks the readers share.
+fn read_capped(path: &Path, max: u64) -> Result<Vec<u8>, CoreError> {
+    let meta = regular_file(path)?;
     if meta.len() > max {
         return Err(CoreError::TooLarge(meta.len()));
     }
@@ -417,9 +457,10 @@ pub struct Written {
 }
 
 /// Save the editor buffer over an existing regular file. Never creates a
-/// file and never clobbers a directory. With `base_hash`, the save is
-/// refused with `Conflict` when the file's current hash differs, and the
-/// file is left untouched. The file is truncated to exactly `contents`,
+/// file, never clobbers a directory, and refuses other non-regular files.
+/// With `base_hash`, the save is refused with `Conflict` when the file's
+/// current hash differs (hashed as a stream, whatever the file's size), and
+/// the file is left untouched. The file is truncated to exactly `contents`,
 /// written through a symlink rather than replacing it, keeps its mode, and
 /// is fsynced before this returns.
 pub fn write_text(
@@ -427,9 +468,7 @@ pub fn write_text(
     contents: &str,
     base_hash: Option<&str>,
 ) -> Result<Written, CoreError> {
-    if std::fs::metadata(path)?.is_dir() {
-        return Err(CoreError::IsADirectory);
-    }
+    regular_file(path)?;
     // Opened in place, never created or replaced: the write follows a
     // symlink to its target and the inode keeps its mode.
     // Read access only when the base hash needs the old bytes, so a
@@ -439,9 +478,7 @@ pub fn write_text(
         .write(true)
         .open(path)?;
     if let Some(base) = base_hash {
-        let mut on_disk = Vec::new();
-        f.read_to_end(&mut on_disk)?;
-        let current_hash = content_hash(&on_disk);
+        let current_hash = hash_stream(&mut f)?;
         if current_hash != base {
             return Err(CoreError::Conflict { current_hash });
         }
@@ -691,12 +728,16 @@ fn place(
     placed
 }
 
-/// Copy `src` to the scratch path `dest`, claiming it exclusively.
+/// Copy `src` to the scratch path `dest`, claiming it exclusively. A
+/// non-regular file is refused before anything is claimed.
 fn copy_claimed(src: &Path, dest: &Path) -> std::io::Result<()> {
     if src.is_dir() {
         std::fs::create_dir(dest)?;
         copy_children(src, dest)
     } else {
+        if !std::fs::metadata(src)?.is_file() {
+            return Err(not_regular());
+        }
         std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -708,16 +749,20 @@ fn copy_claimed(src: &Path, dest: &Path) -> std::io::Result<()> {
 
 /// Recursive copy of a directory's contents into a directory this call
 /// created. Follows symlinks, so a linked directory arrives as a real one,
-/// as a Finder drag-copy does.
+/// as a Finder drag-copy does. A non-regular file anywhere in the tree fails
+/// the copy (the caller clears the partial tree).
 fn copy_children(src: &Path, dest: &Path) -> std::io::Result<()> {
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
         let (from, to) = (entry.path(), dest.join(entry.file_name()));
-        if from.is_dir() {
+        let meta = std::fs::metadata(&from)?;
+        if meta.is_dir() {
             std::fs::create_dir(&to)?;
             copy_children(&from, &to)?;
-        } else {
+        } else if meta.is_file() {
             std::fs::copy(&from, &to)?;
+        } else {
+            return Err(not_regular());
         }
     }
     Ok(())
@@ -840,7 +885,8 @@ pub fn upload(
 }
 
 /// Why deleting `path` must be refused, or None. Purely lexical, as the SSH
-/// arm's guard always was: `/`, `~` and the empty path are roots; relative
+/// arm's guard always was (it runs this one; [`remove`] adds a check on the
+/// real path): `/`, `~` and the empty path are roots; relative
 /// paths are refused; a path whose `..`-folded form escapes its root is
 /// refused; and anything shallower than three components under `/` (one
 /// under `~`) is a top-level path.
@@ -886,15 +932,57 @@ fn expand_tilde(path: &str, home: &Path) -> PathBuf {
     }
 }
 
+/// Where the entry `path` names really is: its parent canonicalized, with the
+/// final component kept, so a symlink is still the link (not its target)
+/// while a symlinked parent can't disguise where the link lives. A path
+/// ending in `..` names a directory, canonicalized whole.
+fn real_location(path: &Path) -> std::io::Result<PathBuf> {
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => Ok(std::fs::canonicalize(parent)?.join(name)),
+        _ => std::fs::canonicalize(path),
+    }
+}
+
+/// Why deleting the entry at `real` (from [`real_location`]) must be
+/// refused, or None: the filesystem root, `home` or any ancestor of it
+/// (however deep the home is), or anything shallower than three components
+/// under `/`.
+fn real_refusal(real: &Path, home: &Path) -> Option<String> {
+    if real.parent().is_none() {
+        return Some("refusing to delete a root path".into());
+    }
+    let home = std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+    if home.starts_with(real) {
+        return Some("refusing to delete the home directory or an ancestor of it".into());
+    }
+    if real.components().count() < 4 {
+        return Some("refusing to delete a top-level path".into());
+    }
+    None
+}
+
 /// Permanently delete `path` (recursively for a directory; a symlink goes as
-/// the link, never its target), after [`trash_refusal`]. A leading `~` means
-/// `home`. A path that is already gone succeeds, `rm -rf` style.
+/// the link, never its target). A leading `~` means `home`. Refused by
+/// [`trash_refusal`] on the path as given, then on its real location:
+/// symlinked parents resolved, `home` and its ancestors refused, the depth
+/// rule applied again. A path that is already gone succeeds, `rm -rf` style.
 pub fn remove(path: &str, home: &Path) -> Result<(), CoreError> {
     if let Some(why) = trash_refusal(path) {
         return Err(CoreError::Refused(why));
     }
-    match remove_entry(&expand_tilde(path, home)) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+    let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+    let real = match real_location(&expand_tilde(path, home)) {
+        Ok(real) => real,
+        Err(e) if gone(&e) => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    if let Some(why) = real_refusal(&real, home) {
+        return Err(CoreError::Refused(why));
+    }
+    // The real location, not the path as given: what was checked is what
+    // goes, even if a parent link is swapped meanwhile.
+    match remove_entry(&real) {
+        Err(e) if gone(&e) => Ok(()),
         r => Ok(r?),
     }
 }

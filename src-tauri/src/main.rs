@@ -1196,7 +1196,8 @@ fn on_conflict(overwrite: bool, keep_both: bool) -> hut_core::fs::OnConflict {
 }
 
 /// How the local app discards a destination being overwritten: into the
-/// Finder's Trash behind the guard, never a permanent delete.
+/// Finder's Trash behind the guard, never a permanent delete (short of a
+/// dangling symlink, which [`trash_guarded`] unlinks).
 fn trash_discard(p: &std::path::Path) -> Result<(), hut_core::CoreError> {
     trash_guarded(p).map_err(hut_core::CoreError::Io)
 }
@@ -1281,13 +1282,32 @@ fn fs_trash(
 /// Guard + trash: canonicalize (so `..` segments and symlinks can't disguise
 /// a protected path), refuse the untouchables, then Finder-trash the path as
 /// given (a symlink is trashed as the link, not its target).
+///
+/// A dangling symlink has no target to canonicalize, so it's guarded by
+/// where the link itself really is (its parent canonicalized) and then
+/// unlinked: all it holds is the path it points at, and hut-core treats such
+/// a link as a taken destination, so an overwrite's Replace must be able to
+/// clear it.
 fn trash_guarded(p: &std::path::Path) -> Result<(), String> {
-    let canon = std::fs::canonicalize(p).map_err(|e| e.to_string())?;
+    let dangling = std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink())
+        && std::fs::metadata(p).is_err();
+    let canon = if dangling {
+        let (Some(parent), Some(name)) = (p.parent(), p.file_name()) else {
+            return Err("refusing to delete a root path".into());
+        };
+        std::fs::canonicalize(parent).map(|d| d.join(name))
+    } else {
+        std::fs::canonicalize(p)
+    }
+    .map_err(|e| e.to_string())?;
     let home = std::env::var_os("HOME")
         .map(std::path::PathBuf::from)
         .and_then(|h| std::fs::canonicalize(h).ok());
     if let Some(reason) = trash_refusal(&canon, home.as_deref()) {
         return Err(reason);
+    }
+    if dangling {
+        return std::fs::remove_file(&canon).map_err(|e| e.to_string());
     }
     trash_local(&p.to_string_lossy())
 }

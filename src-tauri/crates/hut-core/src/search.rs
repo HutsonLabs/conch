@@ -4,8 +4,8 @@
 // case × whole-word); a literal query is just an escaped pattern. Ranges are
 // UTF-16 code units, what the frontend's slice() and highlight spans index
 // by. The walk honors .gitignore (the same matchers the listings use), skips
-// hidden names and the walk-excluded trees, and skips binary and non-UTF-8
-// files rather than decoding them lossily.
+// hidden names and the walk-excluded trees, and skips special files (named
+// pipes, sockets, devices), binaries and non-UTF-8 files.
 //
 // Symlinks: the app's local arm has always followed them, so a symlinked
 // directory's hits come back twice. hut-server must not (the conformance
@@ -203,12 +203,14 @@ pub fn content_search(root: &Path, query: &Query, opts: Options) -> Result<Resul
     Ok(results)
 }
 
-/// A file's text when it's worth searching: at most [`MAX_FILE`], no NUL in
-/// its head, and valid UTF-8. Binaries and other encodings are skipped rather
-/// than decoded lossily, since a range into replacement characters would
-/// misalign the highlights.
+/// A file's text when it's worth searching: a regular file (a named pipe's
+/// open would block the walk), at most [`MAX_FILE`], no NUL in its head, and
+/// valid UTF-8. Binaries and other encodings are skipped rather than decoded
+/// lossily, since a range into replacement characters would misalign the
+/// highlights.
 fn read_searchable(path: &Path) -> Option<String> {
-    if path.metadata().ok()?.len() > MAX_FILE {
+    let meta = path.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_FILE {
         return None;
     }
     let bytes = std::fs::read(path).ok()?;

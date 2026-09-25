@@ -587,11 +587,12 @@ impl SshManager {
     }
 
     // SFTP readdir → listing rows (ignored flags left to fs_list), matching
-    // what hut_core::fs::list collects before sorting. `.`/`..` are skipped. READDIR attrs are lstat-shaped, so
-    // symlinks read as links here; each link is then stat-followed once so
-    // isDir/size/mtime describe what it opens as, exactly like the local
-    // arm's target stat (one extra round-trip per symlink only; a broken link
-    // keeps symlink=true with null size/mtime).
+    // what hut_core::fs::list collects before sorting. `.`/`..` are skipped.
+    // READDIR attrs are lstat-shaped, so symlinks read as links here; each
+    // link is then stat-followed once so isDir/size/mtime describe what it
+    // opens as, exactly like the local arm's target stat (one extra
+    // round-trip per symlink only; a broken link keeps symlink=true with
+    // null size/mtime).
     pub fn sftp_list(&self, conn: &SshConn, path: &str) -> Result<Vec<hut_core::fs::Entry>, String> {
         block_on(async {
             let sftp = self.sftp_session(conn).await?;
@@ -814,8 +815,11 @@ impl SshManager {
     // Trash, so this is a permanent `rm -rf` over exec (dirs and files alike).
     // We shell out rather than SFTP-remove so we can recurse into directories in
     // one round-trip. Single-quote the path so odd characters can't break out.
+    // The guard is hut-core's lexical one (the only kind possible from here:
+    // no anchor registry and no remote realpath in this layer), shared so a
+    // fix to it reaches this arm too.
     pub fn remote_trash(&self, conn: &SshConn, path: &str) -> Result<(), String> {
-        if let Some(reason) = remote_trash_refusal(path) {
+        if let Some(reason) = hut_core::fs::trash_refusal(path) {
             return Err(reason);
         }
         let cmd = format!("rm -rf -- {}", shell_quote(path));
@@ -1479,42 +1483,6 @@ fn host_matches(pattern: &str, alias: &str) -> bool {
         return alias.starts_with(prefix);
     }
     false
-}
-
-// Why a remote `rm -rf` on `path` must be refused, or None when it's safe.
-// There is no Trash to save us and no anchor registry visible from this layer
-// (documented degradation), so the checks are lexical: refuse `~` and `/`
-// themselves, relative paths, anything whose `..`-folded form escapes its
-// root, and — mirroring the local trash_refusal — anything shallower than
-// three components under / (one component under `~`, which is itself
-// normally two deep).
-pub(crate) fn remote_trash_refusal(path: &str) -> Option<String> {
-    let p = if path == "/" { path } else { path.trim_end_matches('/') };
-    if p.is_empty() || p == "~" || p == "/" {
-        return Some("refusing to delete a root path".into());
-    }
-    let (min_depth, rest) = if let Some(r) = p.strip_prefix("~/") {
-        (1, r)
-    } else if let Some(r) = p.strip_prefix('/') {
-        (3, r)
-    } else {
-        return Some("refusing to delete a relative path".into());
-    };
-    let mut depth: usize = 0;
-    for seg in rest.split('/') {
-        match seg {
-            "" | "." => {}
-            ".." => match depth.checked_sub(1) {
-                Some(d) => depth = d,
-                None => return Some("refusing to delete a path that escapes its root".into()),
-            },
-            _ => depth += 1,
-        }
-    }
-    if depth < min_depth {
-        return Some("refusing to delete a top-level path".into());
-    }
-    None
 }
 
 // Split a POSIX remote path into (parent dir, basename). The inverse of
