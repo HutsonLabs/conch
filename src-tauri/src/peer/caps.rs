@@ -30,7 +30,10 @@ use std::sync::Mutex;
 //
 // 2: a workspace on a paired device runs on hut-server there
 // (`peer::transport`), not on `dispatch/1` frames; a device on 1 has no way
-// to serve it. `dispatch/1` itself still rides the link until Phase 8.
+// to serve it. Since the cut-over (Phase 8) no device runs `dispatch/1`
+// frames at all; the cap stays in the hello so a build from before it
+// still completes the handshake, and each command it sends is answered with
+// the error that says to update it (`peer::serve::dispatch_refusal`).
 pub const PROTO_VERSION: u32 = 2;
 
 /// Overrides the version this daemon reports as its own build, so a test can
@@ -45,8 +48,8 @@ pub fn app_version() -> String {
         .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
 }
 
-// The one cap that is not optional: without frame forwarding there is no peer
-// link at all, only a socket that agrees on the weather.
+// The one cap that is not optional: every build on protocol 2 advertises it,
+// so a handshake without it is a machine this one can't talk to at all.
 pub const CAP_DISPATCH: &str = "dispatch/1";
 pub const CAP_FS: &str = "fs/1";
 pub const CAP_PTY: &str = "pty/1";
@@ -150,31 +153,6 @@ pub fn negotiate(local: &PeerHello, remote: &PeerHello) -> Result<Negotiated, Mi
     })
 }
 
-/// The cap a command needs beyond bare frame forwarding, by family prefix.
-///
-/// Only the families with a cap string are gated; everything else (`git_*`,
-/// `sessions_*`, `content_search`, …) rides on `dispatch/1` alone, which the
-/// handshake already refused to proceed without. The gate exists so a peer
-/// that dropped a cap fails at forward time, with a message naming the version
-/// to update — not three frames into a session, where the same mismatch
-/// surfaces as whatever the remote happened to say.
-pub fn required_cap(cmd: &str) -> Option<&'static str> {
-    // Longest-prefix concerns don't arise: no gated family's prefix is a
-    // prefix of another's.
-    for (prefix, cap) in [
-        ("fs_", CAP_FS),
-        ("pty_", CAP_PTY),
-        ("lsp_", CAP_LSP),
-        ("agent_", CAP_AGENTS),
-        ("agents_", CAP_AGENTS),
-    ] {
-        if cmd.starts_with(prefix) {
-            return Some(cap);
-        }
-    }
-    None
-}
-
 // What the connection actually does after the handshake. A bool would not
 // survive contact with the status UI — the user is entitled to know *why* a
 // paired device is not usable right now, since the two reasons ("it is asleep"
@@ -201,10 +179,6 @@ impl Degradation {
             },
             Ok(_) => Degradation::Full,
         }
-    }
-
-    pub fn is_full(&self) -> bool {
-        matches!(self, Degradation::Full)
     }
 
     // None when Full, so callers can `if let Some(r) = d.reason()` for the
@@ -260,7 +234,7 @@ mod tests {
         assert_eq!(n.proto, PROTO_VERSION);
         assert_eq!(n.caps, local.caps);
         assert!(n.has(CAP_DISPATCH));
-        assert!(Degradation::from_negotiation(&Ok(n)).is_full());
+        assert_eq!(Degradation::from_negotiation(&Ok(n)), Degradation::Full);
     }
 
     // The point of cap strings: an older peer that never heard of lsp/1 keeps
@@ -291,7 +265,7 @@ mod tests {
         let m = negotiate(&local, &remote).expect_err("differing proto must not negotiate");
         assert_eq!((m.local_proto, m.remote_proto), (2, 1));
         let d = Degradation::from_negotiation(&Err(m));
-        assert!(!d.is_full());
+        assert_ne!(d, Degradation::Full);
         let reason = d.reason().expect("an unusable link must explain itself");
         // The reason has to name the older side, or the user is left staring at
         // an unusable device with no action to take.
@@ -316,30 +290,12 @@ mod tests {
         )
         .unwrap();
         let d = Degradation::from_negotiation(&Ok(n));
-        assert!(!d.is_full());
+        assert_ne!(d, Degradation::Full);
         // The reason is written for the person who has to fix it, so it names
         // the build to update rather than the cap string that went missing.
         let reason = d.reason().unwrap();
         assert!(reason.contains("26.9.0-fork"), "{reason}");
         assert!(reason.contains("update"), "{reason}");
-    }
-
-    // The gate maps command *families*, and only the families that have a cap
-    // string at all — an unknown command still needs dispatch/1 and nothing
-    // else, or a new command added on one side would refuse to forward until
-    // both fleets upgrade, recreating the atomic-upgrade problem caps exist to
-    // avoid.
-    #[test]
-    fn commands_map_to_the_cap_of_their_family_or_to_none() {
-        assert_eq!(required_cap("fs_list"), Some(CAP_FS));
-        assert_eq!(required_cap("fs_write_text"), Some(CAP_FS));
-        assert_eq!(required_cap("pty_spawn"), Some(CAP_PTY));
-        assert_eq!(required_cap("lsp_definition"), Some(CAP_LSP));
-        assert_eq!(required_cap("agent_spawn"), Some(CAP_AGENTS));
-        assert_eq!(required_cap("agents_list"), Some(CAP_AGENTS));
-        for ungated in ["git_status", "content_search", "sessions_list", "workspace_load", "never_heard_of_it"] {
-            assert_eq!(required_cap(ungated), None, "{ungated} needs only dispatch/1");
-        }
     }
 
     /// E7.5: moving peers onto hut-server is a breaking change to what the

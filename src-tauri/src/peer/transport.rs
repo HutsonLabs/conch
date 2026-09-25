@@ -1,9 +1,9 @@
 // `PeerTransport`: how a paired device's workspace reaches hut-server
 // (docs/plans/remote-server.md, Phase 7, T7.1/E7.1).
 //
-// The client half dials the paired device's daemon over the same pinned mTLS
-// as `peer::route` (our device cert, exactly that peer's fingerprint pinned)
-// and asks for the `hut-server` upgrade instead of `dispatch/1`. The peer
+// The client half dials the paired device's daemon over pinned mTLS
+// (`peer::route`'s TLS config: our device cert, exactly that peer's
+// fingerprint pinned) and asks for the `hut-server` upgrade. The peer
 // daemon accepts the upgrade only from a paired fingerprint, installs the
 // CLIENT's exact `hut-server` version if it lacks it (`peer::install`), and
 // pipes the stream into a locally spawned
@@ -42,8 +42,15 @@
 // says to pair again, since retrying can't change who holds the address.
 //
 // Paired devices' workspaces keep one session each in `sessions` (the same
-// `Sessions` as SSH workspaces', keyed by `PeerConn`), unless
-// `HUT_PEER_LEGACY=1` keeps `dispatch/1` forwarding until Phase 8 deletes it.
+// `Sessions` as SSH workspaces', keyed by `PeerConn`). It is the way to a
+// device: the `dispatch/1` bridge that forwarded whole invoke frames is gone
+// (Phase 8), so a command hut-server doesn't serve is refused for a device
+// rather than run there. The one exception is a change to the device's own
+// workspace list (`hut_proto::caps::DEVICE_COMMANDS`), which lives in the
+// device's app, out of its hut-server's reach: `apply_anchors` dials the
+// device as a session would, and the link's first frame
+// `{type: "anchors_apply", ops}` asks its app to apply them; it answers with
+// its document (`{type: "anchors", doc}`) or its error, and closes.
 
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -62,10 +69,6 @@ use crate::peer::caps::{negotiate, Mismatch, PeerHello};
 use crate::peer::store::Pairing;
 use crate::remote::install::{cached_release, download_to_cache, load_manifest, InstallSettings};
 use crate::remote::session::{Emit, SessionKey, Sessions, TransportFor};
-
-/// Keeps `dispatch/1` forwarding for paired devices when set to `1` (the
-/// conformance suite's `legacy_peer` mode) until Phase 8 deletes it.
-pub const LEGACY_ENV: &str = "HUT_PEER_LEGACY";
 
 /// The workspace a paired device's conn names: a `{kind: "peer", id}` conn
 /// names the device, not a folder on it, so each client has one daemon per
@@ -91,11 +94,6 @@ const FETCHING_EVERY: Duration = Duration::from_secs(5);
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
 
 type PeerWs = tokio_tungstenite::WebSocketStream<tokio_rustls::client::TlsStream<tokio::net::TcpStream>>;
-
-/// Whether paired devices keep `dispatch/1` forwarding (`HUT_PEER_LEGACY=1`).
-pub fn legacy() -> bool {
-    std::env::var(LEGACY_ENV).as_deref() == Ok("1")
-}
 
 /// Starts `hut-server proxy` on a paired device for one workspace.
 pub struct PeerTransport {
@@ -134,7 +132,8 @@ impl PeerTransport {
                 .with_detail(format!("{} is not a paired device", self.peer_id))
         })?;
         // mDNS first, as the authority on where a device is right now; then
-        // the address it was paired at (`peer::route` does the same).
+        // the address it was paired at, which is all there is for a device
+        // on a tailnet or a VPN, where multicast never arrives.
         let (ip, port) = crate::workspace::peer_addr_for_fingerprint(&self.app, &pairing.fingerprint)
             .or_else(|| pairing.address.as_deref().and_then(crate::peer::store::rpc_endpoint))
             .ok_or_else(|| offline_error("it isn't on the network, and has no address it was paired at"))?;
@@ -282,6 +281,72 @@ impl Transport for PeerTransport {
             let ws = self.dial(limit).await?;
             self.start(ws, reconnect, &status).await
         })
+    }
+}
+
+/// How long a device may take to apply an anchors request once it has the
+/// request.
+const ANCHORS_WAIT: Duration = Duration::from_secs(10);
+
+/// Apply `ops` (as the device's own `anchors_apply` takes them) to the
+/// workspace list of the paired device `peer_id`, and answer with the
+/// device's document (see the module comment). A device that can't be
+/// reached is the error its session would report.
+pub async fn apply_anchors(app: tauri::AppHandle, peer_id: String, ops: Value) -> Result<Value, String> {
+    let device = PeerConn { id: peer_id.clone() }.host_label();
+    let unreachable = |e: RemoteError| format!("{device}: {}", e.detail);
+    let mut ws = PeerTransport::new(app, peer_id, DEVICE_WORKSPACE.to_string()).dial(DIAL_TIMEOUT).await.map_err(unreachable)?;
+    anchors_exchange(&mut ws, &device, ops, ANCHORS_WAIT).await
+}
+
+/// The anchors request on a dialed link `ws` to `device`: send the ops, take
+/// the device's answer within `wait`, and close the link.
+async fn anchors_exchange<S>(ws: &mut S, device: &str, ops: Value, wait: Duration) -> Result<Value, String>
+where
+    S: futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>>
+        + futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error>
+        + Unpin,
+{
+    let request = json!({ "type": "anchors_apply", "ops": ops });
+    ws.send(Message::text(request.to_string())).await.map_err(|e| format!("{device}: the link dropped: {e}"))?;
+    let answer = tokio::time::timeout(wait, async {
+        while let Some(frame) = ws.next().await {
+            match frame {
+                Ok(Message::Text(text)) => {
+                    if let Some(answer) = anchors_reply(&text) {
+                        return Some(answer);
+                    }
+                }
+                Ok(Message::Close(_)) | Err(_) => return None,
+                Ok(_) => {}
+            }
+        }
+        None
+    })
+    .await;
+    let _ = tokio::time::timeout(CLOSE_WAIT, ws.close()).await;
+    match answer {
+        Ok(Some(answer)) => answer,
+        // It may still have applied them: its next document says.
+        Ok(None) => Err(format!("{device}: the link dropped before the device answered")),
+        // A device on a build without this request takes it for an old
+        // client's frame and never answers.
+        Err(_) => Err(format!(
+            "{device} didn't answer within {} s: it may be on a term.hut that can't change its workspaces for \
+             another machine — update it",
+            wait.as_secs()
+        )),
+    }
+}
+
+/// The device's answer to an anchors request (`peer::serve::anchors_answer`),
+/// if `text` is one: its document, or its error.
+pub(crate) fn anchors_reply(text: &str) -> Option<Result<Value, String>> {
+    let v: Value = serde_json::from_str(text).ok()?;
+    match v["type"].as_str()? {
+        "anchors" => Some(Ok(v["doc"].clone())),
+        "error" => Some(Err(v["error"].as_str().map_or_else(|| v["error"].to_string(), str::to_string))),
+        _ => None,
     }
 }
 
@@ -514,9 +579,10 @@ impl SessionKey for PeerConn {
     }
 
     /// Everything hut-server serves, terminals included: a paired device
-    /// has no SSH channel to keep them on.
+    /// has no SSH channel to keep them on (`hut_proto::caps::carrier`).
     fn served(cmd: &str) -> bool {
-        hut_proto::caps::served_by_server(cmd)
+        use hut_proto::caps::{carrier, Carrier, ConnKind};
+        carrier(cmd, ConnKind::Peer) == Carrier::Session
     }
 
     /// Nothing to set aside: the device verifies the binary on every
@@ -571,6 +637,19 @@ mod tests {
 
     const FP: &str = "AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89";
 
+    /// T8.1: a paired device's session serves exactly what the cut-over's
+    /// routing sends it (`hut_proto::caps::carrier`), its terminals and the
+    /// companions included; nothing is left for `dispatch/1` to carry.
+    #[test]
+    fn a_device_session_serves_what_the_cut_over_routes_to_it() {
+        use hut_proto::caps::{carrier, command_caps, Carrier, ConnKind, COMPANIONS};
+        let names = command_caps().iter().map(|c| c.name).chain(COMPANIONS).chain(["cli_status", "no_such_command"]);
+        for cmd in names {
+            let want = carrier(cmd, ConnKind::Peer) == Carrier::Session;
+            assert_eq!(<PeerConn as crate::remote::session::SessionKey>::served(cmd), want, "{cmd}");
+        }
+    }
+
     /// The client half of the identifier is the prefix the peer's pairing
     /// id for that client carries, so the daemon a client reaches is keyed
     /// by who it proved it is.
@@ -602,6 +681,94 @@ mod tests {
         assert!(!err.retryable, "retrying unchanged can't fix a version skew: {err:?}");
         assert!(err.detail.contains("26.8.54"), "names the device's build: {err:?}");
         assert!(err.detail.contains("update"), "says what to do: {err:?}");
+    }
+
+    /// The two ends of an in-memory websocket link: ours (the client's) and
+    /// the device's.
+    async fn link() -> (
+        tokio_tungstenite::WebSocketStream<tokio::io::DuplexStream>,
+        tokio_tungstenite::WebSocketStream<tokio::io::DuplexStream>,
+    ) {
+        use tokio_tungstenite::tungstenite::protocol::Role;
+        let (ours, theirs) = tokio::io::duplex(64 * 1024);
+        let ours = tokio_tungstenite::WebSocketStream::from_raw_socket(ours, Role::Client, None).await;
+        let theirs = tokio_tungstenite::WebSocketStream::from_raw_socket(theirs, Role::Server, None).await;
+        (ours, theirs)
+    }
+
+    /// The device's first frame: what the client asked it to apply.
+    async fn read_request(device: &mut tokio_tungstenite::WebSocketStream<tokio::io::DuplexStream>) -> Value {
+        loop {
+            match device.next().await {
+                Some(Ok(Message::Text(text))) => return serde_json::from_str(&text).unwrap(),
+                Some(Ok(_)) => continue,
+                other => panic!("the device got no request: {other:?}"),
+            }
+        }
+    }
+
+    const OPS: &str = r#"[{"op":"upsert","anchor":{"id":"a","path":"/srv/a"}}]"#;
+
+    /// The device is asked with one `anchors_apply` frame carrying the ops,
+    /// and its `anchors` answer is the document, its `error` answer the error.
+    #[tokio::test]
+    async fn an_anchors_request_answers_with_the_devices_document_or_its_error() {
+        let ops: Value = serde_json::from_str(OPS).unwrap();
+        for (answer, want) in [
+            (json!({ "type": "anchors", "doc": { "anchors": [], "rev": 4 } }), Ok(json!({ "anchors": [], "rev": 4 }))),
+            (json!({ "type": "error", "error": "no such folder" }), Err("no such folder".to_string())),
+        ] {
+            let (mut ours, mut device) = link().await;
+            let asked = tokio::spawn(async move {
+                let request = read_request(&mut device).await;
+                device.send(Message::text(answer.to_string())).await.unwrap();
+                let _ = device.next().await;
+                request
+            });
+            let got = anchors_exchange(&mut ours, "studio", ops.clone(), Duration::from_secs(5)).await;
+            assert_eq!(got, want);
+            assert_eq!(asked.await.unwrap(), json!({ "type": "anchors_apply", "ops": ops }));
+        }
+    }
+
+    /// Failure path: a device on a build without this request reads it as an
+    /// old client's frame and never answers. The client gives up after its
+    /// wait and says to update the device.
+    #[tokio::test]
+    async fn a_device_that_never_answers_is_told_to_update() {
+        let (mut ours, mut device) = link().await;
+        let silent = tokio::spawn(async move {
+            read_request(&mut device).await;
+            // Holds the link open, answering nothing, until the client closes it.
+            while let Some(Ok(frame)) = device.next().await {
+                if matches!(frame, Message::Close(_)) {
+                    break;
+                }
+            }
+        });
+        let err = anchors_exchange(&mut ours, "studio", serde_json::from_str(OPS).unwrap(), Duration::from_millis(300))
+            .await
+            .expect_err("no answer is an error");
+        assert!(err.starts_with("studio"), "names the device: {err}");
+        assert!(err.contains("update it"), "says what to do: {err}");
+        let _ = silent.await;
+    }
+
+    /// Failure path: a link that drops before the device answers is reported
+    /// as such, not as a device that needs updating (it may have applied the
+    /// ops; its next document says).
+    #[tokio::test]
+    async fn a_link_that_drops_before_the_answer_says_so() {
+        let (mut ours, mut device) = link().await;
+        let closing = tokio::spawn(async move {
+            read_request(&mut device).await;
+            device.close(None).await.unwrap();
+        });
+        let err = anchors_exchange(&mut ours, "studio", serde_json::from_str(OPS).unwrap(), Duration::from_secs(5))
+            .await
+            .expect_err("a dropped link is an error");
+        assert_eq!(err, "studio: the link dropped before the device answered");
+        closing.await.unwrap();
     }
 
     /// A device that doesn't answer is one plain, retryable sentence, not a

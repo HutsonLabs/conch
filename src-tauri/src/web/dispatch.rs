@@ -8,23 +8,26 @@
 // one of those, so each call runs on a blocking worker; only the lsp_*
 // commands are genuine async fns and are awaited in place.
 //
-// Two command shapes never reach the match below as themselves. One is a
-// `conn` naming a paired peer. See `peer_target`: a command hut-server serves
-// runs on that device's hut-server session (`peer_route`,
-// src/peer/transport.rs), as do the session's own `remote_state` and
-// `remote_remedy`; anything else is forwarded whole to the device's daemon,
-// which runs it locally (`dispatch/1`, until Phase 8 retires it), and
-// `HUT_PEER_LEGACY=1` forwards everything. When the device can't be reached
-// (it is asleep, or on a build this one cannot speak to), that is the answer
-// the caller gets — nothing substitutes a different transport for it. The
-// other is an SSH workspace's `fs`, `search`, `git`, `watch`, `lsp` or
-// `agents` command, which runs on the workspace's hut-server session
-// (`remote_route`, src/remote/session.rs) unless `HUT_REMOTE_LEGACY=1` keeps
-// the SSH arms below. The conn-less companions of a watch or an install
-// (`fs_unwatch`, `unwatch_worktrees`, `lsp_install_cancel`, a conn-less
-// `fs_watch_files`) follow what they accompany to its SSH host or paired
-// device (`Sessions::route`). Everything else (`conn: null`, an SSH terminal) is
-// exactly as it always was.
+// Where a command runs is decided before the match below, by
+// `hut_proto::caps::carrier` (docs/plans/remote-server.md, Phase 8). A
+// `conn` naming a paired peer (see `peer_target`) never reaches the match:
+// a command hut-server serves runs on that device's hut-server session
+// (`peer_route`, src/peer/transport.rs), as do the session's own
+// `remote_state` and `remote_remedy`; a change to the device's own
+// workspace list (`anchors_apply`) runs in the device's app, which holds it;
+// and anything else is refused, since
+// running it here would act on the wrong machine. When the device can't be
+// reached (it is asleep, or on a build this one cannot speak to), that is
+// the answer the caller gets; nothing substitutes a different transport for
+// it. An SSH workspace's served commands (`fs`, `search`, `git`, `watch`,
+// `lsp`, `agents`) run on the workspace's hut-server session
+// (`remote_route`, src/remote/session.rs). The conn-less companions of a
+// watch or an install (`fs_unwatch`, `unwatch_worktrees`,
+// `lsp_install_cancel`, a conn-less `fs_watch_files`) follow what they
+// accompany to its SSH host or paired device (`Sessions::route`). What
+// reaches the match is this machine's: `conn: null`, an SSH workspace's
+// terminals (their own SSH channel, as Zed keeps them) and its connection
+// management.
 
 use base64::Engine;
 use serde_json::{json, Value};
@@ -35,14 +38,14 @@ use crate::ssh::SshConn;
 /// THE KEYSTONE. Peer routing happens here, at the dispatch layer, and nowhere
 /// else in the type system: the tempting `Conn::Local | Conn::Ssh | Conn::Peer`
 /// refactor would touch 30+ command signatures across main.rs, while this one
-/// interception point gives every existing command (`fs_list`, `pty_spawn`,
+/// interception point gives every served command (`fs_list`, `pty_spawn`,
 /// `content_search`, `lsp_*`, …) peer support for free.
 ///
 /// The three `conn` shapes on the wire, all still deserialized by the arms
 /// below exactly as before except the third, which never gets that far:
 ///   null / absent          → local        (`Option<SshConn>` → None)
 ///   {host,user?,port?}     → SSH          (`Option<SshConn>` → Some)
-///   {kind:"peer",id:"…"}   → forwarded    (this function)
+///   {kind:"peer",id:"…"}   → the device   (this function)
 ///
 /// Hot path: `Value::get` on the args object and a string compare, no lock, no
 /// allocation, no state lookup — the local and SSH paths pay one map probe that
@@ -58,17 +61,6 @@ fn peer_target(a: &Value) -> Result<Option<String>, String> {
         Some(id) if !id.is_empty() => Ok(Some(id.to_string())),
         _ => Err("peer conn carries no id".into()),
     }
-}
-
-/// What the peer actually executes: the frame verbatim, with `conn` nulled. The
-/// peer owns the files, so "local to the peer" is the correct meaning of the
-/// command there — and nulling it here (rather than trusting the receiver to
-/// strip it) is also what makes a forwarding loop impossible to express.
-fn local_conn(mut a: Value) -> Value {
-    if let Some(obj) = a.as_object_mut() {
-        obj.insert("conn".into(), Value::Null);
-    }
-    a
 }
 
 /// Pull one named argument out of the invoke payload. A missing key becomes
@@ -92,18 +84,16 @@ pub async fn dispatch(
     cmd: &str,
     args: Value,
 ) -> Result<Value, String> {
-    // Peer interception, BEFORE the lsp branch and before the per-command
-    // match: one point covers both paths (the lsp commands take a `conn` like
-    // everything else, and a peer's language server has to run where its files
-    // are). Forwarding rides the same blocking worker the sync commands use —
-    // `forward` is sync, like every other command-path helper here.
+    // Routing runs BEFORE the lsp branch and before the per-command match:
+    // one point covers both paths (the lsp commands take a `conn` like
+    // everything else, and a peer's language server has to run where its
+    // files are).
     //
-    // Routing's bookkeeping runs first, for every command, on both kinds
-    // of session: a client's tree or open files moving to a peer have left
-    // the SSH host they were on (and the other way round), and each
+    // Its bookkeeping runs first, for every command, on both kinds of
+    // session: a client's tree or open files moving to a peer have left the
+    // SSH host they were on (and the other way round), and each
     // `Sessions::route` lets go of them where they were. A conn-less
     // companion goes to the device what it follows went to.
-    let args = args;
     let routed = remote_target(app, client, cmd, &args);
     let peer_companion = peer_companion_target(app, client, cmd, &args);
     let peer_id = match peer_target(&args)? {
@@ -111,20 +101,7 @@ pub async fn dispatch(
         None => peer_companion,
     };
     if let Some(peer_id) = peer_id {
-        if let Some(reply) = peer_route(app, client, cmd, &args, &peer_id).await {
-            return reply;
-        }
-        let (fwd_app, fwd_cmd, fwd_peer) = (app.clone(), cmd.to_string(), peer_id.clone());
-        let frame = local_conn(args.clone());
-        // Whatever comes back IS the answer, including a failure. A peer that
-        // is asleep or on an older build used to be re-routed over the SSH
-        // connection it was paired from; that silently moved the user's work
-        // onto a different transport, so now it is reported.
-        return tauri::async_runtime::spawn_blocking(move || {
-            crate::peer::route::forward(&fwd_app, &fwd_peer, &fwd_cmd, frame)
-        })
-        .await
-        .map_err(|e| format!("dispatch task failed: {e}"))?;
+        return peer_route(app, client, cmd, &args, &peer_id).await;
     }
 
     // An SSH workspace's served commands run on its hut-server session, as
@@ -159,28 +136,18 @@ pub async fn dispatch(
 }
 
 /// The SSH workspace whose hut-server session runs `cmd` for web client
-/// `client` (`Sessions::route`), unless the legacy arms were asked for
-/// (`HUT_REMOTE_LEGACY=1`, until Phase 8 deletes them).
+/// `client` (`Sessions::route`).
 fn remote_target(app: &AppHandle, client: &str, cmd: &str, args: &Value) -> Option<SshConn> {
-    use crate::remote::session;
-    if session::legacy() {
-        return None;
-    }
-    app.state::<session::Sessions>().route(client, cmd, args)
+    app.state::<crate::remote::session::Sessions>().route(client, cmd, args)
 }
 
 /// The paired device a conn-less companion (`fs_unwatch`,
 /// `unwatch_worktrees`, `lsp_install_cancel`, a conn-less `fs_watch_files`)
 /// follows its command to, from the peer sessions' records
 /// (`Sessions::route`), which this keeps for every command; `None` for
-/// anything else (a peer conn is `peer_target`'s) and while
-/// `HUT_PEER_LEGACY=1` forwards everything.
+/// anything else (a peer conn is `peer_target`'s).
 fn peer_companion_target(app: &AppHandle, client: &str, cmd: &str, args: &Value) -> Option<String> {
-    use crate::peer::transport as peer;
-    if peer::legacy() {
-        return None;
-    }
-    let routed = peer::sessions(app).route(client, cmd, args)?;
+    let routed = crate::peer::transport::sessions(app).route(client, cmd, args)?;
     let named = args.get("conn").is_some_and(|c| !c.is_null());
     (!named).then_some(routed.id)
 }
@@ -200,23 +167,28 @@ async fn remote_route(app: &AppHandle, client: &str, conn: &SshConn, cmd: &str, 
 
 /// Run a command for the paired device `peer_id` on its hut-server session
 /// (src/peer/transport.rs), with the same app-side parts as an SSH
-/// workspace's; `None` for a command hut-server doesn't serve, which is
-/// forwarded over `dispatch/1`, and for every command while
-/// `HUT_PEER_LEGACY=1` keeps that link for everything.
-async fn peer_route(app: &AppHandle, client: &str, cmd: &str, args: &Value, peer_id: &str) -> Option<Result<Value, String>> {
+/// workspace's. A change to the device's own workspace list goes to the
+/// device's app instead (`Carrier::Device`, `peer::apply_anchors`). Any
+/// other command its server doesn't serve is refused: this machine's arm
+/// would act on this machine's disk.
+async fn peer_route(app: &AppHandle, client: &str, cmd: &str, args: &Value, peer_id: &str) -> Result<Value, String> {
     use crate::peer::transport::{self as peer, PeerConn};
-    if peer::legacy() {
-        return None;
-    }
+    use hut_proto::caps::{carrier, Carrier, ConnKind};
     let sessions = peer::sessions(app);
     let device = PeerConn { id: peer_id.to_string() };
-    Some(match cmd {
-        "remote_state" | "remote_remedy" => sessions.window_command(cmd, args).await?,
-        _ if !hut_proto::caps::served_by_server(cmd) => return None,
+    match cmd {
+        "remote_state" | "remote_remedy" => sessions.window_command(cmd, args).await.expect("a window command"),
+        "anchors_apply" if carrier(cmd, ConnKind::Peer) == Carrier::Device => {
+            peer::apply_anchors(app.clone(), peer_id.to_string(), args.get("ops").cloned().unwrap_or(Value::Null)).await
+        }
+        _ if carrier(cmd, ConnKind::Peer) != Carrier::Session => Err(format!(
+            "{cmd} can't run on a paired device: its hut-server doesn't serve it, and this machine won't run it in \
+             the device's place"
+        )),
         "fs_list" => routed_fs_list(sessions, client, &device, args).await,
         "git_commit_message" => routed_commit_message(app, sessions, &device, args).await,
         _ => sessions.call_as(client, &device, cmd, args.clone()).await,
-    })
+    }
 }
 
 /// `fs_list` on the session, with the local arm's stale-token check around
@@ -296,13 +268,12 @@ pub fn take_remote_invoke(invoke: tauri::ipc::Invoke) -> Option<tauri::ipc::Invo
 /// their own tuple from the same camelCase keys ui/src/lsp.js sends.
 async fn lsp_dispatch(app: &AppHandle, cmd: &str, a: &Value) -> Result<Option<Value>, String> {
     use crate::lsp;
-    // Positional: (app, state, ssh, root, path, langId, cmd, line, character, text, conn).
+    // Positional: (app, state, root, path, langId, cmd, line, character, text, conn).
     macro_rules! lsp_args {
         () => {
             (
                 app.clone(),
                 app.state(),
-                app.state::<crate::ssh::SshManager>(),
                 arg(a, "root")?,
                 arg(a, "path")?,
                 arg(a, "langId")?,
@@ -317,33 +288,32 @@ async fn lsp_dispatch(app: &AppHandle, cmd: &str, a: &Value) -> Result<Option<Va
     // A bad arg is the reply (`Err`), never a fall-through to "unknown".
     let v = match cmd {
         "lsp_definition" => {
-            let (ah, st, sm, r, p, l, c, ln, ch, t, cn) = lsp_args!();
-            j(lsp::lsp_definition(ah, st, sm, r, p, l, c, ln, ch, t, cn).await?)?
+            let (ah, st, r, p, l, c, ln, ch, t, cn) = lsp_args!();
+            j(lsp::lsp_definition(ah, st, r, p, l, c, ln, ch, t, cn).await?)?
         }
         "lsp_hover" => {
-            let (ah, st, sm, r, p, l, c, ln, ch, t, cn) = lsp_args!();
-            j(lsp::lsp_hover(ah, st, sm, r, p, l, c, ln, ch, t, cn).await?)?
+            let (ah, st, r, p, l, c, ln, ch, t, cn) = lsp_args!();
+            j(lsp::lsp_hover(ah, st, r, p, l, c, ln, ch, t, cn).await?)?
         }
         "lsp_completion" => {
-            let (ah, st, sm, r, p, l, c, ln, ch, t, cn) = lsp_args!();
-            j(lsp::lsp_completion(ah, st, sm, r, p, l, c, ln, ch, t, cn).await?)?
+            let (ah, st, r, p, l, c, ln, ch, t, cn) = lsp_args!();
+            j(lsp::lsp_completion(ah, st, r, p, l, c, ln, ch, t, cn).await?)?
         }
         "lsp_references" => {
-            let (ah, st, sm, r, p, l, c, ln, ch, t, cn) = lsp_args!();
-            j(lsp::lsp_references(ah, st, sm, r, p, l, c, ln, ch, t, cn).await?)?
+            let (ah, st, r, p, l, c, ln, ch, t, cn) = lsp_args!();
+            j(lsp::lsp_references(ah, st, r, p, l, c, ln, ch, t, cn).await?)?
         }
         "lsp_signature_help" => {
-            let (ah, st, sm, r, p, l, c, ln, ch, t, cn) = lsp_args!();
-            j(lsp::lsp_signature_help(ah, st, sm, r, p, l, c, ln, ch, t, cn).await?)?
+            let (ah, st, r, p, l, c, ln, ch, t, cn) = lsp_args!();
+            j(lsp::lsp_signature_help(ah, st, r, p, l, c, ln, ch, t, cn).await?)?
         }
         "lsp_prepare_rename" => {
-            let (ah, st, sm, r, p, l, c, ln, ch, t, cn) = lsp_args!();
-            j(lsp::lsp_prepare_rename(ah, st, sm, r, p, l, c, ln, ch, t, cn).await?)?
+            let (ah, st, r, p, l, c, ln, ch, t, cn) = lsp_args!();
+            j(lsp::lsp_prepare_rename(ah, st, r, p, l, c, ln, ch, t, cn).await?)?
         }
         "lsp_rename" => j(lsp::lsp_rename(
             app.clone(),
             app.state(),
-            app.state::<crate::ssh::SshManager>(),
             arg(a, "root")?,
             arg(a, "path")?,
             arg(a, "langId")?,
@@ -358,7 +328,6 @@ async fn lsp_dispatch(app: &AppHandle, cmd: &str, a: &Value) -> Result<Option<Va
         "lsp_formatting" => j(lsp::lsp_formatting(
             app.clone(),
             app.state(),
-            app.state::<crate::ssh::SshManager>(),
             arg(a, "root")?,
             arg(a, "path")?,
             arg(a, "langId")?,
@@ -372,7 +341,6 @@ async fn lsp_dispatch(app: &AppHandle, cmd: &str, a: &Value) -> Result<Option<Va
         "lsp_code_action" => j(lsp::lsp_code_action(
             app.clone(),
             app.state(),
-            app.state::<crate::ssh::SshManager>(),
             arg(a, "root")?,
             arg(a, "path")?,
             arg(a, "langId")?,
@@ -389,7 +357,6 @@ async fn lsp_dispatch(app: &AppHandle, cmd: &str, a: &Value) -> Result<Option<Va
         "lsp_code_action_resolve" => j(lsp::lsp_code_action_resolve(
             app.clone(),
             app.state(),
-            app.state::<crate::ssh::SshManager>(),
             arg(a, "root")?,
             arg(a, "cmd")?,
             arg(a, "action")?,
@@ -399,7 +366,6 @@ async fn lsp_dispatch(app: &AppHandle, cmd: &str, a: &Value) -> Result<Option<Va
         "lsp_execute_command" => j(lsp::lsp_execute_command(
             app.clone(),
             app.state(),
-            app.state::<crate::ssh::SshManager>(),
             arg(a, "root")?,
             arg(a, "cmd")?,
             arg(a, "command")?,
@@ -410,7 +376,6 @@ async fn lsp_dispatch(app: &AppHandle, cmd: &str, a: &Value) -> Result<Option<Va
         "lsp_document_symbols" => j(lsp::lsp_document_symbols(
             app.clone(),
             app.state(),
-            app.state::<crate::ssh::SshManager>(),
             arg(a, "root")?,
             arg(a, "path")?,
             arg(a, "langId")?,
@@ -427,10 +392,10 @@ async fn lsp_dispatch(app: &AppHandle, cmd: &str, a: &Value) -> Result<Option<Va
         // server come up the same way the webview does.
         "lsp_status" => j(lsp::lsp_status(app.state(), arg(a, "root")?, arg(a, "cmd")?, arg(a, "conn")?).await?)?,
         "lsp_start" => {
-            j(lsp::lsp_start(app.clone(), app.state(), app.state::<crate::ssh::SshManager>(), arg(a, "root")?, arg(a, "cmd")?, arg(a, "conn")?).await?)?
+            j(lsp::lsp_start(app.clone(), app.state(), arg(a, "root")?, arg(a, "cmd")?, arg(a, "conn")?).await?)?
         }
         "lsp_restart" => {
-            j(lsp::lsp_restart(app.clone(), app.state(), app.state::<crate::ssh::SshManager>(), arg(a, "root")?, arg(a, "cmd")?, arg(a, "conn")?).await?)?
+            j(lsp::lsp_restart(app.clone(), app.state(), arg(a, "root")?, arg(a, "cmd")?, arg(a, "conn")?).await?)?
         }
         _ => return Ok(None),
     };
@@ -552,9 +517,7 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         // watches: this browser's listing generations never collide with the
         // GUI's (or another browser's).
         "fs_list" => {
-            let sm = app.state::<crate::ssh::SshManager>();
             j(crate::fs_list_impl(
-                &sm,
                 &arg::<String>(&a, "path")?,
                 arg(&a, "includeIgnored")?,
                 arg(&a, "sort")?,
@@ -591,31 +554,27 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
                 arg(&a, "paths")?,
             )?)
         }
-        "fs_read_text" => j(crate::fs_read_text(app.state(), arg(&a, "path")?, arg(&a, "withHash")?, arg(&a, "conn")?)?),
+        "fs_read_text" => j(crate::fs_read_text(arg(&a, "path")?, arg(&a, "withHash")?, arg(&a, "conn")?)?),
         "fs_write_text" => j(crate::fs_write_text(
-            app.state(),
             arg(&a, "path")?,
             arg(&a, "contents")?,
             arg(&a, "baseHash")?,
             arg(&a, "conn")?,
         )?),
         "fs_create" => j(crate::fs_create(
-            app.state(),
             arg(&a, "path")?,
             arg(&a, "isDir")?,
             arg(&a, "conn")?,
         )?),
         "fs_rename" => j(crate::fs_rename(
-            app.state(),
             arg(&a, "from")?,
             arg(&a, "to")?,
             arg(&a, "overwrite")?,
             arg(&a, "keepBoth")?,
             arg(&a, "conn")?,
         )?),
-        "fs_trash" => j(crate::fs_trash(app.state(), arg(&a, "path")?, arg(&a, "conn")?)?),
+        "fs_trash" => j(crate::fs_trash(arg(&a, "path")?, arg(&a, "conn")?)?),
         "fs_copy_in" => j(crate::fs_copy_in(
-            app.state(),
             arg(&a, "src")?,
             arg(&a, "destDir")?,
             arg(&a, "overwrite")?,
@@ -626,10 +585,8 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         // JSON reply base64-framed; the frontend unwraps `$bin`.
         "fs_read_bytes" => {
             let path = arg::<String>(&a, "path")?;
-            let bytes = match arg::<Option<SshConn>>(&a, "conn")? {
-                Some(c) => app.state::<crate::ssh::SshManager>().sftp_read_bytes(&c, &path)?,
-                None => hut_core::fs::read_bytes(std::path::Path::new(&path)).map_err(|e| e.to_string())?,
-            };
+            crate::remote::local_only(arg::<Option<SshConn>>(&a, "conn")?.as_ref())?;
+            let bytes = hut_core::fs::read_bytes(std::path::Path::new(&path)).map_err(|e| e.to_string())?;
             Ok(json!({ "$bin": base64::engine::general_purpose::STANDARD.encode(bytes) }))
         }
         "fs_read_head" => {
@@ -638,13 +595,11 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         "fs_reveal" => j(crate::fs_reveal(arg(&a, "path")?, arg(&a, "conn")?)?),
         "fs_open_default" => j(crate::fs_open_default(arg(&a, "path")?, arg(&a, "conn")?)?),
         "fs_search" => j(crate::fs_search(
-            app.state(),
             arg(&a, "root")?,
             arg(&a, "query")?,
             arg(&a, "conn")?,
         )?),
         "content_search" => j(crate::content_search(
-            app.state(),
             arg(&a, "root")?,
             arg(&a, "query")?,
             arg(&a, "isRegex")?,
@@ -653,13 +608,7 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             arg(&a, "conn")?,
         )?),
         "nav_probe" => j(crate::nav::nav_probe(arg(&a, "names")?)),
-        // Over ssh the probe asks the host (lsp.rs remote_probe_cmd).
-        "lsp_probe" => j(crate::lsp::lsp_probe(app.state(), arg(&a, "bin")?, arg(&a, "conn")?)),
-        "lsp_probe" => j(crate::lsp::lsp_probe(
-            app.state::<crate::ssh::SshManager>(),
-            arg(&a, "bin")?,
-            arg(&a, "conn")?,
-        )),
+        "lsp_probe" => j(crate::lsp::lsp_probe(arg(&a, "bin")?, arg(&a, "conn")?)),
         "find_definition" => j(crate::nav::find_definition(
             arg(&a, "root")?,
             arg(&a, "symbol")?,
@@ -669,18 +618,15 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         // rides `lsp://install` through `web::emit_all`, so the titlebar strip
         // paints in a browser too.
         "lsp_workspace_langs" => j(crate::lsp_install::lsp_workspace_langs(
-            app.state(),
             arg(&a, "root")?,
             arg(&a, "conn")?,
         )?),
         "lsp_install_probe" => j(crate::lsp_install::lsp_install_probe(
-            app.state(),
             arg(&a, "names")?,
             arg(&a, "conn")?,
         )?),
         "lsp_install_start" => j(crate::lsp_install::lsp_install_start(
             app.clone(),
-            app.state(),
             app.state(),
             arg(&a, "id")?,
             arg(&a, "server")?,
@@ -691,29 +637,26 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             j(crate::lsp_install::lsp_install_cancel(app.state(), arg(&a, "id")?))
         }
         "usage_fetch" => j(crate::usage::usage_fetch()?),
-        "sessions_list" => j(crate::sessions_list(app.state(), arg(&a, "conn")?)?),
-        "sessions_clear" => j(crate::sessions_clear(app.state(), arg(&a, "conn")?)?),
+        "sessions_list" => j(crate::sessions_list(arg(&a, "conn")?)?),
+        "sessions_clear" => j(crate::sessions_clear(arg(&a, "conn")?)?),
         "session_delete" => j(crate::session_delete(
-            app.state(),
             arg(&a, "id")?,
             arg(&a, "conn")?,
         )?),
         "session_transcript" => j(crate::session_transcript(
-            app.state(),
             arg(&a, "id")?,
             arg(&a, "conn")?,
         )?),
         "claude_processes" => j(crate::claude_processes()?),
         // The context card (ui/src/agentContextCard.js) and the dashboard's
         // housekeeping sweep (ui/src/dashboard.js): all read the anchor host
-        // through the pooled SshManager, nothing about the window.
+        // (an SSH workspace's through its hut-server session, routed above),
+        // nothing about the window.
         "agent_context" => j(crate::agent_context::agent_context(
-            app.state(),
             arg(&a, "cwd")?,
             arg(&a, "conn")?,
         )?),
         "housekeep_session_tree" => j(crate::housekeep::housekeep_session_tree(
-            app.state(),
             arg(&a, "agentId")?,
             arg(&a, "label")?,
             arg(&a, "live")?,
@@ -742,7 +685,6 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         "anchors_apply" => j(crate::anchors::anchors_apply(app.clone(), arg(&a, "ops")?)?),
         "resolve_local_dir" => j(crate::anchors::resolve_local_dir(arg(&a, "path")?)?),
         "list_worktrees" => j(crate::worktrees::list_worktrees(
-            app.state(),
             arg(&a, "repoPath")?,
             arg(&a, "conn")?,
         )),
@@ -752,22 +694,20 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             arg(&a, "conn")?,
         )?),
         "remove_worktree" => j(crate::worktrees::remove_worktree(
-            app.state(),
             arg(&a, "repoPath")?,
             arg(&a, "worktreePath")?,
             arg(&a, "force")?,
             arg(&a, "conn")?,
         )?),
         "git_status" => {
-            j(crate::worktrees::git_status(app.state(), arg(&a, "path")?, arg(&a, "conn")?)?)
+            j(crate::worktrees::git_status(arg(&a, "path")?, arg(&a, "conn")?)?)
         }
         "git_changed_files" => j(crate::worktrees::git_changed_files(
-            app.state(),
             arg(&a, "path")?,
             arg(&a, "conn")?,
         )?),
         "git_diff_stat" => {
-            j(crate::worktrees::git_diff_stat(app.state(), arg(&a, "path")?, arg(&a, "conn")?)?)
+            j(crate::worktrees::git_diff_stat(arg(&a, "path")?, arg(&a, "conn")?)?)
         }
         // Status-service watches are keyed by client, like fs_watch: this
         // browser's watch must neither replace nor release the GUI's (or
@@ -791,16 +731,14 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             arg(&a, "conn")?,
         )),
         "git_branches" => {
-            j(crate::worktrees::git_branches(app.state(), arg(&a, "path")?, arg(&a, "conn")?)?)
+            j(crate::worktrees::git_branches(arg(&a, "path")?, arg(&a, "conn")?)?)
         }
         "git_checkout" => j(crate::worktrees::git_checkout(
-            app.state(),
             arg(&a, "path")?,
             arg(&a, "branch")?,
             arg(&a, "conn")?,
         )?),
         "git_file_diff" => j(crate::worktrees::git_file_diff(
-            app.state(),
             arg(&a, "path")?,
             arg(&a, "file")?,
             arg(&a, "staged")?,
@@ -809,38 +747,32 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         // The editor's change gutter (ui/src/gitFile.js): `-U0` against the
         // index, on the file's own host.
         "git_gutter_diff" => j(crate::worktrees::git_gutter_diff(
-            app.state(),
             arg(&a, "path")?,
             arg(&a, "file")?,
             arg(&a, "conn")?,
         )?),
         "git_stage" => j(crate::worktrees::git_stage(
-            app.state(),
             arg(&a, "path")?,
             arg(&a, "file")?,
             arg(&a, "conn")?,
         )?),
         "git_unstage" => j(crate::worktrees::git_unstage(
-            app.state(),
             arg(&a, "path")?,
             arg(&a, "file")?,
             arg(&a, "conn")?,
         )?),
         "git_discard" => j(crate::worktrees::git_discard(
-            app.state(),
             arg(&a, "path")?,
             arg(&a, "file")?,
             arg(&a, "conn")?,
         )?),
         "git_commit" => j(crate::worktrees::git_commit(
-            app.state(),
             arg(&a, "path")?,
             arg(&a, "message")?,
             arg(&a, "amend")?,
             arg(&a, "conn")?,
         )?),
         "git_log" => j(crate::worktrees::git_log(
-            app.state(),
             arg(&a, "path")?,
             arg(&a, "limit")?,
             arg(&a, "skip")?,
@@ -848,113 +780,97 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             arg(&a, "conn")?,
         )?),
         "git_show" => j(crate::worktrees::git_show(
-            app.state(),
             arg(&a, "path")?,
             arg(&a, "hash")?,
             arg(&a, "file")?,
             arg(&a, "conn")?,
         )?),
         "git_blame_line" => j(crate::worktrees::git_blame_line(
-            app.state(),
             arg(&a, "path")?,
             arg(&a, "file")?,
             arg(&a, "line")?,
             arg(&a, "conn")?,
         )?),
         "git_stage_hunk" => j(crate::worktrees::git_stage_hunk(
-            app.state(),
             arg(&a, "path")?,
             arg(&a, "patch")?,
             arg(&a, "conn")?,
         )?),
         "git_unstage_hunk" => j(crate::worktrees::git_unstage_hunk(
-            app.state(),
             arg(&a, "path")?,
             arg(&a, "patch")?,
             arg(&a, "conn")?,
         )?),
         "git_stash_list" => j(crate::worktrees::git_stash_list(
-            app.state(),
             arg(&a, "path")?,
             arg(&a, "conn")?,
         )?),
         "git_stash_push" => j(crate::worktrees::git_stash_push(
-            app.state(),
             arg(&a, "path")?,
             arg(&a, "message")?,
             arg(&a, "includeUntracked")?,
             arg(&a, "conn")?,
         )?),
         "git_stash_apply" => j(crate::worktrees::git_stash_apply(
-            app.state(),
             arg(&a, "path")?,
             arg(&a, "index")?,
             arg(&a, "pop")?,
             arg(&a, "conn")?,
         )?),
         "git_stash_drop" => j(crate::worktrees::git_stash_drop(
-            app.state(),
             arg(&a, "path")?,
             arg(&a, "index")?,
             arg(&a, "conn")?,
         )?),
         "git_branch_create" => j(crate::worktrees::git_branch_create(
-            app.state(),
             arg(&a, "path")?,
             arg(&a, "name")?,
             arg(&a, "checkout")?,
             arg(&a, "conn")?,
         )?),
         "git_branch_delete" => j(crate::worktrees::git_branch_delete(
-            app.state(),
             arg(&a, "path")?,
             arg(&a, "name")?,
             arg(&a, "force")?,
             arg(&a, "conn")?,
         )?),
         "git_branch_rename" => j(crate::worktrees::git_branch_rename(
-            app.state(),
             arg(&a, "path")?,
             arg(&a, "from")?,
             arg(&a, "to")?,
             arg(&a, "conn")?,
         )?),
         "git_fetch" => {
-            j(crate::worktrees::git_fetch(app.state(), arg(&a, "path")?, arg(&a, "conn")?)?)
+            j(crate::worktrees::git_fetch(arg(&a, "path")?, arg(&a, "conn")?)?)
         }
         "git_revert" => j(crate::worktrees::git_revert(
-            app.state(),
             arg(&a, "path")?,
             arg(&a, "hash")?,
             arg(&a, "conn")?,
         )?),
         "git_reset" => j(crate::worktrees::git_reset(
-            app.state(),
             arg(&a, "path")?,
             arg(&a, "hash")?,
             arg(&a, "mode")?,
             arg(&a, "conn")?,
         )?),
         "git_submodule_status" => j(crate::worktrees::git_submodule_status(
-            app.state(),
             arg(&a, "path")?,
             arg(&a, "conn")?,
         )?),
         "git_check_lfs" => j(crate::worktrees::git_check_lfs(
-            app.state(),
             arg(&a, "path")?,
             arg(&a, "file")?,
             arg(&a, "conn")?,
         )?),
         "git_push" => {
-            j(crate::worktrees::git_push(app.state(), arg(&a, "path")?, arg(&a, "conn")?)?)
+            j(crate::worktrees::git_push(arg(&a, "path")?, arg(&a, "conn")?)?)
         }
         "git_pull" => {
-            j(crate::worktrees::git_pull(app.state(), arg(&a, "path")?, arg(&a, "conn")?)?)
+            j(crate::worktrees::git_pull(arg(&a, "path")?, arg(&a, "conn")?)?)
         }
         "git_commit_message" => j(crate::worktrees::git_commit_message(
             app.clone(),
-            app.state(),
             arg(&a, "path")?,
             arg(&a, "conn")?,
         )?),
@@ -973,17 +889,15 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         }
         "claude_version" => j(crate::claude::claude_version()?),
         "claude_trust_status" => j(crate::claude::claude_trust_status(
-            app.state(),
             arg(&a, "path")?,
             arg(&a, "conn")?,
         )?),
         "claude_trust_grant" => j(crate::claude::claude_trust_grant(
-            app.state(),
             arg(&a, "path")?,
             arg(&a, "conn")?,
         )?),
         "claude_agents_registry" => {
-            j(crate::claude::claude_agents_registry(app.state(), arg(&a, "conn")?)?)
+            j(crate::claude::claude_agents_registry(arg(&a, "conn")?)?)
         }
         // Ghost text (ui/src/ghostTextUi.js): one headless `claude -p` per
         // request, on the machine running the daemon. The browser's editor is
@@ -1000,52 +914,40 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             Ok(Value::Null)
         }
         "agent_stop" => j(crate::agents::agent_stop(
-            app.state(),
             arg(&a, "agentId")?,
             arg(&a, "conn")?,
         )?),
         "agent_forget" => {
-            j(crate::agents::agent_forget(app.state(), arg(&a, "agentId")?, arg(&a, "conn")?)?)
+            j(crate::agents::agent_forget(arg(&a, "agentId")?, arg(&a, "conn")?)?)
         }
         "agents_stop_all" => j(crate::agents::agents_stop_all(
-            app.state(),
             arg(&a, "agentIds")?,
             arg(&a, "conn")?,
         )?),
         "agents_clear_all" => j(crate::agents::agents_clear_all(
-            app.state(),
             arg(&a, "agentIds")?,
             arg(&a, "conn")?,
         )?),
-        "agents_list" => j(crate::agents::agents_list(app.state(), arg(&a, "conn")?)?),
-        // The new-agent dialog's launch seam (E10). Peer-shaped conns were
-        // intercepted above; this is also the arm a *forwarding* peer lands
-        // in (its frame arrives with conn nulled), which is what lets the
-        // dialog spawn onto a paired machine.
+        "agents_list" => j(crate::agents::agents_list(arg(&a, "conn")?)?),
+        // The new-agent dialog's launch seam (E10), on this machine: a launch
+        // on an SSH host or a paired device was routed to its session above.
         "new_agent_launch" => j(crate::new_agent::new_agent_launch(
-            app.clone(),
-            app.state(),
             arg(&a, "command")?,
             arg(&a, "prompt")?,
             arg(&a, "promptPath")?,
             arg(&a, "writeOnly")?,
             arg(&a, "conn")?,
         )?),
-        // The peer leg of fleet_list forwards {scope:"local"} here, so a paired
-        // daemon answers with full state derivation instead of the coarse
-        // agents_list shape. scope:"local" also makes re-forwarding impossible.
         "fleet_list" => j(crate::fleet::fleet_list(app.clone(), arg(&a, "scope")?)?),
-        // Unattached answers from web/peer viewers. Peer-shaped conns were
-        // already intercepted above, so these arms only ever see local or SSH.
+        // Unattached answers from web/peer viewers, for this machine's agents:
+        // a remote agent's were routed to its host's session above.
         "agent_answer_permission" => j(crate::answers::agent_answer_permission(
-            app.state(),
             arg(&a, "agentId")?,
             arg(&a, "decision")?,
             arg(&a, "requestId")?,
             arg(&a, "conn")?,
         )?),
         "agent_answer_text" => j(crate::answers::agent_answer_text(
-            app.state(),
             arg(&a, "agentId")?,
             arg(&a, "text")?,
             arg(&a, "conn")?,
@@ -1057,7 +959,7 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         )),
         "ssh_disconnect" => j(crate::ssh::ssh_disconnect(app.state(), arg(&a, "conn")?)),
         "ssh_realpath" => {
-            j(crate::ssh::ssh_realpath(app.state(), arg(&a, "conn")?, arg(&a, "path")?)?)
+            j(crate::ssh::ssh_realpath(arg(&a, "conn")?, arg(&a, "path")?)?)
         }
         "ssh_agent_add" => {
             j(crate::ssh::ssh_agent_add(arg(&a, "path")?, arg(&a, "passphrase")?)?)
@@ -1188,10 +1090,11 @@ mod tests {
         assert_eq!(peer_target(&peer), Ok(Some("dev-7f3a".to_string())));
     }
 
-    /// A peer frame must be forwarded, never executed here — including for a
-    /// command this daemon does not even have. If interception ever slipped
-    /// below the match, THIS is what would happen: the local arm would answer
-    /// (or refuse) a question that was addressed to another machine.
+    /// A peer frame must be routed to the device's session (or refused),
+    /// never executed here — including for a command this daemon does not
+    /// even have. If interception ever slipped below the match, THIS is what
+    /// would happen: the local arm would answer (or refuse) a question that
+    /// was addressed to another machine.
     #[test]
     fn a_peer_conn_is_decided_before_the_command_match() {
         for cmd_args in [
@@ -1212,27 +1115,6 @@ mod tests {
                  exactly why interception has to happen above them"
             );
         }
-    }
-
-    /// The peer executes with `conn: null` — locally, on the machine that owns
-    /// the files. Nulling it on the SENDING side is also what makes a
-    /// forwarding loop unexpressible.
-    #[test]
-    fn a_forwarded_frame_carries_a_local_conn_and_nothing_else_changes() {
-        let a = json!({
-            "conn": { "kind": "peer", "id": "p1" },
-            "path": "/repo",
-            "includeIgnored": true,
-        });
-        let sent = local_conn(a);
-        assert_eq!(sent["conn"], Value::Null, "the peer runs it locally");
-        assert_eq!(sent["path"], json!("/repo"), "every other arg rides verbatim");
-        assert_eq!(sent["includeIgnored"], json!(true));
-        assert_eq!(
-            peer_target(&sent),
-            Ok(None),
-            "the forwarded frame can never be forwarded again"
-        );
     }
 
     /// A peer conn without an id is a caller bug, not a local command: it must

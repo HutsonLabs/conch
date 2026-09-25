@@ -137,10 +137,6 @@ struct SettingsState {
 }
 
 impl InstallSettings {
-    /// Replace the window's settings.
-    pub fn set(&self, opts: InstallOptions) {
-        self.state.lock().unwrap().opts = opts;
-    }
 
     /// Change some of the window's settings, keeping the rest.
     pub fn update(&self, f: impl FnOnce(&mut InstallOptions)) {

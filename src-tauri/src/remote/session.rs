@@ -3,8 +3,9 @@
 //
 // Every SSH command whose `hut_proto::caps` route is a capability the server
 // serves (`fs`, `search`, `git`, `watch`, `lsp`, `agents`) runs on the
-// workspace's `RemoteClient` instead of the legacy SFTP/exec arms in ssh.rs;
-// terminals stay on their own SSH channel (plan §4, "Keep a way in"). The
+// workspace's `RemoteClient` (`hut_proto::caps::carrier`); there is no other
+// path to an SSH workspace's files. Terminals stay on their own SSH channel
+// (plan §4, "Keep a way in"). The
 // conn-less companions of a watch or an install (`fs_unwatch`,
 // `unwatch_worktrees`, `lsp_install_cancel`, and an `fs_watch_files` that
 // names no `conn`) carry nothing that names a host, so `Sessions::route`
@@ -105,22 +106,18 @@
 //   launch by its staged prompt and the agent dir).
 //   A watch registration or unwatch is idempotent, so it is sent again
 //   instead;
-// - results and error strings are the ones the legacy arms return, so the
-//   frontend can't tell the carrier apart, except where hut-server is right
-//   and legacy was not (saves truncate and land before the reply, gitignore
-//   flags, search skips ignored files);
+// - results and error strings are the ones the app's local arms return, so
+//   the frontend can't tell a remote workspace from a local one;
 // - `fs_read_text` answers `{text, hash}` when called with `withHash: true`
 //   (the plain string otherwise), and `fs_write_text` with a stale
 //   `baseHash` fails with `conflict:` followed by the JSON `{remoteHash}`;
 // - `fs_copy_in`'s `src` is a path on THIS machine (a Finder drop): the
 //   client reads it and sends its contents to the server. Small files ride
 //   in the placing request itself; the rest are staged on the host first,
-//   one bounded piece at a time, so a drop has no size limit (the legacy
-//   SFTP upload had none) and is never held in memory whole.
+//   one bounded piece at a time, so a drop has no size limit and is never
+//   held in memory whole.
 //
 // Test hooks, read from the environment when the app starts:
-// - `HUT_REMOTE_LEGACY=1` keeps the legacy SSH arms (the conformance
-//   suite's `legacy_ssh` mode) until Phase 8 deletes them;
 // - `HUT_REMOTE_MEM_SERVER` / `HUT_REMOTE_MEM_HOME`: every SSH conn's
 //   session runs over `MemTransport` with that `hut-server` binary and
 //   `$HOME` on this machine instead of over SSH (the `server_mem` mode);
@@ -138,7 +135,7 @@ use base64::Engine as _;
 use hut_client::{
     ClientConfig, ClientEvent, Intent, MemTransport, Outcome, RemoteClient, RequestError, Timing, Transport,
 };
-use hut_proto::caps::{command_cap, Cap, Route};
+use hut_proto::caps::{carrier, Carrier, ConnKind};
 use hut_proto::codec::MAX_FRAME_LEN;
 use hut_proto::heartbeat::LinkState;
 use hut_proto::{ConnectStatus, Kind, Remedy, RemoteError, Stage};
@@ -147,11 +144,9 @@ use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::sync::{broadcast, OwnedMutexGuard};
 use tokio::task::JoinHandle;
 
-use super::install::{InstallOptions, InstallSettings};
+use super::install::InstallSettings;
 use crate::ssh::SshConn;
 
-/// Keep the legacy SSH arms when set to `1`.
-pub const LEGACY_ENV: &str = "HUT_REMOTE_LEGACY";
 /// The `hut-server` binary for `MemTransport` sessions.
 pub const MEM_SERVER_ENV: &str = "HUT_REMOTE_MEM_SERVER";
 /// The `$HOME` `MemTransport` sessions run in.
@@ -257,12 +252,6 @@ impl SessionKey for SshConn {
             _ => {}
         }
     }
-}
-
-/// Whether the legacy SSH arms serve SSH workspaces (`HUT_REMOTE_LEGACY=1`,
-/// the conformance suite's `legacy_ssh` mode and the perf baseline).
-pub fn legacy() -> bool {
-    std::env::var(LEGACY_ENV).as_deref() == Ok("1")
 }
 
 /// The recovery timers, with the test hooks of the module comment applied.
@@ -456,11 +445,6 @@ impl<K: SessionKey> Sessions<K> {
         &self.settings
     }
 
-    /// The window's `remote.*` settings, for every workspace's next install.
-    pub fn set_install_options(&self, opts: InstallOptions) {
-        self.settings.set(opts);
-    }
-
     /// The Mac woke from sleep: every session retries now if disconnected,
     /// with its reconnect budget and background backoff reset.
     pub fn on_wake(&self) {
@@ -609,8 +593,7 @@ impl<K: SessionKey> Sessions<K> {
     /// `lsp_install_cancel` its `id`'s `lsp_install_start`.
     ///
     /// A client's tree watch or open-file set that goes anywhere but the
-    /// host it was on is let go of there ([`Sessions::release`]). The legacy
-    /// switch (`HUT_REMOTE_LEGACY=1`) is the caller's to apply.
+    /// host it was on is let go of there ([`Sessions::release`]).
     pub fn route(&self, client: &str, cmd: &str, args: &Value) -> Option<K> {
         // Reading a record never consumes it, and routing the same command
         // again releases nothing: the webview's invokes are routed twice
@@ -755,6 +738,12 @@ impl<K: SessionKey> Sessions<K> {
             // Nothing has been asked of the host yet.
             None => json!({ "conn": conn.conn_json(), "state": "idle" }),
         }
+    }
+
+    /// Whether `conn` has a session and it is connected now. Asking starts
+    /// nothing: a host nobody opened a workspace on stays without one.
+    pub fn is_connected(&self, conn: &K) -> bool {
+        self.sessions.lock().unwrap().contains_key(conn) && self.state(conn)["state"] == "connected"
     }
 
     /// Run the remedy named `remedy` (a `hut_proto::Remedy` in its wire form,
@@ -1569,14 +1558,12 @@ pub fn session_args(client: &str, cmd: &str, mut args: Value) -> Value {
     args
 }
 
-/// Whether `cmd` runs through hut-server for an SSH workspace: its
-/// `COMMAND_CAPS` route is a capability the server serves for one. Not
-/// `pty`: an SSH terminal is its own SSH channel, so it works while the
-/// server is down.
+/// Whether `cmd` runs through hut-server for an SSH workspace
+/// (`hut_proto::caps::carrier`): a command its `COMMAND_CAPS` row routes to
+/// a capability, or a companion that goes with one. Not `pty`: an SSH
+/// terminal is its own SSH channel, so it works while the server is down.
 pub fn routes_through_server(cmd: &str) -> bool {
-    command_cap(cmd).is_some_and(|c| {
-        matches!(c.route, Route::Cap(Cap::Fs | Cap::Search | Cap::Git | Cap::Watch | Cap::Lsp | Cap::Agents))
-    })
+    carrier(cmd, ConnKind::Ssh) == Carrier::Session
 }
 
 /// The `lsp` commands about one document: each syncs the editor's live
@@ -2002,6 +1989,18 @@ mod tests {
         // Commands that take no conn never reach a session.
         assert!(!routes_through_server("cli_status"));
         assert!(!routes_through_server("no_such_command"));
+    }
+
+    /// T8.1: an SSH workspace's session serves exactly the conn commands
+    /// the cut-over's routing sends it (`hut_proto::caps::carrier`), so
+    /// dispatch and the session manager can't disagree about a command.
+    #[test]
+    fn an_ssh_session_serves_what_the_cut_over_routes_to_it() {
+        use hut_proto::caps::{carrier, Carrier, ConnKind};
+        for c in command_caps() {
+            let want = carrier(c.name, ConnKind::Ssh) == Carrier::Session;
+            assert_eq!(<SshConn as SessionKey>::served(c.name), want, "{}", c.name);
+        }
     }
 
     #[test]
@@ -2559,10 +2558,11 @@ mod tests {
         let h = Harness::new(&home);
         assert_eq!(h.sessions.install_settings().options(&conn("a")), InstallOptions::default());
         let opts = InstallOptions { upload_binary_over_ssh: true, server_dir: Some("/opt/hut".into()) };
-        h.sessions.set_install_options(opts.clone());
+        let settings = |upload: bool, dir: Option<&str>| json!({ "uploadBinaryOverSsh": upload, "serverDir": dir });
+        h.sessions.window_command("remote_settings", &settings(true, Some("/opt/hut"))).await.expect("a window command").expect("set");
         assert_eq!(h.sessions.install_settings().options(&conn("a")), opts);
         assert_eq!(h.sessions.install_settings().options(&conn("b")), opts);
-        h.sessions.set_install_options(InstallOptions::default());
+        h.sessions.window_command("remote_settings", &settings(false, None)).await.expect("a window command").expect("set");
         assert_eq!(h.sessions.install_settings().options(&conn("a")), InstallOptions::default());
     }
 
@@ -2585,7 +2585,8 @@ mod tests {
         assert!(eventually(|| h.fresh_connects("dead") == 2).await, "and a new attempt runs");
 
         // A later setting change keeps the workspace's forced upload.
-        h.sessions.set_install_options(InstallOptions { upload_binary_over_ssh: false, server_dir: Some("/opt/hut".into()) });
+        let later = json!({ "uploadBinaryOverSsh": false, "serverDir": "/opt/hut" });
+        h.sessions.window_command("remote_settings", &later).await.expect("a window command").expect("set");
         let opts = settings.options(&conn("dead"));
         assert!(opts.upload_binary_over_ssh && opts.server_dir.as_deref() == Some("/opt/hut"), "{opts:?}");
     }

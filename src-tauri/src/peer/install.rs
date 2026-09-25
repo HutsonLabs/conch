@@ -588,6 +588,45 @@ mod tests {
         assert!(left.iter().all(|n| !n.contains("-download-")), "the copy was left behind: {left:?}");
     }
 
+    /// A device hut-server doesn't target (an Intel Mac, FreeBSD, 32-bit):
+    /// `Unsupported` at `Probe`, before anything is downloaded, asked of the
+    /// client, or written (plan §2, "Host outside the supported targets").
+    #[test]
+    fn a_device_hut_server_does_not_target_is_unsupported_before_any_transfer() {
+        let dir = std::env::temp_dir().join(format!("hut-peer-install-unsupported-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let manifest = hut_proto::manifest::embedded().clone();
+        let probe = Probe { target: Err("unsupported platform: freebsd x86_64".into()), installed: vec![], downloaders: vec![] };
+        let plan = planner::plan_install(&probe, manifest.channel, &manifest.version, false);
+        let env = RecoveryEnv { downloaders: vec![], upload_forced: false, cache_has_version: true, server_dir_setting: None };
+        let mut report = |_| {};
+        let mut fetches = 0;
+        let mut fetch = |_cached: bool, _dest: &Path| {
+            fetches += 1;
+            Err("fetched for a device that can't run it".to_string())
+        };
+        let mut installer = Installer {
+            manifest: &manifest,
+            target: None,
+            binary_name: planner::binary_name(manifest.channel, &manifest.version),
+            dir: dir.clone(),
+            xdg_dir: dir.join("xdg"),
+            tools: vec![],
+            artifact: None,
+            statuses: Statuses::new(&mut report),
+            fetch: &mut fetch,
+            turn: None,
+        };
+        let err = installer.run(InstallRecovery::new(plan, env)).expect_err("installed on an unsupported device");
+        drop(installer);
+        let written = dir.exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((err.stage, err.kind), (Stage::Probe, Kind::Unsupported), "{err:?}");
+        assert!(err.detail.contains("freebsd x86_64"), "names the platform: {err:?}");
+        assert_eq!(fetches, 0, "nothing was asked of the client");
+        assert!(!written, "nothing was written on the device");
+    }
+
     /// A full disk on the device (the client's copy fails to write, ENOSPC):
     /// old versions of the channel, all but the previous one, and transfer
     /// temps left behind long ago are pruned, and the copy is fetched once

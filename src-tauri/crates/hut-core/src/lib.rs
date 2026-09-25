@@ -20,6 +20,11 @@
 // (`answers`), the context card (`agent_context`), the CLI's trust and
 // registry (`claude_cli`), its transcripts (`sessions`), and a run's session
 // tree and leftover worktree (`housekeep`).
+//
+// A paired device's hut-server also answers what the frontend asks the
+// device about itself: the workspace document its app publishes
+// (`workspace_doc`), a folder typed for it (`fs::resolve_dir`), and which
+// language servers it has (`lsp::probe`).
 
 pub mod agent_context;
 pub mod agents;
@@ -38,6 +43,7 @@ pub mod repo;
 pub mod search;
 pub mod sessions;
 pub mod watch;
+pub mod workspace_doc;
 
 pub use error::CoreError;
 pub use events::EventSink;

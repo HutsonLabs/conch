@@ -928,12 +928,21 @@ pub fn unique_tmux_socket(tag: &str) -> String {
     format!("hutsrv-{tag}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed))
 }
 
-/// Kills a test's own tmux server on drop, whatever the test did.
+/// Kills a test's own tmux server on drop, whatever the test did, and
+/// removes its socket file, which `kill-server` leaves behind.
 pub struct TmuxGuard {
     pub socket: String,
 }
 
 impl TmuxGuard {
+    /// Where tmux keeps this server's socket:
+    /// `${TMUX_TMPDIR:-/tmp}/tmux-<uid>/<socket>`.
+    pub fn socket_path(&self) -> PathBuf {
+        let dir = std::env::var_os("TMUX_TMPDIR").filter(|d| !d.is_empty()).unwrap_or_else(|| "/tmp".into());
+        let uid = Command::new("id").arg("-u").output().expect("id -u").stdout;
+        PathBuf::from(dir).join(format!("tmux-{}", String::from_utf8_lossy(&uid).trim())).join(&self.socket)
+    }
+
     /// `tmux -L <socket> <args>`'s stdout, empty when there is no server.
     pub fn ctl(&self, args: &[&str]) -> String {
         let out = Command::new(tmux_bin()).arg("-L").arg(&self.socket).args(args).env_remove("TMUX").output();
@@ -952,6 +961,7 @@ impl TmuxGuard {
 impl Drop for TmuxGuard {
     fn drop(&mut self) {
         let _ = Command::new(tmux_bin()).args(["-L", &self.socket, "kill-server"]).env_remove("TMUX").output();
+        let _ = std::fs::remove_file(self.socket_path());
     }
 }
 

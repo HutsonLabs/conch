@@ -8,12 +8,30 @@
 // connection in order and reports each one, for `th remote doctor` and the
 // UI's "Copy diagnostics". `transport` is the `SshTransport` a
 // `RemoteClient` starts `hut-server proxy` with, and `session` keeps one
-// `RemoteClient` per SSH workspace and runs the fs/search/git commands
-// through it. `wake` retries those sessions when the Mac wakes or its
-// network changes.
+// `RemoteClient` per SSH workspace and runs every served command through
+// it: it is the only way to an SSH workspace's files, search, git, watches,
+// language servers and agents (the legacy SFTP/exec arms are gone, Phase 8).
+// `wake` retries those sessions when the Mac wakes or its network changes.
 
 pub mod doctor;
 pub mod install;
 pub mod session;
 pub mod transport;
 pub mod wake;
+
+use crate::ssh::SshConn;
+
+/// Refuse a remote `conn` in a command that runs on this machine. Dispatch
+/// and the webview's invoke handler send an SSH workspace's served commands
+/// to its hut-server session before any command runs
+/// (`hut_proto::caps::carrier`), so a command handed an SSH conn anyway was
+/// reached some other way, and it must not act on this machine's disk in
+/// that host's place.
+pub fn local_only(conn: Option<&SshConn>) -> Result<(), String> {
+    conn.map_or(Ok(()), |c| Err(unrouted(c)))
+}
+
+/// The error of a command for `conn` that wasn't sent to its session.
+pub fn unrouted(conn: &SshConn) -> String {
+    format!("{} is reached through its hut-server session, and this command wasn't sent there", conn.host)
+}

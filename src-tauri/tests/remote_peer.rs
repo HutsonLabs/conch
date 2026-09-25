@@ -34,9 +34,12 @@
 //!   watches and language servers rehydrated.
 //! - T7.4: what the device's events may say here: pty and fs events cross
 //!   verbatim, its workspace document arrives as `peer://anchors`, tagged.
+//! - T8.1, the cut-over gate: the failure-matrix rows no case above covered
+//!   over a paired device (tests/failure_matrix.rs indexes them all): a
+//!   corrupt binary on the device, a download there cut off mid-transfer, a
+//!   device home too long for the daemon's sockets, and a crash loop.
 //!
 //! Test hooks the app reads (besides those of src/remote/session.rs):
-//! - `HUT_PEER_LEGACY=1` keeps `dispatch/1` forwarding (not set here);
 //! - `HUT_APP_VERSION` overrides the version a daemon reports as its own,
 //!   to put two daemons on different builds;
 //! - `HUT_SERVER_FAULT` on the device's daemon reaches the hut-server it
@@ -1117,4 +1120,150 @@ fn the_devices_workspace_document_arrives_as_peer_anchors() {
         named(&events, "anchors://changed").iter().all(|p| !p.to_string().contains(anchor)),
         "the device's document arrived as our own: {events:?}"
     );
+}
+
+// --- T8.1: failure-matrix rows over a paired device ----------------------------------------
+
+/// A corrupt hut-server already at the client's version on the device (it
+/// prints nothing and runs nothing): deleted and reinstalled ONCE from the
+/// release, and the workspace connects on the good copy.
+#[test]
+fn a_corrupt_binary_on_the_device_is_reinstalled_once() {
+    if !enabled() {
+        return;
+    }
+    let case = Case::start("peer-corrupt", |opts, _| {
+        let name = host_release().binary_name();
+        opts.remote_setup = Some(Box::new(move |home: &Path| {
+            let dir = home.join(".hut_server");
+            std::fs::create_dir_all(&dir).unwrap();
+            let bad = dir.join(name);
+            std::fs::write(&bad, "#!/bin/sh\necho 'not hut-server' >&2\nexit 3\n").unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }));
+    });
+    let mut c = case.pair.client();
+    case.call(&mut c, "fs_list", json!({ "path": case.home().to_string_lossy() })).expect("the reinstalled copy serves");
+    assert_eq!(case.state()["state"], "connected");
+    assert_eq!(sha256_hex(&std::fs::read(case.client_binary()).unwrap()), case.release.binary_sha256, "reinstalled");
+    let asset_gets: Vec<String> =
+        case.assets.requests().into_iter().filter(|p| p.ends_with(&case.release.asset)).collect();
+    assert_eq!(asset_gets.len(), 1, "reinstalled once: {:?}", case.assets.requests());
+    assert_eq!(case.installed(), vec![case.release.binary_name()], "nothing else left in the server dir");
+    let daemons = case.daemons();
+    assert_eq!(daemons.len(), 1, "{daemons:?}");
+}
+
+/// The device's own download is cut off mid-transfer (its `curl` killed
+/// while the release trickles in): nothing half-written ever sits at the
+/// final path, and the retry starts clean and installs the whole binary.
+#[test]
+fn an_interrupted_download_on_the_device_leaves_no_binary_and_the_retry_starts_clean() {
+    if !enabled() {
+        return;
+    }
+    let case = Case::start("peer-interrupted", |_, assets| assets.trickle(Duration::from_secs(60)));
+    let home = case.home().to_string_lossy().into_owned();
+    let first = case.spawn_call("fs_list", json!({ "path": home }));
+
+    let base = case.assets.base();
+    let mut curl = None;
+    assert!(
+        eventually(Duration::from_secs(30), || {
+            let out = std::process::Command::new("/bin/ps").args(["-axo", "pid=,command="]).output().expect("ps");
+            curl = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(str::trim)
+                .find(|l| l.contains("curl") && l.contains(&base))
+                .and_then(|l| l.split_once(' ')?.0.parse::<u32>().ok());
+            curl.is_some()
+        }),
+        "the device never started downloading from {base}"
+    );
+    std::thread::sleep(Duration::from_secs(2));
+    let killed = std::process::Command::new("kill").args(["-9", &curl.unwrap().to_string()]).status().unwrap();
+    assert!(killed.success());
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!case.client_binary().exists(), "a partial download sits at the final path");
+
+    case.assets.steady();
+    first.join().unwrap().expect("the retry installs the whole binary");
+    assert_eq!(case.state()["state"], "connected");
+    assert_eq!(sha256_hex(&std::fs::read(case.client_binary()).unwrap()), case.release.binary_sha256);
+    assert_eq!(case.installed(), vec![case.release.binary_name()], "no transfer temp left behind");
+}
+
+/// A device home too long for the daemon's socket paths (every harness
+/// home is, and this one more so): the state dir moves to the short
+/// `/tmp/hut-<uid>` (0700), where the daemon's pid file and three sockets
+/// are, and nothing binds under the home.
+#[test]
+fn a_device_home_too_long_for_sockets_runs_the_daemon_from_the_short_state_dir() {
+    if !enabled() {
+        return;
+    }
+    let case = Case::start("peer-long-home-past-the-unix-socket-path-limit", |_, _| {});
+    let data = case.home().join("Library/Application Support/term-hut/server_state");
+    assert!(data.as_os_str().len() + "/peer-0000000000000000/w/stdout.sock".len() > 104, "{}", data.display());
+    let mut c = case.pair.client();
+    case.call(&mut c, "fs_list", json!({ "path": case.home().to_string_lossy() })).expect("served");
+    assert_eq!(case.state()["state"], "connected");
+    let daemons = case.daemons();
+    assert_eq!(daemons.len(), 1, "{daemons:?}");
+
+    let uid = String::from_utf8(std::process::Command::new("id").arg("-u").output().unwrap().stdout).unwrap();
+    let root = PathBuf::from(format!("/tmp/hut-{}", uid.trim()));
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(&root).expect("the short state root").permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700, "{}", root.display());
+    let state_dir = std::fs::read_dir(&root)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|d| std::fs::read_to_string(d.join("server.pid")).is_ok_and(|p| p.trim() == daemons[0].0.to_string()))
+        .unwrap_or_else(|| panic!("no state dir under {} holds the daemon's pid {}", root.display(), daemons[0].0));
+    use std::os::unix::fs::FileTypeExt;
+    for sock in ["stdin.sock", "stdout.sock", "stderr.sock"] {
+        let meta = std::fs::symlink_metadata(state_dir.join(sock)).unwrap_or_else(|e| panic!("{sock}: {e}"));
+        assert!(meta.file_type().is_socket(), "{sock} in {}", state_dir.display());
+    }
+    let daemon_socket = |p: &PathBuf| p.file_name().is_some_and(|n| ["stdin.sock", "stdout.sock", "stderr.sock"].iter().any(|s| n == *s));
+    let under_home: Vec<PathBuf> = files_under(case.home()).into_iter().filter(daemon_socket).collect();
+    assert!(under_home.is_empty(), "daemon sockets under the long home: {under_home:?}");
+}
+
+/// A daemon on the device that panics on every `fs_list`: each panic is a
+/// crash the client restarts from, and the third within 5 minutes trips the
+/// breaker. The workspace ends `disconnected` with ONE `Bug` at `Session`
+/// that carries the panic text and offers the server log.
+#[test]
+fn a_crash_loop_on_the_device_trips_the_breaker_with_the_panic_text() {
+    if !enabled() {
+        return;
+    }
+    let case = Case::start("peer-crash-loop", |opts, _| {
+        opts.remote_env.push(("HUT_SERVER_FAULT".into(), "panic@fs_list".into()));
+    });
+    let mut obs = case.pair.client();
+    let mut c = case.pair.client();
+    let err = case
+        .call(&mut c, "fs_list", json!({ "path": case.home().to_string_lossy() }))
+        .expect_err("a daemon that panics on every fs_list answered one");
+    assert!(!err.is_empty());
+
+    let state = case.state();
+    assert_eq!(state["state"], "disconnected", "{state}");
+    let e = &state["error"];
+    assert_eq!(
+        (e["stage"].as_str(), e["kind"].as_str(), e["remedy"].as_str()),
+        (Some("session"), Some("bug"), Some("show_server_log")),
+        "{state}"
+    );
+    assert!(e["detail"].as_str().unwrap_or_default().contains("injected fault: panic@fs_list"), "{state}");
+    let events = drain_events(&mut obs, Duration::from_secs(2));
+    let incidents: Vec<Value> = named(&events, "remote://incident").into_iter().filter(|i| i["conn"] == case.conn()).collect();
+    assert_eq!(incidents.len(), 1, "one incident for the crash loop: {incidents:?}");
+    assert_eq!(incidents[0]["error"], state["error"]);
+    assert!(eventually(Duration::from_secs(10), || case.daemons().is_empty()), "a tripped breaker starts no more daemons");
 }

@@ -11,8 +11,10 @@
 //! The listing is where the round trips pile up (SFTP readdir batches plus
 //! the gitignore probe, about 3.2 s here), and it keeps the full 3x.
 //!
-//! Two apps talk to the same fixture host: one with `HUT_REMOTE_LEGACY=1`,
-//! one routed through hut-server. Both are warmed first (connected, the
+//! Phase 8 deleted the legacy arms, so the legacy side is now the baseline
+//! they recorded on this fixture (the plan's coordinator log, "Perf gate
+//! baseline": the lower of the two legacy runs logged for each command),
+//! and only the server is measured. The app is warmed first (connected, the
 //! server installed and its session up), so only steady-state commands are
 //! timed. Latency is `tc netem` on the container's interface. Each
 //! measurement is the median of five runs, and the numbers are printed for
@@ -38,6 +40,11 @@ use support::route::{add_latency, app, call, clear_latency, reset_servers};
 
 const ENTRIES: usize = 2000;
 const RUNS: usize = 5;
+
+/// Legacy `fs_list` of the 2,000-entry directory at 100 ms (median of 5).
+const LEGACY_FS_LIST: Duration = Duration::from_millis(3_235);
+/// Legacy repo-wide `content_search` at 100 ms (median of 5).
+const LEGACY_CONTENT_SEARCH: Duration = Duration::from_millis(215);
 
 /// Takes the latency off again however the case ends.
 struct Latency<'a>(&'a Fixture);
@@ -80,20 +87,16 @@ fn fs_list_and_search_beat_legacy_at_100ms() {
         "isRegex": false, "caseSensitive": false, "wholeWord": false,
     });
 
-    let legacy_app = app("perf-legacy", &fx, &[("HUT_REMOTE_LEGACY", "1")]);
     let server_app = app("perf-server", &fx, &[]);
-    let mut legacy = legacy_app.client();
     let mut server = server_app.client();
-    for c in [&mut legacy, &mut server] {
-        let listing = call(c, "fs_list", list.clone()).expect("warm fs_list");
-        assert_eq!(listing["total"], ENTRIES, "{}", listing["total"]);
-        call(c, "content_search", search.clone()).expect("warm search");
-    }
+    let listing = call(&mut server, "fs_list", list.clone()).expect("warm fs_list");
+    assert_eq!(listing["total"], ENTRIES, "{}", listing["total"]);
+    call(&mut server, "content_search", search.clone()).expect("warm search");
 
     add_latency(&fx, 100);
     let _latency = Latency(&fx);
-    let ls = (median(&mut legacy, "fs_list", &list), median(&mut server, "fs_list", &list));
-    let cs = (median(&mut legacy, "content_search", &search), median(&mut server, "content_search", &search));
+    let ls = (LEGACY_FS_LIST, median(&mut server, "fs_list", &list));
+    let cs = (LEGACY_CONTENT_SEARCH, median(&mut server, "content_search", &search));
 
     let ratio = |(l, s): (Duration, Duration)| l.as_secs_f64() / s.as_secs_f64().max(1e-6);
     let _ = writeln!(

@@ -77,12 +77,38 @@ pub fn command_cap(cmd: &str) -> Option<&'static CommandCap> {
     COMMAND_CAPS.iter().find(|c| c.name == cmd)
 }
 
-/// Served commands the table doesn't list: they take no `conn`, and act on
-/// what a routed command started (a watch, a terminal, an install). The
-/// server serves them beside their capability, and a paired device's
-/// workspace sends them to its session with the rest.
-pub const COMPANIONS: [&str; 7] =
-    ["fs_unwatch", "fs_watch_files", "pty_write", "pty_resize", "pty_kill", "unwatch_worktrees", "lsp_install_cancel"];
+/// Served commands the table doesn't list, because their dispatch arm reads
+/// no `conn`. Most act on what a routed command started (a watch, a
+/// terminal, an install), and the server serves them beside their
+/// capability. The last three are what the frontend asks a paired device
+/// about itself: its workspace document (`anchors_load`), a folder typed for
+/// it (`resolve_local_dir`), and which language servers it has
+/// (`nav_probe`). The app answers them for itself, and a device answers them
+/// through its hut-server. A workspace's session gets all of them with the
+/// rest of its commands.
+pub const COMPANIONS: [&str; 10] = [
+    "fs_unwatch",
+    "fs_watch_files",
+    "pty_write",
+    "pty_resize",
+    "pty_kill",
+    "unwatch_worktrees",
+    "lsp_install_cancel",
+    "anchors_load",
+    "resolve_local_dir",
+    "nav_probe",
+];
+
+/// The [`COMPANIONS`] that act on a terminal, and so go where its
+/// `pty_spawn` went.
+const TERMINAL_COMPANIONS: [&str; 3] = ["pty_write", "pty_resize", "pty_kill"];
+
+/// What the frontend asks a paired device to change about itself: its own
+/// workspace list, which lives in the device's app (its anchor store), not
+/// in anything its hut-server serves. The device's app runs these for a
+/// paired client, over a link of their own (`Carrier::Device`), and nothing
+/// else.
+pub const DEVICE_COMMANDS: [&str; 1] = ["anchors_apply"];
 
 /// Whether `hut-server` serves `cmd` at all: a table row routed to a
 /// capability or to a terminal (a peer's terminals are the `pty`
@@ -91,6 +117,59 @@ pub const COMPANIONS: [&str; 7] =
 pub fn served_by_server(cmd: &str) -> bool {
     COMPANIONS.contains(&cmd)
         || command_cap(cmd).is_some_and(|c| matches!(c.route, Route::Cap(_) | Route::SshTerminal))
+}
+
+/// What a command's `conn` names: nothing (this machine), an SSH host, or a
+/// paired device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnKind {
+    Local,
+    Ssh,
+    Peer,
+}
+
+/// What carries a command to where it runs: the app's `web::dispatch` and
+/// the session managers (`Sessions::route`) both decide by it, so the two
+/// can't disagree about a command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Carrier {
+    /// This app runs it: a local workspace's command, a local-only one, or
+    /// one whose arm takes no `conn` for an SSH workspace.
+    App,
+    /// The workspace's hut-server session (`remote::session::Sessions`).
+    Session,
+    /// The SSH workspace's own SSH channel: its terminals, kept off the
+    /// server as Zed keeps them, so "Open terminal on host" works while the
+    /// server is down.
+    SshChannel,
+    /// The paired device's app, over a link that runs that one command
+    /// ([`DEVICE_COMMANDS`]): a change to the device's own state, which its
+    /// hut-server can't make.
+    Device,
+    /// Nothing runs it. A paired device is reached only through its
+    /// hut-server, so a command the server doesn't serve can't go there,
+    /// and running it here would act on the wrong machine.
+    Refused,
+}
+
+/// Where `cmd` runs for a workspace whose `conn` is of kind `conn`. A local
+/// workspace runs everything here. An SSH workspace's served commands run
+/// on its session, except its terminals (`pty_spawn` and the `pty_*`
+/// companions), which keep their own SSH channel; anything else is the
+/// app's, whose arm ignores or refuses the conn. A paired device runs only
+/// what its server serves, and what its app changes about itself
+/// ([`DEVICE_COMMANDS`]); local-only commands stay here.
+pub fn carrier(cmd: &str, conn: ConnKind) -> Carrier {
+    let route = command_cap(cmd).map(|c| c.route);
+    match conn {
+        ConnKind::Local => Carrier::App,
+        _ if route == Some(Route::LocalOnly) => Carrier::App,
+        ConnKind::Ssh if route == Some(Route::SshTerminal) || TERMINAL_COMPANIONS.contains(&cmd) => Carrier::SshChannel,
+        _ if served_by_server(cmd) => Carrier::Session,
+        ConnKind::Ssh => Carrier::App,
+        ConnKind::Peer if DEVICE_COMMANDS.contains(&cmd) => Carrier::Device,
+        ConnKind::Peer => Carrier::Refused,
+    }
 }
 
 const fn read(name: &'static str, route: Route) -> CommandCap {

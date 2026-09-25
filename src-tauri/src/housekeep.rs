@@ -231,59 +231,31 @@ fn drop_partial_first_line(s: &str, truncated: bool) -> &str {
     }
 }
 
-// Read up to READ_CAP trailing bytes of the agent's out.ndjson, local or over
-// ssh (`tail -c` runs identically on macOS and Linux).
-fn read_transcript(
-    mgr: &SshManager,
-    conn: &Option<SshConn>,
-    agent_id: &str,
-) -> Result<String, String> {
-    match conn {
-        None => {
-            let home = std::env::var("HOME").map_err(|e| e.to_string())?;
-            let path = format!("{home}/.term-hut/agents/{agent_id}/out.ndjson");
-            let bytes = std::fs::read(&path).map_err(|e| format!("cannot read transcript: {e}"))?;
-            let truncated = bytes.len() as u64 > READ_CAP;
-            let start = bytes.len().saturating_sub(READ_CAP as usize);
-            let s = String::from_utf8_lossy(&bytes[start..]).into_owned();
-            Ok(drop_partial_first_line(&s, truncated).to_string())
-        }
-        Some(c) => {
-            let cmd = format!(
-                "tail -c {cap} \"$HOME/.term-hut/agents/{id}/out.ndjson\"",
-                cap = READ_CAP,
-                id = agent_id
-            );
-            let (out, err, code) = mgr.exec(c, &cmd)?;
-            if code != 0 {
-                return Err(if err.trim().is_empty() {
-                    "cannot read transcript".into()
-                } else {
-                    err.trim().to_string()
-                });
-            }
-            // tail -c may still start mid-line whenever the file exceeds the
-            // cap; without the local size in hand, treat any cap-sized read
-            // as truncated.
-            let truncated = out.len() as u64 >= READ_CAP;
-            Ok(drop_partial_first_line(&out, truncated).to_string())
-        }
-    }
+// Read up to READ_CAP trailing bytes of the agent's out.ndjson.
+fn read_transcript(agent_id: &str) -> Result<String, String> {
+    let home = std::env::var("HOME").map_err(|e| e.to_string())?;
+    let path = format!("{home}/.term-hut/agents/{agent_id}/out.ndjson");
+    let bytes = std::fs::read(&path).map_err(|e| format!("cannot read transcript: {e}"))?;
+    let truncated = bytes.len() as u64 > READ_CAP;
+    let start = bytes.len().saturating_sub(READ_CAP as usize);
+    let s = String::from_utf8_lossy(&bytes[start..]).into_owned();
+    Ok(drop_partial_first_line(&s, truncated).to_string())
 }
 
 /// The session tree for one agent's current run, derived read-only from its
 /// transcript. `live` comes from the caller (agents_list already probed it);
-/// `label` is the display label the popover head shows.
+/// `label` is the display label the popover head shows. An SSH workspace's
+/// agents are its hut-server's (`hut_core::housekeep`).
 #[tauri::command(async)]
 pub fn housekeep_session_tree(
-    ssh_mgr: State<'_, SshManager>,
     agent_id: String,
     label: Option<String>,
     live: bool,
     conn: Option<SshConn>,
 ) -> Result<SessionTree, String> {
+    crate::remote::local_only(conn.as_ref())?;
     check_id(&agent_id)?;
-    let transcript = read_transcript(ssh_mgr.inner(), &conn, &agent_id)?;
+    let transcript = read_transcript(&agent_id)?;
     Ok(derive_session_tree(label.as_deref().unwrap_or(""), &transcript, live))
 }
 
@@ -328,35 +300,89 @@ pub(crate) fn worktree_of_cwd(cwd: &str) -> Option<WorktreeMark> {
 }
 
 /// Dirty flag + line counts for a worktree, read from the tree on disk right
-/// now (which is what lets the chip outlive the run). Errors propagate — a
+/// now (which is what lets the chip outlive the run), on the host `conn`
+/// names (see "git on a sweep target's host" below). Errors propagate — a
 /// broken repo must not render as clean.
 pub(crate) fn worktree_dirty_stat(
     mgr: &SshManager,
     conn: &Option<SshConn>,
     wt_path: &str,
 ) -> Result<(bool, u64, u64), String> {
-    let status = worktrees::git_out(mgr, conn, wt_path, &["status", "--porcelain", "-z"])?;
+    let status = git_out(mgr, conn, wt_path, &["status", "--porcelain", "-z"])?;
     if status.is_empty() {
         return Ok((false, 0, 0));
     }
-    let untracked = worktrees::untracked_list(mgr, conn, wt_path);
-    let stats = worktrees::diff_stats(mgr, conn, wt_path, &untracked);
-    Ok((
-        true,
-        stats["added"].as_u64().unwrap_or(0),
-        stats["deleted"].as_u64().unwrap_or(0),
-    ))
+    let (added, deleted) = match conn {
+        None => {
+            let stats = worktrees::diff_stats(wt_path, &worktrees::untracked_list(wt_path));
+            (stats["added"].as_u64().unwrap_or(0), stats["deleted"].as_u64().unwrap_or(0))
+        }
+        Some(c) => remote_line_counts(mgr, c, wt_path),
+    };
+    Ok((true, added, deleted))
 }
 
-// Does the worktree still exist on its host? A cleaned-up worktree means the
-// marks disappear rather than erroring the card.
-fn dir_exists(mgr: &SshManager, conn: &Option<SshConn>, path: &str) -> bool {
-    match conn {
-        None => std::path::Path::new(path).is_dir(),
-        Some(c) => {
-            let cmd = format!("test -d {}", shq(path));
-            mgr.exec(c, &cmd).map(|(_, _, code)| code == 0).unwrap_or(false)
-        }
+/// `worktrees::diff_stats`'s totals for a worktree on an SSH host: tracked
+/// churn from one `diff --numstat HEAD`, and the untracked files (as many as
+/// the local count takes) line-counted in one shell line. Lenient, like the
+/// local count: what can't be read counts as nothing.
+fn remote_line_counts(mgr: &SshManager, conn: &SshConn, wt_path: &str) -> (u64, u64) {
+    let host = Some(conn.clone());
+    let mut rows: Vec<(String, u64, u64)> = vec![];
+    if let Ok((out, _, true)) = git_raw(mgr, &host, wt_path, &["diff", "--numstat", "HEAD"]) {
+        worktrees::parse_numstat(&out, &mut rows);
+    }
+    let untracked: Vec<String> = git_raw(mgr, &host, wt_path, &["ls-files", "--others", "--exclude-standard", "-z"])
+        .ok()
+        .filter(|(_, _, ok)| *ok)
+        .map(|(o, _, _)| o.split('\0').filter(|s| !s.is_empty()).map(String::from).collect())
+        .unwrap_or_default();
+    let batch = &untracked[..untracked.len().min(worktrees::MAX_UNTRACKED)];
+    if !batch.is_empty() {
+        let cmd = worktrees::remote_wc_cmd(wt_path, batch);
+        let counts = mgr
+            .exec_deadline(conn, &cmd, std::time::Duration::from_secs(15))
+            .ok()
+            .flatten()
+            .map(|(out, _, _)| worktrees::parse_wc_lines(&out, batch.len()))
+            .unwrap_or_default();
+        rows.extend(batch.iter().cloned().zip(counts).map(|(f, a)| (f, a, 0)));
+    }
+    (rows.iter().map(|r| r.1).sum(), rows.iter().map(|r| r.2).sum())
+}
+
+// --- git on a sweep target's host -------------------------------------------
+//
+// The broom drawer (#59–#61) sweeps every repo the user has anchored, on this
+// machine and on SSH hosts alike, in one pass. It is not a workspace command:
+// no `conn` routes it to a hut-server session, and hut-server has no sweep of
+// its own, so an SSH target's git runs over an exec channel on the pooled
+// connection, the argv shell-quoted, while this machine's runs through
+// `worktrees::git_raw`. Every invocation is bounded by `hut_core::git::timeout`
+// with prompts and optional locks off, as locally.
+
+fn git_raw(mgr: &SshManager, conn: &Option<SshConn>, path: &str, args: &[&str]) -> Result<(String, String, bool), String> {
+    let Some(c) = conn else { return worktrees::git_raw(path, args) };
+    let mut cmd = format!("GIT_TERMINAL_PROMPT=0 GIT_OPTIONAL_LOCKS=0 git -C {}", shq(path));
+    for a in args {
+        cmd.push(' ');
+        cmd.push_str(&shq(a));
+    }
+    // exec_deadline evicts the pooled connection on expiry.
+    let timeout = hut_core::git::timeout(args);
+    match mgr.exec_deadline(c, &cmd, timeout)? {
+        Some((out, err, code)) => Ok((out, err, code == 0)),
+        None => Err(format!("git {} timed out after {}s", args.first().unwrap_or(&""), timeout.as_secs())),
+    }
+}
+
+/// [`git_raw`] with a failure as its trimmed stderr.
+fn git_out(mgr: &SshManager, conn: &Option<SshConn>, path: &str, args: &[&str]) -> Result<String, String> {
+    let (out, err, ok) = git_raw(mgr, conn, path, args)?;
+    if ok {
+        Ok(out)
+    } else {
+        Err(err.trim().to_string())
     }
 }
 
@@ -376,18 +402,18 @@ pub fn housekeep_footprint(
     cwd: String,
     conn: Option<SshConn>,
 ) -> Result<serde_json::Value, String> {
+    crate::remote::local_only(conn.as_ref())?;
     let Some(mark) = worktree_of_cwd(&cwd) else {
         return Ok(serde_json::json!({
             "worktree": null, "exists": false, "dirty": false, "added": 0, "deleted": 0,
         }));
     };
-    let mgr = ssh_mgr.inner();
-    if !dir_exists(mgr, &conn, &mark.path) {
+    if !std::path::Path::new(&mark.path).is_dir() {
         return Ok(serde_json::json!({
             "worktree": mark, "exists": false, "dirty": false, "added": 0, "deleted": 0,
         }));
     }
-    let (dirty, added, deleted) = worktree_dirty_stat(mgr, &conn, &mark.path)?;
+    let (dirty, added, deleted) = worktree_dirty_stat(ssh_mgr.inner(), &None, &mark.path)?;
     Ok(serde_json::json!({
         "worktree": mark, "exists": true, "dirty": dirty, "added": added, "deleted": deleted,
     }))
@@ -581,14 +607,14 @@ mod session_tree_tests {
 //
 // Every leftover worktree and branch across repos and hosts, each triaged:
 // dirty?, merged?, ahead-count, age. The read is agent-dir-free on purpose —
-// `git worktree list` on each repo (through the same conn seam worktrees.rs
-// routes) is the source of truth, so leftovers from runs the app never saw
-// still show up. Triage policy (mockup header): clean+merged = safe,
+// `git worktree list` on each repo (on its host, see "git on a sweep
+// target's host") is the source of truth, so leftovers from runs the app
+// never saw still show up. Triage policy (mockup header): clean+merged = safe,
 // pre-checked for one-click removal; clean+unmerged = keep or make a PR;
 // dirty = never auto-removed, review first.
 
 /// One repo to sweep. `host` is the display label for grouping ("deck.local");
-/// None = local. `conn` routes git exactly like every worktrees.rs command.
+/// None = local. `conn` names the SSH host the repo is on, if any.
 #[derive(serde::Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanTarget {
@@ -644,12 +670,12 @@ fn now_secs() -> u64 {
 // back to the tip commit's own time where the reflog is absent or pruned.
 fn branch_activity(mgr: &SshManager, conn: &Option<SshConn>, repo: &str, branch: &str) -> u64 {
     let parse = |out: String| out.trim().parse::<u64>().ok();
-    worktrees::git_raw(mgr, conn, repo, &["log", "-g", "-1", "--format=%ct", branch])
+    git_raw(mgr, conn, repo, &["log", "-g", "-1", "--format=%ct", branch])
         .ok()
         .filter(|(_, _, ok)| *ok)
         .and_then(|(o, _, _)| parse(o))
         .or_else(|| {
-            worktrees::git_raw(mgr, conn, repo, &["log", "-1", "--format=%ct", branch, "--"])
+            git_raw(mgr, conn, repo, &["log", "-1", "--format=%ct", branch, "--"])
                 .ok()
                 .filter(|(_, _, ok)| *ok)
                 .and_then(|(o, _, _)| parse(o))
@@ -661,7 +687,7 @@ fn branch_activity(mgr: &SshManager, conn: &Option<SshConn>, repo: &str, branch:
 // --is-ancestor answers with its exit status; a git failure reads as NOT
 // merged — the conservative side (a branch we can't vouch for is not safe).
 fn branch_merged(mgr: &SshManager, conn: &Option<SshConn>, repo: &str, branch: &str) -> bool {
-    worktrees::git_raw(mgr, conn, repo, &["merge-base", "--is-ancestor", branch, "HEAD"])
+    git_raw(mgr, conn, repo, &["merge-base", "--is-ancestor", branch, "HEAD"])
         .map(|(_, _, ok)| ok)
         .unwrap_or(false)
 }
@@ -669,7 +695,7 @@ fn branch_merged(mgr: &SshManager, conn: &Option<SshConn>, repo: &str, branch: &
 // Commits on `branch` that HEAD doesn't have.
 fn branch_ahead(mgr: &SshManager, conn: &Option<SshConn>, repo: &str, branch: &str) -> u64 {
     let range = format!("HEAD..{branch}");
-    worktrees::git_raw(mgr, conn, repo, &["rev-list", "--count", &range])
+    git_raw(mgr, conn, repo, &["rev-list", "--count", &range])
         .ok()
         .filter(|(_, _, ok)| *ok)
         .and_then(|(o, _, _)| o.trim().parse().ok())
@@ -708,7 +734,7 @@ pub(crate) fn scan_repo(
     exclude_paths: &[String],
     now: u64,
 ) -> Result<Vec<Leftover>, String> {
-    let listed = worktrees::git_out(mgr, conn, repo, &["worktree", "list", "--porcelain"])?;
+    let listed = git_out(mgr, conn, repo, &["worktree", "list", "--porcelain"])?;
     let entries = worktrees::parse_worktree_list(&listed);
     // git prints RESOLVED paths (on macOS /var/... becomes /private/var/...),
     // so a caller's exclude path also joins the set canonicalized — otherwise
@@ -760,7 +786,7 @@ pub(crate) fn scan_repo(
     }
 
     // Stranded agent branches: hut/ and claude/ refs no worktree holds.
-    let (out, _, ok) = worktrees::git_raw(
+    let (out, _, ok) = git_raw(
         mgr,
         conn,
         repo,
@@ -862,10 +888,10 @@ pub(crate) fn remove_leftover(
                     "refusing to remove {path}: +{added} -{deleted} uncommitted — review or commit first"
                 ));
             }
-            worktrees::git_out(mgr, conn, &item.repo, &["worktree", "remove", "--", path])?;
-            let _ = worktrees::git_raw(mgr, conn, &item.repo, &["worktree", "prune"]);
+            git_out(mgr, conn, &item.repo, &["worktree", "remove", "--", path])?;
+            let _ = git_raw(mgr, conn, &item.repo, &["worktree", "prune"]);
             let branch_deleted = match item.branch.as_deref() {
-                Some(b) => worktrees::git_raw(mgr, conn, &item.repo, &["branch", "-d", "--", b])
+                Some(b) => git_raw(mgr, conn, &item.repo, &["branch", "-d", "--", b])
                     .map(|(_, _, ok)| ok)
                     .unwrap_or(false),
                 None => false,
@@ -877,7 +903,7 @@ pub(crate) fn remove_leftover(
             if !AGENT_BRANCH_NS.iter().any(|ns| b.starts_with(ns)) {
                 return Err(format!("refusing to delete non-agent branch {b}"));
             }
-            worktrees::git_out(mgr, conn, &item.repo, &["branch", "-d", "--", b])?;
+            git_out(mgr, conn, &item.repo, &["branch", "-d", "--", b])?;
             Ok(serde_json::json!({ "removed": b, "branchDeleted": true }))
         }
         k => Err(format!("unknown leftover kind: {k}")),

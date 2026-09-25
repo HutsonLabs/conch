@@ -1184,6 +1184,76 @@ pub fn realpath(path: &str, home: &Path) -> Result<PathBuf, CoreError> {
     Ok(std::fs::canonicalize(resolve(path, home))?)
 }
 
+/// Lexical cleanup of an absolute path: `//`, trailing `/`, `.` and `..`. No
+/// symlink resolution (`canonicalize`): the native folder picker doesn't
+/// canonicalize either, and rewriting /tmp → /private/tmp behind the user's
+/// back would make the same folder spell differently across entry points.
+pub fn lexical_abs(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut parts: Vec<std::ffi::OsString> = Vec::new();
+    for c in path.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                parts.pop();
+            }
+            // windows: discarding Prefix drops the drive letter — revisit before any windows port
+            Component::RootDir | Component::Prefix(_) => {}
+            Component::Normal(p) => parts.push(p.to_os_string()),
+        }
+    }
+    let mut norm = PathBuf::from(std::path::MAIN_SEPARATOR.to_string());
+    for p in &parts {
+        norm.push(p);
+    }
+    norm
+}
+
+/// Expand, validate and normalize a folder typed for a workspace on this
+/// host (a browser has no native folder picker, so the path arrives typed,
+/// with `~` prefilled). This host is where the folder lives, so it decides
+/// what `~` means and whether the directory exists:
+///  - `~` and `~/...` expand against `home`; `~user` forms are refused
+///    rather than stored verbatim;
+///  - the result must be absolute: a relative path is refused;
+///  - trailing slashes and `.` / `..` components normalize away lexically
+///    ([`lexical_abs`]), so one folder has one spelling;
+///  - the path must name an existing directory (a symlink to one is fine),
+///    so a typo never becomes a permanently broken workspace.
+pub fn resolve_dir(raw: &str, home: Option<&Path>) -> Result<String, CoreError> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Err(CoreError::Invalid("folder path is empty".to_string()));
+    }
+    let expanded: PathBuf = if raw == "~" || raw.starts_with("~/") {
+        let home = home.ok_or_else(|| {
+            CoreError::Invalid("cannot expand '~': no home directory is known for the server user".to_string())
+        })?;
+        if raw == "~" {
+            home.to_path_buf()
+        } else {
+            home.join(&raw[2..])
+        }
+    } else if raw.starts_with('~') {
+        return Err(CoreError::Invalid(format!("'~user' paths are not supported ({raw}); use an absolute path")));
+    } else {
+        PathBuf::from(raw)
+    };
+    if !expanded.is_absolute() {
+        return Err(CoreError::Invalid(format!(
+            "folder path must be absolute ({raw}); relative paths would depend on the server's \
+             working directory"
+        )));
+    }
+    let norm = lexical_abs(&expanded);
+    match std::fs::metadata(&norm) {
+        Ok(m) if m.is_dir() => {}
+        Ok(_) => return Err(CoreError::Invalid(format!("not a directory: {}", norm.display()))),
+        Err(e) => return Err(CoreError::Invalid(format!("no such directory: {} ({e})", norm.display()))),
+    }
+    Ok(norm.to_string_lossy().to_string())
+}
+
 /// A client-sent path on this host, lexically: `~` and `~/…` are relative to
 /// `home`, and so is any other relative path (and the empty path is `home`
 /// itself), as over the SFTP session whose cwd was the login home. Nothing

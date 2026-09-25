@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 
-use crate::ssh::{SshConn, SshManager};
+use crate::ssh::SshConn;
 
 pub(crate) fn find_claude() -> Option<std::path::PathBuf> {
     // GUI apps on macOS don't inherit the shell PATH; ask a login shell,
@@ -170,42 +170,17 @@ fn grant_at(file: &Path, path: &str) -> Result<(), String> {
     })
 }
 
-/// Read the remote ~/.claude.json. Ok(None) = file doesn't exist; any other
-/// failure (cat error, transport) is an Err. Exit code 9 is our own "no file"
-/// marker so a genuine cat failure isn't mistaken for a missing file.
-fn remote_read_claude_json(
-    ssh_mgr: &SshManager,
-    conn: &SshConn,
-) -> Result<Option<String>, String> {
-    let script = r#"f="$HOME/.claude.json"; if [ -f "$f" ]; then cat "$f"; else exit 9; fi"#;
-    let (out, err, code) = ssh_mgr.exec(conn, script)?;
-    match code {
-        0 => Ok(Some(out)),
-        9 => Ok(None),
-        _ => Err(if err.trim().is_empty() {
-            format!("reading remote ~/.claude.json failed (exit {code})")
-        } else {
-            err.trim().to_string()
-        }),
-    }
-}
-
 /// Trust state of `path` for the CLI: `trusted` =
-/// projects[<path>].hasTrustDialogAccepted === true in ~/.claude.json (local
-/// or on the SSH host), `exists` = whether ~/.claude.json itself exists.
+/// projects[<path>].hasTrustDialogAccepted === true in ~/.claude.json,
+/// `exists` = whether ~/.claude.json itself exists. An SSH workspace's is
+/// read on the host by its hut-server (`hut_core::claude_cli`).
 #[tauri::command(async)]
-pub fn claude_trust_status(
-    ssh_mgr: tauri::State<'_, SshManager>,
-    path: String,
-    conn: Option<SshConn>,
-) -> Result<Value, String> {
-    let text = match &conn {
-        Some(c) => remote_read_claude_json(&ssh_mgr, c)?,
-        None => match std::fs::read_to_string(claude_json_path()?) {
-            Ok(t) => Some(t),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e.to_string()),
-        },
+pub fn claude_trust_status(path: String, conn: Option<SshConn>) -> Result<Value, String> {
+    crate::remote::local_only(conn.as_ref())?;
+    let text = match std::fs::read_to_string(claude_json_path()?) {
+        Ok(t) => Some(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.to_string()),
     };
     Ok(match text {
         Some(t) => json!({ "trusted": trust_in_text(&t, &path), "exists": true }),
@@ -213,56 +188,15 @@ pub fn claude_trust_status(
     })
 }
 
-/// Heredoc sentinel for the remote write. Content containing this exact line
-/// would truncate the upload, so the grant refuses (never happens for JSON we
-/// just serialized, but the refusal is cheap insurance).
-const HEREDOC_EOF: &str = "HUT_CLAUDE_JSON_EOF";
-
 /// Mark `path` trusted in ~/.claude.json (the CLI's documented headless-trust
 /// bypass). Preserves every other key in the file; refuses if the existing
-/// file doesn't parse. Local arm: temp file + rename in $HOME, permissions
-/// copied from the original (0600 when creating). Remote arm: read via
-/// `cat` over exec, modify locally with the same RMW core, then write with a
-/// quoted heredoc into a temp file next to the target, chmod to the original
-/// mode (stat -c / stat -f fallback covers Linux and BSD/macOS; 600 for a
-/// fresh file), and `mv` over — atomic-ish the same way the local arm is.
+/// file doesn't parse. Temp file + rename in $HOME, permissions copied from
+/// the original (0600 when creating). An SSH workspace's grant is its
+/// hut-server's.
 #[tauri::command(async)]
-pub fn claude_trust_grant(
-    ssh_mgr: tauri::State<'_, SshManager>,
-    path: String,
-    conn: Option<SshConn>,
-) -> Result<(), String> {
-    let Some(c) = &conn else {
-        return grant_at(&claude_json_path()?, &path);
-    };
-
-    let text = remote_read_claude_json(&ssh_mgr, c)?.unwrap_or_default();
-    let updated = grant_in_text(&text, &path)?;
-    if updated.lines().any(|l| l == HEREDOC_EOF) {
-        return Err("refusing remote write: content collides with the heredoc sentinel".into());
-    }
-    let script = format!(
-        r#"set -e
-f="$HOME/.claude.json"
-t="$f.hut-tmp-$$"
-cat >"$t" <<'{eof}'
-{updated}
-{eof}
-m=$( (stat -c %a "$f" 2>/dev/null || stat -f %Lp "$f" 2>/dev/null) || echo 600 )
-chmod "${{m:-600}}" "$t"
-mv "$t" "$f"
-"#,
-        eof = HEREDOC_EOF,
-    );
-    let (_, err, code) = ssh_mgr.exec(c, &script)?;
-    if code != 0 {
-        return Err(if err.trim().is_empty() {
-            format!("remote write of ~/.claude.json failed (exit {code})")
-        } else {
-            err.trim().to_string()
-        });
-    }
-    Ok(())
+pub fn claude_trust_grant(path: String, conn: Option<SshConn>) -> Result<(), String> {
+    crate::remote::local_only(conn.as_ref())?;
+    grant_at(&claude_json_path()?, &path)
 }
 
 // --- CLI agent registry (`claude agents --json`) -----------------------------
@@ -323,25 +257,11 @@ fn registry_local() -> Result<(String, String, i32), String> {
 /// jobs — claude-2.1.237-protocol-notes.md §3). This sees
 /// every running claude on the machine — term.hut's drawer only knows the
 /// sessions it spawned. `--json` has no TTY/trust gate (protocol notes §1).
-/// Remote arm runs through a login shell (same PATH resolution as agent
-/// spawns) with the same 15s deadline.
+/// An SSH workspace's registry is its hut-server's.
 #[tauri::command(async)]
-pub fn claude_agents_registry(
-    ssh_mgr: tauri::State<'_, SshManager>,
-    conn: Option<SshConn>,
-) -> Result<Value, String> {
-    let (out, err, code) = match &conn {
-        Some(c) => {
-            let script = r#"c=$(command -v claude || true)
-if [ -z "$c" ]; then echo "claude CLI not found on PATH" >&2; exit 127; fi
-"$c" agents --json"#;
-            let cmd = format!("\"$SHELL\" -lc {}", crate::agents::q(script));
-            ssh_mgr
-                .exec_deadline(c, &cmd, REGISTRY_TIMEOUT)?
-                .ok_or("claude agents --json timed out after 15s")?
-        }
-        None => registry_local()?,
-    };
+pub fn claude_agents_registry(conn: Option<SshConn>) -> Result<Value, String> {
+    crate::remote::local_only(conn.as_ref())?;
+    let (out, err, code) = registry_local()?;
     if code != 0 {
         return Err(if err.trim().is_empty() {
             format!("claude agents --json failed (exit {code})")
@@ -357,7 +277,7 @@ if [ -z "$c" ]; then echo "claude CLI not found on PATH" >&2; exit 127; fi
             format!("claude agents --json produced unparseable output: {e} (stderr: {stderr})")
         }
     })?;
-    stamp_registry_liveness(&mut parsed, &ssh_mgr, conn.as_ref());
+    stamp_registry_liveness(&mut parsed);
     Ok(parsed)
 }
 
@@ -373,22 +293,17 @@ if [ -z "$c" ]; then echo "claude CLI not found on PATH" >&2; exit 127; fi
 /// A row with no usable pid keeps `live: true`: an old CLI that reports no pid
 /// is telling us nothing, and "nothing" must not read as "dead" — better a row
 /// that lingers than a live session hidden from its own dashboard.
-fn stamp_registry_liveness(parsed: &mut Value, ssh_mgr: &SshManager, conn: Option<&SshConn>) {
+///
+/// The pids are this machine's: a registry on an SSH host is read, and
+/// stamped, by its hut-server.
+fn stamp_registry_liveness(parsed: &mut Value) {
     let Some(rows) = parsed.as_array_mut() else { return };
     let pids: Vec<i64> =
         rows.iter().filter_map(|r| r.get("pid").and_then(Value::as_i64)).filter(|p| *p > 0).collect();
     if pids.is_empty() {
         return;
     }
-    let dead = match conn {
-        None => pids.iter().copied().filter(|p| !pid_alive_local(*p)).collect::<Vec<_>>(),
-        Some(c) => match remote_dead_pids(ssh_mgr, c, &pids) {
-            Some(d) => d,
-            // The probe failed, so we know nothing new. Leave every row alone
-            // rather than guessing in either direction.
-            None => return,
-        },
-    };
+    let dead: Vec<i64> = pids.into_iter().filter(|p| !pid_alive_local(*p)).collect();
     apply_liveness(rows, &dead);
 }
 
@@ -418,26 +333,6 @@ fn pid_alive_local(pid: i64) -> bool {
         return true;
     }
     std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-}
-
-/// The subset of `pids` that are gone on the far end. `None` when the probe
-/// itself failed — indistinguishable from "all alive" in the output, and the
-/// two must not be conflated.
-fn remote_dead_pids(ssh_mgr: &SshManager, conn: &SshConn, pids: &[i64]) -> Option<Vec<i64>> {
-    let list = pids.iter().map(i64::to_string).collect::<Vec<_>>().join(" ");
-    // Prints the pids that are *alive*; `kill -0` on a foreign process exits
-    // non-zero even when it exists, so ps is the belt for the EPERM case.
-    let script = format!(
-        "for p in {list}; do if kill -0 \"$p\" 2>/dev/null || ps -p \"$p\" >/dev/null 2>&1; \
-         then echo \"$p\"; fi; done"
-    );
-    let cmd = format!("\"$SHELL\" -lc {}", crate::agents::q(&script));
-    let (out, _err, code) = ssh_mgr.exec_deadline(conn, &cmd, REGISTRY_TIMEOUT).ok()??;
-    if code != 0 {
-        return None;
-    }
-    let alive: Vec<i64> = out.split_whitespace().filter_map(|s| s.parse().ok()).collect();
-    Some(pids.iter().copied().filter(|p| !alive.contains(p)).collect())
 }
 
 #[cfg(test)]
@@ -587,9 +482,8 @@ mod registry_liveness_tests {
         // `claude agents --json` is documented as an array; anything else is a
         // shape we don't understand, and rewriting it would be worse than
         // passing it through.
-        let mgr = SshManager::default();
         let mut parsed = json!({ "error": "nope" });
-        stamp_registry_liveness(&mut parsed, &mgr, None);
+        stamp_registry_liveness(&mut parsed);
         assert_eq!(parsed, json!({ "error": "nope" }));
     }
 }

@@ -1,18 +1,24 @@
 // Fleet aggregation: every agent on every known host, in one list.
 //
 // `fleet_list` fans the `agents_list` question across three kinds of host —
-// this machine, every paired peer (over the peer dispatch link, degrading to
-// the pairing's bootstrap SSH anchor exactly like any forwarded command), and
-// every *live* pooled SSH connection — and merges the answers into one flat
-// list, each entry tagged with the host it lives on in the mockup's
-// vocabulary: `this mac`, `ssh deck.local`, the peer's display name.
+// this machine, every paired peer, and every anchored SSH host — and merges
+// the answers into one flat list, each entry tagged with the host it lives on
+// in the mockup's vocabulary: `this mac`, `ssh deck.local`, the peer's display
+// name. A remote host is asked on its workspace's hut-server session, like
+// every other workspace command (docs/plans/remote-server.md, the `agents`
+// capability's fleet listing), and only when that session is already
+// connected: a session means a dial, possibly an install, and background
+// retries once the host is gone, none of which merely opening the fleet may
+// start. An SSH host without one isn't listed; a paired device without one is
+// listed as not asked, with its last-known agents if it answered before.
 //
 // The fan-out is deliberately seamed: `collect` runs an injected fetch closure
 // per host under a bounded per-host deadline, so one wedged host can neither
 // block nor fail the merged list, and tests drive the merge with fake per-host
-// results instead of live transports. Agent-dir knowledge stays in agents.rs —
-// every leg goes through `agents_list` (locally, conn-parameterized over SSH,
-// or as a forwarded frame to a peer); this module only merges and tags.
+// results instead of live transports. Agent-dir knowledge stays in agents.rs
+// and hut-core — every leg goes through `agents_list` (locally, or on the
+// host's hut-server, which sends each agent's dir snapshot along); this module
+// only derives states, merges and tags.
 //
 // It does not know what an agent's output *means*, either: the tails it reads
 // go to the adapter the agent's declared runtime selects (adapters/), so a
@@ -24,7 +30,6 @@ use std::path::Path;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use base64::Engine;
 use serde_json::{json, Value};
 use tauri::Manager;
 
@@ -38,6 +43,9 @@ use crate::ssh::SshConn;
 /// Hosts run in parallel, so this bounds the *whole* fan-out, not a sum.
 const HOST_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Why a remote host without a connected session wasn't asked.
+const NOT_CONNECTED: &str = "not connected: open a workspace on it to list its agents";
+
 /// The host tag for this machine, straight from the mockup.
 const LOCAL_TAG: &str = "this mac";
 
@@ -48,9 +56,6 @@ const LOCAL_TAG: &str = "this mac";
 const OUT_TAIL_CAP: u64 = 64 * 1024;
 /// err.log tail cap — only the last line is surfaced, the rest is context.
 const ERR_TAIL_CAP: u64 = 8 * 1024;
-/// Bound on the per-host snapshot exec over SSH; a host that answered
-/// agents_list but stalls on the tails still yields (coarse) states.
-const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(5);
 
 // --- hosts -------------------------------------------------------------------
 
@@ -318,8 +323,8 @@ fn merge(reports: Vec<HostReport>) -> Value {
 // --- state derivation --------------------------------------------------------
 //
 // Which bytes in an agent dir mean what is the runtime's business, not the
-// fleet's: see adapters/. This module reads the dir (or ships its tails back
-// over SSH) and hands them to the adapter the entry's `meta.runtime` names,
+// fleet's: see adapters/. This module reads the dir (or takes the tails a
+// remote host's hut-server sent) and hands them to the adapter the entry's `meta.runtime` names,
 // defaulting to `claude` for every dir written before the field existed.
 
 /// Stamp one agents_list entry with its derived state. Without a snapshot
@@ -397,7 +402,6 @@ fn bare_session_id(id: &str) -> Option<String> {
     ok.then(|| id.to_string())
 }
 
-
 /// The runtime an entry declares in its merged meta. Absent, empty or
 /// whitespace means `claude`: every agent dir written before the field
 /// existed is a Claude session, and must keep deriving as one.
@@ -422,7 +426,7 @@ fn tool_tail_json(tools: &[ToolCall]) -> Value {
     )
 }
 
-// --- snapshots: local dir reads and the SSH tail script ----------------------
+// --- snapshots: this machine's agent dirs ------------------------------------
 
 /// Read the tail of `path`, at most `cap` bytes, lossily. A missing file is an
 /// empty tail — err.log may not exist yet, and absence is not an error here.
@@ -459,91 +463,28 @@ pub(crate) fn local_snapshot(dir: &Path) -> Option<DirSnapshot> {
     })
 }
 
-/// The id shape agents.rs enforces, re-checked before an id is interpolated
-/// into a shell script here. Same rule, deliberately: anything else must not
-/// reach a path expression.
+/// The id shape agents.rs enforces, re-checked before an id becomes a path
+/// here. Same rule, deliberately: anything else must not reach a path
+/// expression.
 fn safe_id(id: &str) -> bool {
     id.starts_with("ag_")
         && id.len() <= 64
         && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// One script that prints every listed agent's derivation inputs, framed and
-/// base64-armored so arbitrary transcript bytes survive the shell round trip:
-///   HUT_AGENT <id> / HUT_HB <secs?> / HUT_EXIT <status?> / HUT_OUT <b64> /
-///   HUT_ERR <b64>
-/// A reader that predates a frame simply doesn't match its prefix, so the
-/// script and its parser can gain frames without a version handshake.
-/// `base64` is in POSIX-adjacent coreutils on macOS and Linux both; GNU wraps
-/// its output, hence the `tr -d '\n'`.
-fn snapshot_script(ids: &[String]) -> String {
-    let list = ids.iter().map(|i| crate::agents::q(i)).collect::<Vec<_>>().join(" ");
-    format!(
-        r#"root="$HOME/.term-hut/agents"
-for id in {list}; do
-  d="$root/$id"
-  [ -d "$d" ] || continue
-  printf 'HUT_AGENT %s\n' "$id"
-  printf 'HUT_HB %s\n' "$(cat "$d/heartbeat" 2>/dev/null | tr -cd '0-9')"
-  printf 'HUT_EXIT %s\n' "$(cat "$d/exit_code" 2>/dev/null | tr -cd '0-9-')"
-  printf 'HUT_OUT '
-  tail -c {out_cap} "$d/out.ndjson" 2>/dev/null | base64 | tr -d '\n'
-  printf '\nHUT_ERR '
-  tail -c {err_cap} "$d/err.log" 2>/dev/null | base64 | tr -d '\n'
-  printf '\n'
-done
-"#,
-        out_cap = OUT_TAIL_CAP,
-        err_cap = ERR_TAIL_CAP,
-    )
-}
-
-/// Parse snapshot_script output back into per-agent snapshots.
-fn parse_snapshots(out: &str) -> HashMap<String, DirSnapshot> {
-    fn b64(s: &str) -> String {
-        base64::engine::general_purpose::STANDARD
-            .decode(s.trim())
-            .map(|b| String::from_utf8_lossy(&b).into_owned())
-            .unwrap_or_default()
-    }
-    let mut snaps = HashMap::new();
-    let mut current: Option<(String, DirSnapshot)> = None;
-    for line in out.lines() {
-        if let Some(id) = line.strip_prefix("HUT_AGENT ") {
-            if let Some((id, snap)) = current.take() {
-                snaps.insert(id, snap);
-            }
-            current = Some((id.trim().to_string(), DirSnapshot::default()));
-        } else if let Some((_, snap)) = current.as_mut() {
-            if let Some(hb) = line.strip_prefix("HUT_HB ") {
-                snap.heartbeat = hb.trim().parse::<u64>().ok();
-            } else if let Some(x) = line.strip_prefix("HUT_EXIT ") {
-                snap.exit_code = x.trim().parse::<i32>().ok();
-            } else if let Some(b) = line.strip_prefix("HUT_OUT ") {
-                snap.out_tail = b64(b);
-            } else if let Some(b) = line.strip_prefix("HUT_ERR ") {
-                snap.err_tail = b64(b);
-            }
-        }
-    }
-    if let Some((id, snap)) = current.take() {
-        snaps.insert(id, snap);
-    }
-    snaps
-}
-
 // --- production legs ---------------------------------------------------------
 
-/// One host's agents over the real transports. Local and SSH go through
-/// `agents_list` — the same function the agents view calls, so the entry shape
-/// cannot drift. A peer gets the whole frame forwarded over the paired link
-/// (it runs `agents_list` on the machine that owns the dirs); a degraded link
-/// falls back to the pairing's bootstrap SSH anchor, the same contract every
-/// forwarded command honors.
+/// One host's agents over the real transports. This machine goes through
+/// `agents_list`, the same function the agents view calls, so the entry shape
+/// cannot drift. An SSH host and a paired device are asked on their
+/// workspace's hut-server session, which runs the same listing there
+/// (`hut_core::agents`) and sends each agent's dir snapshot with it. A host
+/// whose session isn't connected is not asked (see the module comment).
 fn fetch_host(app: &tauri::AppHandle, spec: &HostSpec) -> Result<Vec<Value>, String> {
-    match spec.kind {
+    let ask = json!({ "snapshots": true });
+    let listed = match spec.kind {
         HostKind::Local => {
-            let mut agents = crate::agents::agents_list(app.state(), None)?;
+            let mut agents = crate::agents::agents_list(None)?;
             let home = std::env::var("HOME").unwrap_or_default();
             for e in &mut agents {
                 let snap = e["id"]
@@ -554,94 +495,54 @@ fn fetch_host(app: &tauri::AppHandle, spec: &HostSpec) -> Result<Vec<Value>, Str
                     });
                 enrich_entry(e, snap.as_ref());
             }
-            Ok(agents)
+            return Ok(agents);
         }
         HostKind::Ssh => {
             let conn: SshConn = serde_json::from_value(spec.conn.clone())
                 .map_err(|e| format!("bad ssh conn for {}: {e}", spec.tag))?;
-            fetch_ssh(app, &conn)
+            let sessions = app.state::<crate::remote::session::Sessions>();
+            if !sessions.is_connected(&conn) {
+                return Err(NOT_CONNECTED.into());
+            }
+            crate::ssh::block_on(sessions.call(&conn, "agents_list", ask))?
         }
         HostKind::Peer => {
-            let peer_id = spec.conn["id"].as_str().ok_or("peer spec carries no id")?;
-            fetch_peer(app, peer_id, &spec.tag)
-        }
-    }
-}
-
-/// One SSH host: the listing, then one bounded exec for the derivation tails.
-/// A host that answers the listing but stalls (or errors) on the tails still
-/// yields its agents with coarse states — the second exec is an upgrade, not
-/// a dependency.
-fn fetch_ssh(app: &tauri::AppHandle, conn: &SshConn) -> Result<Vec<Value>, String> {
-    let ssh_mgr = app.state::<crate::ssh::SshManager>();
-    let mut agents = crate::agents::agents_list(app.state(), Some(conn.clone()))?;
-    let ids: Vec<String> = agents
-        .iter()
-        .filter_map(|e| e["id"].as_str())
-        .filter(|id| safe_id(id))
-        .map(str::to_string)
-        .collect();
-    let snaps = if ids.is_empty() {
-        HashMap::new()
-    } else {
-        let cmd = format!("\"$SHELL\" -lc {}", crate::agents::q(&snapshot_script(&ids)));
-        match ssh_mgr.exec_deadline(conn, &cmd, SNAPSHOT_TIMEOUT) {
-            Ok(Some((out, _, _))) => parse_snapshots(&out),
-            _ => HashMap::new(),
+            let id = spec.conn["id"].as_str().ok_or("peer spec carries no id")?.to_string();
+            let device = crate::peer::transport::PeerConn { id };
+            let sessions = crate::peer::transport::sessions(app);
+            if !sessions.is_connected(&device) {
+                return Err(NOT_CONNECTED.into());
+            }
+            crate::ssh::block_on(sessions.call(&device, "agents_list", ask))?
         }
     };
+    let mut agents = listed
+        .as_array()
+        .cloned()
+        .ok_or_else(|| format!("{}: agents_list returned a non-list", spec.tag))?;
     for e in &mut agents {
-        let snap = e["id"].as_str().and_then(|id| snaps.get(id));
-        enrich_entry(e, snap);
+        let snap = e.as_object_mut().and_then(|o| o.remove("snapshot")).map(|s| served_snapshot(&s));
+        enrich_entry(e, snap.as_ref());
     }
     Ok(agents)
 }
 
-/// One paired peer. Preferred: forward `fleet_list {scope:"local"}` — the peer
-/// derives its own states from its own dirs and can never recurse into *its*
-/// peers. A daemon too old to know the command gets a plain `agents_list`
-/// forward (coarse states). A device that cannot be reached contributes no
-/// agents and says why, which is what `HostReport` is for.
-fn fetch_peer(app: &tauri::AppHandle, peer_id: &str, tag: &str) -> Result<Vec<Value>, String> {
-    let forwarded = crate::peer::route::forward(
-        app,
-        peer_id,
-        "fleet_list",
-        json!({ "scope": "local", "conn": Value::Null }),
-    );
-    match forwarded {
-        Ok(v) => v["agents"]
-            .as_array()
-            .cloned()
-            .ok_or_else(|| format!("{tag}: fleet_list returned no agents array")),
-        Err(e) if e.contains("unknown command") => {
-            // Version skew the healthy way around: the link is fine, the peer
-            // just predates fleet_list. Its plain listing still merges, with
-            // coarse states.
-            let v = crate::peer::route::forward(
-                app,
-                peer_id,
-                "agents_list",
-                json!({ "conn": Value::Null }),
-            )?;
-            let mut agents = v
-                .as_array()
-                .cloned()
-                .ok_or_else(|| format!("{tag}: agents_list returned a non-list"))?;
-            for e in &mut agents {
-                enrich_entry(e, None);
-            }
-            Ok(agents)
-        }
-        Err(e) => Err(e),
+/// A dir snapshot as hut-server's `agents_list` sends it.
+fn served_snapshot(s: &Value) -> DirSnapshot {
+    let text = |key: &str| s[key].as_str().unwrap_or_default().to_string();
+    DirSnapshot {
+        out_tail: text("outTail"),
+        err_tail: text("errTail"),
+        heartbeat: s["heartbeat"].as_u64(),
+        exit_code: s["exitCode"].as_i64().and_then(|c| i32::try_from(c).ok()),
     }
 }
 
 /// Every host the fleet should ask right now: this machine, every paired peer,
-/// and every *live* pooled SSH connection that is not already represented by a
-/// peer (its bootstrap anchor). Liveness is read from the pool without
-/// dialing — merely opening the fleet view must not become an authentication
-/// event on every anchor.
+/// and every anchored SSH host whose hut-server session is connected and that
+/// is not already represented by a peer (its bootstrap anchor). Whether a
+/// session is connected is read without starting one: merely opening the
+/// fleet view must not become an authentication event on every anchor.
 fn enumerate_hosts(app: &tauri::AppHandle) -> Vec<HostSpec> {
     let mut specs = vec![local_spec()];
 
@@ -652,7 +553,7 @@ fn enumerate_hosts(app: &tauri::AppHandle) -> Vec<HostSpec> {
     let claimed = peer_claimed_hosts(&pairings);
     specs.extend(pairings.iter().map(peer_spec));
 
-    let ssh_mgr = app.state::<crate::ssh::SshManager>();
+    let sessions = app.state::<crate::remote::session::Sessions>();
     let empty = Vec::new();
     let candidates: Vec<SshConn> = anchors["anchors"]
         .as_array()
@@ -661,7 +562,7 @@ fn enumerate_hosts(app: &tauri::AppHandle) -> Vec<HostSpec> {
         .filter_map(|a| a.get("connection"))
         .filter(|c| !c.is_null())
         .filter_map(|c| serde_json::from_value::<SshConn>(c.clone()).ok())
-        .filter(|c| ssh_mgr.is_live(c))
+        .filter(|c| sessions.is_connected(c))
         .collect();
     specs.extend(ssh_specs_excluding(candidates, &claimed));
     specs
@@ -673,8 +574,7 @@ fn enumerate_hosts(app: &tauri::AppHandle) -> Vec<HostSpec> {
 /// the fleet palette (⌘⇧A) and the dashboard. Never fails as a whole: a host
 /// that won't answer is reported in `hosts` and simply contributes no agents.
 ///
-/// `scope: "local"` restricts the fan-out to this machine — the shape a peer
-/// forwards, so two paired machines asking each other can never recurse.
+/// `scope: "local"` restricts the fan-out to this machine.
 #[tauri::command(async)]
 pub fn fleet_list(app: tauri::AppHandle, scope: Option<String>) -> Result<Value, String> {
     let specs = if scope.as_deref() == Some("local") {
@@ -1106,58 +1006,6 @@ mod state_tests {
         assert_eq!(dead["lastHeartbeat"], 5);
     }
 
-    // --- the SSH snapshot round trip -----------------------------------------
-
-    #[test]
-    fn the_snapshot_script_round_trips_through_a_real_shell() {
-        // Run the actual script under a scratch $HOME, exactly as the SSH leg
-        // would on the remote, and parse what comes back.
-        let home = fixture_dir("script_home");
-        let d = home.join(".term-hut/agents/ag_rt1");
-        std::fs::create_dir_all(&d).unwrap();
-        write_out(&d, &[result_ok("Round-tripped — naïve UTF-8 too. ✓")]);
-        std::fs::write(d.join("err.log"), "boom: last line\n").unwrap();
-        std::fs::write(d.join("heartbeat"), "1755301234\n").unwrap();
-        std::fs::write(d.join("exit_code"), "3\n").unwrap();
-
-        let out = std::process::Command::new("/bin/sh")
-            .arg("-c")
-            .arg(snapshot_script(&["ag_rt1".into(), "ag_missing".into()]))
-            .env("HOME", &home)
-            .output()
-            .expect("run snapshot script");
-        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-        let snaps = parse_snapshots(&stdout);
-        let _ = std::fs::remove_dir_all(&home);
-
-        assert_eq!(snaps.len(), 1, "a missing dir contributes nothing: {stdout:?}");
-        let snap = snaps.get("ag_rt1").expect("ag_rt1 snapshot");
-        assert_eq!(snap.heartbeat, Some(1755301234));
-        assert_eq!(snap.exit_code, Some(3), "a recorded status survives the shell");
-        assert_eq!(snap.err_tail.trim(), "boom: last line");
-        let mut e = json!({ "id": "ag_rt1", "live": false, "mtime": 1 });
-        enrich_entry(&mut e, Some(snap));
-        assert_eq!(e["state"], "finished");
-        assert_eq!(e["stateDetail"]["summary"], "Round-tripped — naïve UTF-8 too. ✓");
-    }
-
-    #[test]
-    fn a_dir_with_no_exit_code_file_reports_none() {
-        let home = fixture_dir("script_home_noexit");
-        let d = home.join(".term-hut/agents/ag_rt2");
-        std::fs::create_dir_all(&d).unwrap();
-        write_out(&d, &[result_ok("done")]);
-        let out = std::process::Command::new("/bin/sh")
-            .arg("-c")
-            .arg(snapshot_script(&["ag_rt2".into()]))
-            .env("HOME", &home)
-            .output()
-            .expect("run snapshot script");
-        let snaps = parse_snapshots(&String::from_utf8_lossy(&out.stdout));
-        let _ = std::fs::remove_dir_all(&home);
-        assert_eq!(snaps.get("ag_rt2").expect("snapshot").exit_code, None);
-    }
-
     #[test]
     fn only_safe_ids_reach_the_script() {
         assert!(safe_id("ag_x2c81mfq0d"));
@@ -1166,7 +1014,6 @@ mod state_tests {
         assert!(!safe_id(&format!("ag_{}", "a".repeat(80))));
     }
 }
-
 
 #[cfg(test)]
 mod stale_tests {

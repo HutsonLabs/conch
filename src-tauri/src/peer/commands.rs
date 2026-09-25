@@ -18,7 +18,10 @@ use serde::Serialize;
 
 use tauri::AppHandle;
 
+use hut_proto::{Kind, RemoteError, Stage};
+
 use crate::peer::invite::{Outcome, SessionView};
+use crate::peer::transport::PeerConn;
 use crate::peer::{normalize_fingerprint, PairingStore};
 
 /// The UI's device rows are re-fetched on this event; nothing else refreshes
@@ -26,8 +29,8 @@ use crate::peer::{normalize_fingerprint, PairingStore};
 const CHANGED_EVENT: &str = "peer://changed";
 
 /// How often the liveness poller re-derives online/degraded. A device going
-/// away is not an event we can subscribe to (mDNS expiry and pool degradation
-/// are both discovered lazily), so the rows are refreshed from a cheap snapshot
+/// away is not an event we can subscribe to (mDNS expiry and a session's
+/// refused handshake are both discovered lazily), so the rows are refreshed from a cheap snapshot
 /// diff rather than left stale for the life of the window.
 const WATCH_INTERVAL_SECS: u64 = 10;
 
@@ -94,9 +97,10 @@ pub struct PeerRow {
     /// Advertising itself on the subnet right now (mDNS), or reachable at the
     /// address it was paired at. Either way: commands sent to it will run.
     online: bool,
-    /// The link cannot carry commands — a protocol or capability mismatch —
-    /// and the fix is on the other machine. Distinct from offline, because the
-    /// two have different answers.
+    /// The device's hut-server session can't carry commands — it ended on a
+    /// handshake the device refused (a protocol mismatch, another certificate)
+    /// — and the fix is on a machine, not in retrying. Distinct from offline,
+    /// because the two have different answers.
     degraded: bool,
     /// The reason behind `degraded`, so the row can say the version to update
     /// rather than the word "degraded".
@@ -124,12 +128,13 @@ fn rows(app: &AppHandle) -> Result<Vec<PeerRow>, String> {
         .list()?
         .into_iter()
         .map(|p| {
-            let degradation = crate::peer::route::degradation(&p.id);
+            let degraded_reason = crate::peer::transport::started_sessions()
+                .and_then(|sessions| degraded_reason(&sessions.state(&PeerConn { id: p.id.clone() })));
             PeerRow {
                 online: crate::workspace::peer_addr_for_fingerprint(app, &p.fingerprint).is_some()
                     || reachable_at(p.address.as_deref()),
-                degraded: degradation.is_some(),
-                degraded_reason: degradation.and_then(|d| d.reason().map(str::to_string)),
+                degraded: degraded_reason.is_some(),
+                degraded_reason,
                 id: p.id,
                 display_name: p.display_name,
                 fingerprint: p.fingerprint,
@@ -139,6 +144,17 @@ fn rows(app: &AppHandle) -> Result<Vec<PeerRow>, String> {
             }
         })
         .collect())
+}
+
+/// Why the device's hut-server session can't carry commands, from its
+/// `remote_state`, if the fix is on a machine rather than in retrying: the
+/// session ended on a handshake the device refused (another peer protocol,
+/// or a certificate other than the paired one), whose detail names what to
+/// update or re-pair. A device that is merely offline or asleep is
+/// `online: false`, not degraded.
+fn degraded_reason(state: &serde_json::Value) -> Option<String> {
+    let error: RemoteError = serde_json::from_value(state.get("error")?.clone()).ok()?;
+    (error.stage == Stage::Handshake && error.kind == Kind::Fixable).then_some(error.detail)
 }
 
 /// How long a row's address probe may take. Short on purpose: this runs per
@@ -465,14 +481,12 @@ pub fn peer_sessions() -> Vec<SessionView> {
 }
 
 /// Revoke a pairing. Dropping the entry is what revokes new access — the accept
-/// path re-reads this list per connection — but a pooled outbound socket
-/// carries yesterday's trust, so it is evicted here too. An inbound bridge the
-/// revoked device already holds survives until its socket drops; its next
-/// connection is refused.
+/// path re-reads this list per connection, and our dial to the device reads
+/// it per connect. A link either side already holds survives until it drops;
+/// its next connection is refused.
 #[tauri::command(async)]
 pub fn peer_unpair(app: AppHandle, id: String) -> Result<(), String> {
     PairingStore::load()?.remove(&id)?;
-    crate::peer::route::evict(&id);
     announce_change(&app);
     Ok(())
 }
@@ -543,5 +557,43 @@ mod reachable_tests {
         // "host:notaport" must not silently become "host" on a default port
         // *and* must not panic; it simply fails to resolve.
         assert!(!reachable_at(Some("127.0.0.1:notaport")));
+    }
+}
+
+/// What the pane's `degraded` badge reads: the device's hut-server session.
+#[cfg(test)]
+mod degraded_tests {
+    use super::*;
+    use hut_proto::{ConnectStatus, Kind, Remedy, RemoteError, Stage};
+    use serde_json::json;
+
+    fn disconnected(error: RemoteError) -> serde_json::Value {
+        json!({ "conn": { "kind": "peer", "id": "p" }, "state": "disconnected", "error": error })
+    }
+
+    /// A session that ended on a handshake the device refused (another
+    /// protocol, another certificate) is degraded, and says why: the fix
+    /// is on a machine, and retrying can't make it.
+    #[test]
+    fn a_session_the_device_refused_at_the_handshake_is_degraded_with_its_reason() {
+        let refused = RemoteError::new(Stage::Handshake, Kind::Fixable, Remedy::CopyDiagnostics)
+            .with_status(ConnectStatus::Handshaking)
+            .with_detail("the device is on protocol 1: update the older machine");
+        assert_eq!(
+            degraded_reason(&disconnected(refused)).as_deref(),
+            Some("the device is on protocol 1: update the older machine")
+        );
+    }
+
+    /// An asleep or unreachable device is offline, which `online` says, not
+    /// degraded; nor is a session that is connected, retrying or unused.
+    #[test]
+    fn an_offline_device_or_a_working_session_is_not_degraded() {
+        let asleep = RemoteError::new(Stage::Connect, Kind::Transient, Remedy::Retry)
+            .with_detail("the device is offline or asleep (no answer)");
+        assert_eq!(degraded_reason(&disconnected(asleep)), None);
+        for state in ["connected", "reconnecting", "connecting", "idle"] {
+            assert_eq!(degraded_reason(&json!({ "state": state })), None, "{state}");
+        }
     }
 }

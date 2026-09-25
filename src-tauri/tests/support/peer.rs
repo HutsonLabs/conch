@@ -4,22 +4,17 @@
 //! so its own device identity and pairing store, paired through the real
 //! pairing flow and linked by the real mTLS peer transport:
 //!
-//! - **remote** is the paired device. It owns the files, and runs every
-//!   forwarded command locally, with `conn: null`.
+//! - **remote** is the paired device. It owns the files, and runs the
+//!   workspace's hut-server.
 //! - **local** is the machine the user sits at. A client sends it frames with
 //!   `conn: {kind: "peer", id}`.
 //!
-//! A pair runs one of two ways ([`PairOpts::legacy`]):
-//!
-//! - **legacy** (`HUT_PEER_LEGACY=1` on both daemons): `web::dispatch`
-//!   forwards whole frames over the peer link (`dispatch/1`), and the remote
-//!   runs them with `conn: null`. Kept until Phase 8 deletes it.
-//! - **hut-server** (the default from Phase 7): local runs the workspace on
-//!   a `RemoteClient` over `PeerTransport`, and remote pipes the pinned mTLS
-//!   stream into a `hut-server proxy` it spawns, installing the client's
-//!   exact hut-server first. The release wiring (`HUT_SERVER_RELEASE_BASE`,
-//!   `HUT_SERVER_MANIFEST`, ...) is the caller's, in `local_env` and
-//!   `remote_env` (see `support::assets`).
+//! Local runs the workspace on a `RemoteClient` over `PeerTransport`, and
+//! remote pipes the pinned mTLS stream into a `hut-server proxy` it spawns,
+//! installing the client's exact hut-server first. The release wiring
+//! (`HUT_SERVER_RELEASE_BASE`, `HUT_SERVER_MANIFEST`, ...) is the caller's,
+//! in `local_env` and `remote_env` (see `support::assets`). The `dispatch/1`
+//! link that forwarded whole frames is gone since Phase 8.
 //!
 //! Pairing is driven exactly as two users would drive it in the Pairing pane:
 //! both turn the experiment on, remote arms, local dials remote's pairing
@@ -66,8 +61,6 @@ pub struct PeerPair {
     pub local_port: u16,
     /// Remote's peer RPC port; its pairing port is one above.
     pub remote_port: u16,
-    /// Remote's own environment, which extra clients' installs rely on too.
-    remote_env: Vec<(String, String)>,
 }
 
 /// A client daemon paired with a pair's device after the fact.
@@ -83,9 +76,6 @@ const NO_MDNS: (&str, &str) = ("HUT_PEER_MDNS", "0");
 /// How to start a pair.
 #[derive(Default)]
 pub struct PairOpts {
-    /// Forward frames over `dispatch/1` (`HUT_PEER_LEGACY=1`) instead of
-    /// running the workspace on hut-server.
-    pub legacy: bool,
     /// Extra environment for the local daemon (`{home}` is its home).
     pub local_env: Vec<(String, String)>,
     /// Extra environment for the remote daemon (`{home}` is its home).
@@ -104,7 +94,6 @@ impl PairOpts {
     pub fn server(release: &HostRelease, base: &str) -> PairOpts {
         let manifest = release.manifest.to_string_lossy().into_owned();
         PairOpts {
-            legacy: false,
             local_env: vec![
                 ("HUT_SERVER_RELEASE_BASE".into(), base.into()),
                 ("HUT_SERVER_MANIFEST".into(), manifest),
@@ -116,27 +105,19 @@ impl PairOpts {
 }
 
 impl PeerPair {
-    /// Start both daemons on the legacy `dispatch/1` link and pair them.
-    /// `name` keeps the homes of different suites apart.
-    pub fn start_legacy(name: &str) -> PeerPair {
-        PeerPair::start_with(name, PairOpts { legacy: true, ..Default::default() })
-    }
-
-    /// Start both daemons as `opts` says and pair them.
+    /// Start both daemons as `opts` says and pair them. `name` keeps the
+    /// homes of different suites apart.
     pub fn start_with(name: &str, opts: PairOpts) -> PeerPair {
         let (local_port, remote_port) = free_port_pairs();
-        let legacy = || opts.legacy.then(|| ("HUT_PEER_LEGACY".to_string(), "1".to_string()));
         let no_mdns = || (NO_MDNS.0.to_string(), NO_MDNS.1.to_string());
         let mut remote_env = vec![("HUT_PEER_PORT".to_string(), remote_port.to_string()), no_mdns()];
-        remote_env.extend(legacy());
         remote_env.extend(opts.remote_env.iter().cloned());
         let mut local_env = vec![("HUT_PEER_PORT".to_string(), local_port.to_string()), no_mdns()];
-        local_env.extend(legacy());
         local_env.extend(opts.local_env.iter().cloned());
         let remote_setup = opts.remote_setup;
         let remote = Daemon::start(
             &format!("{name}-remote"),
-            DaemonOpts { env: remote_env.clone(), path: None },
+            DaemonOpts { env: remote_env, path: None },
             |home| {
                 if let Some(setup) = remote_setup {
                     setup(home);
@@ -148,16 +129,14 @@ impl PeerPair {
         r.call("pairing_set_enabled", json!({ "enabled": true }))
             .unwrap_or_else(|e| panic!("remote: pairing_set_enabled: {e}"));
         let peer_id = pair(&local, &remote, remote_port);
-        PeerPair { local, remote, peer_id, local_port, remote_port, remote_env }
+        PeerPair { local, remote, peer_id, local_port, remote_port }
     }
 
     /// Start one more client daemon, `name`, with `env` (plus what every
-    /// daemon here gets, and the legacy switch if the device has it), and
-    /// pair it with the device the way `local` was.
+    /// daemon here gets), and pair it with the device the way `local` was.
     pub fn add_client(&self, name: &str, env: Vec<(String, String)>) -> ExtraClient {
         let (port, _) = free_port_pairs();
         let mut all = vec![("HUT_PEER_PORT".to_string(), port.to_string()), (NO_MDNS.0.to_string(), NO_MDNS.1.to_string())];
-        all.extend(self.remote_env.iter().filter(|(k, _)| k == "HUT_PEER_LEGACY").cloned());
         all.extend(env);
         let daemon = Daemon::start(name, DaemonOpts { env: all, path: None }, |_| {});
         let peer_id = pair(&daemon, &self.remote, self.remote_port);

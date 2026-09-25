@@ -5,8 +5,9 @@
 //!
 //! Every test runs its own tmux server on a socket no one else uses
 //! (`hutcore-<pid>-<n>`, never `hut`) with its own temp `$HOME`, and kills
-//! that server when it's done, so neither the user's tmux nor term.hut's
-//! own `tmux -L hut` is ever touched. The shell is `/bin/sh` so the output
+//! that server when it's done and removes its socket file (tmux leaves it
+//! behind), so neither the user's tmux nor term.hut's own `tmux -L hut` is
+//! ever touched, and runs leave nothing in the tmux socket dir. The shell is `/bin/sh` so the output
 //! doesn't depend on anyone's zsh setup.
 //!
 //! T6.3 asks that the session outlive the proxy and the daemon: here, that
@@ -39,8 +40,16 @@ fn tmux_bin() -> PathBuf {
         .expect("tmux is not installed; the pty suite needs it (brew install tmux)")
 }
 
+/// Where tmux keeps the socket `-L name` names:
+/// `${TMUX_TMPDIR:-/tmp}/tmux-<uid>/<name>`.
+fn tmux_socket_path(name: &str) -> PathBuf {
+    let dir = std::env::var_os("TMUX_TMPDIR").filter(|d| !d.is_empty()).unwrap_or_else(|| "/tmp".into());
+    let uid = Command::new("id").arg("-u").output().expect("id -u").stdout;
+    PathBuf::from(dir).join(format!("tmux-{}", String::from_utf8_lossy(&uid).trim())).join(name)
+}
+
 /// One test's tmux server: a unique socket and a temp home. Dropping it
-/// kills the server.
+/// kills the server and removes the socket file.
 struct Server {
     socket: String,
     home: TempDir,
@@ -103,6 +112,7 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         let _ = Command::new(tmux_bin()).args(["-L", &self.socket, "kill-server"]).output();
+        let _ = std::fs::remove_file(tmux_socket_path(&self.socket));
     }
 }
 
@@ -160,6 +170,33 @@ fn run(p: &Ptys, term_id: &str, cmd: &str) {
 }
 
 // --- plain shells -------------------------------------------------------------
+
+// --- test hygiene ------------------------------------------------------------
+
+/// A test's tmux server leaves no socket file behind once it is torn down:
+/// `kill-server` doesn't remove it, and every run would add one more
+/// `hutcore-*` to the tmux socket dir.
+#[test]
+fn a_torn_down_server_leaves_no_socket_file() {
+    let srv = Server::new("hygiene");
+    let socket = tmux_socket_path(&srv.socket);
+    {
+        let (p, rec) = ptys(Some(&srv));
+        let gen = p.spawn(req("t1", pane("hut_sh_hygiene"))).unwrap();
+        run(&p, "t1", "echo up-$((20+22))");
+        assert!(saw(&rec, "t1", gen, "up-42"), "{:?}", output(&rec, "t1", gen));
+        let reported = srv.ctl(&["list-sessions", "-F", "#{socket_path}"]);
+        let reported = reported.lines().next().unwrap_or_default();
+        assert_eq!(
+            std::fs::canonicalize(reported).ok(),
+            std::fs::canonicalize(&socket).ok(),
+            "the server's socket is where teardown looks for it"
+        );
+        p.kill("t1");
+    }
+    drop(srv);
+    assert!(!socket.exists(), "{} was left behind", socket.display());
+}
 
 /// Without tmux: a login shell on the pty. Input goes in, output comes out
 /// as `pty://output/<id>` { gen, bytes }, and a kill ends in

@@ -24,8 +24,20 @@
 //
 // The daemon's own events reach the client through the proxy. What this
 // device says about itself on its own event bus stays here, except its
-// workspace document, which the client mirrors (`peer://anchors`, as the
-// `dispatch/1` link always carried it).
+// workspace document, which the client mirrors (`peer://anchors`).
+//
+// One other link is served, for one command: a client changing this
+// device's own workspace list ("Add folder on <device>"), which lives in this
+// app's anchor store, where the proxy's hut-server can't reach it. Its first
+// frame is `{type: "anchors_apply", ops}` (`anchors_request`); the app
+// applies the ops as its own `anchors_apply` would, answers
+// `{type: "anchors", doc}` or `{type: "error", error}` (`anchors_answer`),
+// and closes the link.
+//
+// Nothing else is: `dispatch/1`, which ran whole invoke frames from a client
+// here, is gone (Phase 8). A client on a build from before that still opens
+// the link as that bridge; each of its invokes is answered with an error
+// that says to update it (`dispatch_refusal`), and nothing runs.
 //
 // hut-server launches an agent by running the new-agent dialog's
 // `th agent run` line, and on a paired device `th` is this app: the proxy
@@ -73,11 +85,50 @@ const MAX_COPY_LEN: u64 = 256 * 1024 * 1024;
 const UPLOAD_STALL: Duration = Duration::from_secs(crate::remote::install::STALL_SECS as u64);
 
 /// The request a client's first frame after the hellos makes, if it asks
-/// for its workspace's server rather than the `dispatch/1` bridge.
+/// for its workspace's server (an old client's `dispatch/1` bridge doesn't).
 pub fn server_request(frame: &Message) -> Option<Value> {
     let Message::Text(text) = frame else { return None };
     let v: Value = serde_json::from_str(text).ok()?;
     (v["type"] == "server").then_some(v)
+}
+
+/// The ops of a client's request to change this device's workspace list,
+/// if `frame` is one: `Err` for a request whose ops aren't a list, which is
+/// answered with that error and applies nothing.
+pub fn anchors_request(frame: &Message) -> Option<Result<Vec<Value>, String>> {
+    let Message::Text(text) = frame else { return None };
+    let v: Value = serde_json::from_str(text).ok()?;
+    if v["type"] != "anchors_apply" {
+        return None;
+    }
+    Some(v["ops"].as_array().cloned().ok_or_else(|| format!("anchors_apply: ops is not a list: {}", v["ops"])))
+}
+
+/// The answer to an anchors request: the workspace document this device's
+/// `anchors_apply` returned, or its error.
+pub fn anchors_answer(result: Result<Value, String>) -> Message {
+    frame(match result {
+        Ok(doc) => json!({ "type": "anchors", "doc": doc }),
+        Err(error) => json!({ "type": "error", "error": error }),
+    })
+}
+
+/// The answer to a frame from a client that still speaks the `dispatch/1`
+/// bridge (a build from before the cut-over), which this device no longer
+/// runs: an invoke gets an error under its id that names the machine to
+/// update, the client; anything else gets nothing.
+pub fn dispatch_refusal(msg: &Message) -> Option<Message> {
+    let Message::Text(text) = msg else { return None };
+    let v: Value = serde_json::from_str(text).ok()?;
+    if v["type"] != "invoke" {
+        return None;
+    }
+    let cmd = v["cmd"].as_str().unwrap_or("the command");
+    let err = format!(
+        "this device no longer runs commands sent over the old peer link, so it didn't run {cmd}: \
+         update term.hut on the machine that sent it to reach this device through its hut-server"
+    );
+    Some(frame(json!({ "id": v["id"], "err": err })))
 }
 
 /// Serve one client's server link: install, run the proxy, pipe it.
@@ -455,6 +506,82 @@ mod tests {
     /// A sink that throws every frame away.
     fn drain() -> impl Sink<Message, Error = WsError> + Unpin {
         futures_util::sink::drain().sink_map_err(|e| -> WsError { match e {} })
+    }
+
+    /// T8.1: `dispatch/1` is gone. A client on a build from before the
+    /// cut-over still sends whole invoke frames over the link; each is
+    /// answered under its id with an error that tells the user to update
+    /// that client, and nothing runs here.
+    #[test]
+    fn a_dispatch_frame_is_refused_with_the_update_error() {
+        let invoke = Message::text(
+            json!({ "id": 7, "type": "invoke", "cmd": "fs_list", "args": { "path": "/", "conn": null } }).to_string(),
+        );
+        let reply = dispatch_refusal(&invoke).expect("an invoke is answered");
+        let Message::Text(reply) = reply else { panic!("a text frame, got {reply:?}") };
+        let reply: Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(reply["id"], 7, "answered under the frame's id: {reply}");
+        assert!(reply.get("ok").is_none(), "nothing ran: {reply}");
+        let err = reply["err"].as_str().unwrap_or_else(|| panic!("an error: {reply}"));
+        assert!(err.contains("update"), "names the fix: {err:?}");
+    }
+
+    /// Only invokes are answered: a ping, a server request or anything
+    /// unreadable on the old bridge gets nothing back.
+    #[test]
+    fn only_a_dispatch_invoke_is_answered() {
+        for frame in [
+            Message::text(json!({ "type": "ping" }).to_string()),
+            Message::text(json!({ "type": "server", "workspace": "w" }).to_string()),
+            Message::text("not json"),
+            Message::binary(vec![1u8, 2, 3]),
+        ] {
+            assert!(dispatch_refusal(&frame).is_none(), "{frame:?}");
+        }
+    }
+
+    /// A client's request to change this device's workspace list is its
+    /// first frame, `{type: "anchors_apply", ops}`, and is read as nothing
+    /// else: a server request or an old client's invoke isn't one.
+    #[test]
+    fn an_anchors_request_is_read_from_the_first_frame() {
+        let ops = json!([{ "op": "upsert", "anchor": { "id": "a", "path": "/w" } }]);
+        let request = Message::text(json!({ "type": "anchors_apply", "ops": ops }).to_string());
+        assert_eq!(anchors_request(&request), Some(Ok(ops.as_array().unwrap().clone())));
+        for other in [
+            Message::text(json!({ "type": "server", "workspace": "device" }).to_string()),
+            Message::text(json!({ "id": 1, "type": "invoke", "cmd": "anchors_apply", "args": {} }).to_string()),
+            Message::text("not json"),
+            Message::binary(vec![1u8]),
+        ] {
+            assert_eq!(anchors_request(&other), None, "{other:?}");
+        }
+    }
+
+    /// A request whose ops aren't a list is answered with an error, and
+    /// nothing is applied.
+    #[test]
+    fn an_anchors_request_without_a_list_of_ops_is_an_error() {
+        for ops in [json!(null), json!("upsert"), json!({ "op": "upsert" })] {
+            let request = Message::text(json!({ "type": "anchors_apply", "ops": ops }).to_string());
+            let answer = anchors_request(&request).expect("still an anchors request");
+            assert!(answer.is_err(), "{ops}: {answer:?}");
+        }
+    }
+
+    /// The device's answer reaches the client as what its own
+    /// `anchors_apply` returned: the document, or the device's error text.
+    #[test]
+    fn an_anchors_answer_reads_back_on_the_client() {
+        let doc = json!({ "anchors": [{ "id": "a", "path": "/w" }], "rev": 3 });
+        let back = |answer: Message| {
+            let Message::Text(text) = answer else { panic!("a text frame") };
+            crate::peer::transport::anchors_reply(&text).expect("an anchors answer")
+        };
+        assert_eq!(back(anchors_answer(Ok(doc.clone()))), Ok(doc));
+        let why = "not a directory: /w/missing".to_string();
+        assert_eq!(back(anchors_answer(Err(why.clone()))), Err(why));
+        assert_eq!(crate::peer::transport::anchors_reply(r#"{"type":"log","line":"x"}"#), None);
     }
 
     /// A temp path for one test's copy.

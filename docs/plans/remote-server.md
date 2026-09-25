@@ -710,3 +710,54 @@ reads *test first → implementation*.
     paired device (web dispatch and the webview's `take_remote_invoke`), and
     a tree moving off a device is unwatched there. A gone web client is
     released on the peer sessions as well.
+- **2026-09-25, cutover lane review follow-up.**
+  - **A paired device's own workspace list changes in its app, for a
+    coordinator decision.** "Add folder on <device>" (`anchors_apply` with
+    the device's conn) used to run on the device over `dispatch/1`, and
+    hut-server can't serve it: the list lives in the device app's anchor
+    store, and hut-server only reads the copy the app publishes. So
+    `anchors_apply` is the one `hut_proto::caps::DEVICE_COMMANDS` row
+    (`Carrier::Device`): the client dials the device as a session would
+    (same pinned mTLS, same hellos), and the link's first frame
+    `{type: "anchors_apply", ops}` asks the device's app to apply them; it
+    answers `{type: "anchors", doc}` or `{type: "error", error}` and closes
+    (`peer::transport::apply_anchors`, `peer::serve::anchors_request`). A
+    device on a build without this never answers it, and the client gives up
+    after 10 s with an "update it" error. Nothing else runs in the device's
+    app for a client. Not verify-before-retry: a link that drops before the
+    answer is reported as such, and the next document shows whether it
+    landed.
+  - **The paired-devices pane reads the device's session.** `degraded` is
+    now a session that ended on a handshake the device refused (another peer
+    protocol, another certificate: `Handshake`/`Fixable`), with its detail as
+    the reason. The `dispatch/1` pool that fed it before is deleted. Unpairing
+    no longer cuts a live outbound link (there is no pool to evict); its next
+    connect fails as not paired.
+  - **Exception: the housekeeping sweep's SSH targets still run git over
+    exec** (`housekeep.rs` `git_raw`/`git_out`/`remote_line_counts`, and
+    `housekeep_remove`'s worktree remove and branch delete). The sweep isn't
+    a conn command, and hut-server has no sweep: its git capability lists and
+    removes worktrees but doesn't answer the branch questions the sweep asks
+    (merged, ahead, reflog activity, dirty line counts). Follow-up: a
+    hut-server `housekeep_scan`/`housekeep_remove` pair (or those git
+    queries) so the sweep's SSH targets go through each host's session with
+    its mutation verify-before-retry, and the exec path goes.
+- **2026-09-25, cutover lane second review follow-up.**
+  - **The fleet asks only connected sessions.** `fleet_list` asks an SSH
+    host or a paired device for its agents only if the host's hut-server
+    session is already connected (`Sessions::is_connected`, which starts
+    nothing). Opening the fleet palette, the dashboard or the new-agent
+    dialog never dials, installs on, or leaves background retries on a host
+    nobody opened a workspace on. An anchored SSH host with no connected
+    session isn't listed, as before with the pool's liveness. A paired device
+    with none is listed as not asked ("not connected: open a workspace on
+    it …"), with its last-known agents, dimmed, if it answered earlier in
+    this run. This differs from before the cut-over, when each listing sent
+    one `dispatch/1` forward to every paired device: a device's agents now
+    show once a workspace on it is open. `SshManager::is_live` is gone.
+  - **Only the app that serves peers publishes its workspace document.**
+    The anchor store publishes `~/.term-hut/server/anchors.json` only once
+    `ensure_peer_listener` has bound the peer port
+    (`AnchorStore::publish_to`). Another term.hut under the same home whose
+    bind fails, or that has pairing off, never overwrites the copy a paired
+    client mirrors.
