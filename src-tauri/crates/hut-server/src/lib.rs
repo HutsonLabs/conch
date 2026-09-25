@@ -49,3 +49,9 @@ pub const EVENT_BUDGET_ENV: &str = "HUT_SERVER_EVENT_BUDGET";
 /// Env var naming the tmux socket (`tmux -L`) the daemon's shells live on,
 /// `hut_core::pty::SOCKET` when unset; tests give each test its own.
 pub const TMUX_SOCKET_ENV: &str = "HUT_SERVER_TMUX_SOCKET";
+
+/// How long a write to the attached client may make no progress before the
+/// daemon treats the connection as gone: it drops it, and what piles up from
+/// then on is held to the event budget like any detached output. A client
+/// that reads nothing for this long has missed its heartbeats too.
+pub const STALL_LIMIT: Duration = Duration::from_secs(10);

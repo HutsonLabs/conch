@@ -168,3 +168,94 @@ fn nothing_is_dropped_while_a_client_is_attached() {
     assert_eq!(lines.len(), 100000, "{} of 100000 lines arrived", lines.len());
     assert!(c.gaps.is_empty(), "holes in the server's ids: {:?}", c.gaps);
 }
+
+/// Resync `c` over a fresh `proxy --reconnect` by hand, as the overflow test
+/// does: what the daemon resends before the flush's `Ack`, and the `Ack`.
+fn resync_by_hand(c: &mut Client, next_id: u32) -> (Vec<hut_proto::Envelope>, hut_proto::Envelope) {
+    let flush = c.s.flush_request(next_id);
+    c.proxy.link.send(&flush);
+    for resend in c.s.replay.flush() {
+        c.proxy.link.send(&resend);
+    }
+    let mut resent = Vec::new();
+    loop {
+        let env = c.proxy.link.expect("the resend and the flush's Ack");
+        if env.responding_to == Some(flush.id) {
+            return (resent, env);
+        }
+        resent.push(env);
+    }
+}
+
+/// The events among `resent`: their total encoded bytes, and the terminal
+/// text they carry for `t1`.
+fn resent_events(resent: &[hut_proto::Envelope]) -> (usize, String) {
+    let events: Vec<&hut_proto::Envelope> =
+        resent.iter().filter(|e| matches!(e.payload, Some(Payload::Event(_)))).collect();
+    let bytes = events.iter().map(|e| encode_frame(e).unwrap().len() - 4).sum();
+    let pushed: Vec<Pushed> = events
+        .iter()
+        .map(|e| {
+            let Some(Payload::Event(Event { name, payload })) = &e.payload else { unreachable!() };
+            Pushed { name: name.clone(), payload: serde_json::from_slice(payload).unwrap(), at: std::time::Instant::now() }
+        })
+        .collect();
+    (bytes, pty_text(&pushed, "t1"))
+}
+
+/// Start the flood, and stop the proxy (SIGSTOP) as soon as its write is
+/// answered: the proxy stays attached but reads nothing, as after a sleep
+/// or a Wi-Fi change, so the daemon's writes to it block while the output
+/// piles up. Returns the id the client's flush takes.
+fn flood_into_a_stalled_proxy(c: &mut Client) -> u32 {
+    c.settle(Duration::from_millis(300));
+    let write = c.send(request_with("pty_write", &json!({ "termId": "t1", "data": FLOOD })));
+    c.wait_reply(write, WAIT);
+    signal(c.proxy.pid(), libc::SIGSTOP);
+    c.forget();
+    write + 1
+}
+
+/// The plan's §2 sleep/Wi-Fi case: the old proxy is still attached to a
+/// dead link when the `--reconnect` proxy takes over. What piled up while
+/// it was stalled is held to the budget like any detached output: the
+/// resend fits the budget, keeps the newest output, and the Ack reports
+/// the loss.
+#[test]
+fn overflow_behind_a_stalled_proxy_is_trimmed_at_the_takeover() {
+    let (home, mut c) = fx();
+    let next = flood_into_a_stalled_proxy(&mut c);
+    std::thread::sleep(Duration::from_secs(4));
+
+    // The stopped proxy is still attached when the new one arrives.
+    let mut stalled = std::mem::replace(&mut c.proxy, Proxy::spawn(&home, "ws", true));
+    let (resent, ack) = resync_by_hand(&mut c, next);
+    let Some(Payload::Ack(ack_payload)) = &ack.payload else { panic!("the flush is answered with Ack: {ack:?}") };
+    let (bytes, text) = resent_events(&resent);
+    assert!(bytes <= BUDGET, "{bytes} bytes of events resent over a {BUDGET}-byte budget after a takeover");
+    assert!(ack_payload.lost_events > 0, "events were dropped but the Ack says none were");
+    assert!(text.contains("END-2-MARK"), "the newest output was dropped; kept {} bytes", text.len());
+    assert!(pid_alive(stalled.pid()), "the stalled proxy was still attached at the takeover");
+    stalled.kill9();
+}
+
+/// A connection whose writes make no progress for `STALL_LIMIT` counts as
+/// gone: the daemon drops it (the stopped proxy exits once it runs again)
+/// and holds what piles up to the budget, without waiting for a reconnect.
+#[test]
+fn a_connection_stalled_past_the_limit_is_dropped_and_budgeted() {
+    let (home, mut c) = fx();
+    let next = flood_into_a_stalled_proxy(&mut c);
+    std::thread::sleep(hut_server::STALL_LIMIT + Duration::from_secs(4));
+
+    signal(c.proxy.pid(), libc::SIGCONT);
+    assert!(c.proxy.wait(WAIT).is_some(), "the daemon kept the stalled connection past STALL_LIMIT");
+
+    c.proxy = Proxy::spawn(&home, "ws", true);
+    let (resent, ack) = resync_by_hand(&mut c, next);
+    let Some(Payload::Ack(ack_payload)) = &ack.payload else { panic!("the flush is answered with Ack: {ack:?}") };
+    let (bytes, text) = resent_events(&resent);
+    assert!(bytes <= BUDGET, "{bytes} bytes of events resent over a {BUDGET}-byte budget");
+    assert!(ack_payload.lost_events > 0, "events were dropped but the Ack says none were");
+    assert!(text.contains("END-2-MARK"), "the newest output was dropped; kept {} bytes", text.len());
+}

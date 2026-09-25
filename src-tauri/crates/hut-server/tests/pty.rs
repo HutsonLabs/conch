@@ -220,3 +220,25 @@ fn a_terminal_survives_a_proxy_reconnect() {
     fx.wait_output("t1", "after-6-reconnect", WAIT);
     assert!(fx.client.gaps.is_empty(), "holes in the server's ids: {:?}", fx.client.gaps);
 }
+
+/// Keystrokes reach the shell in the order they were typed: one character
+/// per `pty_write`, all sent before any reply is read (as a fast typist's
+/// keystrokes arrive), must run as the line they spell.
+#[test]
+fn back_to_back_writes_reach_the_shell_in_order() {
+    let mut fx = Fx::new("order");
+    fx.spawn("t1", json!({}));
+    // Long enough that one thread per request would reorder some of it.
+    let tail = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ".repeat(12);
+    let line = format!("printf '%s-%s\\n' ORDER {tail}\n");
+    let ids: Vec<u32> = line
+        .chars()
+        .map(|ch| fx.client.send(request_with("pty_write", &json!({ "termId": "t1", "data": ch.to_string() }))))
+        .collect();
+    for id in ids {
+        let reply = fx.client.wait_reply(id, WAIT);
+        assert_eq!(reply_result("pty_write", reply).unwrap(), Value::Null);
+    }
+    // The echo of the typed line has a space where the output has a dash.
+    fx.wait_output("t1", &format!("ORDER-{tail}"), WAIT);
+}

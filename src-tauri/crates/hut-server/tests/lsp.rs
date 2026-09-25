@@ -349,3 +349,67 @@ fn lsp_install_start_reports_through_lsp_install_events() {
     assert_eq!(e.payload["server"], "stub");
     assert_eq!(e.payload["code"], 0);
 }
+
+// ---------------------------------------------------------------------------
+// Install failure paths
+// ---------------------------------------------------------------------------
+
+/// A daemon whose installs run in `/bin/sh`, for the install failure paths.
+fn install_client() -> (Home, Client) {
+    let mut home = Home::new();
+    home.set_env("SHELL", "/bin/sh");
+    let client = Client::connect(&home, "ws");
+    (home, client)
+}
+
+fn install_final(client: &mut Client, id: &str, within: Duration) -> Pushed {
+    let id = id.to_string();
+    client
+        .wait_event(within, move |e| {
+            e.name == "lsp://install" && e.payload["id"] == id.as_str() && e.payload["state"] != "running"
+        })
+        .unwrap_or_else(|| panic!("no final lsp://install within {within:?}: {:?}", client.events))
+}
+
+/// A failing install ends `failed` with its exit code, and its last line as
+/// the detail.
+#[test]
+fn a_failing_install_reports_its_code_and_last_line() {
+    let (_home, mut client) = install_client();
+    client.ok(
+        "lsp_install_start",
+        json!({ "id": "f1", "server": "stub", "command": "echo first; sleep 0.3; echo boom >&2; exit 3" }),
+    );
+    let e = install_final(&mut client, "f1", Duration::from_secs(10));
+    assert_eq!(e.payload, json!({ "id": "f1", "server": "stub", "state": "failed", "code": 3, "detail": "boom" }));
+}
+
+/// While an install runs, another with the same id or any other id is
+/// refused; cancelling an unknown id is false; cancelling the running one
+/// kills its whole process group (the `sleep` too, or the final event would
+/// wait for it), and its final event says `cancelled`.
+#[test]
+fn installs_are_one_at_a_time_and_cancel_kills_the_group() {
+    let (_home, mut client) = install_client();
+    client.ok("lsp_install_start", json!({ "id": "c1", "server": "stub", "command": "echo started; sleep 30; echo never" }));
+    client
+        .wait_event(WAIT, |e| e.name == "lsp://install" && e.payload["line"] == "started")
+        .unwrap_or_else(|| panic!("the install never started: {:?}", client.events));
+
+    let e = client.err("lsp_install_start", json!({ "id": "c1", "server": "stub", "command": "true" }));
+    assert_eq!(e.message, "install c1 is already running");
+    let e = client.err("lsp_install_start", json!({ "id": "c2", "server": "stub", "command": "true" }));
+    assert_eq!(e.message, "an install is already running on this host");
+    assert_eq!(client.ok("lsp_install_cancel", json!({ "id": "nope" })), json!(false));
+
+    let t = Instant::now();
+    assert_eq!(client.ok("lsp_install_cancel", json!({ "id": "c1" })), json!(true));
+    let e = install_final(&mut client, "c1", Duration::from_secs(10));
+    assert_eq!(e.payload["state"], "failed", "{}", e.payload);
+    assert_eq!(e.payload["detail"], "cancelled", "{}", e.payload);
+    assert!(t.elapsed() < Duration::from_secs(10), "the cancelled install ran on");
+
+    // The next install is free to start.
+    client.ok("lsp_install_start", json!({ "id": "c3", "server": "stub", "command": "echo again" }));
+    assert_eq!(install_final(&mut client, "c3", Duration::from_secs(10)).payload["state"], "done");
+}

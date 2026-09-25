@@ -546,7 +546,7 @@ fn every_routed_command_has_a_handler() {
 #[test]
 fn the_unrouted_companions_are_served() {
     let mut server = Server::start();
-    for cmd in ["fs_unwatch", "fs_watch_files", "pty_write", "pty_resize", "pty_kill", "unwatch_worktrees"] {
+    for cmd in ["fs_unwatch", "fs_watch_files", "pty_write", "pty_resize", "pty_kill", "unwatch_worktrees", "lsp_install_cancel"] {
         if let Err(e) = server.call(cmd, json!({})) {
             let r = remote(&e);
             assert!(
