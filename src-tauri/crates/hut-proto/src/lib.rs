@@ -21,6 +21,7 @@ pub mod error;
 pub mod heartbeat;
 pub mod hello;
 pub mod install;
+pub mod manifest;
 pub mod recovery;
 pub mod replay;
 
