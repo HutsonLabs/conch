@@ -2084,6 +2084,25 @@ mod tests {
         }
     }
 
+    /// Two app installs (two Macs, or a dev and a release build) opening
+    /// the same user@host must not share a daemon: each fresh connect kills
+    /// whatever daemon holds the identifier. So the identifier is this
+    /// install's as well as the anchor's, and the install's id is kept, so a
+    /// restarted app finds the daemon it left.
+    #[test]
+    fn identifiers_are_per_install_and_the_install_id_is_kept() {
+        let a = conn("box");
+        assert_ne!(identifier_for("install-a", &a), identifier_for("install-b", &a), "two installs, two daemons");
+        assert_eq!(identifier_for("install-a", &a), identifier_for("install-a", &conn("box")), "stable");
+        let root = std::env::temp_dir().join(format!("hut-install-id-{}", std::process::id()));
+        let (dir, other) = (root.join("a"), root.join("b"));
+        let first = install_id_at(&dir).expect("minted");
+        assert!(first.len() >= 16, "random enough: {first:?}");
+        assert_eq!(install_id_at(&dir).unwrap(), first, "kept across runs");
+        assert_ne!(install_id_at(&other).unwrap(), first, "another install gets its own");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     // ---- one session per conn (T3.2) -----------------------------------------
 
     /// `close` ends a live session at once (unpairing a device does): its
