@@ -36,6 +36,9 @@
 // resume of the same daemon must not run them: the flush resends their ids as
 // `Ping`s, keeping the sequence whole while executing nothing.
 //
+// A resume after the workspace was `Disconnected` also replays the registry
+// into the same daemon: registrations made meanwhile never reached it.
+//
 // Daemon restart (the plan's, not Zed's): if `--reconnect` finds no daemon,
 // the client starts a fresh one, replays the rehydration registry into it,
 // resends unacknowledged reads, and hands every unacknowledged mutation back
@@ -350,6 +353,8 @@ impl RemoteClient {
                     i.incident = None;
                     i.background = None;
                     i.retry_now = false;
+                    // A new daemon: it has nothing of the registry to miss.
+                    i.intents_unsent = false;
                 }
                 s.spawn_supervisor(Phase::Connected(ends));
                 Ok(negotiated)
@@ -631,6 +636,11 @@ struct Inner {
     background: Option<BackgroundRetry>,
     retry_now: bool,
     intents: Vec<Intent>,
+    /// The workspace went `Disconnected` since the daemon last had the
+    /// registry: registrations made meanwhile never reached it, so a resume
+    /// of the same daemon replays the registry (every intent re-establishes
+    /// idempotently).
+    intents_unsent: bool,
     rehydrator: Option<Rehydrator>,
     event_sink: Option<EventSink>,
     supervisor: Option<JoinHandle<()>>,
@@ -672,6 +682,7 @@ impl Inner {
             background: None,
             retry_now: false,
             intents: Vec::new(),
+            intents_unsent: false,
             rehydrator: None,
             event_sink: None,
             supervisor: None,
@@ -1389,7 +1400,14 @@ impl Shared {
             };
             match resynced {
                 Some(Some(Ok(lost_events))) => {
+                    let rehydrate = if self.lock().intents_unsent { self.rehydrations() } else { Vec::new() };
                     let mut i = self.lock();
+                    i.intents_unsent = false;
+                    for Rehydration { key, cmd, args } in rehydrate {
+                        if let Err(message) = i.rehydrate(key.clone(), cmd, args) {
+                            self.emit(ClientEvent::RehydrationFailed { key, message });
+                        }
+                    }
                     self.go_live(&mut i);
                     return Ok((ends, Recovered::Resumed { lost_events }));
                 }
@@ -1421,12 +1439,24 @@ impl Shared {
             }
         }
         let (ends, _) = self.fresh_session(true).await?;
-        // Rehydrator calls run outside the lock: they are the caller's code.
+        let rehydrate = self.rehydrations();
+        let mut i = self.lock();
+        i.intents_unsent = false;
+        let recovered = match self.start_session(&mut i, rehydrate) {
+            Some(rehydrated) => Recovered::Restarted(rehydrated),
+            None => Recovered::Started,
+        };
+        Ok((ends, recovered))
+    }
+
+    /// The registry as requests. The rehydrator runs outside the lock: it is
+    /// the caller's code.
+    fn rehydrations(&self) -> Vec<Rehydration> {
         let (rehydrator, intents) = {
             let i = self.lock();
             (i.rehydrator.clone(), i.intents.clone())
         };
-        let rehydrate = match rehydrator {
+        match rehydrator {
             Some(rehydrator) => intents
                 .iter()
                 .map(|intent| {
@@ -1435,13 +1465,7 @@ impl Shared {
                 })
                 .collect(),
             None => Vec::new(),
-        };
-        let mut i = self.lock();
-        let recovered = match self.start_session(&mut i, rehydrate) {
-            Some(rehydrated) => Recovered::Restarted(rehydrated),
-            None => Recovered::Started,
-        };
-        Ok((ends, recovered))
+        }
     }
 
     /// A daemon died: if it left its panic record, that is a crash for the
@@ -1489,6 +1513,7 @@ impl Shared {
             i.incident = Some((i.incident_count, shown.clone()));
             self.emit(ClientEvent::Incident(shown));
         }
+        i.intents_unsent = true;
         let failure = i.disconnected_error();
         let sent: Vec<(u32, u64)> = i.by_wire.drain().collect();
         let mut sent_keys: Vec<u64> = std::mem::take(&mut i.orphans);
