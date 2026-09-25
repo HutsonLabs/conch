@@ -22,7 +22,11 @@
 //   framing, since a reply is JSON;
 // - `fs_copy_in` (a Finder drop onto a remote tree) carries the dropped
 //   file or folder's contents as `entries`, since its source is on the
-//   client, and lays them out with `fs::drop_in`;
+//   client, and lays them out with `fs::drop_in`. Files too large to travel
+//   in that one request are staged first by `fs_copy_in { part }` requests,
+//   each a bounded piece written at its offset under `<data>/drops/<upload>`,
+//   and listed in the placing request by index; the staging area goes once
+//   the drop is placed or refused, and abandoned ones after a day;
 // - `git_commit_message` returns the draft's inputs (staged diff and recent
 //   subjects), and the AI call runs in the app ("local: AI");
 // - the protocol has no event payload until Phase 6, so `git_status_watch`,
@@ -43,6 +47,8 @@ use hut_proto::caps::{command_cap, Cap, Route};
 use hut_proto::codec::MAX_FRAME_LEN;
 use hut_proto::{Kind, Remedy, RemoteError, Stage};
 use serde::de::DeserializeOwned;
+
+use crate::paths::{data_dir, PathEnv};
 use serde_json::{json, Value};
 
 /// The capabilities this build serves, advertised in the daemon's `Hello`.
@@ -51,6 +57,10 @@ pub const SERVED: [Cap; 3] = [Cap::Fs, Cap::Search, Cap::Git];
 /// The deepest `fs_list` `depth` served: a tree view expands a few levels
 /// ahead, and a huge depth on `/` must not walk the whole disk into one reply.
 pub const MAX_LIST_DEPTH: usize = 8;
+
+/// How long a drop's staging area may sit untouched before a new upload
+/// sweeps it as abandoned (the app quit or lost the host mid-drop).
+const ABANDONED_UPLOAD: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
 /// The largest JSON result a reply carries: the frame limit less room for
 /// the envelope around it (ids, ack, field tags and lengths).
@@ -174,27 +184,110 @@ fn done(r: Result<(), CoreError>) -> Result<Value, RemoteError> {
 }
 
 /// `fs_copy_in`'s `entries`: `{ path, dir: true }` for a folder,
-/// `{ path, "$bin": <base64> }` for a file. The dropped item is on the
-/// client, so a request without entries (the old shape, naming a `src`
-/// path) is malformed: that path would be read on this host instead.
-fn drop_entries(a: &Args) -> Result<Vec<fs::DropEntry>, RemoteError> {
+/// `{ path, "$bin": <base64> }` for a file, `{ path, staged: <index> }` for
+/// a file staged in `staging` (the request's upload). The dropped item is on
+/// the client, so a request without entries (the old shape, naming a `src`
+/// path) is malformed: that path would be read on this host instead. For
+/// the same reason a staged file is named by its index in the upload, never
+/// by a path.
+fn drop_entries(a: &Args, staging: Option<&Path>) -> Result<Vec<fs::DropEntry>, RemoteError> {
     let raw: Option<Vec<Value>> = a.get("entries")?;
     let raw = raw.ok_or_else(|| bug("fs_copy_in: no entries (the dropped item's contents come with the request)".into()))?;
     raw.iter()
         .map(|e| {
             let path = e.get("path").and_then(Value::as_str).ok_or_else(|| bug(format!("fs_copy_in: entry without a path: {e}")))?;
-            let kind = match (e.get("dir").and_then(Value::as_bool), e.get("$bin").and_then(Value::as_str)) {
-                (Some(true), None) => fs::DropKind::Dir,
-                (None | Some(false), Some(b64)) => fs::DropKind::File(
+            let dir = e.get("dir").and_then(Value::as_bool);
+            let kind = match (dir, e.get("$bin").and_then(Value::as_str), e.get("staged")) {
+                (Some(true), None, None) => fs::DropKind::Dir,
+                (None | Some(false), Some(b64), None) => fs::DropKind::File(
                     base64::engine::general_purpose::STANDARD
                         .decode(b64)
                         .map_err(|err| bug(format!("fs_copy_in: {path:?} has bad base64: {err}")))?,
                 ),
+                (None | Some(false), None, Some(index)) => {
+                    let index = index
+                        .as_u64()
+                        .ok_or_else(|| bug(format!("fs_copy_in: {path:?} is staged as {index}, not as an index")))?;
+                    let staging = staging.ok_or_else(|| bug(format!("fs_copy_in: {path:?} is staged, but no upload is named")))?;
+                    fs::DropKind::Staged(staging.join(index.to_string()))
+                }
                 _ => return Err(bug(format!("fs_copy_in: {path:?} is neither a folder nor a file with contents"))),
             };
             Ok(fs::DropEntry { path: path.to_string(), kind })
         })
         .collect()
+}
+
+/// Where drops' staged files wait: `<data>/drops`, in the per-user data
+/// dir rather than beside the destination, where a long upload would show
+/// in the tree.
+fn drops_dir() -> PathBuf {
+    data_dir(&PathEnv::from_process()).join("drops")
+}
+
+/// The staging area of upload `id`. An id is a plain token from the client
+/// (letters, digits, `-`, `_`), so it can only name a directory directly in
+/// [`drops_dir`].
+fn upload_dir(id: &str) -> Result<PathBuf, RemoteError> {
+    let plain = !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if !plain {
+        return Err(bug(format!("fs_copy_in: {id:?} is not an upload id")));
+    }
+    Ok(drops_dir().join(id))
+}
+
+/// `fs_copy_in { part: { upload, file, offset, "$bin" } }`: write one piece
+/// of a staged file at its offset, so a piece resent after a reconnect
+/// writes the same bytes to the same place. The first piece of an upload
+/// sweeps the staging areas abandoned for [`ABANDONED_UPLOAD`].
+fn stage_part(part: &Value) -> Result<Value, RemoteError> {
+    use std::os::unix::fs::FileExt as _;
+    let a = Args(part);
+    let dir = upload_dir(&a.get::<String>("upload")?)?;
+    let file: u64 = a.get("file")?;
+    let offset: u64 = a.get("offset")?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(a.get::<String>("$bin")?)
+        .map_err(|err| bug(format!("fs_copy_in: a part has bad base64: {err}")))?;
+    let io = |e: std::io::Error| failed(CoreError::Io(e.to_string()));
+    if file == 0 && offset == 0 {
+        sweep_abandoned_uploads();
+    }
+    std::fs::create_dir_all(&dir).map_err(io)?;
+    let staged = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(dir.join(file.to_string())).map_err(io)?;
+    staged.write_all_at(&bytes, offset).map_err(io)?;
+    Ok(Value::Null)
+}
+
+/// Remove every staging area untouched for [`ABANDONED_UPLOAD`]. Best
+/// effort: what can't be read or removed now is swept by a later upload.
+fn sweep_abandoned_uploads() {
+    let Ok(dir) = std::fs::read_dir(drops_dir()) else { return };
+    for entry in dir.flatten() {
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > ABANDONED_UPLOAD);
+        if old {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// `fs_copy_in`'s placing request: lay out the drop, then remove its
+/// upload's staging area, placed or refused (a refused drop is sent again
+/// from the start).
+fn copy_in(a: &Args, discard: fs::Discard<'_>) -> Result<Value, RemoteError> {
+    let upload: Option<String> = a.get("upload")?;
+    let staging = upload.as_deref().map(upload_dir).transpose()?;
+    let placed = drop_entries(a, staging.as_deref())
+        .and_then(|entries| dest(fs::drop_in(&a.path("destDir")?, &a.get::<String>("name")?, &entries, on_conflict(a)?, discard)));
+    if let Some(dir) = staging {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    placed
 }
 
 fn dispatch(cmd: &str, a: &Args) -> Result<Value, RemoteError> {
@@ -237,10 +330,10 @@ fn dispatch(cmd: &str, a: &Args) -> Result<Value, RemoteError> {
         "fs_create" => done(fs::create(&a.path("path")?, a.get("isDir")?)),
         "fs_rename" => dest(fs::rename(&a.path("from")?, &a.path("to")?, on_conflict(a)?, &discard)),
         "fs_trash" => done(fs::remove(&a.get::<String>("path")?, &home()?)),
-        "fs_copy_in" => {
-            let entries = drop_entries(a)?;
-            dest(fs::drop_in(&a.path("destDir")?, &a.get::<String>("name")?, &entries, on_conflict(a)?, &discard))
-        }
+        "fs_copy_in" => match a.0.get("part") {
+            Some(part) => stage_part(part),
+            None => copy_in(a, &discard),
+        },
         "ssh_realpath" => {
             let real = fs::realpath(&a.get::<String>("path")?, &home()?).map_err(failed)?;
             Ok(json!(real.to_string_lossy()))

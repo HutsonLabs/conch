@@ -957,11 +957,15 @@ pub struct DropEntry {
     pub kind: DropKind,
 }
 
-/// A dropped directory, or a file with its contents.
+/// A dropped directory, a file with its contents, or a file whose contents
+/// were already sent to this host and staged at a path (a file too large to
+/// travel with the rest of the drop). A staged file is moved into the drop
+/// when it can be, else copied; either way it is used up.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DropKind {
     Dir,
     File(Vec<u8>),
+    Staged(PathBuf),
 }
 
 /// Lay out a file or folder dropped from another machine as `dest_dir/name`:
@@ -996,6 +1000,13 @@ pub fn drop_in(
                     let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&at)?;
                     f.write_all(bytes)?;
                     f.sync_all()?;
+                }
+                DropKind::Staged(from) => {
+                    // A rename across filesystems fails; the copy covers it.
+                    if std::fs::rename(from, &at).is_err() {
+                        std::fs::copy(from, &at)?;
+                    }
+                    std::fs::File::open(&at)?.sync_all()?;
                 }
             }
         }

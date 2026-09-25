@@ -28,12 +28,15 @@
 //   hands over its `remote.*` settings (they live in the frontend); every
 //   workspace's next install uses them;
 // - a wake from sleep or a network change (src/remote/wake.rs) retries every
-//   disconnected workspace now and resets its backoff (plan §2, D5.2);
+//   disconnected workspace now and resets its backoff (plan §2, D5.2),
+//   including one whose first connect failed (restored at login before the
+//   network was up);
 // - a first connect that fails is one incident: later commands fail with
-//   its error without connecting again, until Retry runs the first connect
-//   once more (so the chip reads `connecting`, and a crash loop there trips
-//   the breaker). Once a session has been up, the client's own reconnect,
-//   background retry and Retry take over;
+//   its error without connecting again, until Retry (or a wake or network
+//   change) runs the first connect once more (so the chip reads
+//   `connecting`, and a crash loop there trips the breaker). Once a session
+//   has been up, the client's own reconnect, background retry and Retry
+//   take over;
 // - a mutation the client hands back `Unverified` (its daemon died before
 //   answering) is checked on the host before anything is reported: done,
 //   "not done" (safe to retry), or "unverified" when the check can't tell;
@@ -45,7 +48,10 @@
 //   (the plain string otherwise), and `fs_write_text` with a stale
 //   `baseHash` fails with `conflict:` followed by the JSON `{remoteHash}`;
 // - `fs_copy_in`'s `src` is a path on THIS machine (a Finder drop): the
-//   client reads it and sends its contents to the server.
+//   client reads it and sends its contents to the server. Small files ride
+//   in the placing request itself; the rest are staged on the host first,
+//   one bounded piece at a time, so a drop has no size limit (the legacy
+//   SFTP upload had none) and is never held in memory whole.
 //
 // Test hooks, read from the environment when the app starts:
 // - `HUT_REMOTE_LEGACY=1` keeps the legacy SSH arms (the conformance
@@ -95,9 +101,23 @@ pub const BACKGROUND_RETRY_ENV: &str = "HUT_REMOTE_BACKGROUND_RETRY_MS";
 /// log file keeps everything; this is what the incident message can show.
 const LOG_LINES: usize = 2000;
 
-/// The largest drop `fs_copy_in` sends: it is one request, and base64 grows
-/// the contents by a third on the way into a `MAX_FRAME_LEN` frame.
-const DROP_MAX: u64 = (MAX_FRAME_LEN as u64 / 4) * 3 - 1024 * 1024;
+/// The largest file a drop sends inside its placing request; larger ones
+/// are staged on the host first.
+const DROP_INLINE_FILE_MAX: u64 = 1024 * 1024;
+
+/// The most file contents one placing request carries in all: past this,
+/// even small files are staged, so the request stays well inside a
+/// `MAX_FRAME_LEN` frame after base64 grows it by a third.
+const DROP_INLINE_MAX: u64 = 16 * 1024 * 1024;
+
+/// One staged piece of a dropped file: small enough that a piece in flight
+/// costs little memory and its frame fits easily, large enough that a
+/// 100 ms link spends its time sending rather than waiting.
+const DROP_PART_LEN: u64 = 8 * 1024 * 1024;
+
+// Every request a drop sends fits a frame with room to spare: base64 grows
+// the contents by a third, and the rest of the request needs room too.
+const _: () = assert!(DROP_INLINE_MAX * 2 <= MAX_FRAME_LEN as u64 && DROP_PART_LEN * 2 <= MAX_FRAME_LEN as u64);
 
 /// Makes the transport a conn's session runs over.
 pub type TransportFor = Arc<dyn Fn(&SshConn) -> Arc<dyn Transport> + Send + Sync>;
@@ -249,6 +269,7 @@ impl Sessions {
     pub fn on_wake(&self) {
         for session in self.all() {
             session.client.on_wake();
+            session.retry_failed_first_connect();
         }
     }
 
@@ -256,6 +277,7 @@ impl Sessions {
     pub fn on_network_change(&self) {
         for session in self.all() {
             session.client.on_network_change();
+            session.retry_failed_first_connect();
         }
     }
 
@@ -289,8 +311,11 @@ impl Sessions {
     /// Run a routed command on `conn`'s session, with the app's result and
     /// error shapes (see the module comment).
     pub async fn call(&self, conn: &SshConn, cmd: &str, args: Value) -> Result<Value, String> {
-        let (args, reply) = prepare(cmd, args).await?;
+        let (mut args, reply, drop) = prepare(cmd, args).await?;
         let client = self.client(conn).await.map_err(|e| unavailable(&e))?;
+        if let Some(drop) = drop {
+            send_drop(&client, drop, &mut args).await?;
+        }
         let outcome = client.request(cmd, args).await;
         match outcome {
             Ok(Outcome::Done(v)) => Ok(reply.shape(v)),
@@ -403,6 +428,9 @@ struct Session {
     /// Pumps the events as they come, for the changes nobody asks about
     /// (a reconnect in the background).
     pumper: Mutex<Option<JoinHandle<()>>>,
+    /// The runtime the session was made on, for work started from outside
+    /// one (the wake and network-change observers' threads).
+    runtime: tokio::runtime::Handle,
 }
 
 /// Where a session's first connect stands.
@@ -445,6 +473,7 @@ impl Session {
             log: Mutex::default(),
             emit,
             pumper: Mutex::default(),
+            runtime: tokio::runtime::Handle::current(),
         });
         let mut wake = session.client.subscribe();
         let weak: Weak<Self> = Arc::downgrade(&session);
@@ -503,6 +532,21 @@ impl Session {
         }
         let session = self.clone();
         tokio::spawn(async move {
+            let _ = session.first_connect(&mut gate).await;
+        });
+    }
+
+    /// A wake or a network change: run a first connect that failed once
+    /// more (the client's own `on_wake` covers a session that has been up).
+    /// Nothing while a connect or a command holds the gate, or when no first
+    /// connect has run yet.
+    fn retry_failed_first_connect(self: &Arc<Self>) {
+        let Ok(mut gate) = self.gate.clone().try_lock_owned() else { return };
+        if !gate.tried || gate.connected {
+            return;
+        }
+        let session = self.clone();
+        self.runtime.spawn(async move {
             let _ = session.first_connect(&mut gate).await;
         });
     }
@@ -609,11 +653,12 @@ impl Reply {
 }
 
 /// The request args for the server (`conn` only routes, and `withHash` is
-/// answered here), and how to shape its reply. `fs_copy_in` reads the
-/// dropped file or folder here, on the machine it was dropped from.
-async fn prepare(cmd: &str, mut args: Value) -> Result<(Value, Reply), String> {
-    let Some(obj) = args.as_object_mut() else { return Ok((args, Reply::AsIs)) };
+/// answered here), how to shape its reply, and for `fs_copy_in` the dropped
+/// file or folder, walked here, on the machine it was dropped from.
+async fn prepare(cmd: &str, mut args: Value) -> Result<(Value, Reply, Option<Dropped>), String> {
+    let Some(obj) = args.as_object_mut() else { return Ok((args, Reply::AsIs, None)) };
     obj.remove("conn");
+    let mut drop = None;
     let reply = match cmd {
         "fs_read_text" => match obj.remove("withHash") {
             Some(Value::Bool(true)) => Reply::WithHash,
@@ -622,55 +667,148 @@ async fn prepare(cmd: &str, mut args: Value) -> Result<(Value, Reply), String> {
         "fs_write_text" => Reply::Null,
         "fs_copy_in" => {
             let src = obj.remove("src").and_then(|v| v.as_str().map(str::to_string)).ok_or("bad arg src: missing")?;
-            let (name, entries) = tokio::task::spawn_blocking(move || read_drop(Path::new(&src)))
-                .await
-                .map_err(|e| e.to_string())??;
-            obj.insert("name".into(), json!(name));
-            obj.insert("entries".into(), Value::Array(entries));
+            drop = Some(
+                tokio::task::spawn_blocking(move || walk_drop(Path::new(&src)))
+                    .await
+                    .map_err(|e| e.to_string())??,
+            );
             Reply::AsIs
         }
         _ => Reply::AsIs,
     };
-    Ok((args, reply))
+    Ok((args, reply, drop))
 }
 
-/// The dropped file or folder at `src` on this machine as `fs_copy_in`'s
-/// `name` and `entries`: the item itself first, then everything under it,
-/// parents before children, symlinks followed (as a Finder copy does).
-fn read_drop(src: &Path) -> Result<(String, Vec<Value>), String> {
+/// A dropped file or folder on this machine, walked but not yet read.
+struct Dropped {
+    /// The dropped item's own name.
+    name: String,
+    /// The item itself first, then everything under it, parents before
+    /// children.
+    items: Vec<DropItem>,
+}
+
+enum DropItem {
+    Dir { rel: String },
+    File { rel: String, path: PathBuf, len: u64 },
+}
+
+/// Walk the dropped file or folder at `src`, symlinks followed (as a Finder
+/// copy does).
+fn walk_drop(src: &Path) -> Result<Dropped, String> {
     let name = src.file_name().and_then(|n| n.to_str()).ok_or("invalid source name")?.to_string();
-    let mut entries = Vec::new();
-    let mut total = 0u64;
-    add_drop_entry(src, String::new(), &mut entries, &mut total)?;
-    Ok((name, entries))
+    let mut items = Vec::new();
+    add_drop_item(src, String::new(), &mut items)?;
+    Ok(Dropped { name, items })
 }
 
-fn add_drop_entry(path: &Path, rel: String, entries: &mut Vec<Value>, total: &mut u64) -> Result<(), String> {
+fn add_drop_item(path: &Path, rel: String, items: &mut Vec<DropItem>) -> Result<(), String> {
     let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
     if meta.is_dir() {
-        entries.push(json!({ "path": rel, "dir": true }));
         let mut children: Vec<_> = std::fs::read_dir(path)
             .map_err(|e| e.to_string())?
             .map(|e| e.map(|e| e.file_name()).map_err(|e| e.to_string()))
             .collect::<Result<_, _>>()?;
         children.sort();
+        items.push(DropItem::Dir { rel: rel.clone() });
         for child in children {
             let child_name = child.to_str().ok_or_else(|| format!("{}: not a UTF-8 name", path.join(&child).display()))?;
             let child_rel = if rel.is_empty() { child_name.to_string() } else { format!("{rel}/{child_name}") };
-            add_drop_entry(&path.join(&child), child_rel, entries, total)?;
+            add_drop_item(&path.join(&child), child_rel, items)?;
         }
         return Ok(());
     }
     if !meta.is_file() {
         return Err(format!("{}: not a regular file", path.display()));
     }
-    *total += meta.len();
-    if *total > DROP_MAX {
-        return Err(format!("the drop is too large to copy in one piece (the limit is {} MiB)", DROP_MAX >> 20));
-    }
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    entries.push(json!({ "path": rel, "$bin": base64::engine::general_purpose::STANDARD.encode(bytes) }));
+    items.push(DropItem::File { rel, path: path.to_path_buf(), len: meta.len() });
     Ok(())
+}
+
+/// Send `drop`'s contents and put its `name`, `entries` and (when anything
+/// was staged) `upload` into the placing request's `args`. Small files are
+/// entries with their bytes (`$bin`); every other file is staged on the
+/// host piece by piece and listed by its index (`staged`), which the server
+/// resolves inside the upload's own staging area.
+async fn send_drop(client: &RemoteClient, drop: Dropped, args: &mut Value) -> Result<(), String> {
+    let upload = upload_id();
+    let mut entries = Vec::with_capacity(drop.items.len());
+    let (mut inline, mut staged) = (0u64, 0u64);
+    for item in drop.items {
+        match item {
+            DropItem::Dir { rel } => entries.push(json!({ "path": rel, "dir": true })),
+            DropItem::File { rel, path, len } if len <= DROP_INLINE_FILE_MAX && inline + len <= DROP_INLINE_MAX => {
+                inline += len;
+                let bytes = tokio::task::spawn_blocking(move || std::fs::read(path))
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e| e.to_string())?;
+                entries.push(json!({ "path": rel, "$bin": base64::engine::general_purpose::STANDARD.encode(bytes) }));
+            }
+            DropItem::File { rel, path, .. } => {
+                stage_file(client, &upload, staged, path).await?;
+                entries.push(json!({ "path": rel, "staged": staged }));
+                staged += 1;
+            }
+        }
+    }
+    args["name"] = json!(drop.name);
+    args["entries"] = Value::Array(entries);
+    if staged > 0 {
+        args["upload"] = json!(upload);
+    }
+    Ok(())
+}
+
+/// Stage the file at `path` on the host as file `file` of `upload`, one
+/// `DROP_PART_LEN` piece at a time, each at its offset (a piece resent
+/// after a reconnect lands in the same place). Read to its end, so a file
+/// still growing is sent as it is when read; an empty one is one empty
+/// piece, which creates it.
+async fn stage_file(client: &RemoteClient, upload: &str, file: u64, path: PathBuf) -> Result<(), String> {
+    use std::io::Read as _;
+    let mut src = std::fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut offset = 0u64;
+    loop {
+        let (back, piece) = tokio::task::spawn_blocking(move || {
+            let mut piece = Vec::new();
+            let read = (&mut src).take(DROP_PART_LEN).read_to_end(&mut piece);
+            (src, read.map(|_| piece))
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        src = back;
+        let piece = piece.map_err(|e| format!("{}: {e}", path.display()))?;
+        let len = piece.len() as u64;
+        let part = json!({ "part": {
+            "upload": upload,
+            "file": file,
+            "offset": offset,
+            "$bin": base64::engine::general_purpose::STANDARD.encode(piece),
+        } });
+        match client.request("fs_copy_in", part).await {
+            Ok(Outcome::Done(_)) => {}
+            Ok(Outcome::Unverified { .. }) => {
+                return Err("not done: the server restarted during the drop; nothing was placed, so it can be retried".into())
+            }
+            Err(RequestError::Remote { message }) => return Err(message),
+            Err(RequestError::Disconnected { error, .. }) => return Err(unavailable(&error)),
+        }
+        offset += len;
+        if len < DROP_PART_LEN {
+            return Ok(());
+        }
+    }
+}
+
+/// A fresh id for a drop's staging area on the host: unique across this
+/// app's runs and drops, and a plain token (letters, digits, `-`) the
+/// server accepts as a directory name.
+fn upload_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    format!("{:x}-{:x}-{:x}", std::process::id(), nanos, NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
 /// A mutation that was in flight when its daemon died: check on the host

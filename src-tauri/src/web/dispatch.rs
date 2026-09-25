@@ -228,7 +228,8 @@ async fn routed_commit_message(
 
 /// The webview's side door: its invokes reach the registered commands
 /// directly, so a command [`remote_route`] answers is taken here and
-/// answered through [`dispatch`] (as the GUI client); any other invoke is
+/// answered through [`dispatch`] (as the GUI client, whose per-client state
+/// the native commands keep under [`crate::GUI_CLIENT`]); any other invoke is
 /// handed back for the command table.
 pub fn take_remote_invoke(invoke: tauri::ipc::Invoke) -> Option<tauri::ipc::Invoke> {
     let tauri::ipc::InvokeBody::Json(args) = invoke.message.payload() else {
@@ -240,7 +241,7 @@ pub fn take_remote_invoke(invoke: tauri::ipc::Invoke) -> Option<tauri::ipc::Invo
     let (cmd, args) = (invoke.message.command().to_string(), args.clone());
     let app = invoke.message.webview().app_handle().clone();
     invoke.resolver.respond_async(async move {
-        dispatch(&app, "gui", &cmd, args).await.map_err(tauri::ipc::InvokeError::from)
+        dispatch(&app, crate::GUI_CLIENT, &cmd, args).await.map_err(tauri::ipc::InvokeError::from)
     });
     None
 }
