@@ -2436,6 +2436,8 @@ version = "26.9.10"
 dependencies = [
  "ignore",
  "libc",
+ "notify",
+ "portable-pty",
  "regex",
  "serde",
  "serde_json",

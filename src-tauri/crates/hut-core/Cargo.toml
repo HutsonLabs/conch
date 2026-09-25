@@ -20,6 +20,14 @@ sha2 = "0.11.0"
 # Event payloads (fs://, lsp://, pty://) and the LSP wire: the same JSON the
 # app's frontend already reads, so hut-server can relay them verbatim.
 serde_json = "1"
+# Tree and open-file watching: FSEvents on macOS, inotify on Linux (the same
+# backend the app used before the move).
+notify = "8"
+# Shells on a pty (the app's own pty crate): openpty, spawn on the slave,
+# resize through the master.
+portable-pty = "0.9"
+# Signals: hanging up a shell's process group, killing a language server's.
+libc = "0.2"
 
 [dev-dependencies]
 # kill(2) liveness checks on spawned agents, language servers and shells.

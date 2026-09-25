@@ -49,6 +49,22 @@ pub enum CoreError {
     Git(String),
     /// Any other I/O failure, with the OS's text.
     Io(String),
+    /// An argument refused before anything ran, because it would reach a
+    /// path or an argv in a shape it mustn't; carries the reason, e.g.
+    /// "bad agent id: …", "bad session name: …".
+    Invalid(String),
+    /// A program this needs isn't installed; carries its name:
+    /// "tmux is not installed".
+    NotInstalled(String),
+    /// A language server that couldn't start or answer; carries the reason,
+    /// e.g. "rust-analyzer not found", "server exited before answering
+    /// initialize".
+    Lsp(String),
+    /// Write or resize for a terminal that isn't there: "no pty session".
+    NoSession,
+    /// A program we ran failed and said why; carries its own error text,
+    /// e.g. "claude CLI not found on PATH".
+    Process(String),
 }
 
 impl fmt::Display for CoreError {
@@ -57,7 +73,12 @@ impl fmt::Display for CoreError {
             CoreError::NotFound(os) | CoreError::NotADirectory(os) | CoreError::Io(os) => {
                 f.write_str(os)
             }
-            CoreError::Refused(why) => f.write_str(why),
+            CoreError::Refused(why)
+            | CoreError::Invalid(why)
+            | CoreError::Lsp(why)
+            | CoreError::Process(why) => f.write_str(why),
+            CoreError::NotInstalled(name) => write!(f, "{name} is not installed"),
+            CoreError::NoSession => f.write_str("no pty session"),
             CoreError::Git(stderr) => f.write_str(stderr),
             CoreError::IsADirectory => f.write_str("path is a directory"),
             CoreError::TooLarge(n) => write!(f, "file too large ({n} bytes)"),

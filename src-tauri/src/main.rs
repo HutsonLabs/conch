@@ -894,56 +894,38 @@ pub(crate) const GUI_CLIENT: &str = "__gui";
 
 #[derive(Default)]
 pub(crate) struct TreeWatch {
-    // client id -> (watched root, its recursive watcher). Each client watches
-    // at most one tree root at a time (the frontend re-roots by re-watching),
-    // and dropping a watcher stops it. Keyed per client so one client's
+    // client id -> (watched root, its watcher). Each client watches at most
+    // one tree root at a time (the frontend re-roots by re-watching), and
+    // dropping a watcher stops it. Keyed per client so one client's
     // watch/unwatch never touches another's — the GUI and every browser have
     // independent active anchors under serve-web.
-    watchers: Mutex<HashMap<String, (String, notify::RecommendedWatcher)>>,
+    watchers: Mutex<HashMap<String, (String, hut_core::watch::Watches)>>,
     // client id -> watcher over that client's open editor files (the
     // fs://file-changed feed). Separate from `watchers`: open buffers can
     // live outside the tree root, and re-rooting the tree must not drop them.
-    file_watchers: Mutex<HashMap<String, notify::RecommendedWatcher>>,
+    file_watchers: Mutex<HashMap<String, hut_core::watch::Watches>>,
+}
+
+/// One registration's watcher: hut_core's (the one hut-server runs), with
+/// its payloads handed to `emit`.
+fn watches_into(emit: impl Fn(serde_json::Value) + Send + Sync + 'static) -> hut_core::watch::Watches {
+    hut_core::watch::Watches::new(Arc::new(move |_event: &str, payload: serde_json::Value| emit(payload)))
 }
 
 /// Registry seam: register `client`'s recursive watch on `path`. Changed
-/// paths are reported to `emit` as the fs://changed payload
-/// `{ root, dirs }` — the parent dirs of changed paths, sorted and deduped,
-/// with anything under a hut_core::fs::EXCLUDED subtree dropped before it can cross
-/// into a payload. Replaces only THIS client's previous watcher (one tree
-/// root per client at a time).
+/// paths are reported to `emit` as the fs://changed payload `{ root, dirs }`
+/// (hut_core::watch: parent dirs of changed paths, sorted, deduped and
+/// coalesced, with anything under a hut_core::fs::EXCLUDED subtree dropped).
+/// Replaces only THIS client's previous watcher (one tree root per client at
+/// a time).
 pub(crate) fn tree_watch_for(
     state: &TreeWatch,
     client: &str,
     path: &str,
-    emit: impl Fn(serde_json::Value) + Send + 'static,
+    emit: impl Fn(serde_json::Value) + Send + Sync + 'static,
 ) -> Result<(), String> {
-    use notify::Watcher;
-    let root = path.to_string();
-    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        let Ok(ev) = res else { return };
-        // notify's FSEvents backend has no exclusion API at registration, so
-        // excluded subtrees are filtered here at arrival, against the shared
-        // set the listings use. BTreeSet = sorted + fully deduped (the old
-        // Vec::dedup only caught adjacent repeats on an unsorted batch).
-        let dirs: std::collections::BTreeSet<String> = ev
-            .paths
-            .iter()
-            .filter(|p| {
-                !p.components().any(|c| c.as_os_str().to_str().is_some_and(hut_core::fs::excluded))
-            })
-            .filter_map(|p| p.parent())
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect();
-        if !dirs.is_empty() {
-            let dirs: Vec<String> = dirs.into_iter().collect();
-            emit(serde_json::json!({ "root": root, "dirs": dirs }));
-        }
-    })
-    .map_err(|e| e.to_string())?;
-    watcher
-        .watch(std::path::Path::new(path), notify::RecursiveMode::Recursive)
-        .map_err(|e| e.to_string())?;
+    let watcher = watches_into(emit);
+    watcher.watch_tree(client, path).map_err(|e| e.to_string())?;
     // Insert under the lock, drop any replaced watcher after releasing it —
     // stopping a notify backend can wait on its event thread, and that thread
     // must never need this lock to finish.
@@ -956,58 +938,24 @@ pub(crate) fn tree_watch_for(
 }
 
 /// Registry seam: watch `paths` (a client's open editor files) and report the
-/// changed ones to `emit` as the fs://file-changed payload `{ paths }`. The
-/// parent directories are watched (non-recursively) rather than the files
-/// themselves so atomic replaces — write-temp + rename, what git and most
-/// editors do — are still seen; events for untracked siblings are filtered
-/// out here. Replaces only THIS client's previous file watcher; an empty
-/// list just drops it.
+/// changed ones to `emit` as the fs://file-changed payload `{ paths }`, each
+/// by the path it was registered under (hut_core::watch watches the parent
+/// directories, so atomic replaces are seen, and filters untracked siblings
+/// out). Replaces only THIS client's previous file watcher; an empty list
+/// just drops it.
 pub(crate) fn file_watch_for(
     state: &TreeWatch,
     client: &str,
     paths: Vec<String>,
-    emit: impl Fn(serde_json::Value) + Send + 'static,
+    emit: impl Fn(serde_json::Value) + Send + Sync + 'static,
 ) -> Result<(), String> {
-    use notify::Watcher;
     if paths.is_empty() {
         let removed = { state.file_watchers.lock().unwrap().remove(client) };
         drop(removed);
         return Ok(());
     }
-    // Watchers report canonicalized paths (FSEvents resolves /var → /private/
-    // var and friends), so match on the canonical form but report the path
-    // exactly as it was registered — that's the string the frontend's tabs
-    // hold. The raw form stays in the map too, for backends that don't
-    // resolve and for files canonicalize can't reach.
-    let mut files: HashMap<std::path::PathBuf, String> = HashMap::new();
-    for p in &paths {
-        files.insert(std::path::PathBuf::from(p), p.clone());
-        if let Ok(canon) = std::fs::canonicalize(p) {
-            files.insert(canon, p.clone());
-        }
-    }
-    let dirs: std::collections::HashSet<std::path::PathBuf> = files
-        .keys()
-        .filter_map(|p| p.parent().map(|d| d.to_path_buf()))
-        .collect();
-    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        let Ok(ev) = res else { return };
-        let mut hit: Vec<String> = ev
-            .paths
-            .iter()
-            .filter_map(|p| files.get(p).cloned())
-            .collect();
-        hit.dedup();
-        if !hit.is_empty() {
-            emit(serde_json::json!({ "paths": hit }));
-        }
-    })
-    .map_err(|e| e.to_string())?;
-    for d in &dirs {
-        // Best-effort per dir: one vanished parent (file open, directory
-        // deleted) must not kill the registrations for every other file.
-        let _ = watcher.watch(d, notify::RecursiveMode::NonRecursive);
-    }
+    let watcher = watches_into(emit);
+    watcher.watch_files(client, paths).map_err(|e| e.to_string())?;
     // Same locking discipline as tree_watch_for: insert under the lock, drop
     // any replaced watcher after releasing it.
     let replaced = {
