@@ -2435,6 +2435,7 @@ name = "hut-core"
 version = "26.9.10"
 dependencies = [
  "ignore",
+ "libc",
  "regex",
  "serde",
  "serde_json",

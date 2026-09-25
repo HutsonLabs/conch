@@ -40,7 +40,9 @@ so the next run starts fast.
   sshd container in the namespace can reach as `assets.hut.test:8080`.
 - Two stubs on the remote `PATH`, for the conformance suite: `hut-stub-lsp`
   (`stub-lsp.py`), a deterministic language server that answers hover and
-  publishes a diagnostic per `TODO`, and `th` (`stub-th.sh`), which prints
+  definition, publishes a diagnostic per `TODO`, and with
+  `HUT_STUB_LSP_LOG=<file>` logs every message it receives (hut-core's lsp
+  suite runs it locally to count handshakes), and `th` (`stub-th.sh`), which prints
   exactly what the real `th agent run` prints, without spawning anything, and
   logs each call to `~/.term-hut/stub-th.log`. `python3` is installed for the
   stub server.

@@ -17,6 +17,10 @@ regex = "1"
 ignore = "0.4"
 # Base hashes for conflict-checked saves: hex SHA-256 of the file's bytes.
 sha2 = "0.11.0"
+# Event payloads (fs://, lsp://, pty://) and the LSP wire: the same JSON the
+# app's frontend already reads, so hut-server can relay them verbatim.
+serde_json = "1"
 
 [dev-dependencies]
-serde_json = "1"
+# kill(2) liveness checks on spawned agents, language servers and shells.
+libc = "0.2"

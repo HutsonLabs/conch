@@ -1,5 +1,6 @@
 //! Shared fixtures for the hut-core suites: throwaway directories, the
-//! conformance suite's seeded repo, and an isolated `$HOME`.
+//! conformance suite's seeded repo, an isolated `$HOME`, and an event
+//! recorder for the components that push (watch, lsp, pty).
 //!
 //! The seeded repo is built by the very script the sshd fixture uses
 //! (docker/sshd-test/seed-repo.sh), so every expectation ported from
@@ -16,7 +17,11 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Once;
+use std::sync::{Arc, Condvar, Mutex, Once};
+use std::time::{Duration, Instant};
+
+use hut_core::EventSink;
+use serde_json::Value;
 
 /// A directory removed on drop.
 pub struct TempDir(PathBuf);
@@ -67,8 +72,8 @@ pub fn isolate() {
     });
 }
 
-/// The repo root of term.hut (for the seed script).
-fn repo_root() -> PathBuf {
+/// The repo root of term.hut (for the seed script and the fixture stubs).
+pub fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap()
 }
 
@@ -133,4 +138,101 @@ pub fn within<T: Send + 'static>(what: &str, f: impl FnOnce() -> T + Send + 'sta
     });
     rx.recv_timeout(std::time::Duration::from_secs(10))
         .unwrap_or_else(|_| panic!("{what} blocked for 10 s"))
+}
+
+/// An `EventSink` that keeps every event, so a test can wait for one.
+#[derive(Default)]
+pub struct Recorder {
+    events: Mutex<Vec<(String, Value)>>,
+    arrived: Condvar,
+}
+
+impl Recorder {
+    pub fn new() -> Arc<Recorder> {
+        Arc::new(Recorder::default())
+    }
+
+    /// A sink feeding this recorder.
+    pub fn sink(self: &Arc<Self>) -> Arc<dyn EventSink> {
+        let me = self.clone();
+        Arc::new(move |event: &str, payload: Value| {
+            me.events.lock().unwrap().push((event.to_string(), payload));
+            me.arrived.notify_all();
+        })
+    }
+
+    /// Every event so far, in arrival order.
+    pub fn all(&self) -> Vec<(String, Value)> {
+        self.events.lock().unwrap().clone()
+    }
+
+    /// The payloads of every `event` so far, in arrival order.
+    pub fn named(&self, event: &str) -> Vec<Value> {
+        self.all().into_iter().filter(|(e, _)| e == event).map(|(_, p)| p).collect()
+    }
+
+    /// The first `event` payload (already recorded or arriving within
+    /// `timeout`) that `pred` accepts.
+    pub fn wait_for(
+        &self,
+        event: &str,
+        timeout: Duration,
+        pred: impl Fn(&Value) -> bool,
+    ) -> Option<Value> {
+        let deadline = Instant::now() + timeout;
+        let mut g = self.events.lock().unwrap();
+        loop {
+            if let Some((_, p)) = g.iter().find(|(e, p)| e == event && pred(p)) {
+                return Some(p.clone());
+            }
+            let left = deadline.checked_duration_since(Instant::now())?;
+            g = self.arrived.wait_timeout(g, left).unwrap().0;
+        }
+    }
+
+    /// Forget everything recorded so far.
+    pub fn clear(&self) {
+        self.events.lock().unwrap().clear();
+    }
+}
+
+/// Poll `f` every 50 ms until it's true or `timeout` passes.
+pub fn eventually(timeout: Duration, f: impl Fn() -> bool) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if f() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Is `pid` a running process? A zombie (exited, not yet reaped by its
+/// parent) counts as gone.
+pub fn alive(pid: u32) -> bool {
+    if unsafe { libc::kill(pid as i32, 0) } != 0 {
+        return false;
+    }
+    let out = Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output();
+    match out {
+        Ok(o) => {
+            let stat = String::from_utf8_lossy(&o.stdout);
+            let stat = stat.trim();
+            !stat.is_empty() && !stat.starts_with('Z')
+        }
+        Err(_) => true,
+    }
+}
+
+/// Write an executable script at `path`.
+pub fn script(path: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(path, body).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
