@@ -13,6 +13,7 @@ use hut_proto::heartbeat::{
     Heartbeat, HeartbeatAction, Link, LinkState, HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT,
     INITIAL_CONNECT_TIMEOUT, MAX_MISSED_HEARTBEATS, MAX_RECONNECT_ATTEMPTS,
 };
+use hut_proto::{ConnectStatus, Kind, Remedy, RemoteError, Stage};
 
 fn s(secs: f64) -> Duration {
     Duration::from_secs_f64(secs)
@@ -132,4 +133,93 @@ fn restart_reconnect_from_disconnected_runs_a_new_round() {
     assert_eq!(link.state(), LinkState::Disconnected);
     link.restart_reconnect();
     assert_eq!(link.state(), LinkState::Reconnecting { attempt: 1 });
+}
+
+// ---- wave 1 review follow-ups -------------------------------------------------
+
+fn auth_failure() -> RemoteError {
+    RemoteError::new(Stage::Auth, Kind::Fixable, Remedy::OpenTerminalOnHost)
+        .with_status(ConnectStatus::Authenticating)
+        .with_detail("permission denied (publickey)")
+}
+
+#[test]
+fn a_failed_initial_connect_goes_straight_to_disconnected_with_its_error() {
+    // Zed: reconnect attempts are for a link that was connected; a failed
+    // initial connect surfaces its error at once.
+    let mut link = Link::new(s(0.0));
+    assert_eq!(link.error(), None);
+    link.on_connect_failed(auth_failure());
+    assert_eq!(link.state(), LinkState::Disconnected, "no reconnect attempts after a failed first connect");
+    assert_eq!(link.error(), Some(&auth_failure()));
+    assert_eq!(link.poll(s(3600.0)), LinkState::Disconnected);
+}
+
+#[test]
+fn a_connect_failure_outside_connecting_changes_nothing() {
+    let mut link = Link::new(s(0.0));
+    link.on_connected();
+    link.on_connect_failed(auth_failure());
+    assert_eq!(link.state(), LinkState::Connected, "a connected link's failures arrive as on_link_lost");
+    assert_eq!(link.error(), None);
+
+    link.on_link_lost();
+    link.on_connect_failed(auth_failure());
+    assert_eq!(link.state(), LinkState::Reconnecting { attempt: 1 }, "attempt failures are on_reconnect_failed");
+}
+
+#[test]
+fn connecting_again_clears_the_error() {
+    let mut link = Link::new(s(0.0));
+    link.on_connect_failed(auth_failure());
+    link.restart_reconnect();
+    assert_eq!(link.state(), LinkState::Reconnecting { attempt: 1 });
+    link.on_connected();
+    assert_eq!(link.state(), LinkState::Connected);
+    assert_eq!(link.error(), None, "a working link has no error to show");
+}
+
+fn reconnecting_at(attempt: u32) -> Link {
+    let mut link = Link::new(s(0.0));
+    link.on_connected();
+    link.on_link_lost();
+    for _ in 1..attempt {
+        link.on_reconnect_failed();
+    }
+    assert_eq!(link.state(), LinkState::Reconnecting { attempt });
+    link
+}
+
+#[test]
+fn a_wake_during_reconnecting_resets_to_attempt_1() {
+    let mut link = reconnecting_at(3);
+    link.on_wake();
+    assert_eq!(link.state(), LinkState::Reconnecting { attempt: 1 });
+    // The full budget again: three more failures before Disconnected.
+    link.on_reconnect_failed();
+    link.on_reconnect_failed();
+    assert_eq!(link.state(), LinkState::Reconnecting { attempt: 3 });
+    link.on_reconnect_failed();
+    assert_eq!(link.state(), LinkState::Disconnected);
+}
+
+#[test]
+fn a_network_change_during_reconnecting_resets_to_attempt_1() {
+    let mut link = reconnecting_at(2);
+    link.on_network_change();
+    assert_eq!(link.state(), LinkState::Reconnecting { attempt: 1 });
+}
+
+#[test]
+fn a_wake_or_network_change_leaves_other_states_alone() {
+    let mut connecting = Link::new(s(0.0));
+    connecting.on_wake();
+    connecting.on_network_change();
+    assert_eq!(connecting.state(), LinkState::Connecting);
+
+    let mut connected = Link::new(s(0.0));
+    connected.on_connected();
+    connected.on_wake();
+    connected.on_network_change();
+    assert_eq!(connected.state(), LinkState::Connected);
 }

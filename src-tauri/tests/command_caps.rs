@@ -1,9 +1,10 @@
 //! T0.3: the command inventory meta-test (docs/plans/remote-server.md,
 //! "Capabilities"). Every command in `src/web/dispatch.rs` whose arm reads a
 //! `conn` argument must appear exactly once in `hut_proto::caps::COMMAND_CAPS`,
-//! mapped to one capability or declared `LocalOnly`. A new conn-taking
-//! command therefore can't ship without a decision about where it runs for a
-//! remote workspace.
+//! mapped to one capability or declared `LocalOnly`, and classed as a read or
+//! a mutation. A new conn-taking command therefore can't ship without a
+//! decision about where it runs for a remote workspace and whether a lost
+//! request may be resent.
 //!
 //! The parser is deliberately plain text: a match arm is a line that starts
 //! with one or more quoted command names joined by `|` and followed by `=>`,
@@ -14,7 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use hut_proto::caps::COMMAND_CAPS;
+use hut_proto::caps::command_caps;
 
 const DISPATCH: &str = include_str!("../src/web/dispatch.rs");
 
@@ -78,8 +79,8 @@ fn the_parser_sees_the_known_conn_commands() {
 #[test]
 fn every_conn_command_has_exactly_one_cap_entry() {
     let mut table: BTreeMap<&str, usize> = BTreeMap::new();
-    for (cmd, _) in COMMAND_CAPS {
-        *table.entry(cmd).or_default() += 1;
+    for cap in command_caps() {
+        *table.entry(cap.name).or_default() += 1;
     }
     let dupes: Vec<_> = table.iter().filter(|(_, n)| **n > 1).map(|(c, _)| *c).collect();
     assert!(dupes.is_empty(), "listed more than once in COMMAND_CAPS: {dupes:?}");
@@ -88,7 +89,7 @@ fn every_conn_command_has_exactly_one_cap_entry() {
     assert!(
         missing.is_empty(),
         "{} conn-taking dispatch commands have no hut_proto::caps::COMMAND_CAPS entry \
-         (map each to a Cap or Route::LocalOnly): {missing:?}",
+         (map each to a Cap or Route::LocalOnly, with a RequestClass): {missing:?}",
         missing.len()
     );
 }
@@ -96,6 +97,6 @@ fn every_conn_command_has_exactly_one_cap_entry() {
 #[test]
 fn the_cap_table_names_only_real_conn_commands() {
     let conn = conn_commands(DISPATCH);
-    let stale: Vec<_> = COMMAND_CAPS.iter().map(|(c, _)| *c).filter(|c| !conn.contains(*c)).collect();
+    let stale: Vec<_> = command_caps().iter().map(|c| c.name).filter(|c| !conn.contains(*c)).collect();
     assert!(stale.is_empty(), "COMMAND_CAPS lists commands dispatch.rs doesn't route with a conn: {stale:?}");
 }

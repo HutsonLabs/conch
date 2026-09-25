@@ -25,4 +25,4 @@ pub mod recovery;
 pub mod replay;
 
 pub use envelope::Envelope;
-pub use error::{Kind, Remedy, RemoteError, Stage};
+pub use error::{ConnectStatus, Kind, Remedy, RemoteError, Stage};

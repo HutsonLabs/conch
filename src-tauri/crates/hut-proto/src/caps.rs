@@ -30,6 +30,29 @@ pub enum Route {
     SshTerminal,
 }
 
+/// One `conn`-taking command: where it runs, and whether it changes state on
+/// the host (which decides whether an unacknowledged copy may be resent after
+/// a daemon restart, docs/plans/remote-server.md "Never lose work").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CommandCap {
+    pub name: &'static str,
+    pub route: Route,
+    pub class: RequestClass,
+}
+
+pub use crate::recovery::RequestClass;
+
+/// Every `conn`-taking dispatch command with its route and class.
+pub fn command_caps() -> &'static [CommandCap] {
+    todo!()
+}
+
+/// The table entry for `cmd`, if it is a `conn`-taking command.
+pub fn command_cap(cmd: &str) -> Option<&'static CommandCap> {
+    let _ = cmd;
+    todo!()
+}
+
 use Cap::*;
 use Route::{Cap as On, LocalOnly, SshTerminal};
 

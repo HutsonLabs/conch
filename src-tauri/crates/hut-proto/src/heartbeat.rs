@@ -11,6 +11,8 @@
 
 use std::time::Duration;
 
+use crate::RemoteError;
+
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
 pub const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(5);
 pub const MAX_MISSED_HEARTBEATS: u32 = 5;
@@ -147,6 +149,29 @@ impl Link {
                 LinkState::Disconnected
             };
         }
+    }
+
+    /// The initial connect failed with `err`: no reconnect attempts, straight
+    /// to `Disconnected`, keeping `err` for the UI.
+    pub fn on_connect_failed(&mut self, err: RemoteError) {
+        let _ = err;
+        todo!()
+    }
+
+    /// Why the link is `Disconnected`, if a failure put it there.
+    pub fn error(&self) -> Option<&RemoteError> {
+        todo!()
+    }
+
+    /// The Mac woke from sleep: a reconnect round in progress starts over at
+    /// attempt 1.
+    pub fn on_wake(&mut self) {
+        todo!()
+    }
+
+    /// Network reachability changed: same as a wake.
+    pub fn on_network_change(&mut self) {
+        todo!()
     }
 
     /// From `Disconnected`, run a new round of Zed's reconnect attempts (the
