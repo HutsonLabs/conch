@@ -2448,6 +2448,8 @@ dependencies = [
  "clap",
  "hut-core",
  "hut-proto",
+ "libc",
+ "tempfile",
 ]
 
 [[package]]

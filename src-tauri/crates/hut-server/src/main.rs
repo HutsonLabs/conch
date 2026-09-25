@@ -54,9 +54,15 @@ fn main() -> ExitCode {
             println!("{}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
-        Cmd::Run { .. } | Cmd::Proxy { .. } => {
-            eprintln!("hut-server: not implemented yet");
-            ExitCode::FAILURE
+        Cmd::Run { log_file, pid_file, stdin_socket, stdout_socket, stderr_socket } => {
+            hut_server::daemon::run(hut_server::daemon::RunArgs {
+                log_file,
+                pid_file,
+                stdin_socket,
+                stdout_socket,
+                stderr_socket,
+            })
         }
+        Cmd::Proxy { identifier, reconnect } => hut_server::proxy::run(&identifier, reconnect),
     }
 }

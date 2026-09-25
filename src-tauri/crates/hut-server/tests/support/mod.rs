@@ -1,0 +1,597 @@
+//! Shared harness for the hut-server lifecycle tests.
+//!
+//! Every test gets its own `Home`: a temp dir used as `$HOME`, with the XDG
+//! variables and hut-server's own env knobs scrubbed, so nothing touches the
+//! user's real `~/.hut_server`, `~/Library`, or `~/.local`. Homes live under
+//! `/tmp` rather than `$TMPDIR` because macOS's `$TMPDIR` is long enough to
+//! push socket paths past the fallback threshold; the fallback tests make
+//! long homes on purpose.
+//!
+//! All I/O with the server goes through reader threads and channels with
+//! deadlines, so a server that is unimplemented, wedged, or dead fails the
+//! test instead of hanging it. Dropping a `Home` kills any daemon whose pid
+//! file it finds, so a failing test doesn't leak a ten-minute daemon; the
+//! default idle timeout in tests is also cut to 20 s as a second line.
+
+#![allow(dead_code)]
+
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use hut_proto::codec::{encode_frame, FrameDecoder};
+use hut_proto::envelope::{FlushBufferedMessages, Payload, Ping, Request};
+use hut_proto::hello::{Hello, PROTO_VERSION};
+use hut_proto::replay::{Receipt, ReplayBuffer};
+use hut_proto::Envelope;
+
+pub const BIN: &str = env!("CARGO_BIN_EXE_hut-server");
+
+/// Generous bound for anything that should take milliseconds.
+pub const WAIT: Duration = Duration::from_secs(5);
+
+/// Idle timeout for daemons tests start without choosing one, so a daemon a
+/// failed test leaks dies on its own.
+const TEST_IDLE_MS: &str = "20000";
+
+/// Env vars the harness never lets leak in from the developer's shell.
+const SCRUBBED: [&str; 5] =
+    ["XDG_DATA_HOME", "XDG_RUNTIME_DIR", "XDG_STATE_HOME", "HUT_SERVER_FAULT", "HUT_SERVER_IDLE_MS"];
+
+// ---------------------------------------------------------------------------
+// Isolated homes
+// ---------------------------------------------------------------------------
+
+pub struct Home {
+    dir: tempfile::TempDir,
+    home: PathBuf,
+    env: Vec<(String, String)>,
+    /// Extra dirs (e.g. a fake `$XDG_RUNTIME_DIR`) to sweep for daemons on drop.
+    extra_roots: Vec<PathBuf>,
+}
+
+impl Home {
+    /// A short home under /tmp: socket paths stay well under 100 bytes.
+    pub fn new() -> Self {
+        let dir = tempfile::Builder::new().prefix("hs").tempdir_in("/tmp").expect("temp home");
+        let home = dir.path().to_path_buf();
+        Self { dir, home, env: vec![("HUT_SERVER_IDLE_MS".into(), TEST_IDLE_MS.into())], extra_roots: Vec::new() }
+    }
+
+    /// A home whose path alone is ~120 bytes, so the default state dir's
+    /// socket paths are too long to bind.
+    pub fn long() -> Self {
+        let mut h = Self::new();
+        let long = h.dir.path().join("h".repeat(60)).join("o".repeat(60));
+        std::fs::create_dir_all(&long).unwrap();
+        h.home = long;
+        h
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.home
+    }
+
+    /// A scratch dir inside this home's temp tree (not under `$HOME`).
+    pub fn scratch(&self, name: &str) -> PathBuf {
+        let p = self.dir.path().join(name);
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    /// Set an env var for every command this home builds.
+    pub fn set_env(&mut self, k: &str, v: impl AsRef<std::ffi::OsStr>) {
+        let v = v.as_ref().to_string_lossy().into_owned();
+        self.env.retain(|(ek, _)| ek != k);
+        self.env.push((k.into(), v));
+    }
+
+    /// Sweep `root` for daemons on drop too.
+    pub fn also_sweep(&mut self, root: &Path) {
+        self.extra_roots.push(root.to_path_buf());
+    }
+
+    /// `<data>`: `~/Library/Application Support/term-hut` on macOS,
+    /// `~/.local/share/term-hut` elsewhere (XDG_DATA_HOME is scrubbed).
+    pub fn data_dir(&self) -> PathBuf {
+        if cfg!(target_os = "macos") {
+            self.home.join("Library/Application Support/term-hut")
+        } else {
+            self.home.join(".local/share/term-hut")
+        }
+    }
+
+    /// `<logs>`: `~/Library/Logs/term-hut` on macOS, `<data>/logs` elsewhere
+    /// (Zed's `logs_dir`).
+    pub fn logs_dir(&self) -> PathBuf {
+        if cfg!(target_os = "macos") {
+            self.home.join("Library/Logs/term-hut")
+        } else {
+            self.data_dir().join("logs")
+        }
+    }
+
+    pub fn state_root(&self) -> PathBuf {
+        self.data_dir().join("server_state")
+    }
+
+    /// The state dir for an identifier that is already a plain path
+    /// component (every identifier the tests use except the escaping ones).
+    pub fn state_dir(&self, id: &str) -> PathBuf {
+        self.state_root().join(id)
+    }
+
+    pub fn pid_file(&self, id: &str) -> PathBuf {
+        self.state_dir(id).join("server.pid")
+    }
+
+    pub fn log_file(&self, id: &str) -> PathBuf {
+        self.logs_dir().join(format!("server-{id}.log"))
+    }
+
+    pub fn command(&self) -> Command {
+        let mut cmd = Command::new(BIN);
+        for k in SCRUBBED {
+            cmd.env_remove(k);
+        }
+        cmd.env("HOME", &self.home);
+        for (k, v) in &self.env {
+            cmd.env(k, v);
+        }
+        cmd
+    }
+
+    /// Paths for a daemon started directly with `run`, in a short scratch dir.
+    pub fn run_paths(&self, name: &str) -> RunPaths {
+        let dir = self.scratch(name);
+        RunPaths {
+            log_file: dir.join("server.log"),
+            pid_file: dir.join("server.pid"),
+            stdin_socket: dir.join("stdin.sock"),
+            stdout_socket: dir.join("stdout.sock"),
+            stderr_socket: dir.join("stderr.sock"),
+            dir,
+        }
+    }
+
+    /// Start `hut-server run` directly, stdio null.
+    pub fn spawn_run(&self, p: &RunPaths) -> Child {
+        self.command()
+            .arg("run")
+            .arg("--log-file")
+            .arg(&p.log_file)
+            .arg("--pid-file")
+            .arg(&p.pid_file)
+            .arg("--stdin-socket")
+            .arg(&p.stdin_socket)
+            .arg("--stdout-socket")
+            .arg(&p.stdout_socket)
+            .arg("--stderr-socket")
+            .arg(&p.stderr_socket)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn hut-server run")
+    }
+
+    /// The daemon pid recorded for `id`, waiting up to `WAIT` for it.
+    pub fn daemon_pid(&self, id: &str) -> u32 {
+        let path = self.pid_file(id);
+        let mut pid = None;
+        wait_until(WAIT, || {
+            pid = read_pid(&path);
+            pid.is_some()
+        });
+        pid.unwrap_or_else(|| panic!("no pid in {}", path.display()))
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        let mut roots = vec![self.dir.path().to_path_buf()];
+        roots.extend(self.extra_roots.iter().cloned());
+        for root in roots {
+            for pid_file in find_named(&root, "server.pid") {
+                if let Some(pid) = read_pid(&pid_file) {
+                    kill_if_hut_server(pid);
+                }
+            }
+        }
+    }
+}
+
+pub struct RunPaths {
+    pub dir: PathBuf,
+    pub log_file: PathBuf,
+    pub pid_file: PathBuf,
+    pub stdin_socket: PathBuf,
+    pub stdout_socket: PathBuf,
+    pub stderr_socket: PathBuf,
+}
+
+impl RunPaths {
+    pub fn sockets(&self) -> [&Path; 3] {
+        [&self.stdin_socket, &self.stdout_socket, &self.stderr_socket]
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Processes
+// ---------------------------------------------------------------------------
+
+pub fn wait_until(timeout: Duration, mut cond: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if cond() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+pub fn read_pid(path: &Path) -> Option<u32> {
+    std::fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
+/// `ps` state and command for a pid, or `None` if there is no such process.
+fn ps(pid: u32) -> Option<(String, String)> {
+    let out = Command::new("ps").args(["-o", "stat=", "-o", "command=", "-p", &pid.to_string()]).output().ok()?;
+    let line = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !out.status.success() || line.is_empty() {
+        return None;
+    }
+    let (stat, cmd) = line.split_once(char::is_whitespace).unwrap_or((&line, ""));
+    Some((stat.to_string(), cmd.trim().to_string()))
+}
+
+/// Alive and not a zombie.
+pub fn pid_alive(pid: u32) -> bool {
+    matches!(ps(pid), Some((stat, _)) if !stat.starts_with('Z'))
+}
+
+pub fn wait_dead(pid: u32, timeout: Duration) -> bool {
+    wait_until(timeout, || !pid_alive(pid))
+}
+
+pub fn kill_if_hut_server(pid: u32) {
+    if matches!(ps(pid), Some((_, cmd)) if cmd.contains("hut-server")) {
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    }
+}
+
+pub fn signal(pid: u32, sig: i32) {
+    assert_eq!(unsafe { libc::kill(pid as i32, sig) }, 0, "kill({pid}, {sig})");
+}
+
+/// Wait for a child to exit, killing it if it hasn't by `timeout`.
+pub fn wait_child(child: &mut Child, timeout: Duration) -> Option<ExitStatus> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(status) = child.try_wait().expect("try_wait") {
+            return Some(status);
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn find_named(root: &Path, name: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for e in entries.flatten() {
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_dir() {
+                stack.push(e.path());
+            } else if e.file_name() == name {
+                out.push(e.path());
+            }
+        }
+    }
+    out
+}
+
+pub fn is_socket(path: &Path) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    std::fs::symlink_metadata(path).map(|m| m.file_type().is_socket()).unwrap_or(false)
+}
+
+pub fn mode(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::symlink_metadata(path).expect("stat").permissions().mode() & 0o777
+}
+
+/// The pid of an exited process, for stale pid files.
+pub fn dead_pid() -> u32 {
+    let mut c = Command::new("true").spawn().unwrap();
+    let pid = c.id();
+    c.wait().unwrap();
+    pid
+}
+
+// ---------------------------------------------------------------------------
+// Frames
+// ---------------------------------------------------------------------------
+
+/// Decode frames from `r` on a thread; the channel closes at EOF.
+fn frame_reader(mut r: impl Read + Send + 'static) -> Receiver<Envelope> {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let mut dec = FrameDecoder::new();
+        let mut buf = [0u8; 8192];
+        loop {
+            match r.read(&mut buf) {
+                Ok(0) | Err(_) => return,
+                Ok(n) => {
+                    dec.push(&buf[..n]);
+                    while let Ok(Some(env)) = dec.next_frame() {
+                        if tx.send(env).is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    });
+    rx
+}
+
+/// Accumulate raw bytes from `r` on a thread; the flag is set at EOF.
+fn byte_reader(mut r: impl Read + Send + 'static) -> (Arc<Mutex<Vec<u8>>>, Arc<Mutex<bool>>) {
+    let bytes = Arc::new(Mutex::new(Vec::new()));
+    let eof = Arc::new(Mutex::new(false));
+    let (b, e) = (bytes.clone(), eof.clone());
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        loop {
+            match r.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => b.lock().unwrap().extend_from_slice(&buf[..n]),
+            }
+        }
+        *e.lock().unwrap() = true;
+    });
+    (bytes, eof)
+}
+
+/// Frames in, frames out, and a text side channel: what a proxy's stdio or a
+/// daemon's three sockets look like to the client.
+pub struct Link {
+    writer: Option<Box<dyn Write + Send>>,
+    frames: Receiver<Envelope>,
+    frames_closed: bool,
+    side: Arc<Mutex<Vec<u8>>>,
+    side_eof: Arc<Mutex<bool>>,
+}
+
+impl Link {
+    fn new(writer: impl Write + Send + 'static, reader: impl Read + Send + 'static, side: impl Read + Send + 'static) -> Self {
+        let (side, side_eof) = byte_reader(side);
+        Self { writer: Some(Box::new(writer)), frames: frame_reader(reader), frames_closed: false, side, side_eof }
+    }
+
+    pub fn send(&mut self, env: &Envelope) {
+        self.send_raw(&encode_frame(env).expect("encode"));
+    }
+
+    pub fn send_raw(&mut self, bytes: &[u8]) {
+        let w = self.writer.as_mut().expect("writer closed");
+        w.write_all(bytes).expect("write frame to server");
+        w.flush().expect("flush frame to server");
+    }
+
+    /// Write, ignoring errors: for writing into a stopped or dying proxy.
+    pub fn send_lossy(&mut self, env: &Envelope) {
+        if let Some(w) = self.writer.as_mut() {
+            let _ = w.write_all(&encode_frame(env).unwrap());
+            let _ = w.flush();
+        }
+    }
+
+    pub fn close_writer(&mut self) {
+        self.writer = None;
+    }
+
+    pub fn recv(&mut self, timeout: Duration) -> Option<Envelope> {
+        match self.frames.recv_timeout(timeout) {
+            Ok(env) => Some(env),
+            Err(RecvTimeoutError::Disconnected) => {
+                self.frames_closed = true;
+                None
+            }
+            Err(RecvTimeoutError::Timeout) => None,
+        }
+    }
+
+    /// The next envelope, failing the test if none arrives within `WAIT`.
+    pub fn expect(&mut self, what: &str) -> Envelope {
+        self.recv(WAIT).unwrap_or_else(|| panic!("no {what} from the server within {WAIT:?}; side channel: {}", self.side_text()))
+    }
+
+    /// Everything that arrives until `quiet` passes with nothing new.
+    pub fn drain(&mut self, quiet: Duration) -> Vec<Envelope> {
+        let mut out = Vec::new();
+        while let Some(env) = self.recv(quiet) {
+            out.push(env);
+        }
+        out
+    }
+
+    /// True once the frame stream hit EOF.
+    pub fn frames_eof(&mut self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        while !self.frames_closed && Instant::now() < deadline {
+            let _ = self.recv(Duration::from_millis(20));
+        }
+        self.frames_closed
+    }
+
+    pub fn side_text(&self) -> String {
+        String::from_utf8_lossy(&self.side.lock().unwrap()).into_owned()
+    }
+
+    pub fn side_eof(&self, timeout: Duration) -> bool {
+        wait_until(timeout, || *self.side_eof.lock().unwrap())
+    }
+
+    pub fn wait_side_contains(&self, needle: &str, timeout: Duration) -> bool {
+        wait_until(timeout, || self.side_text().contains(needle))
+    }
+
+    /// The first complete line on the side channel.
+    pub fn first_side_line(&self, timeout: Duration) -> Option<String> {
+        let mut line = None;
+        wait_until(timeout, || {
+            line = self.side_text().split_inclusive('\n').find(|l| l.ends_with('\n')).map(|l| l.trim_end().to_string());
+            line.is_some()
+        });
+        line
+    }
+}
+
+/// A running `hut-server proxy`.
+pub struct Proxy {
+    pub child: Child,
+    pub link: Link,
+}
+
+impl Proxy {
+    pub fn spawn(home: &Home, id: &str, reconnect: bool) -> Self {
+        let mut cmd = home.command();
+        cmd.args(["proxy", "--identifier", id]);
+        if reconnect {
+            cmd.arg("--reconnect");
+        }
+        let mut child =
+            cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("spawn proxy");
+        let stdin: ChildStdin = child.stdin.take().unwrap();
+        let link = Link::new(stdin, child.stdout.take().unwrap(), child.stderr.take().unwrap());
+        Self { child, link }
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    pub fn wait(&mut self, timeout: Duration) -> Option<ExitStatus> {
+        wait_child(&mut self.child, timeout)
+    }
+
+    /// The proxy's exit code, failing the test if it doesn't exit in time.
+    pub fn exit_code(&mut self, timeout: Duration) -> Option<i32> {
+        let status = self.wait(timeout).unwrap_or_else(|| {
+            panic!("proxy still running after {timeout:?}; stderr: {}", self.link.side_text())
+        });
+        status.code()
+    }
+
+    pub fn kill9(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Drop for Proxy {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// A direct connection to a daemon's three sockets, as a proxy makes.
+pub fn connect(p: &RunPaths) -> Link {
+    assert!(
+        wait_until(WAIT, || p.sockets().iter().all(|s| is_socket(s))),
+        "daemon sockets never appeared in {}",
+        p.dir.display()
+    );
+    let stdin = UnixStream::connect(&p.stdin_socket).expect("connect stdin.sock");
+    let stdout = UnixStream::connect(&p.stdout_socket).expect("connect stdout.sock");
+    let stderr = UnixStream::connect(&p.stderr_socket).expect("connect stderr.sock");
+    Link::new(stdin, stdout, stderr)
+}
+
+// ---------------------------------------------------------------------------
+// The client's side of the protocol
+// ---------------------------------------------------------------------------
+
+pub fn our_hello() -> Payload {
+    Payload::Hello(Hello { proto: PROTO_VERSION, build: env!("CARGO_PKG_VERSION").into(), caps: vec![] })
+}
+
+pub fn ping() -> Payload {
+    Payload::Ping(Ping {})
+}
+
+pub fn request(cmd: &str) -> Payload {
+    Payload::Request(Request { cmd: cmd.into(), args: b"{}".to_vec() })
+}
+
+/// The client end of a session: Zed's seq/ack bookkeeping via hut-proto's
+/// replay buffer.
+pub struct Session {
+    pub replay: ReplayBuffer,
+}
+
+impl Session {
+    pub fn new() -> Self {
+        Self { replay: ReplayBuffer::new(1024) }
+    }
+
+    /// Stamp a buffered outgoing message.
+    pub fn stamp(&mut self, payload: Payload) -> Envelope {
+        self.replay.send(Envelope { payload: Some(payload), ..Default::default() }).expect("replay buffer full")
+    }
+
+    /// Account for an incoming message; true if it is new.
+    pub fn accept(&mut self, env: &Envelope) -> bool {
+        self.replay.receive(env) == Receipt::Deliver
+    }
+
+    /// Zed's resync request: an unbuffered `FlushBufferedMessages` carrying
+    /// `id` and our current ack.
+    pub fn flush_request(&self, id: u32) -> Envelope {
+        Envelope {
+            id,
+            responding_to: None,
+            ack_id: Some(self.replay.max_received()),
+            payload: Some(Payload::FlushBufferedMessages(FlushBufferedMessages {})),
+        }
+    }
+}
+
+/// Send our Hello and return the server's, checking it answers ours.
+pub fn handshake(link: &mut Link, s: &mut Session) -> Hello {
+    let hello = s.stamp(our_hello());
+    link.send(&hello);
+    let reply = link.expect("Hello reply");
+    assert!(s.accept(&reply));
+    assert_eq!(reply.responding_to, Some(hello.id), "the server's Hello answers ours");
+    match reply.payload {
+        Some(Payload::Hello(h)) => h,
+        other => panic!("expected Hello, got {other:?}"),
+    }
+}
+
+/// Ping and expect an `Ack` answering it.
+pub fn ping_ok(link: &mut Link, s: &mut Session) {
+    let p = s.stamp(ping());
+    link.send(&p);
+    let reply = link.expect("Ack to Ping");
+    assert!(s.accept(&reply));
+    assert_eq!(reply.responding_to, Some(p.id));
+    assert!(matches!(reply.payload, Some(Payload::Ack(_))), "Ping is answered with Ack, got {:?}", reply.payload);
+}
