@@ -1,12 +1,15 @@
 // `RemoteError`: the one error type every failure in the remote pipeline
 // becomes (docs/plans/remote-server.md, "Failure handling and forgiveness"
 // §1). The UI renders it as one incident message with remedy buttons, and the
-// tests match on its fields, never on message text.
+// tests match on its fields, never on message text. It serializes with
+// snake_case identifiers (`"host_key"`, `"downloading_server"`) so the UI and
+// `th remote doctor` can match on the same stable names.
 
 use serde::{Deserialize, Serialize};
 
 /// The pipeline step that failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Stage {
     Connect,
     Auth,
@@ -24,6 +27,7 @@ pub enum Stage {
 
 /// What sort of failure it is, which decides what recovery makes sense.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Kind {
     /// Network, timeout, busy: trying again may work.
     Transient,
@@ -37,6 +41,7 @@ pub enum Kind {
 
 /// The primary action the UI offers, rendered as a button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Remedy {
     Retry,
     ReinstallServer,
@@ -51,6 +56,7 @@ pub enum Remedy {
 /// The connection-UI status stage in progress (Zed's status delegate:
 /// "Connecting", "Downloading remote development server on host", …).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ConnectStatus {
     Connecting,
     Authenticating,
@@ -63,14 +69,33 @@ pub enum ConnectStatus {
 }
 
 impl ConnectStatus {
-    /// The text the connect dialog shows.
+    /// The text the connect dialog shows: Zed's `set_status` strings
+    /// (`crates/remote/src/transport/ssh.rs`) where Zed has one.
     pub fn label(self) -> &'static str {
-        todo!()
+        match self {
+            Self::Connecting => "Connecting",
+            Self::Authenticating => "Authenticating",
+            Self::Probing => "Detecting remote platform",
+            Self::DownloadingServer => "Downloading remote development server on host",
+            Self::UploadingServer => "Uploading remote development server",
+            Self::Installing => "Extracting remote development server",
+            Self::StartingProxy => "Starting proxy",
+            Self::Handshaking => "Handshaking with remote development server",
+        }
     }
 
     /// The pipeline `Stage` a failure during this status belongs to.
     pub fn stage(self) -> Stage {
-        todo!()
+        match self {
+            Self::Connecting => Stage::Connect,
+            Self::Authenticating => Stage::Auth,
+            Self::Probing => Stage::Probe,
+            Self::DownloadingServer => Stage::Download,
+            Self::UploadingServer => Stage::Upload,
+            Self::Installing => Stage::Install,
+            Self::StartingProxy => Stage::Spawn,
+            Self::Handshaking => Stage::Handshake,
+        }
     }
 }
 
@@ -106,9 +131,9 @@ impl RemoteError {
     }
 
     /// Record the connection-UI status stage in progress.
-    pub fn with_status(self, status: ConnectStatus) -> Self {
-        let _ = status;
-        todo!()
+    pub fn with_status(mut self, status: ConnectStatus) -> Self {
+        self.status = Some(status);
+        self
     }
 
     /// Attach the specifics the message needs.

@@ -104,12 +104,14 @@ pub struct Link {
     state: LinkState,
     /// When the initial connect began; it times out from here.
     started_at: Duration,
+    /// The failure that ended the initial connect, until a connect succeeds.
+    error: Option<RemoteError>,
 }
 
 impl Link {
     /// Start the initial connect at `now`.
     pub fn new(now: Duration) -> Self {
-        Self { state: LinkState::Connecting, started_at: now }
+        Self { state: LinkState::Connecting, started_at: now, error: None }
     }
 
     pub fn state(&self) -> LinkState {
@@ -126,9 +128,10 @@ impl Link {
     }
 
     /// The initial connect or a reconnect attempt succeeded. The next loss
-    /// gets the full attempt budget again.
+    /// gets the full attempt budget again, and there is no error to show.
     pub fn on_connected(&mut self) {
         self.state = LinkState::Connected;
+        self.error = None;
     }
 
     /// The heartbeat asked for a reconnect (or the transport closed). Only a
@@ -152,26 +155,36 @@ impl Link {
     }
 
     /// The initial connect failed with `err`: no reconnect attempts, straight
-    /// to `Disconnected`, keeping `err` for the UI.
+    /// to `Disconnected`, keeping `err` for the UI. Zed's reconnect attempts
+    /// are for a link that was up; a first connect that fails shows its error
+    /// at once. Outside `Connecting` it does nothing: a connected link's
+    /// failures arrive as `on_link_lost`, an attempt's as `on_reconnect_failed`.
     pub fn on_connect_failed(&mut self, err: RemoteError) {
-        let _ = err;
-        todo!()
+        if self.state == LinkState::Connecting {
+            self.state = LinkState::Disconnected;
+            self.error = Some(err);
+        }
     }
 
-    /// Why the link is `Disconnected`, if a failure put it there.
+    /// Why the initial connect failed, until a connect succeeds.
     pub fn error(&self) -> Option<&RemoteError> {
-        todo!()
+        self.error.as_ref()
     }
 
     /// The Mac woke from sleep: a reconnect round in progress starts over at
-    /// attempt 1.
+    /// attempt 1 with the full budget, since failures while asleep or off the
+    /// network say nothing about the host. `Disconnected` is the background
+    /// retry's business (`recovery::BackgroundRetry::on_wake`, then
+    /// `restart_reconnect`).
     pub fn on_wake(&mut self) {
-        todo!()
+        if let LinkState::Reconnecting { .. } = self.state {
+            self.state = LinkState::Reconnecting { attempt: 1 };
+        }
     }
 
     /// Network reachability changed: same as a wake.
     pub fn on_network_change(&mut self) {
-        todo!()
+        self.on_wake();
     }
 
     /// From `Disconnected`, run a new round of Zed's reconnect attempts (the
