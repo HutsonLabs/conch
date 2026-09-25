@@ -39,9 +39,9 @@
 //! More clients than `local` can be paired with the same device
 //! ([`PeerPair::add_client`]), for cases about one device serving several.
 //!
-//! The remote daemon runs with a minimal `PATH` plus a stub `claude` in
-//! `~/.local/bin`, so an agent launch on it spawns the stub, never the user's
-//! real CLI.
+//! Every daemon runs with a minimal `PATH` plus a stub `claude` and `th` in
+//! `~/.local/bin` (`support::daemon`), so an agent launch on the device
+//! spawns the stub, never the user's real CLI.
 
 use std::net::{SocketAddr, TcpListener};
 use std::path::Path;
@@ -80,11 +80,6 @@ pub struct ExtraClient {
 /// Keeps a daemon off mDNS (see the module comment).
 const NO_MDNS: (&str, &str) = ("HUT_PEER_MDNS", "0");
 
-/// A stand-in for the Claude CLI: it echoes its stdin (the agent's FIFO) to
-/// stdout (the agent's out.ndjson), line by line, like the one cli.rs's own
-/// agent tests use.
-const STUB_CLAUDE: &str = "#!/bin/sh\nwhile IFS= read -r l; do printf '%s\\n' \"$l\"; done\n";
-
 /// How to start a pair.
 #[derive(Default)]
 pub struct PairOpts {
@@ -96,7 +91,7 @@ pub struct PairOpts {
     /// Extra environment for the remote daemon (`{home}` is its home).
     pub remote_env: Vec<(String, String)>,
     /// Runs on the remote's fresh home before it starts, after the stub
-    /// `claude` is in place.
+    /// `claude` and `th` are in place.
     pub remote_setup: Option<Box<dyn FnOnce(&Path)>>,
 }
 
@@ -141,11 +136,8 @@ impl PeerPair {
         let remote_setup = opts.remote_setup;
         let remote = Daemon::start(
             &format!("{name}-remote"),
-            DaemonOpts { env: remote_env.clone(), path: Some(minimal_path()) },
+            DaemonOpts { env: remote_env.clone(), path: None },
             |home| {
-                let bin = home.join(".local/bin");
-                std::fs::create_dir_all(&bin).unwrap();
-                write_executable(&bin.join("claude"), STUB_CLAUDE);
                 if let Some(setup) = remote_setup {
                     setup(home);
                 }
@@ -289,16 +281,4 @@ fn free_port_pairs() -> (u16, u16) {
         p += 2;
     }
     panic!("no two pairs of adjacent free ports below 32000");
-}
-
-/// The system directories only: enough for `sh`, `git`, `python3` and the
-/// agent spawn script, and nothing from the user's own setup.
-fn minimal_path() -> String {
-    "/usr/bin:/bin:/usr/sbin:/sbin".to_string()
-}
-
-fn write_executable(path: &Path, body: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::write(path, body).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }

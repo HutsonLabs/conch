@@ -356,7 +356,7 @@ cmd_ssh() {
   if [ "${1:-}" = --name ]; then name="$2"; shift 2; fi
   check_name "$name"
   running "$(container "$name")" || die "$name is not up"
-  exec ssh -i "$KEY" -p "$(host_port "$(container "$name")" 22)" -o IdentitiesOnly=yes -o BatchMode=yes \
+  exec ssh -F /dev/null -i "$KEY" -p "$(host_port "$(container "$name")" 22)" -o IdentitiesOnly=yes -o BatchMode=yes \
     -o UserKnownHostsFile="$STATE/$name/known_hosts" -o StrictHostKeyChecking=yes \
     hut@127.0.0.1 "$@"
 }

@@ -447,6 +447,8 @@ impl Host {
             Oracle::Ssh(_) => {
                 let mut c = Command::new("ssh");
                 c.args([
+                    "-F",
+                    "/dev/null",
                     "-i",
                     self.var("HUT_SSH_IT_KEY"),
                     "-p",
@@ -586,32 +588,24 @@ fn server_ssh_app(fx: &Host) -> &'static Daemon {
 const MEM_ALIAS: &str = "hut-conformance-mem";
 
 /// The `server_mem` app: SSH conns are served by the `hut-server` built from
-/// this checkout, run in `~/remote` of the app's own home. The fixture's
-/// `th` stub (docker/sshd-test/stub-th.sh) is first on its `PATH`, as it is
-/// on the fixture: the `new_agent_launch` cases run `th agent run` on the
-/// "host", which here is this machine, and must never reach a real `th`
-/// that would start a real agent. Its `$HOME` is the canonical path, as the
-/// fixture's is: the stub echoes the `--cwd` the shell expanded `~` to.
+/// this checkout, run in `~/remote` of the app's own home. The "host" here is
+/// this machine, so the daemon's minimal `PATH` with the stub `th` and
+/// `claude` (`support::daemon`) is what makes this safe: the
+/// `new_agent_launch` cases run `th agent run` on it, which must never reach
+/// a real `th` or `claude` that would start a real agent. Its `$HOME` is the
+/// canonical path, as the fixture's is: the stub echoes the `--cwd` the shell
+/// expanded `~` to.
 fn mem_app() -> &'static Daemon {
     static APP: OnceLock<Daemon> = OnceLock::new();
     APP.get_or_init(|| {
-        let path = std::env::var("PATH").unwrap_or_default();
         let opts = DaemonOpts {
             env: vec![
                 ("HUT_REMOTE_MEM_SERVER".into(), support::server::server_bin().to_string_lossy().into_owned()),
                 ("HUT_REMOTE_MEM_HOME".into(), "{real_home}/remote".into()),
-                ("PATH".into(), format!("{{real_home}}/bin:{path}")),
             ],
             ..Default::default()
         };
-        Daemon::start("conformance-mem", opts, |home| {
-            use std::os::unix::fs::PermissionsExt;
-            let stub = Path::new(env!("CARGO_MANIFEST_DIR")).join("../docker/sshd-test/stub-th.sh");
-            let th = home.join("bin/th");
-            std::fs::create_dir_all(th.parent().unwrap()).unwrap();
-            std::fs::copy(&stub, &th).unwrap();
-            std::fs::set_permissions(&th, std::fs::Permissions::from_mode(0o755)).unwrap();
-        })
+        Daemon::start("conformance-mem", opts, |_| {})
     })
 }
 

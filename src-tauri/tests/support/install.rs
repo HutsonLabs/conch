@@ -374,6 +374,8 @@ impl Fixture {
     pub fn sh_raw(&self, script: &str) -> Output {
         Command::new("ssh")
             .args([
+                "-F",
+                "/dev/null",
                 "-i",
                 self.var("HUT_SSH_IT_KEY"),
                 "-p",

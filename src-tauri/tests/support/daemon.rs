@@ -20,6 +20,24 @@
 //! never reused: nobody else can plant a `.ssh/config`, a stub `claude` or a
 //! pairing store in it first.
 //!
+//! Nor does anything else of the user's: every daemon runs with
+//!
+//! - a minimal `PATH` (the system directories, after `~/.local/bin` of its
+//!   own home), whose `~/.local/bin` holds a stub `claude` (echoes its
+//!   stdin, spawns nothing) and the fixture's stub `th`
+//!   (docker/sshd-test/stub-th.sh), so an agent launch, a commit-message
+//!   draft or a hut-server's `th agent run` never reaches the user's real
+//!   CLIs;
+//! - its own tmux socket directory (`TMUX_TMPDIR` inside the home), so a
+//!   terminal it or its hut-server opens never lands on the user's
+//!   `tmux -L hut` server, and the tmux servers there are killed with it;
+//! - none of the developer's `HUT_*`, `XDG_*`, `TMUX*` or `CLAUDE_*`
+//!   variables: a daemon is configured by its [`DaemonOpts`] only.
+//!
+//! When the test process exits, the wrapper stops the app, kills the tmux
+//! servers and hut-server daemons that ran under its home, and removes the
+//! home.
+//!
 //! On Linux, `th web` still initializes GTK, so CI has to provide a display
 //! (Xvfb), as docker/entrypoint.sh does.
 
@@ -55,10 +73,20 @@ pub struct DaemonOpts {
     /// `/private/tmp`), for a `$HOME` whose paths are compared with ones the
     /// server resolved.
     pub env: Vec<(String, String)>,
-    /// Replace the inherited `PATH` with this one. A daemon that may spawn
-    /// agents must not find the user's real `claude`.
+    /// Replace the daemon's `PATH` ([`Daemon::path`] by default) with this
+    /// one.
     pub path: Option<String>,
 }
+
+/// A stand-in for the Claude CLI: it echoes its stdin (the agent's FIFO) to
+/// stdout (the agent's out.ndjson), line by line, like the one cli.rs's own
+/// agent tests use.
+pub const STUB_CLAUDE: &str = "#!/bin/sh\nwhile IFS= read -r l; do printf '%s\\n' \"$l\"; done\n";
+
+/// The developer's variables no daemon inherits (by prefix): they would
+/// point it at the user's own state, or switch its mode behind a case's
+/// back.
+const SCRUBBED_PREFIXES: [&str; 5] = ["HUT_", "XDG_", "TMUX", "CLAUDE_", "SSH_AUTH_SOCK"];
 
 impl Daemon {
     /// Start a daemon whose home is a new `/tmp/hut-<name>-<pid>-<random>`.
@@ -66,6 +94,15 @@ impl Daemon {
     /// whatever it should find there (an ssh config, stub binaries, …).
     pub fn start(name: &str, opts: DaemonOpts, setup: impl FnOnce(&Path)) -> Daemon {
         let home = private_home(name);
+        let bin = home.join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        write_executable(&bin.join("claude"), STUB_CLAUDE);
+        let stub_th = Path::new(env!("CARGO_MANIFEST_DIR")).join("../docker/sshd-test/stub-th.sh");
+        write_executable(&bin.join("th"), &std::fs::read_to_string(stub_th).expect("docker/sshd-test/stub-th.sh"));
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new().mode(0o700).create(home.join(".tmux")).unwrap();
+        }
         setup(&home);
 
         let sock = home.join("web.sock");
@@ -77,16 +114,31 @@ impl Daemon {
                pid=$!
                read _ || true
                kill "$pid" 2>/dev/null
+               for s in "$3"/.tmux/tmux-*/*; do
+                 [ -S "$s" ] || continue
+                 for t in /opt/homebrew/bin/tmux /usr/local/bin/tmux /usr/bin/tmux /bin/tmux; do
+                   [ -x "$t" ] && { "$t" -S "$s" kill-server 2>/dev/null; break; }
+                 done
+               done
+               find "$3" -name server.pid 2>/dev/null | while read -r f; do
+                 kill "$(cat "$f")" 2>/dev/null
+               done
                rm -rf "$3""#,
             env!("CARGO_BIN_EXE_term-hut"),
         ])
         .arg(&sock)
         .arg(&log)
         .arg(&home)
-        .env("HOME", &home)
-        .env_remove("SSH_AUTH_SOCK")
         .stdin(Stdio::piped());
+        for (key, _) in std::env::vars_os() {
+            if SCRUBBED_PREFIXES.iter().any(|p| key.to_string_lossy().starts_with(p)) {
+                cmd.env_remove(key);
+            }
+        }
         let real_home = std::fs::canonicalize(&home).expect("canonical home");
+        cmd.env("HOME", &home)
+            .env("TMUX_TMPDIR", real_home.join(".tmux"))
+            .env("PATH", Daemon::path(&real_home));
         for (k, v) in &opts.env {
             let v = v.replace("{real_home}", &real_home.to_string_lossy());
             cmd.env(k, v.replace("{home}", &home.to_string_lossy()));
@@ -111,6 +163,15 @@ impl Daemon {
         Daemon { home, sock, log, _stdin: Mutex::new(stdin), _child: Mutex::new(child) }
     }
 
+    /// The `PATH` a daemon whose home is `home` gets unless its
+    /// [`DaemonOpts`] say otherwise: its own `~/.local/bin` (the stub
+    /// `claude` and `th`), then the system directories, enough for `sh`,
+    /// `git`, `python3` and the agent spawn script, and nothing from the
+    /// user's own setup.
+    pub fn path(home: &Path) -> String {
+        format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", home.join(".local/bin").display())
+    }
+
     /// A fresh WebSocket client, as a browser tab would open one.
     pub fn client(&self) -> WsClient {
         let stream = UnixStream::connect(&self.sock).expect("connect web socket");
@@ -128,6 +189,12 @@ impl Daemon {
     pub fn log(&self) -> String {
         std::fs::read_to_string(&self.log).unwrap_or_default()
     }
+}
+
+fn write_executable(path: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, body).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 /// Create `/tmp/hut-<name>-<pid>-<random>`, mode 0700. The create is

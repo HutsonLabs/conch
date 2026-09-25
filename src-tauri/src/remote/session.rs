@@ -1837,18 +1837,68 @@ mod tests {
             ));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
-            Self(std::fs::canonicalize(&dir).unwrap())
+            let home = Self(std::fs::canonicalize(&dir).unwrap());
+            // Stub CLIs beside the home, not in it (cases list the home).
+            let bin = home.bin();
+            let _ = std::fs::remove_dir_all(&bin);
+            std::fs::create_dir_all(&bin).unwrap();
+            let stub_th = Path::new(env!("CARGO_MANIFEST_DIR")).join("../docker/sshd-test/stub-th.sh");
+            for (name, body) in [
+                ("th", std::fs::read_to_string(stub_th).expect("docker/sshd-test/stub-th.sh")),
+                ("claude", "#!/bin/sh\nwhile IFS= read -r l; do printf '%s\\n' \"$l\"; done\n".to_string()),
+            ] {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::write(bin.join(name), body).unwrap();
+                std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            home
         }
 
         fn path(&self) -> &Path {
             &self.0
         }
+
+        /// Where the stub `th` and `claude` are.
+        fn bin(&self) -> PathBuf {
+            let mut name = self.0.file_name().unwrap().to_os_string();
+            name.push("-bin");
+            self.0.with_file_name(name)
+        }
+
+        /// The tmux socket (`-L`) this home's daemons open terminals on.
+        fn tmux_socket(&self) -> String {
+            self.0.file_name().unwrap().to_string_lossy().into_owned()
+        }
+
+        /// `transport` with nothing of the developer's reachable from the
+        /// daemons it starts: a `PATH` of the stub `th` and `claude` and the
+        /// system directories (an agent launch never reaches the real CLIs),
+        /// and a tmux socket of the home's own (a terminal never lands on
+        /// the user's `tmux -L hut` server).
+        fn isolate(&self, transport: MemTransport) -> MemTransport {
+            transport
+                .with_env("PATH", format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", self.bin().display()))
+                .with_env(hut_server_tmux_socket_env(), self.tmux_socket())
+        }
+    }
+
+    /// `hut_server::TMUX_SOCKET_ENV` (the app doesn't link hut-server).
+    fn hut_server_tmux_socket_env() -> &'static str {
+        "HUT_SERVER_TMUX_SOCKET"
     }
 
     impl Drop for Home {
         fn drop(&mut self) {
-            // The test daemons idle out on their own (HUT_SERVER_IDLE_MS).
+            // The test daemons idle out on their own (HUT_SERVER_IDLE_MS);
+            // the tmux server a terminal started doesn't.
+            if let Some(tmux) = hut_core::pty::find_tmux(None) {
+                let _ = std::process::Command::new(tmux)
+                    .args(["-L", &self.tmux_socket(), "kill-server"])
+                    .env_remove("TMUX")
+                    .output();
+            }
             let _ = std::fs::remove_dir_all(&self.0);
+            let _ = std::fs::remove_dir_all(self.bin());
         }
     }
 
@@ -1883,11 +1933,11 @@ mod tests {
         fn with_bin(home: &Home, bin: PathBuf) -> Self {
             let transports: Arc<Mutex<Vec<(String, Arc<Counting>)>>> = Arc::default();
             let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
-            let home = home.path().to_path_buf();
+            let isolated = home.isolate(MemTransport::new(bin.clone(), home.path().to_path_buf(), String::new()));
             let made = transports.clone();
             let transport_for: TransportFor = Arc::new(move |conn: &SshConn| {
                 let t = Arc::new(Counting {
-                    inner: MemTransport::new(bin.clone(), home.clone(), identifier(conn))
+                    inner: MemTransport { identifier: identifier(conn), ..isolated.clone() }
                         .with_env("HUT_SERVER_IDLE_MS", "20000"),
                     fresh: AtomicUsize::new(0),
                     reconnects: AtomicUsize::new(0),
@@ -2327,7 +2377,8 @@ mod tests {
     impl Switch {
         fn new(home: &Home, conn: &SshConn) -> Arc<Self> {
             Arc::new(Self {
-                inner: MemTransport::new(server_bin(), home.path().to_path_buf(), identifier(conn))
+                inner: home
+                    .isolate(MemTransport::new(server_bin(), home.path().to_path_buf(), identifier(conn)))
                     .with_env("HUT_SERVER_IDLE_MS", "20000"),
                 refusing: std::sync::atomic::AtomicBool::new(false),
                 cut: tokio::sync::watch::channel(0).0,
