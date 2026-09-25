@@ -3010,6 +3010,43 @@ mod tests {
         }
     }
 
+    /// A sweep removal the daemon died on: a branch row's branch still there
+    /// never went (`branch -d` is all or nothing), and one gone is done; a
+    /// worktree gone from the list is done, its branch read rather than
+    /// assumed (`-d` may have refused it); one still listed is unknown, since
+    /// `worktree remove` may have deleted part of the tree.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn verifying_a_sweep_removal_reads_the_repo() {
+        let home = Home::new();
+        let repo = home.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git_repo(&repo);
+        let git = |args: &[&str]| {
+            assert!(std::process::Command::new("git").arg("-C").arg(&repo).args(args).status().unwrap().success(), "git {args:?}");
+        };
+        let wt = repo.join(".claude/worktrees/w1");
+        git(&["worktree", "add", "-q", "-b", "claude/w1", wt.to_str().unwrap()]);
+        git(&["branch", "hut/stranded"]);
+        let repo_s = repo.to_string_lossy().into_owned();
+        let wt_s = std::fs::canonicalize(&wt).unwrap().to_string_lossy().into_owned();
+        let wt_row = json!({ "kind": "wt", "repo": repo_s, "path": wt_s, "branch": "claude/w1" });
+        let br_row = json!({ "kind": "br", "repo": repo_s, "branch": "hut/stranded" });
+
+        assert_prefix(&verified(&home, "housekeep_remove_leftover", wt_row.clone()).await, "unverified:");
+        assert_prefix(&verified(&home, "housekeep_remove_leftover", br_row.clone()).await, "not done:");
+
+        git(&["worktree", "remove", wt.to_str().unwrap()]);
+        git(&["branch", "-D", "hut/stranded"]);
+        assert_eq!(
+            verified(&home, "housekeep_remove_leftover", wt_row).await,
+            Ok(json!({ "removed": wt_s, "branchDeleted": false }))
+        );
+        assert_eq!(
+            verified(&home, "housekeep_remove_leftover", br_row).await,
+            Ok(json!({ "removed": "hut/stranded", "branchDeleted": true }))
+        );
+    }
+
     /// A dangling symlink is still there: a trash of it did not happen.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn verifying_a_trash_sees_a_dangling_link_that_is_still_there() {
