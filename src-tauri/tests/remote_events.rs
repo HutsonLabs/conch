@@ -228,6 +228,36 @@ fn server_mem_lsp_and_git_status_are_served_and_their_events_arrive() {
     assert_eq!(state["state"], "connected", "{state}");
 }
 
+/// A browser tab's tree that moves from an SSH workspace to a paired
+/// peer's has left the host: the peer route answers the new watch (here,
+/// with no such peer paired, an error), but the app still lets go of the
+/// tree the tab had on the host, so the host stops pushing its changes.
+#[test]
+fn server_mem_a_tree_that_moves_to_a_peer_is_unwatched_on_the_host() {
+    if !enabled("remote_events") {
+        return;
+    }
+    let (app, remote) = mem_app("events-mem-to-peer");
+    let mut c = app.client();
+    let root = remote.join("tree");
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    let root_s = root.to_string_lossy().into_owned();
+    mem_call(&mut c, "fs_watch", json!({ "path": root_s })).expect("fs_watch");
+    std::thread::sleep(Duration::from_millis(300));
+    std::fs::write(root.join("sub/before.txt"), "x").unwrap();
+    let sub = root.join("sub").to_string_lossy().into_owned();
+    assert!(wait_change(&mut c, &root_s, &sub, Duration::from_secs(5)).is_some(), "the watch is live");
+
+    let peer = json!({ "kind": "peer", "id": "hut-no-such-peer" });
+    let _ = c.call("fs_watch", json!({ "path": "/elsewhere", "conn": peer }));
+    std::thread::sleep(Duration::from_millis(500));
+    drain_events(&mut c, Duration::from_millis(300));
+    std::fs::create_dir_all(root.join("after")).unwrap();
+    std::fs::write(root.join("after/x"), "x").unwrap();
+    let after = root.join("after").to_string_lossy().into_owned();
+    assert!(wait_change(&mut c, &root_s, &after, Duration::from_secs(2)).is_none(), "the host still watches the tree");
+}
+
 // --- SSH -----------------------------------------------------------------------------
 
 const SCOPE: &str = "events";

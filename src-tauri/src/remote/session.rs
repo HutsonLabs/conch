@@ -2617,6 +2617,88 @@ mod tests {
         assert_prefix(&verified(&home, "fs_trash", json!({ "path": at(&home, "file.txt") })).await, "not done:");
     }
 
+    /// A `new_agent_launch`'s args, as ui/src/newAgent.js sends them: the
+    /// printed `th agent run` line with its `label`, the prompt, and where
+    /// the prompt is staged (`~/.term-hut/prompts/<slug>.md`).
+    fn agent_launch(slug: &str, label: &str, write_only: bool) -> Value {
+        json!({
+            "command": format!(
+                "th agent run --cwd ~ --label \"{label}\" --permission-mode default --prompt-file ~/.term-hut/prompts/{slug}.md"
+            ),
+            "prompt": "fix the build\n",
+            "promptPath": format!("~/.term-hut/prompts/{slug}.md"),
+            "writeOnly": write_only,
+        })
+    }
+
+    /// An agent's dir on the host, as `th agent run` leaves it: its
+    /// `meta.jsonl` names its label and start time (unix seconds), and a
+    /// fresh `out.ndjson` keeps the listing from pruning it.
+    fn agent_dir(home: &Home, id: &str, label: &str, started_at: u64) {
+        let dir = home.path().join(".term-hut/agents").join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        let meta = json!({ "agent_id": id, "cwd": "~", "label": label, "started_at": started_at });
+        std::fs::write(dir.join("meta.jsonl"), format!("{meta}\n")).unwrap();
+        std::fs::write(dir.join("out.ndjson"), "").unwrap();
+    }
+
+    /// A launch writes its prompt file, then runs `th agent run`, which makes
+    /// the agent's dir. One the daemon died on is checked there, never run
+    /// again: no prompt file, or another prompt in it, means nothing ran;
+    /// a write-only launch whose prompt is there is done; an agent with the
+    /// launch's label that started since the prompt was written is the
+    /// launch's; and a prompt with no such agent is unverified (the CLI may
+    /// still be starting it, or have failed), as is an agent with the label
+    /// that started before the prompt was written (an earlier run's).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn verifying_an_agent_launch_checks_the_prompt_and_the_agent_dir() {
+        let home = Home::new();
+        let prompts = home.path().join(".term-hut/prompts");
+        std::fs::create_dir_all(&prompts).unwrap();
+
+        assert_prefix(&verified(&home, "new_agent_launch", agent_launch("never", "never run", false)).await, "not done:");
+        std::fs::write(prompts.join("other.md"), "an earlier prompt\n").unwrap();
+        assert_prefix(&verified(&home, "new_agent_launch", agent_launch("other", "other", false)).await, "not done:");
+
+        std::fs::write(prompts.join("staged.md"), "fix the build\n").unwrap();
+        assert_eq!(
+            verified(&home, "new_agent_launch", agent_launch("staged", "staged", true)).await,
+            Ok(json!({ "agentId": null, "pid": null, "report": ["prompt written to ~/.term-hut/prompts/staged.md"] }))
+        );
+        assert_prefix(&verified(&home, "new_agent_launch", agent_launch("staged", "nightly", false)).await, "unverified:");
+
+        let written = std::fs::metadata(prompts.join("staged.md")).unwrap().modified().unwrap();
+        let written = written.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        agent_dir(&home, "a-earlier", "nightly", written - 600);
+        assert_prefix(&verified(&home, "new_agent_launch", agent_launch("staged", "nightly", false)).await, "unverified:");
+
+        agent_dir(&home, "a-launched", "nightly", written);
+        let done = verified(&home, "new_agent_launch", agent_launch("staged", "nightly", false)).await.expect("done");
+        assert_eq!(done["agentId"], "a-launched", "{done}");
+    }
+
+    /// T5.4 through the session: a launch whose daemon dies before running
+    /// it (`panic@new_agent_launch`) is checked on the fresh daemon and
+    /// answered "not done": never relaunched (no prompt staged, no agent),
+    /// and never reported done.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_agent_launch_the_daemon_died_on_is_verified_never_relaunched() {
+        let home = Home::new();
+        let c = conn("box");
+        let (sessions, _switch, events) =
+            switched_recording(&home, &c, &[("HUT_SERVER_FAULT", "panic@new_agent_launch")]).await;
+        let got = tokio::time::timeout(
+            Duration::from_secs(30),
+            sessions.call(&c, "new_agent_launch", agent_launch("crashed", "crashed", false)),
+        )
+        .await
+        .expect("the launch is answered");
+        assert_prefix(&got, "not done:");
+        assert!(!home.path().join(".term-hut/prompts/crashed.md").exists(), "the launch ran again");
+        assert!(!home.path().join(".term-hut/agents").exists(), "an agent was started");
+        assert!(!named(&events, "remote://restarted").is_empty(), "a fresh daemon: {:?}", events.lock().unwrap());
+    }
+
     // ---- routing the conn-less companions (Phase 6) -------------------------------
 
     fn box_conn() -> Value {
@@ -2922,6 +3004,26 @@ mod tests {
         })
     }
 
+    /// An edit a host's language server asks the window to apply
+    /// (`lsp://apply-edit`, its WorkspaceEdit) also names the host it came
+    /// from as `conn`, so the window applies it to that host's files even
+    /// when another workspace is in front. Every other event keeps its
+    /// payload untouched.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_apply_edit_names_the_host_it_came_from() {
+        let home = Home::new();
+        let h = Harness::new(&home);
+        let session = h.sessions.session(&conn("box"));
+        let edit = json!({ "changes": { "file:///r/a.rs": [] } });
+        let diagnostics = json!({ "path": "/r/a.rs", "diagnostics": [] });
+        session.on_event(ClientEvent::ServerEvent { name: "lsp://apply-edit".into(), payload: edit.clone() });
+        session.on_event(ClientEvent::ServerEvent { name: "lsp://diagnostics".into(), payload: diagnostics.clone() });
+        let mut want = edit;
+        want["conn"] = json!({ "host": "box" });
+        assert_eq!(h.events("lsp://apply-edit"), [want]);
+        assert_eq!(h.events("lsp://diagnostics"), [diagnostics]);
+    }
+
     /// T6.1 through the session: a watch registered on the server turns a
     /// file created under it into the app's own `fs://changed` event, name
     /// and payload exactly as hut-core emitted them, within a second.
@@ -3195,6 +3297,82 @@ mod tests {
         std::fs::write(repo.join("after/x.txt"), "x").unwrap();
         assert!(eventually(|| saw_change(&h.events("fs://changed"), &repo, &repo.join("after"))).await, "the watch fires again");
         assert_eq!(h.events("remote://restarted").len(), 1, "one note");
+    }
+
+    /// A document the editor closed is closed on the host (`lsp_close`: the
+    /// language server gets `didClose`) and forgotten, so a fresh daemon
+    /// that replaced a dead one is given back only the documents still
+    /// open. Closing a document that was never opened is a no-op.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_closed_document_is_not_given_back_to_a_restarted_daemon() {
+        let home = Home::new();
+        let h = Harness::new(&home);
+        let c = conn("box");
+        let repo = home.path().join("repo");
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        let log = home.path().join("stub.log");
+        let cmd = stub_lsp(&log);
+        let (closed, open) = (repo.join("src/closed.rs"), repo.join("src/open.rs"));
+        let close = |path: &Path| json!({ "root": repo.to_string_lossy(), "cmd": cmd, "path": path.to_string_lossy() });
+
+        h.sessions.call_as("gui", &c, "lsp_hover", hover(&repo, &closed, "// TODO closed\n", &cmd)).await.expect("hover");
+        h.sessions.call_as("gui", &c, "lsp_hover", hover(&repo, &open, "// TODO open\n", &cmd)).await.expect("hover");
+        h.sessions.call_as("gui", &c, "lsp_close", close(&closed)).await.expect("lsp_close");
+        assert!(eventually(|| stub_count(&log, "textDocument/didClose") == 1).await, "no didClose");
+        h.sessions.call_as("gui", &c, "lsp_close", close(&repo.join("src/never.rs"))).await.expect("a no-op");
+        let client = h.sessions.client(&c).await.expect("connected");
+        let docs: Vec<Value> =
+            client.intents().into_iter().filter(|i| i.kind == LSP_DOCUMENT).map(|i| i.payload["path"].clone()).collect();
+        assert_eq!(docs, [json!(open.to_string_lossy())], "only the open document is held");
+        h.events.lock().unwrap().clear();
+
+        kill_daemon(&home);
+        let want = json!({ "conn": { "host": "box" }, "rehydrated": 1 });
+        assert!(
+            eventually(|| h.events("remote://restarted").contains(&want)).await,
+            "{want}: {:?}",
+            h.events("remote://restarted")
+        );
+        let reopened = json!({ "path": open.to_string_lossy(), "diagnostics": [todo_at(0, 3)] });
+        assert!(eventually(|| h.events("lsp://diagnostics").contains(&reopened)).await, "the open document is back");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let stale = h.events("lsp://diagnostics").into_iter().filter(|p| p["path"] == closed.to_string_lossy().as_ref());
+        assert_eq!(stale.count(), 0, "the closed document was opened again");
+    }
+
+    /// The documents held for a fresh daemon are bounded: the 64 most
+    /// recently used, each with the text last sent, however many the editor
+    /// has touched since the app started. Using one again makes it the most
+    /// recent.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_documents_held_are_the_most_recently_used() {
+        let home = Home::new();
+        let h = Harness::new(&home);
+        let client = h.sessions.session(&conn("box")).client.clone();
+        let doc = |n: usize, text: &str| {
+            json!({
+                "root": "/r", "cmd": ["stub"], "path": format!("/r/{n}.rs"), "langId": "rust",
+                "line": 0, "character": 0, "text": text,
+            })
+        };
+        for n in 0..100 {
+            hold("lsp_hover", &doc(n, "v1")).expect("a document").apply(&client);
+        }
+        hold("lsp_completion", &doc(36, "v2")).expect("a document").apply(&client);
+        hold("lsp_hover", &doc(100, "v1")).expect("a document").apply(&client);
+
+        let held: Vec<(String, Value)> = client
+            .intents()
+            .into_iter()
+            .filter(|i| i.kind == LSP_DOCUMENT)
+            .map(|i| (i.payload["path"].as_str().unwrap().to_string(), i.payload["text"].clone()))
+            .collect();
+        let mut paths: Vec<&str> = held.iter().map(|(p, _)| p.as_str()).collect();
+        paths.sort();
+        let mut want: Vec<String> = (38..=100).chain([36]).map(|n| format!("/r/{n}.rs")).collect();
+        want.sort();
+        assert_eq!(paths, want, "the 64 most recently used");
+        assert!(held.iter().any(|(p, t)| p == "/r/36.rs" && t == "v2"), "with the text last sent");
     }
 
     /// Sessions over `switch`, emitting into the returned log, with a short

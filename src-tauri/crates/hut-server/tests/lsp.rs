@@ -166,6 +166,32 @@ fn diagnostics_are_pushed() {
     assert_eq!(e.payload, json!({ "path": path, "diagnostics": [diag(1, 7), diag(2, 18)] }));
 }
 
+/// `lsp_close` closes a document the editor closed: the language server
+/// gets `didClose`, and the next request about it opens it again with the
+/// text it sends. Closing a document that isn't open, or on a server never
+/// started, is a no-op.
+#[test]
+fn lsp_close_closes_the_document_and_the_next_request_reopens_it() {
+    let mut fx = Fx::new();
+    let (root, cmd) = (fx.root.clone(), fx.cmd.clone());
+    let path = fx.path("src/main.rs");
+    let close = json!({ "root": root, "cmd": cmd, "path": path });
+    assert_eq!(fx.client.ok("lsp_close", close.clone()), Value::Null, "no server yet");
+    fx.client.ok("lsp_hover", fx.doc(&path, TEXT, 1, 9));
+    assert_eq!(fx.client.ok("lsp_close", close.clone()), Value::Null);
+    let until = Instant::now() + WAIT;
+    while fx.count("textDocument/didClose") == 0 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(fx.count("textDocument/didClose"), 1, "{:?}", fx.received());
+    assert_eq!(fx.client.ok("lsp_close", close), Value::Null, "already closed");
+    assert_eq!(fx.count("textDocument/didClose"), 1, "{:?}", fx.received());
+    let h = fx.client.ok("lsp_hover", fx.doc(&path, TEXT, 1, 9));
+    assert_eq!(h["contents"]["value"], "`needle`", "{h}");
+    assert_eq!(fx.count("textDocument/didOpen"), 2, "opened again: {:?}", fx.received());
+    assert_eq!(fx.count("initialize"), 1);
+}
+
 /// `lsp_restart` replaces the server: a second `initialize` in a new
 /// process.
 #[test]
@@ -295,6 +321,7 @@ fn lsp_case(fx: &Fx, cmd: &str) -> Option<(Value, Box<dyn Fn(&Value)>)> {
         "lsp_code_action_resolve" => (json!({ "root": root, "cmd": lsp_cmd, "action": { "title": "x" } }), any),
         "lsp_execute_command" => (json!({ "root": root, "cmd": lsp_cmd, "command": "noop", "arguments": [] }), any),
         "lsp_document_symbols" => (doc, any),
+        "lsp_close" => (json!({ "root": root, "cmd": lsp_cmd, "path": path }), Box::new(|v: &Value| assert!(v.is_null(), "{v}"))),
         // Discovery and auto-install run on the daemon's host.
         "lsp_probe" => (json!({ "bin": "python3" }), Box::new(|v: &Value| assert_eq!(v, &json!(true)))),
         "lsp_workspace_langs" => (json!({ "root": root }), Box::new(|v: &Value| assert!(v.is_object(), "{v}"))),

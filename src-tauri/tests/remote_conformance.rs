@@ -851,6 +851,7 @@ conformance! {
     lsp_hover_after_emoji,
     lsp_hover_off_a_word,
     lsp_diagnostics_published,
+    lsp_close_then_the_next_request_reopens,
     new_agent_launch_write_only,
     new_agent_launch_refused,
     new_agent_launch_missing_cwd,
@@ -1740,6 +1741,18 @@ mod cases {
             })
         };
         assert_eq!(d, json!({ "path": path, "diagnostics": [diag(1, 7), diag(2, 18)] }));
+    }
+
+    /// Closing a document the editor closed answers null, and the next
+    /// request about it opens it again with the text it sends: hover still
+    /// answers, against that text.
+    pub fn lsp_close_then_the_next_request_reopens(c: &mut Ctx) {
+        let path = format!("{}/src/close_reopen.rs", c.repo());
+        let (root, cmd) = (c.repo(), c.stub_lsp());
+        c.ok("lsp_hover", lsp_doc(c, &path, "let needle = 1;\n", 0, 5));
+        assert_eq!(c.ok("lsp_close", json!({ "root": root, "cmd": cmd, "path": path })), Value::Null);
+        let h = c.ok("lsp_hover", lsp_doc(c, &path, "let haystack = 1;\n", 0, 5));
+        assert_eq!(h["contents"]["value"], "`haystack`", "{h}");
     }
 
     // new_agent_launch --------------------------------------------------------------
