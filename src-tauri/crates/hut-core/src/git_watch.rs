@@ -18,9 +18,12 @@
 //
 // Both emit to an `EventSink` under the app's event names, so hut-server
 // relays them to the client verbatim. A registration lives as long as the
-// owner keeps it; nothing here is per connection.
+// owner keeps it; nothing here is per connection. A repo's status watch is
+// held by a set of subscribers (the app's per-client registry): one
+// subscriber's unwatch never stops another's pushes, and the poller stops
+// when the last one lets go.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
@@ -50,9 +53,10 @@ enum Tick {
     Stop,
 }
 
-/// One watched repo: its poller's mailbox, and the git-dir watcher feeding
-/// it (dropping it stops the watch).
+/// One watched repo: its subscribers, its poller's mailbox, and the git-dir
+/// watcher feeding it (dropping it stops the watch).
 struct RepoWatch {
+    clients: HashSet<String>,
     tx: Sender<Tick>,
     /// The poller's latest snapshot, re-sent to a second subscriber.
     last: Arc<Mutex<Option<Value>>>,
@@ -70,12 +74,14 @@ impl Statuses {
         Statuses { sink, repos: Mutex::new(HashMap::new()) }
     }
 
-    /// Watch `root`: an immediate first `git://status`, then one per
-    /// change. Watching a root already watched re-sends its latest snapshot,
-    /// so "watch means an immediate first event" holds for every caller.
-    pub fn watch(&self, root: &str) {
+    /// Watch `root` for `client`: an immediate first `git://status`, then
+    /// one per change. Watching a root already watched (by this subscriber
+    /// or another) re-sends its latest snapshot, so "watch means an
+    /// immediate first event" holds for every caller.
+    pub fn watch(&self, client: &str, root: &str) {
         let mut repos = self.repos.lock().unwrap();
-        if let Some(w) = repos.get(root) {
+        if let Some(w) = repos.get_mut(root) {
+            w.clients.insert(client.to_string());
             match w.last.lock().unwrap().clone() {
                 Some(snap) => self.sink.emit("git://status", json!({ "root": root, "snapshot": snap })),
                 // The poller hasn't finished its first tick; it will emit.
@@ -86,14 +92,25 @@ impl Statuses {
         let (tx, rx) = mpsc::channel();
         let last = Arc::new(Mutex::new(None));
         let watcher = arm_git_dir_watch(Path::new(root), tx.clone());
-        repos.insert(root.to_string(), RepoWatch { tx, last: last.clone(), _watcher: watcher });
+        let clients = HashSet::from([client.to_string()]);
+        repos.insert(root.to_string(), RepoWatch { clients, tx, last: last.clone(), _watcher: watcher });
         let (sink, root) = (self.sink.clone(), root.to_string());
         std::thread::spawn(move || poll(&root, &rx, &last, sink.as_ref()));
     }
 
-    /// Stop watching `root`; an unwatched root is a no-op.
-    pub fn unwatch(&self, root: &str) {
-        let stopped = self.repos.lock().unwrap().remove(root);
+    /// `client` stops watching `root`; the poller stops once no subscriber
+    /// is left. A root or subscriber not watching is a no-op.
+    pub fn unwatch(&self, client: &str, root: &str) {
+        let stopped = {
+            let mut repos = self.repos.lock().unwrap();
+            match repos.get_mut(root) {
+                Some(w) => {
+                    w.clients.remove(client);
+                    if w.clients.is_empty() { repos.remove(root) } else { None }
+                }
+                None => None,
+            }
+        };
         if let Some(w) = stopped {
             let _ = w.tx.send(Tick::Stop);
             // The git-dir watcher drops here, outside the lock: stopping a

@@ -22,9 +22,14 @@
 //
 // Some commands have no row in the cap table because they take no `conn`:
 // they act on something a routed command created (`COMPANIONS`), and are
-// served alongside it. The daemon has one client at a time, so the
-// per-client registrations of the app's web dispatch (tree watches, open
-// files) all belong to that one client.
+// served alongside it.
+//
+// The daemon has one connection at a time, but the laptop multiplexes
+// several subscribers over it (the GUI webview and browser tabs share one
+// connection per host). So the per-client registrations of the app's web
+// dispatch (a tree watch, the open files, a repo's status watch) are keyed
+// by the request's optional `clientId`, one default subscriber when it is
+// absent: one tab's unwatch or open-file set never touches another's.
 //
 // Where the server differs from the app's local arm, it is because this is
 // a remote host:
@@ -122,18 +127,23 @@ pub fn check(cmd: &str) -> Result<(), RemoteError> {
 
 /// The terminal a command acts on, when it has to run in order with the
 /// other commands for that terminal: keystrokes must reach a shell in the
-/// order they were typed, and a resize or kill must not overtake them.
+/// order they were typed, and a resize must not overtake them.
+///
+/// `pty_kill` has no lane, as it runs concurrently in the app's local arm. A
+/// write can park for good on a full tty input queue (a foreground program
+/// that doesn't read its input), and the hangup is the only thing that
+/// ends it; queued behind that write, the kill would never run. Keystrokes
+/// the kill overtakes were headed for a terminal being closed anyway.
 pub fn lane(cmd: &str, args: &[u8]) -> Option<String> {
-    if !matches!(cmd, "pty_spawn" | "pty_write" | "pty_resize" | "pty_kill") {
+    if !matches!(cmd, "pty_spawn" | "pty_write" | "pty_resize") {
         return None;
     }
     let args: Value = serde_json::from_slice(args).ok()?;
     args.get("termId")?.as_str().map(str::to_string)
 }
 
-/// The one client the daemon serves, as hut-core's per-client watch
-/// registrations name it.
-const CLIENT: &str = "remote";
+/// The subscriber a registration belongs to when the request names none.
+const DEFAULT_CLIENT: &str = "remote";
 
 /// What outlives a connection: every watcher, language server, terminal
 /// and install the client started, all pushing to the daemon's sink.
@@ -213,6 +223,12 @@ impl Args<'_> {
             return Ok(PathBuf::from(path));
         }
         Ok(fs::resolve(&path, &home()?))
+    }
+
+    /// The subscriber a watch registration belongs to: the `clientId` arg,
+    /// or [`DEFAULT_CLIENT`].
+    fn client(&self) -> Result<String, RemoteError> {
+        Ok(self.get::<Option<String>>("clientId")?.unwrap_or_else(|| DEFAULT_CLIENT.to_string()))
     }
 
     /// [`Args::path`] as the string that keys a registration and fills
@@ -376,11 +392,11 @@ fn dispatch(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteError> {
         }
         // ---- git: the pushers
         "git_status_watch" => {
-            s.statuses.watch(&a.path_str("root")?);
+            s.statuses.watch(&a.client()?, &a.path_str("root")?);
             Ok(Value::Null)
         }
         "git_status_unwatch" => {
-            s.statuses.unwatch(&a.path_str("root")?);
+            s.statuses.unwatch(&a.client()?, &a.path_str("root")?);
             Ok(Value::Null)
         }
         "git_status_poke" => {
@@ -396,14 +412,14 @@ fn dispatch(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteError> {
             Ok(Value::Null)
         }
         // ---- watch
-        "fs_watch" => done(s.watches.watch_tree(CLIENT, &a.path_str("path")?)),
+        "fs_watch" => done(s.watches.watch_tree(&a.client()?, &a.path_str("path")?)),
         "fs_unwatch" => {
-            s.watches.unwatch_tree(CLIENT);
+            s.watches.unwatch_tree(&a.client()?);
             Ok(Value::Null)
         }
         "fs_watch_files" => {
             let paths: Vec<String> = a.get("paths")?;
-            done(s.watches.watch_files(CLIENT, paths))
+            done(s.watches.watch_files(&a.client()?, paths))
         }
         _ if cmd.starts_with("lsp_") => lsp(s, cmd, a),
         _ if cmd.starts_with("pty_") => terminal(s, cmd, a),

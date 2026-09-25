@@ -25,7 +25,8 @@
 // request as its own task: a 60 s `git push` must not hold up the heartbeat
 // or the reads behind it, so replies can go out in any order. The exception
 // is a terminal's commands, which run in order on that terminal's own lane:
-// keystrokes must reach the shell as they were typed.
+// keystrokes must reach the shell as they were typed (a kill excepted, see
+// `handlers::lane`).
 //
 // What the served capabilities push (watch and git events, a language
 // server's diagnostics, a shell's output) arrives here as `Event`s and goes
@@ -39,7 +40,8 @@
 // up behind a stalled proxy is held to the budget before the newcomer's
 // resync, and the stall limit bounds how much can pile up at all. A new
 // connection writes nothing until the client's first message, so the
-// resync's resend comes first and the ids the client sees never skip.
+// resync's resend comes first and the ids the client sees never skip; until
+// then it counts as detached too, and its pile is held to the budget.
 //
 // Plain threads and blocking sockets, no async runtime: there is one client
 // at a time, and keeping the binary small matters more than it would for the
@@ -661,10 +663,17 @@ impl Session {
         self.write(out, &env)
     }
 
-    /// Send a buffered event.
+    /// Send a buffered event. Until the connection is synced nothing can
+    /// be written, so, as when nothing is attached, what piles up is held
+    /// to the event budget: a client that attaches and then says nothing
+    /// (a laptop asleep mid-reconnect) must not grow the buffer unbounded.
     fn push(&mut self, out: &Out, event: Event) -> Result<(), Stop> {
         match self.buffer_event(event) {
-            Some(env) => self.write(out, &env),
+            Some(env) if self.synced => out.write_frame(&env),
+            Some(_) => {
+                self.replay.trim_events(self.budget);
+                Ok(())
+            }
             None => Ok(()),
         }
     }

@@ -16,6 +16,8 @@
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
@@ -91,8 +93,18 @@ pub fn trust_status(home: &Path, path: &str) -> Result<Value, CoreError> {
 /// Mark `path` trusted in `home`'s ~/.claude.json. Atomic: a temp file
 /// beside it, the original's permissions (0600 for a new file, as the CLI
 /// makes it), then a rename over.
+///
+/// Grants in this process run one at a time: hut-server serves each
+/// request on its own thread, and two read-modify-writes interleaved would
+/// lose one grant while both report success. Each write still takes a temp
+/// name of its own (as `pty::write_conf` does), so nothing can rename
+/// another write's file into place.
 pub fn trust_grant(home: &Path, path: &str) -> Result<(), CoreError> {
     use std::os::unix::fs::PermissionsExt;
+    static GRANTS: Mutex<()> = Mutex::new(());
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    // Poisoning carries no state here: the file is re-read under the lock.
+    let _one_at_a_time = GRANTS.lock().unwrap_or_else(|e| e.into_inner());
     let file = home.join(".claude.json");
     let (text, perms) = match std::fs::read_to_string(&file) {
         Ok(t) => (t, std::fs::metadata(&file)?.permissions()),
@@ -100,7 +112,8 @@ pub fn trust_grant(home: &Path, path: &str) -> Result<(), CoreError> {
         Err(e) => return Err(CoreError::Io(format!("reading {}: {e}", file.display()))),
     };
     let updated = grant_in_text(&text, path)?;
-    let tmp = home.join(format!(".claude.json.hut-tmp-{}", std::process::id()));
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = home.join(format!(".claude.json.hut-tmp-{}-{seq}", std::process::id()));
     std::fs::write(&tmp, &updated).map_err(|e| CoreError::Io(format!("writing {}: {e}", tmp.display())))?;
     let failed = |what: &str, e: std::io::Error| {
         let _ = std::fs::remove_file(&tmp);
