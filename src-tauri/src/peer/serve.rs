@@ -65,6 +65,12 @@ const MAX_WORKSPACE_LEN: usize = 64;
 /// build, and far short of filling a disk.
 const MAX_COPY_LEN: u64 = 256 * 1024 * 1024;
 
+/// How long a client's copy may go without a byte arriving before the
+/// upload is given up on: the stall limit this machine's own downloads
+/// have. A client asleep mid-upload leaves its link half-open, and nothing
+/// else would ever end the wait.
+const UPLOAD_STALL: Duration = Duration::from_secs(crate::remote::install::STALL_SECS as u64);
+
 /// The request a client's first frame after the hellos makes, if it asks
 /// for its workspace's server rather than the `dispatch/1` bridge.
 pub fn server_request(frame: &Message) -> Option<Value> {
@@ -120,28 +126,30 @@ where
     let manifest = manifest::parse(&request["manifest"].to_string()).map_err(|e| malformed(format!("the client's {e}")))?;
     let client_cached = Target::host()
         .is_some_and(|t| request["cached"].as_array().is_some_and(|cached| cached.iter().any(|c| c == t.triple())));
-    let binary = install(sink, frames, manifest, client_cached).await?;
-    let _ = sink.send(frame(json!({ "type": "status", "status": ConnectStatus::StartingProxy }))).await;
     let identifier = peer_identifier(client_fingerprint, workspace);
-    let mut cmd = tokio::process::Command::new(&binary);
-    cmd.args(["proxy", "--identifier", &identifier]);
-    if request["reconnect"] == true {
-        cmd.arg("--reconnect");
-    }
-    if let Some(path) = path_with_th() {
-        cmd.env("PATH", path);
-    }
-    cmd.stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        // The link ending takes the proxy with it; the daemon it started
-        // lives on for the client's `--reconnect`.
-        .kill_on_drop(true);
-    cmd.spawn().map_err(|e| {
-        RemoteError::new(Stage::Spawn, Kind::Fixable, Remedy::ReinstallServer)
-            .with_status(ConnectStatus::StartingProxy)
-            .with_detail(format!("could not run {} proxy: {e}", binary.display()))
-    })
+    let reconnect = request["reconnect"] == true;
+    let run = move |binary: &Path| {
+        let mut cmd = tokio::process::Command::new(binary);
+        cmd.args(["proxy", "--identifier", &identifier]);
+        if reconnect {
+            cmd.arg("--reconnect");
+        }
+        if let Some(path) = path_with_th() {
+            cmd.env("PATH", path);
+        }
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            // The link ending takes the proxy with it; the daemon it started
+            // lives on for the client's `--reconnect`.
+            .kill_on_drop(true);
+        cmd.spawn().map_err(|e| {
+            RemoteError::new(Stage::Spawn, Kind::Fixable, Remedy::ReinstallServer)
+                .with_status(ConnectStatus::StartingProxy)
+                .with_detail(format!("could not run {} proxy: {e}", binary.display()))
+        })
+    };
+    install(sink, frames, manifest, client_cached, run).await
 }
 
 /// What the install, on a blocking worker, needs from the link.
@@ -152,14 +160,23 @@ enum Ask {
 }
 
 /// Run `peer::install` for `manifest` on a blocking worker, carrying its
-/// stages and its requests for the client's copy over the link.
-async fn install<Si, St>(sink: &mut Si, frames: &mut St, manifest: manifest::Manifest, client_cached: bool) -> Result<PathBuf, RemoteError>
+/// stages and its requests for the client's copy over the link, and `run`
+/// the verified binary there: the install runs it before another install
+/// can replace it.
+async fn install<Si, St>(
+    sink: &mut Si,
+    frames: &mut St,
+    manifest: manifest::Manifest,
+    client_cached: bool,
+    run: impl FnOnce(&Path) -> Result<Child, RemoteError> + Send + 'static,
+) -> Result<Child, RemoteError>
 where
     Si: Sink<Message, Error = WsError> + Unpin,
     St: Stream<Item = Result<Message, WsError>> + Unpin,
 {
     let (asks, mut asked) = mpsc::unbounded_channel();
     let fetches = asks.clone();
+    let starting = asks.clone();
     let mut installing = tokio::task::spawn_blocking(move || {
         let mut status = |status| {
             let _ = asks.send(Ask::Status(status));
@@ -170,7 +187,10 @@ where
             fetches.send(Ask::Fetch { cached, dest: dest.to_path_buf(), reply }).map_err(|_| gone())?;
             answer.recv().unwrap_or_else(|_| Err(gone()))
         };
-        crate::peer::install::install(&manifest, client_cached, &mut status, &mut fetch)
+        crate::peer::install::install(&manifest, client_cached, &mut status, &mut fetch, |binary| {
+            let _ = starting.send(Ask::Status(ConnectStatus::StartingProxy));
+            run(binary)
+        })
     });
     loop {
         tokio::select! {
@@ -189,7 +209,7 @@ where
                     let _ = sink.send(frame(json!({ "type": "status", "status": status }))).await;
                 }
                 Ask::Fetch { cached, dest, reply } => {
-                    let _ = reply.send(receive_copy(sink, frames, cached, &dest, Duration::from_secs(u64::from(crate::remote::install::STALL_SECS))).await);
+                    let _ = reply.send(receive_copy(sink, frames, cached, &dest, UPLOAD_STALL).await);
                 }
             },
         }
@@ -197,9 +217,10 @@ where
 }
 
 /// Ask the client for its copy of the release for this machine and write
-/// what arrives to `dest`. `Err` is what the install's `tried` records: the
-/// client's own reason when it has no copy.
-async fn receive_copy<Si, St>(sink: &mut Si, frames: &mut St, cached: bool, dest: &Path, _stall: Duration) -> Result<(), String>
+/// what arrives to `dest`, giving up once `stall` passes with nothing new
+/// arriving. `Err` is what the install's `tried` records: the client's own
+/// reason when it has no copy.
+async fn receive_copy<Si, St>(sink: &mut Si, frames: &mut St, cached: bool, dest: &Path, stall: Duration) -> Result<(), String>
 where
     Si: Sink<Message, Error = WsError> + Unpin,
     St: Stream<Item = Result<Message, WsError>> + Unpin,
@@ -210,9 +231,16 @@ where
     let written = |e: std::io::Error| format!("upload: {}: {e}", dest.display());
     let mut file = std::fs::File::create(dest).map_err(written)?;
     let mut received = 0u64;
+    // Only the copy's own frames count as progress: a link that answers
+    // pings but sends nothing is as stuck as a silent one.
+    let mut deadline = tokio::time::Instant::now() + stall;
     loop {
-        match frames.next().await {
+        let Ok(next) = tokio::time::timeout_at(deadline, frames.next()).await else {
+            return Err(format!("upload: the client stopped sending (nothing for {stall:?}, {received} bytes in)"));
+        };
+        match next {
             Some(Ok(Message::Binary(bytes))) => {
+                deadline = tokio::time::Instant::now() + stall;
                 received += bytes.len() as u64;
                 if received > MAX_COPY_LEN {
                     return Err(format!("upload: the client's copy is over {MAX_COPY_LEN} bytes"));

@@ -29,7 +29,13 @@
 //   `$XDG_DATA_HOME/term-hut/server`.
 //
 // Installs run one at a time: two clients (or a reconnect racing a connect)
-// asking for the same version must not extract over each other.
+// asking for the same version must not extract over each other, and the
+// binary a client's manifest vouched for is the one its proxy runs: the
+// proxy is started before the next install may touch the file. The one
+// wait that doesn't hold up everyone else is for a client's copy: it
+// arrives at that client's link speed (or, from a client asleep
+// mid-upload, not at all), into a temp name of its own, and is extracted
+// and verified once the install has its turn again.
 //
 // The version names a file on this machine and comes from another one, so
 // it is checked before it is used as one.
@@ -37,7 +43,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 use hut_proto::install::{self as planner, Channel, Downloader, Probe, Target};
 use hut_proto::manifest::{Manifest, Source};
@@ -68,18 +74,26 @@ pub fn checked_binary_name(channel: Channel, version: &str) -> Result<String, Re
 /// `.gz` is written to the path given; `Err` is what `tried` records.
 pub type Fetch<'a> = &'a mut dyn FnMut(bool, &Path) -> Result<(), String>;
 
+/// The install's turn: held from its first look at the server dir until
+/// the binary it verified runs, except while it waits on a client's copy.
+fn turn() -> MutexGuard<'static, ()> {
+    static INSTALLS: Mutex<()> = Mutex::new(());
+    INSTALLS.lock().unwrap_or_else(|p| p.into_inner())
+}
+
 /// Make sure the exact hut-server `manifest` names is installed on this
-/// machine, verified against `manifest`; the binary's path. `client_cached`
-/// says whether the client holds a verified copy for this machine's target.
+/// machine, verified against `manifest`, and `run` it (still in this
+/// install's turn, so it runs what was verified). `client_cached` says
+/// whether the client holds a verified copy for this machine's target.
 /// Each connection-UI stage is reported on `status` as it starts.
-pub fn install(
+pub fn install<T>(
     manifest: &Manifest,
     client_cached: bool,
     status: &mut dyn FnMut(ConnectStatus),
     fetch: Fetch<'_>,
-) -> Result<PathBuf, RemoteError> {
-    static INSTALLS: Mutex<()> = Mutex::new(());
-    let _one_at_a_time = INSTALLS.lock().unwrap_or_else(|p| p.into_inner());
+    run: impl FnOnce(&Path) -> Result<T, RemoteError>,
+) -> Result<T, RemoteError> {
+    let turn = turn();
     let mut statuses = Statuses::new(status);
     statuses.enter(ConnectStatus::Probing);
     let binary_name = checked_binary_name(manifest.channel, &manifest.version).map_err(|e| statuses.error(e))?;
@@ -123,8 +137,10 @@ pub fn install(
         artifact: None,
         statuses,
         fetch,
+        turn: Some(turn),
     };
-    installer.run(InstallRecovery::new(plan, env))
+    let binary = installer.run(InstallRecovery::new(plan, env))?;
+    run(&binary)
 }
 
 /// Performs the fallback chain's actions on this machine.
@@ -145,6 +161,8 @@ struct Installer<'a, 'f> {
     artifact: Option<PathBuf>,
     statuses: Statuses<'a>,
     fetch: Fetch<'f>,
+    /// The install's turn; given up only while fetching a client's copy.
+    turn: Option<MutexGuard<'static, ()>>,
 }
 
 impl Installer<'_, '_> {
@@ -347,7 +365,13 @@ impl Installer<'_, '_> {
             return StepOutcome::Failed(format!("upload: can't create {} ({e})", self.dir.display()));
         }
         let tmp = self.temp();
-        match (self.fetch)(cached, &tmp) {
+        // Other installs go ahead while the client sends (see the module
+        // comment); the steps after this one extract this copy over
+        // whatever they left, and verify it, in this install's turn again.
+        self.turn = None;
+        let fetched = (self.fetch)(cached, &tmp);
+        self.turn = Some(turn());
+        match fetched {
             Ok(()) => {
                 self.artifact = Some(tmp);
                 StepOutcome::Ok

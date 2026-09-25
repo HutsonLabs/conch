@@ -33,6 +33,9 @@
 // asleep", whatever the dial saw. A dial is bounded by 10 s, and a
 // reconnect's by half the reconnect attempt, so an attempt on a sleeping
 // device fails with that sentence rather than being timed out without one.
+// A machine that does answer, but with a certificate other than the pinned
+// one, is not a sleeping device: that is a `Fixable` handshake error that
+// says to pair again, since retrying can't change who holds the address.
 //
 // Paired devices' workspaces keep one session each in `sessions` (the same
 // `Sessions` as SSH workspaces', keyed by `PeerConn`), unless
@@ -113,7 +116,8 @@ impl PeerTransport {
     /// The device's peer WebSocket, with the hellos exchanged: our
     /// certificate, exactly its fingerprint pinned, and the same peer
     /// protocol on both ends. Everything short of the device's hello is the
-    /// device not answering.
+    /// device not answering, except a certificate that isn't the pinned
+    /// one: that is someone else answering.
     async fn dial(&self, limit: Duration) -> Result<PeerWs, RemoteError> {
         use crate::peer::normalize_fingerprint as norm;
         let pairing = crate::peer::store::get(&self.peer_id).ok_or_else(|| {
@@ -129,25 +133,30 @@ impl PeerTransport {
         let tls = crate::peer::route::client_tls(&pairing.fingerprint).map_err(|e| {
             RemoteError::new(Stage::Connect, Kind::Bug, Remedy::CopyDiagnostics).with_detail(format!("this device's TLS: {e}"))
         })?;
+        let offline = |why: String| offline_error(&why);
         let dialed = tokio::time::timeout(limit, async {
             let tcp = tokio::net::TcpStream::connect((ip.as_str(), port))
                 .await
-                .map_err(|e| format!("cannot reach {ip}:{port}: {e}"))?;
+                .map_err(|e| offline(format!("cannot reach {ip}:{port}: {e}")))?;
             let _ = tcp.set_nodelay(true);
             let name = rustls_pki_types::ServerName::try_from(crate::peer::tls::PEER_SERVER_NAME)
-                .map_err(|e| format!("bad peer server name: {e}"))?;
-            let tls = tokio_rustls::TlsConnector::from(tls)
-                .connect(name, tcp)
-                .await
-                .map_err(|e| format!("TLS with {ip}:{port} failed: {e}"))?;
-            let presented = crate::peer::tls::presented_fingerprint(tls.get_ref().1)?;
+                .map_err(|e| offline(format!("bad peer server name: {e}")))?;
+            let tls = tokio_rustls::TlsConnector::from(tls).connect(name, tcp).await.map_err(|e| {
+                let why = format!("TLS with {ip}:{port} failed: {e}");
+                if rejected_certificate(&e) {
+                    identity_error(&self.peer_id, &format!("{ip}:{port}"), &why)
+                } else {
+                    offline(why)
+                }
+            })?;
+            let presented = crate::peer::tls::presented_fingerprint(tls.get_ref().1).map_err(offline)?;
             let url = format!("ws://{}{}", crate::peer::tls::PEER_SERVER_NAME, crate::peer::route::PEER_WS_PATH);
             let (mut ws, _) = tokio_tungstenite::client_async(url, tls)
                 .await
-                .map_err(|e| format!("the peer WebSocket was refused: {e}"))?;
-            ws.send(Message::text(crate::peer::route::local_hello()?.to_string()))
+                .map_err(|e| offline(format!("the peer WebSocket was refused: {e}")))?;
+            ws.send(Message::text(crate::peer::route::local_hello().map_err(offline)?.to_string()))
                 .await
-                .map_err(|e| format!("the hello was not sent: {e}"))?;
+                .map_err(|e| offline(format!("the hello was not sent: {e}")))?;
             let greeting = loop {
                 match ws.next().await {
                     Some(Ok(Message::Text(t))) => break Some(t.to_string()),
@@ -156,12 +165,12 @@ impl PeerTransport {
                     _ => break None,
                 }
             };
-            Ok::<_, String>((ws, presented, greeting))
+            Ok::<_, RemoteError>((ws, presented, greeting))
         })
         .await;
         let (ws, presented, greeting) = match dialed {
             Ok(Ok(dialed)) => dialed,
-            Ok(Err(why)) => return Err(offline_error(&why)),
+            Ok(Err(err)) => return Err(err),
             Err(_) => return Err(offline_error(&format!("no answer from {ip}:{port} within {} ms", limit.as_millis()))),
         };
         let handshake = |kind: Kind, detail: String| {
@@ -393,6 +402,30 @@ pub fn mismatch_error(mismatch: &Mismatch) -> RemoteError {
     RemoteError::new(Stage::Handshake, Kind::Fixable, Remedy::CopyDiagnostics)
         .with_status(ConnectStatus::Handshaking)
         .with_detail(mismatch.reason())
+}
+
+/// Whether a TLS connect failed because we refused the certificate the
+/// other end presented (with pinning: it isn't the paired device's).
+fn rejected_certificate(e: &std::io::Error) -> bool {
+    e.get_ref()
+        .and_then(|inner| inner.downcast_ref::<tokio_rustls::rustls::Error>())
+        .is_some_and(|e| matches!(e, tokio_rustls::rustls::Error::InvalidCertificate(_)))
+}
+
+/// The error for a device's address answering with a certificate other
+/// than the one paired: another machine has that address now, or the
+/// device's identity changed. Retrying can't fix either, and the device may
+/// well be awake, so it isn't "offline or asleep"; pairing again can.
+/// `why` is what the TLS handshake said.
+pub fn identity_error(peer_id: &str, addr: &str, why: &str) -> RemoteError {
+    let device = crate::peer::store::get(peer_id).map_or_else(|| peer_id.to_string(), |p| p.display_name);
+    RemoteError::new(Stage::Handshake, Kind::Fixable, Remedy::CopyDiagnostics)
+        .with_status(ConnectStatus::Handshaking)
+        .with_tried(vec![why.to_string()])
+        .with_detail(format!(
+            "{addr} answered with a certificate that isn't {device}'s paired one: another machine has that address, \
+             or the device's identity changed — pair the device again"
+        ))
 }
 
 /// The error for a paired device that can't be reached at all (asleep,
