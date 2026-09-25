@@ -17,7 +17,9 @@
 // forgiveness rules require: while serving, the daemon keeps looking for a
 // newer complete connection, between frames and while a write is blocked,
 // and when one arrives it closes the current one (its proxy exits) and
-// serves the newcomer from the same replay buffer.
+// serves the newcomer from the same replay buffer. A connection whose writes
+// make no progress for `STALL_LIMIT` is closed without waiting for one: its
+// client has missed its heartbeats and is about to reconnect anyway.
 //
 // Each served command runs on its own thread (`handlers`), as Zed runs each
 // request as its own task: a 60 s `git push` must not hold up the heartbeat
@@ -32,7 +34,10 @@
 // client is attached: a reply or event that finishes then is buffered and
 // reaches the next client in its resync, like any other unacked send. Only
 // events are bounded while detached (`EVENT_BUDGET`): past it the oldest go,
-// never a reply, and the resync's `Ack` says how many were lost. A new
+// never a reply, and the resync's `Ack` says how many were lost. Every
+// connection's end counts as detached, a takeover included, so what piled
+// up behind a stalled proxy is held to the budget before the newcomer's
+// resync, and the stall limit bounds how much can pile up at all. A new
 // connection writes nothing until the client's first message, so the
 // resync's resend comes first and the ids the client sees never skip.
 //
@@ -60,7 +65,7 @@ use prost::Message;
 use crate::handlers::{self, Services};
 use crate::log::{log, Level, ServerLog};
 use crate::pid_file::PidLock;
-use crate::{EVENT_BUDGET, EVENT_BUDGET_ENV, FAULT_ENV, IDLE_ENV, IDLE_TIMEOUT, TMUX_SOCKET_ENV};
+use crate::{EVENT_BUDGET, EVENT_BUDGET_ENV, FAULT_ENV, IDLE_ENV, IDLE_TIMEOUT, STALL_LIMIT, TMUX_SOCKET_ENV};
 
 /// Unacknowledged server → client envelopes kept for replay: no limit, as in
 /// Zed. A count can't tell a client that is gone from one that is merely
@@ -164,6 +169,10 @@ pub fn run(args: RunArgs) -> ExitCode {
             },
         };
         newer = session.serve(conn, &listeners, server_log);
+        // However briefly, nothing is attached now: what piled up behind the
+        // last connection (a stalled one's backlog, before a takeover) is
+        // held to the budget before the next resync resends it.
+        session.absorb_detached();
     };
     remove_own_files(&args);
     status
@@ -416,6 +425,8 @@ struct Session {
 enum Stop {
     /// The stdout socket failed.
     WriteFailed(std::io::Error),
+    /// The write made no progress for `STALL_LIMIT`.
+    Stalled,
     /// A newer connection arrived while the write was blocked.
     Replaced(Connection),
 }
@@ -552,6 +563,10 @@ impl Session {
                 Ok(()) => {}
                 Err(Stop::WriteFailed(e)) => {
                     log(Level::Warn, format_args!("writing to the client failed: {e}"));
+                    break None;
+                }
+                Err(Stop::Stalled) => {
+                    log(Level::Warn, format_args!("the client read nothing for {STALL_LIMIT:?}; dropped it"));
                     break None;
                 }
                 Err(Stop::Replaced(newer)) => break Some(newer),
@@ -726,21 +741,29 @@ struct Out<'a> {
 impl Out<'_> {
     /// Write one whole frame. A write that times out is resumed where it
     /// stopped, so a slow client still gets an intact stream; it only ends
-    /// if the socket fails or a newer connection is waiting.
+    /// if the socket fails, a newer connection is waiting, or nothing has
+    /// gone out for `STALL_LIMIT`.
     fn write_frame(&self, env: &Envelope) -> Result<(), Stop> {
         let frame = encode_frame(env).map_err(|e| {
             Stop::WriteFailed(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{e:?}")))
         })?;
         let mut rest = &frame[..];
         let mut stream = self.stream;
+        let mut progress = Instant::now();
         while !rest.is_empty() {
             match stream.write(rest) {
                 Ok(0) => return Err(Stop::WriteFailed(std::io::ErrorKind::WriteZero.into())),
-                Ok(n) => rest = &rest[n..],
+                Ok(n) => {
+                    rest = &rest[n..];
+                    progress = Instant::now();
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
                     if let Some(newer) = self.listeners.newcomer() {
                         return Err(Stop::Replaced(newer));
+                    }
+                    if progress.elapsed() >= STALL_LIMIT {
+                        return Err(Stop::Stalled);
                     }
                 }
                 Err(e) => return Err(Stop::WriteFailed(e)),

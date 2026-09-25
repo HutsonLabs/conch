@@ -219,7 +219,13 @@ impl Installs {
             }
         };
         if let Some(r) = self.running.lock().unwrap().get_mut(id) {
-            r.pgid = Some(child.id() as i32);
+            let pgid = child.id() as i32;
+            r.pgid = Some(pgid);
+            // A cancel that came while the spawn was under way found no
+            // group to kill; it is killed now, before any of it runs long.
+            if r.cancelled {
+                unsafe { libc::kill(-pgid, libc::SIGTERM) };
+            }
         }
 
         let (tx, rx) = mpsc::channel::<String>();

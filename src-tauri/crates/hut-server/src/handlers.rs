@@ -44,10 +44,11 @@
 //   `HUT_SERVER_TMUX_SOCKET` names instead, for tests), plain login shells
 //   otherwise.
 //
-// The `agents` capability serves the new-agent launch, the listing, stop
-// and forget. Its other commands (answering an agent, the context card,
-// the CLI's trust and registry, transcripts, housekeeping) still run only
-// in the app (`NOT_YET`), and are refused as unserved by name.
+// The `agents` capability is the daemon host's agents and Claude Code CLI:
+// the new-agent launch, the listing, stop and forget, answering an agent's
+// prompt, the context card, the CLI's trust, registry and transcripts, and
+// the dashboard's housekeeping reads, all with the daemon's `$HOME` and
+// `$PATH`.
 //
 // A reply must fit in one frame. The reads are capped by hut-core, but a
 // JSON-escaped text, a diff of a large generated file or a deep listing can
@@ -60,6 +61,7 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use hut_core::agents::{self, Host, LaunchRequest};
+use hut_core::{agent_context, answers, claude_cli, housekeep, sessions};
 use hut_core::git_watch::{Statuses, Worktrees};
 use hut_core::lsp::{Doc, Lsp};
 use hut_core::lsp_install::{self, Installs};
@@ -79,23 +81,6 @@ pub const SERVED: [Cap; 7] = [Cap::Fs, Cap::Search, Cap::Git, Cap::Watch, Cap::L
 /// on what a routed command started (a watch, a terminal, an install).
 pub const COMPANIONS: [&str; 7] =
     ["fs_unwatch", "fs_watch_files", "pty_write", "pty_resize", "pty_kill", "unwatch_worktrees", "lsp_install_cancel"];
-
-/// `agents` commands that still run only in the app: their host-side code
-/// lives in src-tauri and has not moved to hut-core.
-pub const NOT_YET: [&str; 12] = [
-    "agent_answer_permission",
-    "agent_answer_text",
-    "agent_context",
-    "claude_agents_registry",
-    "claude_trust_status",
-    "claude_trust_grant",
-    "sessions_list",
-    "sessions_clear",
-    "session_delete",
-    "session_transcript",
-    "housekeep_session_tree",
-    "housekeep_footprint",
-];
 
 /// The deepest `fs_list` `depth` served: a tree view expands a few levels
 /// ahead, and a huge depth on `/` must not walk the whole disk into one reply.
@@ -118,7 +103,7 @@ pub fn check(cmd: &str) -> Result<(), RemoteError> {
         return Ok(());
     }
     let cap = match command_cap(cmd).map(|c| c.route) {
-        Some(Route::Cap(cap)) if SERVED.contains(&cap) && !NOT_YET.contains(&cmd) => return Ok(()),
+        Some(Route::Cap(cap)) if SERVED.contains(&cap) => return Ok(()),
         Some(Route::Cap(cap)) => cap,
         // A terminal on a peer is the `pty` cap's, served here; over SSH it
         // never reaches the server at all.
@@ -554,8 +539,7 @@ fn terminal(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteError> {
     }
 }
 
-/// The `agents` commands this build serves, on this host's `$HOME` and
-/// `$PATH`.
+/// The `agents` commands, on this host's `$HOME` and `$PATH`.
 fn agent(cmd: &str, a: &Args) -> Result<Value, RemoteError> {
     let host = || Host::current().map_err(failed);
     match cmd {
@@ -569,6 +553,29 @@ fn agent(cmd: &str, a: &Args) -> Result<Value, RemoteError> {
         "agent_forget" => done(agents::forget(&host()?, &[a.get("agentId")?])),
         "agents_stop_all" => done(agents::stop(&host()?, &a.get::<Vec<String>>("agentIds")?)),
         "agents_clear_all" => done(agents::forget(&host()?, &a.get::<Vec<String>>("agentIds")?)),
+        "agent_answer_permission" => {
+            let (id, decision): (String, String) = (a.get("agentId")?, a.get("decision")?);
+            let request_id: Option<Value> = a.get("requestId")?;
+            reply(answers::answer_permission(&host()?, &id, &decision, request_id.as_ref()))
+        }
+        "agent_answer_text" => {
+            let (id, text): (String, String) = (a.get("agentId")?, a.get("text")?);
+            reply(answers::answer_text(&host()?, &id, &text))
+        }
+        "agent_context" => reply(agent_context::agent_context(&home()?, &a.get::<String>("cwd")?)),
+        "claude_trust_status" => reply(claude_cli::trust_status(&home()?, &a.get::<String>("path")?)),
+        "claude_trust_grant" => done(claude_cli::trust_grant(&home()?, &a.get::<String>("path")?)),
+        "claude_agents_registry" => reply(claude_cli::agents_registry(&host()?)),
+        "sessions_list" => reply(sessions::list(&home()?)),
+        "sessions_clear" => reply(sessions::clear(&home()?)),
+        "session_delete" => reply(sessions::delete(&home()?, &a.get::<String>("id")?)),
+        "session_transcript" => reply(sessions::transcript(&home()?, &a.get::<String>("id")?)),
+        "housekeep_session_tree" => {
+            let (id, live): (String, bool) = (a.get("agentId")?, a.get("live")?);
+            let label: Option<String> = a.get("label")?;
+            reply(housekeep::session_tree(&home()?, &id, label.as_deref().unwrap_or(""), live))
+        }
+        "housekeep_footprint" => reply(housekeep::footprint(&a.get::<String>("cwd")?)),
         _ => Err(bug(format!("{cmd} is routed to a served capability but has no handler"))),
     }
 }

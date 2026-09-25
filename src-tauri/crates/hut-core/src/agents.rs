@@ -38,7 +38,7 @@ const PRUNE_AFTER_SECS: u64 = 14 * 24 * 60 * 60;
 
 /// How much of out.ndjson a snapshot carries: enough for the state
 /// derivation's window, bounded so a long transcript isn't read whole.
-const OUT_TAIL_CAP: u64 = 64 * 1024;
+pub(crate) const OUT_TAIL_CAP: u64 = 64 * 1024;
 
 /// How much of err.log a snapshot carries.
 const ERR_TAIL_CAP: u64 = 8 * 1024;
@@ -64,7 +64,7 @@ impl Host {
 
     /// Run a short-lived snippet through `/bin/sh` with this host's HOME and
     /// PATH, answering (stdout, stderr).
-    fn run(&self, script: &str) -> Result<(String, String), CoreError> {
+    pub(crate) fn run(&self, script: &str) -> Result<(String, String), CoreError> {
         let out = Command::new("/bin/sh")
             .arg("-c")
             .arg(script)
@@ -81,7 +81,7 @@ impl Host {
 // --- shell snippets ---------------------------------------------------------------
 
 /// Single-quote for a POSIX shell (close, escape, reopen).
-fn q(s: &str) -> String {
+pub(crate) fn q(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
@@ -111,7 +111,7 @@ fn q(s: &str) -> String {
 //                  current process, so agents spawned before fingerprints
 //                  existed aren't orphaned mid-run; every probe after that
 //                  enforces the recorded fingerprint.
-const LIVENESS_FNS: &str = r#"hut_fp() {
+pub(crate) const LIVENESS_FNS: &str = r#"hut_fp() {
   hut_r=$(LC_ALL=C TZ=UTC0 ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//;s/ *$//')
   if [ -z "$hut_r" ] && [ -r "${HUT_PROC:-/proc}/$1/stat" ]; then
     hut_r="j$(sed 's/^.*) //' "${HUT_PROC:-/proc}/$1/stat" 2>/dev/null | awk '{print $20}')"
@@ -135,7 +135,7 @@ fn valid_id(id: &str) -> bool {
     id.starts_with("ag_") && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-fn check_id(id: &str) -> Result<(), CoreError> {
+pub(crate) fn check_id(id: &str) -> Result<(), CoreError> {
     if valid_id(id) {
         Ok(())
     } else {
@@ -543,7 +543,7 @@ pub fn snapshot(host: &Host, id: &str) -> Option<DirSnapshot> {
 
 /// The tail of `path`, at most `cap` bytes, lossily. A missing file is an
 /// empty tail: err.log may not exist yet, and absence is not an error here.
-fn read_tail(path: &Path, cap: u64) -> String {
+pub(crate) fn read_tail(path: &Path, cap: u64) -> String {
     let Ok(mut f) = std::fs::File::open(path) else { return String::new() };
     let len = f.metadata().map(|m| m.len()).unwrap_or(0);
     if len > cap {
