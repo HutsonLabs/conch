@@ -66,3 +66,6 @@ lto = true
 
 [dev-dependencies]
 bytes = "1" # ChannelMsg payloads in the exec-fold tests; already in the graph via russh
+# tests/command_caps.rs checks every conn-taking dispatch command against
+# hut_proto::caps::COMMAND_CAPS.
+hut-proto = { path = "crates/hut-proto" }

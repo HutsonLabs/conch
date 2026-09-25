@@ -9,3 +9,20 @@
 //
 // Messages are hand-written `#[derive(prost::Message)]` structs rather than
 // generated from .proto files, so the build needs no protoc.
+//
+// Every stateful piece is a plain state machine that takes the current time as
+// a `Duration` since an arbitrary origin: the caller owns the clock, so tests
+// drive it by hand and production passes `Instant::elapsed` of a fixed start.
+
+pub mod caps;
+pub mod codec;
+pub mod envelope;
+pub mod error;
+pub mod heartbeat;
+pub mod hello;
+pub mod install;
+pub mod recovery;
+pub mod replay;
+
+pub use envelope::Envelope;
+pub use error::{Kind, Remedy, RemoteError, Stage};
