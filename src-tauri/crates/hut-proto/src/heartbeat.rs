@@ -11,7 +11,7 @@
 
 use std::time::Duration;
 
-use crate::RemoteError;
+use crate::{ConnectStatus, Kind, Remedy, RemoteError, Stage};
 
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
 pub const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -104,14 +104,17 @@ pub struct Link {
     state: LinkState,
     /// When the initial connect began; it times out from here.
     started_at: Duration,
-    /// The failure that ended the initial connect, until a connect succeeds.
+    /// Why the link is `Disconnected`: always the most recent failure.
     error: Option<RemoteError>,
+    /// What each failed attempt of the current reconnect round was, for the
+    /// error recorded when the round runs out.
+    tried: Vec<String>,
 }
 
 impl Link {
     /// Start the initial connect at `now`.
     pub fn new(now: Duration) -> Self {
-        Self { state: LinkState::Connecting, started_at: now, error: None }
+        Self { state: LinkState::Connecting, started_at: now, error: None, tried: Vec::new() }
     }
 
     pub fn state(&self) -> LinkState {
@@ -119,10 +122,17 @@ impl Link {
     }
 
     /// Advance to `now`; an initial connect older than
-    /// `INITIAL_CONNECT_TIMEOUT` gives up (`Disconnected`).
+    /// `INITIAL_CONNECT_TIMEOUT` gives up (`Disconnected`) with a transient
+    /// connect error, so the chip can say why and offer Retry.
     pub fn poll(&mut self, now: Duration) -> LinkState {
         if self.state == LinkState::Connecting && now >= self.started_at + INITIAL_CONNECT_TIMEOUT {
             self.state = LinkState::Disconnected;
+            self.error = Some(
+                connect_gave_up().with_detail(format!(
+                    "no connection within {} s",
+                    INITIAL_CONNECT_TIMEOUT.as_secs()
+                )),
+            );
         }
         self.state
     }
@@ -132,6 +142,7 @@ impl Link {
     pub fn on_connected(&mut self) {
         self.state = LinkState::Connected;
         self.error = None;
+        self.tried.clear();
     }
 
     /// The heartbeat asked for a reconnect (or the transport closed). Only a
@@ -143,14 +154,22 @@ impl Link {
         }
     }
 
-    /// The current reconnect attempt failed.
+    /// The current reconnect attempt failed. The last one of the round
+    /// leaves the link `Disconnected` with a transient connect error listing
+    /// every attempt, replacing whatever an earlier round recorded.
     pub fn on_reconnect_failed(&mut self) {
         if let LinkState::Reconnecting { attempt } = self.state {
-            self.state = if attempt < MAX_RECONNECT_ATTEMPTS {
-                LinkState::Reconnecting { attempt: attempt + 1 }
+            self.tried.push(format!("reconnect attempt {attempt} failed"));
+            if attempt < MAX_RECONNECT_ATTEMPTS {
+                self.state = LinkState::Reconnecting { attempt: attempt + 1 };
             } else {
-                LinkState::Disconnected
-            };
+                self.state = LinkState::Disconnected;
+                self.error = Some(
+                    connect_gave_up()
+                        .with_tried(std::mem::take(&mut self.tried))
+                        .with_detail(format!("{MAX_RECONNECT_ATTEMPTS} reconnect attempts failed")),
+                );
+            }
         }
     }
 
@@ -166,7 +185,9 @@ impl Link {
         }
     }
 
-    /// Why the initial connect failed, until a connect succeeds.
+    /// Why the link is `Disconnected`: the most recent failure (a failed or
+    /// timed-out initial connect, or a reconnect round that ran out). `None`
+    /// while connecting, connected, or reconnecting.
     pub fn error(&self) -> Option<&RemoteError> {
         self.error.as_ref()
     }
@@ -179,6 +200,7 @@ impl Link {
     pub fn on_wake(&mut self) {
         if let LinkState::Reconnecting { .. } = self.state {
             self.state = LinkState::Reconnecting { attempt: 1 };
+            self.tried.clear();
         }
     }
 
@@ -188,10 +210,20 @@ impl Link {
     }
 
     /// From `Disconnected`, run a new round of Zed's reconnect attempts (the
-    /// background retry, a wake, or the user pressed Retry).
+    /// background retry, a wake, or the user pressed Retry). The previous
+    /// error is dropped: it no longer describes a link that is trying again,
+    /// and the round records its own if it fails.
     pub fn restart_reconnect(&mut self) {
         if self.state == LinkState::Disconnected {
             self.state = LinkState::Reconnecting { attempt: 1 };
+            self.error = None;
+            self.tried.clear();
         }
     }
+}
+
+/// The error for a connect the link gave up on without a more specific
+/// failure from the transport: transient, so Retry is the remedy.
+fn connect_gave_up() -> RemoteError {
+    RemoteError::new(Stage::Connect, Kind::Transient, Remedy::Retry).with_status(ConnectStatus::Connecting)
 }

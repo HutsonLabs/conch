@@ -78,8 +78,10 @@ use Route::{Cap as On, LocalOnly, SshTerminal};
 /// plan's table carry a comment saying why they belong where they are. A
 /// `read` only looks, so running it twice is harmless; everything that
 /// changes the host, starts a watcher or process, or is local-only connection
-/// management is a `mutation`. LSP queries are reads: the edits they return
-/// are applied by separate writes.
+/// management is a `mutation`. LSP queries are reads, rename and
+/// codeAction/resolve included: they return a WorkspaceEdit that the editor
+/// applies with separate writes. executeCommand is a mutation because the
+/// server applies its own changes (workspace/applyEdit).
 static COMMAND_CAPS: &[CommandCap] = &[
     // ---- fs: list, stat, read, write, create, rename, trash, realpath, upload
     read("fs_list", On(Fs)),
@@ -154,10 +156,10 @@ static COMMAND_CAPS: &[CommandCap] = &[
     read("lsp_references", On(Lsp)),
     read("lsp_signature_help", On(Lsp)),
     read("lsp_prepare_rename", On(Lsp)),
-    mutation("lsp_rename", On(Lsp)),
+    read("lsp_rename", On(Lsp)),
     read("lsp_formatting", On(Lsp)),
     read("lsp_code_action", On(Lsp)),
-    mutation("lsp_code_action_resolve", On(Lsp)),
+    read("lsp_code_action_resolve", On(Lsp)),
     mutation("lsp_execute_command", On(Lsp)),
     read("lsp_document_symbols", On(Lsp)),
     // Server discovery and auto-install act on the host that will run the
