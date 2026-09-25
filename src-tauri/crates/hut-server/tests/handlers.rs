@@ -719,3 +719,129 @@ fn a_tree_three_levels_deep_takes_at_most_one_request_per_level() {
     let flat = server.ok("fs_list", json!({ "path": p(&root) }));
     assert!(flat.get("children").is_none(), "{flat}");
 }
+
+// ---------------------------------------------------------------------------
+// Review follow-up: bounded replies, option injection, `~` and relative paths
+// ---------------------------------------------------------------------------
+
+/// A 12 MiB file (under hut-core's read cap) of control characters, whose
+/// JSON-escaped text (`\u0001`, six bytes each) is past the 64 MiB frame
+/// limit.
+fn oversized_text(server: &Server) -> PathBuf {
+    let file = server.dir("huge").join("controls.txt");
+    std::fs::write(&file, vec![1u8; 12 * 1024 * 1024]).unwrap();
+    file
+}
+
+/// A reply too large for one frame is an `Error` the user can act on, and
+/// the connection carries on.
+#[test]
+fn a_reply_over_the_frame_limit_is_an_error_and_the_session_stays_usable() {
+    let mut server = Server::start();
+    let file = oversized_text(&server);
+    let e = server.err("fs_read_text", json!({ "path": p(&file) }));
+    let r = remote(&e);
+    assert_eq!((r.stage, r.kind), (Stage::Command, Kind::Fixable), "{e:?}");
+    assert!(r.detail.contains("too large"), "the detail says why: {:?}", r.detail);
+    ping_ok(&mut server.link, &mut server.s);
+    assert_eq!(server.ok("fs_read_text", json!({ "path": p(&server.repo("after").join("alpha.txt")) })), json!("alpha\n"));
+}
+
+/// An oversized reply that is still unacknowledged when the client
+/// reconnects is replayed as its error, not as a frame that can never be
+/// written (which would drop every reconnect in turn).
+#[test]
+fn an_oversized_reply_replayed_after_a_reconnect_does_not_loop() {
+    let mut server = Server::start();
+    let file = oversized_text(&server);
+    let req = server.s.stamp(request_with("fs_read_text", &json!({ "path": p(&file) })));
+    server.link.send(&req);
+    // Give the handler time to finish while this connection is still up,
+    // then reconnect without reading its reply.
+    std::thread::sleep(Duration::from_secs(2));
+
+    for round in 0..2 {
+        server.link = connect(&server.paths);
+        let flush = server.s.flush_request(req.id + 1 + round);
+        server.link.send(&flush);
+        let mut reply = None;
+        let mut flushed = false;
+        let deadline = std::time::Instant::now() + WAIT;
+        while std::time::Instant::now() < deadline && !(flushed && reply.is_some()) {
+            let Some(env) = server.link.recv(Duration::from_millis(50)) else { continue };
+            if env.responding_to == Some(flush.id) {
+                flushed = true;
+            } else if env.responding_to == Some(req.id) {
+                reply = Some(env);
+            }
+        }
+        assert!(flushed, "round {round}: the flush is acknowledged; side channel: {}", server.link.side_text());
+        if round == 0 {
+            // Replayed on the first reconnect, then left unacknowledged
+            // (not accepted) so the second reconnect replays it again.
+            let reply = reply.expect("the unread reply is replayed");
+            let e = reply_result("fs_read_text", reply).expect_err("an oversized reply is an error");
+            assert_eq!(remote(&e).kind, Kind::Fixable, "{e:?}");
+        }
+    }
+    ping_ok(&mut server.link, &mut server.s);
+}
+
+/// `fs_list`'s `depth` is bounded: a huge one can't walk a whole disk into
+/// one reply.
+#[test]
+fn fs_list_depth_is_clamped() {
+    let mut server = Server::start();
+    let root = server.dir("deep");
+    let mut dir = root.clone();
+    for n in 0..12 {
+        dir = dir.join(format!("l{n}"));
+    }
+    std::fs::create_dir_all(&dir).unwrap();
+    let got = server.ok("fs_list", json!({ "path": p(&root), "depth": 50 }));
+    fn levels(v: &Value) -> usize {
+        1 + v.get("children").and_then(Value::as_object).map_or(0, |c| c.values().map(levels).max().unwrap_or(0))
+    }
+    let n = levels(&got);
+    assert!((3..=8).contains(&n), "depth 50 lists between 3 and 8 levels, got {n}");
+}
+
+/// A branch or revision is never read as a git option: `git checkout -f`
+/// would silently throw away the work tree's edits.
+#[test]
+fn branch_names_that_look_like_options_are_refused() {
+    let mut server = Server::start();
+    let repo = server.repo("inj");
+    std::fs::write(repo.join("alpha.txt"), "unsaved work\n").unwrap();
+    for branch in ["-f", "--detach", "--orphan=x"] {
+        let e = server.err("git_checkout", json!({ "path": p(&repo), "branch": branch }));
+        assert_eq!(remote(&e).stage, Stage::Command, "{branch}: {e:?}");
+        assert_eq!(std::fs::read_to_string(repo.join("alpha.txt")).unwrap(), "unsaved work\n", "{branch}: edits survive");
+        assert_eq!(git_out(&repo, "rev-parse --abbrev-ref HEAD").trim(), "main", "{branch}");
+    }
+    for checkout in [true, false] {
+        let e = server.err("git_branch_create", json!({ "path": p(&repo), "name": "-f", "checkout": checkout }));
+        assert_eq!(remote(&e).stage, Stage::Command, "{e:?}");
+    }
+    assert_eq!(std::fs::read_to_string(repo.join("alpha.txt")).unwrap(), "unsaved work\n");
+    assert_eq!(git_out(&repo, "rev-parse --abbrev-ref HEAD").trim(), "main");
+}
+
+/// `~`, `~/…` and relative paths resolve against the daemon's `$HOME`, for
+/// every command's paths, not only realpath and trash.
+#[test]
+fn tilde_and_relative_paths_resolve_against_the_servers_home() {
+    let mut server = Server::start();
+    let sub = server.home.path().join("proj");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(sub.join("note.txt"), "at home\n").unwrap();
+
+    assert_eq!(server.ok("fs_read_text", json!({ "path": "~/proj/note.txt" })), json!("at home\n"));
+    assert_eq!(server.ok("fs_read_text", json!({ "path": "proj/note.txt" })), json!("at home\n"));
+    let listed = server.ok("fs_list", json!({ "path": "~/proj" }));
+    assert_eq!(untokened(listed), to_json!(fs::list(&sub, true, Sort::Name).unwrap()));
+    let home_list = server.ok("fs_list", json!({ "path": "~" }));
+    assert!(home_list["entries"].as_array().unwrap().iter().any(|e| e["name"] == json!("proj")), "{home_list}");
+    server.ok("fs_create", json!({ "path": "proj/made.txt", "isDir": false }));
+    assert!(sub.join("made.txt").is_file());
+}
