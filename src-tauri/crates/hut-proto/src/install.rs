@@ -43,6 +43,9 @@ pub enum Target {
 }
 
 impl Target {
+    /// Every target a release ships an asset for.
+    pub const ALL: [Target; 3] = [Target::X86_64Linux, Target::Aarch64Linux, Target::Aarch64Darwin];
+
     /// The Rust target triple, which is also the release asset's suffix.
     pub fn triple(self) -> &'static str {
         match self {
@@ -140,7 +143,7 @@ pub fn binary_name(channel: Channel, version: &str) -> String {
 
 /// The GitHub release asset for one target.
 pub fn download_url(channel: Channel, version: &str, target: Target) -> String {
-    format!("{RELEASES}/v{version}/{}-{}.gz", binary_name(channel, version), target.triple())
+    format!("{RELEASES}/v{version}/{}", crate::manifest::asset_name(channel, version, target))
 }
 
 /// Decide the install plan. `upload_binary_over_ssh` is the

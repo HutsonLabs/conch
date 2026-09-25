@@ -1,0 +1,69 @@
+# The docker-backed remote suites (docs/plans/remote-server.md, F2.2): the
+# conformance suite, the sshd/asset fixture self-test, and the paired-peer
+# suites, run with HUT_SSH_IT=1 against the fixtures in docker/sshd-test/.
+# GitHub-hosted runners can't give them what they need (a docker daemon that
+# bind-mounts from $HOME, and two `th web` daemons with their own ports), so
+# they run on the self-hosted linux box.
+#
+# Runs on the host, not in a container: scripts/sshd-fixture.sh bind-mounts
+# its state dir into the fixture containers, and a path inside a job container
+# means nothing to the host's docker daemon. So the runner host needs rust,
+# docker (usable without sudo), and the Tauri linux build deps
+# (libwebkit2gtk-4.1-dev and friends, as in release-linux.yml). The first
+# step checks for them and says what is missing.
+#
+# Kept out of nightly.yml on purpose: the web-container runner is not always
+# registered, and a job queued forever there would hold the nightly's
+# concurrency group and stall every later release. Here a stranded run only
+# blocks the next run of this workflow, which cancels it.
+#
+# Triggers: pushes to main and to the remote-server branch, and by hand. Not
+# pull requests: the runner is self-hosted on the LAN and the repo is public.
+name: remote-it
+on:
+  push:
+    branches: [main, remote-server]
+  workflow_dispatch:
+
+concurrency:
+  group: remote-it-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  ssh-it:
+    runs-on: [self-hosted, web-container]
+    timeout-minutes: 90
+    env:
+      HUT_SSH_IT: 1
+      # One fixture namespace per run: containers from an earlier, cancelled
+      # run are never reused mid-teardown.
+      HUT_FIXTURE_SCOPE: ci-${{ github.run_id }}
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: runner has the toolchain
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          missing=""
+          for tool in cargo docker jq pkg-config; do
+            command -v "$tool" >/dev/null || missing="$missing $tool"
+          done
+          pkg-config --exists webkit2gtk-4.1 2>/dev/null || missing="$missing libwebkit2gtk-4.1-dev"
+          docker info >/dev/null 2>&1 || missing="$missing docker-daemon-access"
+          if [ -n "$missing" ]; then
+            echo "web-container runner is missing:$missing"; exit 1
+          fi
+
+      - name: cargo test (HUT_SSH_IT=1)
+        working-directory: src-tauri
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cargo test --workspace
+
+      - name: tear down fixtures
+        if: always()
+        run: scripts/sshd-fixture.sh down --all

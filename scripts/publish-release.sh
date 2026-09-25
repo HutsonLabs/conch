@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# Publish the staged artifacts (macOS dmg + linux deb) as release assets on the
-# public mirror, HutsonLabs/termhut.hutsonlabs.com.
+# Publish the staged artifacts (macOS dmg, hut-server assets, linux deb) as
+# release assets on the public mirror, HutsonLabs/termhut.hutsonlabs.com.
 # Run after the release commit is tagged and pushed (see .claude/skills/release):
 # the release attaches to tag v<version>, which must already exist on origin.
 #
-# Everything users fetch — the updater tarball, the dmg, the deb — lives on the
-# releases repo, not the source repo: the updater endpoint and every published
-# download URL point there, and installed clients keep fetching from it. The
-# minisign signature inside latest.json is what clients trust; GitHub is just
-# dumb hosting.
+# Everything users fetch — the updater tarball, the dmg, the deb, and the
+# hut-server binaries remote hosts download — lives on the releases repo, not
+# the source repo: the updater endpoint and every published download URL point
+# there, and installed clients keep fetching from it. The minisign signature
+# inside latest.json is what clients trust (and the embedded manifest's hashes,
+# for hut-server); GitHub is just dumb hosting.
 #
 # Auth: GITHUB_TOKEN env var if set, else the github.com entry in the macOS git
 # credential store (populated by `gh auth setup-git`).
@@ -31,6 +32,24 @@ ASSETS=("$ROOT/releases/term.hut_${VERSION}_aarch64.dmg")
 UPDATER="$ROOT/releases/term.hut_${VERSION}_aarch64.app.tar.gz"
 [[ -f "$UPDATER" && -f "$UPDATER.sig" ]] || { echo "updater artifact not found: $UPDATER(.sig)" >&2; exit 1; }
 ASSETS+=("$UPDATER" "$UPDATER.sig")
+# hut-server: the three .gz assets release.sh cross-built and staged, and the
+# manifest it committed. Installers on remote hosts download the .gz files
+# from here by name (hut_proto::install::download_url); the app checks them
+# against its embedded copy of the manifest, which is uploaded alongside for
+# reference. The channel is the one the manifest was built for.
+SERVER_MANIFEST="$ROOT/src-tauri/hut-server-manifest.json"
+[[ "$(jq -r .version "$SERVER_MANIFEST")" == "$VERSION" ]] \
+  || { echo "hut-server-manifest.json is not for $VERSION — rerun release.sh" >&2; exit 1; }
+SERVER_CHANNEL="$(jq -r .channel "$SERVER_MANIFEST")"
+SERVER_ASSETS=()
+for t in x86_64-unknown-linux-musl aarch64-unknown-linux-musl aarch64-apple-darwin; do
+  GZ="$ROOT/releases/hut-server-${SERVER_CHANNEL}-${VERSION}-$t.gz"
+  [[ -f "$GZ" ]] || { echo "hut-server asset not found: $GZ" >&2; exit 1; }
+  [[ "$(shasum -a 256 "$GZ" | cut -d' ' -f1)" == "$(jq -r --arg t "$t" '.assets[] | select(.target == $t) | .sha256' "$SERVER_MANIFEST")" ]] \
+    || { echo "$GZ does not match hut-server-manifest.json — rerun release.sh" >&2; exit 1; }
+  SERVER_ASSETS+=("$GZ")
+done
+ASSETS+=("${SERVER_ASSETS[@]}" "$SERVER_MANIFEST")
 DEB="$ROOT/releases/term.hut_${VERSION}_amd64.deb"
 if [[ -f "$DEB" ]]; then ASSETS+=("$DEB"); else
   echo "==> no local deb staged — the linux runner attaches it in CI"
