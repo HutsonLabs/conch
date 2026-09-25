@@ -42,10 +42,12 @@ fn rev_exists(path: &Path, rev: &str) -> bool {
     run(path, &["rev-parse", "--verify", "--quiet", rev]).is_ok_and(|o| o.success)
 }
 
-/// A user-supplied revision must never parse as a git option.
-fn check_rev(rev: &str) -> Result<(), CoreError> {
-    if rev.is_empty() || rev.starts_with('-') {
-        return Err(CoreError::Refused(format!("invalid revision: {rev:?}")));
+/// A user-supplied `what` (a revision, a branch name) that git takes where
+/// no `--` can fence it off: empty or option-like is refused, so `-f` can
+/// never become `git checkout -f` and discard the work tree's edits.
+fn check_arg(what: &str, value: &str) -> Result<(), CoreError> {
+    if value.is_empty() || value.starts_with('-') {
+        return Err(CoreError::Refused(format!("invalid {what}: {value:?}")));
     }
     Ok(())
 }
@@ -289,7 +291,7 @@ pub struct Shown {
 
 /// A commit's meta, body and diff (only `file`'s part when given).
 pub fn show(path: &Path, hash: &str, file: Option<&str>) -> Result<Shown, CoreError> {
-    check_rev(hash)?;
+    check_arg("revision", hash)?;
     let fmt = format!("--format={LOG_FIELDS}%x00%b");
     let out = git_out(path, &["show", "--no-patch", &fmt, hash])?;
     // splitn(8) keeps every byte after the seventh NUL in the body.
@@ -479,14 +481,14 @@ pub fn commit_message_inputs(path: &Path) -> Result<CommitMessageInputs, CoreErr
 
 /// `revert --no-edit <hash>`.
 pub fn revert(path: &Path, hash: &str) -> Result<(), CoreError> {
-    check_rev(hash)?;
+    check_arg("revision", hash)?;
     git_out(path, &["revert", "--no-edit", hash]).map(drop)
 }
 
 /// `reset --soft|--mixed <hash>`. `--hard` is not offered: nothing in the
 /// app destroys work-tree edits without a way back.
 pub fn reset(path: &Path, hash: &str, mode: &str) -> Result<(), CoreError> {
-    check_rev(hash)?;
+    check_arg("revision", hash)?;
     let flag = match mode {
         "soft" => "--soft",
         "mixed" => "--mixed",
@@ -586,6 +588,7 @@ fn parse_track(track: &str) -> (Option<i64>, Option<i64>) {
 /// short name makes a local tracking branch; anything else is a plain
 /// checkout (so an existing local `feat` is never hijacked).
 pub fn checkout(path: &Path, branch: &str) -> Result<(), CoreError> {
+    check_arg("branch", branch)?;
     if !rev_exists(path, &format!("refs/heads/{branch}"))
         && rev_exists(path, &format!("refs/remotes/{branch}"))
     {
@@ -600,6 +603,8 @@ pub fn checkout(path: &Path, branch: &str) -> Result<(), CoreError> {
 
 /// Create a branch off HEAD, switching to it when `checkout`.
 pub fn branch_create(path: &Path, name: &str, checkout: bool) -> Result<(), CoreError> {
+    // `checkout -b <name>` has no `--` to put before the name.
+    check_arg("branch name", name)?;
     let args: &[&str] = if checkout {
         &["checkout", "-b", name]
     } else {

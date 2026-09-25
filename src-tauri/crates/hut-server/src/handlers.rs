@@ -14,7 +14,8 @@
 // a remote host:
 // - there is no Trash: `fs_trash` and an overwrite's discard are hut-core's
 //   guarded permanent delete, as the SSH arm always did;
-// - `~` and relative paths resolve against the daemon's `$HOME`;
+// - `~` and relative paths resolve against the daemon's `$HOME` (the SFTP
+//   session's cwd was the login home), whatever cwd the daemon inherited;
 // - content and file-name search don't follow symlinks (a linked
 //   directory's hits must not come back twice);
 // - `fs_read_bytes` answers `{"$bin": <base64>}`, the web dispatch's
@@ -24,18 +25,33 @@
 // - the protocol has no event payload until Phase 6, so `git_status_watch`,
 //   `git_status_poke` and `watch_worktrees` are accepted and push nothing
 //   yet; the client reads git state with the served reads meanwhile.
+//
+// A reply must fit in one frame. The reads are capped by hut-core, but a
+// JSON-escaped text, a diff of a large generated file or a deep listing can
+// still outgrow `MAX_FRAME_LEN`; such a reply becomes an error before it is
+// buffered for replay, since a frame that can't be encoded would drop the
+// connection on every send and every reconnect's resend.
 
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use hut_core::{fs, git, repo, search, CoreError};
 use hut_proto::caps::{command_cap, Cap, Route};
+use hut_proto::codec::MAX_FRAME_LEN;
 use hut_proto::{Kind, Remedy, RemoteError, Stage};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
 /// The capabilities this build serves, advertised in the daemon's `Hello`.
 pub const SERVED: [Cap; 3] = [Cap::Fs, Cap::Search, Cap::Git];
+
+/// The deepest `fs_list` `depth` served: a tree view expands a few levels
+/// ahead, and a huge depth on `/` must not walk the whole disk into one reply.
+pub const MAX_LIST_DEPTH: usize = 8;
+
+/// The largest JSON result a reply carries: the frame limit less room for
+/// the envelope around it (ids, ack, field tags and lengths).
+const MAX_RESULT_LEN: usize = MAX_FRAME_LEN - 1024;
 
 /// [`SERVED`] by name, for the `Hello`.
 pub fn served_caps() -> Vec<String> {
@@ -71,7 +87,15 @@ pub fn run(cmd: &str, args: &[u8]) -> Result<Vec<u8>, RemoteError> {
         return Err(bug(format!("{cmd}: args must be an object, got {args}")));
     }
     let result = dispatch(cmd, &Args(&args))?;
-    serde_json::to_vec(&result).map_err(|e| bug(format!("{cmd}: result doesn't serialize: {e}")))
+    let out = serde_json::to_vec(&result).map_err(|e| bug(format!("{cmd}: result doesn't serialize: {e}")))?;
+    if out.len() > MAX_RESULT_LEN {
+        return Err(RemoteError::new(Stage::Command, Kind::Fixable, Remedy::Retry).with_detail(format!(
+            "{cmd}: the result is too large to send ({} MiB, the limit is {} MiB)",
+            out.len() / (1024 * 1024),
+            MAX_RESULT_LEN / (1024 * 1024)
+        )));
+    }
+    Ok(out)
 }
 
 /// A malformed request: the client's bug, not the host's.
@@ -98,8 +122,14 @@ impl Args<'_> {
             .map_err(|e| bug(format!("bad arg {key}: {e}")))
     }
 
+    /// Path arg `key` on this host: absolute as sent, `~` and relative ones
+    /// resolved against [`home`].
     fn path(&self, key: &str) -> Result<PathBuf, RemoteError> {
-        self.get::<String>(key).map(PathBuf::from)
+        let path = self.get::<String>(key)?;
+        if Path::new(&path).is_absolute() {
+            return Ok(PathBuf::from(path));
+        }
+        Ok(fs::resolve(&path, &home()?))
     }
 }
 
@@ -158,7 +188,7 @@ fn dispatch(cmd: &str, a: &Args) -> Result<Value, RemoteError> {
                 &a.path("path")?,
                 include_ignored.unwrap_or(true),
                 fs::Sort::parse(sort.as_deref()),
-                depth.unwrap_or(1),
+                depth.unwrap_or(1).min(MAX_LIST_DEPTH),
             );
             // The token is the client's stale-listing bookkeeping; it only
             // rides along.

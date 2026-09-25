@@ -1069,11 +1069,18 @@ pub fn remove(path: &str, home: &Path) -> Result<(), CoreError> {
 /// are relative to `home`, and so is any other relative path (the SFTP
 /// session's cwd was the login home). Symlinks and `..` are resolved.
 pub fn realpath(path: &str, home: &Path) -> Result<PathBuf, CoreError> {
+    Ok(std::fs::canonicalize(resolve(path, home))?)
+}
+
+/// A client-sent path on this host, lexically: `~` and `~/…` are relative to
+/// `home`, and so is any other relative path (and the empty path is `home`
+/// itself), as over the SFTP session whose cwd was the login home. Nothing
+/// is followed or canonicalized.
+pub fn resolve(path: &str, home: &Path) -> PathBuf {
     // `home.join` keeps an absolute path as-is and anchors a relative one.
-    let p = if path.is_empty() {
+    if path.is_empty() {
         home.to_path_buf()
     } else {
         home.join(expand_tilde(path, home))
-    };
-    Ok(std::fs::canonicalize(p)?)
+    }
 }
