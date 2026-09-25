@@ -45,8 +45,26 @@ fn the_default_budget_is_8_mib() {
 }
 
 /// About 1.9 MB of output, produced after the proxy is gone, then a marker
-/// only running the line prints (the shell echoes what is typed).
-const FLOOD: &str = "sleep 1; seq 1 300000; echo END-$((1+1))-MARK\n";
+/// only running the line prints (the shell echoes what is typed). The line
+/// touches `started` as it begins and `done` once the marker is out, so the
+/// case waits on the shell, never on a guess at how long it takes.
+fn flood(started: &std::path::Path, done: &std::path::Path) -> String {
+    marked(started, "sleep 1; seq 1 300000; echo END-$((1+1))-MARK", done)
+}
+
+/// `line` for the shell, touching `started` before it and `done` after.
+fn marked(started: &std::path::Path, line: &str, done: &std::path::Path) -> String {
+    format!(": > '{}'; {line}; : > '{}'\n", started.display(), done.display())
+}
+
+/// Wait up to a minute for `path` to exist.
+fn wait_for_file(path: &std::path::Path) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while !path.exists() {
+        assert!(std::time::Instant::now() < deadline, "{} never appeared", path.display());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
 
 /// Detached overflow: the oldest events go, every response survives, the
 /// newest output (the marker) is kept, the resend is within budget and
@@ -59,16 +77,23 @@ fn overflow_while_detached_drops_the_oldest_events_only() {
     c.settle(Duration::from_millis(300));
 
     // Two requests whose replies the client never reads before the proxy
-    // dies: the flood's write, and a read.
-    let write = c.send(request_with("pty_write", &json!({ "termId": "t1", "data": FLOOD })));
+    // dies: a read, and the flood's write. The proxy dies only once the
+    // daemon has both (the flood started, and the read was ahead of it on
+    // the stream), and the resync waits for the flood's marker to be out
+    // and pushed.
+    let marks = home.scratch("marks");
+    let (started, done) = (marks.join("started"), marks.join("done"));
     let read = c.send(request_with("fs_read_text", &json!({ "path": file.to_string_lossy() })));
+    let write = c.send(request_with("pty_write", &json!({ "termId": "t1", "data": flood(&started, &done) })));
+    wait_for_file(&started);
     c.kill_proxy();
     c.forget();
-    std::thread::sleep(Duration::from_secs(4));
+    wait_for_file(&done);
+    std::thread::sleep(Duration::from_secs(1));
 
     // Resync by hand, to see exactly what is resent before the flush's Ack.
     c.proxy = Proxy::spawn(&home, "ws", true);
-    let flush = c.s.flush_request(read + 1);
+    let flush = c.s.flush_request(write + 1);
     c.proxy.link.send(&flush);
     for resend in c.s.replay.flush() {
         c.proxy.link.send(&resend);
@@ -134,10 +159,15 @@ fn overflow_while_detached_drops_the_oldest_events_only() {
 fn a_detached_burst_under_budget_is_replayed_whole() {
     let (home, mut c) = fx();
     c.settle(Duration::from_millis(300));
-    c.send(request_with("pty_write", &json!({ "termId": "t1", "data": "sleep 1; seq 1 500; echo SMALL-$((1+1))-END\n" })));
+    let marks = home.scratch("marks");
+    let (started, done) = (marks.join("started"), marks.join("done"));
+    let burst = marked(&started, "sleep 1; seq 1 500; echo SMALL-$((1+1))-END", &done);
+    c.send(request_with("pty_write", &json!({ "termId": "t1", "data": burst })));
+    wait_for_file(&started);
     c.kill_proxy();
     c.forget();
-    std::thread::sleep(Duration::from_secs(3));
+    wait_for_file(&done);
+    std::thread::sleep(Duration::from_secs(1));
     let ack = c.reconnect(&home, "ws");
     assert_eq!(ack.lost_events, 0);
     c.settle(Duration::from_millis(500));
@@ -206,14 +236,17 @@ fn resent_events(resent: &[hut_proto::Envelope]) -> (usize, String) {
 /// Start the flood, and stop the proxy (SIGSTOP) as soon as its write is
 /// answered: the proxy stays attached but reads nothing, as after a sleep
 /// or a Wi-Fi change, so the daemon's writes to it block while the output
-/// piles up. Returns the id the client's flush takes.
-fn flood_into_a_stalled_proxy(c: &mut Client) -> u32 {
+/// piles up. Returns the id the client's flush takes, and the file the
+/// flood touches once its marker is out.
+fn flood_into_a_stalled_proxy(c: &mut Client, home: &Home) -> (u32, std::path::PathBuf) {
     c.settle(Duration::from_millis(300));
-    let write = c.send(request_with("pty_write", &json!({ "termId": "t1", "data": FLOOD })));
+    let marks = home.scratch("marks");
+    let done = marks.join("done");
+    let write = c.send(request_with("pty_write", &json!({ "termId": "t1", "data": flood(&marks.join("started"), &done) })));
     c.wait_reply(write, WAIT);
     signal(c.proxy.pid(), libc::SIGSTOP);
     c.forget();
-    write + 1
+    (write + 1, done)
 }
 
 /// The plan's §2 sleep/Wi-Fi case: the old proxy is still attached to a
@@ -224,8 +257,9 @@ fn flood_into_a_stalled_proxy(c: &mut Client) -> u32 {
 #[test]
 fn overflow_behind_a_stalled_proxy_is_trimmed_at_the_takeover() {
     let (home, mut c) = fx();
-    let next = flood_into_a_stalled_proxy(&mut c);
-    std::thread::sleep(Duration::from_secs(4));
+    let (next, done) = flood_into_a_stalled_proxy(&mut c, &home);
+    wait_for_file(&done);
+    std::thread::sleep(Duration::from_secs(1));
 
     // The stopped proxy is still attached when the new one arrives.
     let mut stalled = std::mem::replace(&mut c.proxy, Proxy::spawn(&home, "ws", true));
@@ -245,8 +279,10 @@ fn overflow_behind_a_stalled_proxy_is_trimmed_at_the_takeover() {
 #[test]
 fn a_connection_stalled_past_the_limit_is_dropped_and_budgeted() {
     let (home, mut c) = fx();
-    let next = flood_into_a_stalled_proxy(&mut c);
+    let (next, done) = flood_into_a_stalled_proxy(&mut c, &home);
     std::thread::sleep(hut_server::STALL_LIMIT + Duration::from_secs(4));
+    wait_for_file(&done);
+    std::thread::sleep(Duration::from_secs(1));
 
     signal(c.proxy.pid(), libc::SIGCONT);
     assert!(c.proxy.wait(WAIT).is_some(), "the daemon kept the stalled connection past STALL_LIMIT");
@@ -270,16 +306,17 @@ fn a_connection_stalled_past_the_limit_is_dropped_and_budgeted() {
 fn a_silent_new_connection_is_held_to_the_budget() {
     let (home, mut c) = fx();
     c.settle(Duration::from_millis(300));
-    let write = c.send(request_with(
-        "pty_write",
-        &json!({ "termId": "t1", "data": "sleep 2; seq 1 300000; echo END-$((1+1))-MARK\n" }),
-    ));
+    let marks = home.scratch("marks");
+    let (started, done) = (marks.join("started"), marks.join("done"));
+    let line = marked(&started, "sleep 2; seq 1 300000; echo END-$((1+1))-MARK", &done);
+    let write = c.send(request_with("pty_write", &json!({ "termId": "t1", "data": line })));
     c.wait_reply(write, WAIT);
     c.kill_proxy();
     c.forget();
     // Attached before the flood starts, and silent until it is over.
     c.proxy = Proxy::spawn(&home, "ws", true);
-    std::thread::sleep(Duration::from_secs(6));
+    wait_for_file(&done);
+    std::thread::sleep(Duration::from_secs(1));
 
     let (resent, ack) = resync_by_hand(&mut c, write + 1);
     let Some(Payload::Ack(ack_payload)) = &ack.payload else { panic!("the flush is answered with Ack: {ack:?}") };
