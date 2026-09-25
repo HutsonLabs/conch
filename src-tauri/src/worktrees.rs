@@ -15,9 +15,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use notify::{RecursiveMode, Watcher};
-use tauri::{Manager, State};
+use tauri::State;
 
-use crate::ssh::{SshConn, SshManager};
+use crate::ssh::SshConn;
 
 /// anchor id -> live watcher (dropping it stops watching). Shared (Arc) so a
 /// fallback watcher's callback can re-arm — replace itself in the map — when
@@ -600,15 +600,13 @@ fn parse_status_v2_z(stdout: &str) -> StatusV2 {
     st
 }
 
-/// One full snapshot: status v2 (branch/upstream/ahead-behind/entries) + op
-/// markers + numstat stats, all in a single tick. A status failure carries
-/// `error` with empty entries/stats — a broken repo must not read as clean,
-/// and neither does a repo on an SSH workspace (`conn`), whose status is its
-/// hut-server's. The `SshManager` is unused since the SSH arm went to
-/// hut-server; the unit tests still pass one.
-fn compute_snapshot(_ssh: &SshManager, conn: &Option<SshConn>, root: &str) -> serde_json::Value {
-    let status = crate::remote::local_only(conn.as_ref())
-        .and_then(|()| git_raw(root, &["status", "--porcelain=v2", "--branch", "-z"]));
+/// One full snapshot of the local repo at `root`: status v2
+/// (branch/upstream/ahead-behind/entries) + op markers + numstat stats, all
+/// in a single tick. A status failure carries `error` with empty
+/// entries/stats — a broken repo must not read as clean. (An SSH
+/// workspace's status is its hut-server's.)
+fn compute_snapshot(root: &str) -> serde_json::Value {
+    let status = git_raw(root, &["status", "--porcelain=v2", "--branch", "-z"]);
     let (v2, error) =
         match status {
             Ok((o, _, true)) => (parse_status_v2_z(&o), None),
@@ -762,8 +760,6 @@ pub(crate) fn git_status_watch_for_client(
 
     std::thread::spawn(move || {
         use std::sync::mpsc::{RecvTimeoutError, TryRecvError};
-        let mgr_state = app.state::<SshManager>();
-        let mgr = mgr_state.inner();
         let mut fingerprint = String::new();
         loop {
             // A stop+rewatch can supersede this poller while it's mid-tick;
@@ -774,7 +770,7 @@ pub(crate) fn git_status_watch_for_client(
             if !with_git_watches(&live) {
                 break;
             }
-            let snap = compute_snapshot(mgr, &None, &root);
+            let snap = compute_snapshot(&root);
             if !with_git_watches(&live) {
                 break;
             }

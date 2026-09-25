@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 
-use crate::ssh::{SshConn, SshManager};
+use crate::ssh::SshConn;
 
 pub(crate) fn find_claude() -> Option<std::path::PathBuf> {
     // GUI apps on macOS don't inherit the shell PATH; ask a login shell,
@@ -259,10 +259,7 @@ fn registry_local() -> Result<(String, String, i32), String> {
 /// sessions it spawned. `--json` has no TTY/trust gate (protocol notes §1).
 /// An SSH workspace's registry is its hut-server's.
 #[tauri::command(async)]
-pub fn claude_agents_registry(
-    ssh_mgr: tauri::State<'_, SshManager>,
-    conn: Option<SshConn>,
-) -> Result<Value, String> {
+pub fn claude_agents_registry(conn: Option<SshConn>) -> Result<Value, String> {
     crate::remote::local_only(conn.as_ref())?;
     let (out, err, code) = registry_local()?;
     if code != 0 {
@@ -280,7 +277,7 @@ pub fn claude_agents_registry(
             format!("claude agents --json produced unparseable output: {e} (stderr: {stderr})")
         }
     })?;
-    stamp_registry_liveness(&mut parsed, &ssh_mgr, None);
+    stamp_registry_liveness(&mut parsed);
     Ok(parsed)
 }
 
@@ -297,15 +294,10 @@ pub fn claude_agents_registry(
 /// is telling us nothing, and "nothing" must not read as "dead" — better a row
 /// that lingers than a live session hidden from its own dashboard.
 ///
-/// The pids are this machine's: a registry on an SSH host (`conn`) is read,
-/// and stamped, by its hut-server, so one handed here is left alone. The
-/// `SshManager` is unused since that arm went to hut-server; the unit tests
-/// still pass one.
-fn stamp_registry_liveness(parsed: &mut Value, _ssh: &SshManager, conn: Option<&SshConn>) {
+/// The pids are this machine's: a registry on an SSH host is read, and
+/// stamped, by its hut-server.
+fn stamp_registry_liveness(parsed: &mut Value) {
     let Some(rows) = parsed.as_array_mut() else { return };
-    if conn.is_some() {
-        return;
-    }
     let pids: Vec<i64> =
         rows.iter().filter_map(|r| r.get("pid").and_then(Value::as_i64)).filter(|p| *p > 0).collect();
     if pids.is_empty() {

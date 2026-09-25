@@ -718,9 +718,6 @@ pub(crate) fn ensure_peer_listener(app: &AppHandle) {
     if STARTED.set(()).is_err() {
         return;
     }
-    // What a paired client mirrors of this machine, its hut-server serves
-    // from the copy the store publishes; have one before anyone asks.
-    crate::anchors::publish_for_server(app);
     // Fixed port, unlike the browser listener's fall-back-to-random: a peer
     // that can't find us is a peer we can't be reached on at all, and silently
     // moving would make that look like a pairing problem.
@@ -736,6 +733,11 @@ pub(crate) fn ensure_peer_listener(app: &AppHandle) {
         eprintln!("hut: peer listener: {e}");
         return;
     }
+    // What a paired client mirrors of this machine, its hut-server serves
+    // from the copy the store publishes; have one before anyone asks. Only
+    // the instance that holds the peer port publishes: another term.hut
+    // under the same home would otherwise overwrite this one's copy.
+    crate::anchors::publish_for_server(app);
 
     let app = app.clone();
     tauri::async_runtime::spawn(async move {

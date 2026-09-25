@@ -897,7 +897,7 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             arg(&a, "conn")?,
         )?),
         "claude_agents_registry" => {
-            j(crate::claude::claude_agents_registry(app.state(), arg(&a, "conn")?)?)
+            j(crate::claude::claude_agents_registry(arg(&a, "conn")?)?)
         }
         // Ghost text (ui/src/ghostTextUi.js): one headless `claude -p` per
         // request, on the machine running the daemon. The browser's editor is

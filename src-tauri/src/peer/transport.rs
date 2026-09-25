@@ -296,9 +296,20 @@ pub async fn apply_anchors(app: tauri::AppHandle, peer_id: String, ops: Value) -
     let device = PeerConn { id: peer_id.clone() }.host_label();
     let unreachable = |e: RemoteError| format!("{device}: {}", e.detail);
     let mut ws = PeerTransport::new(app, peer_id, DEVICE_WORKSPACE.to_string()).dial(DIAL_TIMEOUT).await.map_err(unreachable)?;
+    anchors_exchange(&mut ws, &device, ops, ANCHORS_WAIT).await
+}
+
+/// The anchors request on a dialed link `ws` to `device`: send the ops, take
+/// the device's answer within `wait`, and close the link.
+async fn anchors_exchange<S>(ws: &mut S, device: &str, ops: Value, wait: Duration) -> Result<Value, String>
+where
+    S: futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>>
+        + futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error>
+        + Unpin,
+{
     let request = json!({ "type": "anchors_apply", "ops": ops });
     ws.send(Message::text(request.to_string())).await.map_err(|e| format!("{device}: the link dropped: {e}"))?;
-    let answer = tokio::time::timeout(ANCHORS_WAIT, async {
+    let answer = tokio::time::timeout(wait, async {
         while let Some(frame) = ws.next().await {
             match frame {
                 Ok(Message::Text(text)) => {
@@ -313,7 +324,7 @@ pub async fn apply_anchors(app: tauri::AppHandle, peer_id: String, ops: Value) -
         None
     })
     .await;
-    let _ = tokio::time::timeout(CLOSE_WAIT, ws.close(None)).await;
+    let _ = tokio::time::timeout(CLOSE_WAIT, ws.close()).await;
     match answer {
         Ok(Some(answer)) => answer,
         // It may still have applied them: its next document says.
@@ -323,7 +334,7 @@ pub async fn apply_anchors(app: tauri::AppHandle, peer_id: String, ops: Value) -
         Err(_) => Err(format!(
             "{device} didn't answer within {} s: it may be on a term.hut that can't change its workspaces for \
              another machine — update it",
-            ANCHORS_WAIT.as_secs()
+            wait.as_secs()
         )),
     }
 }

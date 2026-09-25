@@ -19,9 +19,11 @@
 //    web::emit_all so every client converges on the same state;
 //  - every state the store answers with is also published for this
 //    machine's hut-server (`hut_core::workspace_doc`), which is how a paired
-//    client's `anchors_load` gets the answer this store gives. The store is
-//    loaded when the peer surface comes up, so the copy exists before any
-//    client asks.
+//    client's `anchors_load` gets the answer this store gives. Only the app
+//    that serves paired clients publishes (from when its peer listener
+//    binds): the copy is one per user, and another term.hut under the same
+//    home (another build, a dev `th web`) must not overwrite it with its own
+//    list.
 //
 // The frontend still owns the anchor schema (Anchor { id, path,
 // lastSessionId, agentId, permMode, parentId?, connection? }); the ops here
@@ -231,26 +233,38 @@ pub struct AnchorStore {
     path: PathBuf,
     inner: Mutex<Option<StoreState>>,
     /// The home whose published copy (`hut_core::workspace_doc`) follows
-    /// every state this store answers with, so this machine's hut-server
-    /// answers a paired client exactly as the store would.
-    publish_home: Option<PathBuf>,
+    /// every state this store answers with, once [`AnchorStore::publish_to`]
+    /// set it, so this machine's hut-server answers a paired client exactly
+    /// as the store would.
+    publish_home: OnceLock<PathBuf>,
 }
 
 impl AnchorStore {
     pub fn new(path: PathBuf) -> Self {
-        Self { path, inner: Mutex::new(None), publish_home: None }
+        Self { path, inner: Mutex::new(None), publish_home: OnceLock::new() }
     }
 
-    /// A store that publishes a copy of what it answers under `home`.
-    fn publishing(path: PathBuf, home: Option<PathBuf>) -> Self {
-        Self { publish_home: home, ..Self::new(path) }
+    /// Publish what this store answers under `home` from now on, starting
+    /// with its current state (loading it if nothing has yet). The first
+    /// home is kept. A store that can't load publishes nothing now, and its
+    /// first good state later.
+    pub fn publish_to(&self, home: PathBuf) {
+        let _ = self.publish_home.set(home);
+        let mut guard = self.inner.lock().unwrap();
+        let first_load = guard.is_none();
+        match self.ensure_loaded(&mut guard) {
+            // A first load published already.
+            Ok(st) if !first_load => self.publish(st),
+            Ok(_) => {}
+            Err(e) => eprintln!("[anchors] the workspace document could not be loaded for hut-server: {e}"),
+        }
     }
 
     /// Publish `st` for this machine's hut-server. Best effort: a copy that
     /// can't be written leaves the store's own answer untouched, and a
     /// paired client just sees the previous copy.
     fn publish(&self, st: &StoreState) {
-        if let Some(home) = &self.publish_home {
+        if let Some(home) = self.publish_home.get() {
             if let Err(e) = hut_core::workspace_doc::publish(home, &Self::response(st)) {
                 eprintln!("[anchors] the workspace document was not published for hut-server: {e}");
             }
@@ -437,15 +451,21 @@ static STORE: OnceLock<AnchorStore> = OnceLock::new();
 
 fn store(app: &tauri::AppHandle) -> Result<&'static AnchorStore, String> {
     let path = anchors_path(app)?;
-    Ok(STORE.get_or_init(|| AnchorStore::publishing(path, local_home())))
+    Ok(STORE.get_or_init(|| AnchorStore::new(path)))
 }
 
-/// Load the store now, which publishes its document for this machine's
-/// hut-server (`hut_core::workspace_doc`): a paired client may ask for it
-/// before anything here has. Called once the peer surface is up.
+/// Publish the store's document for this machine's hut-server
+/// (`hut_core::workspace_doc`) now and on every change: a paired client may
+/// ask for it before anything here has. Called by the app that serves
+/// paired clients, once its peer listener is bound.
 pub fn publish_for_server(app: &tauri::AppHandle) {
-    if let Err(e) = store(app).and_then(AnchorStore::load) {
-        eprintln!("[anchors] the workspace document could not be loaded for hut-server: {e}");
+    let Some(home) = local_home() else {
+        eprintln!("[anchors] no home to publish the workspace document under");
+        return;
+    };
+    match store(app) {
+        Ok(store) => store.publish_to(home),
+        Err(e) => eprintln!("[anchors] the workspace document could not be loaded for hut-server: {e}"),
     }
 }
 

@@ -742,3 +742,22 @@ reads *test first → implementation*.
     hut-server `housekeep_scan`/`housekeep_remove` pair (or those git
     queries) so the sweep's SSH targets go through each host's session with
     its mutation verify-before-retry, and the exec path goes.
+- **2026-09-25, cutover lane second review follow-up.**
+  - **The fleet asks only connected sessions.** `fleet_list` asks an SSH
+    host or a paired device for its agents only if the host's hut-server
+    session is already connected (`Sessions::is_connected`, which starts
+    nothing). Opening the fleet palette, the dashboard or the new-agent
+    dialog never dials, installs on, or leaves background retries on a host
+    nobody opened a workspace on. An anchored SSH host with no connected
+    session isn't listed, as before with the pool's liveness. A paired device
+    with none is listed as not asked ("not connected: open a workspace on
+    it …"), with its last-known agents, dimmed, if it answered earlier in
+    this run. This differs from before the cut-over, when each listing sent
+    one `dispatch/1` forward to every paired device: a device's agents now
+    show once a workspace on it is open. `SshManager::is_live` is gone.
+  - **Only the app that serves peers publishes its workspace document.**
+    The anchor store publishes `~/.term-hut/server/anchors.json` only once
+    `ensure_peer_listener` has bound the peer port
+    (`AnchorStore::publish_to`). Another term.hut under the same home whose
+    bind fails, or that has pairing off, never overwrites the copy a paired
+    client mirrors.

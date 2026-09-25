@@ -1,12 +1,16 @@
 // Fleet aggregation: every agent on every known host, in one list.
 //
 // `fleet_list` fans the `agents_list` question across three kinds of host —
-// this machine, every paired peer, and every *live* pooled SSH connection —
-// and merges the answers into one flat list, each entry tagged with the host
-// it lives on in the mockup's vocabulary: `this mac`, `ssh deck.local`, the
-// peer's display name. A remote host is asked on its workspace's hut-server
-// session, like every other workspace command (docs/plans/remote-server.md,
-// the `agents` capability's fleet listing).
+// this machine, every paired peer, and every anchored SSH host — and merges
+// the answers into one flat list, each entry tagged with the host it lives on
+// in the mockup's vocabulary: `this mac`, `ssh deck.local`, the peer's display
+// name. A remote host is asked on its workspace's hut-server session, like
+// every other workspace command (docs/plans/remote-server.md, the `agents`
+// capability's fleet listing), and only when that session is already
+// connected: a session means a dial, possibly an install, and background
+// retries once the host is gone, none of which merely opening the fleet may
+// start. An SSH host without one isn't listed; a paired device without one is
+// listed as not asked, with its last-known agents if it answered before.
 //
 // The fan-out is deliberately seamed: `collect` runs an injected fetch closure
 // per host under a bounded per-host deadline, so one wedged host can neither
@@ -38,6 +42,9 @@ use crate::ssh::SshConn;
 /// bounded so ⌘⇧A over a fleet with one powered-off box stays interactive.
 /// Hosts run in parallel, so this bounds the *whole* fan-out, not a sum.
 const HOST_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Why a remote host without a connected session wasn't asked.
+const NOT_CONNECTED: &str = "not connected: open a workspace on it to list its agents";
 
 /// The host tag for this machine, straight from the mockup.
 const LOCAL_TAG: &str = "this mac";
@@ -316,8 +323,8 @@ fn merge(reports: Vec<HostReport>) -> Value {
 // --- state derivation --------------------------------------------------------
 //
 // Which bytes in an agent dir mean what is the runtime's business, not the
-// fleet's: see adapters/. This module reads the dir (or ships its tails back
-// over SSH) and hands them to the adapter the entry's `meta.runtime` names,
+// fleet's: see adapters/. This module reads the dir (or takes the tails a
+// remote host's hut-server sent) and hands them to the adapter the entry's `meta.runtime` names,
 // defaulting to `claude` for every dir written before the field existed.
 
 /// Stamp one agents_list entry with its derived state. Without a snapshot
@@ -419,7 +426,7 @@ fn tool_tail_json(tools: &[ToolCall]) -> Value {
     )
 }
 
-// --- snapshots: local dir reads and the SSH tail script ----------------------
+// --- snapshots: this machine's agent dirs ------------------------------------
 
 /// Read the tail of `path`, at most `cap` bytes, lossily. A missing file is an
 /// empty tail — err.log may not exist yet, and absence is not an error here.
@@ -456,9 +463,9 @@ pub(crate) fn local_snapshot(dir: &Path) -> Option<DirSnapshot> {
     })
 }
 
-/// The id shape agents.rs enforces, re-checked before an id is interpolated
-/// into a shell script here. Same rule, deliberately: anything else must not
-/// reach a path expression.
+/// The id shape agents.rs enforces, re-checked before an id becomes a path
+/// here. Same rule, deliberately: anything else must not reach a path
+/// expression.
 fn safe_id(id: &str) -> bool {
     id.starts_with("ag_")
         && id.len() <= 64
@@ -471,7 +478,8 @@ fn safe_id(id: &str) -> bool {
 /// `agents_list`, the same function the agents view calls, so the entry shape
 /// cannot drift. An SSH host and a paired device are asked on their
 /// workspace's hut-server session, which runs the same listing there
-/// (`hut_core::agents`) and sends each agent's dir snapshot with it.
+/// (`hut_core::agents`) and sends each agent's dir snapshot with it. A host
+/// whose session isn't connected is not asked (see the module comment).
 fn fetch_host(app: &tauri::AppHandle, spec: &HostSpec) -> Result<Vec<Value>, String> {
     let ask = json!({ "snapshots": true });
     let listed = match spec.kind {
@@ -493,12 +501,19 @@ fn fetch_host(app: &tauri::AppHandle, spec: &HostSpec) -> Result<Vec<Value>, Str
             let conn: SshConn = serde_json::from_value(spec.conn.clone())
                 .map_err(|e| format!("bad ssh conn for {}: {e}", spec.tag))?;
             let sessions = app.state::<crate::remote::session::Sessions>();
+            if !sessions.is_connected(&conn) {
+                return Err(NOT_CONNECTED.into());
+            }
             crate::ssh::block_on(sessions.call(&conn, "agents_list", ask))?
         }
         HostKind::Peer => {
             let id = spec.conn["id"].as_str().ok_or("peer spec carries no id")?.to_string();
             let device = crate::peer::transport::PeerConn { id };
-            crate::ssh::block_on(crate::peer::transport::sessions(app).call(&device, "agents_list", ask))?
+            let sessions = crate::peer::transport::sessions(app);
+            if !sessions.is_connected(&device) {
+                return Err(NOT_CONNECTED.into());
+            }
+            crate::ssh::block_on(sessions.call(&device, "agents_list", ask))?
         }
     };
     let mut agents = listed
@@ -524,10 +539,10 @@ fn served_snapshot(s: &Value) -> DirSnapshot {
 }
 
 /// Every host the fleet should ask right now: this machine, every paired peer,
-/// and every *live* pooled SSH connection that is not already represented by a
-/// peer (its bootstrap anchor). Liveness is read from the pool without
-/// dialing — merely opening the fleet view must not become an authentication
-/// event on every anchor.
+/// and every anchored SSH host whose hut-server session is connected and that
+/// is not already represented by a peer (its bootstrap anchor). Whether a
+/// session is connected is read without starting one: merely opening the
+/// fleet view must not become an authentication event on every anchor.
 fn enumerate_hosts(app: &tauri::AppHandle) -> Vec<HostSpec> {
     let mut specs = vec![local_spec()];
 
@@ -538,7 +553,7 @@ fn enumerate_hosts(app: &tauri::AppHandle) -> Vec<HostSpec> {
     let claimed = peer_claimed_hosts(&pairings);
     specs.extend(pairings.iter().map(peer_spec));
 
-    let ssh_mgr = app.state::<crate::ssh::SshManager>();
+    let sessions = app.state::<crate::remote::session::Sessions>();
     let empty = Vec::new();
     let candidates: Vec<SshConn> = anchors["anchors"]
         .as_array()
@@ -547,7 +562,7 @@ fn enumerate_hosts(app: &tauri::AppHandle) -> Vec<HostSpec> {
         .filter_map(|a| a.get("connection"))
         .filter(|c| !c.is_null())
         .filter_map(|c| serde_json::from_value::<SshConn>(c.clone()).ok())
-        .filter(|c| ssh_mgr.is_live(c))
+        .filter(|c| sessions.is_connected(c))
         .collect();
     specs.extend(ssh_specs_excluding(candidates, &claimed));
     specs
