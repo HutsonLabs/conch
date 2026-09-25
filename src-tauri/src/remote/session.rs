@@ -2055,6 +2055,141 @@ mod tests {
         }
     }
 
+    /// Kill -9 every hut-server daemon running in `home` (their pid files).
+    fn kill_daemons(home: &Home) {
+        let mut stack = vec![home.path().to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.file_name().is_some_and(|n| n == "server.pid") {
+                    let pid = std::fs::read_to_string(&path).unwrap_or_default();
+                    let _ = std::process::Command::new("kill").args(["-9", pid.trim()]).status();
+                }
+            }
+        }
+    }
+
+    /// How many `fs://changed` events have named `dir` (`{root, dirs}`).
+    fn changes_in(h: &Harness, dir: &str) -> usize {
+        h.events("fs://changed").iter().filter(|p| p.to_string().contains(dir)).count()
+    }
+
+    /// Write a new file in `dir` every half second until a new
+    /// `fs://changed` names it (a watch registered a moment ago may miss the
+    /// first), for up to 10 s.
+    async fn a_change_is_reported(h: &Harness, dir: &Path, tag: &str) -> bool {
+        let named = dir.to_string_lossy().into_owned();
+        let before = changes_in(h, &named);
+        for n in 0..20 {
+            std::fs::write(dir.join(format!("{tag}-{n}.txt")), "x").unwrap();
+            for _ in 0..10 {
+                if changes_in(h, &named) > before {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+        false
+    }
+
+    /// A watch outlives the daemon that served it: a daemon that replaced a
+    /// dead one is given the watch again (the session keeps it in the
+    /// client's registry), and changes are reported as before.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_daemon_that_replaced_a_dead_one_is_given_the_watches_back() {
+        let home = Home::new();
+        let dir = home.path().join("watched");
+        std::fs::create_dir_all(&dir).unwrap();
+        let h = Harness::new(&home);
+        let c = conn("box");
+        let path = dir.to_string_lossy().into_owned();
+        h.sessions.call_as("gui", &c, "fs_watch", json!({ "path": path })).await.expect("fs_watch");
+        let client = h.sessions.client(&c).await.unwrap();
+        let keys: Vec<String> = client.intents().into_iter().map(|i| i.key).collect();
+        assert_eq!(keys, vec!["fs_watch/gui".to_string()], "the watch is kept for its client");
+        assert!(a_change_is_reported(&h, &dir, "before").await, "the first daemon never reported a change");
+
+        kill_daemons(&home);
+        assert!(
+            eventually(|| h.events("remote://restarted").iter().any(|p| p["rehydrated"] == 1)).await,
+            "{:?}",
+            h.events("remote://restarted")
+        );
+        assert!(a_change_is_reported(&h, &dir, "after").await, "the fresh daemon doesn't watch the tree");
+    }
+
+    /// An unwatch forgets the watch: a daemon that replaced a dead one is not
+    /// given it back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_unwatched_tree_is_not_given_back() {
+        let home = Home::new();
+        let h = Harness::new(&home);
+        let c = conn("box");
+        let path = home.path().to_string_lossy().into_owned();
+        h.sessions.call_as("gui", &c, "fs_watch", json!({ "path": path })).await.expect("fs_watch");
+        h.sessions.call_as("tab-1", &c, "fs_watch", json!({ "path": path })).await.expect("fs_watch");
+        h.sessions.call_as("gui", &c, "fs_unwatch", json!({ "path": path })).await.expect("fs_unwatch");
+        let client = h.sessions.client(&c).await.unwrap();
+        let keys: Vec<String> = client.intents().into_iter().map(|i| i.key).collect();
+        assert_eq!(keys, vec!["fs_watch/tab-1".to_string()], "only the other client's watch is left");
+
+        kill_daemons(&home);
+        assert!(
+            eventually(|| !h.events("remote://restarted").is_empty()).await,
+            "the daemon was never replaced"
+        );
+        assert_eq!(h.events("remote://restarted")[0]["rehydrated"], 1, "{:?}", h.events("remote://restarted"));
+    }
+
+    /// The text of a `pty://output/*` payload.
+    fn pty_text(payload: &Value) -> String {
+        match &payload["bytes"] {
+            Value::Array(b) => String::from_utf8_lossy(&b.iter().filter_map(Value::as_u64).map(|x| x as u8).collect::<Vec<u8>>())
+                .into_owned(),
+            Value::String(s) => s.clone(),
+            _ => String::new(),
+        }
+    }
+
+    /// The server's pushed events reach the window once each across a
+    /// resync: a shell's output written while the link was cut arrives
+    /// after the resume, and nothing it replays is shown twice.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn pushed_events_reach_the_window_once_across_a_resync() {
+        let home = Home::new();
+        let c = conn("box");
+        let switch = Switch::new(&home, &c);
+        let t = switch.clone();
+        let transport_for: TransportFor = Arc::new(move |_: &SshConn| t.clone() as Arc<dyn Transport>);
+        let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+        let sink = events.clone();
+        let emit: Emit = Arc::new(move |name: &str, payload: Value| sink.lock().unwrap().push((name.to_string(), payload)));
+        let sessions = Sessions::new(transport_for, emit);
+        let output = || -> String {
+            events.lock().unwrap().iter().filter(|(n, _)| n == "pty://output/t1").map(|(_, p)| pty_text(p)).collect()
+        };
+        let path = home.path().to_string_lossy().into_owned();
+        sessions
+            .call(&c, "pty_spawn", json!({ "termId": "t1", "cwd": path, "cols": 80, "rows": 24 }))
+            .await
+            .expect("pty_spawn");
+        // Output before the cut, and output the shell writes while the link
+        // is down (the typed line shows `$((6*7))`, never the sum).
+        let line = "echo ONE-$((6*7)); sleep 1; echo TWO-$((6*7))\n";
+        sessions.call(&c, "pty_write", json!({ "termId": "t1", "data": line })).await.expect("pty_write");
+        assert!(eventually(|| output().contains("ONE-42")).await, "no output: {:?}", output());
+        switch.cut_links();
+        assert!(eventually(|| output().contains("TWO-42")).await, "the output written while cut never arrived: {:?}", output());
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let text = output();
+        assert_eq!(text.matches("ONE-42").count(), 1, "{text:?}");
+        assert_eq!(text.matches("TWO-42").count(), 1, "{text:?}");
+        assert!(sessions.state(&c)["state"] == "connected", "{}", sessions.state(&c));
+        let _ = sessions.call(&c, "pty_kill", json!({ "termId": "t1" })).await;
+    }
+
     // ---- verifying a mutation the daemon died on (T5.4) ---------------------------
 
     /// `verify` against a live session, as the chaos suite's dead daemon
