@@ -60,7 +60,7 @@ async function boot(host, { init } = {}) {
       activeAnchorId: "a1",
       rev: 1,
     }));
-    b.on("fs_list", () => []);
+    b.on("fs_list", () => ({ entries: [] }));
     b.on("fs_read_text", host.read);
     b.on("fs_write_text", host.write);
   }, init);
