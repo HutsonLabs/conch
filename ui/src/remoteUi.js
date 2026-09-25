@@ -226,7 +226,8 @@ function onChange(key, entry, fx) {
 }
 
 /// Wire the store to the backend and the incident card to the store.
-/// `opts`: `{ openTerminal(), openSettings(pane), showText(title, ext, text), serverDir(),
+/// `opts`: `{ openTerminal(), openSettings(pane), showText(title, ext, text),
+/// reattachTerminals(key) → count, serverDir(),
 /// onServerDirChange(fn), relistTree(), gitWatches() }` — `serverDir` and
 /// `onServerDirChange` read and follow the `remote.server_dir` setting, which
 /// the backend is kept told of for every install (syncServerDir) and every
@@ -238,8 +239,16 @@ export function initRemoteUi(opts) {
   syncServerDir({ invoke, serverDir: opts.serverDir, onChange: opts.onServerDirChange });
   const fx = remedyFx(opts);
   remoteStatus.subscribe((key, entry) => onChange(key, entry, fx));
-  remoteStatus.onRestarted((key, rehydrated) => {
-    toast(restartNote(hostName(connFromKey(key)), rehydrated), "info");
+  remoteStatus.onRestarted(async (key, rehydrated) => {
+    // A paired device's terminals ran on the dead daemon: they re-attach to
+    // their tmux windows (opts.reattachTerminals) before the note counts them.
+    let ptys = 0;
+    try {
+      ptys = (await opts.reattachTerminals?.(key)) ?? 0;
+    } catch (e) {
+      console.error("re-attaching terminals after a server restart failed", e);
+    }
+    toast(restartNote(hostName(connFromKey(key)), rehydrated, ptys), "info");
   });
   // Events from the host were lost (dropped while the link was down, or
   // gone with a daemon that died): re-read what they would have said.

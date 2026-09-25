@@ -1372,6 +1372,42 @@ async function restart(tab, pane) {
   await spawn(pane, preamble);
 }
 
+/// Re-attach a shell in place after the daemon it ran on died (a paired
+/// device's hut-server restarted): an ordinary spawn, which puts a tmux client
+/// back on the pane's surviving window (a plain shell comes back fresh). The
+/// old scrollback goes above a divider, as a restart's does, since tmux
+/// redraws only its screen.
+async function reattach(tab, pane) {
+  const kept = captureBuffer(pane.term);
+  if (tab === active) fitNow();
+  const preamble = kept.length
+    ? kept.join("\r\n") + "\r\n\x1b[2m── server restarted, re-attached ──\x1b[0m\r\n"
+    : null;
+  pane.gate.restartCounter();
+  await spawn(pane, preamble);
+}
+
+async function reattachPanes(list) {
+  await Promise.all(list.flatMap((t) => [...t.panes.values()].map((p) => reattach(t, p))));
+}
+
+/// A server restart on the machine `onIt(conn)` says: re-attach the active
+/// workspace's shells now, and mark parked workspaces there to re-attach when
+/// they come back. Returns how many shells that is.
+export async function reattachTerminals(onIt) {
+  let n = 0;
+  for (const entry of retained.values()) {
+    if (!onIt(entry.anchor?.connection ?? null)) continue;
+    entry.reattach = true;
+    n += entry.tabs.reduce((s, t) => s + t.panes.size, 0);
+  }
+  if (anchor && onIt(anchor.connection ?? null)) {
+    n += totalShells();
+    await reattachPanes(tabs);
+  }
+  return n;
+}
+
 /// Restart just the focused split of the tab in front — the narrow "this one
 /// shell is wedged" fix (⌘R).
 export async function restartActiveTab() {
@@ -1447,7 +1483,7 @@ async function restoreTabs(epoch) {
 /// hidden terminal — parked tabs use the DOM renderer, see the note at the
 /// top), and stash the set. Listeners and shells stay live: background output
 /// keeps landing in each pane's own xterm, exactly like an inactive tab today.
-function parkCurrent(key) {
+function parkCurrent(key, parkedAnchor) {
   if (active) {
     try {
       dropWebgl(focusedPaneOf(active));
@@ -1456,7 +1492,7 @@ function parkCurrent(key) {
     }
   }
   for (const t of tabs) t.host.classList.remove("active");
-  retained.set(key, { tabs, activeTid: active?.tid ?? null });
+  retained.set(key, { tabs, activeTid: active?.tid ?? null, anchor: parkedAnchor, reattach: false });
   tabs = [];
   active = null;
 }
@@ -1490,6 +1526,7 @@ export async function setAnchor(next) {
   if (key === anchorKey) return;
   const first = anchorKey === undefined;
   const prevKey = anchorKey;
+  const prevAnchor = anchor;
   anchorKey = key;
   anchor = next;
   const epoch = ++anchorEpoch;
@@ -1501,7 +1538,7 @@ export async function setAnchor(next) {
   let restoredTab = null;
   try {
     if (!first) {
-      parkCurrent(prevKey);
+      parkCurrent(prevKey, prevAnchor);
       const plan = planSwitch({
         order: retainOrder,
         outgoing: prevKey,
@@ -1520,6 +1557,9 @@ export async function setAnchor(next) {
         tabs = entry.tabs;
         restoredTab = tabs.find((t) => t.tid === entry.activeTid) ?? tabs[0];
         activate(restoredTab); // re-adds WebGL, refits, repaints the strip
+        // Its device's server restarted while it was parked: its shells died
+        // with that daemon, so they re-attach now that `anchor` is theirs.
+        if (entry.reattach) await reattachPanes(tabs);
       }
     }
   } catch (e) {

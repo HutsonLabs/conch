@@ -160,14 +160,20 @@ export function createIncidentBoard() {
 /// The one note a daemon restart earns (`remote://restarted`): the server was
 /// restarted and the session picked back up, naming what was restored when
 /// the backend says.
-export function restartNote(host, rehydrated) {
+///
+/// `rehydrated` is what the backend sends: the number of intents (open
+/// documents, watches, language servers) replayed into the fresh daemon (an
+/// older shape, `{docs, watches, ptys}`, is still read). `ptys` counts the
+/// terminals the window re-attached.
+export function restartNote(host, rehydrated, ptys = 0) {
   const parts = [];
   const count = (n, one, many) => {
     if (n > 0) parts.push(`${n} ${n === 1 ? one : many}`);
   };
+  if (typeof rehydrated === "number") count(rehydrated, "open item", "open items");
   count(rehydrated?.docs, "open file", "open files");
   count(rehydrated?.watches, "watch", "watches");
-  count(rehydrated?.ptys, "terminal", "terminals");
+  count((rehydrated?.ptys ?? 0) + ptys, "terminal", "terminals");
   const note = `term.hut's server on ${host} restarted`;
   return parts.length ? `${note} — restored ${parts.join(", ")}` : note;
 }

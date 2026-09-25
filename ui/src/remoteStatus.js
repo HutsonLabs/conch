@@ -261,3 +261,11 @@ export async function retryIfDown(conn, { invoke, store }) {
   if (store.get(conn)?.state !== "disconnected") return;
   await invoke("remote_remedy", { conn, remedy: "retry" }).catch(() => {});
 }
+
+/// Whether a server restart for workspace `key` takes terminals of the
+/// workspace `conn` with it: only a paired device's, whose terminals run on
+/// its hut-server (an SSH host's run over the SSH pool, which a hut-server
+/// restart doesn't touch).
+export function reattachesTerminals(key, conn) {
+  return conn?.kind === "peer" && key != null && remoteKey(conn) === key;
+}

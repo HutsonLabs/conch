@@ -22,7 +22,9 @@ import {
   jumpToPrompt,
   splitActive,
   moveSplitFocus,
+  reattachTerminals,
 } from "./terminals.js";
+import { reattachesTerminals } from "./remoteStatus.js";
 import { initNotifications } from "./notify.js";
 import { initTitlebar, notifyBell } from "./titlebar.js";
 import { initUpdate } from "./update.js";
@@ -514,6 +516,7 @@ async function bootstrap() {
     },
     openSettings,
     showText: openTextInEditor,
+    reattachTerminals: (key) => reattachTerminals((conn) => reattachesTerminals(key, conn)),
     serverDir: () => settings().remoteServerDir,
     onServerDirChange: (fn) => onSettingsChange((changed) => {
       if ("remoteServerDir" in changed) fn();
