@@ -319,3 +319,107 @@ fn a_fault_for_another_command_does_not_fire() {
     let _ = daemon.kill();
     let _ = daemon.wait();
 }
+
+/// Zed's replay buffer is unbounded: a connected client that is slow to ack
+/// (here it never acks, as a burst of server output between two heartbeats
+/// would look) must not make the daemon throw its session away. 5000 is more
+/// than any fixed count the daemon could reasonably pick for "gone too long".
+#[test]
+fn a_connected_client_slow_to_ack_does_not_overflow_the_daemon() {
+    use hut_proto::Envelope;
+
+    const BURST: u32 = 5000;
+    let home = Home::new();
+    let p = home.run_paths("s");
+    let mut daemon = home.spawn_run(&p);
+    let mut link = connect(&p);
+
+    // Every Ping carries ack_id 0: none of the daemon's replies is acked.
+    let mut burst = Vec::new();
+    for id in 1..=BURST {
+        let ping = Envelope { id, responding_to: None, ack_id: Some(0), payload: Some(ping()) };
+        burst.extend(hut_proto::codec::encode_frame(&ping).unwrap());
+    }
+    link.send_raw(&burst);
+    let mut answered = 0;
+    while answered < BURST {
+        let reply = link.recv(WAIT).unwrap_or_else(|| {
+            panic!("only {answered} of {BURST} Pings answered; daemon: {:?}; log:\n{}", daemon.try_wait(), tail(&p.log_file))
+        });
+        assert_eq!(reply.responding_to, Some(answered + 1));
+        answered += 1;
+    }
+    assert!(daemon.try_wait().unwrap().is_none(), "the daemon survived; log:\n{}", tail(&p.log_file));
+
+    // And the session is intact: acking everything now works as normal.
+    let last = Envelope { id: BURST + 1, responding_to: None, ack_id: Some(BURST), payload: Some(ping()) };
+    link.send(&last);
+    assert_eq!(link.expect("Ack to the last Ping").responding_to, Some(BURST + 1));
+
+    let _ = daemon.kill();
+    let _ = daemon.wait();
+}
+
+/// Zed's `MultiWrite` queues records while no client is connected and hands
+/// them to the next one, so the client sees what the daemon logged while it
+/// was away: here the startup lines, logged before anyone connected.
+#[test]
+fn records_logged_before_the_first_connection_reach_the_first_client() {
+    let home = Home::new();
+    let p = home.run_paths("s");
+    let mut daemon = home.spawn_run(&p);
+    let mut link = connect(&p);
+    handshake(&mut link, &mut Session::new());
+
+    assert!(
+        link.wait_side_contains("starting", WAIT),
+        "the startup record arrives on the stderr socket; got {:?}",
+        link.side_text()
+    );
+    let text = link.side_text();
+    let starting = text.find("starting").unwrap();
+    let connected = text.find("client connected").expect("the live record follows");
+    assert!(starting < connected, "the backlog comes before live records: {text:?}");
+
+    drop(link);
+    let _ = daemon.kill();
+    let _ = daemon.wait();
+}
+
+/// The same across a reconnect: a warning logged while the client was away
+/// (a half-made connection the daemon dropped) arrives on the next one.
+#[test]
+fn records_logged_while_disconnected_reach_the_next_client() {
+    let home = Home::new();
+    let p = home.run_paths("s");
+    let mut daemon = home.spawn_run(&p);
+    let mut link = connect(&p);
+    handshake(&mut link, &mut Session::new());
+    drop(link);
+
+    // Only stdin: the daemon gives up on the other two after its pair wait
+    // and logs a warning with nobody connected.
+    let orphan = std::os::unix::net::UnixStream::connect(&p.stdin_socket).unwrap();
+    let warned = wait_until(Duration::from_secs(10), || {
+        std::fs::read_to_string(&p.log_file).is_ok_and(|l| l.contains("stdin but not stdout"))
+    });
+    assert!(warned, "the half connection is logged; log:\n{}", tail(&p.log_file));
+    drop(orphan);
+
+    let again = connect(&p);
+    assert!(
+        again.wait_side_contains("stdin but not stdout", WAIT),
+        "the warning logged while disconnected reaches the next client; got {:?}",
+        again.side_text()
+    );
+
+    drop(again);
+    let _ = daemon.kill();
+    let _ = daemon.wait();
+}
+
+fn tail(log: &std::path::Path) -> String {
+    let text = std::fs::read_to_string(log).unwrap_or_default();
+    let lines: Vec<_> = text.lines().collect();
+    lines[lines.len().saturating_sub(20)..].join("\n")
+}

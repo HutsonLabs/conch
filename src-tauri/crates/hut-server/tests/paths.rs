@@ -131,6 +131,25 @@ fn the_threshold_is_about_100_bytes() {
     assert_layout(&ServerPaths::resolve(&e, "ws"), Path::new("/run/user/501/hut/ws"));
 }
 
+/// T2.10 "`$HOME` on NFS moves the state dir to the short path": sockets and
+/// `flock` can't be trusted on a network filesystem, so a data dir on one
+/// falls back exactly as a too-long one does, however short it is.
+#[test]
+fn a_data_dir_on_a_network_filesystem_falls_back_to_the_short_path() {
+    let mut e = env("/home/u");
+    e.xdg_runtime_dir = Some("/run/user/501".into());
+    let local = ServerPaths::resolve_with(&e, "ws", false);
+    assert!(local.state_dir.starts_with(data_dir(&e)), "local: {:?}", local.state_dir);
+    assert_eq!(local, ServerPaths::resolve(&e, "ws"), "resolve is the local case");
+
+    let network = ServerPaths::resolve_with(&e, "ws", true);
+    assert_layout(&network, Path::new("/run/user/501/hut/ws"));
+    assert_eq!(network.fallback_root.as_deref(), Some(Path::new("/run/user/501/hut")));
+    assert!(network.log_file.starts_with(logs_dir(&e)), "the log is a plain file; it stays put");
+
+    assert_layout(&ServerPaths::resolve_with(&env("/home/u"), "ws", true), Path::new("/tmp/hut-501/ws"));
+}
+
 /// Plain identifiers are used as-is, like Zed's.
 #[test]
 fn plain_identifiers_are_used_verbatim() {

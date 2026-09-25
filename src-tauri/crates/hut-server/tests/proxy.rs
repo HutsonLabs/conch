@@ -45,7 +45,11 @@ mod zed_parity {
         let dir = home.state_dir("ws-1");
         assert_eq!(mode(&dir), 0o700, "{} is private", dir.display());
         for name in ["stdin.sock", "stdout.sock", "stderr.sock"] {
-            assert!(is_socket(&dir.join(name)), "{name} bound in {}", dir.display());
+            let sock = dir.join(name);
+            assert!(is_socket(&sock), "{name} bound in {}", dir.display());
+            // The plan's "three sockets at 0700": private in themselves, not
+            // only through the directory (`run` accepts any socket paths).
+            assert_eq!(mode(&sock), 0o700, "{} is private", sock.display());
         }
         let pid = home.daemon_pid("ws-1");
         assert!(pid_alive(pid));
