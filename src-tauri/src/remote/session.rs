@@ -19,14 +19,19 @@
 //   that died. `conn` is the anchor's `{host, user?, port?}`;
 // - `remote_state {conn}` answers the current state object (state `idle`
 //   for a workspace nothing has been asked of yet), and
-//   `remote_remedy {conn, remedy}` runs a `Remedy` by its variant name
-//   (`Retry`, `ShowServerLog`, `CopyDiagnostics`, `ReinstallServer`,
-//   `UploadInsteadOfDownload`) and answers its JSON. The rest are the
-//   window's: `SetServerDirectory` asks the user for a dir, sends it with
-//   `remote_settings` and then runs `Retry`;
+//   `remote_remedy {conn, remedy, serverDir?}` runs a `Remedy` named as the
+//   incident names it (`retry`, `show_server_log`, `copy_diagnostics`,
+//   `copy_install_command`, `reinstall_server`,
+//   `upload_instead_of_download`; the variant names work too) and answers
+//   its JSON, after taking `serverDir` as the server-directory setting. The
+//   rest are the window's: `set_server_directory` opens the setting, and
+//   `open_terminal_on_host` opens a terminal;
 // - `remote_settings {uploadBinaryOverSsh?, serverDir?}` is how the window
-//   hands over its `remote.*` settings (they live in the frontend); every
-//   workspace's next install uses them;
+//   hands over its `remote.*` settings (they live in the frontend; ui/src
+//   sends only `serverDir`, null when unset); a field left out keeps its
+//   setting, and every workspace's next install uses them. The webview's
+//   invoke handler and the web dispatch both read these three through
+//   `Sessions::window_command`;
 // - a wake from sleep or a network change (src/remote/wake.rs) retries every
 //   disconnected workspace now and resets its backoff (plan §2, D5.2),
 //   including one whose first connect failed (restored at login before the
@@ -338,35 +343,37 @@ impl Sessions {
         }
     }
 
-    /// Run the remedy named `remedy` (a `hut_proto::Remedy` variant name)
-    /// for `conn`: `Retry` starts a new round of attempts, `ReinstallServer`
-    /// and `UploadInsteadOfDownload` do too after discarding the verified
-    /// binary (the latter installing by upload from then on),
-    /// `ShowServerLog` answers the daemon's log lines, `CopyDiagnostics` the
-    /// doctor report.
+    /// Run the remedy named `remedy` (a `hut_proto::Remedy` in its wire form,
+    /// `retry`, or by its variant name, `Retry`) for `conn`: `Retry` starts a
+    /// new round of attempts, `ReinstallServer` and `UploadInsteadOfDownload`
+    /// do too after discarding the verified binary (the latter installing by
+    /// upload from then on), `ShowServerLog` answers the daemon's log lines,
+    /// `CopyDiagnostics` the doctor report, `CopyInstallCommand` the install
+    /// command of the failed install.
     pub async fn remedy(&self, conn: &SshConn, remedy: &str) -> Result<Value, String> {
-        match remedy {
-            "Retry" => {
+        let Some(parsed) = parse_remedy(remedy) else { return Err(format!("unknown remedy: {remedy}")) };
+        match parsed {
+            Remedy::Retry => {
                 self.session(conn).retry().await;
                 Ok(Value::Null)
             }
-            "ReinstallServer" => {
+            Remedy::ReinstallServer => {
                 self.settings.reinstall(conn);
                 self.session(conn).retry().await;
                 Ok(Value::Null)
             }
-            "UploadInsteadOfDownload" => {
+            Remedy::UploadInsteadOfDownload => {
                 self.settings.force_upload(conn);
                 self.session(conn).retry().await;
                 Ok(Value::Null)
             }
-            "ShowServerLog" => {
+            Remedy::ShowServerLog => {
                 let session = self.session(conn);
                 session.pump();
                 let log = session.log.lock().unwrap();
                 Ok(json!(log.iter().map(String::as_str).collect::<Vec<_>>().join("\n")))
             }
-            "CopyDiagnostics" => {
+            Remedy::CopyDiagnostics => {
                 let text = match &self.diagnose {
                     Some(diagnose) => {
                         let (diagnose, conn) = (diagnose.clone(), conn.clone());
@@ -376,13 +383,23 @@ impl Sessions {
                 };
                 Ok(json!(text))
             }
+            // The install command the failed install composed (install.rs
+            // puts it in the error's detail); the window copies it.
+            Remedy::CopyInstallCommand => {
+                let session = self.session(conn);
+                session.pump();
+                let view = session.view.lock().unwrap();
+                match &view.error {
+                    Some(err) if err.remedy == Remedy::CopyInstallCommand && !err.detail.is_empty() => Ok(json!(err.detail)),
+                    _ => Err(format!("no install command: {} has no failed install to copy one from", conn.host)),
+                }
+            }
             // Remedies the frontend carries out itself: it asks the user for
             // the dir (then sends `remote_settings` and runs `Retry`), and it
-            // owns the terminals and the clipboard.
-            "SetServerDirectory" | "OpenTerminalOnHost" | "CopyInstallCommand" => {
+            // owns the terminals.
+            Remedy::SetServerDirectory | Remedy::OpenTerminalOnHost => {
                 Err(format!("{remedy} is carried out by the window, not the app"))
             }
-            _ => Err(format!("unknown remedy: {remedy}")),
         }
     }
 }
@@ -398,22 +415,57 @@ impl Sessions {
         }
         Some(match cmd {
             "remote_state" => arg(args, "conn").map(|conn: SshConn| self.state(&conn)),
+            // A field left out keeps its setting (the UI only ever sends
+            // `serverDir`); a null or empty `serverDir` unsets it.
             "remote_settings" => (|| {
                 let upload: Option<bool> = arg(args, "uploadBinaryOverSsh")?;
-                let dir: Option<String> = arg(args, "serverDir")?;
-                self.set_install_options(InstallOptions {
-                    upload_binary_over_ssh: upload.unwrap_or(false),
-                    server_dir: dir.filter(|d| !d.trim().is_empty()),
+                let dir: Option<Option<String>> = match args.get("serverDir") {
+                    Some(v) => Some(arg::<Option<String>>(&json!({ "d": v }), "d").map_err(|_| format!("bad arg serverDir: {v}"))?),
+                    None => None,
+                };
+                self.settings.update(|opts| {
+                    if let Some(upload) = upload {
+                        opts.upload_binary_over_ssh = upload;
+                    }
+                    if let Some(dir) = dir {
+                        opts.server_dir = dir.filter(|d| !d.trim().is_empty());
+                    }
                 });
                 Ok(Value::Null)
             })(),
-            "remote_remedy" => match (arg::<SshConn>(args, "conn"), arg::<String>(args, "remedy")) {
-                (Ok(conn), Ok(remedy)) => self.remedy(&conn, &remedy).await,
-                (Err(e), _) | (_, Err(e)) => Err(e),
+            // `serverDir`, when sent, is the setting as the window has it
+            // now: a Retry right after "Set server directory…" must install
+            // there even if it outran the `remote_settings` update.
+            "remote_remedy" => match (arg::<SshConn>(args, "conn"), arg::<String>(args, "remedy"), arg::<Option<String>>(args, "serverDir")) {
+                (Ok(conn), Ok(remedy), Ok(dir)) => {
+                    if let Some(dir) = dir.filter(|d| !d.trim().is_empty()) {
+                        self.settings.update(|opts| opts.server_dir = Some(dir));
+                    }
+                    self.remedy(&conn, &remedy).await
+                }
+                (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => Err(e),
             },
             _ => return None,
         })
     }
+}
+
+/// A remedy as the window names it: the `Remedy` wire form the incident
+/// carries (`retry`, `copy_install_command`, ...), or its variant name
+/// (`Retry`, ...).
+fn parse_remedy(name: &str) -> Option<Remedy> {
+    if let Ok(r) = serde_json::from_value(json!(name)) {
+        return Some(r);
+    }
+    let snake: String = name
+        .chars()
+        .enumerate()
+        .flat_map(|(i, c)| {
+            let sep = (i > 0 && c.is_ascii_uppercase()).then_some('_');
+            sep.into_iter().chain(std::iter::once(c.to_ascii_lowercase()))
+        })
+        .collect();
+    serde_json::from_value(json!(snake)).ok().filter(|r| format!("{r:?}") == name)
 }
 
 /// The JSON args of a webview invoke.

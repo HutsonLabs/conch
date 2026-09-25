@@ -142,6 +142,11 @@ impl InstallSettings {
         self.state.lock().unwrap().opts = opts;
     }
 
+    /// Change some of the window's settings, keeping the rest.
+    pub fn update(&self, f: impl FnOnce(&mut InstallOptions)) {
+        f(&mut self.state.lock().unwrap().opts);
+    }
+
     /// The options `conn`'s next install runs with.
     pub fn options(&self, conn: &SshConn) -> InstallOptions {
         let state = self.state.lock().unwrap();
