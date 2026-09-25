@@ -31,10 +31,13 @@ pub mod gate;
 pub mod caps;
 pub mod commands;
 pub mod identity;
+pub mod install;
 pub mod invite;
+pub mod relay;
 pub mod route;
 pub mod store;
 pub mod tls;
+pub mod transport;
 
 // Flattened surface for the rest of the crate. `mod peer` is private to the
 // binary, so re-exports look unused until each consumer lands; the allow keeps

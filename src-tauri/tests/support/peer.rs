@@ -7,8 +7,19 @@
 //! - **remote** is the paired device. It owns the files, and runs every
 //!   forwarded command locally, with `conn: null`.
 //! - **local** is the machine the user sits at. A client sends it frames with
-//!   `conn: {kind: "peer", id}`, and `web::dispatch` forwards them over the
-//!   peer link (today's `dispatch/1`).
+//!   `conn: {kind: "peer", id}`.
+//!
+//! A pair runs one of two ways ([`PairOpts::legacy`]):
+//!
+//! - **legacy** (`HUT_PEER_LEGACY=1` on both daemons): `web::dispatch`
+//!   forwards whole frames over the peer link (`dispatch/1`), and the remote
+//!   runs them with `conn: null`. Kept until Phase 8 deletes it.
+//! - **hut-server** (the default from Phase 7): local runs the workspace on
+//!   a `RemoteClient` over `PeerTransport`, and remote pipes the pinned mTLS
+//!   stream into a `hut-server proxy` it spawns, installing the client's
+//!   exact hut-server first. The release wiring (`HUT_SERVER_RELEASE_BASE`,
+//!   `HUT_SERVER_MANIFEST`, ...) is the caller's, in `local_env` and
+//!   `remote_env` (see `support::assets`).
 //!
 //! Pairing is driven exactly as two users would drive it in the Pairing pane:
 //! both turn the experiment on, remote arms, local dials remote's pairing
@@ -27,13 +38,15 @@
 //! `~/.local/bin`, so an agent launch on it spawns the stub, never the user's
 //! real CLI.
 
-use std::net::TcpListener;
+use std::net::{SocketAddr, TcpListener};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
 use super::daemon::{Daemon, DaemonOpts, WsClient};
+use super::assets::HostRelease;
+use super::relay::Relay;
 
 /// Two paired daemons.
 pub struct PeerPair {
@@ -51,28 +64,72 @@ pub struct PeerPair {
 /// agent tests use.
 const STUB_CLAUDE: &str = "#!/bin/sh\nwhile IFS= read -r l; do printf '%s\\n' \"$l\"; done\n";
 
+/// How to start a pair.
+#[derive(Default)]
+pub struct PairOpts {
+    /// Forward frames over `dispatch/1` (`HUT_PEER_LEGACY=1`) instead of
+    /// running the workspace on hut-server.
+    pub legacy: bool,
+    /// Extra environment for the local daemon (`{home}` is its home).
+    pub local_env: Vec<(String, String)>,
+    /// Extra environment for the remote daemon (`{home}` is its home).
+    pub remote_env: Vec<(String, String)>,
+    /// Runs on the remote's fresh home before it starts, after the stub
+    /// `claude` is in place.
+    pub remote_setup: Option<Box<dyn FnOnce(&Path)>>,
+}
+
+impl PairOpts {
+    /// A hut-server pair whose paired device installs `release` from the
+    /// release base `base`. Only local is told the manifest: the device must
+    /// check the download against the one the CLIENT sends (its own embedded
+    /// manifest vouches for the published release, not this build). Both
+    /// daemons get the base, so it doesn't matter which side decides the URL.
+    pub fn server(release: &HostRelease, base: &str) -> PairOpts {
+        let manifest = release.manifest.to_string_lossy().into_owned();
+        PairOpts {
+            legacy: false,
+            local_env: vec![
+                ("HUT_SERVER_RELEASE_BASE".into(), base.into()),
+                ("HUT_SERVER_MANIFEST".into(), manifest),
+            ],
+            remote_env: vec![("HUT_SERVER_RELEASE_BASE".into(), base.into())],
+            remote_setup: None,
+        }
+    }
+}
+
 impl PeerPair {
-    /// Start both daemons and pair them. `name` keeps the homes of different
-    /// suites apart.
-    pub fn start(name: &str) -> PeerPair {
+    /// Start both daemons on the legacy `dispatch/1` link and pair them.
+    /// `name` keeps the homes of different suites apart.
+    pub fn start_legacy(name: &str) -> PeerPair {
+        PeerPair::start_with(name, PairOpts { legacy: true, ..Default::default() })
+    }
+
+    /// Start both daemons as `opts` says and pair them.
+    pub fn start_with(name: &str, opts: PairOpts) -> PeerPair {
         let (local_port, remote_port) = free_port_pairs();
+        let legacy = || opts.legacy.then(|| ("HUT_PEER_LEGACY".to_string(), "1".to_string()));
+        let mut remote_env = vec![("HUT_PEER_PORT".to_string(), remote_port.to_string())];
+        remote_env.extend(legacy());
+        remote_env.extend(opts.remote_env.iter().cloned());
+        let mut local_env = vec![("HUT_PEER_PORT".to_string(), local_port.to_string())];
+        local_env.extend(legacy());
+        local_env.extend(opts.local_env.iter().cloned());
+        let remote_setup = opts.remote_setup;
         let remote = Daemon::start(
             &format!("{name}-remote"),
-            DaemonOpts {
-                env: vec![("HUT_PEER_PORT".into(), remote_port.to_string())],
-                path: Some(minimal_path()),
-            },
+            DaemonOpts { env: remote_env, path: Some(minimal_path()) },
             |home| {
                 let bin = home.join(".local/bin");
                 std::fs::create_dir_all(&bin).unwrap();
                 write_executable(&bin.join("claude"), STUB_CLAUDE);
+                if let Some(setup) = remote_setup {
+                    setup(home);
+                }
             },
         );
-        let local = Daemon::start(
-            &format!("{name}-local"),
-            DaemonOpts { env: vec![("HUT_PEER_PORT".into(), local_port.to_string())], path: None },
-            |_| {},
-        );
+        let local = Daemon::start(&format!("{name}-local"), DaemonOpts { env: local_env, path: None }, |_| {});
 
         let (mut l, mut r) = (local.client(), remote.client());
         for (who, c) in [("local", &mut l), ("remote", &mut r)] {
@@ -117,6 +174,30 @@ impl PeerPair {
     /// A client on the local daemon, the way the user's window talks to it.
     pub fn client(&self) -> WsClient {
         self.local.client()
+    }
+
+    /// Local's id in REMOTE's pairing store: `peer-<local's fingerprint
+    /// prefix>`, the client half of the hut-server identifier remote runs
+    /// local's workspaces under.
+    pub fn local_id_on_remote(&self) -> String {
+        let rows = self.remote.client().call("peer_list", json!({})).expect("remote: peer_list");
+        let rows = rows.as_array().expect("peer_list rows");
+        assert_eq!(rows.len(), 1, "remote has exactly one pairing: {rows:?}");
+        rows[0]["id"].as_str().expect("pairing id").to_string()
+    }
+
+    /// Put every byte local sends remote through a relay the case controls:
+    /// local's pairing is re-pointed at the relay, which forwards to the
+    /// address the pairing recorded.
+    pub fn relay(&self) -> Relay {
+        let path = self.local.home.join(".term.hut/peer/pairings.json");
+        let mut doc: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let recorded = doc["pairings"][0]["address"].as_str().expect("a recorded address").to_string();
+        let upstream: SocketAddr = recorded.parse().unwrap_or_else(|e| panic!("recorded address {recorded}: {e}"));
+        let relay = Relay::start(upstream);
+        doc["pairings"][0]["address"] = json!(relay.addr().to_string());
+        std::fs::write(&path, doc.to_string()).unwrap();
+        relay
     }
 }
 

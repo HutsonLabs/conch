@@ -15,6 +15,10 @@
 //! Either way, the failure is remembered: the next command inside the redial
 //! backoff fails at once with the same reason instead of dialing again.
 //!
+//! These pin the legacy `dispatch/1` link (`HUT_PEER_LEGACY=1`), whose
+//! messages they quote; the hut-server link says "the device is offline or
+//! asleep" instead, and `remote_peer.rs` pins that.
+//!
 //! Both cases run the two-daemon peer harness (`support/peer.rs`) and then
 //! take the remote away. The silent case points local's pairing at a
 //! listener that accepts connections and never speaks. Gated behind
@@ -86,7 +90,7 @@ fn a_refused_recorded_address_fails_at_once() {
     if !enabled() {
         return;
     }
-    let pair = PeerPair::start("offline-refused");
+    let pair = PeerPair::start_legacy("offline-refused");
     let conn = pair.conn();
     let PeerPair { local, remote, peer_id } = pair;
     let address = recorded_address(&local.home);
@@ -115,7 +119,7 @@ fn a_silent_recorded_address_degrades_after_the_dial_timeout() {
     if !enabled() {
         return;
     }
-    let pair = PeerPair::start("offline-silent");
+    let pair = PeerPair::start_legacy("offline-silent");
     let conn = pair.conn();
     let PeerPair { local, remote, peer_id } = pair;
     drop(remote);

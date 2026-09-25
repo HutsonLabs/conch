@@ -326,6 +326,27 @@ mod tests {
         }
     }
 
+    /// E7.5: moving peers onto hut-server is a breaking change to what the
+    /// link carries, so the protocol number moves with it.
+    #[test]
+    fn the_peer_protocol_is_version_2() {
+        assert_eq!(PROTO_VERSION, 2);
+        assert_eq!(PeerHello::local().proto, 2);
+    }
+
+    /// E7.5: a device still speaking the `dispatch/1`-only protocol 1 can't
+    /// serve this one, and the user is told which machine to update.
+    #[test]
+    fn a_v1_peer_is_reported_as_needing_an_update() {
+        let v1 = hello(1, "26.8.54", LOCAL_CAPS);
+        let m = negotiate(&PeerHello::local(), &v1).expect_err("a v1 peer must not negotiate");
+        assert_eq!((m.local_proto, m.remote_proto), (2, 1));
+        let d = Degradation::from_negotiation(&Err(m));
+        let reason = d.reason().expect("an unusable link explains itself");
+        assert!(reason.contains("remote (26.8.54)"), "names the older device: {reason}");
+        assert!(reason.contains("update"), "{reason}");
+    }
+
     #[test]
     fn a_repeated_degradation_is_announced_once_per_peer_and_reason() {
         let d = Degradation::Unavailable {
