@@ -525,7 +525,7 @@ fn handle(shared: &Arc<Mutex<HostState>>, id: u64, env: Envelope) {
             let result = json!({ "cmd": req.cmd, "args": args, "generation": generation });
             if req.cmd.starts_with("fail") {
                 let message = format!("{} failed", req.cmd);
-                reply(&mut st, env.id, Payload::Error(ErrorPayload { message }));
+                reply(&mut st, env.id, Payload::Error(ErrorPayload { message, ..Default::default() }));
             } else if req.cmd == "slow" {
                 let ms = args.get("ms").and_then(Value::as_u64).unwrap_or(0);
                 let shared = shared.clone();
