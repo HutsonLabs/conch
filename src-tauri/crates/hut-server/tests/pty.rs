@@ -17,7 +17,8 @@
 //!
 //! What is pinned (T6.3): spawn, output, resize, write, kill, exit; the
 //! tmux session outlives both the proxy and the daemon; failure paths (an
-//! unknown terminal, a bad session name).
+//! unknown terminal, a bad session name); a kill that answers while a
+//! write to the same terminal is blocked on a full tty input queue.
 
 mod support;
 
@@ -241,4 +242,35 @@ fn back_to_back_writes_reach_the_shell_in_order() {
     }
     // The echo of the typed line has a space where the output has a dash.
     fx.wait_output("t1", &format!("ORDER-{tail}"), WAIT);
+}
+
+/// A write can block for good: a foreground program that doesn't read its
+/// input (here `sleep` on a raw-mode tty) lets the tty's input queue fill,
+/// and the write parks until something drains it. The user's way out is
+/// closing the terminal, so `pty_kill` must not wait behind that write: it
+/// answers, the exit is pushed, the blocked write is answered too (the
+/// hangup ends it), and the id can be spawned again.
+#[test]
+fn a_kill_answers_while_a_write_is_blocked() {
+    let mut fx = Fx::new("blocked");
+    fx.spawn("t1", json!({}));
+    fx.write("t1", "stty raw -echo; echo RAW-$((1+1)); sleep 600\n");
+    fx.wait_output("t1", "RAW-2", WAIT);
+
+    let flood = "x".repeat(128 * 1024);
+    let write = fx.client.send(request_with("pty_write", &json!({ "termId": "t1", "data": flood })));
+    std::thread::sleep(Duration::from_millis(500));
+    let kill = fx.client.send(request_with("pty_kill", &json!({ "termId": "t1" })));
+    let reply = fx.client.wait_reply(kill, Duration::from_secs(5));
+    assert_eq!(reply_result("pty_kill", reply).unwrap(), Value::Null);
+    assert!(
+        fx.client.wait_event(Duration::from_secs(5), |e| e.name == "pty://exit/t1").is_some(),
+        "no pty://exit/t1 after the kill"
+    );
+    // Answered either way; what matters is that it no longer holds the lane.
+    fx.client.wait_reply(write, Duration::from_secs(5));
+
+    fx.spawn("t1", json!({}));
+    fx.write("t1", "echo again-$((2+3))-alive\n");
+    fx.wait_output("t1", "again-5-alive", WAIT);
 }

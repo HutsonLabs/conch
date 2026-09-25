@@ -259,3 +259,32 @@ fn a_connection_stalled_past_the_limit_is_dropped_and_budgeted() {
     assert!(ack_payload.lost_events > 0, "events were dropped but the Ack says none were");
     assert!(text.contains("END-2-MARK"), "the newest output was dropped; kept {} bytes", text.len());
 }
+
+/// A connection that attaches but says nothing (the laptop slept between
+/// the proxy's connect and the client's first frame, and sshd keeps the
+/// session open) can't be written to until the client speaks, so what the
+/// services push meanwhile is held to the budget exactly as when nothing is
+/// attached: the eventual resync resends within budget, keeps the newest
+/// output, and reports the loss.
+#[test]
+fn a_silent_new_connection_is_held_to_the_budget() {
+    let (home, mut c) = fx();
+    c.settle(Duration::from_millis(300));
+    let write = c.send(request_with(
+        "pty_write",
+        &json!({ "termId": "t1", "data": "sleep 2; seq 1 300000; echo END-$((1+1))-MARK\n" }),
+    ));
+    c.wait_reply(write, WAIT);
+    c.kill_proxy();
+    c.forget();
+    // Attached before the flood starts, and silent until it is over.
+    c.proxy = Proxy::spawn(&home, "ws", true);
+    std::thread::sleep(Duration::from_secs(6));
+
+    let (resent, ack) = resync_by_hand(&mut c, write + 1);
+    let Some(Payload::Ack(ack_payload)) = &ack.payload else { panic!("the flush is answered with Ack: {ack:?}") };
+    let (bytes, text) = resent_events(&resent);
+    assert!(bytes <= BUDGET, "{bytes} bytes of events resent over a {BUDGET}-byte budget to a silent connection");
+    assert!(ack_payload.lost_events > 0, "events were dropped but the Ack says none were");
+    assert!(text.contains("END-2-MARK"), "the newest output was dropped; kept {} bytes", text.len());
+}

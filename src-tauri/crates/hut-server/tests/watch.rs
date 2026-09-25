@@ -23,6 +23,14 @@
 //! - a restarted daemon has no watches; the client's intent replay is just
 //!   the same subscribe sent again, and it works;
 //! - failures: a missing root is an error, and an unwatch stops the pushes.
+//!
+//! Several subscribers share one daemon: the laptop's GUI webview and its
+//! browser tabs all reach a host through one connection, so each names
+//! itself with an optional `clientId` on `fs_watch`, `fs_unwatch`,
+//! `fs_watch_files`, `git_status_watch` and `git_status_unwatch` (absent, it
+//! is one default subscriber). Registrations are per subscriber, as in the
+//! app's web dispatch: one subscriber's open files or unwatch never touch
+//! another's, and a shared root stops only when the last one lets go.
 
 mod support;
 
@@ -389,4 +397,97 @@ fn watch_worktrees_pushes_worktree_changes() {
     assert_eq!(e.payload["anchorId"], "a1");
     assert_eq!(e.payload["repoPath"], s(&repo).as_str());
     assert!(e.payload["worktrees"].is_array(), "{}", e.payload);
+}
+
+// ---------------------------------------------------------------------------
+// Several subscribers on one connection
+// ---------------------------------------------------------------------------
+
+/// Two subscribers on one tree root: one unwatching leaves the other's
+/// `fs://changed` flowing.
+#[test]
+fn one_subscribers_unwatch_leaves_anothers_tree_watch() {
+    let mut fx = Fx::new();
+    let root = fx.root.clone();
+    fx.client.ok("fs_watch", json!({ "path": s(&root), "clientId": "tab-a" }));
+    fx.client.ok("fs_watch", json!({ "path": s(&root), "clientId": "tab-b" }));
+    assert_eq!(fx.client.ok("fs_unwatch", json!({ "clientId": "tab-b" })), Value::Null);
+    std::thread::sleep(SETTLE);
+    std::fs::write(root.join("src/still.txt"), "x").unwrap();
+    assert!(
+        fx.client.wait_event(Duration::from_secs(1), changed(&root, &root.join("src"))).is_some(),
+        "tab-b's unwatch stopped tab-a's tree watch: {:?}",
+        fx.client.events
+    );
+
+    // The last subscriber letting go stops it.
+    fx.client.ok("fs_unwatch", json!({ "clientId": "tab-a" }));
+    fx.client.settle(Duration::from_millis(700));
+    fx.client.forget();
+    std::fs::write(root.join("src/after.txt"), "x").unwrap();
+    assert!(
+        fx.client.wait_event(Duration::from_millis(1500), any_changed).is_none(),
+        "fs://changed after every subscriber unwatched: {:?}",
+        fx.client.events
+    );
+}
+
+/// Each subscriber's open files are its own: a second subscriber's
+/// `fs_watch_files` doesn't replace the first one's set.
+#[test]
+fn each_subscriber_has_its_own_open_files() {
+    let mut fx = Fx::new();
+    let (fa, fb) = (fx.root.join("src/a.rs"), fx.root.join("src/b.rs"));
+    std::fs::write(&fa, "a").unwrap();
+    std::fs::write(&fb, "b").unwrap();
+    fx.client.ok("fs_watch_files", json!({ "paths": [s(&fa)], "clientId": "tab-a" }));
+    fx.client.ok("fs_watch_files", json!({ "paths": [s(&fb)], "clientId": "tab-b" }));
+    std::thread::sleep(SETTLE);
+    std::fs::write(&fa, "a2").unwrap();
+    let want = s(&fa);
+    assert!(
+        fx.client
+            .wait_event(Duration::from_secs(1), |e| {
+                e.name == "fs://file-changed"
+                    && e.payload["paths"].as_array().is_some_and(|p| p.iter().any(|x| x == want.as_str()))
+            })
+            .is_some(),
+        "tab-b's open files replaced tab-a's: {:?}",
+        fx.client.events
+    );
+}
+
+/// Two subscribers on one repo: one `git_status_unwatch` leaves the other's
+/// `git://status` flowing, and the last one stops it.
+#[test]
+fn one_subscribers_git_status_unwatch_leaves_anothers() {
+    let mut fx = Fx::new();
+    let repo = fx.repo("g5");
+    fx.client.ok("git_status_watch", json!({ "root": s(&repo), "clientId": "tab-a" }));
+    fx.client.wait_event(WAIT, git_status_for(&repo)).expect("the first snapshot");
+    fx.client.ok("git_status_watch", json!({ "root": s(&repo), "clientId": "tab-b" }));
+    fx.client.wait_event(WAIT, git_status_for(&repo)).expect("the second subscriber's first snapshot");
+    assert_eq!(fx.client.ok("git_status_unwatch", json!({ "root": s(&repo), "clientId": "tab-b" })), Value::Null);
+
+    std::fs::write(repo.join("for-tab-a.txt"), "x").unwrap();
+    fx.client.ok("git_status_poke", json!({ "root": s(&repo) }));
+    assert!(
+        fx.client
+            .wait_event(Duration::from_secs(2), |e| {
+                git_status_for(&repo)(e) && e.payload["snapshot"].to_string().contains("for-tab-a.txt")
+            })
+            .is_some(),
+        "tab-b's unwatch stopped tab-a's git://status: {:?}",
+        fx.client.events
+    );
+
+    fx.client.ok("git_status_unwatch", json!({ "root": s(&repo), "clientId": "tab-a" }));
+    fx.client.forget();
+    std::fs::write(repo.join("after-both.txt"), "x").unwrap();
+    fx.client.ok("git_status_poke", json!({ "root": s(&repo) }));
+    assert!(
+        fx.client.wait_event(Duration::from_millis(1500), git_status_for(&repo)).is_none(),
+        "git://status after every subscriber unwatched: {:?}",
+        fx.client.events
+    );
 }
