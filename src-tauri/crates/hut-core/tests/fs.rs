@@ -774,6 +774,91 @@ fn rename_to_a_free_name_ignores_the_conflict_option() {
     assert_eq!(got, t.join("d"));
 }
 
+/// A case-only rename (Foo.txt to foo.txt) is a rename of the same entry,
+/// never a conflict: on a case-insensitive volume (APFS's default) `to`
+/// resolves to the source itself. Neither option may discard anything, or
+/// the source goes with it.
+#[test]
+fn rename_case_only_is_not_a_conflict() {
+    for on_conflict in [OnConflict::Refuse, OnConflict::Overwrite, OnConflict::KeepBoth] {
+        let t = TempDir::new("mv-case");
+        std::fs::write(t.join("Foo.txt"), "keep").unwrap();
+        sh(t.path(), "mkdir Dir && printf in > Dir/f");
+        let got = fs::rename(&t.join("Foo.txt"), &t.join("foo.txt"), on_conflict, &no_discard).unwrap();
+        assert_eq!(got, t.join("foo.txt"), "{on_conflict:?}");
+        let got = fs::rename(&t.join("Dir"), &t.join("dir"), on_conflict, &no_discard).unwrap();
+        assert_eq!(got, t.join("dir"), "{on_conflict:?}");
+        assert_eq!(sh(t.path(), "ls -A"), "dir\nfoo.txt\n", "{on_conflict:?}");
+        assert_eq!(read(&t.join("foo.txt")), "keep");
+        assert_eq!(read(&t.join("dir/f")), "in");
+    }
+}
+
+/// Renaming an entry onto its own path is a no-op that succeeds and never
+/// discards the source.
+#[test]
+fn rename_onto_itself_keeps_the_source() {
+    for on_conflict in [OnConflict::Refuse, OnConflict::Overwrite, OnConflict::KeepBoth] {
+        let t = TempDir::new("mv-self");
+        std::fs::write(t.join("a.txt"), "keep").unwrap();
+        let got = fs::rename(&t.join("a.txt"), &t.join("a.txt"), on_conflict, &no_discard).unwrap();
+        assert_eq!(got, t.join("a.txt"), "{on_conflict:?}");
+        assert_eq!(read(&t.join("a.txt")), "keep");
+    }
+}
+
+/// A second hard link to the source is a different entry: the conflict
+/// rules apply to it as to any taken name.
+#[test]
+fn rename_onto_a_hard_link_of_the_source_is_a_conflict() {
+    let t = TempDir::new("mv-hardlink");
+    std::fs::write(t.join("a"), "same").unwrap();
+    std::fs::hard_link(t.join("a"), t.join("b")).unwrap();
+    let e = fs::rename(&t.join("a"), &t.join("b"), OnConflict::Refuse, &no_discard).unwrap_err();
+    assert_eq!(e, CoreError::Exists("b".into()));
+    assert_eq!(sh(t.path(), "ls -A"), "a\nb\n");
+}
+
+/// Overwriting a directory that holds the source would discard the source
+/// with it: refused, with nothing discarded.
+#[test]
+fn rename_overwrite_refuses_a_target_that_contains_the_source() {
+    let t = TempDir::new("mv-over-parent");
+    sh(t.path(), "mkdir -p d/sub && printf keep > d/sub/f");
+    let e = fs::rename(&t.join("d/sub"), &t.join("d"), OnConflict::Overwrite, &no_discard).unwrap_err();
+    assert!(matches!(e, CoreError::Refused(_)), "{e:?}");
+    assert_eq!(read(&t.join("d/sub/f")), "keep");
+}
+
+/// A dangling symlink is an entry like any other (a listing shows it): it
+/// can be renamed, and it moves as the link.
+#[test]
+fn rename_moves_a_dangling_symlink() {
+    let t = TempDir::new("mv-dangling");
+    symlink("nowhere", t.join("link")).unwrap();
+    let got = fs::rename(&t.join("link"), &t.join("moved"), OnConflict::Refuse, &no_discard).unwrap();
+    assert_eq!(got, t.join("moved"));
+    assert_eq!(std::fs::read_link(t.join("moved")).unwrap(), PathBuf::from("nowhere"));
+    assert!(std::fs::symlink_metadata(t.join("link")).is_err());
+}
+
+/// A dangling symlink at the destination takes the name: Refuse is `Exists`
+/// and leaves the link, and keep-both steps past it.
+#[test]
+fn rename_onto_a_dangling_symlink_is_a_conflict() {
+    let t = TempDir::new("mv-onto-dangling");
+    std::fs::write(t.join("a.txt"), "src").unwrap();
+    symlink("nowhere", t.join("b.txt")).unwrap();
+    symlink("nowhere", t.join("b 2.txt")).unwrap();
+    let e = fs::rename(&t.join("a.txt"), &t.join("b.txt"), OnConflict::Refuse, &no_discard).unwrap_err();
+    assert_eq!(e, CoreError::Exists("b.txt".into()));
+    assert_eq!(std::fs::read_link(t.join("b.txt")).unwrap(), PathBuf::from("nowhere"));
+    assert_eq!(read(&t.join("a.txt")), "src");
+    let got = fs::rename(&t.join("a.txt"), &t.join("b.txt"), OnConflict::KeepBoth, &no_discard).unwrap();
+    assert_eq!(got, t.join("b 3.txt"));
+    assert_eq!(std::fs::read_link(t.join("b 2.txt")).unwrap(), PathBuf::from("nowhere"));
+}
+
 #[test]
 fn rename_missing_source() {
     let t = TempDir::new("mv-ghost");
@@ -957,6 +1042,58 @@ fn copy_in_conflicts_follow_rename_rules() {
     assert_eq!(got, dst.join("a.txt"));
     assert_eq!(rec.calls(), [dst.join("a.txt")]);
     assert_eq!(read(&dst.join("a.txt")), "new");
+}
+
+/// Copying a directory into itself or a descendant would recurse until the
+/// path is too long: refused up front, with nothing created.
+#[test]
+fn copy_in_refuses_a_directory_into_itself() {
+    let t = TempDir::new("cp-self");
+    sh(t.path(), "mkdir -p A/sub && printf a > A/f");
+    for dest in ["A", "A/sub"] {
+        let e = fs::copy_in(&t.join("A"), &t.join(dest), OnConflict::KeepBoth, &no_discard).unwrap_err();
+        assert!(matches!(e, CoreError::Refused(_)), "{dest}: {e:?}");
+    }
+    assert_eq!(sh(t.path(), "find . | sort"), ".\n./A\n./A/f\n./A/sub\n");
+}
+
+/// Copying an item into its own directory under Overwrite would discard the
+/// source before copying it: refused, with nothing discarded.
+#[test]
+fn copy_in_overwrite_refuses_to_replace_the_source() {
+    let t = TempDir::new("cp-over-self");
+    sh(t.path(), "printf keep > a.txt && mkdir -p d/d && printf in > d/d/f");
+    let e = fs::copy_in(&t.join("a.txt"), t.path(), OnConflict::Overwrite, &no_discard).unwrap_err();
+    assert!(matches!(e, CoreError::Refused(_)), "{e:?}");
+    assert_eq!(read(&t.join("a.txt")), "keep");
+    let e = fs::copy_in(&t.join("d/d"), t.path(), OnConflict::Overwrite, &no_discard).unwrap_err();
+    assert!(matches!(e, CoreError::Refused(_)), "{e:?}");
+    assert_eq!(read(&t.join("d/d/f")), "in");
+}
+
+/// A copy that fails partway leaves nothing behind at the target.
+#[test]
+fn copy_in_clears_a_partial_copy() {
+    let src = TempDir::new("cp-partial-src");
+    let dst = TempDir::new("cp-partial-dst");
+    sh(src.path(), "mkdir -p tree && printf a > tree/a && printf z > tree/z");
+    std::fs::set_permissions(src.join("tree/z"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    let r = fs::copy_in(&src.join("tree"), dst.path(), OnConflict::Refuse, &no_discard);
+    std::fs::set_permissions(src.join("tree/z"), std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(r.is_err(), "{r:?}");
+    assert_eq!(sh(dst.path(), "ls -A"), "");
+}
+
+/// A dangling symlink at the target name is taken, as a listing shows it.
+#[test]
+fn copy_in_treats_a_dangling_symlink_target_as_taken() {
+    let src = TempDir::new("cp-dangling-src");
+    let dst = TempDir::new("cp-dangling-dst");
+    std::fs::write(src.join("a.txt"), "new").unwrap();
+    symlink("nowhere", dst.join("a.txt")).unwrap();
+    let e = fs::copy_in(&src.join("a.txt"), dst.path(), OnConflict::Refuse, &no_discard).unwrap_err();
+    assert_eq!(e, CoreError::Exists("a.txt".into()));
+    assert_eq!(std::fs::read_link(dst.join("a.txt")).unwrap(), PathBuf::from("nowhere"));
 }
 
 #[test]
