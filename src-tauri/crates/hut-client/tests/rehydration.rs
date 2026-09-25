@@ -110,3 +110,36 @@ async fn intents_the_fresh_daemon_accepts_report_nothing() {
     assert!(events.all().contains(&ClientEvent::ServerRestarted { rehydrated: 1 }));
     assert!(events.incidents().is_empty());
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_resume_after_a_disconnected_spell_gives_the_same_daemon_the_registry_again() {
+    // While the workspace was Disconnected a registration (a new tree root's
+    // watch, an opened document) went into the registry but could not reach
+    // the daemon. The background retry later resumes the same daemon: it
+    // must be told, or the registry and the daemon disagree until a restart.
+    let host = FakeHost::new();
+    let (client, events) = connected(Arc::new(host.clone()), "ws").await;
+    rehydrator(&client);
+    client.record_intent(Intent { key: "watch:c1".into(), kind: "watch".into(), payload: json!({"root": "/old"}) });
+
+    host.set_refusing(true);
+    host.sever_link();
+    wait_state(&client, LinkState::Disconnected, Duration::from_secs(10)).await;
+    client.record_intent(Intent { key: "watch:c1".into(), kind: "watch".into(), payload: json!({"root": "/new"}) });
+    assert!(client.request("fs_watch", json!({"root": "/new"})).await.is_err(), "disconnected");
+
+    host.set_refusing(false);
+    client.retry();
+    assert!(wait_for(Duration::from_secs(5), || events.all().contains(&ClientEvent::Reconnected)).await);
+    assert_eq!(host.generation(), 1, "the same daemon, resumed");
+    assert!(
+        wait_for(Duration::from_secs(2), || host
+            .applied()
+            .iter()
+            .any(|a| a.cmd == "rehydrate_watch" && a.args["root"] == "/new"))
+        .await,
+        "the watch the registry holds reached the daemon: {:?}",
+        host.applied()
+    );
+    assert!(failures(&events).is_empty());
+}
