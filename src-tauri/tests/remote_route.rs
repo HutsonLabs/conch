@@ -41,7 +41,7 @@ use hut_proto::ConnectStatus;
 use serde_json::{json, Value};
 
 use support::daemon::{Daemon, WsClient};
-use support::install::{assert_zed_order, enabled, serial, Fixture};
+use support::install::{assert_zed_order, enabled, q, serial, Fixture, SETTING_DIR};
 use support::route::{
     app, call, conn, daemons, dead_conn, drain_events, hellos, named, proxies, reset_servers, wait_state,
 };
@@ -413,4 +413,113 @@ fn search_and_git_reads_share_one_channel() {
     let failed: Vec<String> = threads.into_iter().filter_map(|t| t.join().unwrap().err()).collect();
     assert!(failed.is_empty(), "{} of 24 reads failed:\n{}", failed.len(), failed.join("\n"));
     assert_eq!(hellos(fx), 1, "all on the one session");
+}
+
+// --- the window's remote settings --------------------------------------------------------
+
+/// A host whose `$HOME` is mounted `noexec`: neither `~/.hut_server` nor the
+/// `$XDG_DATA_HOME` dir can run the binary.
+fn noexec() -> &'static Fixture {
+    static FX: OnceLock<Fixture> = OnceLock::new();
+    FX.get_or_init(|| Fixture::up_in(SCOPE, "hut-route-noexec", &["--noexec-home"]))
+}
+
+/// The window sends its `remote.*` settings with `remote_settings`. On a
+/// `noexec` host the first connect asks for `remote.server_dir`; once the
+/// window sends it, Retry installs there and the workspace connects.
+#[test]
+fn the_server_dir_setting_from_the_window_steers_the_install() {
+    if !enabled("remote_route") {
+        return;
+    }
+    let fx = noexec();
+    let (_serial, app) = start(fx, "route-server-dir");
+    fx.reset();
+    let mut obs = app.client();
+    let mut c = app.client();
+
+    let e = call(&mut c, "fs_list", json!({ "path": fx.home() })).expect_err("nowhere to install");
+    assert!(e.contains("remote.server_dir"), "the error names the setting: {e}");
+    let state = call(&mut c, "remote_state", json!({})).expect("remote_state");
+    assert_eq!(state["error"]["remedy"], "set_server_directory", "{state}");
+
+    c.call("remote_settings", json!({ "serverDir": SETTING_DIR })).expect("remote_settings");
+    call(&mut c, "remote_remedy", json!({ "remedy": "Retry" })).expect("Retry");
+    assert!(wait_state(&mut obs, &conn(), "connected", Duration::from_secs(90)).is_some(), "Retry used the setting");
+
+    call(&mut c, "fs_list", json!({ "path": fx.home() })).expect("served from the setting's dir");
+    let px = proxies(fx);
+    assert_eq!(px.len(), 1, "{px:?}");
+    assert!(px[0].1.starts_with(&fx.setting_binary()), "the proxy runs from remote.server_dir: {px:?}");
+}
+
+/// A host of its own for the upload case: the suite's earlier apps live
+/// until the test process exits, and their sessions on [`fixture`] would
+/// install there again (by host download) once its binary is removed.
+fn upload_host() -> &'static Fixture {
+    static FX: OnceLock<Fixture> = OnceLock::new();
+    FX.get_or_init(|| Fixture::up_in(SCOPE, "hut-route-upload", &[]))
+}
+
+/// `remote.upload_binary_over_ssh` from the window: the first connect
+/// downloads on this machine and uploads, even though the host has curl.
+#[test]
+fn the_upload_setting_from_the_window_skips_the_host_download() {
+    if !enabled("remote_route") {
+        return;
+    }
+    let fx = upload_host();
+    let (_serial, app) = start(fx, "route-upload");
+    fx.reset();
+    let mut c = app.client();
+
+    c.call("remote_settings", json!({ "uploadBinaryOverSsh": true })).expect("remote_settings");
+    call(&mut c, "fs_list", json!({ "path": fx.home() })).expect("installed by upload");
+    // The asset log is shared with the namespace's other hosts, so only this
+    // host's absence and some download elsewhere are certain.
+    let (remote, local) = fx.split_log();
+    assert!(remote.is_empty(), "the host downloaded: {remote:?}");
+    assert!(!local.is_empty(), "nothing was downloaded to upload");
+    assert!(fx.exists(&fx.default_binary()));
+}
+
+// --- a binary that vanished from the host -----------------------------------------------
+
+/// The verified binary is removed from the host (another client's disk-full
+/// cleanup, the user) and its daemon dies. Starting the cached path now
+/// fails (exit 127); that must not repeat until the app restarts: the next
+/// attempt installs again.
+#[test]
+fn a_binary_removed_from_the_host_is_installed_again() {
+    if !enabled("remote_route") {
+        return;
+    }
+    let fx = fixture();
+    let (_serial, app) = start(fx, "route-vanished");
+    let mut c = app.client();
+    call(&mut c, "fs_list", json!({ "path": repo(fx) })).unwrap();
+    let mut obs = app.client();
+
+    fx.exec_as("root", &format!("rm -f {}", q(&fx.default_binary())));
+    fx.exec_as("root", "pkill -9 -f '[h]ut-server' || true");
+
+    // The client's own recovery may get there by itself; if it gives up,
+    // Retry must.
+    let settled = obs
+        .wait_event(Duration::from_secs(60), |n, p| {
+            n == "remote://state" && p["conn"] == conn() && (p["state"] == "connected" || p["state"] == "disconnected")
+        })
+        .map(|(_, p)| p);
+    if settled.as_ref().is_some_and(|p| p["state"] == "disconnected") {
+        call(&mut c, "remote_remedy", json!({ "remedy": "Retry" })).expect("Retry");
+        assert!(
+            wait_state(&mut obs, &conn(), "connected", Duration::from_secs(90)).is_some(),
+            "Retry installs the binary again"
+        );
+    } else {
+        assert!(settled.is_some(), "the session never settled");
+    }
+
+    call(&mut c, "fs_list", json!({ "path": repo(fx) })).expect("served by a reinstalled binary");
+    assert!(fx.exists(&fx.default_binary()), "installed again at {}", fx.default_binary());
 }

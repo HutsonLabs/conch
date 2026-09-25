@@ -704,6 +704,7 @@ mod tests {
 
     use hut_client::transport::BoxFuture;
     use hut_client::{Connection, MemTransport, StatusSink};
+    use crate::remote::install::InstallOptions;
     use hut_proto::caps::{command_caps, Cap, Route};
     use serde_json::json;
     use sha2::{Digest, Sha256};
@@ -1109,5 +1110,272 @@ mod tests {
             .unwrap_err();
         assert!(!e.is_empty());
         assert!(!dest.join("gone.txt").exists());
+    }
+
+    // ---- wake and network changes (D5.2) ----------------------------------------
+
+    /// A transport whose live links the test can cut, and whose host it can
+    /// make refuse new connections: a laptop whose Wi-Fi went away.
+    struct Switch {
+        inner: MemTransport,
+        refusing: std::sync::atomic::AtomicBool,
+        cut: tokio::sync::watch::Sender<u64>,
+    }
+
+    impl Switch {
+        fn new(home: &Home, conn: &SshConn) -> Arc<Self> {
+            Arc::new(Self {
+                inner: MemTransport::new(server_bin(), home.path().to_path_buf(), identifier(conn))
+                    .with_env("HUT_SERVER_IDLE_MS", "20000"),
+                refusing: std::sync::atomic::AtomicBool::new(false),
+                cut: tokio::sync::watch::channel(0).0,
+            })
+        }
+
+        fn refuse(&self, refusing: bool) {
+            self.refusing.store(refusing, Ordering::SeqCst);
+        }
+
+        /// Drop every link made so far.
+        fn cut_links(&self) {
+            self.cut.send_modify(|n| *n += 1);
+        }
+    }
+
+    impl Transport for Switch {
+        fn connect(&self, reconnect: bool, status: StatusSink) -> BoxFuture<'_, Result<Connection, RemoteError>> {
+            Box::pin(async move {
+                if self.refusing.load(Ordering::SeqCst) {
+                    return Err(RemoteError::new(Stage::Connect, Kind::Transient, Remedy::Retry).with_detail("refused"));
+                }
+                let link = self.inner.connect(reconnect, status).await?;
+                let (near, mut far) = tokio::io::duplex(256 * 1024);
+                let mut cut = self.cut.subscribe();
+                let mut stream = link.stream;
+                tokio::spawn(async move {
+                    tokio::select! {
+                        _ = tokio::io::copy_bidirectional(&mut stream, &mut far) => {}
+                        _ = cut.changed() => {}
+                    }
+                });
+                Ok(Connection { stream: Box::new(near), log: link.log, exit: link.exit })
+            })
+        }
+    }
+
+    /// A connected session for `c` over a `Switch`, whose background retry
+    /// (60 s) is far longer than any test waits: only a wake or a network
+    /// change can bring it back quickly.
+    async fn switched(home: &Home, c: &SshConn) -> (Arc<Sessions>, Arc<Switch>) {
+        let switch = Switch::new(home, c);
+        let t = switch.clone();
+        let transport_for: TransportFor = Arc::new(move |_: &SshConn| t.clone() as Arc<dyn Transport>);
+        let emit: Emit = Arc::new(|_: &str, _: Value| {});
+        let timing = Timing {
+            heartbeat_interval: Duration::from_millis(500),
+            heartbeat_timeout: Duration::from_millis(500),
+            reconnect_timeout: Duration::from_secs(2),
+            background_retry: Duration::from_secs(60),
+        };
+        let sessions = Arc::new(Sessions::new(transport_for, emit).with_timing(timing));
+        let path = home.path().to_string_lossy().into_owned();
+        sessions.call(c, "fs_list", json!({ "path": path })).await.expect("connected");
+        (sessions, switch)
+    }
+
+    /// Cut `c`'s link with the host refusing, until the session gives up
+    /// and waits for its background retry; then let the host accept again.
+    async fn disconnect(sessions: &Sessions, switch: &Switch, c: &SshConn) {
+        switch.refuse(true);
+        switch.cut_links();
+        assert!(
+            eventually(|| sessions.state(c)["state"] == "disconnected").await,
+            "the session gave up: {}",
+            sessions.state(c)
+        );
+        switch.refuse(false);
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(sessions.state(c)["state"], "disconnected", "nothing retries before the 60 s background round");
+    }
+
+    /// Plan §2 and T5.2: waking the Mac retries every disconnected
+    /// workspace now, instead of after the background backoff.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_wake_reconnects_a_disconnected_session_now() {
+        let home = Home::new();
+        let c = conn("box");
+        let (sessions, switch) = switched(&home, &c).await;
+        disconnect(&sessions, &switch, &c).await;
+
+        let woke = std::time::Instant::now();
+        sessions.on_wake();
+        assert!(eventually(|| sessions.state(&c)["state"] == "connected").await, "{}", sessions.state(&c));
+        assert!(woke.elapsed() < Duration::from_secs(10), "reconnected {:?} after the wake", woke.elapsed());
+        let path = home.path().to_string_lossy().into_owned();
+        sessions.call(&c, "fs_list", json!({ "path": path })).await.expect("served after the wake");
+    }
+
+    /// The same for a network reachability change (a new Wi-Fi network).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_network_change_reconnects_a_disconnected_session_now() {
+        let home = Home::new();
+        let c = conn("box");
+        let (sessions, switch) = switched(&home, &c).await;
+        disconnect(&sessions, &switch, &c).await;
+
+        sessions.on_network_change();
+        assert!(eventually(|| sessions.state(&c)["state"] == "connected").await, "{}", sessions.state(&c));
+    }
+
+    /// A wake with no sessions, or none disconnected, is harmless.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_wake_leaves_connected_sessions_alone() {
+        let home = Home::new();
+        let h = Harness::new(&home);
+        h.sessions.on_wake();
+        let path = home.path().to_string_lossy().into_owned();
+        h.sessions.call(&conn("box"), "fs_list", json!({ "path": path })).await.unwrap();
+        h.sessions.on_wake();
+        h.sessions.on_network_change();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(h.sessions.state(&conn("box"))["state"], "connected");
+        assert_eq!(h.fresh_connects("box"), 1, "no new proxy for a link that is up");
+    }
+
+    // ---- the window's remote settings and install remedies ----------------------
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_remote_settings_reach_every_workspaces_install() {
+        let home = Home::new();
+        let h = Harness::new(&home);
+        assert_eq!(h.sessions.install_settings().options(&conn("a")), InstallOptions::default());
+        let opts = InstallOptions { upload_binary_over_ssh: true, server_dir: Some("/opt/hut".into()) };
+        h.sessions.set_install_options(opts.clone());
+        assert_eq!(h.sessions.install_settings().options(&conn("a")), opts);
+        assert_eq!(h.sessions.install_settings().options(&conn("b")), opts);
+        h.sessions.set_install_options(InstallOptions::default());
+        assert_eq!(h.sessions.install_settings().options(&conn("a")), InstallOptions::default());
+    }
+
+    /// "Upload instead" forces the upload route for that workspace only,
+    /// discards the binary its transport verified, and tries again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn upload_instead_of_download_reinstalls_by_upload_and_retries() {
+        let home = Home::new();
+        let h = Harness::with_bin(&home, home.path().join("no-such-hut-server"));
+        let path = home.path().to_string_lossy().into_owned();
+        h.sessions.call(&conn("dead"), "fs_list", json!({ "path": path })).await.expect_err("down");
+        assert_eq!(h.fresh_connects("dead"), 1);
+
+        h.sessions.remedy(&conn("dead"), "UploadInsteadOfDownload").await.expect("a remedy the app runs");
+        let settings = h.sessions.install_settings();
+        assert!(settings.options(&conn("dead")).upload_binary_over_ssh, "forced for the workspace");
+        assert!(!settings.options(&conn("other")).upload_binary_over_ssh, "and only for it");
+        assert!(settings.take_reinstall(&conn("dead")), "the verified binary is discarded");
+        assert!(!settings.take_reinstall(&conn("dead")), "once");
+        assert!(eventually(|| h.fresh_connects("dead") == 2).await, "and a new attempt runs");
+
+        // A later setting change keeps the workspace's forced upload.
+        h.sessions.set_install_options(InstallOptions { upload_binary_over_ssh: false, server_dir: Some("/opt/hut".into()) });
+        let opts = settings.options(&conn("dead"));
+        assert!(opts.upload_binary_over_ssh && opts.server_dir.as_deref() == Some("/opt/hut"), "{opts:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn reinstall_server_discards_the_binary_and_retries() {
+        let home = Home::new();
+        let h = Harness::with_bin(&home, home.path().join("no-such-hut-server"));
+        let path = home.path().to_string_lossy().into_owned();
+        h.sessions.call(&conn("dead"), "fs_list", json!({ "path": path })).await.expect_err("down");
+
+        h.sessions.remedy(&conn("dead"), "ReinstallServer").await.expect("a remedy the app runs");
+        let settings = h.sessions.install_settings();
+        assert!(settings.take_reinstall(&conn("dead")));
+        assert!(!settings.take_reinstall(&conn("other")));
+        assert!(!settings.options(&conn("dead")).upload_binary_over_ssh, "no upload unless asked");
+        assert!(eventually(|| h.fresh_connects("dead") == 2).await, "and a new attempt runs");
+    }
+
+    // ---- verifying a mutation the daemon died on (T5.4) ---------------------------
+
+    /// `verify` against a live session, as the chaos suite's dead daemon
+    /// leaves it: the command's effect (or its absence) is already on disk.
+    async fn verified(home: &Home, cmd: &str, args: Value) -> Result<Value, String> {
+        let h = Harness::new(home);
+        let client = h.sessions.client(&conn("box")).await.unwrap();
+        verify(&client, cmd, &args).await
+    }
+
+    fn at(home: &Home, name: &str) -> String {
+        home.path().join(name).to_string_lossy().into_owned()
+    }
+
+    fn assert_prefix(got: &Result<Value, String>, prefix: &str) {
+        match got {
+            Err(e) if e.starts_with(prefix) => {}
+            other => panic!("expected an error starting {prefix:?}, got {other:?}"),
+        }
+    }
+
+    /// A dangling symlink is still there: a trash of it did not happen.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn verifying_a_trash_sees_a_dangling_link_that_is_still_there() {
+        let home = Home::new();
+        std::os::unix::fs::symlink(home.path().join("nowhere"), home.path().join("link")).unwrap();
+        assert_prefix(&verified(&home, "fs_trash", json!({ "path": at(&home, "link") })).await, "not done:");
+        // Gone is done.
+        assert_eq!(verified(&home, "fs_trash", json!({ "path": at(&home, "gone") })).await, Ok(Value::Null));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn verifying_a_rename_sees_a_dangling_link_that_is_still_there() {
+        let home = Home::new();
+        std::os::unix::fs::symlink(home.path().join("nowhere"), home.path().join("link")).unwrap();
+        let args = json!({ "from": at(&home, "link"), "to": at(&home, "moved"), "overwrite": false, "keepBoth": false });
+        assert_prefix(&verified(&home, "fs_rename", args).await, "not done:");
+    }
+
+    /// A plain rename that happened answers its destination.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn verifying_a_rename_that_happened_answers_the_destination() {
+        let home = Home::new();
+        std::fs::write(home.path().join("b.txt"), "moved\n").unwrap();
+        let args = json!({ "from": at(&home, "a.txt"), "to": at(&home, "b.txt"), "overwrite": false, "keepBoth": false });
+        assert_eq!(verified(&home, "fs_rename", args).await, Ok(json!({ "path": at(&home, "b.txt") })));
+        // Neither end there: something else happened.
+        let args = json!({ "from": at(&home, "x.txt"), "to": at(&home, "y.txt"), "overwrite": false, "keepBoth": false });
+        assert_prefix(&verified(&home, "fs_rename", args).await, "unverified:");
+    }
+
+    /// A keep-both rename onto a taken name landed on a suffixed sibling the
+    /// check can't name: never answer `to`, the file that was already there.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn verifying_a_keep_both_rename_never_names_the_file_already_there() {
+        let home = Home::new();
+        std::fs::write(home.path().join("b.txt"), "already here\n").unwrap();
+        std::fs::write(home.path().join("b 2.txt"), "moved\n").unwrap();
+        let args = json!({ "from": at(&home, "a.txt"), "to": at(&home, "b.txt"), "overwrite": false, "keepBoth": true });
+        assert_prefix(&verified(&home, "fs_rename", args).await, "unverified:");
+    }
+
+    /// A create is done only if what's there is what it makes: an empty file
+    /// or an empty directory. Anything else was there before (the create
+    /// would have failed with `exists:`) or changed since.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn verifying_a_create_checks_what_is_there() {
+        let home = Home::new();
+        std::fs::write(home.path().join("empty.txt"), "").unwrap();
+        std::fs::write(home.path().join("full.txt"), "someone's work\n").unwrap();
+        std::fs::create_dir_all(home.path().join("dir")).unwrap();
+        std::fs::create_dir_all(home.path().join("busy/inner")).unwrap();
+
+        let create = |name: &str, is_dir: bool| json!({ "path": at(&home, name), "isDir": is_dir });
+        assert_eq!(verified(&home, "fs_create", create("empty.txt", false)).await, Ok(Value::Null));
+        assert_eq!(verified(&home, "fs_create", create("dir", true)).await, Ok(Value::Null));
+        assert_prefix(&verified(&home, "fs_create", create("missing.txt", false)).await, "not done:");
+        assert_prefix(&verified(&home, "fs_create", create("full.txt", false)).await, "unverified:");
+        assert_prefix(&verified(&home, "fs_create", create("busy", true)).await, "unverified:");
+        assert_prefix(&verified(&home, "fs_create", create("dir", false)).await, "unverified:");
+        assert_prefix(&verified(&home, "fs_create", create("empty.txt", true)).await, "unverified:");
     }
 }
