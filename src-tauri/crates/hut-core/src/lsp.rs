@@ -198,6 +198,24 @@ impl Lsp {
         self.request(doc, "textDocument/definition", position(line, character)).map(normalize)
     }
 
+    /// `textDocument/references` at a position, declaration included, as
+    /// [`Lsp::definition`]'s rows (the references list highlights each
+    /// row's span).
+    pub fn references(&self, doc: &Doc<'_>, line: u32, character: u32) -> Result<Vec<Value>, CoreError> {
+        let mut params = position(line, character);
+        params["context"] = json!({ "includeDeclaration": true });
+        self.request(doc, "textDocument/references", params).map(normalize)
+    }
+
+    /// Send `method` with `params` as they are, to the server itself rather
+    /// than about a document (`codeAction/resolve`,
+    /// `workspace/executeCommand`). Starts the server if needed; answers the
+    /// server's result verbatim.
+    pub fn server_request(&self, root: &str, cmd: &[String], method: &str, params: Value) -> Result<Value, CoreError> {
+        let server = self.ready(root, cmd)?;
+        server.request(method, params).map_err(CoreError::Lsp)
+    }
+
     /// Kill every server (process exit).
     pub fn shutdown(&self) {
         let all: Vec<Arc<Server>> = self.servers.lock().unwrap().drain().map(|(_, s)| s).collect();
@@ -283,6 +301,16 @@ struct Server {
     gone: (Mutex<bool>, Condvar),
     key: String,
     report: Arc<Report>,
+}
+
+/// Whether `bin` would launch here: `xcrun:tool` asks the Xcode toolchain,
+/// anything else is looked up the way a launch resolves it (PATH widened
+/// with the usual install prefixes).
+pub fn probe(bin: &str) -> bool {
+    if let Some(tool) = bin.strip_prefix("xcrun:") {
+        return Command::new("/usr/bin/xcrun").args(["--find", tool]).output().is_ok_and(|o| o.status.success());
+    }
+    !bin.is_empty() && resolve(&[bin.to_string()]).is_ok()
 }
 
 /// The launch program: `xcrun:tool` runs through the Xcode toolchain;

@@ -95,12 +95,17 @@ mod zed_parity {
 fn round_trips_every_payload_kind() {
     let all = vec![
         env(1, Payload::Ping(Ping {})),
-        env(2, Payload::Ack(Ack {})),
+        env(2, Payload::Ack(Ack::default())),
         env(3, Payload::FlushBufferedMessages(FlushBufferedMessages {})),
         env(4, Payload::Hello(Hello { proto: 1, build: "26.9.10".into(), caps: vec!["fs".into(), "git".into()] })),
         request(5, "fs_read_text", r#"{"path":"/a"}"#),
         env(6, Payload::Error(hut_proto::envelope::ErrorPayload { message: "nope".into(), ..Default::default() })),
         Envelope { id: 7, responding_to: None, ack_id: None, payload: None },
+        env(8, Payload::Ack(Ack { lost_events: 3 })),
+        env(
+            9,
+            Payload::Event(hut_proto::envelope::Event { name: "fs://changed".into(), payload: br#"{"root":"/r"}"#.to_vec() }),
+        ),
     ];
     let mut wire = Vec::new();
     for e in &all {

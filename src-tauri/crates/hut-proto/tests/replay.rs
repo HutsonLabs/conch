@@ -8,8 +8,16 @@
 //!
 //! Plan T1.2 extras: flush resends in order; the buffer is bounded and
 //! overflow forces a fresh session.
+//!
+//! Phase 6, bounded replay of pushed events (`mod event_budget`): the
+//! server keeps producing events while no client is attached, so their
+//! bytes are budgeted. Trimming drops the oldest events only, never a
+//! response; the count of dropped events is reported once, at the next
+//! resync; and what `flush` resends after a trim is renumbered consecutively
+//! from the peer's ack, because a receiver reads a hole in the ids as a lost
+//! frame (hut-client breaks the link on one).
 
-use hut_proto::envelope::{Payload, Request};
+use hut_proto::envelope::{Event, Payload, Request, Response};
 use hut_proto::replay::{Overflow, ReplayBuffer, Receipt};
 use hut_proto::Envelope;
 
@@ -153,4 +161,233 @@ fn overflow_forces_a_fresh_session() {
     b.receive(&incoming(1, Some(1)));
     let d = b.send(req("d")).unwrap();
     assert_eq!(d.id, 3, "the refused send did not consume an id");
+}
+
+mod event_budget {
+    use super::*;
+    use prost::Message;
+
+    /// A pushed event of about `n` payload bytes.
+    fn event(n: usize) -> Envelope {
+        Envelope {
+            id: 0,
+            responding_to: None,
+            ack_id: None,
+            payload: Some(Payload::Event(Event { name: "pty://output/t".into(), payload: vec![b'x'; n] })),
+        }
+    }
+
+    /// A command's reply.
+    fn response(to: u32) -> Envelope {
+        Envelope {
+            id: 0,
+            responding_to: Some(to),
+            ack_id: None,
+            payload: Some(Payload::Response(Response { result: vec![b'r'; 1000] })),
+        }
+    }
+
+    fn is_event(e: &Envelope) -> bool {
+        matches!(e.payload, Some(Payload::Event(_)))
+    }
+
+    /// Bytes of the buffered events, the way `event_bytes` counts them: each
+    /// envelope's encoded length as it sits in the buffer.
+    fn buffered_event_bytes(b: &mut ReplayBuffer) -> usize {
+        b.flush().iter().filter(|e| is_event(e)).map(|e| e.encoded_len()).sum()
+    }
+
+    #[test]
+    fn event_bytes_counts_only_buffered_events() {
+        let mut b = ReplayBuffer::new(usize::MAX);
+        assert_eq!(b.event_bytes(), 0);
+        b.send(response(1)).unwrap();
+        assert_eq!(b.event_bytes(), 0, "a response is not an event");
+        b.send(event(100)).unwrap();
+        b.send(event(200)).unwrap();
+        let want = buffered_event_bytes(&mut b);
+        assert!(want > 300, "{want}");
+        assert_eq!(b.event_bytes(), want);
+        // Acked events leave the count with the buffer.
+        b.receive(&incoming(1, Some(2)));
+        assert_eq!(b.event_bytes(), buffered_event_bytes(&mut b));
+        b.receive(&incoming(2, Some(3)));
+        assert_eq!(b.event_bytes(), 0);
+    }
+
+    #[test]
+    fn under_budget_nothing_is_dropped() {
+        let mut b = ReplayBuffer::new(usize::MAX);
+        for _ in 0..10 {
+            b.send(event(100)).unwrap();
+        }
+        let before = b.flush();
+        b.trim_events(b.event_bytes());
+        assert_eq!(b.flush(), before);
+        assert_eq!(b.take_lost_events(), 0);
+    }
+
+    /// An event of about 1 KB whose payload starts with its tag.
+    fn tagged(tag: u8) -> Envelope {
+        let mut e = event(1000);
+        if let Some(Payload::Event(ev)) = e.payload.as_mut() {
+            ev.payload[0] = tag;
+        }
+        e
+    }
+
+    fn tag(e: &Envelope) -> Option<u8> {
+        match &e.payload {
+            Some(Payload::Event(ev)) => Some(ev.payload[0]),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn trim_drops_the_oldest_events_and_never_a_response() {
+        let mut b = ReplayBuffer::new(usize::MAX);
+        // e e r e e r e e r e e, each event ~1 KB and tagged with its place.
+        let mut responses = Vec::new();
+        let mut tags = Vec::new();
+        for i in 0..11u8 {
+            if i % 3 == 2 {
+                b.send(response(100 + i as u32)).unwrap();
+                responses.push(Some(100 + i as u32));
+            } else {
+                b.send(tagged(i)).unwrap();
+                tags.push(i);
+            }
+        }
+        assert_eq!(tags.len(), 8);
+
+        // Room for about three events.
+        b.trim_events(3 * 1100);
+        assert!(b.event_bytes() <= 3 * 1100, "{} bytes of events left", b.event_bytes());
+        let left = b.flush();
+        let kept: Vec<u8> = left.iter().filter_map(tag).collect();
+        assert_eq!(kept, tags[tags.len() - 3..], "the newest events are kept");
+        let kept_responses: Vec<Option<u32>> = left.iter().filter(|e| !is_event(e)).map(|e| e.responding_to).collect();
+        assert_eq!(kept_responses, responses, "every response survives the trim");
+        // What is left keeps its original order.
+        let order: Vec<String> = left
+            .iter()
+            .map(|e| match tag(e) {
+                Some(t) => format!("e{t}"),
+                None => format!("r{}", e.responding_to.unwrap()),
+            })
+            .collect();
+        assert_eq!(order, ["r102", "r105", "e7", "r108", "e9", "e10"]);
+        assert_eq!(b.take_lost_events(), 5);
+    }
+
+    /// With every event dropped, the responses are still all there, even
+    /// over a budget of zero.
+    #[test]
+    fn a_zero_budget_keeps_every_response() {
+        let mut b = ReplayBuffer::new(usize::MAX);
+        b.send(event(10)).unwrap();
+        b.send(response(1)).unwrap();
+        b.send(event(10)).unwrap();
+        b.send(response(2)).unwrap();
+        b.trim_events(0);
+        let left = b.flush();
+        assert_eq!(left.len(), 2);
+        assert!(left.iter().all(|e| !is_event(e)));
+        assert_eq!(left.iter().map(|e| e.responding_to).collect::<Vec<_>>(), [Some(1), Some(2)]);
+        assert_eq!(b.event_bytes(), 0);
+        assert_eq!(b.take_lost_events(), 2);
+    }
+
+    /// The count is reported once: the next resync with nothing lost says 0.
+    /// Trims accumulate until they are reported.
+    #[test]
+    fn lost_events_are_reported_once() {
+        let mut b = ReplayBuffer::new(usize::MAX);
+        for _ in 0..4 {
+            b.send(event(100)).unwrap();
+        }
+        b.trim_events(0);
+        for _ in 0..3 {
+            b.send(event(100)).unwrap();
+        }
+        b.trim_events(0);
+        assert_eq!(b.take_lost_events(), 7);
+        assert_eq!(b.take_lost_events(), 0);
+    }
+
+    /// Events the peer acknowledged were delivered, not lost.
+    #[test]
+    fn acked_events_are_not_counted_lost() {
+        let mut b = ReplayBuffer::new(usize::MAX);
+        for _ in 0..5 {
+            b.send(event(100)).unwrap();
+        }
+        b.receive(&incoming(1, Some(3)));
+        b.trim_events(0);
+        assert_eq!(b.take_lost_events(), 2);
+    }
+
+    /// After a trim, the resend is gap-free from the peer's ack, and the
+    /// next send continues the sequence, so the receiver neither sees a hole
+    /// nor drops a resend as a duplicate.
+    #[test]
+    fn flush_after_a_trim_renumbers_consecutively_from_the_peers_ack() {
+        let mut server = ReplayBuffer::new(usize::MAX);
+        let mut client = ReplayBuffer::new(usize::MAX);
+        // The client got 1..=2, then the link went.
+        let first: Vec<Envelope> = (0..2).map(|_| server.send(event(50)).unwrap()).collect();
+        for e in &first {
+            assert_eq!(client.receive(e), Receipt::Deliver);
+        }
+        // Detached: events and replies pile up; the oldest events go.
+        let mut responding = Vec::new();
+        for i in 0..20u32 {
+            if i % 5 == 4 {
+                server.send(response(200 + i)).unwrap();
+                responding.push(Some(200 + i));
+            } else {
+                server.send(event(50)).unwrap();
+            }
+        }
+        server.trim_events(4 * 80);
+        // Resync: the client's flush carries its ack (2).
+        server.receive(&Envelope { id: 0, ack_id: Some(client.max_received()), ..Default::default() });
+        let resent = server.flush();
+        let resent_ids: Vec<u32> = resent.iter().map(|e| e.id).collect();
+        let want: Vec<u32> = (3..3 + resent.len() as u32).collect();
+        assert_eq!(resent_ids, want, "consecutive from the client's ack");
+        for e in &resent {
+            assert_eq!(client.receive(e), Receipt::Deliver, "resend {} is new to the client", e.id);
+        }
+        let got: Vec<Option<u32>> = resent.iter().filter(|e| !is_event(e)).map(|e| e.responding_to).collect();
+        assert_eq!(got, responding, "every reply is resent, in order");
+
+        let next = server.send(event(1)).unwrap();
+        assert_eq!(next.id, 3 + resent.len() as u32, "the sequence continues after the renumbered resend");
+        assert_eq!(client.receive(&next), Receipt::Deliver);
+
+        // The client's ack of the renumbered ids trims exactly them.
+        server.receive(&incoming(1, Some(client.max_received())));
+        assert!(server.is_empty(), "{:?}", ids(&server.flush()));
+    }
+
+    /// A second flush (the client reconnected again before acking) resends
+    /// the same renumbered ids, not fresh ones.
+    #[test]
+    fn a_second_flush_resends_the_same_ids() {
+        let mut b = ReplayBuffer::new(usize::MAX);
+        for i in 0..6u32 {
+            if i % 2 == 0 {
+                b.send(event(40)).unwrap();
+            } else {
+                b.send(response(i)).unwrap();
+            }
+        }
+        b.trim_events(0);
+        b.receive(&Envelope { id: 0, ack_id: Some(0), ..Default::default() });
+        let once = ids(&b.flush());
+        assert_eq!(once, vec![1, 2, 3]);
+        b.receive(&Envelope { id: 0, ack_id: Some(0), ..Default::default() });
+        assert_eq!(ids(&b.flush()), once);
+    }
 }

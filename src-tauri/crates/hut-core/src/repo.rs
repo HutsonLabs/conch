@@ -85,12 +85,6 @@ pub struct DiffStat {
 /// [`MAX_UNTRACKED`] untracked files counted by reading them. Lenient: a
 /// non-repo or an unborn HEAD is "nothing changed", never an error.
 pub fn diff_stat(path: &Path) -> DiffStat {
-    let mut files = Vec::new();
-    if let Ok(o) = run(path, &["diff", "--numstat", "HEAD"]) {
-        if o.success {
-            parse_numstat(&o.stdout, &mut files);
-        }
-    }
     let untracked: Vec<String> = run(path, &["ls-files", "--others", "--exclude-standard", "-z"])
         .ok()
         .filter(|o| o.success)
@@ -102,6 +96,19 @@ pub fn diff_stat(path: &Path) -> DiffStat {
                 .collect()
         })
         .unwrap_or_default();
+    diff_stat_with(path, &untracked)
+}
+
+/// [`diff_stat`] for a caller that already has the untracked paths (the
+/// status service's snapshot lists them in its status pass), so git isn't
+/// asked twice.
+pub fn diff_stat_with(path: &Path, untracked: &[String]) -> DiffStat {
+    let mut files = Vec::new();
+    if let Ok(o) = run(path, &["diff", "--numstat", "HEAD"]) {
+        if o.success {
+            parse_numstat(&o.stdout, &mut files);
+        }
+    }
     for rel in untracked.iter().take(MAX_UNTRACKED) {
         files.push(FileStat {
             path: rel.clone(),
@@ -878,7 +885,7 @@ pub fn list_worktrees(repo: &Path) -> Vec<Worktree> {
 }
 
 /// The subdirectories of `<repo>/.claude/worktrees`.
-fn scan_worktrees(repo: &Path) -> Vec<Worktree> {
+pub fn scan_worktrees(repo: &Path) -> Vec<Worktree> {
     let Ok(rd) = std::fs::read_dir(repo.join(".claude/worktrees")) else {
         return Vec::new();
     };

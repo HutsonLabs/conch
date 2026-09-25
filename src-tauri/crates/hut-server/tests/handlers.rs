@@ -26,8 +26,10 @@
 //! - `fs_copy_in` copies what the client sent, never a path on this host:
 //!   the dropped file or folder is on the client's machine, so the request
 //!   carries its contents (below);
-//! - commands of the caps not served yet (watch, lsp, pty, agents) fail
-//!   with an error naming the cap;
+//! - since Phase 6 every capability is served: the Hello advertises all
+//!   seven, and no routed command is refused as unserved or left without a
+//!   handler (the per-cap behavior is pinned in watch.rs, lsp.rs, pty.rs
+//!   and agents.rs);
 //! - T4.2: a tree expanded three levels deep costs at most one request per
 //!   level (fs_list takes a `depth`, answered with `hut_core::fs::list_tree`).
 
@@ -370,7 +372,7 @@ fn every_fs_search_and_git_command_is_served() {
 }
 
 #[test]
-fn hello_advertises_the_served_caps_only() {
+fn hello_advertises_every_cap() {
     isolate();
     let home = Home::new();
     let p = home.run_paths("s");
@@ -382,7 +384,7 @@ fn hello_advertises_the_served_caps_only() {
     let _ = daemon.wait();
     let mut caps = hello.caps.clone();
     caps.sort();
-    assert_eq!(caps, ["fs", "git", "search"], "{:?}", hello.caps);
+    assert_eq!(caps, ["agents", "fs", "git", "lsp", "pty", "search", "watch"], "{:?}", hello.caps);
 }
 
 // ---------------------------------------------------------------------------
@@ -525,30 +527,49 @@ fn malformed_args_are_a_bug_at_stage_command() {
     ping_ok(&mut server.link, &mut server.s);
 }
 
-/// The caps hut-server doesn't serve yet answer with an error naming the
-/// cap, rather than silence or a generic "unknown command".
+/// Every command the cap table routes to the server (the peer's terminal
+/// included) has a handler: with no args it may fail as a malformed request
+/// (`Bug`), but never as an unserved capability or an unhandled command.
+/// The daemon runs with a bare PATH and its own temp `$HOME`, so the
+/// commands that need no args touch nothing real.
 #[test]
-fn watch_lsp_pty_and_agents_commands_name_the_missing_cap() {
-    let mut server = Server::start();
-    let later: Vec<(&str, &str)> = command_caps()
+fn every_routed_command_has_a_handler() {
+    let mut home = Home::new();
+    home.set_env("PATH", "/usr/bin:/bin");
+    let mut server = Server::start_in(home);
+    let routed: Vec<&str> = command_caps()
         .iter()
-        .filter_map(|c| {
-            let cap = match c.route {
-                Route::Cap(Cap::Watch) => "watch",
-                Route::Cap(Cap::Lsp) => "lsp",
-                Route::Cap(Cap::Pty) | Route::SshTerminal => "pty",
-                Route::Cap(Cap::Agents) => "agents",
-                _ => return None,
-            };
-            Some((c.name, cap))
-        })
+        .filter(|c| matches!(c.route, Route::Cap(_) | Route::SshTerminal))
+        .map(|c| c.name)
         .collect();
-    assert!(later.len() > 30, "the table has the later caps' commands: {later:?}");
-    for (cmd, cap) in later {
-        let e = server.err(cmd, json!({}));
-        let r = remote(&e);
-        assert_eq!(r.stage, Stage::Command, "{cmd}");
-        assert!(r.detail.contains(cap) && e.message.contains(cap), "{cmd}: the error names the `{cap}` cap: {e:?}");
+    assert!(routed.len() > 80, "the table routes every cap's commands: {routed:?}");
+    let mut unserved = Vec::new();
+    for cmd in routed {
+        if let Err(e) = server.call(cmd, json!({})) {
+            let r = remote(&e);
+            if r.kind == Kind::Unsupported || r.detail.contains("has no handler") || r.detail.contains("unknown command") {
+                unserved.push(format!("{cmd}: {}", r.detail));
+            }
+        }
+    }
+    ping_ok(&mut server.link, &mut server.s);
+    assert!(unserved.is_empty(), "{} routed commands are not served:\n{}", unserved.len(), unserved.join("\n"));
+}
+
+/// The companions of the routed commands that the cap table doesn't list
+/// (they take no `conn`: they act on something a routed command created)
+/// are served too.
+#[test]
+fn the_unrouted_companions_are_served() {
+    let mut server = Server::start();
+    for cmd in ["fs_unwatch", "fs_watch_files", "pty_write", "pty_resize", "pty_kill", "unwatch_worktrees", "lsp_install_cancel"] {
+        if let Err(e) = server.call(cmd, json!({})) {
+            let r = remote(&e);
+            assert!(
+                r.kind != Kind::Unsupported && !r.detail.contains("unknown command") && !r.detail.contains("has no handler"),
+                "{cmd} is not served: {e:?}"
+            );
+        }
     }
     ping_ok(&mut server.link, &mut server.s);
 }

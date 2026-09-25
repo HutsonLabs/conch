@@ -312,14 +312,27 @@ impl Installs {
         self.0.lock().unwrap().get(id).is_some_and(|r| r.cancelled)
     }
 
+    /// Record the install's process group; a cancel that came while the
+    /// spawn was under way found no group to kill, so it is killed now.
     fn set_pgid(&self, id: &str, pgid: i32) {
         if let Some(r) = self.0.lock().unwrap().get_mut(id) {
             r.pgid = Some(pgid);
+            if r.cancelled {
+                unsafe {
+                    libc::kill(-pgid, libc::SIGTERM);
+                }
+            }
         }
     }
 
+    /// Record the remote install's cancel signal; a cancel that came while
+    /// the channel was opening is signalled now (the permit waits for the
+    /// relay loop).
     fn set_notify(&self, id: &str, notify: Arc<tokio::sync::Notify>) {
         if let Some(r) = self.0.lock().unwrap().get_mut(id) {
+            if r.cancelled {
+                notify.notify_one();
+            }
             r.notify = Some(notify);
         }
     }

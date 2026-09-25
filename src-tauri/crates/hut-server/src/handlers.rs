@@ -1,7 +1,6 @@
 // The commands hut-server serves: every `web/dispatch.rs` command that
-// `hut_proto::caps` routes to a capability listed in `SERVED`, run through
-// hut-core on this host (docs/plans/remote-server.md, Phase 4 and
-// "Capabilities").
+// `hut_proto::caps` routes to a capability, run through hut-core on this
+// host (docs/plans/remote-server.md, Phases 4 and 6, and "Capabilities").
 //
 // A request is the dispatch command's name and its JSON args object, with
 // the dispatch arg names (camelCase) and without `conn`, which only routes.
@@ -9,6 +8,28 @@
 // it to the frontend unchanged, or a `RemoteError` at stage `Command` whose
 // detail is the local arm's error text (the frontend keys on prefixes such
 // as `exists:` and `conflict:`).
+//
+// What the watch, lsp, pty and agents capabilities (and git's status
+// service and worktree watcher) say unasked goes to the `EventSink` the
+// daemon hands [`Services::new`], under the app's own event names
+// (`fs://changed`, `git://status`, `worktree://changed`, `lsp://status`,
+// `lsp://diagnostics`, `lsp://install`, `pty://output/<termId>`, …), and
+// reaches the client as `Event` envelopes. The state behind them (watchers,
+// language servers, terminals) lives in `Services`, which the daemon keeps
+// for its whole life: a dropped connection leaves a language server warm
+// and a watch armed, and what they push meanwhile is replayed after the
+// resync.
+//
+// Some commands have no row in the cap table because they take no `conn`:
+// they act on something a routed command created (`COMPANIONS`), and are
+// served alongside it.
+//
+// The daemon has one connection at a time, but the laptop multiplexes
+// several subscribers over it (the GUI webview and browser tabs share one
+// connection per host). So the per-client registrations of the app's web
+// dispatch (a tree watch, the open files, a repo's status watch) are keyed
+// by the request's optional `clientId`, one default subscriber when it is
+// absent: one tab's unwatch or open-file set never touches another's.
 //
 // Where the server differs from the app's local arm, it is because this is
 // a remote host:
@@ -29,9 +50,17 @@
 //   the drop is placed or refused, and abandoned ones after a day;
 // - `git_commit_message` returns the draft's inputs (staged diff and recent
 //   subjects), and the AI call runs in the app ("local: AI");
-// - the protocol has no event payload until Phase 6, so `git_status_watch`,
-//   `git_status_poke` and `watch_worktrees` are accepted and push nothing
-//   yet; the client reads git state with the served reads meanwhile.
+// - a language-server install runs in the host's login shell (`$SHELL -lc`,
+//   as the SSH arm does), not the Mac's `/bin/zsh -lc`;
+// - terminals are this host's: tmux panes on `tmux -L hut` (the socket
+//   `HUT_SERVER_TMUX_SOCKET` names instead, for tests), plain login shells
+//   otherwise.
+//
+// The `agents` capability is the daemon host's agents and Claude Code CLI:
+// the new-agent launch, the listing, stop and forget, answering an agent's
+// prompt, the context card, the CLI's trust, registry and transcripts, and
+// the dashboard's housekeeping reads, all with the daemon's `$HOME` and
+// `$PATH`.
 //
 // A reply must fit in one frame. The reads are capped by hut-core, but a
 // JSON-escaped text, a diff of a large generated file or a deep listing can
@@ -40,9 +69,17 @@
 // connection on every send and every reconnect's resend.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use base64::Engine as _;
-use hut_core::{fs, git, repo, search, CoreError};
+use hut_core::agents::{self, Host, LaunchRequest};
+use hut_core::{agent_context, answers, claude_cli, housekeep, sessions};
+use hut_core::git_watch::{Statuses, Worktrees};
+use hut_core::lsp::{Doc, Lsp};
+use hut_core::lsp_install::{self, Installs};
+use hut_core::pty::{Ptys, SpawnPty, Tmux, TmuxPane};
+use hut_core::watch::Watches;
+use hut_core::{fs, git, repo, search, CoreError, EventSink};
 use hut_proto::caps::{command_cap, Cap, Route};
 use hut_proto::codec::MAX_FRAME_LEN;
 use hut_proto::{Kind, Remedy, RemoteError, Stage};
@@ -52,7 +89,12 @@ use crate::paths::{data_dir, private_dir, PathEnv};
 use serde_json::{json, Value};
 
 /// The capabilities this build serves, advertised in the daemon's `Hello`.
-pub const SERVED: [Cap; 3] = [Cap::Fs, Cap::Search, Cap::Git];
+pub const SERVED: [Cap; 7] = [Cap::Fs, Cap::Search, Cap::Git, Cap::Watch, Cap::Lsp, Cap::Pty, Cap::Agents];
+
+/// Served commands the cap table doesn't list: they take no `conn`, and act
+/// on what a routed command started (a watch, a terminal, an install).
+pub const COMPANIONS: [&str; 7] =
+    ["fs_unwatch", "fs_watch_files", "pty_write", "pty_resize", "pty_kill", "unwatch_worktrees", "lsp_install_cancel"];
 
 /// The deepest `fs_list` `depth` served: a tree view expands a few levels
 /// ahead, and a huge depth on `/` must not walk the whole disk into one reply.
@@ -72,34 +114,85 @@ pub fn served_caps() -> Vec<String> {
 }
 
 /// Why `cmd` can't be run here, or `Ok` when it is served: an unknown
-/// command, or one whose capability this build doesn't serve yet (named, so
-/// the client can tell the user what is missing).
+/// command, or one this build doesn't serve yet (named, so the client can
+/// tell the user what is missing).
 pub fn check(cmd: &str) -> Result<(), RemoteError> {
+    if COMPANIONS.contains(&cmd) {
+        return Ok(());
+    }
     let cap = match command_cap(cmd).map(|c| c.route) {
         Some(Route::Cap(cap)) if SERVED.contains(&cap) => return Ok(()),
         Some(Route::Cap(cap)) => cap,
-        // A terminal on a peer is the `pty` cap's; over SSH it never reaches
-        // the server at all.
-        Some(Route::SshTerminal) => Cap::Pty,
+        // A terminal on a peer is the `pty` cap's, served here; over SSH it
+        // never reaches the server at all.
+        Some(Route::SshTerminal) => return Ok(()),
         Some(Route::LocalOnly) | None => {
             return Err(RemoteError::new(Stage::Command, Kind::Bug, Remedy::CopyDiagnostics)
                 .with_detail(format!("unknown command: {cmd}")))
         }
     };
     Err(RemoteError::new(Stage::Command, Kind::Unsupported, Remedy::CopyDiagnostics).with_detail(format!(
-        "hut-server {} does not serve the `{}` capability yet ({cmd})",
+        "hut-server {} does not serve `{cmd}` of the `{}` capability yet",
         env!("CARGO_PKG_VERSION"),
         cap.name()
     )))
 }
 
+/// The terminal a command acts on, when it has to run in order with the
+/// other commands for that terminal: keystrokes must reach a shell in the
+/// order they were typed, and a resize must not overtake them.
+///
+/// `pty_kill` has no lane, as it runs concurrently in the app's local arm. A
+/// write can park for good on a full tty input queue (a foreground program
+/// that doesn't read its input), and the hangup is the only thing that
+/// ends it; queued behind that write, the kill would never run. Keystrokes
+/// the kill overtakes were headed for a terminal being closed anyway.
+pub fn lane(cmd: &str, args: &[u8]) -> Option<String> {
+    if !matches!(cmd, "pty_spawn" | "pty_write" | "pty_resize") {
+        return None;
+    }
+    let args: Value = serde_json::from_slice(args).ok()?;
+    args.get("termId")?.as_str().map(str::to_string)
+}
+
+/// The subscriber a registration belongs to when the request names none.
+const DEFAULT_CLIENT: &str = "remote";
+
+/// What outlives a connection: every watcher, language server, terminal
+/// and install the client started, all pushing to the daemon's sink.
+pub struct Services {
+    watches: Watches,
+    statuses: Statuses,
+    worktrees: Worktrees,
+    lsp: Lsp,
+    installs: Installs,
+    ptys: Ptys,
+}
+
+impl Services {
+    /// Nothing started yet; everything started later pushes to `sink`.
+    /// Terminals' tmux panes live on `tmux_socket`, configured from this
+    /// host's `$HOME`; without tmux (or a home) only plain shells spawn.
+    pub fn new(sink: Arc<dyn EventSink>, tmux_socket: &str) -> Services {
+        let tmux = home().ok().and_then(|h| Tmux::new(tmux_socket, &h).ok());
+        Services {
+            watches: Watches::new(sink.clone()),
+            statuses: Statuses::new(sink.clone()),
+            worktrees: Worktrees::new(sink.clone()),
+            lsp: Lsp::new(sink.clone()),
+            installs: Installs::new(sink.clone()),
+            ptys: Ptys::new(tmux, sink),
+        }
+    }
+}
+
 /// Run a command that passed [`check`]; the JSON-encoded result.
-pub fn run(cmd: &str, args: &[u8]) -> Result<Vec<u8>, RemoteError> {
+pub fn run(services: &Services, cmd: &str, args: &[u8]) -> Result<Vec<u8>, RemoteError> {
     let args: Value = serde_json::from_slice(args).map_err(|e| bug(format!("{cmd}: unparseable args: {e}")))?;
     if !args.is_object() {
         return Err(bug(format!("{cmd}: args must be an object, got {args}")));
     }
-    let result = dispatch(cmd, &Args(&args))?;
+    let result = dispatch(services, cmd, &Args(&args))?;
     let out = serde_json::to_vec(&result).map_err(|e| bug(format!("{cmd}: result doesn't serialize: {e}")))?;
     if out.len() > MAX_RESULT_LEN {
         return Err(RemoteError::new(Stage::Command, Kind::Fixable, Remedy::Retry).with_detail(format!(
@@ -143,6 +236,19 @@ impl Args<'_> {
             return Ok(PathBuf::from(path));
         }
         Ok(fs::resolve(&path, &home()?))
+    }
+
+    /// The subscriber a watch registration belongs to: the `clientId` arg,
+    /// or [`DEFAULT_CLIENT`].
+    fn client(&self) -> Result<String, RemoteError> {
+        Ok(self.get::<Option<String>>("clientId")?.unwrap_or_else(|| DEFAULT_CLIENT.to_string()))
+    }
+
+    /// [`Args::path`] as the string that keys a registration and fills
+    /// the payloads pushed about it (a watch's root, a language server's
+    /// workspace).
+    fn path_str(&self, key: &str) -> Result<String, RemoteError> {
+        Ok(self.path(key)?.to_string_lossy().into_owned())
     }
 }
 
@@ -302,7 +408,7 @@ fn copy_in(a: &Args, discard: fs::Discard<'_>) -> Result<Value, RemoteError> {
     placed
 }
 
-fn dispatch(cmd: &str, a: &Args) -> Result<Value, RemoteError> {
+fn dispatch(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteError> {
     // What an overwrite does with the target it replaces: a guarded
     // permanent delete, since a remote host has no Trash.
     let discard = |p: &Path| -> Result<(), CoreError> {
@@ -419,13 +525,208 @@ fn dispatch(cmd: &str, a: &Args) -> Result<Value, RemoteError> {
             let force: Option<bool> = a.get("force")?;
             reply(repo::remove_worktree(&a.path("repoPath")?, &a.get::<String>("worktreePath")?, force.unwrap_or(false)))
         }
-        // Accepted, with nothing pushed until the protocol carries events
-        // (see the module comment); the args are still checked.
-        "git_status_watch" | "git_status_unwatch" | "git_status_poke" => a.path("root").map(|_| Value::Null),
-        "watch_worktrees" => {
-            a.get::<String>("anchorId")?;
-            a.path("repoPath").map(|_| Value::Null)
+        // ---- git: the pushers
+        "git_status_watch" => {
+            s.statuses.watch(&a.client()?, &a.path_str("root")?);
+            Ok(Value::Null)
         }
+        "git_status_unwatch" => {
+            s.statuses.unwatch(&a.client()?, &a.path_str("root")?);
+            Ok(Value::Null)
+        }
+        "git_status_poke" => {
+            s.statuses.poke(&a.path_str("root")?);
+            Ok(Value::Null)
+        }
+        "watch_worktrees" => {
+            let anchor: String = a.get("anchorId")?;
+            done(s.worktrees.watch(&anchor, &a.path_str("repoPath")?))
+        }
+        "unwatch_worktrees" => {
+            s.worktrees.unwatch(&a.get::<String>("anchorId")?);
+            Ok(Value::Null)
+        }
+        // ---- watch
+        "fs_watch" => done(s.watches.watch_tree(&a.client()?, &a.path_str("path")?)),
+        "fs_unwatch" => {
+            s.watches.unwatch_tree(&a.client()?);
+            Ok(Value::Null)
+        }
+        "fs_watch_files" => {
+            let paths: Vec<String> = a.get("paths")?;
+            done(s.watches.watch_files(&a.client()?, paths))
+        }
+        _ if cmd.starts_with("lsp_") => lsp(s, cmd, a),
+        _ if cmd.starts_with("pty_") => terminal(s, cmd, a),
+        _ => agent(cmd, a),
+    }
+}
+
+/// The `lsp` commands.
+fn lsp(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteError> {
+    let target = || -> Result<(String, Vec<String>), RemoteError> { Ok((a.path_str("root")?, a.get("cmd")?)) };
+    match cmd {
+        "lsp_start" => {
+            let (root, lsp_cmd) = target()?;
+            Ok(s.lsp.start(&root, &lsp_cmd))
+        }
+        "lsp_restart" => {
+            let (root, lsp_cmd) = target()?;
+            Ok(s.lsp.restart(&root, &lsp_cmd))
+        }
+        "lsp_status" => {
+            let (root, lsp_cmd) = target()?;
+            Ok(s.lsp.status(&root, &lsp_cmd).unwrap_or(Value::Null))
+        }
+        "lsp_code_action_resolve" => {
+            let (root, lsp_cmd) = target()?;
+            reply(s.lsp.server_request(&root, &lsp_cmd, "codeAction/resolve", a.get("action")?))
+        }
+        "lsp_execute_command" => {
+            let (root, lsp_cmd) = target()?;
+            let command: String = a.get("command")?;
+            let arguments: Vec<Value> = a.get("arguments")?;
+            let params = json!({ "command": command, "arguments": arguments });
+            reply(s.lsp.server_request(&root, &lsp_cmd, "workspace/executeCommand", params))
+        }
+        "lsp_probe" => Ok(json!(hut_core::lsp::probe(&a.get::<String>("bin")?))),
+        "lsp_workspace_langs" => Ok(lsp_install::workspace_langs(&a.path("root")?)),
+        "lsp_install_probe" => Ok(json!(lsp_install::probe(&a.get::<Vec<String>>("names")?))),
+        "lsp_install_start" => {
+            let (id, server, command): (String, String, String) = (a.get("id")?, a.get("server")?, a.get("command")?);
+            done(s.installs.start(&id, &server, &command))
+        }
+        "lsp_install_cancel" => Ok(json!(s.installs.cancel(&a.get::<String>("id")?))),
+        _ => document_request(s, cmd, a),
+    }
+}
+
+/// The `lsp` commands about one document: the live buffer is synced, then
+/// the request goes out with the params the app's local arm sends.
+fn document_request(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteError> {
+    let (root, path) = (a.path_str("root")?, a.path_str("path")?);
+    let (lang_id, lsp_cmd, text): (String, Vec<String>, String) = (a.get("langId")?, a.get("cmd")?, a.get("text")?);
+    let doc = Doc { root: &root, cmd: &lsp_cmd, path: &path, lang_id: &lang_id, text: &text };
+    let at = || -> Result<(u32, u32), RemoteError> { Ok((a.get("line")?, a.get("character")?)) };
+    let position = |(line, character): (u32, u32)| json!({ "position": { "line": line, "character": character } });
+    match cmd {
+        "lsp_hover" => {
+            let (line, character) = at()?;
+            reply(s.lsp.hover(&doc, line, character))
+        }
+        "lsp_definition" => {
+            let (line, character) = at()?;
+            reply(s.lsp.definition(&doc, line, character))
+        }
+        "lsp_references" => {
+            let (line, character) = at()?;
+            reply(s.lsp.references(&doc, line, character))
+        }
+        "lsp_completion" => reply(s.lsp.request(&doc, "textDocument/completion", position(at()?))),
+        "lsp_signature_help" => reply(s.lsp.request(&doc, "textDocument/signatureHelp", position(at()?))),
+        "lsp_prepare_rename" => reply(s.lsp.request(&doc, "textDocument/prepareRename", position(at()?))),
+        "lsp_rename" => {
+            let mut params = position(at()?);
+            params["newName"] = json!(a.get::<String>("newName")?);
+            reply(s.lsp.request(&doc, "textDocument/rename", params))
+        }
+        "lsp_formatting" => {
+            let (tab_size, insert_spaces): (u32, bool) = (a.get("tabSize")?, a.get("insertSpaces")?);
+            let params = json!({ "options": {
+                "tabSize": tab_size,
+                "insertSpaces": insert_spaces,
+                // The app's own choice: a formatter that leaves trailing
+                // whitespace behind isn't formatting.
+                "trimTrailingWhitespace": true,
+                "insertFinalNewline": true,
+            }});
+            reply(s.lsp.request(&doc, "textDocument/formatting", params))
+        }
+        "lsp_code_action" => {
+            let (start_line, start_character): (u32, u32) = (a.get("startLine")?, a.get("startCharacter")?);
+            let (end_line, end_character): (u32, u32) = (a.get("endLine")?, a.get("endCharacter")?);
+            let diagnostics: Vec<Value> = a.get("diagnostics")?;
+            let params = json!({
+                "range": {
+                    "start": { "line": start_line, "character": start_character },
+                    "end": { "line": end_line, "character": end_character },
+                },
+                "context": { "diagnostics": diagnostics },
+            });
+            reply(s.lsp.request(&doc, "textDocument/codeAction", params))
+        }
+        "lsp_document_symbols" => reply(s.lsp.request(&doc, "textDocument/documentSymbol", json!({}))),
+        _ => Err(bug(format!("{cmd} is routed to a served capability but has no handler"))),
+    }
+}
+
+/// The `pty` commands: this host's terminals.
+fn terminal(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteError> {
+    let term_id: String = a.get("termId")?;
+    match cmd {
+        "pty_spawn" => {
+            // An empty cwd is the shell's home, as in the app.
+            let cwd = match a.get::<Option<String>>("cwd")? {
+                Some(c) if !c.is_empty() => Some(a.path_str("cwd")?),
+                _ => None,
+            };
+            let (cols, rows): (u16, u16) = (a.get("cols")?, a.get("rows")?);
+            let (session, project): (Option<String>, Option<String>) = (a.get("session")?, a.get("project")?);
+            let tmux = match (session, project) {
+                (Some(session), Some(project)) => Some(TmuxPane { project, session }),
+                (None, None) => None,
+                _ => return Err(bug("pty_spawn: session and project go together".into())),
+            };
+            let req = SpawnPty { term_id, cwd, cols, rows, shell: None, env: Vec::new(), tmux };
+            reply(s.ptys.spawn(req))
+        }
+        "pty_write" => done(s.ptys.write(&term_id, a.get::<String>("data")?.as_bytes())),
+        "pty_resize" => done(s.ptys.resize(&term_id, a.get("cols")?, a.get("rows")?)),
+        "pty_kill" => {
+            s.ptys.kill(&term_id);
+            Ok(Value::Null)
+        }
+        _ => Err(bug(format!("{cmd} is routed to a served capability but has no handler"))),
+    }
+}
+
+/// The `agents` commands, on this host's `$HOME` and `$PATH`.
+fn agent(cmd: &str, a: &Args) -> Result<Value, RemoteError> {
+    let host = || Host::current().map_err(failed);
+    match cmd {
+        "new_agent_launch" => {
+            let req: LaunchRequest =
+                serde_json::from_value(a.0.clone()).map_err(|e| bug(format!("new_agent_launch: bad args: {e}")))?;
+            reply(agents::new_agent_launch(&host()?, &req))
+        }
+        "agents_list" => reply(agents::list(&host()?)),
+        "agent_stop" => done(agents::stop(&host()?, &[a.get("agentId")?])),
+        "agent_forget" => done(agents::forget(&host()?, &[a.get("agentId")?])),
+        "agents_stop_all" => done(agents::stop(&host()?, &a.get::<Vec<String>>("agentIds")?)),
+        "agents_clear_all" => done(agents::forget(&host()?, &a.get::<Vec<String>>("agentIds")?)),
+        "agent_answer_permission" => {
+            let (id, decision): (String, String) = (a.get("agentId")?, a.get("decision")?);
+            let request_id: Option<Value> = a.get("requestId")?;
+            reply(answers::answer_permission(&host()?, &id, &decision, request_id.as_ref()))
+        }
+        "agent_answer_text" => {
+            let (id, text): (String, String) = (a.get("agentId")?, a.get("text")?);
+            reply(answers::answer_text(&host()?, &id, &text))
+        }
+        "agent_context" => reply(agent_context::agent_context(&home()?, &a.get::<String>("cwd")?)),
+        "claude_trust_status" => reply(claude_cli::trust_status(&home()?, &a.get::<String>("path")?)),
+        "claude_trust_grant" => done(claude_cli::trust_grant(&home()?, &a.get::<String>("path")?)),
+        "claude_agents_registry" => reply(claude_cli::agents_registry(&host()?)),
+        "sessions_list" => reply(sessions::list(&home()?)),
+        "sessions_clear" => reply(sessions::clear(&home()?)),
+        "session_delete" => reply(sessions::delete(&home()?, &a.get::<String>("id")?)),
+        "session_transcript" => reply(sessions::transcript(&home()?, &a.get::<String>("id")?)),
+        "housekeep_session_tree" => {
+            let (id, live): (String, bool) = (a.get("agentId")?, a.get("live")?);
+            let label: Option<String> = a.get("label")?;
+            reply(housekeep::session_tree(&home()?, &id, label.as_deref().unwrap_or(""), live))
+        }
+        "housekeep_footprint" => reply(housekeep::footprint(&a.get::<String>("cwd")?)),
         _ => Err(bug(format!("{cmd} is routed to a served capability but has no handler"))),
     }
 }

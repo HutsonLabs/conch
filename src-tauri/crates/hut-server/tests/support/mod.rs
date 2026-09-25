@@ -39,8 +39,15 @@ pub const WAIT: Duration = Duration::from_secs(5);
 const TEST_IDLE_MS: &str = "20000";
 
 /// Env vars the harness never lets leak in from the developer's shell.
-const SCRUBBED: [&str; 5] =
-    ["XDG_DATA_HOME", "XDG_RUNTIME_DIR", "XDG_STATE_HOME", "HUT_SERVER_FAULT", "HUT_SERVER_IDLE_MS"];
+const SCRUBBED: [&str; 7] = [
+    "XDG_DATA_HOME",
+    "XDG_RUNTIME_DIR",
+    "XDG_STATE_HOME",
+    "HUT_SERVER_FAULT",
+    "HUT_SERVER_IDLE_MS",
+    "HUT_SERVER_EVENT_BUDGET",
+    "HUT_SERVER_TMUX_SOCKET",
+];
 
 // ---------------------------------------------------------------------------
 // Isolated homes
@@ -602,11 +609,19 @@ pub fn handshake(link: &mut Link, s: &mut Session) -> Hello {
     }
 }
 
-/// Ping and expect an `Ack` answering it.
+/// Ping and expect an `Ack` answering it; pushed events that arrive first
+/// are accepted and dropped.
 pub fn ping_ok(link: &mut Link, s: &mut Session) {
     let p = s.stamp(ping());
     link.send(&p);
-    let reply = link.expect("Ack to Ping");
+    let reply = loop {
+        let env = link.expect("Ack to Ping");
+        if matches!(env.payload, Some(Payload::Event(_))) {
+            s.accept(&env);
+            continue;
+        }
+        break env;
+    };
     assert!(s.accept(&reply));
     assert_eq!(reply.responding_to, Some(p.id));
     assert!(matches!(reply.payload, Some(Payload::Ack(_))), "Ping is answered with Ack, got {:?}", reply.payload);
@@ -622,7 +637,8 @@ pub fn request_with(cmd: &str, args: &serde_json::Value) -> Payload {
 }
 
 /// Run one command and wait for its reply: the decoded JSON result, or the
-/// `Error` payload.
+/// `Error` payload. Events the server pushes meanwhile are accepted (so
+/// they are acknowledged) and dropped; `Client` keeps them.
 pub fn call(
     link: &mut Link,
     s: &mut Session,
@@ -631,7 +647,14 @@ pub fn call(
 ) -> Result<serde_json::Value, hut_proto::envelope::ErrorPayload> {
     let req = s.stamp(request_with(cmd, &args));
     link.send(&req);
-    let reply = link.expect(&format!("reply to {cmd}"));
+    let reply = loop {
+        let env = link.expect(&format!("reply to {cmd}"));
+        if matches!(env.payload, Some(Payload::Event(_))) {
+            s.accept(&env);
+            continue;
+        }
+        break env;
+    };
     assert!(s.accept(&reply));
     assert_eq!(reply.responding_to, Some(req.id), "{cmd}: the reply answers the request");
     reply_result(cmd, reply)
@@ -680,4 +703,277 @@ pub fn sh(dir: &Path, script: &str) -> String {
         .expect("spawn sh");
     assert!(out.status.success(), "sh failed: {script}\n{}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+// ---------------------------------------------------------------------------
+// A client that keeps pushed events (Phase 6)
+// ---------------------------------------------------------------------------
+
+/// A pushed event as the client received it.
+#[derive(Debug, Clone)]
+pub struct Pushed {
+    pub name: String,
+    pub payload: serde_json::Value,
+    /// When it arrived, for the latency bounds.
+    pub at: Instant,
+}
+
+/// The client end of a session over a real `hut-server proxy`, for the
+/// capabilities that push: replies and events arrive interleaved, and this
+/// sorts them. Events are accepted (so the next send acknowledges them) and
+/// kept until a test takes them. Every hole in the incoming ids is recorded:
+/// hut-client reads one as a lost frame and drops the link, so a server that
+/// leaves one is broken even if each message arrives.
+pub struct Client {
+    pub proxy: Proxy,
+    pub s: Session,
+    pub events: Vec<Pushed>,
+    /// Replies that arrived while waiting for something else.
+    replies: Vec<Envelope>,
+    /// `(expected id, received id)` for every hole in the incoming ids.
+    pub gaps: Vec<(u32, u32)>,
+    /// The highest id this client stamped, so a flush can take the next.
+    last_sent: u32,
+}
+
+impl Client {
+    /// A fresh `proxy` for `id` (starting its daemon), handshaken.
+    pub fn connect(home: &Home, id: &str) -> Self {
+        let mut c = Self {
+            proxy: Proxy::spawn(home, id, false),
+            s: Session::new(),
+            events: Vec::new(),
+            replies: Vec::new(),
+            gaps: Vec::new(),
+            last_sent: 0,
+        };
+        let hello = c.send(our_hello());
+        let reply = c.wait_reply(hello, WAIT);
+        assert!(matches!(reply.payload, Some(Payload::Hello(_))), "expected Hello, got {reply:?}");
+        c
+    }
+
+    /// Stamp and send; the message's id.
+    pub fn send(&mut self, payload: Payload) -> u32 {
+        let env = self.s.stamp(payload);
+        self.last_sent = env.id;
+        self.proxy.link.send(&env);
+        env.id
+    }
+
+    /// Stamp and write into a proxy that may be gone.
+    pub fn send_lossy(&mut self, payload: Payload) -> u32 {
+        let env = self.s.stamp(payload);
+        self.last_sent = env.id;
+        self.proxy.link.send_lossy(&env);
+        env.id
+    }
+
+    /// The next non-event envelope within `timeout`, keeping every event
+    /// that arrives first. Duplicates are dropped.
+    fn pump(&mut self, timeout: Duration) -> Option<Envelope> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let env = self.proxy.link.recv(left)?;
+            let expected = self.s.replay.max_received() + 1;
+            if env.id > expected {
+                self.gaps.push((expected, env.id));
+            }
+            if !self.s.accept(&env) {
+                continue;
+            }
+            match env.payload {
+                Some(Payload::Event(ev)) => {
+                    let payload = serde_json::from_slice(&ev.payload)
+                        .unwrap_or_else(|e| panic!("event {} payload is not JSON: {e}", ev.name));
+                    self.events.push(Pushed { name: ev.name, payload, at: Instant::now() });
+                }
+                _ => return Some(env),
+            }
+        }
+    }
+
+    /// The reply to message `to`, failing the test after `timeout`.
+    pub fn wait_reply(&mut self, to: u32, timeout: Duration) -> Envelope {
+        if let Some(i) = self.replies.iter().position(|e| e.responding_to == Some(to)) {
+            return self.replies.remove(i);
+        }
+        let deadline = Instant::now() + timeout;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.pump(left) {
+                Some(env) if env.responding_to == Some(to) => return env,
+                Some(env) => self.replies.push(env),
+                None => panic!(
+                    "no reply to message {to} within {timeout:?}; stderr: {}",
+                    self.proxy.link.side_text()
+                ),
+            }
+        }
+    }
+
+    /// Run a command: its JSON result or its `Error` payload.
+    pub fn call(
+        &mut self,
+        cmd: &str,
+        args: serde_json::Value,
+    ) -> Result<serde_json::Value, hut_proto::envelope::ErrorPayload> {
+        let id = self.send(request_with(cmd, &args));
+        let reply = self.wait_reply(id, WAIT);
+        reply_result(cmd, reply)
+    }
+
+    pub fn ok(&mut self, cmd: &str, args: serde_json::Value) -> serde_json::Value {
+        let shown = args.to_string();
+        self.call(cmd, args).unwrap_or_else(|e| panic!("{cmd} {shown} failed: {e:?}"))
+    }
+
+    pub fn err(&mut self, cmd: &str, args: serde_json::Value) -> hut_proto::envelope::ErrorPayload {
+        let shown = args.to_string();
+        match self.call(cmd, args) {
+            Ok(v) => panic!("{cmd} {shown} succeeded ({v}) but should have failed"),
+            Err(e) => e,
+        }
+    }
+
+    /// Take the first kept or arriving event matching `pred`, waiting up to
+    /// `timeout`.
+    pub fn wait_event(&mut self, timeout: Duration, pred: impl Fn(&Pushed) -> bool) -> Option<Pushed> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(i) = self.events.iter().position(&pred) {
+                return Some(self.events.remove(i));
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            if let Some(env) = self.pump(left.min(Duration::from_millis(20))) {
+                self.replies.push(env);
+            }
+        }
+    }
+
+    /// Keep receiving until `quiet` passes with nothing new.
+    pub fn settle(&mut self, quiet: Duration) {
+        loop {
+            let before = self.events.len() + self.replies.len();
+            if let Some(env) = self.pump(quiet) {
+                self.replies.push(env);
+            }
+            if self.events.len() + self.replies.len() == before {
+                return;
+            }
+        }
+    }
+
+    /// Remove and return every kept event matching `pred`.
+    pub fn take_events(&mut self, pred: impl Fn(&Pushed) -> bool) -> Vec<Pushed> {
+        let (taken, kept) = std::mem::take(&mut self.events).into_iter().partition(|e| pred(e));
+        self.events = kept;
+        taken
+    }
+
+    /// Drop every kept event and reply.
+    pub fn forget(&mut self) {
+        self.events.clear();
+        self.replies.clear();
+    }
+
+    /// Replies that arrived while the client waited for something else.
+    pub fn stray_replies(&self) -> &[Envelope] {
+        &self.replies
+    }
+
+    /// kill -9 the proxy; the daemon lives on.
+    pub fn kill_proxy(&mut self) {
+        self.proxy.kill9();
+    }
+
+    /// Attach a `proxy --reconnect` and run Zed's resync: an unbuffered
+    /// `FlushBufferedMessages`, then our unacknowledged messages again. The
+    /// server resends its own and answers the flush with an `Ack`, which is
+    /// returned once everything resent before it has been received.
+    pub fn reconnect(&mut self, home: &Home, id: &str) -> hut_proto::envelope::Ack {
+        self.proxy = Proxy::spawn(home, id, true);
+        let flush = self.s.flush_request(self.last_sent + 1);
+        self.proxy.link.send(&flush);
+        for resend in self.s.replay.flush() {
+            self.proxy.link.send(&resend);
+        }
+        let reply = self.wait_reply(flush.id, WAIT);
+        match reply.payload {
+            Some(Payload::Ack(ack)) => ack,
+            other => panic!("the flush is answered with Ack, got {other:?}"),
+        }
+    }
+}
+
+/// The text a terminal's `pty://output/<term_id>` events carry, in order.
+pub fn pty_text(events: &[Pushed], term_id: &str) -> String {
+    let name = format!("pty://output/{term_id}");
+    let mut bytes = Vec::new();
+    for e in events.iter().filter(|e| e.name == name) {
+        let chunk = e.payload["bytes"].as_array().unwrap_or_else(|| panic!("{name} without bytes: {}", e.payload));
+        bytes.extend(chunk.iter().map(|b| b.as_u64().expect("a byte") as u8));
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// A tmux socket name no other test (or the user's `tmux -L hut`) uses.
+pub fn unique_tmux_socket(tag: &str) -> String {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(0);
+    format!("hutsrv-{tag}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed))
+}
+
+/// Kills a test's own tmux server on drop, whatever the test did.
+pub struct TmuxGuard {
+    pub socket: String,
+}
+
+impl TmuxGuard {
+    /// `tmux -L <socket> <args>`'s stdout, empty when there is no server.
+    pub fn ctl(&self, args: &[&str]) -> String {
+        let out = Command::new(tmux_bin()).arg("-L").arg(&self.socket).args(args).env_remove("TMUX").output();
+        out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
+    }
+
+    /// Every window name on the server.
+    pub fn windows(&self) -> Vec<String> {
+        let mut w: Vec<String> = self.ctl(&["list-windows", "-a", "-F", "#{window_name}"]).lines().map(str::to_string).collect();
+        w.sort();
+        w.dedup();
+        w
+    }
+}
+
+impl Drop for TmuxGuard {
+    fn drop(&mut self) {
+        let _ = Command::new(tmux_bin()).args(["-L", &self.socket, "kill-server"]).env_remove("TMUX").output();
+    }
+}
+
+/// The tmux binary the pty tests drive their servers with.
+pub fn tmux_bin() -> PathBuf {
+    hut_core::pty::find_tmux(None).expect("tmux is not installed; the pty suite needs it (brew install tmux)")
+}
+
+/// The fixture's stub language server (docker/sshd-test/stub-lsp.py).
+pub fn stub_lsp() -> PathBuf {
+    repo_root().join("docker/sshd-test/stub-lsp.py")
+}
+
+/// The fixture's stub `th` (docker/sshd-test/stub-th.sh).
+pub fn stub_th() -> PathBuf {
+    repo_root().join("docker/sshd-test/stub-th.sh")
+}
+
+/// Write an executable script.
+pub fn script(path: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, body).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }

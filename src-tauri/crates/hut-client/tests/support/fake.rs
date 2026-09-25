@@ -479,7 +479,7 @@ fn handle(shared: &Arc<Mutex<HostState>>, id: u64, env: Envelope) {
         for resend in resends {
             write(&st, &resend);
         }
-        reply(&mut st, env.id, Payload::Ack(Ack {}));
+        reply(&mut st, env.id, Payload::Ack(Ack::default()));
         return;
     }
     if st.daemon.as_mut().unwrap().replay.receive(&env) == Receipt::Duplicate {
@@ -505,7 +505,7 @@ fn handle(shared: &Arc<Mutex<HostState>>, id: u64, env: Envelope) {
         }
         Some(Payload::Ping(_)) => {
             st.pings.push(Instant::now());
-            reply(&mut st, env.id, Payload::Ack(Ack {}));
+            reply(&mut st, env.id, Payload::Ack(Ack::default()));
         }
         Some(Payload::Request(req)) => {
             let args: Value = serde_json::from_slice(&req.args).unwrap_or(Value::Null);

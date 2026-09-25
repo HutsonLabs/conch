@@ -17,13 +17,31 @@
 // forgiveness rules require: while serving, the daemon keeps looking for a
 // newer complete connection, between frames and while a write is blocked,
 // and when one arrives it closes the current one (its proxy exits) and
-// serves the newcomer from the same replay buffer.
+// serves the newcomer from the same replay buffer. A connection whose writes
+// make no progress for `STALL_LIMIT` is closed without waiting for one: its
+// client has missed its heartbeats and is about to reconnect anyway.
 //
 // Each served command runs on its own thread (`handlers`), as Zed runs each
 // request as its own task: a 60 s `git push` must not hold up the heartbeat
-// or the reads behind it, so replies can go out in any order. A reply that
-// finishes while no client is connected goes into the replay buffer when the
-// next one is served, and reaches the client like any other unacked send.
+// or the reads behind it, so replies can go out in any order. The exception
+// is a terminal's commands, which run in order on that terminal's own lane:
+// keystrokes must reach the shell as they were typed (a kill excepted, see
+// `handlers::lane`).
+//
+// What the served capabilities push (watch and git events, a language
+// server's diagnostics, a shell's output) arrives here as `Event`s and goes
+// out like a reply, through the same replay buffer. The services that push
+// belong to the daemon, not to a connection, so they keep pushing while no
+// client is attached: a reply or event that finishes then is buffered and
+// reaches the next client in its resync, like any other unacked send. Only
+// events are bounded while detached (`EVENT_BUDGET`): past it the oldest go,
+// never a reply, and the resync's `Ack` says how many were lost. Every
+// connection's end counts as detached, a takeover included, so what piled
+// up behind a stalled proxy is held to the budget before the newcomer's
+// resync, and the stall limit bounds how much can pile up at all. A new
+// connection writes nothing until the client's first message, so the
+// resync's resend comes first and the ids the client sees never skip; until
+// then it counts as detached too, and its pile is held to the budget.
 //
 // Plain threads and blocking sockets, no async runtime: there is one client
 // at a time, and keeping the binary small matters more than it would for the
@@ -33,21 +51,23 @@ use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hut_proto::codec::{encode_frame, CodecError, FrameDecoder};
-use hut_proto::envelope::{Ack, ErrorPayload, Payload, Response};
+use hut_proto::codec::{encode_frame, CodecError, FrameDecoder, MAX_FRAME_LEN};
+use hut_proto::envelope::{Ack, ErrorPayload, Event, Payload, Response};
 use hut_proto::hello::{Hello, PROTO_VERSION};
 use hut_proto::replay::{Receipt, ReplayBuffer};
 use hut_proto::Envelope;
+use prost::Message;
 
-use crate::handlers;
+use crate::handlers::{self, Services};
 use crate::log::{log, Level, ServerLog};
 use crate::pid_file::PidLock;
-use crate::{FAULT_ENV, IDLE_ENV, IDLE_TIMEOUT};
+use crate::{EVENT_BUDGET, EVENT_BUDGET_ENV, FAULT_ENV, IDLE_ENV, IDLE_TIMEOUT, STALL_LIMIT, TMUX_SOCKET_ENV};
 
 /// Unacknowledged server → client envelopes kept for replay: no limit, as in
 /// Zed. A count can't tell a client that is gone from one that is merely
@@ -68,6 +88,18 @@ const TAKEOVER_CHECK: Duration = Duration::from_millis(100);
 
 /// A panic's exit status, the same as an unwinding panic out of `main`.
 const PANIC_EXIT: i32 = 101;
+
+/// While no client is attached, how often what the services pushed is
+/// taken into the replay buffer (and held to the event budget).
+const DETACHED_TICK: Duration = Duration::from_millis(100);
+
+/// How long a terminal's lane waits for its next command before its thread
+/// ends (the next command starts a new one).
+const LANE_IDLE: Duration = Duration::from_secs(30);
+
+/// The largest event pushed: the frame limit less room for the envelope.
+/// A bigger one could never be sent, and would fail every resend.
+const MAX_EVENT_LEN: usize = MAX_FRAME_LEN - 1024;
 
 /// The `run` flags, Zed's set exactly.
 #[derive(Debug, Clone)]
@@ -121,12 +153,12 @@ pub fn run(args: RunArgs) -> ExitCode {
         }
     };
     let idle = idle_timeout();
-    let mut session = Session::new(faults);
+    let mut session = Session::new(faults, event_budget());
     let mut newer = None;
     let status = loop {
         let conn = match newer.take() {
             Some(conn) => conn,
-            None => match listeners.accept(idle) {
+            None => match session.await_connection(&listeners, idle) {
                 Ok(Some(conn)) => conn,
                 Ok(None) => {
                     log(Level::Info, format_args!("no connection for {idle:?}, exiting"));
@@ -139,9 +171,18 @@ pub fn run(args: RunArgs) -> ExitCode {
             },
         };
         newer = session.serve(conn, &listeners, server_log);
+        // However briefly, nothing is attached now: what piled up behind the
+        // last connection (a stalled one's backlog, before a takeover) is
+        // held to the budget before the next resync resends it.
+        session.absorb_detached();
     };
     remove_own_files(&args);
     status
+}
+
+/// `EVENT_BUDGET`, or `HUT_SERVER_EVENT_BUDGET` when set.
+fn event_budget() -> usize {
+    std::env::var(EVENT_BUDGET_ENV).ok().and_then(|v| v.parse().ok()).unwrap_or(EVENT_BUDGET)
 }
 
 /// `IDLE_TIMEOUT`, or `HUT_SERVER_IDLE_MS` when set.
@@ -362,15 +403,23 @@ fn wait_readable(listener: &UnixListener, timeout: Duration) -> std::io::Result<
 // ---------------------------------------------------------------------------
 
 /// What outlives a connection: the replay buffer (our unacked sends and the
-/// client's watermark), the fault points, and the event channel that
-/// connections' frames and finished commands' replies arrive on.
+/// client's watermark), the services and what they started, the fault
+/// points, and the channel that connections' frames, finished commands'
+/// replies and the services' events arrive on.
 struct Session {
     replay: ReplayBuffer,
     faults: Faults,
-    events: mpsc::Receiver<Event>,
-    sender: mpsc::Sender<Event>,
-    /// The current connection's number; events from earlier ones are stale.
+    services: Arc<Services>,
+    lanes: Lanes,
+    /// Bytes of events kept for replay while no client is attached.
+    budget: usize,
+    inputs: mpsc::Receiver<Input>,
+    sender: mpsc::Sender<Input>,
+    /// The current connection's number; inputs from earlier ones are stale.
     conn: u64,
+    /// Whether the current connection may be written to: not until the
+    /// client's first message, so a resync's resend goes out first.
+    synced: bool,
 }
 
 /// Why serving a connection stopped mid-write; either way the reply stays
@@ -378,13 +427,15 @@ struct Session {
 enum Stop {
     /// The stdout socket failed.
     WriteFailed(std::io::Error),
+    /// The write made no progress for `STALL_LIMIT`.
+    Stalled,
     /// A newer connection arrived while the write was blocked.
     Replaced(Connection),
 }
 
-/// What the serve loop waits for: a connection's frames (tagged with its
-/// number) and the end of them, or a command's reply.
-enum Event {
+/// What the daemon waits for: a connection's frames (tagged with its
+/// number) and the end of them, a command's reply, or a pushed event.
+enum Input {
     Frame(u64, Envelope),
     /// An unreadable frame; the connection is dropped.
     Bad(u64, CodecError),
@@ -392,12 +443,80 @@ enum Event {
     Closed(u64),
     /// A finished command's reply to request `.0`.
     Reply(u32, Payload),
+    /// Something a service pushed.
+    Push(Event),
 }
 
 impl Session {
-    fn new(faults: Faults) -> Self {
-        let (sender, events) = mpsc::channel();
-        Self { replay: ReplayBuffer::new(REPLAY_CAPACITY), faults, events, sender, conn: 0 }
+    fn new(faults: Faults, budget: usize) -> Self {
+        let (sender, inputs) = mpsc::channel();
+        let pushes = Mutex::new(sender.clone());
+        let sink = move |name: &str, payload: serde_json::Value| {
+            // Fails only once the daemon is exiting.
+            let _ = pushes.lock().unwrap().send(Input::Push(Event::new(name, &payload)));
+        };
+        let socket = std::env::var(TMUX_SOCKET_ENV).ok().filter(|s| !s.is_empty());
+        let services = Services::new(Arc::new(sink), socket.as_deref().unwrap_or(hut_core::pty::SOCKET));
+        Self {
+            replay: ReplayBuffer::new(REPLAY_CAPACITY),
+            faults,
+            services: Arc::new(services),
+            lanes: Lanes::default(),
+            budget,
+            inputs,
+            sender,
+            conn: 0,
+            synced: false,
+        }
+    }
+
+    /// Wait up to `idle` for the next connection, meanwhile taking what the
+    /// services push (and commands finish) into the replay buffer, held to
+    /// the event budget.
+    fn await_connection(&mut self, listeners: &Listeners, idle: Duration) -> std::io::Result<Option<Connection>> {
+        let deadline = Instant::now() + idle;
+        loop {
+            self.absorb_detached();
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(None);
+            }
+            if let Some(conn) = listeners.accept(left.min(DETACHED_TICK))? {
+                self.absorb_detached();
+                return Ok(Some(conn));
+            }
+        }
+    }
+
+    /// Buffer every reply and event waiting, then drop the oldest events
+    /// past the budget. Frames from connections that have gone are stale:
+    /// the client resends them after its flush.
+    fn absorb_detached(&mut self) {
+        while let Ok(input) = self.inputs.try_recv() {
+            match input {
+                Input::Reply(to, payload) => drop(self.buffer(Some(to), payload)),
+                Input::Push(event) => drop(self.buffer_event(event)),
+                Input::Frame(..) | Input::Bad(..) | Input::Closed(_) => {}
+            }
+        }
+        self.replay.trim_events(self.budget);
+    }
+
+    /// Buffer an envelope for the client without writing it; the replay
+    /// buffer is unbounded (REPLAY_CAPACITY), so it is always taken.
+    fn buffer(&mut self, responding_to: Option<u32>, payload: Payload) -> Envelope {
+        self.replay
+            .send(Envelope { responding_to, payload: Some(payload), ..Default::default() })
+            .expect("the replay buffer is unbounded (REPLAY_CAPACITY)")
+    }
+
+    /// Buffer a pushed event, unless it could never be framed.
+    fn buffer_event(&mut self, event: Event) -> Option<Envelope> {
+        if event.encoded_len() > MAX_EVENT_LEN {
+            log(Level::Warn, format_args!("dropped a {} event too large to send ({} bytes)", event.name, event.encoded_len()));
+            return None;
+        }
+        Some(self.buffer(None, Payload::Event(event)))
     }
 
     /// Serve one proxy until it goes away or a newer one arrives; returns
@@ -407,6 +526,7 @@ impl Session {
         log(Level::Info, "client connected");
 
         self.conn += 1;
+        self.synced = false;
         let (id, tx) = (self.conn, self.sender.clone());
         let reader = conn.stdin.try_clone();
         match reader {
@@ -426,17 +546,18 @@ impl Session {
             if let Some(newer) = listeners.newcomer() {
                 break Some(newer);
             }
-            let sent = match self.events.recv_timeout(TAKEOVER_CHECK) {
-                Ok(Event::Frame(c, env)) if c == id => self.handle(env, &out),
-                Ok(Event::Reply(to, payload)) => self.reply(&out, to, payload),
-                Ok(Event::Bad(c, e)) if c == id => {
+            let sent = match self.inputs.recv_timeout(TAKEOVER_CHECK) {
+                Ok(Input::Frame(c, env)) if c == id => self.handle(env, &out),
+                Ok(Input::Reply(to, payload)) => self.reply(&out, to, payload),
+                Ok(Input::Push(event)) => self.push(&out, event),
+                Ok(Input::Bad(c, e)) if c == id => {
                     log(Level::Warn, format_args!("unreadable frame from the client, dropping the connection: {e:?}"));
                     break None;
                 }
-                Ok(Event::Closed(c)) if c == id => break None,
+                Ok(Input::Closed(c)) if c == id => break None,
                 // An earlier connection's leftovers: its queued frames are
                 // dropped, and the client resends them after its flush.
-                Ok(Event::Frame(..) | Event::Bad(..) | Event::Closed(_)) => Ok(()),
+                Ok(Input::Frame(..) | Input::Bad(..) | Input::Closed(_)) => Ok(()),
                 Err(mpsc::RecvTimeoutError::Timeout) => Ok(()),
                 Err(mpsc::RecvTimeoutError::Disconnected) => unreachable!("the session holds a sender"),
             };
@@ -444,6 +565,10 @@ impl Session {
                 Ok(()) => {}
                 Err(Stop::WriteFailed(e)) => {
                     log(Level::Warn, format_args!("writing to the client failed: {e}"));
+                    break None;
+                }
+                Err(Stop::Stalled) => {
+                    log(Level::Warn, format_args!("the client read nothing for {STALL_LIMIT:?}; dropped it"));
                     break None;
                 }
                 Err(Stop::Replaced(newer)) => break Some(newer),
@@ -471,12 +596,26 @@ impl Session {
             // id 0 never names a real message, which makes this ack-only.
             self.replay.receive(&Envelope { id: 0, ack_id: env.ack_id, ..Default::default() });
             // Resend before stamping the Ack, or the Ack would be resent too.
+            self.synced = true;
             for resend in self.replay.flush() {
                 out.write_frame(&resend)?;
             }
-            return self.reply(out, env.id, Payload::Ack(Ack {}));
+            let lost_events = self.replay.take_lost_events();
+            if lost_events > 0 {
+                log(Level::Info, format_args!("{lost_events} events were dropped while no client was attached"));
+            }
+            return self.reply(out, env.id, Payload::Ack(Ack { lost_events }));
         }
-        if self.replay.receive(&env) == Receipt::Duplicate {
+        let receipt = self.replay.receive(&env);
+        if !self.synced {
+            // A client that opens with anything but a flush has no resync to
+            // wait for: what is buffered goes out first, then the answer.
+            self.synced = true;
+            for pending in self.replay.flush() {
+                out.write_frame(&pending)?;
+            }
+        }
+        if receipt == Receipt::Duplicate {
             return Ok(());
         }
         match env.payload {
@@ -489,21 +628,26 @@ impl Session {
                 };
                 self.reply(out, env.id, Payload::Hello(ours))
             }
-            Some(Payload::Ping(_)) => self.reply(out, env.id, Payload::Ack(Ack {})),
+            Some(Payload::Ping(_)) => self.reply(out, env.id, Payload::Ack(Ack::default())),
             Some(Payload::Request(req)) => {
                 self.faults.fire(&req.cmd);
                 if let Err(e) = handlers::check(&req.cmd) {
                     return self.reply(out, env.id, Payload::Error(ErrorPayload::from_remote(&e)));
                 }
-                let (to, tx) = (env.id, self.sender.clone());
-                std::thread::spawn(move || {
-                    let payload = match handlers::run(&req.cmd, &req.args) {
+                let (to, tx, services) = (env.id, self.sender.clone(), self.services.clone());
+                let lane = handlers::lane(&req.cmd, &req.args);
+                let job = move || {
+                    let payload = match handlers::run(&services, &req.cmd, &req.args) {
                         Ok(result) => Payload::Response(Response { result }),
                         Err(e) => Payload::Error(ErrorPayload::from_remote(&e)),
                     };
                     // Fails only once the daemon is exiting.
-                    let _ = tx.send(Event::Reply(to, payload));
-                });
+                    let _ = tx.send(Input::Reply(to, payload));
+                };
+                match lane {
+                    Some(key) => self.lanes.run(key, Box::new(job)),
+                    None => drop(std::thread::spawn(job)),
+                }
                 Ok(())
             }
             other => {
@@ -515,11 +659,83 @@ impl Session {
 
     /// Send a buffered reply to message `to`.
     fn reply(&mut self, out: &Out, to: u32, payload: Payload) -> Result<(), Stop> {
-        let env = self
-            .replay
-            .send(Envelope { responding_to: Some(to), payload: Some(payload), ..Default::default() })
-            .expect("the replay buffer is unbounded (REPLAY_CAPACITY)");
-        out.write_frame(&env)
+        let env = self.buffer(Some(to), payload);
+        self.write(out, &env)
+    }
+
+    /// Send a buffered event. Until the connection is synced nothing can
+    /// be written, so, as when nothing is attached, what piles up is held
+    /// to the event budget: a client that attaches and then says nothing
+    /// (a laptop asleep mid-reconnect) must not grow the buffer unbounded.
+    fn push(&mut self, out: &Out, event: Event) -> Result<(), Stop> {
+        match self.buffer_event(event) {
+            Some(env) if self.synced => out.write_frame(&env),
+            Some(_) => {
+                self.replay.trim_events(self.budget);
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// Write a buffered envelope, once the connection is synced; until then
+    /// it waits in the buffer for the resync.
+    fn write(&self, out: &Out, env: &Envelope) -> Result<(), Stop> {
+        if self.synced {
+            out.write_frame(env)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// A job for a lane.
+type Job = Box<dyn FnOnce() + Send>;
+
+/// Per-key serial queues: a lane's jobs run one at a time, in the order
+/// they were queued, on the lane's own thread, so a slow terminal holds up
+/// only its own commands. A lane with nothing to do for `LANE_IDLE` ends;
+/// the next job for its key starts a new one.
+#[derive(Default)]
+struct Lanes {
+    queues: Arc<Mutex<HashMap<String, mpsc::Sender<Job>>>>,
+}
+
+impl Lanes {
+    fn run(&self, key: String, job: Job) {
+        let mut queues = self.queues.lock().unwrap();
+        let job = match queues.get(&key) {
+            Some(tx) => match tx.send(job) {
+                Ok(()) => return,
+                Err(mpsc::SendError(job)) => job,
+            },
+            None => job,
+        };
+        let (tx, rx) = mpsc::channel();
+        let _ = tx.send(job);
+        queues.insert(key.clone(), tx);
+        let queues = self.queues.clone();
+        std::thread::spawn(move || loop {
+            match rx.recv_timeout(LANE_IDLE) {
+                Ok(job) => job(),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    // Queuing takes the lock, so nothing can arrive between
+                    // this last look and the lane's removal.
+                    let mut queues = queues.lock().unwrap();
+                    match rx.try_recv() {
+                        Ok(job) => {
+                            drop(queues);
+                            job();
+                        }
+                        Err(_) => {
+                            queues.remove(&key);
+                            return;
+                        }
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            }
+        });
     }
 }
 
@@ -534,21 +750,29 @@ struct Out<'a> {
 impl Out<'_> {
     /// Write one whole frame. A write that times out is resumed where it
     /// stopped, so a slow client still gets an intact stream; it only ends
-    /// if the socket fails or a newer connection is waiting.
+    /// if the socket fails, a newer connection is waiting, or nothing has
+    /// gone out for `STALL_LIMIT`.
     fn write_frame(&self, env: &Envelope) -> Result<(), Stop> {
         let frame = encode_frame(env).map_err(|e| {
             Stop::WriteFailed(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{e:?}")))
         })?;
         let mut rest = &frame[..];
         let mut stream = self.stream;
+        let mut progress = Instant::now();
         while !rest.is_empty() {
             match stream.write(rest) {
                 Ok(0) => return Err(Stop::WriteFailed(std::io::ErrorKind::WriteZero.into())),
-                Ok(n) => rest = &rest[n..],
+                Ok(n) => {
+                    rest = &rest[n..];
+                    progress = Instant::now();
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
                     if let Some(newer) = self.listeners.newcomer() {
                         return Err(Stop::Replaced(newer));
+                    }
+                    if progress.elapsed() >= STALL_LIMIT {
+                        return Err(Stop::Stalled);
                     }
                 }
                 Err(e) => return Err(Stop::WriteFailed(e)),
@@ -562,7 +786,7 @@ impl Out<'_> {
 /// frame, then say it closed. Each connection gets a fresh decoder, so a
 /// frame cut short by a dying proxy never runs into the next connection's
 /// bytes.
-fn read_frames(mut stdin: UnixStream, conn: u64, tx: mpsc::Sender<Event>) {
+fn read_frames(mut stdin: UnixStream, conn: u64, tx: mpsc::Sender<Input>) {
     let mut decoder = FrameDecoder::new();
     let mut buf = vec![0u8; 64 * 1024];
     loop {
@@ -575,15 +799,15 @@ fn read_frames(mut stdin: UnixStream, conn: u64, tx: mpsc::Sender<Event>) {
         decoder.push(&buf[..n]);
         loop {
             let item = match decoder.next_frame() {
-                Ok(Some(env)) => Event::Frame(conn, env),
+                Ok(Some(env)) => Input::Frame(conn, env),
                 Ok(None) => break,
-                Err(e) => Event::Bad(conn, e),
+                Err(e) => Input::Bad(conn, e),
             };
-            let bad = matches!(item, Event::Bad(..));
+            let bad = matches!(item, Input::Bad(..));
             if tx.send(item).is_err() || bad {
                 return;
             }
         }
     }
-    let _ = tx.send(Event::Closed(conn));
+    let _ = tx.send(Input::Closed(conn));
 }
