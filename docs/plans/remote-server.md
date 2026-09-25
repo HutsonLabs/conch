@@ -573,3 +573,20 @@ reads *test first → implementation*.
   - **Server modes report the OS's error text** ("No such file or directory
     (os error 2)"), as hut-core and the local arm do; only `legacy_ssh`
     keeps SFTP's status text.
+- **2026-09-25, wave 4 (routing SSH fs/search/git through hut-server,
+  chaos, Phase 6 server side, UI) merged.**
+  - **Perf gate amended.** `fs_list` must be at least 3× faster than legacy.
+    Repo-wide search is gated at 1.5×: it measured 2.1×, and 3× is not
+    reachable because legacy search is already about two round trips and one
+    round trip is the floor.
+  - **`fs_copy_in` over the wire.** The source is on the client. It sends
+    `entries`, and larger files are staged first via `part` requests under
+    `<data>/drops/<upload>`, which is 0700 and swept after 24 h.
+  - **`STALL_LIMIT` (10 s):** a connection whose writes stall for that long
+    is dropped and treated as detached for the event budget. This is a
+    deviation from Zed.
+  - **Detached event replay** is capped at 8 MiB. Overflow drops the oldest
+    events only, never responses, and reports `lost_events`.
+  - **Contract.** `remote_settings` fields that are left out keep their
+    current value. Remedy names are accepted in snake_case or in variant
+    form.
