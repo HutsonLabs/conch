@@ -663,7 +663,6 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             arg(&a, "conn")?,
         )?),
         "housekeep_footprint" => j(crate::housekeep::housekeep_footprint(
-            app.state(),
             arg(&a, "cwd")?,
             arg(&a, "conn")?,
         )?),
@@ -672,6 +671,19 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             arg(&a, "targets")?,
             arg(&a, "excludePaths")?,
         )),
+        "housekeep_scan_repo" => j(crate::housekeep::housekeep_scan_repo(
+            arg(&a, "repo")?,
+            arg(&a, "exclude")?,
+            arg(&a, "now")?,
+            arg(&a, "conn")?,
+        )?),
+        "housekeep_remove_leftover" => j(crate::housekeep::housekeep_remove_leftover(
+            arg(&a, "kind")?,
+            arg(&a, "repo")?,
+            arg(&a, "path")?,
+            arg(&a, "branch")?,
+            arg(&a, "conn")?,
+        )?),
         "housekeep_remove" => {
             j(crate::housekeep::housekeep_remove(app.state(), arg(&a, "items")?))
         }

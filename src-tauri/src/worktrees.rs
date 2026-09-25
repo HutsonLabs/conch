@@ -226,12 +226,6 @@ pub fn create_worktree(
     }))
 }
 
-// Single-quote a string for a POSIX shell so arbitrary paths/args can't break
-// out of a remote command line (housekeep.rs's sweep of SSH hosts).
-fn sq(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
-}
-
 /// Run `git -C <path> <args>` (hut_core::git::run) and return (stdout,
 /// stderr, success).
 ///
@@ -242,8 +236,6 @@ fn sq(s: &str) -> String {
 /// polls repos every few seconds, and an optional-lock status run rewrites
 /// the index — contending with the user's own git (index.lock) for a refresh
 /// nobody asked to persist.
-/// pub(crate): housekeep.rs (E11) reuses this exact runner so a leftover
-/// worktree answers the same way a repo does.
 pub(crate) fn git_raw(path: &str, args: &[&str]) -> Result<(String, String, bool), String> {
     let o = hut_core::git::run(std::path::Path::new(path), args).map_err(|e| e.to_string())?;
     Ok((o.stdout, o.stderr, o.success))
@@ -380,31 +372,6 @@ fn local_untracked_adds(root: &str, rel: &str) -> u64 {
         return 0;
     }
     count_lines(&bytes)
-}
-
-/// One shell line that line-counts every untracked file in a single ssh exec
-/// (#58), for housekeep.rs's sweep of an SSH host's worktrees. `wc -l < file`
-/// prints a bare number, one per line, in argument order; unreadable/vanished
-/// files print 0 so the output stays aligned.
-pub(crate) fn remote_wc_cmd(root: &str, files: &[String]) -> String {
-    let mut cmd = format!("cd {} 2>/dev/null || exit 0; for f in", sq(root));
-    for f in files {
-        cmd.push(' ');
-        cmd.push_str(&sq(f));
-    }
-    cmd.push_str(
-        "; do if [ -f \"$f\" ]; then wc -l < \"$f\" 2>/dev/null || echo 0; else echo 0; fi; done",
-    );
-    cmd
-}
-
-/// Parse the per-line `wc -l` output back into counts, padded/truncated to
-/// the request size so a garbled response can't misalign file↔count pairs.
-pub(crate) fn parse_wc_lines(out: &str, n: usize) -> Vec<u64> {
-    let mut v: Vec<u64> = out.lines().map(|l| l.trim().parse().unwrap_or(0)).collect();
-    v.resize(n, 0);
-    v.truncate(n);
-    v
 }
 
 /// Untracked paths (verbatim — `-z`, so quotePath never mangles them).
@@ -2301,28 +2268,6 @@ mod git_parse_tests {
         assert_eq!(count_lines(b"one\ntwo"), 2, "an incomplete last line still counts");
         assert_eq!(count_lines(b"\n"), 1);
         assert_eq!(count_lines(b"no newline at all"), 1);
-    }
-
-    #[test]
-    fn wc_output_parses_and_stays_aligned() {
-        assert_eq!(parse_wc_lines("      12\n0\n  3\n", 3), vec![12, 0, 3]);
-        // Short or garbled output pads with zeros rather than misaligning
-        // file↔count pairs; extra lines are dropped.
-        assert_eq!(parse_wc_lines("5\n", 3), vec![5, 0, 0]);
-        assert_eq!(parse_wc_lines("1\n2\n3\n4\n", 2), vec![1, 2]);
-        assert_eq!(parse_wc_lines("nonsense\n7\n", 2), vec![0, 7]);
-    }
-
-    #[test]
-    fn remote_wc_cmd_quotes_every_path() {
-        let cmd = remote_wc_cmd(
-            "/srv/repo",
-            &["plain.txt".to_string(), "it's a file.txt".to_string()],
-        );
-        assert!(cmd.starts_with("cd '/srv/repo' 2>/dev/null || exit 0; for f in"));
-        assert!(cmd.contains(" 'plain.txt' "));
-        assert!(cmd.contains(r#"'it'\''s a file.txt'"#), "quotes must not break the shell line");
-        assert!(cmd.ends_with("done"));
     }
 
     // --- log/show (#59) ---

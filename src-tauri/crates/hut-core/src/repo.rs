@@ -900,7 +900,7 @@ pub fn scan_worktrees(repo: &Path) -> Vec<Worktree> {
 }
 
 /// `git worktree list --porcelain` as (path, branch) pairs.
-fn parse_worktree_list(out: &str) -> Vec<(String, Option<String>)> {
+pub(crate) fn parse_worktree_list(out: &str) -> Vec<(String, Option<String>)> {
     let mut res = Vec::new();
     let (mut path, mut branch) = (None, None);
     for line in out.lines().chain(std::iter::once("")) {

@@ -494,6 +494,12 @@ fn dispatch(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteError> {
         "git_check_lfs" => reply(Ok(repo::is_lfs_pointer(&a.path("path")?, &a.get::<String>("file")?))),
         "git_commit_message" => reply(repo::commit_message_inputs(&a.path("path")?)),
         "list_worktrees" => reply(Ok(repo::list_worktrees(&a.path("repoPath")?))),
+        "housekeep_scan_repo" => {
+            let exclude: Option<Vec<String>> = a.get("exclude")?;
+            let now: Option<u64> = a.get("now")?;
+            let now = now.unwrap_or_else(housekeep::now_secs);
+            reply(housekeep::scan_repo(&a.path_str("repo")?, &exclude.unwrap_or_default(), now))
+        }
         // ---- git: mutations
         "git_stage" => done(repo::stage(&a.path("path")?, &a.get::<String>("file")?)),
         "git_unstage" => done(repo::unstage(&a.path("path")?, &a.get::<String>("file")?)),
@@ -524,6 +530,10 @@ fn dispatch(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteError> {
         "git_pull" => reply(repo::pull(&a.path("path")?)),
         "git_push" => reply(repo::push(&a.path("path")?)),
         "create_worktree" => reply(repo::create_worktree(&a.path("repoPath")?, &a.get::<String>("name")?)),
+        "housekeep_remove_leftover" => {
+            let (path, branch): (Option<String>, Option<String>) = (a.get("path")?, a.get("branch")?);
+            reply(housekeep::remove_leftover(&a.get::<String>("kind")?, &a.path_str("repo")?, path.as_deref(), branch.as_deref()))
+        }
         "remove_worktree" => {
             let force: Option<bool> = a.get("force")?;
             reply(repo::remove_worktree(&a.path("repoPath")?, &a.get::<String>("worktreePath")?, force.unwrap_or(false)))
