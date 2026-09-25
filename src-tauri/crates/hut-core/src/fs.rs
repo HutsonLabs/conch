@@ -18,6 +18,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -446,7 +447,7 @@ pub fn write_text(
 /// Create an empty file or a directory. Never clobbers: an existing path is
 /// `Exists`, whatever its kind.
 pub fn create(path: &Path, is_dir: bool) -> Result<(), CoreError> {
-    let p = resolve_dest(path, false, OnConflict::Refuse, &|_| Ok(()))?;
+    let p = resolve_dest(path, None, OnConflict::Refuse, &|_| Ok(()))?;
     let made = if is_dir {
         std::fs::create_dir(&p)
     } else {
@@ -498,17 +499,69 @@ pub fn keep_both_name(name: &str, is_dir: bool, n: u32) -> String {
 /// server passes a [`remove`]; the local app passes its Finder trash.
 pub type Discard<'a> = &'a dyn Fn(&Path) -> Result<(), CoreError>;
 
-/// Where a new entry named by `path`'s final component goes. The name must be
-/// usable and the parent must exist; a free path is used as-is, and a taken
-/// one is resolved by `on_conflict` (`src_is_dir` picks the keep-both suffix
-/// style). Overwrite discards the target here, so the caller moves into a
-/// free path.
-fn resolve_dest(
-    path: &Path,
-    src_is_dir: bool,
-    on_conflict: OnConflict,
-    discard: Discard<'_>,
-) -> Result<PathBuf, CoreError> {
+/// Whether an entry exists at `p` itself: an lstat, so a dangling symlink
+/// counts as present, the way a listing shows it.
+fn present(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok()
+}
+
+/// The (device, inode) pair naming one file.
+fn identity(m: &std::fs::Metadata) -> (u64, u64) {
+    (m.dev(), m.ino())
+}
+
+/// Whether the directory `dir` (by identity) is `path` or one of its real
+/// ancestors, symlinks resolved.
+fn is_within(dir: (u64, u64), path: &Path) -> bool {
+    let Ok(real) = std::fs::canonicalize(path) else {
+        return false;
+    };
+    real.ancestors()
+        .filter_map(|a| std::fs::metadata(a).ok())
+        .any(|m| identity(&m) == dir)
+}
+
+/// Whether `to` reaches the very entry `from` is, rather than another one:
+/// `from == to`, or a case-only (or normalization-only) rename on a
+/// case-insensitive volume such as APFS's default, where looking up
+/// "foo.txt" finds "Foo.txt". Such a rename is no conflict, and discarding
+/// "the target" would discard the source.
+fn same_entry(from: &Path, to: &Path) -> bool {
+    let (Ok(a), Ok(b)) = (
+        std::fs::symlink_metadata(from),
+        std::fs::symlink_metadata(to),
+    ) else {
+        return false;
+    };
+    if identity(&a) != identity(&b) {
+        return false;
+    }
+    if a.is_dir() || a.nlink() <= 1 {
+        return true;
+    }
+    // A file with several hard links: `to` is the source itself only when
+    // its name is the source's, or when no entry is spelled exactly like it
+    // (the lookup folded case to reach the source).
+    let Some(name) = to.file_name() else {
+        return false;
+    };
+    let same_dir = |a: Option<&Path>, b: Option<&Path>| match (a, b) {
+        (Some(a), Some(b)) => std::fs::canonicalize(a).ok() == std::fs::canonicalize(b).ok(),
+        _ => false,
+    };
+    if from.file_name() == Some(name) && same_dir(from.parent(), to.parent()) {
+        return true;
+    }
+    let spelled = to
+        .parent()
+        .and_then(|p| std::fs::read_dir(p).ok())
+        .is_some_and(|mut rd| rd.any(|e| e.is_ok_and(|e| e.file_name() == name)));
+    !spelled
+}
+
+/// `path`'s final component and parent, once the name is usable and the
+/// parent exists.
+fn dest_parts(path: &Path) -> Result<(&str, &Path), CoreError> {
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -520,15 +573,42 @@ fn resolve_dest(
     if !parent.is_dir() {
         return Err(CoreError::NoParent);
     }
-    if !path.exists() {
+    Ok((name, parent))
+}
+
+/// Where a new entry named by `path`'s final component goes. The name must be
+/// usable and the parent must exist ([`dest_parts`]); a free path is used as-is, and a taken
+/// one (a dangling symlink included) is resolved by `on_conflict`. `src` is
+/// the entry being moved or copied there, if any: it picks the keep-both
+/// suffix style, and Overwrite is refused when the target is `src` or holds
+/// it, since discarding the target would discard the source. Overwrite
+/// discards the target here, so the caller moves into a free path.
+fn resolve_dest(
+    path: &Path,
+    src: Option<&Path>,
+    on_conflict: OnConflict,
+    discard: Discard<'_>,
+) -> Result<PathBuf, CoreError> {
+    let (name, parent) = dest_parts(path)?;
+    let Ok(taken) = std::fs::symlink_metadata(path) else {
         return Ok(path.to_path_buf());
-    }
+    };
+    let src_is_dir = src.is_some_and(|s| s.is_dir());
     match on_conflict {
         OnConflict::KeepBoth => (2..1000)
             .map(|n| parent.join(keep_both_name(name, src_is_dir, n)))
-            .find(|cand| !cand.exists())
+            .find(|cand| !present(cand))
             .ok_or(CoreError::NoAvailableName),
         OnConflict::Overwrite => {
+            let holds_src = src.is_some_and(|s| {
+                std::fs::symlink_metadata(s).is_ok_and(|m| identity(&m) == identity(&taken))
+                    || s.parent().is_some_and(|p| is_within(identity(&taken), p))
+            });
+            if holds_src {
+                return Err(CoreError::Refused(
+                    "refusing to replace an item with itself or something inside it".into(),
+                ));
+            }
             discard(path)?;
             Ok(path.to_path_buf())
         }
@@ -568,18 +648,28 @@ fn remove_entry(p: &Path) -> std::io::Result<()> {
 }
 
 /// Rename or move `from` to `to`, returning the destination actually used
-/// (keep-both may change it). A move across filesystems falls back to copy
-/// then delete.
+/// (keep-both may change it). `from` is the entry itself, so a dangling
+/// symlink moves as the link. A `to` that reaches `from` itself (the same
+/// path, or a case-only rename on a case-insensitive volume) is a plain
+/// rename whatever `on_conflict` says. A move across filesystems falls back
+/// to copy then delete.
 pub fn rename(
     from: &Path,
     to: &Path,
     on_conflict: OnConflict,
     discard: Discard<'_>,
 ) -> Result<PathBuf, CoreError> {
-    if !from.exists() {
+    if !present(from) {
         return Err(CoreError::SourceGone);
     }
-    let dest = resolve_dest(to, from.is_dir(), on_conflict, discard)?;
+    let dest = if same_entry(from, to) {
+        // Validated like any destination, but never a conflict: the only
+        // entry there is the source.
+        dest_parts(to)?;
+        to.to_path_buf()
+    } else {
+        resolve_dest(to, Some(from), on_conflict, discard)?
+    };
     match std::fs::rename(from, &dest) {
         Ok(()) => {}
         Err(e) if is_cross_device(&e) => {
@@ -597,7 +687,10 @@ pub fn rename(
 
 /// Copy `src` (a file or a directory tree on this machine, symlinks
 /// followed) into `dest_dir` under its own name: the tree's drag-in. Same
-/// conflict rules as [`rename`]. Returns the path actually used.
+/// conflict rules as [`rename`]. A directory copied into itself or one of
+/// its descendants is refused (it would recurse until the path is too
+/// long), and a copy that fails partway is cleared. Returns the path
+/// actually used.
 pub fn copy_in(
     src: &Path,
     dest_dir: &Path,
@@ -605,11 +698,22 @@ pub fn copy_in(
     discard: Discard<'_>,
 ) -> Result<PathBuf, CoreError> {
     let name = src.file_name().ok_or(CoreError::InvalidName)?;
-    if !src.exists() {
+    if !present(src) {
         return Err(CoreError::SourceGone);
     }
-    let target = resolve_dest(&dest_dir.join(name), src.is_dir(), on_conflict, discard)?;
-    copy_recursive(src, &target)?;
+    if let Ok(m) = std::fs::metadata(src) {
+        if m.is_dir() && is_within(identity(&m), dest_dir) {
+            return Err(CoreError::Refused(
+                "refusing to copy a folder into itself".into(),
+            ));
+        }
+    }
+    let target = resolve_dest(&dest_dir.join(name), Some(src), on_conflict, discard)?;
+    if let Err(e) = copy_recursive(src, &target) {
+        // A partial copy is worse than a failed one; clear it.
+        let _ = remove_entry(&target);
+        return Err(e.into());
+    }
     Ok(target)
 }
 
@@ -622,7 +726,7 @@ pub fn upload(
     on_conflict: OnConflict,
     discard: Discard<'_>,
 ) -> Result<PathBuf, CoreError> {
-    let target = resolve_dest(dest, false, on_conflict, discard)?;
+    let target = resolve_dest(dest, None, on_conflict, discard)?;
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)

@@ -35,8 +35,10 @@ pub enum CoreError {
     SourceGone,
     /// keep-both ran out of "name N" candidates: "no available name".
     NoAvailableName,
-    /// A delete the guard refused; carries the reason, e.g.
-    /// "refusing to delete a top-level path".
+    /// An operation a guard refused (a delete of a top-level path, a copy of
+    /// a folder into itself, an overwrite that would discard its own
+    /// source); carries the reason, e.g. "refusing to delete a top-level
+    /// path".
     Refused(String),
     /// A save whose base hash no longer matches the file on disk. Carries
     /// the hash of what is there now. Displays with a `conflict:` prefix.
