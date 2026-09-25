@@ -162,3 +162,12 @@ fn doctor_and_ui_can_match_on_the_status() {
     assert!(matches!(from_ui.status, Some(ConnectStatus::Handshaking)));
     assert_eq!(from_ui.stage, Stage::Handshake);
 }
+
+#[test]
+fn an_error_without_a_status_key_deserializes_to_no_status() {
+    // Incidents persisted before `status` existed must still load.
+    let text = r#"{"stage":"install","kind":"fixable","retryable":false,"tried":[],"remedy":"set_server_directory","detail":"no space"}"#;
+    let err: RemoteError = serde_json::from_str(text).expect("status is optional on the wire");
+    assert_eq!(err.status, None);
+    assert_eq!(err.stage, Stage::Install);
+}
