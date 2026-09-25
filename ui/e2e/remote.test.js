@@ -173,7 +173,10 @@ describe.skipIf(!ready)("remote workspaces in the browser", () => {
       host.gate = new Promise((r) => (release = r));
       await ui.page.click("#editor-conflict-keep");
       await ui.page.waitForTimeout(100);
-      await ui.page.keyboard.type("Y"); // typed while the host is still answering
+      // Back in the buffer (the click took focus), typed while the host is
+      // still answering; the caret is where it was, after the X.
+      await ui.page.focus("#editor-host .cm-content");
+      await ui.page.keyboard.type("Y");
       release();
       host.gate = null;
       // The keep-mine write lands, and the text typed since is written after it.
