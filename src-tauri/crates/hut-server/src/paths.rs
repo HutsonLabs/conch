@@ -142,7 +142,7 @@ impl ServerPaths {
 /// Make `dir` exist as a real directory owned by us with mode 0700: create
 /// it so, or vet and tighten an existing one. A symlink or another user's
 /// directory is refused, never followed or used.
-fn private_dir(dir: &Path) -> std::io::Result<()> {
+pub(crate) fn private_dir(dir: &Path) -> std::io::Result<()> {
     match std::fs::DirBuilder::new().mode(0o700).create(dir) {
         Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e),
         _ => {}

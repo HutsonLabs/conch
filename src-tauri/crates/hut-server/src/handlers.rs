@@ -48,7 +48,7 @@ use hut_proto::codec::MAX_FRAME_LEN;
 use hut_proto::{Kind, Remedy, RemoteError, Stage};
 use serde::de::DeserializeOwned;
 
-use crate::paths::{data_dir, PathEnv};
+use crate::paths::{data_dir, private_dir, PathEnv};
 use serde_json::{json, Value};
 
 /// The capabilities this build serves, advertised in the daemon's `Hello`.
@@ -220,7 +220,9 @@ fn drop_entries(a: &Args, staging: Option<&Path>) -> Result<Vec<fs::DropEntry>, 
 
 /// Where drops' staged files wait: `<data>/drops`, in the per-user data
 /// dir rather than beside the destination, where a long upload would show
-/// in the tree.
+/// in the tree. A drop can be private (a dropped `.env` or key) and may
+/// wait a day if abandoned, so the staging dirs are 0700 and owner-checked
+/// like the server's state dirs, and staged files are 0600.
 fn drops_dir() -> PathBuf {
     data_dir(&PathEnv::from_process()).join("drops")
 }
@@ -241,7 +243,7 @@ fn upload_dir(id: &str) -> Result<PathBuf, RemoteError> {
 /// writes the same bytes to the same place. The first piece of an upload
 /// sweeps the staging areas abandoned for [`ABANDONED_UPLOAD`].
 fn stage_part(part: &Value) -> Result<Value, RemoteError> {
-    use std::os::unix::fs::FileExt as _;
+    use std::os::unix::fs::{FileExt as _, OpenOptionsExt as _};
     let a = Args(part);
     let dir = upload_dir(&a.get::<String>("upload")?)?;
     let file: u64 = a.get("file")?;
@@ -253,8 +255,18 @@ fn stage_part(part: &Value) -> Result<Value, RemoteError> {
     if file == 0 && offset == 0 {
         sweep_abandoned_uploads();
     }
-    std::fs::create_dir_all(&dir).map_err(io)?;
-    let staged = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(dir.join(file.to_string())).map_err(io)?;
+    let drops = drops_dir();
+    if let Some(data) = drops.parent() {
+        std::fs::create_dir_all(data).map_err(io)?;
+    }
+    private_dir(&drops).and_then(|()| private_dir(&dir)).map_err(io)?;
+    let staged = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(dir.join(file.to_string()))
+        .map_err(io)?;
     staged.write_all_at(&bytes, offset).map_err(io)?;
     Ok(Value::Null)
 }

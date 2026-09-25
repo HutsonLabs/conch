@@ -825,16 +825,30 @@ async fn verify(client: &RemoteClient, cmd: &str, args: &Value) -> Result<Value,
             let (Some(p), Some(contents)) = (path("path"), args.get("contents").and_then(Value::as_str)) else {
                 return Err(unknown());
             };
+            // A save rewrites the file in place (truncate, then write), so
+            // a partly run one leaves anything from empty to half written.
+            // Only the base it was checked against proves it never ran.
+            let base = args.get("baseHash").and_then(Value::as_str);
             match client.request("fs_read_text", json!({ "path": p })).await {
                 Ok(Outcome::Done(Value::String(now))) if now == contents => Ok(Value::Null),
-                Ok(Outcome::Done(Value::String(_))) => Err(not_done()),
+                Ok(Outcome::Done(Value::String(now))) if base == Some(hut_core::fs::content_hash(now.as_bytes()).as_str()) => {
+                    Err(not_done())
+                }
                 _ => Err(unknown()),
             }
         }
         "fs_rename" => {
             let (Some(from), Some(to)) = (path("from"), path("to")) else { return Err(unknown()) };
             match lookup(client, &from).await {
-                Found::Present(_) => Err(not_done()),
+                // An overwrite discards the target before the move, and a
+                // cross-device move places the copy before removing the
+                // source: the source still there proves nothing happened
+                // only for a plain rename whose target is still free.
+                Found::Present(_) if flag("overwrite") => Err(unknown()),
+                Found::Present(_) => match lookup(client, &to).await {
+                    Found::Absent => Err(not_done()),
+                    Found::Present(_) | Found::Unknown => Err(unknown()),
+                },
                 // A keep-both rename onto a taken name went to a suffixed
                 // sibling, which a check can't tell from one that was there.
                 Found::Absent if flag("keepBoth") => Err(unknown()),
@@ -874,6 +888,10 @@ async fn verify(client: &RemoteClient, cmd: &str, args: &Value) -> Result<Value,
         "fs_trash" => match path("path") {
             Some(p) => match lookup(client, &p).await {
                 Found::Absent => Ok(Value::Null),
+                // A tree is removed entry by entry, so a directory still
+                // there may have lost some of its children; anything else
+                // goes in one unlink.
+                Found::Present(entry) if entry["isDir"] == true && entry["symlink"] == false => Err(unknown()),
                 Found::Present(_) => Err(not_done()),
                 Found::Unknown => Err(unknown()),
             },
