@@ -424,7 +424,7 @@ reads *test first → implementation*.
   conflict. It never overwrites.
 - **T5.6 → D5.6** A daemon panic leads to rehydration: LSP docs reopen,
   watches re-register, and the user sees one "server restarted" note. A
-  fourth crash within 5 min trips the breaker, which reports `Bug` with the
+  third crash within 5 min trips the breaker, which reports `Bug` with the
   panic text.
 - **T5.7 → G5.7** UI: offline editing in `disconnected`; unsaved buffers
   survive a failed reconnect and an app restart; the incident message shows
@@ -508,3 +508,23 @@ reads *test first → implementation*.
 - zed.dev/blog/remote-development
 - zed-industries/zed: `crates/remote_server/src/server.rs`,
   `crates/remote/src/{protocol,remote_client,transport/ssh,transport}.rs`
+
+## Coordinator log
+
+- **2026-09-25, wave 1 (Phases 0–1) merged.**
+  - **Crash-loop limit is 3 in 5 min.** §2 was authoritative, and T5.6 is now
+    corrected to match.
+  - **Approved a harness-enabling peer change.** The peer harness needed
+    `HUT_PEER_PORT`, plus a peer dial that falls back to the pairing's recorded
+    address when mDNS is silent (bounded by the 10 s dial timeout and tested in
+    `peer_recorded_address.rs`). Phase 7 replaces this path anyway.
+  - **Characterization found legacy SSH defects.** They are pinned as legacy
+    only, and every server mode must get them right:
+    - saves don't truncate;
+    - a save >1 MB can silently stop at about 1 MB while reporting success;
+    - the gitignore flag is always false;
+    - search ignores `.gitignore` without `rg`;
+    - search on busybox returns empty;
+    - more than 10 concurrent commands hit sshd `MaxSessions`.
+  - **Known TDD blemish:** `59f97bc` contains implementer-written unit tests.
+    They were accepted and not rewritten.
