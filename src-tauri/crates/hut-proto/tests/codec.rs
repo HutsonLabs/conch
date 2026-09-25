@@ -99,7 +99,7 @@ fn round_trips_every_payload_kind() {
         env(3, Payload::FlushBufferedMessages(FlushBufferedMessages {})),
         env(4, Payload::Hello(Hello { proto: 1, build: "26.9.10".into(), caps: vec!["fs".into(), "git".into()] })),
         request(5, "fs_read_text", r#"{"path":"/a"}"#),
-        env(6, Payload::Error(hut_proto::envelope::ErrorPayload { message: "nope".into() })),
+        env(6, Payload::Error(hut_proto::envelope::ErrorPayload { message: "nope".into(), ..Default::default() })),
         Envelope { id: 7, responding_to: None, ack_id: None, payload: None },
     ];
     let mut wire = Vec::new();

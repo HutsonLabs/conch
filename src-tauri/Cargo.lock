@@ -2458,6 +2458,7 @@ dependencies = [
  "hut-core",
  "hut-proto",
  "libc",
+ "serde_json",
  "tempfile",
 ]
 

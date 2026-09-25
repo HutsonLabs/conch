@@ -459,7 +459,7 @@ impl Session {
             Some(Payload::Request(req)) => {
                 self.faults.fire(&req.cmd);
                 let message = format!("unknown command: {}", req.cmd);
-                self.reply(out, env.id, Payload::Error(ErrorPayload { message }))
+                self.reply(out, env.id, Payload::Error(ErrorPayload { message, ..Default::default() }))
             }
             other => {
                 log(Level::Warn, format_args!("ignoring unexpected message {}: {other:?}", env.id));
