@@ -30,14 +30,20 @@
 //
 // `HUT_BUILD_REMOTE_SERVER` (`hut_proto::dev_build`) is consulted before the
 // planner: a dev build is compiled from this checkout, uploaded like a local
-// download, and verified against its own hash.
+// download, and verified against its own hash. That hash is remembered in the
+// server cache, so an off value (`0`, `false`, ...), which Zed defines as
+// "reuse whatever the host already has", accepts the last dev build instead
+// of treating it as a corrupt release and replacing it.
+//
+// When every route to the release fails, the error's detail is the shell
+// command that installs it by hand, for the "Copy install command" remedy.
 //
 // Every failure comes back as one `RemoteError` whose `tried` lists each
 // recovery that ran, and every connection-UI status (`ConnectStatus`) is
 // reported, in Zed's order, as it starts.
 //
 // `tried` entries are built from exit codes and HTTP statuses, never from a
-// tool's raw stderr: they name no temp file, pid or byte count, so the same
+// host tool's raw stderr: they name no temp file, pid or byte count, so the same
 // host in the same state always gives the same `RemoteError`. `th remote
 // doctor` relies on that to report exactly what a connect reports.
 //
@@ -352,6 +358,10 @@ struct Installer<'a> {
     dev: Option<DevBuild>,
     /// What the installed binary's hash is checked against.
     source: Source,
+    /// The last dev build's hash, when an off value of
+    /// `HUT_BUILD_REMOTE_SERVER` asks to reuse what the host already has:
+    /// verification accepts it as well as the release's.
+    reuse_dev: Option<String>,
     /// The local copy the next upload sends.
     artifact: Option<Artifact>,
 }
@@ -368,10 +378,14 @@ impl<'a> Installer<'a> {
         let binary_name = planner::binary_name(manifest.channel, &manifest.version);
         let dir = facts.existing_alternate.clone().unwrap_or_else(|| format!("{}/.hut_server", facts.home));
         let exists = facts.existing_alternate.is_some() || facts.probe.installed.contains(&binary_name);
-        let dev = facts.probe.target.as_ref().ok().and_then(|target| {
-            let value = std::env::var(dev_build::ENV_VAR).ok();
-            dev_build::plan(value.as_deref(), *target, Target::host(), exists)
-        });
+        let value = std::env::var(dev_build::ENV_VAR).ok();
+        let target = facts.probe.target.as_ref().ok().copied();
+        let dev = target.and_then(|t| dev_build::plan(value.as_deref(), t, Target::host(), exists));
+        let reuse_dev = target
+            .filter(|_| exists && dev_build::reuses_existing(value.as_deref()))
+            .and_then(|t| std::fs::read_to_string(dev_hash_file(t)?).ok())
+            .map(|h| h.trim().to_string())
+            .filter(|h| !h.is_empty());
         Installer {
             ssh,
             conn,
@@ -383,6 +397,7 @@ impl<'a> Installer<'a> {
             dir,
             dev,
             source: Source::Release,
+            reuse_dev,
             artifact: None,
         }
     }
@@ -396,11 +411,14 @@ impl<'a> Installer<'a> {
                 InstallAction::Done => {
                     return Ok(Installed { binary: self.binary(), tried: recovery.tried().to_vec() });
                 }
-                InstallAction::GiveUp(err) => {
+                InstallAction::GiveUp(mut err) => {
                     // A binary that failed verification twice stays unrunnable:
                     // nothing may find it at the final path later.
                     if err.stage == Stage::Verify {
                         let _ = self.exec(&format!("rm -f {}", q(&self.binary())));
+                    }
+                    if err.remedy == Remedy::CopyInstallCommand {
+                        err.detail = self.install_command();
                     }
                     return Err(self.statuses.error(err));
                 }
@@ -410,6 +428,21 @@ impl<'a> Installer<'a> {
                 }
             };
         }
+    }
+
+    /// The command that installs this release by hand on the host, the way
+    /// the host download would have: fetch the asset to a temp name, then
+    /// Zed's extract into the current dir.
+    fn install_command(&self) -> String {
+        let tmp = format!("{}/{}-download", self.dir, self.binary_name);
+        format!(
+            "mkdir -p {dir} && curl -fL {url} -o {gz} && gunzip -f {gz} && chmod 755 {tmp} && mv -f {tmp} {dst}",
+            dir = q(&self.dir),
+            url = q(&self.remote_url()),
+            gz = q(&format!("{tmp}.gz")),
+            tmp = q(&tmp),
+            dst = q(&self.binary()),
+        )
     }
 
     /// The planner's decision. A dev build replaces the release entirely:
@@ -470,13 +503,13 @@ impl<'a> Installer<'a> {
             InstallAction::Upload { via } => self.upload(via),
             InstallAction::DeleteInstalled => match self.exec(&format!("rm -f {}", q(&self.binary()))) {
                 Ok(_) => StepOutcome::Ok,
-                Err(why) => StepOutcome::Failed(format!("delete {}: {why}", self.binary())),
+                Err(e) => StepOutcome::Failed(format!("delete {}: {e}", self.binary())),
             },
             InstallAction::UseServerDir(ServerDir::XdgData) => {
                 self.dir = self.facts.xdg_dir.clone();
                 match self.exec(&format!("mkdir -p {}", q(&self.dir))) {
                     Ok(_) => StepOutcome::Ok,
-                    Err(why) => StepOutcome::Failed(format!("{}: {why}", self.dir)),
+                    Err(e) => StepOutcome::Failed(format!("{}: can't create it ({e})", self.dir)),
                 }
             }
             InstallAction::UseServerDir(ServerDir::Setting(dir)) => self.use_setting_dir(&dir),
@@ -525,14 +558,12 @@ impl<'a> Installer<'a> {
         }
     }
 
-    /// Run a host script; `Ok(stdout)` when it exited 0, else its stderr (or
-    /// the exit status when it printed nothing).
-    fn exec(&self, script: &str) -> Result<String, String> {
-        let (out, err, code) = self.ssh.exec(self.conn, &sh(script))?;
-        match code {
-            0 => Ok(out),
-            _ if err.trim().is_empty() => Err(format!("exit {code}")),
-            _ => Err(err.trim().to_string()),
+    /// Run a host script; `Ok(stdout)` when it exited 0.
+    fn exec(&self, script: &str) -> Result<String, ExecFailure> {
+        match self.ssh.exec(self.conn, &sh(script)) {
+            Ok((out, _, 0)) => Ok(out),
+            Ok((_, stderr, code)) => Err(ExecFailure::Exited { code, stderr }),
+            Err(why) => Err(ExecFailure::Transport(why)),
         }
     }
 
@@ -548,6 +579,7 @@ impl<'a> Installer<'a> {
             Source::Release => self.manifest.asset(self.target()).map(|a| a.binary_sha256.clone()).unwrap_or_default(),
             Source::DevBuild { binary_sha256 } => binary_sha256.clone(),
         };
+        let accepted: Vec<String> = std::iter::once(&expected).chain(&self.reuse_dev).map(|h| q(h)).collect();
         // `C` messages: exec denied is recognized by its text below, which a
         // host whose login sets another language would translate.
         let script = format!(
@@ -557,21 +589,26 @@ b={b}
 if command -v sha256sum >/dev/null 2>&1; then h=$(sha256sum "$b"); else h=$(shasum -a 256 "$b"); fi
 h=${{h%% *}}
 echo "sha=$h"
-[ "$h" = {expected} ] || exit 0
+ok=
+for e in {accepted}; do [ "$h" = "$e" ] && ok=1; done
+[ -n "$ok" ] || exit 0
 out=$("$b" version 2>&1)
 echo "rc=$?"
 printf 'out=%s\n' "$out""#,
             b = q(&binary),
-            expected = q(&expected),
+            accepted = accepted.join(" "),
         );
         let out = match self.exec(&script) {
             Ok(out) => out,
-            Err(why) => return StepOutcome::Failed(format!("verify {binary}: {why}")),
+            Err(e) => return StepOutcome::Failed(format!("verify {binary}: {e}")),
         };
         if out.trim() == "missing" {
             return StepOutcome::Failed(format!("verify: {binary} is missing"));
         }
         let sha = fields(&out, "sha").next().unwrap_or_default().to_string();
+        if self.reuse_dev.as_ref() == Some(&sha) {
+            self.source = Source::DevBuild { binary_sha256: sha.clone() };
+        }
         let hashed = self.manifest.verify(self.target(), self.source.clone(), &sha);
         if hashed != StepOutcome::Ok {
             return hashed;
@@ -701,7 +738,7 @@ printf 'out=%s\n' "$out""#,
                 "{}: not owned by you, or writable by other users; remote.server_dir must be private",
                 self.dir
             )),
-            Ok((_, err, rc)) => StepOutcome::Failed(format!("{}: can't create it (exit {rc}): {}", self.dir, err.trim())),
+            Ok((_, _, rc)) => StepOutcome::Failed(format!("{}: can't create it (exit {rc})", self.dir)),
             Err(why) => StepOutcome::Failed(format!("{}: {why}", self.dir)),
         }
     }
@@ -716,7 +753,12 @@ printf 'out=%s\n' "$out""#,
             return StepOutcome::Failed(format!("local download: {}: {e}", dir.display()));
         }
         let asset = self.asset_name();
-        let part = dir.join(format!(".{asset}.part"));
+        // One part file per transfer: two connects to hosts of the same
+        // target may download at once, and neither may write into the file
+        // the other is verifying or renaming.
+        static TRANSFERS: AtomicU64 = AtomicU64::new(0);
+        let n = TRANSFERS.fetch_add(1, Ordering::Relaxed);
+        let part = dir.join(format!(".{asset}.{}-{n}.part", std::process::id()));
         let run = Command::new("curl")
             .args(["-f", "-L", "-sS", "--connect-timeout", &CONNECT_TIMEOUT_SECS.to_string()])
             .args(["--speed-limit", "1", "--speed-time", &STALL_SECS.to_string()])
@@ -792,6 +834,12 @@ printf 'out=%s\n' "$out""#,
         let Some(binary_sha256) = sha256_file(&bin) else {
             return fail(format!("no binary at {}", bin.display()));
         };
+        // Remembered for an off value's later connect (see `reuse_dev`). A
+        // failure to remember only costs that reuse.
+        if let Some(file) = dev_hash_file(dev.target) {
+            let _ = file.parent().map(std::fs::create_dir_all);
+            let _ = std::fs::write(file, &binary_sha256);
+        }
         self.source = Source::DevBuild { binary_sha256 };
         if !dev.compress {
             self.artifact = Some(Artifact { path: bin, compressed: false });
@@ -819,8 +867,8 @@ printf 'out=%s\n' "$out""#,
         let Some((path, compressed)) = self.artifact.as_ref().map(|a| (a.path.clone(), a.compressed)) else {
             return StepOutcome::Failed("upload: nothing to upload".to_string());
         };
-        if let Err(why) = self.exec(&format!("mkdir -p {}", q(&self.dir))) {
-            return self.write_failed(format!("upload: can't create {}", self.dir), &why, false);
+        if let Err(e) = self.exec(&format!("mkdir -p {}", q(&self.dir))) {
+            return self.write_failed(format!("upload: can't create {} ({e})", self.dir), e.stderr(), false);
         }
         let tmp = self.temp(compressed);
         let sent = match via {
@@ -845,7 +893,7 @@ printf 'out=%s\n' "$out""#,
         );
         let listing = match self.exec(&script) {
             Ok(out) => out,
-            Err(why) => return StepOutcome::Failed(format!("prune {}: {why}", self.dir)),
+            Err(e) => return StepOutcome::Failed(format!("prune {}: {e}", self.dir)),
         };
         let installed: Vec<String> = listing.lines().map(str::to_string).collect();
         let old = planner::prune_candidates(&installed, self.manifest.channel, &self.manifest.version);
@@ -855,7 +903,7 @@ printf 'out=%s\n' "$out""#,
         let paths: Vec<String> = old.iter().map(|name| q(&format!("{}/{name}", self.dir))).collect();
         match self.exec(&format!("rm -f {}", paths.join(" "))) {
             Ok(_) => StepOutcome::Ok,
-            Err(why) => StepOutcome::Failed(format!("prune {}: {why}", self.dir)),
+            Err(e) => StepOutcome::Failed(format!("prune {}: {e}", self.dir)),
         }
     }
 
@@ -884,6 +932,33 @@ printf 'out=%s\n' "$out""#,
         );
         let kib: u64 = self.exec(&script).ok()?.trim().parse().ok()?;
         Some(kib * 1024)
+    }
+}
+
+/// A host script that didn't exit 0. Its `Display` is what `tried` gets:
+/// the exit status, never the stderr, which is kept only for recognizing a
+/// full disk.
+enum ExecFailure {
+    Exited { code: i32, stderr: String },
+    /// The SSH channel itself failed.
+    Transport(String),
+}
+
+impl ExecFailure {
+    fn stderr(&self) -> &str {
+        match self {
+            ExecFailure::Exited { stderr, .. } => stderr,
+            ExecFailure::Transport(_) => "",
+        }
+    }
+}
+
+impl std::fmt::Display for ExecFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ExecFailure::Exited { code, .. } => write!(f, "exit {code}"),
+            ExecFailure::Transport(why) => f.write_str(why),
+        }
     }
 }
 
@@ -922,6 +997,12 @@ fn exit_meaning(tool: Downloader, rc: i32) -> &'static str {
 fn cache_dir() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
     Some(PathBuf::from(home).join(".term-hut/server-cache"))
+}
+
+/// Where the last dev build for `target` left its binary's hash:
+/// `~/.term-hut/server-cache/dev-{triple}.sha256`.
+fn dev_hash_file(target: Target) -> Option<PathBuf> {
+    Some(cache_dir()?.join(format!("dev-{}.sha256", target.triple())))
 }
 
 /// SHA-256 of a local file, lowercase hex.
