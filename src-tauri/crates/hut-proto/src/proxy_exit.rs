@@ -12,7 +12,7 @@
 // and the client (which maps them back). Codes 0-78 collide with shell and
 // sysexits conventions and >128 means "killed by a signal", hence the 9x block.
 
-use crate::RemoteError;
+use crate::{Kind, Remedy, RemoteError, Stage};
 
 /// Why a proxy exited unsuccessfully.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,14 +48,43 @@ impl ProxyExit {
     /// The failure class for an exit status; `None` for success (0) and for
     /// codes the proxy never uses.
     pub fn from_code(code: i32) -> Option<Self> {
-        let _ = code;
-        todo!("C2.10: map exit status to ProxyExit")
+        Some(match code {
+            1 => Self::Forwarding,
+            90 => Self::ServerNotRunning,
+            91 => Self::SpawnTimeout,
+            92 => Self::SpawnFailed,
+            93 => Self::StateDir,
+            94 => Self::KillFailed,
+            101 => Self::Panicked,
+            _ => return None,
+        })
     }
 
     /// The `RemoteError` the client reports for this failure: its stage, kind,
     /// and the remedy the UI offers.
     pub fn remote_error(self) -> RemoteError {
-        todo!("C2.10: map ProxyExit to RemoteError")
+        let (stage, kind, remedy, detail) = match self {
+            // The daemon is alive; reattaching resumes the session.
+            Self::Forwarding => (Stage::Session, Kind::Transient, Remedy::Retry, "the proxy stopped relaying"),
+            // Nothing to reattach to; the retry becomes a fresh connect.
+            Self::ServerNotRunning => (Stage::Session, Kind::Transient, Remedy::Retry, "the server is not running"),
+            // The daemon started but never bound its sockets; why is in its log.
+            Self::SpawnTimeout => {
+                (Stage::Spawn, Kind::Bug, Remedy::ShowServerLog, "the server did not start listening within 10 s")
+            }
+            Self::SpawnFailed => (Stage::Spawn, Kind::Fixable, Remedy::ReinstallServer, "the server could not be started"),
+            Self::StateDir => (
+                Stage::Spawn,
+                Kind::Fixable,
+                Remedy::OpenTerminalOnHost,
+                "the server's state directory could not be created or is not private",
+            ),
+            Self::KillFailed => {
+                (Stage::Spawn, Kind::Fixable, Remedy::OpenTerminalOnHost, "an old server could not be stopped")
+            }
+            Self::Panicked => (Stage::Session, Kind::Bug, Remedy::ShowServerLog, "the proxy panicked"),
+        };
+        RemoteError::new(stage, kind, remedy).with_detail(format!("{detail} (proxy exit {})", self.code()))
     }
 }
 
@@ -64,6 +93,12 @@ impl ProxyExit {
 /// host reaped the proxy; retrying reattaches to the daemon). A code the
 /// proxy never uses is a bug, reported with the diagnostics remedy.
 pub fn remote_error_for_exit(code: Option<i32>) -> RemoteError {
-    let _ = code;
-    todo!("C2.10: classify an arbitrary proxy exit status")
+    match code {
+        None => RemoteError::new(Stage::Session, Kind::Transient, Remedy::Retry)
+            .with_detail("the proxy was killed by a signal"),
+        Some(code) => ProxyExit::from_code(code).map(ProxyExit::remote_error).unwrap_or_else(|| {
+            RemoteError::new(Stage::Session, Kind::Bug, Remedy::CopyDiagnostics)
+                .with_detail(format!("the proxy exited with unexpected status {code}"))
+        }),
+    }
 }

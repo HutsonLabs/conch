@@ -6,12 +6,14 @@
 // session and serves it over three Unix sockets; `proxy` is what each
 // connection spawns — it finds or starts the daemon and relays framed
 // hut-proto between its own stdio and those sockets. `paths` decides where
-// the sockets, pid file, and log live; `log` is the rotating server log that
-// is also streamed to the client over the stderr socket.
+// the sockets, pid file, and log live; `pid_file` is the locked pid file that
+// says whether a daemon is alive; `log` is the rotating server log that is
+// also streamed to the client over the stderr socket.
 
 pub mod daemon;
 pub mod log;
 pub mod paths;
+pub mod pid_file;
 pub mod proxy;
 
 use std::time::Duration;

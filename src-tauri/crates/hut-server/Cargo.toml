@@ -19,6 +19,8 @@ path = "src/main.rs"
 clap = { version = "4", features = ["derive"] }
 hut-core = { path = "../hut-core" }
 hut-proto = { path = "../hut-proto" }
+# flock, poll, setsid, kill, statfs: the few syscalls std doesn't wrap.
+libc = "0.2"
 
 [dev-dependencies]
 # kill/getsid/getuid for lifecycle assertions, and temp HOMEs for isolation.

@@ -8,18 +8,22 @@
 // Zed's `data_dir`/`logs_dir` split.
 //
 // Unix socket paths are limited (104 bytes on macOS, 108 on Linux), so a long
-// `$HOME` would make `bind` fail. When the longest socket path would exceed
-// `MAX_SOCKET_PATH_LEN`, the state dir moves to `$XDG_RUNTIME_DIR/hut/<id>/`
-// or, failing that, `/tmp/hut-<uid>/<id>/`. Those roots are shared places, so
-// `prepare` creates them 0700 and refuses one that is a symlink or not owned
-// by us. The identifier is encoded into a single path component, so an
-// identifier like `peer/workspace` (Phase 7) or `..` can never escape the
-// state root.
+// `$HOME` would make `bind` fail, and a `$HOME` on a network filesystem can't
+// hold sockets or the pid file's lock reliably. In either case the state dir
+// moves to `$XDG_RUNTIME_DIR/hut/<id>/` or, failing that,
+// `/tmp/hut-<uid>/<id>/`. Those roots are shared places, so `prepare` creates
+// them 0700 and refuses one that is a symlink or not owned by us. The
+// identifier is encoded into a single path component, so an identifier like
+// `peer/workspace` (Phase 7) or `..` can never escape the state root.
 
-use std::path::PathBuf;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 
 /// Longest socket path we will bind; leaves headroom under macOS's 104.
 pub const MAX_SOCKET_PATH_LEN: usize = 100;
+
+/// The longest of the three socket names (`stderr.sock` is as long).
+const LONGEST_SOCKET: &str = "stdout.sock";
 
 /// The parts of the environment path planning depends on, captured once so
 /// `ServerPaths::resolve` is pure.
@@ -32,9 +36,16 @@ pub struct PathEnv {
 }
 
 impl PathEnv {
-    /// The current process's `$HOME`, XDG variables, and uid.
+    /// The current process's `$HOME`, XDG variables, and uid. XDG variables
+    /// that are empty or relative are ignored, as the XDG spec requires.
     pub fn from_process() -> Self {
-        todo!("C2.x: capture path env")
+        let xdg = |name| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
+        Self {
+            home: std::env::home_dir().unwrap_or_else(|| PathBuf::from("/")),
+            xdg_data_home: xdg("XDG_DATA_HOME"),
+            xdg_runtime_dir: xdg("XDG_RUNTIME_DIR"),
+            uid: unsafe { libc::getuid() },
+        }
     }
 }
 
@@ -47,30 +58,158 @@ pub struct ServerPaths {
     pub stdout_socket: PathBuf,
     pub stderr_socket: PathBuf,
     pub log_file: PathBuf,
+    /// The shared fallback root (`$XDG_RUNTIME_DIR/hut` or `/tmp/hut-<uid>`)
+    /// the state dir moved into, which `prepare` must vet; `None` for the
+    /// default location under `<data>`.
+    pub fallback_root: Option<PathBuf>,
 }
 
 impl ServerPaths {
     /// Plan the paths for `identifier` without touching the filesystem.
     pub fn resolve(env: &PathEnv, identifier: &str) -> Self {
-        let _ = (env, identifier);
-        todo!("C2.x: resolve server paths")
+        Self::plan(env, identifier, false)
+    }
+
+    /// `resolve`, plus the one check that needs the filesystem: a `$HOME` on
+    /// a network filesystem also moves the state dir to the short path.
+    pub fn resolve_on_host(env: &PathEnv, identifier: &str) -> Self {
+        Self::plan(env, identifier, is_network_fs(&env.home))
+    }
+
+    fn plan(env: &PathEnv, identifier: &str, avoid_home: bool) -> Self {
+        let name = encode_identifier(identifier);
+        let fits = |dir: &Path| dir.join(LONGEST_SOCKET).as_os_str().len() <= MAX_SOCKET_PATH_LEN;
+
+        let default = data_dir(env).join("server_state").join(&name);
+        let (state_dir, fallback_root) = if !avoid_home && fits(&default) {
+            (default, None)
+        } else {
+            let runtime = env.xdg_runtime_dir.as_ref().map(|r| r.join("hut")).filter(|root| fits(&root.join(&name)));
+            let root = runtime.unwrap_or_else(|| PathBuf::from(format!("/tmp/hut-{}", env.uid)));
+            (root.join(&name), Some(root))
+        };
+        Self {
+            pid_file: state_dir.join("server.pid"),
+            stdin_socket: state_dir.join("stdin.sock"),
+            stdout_socket: state_dir.join("stdout.sock"),
+            stderr_socket: state_dir.join("stderr.sock"),
+            log_file: logs_dir(env).join(format!("server-{name}.log")),
+            state_dir,
+            fallback_root,
+        }
     }
 
     /// Create the state and log dirs (0700), checking ownership of a shared
     /// fallback root.
     pub fn prepare(&self) -> std::io::Result<()> {
-        todo!("C2.10: prepare state dir")
+        match &self.fallback_root {
+            None => {
+                if let Some(parent) = self.state_dir.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                private_dir(&self.state_dir)?;
+            }
+            Some(root) => {
+                // Only the root is created here, never its parent: the parent
+                // is `/tmp` or the runtime dir the session manager made.
+                private_dir(root)?;
+                private_dir(&self.state_dir)?;
+            }
+        }
+        if let Some(logs) = self.log_file.parent() {
+            std::fs::create_dir_all(logs)?;
+        }
+        Ok(())
     }
+}
+
+/// Make `dir` exist as a real directory owned by us with mode 0700: create
+/// it so, or vet and tighten an existing one. A symlink or another user's
+/// directory is refused, never followed or used.
+fn private_dir(dir: &Path) -> std::io::Result<()> {
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e),
+        _ => {}
+    }
+    let meta = std::fs::symlink_metadata(dir)?;
+    let refuse = |why: &str| Err(std::io::Error::other(format!("{}: {why}", dir.display())));
+    if meta.file_type().is_symlink() {
+        return refuse("is a symlink");
+    }
+    if !meta.is_dir() {
+        return refuse("is not a directory");
+    }
+    if meta.uid() != unsafe { libc::getuid() } {
+        return refuse("is owned by another user");
+    }
+    // Also undoes the umask on a directory we just created.
+    if meta.mode() & 0o777 != 0o700 {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+/// Encode an identifier as one path component. Letters, digits, `-`, `_`
+/// and `.` are kept, so plain identifiers are used verbatim like Zed's;
+/// every other byte (including `%` and `/`) becomes `%XX`. A leading `.` is
+/// escaped too, so `.` and `..` can't name the directory itself or its
+/// parent, and the empty identifier becomes a lone `%`, which no escape
+/// produces. The encoding is injective: distinct identifiers never share a
+/// daemon.
+fn encode_identifier(identifier: &str) -> String {
+    if identifier.is_empty() {
+        return "%".into();
+    }
+    let mut out = String::with_capacity(identifier.len());
+    for (i, b) in identifier.bytes().enumerate() {
+        let keep = b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || (b == b'.' && i > 0);
+        if keep {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 /// `<data>`: the per-user term-hut data dir (see the module comment).
 pub fn data_dir(env: &PathEnv) -> PathBuf {
-    let _ = env;
-    todo!("C2.x: data dir")
+    if cfg!(target_os = "macos") {
+        env.home.join("Library/Application Support/term-hut")
+    } else {
+        env.xdg_data_home.clone().unwrap_or_else(|| env.home.join(".local/share")).join("term-hut")
+    }
 }
 
 /// `<logs>`: where `server-<id>.log` lives (see the module comment).
 pub fn logs_dir(env: &PathEnv) -> PathBuf {
-    let _ = env;
-    todo!("C2.x: logs dir")
+    if cfg!(target_os = "macos") {
+        env.home.join("Library/Logs/term-hut")
+    } else {
+        data_dir(env).join("logs")
+    }
+}
+
+/// Whether `path` is on NFS or SMB, where Unix sockets and `flock` can't be
+/// trusted. Unknown (the path is missing, statfs fails) counts as local.
+fn is_network_fs(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statfs(c_path.as_ptr(), &mut st) } != 0 {
+        return false;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let name = unsafe { std::ffi::CStr::from_ptr(st.f_fstypename.as_ptr()) };
+        matches!(name.to_bytes(), b"nfs" | b"smbfs" | b"afpfs" | b"webdav")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        // NFS, SMB, CIFS, SMB2 superblock magics (statfs(2)).
+        const NETWORK: [i64; 4] = [0x6969, 0x517B, 0xFF53_4D42, 0xFE53_4D42];
+        NETWORK.contains(&(st.f_type as i64))
+    }
 }
