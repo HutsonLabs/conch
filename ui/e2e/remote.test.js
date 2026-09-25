@@ -519,4 +519,55 @@ describe.skipIf(!ready)("remote workspaces in the browser", () => {
       await ui.close();
     }
   }, T);
+
+  // --- what the host's events leave alone ------------------------------------------
+
+  test("a background refresh relists the tree in place, keeping the selection and a pending cut", async () => {
+    const host = makeHost({ [F]: "v1\n" });
+    const ui = await boot(host);
+    try {
+      let names = ["a.txt", "b.txt"];
+      const listing = () => ({
+        entries: names.map((name) => ({ name, isDir: false, size: 1, mtime: 0 })),
+        capped: false,
+        total: names.length,
+      });
+      ui.backend.on("fs_list", ({ path }) => (path === ROOT ? listing() : { entries: [], capped: false, total: 0 }));
+      await ui.state("connected");
+      await ui.page.evaluate(async () => (await import("/src/tree.js")).refreshTree());
+      const row = ui.page.locator(`#tree-root .tree-item[data-path="${ROOT}/a.txt"]`);
+      await row.waitFor();
+      await row.click();
+      await ui.page.keyboard.press("Meta+x");
+      const marked = () => row.evaluate((r) => r.classList.contains("selected") && r.classList.contains("cut"));
+      expect(await marked()).toBe(true);
+
+      // The host dropped events while the link was down: the window re-reads.
+      names = ["a.txt", "b.txt", "c.txt"];
+      ui.backend.emit("remote://refresh", { conn: BOX });
+      await ui.page.locator(`#tree-root .tree-item[data-path="${ROOT}/c.txt"]`).waitFor({ timeout: 3000 });
+      expect(await marked()).toBe(true);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("the open-file watch names this machine as its conn and keeps a local tab open in a host's workspace", async () => {
+    // Saved output opens as a scratch file on this machine, pinned local
+    // whatever workspace is in front (openTextInEditor).
+    const SCRATCH = "/Users/me/.term-hut/scratch/build.log";
+    const host = makeHost({ [F]: "v1\n", [SCRATCH]: "output\n" });
+    const ui = await boot(host);
+    try {
+      ui.backend.on("scratch_write", () => SCRATCH);
+      await ui.state("connected");
+      await ui.open(F);
+      await ui.page.evaluate(async () => (await import("/src/editor.js")).openTextInEditor("build", "log", "output\n"));
+      const last = () => ui.backend.callsOf("fs_watch_files").at(-1);
+      expect(await until(() => last()?.paths?.includes(SCRATCH))).toBe(true);
+      expect(last()).toEqual({ paths: [SCRATCH], conn: null });
+    } finally {
+      await ui.close();
+    }
+  }, T);
 });

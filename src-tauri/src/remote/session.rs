@@ -2383,6 +2383,116 @@ mod tests {
         assert_eq!(sessions.route("tab-1", "fs_watch_files", &files), None);
     }
 
+    /// The open-file set names the conn its paths are on (the editor sends
+    /// its local tabs with `conn: null`): it goes where that conn says, not
+    /// to the host the client's tree is on, so a tree on a host never takes
+    /// this machine's open files there.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_open_file_set_that_names_its_conn_goes_there() {
+        let sessions = no_sessions();
+        assert_eq!(sessions.route("tab-1", "fs_watch", &json!({ "path": "/r", "conn": box_conn() })), Some(conn("box")));
+        let local = json!({ "paths": ["/Users/me/notes.md"], "conn": null });
+        assert_eq!(sessions.route("tab-1", "fs_watch_files", &local), None, "local paths stay in the app");
+        let other = json!({ "paths": ["/srv/a.rs"], "conn": { "host": "other" } });
+        assert_eq!(sessions.route("tab-1", "fs_watch_files", &other), Some(conn("other")));
+        let peer = json!({ "paths": ["/p"], "conn": { "kind": "peer", "id": "p1" } });
+        assert_eq!(sessions.route("tab-1", "fs_watch_files", &peer), None, "a peer conn is the peer route's");
+    }
+
+    /// Sessions that never connect (no server binary), emitting into the
+    /// returned log: for driving a session's event pump by hand.
+    fn recording_sessions() -> (Sessions, Arc<Mutex<Vec<(String, Value)>>>) {
+        let transport_for: TransportFor = Arc::new(|conn: &SshConn| {
+            Arc::new(MemTransport::new(PathBuf::from("/nonexistent/hut-server"), PathBuf::from("/nonexistent"), identifier(conn)))
+                as Arc<dyn Transport>
+        });
+        let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+        let sink = events.clone();
+        let emit: Emit = Arc::new(move |name: &str, payload: Value| sink.lock().unwrap().push((name.to_string(), payload)));
+        (Sessions::new(transport_for, emit), events)
+    }
+
+    /// `conn`'s session with its event pump fed from a channel of
+    /// `capacity` the test sends on, instead of from its client.
+    fn fed_session(sessions: &Sessions, c: &SshConn, capacity: usize) -> (Arc<Session>, broadcast::Sender<ClientEvent>) {
+        let session = sessions.session(c);
+        let (tx, rx) = broadcast::channel(capacity);
+        *session.events.lock().unwrap() = rx;
+        (session, tx)
+    }
+
+    /// A server event is re-emitted only under the namespaces hut-server
+    /// pushes for an SSH workspace (`fs://`, `git://`, `lsp://`,
+    /// `worktree://`). Anything else a host sends, whether the app's own
+    /// events (`remote://state` for some other host, `file://open`,
+    /// `peer://offer`, `update://available`, `anchors://changed`,
+    /// `menu://settings`, `ide://tool_call`) or terminal output (SSH
+    /// terminals never go through the server), is dropped: a hostile host
+    /// can't drive the app's windows.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn only_the_hosts_own_event_namespaces_are_re_emitted() {
+        let (sessions, events) = recording_sessions();
+        let (session, tx) = fed_session(&sessions, &conn("box"), 64);
+        let allowed = ["fs://changed", "fs://file-changed", "git://status", "lsp://diagnostics", "lsp://status", "worktree://changed"];
+        let refused = [
+            "remote://state",
+            "remote://refresh",
+            "remote://incident",
+            "file://open",
+            "peer://offer",
+            "update://available",
+            "anchors://changed",
+            "menu://settings",
+            "ide://tool_call",
+            "pty://output/t1",
+            "pty://exit/t1",
+            "fs:changed",
+            "",
+        ];
+        for name in refused.iter().chain(allowed.iter()) {
+            tx.send(ClientEvent::ServerEvent { name: name.to_string(), payload: json!({ "conn": { "host": "elsewhere" } }) }).unwrap();
+        }
+        session.pump();
+        let emitted: Vec<String> = events.lock().unwrap().iter().map(|(n, _)| n.clone()).collect();
+        assert_eq!(emitted, allowed, "only the host's own namespaces");
+    }
+
+    /// Events the session's pump fell too far behind to read are gone like
+    /// events the daemon dropped: the window is asked to re-read, once per
+    /// gap, and what could still be read is re-emitted in order.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pump_that_fell_behind_asks_the_window_to_refresh() {
+        let (sessions, events) = recording_sessions();
+        let (session, tx) = fed_session(&sessions, &conn("box"), 2);
+        for i in 0..5 {
+            tx.send(ClientEvent::ServerEvent { name: "fs://changed".into(), payload: json!({ "root": "/r", "dirs": [format!("/r/{i}")] }) }).unwrap();
+        }
+        session.pump();
+        let emitted = events.lock().unwrap().clone();
+        let names: Vec<&str> = emitted.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["remote://refresh", "fs://changed", "fs://changed"], "{emitted:?}");
+        assert_eq!(emitted[0].1, json!({ "conn": { "host": "box" } }));
+        assert_eq!(emitted[2].1["dirs"], json!(["/r/4"]), "the newest kept, in order");
+    }
+
+    /// A fresh daemon that replaced a dead one knows nothing of what the
+    /// dead one had buffered, nor of what changed while nothing watched:
+    /// the window is asked to re-read, as after lost events, besides the
+    /// "server restarted" note.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_restarted_daemon_asks_the_window_to_refresh() {
+        let (sessions, events) = recording_sessions();
+        let (session, tx) = fed_session(&sessions, &conn("box"), 8);
+        tx.send(ClientEvent::ServerRestarted { rehydrated: 2 }).unwrap();
+        session.pump();
+        let emitted = events.lock().unwrap().clone();
+        assert!(
+            emitted.contains(&("remote://restarted".to_string(), json!({ "conn": { "host": "box" }, "rehydrated": 2 }))),
+            "{emitted:?}"
+        );
+        assert!(emitted.contains(&("remote://refresh".to_string(), json!({ "conn": { "host": "box" } }))), "{emitted:?}");
+    }
+
     /// `unwatch_worktrees` follows its `anchorId`'s `watch_worktrees`, and
     /// `lsp_install_cancel` its `id`'s `lsp_install_start`, whichever client
     /// sends them.
@@ -2492,6 +2602,45 @@ mod tests {
         let event = h.events("fs://changed").into_iter().find(|p| saw_change(&[p.clone()], &root, &root.join("sub"))).unwrap();
         let keys: Vec<&String> = event.as_object().unwrap().keys().collect();
         assert_eq!(keys, ["dirs", "root"], "hut-core's payload, nothing added: {event}");
+    }
+
+    /// A client's tree that moves off a host lets go of it there: the
+    /// window's tree watch replaces its last one without an unwatch, so the
+    /// app unwatches the old host itself (and clears the open files it sent
+    /// there). The old host stops pushing that tree's changes, and holds no
+    /// intent a fresh daemon would be given back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_tree_that_moves_off_a_host_is_unwatched_there() {
+        let home = Home::new();
+        let h = Harness::new(&home);
+        let c = conn("box");
+        let root = home.path().join("tree");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        let file = root.join("sub/open.txt");
+        std::fs::write(&file, "x").unwrap();
+        for (target, cmd, args) in [
+            (Some(c.clone()), "fs_watch", json!({ "path": root.to_string_lossy(), "conn": box_conn() })),
+            (Some(c.clone()), "fs_watch_files", json!({ "paths": [file.to_string_lossy()] })),
+        ] {
+            assert_eq!(h.sessions.route("gui", cmd, &args), target, "{cmd}");
+            h.sessions.call_as("gui", &c, cmd, args).await.expect(cmd);
+        }
+        let client = h.sessions.client(&c).await.expect("connected");
+        assert_eq!(client.intents().len(), 2, "{:?}", client.intents());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        std::fs::write(root.join("sub/before.txt"), "x").unwrap();
+        assert!(eventually(|| saw_change(&h.events("fs://changed"), &root, &root.join("sub"))).await, "the watch is live");
+
+        // The window's tree goes to a local folder.
+        assert_eq!(h.sessions.route("gui", "fs_watch", &json!({ "path": "/l", "conn": null })), None);
+        assert!(eventually(|| client.intents().is_empty()).await, "intents left on the old host: {:?}", client.intents());
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        h.events.lock().unwrap().clear();
+        std::fs::write(root.join("sub/after.txt"), "x").unwrap();
+        std::fs::write(&file, "changed").unwrap();
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert!(h.events("fs://changed").is_empty(), "the old host still watches: {:?}", h.events("fs://changed"));
+        assert!(h.events("fs://file-changed").is_empty(), "the old host still watches the open files");
     }
 
     /// Diagnostics the server's language server publishes, and the git
