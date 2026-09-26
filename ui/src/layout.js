@@ -344,10 +344,12 @@ function initSidebarGutter() {
 // column), then the pane under the pointer (left/right edge → insert beside
 // it in a row; top/bottom edge → stack with it; center → swap places).
 
+// Tabler "grip-horizontal".
 const GRIP_SVG =
-  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor">' +
-  '<circle cx="5" cy="9" r="1.5" /><circle cx="12" cy="9" r="1.5" /><circle cx="19" cy="9" r="1.5" />' +
-  '<circle cx="5" cy="15" r="1.5" /><circle cx="12" cy="15" r="1.5" /><circle cx="19" cy="15" r="1.5" /></svg>';
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">' +
+  '<path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" ' +
+  'd="M4 9a1 1 0 1 0 2 0a1 1 0 1 0-2 0m0 6a1 1 0 1 0 2 0a1 1 0 1 0-2 0m7-6a1 1 0 1 0 2 0a1 1 0 1 0-2 0' +
+  'm0 6a1 1 0 1 0 2 0a1 1 0 1 0-2 0m7-6a1 1 0 1 0 2 0a1 1 0 1 0-2 0m0 6a1 1 0 1 0 2 0a1 1 0 1 0-2 0" /></svg>';
 
 let snapOverlay = null;
 
