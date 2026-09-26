@@ -2,7 +2,8 @@
 // (docs/mockups/agentic-os/01-fleet.html): grouping order (this mac → ssh
 // hosts), the exact state-chip vocabulary, live filtering over
 // label/cwd/host, the selected waiting row's permission sub-row, stale
-// dimming, and the keyboard (↑/↓, ↵ open, ⌘↵ open + anchor, esc).
+// dimming, the keyboard (↑/↓, ↵ open, ⌘↵ open + anchor, esc), and answering
+// a stalled permission prompt in place (⌥A allow once, ⌥D deny).
 //
 // ↵ resumes the agent here, in the palette: it used to broadcast `agent-open`
 // for the fleet dashboard to handle, and the dashboard is gone (owner request
@@ -10,6 +11,12 @@
 // palette's seams (_setRunInNewTabForTest, _setToastForTest) — terminals.js
 // has no business loading under bun, and toast.js keeps its host element from
 // whichever test file touched it first.
+//
+// The allow/deny answer rides the palette's _setAnswerForTest seam for the
+// same reason the fetcher does. The dashboard's cards used to be the only
+// thing that answered an unattended agent's permission prompt; with them gone
+// the palette is, because ↵ resumes the session in a second process and the
+// headless one stays blocked on its prompt.
 //
 // bun has no DOM and no Tauri. The palette touches `document` only at call
 // time, so the agentCard-style element stub works — plus a `window.__TAURI__`
@@ -143,6 +150,8 @@ let ran = []; // resume lines spawned into a terminal tab
 let toasts = []; // [message, kind]
 let copied = []; // clipboard writes
 let log = []; // anchor verbs and spawns, interleaved, to pin their order
+let answers = []; // agent_answer_permission args, in order
+let answerReply = null; // () => Promise, what the injected answer resolves to
 
 const doc = {
   body: new FakeElement("body"),
@@ -203,6 +212,12 @@ beforeAll(async () => {
     log.push(["run", cmd]);
   });
   mod._setToastForTest((message, kind) => toasts.push([String(message), kind]));
+  // Optional-called so that, before the seam exists, only the answer tests
+  // fail rather than the whole file.
+  mod._setAnswerForTest?.((args) => {
+    answers.push(args);
+    return answerReply();
+  });
   globalThis.navigator = { clipboard: { writeText: (t) => (copied.push(t), Promise.resolve()) } };
 });
 
@@ -296,6 +311,8 @@ beforeEach(() => {
   log = [];
   anchorState = [];
   anchorCalls = [];
+  answers = [];
+  answerReply = () => Promise.resolve({ ok: true });
   doc.body.childNodes = [];
 });
 
@@ -601,4 +618,117 @@ test("an SSH agent finds its anchor by cwd + connection identity", async () => {
     ["updateAnchor", "aDeck", { agentId: "a3" }],
     ["setActiveAnchor", "aDeck"],
   ]);
+});
+
+// ---- answering a stalled permission prompt ---------------------------------
+
+/// ⌥A / ⌥D as the browser reports them on a Mac: the option layer turns the
+/// key into å / ∂, so the palette reads the physical key (e.code).
+const optKey = (letter) => ({
+  key: letter === "A" ? "å" : "∂",
+  code: `Key${letter}`,
+  altKey: true,
+});
+
+const answerRow = () => pal().querySelector(".answer-row");
+
+test("the selected waiting row offers allow and deny under its permission ask", async () => {
+  await open();
+  expect(answerRow()).toBeNull(); // a1 is working: nothing to answer
+  fire(input(), "keydown", { key: "ArrowDown" }); // a2, waiting on Bash
+  const row = answerRow();
+  expect(row).not.toBeNull();
+  expect(row.className).toContain("subrow");
+  expect(row.querySelector(".answer-allow").textContent).toBe("⌥A allow once");
+  expect(row.querySelector(".answer-deny").textContent).toBe("⌥D deny");
+  // The permission ask itself still comes first.
+  expect(pal().querySelector(".subrow")).not.toBe(row);
+  fire(input(), "keydown", { key: "ArrowDown" });
+  expect(answerRow()).toBeNull();
+});
+
+test("⌥A allows the pending tool once, and the palette stays up on a fresh fleet", async () => {
+  await open();
+  fire(input(), "keydown", { key: "ArrowDown" });
+  fire(input(), "keydown", optKey("A"));
+  await settle();
+  expect(answers).toEqual([{ agentId: "a2", decision: "allow", conn: null }]);
+  expect(pal()).not.toBeNull();
+  expect(ran).toEqual([]); // answering is not resuming
+  expect(fetchCount).toBe(2); // re-read, so the row leaves the waiting state
+  expect(toasts).toEqual([["allowed Bash for schema migration", "info"]]);
+});
+
+test("clicking allow answers the same way", async () => {
+  await open();
+  fire(input(), "keydown", { key: "ArrowDown" });
+  let prevented = false;
+  fire(answerRow().querySelector(".answer-allow"), "mousedown", {
+    preventDefault() {
+      prevented = true;
+    },
+  });
+  await settle();
+  expect(prevented).toBe(true); // the input keeps focus, the palette stays up
+  expect(answers).toEqual([{ agentId: "a2", decision: "allow", conn: null }]);
+  expect(pal()).not.toBeNull();
+});
+
+test("⌥D denies, and a remote agent's answer goes to its host", async () => {
+  fleetReply = {
+    hosts: [HOSTS[1]],
+    agents: [agent("r1", "ssh:@deck.local:0", "ssh deck.local", "ssh", {
+      state: "waiting-on-you",
+      stateDetail: { reason: "permission", tool: "Edit", command: "src/lib.rs" },
+      conn: { host: "deck.local" },
+      meta: { label: "refactor", cwd: "/home/hut/work/term.hut" },
+    })],
+  };
+  mod.openFleetPalette();
+  await settle();
+  fire(input(), "keydown", optKey("D"));
+  await settle();
+  expect(answers).toEqual([{ agentId: "r1", decision: "deny", conn: { host: "deck.local" } }]);
+  expect(toasts).toEqual([["denied Edit for refactor", "info"]]);
+});
+
+test("⌥A and ⌥D do nothing on a row that isn't waiting on a permission", async () => {
+  await open(); // a1, working
+  fire(input(), "keydown", optKey("A"));
+  fire(input(), "keydown", optKey("D"));
+  await settle();
+  expect(answers).toEqual([]);
+  expect(toasts).toEqual([]);
+});
+
+test("a runtime that can't answer a prompt gets no answer row and no answer keys", async () => {
+  fleetReply = {
+    hosts: [HOSTS[3]],
+    agents: [agent("g1", "local", "this mac", "local", {
+      state: "waiting-on-you",
+      stateDetail: { reason: "permission", tool: "Bash", command: "make" },
+      capabilities: { answerPermission: false },
+      meta: { label: "generic", cwd: "/tmp/g" },
+    })],
+  };
+  mod.openFleetPalette();
+  await settle();
+  expect(answerRow()).toBeNull();
+  fire(input(), "keydown", optKey("A"));
+  await settle();
+  expect(answers).toEqual([]);
+});
+
+test("an answer that fails says why and leaves the palette up", async () => {
+  answerReply = () => Promise.reject("no pending permission request — it may already be answered");
+  await open();
+  fire(input(), "keydown", { key: "ArrowDown" });
+  fire(input(), "keydown", optKey("A"));
+  await settle();
+  expect(answers.length).toBe(1);
+  expect(pal()).not.toBeNull();
+  expect(toasts).toEqual([[
+    "couldn't answer schema migration: no pending permission request — it may already be answered",
+    "error",
+  ]]);
 });

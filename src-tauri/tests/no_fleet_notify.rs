@@ -9,11 +9,20 @@
 //! - `tauri-plugin-notification`, its `notification:default` capability and
 //!   the plugin's registration — no surface raises an OS banner;
 //! - `set_dock_badge`, which numbered the dock icon from the fleet's poll of
-//!   blocked agents — its one caller was that poll.
+//!   blocked agents — its one caller was that poll;
+//! - `housekeep.rs` (the session tree, a run's footprint, and the broom
+//!   drawer's scan, removal and auto-clean across many repos) and `usage.rs`
+//!   (the plan-limit rings): only the dashboard's cards and drawer called
+//!   them, and `housekeep_remove` / `housekeep_autoclean` delete worktrees and
+//!   branches, which is no command to leave lying around with no caller. The
+//!   hut-server rows of the same names stay: they are protocol capabilities,
+//!   reached through an SSH workspace's session, not through these arms.
 //!
 //! What stays is pinned too, so the removal can't take it along: `fleet_list`
-//! serves the ⌘⇧A fleet palette and the new-agent dialog, and
-//! `new_agent_launch` is how that dialog launches.
+//! serves the ⌘⇧A fleet palette and the new-agent dialog,
+//! `new_agent_launch` is how that dialog launches, and
+//! `agent_answer_permission` is how the palette answers an unattended
+//! agent's stalled permission prompt.
 //!
 //! A plain-text scan of the sources, like tests/no_peer.rs: whole-line
 //! comments are dropped first, so the words only count where they are code.
@@ -171,8 +180,28 @@ fn nothing_badges_the_dock() {
 fn the_fleet_palette_and_the_new_agent_dialog_keep_their_backend() {
     let commands = tauri_commands();
     let dispatch = dispatch_commands();
-    for kept in ["fleet_list", "new_agent_launch"] {
+    for kept in ["fleet_list", "new_agent_launch", "agent_answer_permission"] {
         assert!(commands.iter().any(|c| c.ends_with(kept)), "{kept} left the Tauri registry");
         assert!(dispatch.contains(kept), "{kept} left web::dispatch");
     }
+}
+
+#[test]
+fn the_dashboards_housekeeping_and_usage_commands_are_gone() {
+    for gone in ["src/housekeep.rs", "src/usage.rs"] {
+        assert!(!root().join(gone).exists(), "src-tauri/{gone} still exists");
+    }
+    let main = app_code("src/main.rs");
+    for decl in ["mod housekeep;", "mod usage;"] {
+        assert!(!main.contains(decl), "main.rs still declares {decl}");
+    }
+    let is_gone = |c: &str| c.contains("housekeep_") || c.ends_with("usage_fetch");
+    let commands = tauri_commands();
+    assert!(commands.iter().any(|c| c.ends_with("fleet_list")), "the registry parsed: {commands:?}");
+    let registered: Vec<&String> = commands.iter().filter(|c| is_gone(c)).collect();
+    assert!(registered.is_empty(), "still Tauri commands: {registered:?}");
+    let dispatch = dispatch_commands();
+    assert!(dispatch.contains("fs_list"), "the arms parsed: {dispatch:?}");
+    let answered: Vec<&String> = dispatch.iter().filter(|c| is_gone(c)).collect();
+    assert!(answered.is_empty(), "web::dispatch still answers: {answered:?}");
 }

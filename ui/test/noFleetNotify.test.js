@@ -234,6 +234,23 @@ test("the More… button and the fleet palette's styles stay", () => {
   expect(page).toContain("agent-cards.css");
 });
 
+test("agent-cards.css keeps only what the palette and the new-agent dialog wear", () => {
+  const css = readFileSync(join(UI, "agent-cards.css"), "utf8");
+  // The card, its compact row, the list row and the details overlay went
+  // with agentCard.js; no module renders those classes any more.
+  const selectors = css.replace(/\/\*[\s\S]*?\*\//g, "").match(/\.[a-zA-Z][\w-]*/g) ?? [];
+  const dead = [...new Set(selectors)].filter((c) => /^\.(acard|acr|lrow|ovl|ac-|l-)/.test(c));
+  expect(dead).toEqual([]);
+  // The header no longer names the module or the surface that are gone.
+  expect(css).not.toContain("agentCard.js");
+  expect(css.toLowerCase()).not.toContain("dashboard");
+  // What is still worn: the palette's state chips, the dialog's chips.
+  for (const kept of [".state-chip", ".st-working", ".st-wait", ".st-done", ".st-err", ".st-dead",
+    ".model-chip", ".rmt"]) {
+    expect([kept, css.includes(kept)]).toEqual([kept, true]);
+  }
+});
+
 // ---- comments and docs -------------------------------------------------------------
 
 /// Phrases that describe a removed surface as something the app has.
