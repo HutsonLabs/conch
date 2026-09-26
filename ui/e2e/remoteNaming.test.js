@@ -113,7 +113,7 @@ describe.skipIf(!ready)("a remote workspace is named a remote server", () => {
     }
   }, T);
 
-  test("deleting on a remote server says there's no Trash on a remote server, for one item and for several", async () => {
+  test("deleting on a remote server names the remote server in the title and says there's no Trash, for one item and for several", async () => {
     const ui = await boot(["a.txt", "b.txt"]);
     try {
       await ui.state("connected");
@@ -125,6 +125,8 @@ describe.skipIf(!ready)("a remote workspace is named a remote server", () => {
       await row("a.txt").click();
       await ui.page.keyboard.press("Meta+Backspace");
       await confirm.waitFor();
+      expect(await confirm.locator(".modal-title").textContent())
+        .toBe("Delete file “a.txt” on the remote server?");
       expect(await confirm.locator(".confirm-body").textContent())
         .toBe("There's no Trash on a remote server — this deletes it outright.");
       await confirm.getByRole("button", { name: "Cancel", exact: true }).click();
@@ -133,6 +135,8 @@ describe.skipIf(!ready)("a remote workspace is named a remote server", () => {
       await row("b.txt").click({ modifiers: ["Meta"] });
       await ui.page.keyboard.press("Meta+Backspace");
       await confirm.waitFor();
+      expect(await confirm.locator(".modal-title").textContent())
+        .toBe("Delete 2 items on the remote server?");
       expect(await confirm.locator(".confirm-body").textContent())
         .toBe("There's no Trash on a remote server — this deletes them outright.");
       await confirm.getByRole("button", { name: "Cancel", exact: true }).click();
