@@ -1,31 +1,27 @@
-// Pane layout engine. The panels (terminal / editor / fleet) are grid items in
-// #panes; this module computes the grid tracks from three pieces of persisted
-// state — pane order, a stacking preset, and drag-adjusted sizes — and owns
-// the interactions that change them: gutter drags (resize) and the grip pill
-// at each pane's top-center (drag to a snap zone to reorder or stack). Panes are
+// Pane layout engine. The panels (terminal / editor) are grid items in #panes;
+// this module computes the grid tracks from three pieces of persisted state —
+// pane order, a stacking preset, and drag-adjusted sizes — and owns the
+// interactions that change them: gutter drags (resize) and the grip pill at
+// each pane's top-center (drag to a snap zone to reorder or stack). Panes are
 // placed with grid-area, never reparented, so the xterm WebGL canvas and the
 // CodeMirror view are undisturbed by layout changes.
 //
-// Presets: "row" (side by side), "column" (stacked), and with exactly three
-// panes open, four "main" arrangements where the first pane in the order gets
-// a whole side to itself and the other two share the rest — "main-left" /
-// "main-right" (main runs full height on that side, the pair stacks beside
-// it) and "main-top" / "main-bottom" (main runs full width there, the pair
-// sits side by side). Presets are never picked from a menu — they fall out of
-// where a grip drag is dropped: another pane's left/right edge inserts beside
-// it in a row, its top/bottom edge inserts above/below it in a column, its
-// center swaps the two, and the container's own edges hand the dragged pane
-// that whole side as the main pane.
+// Presets: "row" (side by side) and "column" (stacked). Presets are never
+// picked from a menu — they fall out of where a grip drag is dropped: the
+// other pane's left/right edge puts the two in a row, its top/bottom edge in
+// a column, its center swaps them, and the container's own edges put the
+// dragged pane on that side.
 import { getUiState, saveUiState } from "./uistate.js";
 
 // Every pane that can exist. This list is about DOM identity (#<name>-pane)
 // and persisted geometry, so a panel switched off elsewhere keeps its slot and
 // its weight rather than having them reassigned behind its back.
-const PANELS = ["terminal", "editor", "fleet"];
-const PRESETS = ["row", "column", "main-left", "main-right", "main-top", "main-bottom"];
-// The presets whose main pane spans the top or the bottom — the ones that
-// degrade to a plain column when only two panes are open.
-const VERTICAL = ["column", "main-top", "main-bottom"];
+const PANELS = ["terminal", "editor"];
+const PRESETS = ["row", "column"];
+// Stacking presets from builds with a third panel: the pane that spanned the
+// top or the bottom was already laid out as a column whenever only two panes
+// were open, so that is what they load as; the other two load as a row.
+const STACKED_LEGACY = ["main-top", "main-bottom"];
 const GUTTER = 8; // px — the visual gap doubles as the resize hit target
 const MIN_COL = 180; // px — no pane track shrinks below these during a drag
 const MIN_ROW = 120;
@@ -38,8 +34,6 @@ let order = [...PANELS];
 let preset = "row";
 // row/column track shares, one per pane
 let weights = Object.fromEntries(PANELS.map((p) => [p, 1]));
-let mainRatio = 0.5; // main pane's share of its axis in the main-* presets
-let stackRatio = 0.5; // the first paired pane's share of the other axis
 let sidebarWidth = SIDEBAR_DEFAULT;
 // Last preset actually rendered, so applyLayout can tell a responsive flip
 // (panes need re-measuring) from an ordinary re-run.
@@ -51,7 +45,7 @@ const panelOn = (name) => document.body.dataset[name] === "on";
 const openPanels = () => order.filter(panelOn);
 
 function save() {
-  saveUiState({ layout: { order, preset, weights, mainRatio, stackRatio, sidebarWidth } });
+  saveUiState({ layout: { order, preset, weights, sidebarWidth } });
 }
 
 function load() {
@@ -67,13 +61,11 @@ function load() {
     order = [...kept, ...PANELS.filter((p) => !kept.includes(p))];
   }
   if (PRESETS.includes(s.preset)) preset = s.preset;
+  else if (STACKED_LEGACY.includes(s.preset)) preset = "column";
   for (const p of PANELS) {
     const w = s.weights?.[p];
     if (typeof w === "number" && w > 0.01 && w < 100) weights[p] = w;
   }
-  const ratio = (v, cur) => (typeof v === "number" && v > 0.05 && v < 0.95 ? v : cur);
-  mainRatio = ratio(s.mainRatio, mainRatio);
-  stackRatio = ratio(s.stackRatio, stackRatio);
   if (typeof s.sidebarWidth === "number")
     sidebarWidth = Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, s.sidebarWidth));
 }
@@ -81,50 +73,27 @@ function load() {
 /// Does `px` hold `count` tracks of at least `min`, with gutters between them?
 const fits = (px, count, min) => px >= count * min + (count - 1) * GUTTER;
 
-/// The preset actually rendered. Two things can make the stored one
-/// unrenderable, and neither rewrites it — closing a panel or growing the
-/// window puts the arrangement back exactly as the user left it.
+/// The preset actually rendered. The stored one can stop fitting, and that
+/// never rewrites it — growing the window puts the arrangement back exactly as
+/// the user left it.
 ///
-/// Count: the stacking presets need three open panes, and two panes can only
-/// be a row or a column.
-///
-/// Size: three panes in a row inside a half-screen window are three 200px
-/// columns — a terminal too narrow to read a stack trace in, an editor showing
-/// half a line, a fleet card clipped to nothing. When one axis cannot hold
-/// the open panes at their minimum and the other can, the layout turns to face
-/// the other way. This is the one place the app changes an arrangement the
-/// user chose, and it does it only when their choice has stopped working.
+/// Two panes in a row inside a narrow window are two columns too thin to read
+/// a stack trace or a line of code in. When one axis cannot hold the open
+/// panes at their minimum and the other can, the layout turns to face the
+/// other way. This is the one place the app changes an arrangement the user
+/// chose, and it does it only when their choice has stopped working.
 function effectivePreset(count, w, h) {
   if (count < 2) return "row";
-  let p = preset;
-  if (count === 2) p = VERTICAL.includes(p) ? "column" : "row";
-  // The main-* presets place exactly three panes (a main and a pair). With a
-  // fourth pane open there is no slot for it, so they degrade along the axis
-  // they already lean towards.
-  if (count > 3) p = VERTICAL.includes(p) ? "column" : "row";
   // Nothing laid out yet (boot, or every panel closed) — nothing to measure,
   // and a zero box would read as "fits nowhere".
-  if (!w || !h) return p;
-
-  if (p === "row") return fits(w, count, MIN_COL) || !fits(h, count, MIN_ROW) ? "row" : "column";
-  if (p === "column")
-    return fits(h, count, MIN_ROW) || !fits(w, count, MIN_COL) ? "column" : "row";
-
-  // main-*: the main pane and the pair split one axis, the pair splits the
-  // other — two tracks each way, so both axes have to hold a pair.
-  const vertical = p === "main-top" || p === "main-bottom";
-  const mainAxis = vertical ? fits(h, 2, MIN_ROW) : fits(w, 2, MIN_COL);
-  const crossAxis = vertical ? fits(w, 2, MIN_COL) : fits(h, 2, MIN_ROW);
-  if (mainAxis && crossAxis) return p;
-  if (fits(h, count, MIN_ROW)) return "column";
-  if (fits(w, count, MIN_COL)) return "row";
-  return vertical ? "column" : "row"; // nothing fits; keep the stored axis
+  if (!w || !h) return preset;
+  if (preset === "row") return fits(w, count, MIN_COL) || !fits(h, count, MIN_ROW) ? "row" : "column";
+  return fits(h, count, MIN_ROW) || !fits(w, count, MIN_COL) ? "column" : "row";
 }
 
 // --- Gutters ---
-// A fixed pool of dividers — one fewer than there are panes, which is the most
-// any preset needs (a row of all of them; the main-* presets need two) —
-// reconfigured on every applyLayout. Each carries a `spec` describing what its
+// A fixed pool of dividers — one fewer than there are panes, which is what a
+// row or a column of all of them needs — reconfigured on every applyLayout. Each carries a `spec` describing what its
 // drag adjusts.
 const gutters = [];
 
@@ -177,63 +146,28 @@ export function applyLayout() {
     lastEffective = eff;
     requestAnimationFrame(() => window.dispatchEvent(new Event("resize")));
   }
-  if (eff === "row" || eff === "column") {
-    const isRow = eff === "row";
-    // Normalize the open panes' weights to average 1: fr factors summing
-    // below 1 only fill that fraction of the free space (CSS grid spec), so
-    // e.g. a lone pane whose weight was dragged to 0.6 would sit at 60% width.
-    const sum = open.reduce((s, p) => s + weights[p], 0);
-    const tracks = open.map((p) => `${(weights[p] / sum) * open.length}fr`).join(` ${GUTTER}px `);
-    host.style.gridTemplateColumns = isRow ? tracks : "1fr";
-    host.style.gridTemplateRows = isRow ? "1fr" : tracks;
-    open.forEach((p, i) => {
-      paneEl(p).style.gridArea = isRow ? `1 / ${2 * i + 1}` : `${2 * i + 1} / 1`;
+  const isRow = eff === "row";
+  // Normalize the open panes' weights to average 1: fr factors summing
+  // below 1 only fill that fraction of the free space (CSS grid spec), so
+  // e.g. a lone pane whose weight was dragged to 0.6 would sit at 60% width.
+  const sum = open.reduce((s, p) => s + weights[p], 0);
+  const tracks = open.map((p) => `${(weights[p] / sum) * open.length}fr`).join(` ${GUTTER}px `);
+  host.style.gridTemplateColumns = isRow ? tracks : "1fr";
+  host.style.gridTemplateRows = isRow ? "1fr" : tracks;
+  open.forEach((p, i) => {
+    paneEl(p).style.gridArea = isRow ? `1 / ${2 * i + 1}` : `${2 * i + 1} / 1`;
+  });
+  for (let i = 0; i < open.length - 1; i++)
+    placeGutter(i, isRow ? "v" : "h", isRow ? `1 / ${2 * i + 2}` : `${2 * i + 2} / 1`, {
+      a: open[i],
+      b: open[i + 1],
+      axis: isRow ? "x" : "y",
     });
-    for (let i = 0; i < open.length - 1; i++)
-      placeGutter(i, isRow ? "v" : "h", isRow ? `1 / ${2 * i + 2}` : `${2 * i + 2} / 1`, {
-        kind: "pair",
-        a: open[i],
-        b: open[i + 1],
-        axis: isRow ? "x" : "y",
-      });
-  } else {
-    // main-*: open[0] takes one whole side (`mainRatio` of that axis), the
-    // other two share the rest, split by `stackRatio`. Three tracks either way
-    // — main / gutter / pair on the main axis, pane / gutter / pane on the
-    // other — so the two orientations differ only in which is rows and which
-    // is columns.
-    const [main, a, b] = open;
-    const vertical = eff === "main-top" || eff === "main-bottom";
-    const near = eff === "main-left" || eff === "main-top"; // main on the near side
-    const mainAxis = near
-      ? `${mainRatio}fr ${GUTTER}px ${1 - mainRatio}fr`
-      : `${1 - mainRatio}fr ${GUTTER}px ${mainRatio}fr`;
-    const split = `${stackRatio}fr ${GUTTER}px ${1 - stackRatio}fr`;
-    host.style.gridTemplateColumns = vertical ? split : mainAxis;
-    host.style.gridTemplateRows = vertical ? mainAxis : split;
-    const mainLine = near ? 1 : 3; // main's track on the main axis
-    const pairLine = near ? 3 : 1; // the pair's track on it
-    const mainSpec = { kind: "main", axis: vertical ? "y" : "x", main, other: a, invert: !near };
-    const pairSpec = { kind: "stack", axis: vertical ? "x" : "y", a, b };
-    if (vertical) {
-      paneEl(main).style.gridArea = `${mainLine} / 1 / auto / span 3`;
-      paneEl(a).style.gridArea = `${pairLine} / 1`;
-      paneEl(b).style.gridArea = `${pairLine} / 3`;
-      placeGutter(0, "h", "2 / 1 / auto / span 3", mainSpec);
-      placeGutter(1, "v", `${pairLine} / 2`, pairSpec);
-    } else {
-      paneEl(main).style.gridArea = `1 / ${mainLine} / span 3 / auto`;
-      paneEl(a).style.gridArea = `1 / ${pairLine}`;
-      paneEl(b).style.gridArea = `3 / ${pairLine}`;
-      placeGutter(0, "v", "1 / 2 / span 3 / auto", mainSpec);
-      placeGutter(1, "h", `2 / ${pairLine}`, pairSpec);
-    }
-  }
 }
 
 // --- Gutter drags ---
 // All drags work in pixels measured at pointerdown (the pair of tracks being
-// split keeps its combined size), then write back fr weights / ratios so the
+// split keeps its combined size), then write back fr weights so the
 // arrangement stays proportional on window resize.
 
 function startPaneDrag(e, g) {
@@ -241,16 +175,14 @@ function startPaneDrag(e, g) {
   const spec = g.spec;
   if (!spec) return;
   e.preventDefault();
-  const horizontal = spec.axis === "x"; // every spec names the axis it drags along
+  const horizontal = spec.axis === "x";
   const start = horizontal ? e.clientX : e.clientY;
   const size = (el) => (horizontal ? el.getBoundingClientRect().width : el.getBoundingClientRect().height);
   const min = horizontal ? MIN_COL : MIN_ROW;
 
   // Sizes of the two tracks this gutter separates, frozen at drag start.
-  const aName = spec.kind === "main" ? spec.main : spec.a;
-  const bName = spec.kind === "main" ? spec.other : spec.b;
-  const aPx = size(paneEl(aName));
-  const bPx = size(paneEl(bName));
+  const aPx = size(paneEl(spec.a));
+  const bPx = size(paneEl(spec.b));
   const total = aPx + bPx;
   if (total < 2 * min) return; // too cramped to resize meaningfully
 
@@ -259,21 +191,11 @@ function startPaneDrag(e, g) {
   document.body.classList.add(horizontal ? "pane-resize-x" : "pane-resize-y");
 
   const onMove = (ev) => {
-    let delta = (horizontal ? ev.clientX : ev.clientY) - start;
-    // For main-right the main pane sits right of the gutter: dragging right
-    // shrinks it.
-    if (spec.kind === "main" && spec.invert) delta = -delta;
+    const delta = (horizontal ? ev.clientX : ev.clientY) - start;
     const newA = Math.min(total - min, Math.max(min, aPx + delta));
-    const share = newA / total;
-    if (spec.kind === "pair") {
-      const wSum = weights[spec.a] + weights[spec.b];
-      weights[spec.a] = share * wSum;
-      weights[spec.b] = wSum - weights[spec.a];
-    } else if (spec.kind === "main") {
-      mainRatio = share;
-    } else {
-      stackRatio = share;
-    }
+    const wSum = weights[spec.a] + weights[spec.b];
+    weights[spec.a] = (newA / total) * wSum;
+    weights[spec.b] = wSum - weights[spec.a];
     applyLayout();
   };
   const onUp = (ev) => {
@@ -291,12 +213,9 @@ function startPaneDrag(e, g) {
 function resetGutter(g) {
   const spec = g.spec;
   if (!spec) return;
-  if (spec.kind === "pair") {
-    const even = (weights[spec.a] + weights[spec.b]) / 2;
-    weights[spec.a] = even;
-    weights[spec.b] = even;
-  } else if (spec.kind === "main") mainRatio = 0.5;
-  else stackRatio = 0.5;
+  const even = (weights[spec.a] + weights[spec.b]) / 2;
+  weights[spec.a] = even;
+  weights[spec.b] = even;
   applyLayout();
   save();
 }
@@ -339,10 +258,10 @@ function initSidebarGutter() {
 
 // --- Move grips + snap zones ---
 // Dragging a pane's grip shows #snap-overlay over the region it would land
-// in. Zones, checked in order: the container's own edges (left/right → the
-// dragged pane becomes the full-height main; top/bottom → full-width in a
-// column), then the pane under the pointer (left/right edge → insert beside
-// it in a row; top/bottom edge → stack with it; center → swap places).
+// in. Zones, checked in order: the container's own edges (left/right → a row
+// with the dragged pane on that end; top/bottom → a column likewise), then the
+// pane under the pointer (left/right edge → insert beside it in a row;
+// top/bottom edge → stack with it; center → swap places).
 
 // Tabler "grip-horizontal".
 const GRIP_SVG =
@@ -408,28 +327,20 @@ function computeDrop(drag, x, y) {
   if (x < host.left || x > host.right || y < host.top || y > host.bottom) return null;
   const open = openPanels();
   const rest = order.filter((p) => p !== drag);
-  const three = open.length === 3;
 
-  // Container edge strips. With three panes open the dragged pane takes that
-  // whole side as the main pane and the other two share the rest; with two,
-  // there is no "rest" to share, so it's a plain row or column with the
-  // dragged pane on the dropped-on end. Either way the main pane leads the
-  // order, which is what the main-* presets place first.
+  // Container edge strips: a row or a column with the dragged pane on the
+  // dropped-on end.
   const ex = Math.min(56, host.width * 0.08);
   const ey = Math.min(56, host.height * 0.08);
-  /// `main` is the preset for three open panes; `plain` the two-pane fallback,
-  /// where there is no third pane to share the rest with. The main pane always
-  /// leads the order — that is the slot the main-* presets place first — so
-  /// only the plain fallback puts the dragged pane last.
-  const edge = (side, main, plain) => ({
-    order: three || side === "left" || side === "top" ? [drag, ...rest] : [...rest, drag],
-    preset: three ? main : plain,
+  const edge = (side, preset) => ({
+    order: side === "left" || side === "top" ? [drag, ...rest] : [...rest, drag],
+    preset,
     rect: slice(host, side),
   });
-  if (x < host.left + ex) return edge("left", "main-left", "row");
-  if (x > host.right - ex) return edge("right", "main-right", "row");
-  if (y < host.top + ey) return edge("top", "main-top", "column");
-  if (y > host.bottom - ey) return edge("bottom", "main-bottom", "column");
+  if (x < host.left + ex) return edge("left", "row");
+  if (x > host.right - ex) return edge("right", "row");
+  if (y < host.top + ey) return edge("top", "column");
+  if (y > host.bottom - ey) return edge("bottom", "column");
 
   // Zones over the other open panes.
   for (const t of open) {

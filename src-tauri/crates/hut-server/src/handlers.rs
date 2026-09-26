@@ -58,9 +58,8 @@
 //
 // The `agents` capability is the daemon host's agents and Claude Code CLI:
 // the new-agent launch, the listing, stop and forget, answering an agent's
-// prompt, the context card, the CLI's trust, registry and transcripts, and
-// the dashboard's housekeeping reads, all with the daemon's `$HOME` and
-// `$PATH`.
+// prompt, the context card, and the CLI's trust and transcripts,
+// all with the daemon's `$HOME` and `$PATH`.
 //
 // A reply must fit in one frame. The reads are capped by hut-core, but a
 // JSON-escaped text, a diff of a large generated file or a deep listing can
@@ -73,7 +72,7 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use hut_core::agents::{self, Host, LaunchRequest};
-use hut_core::{agent_context, answers, claude_cli, housekeep, sessions};
+use hut_core::{agent_context, answers, claude_cli, sessions};
 use hut_core::git_watch::{Statuses, Worktrees};
 use hut_core::lsp::{Doc, Lsp};
 use hut_core::lsp_install::{self, Installs};
@@ -465,12 +464,6 @@ fn dispatch(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteError> {
         "git_check_lfs" => reply(Ok(repo::is_lfs_pointer(&a.path("path")?, &a.get::<String>("file")?))),
         "git_commit_message" => reply(repo::commit_message_inputs(&a.path("path")?)),
         "list_worktrees" => reply(Ok(repo::list_worktrees(&a.path("repoPath")?))),
-        "housekeep_scan_repo" => {
-            let exclude: Option<Vec<String>> = a.get("exclude")?;
-            let now: Option<u64> = a.get("now")?;
-            let now = now.unwrap_or_else(housekeep::now_secs);
-            reply(housekeep::scan_repo(&a.path_str("repo")?, &exclude.unwrap_or_default(), now))
-        }
         // ---- git: mutations
         "git_stage" => done(repo::stage(&a.path("path")?, &a.get::<String>("file")?)),
         "git_unstage" => done(repo::unstage(&a.path("path")?, &a.get::<String>("file")?)),
@@ -501,10 +494,6 @@ fn dispatch(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteError> {
         "git_pull" => reply(repo::pull(&a.path("path")?)),
         "git_push" => reply(repo::push(&a.path("path")?)),
         "create_worktree" => reply(repo::create_worktree(&a.path("repoPath")?, &a.get::<String>("name")?)),
-        "housekeep_remove_leftover" => {
-            let (path, branch): (Option<String>, Option<String>) = (a.get("path")?, a.get("branch")?);
-            reply(housekeep::remove_leftover(&a.get::<String>("kind")?, &a.path_str("repo")?, path.as_deref(), branch.as_deref()))
-        }
         "remove_worktree" => {
             let force: Option<bool> = a.get("force")?;
             reply(repo::remove_worktree(&a.path("repoPath")?, &a.get::<String>("worktreePath")?, force.unwrap_or(false)))
@@ -686,24 +675,13 @@ fn agent(cmd: &str, a: &Args) -> Result<Value, RemoteError> {
             let request_id: Option<Value> = a.get("requestId")?;
             reply(answers::answer_permission(&host()?, &id, &decision, request_id.as_ref()))
         }
-        "agent_answer_text" => {
-            let (id, text): (String, String) = (a.get("agentId")?, a.get("text")?);
-            reply(answers::answer_text(&host()?, &id, &text))
-        }
         "agent_context" => reply(agent_context::agent_context(&home()?, &a.get::<String>("cwd")?)),
         "claude_trust_status" => reply(claude_cli::trust_status(&home()?, &a.get::<String>("path")?)),
         "claude_trust_grant" => done(claude_cli::trust_grant(&home()?, &a.get::<String>("path")?)),
-        "claude_agents_registry" => reply(claude_cli::agents_registry(&host()?)),
         "sessions_list" => reply(sessions::list(&home()?)),
         "sessions_clear" => reply(sessions::clear(&home()?)),
         "session_delete" => reply(sessions::delete(&home()?, &a.get::<String>("id")?)),
         "session_transcript" => reply(sessions::transcript(&home()?, &a.get::<String>("id")?)),
-        "housekeep_session_tree" => {
-            let (id, live): (String, bool) = (a.get("agentId")?, a.get("live")?);
-            let label: Option<String> = a.get("label")?;
-            reply(housekeep::session_tree(&home()?, &id, label.as_deref().unwrap_or(""), live))
-        }
-        "housekeep_footprint" => reply(housekeep::footprint(&a.get::<String>("cwd")?)),
         _ => Err(bug(format!("{cmd} is routed to a served capability but has no handler"))),
     }
 }

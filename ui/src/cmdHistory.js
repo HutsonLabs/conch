@@ -61,8 +61,8 @@ export function exitLabel(exit) {
   return EXIT_NAMES[exit] ?? `exit ${exit}`;
 }
 
-/// How long ago a command ran, in the same coarse register as the fleet's
-/// timestamps — the exact second is never what's being asked.
+/// How long ago a command ran, in the same coarse register as the fleet
+/// palette's timestamps — the exact second is never what's being asked.
 export function whenLabel(startedAt, now) {
   if (startedAt == null) return "";
   const secs = Math.max(0, Math.round((now - startedAt) / 1000));

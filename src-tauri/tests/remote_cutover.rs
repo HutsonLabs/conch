@@ -9,7 +9,6 @@
 //!   (`agents_list` with each agent's dir snapshot), and derives each agent's
 //!   state from the snapshot as it does for this machine's. An SSH host is
 //!   asked only if its session is already connected.
-//! - The housekeeping sweep of an SSH repo runs on the host's hut-server.
 //!
 //! The paired-device cases went with device pairing (owner decision
 //! 2026-09-26); tests/no_peer.rs pins what is left of it (nothing).
@@ -164,65 +163,4 @@ fn server_mem_the_fleet_lists_a_connected_hosts_agents_from_their_snapshots() {
     let host = fleet_host(&fleet, "ssh").unwrap_or_else(|| panic!("the connected host was not asked: {fleet}"));
     assert_eq!(host["ok"], true, "{host}");
     assert_derived_from_snapshots(&fleet, &format!("remote {MEM_ALIAS}"));
-}
-
-/// Run `script` in `dir` with a fixed git identity; panics on failure.
-fn sh(dir: &Path, script: &str) {
-    let out = std::process::Command::new("/bin/sh")
-        .args(["-c", script])
-        .current_dir(dir)
-        .env("GIT_AUTHOR_NAME", "t")
-        .env("GIT_AUTHOR_EMAIL", "t@hut.test")
-        .env("GIT_COMMITTER_NAME", "t")
-        .env("GIT_COMMITTER_EMAIL", "t@hut.test")
-        .output()
-        .expect("spawn sh");
-    assert!(out.status.success(), "sh failed: {script}\n{}", String::from_utf8_lossy(&out.stderr));
-}
-
-/// The housekeeping sweep of a repo on an SSH host runs on the host's
-/// hut-server, not over exec channels: the mem host's alias names no real
-/// host, so only its session can reach the repo. The scan tags its rows
-/// with the target's host label, and removal refuses a dirty worktree and
-/// removes a safe one with its branch.
-#[test]
-fn server_mem_the_sweep_of_an_ssh_repo_runs_on_its_hut_server() {
-    if !enabled("remote_cutover") {
-        return;
-    }
-    let _serial = serial();
-    let app = Daemon::start("cutover-sweep-mem", DaemonOpts { env: mem_env(), ..Default::default() }, |home| {
-        let repo = home.join("remote/repo");
-        std::fs::create_dir_all(&repo).unwrap();
-        sh(
-            &repo,
-            "git init -q -b main . && echo a > a.txt && git add a.txt && git commit -qm a && \
-             git worktree add -q .claude/worktrees/safe -b claude/safe && \
-             git worktree add -q .claude/worktrees/dirty -b claude/dirty && \
-             echo wip > .claude/worktrees/dirty/wip.txt",
-        );
-    });
-    let conn = json!({ "host": MEM_ALIAS });
-    let repo = std::fs::canonicalize(app.home.join("remote/repo")).unwrap();
-    let repo_s = repo.to_string_lossy().into_owned();
-    let wt = |name: &str| repo.join(".claude/worktrees").join(name).to_string_lossy().into_owned();
-    let mut c = app.client();
-
-    let target = json!({ "repo": repo_s, "host": "mem box", "conn": conn });
-    let scan = c.call("housekeep_scan", json!({ "targets": [target] })).expect("housekeep_scan");
-    assert_eq!(scan["errors"], json!([]), "{scan}");
-    let rows = scan["rows"].as_array().unwrap();
-    let find = |b: &str| rows.iter().find(|r| r["branch"] == b).cloned().unwrap_or_else(|| panic!("no {b} row: {scan}"));
-    let safe = find("claude/safe");
-    assert_eq!((safe["host"].clone(), safe["safe"].clone(), safe["path"].clone()), (json!("mem box"), json!(true), json!(wt("safe"))));
-    let dirty = find("claude/dirty");
-    assert_eq!((dirty["dirty"].clone(), dirty["safe"].clone()), (json!(true), json!(false)), "{dirty}");
-
-    let item = |name: &str| json!({ "kind": "wt", "repo": repo_s, "path": wt(name), "branch": format!("claude/{name}"), "conn": conn });
-    let removed = c.call("housekeep_remove", json!({ "items": [item("dirty"), item("safe")] })).expect("housekeep_remove");
-    assert_eq!(removed[0]["ok"], false, "{removed}");
-    assert!(removed[0]["error"].as_str().is_some_and(|e| e.contains("refusing")), "{removed}");
-    assert_eq!((removed[1]["ok"].clone(), removed[1]["branchDeleted"].clone()), (json!(true), json!(true)), "{removed}");
-    assert!(Path::new(&wt("dirty")).join("wip.txt").exists(), "the dirty worktree was touched");
-    assert!(!Path::new(&wt("safe")).exists(), "the safe worktree is still there");
 }

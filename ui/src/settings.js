@@ -1,7 +1,7 @@
 // App preferences: the single source of truth behind the settings modal
 // (settingsModal.js) and the subsystems that read them — the terminal (font,
-// cursor, scrollback), the editor (font size, indent, wrap), the agent
-// notifications, and the LSP tier.
+// cursor, scrollback), the editor (font size, indent, wrap), the new-agent
+// dialog, and the LSP tier.
 //
 // Everything lives under one "settings" key in the same localStorage blob as
 // the layout state, so a preference survives a restart the way an open panel
@@ -56,11 +56,6 @@ export const DEFAULTS = {
   // detached, and "default" (ask) parks it at its first tool call.
   agentPermMode: "acceptEdits",
   agentEffort: "medium",
-  // OS notification banners for agent news — the unattended agents' announce
-  // feed (notify.js) and the fleet's own notices. The titlebar bell collects
-  // everything either way; this is only the banner. Shown under Experiments,
-  // nested beneath expNotifications: it is the finer half of that switch.
-  agentNotify: true,
   // ⌘F find bar toggles (findBar.js) — one set for the terminal and the editor
   // bars both. Persisted like any other preference so the bar reopens the way
   // it was left.
@@ -136,13 +131,6 @@ export const DEFAULTS = {
   searchCaseSensitive: false,
   searchRegex: false,
   searchWholeWord: false,
-  // Housekeeping (E11): auto-clean SAFE leftovers (clean AND fully merged
-  // agent worktrees/branches) after N days. Ships OFF — destructive-by-default
-  // on a user's git repo is not acceptable — and dirty leftovers only ever
-  // ring the bell, never auto-removed, under any setting (enforced again in
-  // the Rust removal path).
-  hkAutoClean: false,
-  hkAutoCleanDays: 7,
   // Remote (Settings ▸ Remote): where term.hut's server is installed on SSH
   // hosts whose default directory can't run programs (a noexec $HOME) — the
   // `remote.server_dir` of docs/plans/remote-server.md §2, and what the
@@ -151,23 +139,7 @@ export const DEFAULTS = {
   // remoteIncident.js syncServerDir), so every install uses it, and every
   // remote_remedy carries it too (runRemedy).
   remoteServerDir: "",
-  // Experiments — surfaces that are built but not yet good enough to be on for
-  // everyone. Both ship OFF, and every entry point checks its flag rather than
-  // the feature being merely hidden: a keyboard shortcut, a menu item and a
-  // titlebar button are three doors into the same room, and a flag that only
-  // dims one of them is not a flag. See expEnabled() and the Experiments pane
-  // in settingsModal.js.
-  //
-  // The fleet dashboard: every agent on every known host in one panel (⌘3).
-  // The data is real; the panel it is poured into isn't earning its space yet.
-  expFleet: false,
-  // Notifications: the titlebar bell and the OS banners that accompany it.
-  expNotifications: false,
 };
-
-/// Is an experiment switched on? The one reader every gate goes through, so
-/// "which flag guards this?" has a single answer per surface.
-export const expEnabled = (name) => getSetting(`exp${name}`) === true;
 
 // The legacy top-level keys, and where each one now lives.
 const LEGACY = {
@@ -224,8 +196,7 @@ dropImportedThemes();
 // dialog, so the values move there rather than being dropped — a user who
 // picked sonnet, or picked "ask" deliberately, keeps that choice. Same
 // vocabulary on both sides (newAgent.js owns it), so the move is a rename.
-// `claudeNotify` is a straight rename: the banner was never Claude-specific,
-// and the fleet it now reports on is runtime-agnostic.
+// `claudeNotify` is dropped: the banners it switched are gone.
 function adoptChatKeys() {
   const stored = getUiState().settings;
   if (!stored) return;
@@ -237,7 +208,6 @@ function adoptChatKeys() {
   // carries both spellings must not have the newer one overwritten.
   if (claudeModel !== undefined) rest.agentModel ??= claudeModel;
   if (claudePermMode !== undefined) rest.agentPermMode ??= claudePermMode;
-  if (claudeNotify !== undefined) rest.agentNotify ??= claudeNotify;
   saveUiState({ settings: rest });
 }
 adoptChatKeys();
@@ -360,10 +330,4 @@ export function fontAvailable(family) {
   return ["monospace", "serif", "sans-serif"].some(
     (generic) => width(`${quoted}, ${generic}`) !== width(generic),
   );
-}
-
-/// True when the shipped default mono family is missing *and* the user hasn't
-/// named their own — the one case worth prompting an install for.
-export function monoFontMissing() {
-  return !String(cache.fontMono ?? "").trim() && !fontAvailable(MONO_FAMILY);
 }

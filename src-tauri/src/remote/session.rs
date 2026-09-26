@@ -1397,34 +1397,6 @@ async fn verify(client: &RemoteClient, cmd: &str, args: &Value) -> Result<Value,
                 None => Err(unknown()),
             }
         }
-        // A sweep removal. `branch -d` is all or nothing, so a branch row
-        // whose branch is still there never went. A worktree gone from the
-        // list is done, its branch read rather than assumed (`-d` may have
-        // refused it); one still listed may have lost part of its tree to
-        // `worktree remove`, so it is unknown (a retry re-checks it anyway).
-        "housekeep_remove_leftover" => {
-            let (Some(repo), Some(kind)) = (path("repo"), path("kind")) else { return Err(unknown()) };
-            let branch = path("branch");
-            let branches = match client.request("git_branches", json!({ "path": repo })).await {
-                Ok(Outcome::Done(b)) => b,
-                _ => return Err(unknown()),
-            };
-            let exists = |b: &str| branches["local"].as_array().is_some_and(|l| l.iter().any(|x| x["name"] == b));
-            match (kind.as_str(), branch) {
-                ("br", Some(b)) if exists(&b) => Err(not_done()),
-                ("br", Some(b)) => Ok(json!({ "removed": b, "branchDeleted": true })),
-                ("wt", branch) => {
-                    let Some(wt) = path("path") else { return Err(unknown()) };
-                    match client.request("list_worktrees", json!({ "repoPath": repo })).await {
-                        Ok(Outcome::Done(Value::Array(listed))) if !listed.iter().any(|w| w["path"] == wt.as_str()) => {
-                            Ok(json!({ "removed": wt, "branchDeleted": branch.is_some_and(|b| !exists(&b)) }))
-                        }
-                        _ => Err(unknown()),
-                    }
-                }
-                _ => Err(unknown()),
-            }
-        }
         _ => Err(unknown()),
     }
 }
@@ -2922,43 +2894,6 @@ mod tests {
             Err(e) if e.starts_with(prefix) => {}
             other => panic!("expected an error starting {prefix:?}, got {other:?}"),
         }
-    }
-
-    /// A sweep removal the daemon died on: a branch row's branch still there
-    /// never went (`branch -d` is all or nothing), and one gone is done; a
-    /// worktree gone from the list is done, its branch read rather than
-    /// assumed (`-d` may have refused it); one still listed is unknown, since
-    /// `worktree remove` may have deleted part of the tree.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn verifying_a_sweep_removal_reads_the_repo() {
-        let home = Home::new();
-        let repo = home.path().join("repo");
-        std::fs::create_dir_all(&repo).unwrap();
-        git_repo(&repo);
-        let git = |args: &[&str]| {
-            assert!(std::process::Command::new("git").arg("-C").arg(&repo).args(args).status().unwrap().success(), "git {args:?}");
-        };
-        let wt = repo.join(".claude/worktrees/w1");
-        git(&["worktree", "add", "-q", "-b", "claude/w1", wt.to_str().unwrap()]);
-        git(&["branch", "hut/stranded"]);
-        let repo_s = repo.to_string_lossy().into_owned();
-        let wt_s = std::fs::canonicalize(&wt).unwrap().to_string_lossy().into_owned();
-        let wt_row = json!({ "kind": "wt", "repo": repo_s, "path": wt_s, "branch": "claude/w1" });
-        let br_row = json!({ "kind": "br", "repo": repo_s, "branch": "hut/stranded" });
-
-        assert_prefix(&verified(&home, "housekeep_remove_leftover", wt_row.clone()).await, "unverified:");
-        assert_prefix(&verified(&home, "housekeep_remove_leftover", br_row.clone()).await, "not done:");
-
-        git(&["worktree", "remove", wt.to_str().unwrap()]);
-        git(&["branch", "-D", "hut/stranded"]);
-        assert_eq!(
-            verified(&home, "housekeep_remove_leftover", wt_row).await,
-            Ok(json!({ "removed": wt_s, "branchDeleted": false }))
-        );
-        assert_eq!(
-            verified(&home, "housekeep_remove_leftover", br_row).await,
-            Ok(json!({ "removed": "hut/stranded", "branchDeleted": true }))
-        );
     }
 
     /// A dangling symlink is still there: a trash of it did not happen.

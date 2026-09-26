@@ -1164,7 +1164,7 @@ pub fn git_commit_message_cancel(path: Option<String>) {
 /// The flags matter. `--tools ""` keeps a text task from turning into a file-
 /// reading agent loop (the biggest source of latency variance);
 /// `--no-session-persistence` keeps one throwaway transcript per draft out of
-/// ~/.claude/projects, which is the same directory the sessions drawer lists;
+/// ~/.claude/projects, where the CLI's own `--resume` picker would list it;
 /// no MCP servers and no settings files mean no server boot and no user hooks
 /// firing for a commit subject.
 #[tauri::command(async)]

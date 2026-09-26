@@ -1839,20 +1839,15 @@ function relPath(p) {
 }
 
 // Caret offset for freshly loaded text: a `{line, col}` locate (1-based, from
-// a terminal path link) lands on that position clamped to the document; a
-// string locate lands on its first occurrence; otherwise `at` clamped to the
-// text.
+// a terminal path link or a search hit) lands on that position clamped to the
+// document; otherwise `at` clamped to the text.
 function resolveCaret(text, at, locate) {
-  if (locate && typeof locate === "object") {
+  if (locate) {
     const lines = text.split("\n");
     const line = Math.min(Math.max(1, locate.line | 0), lines.length);
     let off = 0;
     for (let i = 0; i < line - 1; i++) off += lines[i].length + 1;
     return off + Math.min(Math.max(0, (locate.col | 0) - 1), lines[line - 1].length);
-  }
-  if (locate) {
-    const i = text.indexOf(locate);
-    if (i >= 0) return i;
   }
   return Math.min(Math.max(0, at), text.length);
 }
@@ -2387,8 +2382,8 @@ function navSameFile(target) {
 // pending autosave of the outgoing buffer first (activateTab does), so no edits
 // are lost on switch.
 // `cursor` (optional) restores a caret offset — used when reopening on launch.
-// `locate` (optional) places the caret at the first occurrence of that text
-// instead — used by the diff inbox to land on the hunk it reviewed.
+// `locate` (optional) places the caret at a `{line, col}` instead — used by
+// terminal path links and project search hits.
 // A path that previews (an image, a notebook) opens as a preview tab instead
 // of a buffer; one that reads both ways opens as source, and the header's
 // toggle flips it (toggleRendered).
@@ -2482,18 +2477,11 @@ export async function openDiffInEditor(title, text, meta = null) {
 
 }
 
-// --- Agent edit tracking ---
-// diffInboxPanel.js calls agentEdited() when reviewing an agent's edit has
-// moved the file on disk. The open buffer always refreshes — it would
-// otherwise be stale, and the next autosave would silently overwrite the
-// agent's change; a background tab drops its stale buffer instead.
-
-// Reload the current buffer from disk, keeping the caret near where it was
-// (or on `locate` when given). With unsaved local edits it never clobbers the
-// buffer: it flags the conflict (autosave pauses, the bar shows the choices)
-// unless `discard` — the bar's "reload from disk" — says the user already
-// chose the disk's version.
-async function reloadFromDisk(locate, { discard = false } = {}) {
+// Reload the current buffer from disk, keeping the caret near where it was.
+// With unsaved local edits it never clobbers the buffer: it flags the conflict
+// (autosave pauses, the bar shows the choices) unless `discard` — the bar's
+// "reload from disk" — says the user already chose the disk's version.
+async function reloadFromDisk({ discard = false } = {}) {
   if (!view || !currentPath) return;
   const tab = core.viewTab;
   if (!discard && view.state.doc.toString() !== lastSavedDoc) {
@@ -2517,7 +2505,7 @@ async function reloadFromDisk(locate, { discard = false } = {}) {
   // The replacement first: the update listener marks the tab dirty on any
   // change, so the clean state is set after it, not before.
   replaceBuffer(text, {
-    selection: { anchor: resolveCaret(text, view.state.selection.main.head, locate) },
+    selection: { anchor: resolveCaret(text, view.state.selection.main.head) },
     scrollIntoView: true,
   });
   lastSavedDoc = text;
@@ -2533,26 +2521,7 @@ async function reloadFromDisk(locate, { discard = false } = {}) {
 /// Same rules as any other reload: unsaved edits are never clobbered, and a
 /// file that hasn't changed is left alone rather than redrawn.
 export async function reloadActiveFile() {
-  await reloadFromDisk(null);
-}
-
-/// An agent changed `path` on disk. The pane is never stolen — the editor
-/// follows the user, not the agent.
-export async function agentEdited(path) {
-  if (path === currentPath) {
-    await reloadFromDisk(null);
-    return;
-  }
-  // Open in a background tab: its stored buffer is now behind the file on
-  // disk. Drop it so the tab re-reads when it next comes forward — otherwise
-  // it would show the old text and its next autosave would undo the edit.
-  // A tab with unsaved changes keeps them; that conflict is the user's to
-  // resolve, the same way reloadFromDisk refuses to clobber the live buffer.
-  const tab = fileTab(path);
-  if (tab && !tab.dirty) {
-    tab.state = null;
-    tab.scrollTop = 0;
-  }
+  await reloadFromDisk();
 }
 
 // --- External changes (fs://file-changed) ---
@@ -2605,7 +2574,7 @@ async function resolveConflict(keep) {
   core.clearConflict(tab);
   paintConflict();
   if (keep) await core.saveNow({ force: true });
-  else await reloadFromDisk(null, { discard: true });
+  else await reloadFromDisk({ discard: true });
   renderTabs();
 }
 
@@ -3006,7 +2975,7 @@ export function initEditor() {
         const tab = fileTab(path);
         if (!tab || !isLocalTab(tab)) continue;
         const decision = core.externalChange(tab);
-        if (decision === "reload") reloadFromDisk(null);
+        if (decision === "reload") reloadFromDisk();
         else if (decision === "refresh") { tab.state = null; tab.scrollTop = 0; }
         else if (decision === "conflict") {
           paintConflict();

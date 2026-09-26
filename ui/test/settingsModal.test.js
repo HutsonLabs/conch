@@ -13,7 +13,10 @@
 //   * "Reset this section" touches that section's keys and nobody else's;
 //   * ↑/↓ walk the rail, which is what makes the tablist a tablist;
 //   * there is no Pairing pane: device pairing was removed (owner decision
-//     2026-09-26), even for a user whose stored settings still switch it on.
+//     2026-09-26), even for a user whose stored settings still switch it on;
+//   * nor a Housekeeping pane or a Fleet/Notifications switch: those
+//     experiments went the same day, and the Experiments pane says it is
+//     empty rather than showing nothing.
 //
 // bun has no DOM and no Tauri: same minimal-stub approach as
 // newAgent.test.js — a FakeElement tree plus a window.__TAURI__ shim installed
@@ -395,40 +398,38 @@ test("search marks the matching rows in the open pane and clears them again", ()
 });
 
 // ---- experiments ------------------------------------------------------------
+// The Fleet dashboard and Notifications experiments were removed (owner
+// request 2026-09-26), and with them the Housekeeping pane, whose switches
+// only ever steered the fleet's broom drawer, and the OS-banner switch nested
+// under Notifications. The Experiments pane stays, for the next experiment.
 
-test("the Experiments pane is last on the rail and ships both switches off", () => {
+test("the Experiments pane stays last on the rail, with its preamble", () => {
   withModal("experiments", () => {
     expect(openPane().id).toBe("set-pane-experiments");
     // Last, deliberately: nothing in it is load-bearing, so it sits below the
     // panes that change how the app behaves.
     expect(shownTabs().at(-1).id).toBe("set-tab-experiments");
-    const boxes = [...openPane().querySelectorAll(".settings-check")].map((w) => w.querySelector("input"));
-    expect(boxes.length).toBe(2);
-    // Off by default is the whole point of the pane — an experiment that
-    // shipped on would just be a feature with a disclaimer.
-    expect(boxes.map((b) => b.checked)).toEqual([false, false]);
-    expect(settingsMod.DEFAULTS.expFleet).toBe(false);
-    expect(settingsMod.DEFAULTS.expNotifications).toBe(false);
-  });
-});
-
-test("the pane carries a preamble, and a flag flip is readable through expEnabled", () => {
-  withModal("experiments", () => {
     expect(openPane().querySelector(".settings-pane-blurb")?.textContent)
       .toContain("off by default");
   });
-  expect(settingsMod.expEnabled("Fleet")).toBe(false);
-  settingsMod.setSettings({ expFleet: true });
-  expect(settingsMod.expEnabled("Fleet")).toBe(true);
-  settingsMod.setSettings({ expFleet: false });
-  expect(settingsMod.expEnabled("Fleet")).toBe(false);
 });
 
-// ---- panes that come and go -------------------------------------------------
-// A `when` predicate ties a pane (or a row) to a flag that can move under it.
-// Two live cases: Housekeeping follows the fleet, because every housekeeping
-// surface it steers lives inside that panel; the OS-banner switch follows
-// Notifications, because it is the finer half of it.
+test("with nothing in it, the Experiments pane says so and offers no switches", () => {
+  withModal("experiments", () => {
+    expect(openPane().querySelectorAll(".settings-check").length).toBe(0);
+    expect(openPane().querySelectorAll("input").length).toBe(0);
+    expect(openPane().textContent).toContain("No experiments right now.");
+    // Nothing stored, so nothing to reset (the CLI pane's rule).
+    expect(openPane().querySelector(".settings-pane-foot")).toBe(null);
+  });
+});
+
+test("the defaults carry no key for a removed surface", () => {
+  const gone = ["expFleet", "expNotifications", "agentNotify", "hkAutoClean", "hkAutoCleanDays"];
+  expect(gone.filter((k) => k in settingsMod.DEFAULTS)).toEqual([]);
+  // Every experiment ships off, so with none shipping there is no exp* key.
+  expect(Object.keys(settingsMod.DEFAULTS).filter((k) => /^exp[A-Z]/.test(k))).toEqual([]);
+});
 
 test("the retired Agents pane is gone from the rail entirely", () => {
   withModal(undefined, () => {
@@ -436,78 +437,37 @@ test("the retired Agents pane is gone from the rail entirely", () => {
   });
 });
 
-test("Housekeeping is on the rail only while the fleet experiment is on", () => {
+test("there is no Housekeeping pane, and a deep link to it falls back", () => {
   withModal(undefined, () => {
     expect(tab("housekeeping")).toBeUndefined();
   });
-  settingsMod.setSettings({ expFleet: true });
-  withModal(undefined, () => {
-    expect(tab("housekeeping")).toBeDefined();
-    // Back in its own place in the order, not appended at the end.
-    const ids = tabs().map((t) => t.id);
-    expect(ids.indexOf("set-tab-housekeeping")).toBe(ids.indexOf("set-tab-remote") - 1);
+  withModal("housekeeping", () => {
+    expect(openPane().id).toBe("set-pane-appearance");
   });
 });
 
-test("turning the fleet on and off moves Housekeeping under an open modal", () => {
-  withModal("experiments", () => {
+test("an install whose stored settings still switch the old experiments on opens cleanly", () => {
+  // What an upgraded user's blob holds: both experiments on, the banner
+  // switch, and the housekeeping pair. They are ignored, not migrated —
+  // nothing reads them, and none of them brings a pane, a row or a switch
+  // back.
+  const stale = { expFleet: true, expNotifications: true, agentNotify: false, hkAutoClean: true, hkAutoCleanDays: 3 };
+  uistate.saveUiState({ settings: { ...(uistate.getUiState().settings || {}), ...stale } });
+  settingsMod.setSettings(stale);
+  withModal(undefined, () => {
+    for (const t of tabs()) t.click(); // every pane builds without throwing
     expect(tab("housekeeping")).toBeUndefined();
-    settingsMod.setSettings({ expFleet: true });
-    expect(tab("housekeeping")).toBeDefined();
-    // The pane you were on survives the rebuild.
+    tab("experiments").click();
+    expect(openPane().querySelectorAll(".settings-check").length).toBe(0);
+    expect(openPane().textContent).toContain("No experiments right now.");
+    for (const q of ["fleet", "notification", "auto-clean", "bell"]) {
+      type(q);
+      expect([q, shownTabs().map((t) => t.id)]).toEqual([q, []]);
+    }
+  });
+  withModal("experiments", () => {
     expect(openPane().id).toBe("set-pane-experiments");
-    settingsMod.setSettings({ expFleet: false });
-    expect(tab("housekeeping")).toBeUndefined();
   });
-});
-
-test("switching the fleet off while standing in Housekeeping moves you out", () => {
-  settingsMod.setSettings({ expFleet: true });
-  withModal("housekeeping", () => {
-    expect(openPane().id).toBe("set-pane-housekeeping");
-    settingsMod.setSettings({ expFleet: false });
-    // Not blank, and not a pane that no longer exists.
-    expect(openPane().id).toBe("set-pane-appearance");
-  });
-});
-
-test("a deep link to a gated-off pane falls back rather than opening nothing", () => {
-  withModal("housekeeping", () => {
-    expect(openPane().id).toBe("set-pane-appearance");
-  });
-});
-
-test("search can't find a pane, or a row, the flags have taken away", () => {
-  withModal(undefined, () => {
-    type("auto-clean");
-    expect(shownTabs().length).toBe(0);
-  });
-  settingsMod.setSettings({ expFleet: true });
-  withModal(undefined, () => {
-    type("auto-clean");
-    expect(shownTabs().map((t) => t.id)).toEqual(["set-tab-housekeeping"]);
-  });
-});
-
-test("the OS-banner switch appears under Notifications, and only with it", () => {
-  const checks = () => [...openPane().querySelectorAll(".settings-check")];
-  withModal("experiments", () => {
-    expect(checks().length).toBe(2); // Fleet, Notifications
-    settingsMod.setSettings({ expNotifications: true });
-    // The master switch, then the banner half nested beneath it.
-    expect(checks().length).toBe(3);
-    settingsMod.setSettings({ expNotifications: false });
-    expect(checks().length).toBe(2);
-  });
-});
-
-test("Reset this section restores a key whose row is hidden right now", () => {
-  settingsMod.setSettings({ expFleet: true, hkAutoCleanDays: 42 });
-  withModal("housekeeping", () => {
-    panel().querySelectorAll(".modal-btn").find((b) => b.textContent === "Reset this section").click();
-  });
-  expect(settingsMod.getSetting("hkAutoCleanDays"))
-    .toBe(settingsMod.DEFAULTS.hkAutoCleanDays);
 });
 
 // ---- deep links and the remembered pane -------------------------------------

@@ -17,9 +17,8 @@
 // status service and worktree watcher (`git_watch`) and the language-server
 // auto-install (`lsp_install`) push the same way. The rest of the agents
 // capability answers without pushing: answering an agent's prompt
-// (`answers`), the context card (`agent_context`), the CLI's trust and
-// registry (`claude_cli`), its transcripts (`sessions`), and a run's session
-// tree and leftover worktree (`housekeep`).
+// (`answers`), the context card (`agent_context`), the CLI's workspace
+// trust (`claude_cli`), and its transcripts (`sessions`).
 
 pub mod agent_context;
 pub mod agents;
@@ -30,7 +29,6 @@ pub mod events;
 pub mod fs;
 pub mod git;
 pub mod git_watch;
-pub mod housekeep;
 pub mod lsp;
 pub mod lsp_install;
 pub mod pty;

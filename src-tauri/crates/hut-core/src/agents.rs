@@ -405,8 +405,8 @@ fn spawn_args(p: &SpawnParams) -> Result<Vec<String>, CoreError> {
         args.push("--settings".into());
         args.push(format!(r#"{{"crossSessionInbound":"{v}"}}"#));
     }
-    // Tool-permission checks over the stdin/stdout control channel, where a
-    // fleet card can surface them and an answer can be written back.
+    // Tool-permission checks over the stdin/stdout control channel, where the
+    // ⌘⇧A fleet palette can surface them and an answer can be written back.
     args.push("--permission-prompt-tool".into());
     args.push("stdio".into());
     if let Some(id) = p.resume.as_deref().filter(|s| !s.is_empty()) {
@@ -510,7 +510,7 @@ pub fn forget(host: &Host, ids: &[String]) -> Result<(), CoreError> {
 
 // --- snapshot --------------------------------------------------------------------------
 
-/// The inputs a fleet card's state is derived from.
+/// The inputs an agent's fleet state is derived from.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DirSnapshot {
     /// The last 64 KiB of out.ndjson.

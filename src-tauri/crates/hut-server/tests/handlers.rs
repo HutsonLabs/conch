@@ -277,9 +277,6 @@ fn cases() -> Vec<Case> {
             .check(|_, v| assert_eq!(v, &json!(false))),
         case("git_commit_message", |r| json!({ "path": p(r) })),
         case("list_worktrees", |r| json!({ "repoPath": p(r) })),
-        case("housekeep_scan_repo", |r| json!({ "repo": p(r) }))
-            .setup("git branch hut/stranded")
-            .check(|_, v| assert!(v.as_array().unwrap().iter().any(|row| row["branch"] == "hut/stranded"), "{v}")),
         // ---- git: mutations
         case("git_stage", |r| json!({ "path": p(r), "file": "new.txt" }))
             .check(|r, _| assert!(git_out(r, "diff --cached --name-only").contains("new.txt"))),
@@ -333,9 +330,6 @@ fn cases() -> Vec<Case> {
         .setup("git worktree add -q .claude/worktrees/gone -b hut/gone")
         .check(|r, _| assert!(!r.join(".claude/worktrees/gone").exists())),
         case("watch_worktrees", |r| json!({ "anchorId": "a1", "repoPath": p(r) })),
-        case("housekeep_remove_leftover", |r| json!({ "kind": "br", "repo": p(r), "branch": "hut/stranded" }))
-            .setup("git branch hut/stranded")
-            .check(|r, _| assert!(git_out(r, "branch --list hut/stranded").trim().is_empty())),
     ]
 }
 

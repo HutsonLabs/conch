@@ -14,8 +14,6 @@ import { settings, setSettings, DEFAULTS } from "./settings.js";
 import { div, el } from "./dom.js";
 import { asDialog } from "./a11y.js";
 import { openFleetPalette } from "./fleetPalette.js";
-import { toggleDashboard, focusFleetFilter } from "./dashboard.js";
-import { expEnabled } from "./settings.js";
 import { editorSheetRows, yieldsToEditor } from "./editorKeymap.js";
 import { openCommandPalette } from "./commandPalette.js";
 
@@ -28,8 +26,8 @@ let api = null;
 /// A modal owns the keyboard while it's up.
 const modalOpen = () => !!document.querySelector(".modal-overlay");
 
-/// Whether the caret is in a text-entry control (the fleet's filter box, the
-/// commit box, an inline rename field, CodeMirror). Only the shortcuts that would collide
+/// Whether the caret is in a text-entry control (the commit box, an inline
+/// rename field, CodeMirror). Only the shortcuts that would collide
 /// with typing consult this — ⌘-digit chords are safe everywhere. xterm's
 /// offscreen input proxy is a textarea too, but a focused terminal is the one
 /// place these shortcuts most want to land.
@@ -75,26 +73,11 @@ const editorFocused = () =>
 const editorOwns = (keys) => yieldsToEditor(keys, { editorFocused: editorFocused() });
 
 /// What ⌘F should search. Null in the editor — CodeMirror's own search panel
-/// is already bound there — and null when neither the terminal nor the fleet
-/// is on screen to search.
-///
-/// "fleet" isn't a find bar: the fleet already has a filter box that does the
-/// same job better than a text search over rendered cards would, so ⌘F puts
-/// the caret in it (openFind's own targets are find bars; runFind routes).
+/// is already bound there — and null when the terminal isn't on screen to
+/// search.
 function findTarget() {
-  const at = document.activeElement;
-  const pane = (id) => document.getElementById(id).contains(at);
-  if (pane("editor-pane")) return null;
-  if (pane("fleet-pane")) return "fleet";
-  if (document.body.dataset.terminal === "on") return "terminal";
-  return document.body.dataset.fleet === "on" ? "fleet" : null;
-}
-
-/// ⌘F's action, once findTarget has named the surface.
-function runFind() {
-  const target = findTarget();
-  if (target === "fleet") focusFleetFilter();
-  else if (target) api.openFind(target);
+  if (document.getElementById("editor-pane").contains(document.activeElement)) return null;
+  return document.body.dataset.terminal === "on" ? "terminal" : null;
 }
 
 // --- The keymap ----------------------------------------------------------
@@ -116,14 +99,9 @@ export const KEYMAP = [
   {
     title: "Panels",
     items: [
-      // ⌘3 stays bound either way — main.js paintPanel is what refuses the
-      // fleet when its experiment is off, so the key is inert rather than
-      // special-cased here. The sheet is what has to tell the truth, so both
-      // halves of this row are computed at render time.
-      { keys: () => (expEnabled("Fleet") ? "⌘1 ⌘2 ⌘3" : "⌘1 ⌘2"),
-        label: () => (expEnabled("Fleet") ? "Terminal / editor / fleet" : "Terminal / editor"),
-        on: ["1", "2", "3"],
-        run: (e) => api.showPanel(["terminal", "editor", "fleet"][+e.key - 1]) },
+      { keys: "⌘1 ⌘2", label: "Terminal / editor",
+        on: ["1", "2"],
+        run: (e) => api.showPanel(["terminal", "editor"][+e.key - 1]) },
       { keys: "⌘⌥← ⌘⌥→", label: "Previous / next open pane" },
       { keys: "⌘B", label: "Toggle the file sidebar", on: ["b"],
         run: () => document.getElementById("files-toggle").click() },
@@ -140,20 +118,17 @@ export const KEYMAP = [
       // surface and opens over whatever panel is up.
       { keys: "⌘⇧A", label: "Agents everywhere — the fleet palette", on: ["A"],
         run: () => openFleetPalette() },
-      // The fleet is ⌘3 now, and this is muscle memory kept as an alias onto
-      // it — with the toggle ⌘3 doesn't have, since a key whose whole job is
-      // the fleet should also put it away. Imported directly, the
-      // openFleetPalette precedent. (shell.html assigns ⌘⇧D here; the
-      // terminal's split-down moved to ⌘⇧S below.)
-      { keys: "⌘⇧D", label: "Toggle the fleet panel", on: ["D"],
-        hide: () => !expEnabled("Fleet"),
-        run: () => toggleDashboard() },
+      // The new-agent dialog (newAgent.js), bound on the capital like ⌘⇧A.
+      // Sent as the `new-agent-open` event initNewAgent claims rather than
+      // imported: the dialog's graph has no business loading with the keymap.
+      { keys: "⌘⇧N", label: "Launch a new agent", on: ["N"],
+        run: () => window.dispatchEvent(new CustomEvent("new-agent-open", { detail: {}, cancelable: true })) },
       // Bound on the capital: with ⇧ held, e.key is "F", which is what lets
       // this coexist with plain ⌘F below (see the shiftKey bail in onKey).
       { keys: "⌘⇧F", label: "Search in project files", on: ["F"],
         run: () => api.projectSearch() },
       { keys: "⌘F", label: "Find in the terminal",
-        on: ["f"], guard: () => !!findTarget(), run: () => runFind() },
+        on: ["f"], guard: () => !!findTarget(), run: () => api.openFind(findTarget()) },
       // ⌘⇧/ — ⌘? — bound on the shifted character like ⌘⇧A. It was ⌘/, which
       // the editor needs for toggle-comment (editorKeymap.js): a global,
       // unguarded ⌘/ stole the one chord every code editor shares.
@@ -206,9 +181,8 @@ export const KEYMAP = [
       { keys: "⌘D", label: "Split the terminal right", on: ["d"],
         guard: () => !typing() && !treeFocused() && !editorOwns("⌘D"),
         run: () => api.splitTerminal("row") },
-      // Was ⌘⇧D, which now belongs to the fleet dashboard (shell.html) — a
-      // chord advertised in the titlebar has to work everywhere, including a
-      // focused terminal, so the split yields rather than sharing on a guard.
+      // Was ⌘⇧D until a since-removed panel claimed that chord; the split
+      // stayed here rather than moving a second time.
       { keys: "⌘⇧S", label: "Split the terminal down", on: ["S"],
         guard: () => !typing() && !treeFocused(),
         run: () => api.splitTerminal("col") },
@@ -322,15 +296,8 @@ function openCheatSheet() {
   for (const section of KEYMAP) {
     panel.appendChild(div("keys-section", section.title));
     for (const it of section.items) {
-      // A shortcut for a switched-off experiment is not a shortcut. `keys` and
-      // `label` may be functions for the rows that only change shape rather
-      // than disappear (⌘1 ⌘2 ⌘3 loses its third chord, not its row).
-      if (it.hide?.()) continue;
       const row = div("keys-row");
-      row.append(
-        div("keys-combo", typeof it.keys === "function" ? it.keys() : it.keys),
-        div("keys-label", typeof it.label === "function" ? it.label() : it.label),
-      );
+      row.append(div("keys-combo", it.keys), div("keys-label", it.label));
       panel.appendChild(row);
     }
   }
@@ -443,7 +410,7 @@ function onKey(e) {
 
 /// Fire a KEYMAP entry: onKey hands over the real keydown, the palette hands
 /// over nothing and gets a stand-in carrying the entry's first e.key (⌘1 ⌘2
-/// ⌘3 is one entry that reads it). Guards are the caller's business: onKey
+/// is one entry that reads it). Guards are the caller's business: onKey
 /// has just asked, and the palette asked when it opened.
 export const runEntry = (entry, e = { key: entry.on?.[0] }) => entry.run(e);
 

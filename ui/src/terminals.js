@@ -489,10 +489,10 @@ function makePane(tab, { id, n }) {
   // --- OSC 133 shell-integration markers ---
   // A=prompt start, B=prompt end (input starts), C=command executed, D=done.
   // Fed into the tab's span tracker (prompt jump, exit badges, copy-last-
-  // output, long-command notify) and re-broadcast as the agent-awareness hook.
+  // output) and re-broadcast as the agent-awareness hook.
   term.parser.registerOscHandler(133, (data) => {
     const [kind, ...rest] = data.split(";");
-    handleOsc133(tab, pane, kind, rest);
+    handleOsc133(pane, kind, rest);
     window.dispatchEvent(
       new CustomEvent("shell-integration", { detail: { kind, rest, termId: id } }),
     );
@@ -609,11 +609,9 @@ function makePane(tab, { id, n }) {
 
 // --- OSC 133 command spans ---
 // The state machine lives in cmdSpans.js (pure, unit-tested); this block is
-// the xterm-facing half: markers in, decorations/notifications/clipboard out.
+// the xterm-facing half: markers in, decorations/clipboard out.
 
-const NOTIFY_AFTER_MS = 15_000; // a command longer than this notifies when unwatched
-
-function handleOsc133(tab, pane, kind, rest) {
+function handleOsc133(pane, kind, rest) {
   hideIntegrationHint(); // integration is alive — the nudge has nothing to say
   // A marker pins the buffer line the sequence arrived on; xterm keeps its
   // .line correct as scrollback trims. registerMarker can return undefined
@@ -633,18 +631,6 @@ function handleOsc133(tab, pane, kind, rest) {
     const done = pane.spans.commandEnd(Number.isNaN(code) ? null : code, mark, Date.now());
     if (!done || !done.ran) return; // stray D, or a bare Enter — nothing executed
     if (done.exit) badgeExit(pane, done);
-    // A long command finishing while nobody is watching — background tab, or
-    // the whole window unfocused — earns an OS notification. Dynamic import:
-    // notify.js pulls in titlebar.js, which imports this module.
-    if (done.durationMs > NOTIFY_AFTER_MS && (tab !== active || !document.hasFocus())) {
-      const secs = fmtDur(done.durationMs);
-      import("./notify.js").then((m) =>
-        m.sendOsNotification(
-          done.exit ? `Command failed (exit ${done.exit})` : "Command finished",
-          `${pane.title} — ${secs}`,
-        ),
-      ).catch(() => {});
-    }
   }
 }
 

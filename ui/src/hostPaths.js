@@ -8,7 +8,7 @@
 // one is the worst bug a surface that reverts hunks could have — hence
 // `hostKey`/`sameHost`, which every caller is expected to check first.
 //
-// Pure and DOM-free on purpose (the agentCard.js precedent): the connection
+// Pure and DOM-free on purpose (the gitHunks.js precedent): the connection
 // key is duplicated from anchors.js rather than imported, because anchors.js
 // reaches for the DOM at load and this has to be importable from anywhere.
 //

@@ -86,42 +86,6 @@ export function pairChanges(lines) {
   return pairs;
 }
 
-/// Which of a hunk's lines render up front, and which collapse behind a
-/// "N unchanged lines" row. Returns segments in order:
-///   { type: "line", index }        — render hunk.lines[index]
-///   { type: "fold", from, to }     — hunk.lines[from…to) are context, folded
-///
-/// A context run keeps `pad` lines on each side that has a change to anchor to
-/// — the top and bottom of the hunk keep nothing, since the hunk header
-/// already says where we are and there is no change above/below to sit next
-/// to. A run that wouldn't save at least one line is left alone: swapping two
-/// unchanged lines for a "1 unchanged line" row is worse than showing them.
-/// Pure, so the folding rule is pinned by tests rather than by the eye.
-export function hunkSegments(lines, pad = 2) {
-  const isCtx = (l) => !(l.startsWith("+") || l.startsWith("-"));
-  const out = [];
-  let i = 0;
-  while (i < lines.length) {
-    if (!isCtx(lines[i])) {
-      out.push({ type: "line", index: i++ });
-      continue;
-    }
-    let j = i;
-    while (j < lines.length && isCtx(lines[j])) j++;
-    const lead = i === 0 ? 0 : pad;
-    const tail = j === lines.length ? 0 : pad;
-    if (j - i <= lead + tail + 1) {
-      for (let k = i; k < j; k++) out.push({ type: "line", index: k });
-    } else {
-      for (let k = i; k < i + lead; k++) out.push({ type: "line", index: k });
-      out.push({ type: "fold", from: i + lead, to: j - tail });
-      for (let k = j - tail; k < j; k++) out.push({ type: "line", index: k });
-    }
-    i = j;
-  }
-  return out;
-}
-
 /// Tokenize for the word diff: identifier runs, whitespace runs, punctuation
 /// runs — so "foo.bar" diffs at the name level, not per character.
 export function wordTokens(s) {

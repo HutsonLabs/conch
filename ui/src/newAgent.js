@@ -9,16 +9,15 @@
 // writes the prompt file and executes the line — a divergence between what is
 // shown and what runs is structurally impossible.
 //
-// Opened by claiming the dashboard's cancelable `new-agent-open` CustomEvent
-// (dashboard.js openNewAgent dispatches it from the `new agent` button and the
-// cards' "new session" verbs; the detail may carry {cwd, host, conn} to
-// prefill the workspace). The launched agent lands in ~/.term-hut/agents on
-// its host and appears on the dashboard's next poll; closing this window —
-// or the whole app — doesn't touch it.
+// Opened by claiming the cancelable `new-agent-open` CustomEvent (keys.js
+// dispatches it from ⌘⇧N, which is also a ⌘⇧P command; the detail may carry
+// {cwd, host, conn} to prefill the workspace). The launched agent lands in
+// ~/.term-hut/agents on its host and shows up in the ⌘⇧A fleet palette;
+// closing this window — or the whole app — doesn't touch it.
 //
-// index.html is coordinator-owned: styles ride along in an injected module
-// stylesheet (the dashboard.js precedent), and the module is
-// wired by one `initNewAgent()` call from main.js.
+// Styles ride along in an injected module stylesheet (the agentContextCard.js
+// precedent), and the module is wired by one `initNewAgent()` call from
+// main.js.
 import { invoke } from "./tauri.js";
 import { div, el, tildify } from "./dom.js";
 import { toast } from "./toast.js";
@@ -28,7 +27,7 @@ import { copyText } from "./clipboard.js";
 import { allAnchors, activeAnchor } from "./anchors.js";
 import { getSetting, setSettings } from "./settings.js";
 
-// The data leg, seamed like dashboard.js: bun's suite shares one module
+// The data leg, seamed like fleetPalette.js: bun's suite shares one module
 // registry, so tests inject their own invoke instead of fighting over the
 // tauri.js stub.
 let call = (cmd, args) => invoke(cmd, args);
@@ -167,7 +166,7 @@ export function suggestLabel(prompt) {
   return pool.slice(0, 2).join(" ");
 }
 
-// --- icons (safe static markup, the dashboard.js SVG precedent) ---------------
+// --- icons (safe static markup, the dom.js CHECK_SVG precedent) ---------------
 
 const SVG2 =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
@@ -205,9 +204,9 @@ export function _resetForTest() {
   dlg = null;
 }
 
-/// Claim the dashboard's `new-agent-open` contract. Idempotent; called once
-/// from main.js. preventDefault() is what tells openNewAgent the dialog
-/// exists (its fallback is a "not wired yet" toast).
+/// Claim the `new-agent-open` contract. Idempotent; called once from main.js.
+/// The event is cancelable and preventDefault() marks it handled, so a
+/// dispatcher can tell whether the dialog answered.
 export function initNewAgent() {
   if (wired) return;
   wired = true;
@@ -666,7 +665,7 @@ class NewAgentDialog {
         toast(`prompt written to ${promptPath} — cron line copied for ${this.host.tag}`, "ok");
       } else {
         const id = r?.agentId ?? "agent";
-        toast(`${id} · spawned on ${this.host.tag} — it appears on the dashboard's next poll`, "ok");
+        toast(`${id} · spawned on ${this.host.tag} — ⌘⇧A finds it`, "ok");
       }
       this.close();
     } catch (e) {
@@ -687,9 +686,8 @@ class NewAgentDialog {
 }
 
 // --- presentation -------------------------------------------------------------
-// index.html is coordinator-owned; the dialog ships its own stylesheet (the
-// dashboard.js precedent), expressed in the existing theme
-// tokens. Values are the mockup's, re-homed onto the app's .modal-overlay
+// The dialog ships its own stylesheet (the agentContextCard.js precedent),
+// expressed in the existing theme tokens. Values are the mockup's, re-homed onto the app's .modal-overlay
 // backdrop instead of the mockup's absolutely-positioned panel.
 
 function ensureStyles() {

@@ -1,6 +1,6 @@
 // Titlebar controls: the workspace path dropdown (the anchor switcher —
 // anchors.js renders the chips into #path-menu, we own opening/closing it),
-// the git branch selector, and the agent notification bell.
+// and the git branch selector.
 //
 // The path label prefers the active anchor's path; outside any anchor it falls
 // back to the shell's cwd polled from the Rust backend (session_info), same as
@@ -10,13 +10,11 @@ import { activePath, activeConn, connKey, connLabel, onAnchorChange } from "./an
 import { remoteStatus, hostName } from "./remoteUi.js";
 import { chipModel } from "./remoteStatus.js";
 import { aheadBehind } from "./gitSnapshot.js";
-import { div, el, mkBtn, timeAgo, tildify } from "./dom.js";
+import { div, el, mkBtn, tildify } from "./dom.js";
 import { toast, confirmDialog, choiceDialog } from "./toast.js";
 import { showMenu } from "./menu.js";
 import { openQuickOpen } from "./quickopen.js";
 import { activeTermId, activeOsc7 } from "./terminals.js";
-import { asButton } from "./a11y.js";
-import { expEnabled } from "./settings.js";
 
 const pathBtn = () => document.getElementById("status-path");
 const pathText = () => document.getElementById("status-path-text");
@@ -26,20 +24,15 @@ const branchEl = () => document.getElementById("status-branch");
 const abEl = () => document.getElementById("status-ab");
 const diffEl = () => document.getElementById("status-diff");
 const paletteBtn = () => document.getElementById("palette-btn");
-const bellBtn = () => document.getElementById("bell-btn");
 const pathMenu = () => document.getElementById("path-menu");
 const branchMenu = () => document.getElementById("branch-menu");
-const bellMenu = () => document.getElementById("bell-menu");
 
 // Last readout, so the branch selector knows what repo/branch it's acting on.
 let lastCwd = null;
 let lastBranch = null;
 
-// Bell notifications: newest first, capped. {title, body, onClick, row, time}
-let notifs = [];
-
 function closeMenus() {
-  for (const m of [pathMenu(), branchMenu(), bellMenu()]) m?.classList.remove("open");
+  for (const m of [pathMenu(), branchMenu()]) m?.classList.remove("open");
 }
 
 /// Keep html.fullscreen in step with the real window state, so the titlebar's
@@ -64,17 +57,16 @@ function watchFullscreen() {
   win.onResized?.(sync);
 }
 
-/// Toggle a titlebar dropdown under its button (right-aligned for the bell).
-/// Returns true when the menu ended up open.
-function toggleMenu(btn, menu, align = "left") {
+/// Toggle a titlebar dropdown under its button. Returns true when the menu
+/// ended up open.
+function toggleMenu(btn, menu) {
   const wasOpen = menu.classList.contains("open");
   closeMenus();
   if (wasOpen) return false;
   menu.classList.add("open");
   const r = btn.getBoundingClientRect();
   const mr = menu.getBoundingClientRect();
-  const left = align === "right" ? r.right - mr.width : r.left;
-  menu.style.left = Math.max(6, Math.min(left, window.innerWidth - mr.width - 6)) + "px";
+  menu.style.left = Math.max(6, Math.min(r.left, window.innerWidth - mr.width - 6)) + "px";
   menu.style.top = r.bottom + 6 + "px";
   return true;
 }
@@ -509,134 +501,6 @@ function buildBranchMenu(menu, path, conn, br) {
   renderList("");
 }
 
-// Tabler bell (quiet) / bell-ringing (notifications pending), sized via CSS.
-const BELL_SVG =
-  '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-bell">' +
-  '<path stroke="none" d="M0 0h24v24H0z" fill="none" />' +
-  '<path d="M10 5a2 2 0 1 1 4 0a7 7 0 0 1 4 6v3a4 4 0 0 0 2 3h-16a4 4 0 0 0 2 -3v-3a7 7 0 0 1 4 -6" />' +
-  '<path d="M9 17v1a3 3 0 0 0 6 0v-1" />' +
-  "</svg>";
-const BELL_RINGING_SVG =
-  '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-bell-ringing">' +
-  '<path stroke="none" d="M0 0h24v24H0z" fill="none" />' +
-  '<path d="M10 5a2 2 0 0 1 4 0a7 7 0 0 1 4 6v3a4 4 0 0 0 2 3h-16a4 4 0 0 0 2 -3v-3a7 7 0 0 1 4 -6" />' +
-  '<path d="M9 17v1a3 3 0 0 0 6 0v-1" />' +
-  '<path d="M21 6.727a11.05 11.05 0 0 0 -2.794 -3.727" />' +
-  '<path d="M3 6.727a11.05 11.05 0 0 1 2.792 -3.727" />' +
-  "</svg>";
-
-/// Record a notification on the bell. Three callers, none of which owns the
-/// bell's meaning:
-///   - the fleet poll (dashboard.js fleetBellEvents), via the `fleet-notify`
-///     window event below — an agent entering a state that wants a human.
-///     This is the bell's main source: every agent on every known host.
-///   - notify.js, for the unattended agents' announce feed, alongside their
-///     OS banners.
-///   - main.js, for the missing-mono-font nudge.
-/// `onClick` (optional) is what the row does when clicked — the caller knows
-/// where its notice leads; the bell only knows how to hold it. `row`
-/// (optional) builds the whole menu row itself — the unattended agents' rich
-/// rows (notify.js renderUnattendedRow); the dismiss × and the click behavior
-/// are still added here so every entry clears the same way.
-export function notifyBell(title, body, onClick, row) {
-  // The bell is part of the notifications experiment (Settings ▸ Experiments).
-  // With it off the button is hidden, so a row recorded here would be a notice
-  // nobody can ever read — and a backlog that appears all at once, timestamped
-  // hours ago, the moment someone switches the experiment on.
-  if (!expEnabled("Notifications")) return;
-  notifs.unshift({ title, body, onClick, row, time: Date.now() });
-  if (notifs.length > 50) notifs.length = 50;
-  paintBell();
-}
-
-// The menu's footer (the unattended agents' acceptEdits note). A builder
-// rather than an element so every re-render gets a fresh node.
-let bellFooter = null;
-
-/// Install the bell menu's footer builder (notify.js). Rendered on every
-/// paint, even when there are no notifications.
-export function setBellFooter(builder) {
-  bellFooter = builder;
-}
-
-// Sessions currently blocked on user input (from the agent strip's broadcast).
-// This — not the raw notification count — is what earns a visible number: it's
-// the "you need to act" signal. Mirrored onto the dock badge.
-let blockedCount = 0;
-
-function paintBell() {
-  const btn = bellBtn();
-  if (!btn) return;
-  const loud = notifs.length > 0 || blockedCount > 0;
-  btn.classList.toggle("ringing", loud);
-  btn.innerHTML = loud ? BELL_RINGING_SVG : BELL_SVG;
-  if (blockedCount > 0) btn.appendChild(div("bell-count", String(blockedCount)));
-  btn.title = blockedCount
-    ? `${blockedCount} session${blockedCount === 1 ? "" : "s"} need${blockedCount === 1 ? "s" : ""} your input`
-    : notifs.length
-      ? `${notifs.length} notification${notifs.length === 1 ? "" : "s"}`
-      : "No notifications";
-}
-
-/// Bell menu: pending agent notifications. Clicking one runs its own onClick
-/// (the fleet's notices open that agent's card) and marks it read. Each row
-/// has a dismiss ×, and a "clear all" sits above the list; both repaint the
-/// open menu in place.
-function renderBellMenu() {
-  const menu = bellMenu();
-  menu.textContent = "";
-  if (!notifs.length) {
-    menu.appendChild(div("title-menu-empty", "no notifications"));
-    if (bellFooter) menu.appendChild(bellFooter());
-    return;
-  }
-  menu.appendChild(mkBtn("clear all", "bell-clear", (e) => {
-    e.stopPropagation();
-    notifs = [];
-    paintBell();
-    renderBellMenu();
-  }));
-  for (const n of notifs) {
-    // A rich entry brings its own row (badge / headline / provenance / open
-    // →); the plain ones keep the title · body · age layout.
-    const item = n.row ? n.row() : div("bell-item");
-    if (!n.row) {
-      const text = div("btext");
-      text.appendChild(div("btitle", n.title));
-      text.appendChild(div("bmeta", `${n.body ?? ""} · ${timeAgo((Date.now() - n.time) / 1000)}`));
-      item.appendChild(text);
-    }
-    const x = mkBtn("×", "bell-dismiss", (e) => {
-      e.stopPropagation();
-      notifs = notifs.filter((v) => v !== n);
-      paintBell();
-      renderBellMenu();
-    });
-    x.title = "Dismiss";
-    x.setAttribute("aria-label", "Dismiss notification");
-    item.appendChild(x);
-    item.addEventListener("click", () => {
-      closeMenus();
-      notifs = notifs.filter((v) => v !== n);
-      paintBell();
-      n.onClick?.();
-    });
-    asButton(item, { label: n.title });
-    menu.appendChild(item);
-  }
-  if (bellFooter) menu.appendChild(bellFooter());
-}
-
-function openBellMenu() {
-  const menu = bellMenu();
-  if (menu.classList.contains("open")) {
-    closeMenus();
-    return;
-  }
-  renderBellMenu();
-  toggleMenu(bellBtn(), menu, "right");
-}
-
 /// Wire the client-side window controls (#win-controls) shown on the
 /// undecorated window we build off macOS — Linux/GNOME and the flatpak, where
 /// `titleBarStyle: Overlay` means nothing and a decorated window would put the
@@ -695,10 +559,6 @@ export function initTitlebar() {
     e.stopPropagation();
     openQuickOpen();
   });
-  bellBtn().addEventListener("click", (e) => {
-    e.stopPropagation();
-    openBellMenu();
-  });
   // "+ Add folder" opens the OS picker; get the menu out of its way. Chip
   // clicks close via the anchor-change listener below (delete buttons
   // stopPropagation, so pruning several anchors keeps the menu open).
@@ -711,8 +571,7 @@ export function initTitlebar() {
   // Follow the active anchor: a switch re-points the path/branch readout
   // immediately. The cached snapshot belongs to the previous root, so it's
   // dropped — the new root's watch (tree.js) answers with an immediate
-  // snapshot event. Bell entries are not per-workspace: an agent's notice is
-  // about the agent, wherever you happen to be standing.
+  // snapshot event.
   onAnchorChange(() => {
     closeMenus();
     activeSnap = null;
@@ -729,25 +588,6 @@ export function initTitlebar() {
     activeSnapRoot = root;
     lastCwd = root;
     paintGitReadout(snapshot);
-  });
-  // Agent notices from the fleet poll (dashboard.js). Listened for rather
-  // than imported: dashboard.js must keep running under bun's document stub,
-  // and this module's graph (terminals, quickopen, menu) would not survive
-  // there. The detail carries its own onClick — the fleet knows how to get
-  // back to the agent, the bell only knows how to hold the notice.
-  window.addEventListener("fleet-notify", (e) => {
-    const { title, body, onClick } = e.detail ?? {};
-    if (!title) return;
-    notifyBell(title, body, onClick);
-  });
-  // Blocked-agent count from the fleet poll (dashboard.js ringBell): number
-  // the bell and the dock icon.
-  window.addEventListener("agents-blocked", (e) => {
-    const n = Number(e.detail) || 0;
-    if (n === blockedCount) return;
-    blockedCount = n;
-    paintBell();
-    invoke("set_dock_badge", { count: n }).catch(() => {});
   });
   // Connection liveness from the ssh manager: emitted when a connection is
   // established, when a pooled one is found dead, and when one is dropped for
@@ -766,7 +606,6 @@ export function initTitlebar() {
     const c = activeConn();
     if (c && connKey(c) === key) paintConn();
   });
-  paintBell();
   refresh();
   // No poll: anchored readouts are event-driven above. Only the anchorless
   // fallback (shell cwd + one-shot git_status) still needs nudging — a

@@ -40,9 +40,10 @@ const resolve = (v) => (typeof v === "function" ? v() : v);
 ///
 /// Ids are what the recent-first memory stores, so they're built from the
 /// parts of a row that don't change shape: the section and the e.key values
-/// it fires on (⌘1 ⌘2 ⌘3 loses a chord and a word when the fleet experiment
-/// is off, but never an `on` key), or the CodeMirror key name for the
-/// editor's rows.
+/// it fires on (a function-valued row may change its chord or its wording from
+/// one call to the next, but never an `on` key), or the CodeMirror key name
+/// for the editor's rows. No KEYMAP row is function-valued or hidden today;
+/// both stay for the next experiment whose switch should reshape a row.
 export function collectCommands({ globalSections = [], editorBindings = [], editorFocused = false } = {}) {
   const out = [];
   for (const section of globalSections) {

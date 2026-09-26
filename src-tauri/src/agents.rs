@@ -337,8 +337,8 @@ fn spawn_args(p: &SpawnParams) -> Result<Vec<String>, String> {
     }
     // `stdio` routes tool-permission checks over the stdin/stdout control
     // channel as can_use_tool control_requests: they land in out.ndjson,
-    // where a fleet card can surface them and answers.rs can answer them by
-    // writing back into the FIFO. Without this flag the CLI resolves
+    // where the ⌘⇧A fleet palette can surface them and answers.rs can answer
+    // them by writing back into the FIFO. Without this flag the CLI resolves
     // permissions locally and nobody outside the process ever sees them.
     args.push("--permission-prompt-tool".into());
     args.push("stdio".into());
@@ -354,8 +354,8 @@ fn spawn_args(p: &SpawnParams) -> Result<Vec<String>, String> {
 
 // The meta.jsonl line written at spawn — the identity any device reads
 // without attaching. `started_by` + `started_at` here and the host patch the
-// spawn script appends (spawn_script) are the run's provenance: enough for a
-// card to say "started by cron · ran 22m" from the directory alone.
+// spawn script appends (spawn_script) are the run's provenance: who started
+// it, where and when, read from the directory alone.
 fn spawn_meta(p: &SpawnParams) -> String {
     serde_json::json!({
         "agent_id": p.agent_id,
@@ -477,8 +477,8 @@ mod liveness_tests {
         format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default())
     }
 
-    // One agent's row as hut-core's listing reports it (the app's agents_list
-    // serves cards from it), under the scratch $HOME.
+    // One agent's row as hut-core's listing reports it (the app's agents_list,
+    // and through it fleet_list, answers from it), under the scratch $HOME.
     fn listed(home: &Path, id: &str) -> serde_json::Value {
         let host = hut_core::agents::Host { home: home.to_path_buf(), path: std::env::var("PATH").unwrap_or_default() };
         let rows = hut_core::agents::list(&host).expect("list agents");
@@ -761,7 +761,7 @@ mod headless_spawn_tests {
     fn provenance_roundtrips_from_spawn_to_an_unattached_reader() {
         // The #24 contract end to end: spawn writes started_by/started_at in
         // meta and the script appends the executing host's name; hut-core's
-        // listing — the exact path agents_list serves cards from — must hand
+        // listing — the exact path agents_list and fleet_list read — must hand
         // all three back without anyone ever attaching.
         let home = temp_home("prov");
         let p = SpawnParams {

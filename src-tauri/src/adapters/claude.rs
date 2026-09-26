@@ -10,31 +10,29 @@
 // *content*, not paths, so the same function serves a local dir read and a
 // tail shipped over SSH.
 //
-// This is the only adapter that can read a permission ask or a token count out
-// of a directory, because it is the only one that knows the CLI's wire format.
-// Its `Caps` say so, and a card renders accordingly.
+// This is the only adapter that can read a permission ask out of a directory,
+// because it is the only one that knows the CLI's wire format. Its `Caps` say
+// so, and the fleet palette offers its answer keys accordingly.
 
 use serde_json::{json, Value};
 
 use super::{
-    clip, last_stderr_line, AgentAdapter, AgentSnapshot, Caps, DirSnapshot, ToolCall, GONE_NOTE,
+    clip, last_stderr_line, AgentAdapter, AgentSnapshot, Caps, DirSnapshot, GONE_NOTE,
 };
 
 pub(crate) struct ClaudeAdapter;
 
 impl AgentAdapter for ClaudeAdapter {
     fn capabilities(&self) -> Caps {
-        // Everything: the control channel carries permission answers and
-        // replies, the stream carries usage and names every tool call.
-        Caps { answer_permission: true, reply: true, usage: true, tool_tail: true }
+        // The control channel carries permission answers.
+        Caps { answer_permission: true }
     }
 
     fn derive(&self, live: bool, snap: &DirSnapshot) -> AgentSnapshot {
         let tail = read_tail(&snap.out_tail);
-        let tools = tail.tools.clone();
         let session_id = tail.session_id.clone();
         let (state, detail) = derive_state(live, snap, tail);
-        AgentSnapshot { state, detail, tools, session_id }
+        AgentSnapshot { state, detail, session_id }
     }
 
     /// The CLI's own resume flag. The id is not quoted here — fleet.rs only
@@ -55,27 +53,23 @@ enum Sig {
     /// A completed turn: the CLI's closing record, with its text.
     Result { is_error: bool, text: String },
     /// An unanswered `can_use_tool` request — the agent is stalled on you.
-    Permission { tool: String, command: String },
+    /// `request_id` is the exact JSON the CLI minted (number or string), so
+    /// an answer can name the request that was on screen and the answer
+    /// guard can refuse it if a newer one has taken its place.
+    Permission { tool: String, command: String, request_id: Value },
 }
 
 /// What one pass over the tail yields: the last significant line's class, the
 /// last assistant text seen anywhere in the window (the question / summary
-/// candidate), the recent tool calls the card's activity window draws, and the
-/// session id the stream announced.
+/// candidate), and the session id the stream announced.
 struct TailRead {
     sig: Sig,
     last_assistant: String,
-    tools: Vec<ToolCall>,
     session_id: Option<String>,
 }
 
-/// How many recent tool calls ride along on a fleet entry — the card's
-/// activity window is five lines (agentCard.js TAIL_LINES), and the overlay
-/// reads the agent dir itself for anything older.
-const TOOL_TAIL_LINES: usize = 5;
-
-/// The one-line gist of a tool input, mirroring the frontend's `toolHint` so
-/// the palette sub-row and the card's tool chips describe a call identically.
+/// The one-line gist of a tool input — the command, path or pattern a call
+/// acted on — which the palette's waiting sub-row shows in its chip.
 fn tool_hint(input: &Value) -> String {
     for key in ["command", "file_path", "path", "pattern", "url", "description"] {
         if let Some(s) = input.get(key).and_then(|v| v.as_str()) {
@@ -112,7 +106,6 @@ fn assistant_text(v: &Value) -> String {
 fn read_tail(out_tail: &str) -> TailRead {
     let mut sig = Sig::None;
     let mut last_assistant = String::new();
-    let mut tools: Vec<ToolCall> = vec![];
     let mut session_id: Option<String> = None;
     for line in out_tail.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
@@ -122,13 +115,9 @@ fn read_tail(out_tail: &str) -> TailRead {
                 if !text.is_empty() {
                     last_assistant = text;
                 }
-                collect_tool_uses(&v, &mut tools);
                 sig = Sig::Activity;
             }
-            Some("user") => {
-                settle_tool_results(&v, &mut tools);
-                sig = Sig::Activity;
-            }
+            Some("user") => sig = Sig::Activity,
             Some("system") => {
                 // `init` opens a session and names it. A *resumed* session
                 // opens a second one with a new id, so the last init line in
@@ -143,11 +132,6 @@ fn read_tail(out_tail: &str) -> TailRead {
                 sig = Sig::Activity;
             }
             Some("result") => {
-                // The turn is over: nothing can still be in flight, whatever
-                // the stream did or didn't say about the last result block.
-                for t in tools.iter_mut() {
-                    t.running = false;
-                }
                 sig = Sig::Result {
                     is_error: v["is_error"].as_bool().unwrap_or(false)
                         || v["subtype"].as_str().is_some_and(|s| s != "success"),
@@ -159,6 +143,7 @@ fn read_tail(out_tail: &str) -> TailRead {
                     sig = Sig::Permission {
                         tool: v["request"]["tool_name"].as_str().unwrap_or("tool").to_string(),
                         command: tool_hint(&v["request"]["input"]),
+                        request_id: v["request_id"].clone(),
                     };
                 } else {
                     sig = Sig::Activity;
@@ -169,44 +154,7 @@ fn read_tail(out_tail: &str) -> TailRead {
             _ => {}
         }
     }
-    if tools.len() > TOOL_TAIL_LINES {
-        tools.drain(..tools.len() - TOOL_TAIL_LINES);
-    }
-    TailRead { sig, last_assistant, tools, session_id }
-}
-
-/// Append the tool_use blocks of one assistant message, oldest first. A call
-/// starts out running: the tail is read forwards, so the result that settles
-/// it (if any) is still ahead of us.
-fn collect_tool_uses(v: &Value, tools: &mut Vec<ToolCall>) {
-    let Some(blocks) = v["message"]["content"].as_array() else { return };
-    for b in blocks {
-        if b["type"] != "tool_use" {
-            continue;
-        }
-        tools.push(ToolCall {
-            id: b["id"].as_str().unwrap_or_default().to_string(),
-            tool: b["name"].as_str().unwrap_or("tool").to_string(),
-            arg: tool_hint(&b["input"]),
-            running: true,
-        });
-    }
-}
-
-/// Settle the calls a user message carries results for. A result whose
-/// tool_use landed before the window starts has nothing to settle — the id
-/// simply doesn't match, and the line is dropped.
-fn settle_tool_results(v: &Value, tools: &mut [ToolCall]) {
-    let Some(blocks) = v["message"]["content"].as_array() else { return };
-    for b in blocks {
-        if b["type"] != "tool_result" {
-            continue;
-        }
-        let Some(id) = b["tool_use_id"].as_str() else { continue };
-        for t in tools.iter_mut().filter(|t| t.id == id) {
-            t.running = false;
-        }
-    }
+    TailRead { sig, last_assistant, session_id }
 }
 
 /// Derive the state and its detail. Liveness outranks the transcript: a dead
@@ -216,9 +164,14 @@ fn settle_tool_results(v: &Value, tools: &mut [ToolCall]) {
 fn derive_state(live: bool, snap: &DirSnapshot, tail: TailRead) -> (&'static str, Value) {
     if live {
         match tail.sig {
-            Sig::Permission { tool, command } => (
+            Sig::Permission { tool, command, request_id } => (
                 "waiting-on-you",
-                json!({ "reason": "permission", "tool": tool, "command": command }),
+                json!({
+                    "reason": "permission",
+                    "tool": tool,
+                    "command": command,
+                    "requestId": request_id,
+                }),
             ),
             Sig::Result { is_error: true, text } => ("error", error_detail(text, snap)),
             Sig::Result { is_error: false, text } => {
@@ -308,44 +261,6 @@ mod tests {
         json!({ "type": "result", "subtype": "success", "is_error": false, "result": text })
     }
 
-    // --- the tool tail the card's activity window draws ---------------------
-
-    fn tool_call(id: &str, name: &str, cmd: &str) -> Value {
-        json!({ "type": "assistant", "message": { "role": "assistant",
-            "content": [ { "type": "tool_use", "id": id, "name": name,
-                           "input": { "command": cmd } } ] } })
-    }
-
-    fn tool_done(id: &str) -> Value {
-        json!({ "type": "user", "message": { "role": "user",
-            "content": [ { "type": "tool_result", "tool_use_id": id, "content": "ok" } ] } })
-    }
-
-    #[test]
-    fn the_tool_tail_carries_the_gist_of_each_call_and_marks_the_unsettled_one() {
-        let lines = [tool_call("t1", "Bash", "cargo test"), tool_done("t1"),
-                     tool_call("t2", "Bash", "cargo clippy")];
-        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
-        let tail = read_tail(&text);
-        assert_eq!(tail.tools.len(), 2);
-        assert_eq!(tail.tools[0].tool, "Bash");
-        assert_eq!(tail.tools[0].arg, "cargo test");
-        assert!(!tail.tools[0].running, "a settled call is not running");
-        assert!(tail.tools[1].running, "the call with no result is still in flight");
-    }
-
-    #[test]
-    fn a_closing_result_settles_every_call_and_the_tail_keeps_only_the_last_five() {
-        let mut lines: Vec<Value> =
-            (0..8).map(|i| tool_call(&format!("t{i}"), "Read", &format!("f{i}.rs"))).collect();
-        lines.push(result_ok("done"));
-        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
-        let tail = read_tail(&text);
-        assert_eq!(tail.tools.len(), TOOL_TAIL_LINES);
-        assert_eq!(tail.tools[0].arg, "f3.rs", "oldest lines slide out the top");
-        assert!(tail.tools.iter().all(|t| !t.running), "a finished turn has nothing in flight");
-    }
-
     // --- the session id the stream announces ---------------------------------
 
     fn init(session_id: &str) -> Value {
@@ -408,6 +323,39 @@ mod tests {
         // "Bash cargo sqlx migrate run is waiting for permission".
         assert_eq!(detail["tool"], "Bash");
         assert_eq!(detail["command"], "cargo sqlx migrate run");
+        // …and answers with this one, so ⌥A can only ever approve the
+        // request that was on screen (agent_answer_permission's guard).
+        assert_eq!(detail["requestId"], 7);
+    }
+
+    #[test]
+    fn a_string_request_id_rides_the_permission_detail_verbatim() {
+        // The CLI mints either shape; the answer guard compares the exact
+        // JSON value, so the detail must not coerce one into the other.
+        let d = fixture_dir("perm_str");
+        write_out(&d, &[
+            json!({ "type": "control_request", "request_id": "req_42", "request": {
+                "subtype": "can_use_tool", "tool_name": "Edit",
+                "input": { "file_path": "src/lib.rs" } } }),
+        ]);
+        let (_, detail) = derive_dir(&d, true);
+        assert_eq!(detail["requestId"], "req_42");
+    }
+
+    #[test]
+    fn the_newest_permission_request_is_the_one_the_detail_names() {
+        let d = fixture_dir("perm_two");
+        write_out(&d, &[
+            json!({ "type": "control_request", "request_id": 7, "request": {
+                "subtype": "can_use_tool", "tool_name": "Bash",
+                "input": { "command": "ls" } } }),
+            json!({ "type": "control_request", "request_id": 8, "request": {
+                "subtype": "can_use_tool", "tool_name": "Bash",
+                "input": { "command": "rm -rf build" } } }),
+        ]);
+        let (_, detail) = derive_dir(&d, true);
+        assert_eq!(detail["requestId"], 8);
+        assert_eq!(detail["command"], "rm -rf build");
     }
 
     #[test]
@@ -559,8 +507,8 @@ mod tests {
     // --- the adapter face over those functions --------------------------------
 
     #[test]
-    fn the_adapter_hands_back_the_same_state_and_the_tool_tail_together() {
-        let lines = [tool_call("t1", "Bash", "cargo test"),
+    fn the_adapter_hands_back_the_state_and_its_detail() {
+        let lines = [tool_use(),
                      json!({ "type": "control_request", "request": {
                          "subtype": "can_use_tool", "tool_name": "Bash",
                          "input": { "command": "cargo test" } } })];
@@ -571,8 +519,9 @@ mod tests {
         let got = ClaudeAdapter.derive(true, &snap);
         assert_eq!(got.state, "waiting-on-you");
         assert_eq!(got.detail["tool"], "Bash");
-        assert_eq!(got.tools.len(), 1, "the tail rides along with the state");
-        assert!(got.tools[0].running);
+        // No request_id on the line: the detail says so rather than inventing
+        // one, and the answer falls back to whatever request is pending.
+        assert_eq!(got.detail["requestId"], Value::Null);
     }
 
     #[test]

@@ -1,17 +1,16 @@
-// answers: acting on a detached agent's pending prompt from its fleet card,
-// addressed by agent id alone, ported from src-tauri/src/answers.rs for
-// hut-server (the app's copy still serves its local and SSH agents; until
-// it moves here a fix to one belongs in both).
+// answers: acting on a detached agent's pending permission prompt from the
+// ⌘⇧A fleet palette, addressed by agent id alone, ported from
+// src-tauri/src/answers.rs for hut-server (the app's copy still serves its
+// local agents; until it moves here a fix to one belongs in both).
 //
 // A `can_use_tool` permission request is answered by writing the CLI's
-// `control_response` frame into the agent's FIFO; a free-text reply is the
-// user turn the composer writes. Nothing is held open in between: the
-// pending request is read from the transcript tail, the frame is built
-// here, and one shell snippet on the agent's host checks liveness, takes
-// the claim and writes the frame.
+// `control_response` frame into the agent's FIFO. Nothing is held open in
+// between: the pending request is read from the transcript tail, the frame
+// is built here, and one shell snippet on the agent's host checks liveness,
+// takes the claim and writes the frame.
 //
-// The claim guard: two viewers can click the same "waiting on you" card
-// within a second, from two devices. The CLI consumes a permission answer
+// The claim guard: two viewers can answer the same stalled prompt within a
+// second, from two devices. The CLI consumes a permission answer
 // once; a second one is noise at best and answers a different prompt at
 // worst. So before any FIFO write the snippet creates `answered.<key>` in
 // the agent dir with noclobber (atomic on the one filesystem every viewer's
@@ -118,18 +117,6 @@ fn permission_frame(pending: &PendingPermission, decision: &str) -> Result<Strin
 
 fn bad_decision(decision: &str) -> CoreError {
     CoreError::Invalid(format!("bad decision: {decision} (allow | always | deny)"))
-}
-
-/// The user turn for a quick reply, as the composer writes it, with the
-/// `origin` that says a person typed it.
-fn text_frame(text: &str) -> String {
-    json!({
-        "type": "user",
-        "message": { "role": "user", "content": text },
-        "parent_tool_use_id": null,
-        "origin": { "kind": "human" }
-    })
-    .to_string()
 }
 
 // --- the claim ----------------------------------------------------------------------
@@ -306,35 +293,11 @@ fn request_id_key(rid: &Value) -> String {
     }
 }
 
-/// A text reply's claim key: the identity of the last conversation line of
-/// the tail (for a question, the closing `result`): its uuid, else the
-/// message id, else a digest of the line. Every viewer reading the same
-/// stalled transcript derives the same key.
-fn text_claim_key(tail: &str) -> String {
-    let mut last: Option<String> = None;
-    for line in tail.lines() {
-        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
-        if matches!(v["type"].as_str(), Some("assistant" | "user" | "system" | "result" | "control_request")) {
-            last = Some(
-                v["uuid"]
-                    .as_str()
-                    .map(str::to_string)
-                    .or_else(|| v["message"]["id"].as_str().map(str::to_string))
-                    .unwrap_or_else(|| format!("h{:016x}", fnv1a(line))),
-            );
-        }
-    }
-    match last {
-        Some(id) => format!("txt-{id}"),
-        None => "txt-empty".into(),
-    }
-}
-
 // --- commands -----------------------------------------------------------------------
 
 /// Answer agent `id`'s pending tool-permission request with `decision`
-/// (allow | always | deny). `request_id`, when the card knows it, guards
-/// against the prompt having changed since the card was drawn. Answers
+/// (allow | always | deny). `request_id`, when the caller knows it, guards
+/// against the prompt having changed since the caller last read it. Answers
 /// `{ sent, requestId, tool, decision }`, or `sent: false` with who
 /// answered first.
 pub fn answer_permission(
@@ -360,16 +323,4 @@ pub fn answer_permission(
         o.insert("decision".into(), Value::String(decision.to_string()));
     }
     Ok(result)
-}
-
-/// Send agent `id` a one-line reply (trimmed; all-whitespace is refused),
-/// claimed on the question it answers.
-pub fn answer_text(host: &Host, id: &str, text: &str) -> Result<Value, CoreError> {
-    check_id(id)?;
-    let text = text.trim();
-    if text.is_empty() {
-        return Err(CoreError::Invalid("empty reply — nothing sent".into()));
-    }
-    let key = text_claim_key(&transcript_tail(host, id)?);
-    deliver(host, id, &key, &text_frame(text))
 }

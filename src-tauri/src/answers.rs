@@ -1,5 +1,5 @@
-// Answering an agent: acting on its pending prompt straight from a fleet card
-// (05-agent-cards.html), addressed by agent id alone.
+// Answering an agent: acting on its pending prompt without attaching to it —
+// the fleet palette's ⌥A / ⌥D — addressed by agent id alone.
 //
 // A `can_use_tool` permission request is answered by writing a
 // `control_response` frame into the agent's control FIFO. These commands
@@ -182,41 +182,15 @@ fn permission_frame(pending: &PendingPermission, decision: &str) -> Result<Strin
     Ok(msg.to_string())
 }
 
-/// The user-turn line for a quick reply, exactly as agent_send writes it for
-/// an attached conversation: same envelope, same `origin` assertion (this path
-/// exists only for a person typing into the card's reply field — see
-/// agent_send for why an unclassified turn is not the same as a human one).
-fn text_frame(text: &str) -> String {
-    json!({
-        "type": "user",
-        "message": { "role": "user", "content": text },
-        "parent_tool_use_id": null,
-        "origin": { "kind": "human" }
-    })
-    .to_string()
-}
-
-/// The card's reply field sends one line; an all-whitespace reply is a
-/// misclick, not a message. Returns the trimmed text.
-fn validate_text(text: &str) -> Result<&str, String> {
-    let t = text.trim();
-    if t.is_empty() {
-        Err("empty reply — nothing sent".into())
-    } else {
-        Ok(t)
-    }
-}
-
 // --- the claim guard ---------------------------------------------------------
 //
-// Two viewers can see the same "waiting on you" card and click within the same
+// Two viewers can see the same stalled prompt and answer it within the same
 // second — from two devices, against an agent on a third machine. The CLI
-// consumes a permission answer exactly once; a second control_response (or a
-// doubled reply) is at best noise and at worst answers a DIFFERENT prompt that
-// arrived in between. The guard is an atomic claim file in the agent dir on
-// the agent's OWN host — the one filesystem every answering viewer already
-// routes through — keyed by the pending request's identity, taken *before*
-// any FIFO write:
+// consumes a permission answer exactly once; a second control_response is at
+// best noise and at worst answers a DIFFERENT prompt that arrived in between.
+// The guard is an atomic claim file in the agent dir on the agent's OWN host —
+// the one filesystem every answering viewer already routes through — keyed by
+// the pending request's identity, taken *before* any FIFO write:
 //
 //   answered.<key>   created O_CREAT|O_EXCL (shell noclobber), content
 //                    {"host","at","state"} — "claiming" while the write is in
@@ -449,44 +423,15 @@ fn request_id_key(rid: &Value) -> String {
     }
 }
 
-/// The claim key for a free-text reply: the identity of the prompt being
-/// answered — the last conversation-position line of the tail (for a question
-/// face that is the closing `result`). Two viewers reading the same stalled
-/// transcript derive the same key and race one claim; once the reply lands,
-/// the stream grows and the next question keys differently. Preference order:
-/// the line's own uuid, the assistant message id, else a digest of the line —
-/// all deterministic across viewers.
-fn text_claim_key(tail: &str) -> String {
-    let mut last: Option<String> = None;
-    for line in tail.lines() {
-        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
-        match v["type"].as_str() {
-            Some("assistant") | Some("user") | Some("system") | Some("result")
-            | Some("control_request") => {
-                let id = v["uuid"]
-                    .as_str()
-                    .map(str::to_string)
-                    .or_else(|| v["message"]["id"].as_str().map(str::to_string))
-                    .unwrap_or_else(|| format!("h{:016x}", fnv1a(line)));
-                last = Some(id);
-            }
-            _ => {}
-        }
-    }
-    match last {
-        Some(id) => format!("txt-{id}"),
-        None => "txt-empty".into(),
-    }
-}
-
 // --- commands ----------------------------------------------------------------
 
 /// Answer an unattached agent's pending tool-permission request — the fleet
-/// card's allow once / always / deny, addressed by agent id on this machine
+/// palette's allow once / deny (`always` too, for any caller that offers it),
+/// addressed by agent id on this machine
 /// (a remote `conn` is its hut-server's). The pending request is read from
 /// the transcript tail; `request_id`, when the caller knows
 /// which request it is answering, guards against the prompt having changed
-/// between the card render and the click.
+/// between the render and the answer.
 #[tauri::command(async)]
 pub fn agent_answer_permission(
     agent_id: String,
@@ -517,23 +462,6 @@ pub fn agent_answer_permission(
         o.insert("decision".into(), Value::String(decision));
     }
     Ok(result)
-}
-
-/// Send a one-line free-text reply to an unattached agent — the question
-/// face's `reply — ↵ sends without opening`. Same addressing and transports
-/// as agent_answer_permission; the frame is the same user turn agent_send
-/// writes, so the CLI treats the couch reply exactly like a composer turn.
-/// The claim is keyed on the question being answered (the tail's identity),
-/// so two viewers replying to the same stalled question race one claim while
-/// a later, different question is freely answerable.
-#[tauri::command(async)]
-pub fn agent_answer_text(agent_id: String, text: String, conn: Option<SshConn>) -> Result<Value, String> {
-    crate::remote::local_only(conn.as_ref())?;
-    check_id(&agent_id)?;
-    let frame = text_frame(validate_text(&text)?);
-    let (out, _) = run_local(&tail_script(&agent_id))?;
-    let key = text_claim_key(&parse_tail(&out)?);
-    deliver(&agent_id, &key, &frame)
 }
 
 // --- tests -------------------------------------------------------------------
@@ -659,35 +587,6 @@ mod frame_tests {
     fn an_unknown_decision_is_rejected_before_any_frame_exists() {
         let err = permission_frame(&pending(json!(1)), "yolo").unwrap_err();
         assert!(err.contains("bad decision"), "got {err}");
-    }
-}
-
-#[cfg(test)]
-mod text_frame_tests {
-    use super::*;
-
-    #[test]
-    fn the_reply_frame_is_byte_identical_to_agent_sends_user_turn() {
-        // What agent_send writes for `text` with no content blocks: the same
-        // json! construction, so the CLI cannot tell a card reply from a
-        // composer turn (origin asserted human and all — prompt-expansion
-        // passes gated on isHumanTypedPrompt must fire for couch replies too).
-        let text = "staging only";
-        let attached = json!({
-            "type": "user",
-            "message": { "role": "user", "content": Value::String(text.into()) },
-            "parent_tool_use_id": null,
-            "origin": { "kind": "human" }
-        })
-        .to_string();
-        assert_eq!(text_frame(text), attached);
-    }
-
-    #[test]
-    fn replies_are_trimmed_and_empty_ones_are_refused() {
-        assert_eq!(validate_text("  staging only \n").unwrap(), "staging only");
-        assert!(validate_text("   \n").is_err(), "a misclick must not cost a user turn");
-        assert!(validate_text("").is_err());
     }
 }
 
@@ -1021,41 +920,6 @@ mod fifo_tests {
     }
 
     #[test]
-    fn a_text_reply_reaches_a_fixture_fifo_reader_byte_for_byte() {
-        let home = temp_home("e2e_text");
-        let (d, mut live) = live_agent_dir(&home, "ag_e2e2");
-        let mut reader = fifo_reader(&d);
-        let frame = text_frame("staging only — don't touch the prod-shaped set");
-        let (out, err) = sh_home(&home, &deliver_script("ag_e2e2", &frame, &claim_for("txt-q1")));
-        let got = wait_got(&d, &mut reader, 8);
-        let _ = live.kill();
-        let _ = live.wait();
-        let _ = std::fs::remove_dir_all(&home);
-        let result = parse_deliver(&out, &err).expect("delivery reports success");
-        assert_eq!(result["sent"], true);
-        assert_eq!(got, format!("{frame}\n"));
-    }
-
-    #[test]
-    fn a_reply_with_shell_hostile_text_survives_the_quoting() {
-        // The reply is interpolated into a shell script; quotes, dollars and
-        // backslashes must come out the other side untouched.
-        let home = temp_home("e2e_quoting");
-        let (d, mut live) = live_agent_dir(&home, "ag_quote1");
-        let mut reader = fifo_reader(&d);
-        let frame = text_frame(r#"yes — run `rm -rf "$TMP"` and it's fine \o/ '"#);
-        let (out, err) = sh_home(&home, &deliver_script("ag_quote1", &frame, &claim_for("txt-q1")));
-        let got = wait_got(&d, &mut reader, 8);
-        let _ = live.kill();
-        let _ = live.wait();
-        let _ = std::fs::remove_dir_all(&home);
-        parse_deliver(&out, &err).expect("delivery reports success");
-        assert_eq!(got, format!("{frame}\n"));
-        let v: Value = serde_json::from_str(got.trim()).expect("still valid NDJSON");
-        assert_eq!(v["message"]["content"], r#"yes — run `rm -rf "$TMP"` and it's fine \o/ '"#);
-    }
-
-    #[test]
     fn only_safe_ids_reach_a_script() {
         assert!(check_id("ag_x2c81mfq0d").is_ok());
         assert!(check_id("ag_$(reboot)").is_err());
@@ -1367,33 +1231,6 @@ mod claim_tests {
         assert_eq!(a, claim_file_name(&"a".repeat(300)), "same key, same file, every time");
         assert_ne!(a, b, "the digest keeps distinct long keys distinct");
         assert!(a.len() < 128, "claim names stay well under filename limits: {}", a.len());
-    }
-
-    #[test]
-    fn text_claims_key_on_the_question_being_answered() {
-        let q1 = json!({ "type": "result", "subtype": "success", "is_error": false,
-            "result": "Rotate the prod-shaped fixtures too?", "uuid": "res-uuid-1" });
-        let tail = format!("{q1}\n");
-        // Deterministic across viewers: both derive the same key from the
-        // same stalled transcript.
-        assert_eq!(text_claim_key(&tail), text_claim_key(&tail));
-        assert_eq!(text_claim_key(&tail), "txt-res-uuid-1", "the uuid is the identity");
-        // A later, different question keys differently — answerable again.
-        let q2 = json!({ "type": "result", "subtype": "success", "is_error": false,
-            "result": "And staging?", "uuid": "res-uuid-2" });
-        assert_eq!(text_claim_key(&format!("{q1}\n{q2}\n")), "txt-res-uuid-2");
-        // No uuid: the assistant message id, then a stable digest.
-        let a = json!({ "type": "assistant",
-            "message": { "id": "msg_01", "role": "assistant", "content": [] } });
-        assert_eq!(text_claim_key(&format!("{a}\n")), "txt-msg_01");
-        let bare = json!({ "type": "result", "subtype": "success", "result": "?" });
-        let k = text_claim_key(&format!("{bare}\n"));
-        assert!(k.starts_with("txt-h"), "digest fallback: {k}");
-        assert_eq!(k, text_claim_key(&format!("{bare}\n")), "digest is stable");
-        // Token deltas and acks after the question do not move the key.
-        let noise = json!({ "type": "stream_event", "event": {} });
-        assert_eq!(text_claim_key(&format!("{q1}\n{noise}\n")), "txt-res-uuid-1");
-        assert_eq!(text_claim_key(""), "txt-empty");
     }
 
     #[test]

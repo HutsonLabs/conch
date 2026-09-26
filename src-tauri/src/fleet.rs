@@ -33,7 +33,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tauri::Manager;
 
-use crate::adapters::{adapter_for, DirSnapshot, ToolCall, DEFAULT_RUNTIME, GONE_NOTE};
+use crate::adapters::{adapter_for, DirSnapshot, DEFAULT_RUNTIME, GONE_NOTE};
 use crate::ssh::SshConn;
 
 /// How long one host may take to answer before the merged list moves on
@@ -176,7 +176,7 @@ fn collect(
 // Per-host snapshot of the last successful answer, so a host that stops
 // answering — asleep, unplugged, mid-reboot — keeps showing its last-known
 // agents, tagged stale for the UI to dim, instead of vanishing or erroring.
-// "Vitals are last-known" is the cards' contract; this is where last-known
+// "Vitals are last-known" is the palette's contract; this is where last-known
 // lives. In-memory only: after an app restart the first fleet_list simply has
 // nothing cached, which renders as a silent host — the same honest answer.
 
@@ -293,27 +293,15 @@ fn enrich_entry(e: &mut Value, snap: Option<&DirSnapshot>) {
     let mtime = e["mtime"].as_u64().unwrap_or(0);
     let runtime = runtime_of(e);
     let adapter = adapter_for(&runtime);
-    let (state, detail, heartbeat, tools, lifted) = match snap {
+    let (state, detail, heartbeat, lifted) = match snap {
         Some(s) => {
             let got = adapter.derive(live, s);
-            (
-                got.state,
-                got.detail,
-                s.heartbeat.unwrap_or(mtime),
-                tool_tail_json(&got.tools),
-                got.session_id,
-            )
+            (got.state, got.detail, s.heartbeat.unwrap_or(mtime), got.session_id)
         }
         // No tails: liveness is all anyone knows, and that reading is the
         // same whatever the runtime — so it needs no adapter.
-        None if live => ("working", Value::Null, mtime, Value::Array(vec![]), None),
-        None => (
-            "exited",
-            json!({ "note": GONE_NOTE }),
-            mtime,
-            Value::Array(vec![]),
-            None,
-        ),
+        None if live => ("working", Value::Null, mtime, None),
+        None => ("exited", json!({ "note": GONE_NOTE }), mtime, None),
     };
     // The stream outranks meta: the transcript is where the id is minted, and
     // it is the only witness for an agent nobody was attached to (cron, `th
@@ -326,10 +314,9 @@ fn enrich_entry(e: &mut Value, snap: Option<&DirSnapshot>) {
         o.insert("stateDetail".into(), detail);
         o.insert("processGone".into(), Value::Bool(!live));
         o.insert("lastHeartbeat".into(), Value::from(heartbeat));
-        o.insert("toolTail".into(), tools);
         o.insert("runtime".into(), Value::String(runtime));
         o.insert("capabilities".into(), adapter.capabilities().json());
-        // The card's "open in terminal", spelled by the runtime and absent
+        // What ↵ in the fleet palette runs, spelled by the runtime and absent
         // both when the runtime can't be resumed and until the agent has
         // reported a session id — a resume with nothing to resume is not a
         // verb worth showing.
@@ -369,18 +356,6 @@ fn runtime_of(e: &Value) -> String {
         .filter(|s| !s.is_empty())
         .unwrap_or(DEFAULT_RUNTIME)
         .to_string()
-}
-
-/// The tool tail as the card reads it: `[{tool, arg, running}…]`, oldest
-/// first. The stream's tool_use ids stay on this side of the wire — the card
-/// has no use for them.
-fn tool_tail_json(tools: &[ToolCall]) -> Value {
-    Value::Array(
-        tools
-            .iter()
-            .map(|t| json!({ "tool": t.tool, "arg": t.arg, "running": t.running }))
-            .collect(),
-    )
 }
 
 // --- snapshots: this machine's agent dirs ------------------------------------
@@ -512,7 +487,7 @@ fn enumerate_hosts(app: &tauri::AppHandle) -> Vec<HostSpec> {
 // --- command -----------------------------------------------------------------
 
 /// Every agent on every known host, merged and host-tagged — the data behind
-/// the fleet palette (⌘⇧A) and the dashboard. Never fails as a whole: a host
+/// the fleet palette (⌘⇧A) and the new-agent dialog. Never fails as a whole: a host
 /// that won't answer is reported in `hosts` and simply contributes no agents.
 ///
 /// `scope: "local"` restricts the fan-out to this machine.
@@ -752,7 +727,7 @@ mod state_tests {
             let mut explicit = entry("ag_a", live, json!({ "cwd": "/tmp", "runtime": "claude" }));
             enrich_entry(&mut absent, Some(&snap));
             enrich_entry(&mut explicit, Some(&snap));
-            for field in ["state", "stateDetail", "processGone", "lastHeartbeat", "toolTail"] {
+            for field in ["state", "stateDetail", "processGone", "lastHeartbeat"] {
                 assert_eq!(absent[field], explicit[field], "{name}: {field} drifted");
             }
             assert_eq!(absent["runtime"], "claude", "{name}: absent means claude");
@@ -779,7 +754,6 @@ mod state_tests {
         assert_eq!(other["state"], "working", "an unknown runtime gets the generic floor");
         assert_eq!(other["runtime"], "codex", "the entry reports what was declared");
         assert_eq!(other["capabilities"]["answerPermission"], false);
-        assert_eq!(other["toolTail"], json!([]));
     }
 
     #[test]
@@ -789,7 +763,8 @@ mod state_tests {
         assert_eq!(claude["resumeCommand"], "claude --resume 5f2c-9a");
 
         // Nothing to resume yet: the agent has not reported an id, so the
-        // card gets no verb rather than a command with a hole in it.
+        // palette says it can't resume rather than run a command with a hole
+        // in it.
         let mut fresh = entry("ag_f", true, json!({ "runtime": "claude" }));
         enrich_entry(&mut fresh, None);
         assert!(fresh.get("resumeCommand").is_none());
@@ -885,10 +860,20 @@ mod state_tests {
     }
 
     #[test]
-    fn an_entry_without_a_snapshot_still_carries_an_empty_tool_tail() {
-        let mut e = json!({ "id": "ag_x", "live": true, "mtime": 5 });
-        enrich_entry(&mut e, None);
-        assert_eq!(e["toolTail"], json!([]), "the card reads toolTail unconditionally");
+    fn an_entry_carries_no_tool_tail_now_the_card_is_gone() {
+        // The dashboard card's activity window was the tail's only reader;
+        // the palette shows the pending ask, which stateDetail already names.
+        let mut bare = json!({ "id": "ag_x", "live": true, "mtime": 5 });
+        enrich_entry(&mut bare, None);
+        assert!(bare.get("toolTail").is_none(), "got {bare}");
+
+        let d = fixture_dir("no_tail");
+        write_out(&d, &[permission_ask()]);
+        let snap = local_snapshot(&d).expect("fixture snapshots");
+        let _ = std::fs::remove_dir_all(&d);
+        let mut e = entry("ag_t", true, json!({ "runtime": "claude" }));
+        enrich_entry(&mut e, Some(&snap));
+        assert!(e.get("toolTail").is_none(), "got {e}");
     }
 
     // --- heartbeat liveness ---------------------------------------------------

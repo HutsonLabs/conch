@@ -5,17 +5,31 @@
 // every connected SSH host — refreshed on open
 // and lightly polled while the palette is up. Status is read from the agent
 // dirs (~/.term-hut/agents) without attaching: the footer says so, and a
-// stalled permission prompt is one keystroke from unblocked (↵ on the
-// waiting row opens the session where you can answer it).
+// stalled permission prompt is one keystroke from unblocked — ⌥A allows the
+// pending tool once and ⌥D denies it, over the CLI's control protocol
+// (agent_answer_permission). That answer lives here because nothing else can
+// give it: ↵ resumes the session in a second process, and the headless one
+// stays blocked on its prompt until something writes the reply to its FIFO.
+// The answer names the request that was on screen (the adapter's requestId),
+// so a prompt that changed between the poll and the keypress is refused
+// rather than approved unseen.
+//
+// Stopping and deleting an agent live here for the same reason: nothing else
+// in the app reaches agent_stop / agent_forget, and without them agents pile
+// up in ~/.term-hut/agents on every host. ⌥⌫ stops the selected agent (its
+// dir and transcript stay); ⇧⌥⌫ deletes it, running or not, behind the app's
+// confirm, because the transcript goes with the dir.
 //
 // ↵ opens the selected agent's own session in a terminal tab; ⌘↵ opens AND
 // anchors — it activates (or, for a local agent, creates via anchorFolder)
 // the anchor for that agent's cwd + host and binds the agent to it, so the
-// workspace follows the session you just opened. Both fire an `agent-open`
-// CustomEvent on window carrying the whole entry; dashboard.js owns the one
-// handler that turns it into a resumed tab (cwd prefix, remote copy-out).
+// workspace follows the session you just opened. Either way the palette
+// resumes the agent itself: a local one in a new terminal tab that cd's to its
+// cwd first, a remote one by copying that same line for its host.
 import { invoke } from "./tauri.js";
 import { div, el, tildify } from "./dom.js";
+import { toast, confirmDialog } from "./toast.js";
+import { copyText } from "./clipboard.js";
 
 // The anchor half of ⌘↵ lives in anchors.js, imported lazily at choose time:
 // statically the palette would drag the whole anchors graph (ssh modal, menus,
@@ -39,8 +53,43 @@ export function _setFleetFetchForTest(fn) {
   fetchFleet = fn;
 }
 
+// Running a resume command means a PTY tab, which means terminals.js — a
+// module whose import graph (xterm, the shell integration, the anchor's
+// spawn) has no business loading just because the palette did. So it arrives
+// on demand, behind a seam: the tests own no terminal to spawn into.
+let runTab = async (command) => (await import("./terminals.js")).runInNewTab(command);
+export function _setRunInNewTabForTest(fn) {
+  runTab = fn;
+}
+// The answer leg, seamed like the fetcher and for the same reason.
+let answerPermission = (args) => invoke("agent_answer_permission", args);
+export function _setAnswerForTest(fn) {
+  answerPermission = fn;
+}
+// Stop and delete, seamed like the answer leg: (command, args) → invoke.
+let lifecycleCall = (command, args) => invoke(command, args);
+export function _setLifecycleForTest(fn) {
+  lifecycleCall = fn;
+}
+// Deleting is irreversible, so it goes through the app's confirm modal —
+// seamed because the suite's document stub runs no real modal.
+let confirmFn = (opts) => confirmDialog(opts);
+export function _setConfirmForTest(fn) {
+  confirmFn = fn;
+}
+// The toast, seamed too: toast.js keeps its host element from whichever test
+// file touched it first, so the tests read what was said here instead.
+let say = (message, kind) => toast(message, kind);
+export function _setToastForTest(fn) {
+  say = fn;
+}
+
 export const PLACEHOLDER = "agents everywhere — filter by label, cwd, or host";
-export const WAIT_HINT = "is waiting for permission — ↵ opens the session to answer it";
+/// The waiting sub-row's instruction. The answer keys when the runtime takes
+/// an answer — ↵ would resume a second process and leave this one blocked —
+/// and ↵ only for a runtime that can't, where opening the session is the way.
+export const WAIT_HINT = "is waiting for permission — ⌥A allows it once, ⌥D denies it";
+export const WAIT_HINT_OPEN = "is waiting for permission — ↵ opens the session to answer it";
 
 /// How often the open palette re-reads the fleet. Light on purpose: each tick
 /// is one fleet_list, served per-host from the backend's snapshot cache.
@@ -48,9 +97,9 @@ const POLL_MS = 3000;
 
 // --- state → presentation ----------------------------------------------------
 // The wire states of fleet.rs (derive_state) mapped to the mockup's badge and
-// state-chip classes. Chip labels are exact mockup copy; error wears the
-// cards' st-err (agent-cards.css), sibling to the st-working/st-wait/st-done/
-// st-dead set. Unknown states render as exited — quiet, never alarming.
+// state-chip classes. Chip labels are exact mockup copy; the st-* chips,
+// st-err included, live in agent-cards.css. Unknown states render as exited —
+// quiet, never alarming.
 export const FLEET_STATE_META = {
   "working": { badge: "abadge-working", chip: "st-working", label: "working" },
   "waiting-on-you": { badge: "abadge-needs-input", chip: "st-wait", label: "waiting on you" },
@@ -161,12 +210,48 @@ function findAnchorFor(A, a) {
   return hit?.id ?? null;
 }
 
-/// ↵ / ⌘↵. Both close the palette and broadcast `agent-open` with the whole
-/// entry, which dashboard.js resumes in a terminal tab. ⌘↵ additionally makes
-/// the agent's workspace the active anchor — creating it for a local cwd —
-/// and binds the agent to it (updateAnchor), so the tree and the editor land
-/// on the same repo the session opens in. Plain ↵ activates an anchor that
-/// already covers the agent but never creates or rebinds one.
+/// Single-quote a path for /bin/sh. Agent cwds come from meta.jsonl, not from
+/// a prompt, but a path with a space in it is ordinary and one with a quote in
+/// it must still not become two arguments.
+function shellQuote(s) {
+  return `'${String(s ?? "").replace(/'/g, `'\\''`)}'`;
+}
+
+/// The bare host name of a remote entry ("deck.local" for `ssh deck.local`),
+/// or null for one on this machine.
+function remoteHost(a) {
+  if (a.hostKind === "local" || !a.host) return null;
+  return a.host.startsWith("remote ") ? a.host.slice(7) : a.host;
+}
+
+/// Resume the agent's own session. The command is the runtime's (fleet.rs
+/// stamps it on the entry); the cd is ours, because a new tab spawns in the
+/// active workspace, which is very often not the agent's. A remote agent has
+/// no local tab that would be on its host, so the exact line is handed over
+/// to run there instead.
+async function resume(agent) {
+  const cmd = agent.resumeCommand;
+  if (!cmd) {
+    say(`${labelOf(agent)} can't be resumed from here — its dir is ~/.term-hut/agents/${agent.id}`, "info");
+    return;
+  }
+  const cwd = agent.meta?.cwd ?? "";
+  const line = cwd ? `cd ${shellQuote(cwd)} && ${cmd}` : cmd;
+  const host = remoteHost(agent);
+  if (host) {
+    const ok = await copyText(line);
+    say(ok ? `copied — run it on ${host}: ${line}` : `run it on ${host}: ${line}`, "info");
+    return;
+  }
+  await runTab(line);
+}
+
+/// ↵ / ⌘↵. Both close the palette and resume the agent (resume above). ⌘↵
+/// first makes the agent's workspace the active anchor — creating it for a
+/// local cwd — and binds the agent to it (updateAnchor), so the tree, the
+/// editor and the new tab all land on the repo the session runs in. Plain ↵
+/// activates an anchor that already covers the agent but never creates or
+/// rebinds one.
 async function choose(agent, { anchor = false } = {}) {
   if (!agent) return;
   closeFleetPalette();
@@ -183,20 +268,7 @@ async function choose(agent, { anchor = false } = {}) {
   } else if (A && anchorId) {
     A.setActiveAnchor(anchorId);
   }
-  window.dispatchEvent(
-    new CustomEvent("agent-open", {
-      detail: {
-        agent,
-        agentId: agent.id,
-        conn: agent.conn ?? null,
-        cwd: agent.meta?.cwd ?? null,
-        label: labelOf(agent),
-        host: agent.host ?? null,
-        anchorId: anchorId ?? null,
-        anchored: anchor,
-      },
-    })
-  );
+  await resume(agent);
 }
 
 // --- the palette -------------------------------------------------------------
@@ -252,8 +324,122 @@ function agentRow(a, i) {
   return row;
 }
 
+/// Whether the palette can answer this agent's pending prompt: it is waiting
+/// on a tool permission, its host is still answering (a stale row is only the
+/// last thing an unreachable host said, and an answer could only fail against
+/// it), and its runtime speaks a control protocol (an entry that doesn't say,
+/// from before the field, is the default claude runtime).
+function answerable(a) {
+  return (
+    !!a &&
+    !a.stale &&
+    a.state === "waiting-on-you" &&
+    a.stateDetail?.reason === "permission" &&
+    a.capabilities?.answerPermission !== false
+  );
+}
+
+/// Allow once or deny the pending permission, addressed to the agent's own
+/// host and to the request on screen (null from a host whose entries predate
+/// the field: the backend then answers whatever is pending). The palette
+/// stays up and re-reads the fleet, so the row leaves the waiting state in
+/// place of a toast being the only proof. Losing the claim to another viewer
+/// is a result, not an error — it says who answered, and never "allowed".
+async function answer(a, decision) {
+  const label = labelOf(a);
+  try {
+    const r = await answerPermission({
+      agentId: a.id,
+      decision,
+      requestId: a.stateDetail?.requestId ?? null,
+      conn: a.conn ?? null,
+    });
+    if (r?.sent === false) {
+      say(r.message || `${label}'s prompt was already answered`, "info");
+    } else {
+      const tool = r?.tool || a.stateDetail?.tool || "the tool";
+      say(`${decision === "deny" ? "denied" : "allowed"} ${tool} for ${label}`, "info");
+    }
+  } catch (e) {
+    say(`couldn't answer ${label}: ${e?.message ?? e}`, "error");
+  }
+  refresh();
+}
+
+/// Whether ⌥⌫ / ⇧⌥⌫ may act on this agent: only while its host answers — a
+/// stale row can't be reached to stop or delete. Says so when not.
+function reachable(a) {
+  if (!a) return false;
+  if (a.stale) {
+    say(`${labelOf(a)} is on a host that isn't answering`, "info");
+    return false;
+  }
+  return true;
+}
+
+/// ⌥⌫: kill the agent's process on its own host, keeping its dir, so the
+/// transcript stays readable and ↵ can still resume it.
+async function stop(a) {
+  if (!reachable(a)) return;
+  const label = labelOf(a);
+  if (!a.live) {
+    say(`${label} isn't running`, "info");
+    return;
+  }
+  try {
+    await lifecycleCall("agent_stop", { agentId: a.id, conn: a.conn ?? null });
+    say(`stopped ${label}`, "info");
+  } catch (e) {
+    say(`couldn't stop ${label}: ${e?.message ?? e}`, "error");
+  }
+  refresh();
+}
+
+/// ⇧⌥⌫: stop the agent if it runs and delete its dir, after the confirm.
+async function forget(a) {
+  if (!reachable(a)) return;
+  const label = labelOf(a);
+  const ok = await confirmFn({
+    title: "Delete this agent?",
+    body:
+      `${label} — its directory in ~/.term-hut/agents, transcript and all, ` +
+      "is removed. A running agent is stopped first. This can't be undone.",
+    confirmLabel: "delete",
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await lifecycleCall("agent_forget", { agentId: a.id, conn: a.conn ?? null });
+    say(`deleted ${label}`, "info");
+  } catch (e) {
+    say(`couldn't delete ${label}: ${e?.message ?? e}`, "error");
+  }
+  refresh();
+}
+
+/// The answer keys under the permission ask, clickable too. mousedown, as on
+/// the rows: a click would blur the input and close the palette first.
+function answerRow(a) {
+  const row = div("qopen-item subrow answer-row");
+  row.appendChild(el("span", "abadge"));
+  for (const [cls, key, label, decision] of [
+    ["answer-allow", "⌥A", "allow once", "allow"],
+    ["answer-deny", "⌥D", "deny", "deny"],
+  ]) {
+    const btn = el("button", "answer-btn " + cls);
+    btn.appendChild(el("b", null, key));
+    btn.append(` ${label}`);
+    btn.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      answer(a, decision);
+    });
+    row.appendChild(btn);
+  }
+  return row;
+}
+
 /// The selected waiting-on-you row's expansion: pending tool + the command
-/// in a chip + the mockup's one-keystroke promise.
+/// in a chip + how to answer it from here.
 function waitingSubRow(a) {
   const d = a.stateDetail ?? {};
   const row = div("qopen-item subrow");
@@ -264,7 +450,7 @@ function waitingSubRow(a) {
     body.appendChild(el("span", "chip", d.command));
     body.append(" ");
   }
-  body.append(WAIT_HINT);
+  body.append(answerable(a) ? WAIT_HINT : WAIT_HINT_OPEN);
   row.appendChild(body);
   return row;
 }
@@ -284,13 +470,15 @@ function render() {
     nodes.push(groupHeader(g));
     for (const a of g.agents) {
       nodes.push(agentRow(a, i));
-      // The selected waiting row expands its pending permission ask.
+      // The selected waiting row expands its pending permission ask, and
+      // the keys that answer it when its runtime can take an answer.
       if (
         i === sel &&
         a.state === "waiting-on-you" &&
         a.stateDetail?.reason === "permission"
       ) {
         nodes.push(waitingSubRow(a));
+        if (answerable(a)) nodes.push(answerRow(a));
       }
       i++;
     }
@@ -323,6 +511,16 @@ function onKey(e) {
   } else if (e.key === "Enter") {
     e.preventDefault();
     choose(flat[sel], { anchor: !!e.metaKey });
+  } else if (e.altKey && !e.metaKey && !e.ctrlKey && (e.code === "KeyA" || e.code === "KeyD")) {
+    // By physical key: on a Mac the option layer reports ⌥A as "å".
+    // Swallowed either way, so the glyph never lands in the filter.
+    e.preventDefault();
+    if (answerable(flat[sel])) answer(flat[sel], e.code === "KeyA" ? "allow" : "deny");
+  } else if (e.altKey && !e.metaKey && !e.ctrlKey && e.key === "Backspace") {
+    // Swallowed, so ⌥⌫ never word-deletes in the filter.
+    e.preventDefault();
+    if (e.shiftKey) forget(flat[sel]);
+    else stop(flat[sel]);
   }
 }
 
@@ -343,6 +541,8 @@ const FOOT_HINTS = [
   ["↵", "open"],
   ["⌘↵", "open + anchor"],
   ["esc", "close"],
+  ["⌥⌫", "stop"],
+  ["⇧⌥⌫", "delete"],
 ];
 
 function footRow() {
@@ -419,7 +619,8 @@ export function openFleetPalette() {
 // .qopen-foot) is reused untouched; agent-cards.css provides the global
 // .state-chip/.st-* set. This block adds only what the fleet rows need:
 // the search-icon input row, badges/chips scoped to the palette, group
-// headers, the host chip, recency, the waiting sub-row, and stale dimming.
+// headers, the host chip, recency, the waiting sub-row and its answer keys,
+// and stale dimming.
 const CSS = `
 .fleet-inputrow{display:flex;align-items:center;gap:0.5rem;
   border-bottom:1px solid var(--border);padding-left:0.875rem}
@@ -451,6 +652,12 @@ const CSS = `
   padding:1px 5px;border-radius:5px}
 .fleet-palette .qopen-item.subrow{padding-top:0}
 .fleet-palette .subrow .abadge{background:transparent;animation:none}
+.fleet-palette .answer-row{gap:0.375rem}
+.fleet-palette .answer-btn{font:inherit;font-size:0.6875rem;color:var(--subtext);
+  background:var(--bg-alt);border:1px solid var(--border);border-radius:0.3125rem;
+  padding:0 0.375rem;cursor:pointer}
+.fleet-palette .answer-btn:hover{color:var(--text);border-color:var(--border-strong)}
+.fleet-palette .answer-btn b{font-weight:600;color:var(--text)}
 .fleet-palette .qopen-group.stale,.fleet-palette .qopen-item.stale{opacity:0.45}
 `;
 
