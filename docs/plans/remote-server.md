@@ -890,3 +890,42 @@ Its items are kept below only as a record of what was removed.
     - **`Sessions::close` is test-only** (`#[cfg(test)]`): its one caller is
       the unit test written for unpairing a device. Deleting that test, then
       `close`, is for the test author.
+
+- **2026-09-26, Fleet dashboard and Notifications removed (owner request).**
+  - **The owner removed the Fleet dashboard and Notifications experiments;**
+    the Experiments settings page stays, empty, for future experiments. The
+    ⌘⇧A fleet palette and the new-agent dialog are the surviving agent
+    surfaces, so `fleet_list`, `new_agent_launch` and
+    `agent_answer_permission` stay. The palette now answers an unattended
+    agent's stalled permission prompt itself (⌥A allow once, ⌥D deny, over
+    `agent_answer_permission` with the agent's conn), because ↵ resumes the
+    session in a second process and leaves the headless one blocked.
+  - **What went with them.** In the app: `announce.rs` (the
+    `announce://event` poller), `tauri-plugin-notification` with its
+    `notification:default` capability, `set_dock_badge`, `housekeep.rs`
+    (the broom drawer's sweep, the session tree, a run's footprint) and
+    `usage.rs` (`usage_fetch`, the plan-limit rings), with their Tauri
+    registrations and web dispatch arms. On hut-server: the `git` rows
+    `housekeep_scan_repo` and `housekeep_remove_leftover`, the `agents` rows
+    `housekeep_session_tree` and `housekeep_footprint`, their handlers,
+    `hut_core::housekeep` behind them, and the session's verify-before-retry
+    arm for `housekeep_remove_leftover`. This supersedes the 2026-09-25
+    housekeeping entries above (the SSH-exec exception and "The housekeeping
+    sweep's SSH targets run on the host's hut-server"): there is no sweep
+    any more, local or remote.
+  - **`agent_answer_text` and `claude_agents_registry` go too.** The card's
+    one-line reply field and the dashboard's and sessions drawer's view of
+    every `claude` on a host were their only callers. Both leave the Tauri
+    registry, web dispatch, `COMMAND_CAPS` and the hut-server handlers,
+    with `hut_core::answers::answer_text` and
+    `hut_core::claude_cli::agents_registry`. `tests/no_fleet_notify.rs` and
+    `ui/test/noFleetNotify.test.js` pin the removal.
+  - **Still registered with no UI caller:** `agent_stop`, `agent_forget`,
+    `agents_stop_all`, `agents_clear_all`, `sessions_list`,
+    `sessions_clear`, `session_delete` and `session_transcript` (and their
+    hut-server rows). The dashboard's cards and drawer were their callers
+    too, but they are the agents capability's lifecycle and history verbs
+    rather than dashboard views; whether they go is for the coordinator.
+  - "Opening the fleet palette, the dashboard or the new-agent dialog"
+    (2026-09-25, "The fleet asks only connected sessions") now reads
+    without the dashboard.

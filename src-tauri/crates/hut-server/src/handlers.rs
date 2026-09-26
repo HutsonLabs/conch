@@ -58,7 +58,7 @@
 //
 // The `agents` capability is the daemon host's agents and Claude Code CLI:
 // the new-agent launch, the listing, stop and forget, answering an agent's
-// prompt, the context card, and the CLI's trust, registry and transcripts,
+// prompt, the context card, and the CLI's trust and transcripts,
 // all with the daemon's `$HOME` and `$PATH`.
 //
 // A reply must fit in one frame. The reads are capped by hut-core, but a
@@ -731,14 +731,9 @@ fn agent(cmd: &str, a: &Args) -> Result<Value, RemoteError> {
             let request_id: Option<Value> = a.get("requestId")?;
             reply(answers::answer_permission(&host()?, &id, &decision, request_id.as_ref()))
         }
-        "agent_answer_text" => {
-            let (id, text): (String, String) = (a.get("agentId")?, a.get("text")?);
-            reply(answers::answer_text(&host()?, &id, &text))
-        }
         "agent_context" => reply(agent_context::agent_context(&home()?, &a.get::<String>("cwd")?)),
         "claude_trust_status" => reply(claude_cli::trust_status(&home()?, &a.get::<String>("path")?)),
         "claude_trust_grant" => done(claude_cli::trust_grant(&home()?, &a.get::<String>("path")?)),
-        "claude_agents_registry" => reply(claude_cli::agents_registry(&host()?)),
         "sessions_list" => reply(sessions::list(&home()?)),
         "sessions_clear" => reply(sessions::clear(&home()?)),
         "session_delete" => reply(sessions::delete(&home()?, &a.get::<String>("id")?)),

@@ -262,11 +262,9 @@ static COMMAND_CAPS: &[CommandCap] = &[
     mutation("agents_stop_all", On(Agents)),
     mutation("agents_clear_all", On(Agents)),
     mutation("agent_answer_permission", On(Agents)),
-    mutation("agent_answer_text", On(Agents)),
-    // The host's Claude state (~/.claude, ~/.claude.json, `claude agents`):
+    // The host's Claude state (~/.claude, ~/.claude.json):
     // the agent dir and its neighbours, read and written where agents run.
     read("agent_context", On(Agents)),
-    read("claude_agents_registry", On(Agents)),
     read("claude_trust_status", On(Agents)),
     mutation("claude_trust_grant", On(Agents)),
     read("sessions_list", On(Agents)),

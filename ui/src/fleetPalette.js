@@ -65,7 +65,11 @@ export function _setToastForTest(fn) {
 }
 
 export const PLACEHOLDER = "agents everywhere — filter by label, cwd, or host";
-export const WAIT_HINT = "is waiting for permission — ↵ opens the session to answer it";
+/// The waiting sub-row's instruction. The answer keys when the runtime takes
+/// an answer — ↵ would resume a second process and leave this one blocked —
+/// and ↵ only for a runtime that can't, where opening the session is the way.
+export const WAIT_HINT = "is waiting for permission — ⌥A allows it once, ⌥D denies it";
+export const WAIT_HINT_OPEN = "is waiting for permission — ↵ opens the session to answer it";
 
 /// How often the open palette re-reads the fleet. Light on purpose: each tick
 /// is one fleet_list, served per-host from the backend's snapshot cache.
@@ -349,7 +353,7 @@ function answerRow(a) {
 }
 
 /// The selected waiting-on-you row's expansion: pending tool + the command
-/// in a chip + the mockup's one-keystroke promise.
+/// in a chip + how to answer it from here.
 function waitingSubRow(a) {
   const d = a.stateDetail ?? {};
   const row = div("qopen-item subrow");
@@ -360,7 +364,7 @@ function waitingSubRow(a) {
     body.appendChild(el("span", "chip", d.command));
     body.append(" ");
   }
-  body.append(WAIT_HINT);
+  body.append(answerable(a) ? WAIT_HINT : WAIT_HINT_OPEN);
   row.appendChild(body);
   return row;
 }

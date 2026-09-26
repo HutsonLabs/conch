@@ -2,31 +2,20 @@
 // src-tauri/src/claude.rs for hut-server (the app's copy still serves its
 // local and SSH hosts; until it moves here a fix to one belongs in both).
 //
-// - Workspace trust. Headless sessions in a dir the user never trusted
-//   interactively skip hooks, statusLine and repo-scoped allow rules; the
-//   CLI's documented bypass is `projects[<cwd>].hasTrustDialogAccepted:
-//   true` in ~/.claude.json, which `trust_status` reads and `trust_grant`
-//   sets. The CLI keys `projects` by the cwd string verbatim (never
-//   slash-terminated), so the only normalization is trimming trailing
-//   slashes.
-// - The registry: `claude agents --json`, every claude running on the host
-//   (not just the ones term.hut spawned), each row stamped `live` from its
-//   pid, because the CLI leaves the rows of crashed sessions behind.
+// That state is workspace trust. Headless sessions in a dir the user never
+// trusted interactively skip hooks, statusLine and repo-scoped allow rules;
+// the CLI's documented bypass is `projects[<cwd>].hasTrustDialogAccepted:
+// true` in ~/.claude.json, which `trust_status` reads and `trust_grant` sets.
+// The CLI keys `projects` by the cwd string verbatim (never slash-terminated),
+// so the only normalization is trimming trailing slashes.
 
-use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
 
-use crate::agents::Host;
 use crate::CoreError;
-
-/// How long `claude agents --json` gets before it counts as wedged.
-const REGISTRY_TIMEOUT: Duration = Duration::from_secs(15);
 
 // --- workspace trust -----------------------------------------------------------------
 
@@ -122,94 +111,4 @@ pub fn trust_grant(home: &Path, path: &str) -> Result<(), CoreError> {
     std::fs::set_permissions(&tmp, perms)
         .map_err(|e| failed(&format!("setting permissions on {}", tmp.display()), e))?;
     std::fs::rename(&tmp, &file).map_err(|e| failed(&format!("replacing {}", file.display()), e))
-}
-
-// --- the registry --------------------------------------------------------------------
-
-/// Run `claude agents --json` on `host` with the registry's deadline:
-/// (stdout, stderr, exit code). The pipes drain on threads, so a full one
-/// can't wedge the wait.
-fn run_registry(host: &Host) -> Result<(String, String, i32), CoreError> {
-    let script = r#"c=$(command -v claude || true)
-if [ -z "$c" ]; then echo "claude CLI not found on PATH" >&2; exit 127; fi
-exec "$c" agents --json"#;
-    let mut child = Command::new("/bin/sh")
-        .args(["-c", script])
-        .env("HOME", &host.home)
-        .env("PATH", &host.path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let drain = |pipe: Option<Box<dyn Read + Send>>| {
-        std::thread::spawn(move || {
-            let mut s = String::new();
-            if let Some(mut p) = pipe {
-                let _ = p.read_to_string(&mut s);
-            }
-            s
-        })
-    };
-    let out = drain(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
-    let err = drain(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
-    let deadline = Instant::now() + REGISTRY_TIMEOUT;
-    let code = loop {
-        match child.try_wait()? {
-            Some(status) => break status.code().unwrap_or(-1),
-            None if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(CoreError::Process("claude agents --json timed out after 15s".into()));
-            }
-            None => std::thread::sleep(Duration::from_millis(50)),
-        }
-    };
-    Ok((out.join().unwrap_or_default(), err.join().unwrap_or_default(), code))
-}
-
-/// The CLI's agent registry, passed through as parsed, each row stamped
-/// `live`. A row with no usable pid stays live: an old CLI that reports no
-/// pid says nothing, and nothing must not read as dead.
-pub fn agents_registry(host: &Host) -> Result<Value, CoreError> {
-    let (out, err, code) = run_registry(host)?;
-    let stderr = err.trim();
-    if code != 0 {
-        return Err(CoreError::Process(if stderr.is_empty() {
-            format!("claude agents --json failed (exit {code})")
-        } else {
-            stderr.to_string()
-        }));
-    }
-    let mut parsed: Value = serde_json::from_str(&out).map_err(|e| {
-        CoreError::Process(if stderr.is_empty() {
-            format!("claude agents --json produced unparseable output: {e}")
-        } else {
-            format!("claude agents --json produced unparseable output: {e} (stderr: {stderr})")
-        })
-    })?;
-    if let Some(rows) = parsed.as_array_mut() {
-        for row in rows.iter_mut() {
-            let live = match row.get("pid").and_then(Value::as_i64) {
-                Some(p) if p > 0 => pid_alive(p),
-                _ => true,
-            };
-            if let Some(o) = row.as_object_mut() {
-                o.insert("live".into(), Value::Bool(live));
-            }
-        }
-    }
-    Ok(parsed)
-}
-
-/// `kill(pid, 0)`: success is ours and alive, EPERM is alive but another
-/// user's, anything else is gone.
-fn pid_alive(pid: i64) -> bool {
-    if pid <= 0 || pid > i64::from(i32::MAX) {
-        return false;
-    }
-    // Signal 0 sends nothing; the pid is range-checked above.
-    if unsafe { libc::kill(pid as libc::pid_t, 0) } == 0 {
-        return true;
-    }
-    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }

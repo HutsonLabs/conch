@@ -182,41 +182,15 @@ fn permission_frame(pending: &PendingPermission, decision: &str) -> Result<Strin
     Ok(msg.to_string())
 }
 
-/// The user-turn line for a quick reply, exactly as agent_send writes it for
-/// an attached conversation: same envelope, same `origin` assertion (this path
-/// exists only for a person typing into the card's reply field — see
-/// agent_send for why an unclassified turn is not the same as a human one).
-fn text_frame(text: &str) -> String {
-    json!({
-        "type": "user",
-        "message": { "role": "user", "content": text },
-        "parent_tool_use_id": null,
-        "origin": { "kind": "human" }
-    })
-    .to_string()
-}
-
-/// The card's reply field sends one line; an all-whitespace reply is a
-/// misclick, not a message. Returns the trimmed text.
-fn validate_text(text: &str) -> Result<&str, String> {
-    let t = text.trim();
-    if t.is_empty() {
-        Err("empty reply — nothing sent".into())
-    } else {
-        Ok(t)
-    }
-}
-
 // --- the claim guard ---------------------------------------------------------
 //
-// Two viewers can see the same "waiting on you" card and click within the same
+// Two viewers can see the same stalled prompt and answer it within the same
 // second — from two devices, against an agent on a third machine. The CLI
-// consumes a permission answer exactly once; a second control_response (or a
-// doubled reply) is at best noise and at worst answers a DIFFERENT prompt that
-// arrived in between. The guard is an atomic claim file in the agent dir on
-// the agent's OWN host — the one filesystem every answering viewer already
-// routes through — keyed by the pending request's identity, taken *before*
-// any FIFO write:
+// consumes a permission answer exactly once; a second control_response is at
+// best noise and at worst answers a DIFFERENT prompt that arrived in between.
+// The guard is an atomic claim file in the agent dir on the agent's OWN host —
+// the one filesystem every answering viewer already routes through — keyed by
+// the pending request's identity, taken *before* any FIFO write:
 //
 //   answered.<key>   created O_CREAT|O_EXCL (shell noclobber), content
 //                    {"host","at","state"} — "claiming" while the write is in
@@ -449,36 +423,6 @@ fn request_id_key(rid: &Value) -> String {
     }
 }
 
-/// The claim key for a free-text reply: the identity of the prompt being
-/// answered — the last conversation-position line of the tail (for a question
-/// face that is the closing `result`). Two viewers reading the same stalled
-/// transcript derive the same key and race one claim; once the reply lands,
-/// the stream grows and the next question keys differently. Preference order:
-/// the line's own uuid, the assistant message id, else a digest of the line —
-/// all deterministic across viewers.
-fn text_claim_key(tail: &str) -> String {
-    let mut last: Option<String> = None;
-    for line in tail.lines() {
-        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
-        match v["type"].as_str() {
-            Some("assistant") | Some("user") | Some("system") | Some("result")
-            | Some("control_request") => {
-                let id = v["uuid"]
-                    .as_str()
-                    .map(str::to_string)
-                    .or_else(|| v["message"]["id"].as_str().map(str::to_string))
-                    .unwrap_or_else(|| format!("h{:016x}", fnv1a(line)));
-                last = Some(id);
-            }
-            _ => {}
-        }
-    }
-    match last {
-        Some(id) => format!("txt-{id}"),
-        None => "txt-empty".into(),
-    }
-}
-
 // --- commands ----------------------------------------------------------------
 
 /// Answer an unattached agent's pending tool-permission request — the fleet
@@ -518,23 +462,6 @@ pub fn agent_answer_permission(
         o.insert("decision".into(), Value::String(decision));
     }
     Ok(result)
-}
-
-/// Send a one-line free-text reply to an unattached agent — the question
-/// face's `reply — ↵ sends without opening`. Same addressing and transports
-/// as agent_answer_permission; the frame is the same user turn agent_send
-/// writes, so the CLI treats the couch reply exactly like a composer turn.
-/// The claim is keyed on the question being answered (the tail's identity),
-/// so two viewers replying to the same stalled question race one claim while
-/// a later, different question is freely answerable.
-#[tauri::command(async)]
-pub fn agent_answer_text(agent_id: String, text: String, conn: Option<SshConn>) -> Result<Value, String> {
-    crate::remote::local_only(conn.as_ref())?;
-    check_id(&agent_id)?;
-    let frame = text_frame(validate_text(&text)?);
-    let (out, _) = run_local(&tail_script(&agent_id))?;
-    let key = text_claim_key(&parse_tail(&out)?);
-    deliver(&agent_id, &key, &frame)
 }
 
 // --- tests -------------------------------------------------------------------

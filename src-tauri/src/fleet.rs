@@ -175,7 +175,7 @@ fn collect(
 // Per-host snapshot of the last successful answer, so a host that stops
 // answering — asleep, unplugged, mid-reboot — keeps showing its last-known
 // agents, tagged stale for the UI to dim, instead of vanishing or erroring.
-// "Vitals are last-known" is the cards' contract; this is where last-known
+// "Vitals are last-known" is the palette's contract; this is where last-known
 // lives. In-memory only: after an app restart the first fleet_list simply has
 // nothing cached, which renders as a silent host — the same honest answer.
 
@@ -775,7 +775,8 @@ mod state_tests {
         assert_eq!(claude["resumeCommand"], "claude --resume 5f2c-9a");
 
         // Nothing to resume yet: the agent has not reported an id, so the
-        // card gets no verb rather than a command with a hole in it.
+        // palette says it can't resume rather than run a command with a hole
+        // in it.
         let mut fresh = entry("ag_f", true, json!({ "runtime": "claude" }));
         enrich_entry(&mut fresh, None);
         assert!(fresh.get("resumeCommand").is_none());

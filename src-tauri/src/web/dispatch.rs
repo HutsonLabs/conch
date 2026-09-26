@@ -775,9 +775,6 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             arg(&a, "path")?,
             arg(&a, "conn")?,
         )?),
-        "claude_agents_registry" => {
-            j(crate::claude::claude_agents_registry(arg(&a, "conn")?)?)
-        }
         // Ghost text (ui/src/ghostTextUi.js): one headless `claude -p` per
         // request, on the machine running the daemon. The browser's editor is
         // the same editor, so it gets the same completions.
@@ -824,11 +821,6 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             arg(&a, "agentId")?,
             arg(&a, "decision")?,
             arg(&a, "requestId")?,
-            arg(&a, "conn")?,
-        )?),
-        "agent_answer_text" => j(crate::answers::agent_answer_text(
-            arg(&a, "agentId")?,
-            arg(&a, "text")?,
             arg(&a, "conn")?,
         )?),
         "ssh_probe" => j(crate::ssh::ssh_probe(

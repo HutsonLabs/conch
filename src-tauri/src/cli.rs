@@ -122,7 +122,7 @@ struct AgentRunOpts {
     /// Read the opening prompt from a file.
     #[arg(long, group = "prompt_src")]
     prompt_file: Option<String>,
-    /// Label shown on agent pills and cards.
+    /// Label shown in the ⌘⇧A fleet palette.
     #[arg(long)]
     label: Option<String>,
     /// acceptEdits | default | plan | bypassPermissions
@@ -453,9 +453,9 @@ fn agent_run(opts: &AgentRunOpts) -> Result<(), String> {
     Ok(())
 }
 
-/// Who started this spawn, for the run provenance in the agent's meta
-/// ("started by cron · ran 22m" on cards). Cron does not announce itself, so
-/// this is a heuristic, decided from three observations:
+/// Who started this spawn, for the run provenance in the agent's meta. Cron
+/// does not announce itself, so this is a heuristic, decided from three
+/// observations:
 ///
 ///  - **No controlling terminal.** A cron child's stdin/stdout/stderr are
 ///    never TTYs (they are pipes to the MTA, or /dev/null). A person running
