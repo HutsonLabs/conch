@@ -107,10 +107,10 @@ async fn remote_route(app: &AppHandle, client: &str, conn: &SshConn, cmd: &str, 
 /// `fs_list` on the session, with the local arm's stale-token check around
 /// it: a listing overtaken by a newer one for the same path answers
 /// `{stale, token}`.
-async fn routed_fs_list<K: crate::remote::session::SessionKey>(
-    sessions: &crate::remote::session::Sessions<K>,
+async fn routed_fs_list(
+    sessions: &crate::remote::session::Sessions,
     client: &str,
-    conn: &K,
+    conn: &SshConn,
     args: &Value,
 ) -> Result<Value, String> {
     let path: String = arg(args, "path")?;
@@ -130,10 +130,10 @@ async fn routed_fs_list<K: crate::remote::session::SessionKey>(
 
 /// `git_commit_message`: the staged diff and recent subjects from the
 /// server, then the draft on this machine ("local: AI").
-async fn routed_commit_message<K: crate::remote::session::SessionKey>(
+async fn routed_commit_message(
     app: &AppHandle,
-    sessions: &crate::remote::session::Sessions<K>,
-    conn: &K,
+    sessions: &crate::remote::session::Sessions,
+    conn: &SshConn,
     args: &Value,
 ) -> Result<Value, String> {
     let path: String = arg(args, "path")?;
@@ -916,12 +916,6 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             app.clone(),
             app.state(),
             arg(&a, "patch")?,
-        )?),
-        "workspace_subscribe" => j(crate::workspace::workspace_subscribe(
-            app.clone(),
-            app.state(),
-            arg(&a, "address")?,
-            arg(&a, "token")?,
         )?),
         _ => Err(format!("unknown command: {cmd}")),
     }

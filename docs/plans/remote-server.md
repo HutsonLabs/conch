@@ -868,3 +868,25 @@ Its items are kept below only as a record of what was removed.
   - **The `pty` capability** on hut-server was built for peers' terminals;
     whether it stays (unused by SSH, whose terminals keep their own
     channel) is the implementing lane's call, reported back here.
+    **Kept, for now.** No client reaches it any more: SSH terminals keep
+    their tmux-over-SSH-channel path, as Zed's are separate SSH sessions.
+    But `hut_core::pty` stays either way (the app's own shells run on it),
+    so what serving it costs hut-server is the `SshTerminal` route and the
+    `pty` entry in the negotiated caps, both covered by tests. Dropping it
+    means deleting those tests, which is a test author's red/green pair,
+    not a cleanup; it is left for the coordinator to schedule.
+  - **Review follow-up.**
+    - **`workspace_subscribe` is removed.** With discovery gone the command
+      had no caller (nothing in the UI, the CLI or the tests), and the
+      address-based dial it had become would have sent this machine's web
+      token, in cleartext, to any address it was given. The sync listener
+      (`--sync`, `--sync-port`) stays and still takes a connection
+      authenticated by `x-hut-token`, but nothing in term.hut dials it any
+      more: whether the listener goes too is for the coordinator.
+    - **`Sessions` names `SshConn` directly.** The generic key (`Sessions<K>`,
+      `Diagnose<K>`, `TransportFor<K>`, the dispatch helpers) existed so SSH
+      and device sessions could share one manager. `SessionKey` stays as the
+      one place a session reads its conn through; the routing tests name it.
+    - **`Sessions::close` is test-only** (`#[cfg(test)]`): its one caller is
+      the unit test written for unpairing a device. Deleting that test, then
+      `close`, is for the test author.

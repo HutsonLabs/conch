@@ -209,10 +209,10 @@ pub struct WebOpts {
     /// Instance name shown in status.
     #[arg(long)]
     pub name: Option<String>,
-    /// Force subnet workspace sync on.
+    /// Force workspace sync on.
     #[arg(long)]
     pub sync: bool,
-    /// Force subnet workspace sync off.
+    /// Force workspace sync off.
     #[arg(long)]
     pub no_sync: bool,
     /// Workspace sync listener port.

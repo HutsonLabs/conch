@@ -2431,7 +2431,6 @@ fn main() {
             update_install,
             workspace::workspace_load,
             workspace::workspace_update,
-            workspace::workspace_subscribe,
             remote::session::remote_state,
             remote::session::remote_settings,
             remote::session::remote_remedy

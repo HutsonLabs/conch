@@ -1,5 +1,5 @@
 // term.hut.workspace — one portable JSON file carrying configuration and
-// folder setup, plus two-way subnet sync between term.hut instances.
+// folder setup, plus two-way live sync with whatever connects to its sync port.
 //
 // The document is `{"version":1,"name":…,"rev":<u64>,"origin":…}` plus any
 // number of opaque top-level sections (folders, layout, ssh, prefs, sync, …).
@@ -15,26 +15,23 @@
 // bump rev to max(local, highest rev ever seen)+1 and stamp our origin, so a
 // write always outranks everything we've observed.
 //
-// There is no discovery: a subscriber dials an address it was given
-// (`workspace_subscribe`), and both sides speak one frame over `--sync-port`:
+// Sync is inbound only: an instance started with `--sync` listens on
+// `--sync-port`, and whatever connects speaks one frame there:
 //   {"type":"doc","rev":N,"origin":"…","doc":{…}}
 // Either side sends its doc on connect and whenever the doc changes. Applying
 // a frame that doesn't change the local doc broadcasts nothing — that's what
-// keeps two live instances from ping-ponging the same doc forever.
+// keeps two live instances from ping-ponging the same doc forever. Nothing
+// here dials out: the subscribe side was removed on 2026-09-26, since no
+// caller was left and a dial by bare address would present our token, in
+// cleartext, to whatever answered.
 //
 // Auth: a plain WebSocket, authenticated by header `x-hut-token` equal to our
 // `crate::cli::load_or_mint_token()` value — unless we were started
-// `--no-token`, in which case anything is accepted. Two machines of the same
-// user normally have *different* tokens, so `workspace_subscribe` takes an
-// optional token to present to the target; when omitted we send our own,
-// which is the shared-token setup (copy `~/.term.hut/web/token` between
-// machines) the serve-web docs describe.
+// `--no-token`, in which case anything is accepted.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Map, Value};
@@ -56,8 +53,6 @@ struct Cfg {
     path: Option<PathBuf>,
     /// Our origin name for rev stamping.
     instance: String,
-    /// Expected `x-hut-token`; None means `--no-token` (accept anything).
-    token: Option<String>,
 }
 
 pub struct WorkspaceState {
@@ -67,8 +62,6 @@ pub struct WorkspaceState {
     /// Highest rev observed anywhere (including docs we rejected), so a local
     /// bump always lands above everything we've seen.
     seen_rev: AtomicU64,
-    /// Active subscriptions by address; flipping the flag stops the task.
-    subs: Mutex<HashMap<String, Arc<AtomicBool>>>,
     /// Fanout of serialized doc frames to every live sync connection.
     tx: broadcast::Sender<Arc<String>>,
     /// Keeps the file watcher alive (dropping it stops watching).
@@ -81,7 +74,6 @@ impl Default for WorkspaceState {
             inner: Mutex::new(None),
             cfg: Mutex::new(None),
             seen_rev: AtomicU64::new(0),
-            subs: Mutex::new(HashMap::new()),
             tx: broadcast::channel(64).0,
             watcher: Mutex::new(None),
         }
@@ -111,7 +103,7 @@ fn persist(path: &Path, doc: &Value) -> Result<(), String> {
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
-/// The frame we send subscribers for the current doc, if there is one.
+/// The frame we send a sync connection for the current doc, if there is one.
 fn current_frame(state: &WorkspaceState) -> Option<String> {
     let guard = state.inner.lock().unwrap();
     let doc = guard.as_ref()?;
@@ -263,74 +255,6 @@ pub fn workspace_update(
     local_mutate(&app, patch, false)
 }
 
-/// Subscribe to another instance's workspace at `address` (`host` or
-/// `host:port`, the port defaulting to `--sync-port`'s 6768): two-way live
-/// sync, reconnecting with backoff for as long as the subscription stands.
-/// `token` is what we present to the target; None sends our own (see the auth
-/// note at the top of this file).
-#[tauri::command(async)]
-pub fn workspace_subscribe(
-    app: AppHandle,
-    state: State<'_, WorkspaceState>,
-    address: String,
-    token: Option<String>,
-) -> Result<(), String> {
-    let (host, port) = split_address(&address)?;
-    let send_token = match token {
-        Some(t) => t,
-        None => state
-            .cfg
-            .lock()
-            .unwrap()
-            .as_ref()
-            .and_then(|c| c.token.clone())
-            .ok_or("no local token to present; pass the other instance's token")?,
-    };
-
-    // Re-subscribing to the same address replaces the old task.
-    let stop = Arc::new(AtomicBool::new(false));
-    if let Some(old) = state.subs.lock().unwrap().insert(address.clone(), stop.clone()) {
-        old.store(true, Ordering::SeqCst);
-    }
-
-    tauri::async_runtime::spawn(async move {
-        let mut backoff = Duration::from_secs(1);
-        while !stop.load(Ordering::SeqCst) {
-            match dial(&host, port, &send_token).await {
-                Ok(ws) => {
-                    backoff = Duration::from_secs(1);
-                    run_conn(app.clone(), ws).await;
-                }
-                Err(e) => eprintln!("workspace: connect to {address} failed: {e}"),
-            }
-            if stop.load(Ordering::SeqCst) {
-                break;
-            }
-            tokio::time::sleep(backoff).await;
-            backoff = (backoff * 2).min(Duration::from_secs(30));
-        }
-    });
-    Ok(())
-}
-
-/// `host` or `host:port` (an IPv6 host in brackets) into its parts, the port
-/// defaulting to the sync port every instance listens on unless told not to.
-fn split_address(address: &str) -> Result<(String, u16), String> {
-    const DEFAULT_SYNC_PORT: u16 = 6768;
-    let address = address.trim();
-    let (host, port) = match address.rsplit_once(':') {
-        Some((host, port)) if !host.contains(':') || host.ends_with(']') => {
-            (host, port.parse().map_err(|_| format!("bad port in \"{address}\""))?)
-        }
-        _ => (address, DEFAULT_SYNC_PORT),
-    };
-    let host = host.trim_start_matches('[').trim_end_matches(']');
-    if host.is_empty() {
-        return Err("no address to subscribe to".into());
-    }
-    Ok((host.to_string(), port))
-}
-
 // --- init -------------------------------------------------------------------
 
 /// Called at startup when `th web --workspace/--sync` (or the GUI) enables it.
@@ -392,7 +316,6 @@ pub fn init(app: AppHandle, opts: &crate::cli::WebOpts) {
     *state.cfg.lock().unwrap() = Some(Cfg {
         path: path.clone(),
         instance: instance.clone(),
-        token: token.clone(),
     });
 
     if let Some(p) = path {
@@ -514,28 +437,7 @@ fn start_server(app: AppHandle, port: u16, token: Option<String>) {
     });
 }
 
-/// Dial another instance's sync port, presenting `token` as `x-hut-token`.
-async fn dial(
-    host: &str,
-    port: u16,
-    token: &str,
-) -> Result<
-    WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
-    String,
-> {
-    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-    let host = if host.contains(':') { format!("[{host}]") } else { host.to_string() };
-    let mut req =
-        format!("ws://{host}:{port}/").into_client_request().map_err(|e| e.to_string())?;
-    req.headers_mut().insert(
-        "x-hut-token",
-        token.parse().map_err(|_| "token is not a valid header value".to_string())?,
-    );
-    let (ws, _) = tokio_tungstenite::connect_async(req).await.map_err(|e| e.to_string())?;
-    Ok(ws)
-}
-
-/// One live sync connection, either side of the dial: greet with our doc,
+/// One live sync connection: greet with our doc,
 /// then relay — inbound frames apply LWW, local changes (via the broadcast
 /// channel) flow out. Applying a frame that changes nothing broadcasts
 /// nothing, which is what stops two instances echoing one doc back and forth.
