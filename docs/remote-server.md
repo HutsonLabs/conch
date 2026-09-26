@@ -2,11 +2,12 @@
 
 When you open a workspace on a remote server (workspace menu ▸
 **+ Remote project**, which opens **Connect to a remote server** and connects
-over SSH using your `~/.ssh` keys and config), term.hut runs a small server there, `hut-server`, the way Zed runs its remote server. It holds
-the files, git, search, file watching and language servers for the workspace,
-and it keeps running across dropped connections. When your laptop sleeps or the
-Wi-Fi changes, term.hut reconnects to the same server and resends whatever was
-in flight, and language servers stay warm. The design lives in
+over SSH using your `~/.ssh` keys and config), term.hut runs a small server
+there, `hut-server`, the way Zed runs its remote server. It holds the files,
+git, search, file watching and language servers for the workspace, and it keeps
+running across dropped connections. When your laptop sleeps or the Wi-Fi
+changes, term.hut reconnects to the same server and resends whatever was in
+flight, and language servers stay warm. The design lives in
 [plans/remote-server.md](plans/remote-server.md). This page covers what the
 server needs from a host, and what to do when it can't start.
 
