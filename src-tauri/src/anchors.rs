@@ -1141,6 +1141,27 @@ mod tests {
         assert_eq!(ids(&doc), ["keep"]);
     }
 
+    /// A worktree carries no `connection` of its own when it was made from
+    /// its parent's, and the list is not in parent order: a grandchild
+    /// listed before the device workspace it descends from still goes, and
+    /// so does the active id that named it.
+    #[test]
+    fn a_connectionless_grandchild_listed_before_its_device_parent_is_dropped() {
+        let mut doc = json!({
+            "anchors": [
+                { "id": "gc", "path": "/Users/me/proj/.worktrees/x/.worktrees/y", "parentId": "wt" },
+                { "id": "wt", "path": "/Users/me/proj/.worktrees/x", "parentId": "dev" },
+                anchor("keep"),
+                { "id": "dev", "path": "/Users/me/proj", "connection": { "kind": "peer", "id": "peer-ab" } },
+            ],
+            "activeAnchorId": "gc",
+        });
+        let line = drop_removed_peer_anchors(&mut doc).expect("the device's workspace and its worktrees went");
+        assert_eq!(ids(&doc), ["keep"]);
+        assert_eq!(doc["activeAnchorId"], Value::Null, "the active anchor was a device worktree's worktree");
+        assert!(line.contains('3'), "it counts all three: {line:?}");
+    }
+
     /// The store owns the load, so the migration happens there: an existing
     /// anchors.json with a device's anchors loads without a `loadError`, and
     /// the next change persists the document without them.
