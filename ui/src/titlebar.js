@@ -103,20 +103,20 @@ function paintConn() {
   for (const t of CHIP_TONES) chip.classList.toggle(`tone-${t}`, model?.tone === t);
   if (model) {
     chip.classList.remove("lost");
-    // Connected is quiet: the transport name ("ssh", not merely "remote"),
-    // tinted. Anything else says where the workspace stands, and the tooltip
-    // says why.
-    chip.textContent = model.tone === "ok" ? "ssh" : model.label;
+    // Connected is quiet: "remote", tinted — the workspace is a remote
+    // server, SSH only the way there. Anything else says where the workspace
+    // stands, and the tooltip says why.
+    chip.textContent = model.tone === "ok" ? "remote" : model.label;
     pathBtn().title = model.tone === "bad" ? `${model.tooltip}\nReconnect from this menu` : model.tooltip;
     return;
   }
   const down = !!c && downConns.has(connKey(c));
   chip.classList.toggle("lost", down);
-  chip.textContent = down ? "offline" : "ssh";
+  chip.textContent = down ? "offline" : "remote";
   pathBtn().title = c
     ? down
       ? `Disconnected from ${connLabel(c)} — reconnect from this menu`
-      : `Project folder — ssh ${connLabel(c)}`
+      : `Project folder on remote server ${connLabel(c)}`
     : "Project folder";
 }
 

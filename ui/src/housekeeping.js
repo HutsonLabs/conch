@@ -323,7 +323,7 @@ export function renderDrawer(rows, opts = {}) {
   for (const g of groupLeftovers(rows)) {
     const sect = el("div", "hk-sect");
     if (g.host) {
-      sect.appendChild(el("span", "host-chip", "ssh"));
+      sect.appendChild(el("span", "host-chip", "remote"));
       sect.appendChild(document.createTextNode(` ${g.host} ${tildify(g.repo)}`));
     } else {
       sect.textContent = tildify(g.repo);

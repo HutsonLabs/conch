@@ -191,7 +191,7 @@ function externalPill(external) {
 /// the tooltip, not on the face — remote-ness is a property, not a grouping.
 function remoteMark(host) {
   const r = el("span", "rmt tip");
-  r.setAttribute("data-tip", `remote · ssh ${host}`);
+  r.setAttribute("data-tip", `remote server ${host}`);
   r.innerHTML = REMOTE_SVG;
   return r;
 }
@@ -763,7 +763,7 @@ function ovlRun(agent, body, opts, root) {
     body.appendChild(ovlRow("permission mode",
       vicoEl("vico", permTip(agent.permissionMode), PERMISSION_SVG), agent.permissionMode));
   }
-  const place = [agent.host ? `ssh ${agent.host}` : "this mac", agent.cwd, agent.branch]
+  const place = [agent.host ? `remote ${agent.host}` : "this mac", agent.cwd, agent.branch]
     .filter(Boolean).join(" · ");
   body.appendChild(ovlRow("location", place, diffChip(agent.diffstat)));
   const started = [agent.started?.at, agent.started?.by,

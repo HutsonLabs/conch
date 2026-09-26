@@ -114,7 +114,7 @@ export function filterFleet(agents, query) {
 const KIND_ORDER = { local: 0, ssh: 1 };
 
 /// Group tagged fleet entries by host, in the mockup's order: `this mac`
-/// first, then the `ssh <host>` groups. Hosts that answered
+/// first, then the `remote <host>` groups. Hosts that answered
 /// with nothing (or whose agents the filter removed) don't render a header.
 /// A host's staleness comes from the hosts leg when present, else from its
 /// entries — either way the whole group dims together.
@@ -219,13 +219,13 @@ export function closeFleetPalette() {
   overlay = null;
 }
 
-/// The group header row: `this mac` plain, `ssh <host>` with the accent
+/// The group header row: `this mac` plain, `remote <host>` with the accent
 /// host-chip prefix.
 function groupHeader(g) {
   const head = div("qopen-group" + (g.stale ? " stale" : ""));
-  if (g.kind === "ssh" && g.tag.startsWith("ssh ")) {
-    head.appendChild(el("span", "host-chip", "ssh"));
-    head.append(g.tag.slice(4));
+  if (g.kind === "ssh" && g.tag.startsWith("remote ")) {
+    head.appendChild(el("span", "host-chip", "remote"));
+    head.append(g.tag.slice(7));
   } else {
     head.append(g.tag);
   }

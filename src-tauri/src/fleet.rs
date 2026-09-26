@@ -3,13 +3,14 @@
 // `fleet_list` fans the `agents_list` question across this machine and every
 // anchored SSH host, and merges the answers into one flat list, each entry
 // tagged with the host it lives on in the mockup's vocabulary: `this mac`,
-// `ssh deck.local`. An SSH host is asked on its workspace's hut-server
-// session, like every other workspace command (docs/plans/remote-server.md,
-// the `agents` capability's fleet listing), and only when that session is
-// already connected: a session there means an SSH dial (possibly an
-// authentication prompt), an install and background retries, none of which
-// merely opening the fleet may start, so an SSH host without one isn't
-// listed.
+// `remote deck.local` (the UI calls such a host a remote server; SSH is only
+// how term.hut reaches it, so it stays in the key and kind). An SSH host is
+// asked on its workspace's hut-server session, like every other workspace
+// command (docs/plans/remote-server.md, the `agents` capability's fleet
+// listing), and only when that session is already connected: a session
+// there means an SSH dial (possibly an authentication prompt), an install and
+// background retries, none of which merely opening the fleet may start, so an
+// SSH host without one isn't listed.
 //
 // The fan-out is deliberately seamed: `collect` runs an injected fetch closure
 // per host under a bounded per-host deadline, so one wedged host can neither
@@ -73,7 +74,7 @@ struct HostSpec {
     /// Stable identity for caching and merging: `local` or
     /// `ssh:user@host:port`. Never shown; the tag is the display form.
     key: String,
-    /// Mockup vocabulary: `this mac`, `ssh deck.local`.
+    /// Mockup vocabulary: `this mac`, `remote deck.local`.
     tag: String,
     kind: HostKind,
     conn: Value,
@@ -103,7 +104,7 @@ fn ssh_key(conn: &SshConn) -> String {
 fn ssh_spec(conn: &SshConn) -> HostSpec {
     HostSpec {
         key: format!("ssh:{}", ssh_key(conn)),
-        tag: format!("ssh {}", conn.host),
+        tag: format!("remote {}", conn.host),
         kind: HostKind::Ssh,
         conn: json!({ "host": conn.host, "user": conn.user, "port": conn.port }),
     }
