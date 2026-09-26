@@ -22,12 +22,11 @@
 // commands fired at launch open one proxy, not five (each fresh proxy would
 // kill the daemon the previous one started).
 //
-// Which server events cross is the key's to say
-// ([`SessionKey::relay_event`]): an SSH host's, the namespaces hut-server
-// serves it. The server's events reach the key's relay straight from the client's
-// reader (`RemoteClient::set_event_sink`), never through the bounded
-// channel the chip's state changes use, so a shell's output can't crowd
-// those out.
+// Which server events cross is [`relay`]'s to say: an SSH host's, the
+// namespaces hut-server serves it. The server's events reach the relay
+// straight from the client's reader (`RemoteClient::set_event_sink`), never
+// through the bounded channel the chip's state changes use, so a language
+// server's diagnostics can't crowd those out.
 //
 // The app contract the UI builds against:
 // - events `remote://state` {conn, state, status?, error?} on every change
@@ -183,70 +182,6 @@ pub type Emit = Arc<dyn Fn(&str, Value) + Send + Sync>;
 /// Produces the "Copy diagnostics" report for a conn (`th remote doctor`'s
 /// text). Blocking: it runs every stage of a connection.
 pub type Diagnose = Arc<dyn Fn(&SshConn) -> String + Send + Sync>;
-
-/// What a session shows the window or needs from its key, an SSH
-/// workspace's anchor (`SshConn`), gathered in one place so the session
-/// manager never reaches into the conn itself. `SshConn` is the only key
-/// since pairing was removed; `Sessions` names it directly, and this trait
-/// stays as that one seam (the routing tests pin `SessionKey::served`).
-pub trait SessionKey: Clone + Eq + std::hash::Hash + Send + Sync + serde::de::DeserializeOwned + 'static {
-    /// The `conn` of the `remote://*` events and of `remote_state`.
-    fn conn_json(&self) -> Value;
-    /// The client's name for the workspace, which incidents are grouped by.
-    fn workspace(&self) -> String;
-    /// The machine the workspace is on, as a message names it.
-    fn host_label(&self) -> String;
-    /// What the server's pushed event `name` becomes on this machine's
-    /// event bus, if anything.
-    fn relay_event(&self, name: &str, payload: Value) -> Option<(String, Value)>;
-    /// The workspace a command's `conn` names, if it names one.
-    fn from_conn(args: &Value) -> Option<Self>;
-    /// Whether `cmd`, for such a workspace, runs on its session.
-    fn served(cmd: &str) -> bool;
-    /// The part of an install remedy (`ReinstallServer`,
-    /// `UploadInsteadOfDownload`) that comes before the Retry it implies.
-    fn install_remedy(&self, settings: &InstallSettings, remedy: Remedy);
-}
-
-impl SessionKey for SshConn {
-    fn conn_json(&self) -> Value {
-        conn_json(self)
-    }
-
-    fn workspace(&self) -> String {
-        identifier(self)
-    }
-
-    fn host_label(&self) -> String {
-        self.host.clone()
-    }
-
-    /// The host's events are this workspace's, verbatim, but only under
-    /// [`SERVER_EVENT_NAMESPACES`]: anything else a host sends is dropped.
-    fn relay_event(&self, name: &str, payload: Value) -> Option<(String, Value)> {
-        if server_event(name) {
-            return Some((name.to_string(), payload));
-        }
-        eprintln!("[remote] dropped an event {:?} from {}: not a namespace the server pushes", name, self.host);
-        None
-    }
-
-    fn from_conn(args: &Value) -> Option<Self> {
-        ssh_conn(args)
-    }
-
-    fn served(cmd: &str) -> bool {
-        routes_through_server(cmd)
-    }
-
-    fn install_remedy(&self, settings: &InstallSettings, remedy: Remedy) {
-        match remedy {
-            Remedy::ReinstallServer => settings.reinstall(self),
-            Remedy::UploadInsteadOfDownload => settings.force_upload(self),
-            _ => {}
-        }
-    }
-}
 
 /// The recovery timers, with the test hooks of the module comment applied.
 pub(crate) fn timing_from_env() -> Timing {
@@ -466,14 +401,14 @@ impl Sessions {
         sessions
             .entry(conn.clone())
             .or_insert_with(|| {
-                let mut config = ClientConfig::new(conn.workspace());
+                let mut config = ClientConfig::new(identifier(conn));
                 config.timing = self.timing;
                 let client = Arc::new(RemoteClient::new((self.transport_for)(conn), config));
                 client.set_rehydrator(Arc::new(rehydrate));
                 let emit = self.install_hook(conn);
                 let relay = relay(conn, emit.clone());
                 client.set_event_sink(relay.clone());
-                Session::start(conn.conn_json(), client, emit, relay)
+                Session::start(conn_json(conn), client, emit, relay)
             })
             .clone()
     }
@@ -574,7 +509,7 @@ impl Sessions {
     /// The SSH workspace whose session runs `cmd` for web client `client`,
     /// or `None` when no session does (a local `conn`, an SSH terminal, a
     /// command no capability serves). A command with a `conn` goes where its `conn`
-    /// says when [`SessionKey::served`], and so
+    /// says when [`routes_through_server`], and so
     /// does an `fs_watch_files` that names its paths' `conn` (the editor
     /// sends its local tabs with `conn: null`). The conn-less companions of
     /// a watch or an install go to the host that watch or install lives on,
@@ -597,7 +532,7 @@ impl Sessions {
             "lsp_install_cancel" => return key("id").and_then(|k| routes.installs.get(k).cloned()),
             "fs_watch_files" => {
                 let conn = match args.get("conn") {
-                    Some(_) => SshConn::from_conn(args),
+                    Some(_) => ssh_conn(args),
                     None => routes.trees.get(client).cloned(),
                 };
                 let left = routes.files.get(client).filter(|&was| Some(was) != conn.as_ref()).cloned();
@@ -609,10 +544,10 @@ impl Sessions {
             }
             _ => {}
         }
-        if !SshConn::served(cmd) {
+        if !routes_through_server(cmd) {
             return None;
         }
-        let conn = SshConn::from_conn(args);
+        let conn = ssh_conn(args);
         match cmd {
             "fs_watch" => {
                 let left = routes.trees.get(client).filter(|&was| Some(was) != conn.as_ref()).cloned();
@@ -727,7 +662,7 @@ impl Sessions {
                 session.view.lock().unwrap().payload(&session.conn_json)
             }
             // Nothing has been asked of the host yet.
-            None => json!({ "conn": conn.conn_json(), "state": "idle" }),
+            None => json!({ "conn": conn_json(conn), "state": "idle" }),
         }
     }
 
@@ -735,35 +670,6 @@ impl Sessions {
     /// nothing: a host nobody opened a workspace on stays without one.
     pub fn is_connected(&self, conn: &SshConn) -> bool {
         self.sessions.lock().unwrap().contains_key(conn) && self.state(conn)["state"] == "connected"
-    }
-
-    /// Close `conn`'s session now: drop the link, so the far end's proxy
-    /// sees EOF, fail whatever a held handle still asks, show the chip idle,
-    /// and forget the companion records and releases that name it. The next
-    /// command for `conn` opens a fresh session. Nothing if it has none.
-    /// Only the tests close a session; nothing in the app ends one early.
-    #[cfg(test)]
-    pub async fn close(&self, conn: &SshConn) {
-        {
-            let mut routes = self.routes.lock().unwrap();
-            let routes = &mut *routes;
-            for records in [&mut routes.trees, &mut routes.files, &mut routes.anchors, &mut routes.installs] {
-                records.retain(|_, host| host != conn);
-            }
-            routes.releasing.retain(|(_, host), task| {
-                if host == conn {
-                    task.abort();
-                }
-                host != conn
-            });
-        }
-        let Some(session) = self.sessions.lock().unwrap().remove(conn) else { return };
-        // The link's last state changes are not the chip's any more.
-        if let Some(pumper) = session.pumper.lock().unwrap().take() {
-            pumper.abort();
-        }
-        session.client.shutdown().await;
-        session.show("idle", None, None);
     }
 
     /// Run the remedy named `remedy` (a `hut_proto::Remedy` in its wire form,
@@ -780,8 +686,13 @@ impl Sessions {
                 self.session(conn).retry().await;
                 Ok(Value::Null)
             }
+            // What comes before the Retry an install remedy implies.
             Remedy::ReinstallServer | Remedy::UploadInsteadOfDownload => {
-                conn.install_remedy(&self.settings, parsed);
+                if parsed == Remedy::ReinstallServer {
+                    self.settings.reinstall(conn);
+                } else {
+                    self.settings.force_upload(conn);
+                }
                 self.session(conn).retry().await;
                 Ok(Value::Null)
             }
@@ -809,7 +720,7 @@ impl Sessions {
                 let view = session.view.lock().unwrap();
                 match &view.error {
                     Some(err) if err.remedy == Remedy::CopyInstallCommand && !err.detail.is_empty() => Ok(json!(err.detail)),
-                    _ => Err(format!("no install command: {} has no failed install to copy one from", conn.host_label())),
+                    _ => Err(format!("no install command: {} has no failed install to copy one from", conn.host)),
                 }
             }
             // Remedies the frontend carries out itself: it asks the user for
@@ -1139,20 +1050,23 @@ impl Drop for Session {
 }
 
 /// What `conn`'s session does with an event its server pushed: re-emit it
-/// through `emit` as the key relays it ([`SessionKey::relay_event`]), or
+/// through `emit` verbatim when it is under [`SERVER_EVENT_NAMESPACES`], or
 /// drop it. A relayed `lsp://apply-edit` also names its host as `conn`, so
 /// the editor applies it on that host's files whatever workspace is in
-/// front; every other event goes as the key relays it.
+/// front.
 fn relay(conn: &SshConn, emit: Emit) -> Emit {
     let conn = conn.clone();
-    Arc::new(move |name: &str, payload: Value| {
-        let Some((name, mut payload)) = conn.relay_event(name, payload) else { return };
+    Arc::new(move |name: &str, mut payload: Value| {
+        if !server_event(name) {
+            eprintln!("[remote] dropped an event {:?} from {}: not a namespace the server pushes", name, conn.host);
+            return;
+        }
         if name == "lsp://apply-edit" {
             if let Some(edit) = payload.as_object_mut() {
-                edit.insert("conn".into(), conn.conn_json());
+                edit.insert("conn".into(), conn_json(&conn));
             }
         }
-        emit(&name, payload)
+        emit(name, payload)
     })
 }
 

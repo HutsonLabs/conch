@@ -91,7 +91,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 use crate::transport::{BoxFuture, ByteStream, Connection, StatusSink, Transport};
 
 /// Every cap the app can use, in the order it prefers them.
-const APP_CAPS: [&str; 7] = ["fs", "search", "git", "watch", "lsp", "pty", "agents"];
+const APP_CAPS: [&str; 6] = ["fs", "search", "git", "watch", "lsp", "agents"];
 
 /// Default `ClientConfig::replay_capacity`. The server acknowledges every
 /// envelope it reads, so only a link that is down for a long time with a
@@ -247,7 +247,7 @@ pub enum ClientEvent {
     ServerLog(String),
     /// Something the server pushed unasked (an `Event` envelope): the app's
     /// own event name and JSON payload (`fs://changed`, `lsp://diagnostics`,
-    /// `git://status`, `pty://output/<term_id>`, …), exactly as sent, once
+    /// `git://status`, `lsp://install`, …), exactly as sent, once
     /// each and in the order the server sent them, for the app to re-emit
     /// verbatim. Only while no event sink is set (`set_event_sink`).
     ServerEvent { name: String, payload: Value },
@@ -283,7 +283,7 @@ pub enum RequestError {
 }
 
 /// Something the client asked the daemon to hold open (an LSP document, a
-/// watch, a pty), recorded so a fresh daemon can be given it again. Opaque
+/// watch), recorded so a fresh daemon can be given it again. Opaque
 /// to the client: `key` names it for `forget_intent`, and the rehydrator
 /// turns it back into a request.
 #[derive(Debug, Clone, PartialEq)]
@@ -297,9 +297,9 @@ pub struct Intent {
 pub type Rehydrator = Arc<dyn Fn(&Intent) -> (String, Value) + Send + Sync>;
 
 /// Where the server's pushed events go (`fs://changed`, `lsp://diagnostics`,
-/// `pty://output/<termId>`, ...): the event's name and JSON payload, each
-/// once, in the order the daemon sent them. A sink rather than a
-/// `ClientEvent`: a shell's output can outpace any bounded channel, and a
+/// `git://status`, ...): the event's name and JSON payload, each once, in
+/// the order the daemon sent them. A sink rather than a `ClientEvent`: a
+/// language server's diagnostics can outpace any bounded channel, and a
 /// lagging subscriber must never lose the chip's state changes to it.
 pub type EventSink = Arc<dyn Fn(&str, Value) + Send + Sync>;
 

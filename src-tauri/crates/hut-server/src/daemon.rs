@@ -23,13 +23,10 @@
 //
 // Each served command runs on its own thread (`handlers`), as Zed runs each
 // request as its own task: a 60 s `git push` must not hold up the heartbeat
-// or the reads behind it, so replies can go out in any order. The exception
-// is a terminal's commands, which run in order on that terminal's own lane:
-// keystrokes must reach the shell as they were typed (a kill excepted, see
-// `handlers::lane`).
+// or the reads behind it, so replies can go out in any order.
 //
 // What the served capabilities push (watch and git events, a language
-// server's diagnostics, a shell's output) arrives here as `Event`s and goes
+// server's diagnostics) arrives here as `Event`s and goes
 // out like a reply, through the same replay buffer. The services that push
 // belong to the daemon, not to a connection, so they keep pushing while no
 // client is attached: a reply or event that finishes then is buffered and
@@ -51,7 +48,6 @@ use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{mpsc, Arc, Mutex};
@@ -67,12 +63,12 @@ use prost::Message;
 use crate::handlers::{self, Services};
 use crate::log::{log, Level, ServerLog};
 use crate::pid_file::PidLock;
-use crate::{EVENT_BUDGET, EVENT_BUDGET_ENV, FAULT_ENV, IDLE_ENV, IDLE_TIMEOUT, STALL_LIMIT, TMUX_SOCKET_ENV};
+use crate::{EVENT_BUDGET, EVENT_BUDGET_ENV, FAULT_ENV, IDLE_ENV, IDLE_TIMEOUT, STALL_LIMIT};
 
 /// Unacknowledged server → client envelopes kept for replay: no limit, as in
 /// Zed. A count can't tell a client that is gone from one that is merely
-/// between heartbeats while the server streams (pty output, watch and lsp
-/// events send far more than any fixed count between two acks), and losing
+/// between heartbeats while the server streams (watch and lsp events
+/// send far more than any fixed count between two acks), and losing
 /// the session to a busy connected client is the worst outcome. What bounds
 /// the buffer is time: a connected client acks within a heartbeat interval
 /// of any event it receives (and after every 256 envelopes), even while the
@@ -94,10 +90,6 @@ const PANIC_EXIT: i32 = 101;
 /// While no client is attached, how often what the services pushed is
 /// taken into the replay buffer (and held to the event budget).
 const DETACHED_TICK: Duration = Duration::from_millis(100);
-
-/// How long a terminal's lane waits for its next command before its thread
-/// ends (the next command starts a new one).
-const LANE_IDLE: Duration = Duration::from_secs(30);
 
 /// The largest event pushed: the frame limit less room for the envelope.
 /// A bigger one could never be sent, and would fail every resend.
@@ -412,7 +404,6 @@ struct Session {
     replay: ReplayBuffer,
     faults: Faults,
     services: Arc<Services>,
-    lanes: Lanes,
     /// Bytes of events kept for replay while no client is attached.
     budget: usize,
     inputs: mpsc::Receiver<Input>,
@@ -463,13 +454,11 @@ impl Session {
             // Fails only once the daemon is exiting.
             let _ = pushes.lock().unwrap().send(Input::Push(Event::new(name, &payload)));
         };
-        let socket = std::env::var(TMUX_SOCKET_ENV).ok().filter(|s| !s.is_empty());
-        let services = Services::new(Arc::new(sink), socket.as_deref().unwrap_or(hut_core::pty::SOCKET));
+        let services = Services::new(Arc::new(sink));
         Self {
             replay: ReplayBuffer::new(REPLAY_CAPACITY),
             faults,
             services: Arc::new(services),
-            lanes: Lanes::default(),
             budget,
             inputs,
             sender,
@@ -662,19 +651,14 @@ impl Session {
                     return self.reply(out, env.id, Payload::Error(ErrorPayload::from_remote(&e)));
                 }
                 let (to, tx, services) = (env.id, self.sender.clone(), self.services.clone());
-                let lane = handlers::lane(&req.cmd, &req.args);
-                let job = move || {
+                std::thread::spawn(move || {
                     let payload = match handlers::run(&services, &req.cmd, &req.args) {
                         Ok(result) => Payload::Response(Response { result }),
                         Err(e) => Payload::Error(ErrorPayload::from_remote(&e)),
                     };
                     // Fails only once the daemon is exiting.
                     let _ = tx.send(Input::Reply(to, payload));
-                };
-                match lane {
-                    Some(key) => self.lanes.run(key, Box::new(job)),
-                    None => drop(std::thread::spawn(job)),
-                }
+                });
                 Ok(())
             }
             other => {
@@ -713,56 +697,6 @@ impl Session {
         } else {
             Ok(())
         }
-    }
-}
-
-/// A job for a lane.
-type Job = Box<dyn FnOnce() + Send>;
-
-/// Per-key serial queues: a lane's jobs run one at a time, in the order
-/// they were queued, on the lane's own thread, so a slow terminal holds up
-/// only its own commands. A lane with nothing to do for `LANE_IDLE` ends;
-/// the next job for its key starts a new one.
-#[derive(Default)]
-struct Lanes {
-    queues: Arc<Mutex<HashMap<String, mpsc::Sender<Job>>>>,
-}
-
-impl Lanes {
-    fn run(&self, key: String, job: Job) {
-        let mut queues = self.queues.lock().unwrap();
-        let job = match queues.get(&key) {
-            Some(tx) => match tx.send(job) {
-                Ok(()) => return,
-                Err(mpsc::SendError(job)) => job,
-            },
-            None => job,
-        };
-        let (tx, rx) = mpsc::channel();
-        let _ = tx.send(job);
-        queues.insert(key.clone(), tx);
-        let queues = self.queues.clone();
-        std::thread::spawn(move || loop {
-            match rx.recv_timeout(LANE_IDLE) {
-                Ok(job) => job(),
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    // Queuing takes the lock, so nothing can arrive between
-                    // this last look and the lane's removal.
-                    let mut queues = queues.lock().unwrap();
-                    match rx.try_recv() {
-                        Ok(job) => {
-                            drop(queues);
-                            job();
-                        }
-                        Err(_) => {
-                            queues.remove(&key);
-                            return;
-                        }
-                    }
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => return,
-            }
-        });
     }
 }
 

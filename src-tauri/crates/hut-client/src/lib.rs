@@ -16,7 +16,7 @@
 // - the slow background retry that a wake or network change resets;
 // - read-retry vs. verify-before-retry after a daemon restart;
 // - the crash-loop breaker;
-// - rehydrating open LSP docs, watches, and ptys into a fresh daemon.
+// - rehydrating open LSP docs and watches into a fresh daemon.
 //
 // The pure policy (replay buffer, heartbeat, `Link`, recovery machines)
 // lives in hut-proto; this crate drives it with real I/O and tokio's clock,

@@ -5,7 +5,7 @@
 // reaches it through `proxy`, which each connection spawns: a fresh connect
 // starts a `run` daemon for the identifier, `--reconnect` reattaches to the
 // one already running. The daemon owns the project state (fs, search, git,
-// watch, lsp, pty, agents via hut-core) and outlives dropped connections
+// watch, lsp, agents via hut-core) and outlives dropped connections
 // until it has been idle for 10 minutes. `version` lets the installer check
 // for the exact version match Zed requires.
 

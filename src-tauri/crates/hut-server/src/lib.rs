@@ -39,16 +39,12 @@ pub const FAULT_ENV: &str = "HUT_SERVER_FAULT";
 /// Bytes of pushed events the daemon keeps for replay while no client is
 /// attached. Past it the oldest events are dropped (never a response), and
 /// the next resync's `Ack` reports how many, so the client refreshes instead
-/// of the daemon growing without bound behind a busy shell or watcher.
+/// of the daemon growing without bound behind a busy language server or watcher.
 pub const EVENT_BUDGET: usize = 8 * 1024 * 1024;
 
 /// Env var overriding `EVENT_BUDGET`, in bytes, so tests can overflow it
 /// cheaply.
 pub const EVENT_BUDGET_ENV: &str = "HUT_SERVER_EVENT_BUDGET";
-
-/// Env var naming the tmux socket (`tmux -L`) the daemon's shells live on,
-/// `hut_core::pty::SOCKET` when unset; tests give each test its own.
-pub const TMUX_SOCKET_ENV: &str = "HUT_SERVER_TMUX_SOCKET";
 
 /// How long a write to the attached client may make no progress before the
 /// daemon treats the connection as gone: it drops it, and what piles up from

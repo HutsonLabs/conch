@@ -209,15 +209,6 @@ pub struct WebOpts {
     /// Instance name shown in status.
     #[arg(long)]
     pub name: Option<String>,
-    /// Force workspace sync on.
-    #[arg(long)]
-    pub sync: bool,
-    /// Force workspace sync off.
-    #[arg(long)]
-    pub no_sync: bool,
-    /// Workspace sync listener port.
-    #[arg(long, default_value_t = 6768)]
-    pub sync_port: u16,
     /// Detach and keep running after the shell exits.
     #[arg(long)]
     pub daemon: bool,
@@ -648,17 +639,9 @@ impl WebOpts {
             host: "0.0.0.0".into(),
             port: 6767,
             base_path: "/".into(),
-            sync_port: 6768,
             log_level: "info".into(),
             ..Default::default()
         }
-    }
-
-    pub fn sync_enabled(&self) -> bool {
-        if self.no_sync {
-            return false;
-        }
-        self.sync || self.workspace.is_some()
     }
 
     pub fn instance_name(&self) -> String {

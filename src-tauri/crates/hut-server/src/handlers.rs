@@ -9,13 +9,12 @@
 // detail is the local arm's error text (the frontend keys on prefixes such
 // as `exists:` and `conflict:`).
 //
-// What the watch, lsp, pty and agents capabilities (and git's status
-// service and worktree watcher) say unasked goes to the `EventSink` the
-// daemon hands [`Services::new`], under the app's own event names
-// (`fs://changed`, `git://status`, `worktree://changed`, `lsp://status`,
-// `lsp://diagnostics`, `lsp://install`, `pty://output/<termId>`, …), and
-// reaches the client as `Event` envelopes. The state behind them (watchers,
-// language servers, terminals) lives in `Services`, which the daemon keeps
+// What the watch, lsp and agents capabilities (and git's status service and
+// worktree watcher) say unasked goes to the `EventSink` the daemon hands
+// [`Services::new`], under the app's own event names (`fs://changed`,
+// `git://status`, `worktree://changed`, `lsp://status`, `lsp://diagnostics`,
+// `lsp://install`, …), and reaches the client as `Event` envelopes. The
+// state behind them (watchers, language servers) lives in `Services`, which the daemon keeps
 // for its whole life: a dropped connection leaves a language server warm
 // and a watch armed, and what they push meanwhile is replayed after the
 // resync.
@@ -23,6 +22,10 @@
 // Some commands have no row in the cap table because their dispatch arm
 // reads no `conn` (`COMPANIONS`). Each acts on something a routed command
 // created, and is served alongside it.
+//
+// There are no terminals here. An SSH workspace's terminals keep their own
+// SSH channel (tmux over SSH), as Zed's are separate SSH sessions, so
+// `pty_spawn` and its companions are unknown commands to the server.
 //
 // The daemon has one connection at a time, but the laptop multiplexes
 // several subscribers over it (the GUI webview and browser tabs share one
@@ -51,10 +54,7 @@
 // - `git_commit_message` returns the draft's inputs (staged diff and recent
 //   subjects), and the AI call runs in the app ("local: AI");
 // - a language-server install runs in the host's login shell (`$SHELL -lc`,
-//   as the SSH arm does), not the Mac's `/bin/zsh -lc`;
-// - terminals are this host's: tmux panes on `tmux -L hut` (the socket
-//   `HUT_SERVER_TMUX_SOCKET` names instead, for tests), plain login shells
-//   otherwise.
+//   as the SSH arm does), not the Mac's `/bin/zsh -lc`.
 //
 // The `agents` capability is the daemon host's agents and Claude Code CLI:
 // the new-agent launch, the listing, stop and forget, answering an agent's
@@ -77,7 +77,6 @@ use hut_core::{agent_context, answers, claude_cli, housekeep, sessions};
 use hut_core::git_watch::{Statuses, Worktrees};
 use hut_core::lsp::{Doc, Lsp};
 use hut_core::lsp_install::{self, Installs};
-use hut_core::pty::{Ptys, SpawnPty, Tmux, TmuxPane};
 use hut_core::watch::Watches;
 use hut_core::{fs, git, repo, search, CoreError, EventSink};
 use hut_proto::caps::{command_cap, Cap, Route};
@@ -89,7 +88,7 @@ use crate::paths::{data_dir, private_dir, PathEnv};
 use serde_json::{json, Value};
 
 /// The capabilities this build serves, advertised in the daemon's `Hello`.
-pub const SERVED: [Cap; 7] = [Cap::Fs, Cap::Search, Cap::Git, Cap::Watch, Cap::Lsp, Cap::Pty, Cap::Agents];
+pub const SERVED: [Cap; 6] = [Cap::Fs, Cap::Search, Cap::Git, Cap::Watch, Cap::Lsp, Cap::Agents];
 
 /// Served commands the cap table doesn't list, because their dispatch arm
 /// reads no `conn` (see the module comment).
@@ -122,10 +121,8 @@ pub fn check(cmd: &str) -> Result<(), RemoteError> {
     let cap = match command_cap(cmd).map(|c| c.route) {
         Some(Route::Cap(cap)) if SERVED.contains(&cap) => return Ok(()),
         Some(Route::Cap(cap)) => cap,
-        // A terminal is the `pty` cap's, served here; an SSH workspace's
-        // keeps its own channel and never reaches the server at all.
-        Some(Route::SshTerminal) => return Ok(()),
-        Some(Route::LocalOnly) | None => {
+        // A terminal rides the workspace's own SSH channel, never the server.
+        Some(Route::SshTerminal | Route::LocalOnly) | None => {
             return Err(RemoteError::new(Stage::Command, Kind::Bug, Remedy::CopyDiagnostics)
                 .with_detail(format!("unknown command: {cmd}")))
         }
@@ -137,50 +134,28 @@ pub fn check(cmd: &str) -> Result<(), RemoteError> {
     )))
 }
 
-/// The terminal a command acts on, when it has to run in order with the
-/// other commands for that terminal: keystrokes must reach a shell in the
-/// order they were typed, and a resize must not overtake them.
-///
-/// `pty_kill` has no lane, as it runs concurrently in the app's local arm. A
-/// write can park for good on a full tty input queue (a foreground program
-/// that doesn't read its input), and the hangup is the only thing that
-/// ends it; queued behind that write, the kill would never run. Keystrokes
-/// the kill overtakes were headed for a terminal being closed anyway.
-pub fn lane(cmd: &str, args: &[u8]) -> Option<String> {
-    if !matches!(cmd, "pty_spawn" | "pty_write" | "pty_resize") {
-        return None;
-    }
-    let args: Value = serde_json::from_slice(args).ok()?;
-    args.get("termId")?.as_str().map(str::to_string)
-}
-
 /// The subscriber a registration belongs to when the request names none.
 const DEFAULT_CLIENT: &str = "remote";
 
-/// What outlives a connection: every watcher, language server, terminal
-/// and install the client started, all pushing to the daemon's sink.
+/// What outlives a connection: every watcher, language server and install
+/// the client started, all pushing to the daemon's sink.
 pub struct Services {
     watches: Watches,
     statuses: Statuses,
     worktrees: Worktrees,
     lsp: Lsp,
     installs: Installs,
-    ptys: Ptys,
 }
 
 impl Services {
     /// Nothing started yet; everything started later pushes to `sink`.
-    /// Terminals' tmux panes live on `tmux_socket`, configured from this
-    /// host's `$HOME`; without tmux (or a home) only plain shells spawn.
-    pub fn new(sink: Arc<dyn EventSink>, tmux_socket: &str) -> Services {
-        let tmux = home().ok().and_then(|h| Tmux::new(tmux_socket, &h).ok());
+    pub fn new(sink: Arc<dyn EventSink>) -> Services {
         Services {
             watches: Watches::new(sink.clone()),
             statuses: Statuses::new(sink.clone()),
             worktrees: Worktrees::new(sink.clone()),
             lsp: Lsp::new(sink.clone()),
-            installs: Installs::new(sink.clone()),
-            ptys: Ptys::new(tmux, sink),
+            installs: Installs::new(sink),
         }
     }
 }
@@ -566,7 +541,6 @@ fn dispatch(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteError> {
             done(s.watches.watch_files(&a.client()?, paths))
         }
         _ if cmd.starts_with("lsp_") => lsp(s, cmd, a),
-        _ if cmd.starts_with("pty_") => terminal(s, cmd, a),
         _ => agent(cmd, a),
     }
 }
@@ -671,36 +645,6 @@ fn document_request(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteEr
             reply(s.lsp.request(&doc, "textDocument/codeAction", params))
         }
         "lsp_document_symbols" => reply(s.lsp.request(&doc, "textDocument/documentSymbol", json!({}))),
-        _ => Err(bug(format!("{cmd} is routed to a served capability but has no handler"))),
-    }
-}
-
-/// The `pty` commands: this host's terminals.
-fn terminal(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteError> {
-    let term_id: String = a.get("termId")?;
-    match cmd {
-        "pty_spawn" => {
-            // An empty cwd is the shell's home, as in the app.
-            let cwd = match a.get::<Option<String>>("cwd")? {
-                Some(c) if !c.is_empty() => Some(a.path_str("cwd")?),
-                _ => None,
-            };
-            let (cols, rows): (u16, u16) = (a.get("cols")?, a.get("rows")?);
-            let (session, project): (Option<String>, Option<String>) = (a.get("session")?, a.get("project")?);
-            let tmux = match (session, project) {
-                (Some(session), Some(project)) => Some(TmuxPane { project, session }),
-                (None, None) => None,
-                _ => return Err(bug("pty_spawn: session and project go together".into())),
-            };
-            let req = SpawnPty { term_id, cwd, cols, rows, shell: None, env: Vec::new(), tmux };
-            reply(s.ptys.spawn(req))
-        }
-        "pty_write" => done(s.ptys.write(&term_id, a.get::<String>("data")?.as_bytes())),
-        "pty_resize" => done(s.ptys.resize(&term_id, a.get("cols")?, a.get("rows")?)),
-        "pty_kill" => {
-            s.ptys.kill(&term_id);
-            Ok(Value::Null)
-        }
         _ => Err(bug(format!("{cmd} is routed to a served capability but has no handler"))),
     }
 }
