@@ -2068,9 +2068,6 @@ pub fn unwatch_worktrees(state: State<'_, WatchState>, anchor_id: String) -> Res
 mod git_parse_tests {
     use super::*;
 
-    // The porcelain -z parser moved to hut-core with git_changed_files
-    // (crates/hut-core/tests/git.rs).
-
     #[test]
     fn numstat_path_collapses_both_rename_spellings() {
         assert_eq!(numstat_path("plain/path.rs"), "plain/path.rs");

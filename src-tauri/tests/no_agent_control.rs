@@ -73,6 +73,31 @@ fn app_code(rel: &str) -> String {
     code(&root().join(rel))
 }
 
+/// `app_code` with its top-level `#[cfg(test)] mod … { … }` blocks blanked
+/// too, for scans of a literal the file's own unit tests may name while
+/// asserting it is gone.
+fn prod_code(rel: &str) -> String {
+    let mut in_tests = false;
+    let mut after_attr = false;
+    app_code(rel)
+        .lines()
+        .map(|l| {
+            if in_tests {
+                in_tests = l != "}";
+                return "";
+            }
+            if after_attr && l.starts_with("mod ") && l.ends_with('{') {
+                in_tests = true;
+                after_attr = false;
+                return "";
+            }
+            after_attr = l.trim() == "#[cfg(test)]";
+            l
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Every `.rs` file under `dir`, recursively.
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for e in std::fs::read_dir(dir).unwrap().flatten() {
@@ -273,11 +298,13 @@ fn fleet_entries_carry_no_answer_capability_or_request_id() {
         assert!(!adapters.contains(gone), "adapters/mod.rs still has `{gone}`");
     }
     for file in ["src/adapters/claude.rs", "src/adapters/generic.rs"] {
-        let src = app_code(file);
+        let src = prod_code(file);
         assert!(!src.contains("Caps"), "{file} still offers Caps");
         assert!(!src.contains("\"requestId\""), "{file} still puts a requestId in the detail");
     }
-    assert!(!app_code("src/fleet.rs").contains("\"capabilities\""), "fleet.rs still stamps capabilities");
+    let fleet = prod_code("src/fleet.rs");
+    assert!(fleet.contains("fn enrich_entry("), "fleet.rs's production half parsed");
+    assert!(!fleet.contains("\"capabilities\""), "fleet.rs still stamps capabilities");
 }
 
 #[test]

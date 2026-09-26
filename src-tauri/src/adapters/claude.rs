@@ -492,7 +492,9 @@ mod tests {
         let got = ClaudeAdapter.derive(true, &snap);
         assert_eq!(got.state, "waiting-on-you");
         assert_eq!(got.detail["tool"], "Bash");
-        assert!(got.detail.get("requestId").is_none(), "{}", got.detail);
+        let mut keys: Vec<&String> = got.detail.as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(keys, ["command", "reason", "tool"], "no request id rides along");
     }
 
     #[test]
