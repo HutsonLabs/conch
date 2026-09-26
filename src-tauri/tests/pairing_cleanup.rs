@@ -90,6 +90,22 @@ fn the_workspace_sync_listener_is_gone() {
     assert!(found.is_empty(), "the workspace sync listener is still there:\n{}", found.join("\n"));
 }
 
+/// The container image mapped `HUT_SYNC`, `HUT_NO_SYNC` and `HUT_SYNC_PORT`
+/// onto the removed flags, so a container started with one would exit on a
+/// clap error (and restart-loop under a restart policy); it also exposed the
+/// listener's port, 6768.
+#[test]
+fn the_container_image_passes_no_sync_flags() {
+    let docker = root().join("../docker");
+    let mut found = Vec::new();
+    for file in ["entrypoint.sh", "Dockerfile", "docker-compose.yml"] {
+        let path = docker.join(file);
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        found.extend(hits(&format!("docker/{file}"), &text, &["--sync", "HUT_SYNC", "HUT_NO_SYNC", "6768"]));
+    }
+    assert!(found.is_empty(), "the container image still speaks of the sync listener:\n{}", found.join("\n"));
+}
+
 #[test]
 fn the_workspace_document_serves_no_websocket() {
     let src = read("src/workspace.rs");

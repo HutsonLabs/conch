@@ -322,3 +322,65 @@ fn start_watcher(app: &AppHandle, state: &WorkspaceState, path: PathBuf) {
         Err(e) => eprintln!("workspace: watcher failed: {e}"),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fresh directory under the system temp dir, unique to this test.
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("th-workspace-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn an_existing_document_loads() {
+        let dir = scratch("existing");
+        let file = dir.join("main.term.hut.workspace");
+        let doc = json!({ "version": 1, "name": "main", "rev": 7, "origin": "other", "folders": [1] });
+        std::fs::write(&file, doc.to_string()).unwrap();
+
+        let (path, loaded) = open_doc(&file, "here");
+        assert_eq!(path, file);
+        assert_eq!(loaded, Some(doc.clone()));
+        let on_disk: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(on_disk, doc, "loading must not rewrite the file");
+    }
+
+    #[test]
+    fn a_missing_document_is_created() {
+        let dir = scratch("missing");
+        let file = dir.join("nested").join("new.term.hut.workspace");
+
+        let (path, loaded) = open_doc(&file, "here");
+        assert_eq!(path, file);
+        assert_eq!(loaded, Some(minimal_doc("here")));
+        let on_disk: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(on_disk, minimal_doc("here"));
+    }
+
+    #[test]
+    fn a_directory_gets_the_default_file_name_inside_it() {
+        let dir = scratch("directory");
+
+        let (path, loaded) = open_doc(&dir, "here");
+        assert_eq!(path, dir.join(FILE_NAME));
+        assert_eq!(loaded, Some(minimal_doc("here")));
+        assert!(dir.join(FILE_NAME).is_file(), "the document is created inside the directory");
+    }
+
+    #[test]
+    fn a_non_object_file_is_ignored_and_left_untouched() {
+        let dir = scratch("non-object");
+        let file = dir.join("odd.term.hut.workspace");
+        for text in ["[1, 2, 3]", "not json at all"] {
+            std::fs::write(&file, text).unwrap();
+            let (path, loaded) = open_doc(&file, "here");
+            assert_eq!(path, file);
+            assert_eq!(loaded, None, "{text:?} is not a workspace document");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), text, "the file must not be overwritten");
+        }
+    }
+}
