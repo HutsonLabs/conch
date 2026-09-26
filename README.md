@@ -36,7 +36,8 @@ process liveness, exit code, output tail and `git status`.
 - **⌘⇧A is where you find the work.** The fleet palette opens over whatever
   you're doing: every agent on every host, local and remote, with its state
   and when it last moved. ↵ resumes the one you pick; ⌘↵ also makes its repo
-  the active workspace.
+  the active workspace. ⌥⌫ stops the selected agent (its transcript stays);
+  ⇧⌥⌫ deletes it, directory and all, after a confirm.
 - **Auth is inherited**: the spawned CLI reads its own keychain /
   `~/.claude` credentials, so term.hut has zero Anthropic auth code.
 - **Sessions outlive the app.** The CLI isn't a child process — it runs

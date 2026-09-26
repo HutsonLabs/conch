@@ -920,11 +920,27 @@ Its items are kept below only as a record of what was removed.
     with `hut_core::answers::answer_text` and
     `hut_core::claude_cli::agents_registry`. `tests/no_fleet_notify.rs` and
     `ui/test/noFleetNotify.test.js` pin the removal.
-  - **Still registered with no UI caller:** `agent_stop`, `agent_forget`,
-    `agents_stop_all`, `agents_clear_all`, `sessions_list`,
-    `sessions_clear`, `session_delete` and `session_transcript` (and their
-    hut-server rows). The dashboard's cards and drawer were their callers
-    too, but they are the agents capability's lifecycle and history verbs
+  - **Stop and delete move to the palette.** With the cards gone nothing
+    could stop or delete an agent, so they would pile up in
+    `~/.term-hut/agents` on every host. The ⌘⇧A palette now calls
+    `agent_stop` (⌥⌫, a live agent; its dir stays) and `agent_forget`
+    (⇧⌥⌫, behind the app's confirm), each with the entry's conn so a
+    remote agent is stopped on its own host. A stale host's rows take
+    neither key, nor ⌥A/⌥D.
+  - **The answer names its request.** The claude adapter's permission
+    `stateDetail` carries `requestId` (the CLI's exact JSON), and ⌥A/⌥D
+    pass it, so `agent_answer_permission`'s guard refuses an answer to a
+    prompt that changed after the render. A lost claim
+    (`{sent:false, alreadyAnswered}`) is toasted as "already answered from
+    <host>", never as "allowed".
+  - **The card's leftovers go.** `Caps.reply`, `Caps.usage`,
+    `Caps.tool_tail`, the fleet entry's `toolTail` and the adapter's
+    tool-call tracking had no reader once the card went; capabilities are
+    now `{answerPermission}` alone.
+  - **Still registered with no UI caller:** `agents_stop_all`,
+    `agents_clear_all`, `sessions_list`, `sessions_clear`,
+    `session_delete` and `session_transcript` (and their hut-server rows).
+    They are the agents capability's bulk-lifecycle and history verbs
     rather than dashboard views; whether they go is for the coordinator.
   - "Opening the fleet palette, the dashboard or the new-agent dialog"
     (2026-09-25, "The fleet asks only connected sessions") now reads

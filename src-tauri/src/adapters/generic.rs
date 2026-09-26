@@ -27,9 +27,8 @@ pub(crate) struct GenericAdapter;
 
 impl AgentAdapter for GenericAdapter {
     fn capabilities(&self) -> Caps {
-        // Nothing to answer, nothing to reply to, no token counts, and output
-        // that is text rather than a list of named tool calls.
-        Caps { answer_permission: false, reply: false, usage: false, tool_tail: false }
+        // No control protocol, so nothing to answer.
+        Caps { answer_permission: false }
     }
 
     fn derive(&self, live: bool, snap: &DirSnapshot) -> AgentSnapshot {
@@ -60,7 +59,7 @@ impl AgentAdapter for GenericAdapter {
         };
         // No protocol, no announced session: a generic agent's stdout is
         // text, and an id invented from it would be a guess.
-        AgentSnapshot { state, detail, tools: vec![], session_id: None }
+        AgentSnapshot { state, detail, session_id: None }
     }
 }
 

@@ -16,9 +16,9 @@
 // pointing a stream-json reader at some other program's stdout would invent
 // states nobody can honor.
 //
-// `Caps` is how a card stays honest. A generic runtime cannot be asked for
-// permission and reports no token usage, so those verbs are *absent* on its
-// card rather than present and dead. Adding a runtime (Codex, Aider, a plain
+// `Caps` is how the palette stays honest. A generic runtime cannot be asked
+// for permission, so the answer keys are *absent* on its row rather than
+// present and dead. Adding a runtime (Codex, Aider, a plain
 // script) is a file here plus a command template in settings.
 
 use serde_json::{json, Value};
@@ -42,17 +42,6 @@ pub(crate) struct DirSnapshot {
     pub(crate) exit_code: Option<i32>,
 }
 
-/// One tool call seen in the window: what was called, its one-line gist, and
-/// whether its result had come back by the end of the tail. `id` is the
-/// stream's own tool_use id, kept only long enough to match the result.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct ToolCall {
-    pub(crate) id: String,
-    pub(crate) tool: String,
-    pub(crate) arg: String,
-    pub(crate) running: bool,
-}
-
 /// What an adapter can honestly offer the UI. Every flag is a *removal* rule:
 /// false means no surface offers that affordance for the agent at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,30 +49,16 @@ pub(crate) struct Caps {
     /// A pending tool approval can be answered from here (the FIFO control
     /// channel), so the fleet palette may offer allow / deny.
     pub(crate) answer_permission: bool,
-    /// A free-text turn can be sent back to the agent.
-    pub(crate) reply: bool,
-    /// The runtime reports token counts, so the usage rings mean something.
-    pub(crate) usage: bool,
-    /// The transcript names individual tool calls, so the activity window is
-    /// a list of calls rather than raw output.
-    pub(crate) tool_tail: bool,
 }
 
 impl Caps {
     /// The shape a fleet entry carries, camelCase like every other field.
     pub(crate) fn json(&self) -> Value {
-        json!({
-            "answerPermission": self.answer_permission,
-            "reply": self.reply,
-            "usage": self.usage,
-            "toolTail": self.tool_tail,
-        })
+        json!({ "answerPermission": self.answer_permission })
     }
 }
 
-/// One derivation: the fleet state, its detail object, the tool calls the
-/// card's activity window draws (empty for runtimes that don't name them),
-/// and the session id the runtime's own stream announced, if it announces one
+/// One derivation: the fleet state, its detail object, and the session id the runtime's own stream announced, if it announces one
 /// at all.
 ///
 /// The id is lifted here rather than recorded at spawn because only the
@@ -94,7 +69,6 @@ impl Caps {
 pub(crate) struct AgentSnapshot {
     pub(crate) state: &'static str,
     pub(crate) detail: Value,
-    pub(crate) tools: Vec<ToolCall>,
     pub(crate) session_id: Option<String>,
 }
 

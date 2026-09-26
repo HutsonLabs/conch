@@ -32,7 +32,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tauri::Manager;
 
-use crate::adapters::{adapter_for, DirSnapshot, ToolCall, DEFAULT_RUNTIME, GONE_NOTE};
+use crate::adapters::{adapter_for, DirSnapshot, DEFAULT_RUNTIME, GONE_NOTE};
 use crate::ssh::SshConn;
 
 /// How long one host may take to answer before the merged list moves on
@@ -292,27 +292,15 @@ fn enrich_entry(e: &mut Value, snap: Option<&DirSnapshot>) {
     let mtime = e["mtime"].as_u64().unwrap_or(0);
     let runtime = runtime_of(e);
     let adapter = adapter_for(&runtime);
-    let (state, detail, heartbeat, tools, lifted) = match snap {
+    let (state, detail, heartbeat, lifted) = match snap {
         Some(s) => {
             let got = adapter.derive(live, s);
-            (
-                got.state,
-                got.detail,
-                s.heartbeat.unwrap_or(mtime),
-                tool_tail_json(&got.tools),
-                got.session_id,
-            )
+            (got.state, got.detail, s.heartbeat.unwrap_or(mtime), got.session_id)
         }
         // No tails: liveness is all anyone knows, and that reading is the
         // same whatever the runtime — so it needs no adapter.
-        None if live => ("working", Value::Null, mtime, Value::Array(vec![]), None),
-        None => (
-            "exited",
-            json!({ "note": GONE_NOTE }),
-            mtime,
-            Value::Array(vec![]),
-            None,
-        ),
+        None if live => ("working", Value::Null, mtime, None),
+        None => ("exited", json!({ "note": GONE_NOTE }), mtime, None),
     };
     // The stream outranks meta: the transcript is where the id is minted, and
     // it is the only witness for an agent nobody was attached to (cron, `th
@@ -325,7 +313,6 @@ fn enrich_entry(e: &mut Value, snap: Option<&DirSnapshot>) {
         o.insert("stateDetail".into(), detail);
         o.insert("processGone".into(), Value::Bool(!live));
         o.insert("lastHeartbeat".into(), Value::from(heartbeat));
-        o.insert("toolTail".into(), tools);
         o.insert("runtime".into(), Value::String(runtime));
         o.insert("capabilities".into(), adapter.capabilities().json());
         // What ↵ in the fleet palette runs, spelled by the runtime and absent
@@ -368,18 +355,6 @@ fn runtime_of(e: &Value) -> String {
         .filter(|s| !s.is_empty())
         .unwrap_or(DEFAULT_RUNTIME)
         .to_string()
-}
-
-/// The tool tail as a fleet entry carries it: `[{tool, arg, running}…]`,
-/// oldest first. The stream's tool_use ids stay on this side of the wire —
-/// nothing past it has a use for them.
-fn tool_tail_json(tools: &[ToolCall]) -> Value {
-    Value::Array(
-        tools
-            .iter()
-            .map(|t| json!({ "tool": t.tool, "arg": t.arg, "running": t.running }))
-            .collect(),
-    )
 }
 
 // --- snapshots: this machine's agent dirs ------------------------------------

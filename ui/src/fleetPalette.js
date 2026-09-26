@@ -10,6 +10,15 @@
 // (agent_answer_permission). That answer lives here because nothing else can
 // give it: ↵ resumes the session in a second process, and the headless one
 // stays blocked on its prompt until something writes the reply to its FIFO.
+// The answer names the request that was on screen (the adapter's requestId),
+// so a prompt that changed between the poll and the keypress is refused
+// rather than approved unseen.
+//
+// Stopping and deleting an agent live here for the same reason: nothing else
+// in the app reaches agent_stop / agent_forget, and without them agents pile
+// up in ~/.term-hut/agents on every host. ⌥⌫ stops the selected agent (its
+// dir and transcript stay); ⇧⌥⌫ deletes it, running or not, behind the app's
+// confirm, because the transcript goes with the dir.
 //
 // ↵ opens the selected agent's own session in a terminal tab; ⌘↵ opens AND
 // anchors — it activates (or, for a local agent, creates via anchorFolder)
@@ -19,7 +28,7 @@
 // cwd first, a remote one by copying that same line for its host.
 import { invoke } from "./tauri.js";
 import { div, el, tildify } from "./dom.js";
-import { toast } from "./toast.js";
+import { toast, confirmDialog } from "./toast.js";
 import { copyText } from "./clipboard.js";
 
 // The anchor half of ⌘↵ lives in anchors.js, imported lazily at choose time:
@@ -56,6 +65,17 @@ export function _setRunInNewTabForTest(fn) {
 let answerPermission = (args) => invoke("agent_answer_permission", args);
 export function _setAnswerForTest(fn) {
   answerPermission = fn;
+}
+// Stop and delete, seamed like the answer leg: (command, args) → invoke.
+let lifecycleCall = (command, args) => invoke(command, args);
+export function _setLifecycleForTest(fn) {
+  lifecycleCall = fn;
+}
+// Deleting is irreversible, so it goes through the app's confirm modal —
+// seamed because the suite's document stub runs no real modal.
+let confirmFn = (opts) => confirmDialog(opts);
+export function _setConfirmForTest(fn) {
+  confirmFn = fn;
 }
 // The toast, seamed too: toast.js keeps its host element from whichever test
 // file touched it first, so the tests read what was said here instead.
@@ -305,11 +325,14 @@ function agentRow(a, i) {
 }
 
 /// Whether the palette can answer this agent's pending prompt: it is waiting
-/// on a tool permission and its runtime speaks a control protocol (an entry
-/// that doesn't say, from before the field, is the default claude runtime).
+/// on a tool permission, its host is still answering (a stale row is only the
+/// last thing an unreachable host said, and an answer could only fail against
+/// it), and its runtime speaks a control protocol (an entry that doesn't say,
+/// from before the field, is the default claude runtime).
 function answerable(a) {
   return (
     !!a &&
+    !a.stale &&
     a.state === "waiting-on-you" &&
     a.stateDetail?.reason === "permission" &&
     a.capabilities?.answerPermission !== false
@@ -317,16 +340,79 @@ function answerable(a) {
 }
 
 /// Allow once or deny the pending permission, addressed to the agent's own
-/// host. The palette stays up and re-reads the fleet, so the row leaves the
-/// waiting state in place of a toast being the only proof.
+/// host and to the request on screen (null from a host whose entries predate
+/// the field: the backend then answers whatever is pending). The palette
+/// stays up and re-reads the fleet, so the row leaves the waiting state in
+/// place of a toast being the only proof. Losing the claim to another viewer
+/// is a result, not an error — it says who answered, and never "allowed".
 async function answer(a, decision) {
   const label = labelOf(a);
   try {
-    await answerPermission({ agentId: a.id, decision, conn: a.conn ?? null });
-    const tool = a.stateDetail?.tool || "the tool";
-    say(`${decision === "deny" ? "denied" : "allowed"} ${tool} for ${label}`, "info");
+    const r = await answerPermission({
+      agentId: a.id,
+      decision,
+      requestId: a.stateDetail?.requestId ?? null,
+      conn: a.conn ?? null,
+    });
+    if (r?.sent === false) {
+      say(r.message || `${label}'s prompt was already answered`, "info");
+    } else {
+      const tool = r?.tool || a.stateDetail?.tool || "the tool";
+      say(`${decision === "deny" ? "denied" : "allowed"} ${tool} for ${label}`, "info");
+    }
   } catch (e) {
     say(`couldn't answer ${label}: ${e?.message ?? e}`, "error");
+  }
+  refresh();
+}
+
+/// Whether ⌥⌫ / ⇧⌥⌫ may act on this agent: only while its host answers — a
+/// stale row can't be reached to stop or delete. Says so when not.
+function reachable(a) {
+  if (!a) return false;
+  if (a.stale) {
+    say(`${labelOf(a)} is on a host that isn't answering`, "info");
+    return false;
+  }
+  return true;
+}
+
+/// ⌥⌫: kill the agent's process on its own host, keeping its dir, so the
+/// transcript stays readable and ↵ can still resume it.
+async function stop(a) {
+  if (!reachable(a)) return;
+  const label = labelOf(a);
+  if (!a.live) {
+    say(`${label} isn't running`, "info");
+    return;
+  }
+  try {
+    await lifecycleCall("agent_stop", { agentId: a.id, conn: a.conn ?? null });
+    say(`stopped ${label}`, "info");
+  } catch (e) {
+    say(`couldn't stop ${label}: ${e?.message ?? e}`, "error");
+  }
+  refresh();
+}
+
+/// ⇧⌥⌫: stop the agent if it runs and delete its dir, after the confirm.
+async function forget(a) {
+  if (!reachable(a)) return;
+  const label = labelOf(a);
+  const ok = await confirmFn({
+    title: "Delete this agent?",
+    body:
+      `${label} — its directory in ~/.term-hut/agents, transcript and all, ` +
+      "is removed. A running agent is stopped first. This can't be undone.",
+    confirmLabel: "delete",
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await lifecycleCall("agent_forget", { agentId: a.id, conn: a.conn ?? null });
+    say(`deleted ${label}`, "info");
+  } catch (e) {
+    say(`couldn't delete ${label}: ${e?.message ?? e}`, "error");
   }
   refresh();
 }
@@ -430,6 +516,11 @@ function onKey(e) {
     // Swallowed either way, so the glyph never lands in the filter.
     e.preventDefault();
     if (answerable(flat[sel])) answer(flat[sel], e.code === "KeyA" ? "allow" : "deny");
+  } else if (e.altKey && !e.metaKey && !e.ctrlKey && e.key === "Backspace") {
+    // Swallowed, so ⌥⌫ never word-deletes in the filter.
+    e.preventDefault();
+    if (e.shiftKey) forget(flat[sel]);
+    else stop(flat[sel]);
   }
 }
 
@@ -450,6 +541,8 @@ const FOOT_HINTS = [
   ["↵", "open"],
   ["⌘↵", "open + anchor"],
   ["esc", "close"],
+  ["⌥⌫", "stop"],
+  ["⇧⌥⌫", "delete"],
 ];
 
 function footRow() {

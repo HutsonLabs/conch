@@ -79,13 +79,13 @@ and `~/.claude` credentials, so term.hut contains zero Anthropic auth code.
   is unchanged when it is absent.
 - Terminal and editor tabs deliberately are not renameable — the shell owns one
   title via OSC 0/2, the filesystem owns the other. An agent is named by the
-  label it was launched with, which the fleet card shows.
+  label it was launched with, which the ⌘⇧A fleet palette shows.
 - Shell integration: OSC 133 markers are parsed and re-emitted as
   `shell-integration` DOM events — the hook agent-awareness builds on.
 - Permission mode is chosen when an agent is launched (accept edits / default /
   plan / bypass). An interactive session answers its own per-tool prompts in the
-  TUI; for unattended agents, where nobody is at the TUI, the fleet card answers
-  them over the CLI's control protocol.
+  TUI; for unattended agents, where nobody is at the TUI, the ⌘⇧A fleet palette
+  answers them (⌥A allow once, ⌥D deny) over the CLI's control protocol.
 
 ## Capabilities and Constraints
 
