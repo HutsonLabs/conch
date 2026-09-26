@@ -17,11 +17,12 @@ export function mkBtn(label, cls, onClick) {
   return b;
 }
 
-// Inline checkmark icon (safe static markup, set via innerHTML).
+// Inline checkmark icon: Tabler "circle-check", drawn at 12px (safe static
+// markup, set via innerHTML).
 export const CHECK_SVG =
-  '<svg width="12" height="12" viewBox="0 0 12 12" fill="none">' +
-  '<path d="M2 6L5 9L10 3" stroke="currentColor" stroke-width="2" ' +
-  'stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
+  'stroke-linecap="round" stroke-linejoin="round" stroke-width="2">' +
+  '<path d="M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0"/><path d="m9 12l2 2l4-4"/></svg>';
 
 /// Shorten a home-rooted path for display ("/Users/x/repos/y" → "~/repos/y").
 export function tildify(p) {
