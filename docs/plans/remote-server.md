@@ -920,3 +920,9 @@ Its items are kept below only as a record of what was removed.
       sources; `cli.rs` checks the flags are refused; hut-proto's caps
       tests, hut-server's handler tests and hut-client's hello test pin the
       missing `pty`; `ui/test/remoteIncident.test.js` pins the UI side.
+    - **Review note: who deleted `Sessions::close`.** The red commit removed
+      its one caller but left the `#[cfg(test)]` function itself;
+      `tests/pairing_cleanup.rs` requires `fn close(` gone, so the green
+      commit deleted it. That is an implementer touching test-only code, a
+      minor TDD slip accepted as mechanical. From here on, red commits
+      delete test-only code along with the tests that used it.
