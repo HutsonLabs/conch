@@ -23,6 +23,7 @@ import {
   autoCleanFooterText,
   emptyText,
   EMPTY_SCOPE,
+  renderDrawer,
 } from "../src/housekeeping.js";
 
 const WT = { repo: "/Users/x/code/term.hut", name: "triage-0816", path: "/x/.claude/worktrees/triage-0816" };
@@ -224,4 +225,60 @@ test("the empty state defines what would have counted", () => {
   expect(EMPTY_SCOPE).toBe(
     "a leftover is a worktree under .claude/worktrees/ or a hut/ or claude/ branch no worktree holds",
   );
+});
+
+// --- the drawer's host sections ---------------------------------------------
+// bun has no DOM; renderDrawer touches `document` only while it builds, so a
+// stub that keeps children and text is installed for the one call.
+
+/// Just enough of an element for renderDrawer: children, class, text,
+/// listeners (ignored).
+function stubElement(tag) {
+  return {
+    tagName: tag.toUpperCase(),
+    className: "",
+    childNodes: [],
+    dataset: {},
+    _text: "",
+    appendChild(n) {
+      this.childNodes.push(n);
+      return n;
+    },
+    addEventListener() {},
+    set textContent(t) {
+      this._text = String(t);
+      this.childNodes = [];
+    },
+    get textContent() {
+      return this._text + this.childNodes.map((c) => c.textContent).join("");
+    },
+  };
+}
+
+/// Every element under `root` (inclusive) whose class list has `cls`.
+function findAll(root, cls) {
+  const out = [];
+  const walk = (n) => {
+    if (String(n.className ?? "").split(/\s+/).includes(cls)) out.push(n);
+    for (const c of n.childNodes ?? []) walk(c);
+  };
+  walk(root);
+  return out;
+}
+
+test("a leftover on another machine is sectioned under a remote host chip, not the transport", () => {
+  const saved = globalThis.document;
+  globalThis.document = {
+    createElement: stubElement,
+    createTextNode: (t) => ({ textContent: String(t) }),
+  };
+  try {
+    const { el } = renderDrawer(ROWS);
+    const chips = findAll(el, "host-chip");
+    expect(chips.map((c) => c.textContent)).toEqual(["remote"]);
+    const sect = findAll(el, "hk-sect").find((s) => findAll(s, "host-chip").length);
+    expect(sect.textContent).toBe("remote deck.local ~/work/qflow-docs");
+  } finally {
+    globalThis.document = saved;
+  }
 });

@@ -83,7 +83,7 @@ test("sections come in the mockup's order with its names", () => {
 
 test("footer copy is exact", () => {
   expect(buildContextModel(CTX, OPTS).footer).toBe(
-    "Every row is a file on this host — local anchor, local file; ssh anchor, " +
+    "Every row is a file on this host — local anchor, local file; remote anchor, " +
       "remote file. Nothing here is a copy.",
   );
 });

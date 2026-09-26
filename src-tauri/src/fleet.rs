@@ -551,7 +551,20 @@ mod merge_tests {
     #[test]
     fn host_tags_speak_the_mockup_vocabulary() {
         assert_eq!(local_spec().tag, "this mac");
-        assert_eq!(deck().tag, "ssh deck.local");
+        assert_eq!(deck().tag, "remote deck.local");
+    }
+
+    #[test]
+    fn a_remote_host_is_tagged_as_a_remote_server_while_its_identity_keeps_the_transport() {
+        // The tag is what the UI prints (owner request 2026-09-26: a
+        // workspace on another machine is a remote server; SSH is only how
+        // term.hut reaches it). The key and kind are identifiers the UI and
+        // the cache match on, and stay as they were.
+        let gpu = ssh_spec(&SshConn { host: "gpu-box".into(), user: None, port: Some(2222) });
+        assert_eq!(gpu.tag, "remote gpu-box");
+        assert!(!gpu.tag.to_lowercase().contains("ssh"), "the tag names no transport: {}", gpu.tag);
+        assert_eq!(gpu.key, "ssh:@gpu-box:2222");
+        assert_eq!(serde_json::to_value(&gpu.kind).unwrap(), "ssh");
     }
 
     #[test]
@@ -572,7 +585,7 @@ mod merge_tests {
         assert_eq!(by_id("ag_a")["host"], "this mac");
         assert_eq!(by_id("ag_a")["hostKind"], "local");
         assert_eq!(by_id("ag_a")["conn"], Value::Null);
-        assert_eq!(by_id("ag_b")["host"], "ssh deck.local");
+        assert_eq!(by_id("ag_b")["host"], "remote deck.local");
         assert_eq!(by_id("ag_b")["hostKind"], "ssh");
         assert_eq!(by_id("ag_b")["conn"]["host"], "deck.local");
         assert!(agents.iter().all(|a| a["stale"] == false));
@@ -590,7 +603,7 @@ mod merge_tests {
         e["host"] = json!("this mac");
         e["conn"] = Value::Null;
         let tagged = tag_entry(e, &deck(), false, 123);
-        assert_eq!(tagged["host"], "ssh deck.local");
+        assert_eq!(tagged["host"], "remote deck.local");
         assert_eq!(tagged["hostKind"], "ssh");
         assert_eq!(tagged["conn"]["host"], "deck.local");
         assert_eq!(tagged["asOf"], 123);
@@ -610,7 +623,7 @@ mod merge_tests {
         assert_eq!(v["agents"].as_array().map(Vec::len), Some(1), "the healthy host answers");
         let hosts = v["hosts"].as_array().expect("hosts");
         assert_eq!(hosts.len(), 2, "the silent host is still reported, not lost");
-        let down = hosts.iter().find(|h| h["tag"] == "ssh downbox.local").expect("down row");
+        let down = hosts.iter().find(|h| h["tag"] == "remote downbox.local").expect("down row");
         assert_eq!(down["ok"], false);
         assert_eq!(down["error"], "dial timed out");
         let up = hosts.iter().find(|h| h["tag"] == "this mac").expect("local row");
@@ -623,7 +636,7 @@ mod merge_tests {
         let gpu = SshConn { host: "gpu-box".into(), user: None, port: Some(2222) };
         let specs = ssh_specs(vec![deck.clone(), gpu.clone(), gpu, deck]);
         let tags: Vec<&str> = specs.iter().map(|s| s.tag.as_str()).collect();
-        assert_eq!(tags, vec!["ssh deck.local", "ssh gpu-box"], "duplicates collapse, first seen first");
+        assert_eq!(tags, vec!["remote deck.local", "remote gpu-box"], "duplicates collapse, first seen first");
     }
 
     #[test]
@@ -961,7 +974,7 @@ mod stale_tests {
         assert_eq!(agents.len(), 2, "last-known entries are served, not dropped");
         for a in agents {
             assert_eq!(a["stale"], true, "every served entry is tagged for dimming: {a}");
-            assert_eq!(a["host"], "ssh stale-one.local");
+            assert_eq!(a["host"], "remote stale-one.local");
             assert_eq!(
                 a["asOf"].as_u64(),
                 Some(fresh_as_of),

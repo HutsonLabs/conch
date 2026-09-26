@@ -163,7 +163,7 @@ fn server_mem_the_fleet_lists_a_connected_hosts_agents_from_their_snapshots() {
     let fleet = c.call("fleet_list", json!({})).expect("fleet_list");
     let host = fleet_host(&fleet, "ssh").unwrap_or_else(|| panic!("the connected host was not asked: {fleet}"));
     assert_eq!(host["ok"], true, "{host}");
-    assert_derived_from_snapshots(&fleet, &format!("ssh {MEM_ALIAS}"));
+    assert_derived_from_snapshots(&fleet, &format!("remote {MEM_ALIAS}"));
 }
 
 /// Run `script` in `dir` with a fixed git identity; panics on failure.
