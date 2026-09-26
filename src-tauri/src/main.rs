@@ -13,7 +13,6 @@ mod disclaim;
 mod fleet;
 mod fonts;
 mod hostspawn;
-mod housekeep;
 mod ide;
 mod lsp;
 mod lsp_install;
@@ -23,7 +22,6 @@ mod remote;
 mod scratch;
 mod shells;
 mod ssh;
-mod usage;
 mod web;
 mod workspace;
 mod worktrees;
@@ -2328,20 +2326,12 @@ fn main() {
             lsp_install::lsp_install_probe,
             lsp_install::lsp_install_start,
             lsp_install::lsp_install_cancel,
-            usage::usage_fetch,
             sessions_list,
             sessions_clear,
             session_delete,
             session_transcript,
             claude_processes,
             agent_context::agent_context,
-            housekeep::housekeep_session_tree,
-            housekeep::housekeep_footprint,
-            housekeep::housekeep_scan,
-            housekeep::housekeep_remove,
-            housekeep::housekeep_scan_repo,
-            housekeep::housekeep_remove_leftover,
-            housekeep::housekeep_autoclean,
             anchors::anchors_load,
             anchors::anchors_apply,
             anchors::resolve_local_dir,

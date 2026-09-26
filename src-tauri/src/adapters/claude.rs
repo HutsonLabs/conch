@@ -60,8 +60,8 @@ enum Sig {
 
 /// What one pass over the tail yields: the last significant line's class, the
 /// last assistant text seen anywhere in the window (the question / summary
-/// candidate), the recent tool calls the card's activity window draws, and the
-/// session id the stream announced.
+/// candidate), the recent tool calls a fleet entry carries, and the session id
+/// the stream announced.
 struct TailRead {
     sig: Sig,
     last_assistant: String,
@@ -69,13 +69,13 @@ struct TailRead {
     session_id: Option<String>,
 }
 
-/// How many recent tool calls ride along on a fleet entry — the card's
-/// activity window is five lines (agentCard.js TAIL_LINES), and the overlay
-/// reads the agent dir itself for anything older.
+/// How many recent tool calls ride along on a fleet entry: enough to say what
+/// an agent was just doing, and small enough that a host's whole listing stays
+/// cheap to send. Anything older is in the agent dir.
 const TOOL_TAIL_LINES: usize = 5;
 
-/// The one-line gist of a tool input, mirroring the frontend's `toolHint` so
-/// the palette sub-row and the card's tool chips describe a call identically.
+/// The one-line gist of a tool input — the command, path or pattern a call
+/// acted on — which the palette's waiting sub-row shows in its chip.
 fn tool_hint(input: &Value) -> String {
     for key in ["command", "file_path", "path", "pattern", "url", "description"] {
         if let Some(s) = input.get(key).and_then(|v| v.as_str()) {

@@ -48,10 +48,13 @@ process liveness, exit code, output tail and `git status`.
   recover it with `git show e4df9d8^:docs/detached-agents.md`.)
 - Permission mode is selectable per agent at launch (accept edits / default /
   plan / bypass). An interactive session answers its own per-tool prompts in the
-  TUI. Unattended agents have nobody at a TUI, so one that stalls on a prompt
-  shows as **waiting on you** in ⌘⇧A, and ↵ opens its session to answer it —
-  for finer gating, use permission modes + `~/.claude/settings.json`
-  allow/deny rules or `PreToolUse` hooks.
+  TUI. Unattended agents have nobody at a TUI, so one that stalls on a
+  permission prompt shows as **waiting on you** in ⌘⇧A, where ⌥A allows the
+  pending tool once and ⌥D denies it. That answer goes over the CLI's control
+  protocol, which is officially undocumented; ↵ would resume the session in a
+  second process and leave the stalled one waiting. For finer gating, use
+  permission modes + `~/.claude/settings.json` allow/deny rules or
+  `PreToolUse` hooks.
 
 If you used the in-app chat panel, what went with it: `/btw` side questions, the
 turn rail, focus fold, the rewind UI, inline plan and permission cards for
@@ -86,7 +89,8 @@ cron started it and when.
 
 Unattended runs want `--permission-mode acceptEdits` so no permission prompt
 stalls them overnight — there is nobody attached to answer one. An agent that
-stalls anyway shows as **waiting on you** in ⌘⇧A. For finer gating than a
+stalls anyway shows as **waiting on you** in ⌘⇧A until ⌥A or ⌥D answers
+it there. For finer gating than a
 mode, use `~/.claude/settings.json` allow/deny rules or `PreToolUse` hooks;
 they apply to spawned agents like any other `claude` session.
 

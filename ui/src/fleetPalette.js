@@ -5,8 +5,11 @@
 // every connected SSH host — refreshed on open
 // and lightly polled while the palette is up. Status is read from the agent
 // dirs (~/.term-hut/agents) without attaching: the footer says so, and a
-// stalled permission prompt is one keystroke from unblocked (↵ on the
-// waiting row opens the session where you can answer it).
+// stalled permission prompt is one keystroke from unblocked — ⌥A allows the
+// pending tool once and ⌥D denies it, over the CLI's control protocol
+// (agent_answer_permission). That answer lives here because nothing else can
+// give it: ↵ resumes the session in a second process, and the headless one
+// stays blocked on its prompt until something writes the reply to its FIFO.
 //
 // ↵ opens the selected agent's own session in a terminal tab; ⌘↵ opens AND
 // anchors — it activates (or, for a local agent, creates via anchorFolder)
@@ -49,6 +52,11 @@ let runTab = async (command) => (await import("./terminals.js")).runInNewTab(com
 export function _setRunInNewTabForTest(fn) {
   runTab = fn;
 }
+// The answer leg, seamed like the fetcher and for the same reason.
+let answerPermission = (args) => invoke("agent_answer_permission", args);
+export function _setAnswerForTest(fn) {
+  answerPermission = fn;
+}
 // The toast, seamed too: toast.js keeps its host element from whichever test
 // file touched it first, so the tests read what was said here instead.
 let say = (message, kind) => toast(message, kind);
@@ -65,9 +73,9 @@ const POLL_MS = 3000;
 
 // --- state → presentation ----------------------------------------------------
 // The wire states of fleet.rs (derive_state) mapped to the mockup's badge and
-// state-chip classes. Chip labels are exact mockup copy; error wears the
-// cards' st-err (agent-cards.css), sibling to the st-working/st-wait/st-done/
-// st-dead set. Unknown states render as exited — quiet, never alarming.
+// state-chip classes. Chip labels are exact mockup copy; the st-* chips,
+// st-err included, live in agent-cards.css. Unknown states render as exited —
+// quiet, never alarming.
 export const FLEET_STATE_META = {
   "working": { badge: "abadge-working", chip: "st-working", label: "working" },
   "waiting-on-you": { badge: "abadge-needs-input", chip: "st-wait", label: "waiting on you" },
@@ -292,6 +300,54 @@ function agentRow(a, i) {
   return row;
 }
 
+/// Whether the palette can answer this agent's pending prompt: it is waiting
+/// on a tool permission and its runtime speaks a control protocol (an entry
+/// that doesn't say, from before the field, is the default claude runtime).
+function answerable(a) {
+  return (
+    !!a &&
+    a.state === "waiting-on-you" &&
+    a.stateDetail?.reason === "permission" &&
+    a.capabilities?.answerPermission !== false
+  );
+}
+
+/// Allow once or deny the pending permission, addressed to the agent's own
+/// host. The palette stays up and re-reads the fleet, so the row leaves the
+/// waiting state in place of a toast being the only proof.
+async function answer(a, decision) {
+  const label = labelOf(a);
+  try {
+    await answerPermission({ agentId: a.id, decision, conn: a.conn ?? null });
+    const tool = a.stateDetail?.tool || "the tool";
+    say(`${decision === "deny" ? "denied" : "allowed"} ${tool} for ${label}`, "info");
+  } catch (e) {
+    say(`couldn't answer ${label}: ${e?.message ?? e}`, "error");
+  }
+  refresh();
+}
+
+/// The answer keys under the permission ask, clickable too. mousedown, as on
+/// the rows: a click would blur the input and close the palette first.
+function answerRow(a) {
+  const row = div("qopen-item subrow answer-row");
+  row.appendChild(el("span", "abadge"));
+  for (const [cls, key, label, decision] of [
+    ["answer-allow", "⌥A", "allow once", "allow"],
+    ["answer-deny", "⌥D", "deny", "deny"],
+  ]) {
+    const btn = el("button", "answer-btn " + cls);
+    btn.appendChild(el("b", null, key));
+    btn.append(` ${label}`);
+    btn.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      answer(a, decision);
+    });
+    row.appendChild(btn);
+  }
+  return row;
+}
+
 /// The selected waiting-on-you row's expansion: pending tool + the command
 /// in a chip + the mockup's one-keystroke promise.
 function waitingSubRow(a) {
@@ -324,13 +380,15 @@ function render() {
     nodes.push(groupHeader(g));
     for (const a of g.agents) {
       nodes.push(agentRow(a, i));
-      // The selected waiting row expands its pending permission ask.
+      // The selected waiting row expands its pending permission ask, and
+      // the keys that answer it when its runtime can take an answer.
       if (
         i === sel &&
         a.state === "waiting-on-you" &&
         a.stateDetail?.reason === "permission"
       ) {
         nodes.push(waitingSubRow(a));
+        if (answerable(a)) nodes.push(answerRow(a));
       }
       i++;
     }
@@ -363,6 +421,11 @@ function onKey(e) {
   } else if (e.key === "Enter") {
     e.preventDefault();
     choose(flat[sel], { anchor: !!e.metaKey });
+  } else if (e.altKey && !e.metaKey && !e.ctrlKey && (e.code === "KeyA" || e.code === "KeyD")) {
+    // By physical key: on a Mac the option layer reports ⌥A as "å".
+    // Swallowed either way, so the glyph never lands in the filter.
+    e.preventDefault();
+    if (answerable(flat[sel])) answer(flat[sel], e.code === "KeyA" ? "allow" : "deny");
   }
 }
 
@@ -459,7 +522,8 @@ export function openFleetPalette() {
 // .qopen-foot) is reused untouched; agent-cards.css provides the global
 // .state-chip/.st-* set. This block adds only what the fleet rows need:
 // the search-icon input row, badges/chips scoped to the palette, group
-// headers, the host chip, recency, the waiting sub-row, and stale dimming.
+// headers, the host chip, recency, the waiting sub-row and its answer keys,
+// and stale dimming.
 const CSS = `
 .fleet-inputrow{display:flex;align-items:center;gap:0.5rem;
   border-bottom:1px solid var(--border);padding-left:0.875rem}
@@ -491,6 +555,12 @@ const CSS = `
   padding:1px 5px;border-radius:5px}
 .fleet-palette .qopen-item.subrow{padding-top:0}
 .fleet-palette .subrow .abadge{background:transparent;animation:none}
+.fleet-palette .answer-row{gap:0.375rem}
+.fleet-palette .answer-btn{font:inherit;font-size:0.6875rem;color:var(--subtext);
+  background:var(--bg-alt);border:1px solid var(--border);border-radius:0.3125rem;
+  padding:0 0.375rem;cursor:pointer}
+.fleet-palette .answer-btn:hover{color:var(--text);border-color:var(--border-strong)}
+.fleet-palette .answer-btn b{font-weight:600;color:var(--text)}
 .fleet-palette .qopen-group.stale,.fleet-palette .qopen-item.stale{opacity:0.45}
 `;
 

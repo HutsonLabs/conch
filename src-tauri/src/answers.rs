@@ -1,5 +1,5 @@
-// Answering an agent: acting on its pending prompt straight from a fleet card
-// (05-agent-cards.html), addressed by agent id alone.
+// Answering an agent: acting on its pending prompt without attaching to it —
+// the fleet palette's ⌥A / ⌥D — addressed by agent id alone.
 //
 // A `can_use_tool` permission request is answered by writing a
 // `control_response` frame into the agent's control FIFO. These commands
@@ -482,11 +482,12 @@ fn text_claim_key(tail: &str) -> String {
 // --- commands ----------------------------------------------------------------
 
 /// Answer an unattached agent's pending tool-permission request — the fleet
-/// card's allow once / always / deny, addressed by agent id on this machine
+/// palette's allow once / deny (`always` too, for any caller that offers it),
+/// addressed by agent id on this machine
 /// (a remote `conn` is its hut-server's). The pending request is read from
 /// the transcript tail; `request_id`, when the caller knows
 /// which request it is answering, guards against the prompt having changed
-/// between the card render and the click.
+/// between the render and the answer.
 #[tauri::command(async)]
 pub fn agent_answer_permission(
     agent_id: String,

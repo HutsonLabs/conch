@@ -542,7 +542,6 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         "lsp_install_cancel" => {
             j(crate::lsp_install::lsp_install_cancel(app.state(), arg(&a, "id")?))
         }
-        "usage_fetch" => j(crate::usage::usage_fetch()?),
         "sessions_list" => j(crate::sessions_list(arg(&a, "conn")?)?),
         "sessions_clear" => j(crate::sessions_clear(arg(&a, "conn")?)?),
         "session_delete" => j(crate::session_delete(
@@ -554,51 +553,13 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             arg(&a, "conn")?,
         )?),
         "claude_processes" => j(crate::claude_processes()?),
-        // The context card (ui/src/agentContextCard.js) and the dashboard's
-        // housekeeping sweep (ui/src/dashboard.js): all read the anchor host
-        // (an SSH workspace's through its hut-server session, routed above),
-        // nothing about the window.
+        // The context card (ui/src/agentContextCard.js): reads the anchor
+        // host (an SSH workspace's through its hut-server session, routed
+        // above), nothing about the window.
         "agent_context" => j(crate::agent_context::agent_context(
             arg(&a, "cwd")?,
             arg(&a, "conn")?,
         )?),
-        "housekeep_session_tree" => j(crate::housekeep::housekeep_session_tree(
-            arg(&a, "agentId")?,
-            arg(&a, "label")?,
-            arg(&a, "live")?,
-            arg(&a, "conn")?,
-        )?),
-        "housekeep_footprint" => j(crate::housekeep::housekeep_footprint(
-            arg(&a, "cwd")?,
-            arg(&a, "conn")?,
-        )?),
-        "housekeep_scan" => j(crate::housekeep::housekeep_scan(
-            app.state(),
-            arg(&a, "targets")?,
-            arg(&a, "excludePaths")?,
-        )),
-        "housekeep_scan_repo" => j(crate::housekeep::housekeep_scan_repo(
-            arg(&a, "repo")?,
-            arg(&a, "exclude")?,
-            arg(&a, "now")?,
-            arg(&a, "conn")?,
-        )?),
-        "housekeep_remove_leftover" => j(crate::housekeep::housekeep_remove_leftover(
-            arg(&a, "kind")?,
-            arg(&a, "repo")?,
-            arg(&a, "path")?,
-            arg(&a, "branch")?,
-            arg(&a, "conn")?,
-        )?),
-        "housekeep_remove" => {
-            j(crate::housekeep::housekeep_remove(app.state(), arg(&a, "items")?))
-        }
-        "housekeep_autoclean" => j(crate::housekeep::housekeep_autoclean(
-            app.state(),
-            arg(&a, "targets")?,
-            arg(&a, "excludePaths")?,
-            arg(&a, "policy")?,
-        )),
         "anchors_load" => j(crate::anchors::anchors_load(app.clone())?),
         "anchors_apply" => j(crate::anchors::anchors_apply(app.clone(), arg(&a, "ops")?)?),
         "resolve_local_dir" => j(crate::anchors::resolve_local_dir(arg(&a, "path")?)?),

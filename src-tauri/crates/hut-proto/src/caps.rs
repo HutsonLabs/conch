@@ -225,12 +225,6 @@ static COMMAND_CAPS: &[CommandCap] = &[
     mutation("remove_worktree", On(Git)),
     // Pushes worktree-list changes for one repo, like the status service.
     mutation("watch_worktrees", On(Git)),
-    // The broom drawer's sweep of one repo on its host: the leftover
-    // worktrees and agent branches, and removing one (never `--force`,
-    // never `-D`). The drawer's own commands take many targets and no
-    // `conn`; the app sends each target's repo to its host with these.
-    read("housekeep_scan_repo", On(Git)),
-    mutation("housekeep_remove_leftover", On(Git)),
     // ---- watch: notify watcher that pushes fs:// events
     mutation("fs_watch", On(Watch)),
     // ---- lsp: language servers owned by the daemon; lsp:// events
@@ -279,8 +273,6 @@ static COMMAND_CAPS: &[CommandCap] = &[
     mutation("sessions_clear", On(Agents)),
     mutation("session_delete", On(Agents)),
     read("session_transcript", On(Agents)),
-    read("housekeep_session_tree", On(Agents)),
-    read("housekeep_footprint", On(Agents)),
     // ---- local only
     // Connection management: these make or tear down the SSH link the server
     // rides on, so they can't go through it.

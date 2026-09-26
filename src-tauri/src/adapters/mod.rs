@@ -53,12 +53,12 @@ pub(crate) struct ToolCall {
     pub(crate) running: bool,
 }
 
-/// What an adapter can honestly offer a card. Every flag is a *removal* rule:
-/// false means the card renders no such affordance at all.
+/// What an adapter can honestly offer the UI. Every flag is a *removal* rule:
+/// false means no surface offers that affordance for the agent at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Caps {
     /// A pending tool approval can be answered from here (the FIFO control
-    /// channel), so the card may show Allow / Deny.
+    /// channel), so the fleet palette may offer allow / deny.
     pub(crate) answer_permission: bool,
     /// A free-text turn can be sent back to the agent.
     pub(crate) reply: bool,
@@ -70,7 +70,7 @@ pub(crate) struct Caps {
 }
 
 impl Caps {
-    /// The shape the card reads, camelCase like every other fleet field.
+    /// The shape a fleet entry carries, camelCase like every other field.
     pub(crate) fn json(&self) -> Value {
         json!({
             "answerPermission": self.answer_permission,
@@ -103,13 +103,13 @@ pub(crate) trait AgentAdapter: Sync {
     fn derive(&self, live: bool, snap: &DirSnapshot) -> AgentSnapshot;
 
     /// The command line that picks this agent's session back up in a terminal,
-    /// given the session id its meta records — the card's "open in terminal".
+    /// given the session id its meta records — what ↵ in the fleet palette runs.
     ///
     /// It belongs to the runtime and to nobody else: `--resume` is one CLI's
     /// spelling, and a runtime that cannot be resumed at all (the generic
     /// floor, whose agent may have been a shell script) says so by returning
-    /// None, which is what removes the verb from the card rather than leaving
-    /// it there to fail.
+    /// None, and the palette says there is nothing to resume rather than
+    /// running a line that would fail.
     fn resume_command(&self, _session_id: &str) -> Option<String> {
         None
     }

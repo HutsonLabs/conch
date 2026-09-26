@@ -328,7 +328,7 @@ fn enrich_entry(e: &mut Value, snap: Option<&DirSnapshot>) {
         o.insert("toolTail".into(), tools);
         o.insert("runtime".into(), Value::String(runtime));
         o.insert("capabilities".into(), adapter.capabilities().json());
-        // The card's "open in terminal", spelled by the runtime and absent
+        // What ↵ in the fleet palette runs, spelled by the runtime and absent
         // both when the runtime can't be resumed and until the agent has
         // reported a session id — a resume with nothing to resume is not a
         // verb worth showing.
@@ -370,9 +370,9 @@ fn runtime_of(e: &Value) -> String {
         .to_string()
 }
 
-/// The tool tail as the card reads it: `[{tool, arg, running}…]`, oldest
-/// first. The stream's tool_use ids stay on this side of the wire — the card
-/// has no use for them.
+/// The tool tail as a fleet entry carries it: `[{tool, arg, running}…]`,
+/// oldest first. The stream's tool_use ids stay on this side of the wire —
+/// nothing past it has a use for them.
 fn tool_tail_json(tools: &[ToolCall]) -> Value {
     Value::Array(
         tools
@@ -511,7 +511,7 @@ fn enumerate_hosts(app: &tauri::AppHandle) -> Vec<HostSpec> {
 // --- command -----------------------------------------------------------------
 
 /// Every agent on every known host, merged and host-tagged — the data behind
-/// the fleet palette (⌘⇧A) and the dashboard. Never fails as a whole: a host
+/// the fleet palette (⌘⇧A) and the new-agent dialog. Never fails as a whole: a host
 /// that won't answer is reported in `hosts` and simply contributes no agents.
 ///
 /// `scope: "local"` restricts the fan-out to this machine.

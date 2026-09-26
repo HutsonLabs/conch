@@ -1483,34 +1483,6 @@ async fn verify(client: &RemoteClient, cmd: &str, args: &Value) -> Result<Value,
                 None => Err(unknown()),
             }
         }
-        // A sweep removal. `branch -d` is all or nothing, so a branch row
-        // whose branch is still there never went. A worktree gone from the
-        // list is done, its branch read rather than assumed (`-d` may have
-        // refused it); one still listed may have lost part of its tree to
-        // `worktree remove`, so it is unknown (a retry re-checks it anyway).
-        "housekeep_remove_leftover" => {
-            let (Some(repo), Some(kind)) = (path("repo"), path("kind")) else { return Err(unknown()) };
-            let branch = path("branch");
-            let branches = match client.request("git_branches", json!({ "path": repo })).await {
-                Ok(Outcome::Done(b)) => b,
-                _ => return Err(unknown()),
-            };
-            let exists = |b: &str| branches["local"].as_array().is_some_and(|l| l.iter().any(|x| x["name"] == b));
-            match (kind.as_str(), branch) {
-                ("br", Some(b)) if exists(&b) => Err(not_done()),
-                ("br", Some(b)) => Ok(json!({ "removed": b, "branchDeleted": true })),
-                ("wt", branch) => {
-                    let Some(wt) = path("path") else { return Err(unknown()) };
-                    match client.request("list_worktrees", json!({ "repoPath": repo })).await {
-                        Ok(Outcome::Done(Value::Array(listed))) if !listed.iter().any(|w| w["path"] == wt.as_str()) => {
-                            Ok(json!({ "removed": wt, "branchDeleted": branch.is_some_and(|b| !exists(&b)) }))
-                        }
-                        _ => Err(unknown()),
-                    }
-                }
-                _ => Err(unknown()),
-            }
-        }
         _ => Err(unknown()),
     }
 }
