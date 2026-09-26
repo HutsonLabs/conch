@@ -1,5 +1,5 @@
 // The ⌘⇧A fleet palette (ui/src/fleetPalette.js) against the mockup spec
-// (docs/mockups/agentic-os/01-fleet.html): grouping order (this mac → ssh
+// (docs/mockups/agentic-os/01-fleet.html): grouping order (this mac → remote
 // hosts), the exact state-chip vocabulary, live filtering over
 // label/cwd/host, the selected waiting row's permission sub-row, stale
 // dimming, and the keyboard (↑/↓, ↵ open, ⌘↵ open + anchor, esc).
@@ -192,17 +192,17 @@ beforeAll(async () => {
 const NOW = Math.floor(Date.now() / 1000);
 
 const HOSTS = [
-  // Deliberately shuffled: ssh ahead of local, so the mockup's order
-  // (this mac → ssh) is proven to come from grouping, not from the wire.
-  { key: "ssh:@gpu-box:0", tag: "ssh gpu-box", kind: "ssh", conn: { host: "gpu-box" },
+  // Deliberately shuffled: remote ahead of local, so the mockup's order
+  // (this mac → remote) is proven to come from grouping, not from the wire.
+  { key: "ssh:@gpu-box:0", tag: "remote gpu-box", kind: "ssh", conn: { host: "gpu-box" },
     ok: false, stale: true },
-  { key: "ssh:@deck.local:0", tag: "ssh deck.local", kind: "ssh", conn: { host: "deck.local" },
+  { key: "ssh:@deck.local:0", tag: "remote deck.local", kind: "ssh", conn: { host: "deck.local" },
     ok: true, stale: false },
-  { key: "ssh:@studio:0", tag: "ssh studio", kind: "ssh", conn: { host: "studio" },
+  { key: "ssh:@studio:0", tag: "remote studio", kind: "ssh", conn: { host: "studio" },
     ok: true, stale: false },
   { key: "local", tag: "this mac", kind: "local", conn: null, ok: true, stale: false },
   // Present but silent — must not render a header.
-  { key: "ssh:@empty:0", tag: "ssh empty", kind: "ssh", conn: { host: "empty" },
+  { key: "ssh:@empty:0", tag: "remote empty", kind: "ssh", conn: { host: "empty" },
     ok: true, stale: false },
 ];
 
@@ -223,21 +223,21 @@ const AGENTS = [
     mtime: NOW - 38 * 60,
     meta: { label: "schema migration", cwd: "/Users/hutson/code/qflow" },
   }),
-  agent("a3", "ssh:@deck.local:0", "ssh deck.local", "ssh", {
+  agent("a3", "ssh:@deck.local:0", "remote deck.local", "ssh", {
     state: "finished", stateDetail: { summary: "done" },
     conn: { host: "deck.local" }, live: false, mtime: NOW - 4 * 3600,
     meta: { label: "nightly triage", cwd: "/home/hut/work/term.hut" },
   }),
-  agent("a4", "ssh:@deck.local:0", "ssh deck.local", "ssh", {
+  agent("a4", "ssh:@deck.local:0", "remote deck.local", "ssh", {
     conn: { host: "deck.local" }, mtime: NOW - 72 * 60,
     meta: { label: "docs sweep", cwd: "/home/hut/work/qflow-docs" },
   }),
-  agent("a5", "ssh:@gpu-box:0", "ssh gpu-box", "ssh", {
+  agent("a5", "ssh:@gpu-box:0", "remote gpu-box", "ssh", {
     state: "exited", stateDetail: { note: "process gone — transcript kept" },
     conn: { host: "gpu-box" }, live: false, stale: true, mtime: NOW - 2 * 86400,
     meta: { label: "eval run", cwd: "/home/hut/exp/evals" },
   }),
-  agent("a6", "ssh:@studio:0", "ssh studio", "ssh", {
+  agent("a6", "ssh:@studio:0", "remote studio", "ssh", {
     state: "error", stateDetail: { message: "boom" },
     conn: { host: "studio" }, live: false,
     meta: { label: "bench", cwd: "/srv/bench" },
@@ -340,16 +340,16 @@ test("filter matches the ~-shortened cwd and requires every term", () => {
 
 // ---- grouping ---------------------------------------------------------------
 
-test("groups order this mac first, then ssh hosts", () => {
+test("groups order this mac first, then remote hosts", () => {
   const g = mod.groupFleet(FLEET);
-  expect(g.map((x) => x.tag)).toEqual(["this mac", "ssh gpu-box", "ssh deck.local", "ssh studio"]);
+  expect(g.map((x) => x.tag)).toEqual(["this mac", "remote gpu-box", "remote deck.local", "remote studio"]);
   expect(g[0].agents.map((a) => a.id)).toEqual(["a1", "a2"]);
 });
 
 test("hosts with nothing to show render no group; staleness rides the host leg", () => {
   const g = mod.groupFleet(FLEET);
-  expect(g.find((x) => x.tag === "ssh empty")).toBeUndefined();
-  expect(g.find((x) => x.tag === "ssh gpu-box").stale).toBe(true);
+  expect(g.find((x) => x.tag === "remote empty")).toBeUndefined();
+  expect(g.find((x) => x.tag === "remote gpu-box").stale).toBe(true);
   expect(g.find((x) => x.tag === "this mac").stale).toBe(false);
 });
 
@@ -361,12 +361,12 @@ test("open shows the exact placeholder and fetches the fleet", async () => {
   expect(fetchCount).toBe(1);
 });
 
-test("group headers follow the mockup: plain `this mac`, host-chip `ssh` prefix", async () => {
+test("group headers follow the mockup: plain `this mac`, host-chip `remote` prefix", async () => {
   await open();
   expect(groups().map((g) => g.textContent)).toEqual(
-    ["this mac", "sshgpu-box", "sshdeck.local", "sshstudio"]);
-  const ssh = groups()[1];
-  expect(ssh.querySelector(".host-chip").textContent).toBe("ssh");
+    ["this mac", "remotegpu-box", "remotedeck.local", "remotestudio"]);
+  const remote = groups()[1];
+  expect(remote.querySelector(".host-chip").textContent).toBe("remote");
   expect(groups()[0].querySelector(".host-chip")).toBeNull();
 });
 
@@ -453,7 +453,7 @@ test("typing filters live and re-selects the first hit", async () => {
   fire(input(), "input");
   expect(agentRows().map((r) => r.querySelector(".qopen-name").textContent)).toEqual(
     ["nightly triage", "docs sweep"]);
-  expect(groups().map((g) => g.textContent)).toEqual(["sshdeck.local"]);
+  expect(groups().map((g) => g.textContent)).toEqual(["remotedeck.local"]);
   expect(agentRows()[0].className).toContain("sel");
   input().value = "zzz";
   fire(input(), "input");

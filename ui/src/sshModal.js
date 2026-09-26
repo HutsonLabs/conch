@@ -66,8 +66,11 @@ class SshModal {
     this.overlay.appendChild(this.panel);
 
     this.panel.appendChild(
-      el("h2", "modal-title", this.anchor ? "Project connection" : "SSH into a project"),
+      el("h2", "modal-title", this.anchor ? "Remote server connection" : "Connect to a remote server"),
     );
+    // The workspace is a remote server; SSH is only how term.hut reaches it,
+    // and the one place the dialog names it — with what it reads.
+    this.panel.appendChild(div("ssh-hint", "Connects over SSH using your ~/.ssh keys and config"));
     this.buildForm();
 
     // Where the probe result renders. Separate from the form so a re-probe

@@ -325,7 +325,7 @@ test("header: label, diff chip, verbs with their tooltips, recency", () => {
 test("remote agents wear the broadcast glyph with the host in the tooltip; local cards don't", () => {
   const remote = renderAgentCard(AGENTS["needs-question"]);
   const rmt = remote.querySelector(".ac-path .rmt") ?? remote.querySelector(".rmt");
-  expect(rmt.getAttribute("data-tip")).toBe("remote · ssh deck.local");
+  expect(rmt.getAttribute("data-tip")).toBe("remote server deck.local");
   expect(rmt.innerHTML).toContain("<svg");
   const local = renderAgentCard(AGENTS["working"]);
   expect(local.querySelector(".rmt")).toBeNull();
@@ -704,10 +704,10 @@ test("run section: model+effort, permission, location, provenance, cli, agent di
     .toBe("~/.term-hut/agents/ag_x2c81mfq0d/");
 });
 
-test("a remote agent's location leads with its ssh host", () => {
+test("a remote agent's location leads with its remote host tag", () => {
   const ovl = renderAgentDetails(AGENTS["needs-question"]);
   expect(rowByKey(ovl, "location").querySelector(".v").textContent)
-    .toBe("ssh deck.local · ~/code/term.hut · main");
+    .toBe("remote deck.local · ~/code/term.hut · main");
 });
 
 test("recent activity: the original ask, then the transcript's tool rows", () => {
@@ -844,7 +844,7 @@ test("row identity: badge, label, place with lrm-guarded dir and branch, diff ch
 test("remote rows carry the broadcast glyph inside the place cell", () => {
   const row = renderAgentListRow(AGENTS["needs-question"]);
   const rmt = row.querySelector(".l-place").querySelector(".rmt");
-  expect(rmt.getAttribute("data-tip")).toBe("remote · ssh deck.local");
+  expect(rmt.getAttribute("data-tip")).toBe("remote server deck.local");
   expect(renderAgentListRow(AGENTS["working"]).querySelector(".rmt")).toBeNull();
 });
 
@@ -981,7 +981,7 @@ test("the card face carries no path or branch text — those live in the overlay
   const ovl = renderAgentDetails(agent);
   expect(ovl.querySelector(".t").textContent).toBe("billing invoice ledger rollup");
   expect(rowByKey(ovl, "location").querySelector(".v").textContent)
-    .toBe("ssh deck.local · ~/code/billing · ledger-rollup-and-a-very-long-branch+24-6");
+    .toBe("remote deck.local · ~/code/billing · ledger-rollup-and-a-very-long-branch+24-6");
 });
 
 // ---- stylesheet invariants --------------------------------------------------

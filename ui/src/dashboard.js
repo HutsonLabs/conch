@@ -306,10 +306,10 @@ export function toggleMoreMenu(anchorBtn) {
 // --- pure toolbar helpers ----------------------------------------------------
 
 /// The bare host name for a fleet entry: null for local, "deck.local" for
-/// `ssh deck.local`.
+/// `remote deck.local`.
 export function hostName(a) {
   if (!a || a.hostKind === "local" || !a.host) return null;
-  return a.host.startsWith("ssh ") ? a.host.slice(4) : a.host;
+  return a.host.startsWith("remote ") ? a.host.slice(7) : a.host;
 }
 
 /// The state chips with their live counts (06-dashboard.html: `all 7 ·

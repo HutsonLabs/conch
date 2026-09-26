@@ -3,13 +3,14 @@
 // `fleet_list` fans the `agents_list` question across this machine and every
 // anchored SSH host, and merges the answers into one flat list, each entry
 // tagged with the host it lives on in the mockup's vocabulary: `this mac`,
-// `ssh deck.local`. An SSH host is asked on its workspace's hut-server
-// session, like every other workspace command (docs/plans/remote-server.md,
-// the `agents` capability's fleet listing), and only when that session is
-// already connected: a session there means an SSH dial (possibly an
-// authentication prompt), an install and background retries, none of which
-// merely opening the fleet may start, so an SSH host without one isn't
-// listed.
+// `remote deck.local` (the UI calls such a host a remote server; SSH is only
+// how term.hut reaches it, so it stays in the key and kind). An SSH host is
+// asked on its workspace's hut-server session, like every other workspace
+// command (docs/plans/remote-server.md, the `agents` capability's fleet
+// listing), and only when that session is already connected: a session
+// there means an SSH dial (possibly an authentication prompt), an install and
+// background retries, none of which merely opening the fleet may start, so an
+// SSH host without one isn't listed.
 //
 // The fan-out is deliberately seamed: `collect` runs an injected fetch closure
 // per host under a bounded per-host deadline, so one wedged host can neither
@@ -73,7 +74,7 @@ struct HostSpec {
     /// Stable identity for caching and merging: `local` or
     /// `ssh:user@host:port`. Never shown; the tag is the display form.
     key: String,
-    /// Mockup vocabulary: `this mac`, `ssh deck.local`.
+    /// Mockup vocabulary: `this mac`, `remote deck.local`.
     tag: String,
     kind: HostKind,
     conn: Value,
@@ -103,7 +104,7 @@ fn ssh_key(conn: &SshConn) -> String {
 fn ssh_spec(conn: &SshConn) -> HostSpec {
     HostSpec {
         key: format!("ssh:{}", ssh_key(conn)),
-        tag: format!("ssh {}", conn.host),
+        tag: format!("remote {}", conn.host),
         kind: HostKind::Ssh,
         conn: json!({ "host": conn.host, "user": conn.user, "port": conn.port }),
     }
@@ -551,7 +552,20 @@ mod merge_tests {
     #[test]
     fn host_tags_speak_the_mockup_vocabulary() {
         assert_eq!(local_spec().tag, "this mac");
-        assert_eq!(deck().tag, "ssh deck.local");
+        assert_eq!(deck().tag, "remote deck.local");
+    }
+
+    #[test]
+    fn a_remote_host_is_tagged_as_a_remote_server_while_its_identity_keeps_the_transport() {
+        // The tag is what the UI prints (owner request 2026-09-26: a
+        // workspace on another machine is a remote server; SSH is only how
+        // term.hut reaches it). The key and kind are identifiers the UI and
+        // the cache match on, and stay as they were.
+        let gpu = ssh_spec(&SshConn { host: "gpu-box".into(), user: None, port: Some(2222) });
+        assert_eq!(gpu.tag, "remote gpu-box");
+        assert!(!gpu.tag.to_lowercase().contains("ssh"), "the tag names no transport: {}", gpu.tag);
+        assert_eq!(gpu.key, "ssh:@gpu-box:2222");
+        assert_eq!(serde_json::to_value(&gpu.kind).unwrap(), "ssh");
     }
 
     #[test]
@@ -572,7 +586,7 @@ mod merge_tests {
         assert_eq!(by_id("ag_a")["host"], "this mac");
         assert_eq!(by_id("ag_a")["hostKind"], "local");
         assert_eq!(by_id("ag_a")["conn"], Value::Null);
-        assert_eq!(by_id("ag_b")["host"], "ssh deck.local");
+        assert_eq!(by_id("ag_b")["host"], "remote deck.local");
         assert_eq!(by_id("ag_b")["hostKind"], "ssh");
         assert_eq!(by_id("ag_b")["conn"]["host"], "deck.local");
         assert!(agents.iter().all(|a| a["stale"] == false));
@@ -590,7 +604,7 @@ mod merge_tests {
         e["host"] = json!("this mac");
         e["conn"] = Value::Null;
         let tagged = tag_entry(e, &deck(), false, 123);
-        assert_eq!(tagged["host"], "ssh deck.local");
+        assert_eq!(tagged["host"], "remote deck.local");
         assert_eq!(tagged["hostKind"], "ssh");
         assert_eq!(tagged["conn"]["host"], "deck.local");
         assert_eq!(tagged["asOf"], 123);
@@ -610,7 +624,7 @@ mod merge_tests {
         assert_eq!(v["agents"].as_array().map(Vec::len), Some(1), "the healthy host answers");
         let hosts = v["hosts"].as_array().expect("hosts");
         assert_eq!(hosts.len(), 2, "the silent host is still reported, not lost");
-        let down = hosts.iter().find(|h| h["tag"] == "ssh downbox.local").expect("down row");
+        let down = hosts.iter().find(|h| h["tag"] == "remote downbox.local").expect("down row");
         assert_eq!(down["ok"], false);
         assert_eq!(down["error"], "dial timed out");
         let up = hosts.iter().find(|h| h["tag"] == "this mac").expect("local row");
@@ -623,7 +637,7 @@ mod merge_tests {
         let gpu = SshConn { host: "gpu-box".into(), user: None, port: Some(2222) };
         let specs = ssh_specs(vec![deck.clone(), gpu.clone(), gpu, deck]);
         let tags: Vec<&str> = specs.iter().map(|s| s.tag.as_str()).collect();
-        assert_eq!(tags, vec!["ssh deck.local", "ssh gpu-box"], "duplicates collapse, first seen first");
+        assert_eq!(tags, vec!["remote deck.local", "remote gpu-box"], "duplicates collapse, first seen first");
     }
 
     #[test]
@@ -961,7 +975,7 @@ mod stale_tests {
         assert_eq!(agents.len(), 2, "last-known entries are served, not dropped");
         for a in agents {
             assert_eq!(a["stale"], true, "every served entry is tagged for dimming: {a}");
-            assert_eq!(a["host"], "ssh stale-one.local");
+            assert_eq!(a["host"], "remote stale-one.local");
             assert_eq!(
                 a["asOf"].as_u64(),
                 Some(fresh_as_of),

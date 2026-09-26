@@ -261,13 +261,13 @@ describe.skipIf(!ready)("remote workspaces in the browser", () => {
       await ui.state("connecting", { status: "connecting" });
       expect(await chip()).toContain("Connecting");
       await ui.state("connected");
-      expect(await chip()).toBe("ssh");
+      expect(await chip()).toBe("remote");
       await ui.state("reconnecting");
       expect(await chip()).toContain("Reconnecting");
       await ui.state("disconnected", { error: sessionLost });
       expect(await chip()).toContain("Disconnected");
       await ui.state("connected");
-      expect(await chip()).toBe("ssh");
+      expect(await chip()).toBe("remote");
     } finally {
       await ui.close();
     }

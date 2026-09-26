@@ -1010,10 +1010,10 @@ function trashPrompt(what, name) {
   const remote = !!activeConn();
   return {
     title: remote
-      ? `Delete ${what} “${name}” on the remote host?`
+      ? `Delete ${what} “${name}” on the remote server?`
       : `Move ${what} “${name}” to the Trash?`,
     body: remote
-      ? "There's no Trash over SSH — this deletes it outright."
+      ? "There's no Trash on a remote server — this deletes it outright."
       : "You can put it back from the Trash.",
     confirmLabel: remote ? "Delete" : "Move to Trash",
     danger: true,
@@ -1221,10 +1221,10 @@ async function deleteSelection(row) {
     const remote = !!activeConn();
     ok = await confirmDialog({
       title: remote
-        ? `Delete ${paths.length} items on the remote host?`
+        ? `Delete ${paths.length} items on the remote server?`
         : `Move ${paths.length} items to the Trash?`,
       body: remote
-        ? "There's no Trash over SSH — this deletes them outright."
+        ? "There's no Trash on a remote server — this deletes them outright."
         : "You can put them back from the Trash.",
       confirmLabel: remote ? "Delete" : "Move to Trash",
       danger: true,

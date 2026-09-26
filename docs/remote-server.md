@@ -1,11 +1,13 @@
 # term.hut's remote server (hut-server)
 
-When you open a workspace on an SSH host, term.hut runs a
-small server there, `hut-server`, the way Zed runs its remote server. It holds
-the files, git, search, file watching and language servers for the workspace,
-and it keeps running across dropped connections. When your laptop sleeps or the
-Wi-Fi changes, term.hut reconnects to the same server and resends whatever was
-in flight, and language servers stay warm. The design lives in
+When you open a workspace on a remote server (workspace menu ▸
+**+ Remote project**, which opens **Connect to a remote server** and connects
+over SSH using your `~/.ssh` keys and config), term.hut runs a small server
+there, `hut-server`, the way Zed runs its remote server. It holds the files,
+git, search, file watching and language servers for the workspace, and it keeps
+running across dropped connections. When your laptop sleeps or the Wi-Fi
+changes, term.hut reconnects to the same server and resends whatever was in
+flight, and language servers stay warm. The design lives in
 [plans/remote-server.md](plans/remote-server.md). This page covers what the
 server needs from a host, and what to do when it can't start.
 
@@ -60,7 +62,7 @@ server needs from a host, and what to do when it can't start.
 
 ## When the server can't start
 
-Terminals on an SSH host don't go through the server. They use their own SSH
+Terminals on a remote server don't go through the server. They use their own SSH
 channel and tmux, as in Zed, so **a terminal on the host still works when the
 server is down**. You can use it to fix whatever stopped the server.
 
@@ -95,7 +97,7 @@ a host that can't run the server at all: after you fix the cause elsewhere
 (add your key with `ssh-add`, trust the host key, set the server directory),
 Retry is how the workspace picks the fix up. Waking your Mac or changing
 networks triggers the same retry on its own, and so do "Reconnect project"
-(⌘⇧R) and a successful check in the SSH connection dialog.
+(⌘⇧R) and a successful check in the Remote server connection dialog.
 
 ### Reinstall server
 

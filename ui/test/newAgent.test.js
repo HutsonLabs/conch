@@ -441,10 +441,18 @@ test("claims new-agent-open (preventDefault) and opens with the mockup's copy", 
 
 test("an event carrying an agent's workspace prefills cwd, host and conn", () => {
   const conn = { host: "deck.local", user: "hutson", port: null };
-  const { panel } = openDialog({ cwd: "/Users/hutson/work/qflow", host: "ssh deck.local", conn });
+  const { panel } = openDialog({ cwd: "/Users/hutson/work/qflow", host: "remote deck.local", conn });
   expect(pathEl(panel).value).toBe("~/work/qflow");
-  expect(panel.querySelector(".host-sel").textContent).toBe("ssh deck.local");
+  expect(panel.querySelector(".host-sel").textContent).toBe("remote deck.local");
   expect(cmdText(panel)).toContain("--cwd ~/work/qflow");
+});
+
+test("a conn with no tag of its own gets fleet.rs's remote host tag, not the transport", () => {
+  // No `host` in the event and no fleet host list yet: the dialog names the
+  // conn itself, in the backend's vocabulary (`remote <host>`).
+  const conn = { host: "deck.local", user: "hutson", port: null };
+  const { panel } = openDialog({ cwd: "/Users/hutson/work/qflow", conn });
+  expect(panel.querySelector(".host-sel").textContent).toBe("remote deck.local");
 });
 
 test("the label is suggested from the prompt until the user takes the field over", () => {
@@ -500,7 +508,7 @@ test("the three chips are remembered: no pane owns them, the last launch does", 
 test("launch executes exactly the printed string — read back off the screen", async () => {
   replies.new_agent_launch = { agentId: "ag_test1", pid: 7, report: [] };
   const conn = { host: "deck.local", user: null, port: null };
-  const { panel } = openDialog({ cwd: "~/w", host: "ssh deck.local", conn });
+  const { panel } = openDialog({ cwd: "~/w", host: "remote deck.local", conn });
   const p = promptEl(panel);
   p.value = "do the thing";
   fire(p, "input");
@@ -605,12 +613,12 @@ test("recent pills carry host + cwd from the fleet and set both on click", async
   replies.fleet_list = {
     hosts: [
       { key: "local", tag: "this mac", kind: "local", conn: null },
-      { key: "ssh:h@deck.local:0", tag: "ssh deck.local", kind: "ssh",
+      { key: "ssh:h@deck.local:0", tag: "remote deck.local", kind: "ssh",
         conn: { host: "deck.local", user: "h", port: null } },
     ],
     agents: [
       { id: "ag_a", host: "this mac", conn: null, meta: { cwd: "/Users/hutson/code/term.hut" } },
-      { id: "ag_b", host: "ssh deck.local", conn: { host: "deck.local", user: "h", port: null },
+      { id: "ag_b", host: "remote deck.local", conn: { host: "deck.local", user: "h", port: null },
         meta: { cwd: "/Users/h/work/qflow" } },
     ],
   };
@@ -623,6 +631,6 @@ test("recent pills carry host + cwd from the fleet and set both on click", async
   ]);
   fire(pills[1], "click");
   expect(pathEl(panel).value).toBe("~/work/qflow");
-  expect(panel.querySelector(".host-sel").textContent).toBe("ssh deck.local");
+  expect(panel.querySelector(".host-sel").textContent).toBe("remote deck.local");
   expect(cmdText(panel)).toContain("--cwd ~/work/qflow");
 });

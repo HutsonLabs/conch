@@ -426,9 +426,9 @@ function renderChip(a, depth) {
   chip.style.paddingLeft = 8 + depth * 14 + "px";
   chip.dataset.id = a.id;
 
-  // The marker names the wire this workspace's commands travel over.
+  // The marker says this workspace lives on a remote server.
   if (a.connection) {
-    const conn = el("span", "aconn", "ssh");
+    const conn = el("span", "aconn", "remote");
     conn.title = connLabel(a.connection);
     chip.appendChild(conn);
   }
@@ -513,7 +513,7 @@ function render() {
     );
   }
   root.appendChild(mkBtn("+ Add a project", "anchor-add", addFolder));
-  root.appendChild(mkBtn("+ SSH into a project", "anchor-add", addSshFolder));
+  root.appendChild(mkBtn("+ Remote project", "anchor-add", addSshFolder));
 }
 
 /// "No project" — the deliberate destination for terminal-only work, not the

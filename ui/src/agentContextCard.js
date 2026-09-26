@@ -124,7 +124,7 @@ export function buildContextModel(ctx, { cwdLabel, branch } = {}) {
     subtitle: branch ? `${cwdLabel ?? cwd} · ${branch}` : (cwdLabel ?? cwd),
     sections,
     footer:
-      "Every row is a file on this host — local anchor, local file; ssh " +
+      "Every row is a file on this host — local anchor, local file; remote " +
       "anchor, remote file. Nothing here is a copy.",
   };
 }

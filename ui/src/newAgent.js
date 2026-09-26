@@ -231,7 +231,7 @@ function tagForConn(conn, hosts = []) {
     return c.host === conn.host && (c.user ?? null) === (conn.user ?? null);
   });
   if (hit) return hit.tag;
-  return `ssh ${conn.host}`;
+  return `remote ${conn.host}`;
 }
 
 // --- the dialog ---------------------------------------------------------------

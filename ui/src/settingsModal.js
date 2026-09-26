@@ -284,7 +284,7 @@ const SECTIONS = [
     fields: [
       { key: "remoteServerDir", type: "text", label: "Server directory",
         placeholder: "~/.hut_server (default)",
-        hint: "Where term.hut installs its server on SSH hosts, for a host whose home " +
+        hint: "Where term.hut installs its server on remote servers, for a host whose home " +
           "directory can't run programs (mounted noexec). An absolute path, or one under ~/. " +
           "Used for every install from the next connect on.",
         // The installer refuses anything else, and a remedy never sends it.
@@ -324,7 +324,7 @@ const SECTIONS = [
     fields: [
       { key: "expFleet", type: "toggle", label: "Fleet dashboard",
         hint: "A panel (\u23183) listing every agent on this machine and on every " +
-          "connected SSH host. The data behind it is sound; the panel is not pulling " +
+          "connected remote server. The data behind it is sound; the panel is not pulling " +
           "its weight yet. Off, \u23183 stays on the editor and the fleet palette " +
           "(\u2318\u21e7A) is the way to reach an agent anywhere." },
       { key: "expNotifications", type: "toggle", label: "Notifications",

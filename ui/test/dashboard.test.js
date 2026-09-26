@@ -332,7 +332,7 @@ function sevenAgents() {
     }),
     ag("ag_q", "waiting-on-you", {
       mtime: NOW - 4 * 60,
-      host: "ssh deck.local",
+      host: "remote deck.local",
       hostKind: "ssh",
       hostKey: "ssh:@deck.local:0",
       conn: { host: "deck.local", user: null, port: null },
@@ -341,7 +341,7 @@ function sevenAgents() {
     ag("ag_notes", "working", { mtime: NOW - 2 * 60 }),
     ag("ag_bench", "working", {
       mtime: NOW - 22 * 60,
-      host: "ssh gpu-box",
+      host: "remote gpu-box",
       hostKind: "ssh",
       hostKey: "ssh:@gpu-box:0",
       conn: { host: "gpu-box", user: null, port: null },
@@ -801,7 +801,7 @@ test("scanTargets sweeps one target per host+repo and skips stale hosts", () => 
     ag("ag_a", "working", { meta: { cwd: "/r/app/.claude/worktrees/x" } }),
     ag("ag_b", "working", { meta: { cwd: "/r/app/.claude/worktrees/y" } }),
     ag("ag_c", "working", {
-      host: "ssh deck.local", hostKind: "ssh", hostKey: "ssh:@deck.local:0",
+      host: "remote deck.local", hostKind: "ssh", hostKey: "ssh:@deck.local:0",
       conn: { host: "deck.local" }, meta: { cwd: "/r/app" },
     }),
     ag("ag_e", "working", { stale: true, meta: { cwd: "/r/stale" } }),
@@ -839,7 +839,7 @@ test("toCardRecord splits the wire states into the card's faces", () => {
   const qq = mod.toCardRecord(q);
   expect(qq.state).toBe("needs-question");
   expect(qq.question.text).toBe("Rotate the prod-shaped fixtures too?");
-  expect(qq.host).toBe("deck.local"); // "ssh deck.local" reduced to the name
+  expect(qq.host).toBe("deck.local"); // "remote deck.local" reduced to the name
   const e = mod.toCardRecord(err);
   expect(e.state).toBe("error");
   expect(e.error.stderr).toBe("CUDA error: out of memory");
@@ -851,6 +851,12 @@ test("toCardRecord splits the wire states into the card's faces", () => {
   expect(x.agentDir).toBe("~/.term-hut/agents/ag_docs");
 });
 
+test("hostName reduces fleet.rs's remote host tag to the bare host", () => {
+  expect(mod.hostName({ host: "remote deck.local", hostKind: "ssh" })).toBe("deck.local");
+  expect(mod.hostName({ host: "this mac", hostKind: "local" })).toBe(null);
+  expect(mod.hostName(null)).toBe(null);
+});
+
 // ---- the bell ---------------------------------------------------------------
 // The titlebar bell's source is this poll now, not the chat panel: every
 // agent on every known host, ringing on the TRANSITION into a state that
@@ -858,7 +864,7 @@ test("toCardRecord splits the wire states into the card's faces", () => {
 
 const NO_CAPS = { answerPermission: false, reply: false, usage: false, toolTail: false };
 const remote = (over = {}) =>
-  ({ host: "ssh deck.local", hostKind: "ssh", hostKey: "ssh:@deck.local:0", ...over });
+  ({ host: "remote deck.local", hostKind: "ssh", hostKey: "ssh:@deck.local:0", ...over });
 const states = (pairs) => new Map(pairs);
 
 test("the bell rings on the transition, never on the tick that finds it again", () => {
@@ -1011,7 +1017,7 @@ test("the grid is one flat run of cards; remote agents wear the dim broadcast gl
   const withRmt = cards.filter((c) => c.querySelector(".rmt"));
   expect(withRmt.length).toBe(2); // deck.local + gpu-box, nobody else
   expect(withRmt[0].querySelector(".rmt").getAttribute("data-tip"))
-    .toBe("remote · ssh deck.local");
+    .toBe("remote server deck.local");
   closeFleet();
 });
 
@@ -1142,7 +1148,7 @@ test("a remote agent's resume anchors nothing — there is no local repo to open
     hosts: [],
     agents: [
       ag("ag_far", "working", {
-        host: "ssh gpu-box",
+        host: "remote gpu-box",
         hostKind: "ssh",
         hostKey: "ssh:@gpu-box:0",
         conn: { host: "gpu-box", user: null, port: null },
@@ -1169,7 +1175,7 @@ test("a remote agent's resume is copied, not spawned into a local shell", async 
     hosts: [],
     agents: [
       ag("ag_bench", "working", {
-        host: "ssh gpu-box",
+        host: "remote gpu-box",
         hostKind: "ssh",
         hostKey: "ssh:@gpu-box:0",
         conn: { host: "gpu-box", user: null, port: null },
@@ -1323,7 +1329,7 @@ test("the bulk clear arms first, then deletes exactly the visible finished agent
 test("the bulk clear groups by host, one round trip each", async () => {
   const agents = [
     ag("ag_a", "finished"),
-    ag("ag_b", "finished", { host: "ssh deck.local", hostKind: "ssh", hostKey: "ssh:deck",
+    ag("ag_b", "finished", { host: "remote deck.local", hostKind: "ssh", hostKey: "ssh:deck",
                              conn: { host: "deck.local" } }),
   ];
   replies.fleet_list = { hosts: [], agents };
