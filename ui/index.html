@@ -22,7 +22,7 @@
          request would arrive cookie-less and come back 403. -->
     <link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="description" content="A local, agent-aware terminal — Rust PTY backend, xterm.js, and a fleet view for the agents you run." />
+    <meta name="description" content="A local, agent-aware terminal — Rust PTY backend, xterm.js, and a fleet palette for the agents you run." />
     <!-- Tints the Android address bar / iOS status area to the titlebar's own
          color, so an installed window has no light seam above the chrome. -->
     <meta name="theme-color" content="hsl(240, 21%, 12%)" />
@@ -39,14 +39,14 @@
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="term.hut" />
     <meta property="og:title" content="term.hut" />
-    <meta property="og:description" content="A local, agent-aware terminal — Rust PTY backend, xterm.js, and a fleet view for the agents you run." />
+    <meta property="og:description" content="A local, agent-aware terminal — Rust PTY backend, xterm.js, and a fleet palette for the agents you run." />
     <meta property="og:image" content="icons/og.png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
     <meta property="og:image:alt" content="The term.hut mark: a peach >_ prompt on a dark tile." />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="term.hut" />
-    <meta name="twitter:description" content="A local, agent-aware terminal — Rust PTY backend, xterm.js, and a fleet view for the agents you run." />
+    <meta name="twitter:description" content="A local, agent-aware terminal — Rust PTY backend, xterm.js, and a fleet palette for the agents you run." />
     <meta name="twitter:image" content="icons/og.png" />
     <link rel="stylesheet" href="vendor/xterm/xterm.css" />
     <link rel="stylesheet" href="agent-cards.css" />
@@ -238,8 +238,7 @@
          plus the tab strip's role=tab). They all sit inside a container that
          clips its own overflow — a dropdown, a popover, the anchor switcher —
          so the ring goes inside the row, the same way .tree-item's does. */
-      .pane-tab:focus-visible, .bell-item:focus-visible,
-      .anchor-chip:focus-visible {
+      .pane-tab:focus-visible, .anchor-chip:focus-visible {
         outline-offset: -0.125rem; }
 
       /* Controls that only appear on hover are still in the tab order, and a
@@ -250,7 +249,6 @@
          is being reached, not only once it is reached. */
       .pane-tab:focus-within .tab-x,
       .anchor-chip:focus-within .anchor-del { opacity: 1; }
-      .bell-item:focus-within .bell-dismiss { visibility: visible; }
 
       /* Text selection, app-wide — the same mauve wash the editor and the
          terminal already use for theirs (--accent-sel). */
@@ -265,9 +263,9 @@
         border: 0; }
 
       /* Reduced motion. The app runs indefinite animations — the breathing
-         agent badge and the needs-input pulse on the fleet's rows — and for
-         someone who asked the system for less movement, perpetual loops in
-         the chrome are exactly the problem. Every state they signal is still
+         agent badge and the needs-input pulse on the fleet palette's rows —
+         and for someone who asked the system for less movement, perpetual
+         loops in the chrome are exactly the problem. Every state they signal is still
          legible without them: the badge keeps its color.
 
          The two spinners are deliberately left alone. They exist only while a
@@ -446,7 +444,7 @@
       #lsp-progress-cancel:hover { color: var(--text); background: var(--bg-alt-2); }
       #lsp-progress-cancel[hidden] { display: none; }
       /* Quick-open search — an icon in the right cluster (same shape as the
-         bell and gear), in flex flow, so it can never sit on top of the
+         gear), in flex flow, so it can never sit on top of the
          branch button the way the old window-centered bar did. Hovering it
          raises a styled tooltip that carries the ⌘P shortcut as a key chip. */
       /* Update pill (ui/src/update.js) — appears just left of ⌘P once the
@@ -488,7 +486,7 @@
         opacity: 1; visibility: visible; transition-delay: 0.35s; }
 
       /* The two agent-badge animations. The dots themselves are skinned by
-         the surfaces that render them (fleetPalette.js, unattended.js); the
+         the surfaces that render them (fleetPalette.js, agent-cards.css); the
          keyframes are shared, so they live here. */
       @keyframes pill-pulse {
         0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent); }
@@ -499,34 +497,37 @@
         50% { opacity: 0.35; }
       }
 
-      /* Notification bell — muted when quiet, app text color when ringing */
-      #bell-btn { -webkit-app-region: no-drag; border: 0; background: transparent;
-        color: var(--subtext); padding: 0.1875rem; cursor: pointer; display: flex;
-        align-items: center; position: relative; }
-      #bell-btn.ringing { color: var(--text); }
-      #bell-btn svg { width: 0.9375rem; height: 0.9375rem; display: block; }
-      /* Count of sessions blocked on user input */
-      .bell-count { position: absolute; top: -0.1875rem; right: -0.25rem;
-        background: var(--accent); color: var(--bg); font-size: 0.5625rem;
-        font-weight: 600; line-height: 1; min-width: 0.8125rem; padding: 0.125rem 0.1875rem;
-        border-radius: 999px; text-align: center; pointer-events: none; }
-
-      /* Experiments (Settings ▸ Experiments), mirrored onto <body> by main.js.
-         Hiding the control is the whole gate for these two: the fleet button
-         and ⌘⇧D both raise "toggle-panel", which paintPanel already refuses,
-         and the bell has nothing to show once notify.js stops feeding it. */
-      body[data-exp-fleet="off"] #dashboard-btn,
-      body[data-exp-notifications="off"] #bell-btn { display: none; }
-
-      /* Settings gear, sitting beside the bell */
+      /* Settings gear */
       #settings-btn { -webkit-app-region: no-drag; border: 0; background: transparent;
         color: var(--subtext); padding: 0.1875rem; cursor: pointer; display: flex;
         align-items: center; }
       #settings-btn:hover { color: var(--text); }
       #settings-btn svg { width: 0.9375rem; height: 0.9375rem; display: block; }
+      /* The More… button (ui/src/moreMenu.js), the gear's twin */
+      #more-btn { -webkit-app-region: no-drag; border: 0; background: transparent;
+        color: var(--subtext); padding: 0.25rem; cursor: pointer; position: relative;
+        display: flex; align-items: center; }
+      #more-btn:hover { color: var(--text); }
+      #more-btn svg { width: 0.9375rem; height: 0.9375rem; display: block; }
+      /* The More… popover: a panels section and an app section, each row a
+         label, an optional ✓ and its chord. */
+      .more-menu { position: fixed; z-index: 40; width: 13.75rem; padding-bottom: 0.375rem;
+        background: var(--bg-alt); border: 1px solid var(--border); border-radius: 0.75rem;
+        overflow: hidden; box-shadow: 0 0.75rem 2rem hsla(240, 21%, 4%, 0.5); }
+      .more-menu .pop-sect { display: flex; align-items: center; gap: 0.375rem;
+        padding: 0.5625rem 0.875rem 0.125rem; font-size: 0.625rem; letter-spacing: 0.04em;
+        text-transform: uppercase; color: var(--ctp-overlay2); }
+      .more-menu .pop-row { display: flex; align-items: center; gap: 0.5rem;
+        padding: 0.3125rem 0.625rem; margin: 0 0.25rem; border-radius: 0.375rem; cursor: default; }
+      .more-menu .pop-row:hover { background: var(--surface); }
+      .more-menu .pop-row .lbl { flex: 1; font-size: 0.75rem; color: var(--text); }
+      .more-menu .pop-row .ck { color: var(--green); font-size: 0.6875rem; }
+      .more-menu kbd { font-family: var(--font-mono); font-size: 0.625rem;
+        border: 1px solid var(--border); border-radius: 0.25rem; padding: 0 0.25rem;
+        color: var(--subtext); }
 
-      /* Narrow window. The bar's right cluster is all navigation — the three
-         panel toggles, the bell, the gear — so it never yields; what goes is
+      /* Narrow window. The bar's right cluster is all navigation — the gear
+         and the More… menu — so it never yields; what goes is
          the readout beside it, cheapest first. The diff counts leave before the
          branch name, because "which branch" is the question the bar answers and
          "how many lines changed" is already in the git view. ⌘P's button leaves
@@ -543,7 +544,7 @@
         #palette-btn, #status-lsp { display: none; }
       }
 
-      /* Titlebar dropdowns (workspace path / branch / bell), positioned under
+      /* Titlebar dropdowns (workspace path / branch), positioned under
          their buttons by titlebar.js */
       .title-menu { display: none; position: fixed; z-index: 30;
         background: var(--surface); border: 1px solid var(--border);
@@ -594,23 +595,6 @@
       .title-menu-empty { color: var(--subtext); font-size: 0.6875rem; padding: 0.25rem 0.5rem; }
       .title-menu-error { color: var(--red); font-size: 0.6875rem; padding: 0.25rem 0.5rem;
         white-space: normal; word-break: break-word; }
-      .bell-item { display: flex; align-items: center; gap: 0.375rem; padding: 0.375rem 0.5rem;
-        border-radius: 0.4375rem; cursor: pointer; }
-      .bell-item:hover { background: var(--bg-alt); }
-      .bell-item .btext { flex: 1; min-width: 0; }
-      .bell-dismiss { flex: none; border: 0; background: transparent;
-        color: var(--subtext); font: 0.8125rem/1 var(--font-ui); padding: 0.125rem 0.3125rem;
-        border-radius: 0.25rem; cursor: pointer; visibility: hidden; }
-      .bell-item:hover .bell-dismiss { visibility: visible; }
-      .bell-dismiss:hover { background: var(--surface); color: var(--text); }
-      .bell-clear { display: block; width: 100%; text-align: right; border: 0;
-        background: transparent; color: var(--subtext); font-size: 0.625rem;
-        font-family: inherit; padding: 0.125rem 0.5rem 0.25rem; cursor: pointer; }
-      .bell-clear:hover { color: var(--text); }
-      .bell-item .btitle { font-size: 0.75rem; color: var(--text); white-space: nowrap;
-        overflow: hidden; text-overflow: ellipsis; }
-      .bell-item .bmeta { font-size: 0.625rem; color: var(--subtext); white-space: nowrap;
-        overflow: hidden; text-overflow: ellipsis; }
       #files-toggle { -webkit-app-region: no-drag; border: 0; background: transparent;
         color: var(--subtext); font-size: 0.9375rem; padding: 0.1875rem 0.5rem; border-radius: 0.3125rem;
         cursor: pointer; display: flex; align-items: center; margin-right: 0.25rem; }
@@ -856,78 +840,6 @@
       .refs .refs-nopreview { color: var(--subtext); font-style: italic; }
       .refs .psearch-status { border-top: 1px solid var(--border); }
 
-      /* Session diff inbox (ui/src/diffInboxPanel.js, #10). The confirm/settings
-         modal shell, widened and with its padding moved inside so the file list
-         is the only thing that scrolls — a review surface where the title
-         scrolls away is one you lose your place in. */
-      .dinbox { width: 52rem; max-width: 92vw; padding: 0; overflow: hidden;
-        display: flex; flex-direction: column; }
-      .dinbox:focus { outline: none; }
-      .dinbox-head { padding: 0.875rem 1rem 0.625rem;
-        border-bottom: 1px solid var(--border); }
-      .dinbox .modal-title { margin: 0; }
-      .dinbox-sub { display: block; margin-top: 0.1875rem; font-size: 0.6875rem;
-        color: var(--subtext); }
-      .dinbox-list { flex: 1; min-height: 0; overflow-y: auto; padding: 0.375rem; }
-      .dinbox-status { flex: none; border-top: 1px solid var(--border);
-        padding: 0.4375rem 1rem; font-size: 0.625rem; color: var(--subtext); }
-      .dinbox-status[hidden] { display: none; }
-      .dinbox-empty { padding: 1.75rem 1.25rem; text-align: center;
-        font-size: 0.75rem; line-height: 1.6; color: var(--subtext); }
-      /* One agent's heading above its files. The list is grouped because a
-         path alone doesn't say whose work it is, and two agents can be in the
-         same repo. */
-      .dinbox-agent { display: flex; align-items: baseline; gap: 0.5rem;
-        padding: 0.625rem 0.5rem 0.25rem; overflow: hidden; }
-      .dinbox-agent:first-child { padding-top: 0.25rem; }
-      .dagent-name { flex: none; font-size: 0.75rem; font-weight: 600; color: var(--text); }
-      .dagent-dir { min-width: 0; overflow: hidden; text-overflow: ellipsis;
-        white-space: nowrap; font-size: 0.625rem; color: var(--subtext);
-        font-family: var(--font-mono); }
-      .dagent-count { flex: none; margin-left: auto; font-size: 0.625rem;
-        color: var(--subtext); font-variant-numeric: tabular-nums; }
-      /* One file row. Baseline-aligned like the quick-open rows it borrows its
-         name/dir spans from, so the two lists read as one family. */
-      .dinbox-file { display: flex; align-items: baseline; gap: 0.5rem;
-        padding: 0.3125rem 0.5rem; border-radius: 0.375rem; cursor: pointer;
-        overflow: hidden; }
-      .dinbox-file:hover { background: var(--bg); }
-      .dinbox-file.open { background: var(--surface); }
-      .dinbox-file:focus-visible { outline: 1px solid var(--accent); }
-      .dinbox-file .dcaret { flex: none; font-size: 0.5625rem; color: var(--subtext);
-        display: inline-block; transition: transform 0.15s ease; }
-      .dinbox-file.open .dcaret { transform: rotate(90deg); }
-      .dinbox-host { flex: none; font-size: 0.5625rem; color: var(--subtext);
-        background: var(--bg); border: 1px solid var(--border);
-        border-radius: 0.25rem; padding: 0 0.25rem; }
-      .dinbox-count, .dinbox-rev { flex: none; font-size: 0.625rem;
-        color: var(--subtext); font-variant-numeric: tabular-nums; }
-      .dinbox-rev.done { color: var(--green); }
-      .dinbox-tag { flex: none; font-size: 0.5625rem; color: var(--yellow); }
-      .dinbox-acts { flex: none; display: flex; gap: 0.25rem; margin-left: 0.25rem; }
-      .dinbox-act { border: 0; cursor: pointer; background: var(--surface);
-        color: var(--text-alt); border-radius: 0.25rem; padding: 0.0625rem 0.375rem;
-        font: 0.625rem var(--font-ui); }
-      .dinbox-act:hover:not(:disabled) { background: var(--accent); color: var(--bg); }
-      .dinbox-act.danger:hover:not(:disabled) { background: var(--red); color: var(--bg); }
-      .dinbox-act:disabled { opacity: 0.45; cursor: default; }
-      .dinbox-body { padding: 0 0.5rem 0.5rem 1.25rem; }
-      .dinbox-note { font-size: 0.6875rem; color: var(--subtext);
-        padding: 0.375rem 0.25rem; font-style: italic; }
-      .dinbox-note.err { color: var(--red); font-style: normal; }
-      /* Paging, never truncation: the remainder is one click away and the
-         count is on the button. */
-      .dinbox-more { display: block; width: 100%; margin: 0.25rem 0 0.125rem;
-        border: 1px dashed var(--border); background: transparent;
-        color: var(--subtext); border-radius: 0.375rem; padding: 0.3125rem;
-        font: 0.625rem var(--font-ui); cursor: pointer; }
-      .dinbox-more:hover { color: var(--text); border-color: var(--border-strong); }
-      /* A hunk that has been signed off. Dimmed rather than hidden — reviewing
-         is not deleting, and the reader has to be able to go back and check. */
-      .dinbox .diff .dhunk.dhunk-reviewed { border-left: 2px solid var(--green); }
-      .dinbox .diff .dhunk.dhunk-reviewed .dhunk-h { opacity: 0.55; }
-      .dinbox .diff .dhunk-act.on { color: var(--green); }
-
       .ssh-field { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.5rem; }
       .ssh-field label { flex: none; width: 4.875rem; font-size: 0.6875rem; color: var(--subtext); }
       .ssh-field.secret label { width: auto; flex: 1; min-width: 0; }
@@ -1007,6 +919,8 @@
          switches, so each row's hint can stay about that row alone. */
       .settings-pane-blurb { font-size: 0.6875rem; color: var(--subtext);
         line-height: 1.5; margin: 0 0 0.75rem; padding-right: 4rem; }
+      /* What a pane with no fields shows instead (Experiments, between trials). */
+      .settings-pane-empty { font-size: 0.75rem; color: var(--subtext); padding: 0.5rem 0; }
       .settings-field { margin-bottom: 0.5rem; }
       .settings-row { display: flex; align-items: center; gap: 0.5rem; min-height: 1.625rem;
         margin-bottom: 0.5rem; }
@@ -1385,10 +1299,9 @@
       #git-banner .git-banner-x:hover { background: var(--surface); }
 
       /* Pane area. The sidebar keeps its width (draggable via its gutter); the
-         open panels (terminal / editor / fleet) live in a CSS grid whose
-         tracks layout.js computes — side by side, stacked, or one main pane
-         with the other two stacked beside it. Panels are independent toggles —
-         any combination can be open at once. Grid placement (not DOM order)
+         open panels (terminal / editor) live in a CSS grid whose tracks
+         layout.js computes — side by side or stacked. Panels are independent
+         toggles — either or both can be open at once. Grid placement (not DOM order)
          drives position, so the xterm / CodeMirror nodes never reparent. */
       #main { position: absolute; inset: var(--titlebar-h) 0 0 0; display: flex;
         padding: 0 0.5rem 0.5rem 0.5rem; box-sizing: border-box; }
@@ -1501,13 +1414,6 @@
          fading slider. */
       .xterm .xterm-viewport { background-color: transparent; overflow: hidden; }
       .xterm .xterm-scrollable-element > .scrollbar { background: transparent; }
-      /* The fleet pane. Its contents are built and skinned by dashboard.js;
-         only the box the layout engine places belongs here, so it matches its
-         three siblings exactly. */
-      #fleet-pane { min-width: 0; min-height: 0; position: relative; display: none;
-        flex-direction: column; background: var(--bg-alt); border-radius: 1rem;
-        box-sizing: border-box; overflow: hidden; }
-      body[data-fleet="on"] #fleet-pane { display: flex; }
       /* Editor pane */
       #editor-pane { min-width: 0; min-height: 0; position: relative; display: none;
         flex-direction: column; background: var(--bg-alt); border-radius: 1rem;
@@ -1538,8 +1444,7 @@
         z-index: 10; display: flex; align-items: center; justify-content: center;
         padding: 0.125rem 0.5rem; border-radius: 0.4375rem; cursor: grab; color: var(--subtext);
         opacity: 0; transition: opacity 0.15s ease, background 0.15s ease; }
-      #terminal-pane:hover .pane-grip, #editor-pane:hover .pane-grip,
-      #fleet-pane:hover .pane-grip { opacity: 0.6; }
+      #terminal-pane:hover .pane-grip, #editor-pane:hover .pane-grip { opacity: 0.6; }
       .pane-grip:hover { opacity: 1 !important; background: var(--surface); }
       .pane-grip svg { display: block; width: 0.875rem; height: 0.875rem; }
       #panes[data-count="1"] .pane-grip { display: none; }
@@ -2036,19 +1941,6 @@
         font-size: 0.625rem; font-family: var(--font-ui); }
       .diff .dhunk-act:hover { background: var(--accent); color: var(--bg); }
       .diff .dhunk-act.danger:hover { background: var(--red); }
-      /* Collapsible hunks + folded context runs — the shape a diff arriving as
-         a tool result takes (src/resultFold.js). The git pane's diffs pass
-         neither option and keep the flat rendering above. */
-      .diff .dhunk.foldable { cursor: pointer; }
-      .diff .dcaret { flex: none; display: inline-block; font-size: 0.5625rem;
-        transition: transform 0.15s ease; }
-      .diff .dhunk.foldable.open .dcaret { transform: rotate(90deg); }
-      .diff .dhunk-body { display: none; }
-      .diff .dhunk-body.open { display: block; }
-      .diff .dfold { display: block; width: 100%; text-align: left; border: 0;
-        background: none; cursor: pointer; padding: 0 0.5rem;
-        color: var(--subtext); font: italic 0.6875rem var(--font-mono); }
-      .diff .dfold:hover { color: var(--accent); }
       /* Intra-line word diff (#62): changed tokens pop above the line tint. */
       .diff .dl.add .dw { background: color-mix(in srgb, var(--green) 30%, transparent);
         border-radius: 0.125rem; }
@@ -2063,74 +1955,6 @@
         font-size: 0.625rem; color: var(--ctp-overlay1); font-family: var(--font-ui); white-space: nowrap; }
       .qopen-foot b { color: var(--ctp-overlay2); font-weight: 500; }
       .qopen-foot .qf-note { margin-left: auto; overflow: hidden; text-overflow: ellipsis; }
-      /* Footprint marks + housekeeping (mockup 09-housekeeping.html). The
-         session-tree popover and drawer are positioned by their dashboard
-         host; the marks ride the agent cards. */
-      .subs { display: inline-flex; align-items: center; flex: none; color: var(--subtext); }
-      .subs svg { width: 0.75rem; height: 0.75rem; }
-      .wtg { display: inline-flex; align-items: center; flex: none; color: var(--ctp-overlay1); }
-      .wtg svg { width: 0.6875rem; height: 0.6875rem; }
-      .dirty { flex: none; display: inline-flex; align-items: center; gap: 0.25rem;
-        background: color-mix(in srgb, var(--yellow) 15%, transparent); color: var(--yellow);
-        border-radius: 999px; padding: 0 0.4375rem; font-family: var(--font-mono); font-size: 0.625rem; }
-      .hk-count { position: absolute; top: -0.1875rem; right: -0.25rem; background: var(--yellow);
-        color: var(--bg); font-size: 0.5625rem; font-weight: 600; line-height: 1; min-width: 0.8125rem;
-        padding: 0.125rem 0.1875rem; border-radius: 999px; text-align: center; pointer-events: none; }
-      .st-pop { position: absolute; left: 1.25rem; top: 5.5rem; width: 19rem; z-index: 7; }
-      .st-row { display: flex; align-items: center; gap: 0.4375rem; padding: 0.25rem 0.875rem;
-        font-family: var(--font-mono); font-size: 0.65rem; color: var(--subtext); white-space: nowrap; }
-      .st-row .tree { color: var(--ctp-overlay0); }
-      .st-row .nm { color: var(--text); overflow: hidden; text-overflow: ellipsis; }
-      .st-row .abadge { width: 0.4375rem; height: 0.4375rem; flex: none; }
-      .st-row .tok { margin-left: auto; flex: none; color: var(--ctp-overlay1); }
-      .hk { position: absolute; right: 0.5rem; top: 0.375rem; bottom: 0.375rem; width: 23rem;
-        display: flex; flex-direction: column; z-index: 8; background: var(--bg-alt);
-        border: 1px solid var(--border); border-radius: 0.75rem;
-        box-shadow: 0 0.75rem 2rem hsla(240, 21%, 4%, 0.5); overflow: hidden; }
-      .hk-head { flex: none; display: flex; align-items: baseline; gap: 0.5rem;
-        padding: 0.625rem 0.875rem; border-bottom: 1px solid var(--border); }
-      .hk-head .t { font-size: 0.8125rem; font-weight: 600; color: var(--text); }
-      .hk-head .s { font-size: 0.625rem; color: var(--subtext); }
-      .hk-head .x { margin-left: auto; color: var(--subtext); font-size: 0.8125rem; }
-      .hk-body { flex: 1; min-height: 0; overflow-y: auto; padding: 0.25rem 0 0.5rem; }
-      .hk-sect { display: flex; align-items: center; gap: 0.375rem; padding: 0.5625rem 0.875rem 0.1875rem;
-        font-size: 0.625rem; letter-spacing: 0.04em; text-transform: uppercase; color: var(--ctp-overlay2); }
-      .hk-row { display: flex; align-items: center; gap: 0.4375rem; padding: 0.25rem 0.875rem;
-        font-size: 0.6875rem; }
-      .cb { width: 0.8125rem; height: 0.8125rem; flex: none; border: 1px solid var(--border-strong);
-        border-radius: 0.25rem; display: inline-flex; align-items: center; justify-content: center;
-        font-size: 0.625rem; line-height: 1; color: var(--bg); }
-      .cb.on { background: var(--accent); border-color: var(--accent); }
-      .hk-row .k { flex: none; font-family: var(--font-mono); font-size: 0.575rem; letter-spacing: 0.04em;
-        text-transform: uppercase; color: var(--ctp-overlay2); border: 1px solid var(--border);
-        border-radius: 0.1875rem; padding: 0 0.25rem; }
-      .hk-row .what { flex: 1; min-width: 0; font-family: var(--font-mono); font-size: 0.65rem;
-        color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .hk-row .meta { flex: none; font-family: var(--font-mono); font-size: 0.625rem; color: var(--ctp-overlay1); }
-      .hk-row .go { flex: none; font-size: 0.625rem; color: var(--subtext); }
-      .hk-row .go:hover { color: var(--text); }
-      /* a sweep that found nothing says so, and says what it looked for */
-      .hk-empty { padding: 1.125rem 0.875rem 1rem; text-align: center; }
-      .hk-empty .t { font-size: 0.6875rem; color: var(--subtext); }
-      .hk-empty .s { margin-top: 0.3125rem; font-size: 0.625rem; line-height: 1.5;
-        color: var(--ctp-overlay1); }
-      /* a repo the sweep couldn't read — never silently absent */
-      .hk-err { display: flex; align-items: center; gap: 0.4375rem; padding: 0.25rem 0.875rem;
-        font-size: 0.6875rem; }
-      .hk-err .k { flex: none; font-family: var(--font-mono); font-size: 0.575rem;
-        letter-spacing: 0.04em; text-transform: uppercase; color: var(--red);
-        border: 1px solid color-mix(in srgb, var(--red) 45%, var(--border));
-        border-radius: 0.1875rem; padding: 0 0.25rem; }
-      .hk-err .what { flex: none; font-family: var(--font-mono); font-size: 0.65rem; color: var(--text); }
-      .hk-err .meta { flex: 1; min-width: 0; font-size: 0.625rem; color: var(--ctp-overlay1);
-        white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .hk-foot { flex: none; display: flex; flex-direction: column; gap: 0.375rem;
-        padding: 0.5625rem 0.875rem; border-top: 1px solid var(--border);
-        font-size: 0.625rem; line-height: 1.5; color: var(--ctp-overlay1); }
-      .hk-foot .row { display: flex; align-items: center; gap: 0.625rem; }
-      .hk-clean { margin-left: auto; background: var(--accent); color: var(--bg); font-weight: 600;
-        border-radius: 0.4375rem; padding: 0.25rem 0.6875rem; font-size: 0.6875rem; white-space: nowrap; }
-      .hk-foot b { color: var(--ctp-overlay2); font-weight: 500; }
     </style>
   </head>
   <body data-terminal="on">
@@ -2183,10 +2007,6 @@
         </svg>
         <span class="hut-tip">Search files <kbd>⌘P</kbd></span>
       </button>
-      <button id="dashboard-btn" title="Fleet dashboard (⌘⇧D)" aria-label="Fleet dashboard (⌘⇧D)" aria-pressed="false">
-        <svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="10"><path d="M8.4 21H4.6A1.6 1.6 0 0 1 3 19.4v-3.8A1.6 1.6 0 0 1 4.6 14h3.8a1.6 1.6 0 0 1 1.6 1.6v3.8A1.6 1.6 0 0 1 8.4 21m11 0h-3.8a1.6 1.6 0 0 1-1.6-1.6v-3.8a1.6 1.6 0 0 1 1.6-1.6h3.8a1.6 1.6 0 0 1 1.6 1.6v3.8a1.6 1.6 0 0 1-1.6 1.6m-11-11H4.6A1.6 1.6 0 0 1 3 8.4V4.6A1.6 1.6 0 0 1 4.6 3h3.8A1.6 1.6 0 0 1 10 4.6v3.8A1.6 1.6 0 0 1 8.4 10m8.43-2.684l.476 1.908c.05.202.337.202.388 0l.477-1.908a.2.2 0 0 1 .145-.145l1.908-.477c.202-.05.202-.338 0-.388l-1.908-.477a.2.2 0 0 1-.145-.145l-.477-1.908c-.05-.202-.337-.202-.388 0l-.477 1.908a.2.2 0 0 1-.145.145l-1.908.477c-.202.05-.202.338 0 .388l1.908.477a.2.2 0 0 1 .145.145"/></svg>
-      </button>
-      <button id="bell-btn" title="Notifications" aria-label="Notifications"></button>
       <button id="settings-btn" title="Settings (⌘,)" aria-label="Settings">
         <svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24">
           <path d="M0 0h24v24H0z" fill="none" />
@@ -2228,7 +2048,6 @@
          titlebar.js when opened. -->
     <div id="path-menu" class="title-menu"></div>
     <div id="branch-menu" class="title-menu"></div>
-    <div id="bell-menu" class="title-menu"></div>
     <div id="main">
       <aside id="sidebar" aria-label="Project files">
         <div id="tree-toolbar">
@@ -2390,7 +2209,6 @@
              the files CodeMirror can't hold, rendered by the webview itself. -->
         <div id="preview-host" hidden></div>
       </section>
-      <section id="fleet-pane" aria-label="Fleet"></section>
       </main>
     </div>
     <!-- Vendored xterm.js (UMD) — registers window.Terminal / FitAddon / etc.

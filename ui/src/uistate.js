@@ -12,11 +12,7 @@
 // "settings" key, owned by settings.js. The file tree (tree.js) owns three
 // keys: "treeExpanded" (expanded directories as root-relative paths, keyed by
 // anchor root), "treeSort" (per-root sort mode) and "treeHideIgnored" (the
-// global hide-gitignored toggle). The diff inbox's per-hunk sign-off
-// ("diffInbox", agent id → file key → hunk id → true, owned by
-// diffInboxPanel.js) is session-scoped like editorOpen: the panel wipes it at
-// launch, so a restart starts with nothing signed off while a sign-off made
-// inside the running app survives a repaint. "claudeTrustDeclined" (owned by
+// global hide-gitignored toggle). "claudeTrustDeclined" (owned by
 // claudeTrust.js, keyed by connection|path) remembers a declined "trust this
 // folder for Claude?" so an anchor never nags twice. The settings modal
 // (settingsModal.js) owns "settingsPane": the id of the section its rail was

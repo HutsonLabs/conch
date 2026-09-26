@@ -33,7 +33,6 @@ hut-client = { path = "crates/hut-client" }
 # dmg, so that costs us nothing.
 tauri = { version = "2", features = ["devtools"] }
 tauri-plugin-dialog = "2"
-tauri-plugin-notification = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-window-state = "2"

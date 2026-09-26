@@ -4,11 +4,12 @@
 // responding, and it costs far more than it fixes: every workspace's shells
 // die, every scrollback is lost, and the backend is left holding the previous
 // page's terminal sessions (reap_orphans cleans those up on the way back in).
-// Nothing about a stale fleet listing needs the file tree rebuilt.
+// Nothing about a stale open file needs every shell respawned.
 //
 // Each surface already knows how to restart itself, because each one already
 // does it during normal operation: a terminal tab respawns on every anchor
-// switch, the tree re-lists on every change, the fleet re-polls on a timer.
+// switch, the tree re-lists on every change, the editor reloads a file that
+// changed on disk.
 // These are those same paths, aimed by hand.
 //
 // The one thing no pane can fix for itself is the connection underneath it. On
@@ -21,7 +22,6 @@ import { activeConn, connLabel } from "./anchors.js";
 import { restartActiveTab, restartAllTabs } from "./terminals.js";
 import { refreshTree } from "./tree.js";
 import { reloadActiveFile } from "./editor.js";
-import { refreshDashboard } from "./dashboard.js";
 import { toast } from "./toast.js";
 import { remoteStatus } from "./remoteUi.js";
 import { reconnectSession } from "./remoteStatus.js";
@@ -32,9 +32,6 @@ import { reconnectSession } from "./remoteStatus.js";
 const TARGETS = {
   terminal: { label: "Shell restarted", run: restartActiveTab },
   editor: { label: "File reloaded", run: reloadActiveFile },
-  // The fleet polls on its own, but "this is stale" is exactly what ⌘R means
-  // and a 4s wait is long enough to press it in.
-  fleet: { label: "Fleet refreshed", run: refreshDashboard },
   files: { label: "Files reloaded", run: refreshTree },
 };
 

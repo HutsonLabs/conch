@@ -1,8 +1,8 @@
 import { invoke, listen } from "./tauri.js";
 import { gitWatches, initTree, setFilesSidebar, syncOpenDirs } from "./tree.js";
 import { initDnd } from "./dnd.js";
-import { initDashboard, focusFleetFilter, openNewAgent } from "./dashboard.js";
 import { initNewAgent } from "./newAgent.js";
+import { initMoreMenu } from "./moreMenu.js";
 import { initAnchors, onAnchorChange } from "./anchors.js";
 import {
   initTerminals,
@@ -23,8 +23,7 @@ import {
   splitActive,
   moveSplitFocus,
 } from "./terminals.js";
-import { initNotifications } from "./notify.js";
-import { initTitlebar, notifyBell } from "./titlebar.js";
+import { initTitlebar } from "./titlebar.js";
 import { initUpdate } from "./update.js";
 import { initIde } from "./ide.js";
 import { initOpenWith } from "./openWith.js";
@@ -51,14 +50,10 @@ import { getUiState, saveUiState } from "./uistate.js";
 import {
   settings,
   onSettingsChange,
-  expEnabled,
   applyCssSettings,
   termFontPx,
   monoStack,
   uiStack,
-  monoFontMissing,
-  MONO_FAMILY,
-  MONO_INSTALL_HINT,
 } from "./settings.js";
 import { ensureFontLoaded, loadBundledFonts } from "./fontloader.js";
 import { openSettings } from "./settingsModal.js";
@@ -108,10 +103,10 @@ await Promise.all([ensureFontLoaded(monoStack()), ensureFontLoaded(uiStack())]);
 // "active tab" accessors rather than a single xterm this file owns.
 
 // --- Panels ---
-// Terminal / Editor / Fleet are independent toggles: any combination can be
-// open at once; layout.js arranges the open ones (order, sizes, stacking)
-// beside the file explorer. All three stay alive regardless of visibility. At
-// least one panel is always kept open.
+// Terminal and Editor are independent toggles: either or both can be open at
+// once; layout.js arranges the open ones (order, sizes, stacking) beside the
+// file explorer. Both stay alive regardless of visibility. At least one panel
+// is always kept open.
 //
 // Which panels are open is remembered per workspace (panelsByRoot in uistate,
 // keyed by anchor path, "" = no anchor) — switching anchors restores that
@@ -120,16 +115,9 @@ await Promise.all([ensureFontLoaded(monoStack()), ensureFontLoaded(uiStack())]);
 // and the fallback for workspaces with no entry yet. Layout geometry (order /
 // sizes / stacking) stays global — only visibility follows the workspace.
 //
-// The fleet is the odd one: it spans every workspace, while this set is
-// per-workspace. That is not a contradiction to solve — the set records what
-// is on screen *here*, not what the panel is *about*, and a fleet left open in
-// one workspace and closed in another is exactly as intended as an editor
-// would be. dashboard.js polls whenever the pane is visible in the workspace
-// you are actually looking at.
-//
 // PANELS is every pane that exists — DOM identity, stored geometry and the
 // switch rotation all at once, matching layout.js.
-const PANELS = ["terminal", "editor", "fleet"];
+const PANELS = ["terminal", "editor"];
 
 const panelOn = (name) => document.body.dataset[name] === "on";
 const openPanels = () => PANELS.filter(panelOn);
@@ -153,65 +141,13 @@ function persistPanels() {
 function focusPanel(name) {
   if (name === "editor") focusEditor();
   else if (name === "terminal") focusTerminal();
-  // The fleet's caret target is its filter box: the one field in the pane, and
-  // the one that makes ⌘3 followed by typing do something useful.
-  else if (name === "fleet") focusFleetFilter();
 }
 
-// --- Experiments ---
-// Panels that exist only while their flag is on (Settings ▸ Experiments). The
-// value is the suffix expEnabled() looks up, so the map is the whole
-// registration — adding a gated panel is one line here.
-const EXPERIMENTAL_PANELS = { fleet: "Fleet" };
-
-const panelAllowed = (name) =>
-  !EXPERIMENTAL_PANELS[name] || expEnabled(EXPERIMENTAL_PANELS[name]);
-
-/// Mirror the experiment flags onto <body> as data-exp-*, the way panel
-/// visibility is already mirrored. Two readers need them somewhere neither has
-/// to import settings.js to reach: the stylesheet (which hides the titlebar's
-/// fleet button and the bell) and dashboard.js's pure moreMenuModel, which
-/// stays injectable for its tests by taking the flag through panelStates()
-/// rather than reading a module global.
-function paintExperimentFlags() {
-  const ds = document.body.dataset;
-  ds.expFleet = expEnabled("Fleet") ? "on" : "off";
-  ds.expNotifications = expEnabled("Notifications") ? "on" : "off";
-}
-
-/// Turning an experiment off mid-session has to take its surface away with it,
-/// or the flag reads as a lie until the next launch. Closing the fleet may mean
-/// opening the terminal first — setPanel refuses to close the last panel, and
-/// that rule outranks this one.
-function followExperiments(changed) {
-  if (!("expFleet" in changed) && !("expNotifications" in changed)) {
-    return;
-  }
-  paintExperimentFlags();
-  if (changed.expFleet === false && panelOn("fleet")) {
-    if (openPanels().length === 1) setPanel("terminal", true);
-    setPanel("fleet", false);
-  }
-}
-
-/// Reflect a panel's on/off state in the DOM. The More… menu reads the body
-/// flags when it opens, so there is no button state to keep in step.
-///
-/// A panel whose module has work to start and stop with its visibility — the
-/// fleet's poll timer — hears about it here, on the transition only. This is
-/// the single place the flag is written, so every path (a toggle, a workspace
-/// switch, launch restore) reports through it and none of them can forget.
+/// Reflect a panel's on/off state in the DOM — the single place the body flag
+/// is written. The More… menu reads the flags when it opens, so there is no
+/// button state to keep in step.
 function paintPanel(name, on) {
-  // An experiment that is off has no panel, whatever the caller believed. This
-  // is the one place the body flag is written, so gating here covers every
-  // route in at once — launch restore, a workspace switch, ⌘3, the More… row,
-  // the titlebar button — instead of leaving one of them as the door that was
-  // forgotten.
-  if (on && !panelAllowed(name)) on = false;
-  const next = on ? "on" : "off";
-  if (document.body.dataset[name] === next) return;
-  document.body.dataset[name] = next;
-  window.dispatchEvent(new CustomEvent("panel-visibility", { detail: { name, on } }));
+  document.body.dataset[name] = on ? "on" : "off";
 }
 
 function setPanel(name, on) {
@@ -238,11 +174,7 @@ export function showPanel(name) {
 // which is also where these keys used to go.
 //
 // "New tab" means whatever filling a fresh one means in that pane: a new
-// shell, a file picker, and — in the fleet — a new agent, which is the same
-// verb one level up. The fleet is the one panel that isn't a tab strip, so it
-// binds `open` and nothing else: it has host chips and view modes, not tabs,
-// and a cycle key that silently did nothing would be worse than an unbound
-// one. Every lookup below is optional for exactly that reason.
+// shell in the terminal, a file picker in the editor.
 
 const TAB_ACTIONS = {
   terminal: { open: newTab, close: closeActiveTab, cycle: cycleTab, select: selectTabIndex },
@@ -252,7 +184,6 @@ const TAB_ACTIONS = {
     cycle: cycleEditorTab,
     select: selectEditorTabIndex,
   },
-  fleet: { open: openNewAgent },
 };
 
 function focusedPane() {
@@ -266,7 +197,7 @@ function focusedPane() {
 function tabAction(kind, arg) {
   const name = focusedPane();
   setPanel(name, true);
-  TAB_ACTIONS[name]?.[kind]?.(arg);
+  TAB_ACTIONS[name][kind](arg);
 }
 
 /// ⌘R — restart whatever the caret is in. The file sidebar isn't one of the
@@ -336,7 +267,6 @@ function initSettings() {
     if ("termScrollback" in changed) applyTermOptions({ scrollback: all.termScrollback });
     // A font or scale change re-measures the cell grid, which resizes the PTY.
     if ("fontMono" in changed || "termFontSize" in changed || "uiScale" in changed) scheduleFit();
-    followExperiments(changed);
   });
 }
 
@@ -344,19 +274,14 @@ function initPanelChrome() {
   // The X at the right end of every pane header — the same close the More…
   // menu's panel rows perform. CSS hides these when only one panel is left,
   // which is the one case setPanel refuses.
-  //
-  // Delegated from #panes rather than bound per button: the fleet's X is built
-  // by dashboard.js when its bar is first rendered, which is after this runs,
-  // so a querySelectorAll pass here would wire the terminal and editor and
-  // silently leave the fleet's X dead.
   document.getElementById("panes")?.addEventListener("click", (e) => {
     const btn = e.target?.closest?.(".pane-close");
     if (btn?.dataset?.pane) setPanel(btn.dataset.pane, false);
   });
   // tree.js / ide.js ask us to bring a panel forward (e.g. open a file).
   window.addEventListener("show-panel", (e) => showPanel(e.detail));
-  // ⌘⇧D, the titlebar's fleet button and the More… row are aliases onto the
-  // fleet panel, and an alias for a panel has to be able to put it away again.
+  // The More… menu's panel rows are drawn checked when their panel is open, so
+  // they toggle rather than only open.
   window.addEventListener("toggle-panel", (e) => {
     const name = e.detail;
     if (!PANELS.includes(name)) return;
@@ -425,20 +350,6 @@ function restoreLayout() {
   setPressed(files, true);
 }
 
-/// Maple Mono NF is the preferred terminal/editor face but isn't bundled, so on
-/// a machine without it the app quietly runs on SF Mono. Say so once, on the
-/// bell, rather than every launch — the settings modal keeps the hint visible
-/// for as long as the font is actually missing.
-function nudgeMonoFont() {
-  if (!monoFontMissing() || getUiState().monoFontNudged) return;
-  saveUiState({ monoFontNudged: true });
-  notifyBell(
-    `${MONO_FAMILY} isn't installed`,
-    `Install it with: ${MONO_INSTALL_HINT}`,
-    () => openSettings("appearance"), // the hint, and the font fields, live there
-  );
-}
-
 async function bootstrap() {
   // First, and awaited: a webview reload leaves the backend holding the whole
   // previous run — shells no xterm will ever show again, agent readers
@@ -453,7 +364,6 @@ async function bootstrap() {
   );
   initNativeMenuGuard(); // keep the webview's Reload out of every right-click
   initLinks(); // delegated <a> handler — every panel's links open externally
-  paintExperimentFlags(); // before restoreLayout: it asks paintPanel, which asks these
   restoreLayout(); // apply the saved panel on/off flags before anything paints
   initLayout(); // then arrange them: order, sizes, stacking preset (layout.js)
   initPanelChrome();
@@ -496,7 +406,7 @@ async function bootstrap() {
   window.addEventListener("reconnect-workspace", () => reconnectWorkspace());
   initEditorTerminal(); // ⌃⏎ / ⌘⇧C / ⌘⇧E — after initKeys, so the table sees them first
   onAnchorChange(followWorkspacePanels); // panel set follows the active workspace
-  initTitlebar(); // path/branch/bell dropdowns; registers its listener too
+  initTitlebar(); // path/branch dropdowns; registers its listener too
   // hut-server workspaces: the remote:// events, the incident card and its
   // remedies. Before initAnchors, so the first emit hydrates the workspace.
   initRemoteUi({
@@ -513,11 +423,9 @@ async function bootstrap() {
     relistTree: syncOpenDirs,
     gitWatches,
   });
-  initDashboard(); // wires #dashboard-btn / #more-btn; ⌘⇧D works even without this
-  initNewAgent(); // claims the dashboard's new-agent-open contract (E10)
+  initMoreMenu(); // the titlebar's More… button
+  initNewAgent(); // the new-agent dialog's new-agent-open listener
   initUpdate(); // update pill left of ⌘P; a no-op in the browser
-  nudgeMonoFont(); // after initTitlebar, so the bell is there to paint into
-  initNotifications(); // OS banners + the unattended agents' announce feed
   initTree(); // registers its onAnchorChange listener synchronously
   initDnd(); // tree-row drags + Finder drops; needs the tree's DOM in place
   initEditor(); // registers its onAnchorChange listener; the first emit re-opens the workspace's last file

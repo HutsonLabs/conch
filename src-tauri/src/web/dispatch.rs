@@ -419,9 +419,6 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         "cli_status" => j(crate::cli::cli_status()),
         "cli_install" => j(crate::cli::cli_install()?),
         "session_info" => j(crate::session_info(app.state(), arg(&a, "termId")?)?),
-        // No dock to badge for a headless server; the browser tab has no
-        // equivalent surface, so this is a deliberate no-op, not an error.
-        "set_dock_badge" => Ok(Value::Null),
         // Listings are keyed by client for the stale-token check, like
         // watches: this browser's listing generations never collide with the
         // GUI's (or another browser's).

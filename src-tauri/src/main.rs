@@ -5,7 +5,6 @@ mod agent_context;
 mod agents;
 mod anchors;
 mod assets;
-mod announce;
 mod answers;
 mod claude;
 mod cli;
@@ -606,13 +605,6 @@ pub(crate) fn hangup_session(app: &tauri::AppHandle, term_id: &str) {
         kill_session(&state, term_id);
     }
     web::release_term(term_id);
-}
-
-/// Mirror the number of sessions blocked on user input onto the dock icon
-/// (macOS badge). 0 clears it.
-#[tauri::command]
-fn set_dock_badge(window: tauri::Window, count: i64) {
-    let _ = window.set_badge_count(if count > 0 { Some(count) } else { None });
 }
 
 /// Current shell cwd (via lsof on the shell pid) and git branch of the active
@@ -2167,7 +2159,6 @@ fn main() {
 
     builder
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_notification::init())
         // Hands http(s) links to the default browser. The webview itself
         // ignores target=_blank / window.open, so without this plugin a link
         // click is a silent no-op; the capability file scopes it to http(s).
@@ -2229,7 +2220,6 @@ fn main() {
             // So the manager can announce connect/disconnect on `ssh://state`.
             app.state::<ssh::SshManager>().set_app(app.handle().clone());
             app.manage(TreeWatch::default());
-            announce::start(app.handle().clone());
             app.manage(worktrees::WatchState::default());
             app.manage(ide::IdePending::default());
             app.manage(lsp::LspState::default());
@@ -2298,7 +2288,6 @@ fn main() {
             shells::shell_snapshot_load,
             shells::shell_snapshot_prune,
             session_info,
-            set_dock_badge,
             fs_list,
             fs_watch,
             fs_unwatch,

@@ -123,15 +123,13 @@ function topOverlay() {
 /// by Enter and Space the way every real button is.
 ///
 /// Used for the rows that are semantically buttons but are built as divs
-/// because they carry their own layout and a nested action control (drawer
-/// sessions and agents, bell notifications, workspace chips, running-work
-/// entries). The nested buttons stay real buttons — this only promotes the row
-/// around them.
-export function asButton(el, { label, expanded } = {}) {
+/// because they carry their own layout and a nested action control (the
+/// workspace chips). The nested buttons stay real buttons — this only promotes
+/// the row around them.
+export function asButton(el, { label } = {}) {
   el.setAttribute("role", "button");
   if (!el.hasAttribute("tabindex")) el.tabIndex = 0;
   if (label) el.setAttribute("aria-label", label);
-  if (expanded != null) el.setAttribute("aria-expanded", String(expanded));
   // Idempotent: a tool row can be promoted again when its block is re-rendered,
   // and a second keydown listener would toggle the disclosure twice per press.
   if (el.dataset.a11yBtn) return el;

@@ -1,7 +1,7 @@
 // ⌘F find for the terminal — the one pane that scrolls text the browser's own
 // controls can't reach. The bar itself is findBar.js, shared with the editor
 // (editorFindUi.js); this is the terminal's backend for it, plus the keys.js
-// entry point. (The fleet's ⌘F is its own filter box.)
+// entry point.
 //
 // The backend is @xterm/addon-search — vendored rather than hand-rolled over
 // term.buffer, because it brings match decorations and a live result count

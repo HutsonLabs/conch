@@ -1,27 +1,25 @@
 # term.hut
 
 A local, agent-aware terminal for macOS. Tauri v2 shell, Rust PTY backend
-(`portable-pty`), xterm.js frontend — plus a fleet view of every agent running
-on every host you use.
+(`portable-pty`), xterm.js frontend — plus a palette (⌘⇧A) of every agent
+running on every host you use.
 
 ## Agents and the fleet
 
-Toggle in the titlebar: **Terminal / Editor / Fleet**, and Split composes any
-two of them. The terminal session stays alive in every view.
+Two panels, **Terminal** (⌘1) and **Editor** (⌘2), toggled from the titlebar's
+More… menu; either or both can be open. The terminal session stays alive in
+every view.
 
 An agent here is a long-running process in a directory doing work on a repo. It
 is `claude` by default, and nothing past the default assumes so: the runtime is
 recorded in the agent's `meta.jsonl` at spawn, and
 `src-tauri/src/adapters/` turns that directory's bytes into a state — the
 `claude` adapter by parsing the CLI's `stream-json`, the `generic` one from
-process liveness, exit code, output tail and `git status`. A card only offers
-what its runtime can actually deliver: no usage rings without token counts, no
-*answer* button where nothing speaks a control protocol. Absent, rather than
-present and dead.
+process liveness, exit code, output tail and `git status`.
 
-- **Interactive work happens in the TUI.** ⌘T in the fleet launches an agent;
-  **Open in terminal** on its card spawns a tab running `claude --resume
-  <session>` in that agent's cwd. term.hut used to render the headless stream
+- **Interactive work happens in the TUI.** ⌘⇧N launches an agent; ↵ on it in
+  the ⌘⇧A palette spawns a tab running `claude --resume <session>` in that
+  agent's cwd. term.hut used to render the headless stream
   itself, and the CLI's own TUI is simply better at it — while term.hut already
   has an excellent pane for running programs. Persistence is the tier every
   other shell gets: with `tmux` installed (offered at launch, or Settings ▸
@@ -35,31 +33,30 @@ present and dead.
   the far side of the SSH connection. Remote window names carry the id of the
   term.hut that minted them, so two machines sharing a host never reap each
   other's shells.
-- **The fleet is where you watch and land the work.** ⌘3 (or ⌘⇧D) for the
-  panel, ⌘⇧A for the palette over whatever you're doing. Every agent on every
-  host, local and remote, with its state, branch, diffstat, tool tail and cost,
-  and the bell rings when one needs an answer, errors or finishes.
+- **⌘⇧A is where you find the work.** The fleet palette opens over whatever
+  you're doing: every agent on every host, local and remote, with its state
+  and when it last moved. ↵ resumes the one you pick; ⌘↵ also makes its repo
+  the active workspace.
 - **Auth is inherited**: the spawned CLI reads its own keychain /
   `~/.claude` credentials, so term.hut has zero Anthropic auth code.
 - **Sessions outlive the app.** The CLI isn't a child process — it runs
   `nohup`'d behind a FIFO in `~/.term-hut/agents/<id>/` on whichever host it
   belongs to, appending its stream to `out.ndjson`. Closing term.hut leaves the
   agent running; the next time you open the app — on that machine or another one
-  over ssh — the run is in the fleet, because the directory is the contract.
+  over ssh — the run is in ⌘⇧A, because the directory is the contract.
   (The detached-agents design doc was retired in the `e4df9d8` docs cleanup —
   recover it with `git show e4df9d8^:docs/detached-agents.md`.)
 - Permission mode is selectable per agent at launch (accept edits / default /
   plan / bypass). An interactive session answers its own per-tool prompts in the
-  TUI. Unattended agents have nobody at a TUI, so their cards answer over the
-  CLI's control protocol, which is officially undocumented — for finer gating,
-  use permission modes + `~/.claude/settings.json` allow/deny rules or
-  `PreToolUse` hooks.
+  TUI. Unattended agents have nobody at a TUI, so one that stalls on a prompt
+  shows as **waiting on you** in ⌘⇧A, and ↵ opens its session to answer it —
+  for finer gating, use permission modes + `~/.claude/settings.json`
+  allow/deny rules or `PreToolUse` hooks.
 
 If you used the in-app chat panel, what went with it: `/btw` side questions, the
 turn rail, focus fold, the rewind UI, inline plan and permission cards for
 interactive sessions, renaming a chat tab through `/rename`, and dragging
-attachments onto a composer. The TUI has its own answers for most of them. The
-cards survive for unattended agents, where there is no TUI to prompt anyone. No
+attachments onto a composer. The TUI has its own answers for most of them. No
 agent was lost with the panel: the agent directory is untouched and `claude
 --resume` still reaches it.
 
@@ -83,9 +80,9 @@ ag_m1kv38q2h4 · spawned · pid 4821 · ~/.term-hut/agents/ag_m1kv38q2h4/
 ```
 
 The agent dir it writes is what any device discovers — open term.hut the next
-morning (on that machine, or another one over ssh) and the run is in ⌘⇧A and
-the bell menu like any other agent, because it *is* any other agent, with its
-meta recording that cron started it and when.
+morning (on that machine, or another one over ssh) and the run is in ⌘⇧A like
+any other agent, because it *is* any other agent, with its meta recording that
+cron started it and when.
 
 Unattended runs want `--permission-mode acceptEdits` so no permission prompt
 stalls them overnight — there is nobody attached to answer one. An agent that

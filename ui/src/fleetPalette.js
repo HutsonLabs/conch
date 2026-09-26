@@ -11,11 +11,13 @@
 // ↵ opens the selected agent's own session in a terminal tab; ⌘↵ opens AND
 // anchors — it activates (or, for a local agent, creates via anchorFolder)
 // the anchor for that agent's cwd + host and binds the agent to it, so the
-// workspace follows the session you just opened. Both fire an `agent-open`
-// CustomEvent on window carrying the whole entry; dashboard.js owns the one
-// handler that turns it into a resumed tab (cwd prefix, remote copy-out).
+// workspace follows the session you just opened. Either way the palette
+// resumes the agent itself: a local one in a new terminal tab that cd's to its
+// cwd first, a remote one by copying that same line for its host.
 import { invoke } from "./tauri.js";
 import { div, el, tildify } from "./dom.js";
+import { toast } from "./toast.js";
+import { copyText } from "./clipboard.js";
 
 // The anchor half of ⌘↵ lives in anchors.js, imported lazily at choose time:
 // statically the palette would drag the whole anchors graph (ssh modal, menus,
@@ -39,19 +41,17 @@ export function _setFleetFetchForTest(fn) {
   fetchFleet = fn;
 }
 
-// SKELETON (red: noexp) — ↵ resumes the chosen agent here now that the
-// `agent-open` handler it relied on is gone. The implementer wires these
-// seams into choose(): a terminal tab for a local agent, the clipboard and a
-// toast for a remote one or one with nothing to resume.
-let runTab = async () => {
-  throw new Error("todo: resume the agent in a terminal tab");
-};
+// Running a resume command means a PTY tab, which means terminals.js — a
+// module whose import graph (xterm, the shell integration, the anchor's
+// spawn) has no business loading just because the palette did. So it arrives
+// on demand, behind a seam: the tests own no terminal to spawn into.
+let runTab = async (command) => (await import("./terminals.js")).runInNewTab(command);
 export function _setRunInNewTabForTest(fn) {
   runTab = fn;
 }
-let say = () => {
-  throw new Error("todo: toast");
-};
+// The toast, seamed too: toast.js keeps its host element from whichever test
+// file touched it first, so the tests read what was said here instead.
+let say = (message, kind) => toast(message, kind);
 export function _setToastForTest(fn) {
   say = fn;
 }
@@ -178,12 +178,48 @@ function findAnchorFor(A, a) {
   return hit?.id ?? null;
 }
 
-/// ↵ / ⌘↵. Both close the palette and broadcast `agent-open` with the whole
-/// entry, which dashboard.js resumes in a terminal tab. ⌘↵ additionally makes
-/// the agent's workspace the active anchor — creating it for a local cwd —
-/// and binds the agent to it (updateAnchor), so the tree and the editor land
-/// on the same repo the session opens in. Plain ↵ activates an anchor that
-/// already covers the agent but never creates or rebinds one.
+/// Single-quote a path for /bin/sh. Agent cwds come from meta.jsonl, not from
+/// a prompt, but a path with a space in it is ordinary and one with a quote in
+/// it must still not become two arguments.
+function shellQuote(s) {
+  return `'${String(s ?? "").replace(/'/g, `'\\''`)}'`;
+}
+
+/// The bare host name of a remote entry ("deck.local" for `ssh deck.local`),
+/// or null for one on this machine.
+function remoteHost(a) {
+  if (a.hostKind === "local" || !a.host) return null;
+  return a.host.startsWith("ssh ") ? a.host.slice(4) : a.host;
+}
+
+/// Resume the agent's own session. The command is the runtime's (fleet.rs
+/// stamps it on the entry); the cd is ours, because a new tab spawns in the
+/// active workspace, which is very often not the agent's. A remote agent has
+/// no local tab that would be on its host, so the exact line is handed over
+/// to run there instead.
+async function resume(agent) {
+  const cmd = agent.resumeCommand;
+  if (!cmd) {
+    say(`${labelOf(agent)} can't be resumed from here — its dir is ~/.term-hut/agents/${agent.id}`, "info");
+    return;
+  }
+  const cwd = agent.meta?.cwd ?? "";
+  const line = cwd ? `cd ${shellQuote(cwd)} && ${cmd}` : cmd;
+  const host = remoteHost(agent);
+  if (host) {
+    const ok = await copyText(line);
+    say(ok ? `copied — run it on ${host}: ${line}` : `run it on ${host}: ${line}`, "info");
+    return;
+  }
+  await runTab(line);
+}
+
+/// ↵ / ⌘↵. Both close the palette and resume the agent (resume above). ⌘↵
+/// first makes the agent's workspace the active anchor — creating it for a
+/// local cwd — and binds the agent to it (updateAnchor), so the tree, the
+/// editor and the new tab all land on the repo the session runs in. Plain ↵
+/// activates an anchor that already covers the agent but never creates or
+/// rebinds one.
 async function choose(agent, { anchor = false } = {}) {
   if (!agent) return;
   closeFleetPalette();
@@ -200,20 +236,7 @@ async function choose(agent, { anchor = false } = {}) {
   } else if (A && anchorId) {
     A.setActiveAnchor(anchorId);
   }
-  window.dispatchEvent(
-    new CustomEvent("agent-open", {
-      detail: {
-        agent,
-        agentId: agent.id,
-        conn: agent.conn ?? null,
-        cwd: agent.meta?.cwd ?? null,
-        label: labelOf(agent),
-        host: agent.host ?? null,
-        anchorId: anchorId ?? null,
-        anchored: anchor,
-      },
-    })
-  );
+  await resume(agent);
 }
 
 // --- the palette -------------------------------------------------------------
