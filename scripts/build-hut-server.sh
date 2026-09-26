@@ -92,7 +92,14 @@ done
 
 # Cargo resolves a relative CARGO_TARGET_DIR against its working directory,
 # which is src-tauri/ below.
-TARGET_DIR="${CARGO_TARGET_DIR:-$TAURI/target}"
+#
+# The default is a directory of its own, never the app's target/. `cargo
+# zigbuild` builds the host half of each target (proc macros, build scripts)
+# into <target-dir>/release/deps under the same names the app's release build
+# uses, and a proc-macro dylib linked that way fails to load in the app build
+# ("mis-aligned LINKEDIT string pool", then "can't find crate"). Keeping the
+# two apart costs one extra dependency build per release.
+TARGET_DIR="${CARGO_TARGET_DIR:-$TAURI/target/hut-server-release}"
 [[ "$TARGET_DIR" == /* ]] || TARGET_DIR="$TAURI/$TARGET_DIR"
 export CARGO_TARGET_DIR="$TARGET_DIR"
 

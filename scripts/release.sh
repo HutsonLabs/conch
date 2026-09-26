@@ -90,6 +90,14 @@ fi
 # Losing this keychain entry means updates stop verifying — see docs/updates.md.
 export TAURI_SIGNING_PRIVATE_KEY="$(security find-generic-password -s term.hut-updater-key -a hutson -w)"
 export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
+# The Command Line Tools linker shipped mid-September 2026 (ld-27037) writes a
+# corrupt proc-macro dylib ("mis-aligned LINKEDIT string pool", then rustc's
+# "can't find crate for `ctor_proc_macro`") whenever MACOSX_DEPLOYMENT_TARGET
+# is above 11.0. The Tauri CLI derives that variable from
+# bundle.macOS.minimumSystemVersion, so tauri.conf.json says 11.0 and the real
+# floor, macOS 26, is declared by LSMinimumSystemVersion in src-tauri/Info.plist
+# (whose keys win over the generated ones). Restore minimumSystemVersion to
+# 26.0 once a fixed linker ships.
 (cd "$ROOT/src-tauri" && cargo tauri build)
 
 # --- stage the dmg -----------------------------------------------------------

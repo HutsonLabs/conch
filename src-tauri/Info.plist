@@ -37,6 +37,11 @@
 -->
 <plist version="1.0">
 <dict>
+	<!-- The real macOS floor. tauri.conf.json's minimumSystemVersion is held
+	     at 11.0 only to keep MACOSX_DEPLOYMENT_TARGET low enough for the
+	     September 2026 linker (see scripts/release.sh); this key wins. -->
+	<key>LSMinimumSystemVersion</key>
+	<string>26.0</string>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<!-- 1. Every text and source file, by conformance. -->
