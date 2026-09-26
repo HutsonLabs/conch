@@ -747,13 +747,15 @@ mod state_tests {
         enrich_entry(&mut claude, Some(&snap));
         assert_eq!(claude["state"], "waiting-on-you");
         assert_eq!(claude["runtime"], "claude");
-        assert_eq!(claude["capabilities"]["answerPermission"], true);
+        // Nothing answers a prompt from the palette any more (owner decision
+        // 2026-09-26), so no entry says whether its runtime could.
+        assert!(claude.get("capabilities").is_none(), "{claude}");
 
         let mut other = entry("ag_g", true, json!({ "runtime": "codex" }));
         enrich_entry(&mut other, Some(&snap));
         assert_eq!(other["state"], "working", "an unknown runtime gets the generic floor");
         assert_eq!(other["runtime"], "codex", "the entry reports what was declared");
-        assert_eq!(other["capabilities"]["answerPermission"], false);
+        assert!(other.get("capabilities").is_none(), "{other}");
     }
 
     #[test]

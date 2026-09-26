@@ -2,9 +2,7 @@
 // (docs/mockups/agentic-os/01-fleet.html): grouping order (this mac → remote
 // hosts), the exact state-chip vocabulary, live filtering over
 // label/cwd/host, the selected waiting row's permission sub-row, stale
-// dimming, the keyboard (↑/↓, ↵ open, ⌘↵ open + anchor, esc), and answering
-// a stalled permission prompt in place (⌥A allow once, ⌥D deny), and an
-// agent's lifecycle (⌥⌫ stop, ⇧⌥⌫ delete behind a confirm).
+// dimming, and the keyboard (↑/↓, ↵ open, ⌘↵ open + anchor, esc).
 //
 // ↵ resumes the agent here, in the palette: it used to broadcast `agent-open`
 // for the fleet dashboard to handle, and the dashboard is gone (owner request
@@ -13,14 +11,11 @@
 // has no business loading under bun, and toast.js keeps its host element from
 // whichever test file touched it first.
 //
-// The allow/deny answer rides the palette's _setAnswerForTest seam for the
-// same reason the fetcher does. The dashboard's cards used to be the only
-// thing that answered an unattended agent's permission prompt; with them gone
-// the palette is, because ↵ resumes the session in a second process and the
-// headless one stays blocked on its prompt. The same goes for stopping and
-// deleting an agent: the dashboard's cards and clear button were the only
-// callers of agent_stop / agent_forget, and without a way in here agents
-// would pile up in ~/.term-hut/agents on every host.
+// The palette is a read-only list (owner decision 2026-09-26, "Agent control
+// leaves the UI" in docs/plans/remote-server.md's Coordinator log): it no
+// longer answers a stalled permission prompt (⌥A / ⌥D), stops an agent (⌥⌫)
+// or deletes one (⇧⌥⌫). The tests at the bottom pin that those keys are not
+// the palette's any more; ui/test/noAgentControl.test.js pins the source.
 //
 // bun has no DOM and no Tauri. The palette touches `document` only at call
 // time, so the agentCard-style element stub works — plus a `window.__TAURI__`
@@ -154,12 +149,6 @@ let ran = []; // resume lines spawned into a terminal tab
 let toasts = []; // [message, kind]
 let copied = []; // clipboard writes
 let log = []; // anchor verbs and spawns, interleaved, to pin their order
-let answers = []; // agent_answer_permission args, in order
-let answerReply = null; // () => Promise, what the injected answer resolves to
-let lifecycle = []; // [command, args] for agent_stop / agent_forget, in order
-let lifecycleReply = null; // () => Promise, what those resolve to
-let confirms = []; // the confirm dialog's options, in order
-let confirmReply = true; // what the injected confirm resolves to
 
 const doc = {
   body: new FakeElement("body"),
@@ -220,20 +209,6 @@ beforeAll(async () => {
     log.push(["run", cmd]);
   });
   mod._setToastForTest((message, kind) => toasts.push([String(message), kind]));
-  // Optional-called so that, before the seam exists, only the answer tests
-  // fail rather than the whole file.
-  mod._setAnswerForTest?.((args) => {
-    answers.push(args);
-    return answerReply();
-  });
-  mod._setLifecycleForTest?.((command, args) => {
-    lifecycle.push([command, args]);
-    return lifecycleReply();
-  });
-  mod._setConfirmForTest?.((opts) => {
-    confirms.push(opts);
-    return Promise.resolve(confirmReply);
-  });
   globalThis.navigator = { clipboard: { writeText: (t) => (copied.push(t), Promise.resolve()) } };
 });
 
@@ -270,8 +245,7 @@ const AGENTS = [
   }),
   agent("a2", "local", "this mac", "local", {
     state: "waiting-on-you",
-    stateDetail: { reason: "permission", tool: "Bash", command: "cargo sqlx migrate run",
-      requestId: "req_a2" },
+    stateDetail: { reason: "permission", tool: "Bash", command: "cargo sqlx migrate run" },
     mtime: NOW - 38 * 60,
     meta: { label: "schema migration", cwd: "/Users/hutson/code/qflow" },
   }),
@@ -328,12 +302,6 @@ beforeEach(() => {
   log = [];
   anchorState = [];
   anchorCalls = [];
-  answers = [];
-  answerReply = () => Promise.resolve({ sent: true });
-  lifecycle = [];
-  lifecycleReply = () => Promise.resolve(null);
-  confirms = [];
-  confirmReply = true;
   doc.body.childNodes = [];
 });
 
@@ -469,6 +437,8 @@ test("footer hints are the mockup's, with the right-aligned provenance note", as
   expect(spans[0].textContent).toBe("↵ open");
   expect(spans[1].textContent).toBe("⌘↵ open + anchor");
   expect(spans[2].textContent).toBe("esc close");
+  // Three keys, then the note: nothing that stops or deletes an agent.
+  expect(spans.length).toBe(4);
   const note = foot.querySelector(".qf-note");
   expect(note.textContent).toBe("status from ~/.term-hut/agents — no attach needed");
 });
@@ -492,10 +462,10 @@ test("selecting the waiting row expands the pending-permission sub-row", async (
   const sub = pal().querySelector(".subrow");
   expect(sub).not.toBeNull();
   expect(sub.querySelector(".chip").textContent).toBe("cargo sqlx migrate run");
-  // The runtime can answer, so the hint points at the answer keys below it —
-  // ↵ would resume a second process and leave this one blocked.
-  expect(sub.textContent).toBe(
-    "Bash cargo sqlx migrate run is waiting for permission — ⌥A allows it once, ⌥D denies it");
+  // The hint states the fact and promises no way to answer from here: the
+  // answer keys are gone, and ↵ would resume a second process and leave
+  // this one blocked on its prompt.
+  expect(sub.textContent).toBe(`Bash cargo sqlx migrate run ${mod.WAIT_HINT}`);
   // …and it collapses again when the selection moves on.
   fire(input(), "keydown", { key: "ArrowDown" });
   expect(pal().querySelector(".subrow")).toBeNull();
@@ -643,285 +613,93 @@ test("an SSH agent finds its anchor by cwd + connection identity", async () => {
   ]);
 });
 
-// ---- answering a stalled permission prompt ---------------------------------
+// ---- read-only: no answering, stopping or deleting ------------------------------
 
-/// ⌥A / ⌥D as the browser reports them on a Mac: the option layer turns the
-/// key into å / ∂, so the palette reads the physical key (e.code).
-const optKey = (letter) => ({
-  key: letter === "A" ? "å" : "∂",
-  code: `Key${letter}`,
-  altKey: true,
+/// ⌥A / ⌥D as the browser reports them on a Mac (the option layer turns the
+/// key into å / ∂), and ⌥⌫ / ⇧⌥⌫ — the keys the palette used to claim.
+const CONTROL_KEYS = [
+  { key: "å", code: "KeyA", altKey: true },
+  { key: "∂", code: "KeyD", altKey: true },
+  { key: "Backspace", code: "Backspace", altKey: true },
+  { key: "Backspace", code: "Backspace", altKey: true, shiftKey: true },
+];
+
+/// Press every control key on the selected row; how many were swallowed.
+async function pressControlKeys() {
+  let prevented = 0;
+  for (const k of CONTROL_KEYS) {
+    fire(input(), "keydown", { ...k, preventDefault() { prevented++; } });
+  }
+  await settle();
+  return prevented;
+}
+
+test("the wait hint promises no way to answer from the palette", () => {
+  expect(mod.WAIT_HINT.startsWith("is waiting for permission")).toBe(true);
+  for (const claim of ["↵", "⌥", "allow", "deny", "open"]) {
+    expect([claim, mod.WAIT_HINT.includes(claim)]).toEqual([claim, false]);
+  }
+  // One hint for every runtime: there is no second, "↵ answers it" variant.
+  expect(mod.WAIT_HINT_OPEN).toBeUndefined();
 });
 
-const answerRow = () => pal().querySelector(".answer-row");
+test("the palette has no answer, stop or delete seams", () => {
+  expect(mod._setAnswerForTest).toBeUndefined();
+  expect(mod._setLifecycleForTest).toBeUndefined();
+  expect(mod._setConfirmForTest).toBeUndefined();
+});
 
-test("the selected waiting row offers allow and deny under its permission ask", async () => {
+test("a waiting row shows its ask and no answer row", async () => {
   await open();
-  expect(answerRow()).toBeNull(); // a1 is working: nothing to answer
   fire(input(), "keydown", { key: "ArrowDown" }); // a2, waiting on Bash
-  const row = answerRow();
-  expect(row).not.toBeNull();
-  expect(row.className).toContain("subrow");
-  expect(row.querySelector(".answer-allow").textContent).toBe("⌥A allow once");
-  expect(row.querySelector(".answer-deny").textContent).toBe("⌥D deny");
-  // The permission ask itself still comes first.
-  expect(pal().querySelector(".subrow")).not.toBe(row);
-  fire(input(), "keydown", { key: "ArrowDown" });
-  expect(answerRow()).toBeNull();
+  expect(pal().querySelectorAll(".subrow").length).toBe(1);
+  expect(pal().querySelector(".answer-row")).toBeNull();
+  expect(pal().querySelector(".answer-btn")).toBeNull();
 });
 
-test("⌥A allows the pending tool once, and the palette stays up on a fresh fleet", async () => {
+test("⌥A, ⌥D, ⌥⌫ and ⇧⌥⌫ on a waiting row do nothing and are not swallowed", async () => {
   await open();
-  fire(input(), "keydown", { key: "ArrowDown" });
-  fire(input(), "keydown", optKey("A"));
-  await settle();
-  expect(answers).toEqual([{ agentId: "a2", decision: "allow", requestId: "req_a2", conn: null }]);
-  expect(pal()).not.toBeNull();
-  expect(ran).toEqual([]); // answering is not resuming
-  expect(fetchCount).toBe(2); // re-read, so the row leaves the waiting state
-  expect(toasts).toEqual([["allowed Bash for schema migration", "info"]]);
-});
-
-test("clicking allow answers the same way", async () => {
-  await open();
-  fire(input(), "keydown", { key: "ArrowDown" });
-  let prevented = false;
-  fire(answerRow().querySelector(".answer-allow"), "mousedown", {
-    preventDefault() {
-      prevented = true;
-    },
-  });
-  await settle();
-  expect(prevented).toBe(true); // the input keeps focus, the palette stays up
-  expect(answers).toEqual([{ agentId: "a2", decision: "allow", requestId: "req_a2", conn: null }]);
-  expect(pal()).not.toBeNull();
-});
-
-test("⌥D denies, and a remote agent's answer goes to its host", async () => {
-  fleetReply = {
-    hosts: [HOSTS[1]],
-    agents: [agent("r1", "ssh:@deck.local:0", "ssh deck.local", "ssh", {
-      state: "waiting-on-you",
-      stateDetail: { reason: "permission", tool: "Edit", command: "src/lib.rs", requestId: 11 },
-      conn: { host: "deck.local" },
-      meta: { label: "refactor", cwd: "/home/hut/work/term.hut" },
-    })],
-  };
-  mod.openFleetPalette();
-  await settle();
-  fire(input(), "keydown", optKey("D"));
-  await settle();
-  expect(answers).toEqual([
-    { agentId: "r1", decision: "deny", requestId: 11, conn: { host: "deck.local" } },
-  ]);
-  expect(toasts).toEqual([["denied Edit for refactor", "info"]]);
-});
-
-test("⌥A and ⌥D do nothing on a row that isn't waiting on a permission", async () => {
-  await open(); // a1, working
-  fire(input(), "keydown", optKey("A"));
-  fire(input(), "keydown", optKey("D"));
-  await settle();
-  expect(answers).toEqual([]);
+  fire(input(), "keydown", { key: "ArrowDown" }); // a2, waiting on Bash
+  const prevented = await pressControlKeys();
+  expect(prevented).toBe(0); // the keys reach the filter like any other
   expect(toasts).toEqual([]);
-});
-
-test("a runtime that can't answer a prompt gets no answer row and no answer keys", async () => {
-  fleetReply = {
-    hosts: [HOSTS[3]],
-    agents: [agent("g1", "local", "this mac", "local", {
-      state: "waiting-on-you",
-      stateDetail: { reason: "permission", tool: "Bash", command: "make" },
-      capabilities: { answerPermission: false },
-      meta: { label: "generic", cwd: "/tmp/g" },
-    })],
-  };
-  mod.openFleetPalette();
-  await settle();
-  expect(answerRow()).toBeNull();
-  // With no answer keys, opening the session is the only way to answer it.
-  expect(pal().querySelector(".subrow").textContent).toBe(
-    "Bash make is waiting for permission — ↵ opens the session to answer it");
-  fire(input(), "keydown", optKey("A"));
-  await settle();
-  expect(answers).toEqual([]);
-});
-
-test("an answer that fails says why and leaves the palette up", async () => {
-  answerReply = () => Promise.reject("no pending permission request — it may already be answered");
-  await open();
-  fire(input(), "keydown", { key: "ArrowDown" });
-  fire(input(), "keydown", optKey("A"));
-  await settle();
-  expect(answers.length).toBe(1);
+  expect(ran).toEqual([]);
+  expect(fetchCount).toBe(1); // no answer or stop re-read the fleet
   expect(pal()).not.toBeNull();
-  expect(toasts).toEqual([[
-    "couldn't answer schema migration: no pending permission request — it may already be answered",
-    "error",
-  ]]);
+  expect(pal().querySelector(".subrow")).not.toBeNull(); // still the same selection
 });
 
-test("an entry from a host without request ids answers with a null requestId", async () => {
-  // Older fleet entries carry no requestId; the answer still goes, and the
-  // backend answers whatever request is pending, as it always did.
-  fleetReply = {
-    hosts: [HOSTS[3]],
-    agents: [agent("o1", "local", "this mac", "local", {
-      state: "waiting-on-you",
-      stateDetail: { reason: "permission", tool: "Bash", command: "make" },
-      meta: { label: "old", cwd: "/tmp/o" },
-    })],
-  };
-  mod.openFleetPalette();
-  await settle();
-  fire(input(), "keydown", optKey("A"));
-  await settle();
-  expect(answers).toEqual([{ agentId: "o1", decision: "allow", requestId: null, conn: null }]);
-});
-
-test("the success toast names the tool the backend answered, not the stale row", async () => {
-  answerReply = () => Promise.resolve({ sent: true, tool: "Write", requestId: "req_a2" });
-  await open();
-  fire(input(), "keydown", { key: "ArrowDown" });
-  fire(input(), "keydown", optKey("A"));
-  await settle();
-  expect(toasts).toEqual([["allowed Write for schema migration", "info"]]);
-});
-
-test("a prompt another viewer already answered says so, never \"allowed\"", async () => {
-  // The claim guard's structured loss: not an error, and not our answer.
-  answerReply = () => Promise.resolve({
-    sent: false,
-    alreadyAnswered: { host: "deck", at: NOW - 3, state: "answered" },
-    message: "already answered from deck 3s ago",
-  });
-  await open();
-  fire(input(), "keydown", { key: "ArrowDown" });
-  fire(input(), "keydown", optKey("A"));
-  await settle();
-  expect(answers.length).toBe(1);
-  expect(toasts).toEqual([["already answered from deck 3s ago", "info"]]);
-  expect(toasts.some(([m]) => m.startsWith("allowed"))).toBe(false);
-  expect(pal()).not.toBeNull();
-  expect(fetchCount).toBe(2); // re-read, so the row shows where it stands now
-});
-
-test("a waiting row from a stale host offers no answer keys", async () => {
-  // Its host stopped answering: the row is the last thing it said, and an
-  // answer could only fail against it.
-  fleetReply = {
-    hosts: [HOSTS[0]],
-    agents: [agent("s1", "ssh:@gpu-box:0", "ssh gpu-box", "ssh", {
-      state: "waiting-on-you", stale: true,
-      stateDetail: { reason: "permission", tool: "Bash", command: "nvidia-smi", requestId: 3 },
-      conn: { host: "gpu-box" },
-      meta: { label: "evals", cwd: "/home/hut/exp" },
-    })],
-  };
-  mod.openFleetPalette();
-  await settle();
-  expect(answerRow()).toBeNull();
-  expect(pal().querySelector(".subrow").textContent).toBe(
-    "Bash nvidia-smi is waiting for permission — ↵ opens the session to answer it");
-  fire(input(), "keydown", optKey("A"));
-  fire(input(), "keydown", optKey("D"));
-  await settle();
-  expect(answers).toEqual([]);
-});
-
-// ---- stopping and deleting an agent ------------------------------------------
-
-/// ⌥⌫ and ⇧⌥⌫ as the browser reports them.
-const stopKey = { key: "Backspace", code: "Backspace", altKey: true };
-const deleteKey = { key: "Backspace", code: "Backspace", altKey: true, shiftKey: true };
-
-test("the footer names the stop and delete keys after the mockup's", async () => {
-  await open();
-  const spans = pal().querySelector(".qopen-foot").children;
-  expect(spans[3].textContent).toBe("⌥⌫ stop");
-  expect(spans[4].textContent).toBe("⇧⌥⌫ delete");
-});
-
-test("⌥⌫ stops the selected running agent and keeps the palette up", async () => {
+test("the control keys do nothing on a running local agent or a remote one either", async () => {
   await open(); // a1, live on this mac
-  fire(input(), "keydown", stopKey);
-  await settle();
-  expect(lifecycle).toEqual([["agent_stop", { agentId: "a1", conn: null }]]);
-  expect(confirms).toEqual([]); // stopping keeps the dir — no confirm
-  expect(toasts).toEqual([["stopped release notes", "info"]]);
-  expect(pal()).not.toBeNull();
-  expect(fetchCount).toBe(2);
-  expect(input().value).toBe(""); // swallowed, not a word-delete in the filter
-});
-
-test("⌥⌫ on a remote agent stops it on its own host", async () => {
-  await open();
+  expect(await pressControlKeys()).toBe(0);
   for (let i = 0; i < 4; i++) fire(input(), "keydown", { key: "ArrowDown" }); // a4, deck.local
-  fire(input(), "keydown", stopKey);
-  await settle();
-  expect(lifecycle).toEqual([["agent_stop", { agentId: "a4", conn: { host: "deck.local" } }]]);
-});
-
-test("⌥⌫ on an agent that isn't running sends nothing and says so", async () => {
-  await open();
-  for (let i = 0; i < 3; i++) fire(input(), "keydown", { key: "ArrowDown" }); // a3, finished
-  fire(input(), "keydown", stopKey);
-  await settle();
-  expect(lifecycle).toEqual([]);
-  expect(toasts).toEqual([["nightly triage isn't running", "info"]]);
-});
-
-test("⇧⌥⌫ deletes the selected agent after the app's confirm", async () => {
-  await open();
-  for (let i = 0; i < 3; i++) fire(input(), "keydown", { key: "ArrowDown" }); // a3
-  fire(input(), "keydown", deleteKey);
-  await settle();
-  expect(confirms.length).toBe(1);
-  expect(confirms[0].title).toBe("Delete this agent?");
-  expect(confirms[0].danger).toBe(true);
-  expect(confirms[0].confirmLabel).toBe("delete");
-  expect(confirms[0].body).toContain("nightly triage");
-  expect(confirms[0].body).toContain("~/.term-hut/agents");
-  expect(lifecycle).toEqual([["agent_forget", { agentId: "a3", conn: { host: "deck.local" } }]]);
-  expect(toasts).toEqual([["deleted nightly triage", "info"]]);
-  expect(pal()).not.toBeNull();
-});
-
-test("declining the confirm deletes nothing", async () => {
-  confirmReply = false;
-  await open();
-  fire(input(), "keydown", deleteKey);
-  await settle();
-  expect(confirms.length).toBe(1);
-  expect(lifecycle).toEqual([]);
+  expect(await pressControlKeys()).toBe(0);
   expect(toasts).toEqual([]);
-});
-
-test("a stop or delete that fails says why", async () => {
-  lifecycleReply = () => Promise.reject("agent not found");
-  await open();
-  fire(input(), "keydown", stopKey);
-  await settle();
-  fire(input(), "keydown", deleteKey);
-  await settle();
-  expect(lifecycle.map(([c]) => c)).toEqual(["agent_stop", "agent_forget"]);
-  expect(toasts).toEqual([
-    ["couldn't stop release notes: agent not found", "error"],
-    ["couldn't delete release notes: agent not found", "error"],
-  ]);
+  expect(fetchCount).toBe(1);
   expect(pal()).not.toBeNull();
 });
 
-test("a stale host's agents can't be stopped or deleted from here", async () => {
-  await open();
-  for (let i = 0; i < 2; i++) fire(input(), "keydown", { key: "ArrowDown" }); // a5, gpu-box (stale)
-  fire(input(), "keydown", stopKey);
-  fire(input(), "keydown", deleteKey);
+test("every runtime, and a stale host's row, wears the same hint", async () => {
+  fleetReply = {
+    hosts: [HOSTS[3], HOSTS[0]],
+    agents: [
+      agent("g1", "local", "this mac", "local", {
+        state: "waiting-on-you",
+        stateDetail: { reason: "permission", tool: "Bash", command: "make" },
+        meta: { label: "generic", cwd: "/tmp/g" },
+      }),
+      agent("s1", "ssh:@gpu-box:0", "ssh gpu-box", "ssh", {
+        state: "waiting-on-you", stale: true,
+        stateDetail: { reason: "permission", tool: "Bash", command: "nvidia-smi" },
+        conn: { host: "gpu-box" },
+        meta: { label: "evals", cwd: "/home/hut/exp" },
+      }),
+    ],
+  };
+  mod.openFleetPalette();
   await settle();
-  expect(confirms).toEqual([]);
-  expect(lifecycle).toEqual([]);
-  expect(toasts).toEqual([
-    ["eval run is on a host that isn't answering", "info"],
-    ["eval run is on a host that isn't answering", "info"],
-  ]);
+  expect(pal().querySelector(".subrow").textContent).toBe(`Bash make ${mod.WAIT_HINT}`);
+  fire(input(), "keydown", { key: "ArrowDown" });
+  expect(pal().querySelector(".subrow").textContent).toBe(`Bash nvidia-smi ${mod.WAIT_HINT}`);
+  expect(pal().querySelector(".answer-row")).toBeNull();
 });

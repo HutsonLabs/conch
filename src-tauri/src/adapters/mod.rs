@@ -149,7 +149,6 @@ mod tests {
         };
         assert_eq!(adapter_for("claude").derive(true, &snap).state, "waiting-on-you");
         assert_eq!(adapter_for("codex").derive(true, &snap).state, "working");
-        assert!(!adapter_for("codex").capabilities().answer_permission);
     }
 
     #[test]
@@ -162,19 +161,6 @@ mod tests {
         // a conversation inside it.
         assert_eq!(adapter_for("generic").resume_command("abc-123"), None);
         assert_eq!(adapter_for("codex").resume_command("abc-123"), None);
-    }
-
-    #[test]
-    fn capabilities_serialize_camel_case_for_the_palette() {
-        // Only what a surface still reads: the fleet palette's answer keys.
-        // The card's reply field, usage rings and activity window went with
-        // the dashboard, and so did the flags that gated them.
-        let caps = adapter_for("claude").capabilities();
-        assert_eq!(caps.json(), json!({ "answerPermission": true }));
-        assert_eq!(
-            adapter_for("generic").capabilities().json(),
-            json!({ "answerPermission": false })
-        );
     }
 
     #[test]

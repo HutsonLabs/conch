@@ -359,7 +359,6 @@ fn read_cases(fx: &Fixture) -> Vec<(&'static str, Value)> {
         ("content_search", json!({ "root": r, "query": "needle", "isRegex": false, "caseSensitive": false, "wholeWord": false })),
         ("fs_search", json!({ "root": r, "query": "main" })),
         ("git_status", json!({ "path": r })),
-        ("git_changed_files", json!({ "path": r })),
         ("git_diff_stat", json!({ "path": r })),
         ("git_file_diff", json!({ "path": r, "file": "README.md", "staged": false })),
         ("git_gutter_diff", json!({ "path": r, "file": "README.md" })),

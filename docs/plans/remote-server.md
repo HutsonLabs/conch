@@ -981,3 +981,54 @@ Its items are kept below only as a record of what was removed.
   - "Opening the fleet palette, the dashboard or the new-agent dialog"
     (2026-09-25, "The fleet asks only connected sessions") now reads
     without the dashboard.
+
+- **2026-09-26, Agent control leaves the UI (owner decisions).**
+  - **(A) The ⌘⇧A palette is read-only.** It lists every agent on every host
+    and opens one (↵) or opens and anchors it (⌘↵); that is all. The
+    permission answer (⌥A allow once, ⌥D deny), stop (⌥⌫) and delete (⇧⌥⌫,
+    with its confirm), their answer row, footer hints and toasts all go. The
+    waiting sub-row keeps the pending tool and command, and its hint
+    (`WAIT_HINT`, one for every runtime) says the agent is waiting for
+    permission without promising a way to answer it: ↵ would resume the
+    session in a second process and leave the headless one blocked, so it
+    must not claim to. New agents still launch from ⌘⇧N and the ⌘⇧P command
+    list. This supersedes the 2026-09-26 entries above that put answering,
+    stop and delete in the palette ("The palette now answers…", "Stop and
+    delete move to the palette", "The answer names its request").
+  - **(B) Commands with no caller are deleted everywhere** (the Tauri
+    registry, web dispatch, `COMMAND_CAPS`, hut-server's handlers, and the
+    hut-core code only they ran). Each was checked for callers in `ui/src`,
+    `cli.rs` and Rust after the dashboard, housekeeping and diff-inbox
+    removal and the palette change above:
+    - `agent_answer_permission`: src/answers.rs and `hut_core::answers`; the
+      fleet entry's `capabilities` (the adapters' `Caps`) and the permission
+      detail's `requestId`, which existed only to gate and address it;
+    - `agent_stop`, `agent_forget`, `agents_stop_all`, `agents_clear_all`:
+      `hut_core::agents::stop` / `forget` and their scripts. Nothing stops or
+      deletes an agent from the app now; the listing's 14-day prune of dead
+      agents is what keeps `~/.term-hut/agents` from growing;
+    - `sessions_list`, `sessions_clear`, `session_delete`,
+      `session_transcript`, `claude_processes`: the sessions drawer's CLI
+      history, main.rs's transcript parsers and `hut_core::sessions`;
+    - `git_changed_files` (the diff inbox's last read):
+      `hut_core::git::changed_files`, `parse_status_z` and `ChangedFile`.
+      `status_letter` stays; the git status service uses it.
+    - `agent_answer_text`, `claude_agents_registry`, `usage_fetch` and the
+      `housekeep_*` rows were already gone and are pinned with the rest.
+  - **Kept:** `fleet_list` and `agents_list` (the palette), `new_agent_launch`
+    (the dialog), `agent_context`, `claude_trust_*`, and the app's
+    `agents::spawn_with` path that `th agent run` uses.
+  - **Caller-less, but not from this removal (left for the coordinator):**
+    `create_worktree`, `remove_worktree`, `claude_version`, `serve_status`,
+    `workspace_load` and `workspace_update` have had no `ui/src` caller since
+    the chat panel went (or never had one); `agents_list` has no UI caller
+    either but is the fleet listing's per-host leg.
+  - **Tests.** `tests/no_agent_control.rs` and
+    `ui/test/noAgentControl.test.js` pin the removal by scanning the sources;
+    `ui/test/fleetPalette.test.js` pins that the keys do nothing and the
+    hint promises nothing; hut-server's `handlers.rs` pins the commands as
+    unknown there. The tests that pinned the removed behaviour (the
+    palette's answer/stop/delete cases, hut-server's stop/forget, answer and
+    session-history cases, hut-core's stop/forget and `changed_files` cases,
+    src/answers.rs's and main.rs's unit tests, the conformance and route
+    rows for `git_changed_files`) are deleted in the red commit.

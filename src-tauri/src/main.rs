@@ -2580,11 +2580,6 @@ mod fs_ops_tests {
 mod tests {
     use super::*;
 
-    // The head every transcript opens with, and the record `/rename` appends —
-    // both copied from a real CLI transcript rather than guessed at.
-    const HEAD: &str = r#"{"type":"user","cwd":"/tmp/x","message":{"role":"user","content":"what does this repo do"}}
-{"type":"assistant","message":{"role":"assistant","content":"..."}}"#;
-
     // --- Which workspace a file opened from Finder lands in ---
 
     fn anchor_temp(tag: &str) -> std::path::PathBuf {
@@ -2647,55 +2642,6 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&plain);
         let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn falls_back_to_the_opening_prompt() {
-        let v = parse_session_head("s1", 7, HEAD, "").unwrap();
-        assert_eq!(v["title"], "what does this repo do");
-        assert_eq!(v["cwd"], "/tmp/x");
-        assert_eq!(v["mtime"], 7);
-    }
-
-    #[test]
-    fn a_renamed_session_wears_its_name() {
-        let titles = r#"{"type":"ai-title","aiTitle":"repo overview","sessionId":"s1"}
-{"type":"custom-title","customTitle":"my-test-name","sessionId":"s1"}"#;
-        let v = parse_session_head("s1", 7, HEAD, titles).unwrap();
-        assert_eq!(v["title"], "my-test-name");
-        // The cwd still comes from the head — a title record carries none.
-        assert_eq!(v["cwd"], "/tmp/x");
-    }
-
-    #[test]
-    fn generated_name_beats_the_prompt_but_loses_to_a_chosen_one() {
-        let ai = r#"{"type":"ai-title","aiTitle":"repo overview","sessionId":"s1"}"#;
-        assert_eq!(parse_session_head("s1", 7, HEAD, ai).unwrap()["title"], "repo overview");
-    }
-
-    #[test]
-    fn the_last_rename_wins() {
-        let titles = r#"{"type":"custom-title","customTitle":"first","sessionId":"s1"}
-{"type":"custom-title","customTitle":"second","sessionId":"s1"}
-{"type":"custom-title","customTitle":"","sessionId":"s1"}"#;
-        // Renames append rather than rewrite, and an empty name doesn't erase
-        // the one before it.
-        assert_eq!(parse_session_head("s1", 7, HEAD, titles).unwrap()["title"], "second");
-    }
-
-    #[test]
-    fn a_session_renamed_before_it_spoke_still_has_a_title() {
-        let titles = r#"{"type":"custom-title","customTitle":"named-early","sessionId":"s1"}"#;
-        assert_eq!(parse_session_head("s1", 7, "", titles).unwrap()["title"], "named-early");
-        // With neither a name nor a prompt there's nothing to list.
-        assert!(parse_session_head("s1", 7, "", "").is_none());
-    }
-
-    #[test]
-    fn title_records_are_recognised_by_text() {
-        assert!(is_title_record(r#"{"type":"custom-title","customTitle":"x"}"#));
-        assert!(is_title_record(r#"{"type":"ai-title","aiTitle":"x"}"#));
-        assert!(!is_title_record(r#"{"type":"user","message":{"content":"custom-title"}}"#));
     }
 }
 

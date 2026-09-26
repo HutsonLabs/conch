@@ -323,23 +323,11 @@ mod tests {
         // "Bash cargo sqlx migrate run is waiting for permission".
         assert_eq!(detail["tool"], "Bash");
         assert_eq!(detail["command"], "cargo sqlx migrate run");
-        // …and answers with this one, so ⌥A can only ever approve the
-        // request that was on screen (agent_answer_permission's guard).
-        assert_eq!(detail["requestId"], 7);
-    }
-
-    #[test]
-    fn a_string_request_id_rides_the_permission_detail_verbatim() {
-        // The CLI mints either shape; the answer guard compares the exact
-        // JSON value, so the detail must not coerce one into the other.
-        let d = fixture_dir("perm_str");
-        write_out(&d, &[
-            json!({ "type": "control_request", "request_id": "req_42", "request": {
-                "subtype": "can_use_tool", "tool_name": "Edit",
-                "input": { "file_path": "src/lib.rs" } } }),
-        ]);
-        let (_, detail) = derive_dir(&d, true);
-        assert_eq!(detail["requestId"], "req_42");
+        // …and nothing else: the palette no longer answers a prompt (owner
+        // decision 2026-09-26), so the request id has no reader.
+        let mut keys: Vec<&String> = detail.as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(keys, ["command", "reason", "tool"]);
     }
 
     #[test]
@@ -354,7 +342,6 @@ mod tests {
                 "input": { "command": "rm -rf build" } } }),
         ]);
         let (_, detail) = derive_dir(&d, true);
-        assert_eq!(detail["requestId"], 8);
         assert_eq!(detail["command"], "rm -rf build");
     }
 
@@ -519,9 +506,7 @@ mod tests {
         let got = ClaudeAdapter.derive(true, &snap);
         assert_eq!(got.state, "waiting-on-you");
         assert_eq!(got.detail["tool"], "Bash");
-        // No request_id on the line: the detail says so rather than inventing
-        // one, and the answer falls back to whatever request is pending.
-        assert_eq!(got.detail["requestId"], Value::Null);
+        assert!(got.detail.get("requestId").is_none(), "{}", got.detail);
     }
 
     #[test]

@@ -260,7 +260,6 @@ fn cases() -> Vec<Case> {
         // ---- git: reads
         case("git_status", |r| json!({ "path": p(r) }))
             .check(|_, v| assert_eq!(v["branch"], json!("main"))),
-        case("git_changed_files", |r| json!({ "path": p(r) })),
         case("git_diff_stat", |r| json!({ "path": p(r) })),
         case("git_file_diff", |r| json!({ "path": p(r), "file": "README.md", "staged": false }))
             .check(|_, v| assert!(v.as_str().is_some_and(|d| d.contains("+local edit")), "{v}")),
@@ -451,11 +450,10 @@ fn content_search_is_hut_cores_without_following_symlinks() {
 }
 
 #[test]
-fn git_status_and_changed_files_are_hut_cores() {
+fn git_status_is_hut_cores() {
     let mut server = Server::start();
     let repo = server.repo("g");
     assert_eq!(server.ok("git_status", json!({ "path": p(&repo) })), to_json!(git::status(&repo)));
-    assert_eq!(server.ok("git_changed_files", json!({ "path": p(&repo) })), to_json!(git::changed_files(&repo).unwrap()));
 
     // A directory outside any repo: status reports git's error, not "clean".
     let bare = server.dir("not-a-repo");
@@ -545,7 +543,7 @@ fn every_routed_command_has_a_handler() {
         .filter(|c| matches!(c.route, Route::Cap(_)))
         .map(|c| c.name)
         .collect();
-    assert!(routed.len() > 80, "the table routes every cap's commands: {routed:?}");
+    assert!(routed.len() > 70, "the table routes every cap's commands: {routed:?}");
     let mut unserved = Vec::new();
     for cmd in routed {
         if let Err(e) = server.call(cmd, json!({})) {
@@ -598,6 +596,37 @@ fn no_terminal_command_is_served() {
         assert_eq!(r.detail, format!("unknown command: {cmd}"), "{cmd}");
     }
     assert!(hut_server::handlers::check("pty_spawn").is_err(), "the check refuses a terminal before it is queued");
+    ping_ok(&mut server.link, &mut server.s);
+    server.ok("fs_list", json!({ "path": dir }));
+}
+
+/// Agent control left the UI (owner decision 2026-09-26): nothing answers,
+/// stops or deletes an agent, and nothing reads the CLI's session history or
+/// a repo's changed files through the server any more, so those commands are
+/// unknown here, refused before anything runs, like the terminals above.
+#[test]
+fn agent_control_and_session_history_are_not_served() {
+    let mut server = Server::start();
+    let dir = p(&server.dir("t"));
+    for (cmd, args) in [
+        ("agent_answer_permission", json!({ "agentId": "ag_x1", "decision": "allow" })),
+        ("agent_stop", json!({ "agentId": "ag_x1" })),
+        ("agent_forget", json!({ "agentId": "ag_x1" })),
+        ("agents_stop_all", json!({ "agentIds": ["ag_x1"] })),
+        ("agents_clear_all", json!({ "agentIds": ["ag_x1"] })),
+        ("sessions_list", json!({})),
+        ("sessions_clear", json!({})),
+        ("session_delete", json!({ "id": "sess-a" })),
+        ("session_transcript", json!({ "id": "sess-a" })),
+        ("git_changed_files", json!({ "path": dir })),
+    ] {
+        let e = server.call(cmd, args).expect_err(cmd);
+        let r = remote(&e);
+        assert_eq!(r.stage, Stage::Command, "{cmd}: {r:?}");
+        assert_eq!(r.kind, Kind::Bug, "{cmd}: {r:?}");
+        assert_eq!(r.detail, format!("unknown command: {cmd}"), "{cmd}");
+        assert!(hut_server::handlers::check(cmd).is_err(), "the check refuses {cmd} before it is queued");
+    }
     ping_ok(&mut server.link, &mut server.s);
     server.ok("fs_list", json!({ "path": dir }));
 }

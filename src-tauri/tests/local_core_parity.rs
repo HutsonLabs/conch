@@ -356,26 +356,10 @@ case!(content_search_modes, {
 
 // --- git -------------------------------------------------------------------------------------
 
-case!(git_status_and_changed_files, {
+case!(git_status, {
     assert_eq!(
         ok("git_status", json!({ "path": repo_s() })),
         json!({ "branch": "main", "dirty": true, "error": null, "op": null })
-    );
-    let row = |path: &str, status: &str, index: &str, work: &str| {
-        json!({ "path": path, "status": status, "index": index, "work": work, "conflicted": false, "orig": null })
-    };
-    assert_eq!(
-        ok("git_changed_files", json!({ "path": repo_s() })),
-        json!([
-            row("README.md", "M", "", "M"),
-            row("gone.txt", "D", "", "D"),
-            row("staged.txt", "A", "A", ""),
-            row("broken-link", "U", "", "U"),
-            row("link-to-readme", "U", "", "U"),
-            row("link-to-src", "U", "", "U"),
-            row("new.txt", "U", "", "U"),
-            row("node_modules/", "U", "", "U"),
-        ])
     );
 });
 
@@ -385,6 +369,4 @@ case!(git_status_outside_a_repo, {
     assert_eq!(s["branch"], Value::Null);
     assert_eq!(s["dirty"], false);
     assert!(s["error"].as_str().unwrap().starts_with("fatal: not a git repository"), "{s}");
-    let e = err("git_changed_files", json!({ "path": d }));
-    assert!(e.starts_with("fatal: not a git repository"), "{e}");
 });

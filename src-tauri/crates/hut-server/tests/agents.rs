@@ -1,5 +1,5 @@
 //! T6.4: hut-server serves `agents` (docs/plans/remote-server.md, Phase 6):
-//! the new-agent dialog's launch, the fleet listing, stop and forget, run
+//! the new-agent dialog's launch and the fleet listing, run
 //! through `hut_core::agents` on the daemon's host, with the daemon's
 //! `$HOME` (whose `.term-hut/agents` is the agent dir) and `$PATH` (which
 //! resolves `claude` and `th`).
@@ -10,21 +10,22 @@
 //! - `agents_list {}` → hut-core's rows `{ id, live, pid, bytes, mtime, meta }`;
 //!   with `snapshots: true` (the fleet listing) each row also carries its
 //!   dir's `snapshot { outTail, errTail, heartbeat, exitCode }`, which the
-//!   app derives the agent's state from;
-//! - `agent_stop { agentId }`, `agent_forget { agentId }`,
-//!   `agents_stop_all { agentIds }`, `agents_clear_all { agentIds }` → null.
+//!   app derives the agent's state from.
+//!
+//! Stopping and forgetting an agent (`agent_stop`, `agent_forget` and their
+//! bulk forms) left with agent control in the UI (owner decision 2026-09-26);
+//! handlers.rs pins that the server no longer answers them.
 //!
 //! The expectations are hut-core's own (tests in crates/hut-core/tests/
 //! agents.rs), which ported the Phase 0 peer characterization: the server
 //! must answer exactly what hut-core answers on the same host. `th` is the
 //! sshd fixture's stub (docker/sshd-test/stub-th.sh); `claude` is a stub
 //! that blocks on its FIFO like the CLI. Every agent a test starts is
-//! killed before it ends (forget, or the kill in `Drop`).
+//! killed before it ends (the kill in `Drop`).
 
 mod support;
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use hut_core::agents::{self, Host, SpawnParams};
 use serde_json::{json, Value};
@@ -197,7 +198,7 @@ fn new_agent_launch_reports_the_clis_error() {
 }
 
 // ---------------------------------------------------------------------------
-// The listing, stop, forget
+// The listing
 // ---------------------------------------------------------------------------
 
 /// An empty home lists nothing.
@@ -207,10 +208,9 @@ fn an_empty_home_lists_nothing() {
     assert_eq!(fx.rows(), Vec::<Value>::new());
 }
 
-/// The listing is hut-core's on the daemon's host; stop kills the agent
-/// and keeps its dir; forget removes the dir.
+/// The listing is hut-core's on the daemon's host.
 #[test]
-fn agents_list_stop_and_forget() {
+fn agents_list_is_hut_cores() {
     let mut fx = Fx::new();
     let pid = fx.spawn_agent("ag_srv1");
     let rows = fx.rows();
@@ -218,15 +218,6 @@ fn agents_list_stop_and_forget() {
     let r = row(&rows, "ag_srv1");
     assert_eq!(r["live"], true, "{r}");
     assert_eq!(r["pid"], pid);
-
-    assert_eq!(fx.client.ok("agent_stop", json!({ "agentId": "ag_srv1" })), Value::Null);
-    assert!(wait_dead(pid, Duration::from_secs(5)), "agent_stop left the agent running");
-    assert_eq!(row(&fx.rows(), "ag_srv1")["live"], false);
-    assert!(fx.agent_dir("ag_srv1").join("out.ndjson").exists(), "stop removed the dir");
-
-    assert_eq!(fx.client.ok("agent_forget", json!({ "agentId": "ag_srv1" })), Value::Null);
-    assert!(!fx.agent_dir("ag_srv1").exists(), "forget kept the dir");
-    assert_eq!(fx.rows(), Vec::<Value>::new());
 }
 
 /// A finished agent's dir, written by hand: meta, stream, stderr, the
@@ -279,46 +270,11 @@ fn agents_list_with_snapshots_sends_each_agents_dir_snapshot() {
     assert_eq!(stripped, plain, "the rows are the plain listing's");
 }
 
-/// The bulk forms stop and forget several agents at once.
-#[test]
-fn stop_all_and_clear_all() {
-    let mut fx = Fx::new();
-    let a = fx.spawn_agent("ag_bulk1");
-    let b = fx.spawn_agent("ag_bulk2");
-    let ids = json!(["ag_bulk1", "ag_bulk2"]);
-    assert_eq!(fx.client.ok("agents_stop_all", json!({ "agentIds": ids })), Value::Null);
-    assert!(wait_dead(a, Duration::from_secs(5)) && wait_dead(b, Duration::from_secs(5)), "stop_all left agents running");
-    let rows = fx.rows();
-    assert_eq!((row(&rows, "ag_bulk1")["live"].clone(), row(&rows, "ag_bulk2")["live"].clone()), (json!(false), json!(false)));
-
-    assert_eq!(fx.client.ok("agents_clear_all", json!({ "agentIds": ids })), Value::Null);
-    assert!(!fx.agent_dir("ag_bulk1").exists() && !fx.agent_dir("ag_bulk2").exists());
-}
-
-/// Failure path: an id that isn't an agent id is refused, and a bulk call
-/// with one bad id touches none of the good ones.
-#[test]
-fn bad_agent_ids_are_refused_before_anything_is_touched() {
-    let mut fx = Fx::new();
-    let pid = fx.spawn_agent("ag_keep1");
-    // The server's refusal is hut-core's, word for word.
-    let want = agents::stop(&fx.host, &["../../etc".to_string()]).unwrap_err().to_string();
-    let e = fx.client.err("agent_stop", json!({ "agentId": "../../etc" }));
-    assert_eq!(e.message, want);
-    let e = fx.client.err("agents_clear_all", json!({ "agentIds": ["ag_keep1", "../../etc"] }));
-    assert_eq!(e.message, want);
-    assert!(pid_alive(pid), "a refused bulk call killed a good agent");
-    assert!(fx.agent_dir("ag_keep1").exists(), "a refused bulk call removed a good agent's dir");
-    fx.client.ok("agent_forget", json!({ "agentId": "ag_keep1" }));
-}
-
-/// Failure path: a missing required arg is a `Bug` at stage `Command`.
+/// Failure path: a launch missing its args is a `Bug` at stage `Command`.
 #[test]
 fn missing_args_are_a_bug() {
     let mut fx = Fx::new();
-    for cmd in ["agent_stop", "agent_forget", "agents_stop_all", "agents_clear_all", "new_agent_launch"] {
-        let e = fx.client.err(cmd, json!({}));
-        let r = e.remote().expect("a RemoteError");
-        assert_eq!((r.stage, r.kind), (hut_proto::Stage::Command, hut_proto::Kind::Bug), "{cmd}: {e:?}");
-    }
+    let e = fx.client.err("new_agent_launch", json!({}));
+    let r = e.remote().expect("a RemoteError");
+    assert_eq!((r.stage, r.kind), (hut_proto::Stage::Command, hut_proto::Kind::Bug), "{e:?}");
 }

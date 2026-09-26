@@ -97,7 +97,7 @@ fn search_bodies_moved_out_of_main() {
     assert_moved("src/main.rs", MAIN, &["content_regex", "content_ranges", "content_entry"]);
 }
 
-/// git: the porcelain parser behind git_changed_files and the status
+/// git: the porcelain status letters and the status
 /// readout's operation probe.
 #[test]
 fn git_bodies_moved_out_of_worktrees() {
