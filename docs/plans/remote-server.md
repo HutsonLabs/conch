@@ -40,7 +40,7 @@ laptop (term.hut app)                         remote host
 │ locally)              │                │     ▼                              │
 │ RemoteClient (hut-    │                │ hut-server run   (daemon, 10 min  │
 │ proto: seq/ack/replay,│                │   idle) → fs, search, git, watch, │
-│ heartbeat, reconnect) │                │   lsp, pty, agents (hut-core)     │
+│ heartbeat, reconnect) │                │   lsp, agents (hut-core)          │
 └───────────────────────┘                └──────────────────────────────────┘
 ```
 
@@ -108,7 +108,7 @@ These are the spec. Each row becomes a test.
 | After Zed's 3 reconnect attempts, a slow background retry that resets on wake or network change | owner decision 5: a required server must forgive a laptop that slept |
 | Mutations are verified before any retry; saves carry a base hash and refuse to overwrite a changed file | never lose work when the daemon died mid-request |
 | Install self-heals: reinstall a corrupt binary, fall back to an alternate dir on noexec, prune old versions when the disk is full, cache the binary locally | Zed surfaces these as errors; we recover first |
-| Crash-loop breaker; rehydration of LSP docs, watches, and ptys into a restarted daemon | a daemon restart should look like a slow reconnect |
+| Crash-loop breaker; rehydration of LSP docs and watches into a restarted daemon | a daemon restart should look like a slow reconnect |
 | Structured `RemoteError` with remedy buttons, plus `th remote doctor` | one clear message per incident instead of raw error strings |
 | `HUT_BUILD_REMOTE_SERVER` is opt-in in every build; Zed builds from source by default in debug builds. `nomusl` is dropped | the dev build is the only binary that skips the manifest hash check (it is verified against its own hash), so it must never happen by accident; hut-server only targets musl on Linux |
 
@@ -176,7 +176,7 @@ forever, and never happens without leaving a record.
   On reconnect, dirty buffers are re-checked against the remote base hash and
   saved, or conflict-flagged, only when the user saves.
 - **Rehydration after a daemon restart.** The client keeps a registry of what
-  it had asked for: open LSP documents, watches, and pty ids. It replays that
+  it had asked for: open LSP documents and watches. It replays that
   registry into a fresh daemon, so a restart looks like a slow reconnect,
   not a reset.
 
@@ -229,7 +229,7 @@ of these, or be declared local-only. A meta-test enforces this (T0.3).
 | `git` | status, branch, diff summary, worktrees |
 | `watch` | `notify` watcher that pushes `fs://` events |
 | `lsp` | language servers owned by the daemon; `lsp://` events |
-| `pty` | tmux-backed shells on the server host (`tmux -L hut`, same layout as `shells.rs`), built for **peers**, which are removed. SSH terminals keep today's tmux-over-SSH-channel path, as Zed does. |
+| ~~`pty`~~ | Removed on 2026-09-26 (see the Coordinator log). It served paired peers' terminals, and peers are gone; hut-server now refuses `pty_*` as unknown commands. SSH terminals keep today's tmux-over-SSH-channel path, as Zed does. |
 | `agents` | detached Claude agents, the agent dir, `new_agent_launch`, the fleet listing |
 
 ## How TDD works on this team
