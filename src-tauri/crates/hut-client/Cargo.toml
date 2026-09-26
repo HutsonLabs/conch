@@ -1,0 +1,24 @@
+[package]
+name = "hut-client"
+# Lockstep with the app version; scripts/release.sh bumps it.
+version = "26.9.10"
+edition = "2021"
+license = "PolyForm-Noncommercial-1.0.0"
+
+[dependencies]
+hut-proto = { path = "../hut-proto" }
+# Request args and results are JSON, as in web/dispatch.rs.
+serde_json = "1"
+# The client is async (the app already runs on tokio); `process` is for
+# MemTransport, which spawns the real `hut-server proxy`.
+tokio = { version = "1", features = ["rt", "sync", "time", "macros", "io-util", "process"] }
+
+[dev-dependencies]
+# ServerPaths, to find a MemTransport daemon's pid file in the temp HOME.
+hut-server = { path = "../hut-server" }
+# kill(2) for "kill the daemon" faults.
+libc = "0.2"
+tempfile = "3"
+# `test-util` for tokio::time::pause: heartbeat and retry timing runs on a
+# paused clock.
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time", "macros", "io-util", "process", "test-util"] }

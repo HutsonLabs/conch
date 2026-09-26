@@ -55,8 +55,15 @@ use crate::peer::{normalize_fingerprint, sas_words, Pairing, PairingStore};
 
 /// Where a device listens while it is armed. One past the RPC port, which is
 /// one past `--sync-port`; the three are contiguous on purpose so a firewall
-/// rule is a range a human can remember.
+/// rule is a range a human can remember. The port dialed when the user gives
+/// none; this daemon's own is [`pair_port`].
 pub const PAIR_PORT: u16 = crate::web::PEER_PORT + 1;
+
+/// The port this daemon's pairing listener binds: one past its RPC port
+/// (`web::peer_port`).
+fn pair_port() -> u16 {
+    crate::web::peer_port() + 1
+}
 
 /// The pairing listener serves this path and nothing else.
 pub const PAIR_WS_PATH: &str = "/peer/pair";
@@ -176,8 +183,9 @@ pub fn arm(app: &AppHandle) -> Result<u64, String> {
         return Ok(ARM_TTL.as_secs());
     }
 
-    let listener = std::net::TcpListener::bind(("0.0.0.0", PAIR_PORT))
-        .map_err(|e| format!("pairing port {PAIR_PORT} unavailable: {e}"))?;
+    let port = pair_port();
+    let listener = std::net::TcpListener::bind(("0.0.0.0", port))
+        .map_err(|e| format!("pairing port {port} unavailable: {e}"))?;
     listener.set_nonblocking(true).map_err(|e| format!("pairing listener: {e}"))?;
 
     let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
@@ -385,9 +393,28 @@ async fn start_async(app: AppHandle, host: String, port: u16) -> Result<SessionV
     let view = open_session(&identity, &presented, &nonce, remote_name, true)?;
     let spawn_view = view.clone();
     tauri::async_runtime::spawn(async move {
-        run_session(app, spawn_view, write, read, host).await;
+        run_session(app, spawn_view, write, read, recorded_address(&host, port)).await;
     });
     Ok(view)
+}
+
+/// The address the initiator records for the device it paired with: the host
+/// it dialed, plus the RPC port when pairing ran on a port other than the
+/// default. The RPC port is always the one below the pairing port, so a
+/// device reached on a non-default port stays reachable after pairing. An
+/// IPv6 host is bracketed exactly once, whether or not it was typed with
+/// brackets, and a zone (`%en0`) stays inside them.
+fn recorded_address(host: &str, pair_port: u16) -> String {
+    if pair_port == PAIR_PORT {
+        return host.to_string();
+    }
+    let host = host.trim_matches(['[', ']']);
+    let rpc = pair_port.saturating_sub(1);
+    if host.contains(':') {
+        format!("[{host}]:{rpc}")
+    } else {
+        format!("{host}:{rpc}")
+    }
 }
 
 // --- the shared middle -------------------------------------------------------
@@ -599,6 +626,26 @@ fn local_name() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_paired_address_carries_the_rpc_port_only_when_it_is_not_the_default() {
+        assert_eq!(recorded_address("10.0.0.7", PAIR_PORT), "10.0.0.7");
+        assert_eq!(recorded_address("127.0.0.1", 24002), "127.0.0.1:24001");
+        assert_eq!(recorded_address("fe80::1", 24002), "[fe80::1]:24001");
+        // What is recorded is what the dialing side reads back.
+        assert_eq!(
+            crate::peer::store::rpc_endpoint(&recorded_address("fe80::1", 24002)),
+            Some(("fe80::1".to_string(), 24001))
+        );
+        // A host typed already bracketed is bracketed once, not twice.
+        assert_eq!(recorded_address("[fe80::1]", 24002), "[fe80::1]:24001");
+        // A zone-scoped link-local address keeps its zone inside the brackets.
+        assert_eq!(recorded_address("fe80::1%en0", 24002), "[fe80::1%en0]:24001");
+        assert_eq!(
+            crate::peer::store::rpc_endpoint(&recorded_address("fe80::1%en0", 24002)),
+            Some(("fe80::1%en0".to_string(), 24001))
+        );
+    }
 
     #[test]
     fn proto_must_match_before_any_words_are_derived() {

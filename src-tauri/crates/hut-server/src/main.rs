@@ -1,0 +1,68 @@
+// hut-server: the resident remote server term.hut runs on SSH hosts and
+// paired devices, mirroring Zed's remote server (docs/plans/remote-server.md).
+//
+// The client installs it at ~/.hut_server/hut-server-{channel}-{version} and
+// reaches it through `proxy`, which each connection spawns: a fresh connect
+// starts a `run` daemon for the identifier, `--reconnect` reattaches to the
+// one already running. The daemon owns the project state (fs, search, git,
+// watch, lsp, pty, agents via hut-core) and outlives dropped connections
+// until it has been idle for 10 minutes. `version` lets the installer check
+// for the exact version match Zed requires.
+
+use clap::{Parser, Subcommand};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+#[derive(Parser)]
+#[command(name = "hut-server", bin_name = "hut-server", about = "term.hut remote server")]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+/// Zed's subcommand surface, flag for flag.
+#[derive(Subcommand)]
+enum Cmd {
+    /// Run the daemon, serving clients over the three Unix sockets.
+    Run {
+        #[arg(long)]
+        log_file: PathBuf,
+        #[arg(long)]
+        pid_file: PathBuf,
+        #[arg(long)]
+        stdin_socket: PathBuf,
+        #[arg(long)]
+        stdout_socket: PathBuf,
+        #[arg(long)]
+        stderr_socket: PathBuf,
+    },
+    /// Bridge this process's stdio to the daemon for `identifier`.
+    Proxy {
+        #[arg(long)]
+        identifier: String,
+        /// Attach to the running daemon instead of starting a fresh one.
+        #[arg(long)]
+        reconnect: bool,
+    },
+    /// Print the server version and exit.
+    Version,
+}
+
+fn main() -> ExitCode {
+    match Cli::parse().cmd {
+        Cmd::Version => {
+            println!("{}", env!("CARGO_PKG_VERSION"));
+            ExitCode::SUCCESS
+        }
+        Cmd::Run { log_file, pid_file, stdin_socket, stdout_socket, stderr_socket } => {
+            hut_server::daemon::run(hut_server::daemon::RunArgs {
+                log_file,
+                pid_file,
+                stdin_socket,
+                stdout_socket,
+                stderr_socket,
+            })
+        }
+        Cmd::Proxy { identifier, reconnect } => hut_server::proxy::run(&identifier, reconnect),
+    }
+}

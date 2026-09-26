@@ -25,6 +25,13 @@ export function createSpawnGate() {
     get gen() {
       return gen;
     },
+    restartCounter() {
+      // The daemon that numbered this tab's shells died (a paired device's
+      // hut-server restarted) and its successor counts from 1 again: the
+      // "strictly greater" contract restarts with it, and nothing of the dead
+      // daemon's can arrive any more.
+      gen = 0;
+    },
     /// A spawn is starting; returns the sequence token the resolution must
     /// present. Raises the gen guard NOW — the backend hangs up the old shell
     /// before the invoke returns, and its reader keeps emitting output (and

@@ -1,0 +1,527 @@
+//! An SSH workspace served by hut-server, end to end
+//! (docs/plans/remote-server.md, T3.2, C4.1/D4.1).
+//!
+//! The app (`th web`, `support::daemon`) is pointed at an sshd fixture host
+//! and sent the same invoke frames the frontend sends. Its first `fs`,
+//! `search` or `git` command for the host must:
+//! - install the real `hut-server` (cross-built, served by the fixture's
+//!   release-asset server) with `src/remote/install.rs`;
+//! - open ONE exec channel on the pooled SSH connection running
+//!   `<binary> proxy --identifier <workspace>` (`SshTransport`);
+//! - hand the command to that session's `RemoteClient`, as every later
+//!   command for the host is handed, however many race to be first.
+//!
+//! The session reports itself with the app contract the UI builds against
+//! (src/remote/session.rs): `remote://state`, `remote://incident` and
+//! `remote://restarted` events, and the `remote_state` / `remote_remedy`
+//! commands. A proxy that dies is replaced with `proxy --reconnect` on the
+//! same daemon; a daemon that dies (the proxy exits 90,
+//! `hut_proto::proxy_exit`) is replaced by a fresh one, reported once.
+//!
+//! What proves a command went through the server rather than the legacy
+//! SFTP/exec arms: the daemon's handshake log (`client hello`, one per
+//! session), a host with no sftp subsystem on which every `fs` command still
+//! works, and 24 reads in flight at once, past the `MaxSessions` limit of 10
+//! that one exec channel per legacy command runs into.
+//!
+//! Gated behind `HUT_SSH_IT=1`, in its own fixture scope (`route`), because
+//! the cases kill hut-server processes on the host. They run one at a time.
+//!
+//! ```sh
+//! HUT_SSH_IT=1 cargo test --test remote_route
+//! ```
+
+mod support;
+
+use std::sync::{Arc, Barrier, MutexGuard, OnceLock};
+use std::time::Duration;
+
+use hut_proto::caps::{command_caps, Cap, RequestClass, Route};
+use hut_proto::ConnectStatus;
+use serde_json::{json, Value};
+
+use support::daemon::{Daemon, WsClient};
+use support::install::{assert_zed_order, enabled, q, serial, Fixture, SETTING_DIR};
+use support::route::{
+    app, call, conn, daemons, dead_conn, drain_events, hellos, named, proxies, reset_servers, wait_state,
+};
+
+const SCOPE: &str = "route";
+
+/// The route suite's host.
+fn fixture() -> &'static Fixture {
+    static FX: OnceLock<Fixture> = OnceLock::new();
+    FX.get_or_init(|| Fixture::up_in(SCOPE, "hut-route", &[]))
+}
+
+/// A host with no sftp subsystem: every legacy `fs` arm fails on it.
+fn no_sftp() -> &'static Fixture {
+    static FX: OnceLock<Fixture> = OnceLock::new();
+    FX.get_or_init(|| Fixture::up_in(SCOPE, "hut-route-no-sftp", &["--no-sftp"]))
+}
+
+/// One case at a time, on a host with no hut-server running, and a fresh
+/// app with no session yet.
+fn start(fx: &Fixture, name: &str) -> (MutexGuard<'static, ()>, Daemon) {
+    let guard = serial();
+    reset_servers(fx);
+    (guard, app(name, fx, &[]))
+}
+
+fn repo(fx: &Fixture) -> String {
+    format!("{}/repo", fx.home())
+}
+
+/// The `remote://state` payloads for `conn` among `events`.
+fn states_for(events: &[(String, Value)], conn: &Value) -> Vec<Value> {
+    named(events, "remote://state").into_iter().filter(|s| &s["conn"] == conn).collect()
+}
+
+// --- the first command -------------------------------------------------------------
+
+#[test]
+fn the_first_command_installs_the_server_and_starts_one_proxy() {
+    if !enabled("remote_route") {
+        return;
+    }
+    let fx = fixture();
+    let (_serial, app) = start(fx, "route-first");
+    let mut obs = app.client();
+    let mut c = app.client();
+
+    let listing = call(&mut c, "fs_list", json!({ "path": repo(fx) })).expect("fs_list over hut-server");
+    assert!(listing["entries"].as_array().is_some_and(|e| !e.is_empty()), "{listing}");
+
+    assert!(fx.exists(&fx.default_binary()), "the first command installed {}", fx.default_binary());
+    let px = proxies(fx);
+    assert_eq!(px.len(), 1, "one proxy: {px:?}");
+    assert!(px[0].1.starts_with(&fx.default_binary()), "the proxy is the installed binary: {px:?}");
+    assert!(px[0].1.contains(" proxy --identifier "), "{px:?}");
+    assert!(!px[0].1.contains("--reconnect"), "a first connect is fresh: {px:?}");
+    assert_eq!(daemons(fx).len(), 1, "one daemon: {:?}", daemons(fx));
+    assert_eq!(hellos(fx), 1, "one handshake");
+
+    // The chip saw connecting (through Zed's stages, in order) and then
+    // connected, all for this anchor.
+    let states = states_for(&drain_events(&mut obs, Duration::from_secs(2)), &conn());
+    assert_eq!(states.first().map(|s| s["state"].clone()), Some(json!("connecting")), "{states:?}");
+    assert_eq!(states.last().map(|s| s["state"].clone()), Some(json!("connected")), "{states:?}");
+    let stages: Vec<ConnectStatus> = states
+        .iter()
+        .filter(|s| s["state"] == "connecting" && !s["status"].is_null())
+        .map(|s| serde_json::from_value(s["status"].clone()).expect("status is a ConnectStatus"))
+        .collect();
+    assert_zed_order(&stages);
+    for stage in [ConnectStatus::Connecting, ConnectStatus::StartingProxy, ConnectStatus::Handshaking] {
+        assert!(stages.contains(&stage), "{stage:?} was reported: {stages:?}");
+    }
+
+    let state = call(&mut c, "remote_state", json!({})).expect("remote_state");
+    assert_eq!(state["state"], "connected", "{state}");
+    assert_eq!(state["conn"], conn(), "{state}");
+}
+
+/// T3.2: five commands fired at once at a workspace with no session (a
+/// window restoring its panes) open one session, not five. Each extra fresh
+/// proxy would kill the daemon the previous one started.
+#[test]
+fn five_concurrent_first_commands_open_one_session() {
+    if !enabled("remote_route") {
+        return;
+    }
+    let fx = fixture();
+    let (_serial, app) = start(fx, "route-five");
+    let mut obs = app.client();
+
+    let barrier = Arc::new(Barrier::new(5));
+    let threads: Vec<_> = (0..5)
+        .map(|_| {
+            let mut c = app.client();
+            let barrier = barrier.clone();
+            let path = repo(fx);
+            std::thread::spawn(move || {
+                barrier.wait();
+                call(&mut c, "fs_list", json!({ "path": path }))
+            })
+        })
+        .collect();
+    for t in threads {
+        t.join().unwrap().expect("every first command is served");
+    }
+
+    assert_eq!(hellos(fx), 1, "one handshake for five first commands");
+    assert_eq!(proxies(fx).len(), 1, "{:?}", proxies(fx));
+    let states = states_for(&drain_events(&mut obs, Duration::from_secs(2)), &conn());
+    assert_eq!(states.iter().filter(|s| s["state"] == "connected").count(), 1, "{states:?}");
+}
+
+// --- losing the proxy or the daemon ------------------------------------------------
+
+/// A proxy that dies (its ssh channel dropped, the process killed) is
+/// replaced with `proxy --reconnect`, which attaches to the same daemon: no
+/// new handshake, no "server restarted".
+#[test]
+fn a_killed_proxy_resumes_the_same_daemon_with_reconnect() {
+    if !enabled("remote_route") {
+        return;
+    }
+    let fx = fixture();
+    let (_serial, app) = start(fx, "route-proxy");
+    let mut c = app.client();
+    call(&mut c, "fs_list", json!({ "path": repo(fx) })).unwrap();
+    let before = daemons(fx);
+    assert_eq!(before.len(), 1);
+    let mut obs = app.client();
+
+    // `[ ]` keeps the pattern from matching the `sh -c` running this pkill.
+    fx.exec_as("root", "pkill -9 -f '[ ]proxy --identifier '");
+    assert!(wait_state(&mut obs, &conn(), "reconnecting", Duration::from_secs(20)).is_some(), "the chip says reconnecting");
+    assert!(wait_state(&mut obs, &conn(), "connected", Duration::from_secs(40)).is_some(), "and recovers");
+
+    call(&mut c, "fs_list", json!({ "path": repo(fx) })).expect("served after the reconnect");
+    assert_eq!(daemons(fx), before, "the same daemon serves the workspace");
+    let px = proxies(fx);
+    assert_eq!(px.len(), 1, "{px:?}");
+    assert!(px[0].1.ends_with("--reconnect"), "the new proxy attached with --reconnect: {px:?}");
+    assert_eq!(hellos(fx), 1, "a resumed session needs no new handshake");
+    let events = drain_events(&mut obs, Duration::from_secs(2));
+    assert!(named(&events, "remote://restarted").is_empty(), "{events:?}");
+    assert!(named(&events, "remote://incident").is_empty(), "a recovered link is no incident: {events:?}");
+}
+
+/// A daemon that dies takes its session with it: `proxy --reconnect` finds
+/// no daemon and exits 90, the client starts a fresh one, and the user sees
+/// one `remote://restarted`.
+#[test]
+fn a_killed_daemon_is_restarted_and_reported_once() {
+    if !enabled("remote_route") {
+        return;
+    }
+    let fx = fixture();
+    let (_serial, app) = start(fx, "route-daemon");
+    let mut c = app.client();
+    call(&mut c, "fs_list", json!({ "path": repo(fx) })).unwrap();
+    let before = daemons(fx);
+    assert_eq!(before.len(), 1);
+    let mut obs = app.client();
+
+    fx.exec_as("root", &format!("kill -9 {}", before[0].0));
+    let (_, restarted) = obs
+        .wait_event(Duration::from_secs(40), |n, p| n == "remote://restarted" && p["conn"] == conn())
+        .expect("remote://restarted");
+    assert_eq!(restarted, json!({ "conn": conn(), "rehydrated": 0 }));
+
+    call(&mut c, "fs_list", json!({ "path": repo(fx) })).expect("served by the fresh daemon");
+    let after = daemons(fx);
+    assert_eq!(after.len(), 1, "{after:?}");
+    assert_ne!(after[0].0, before[0].0, "a fresh daemon");
+    assert_eq!(hellos(fx), 2, "the fresh daemon got its own handshake");
+    let more = drain_events(&mut obs, Duration::from_secs(2));
+    assert!(named(&more, "remote://restarted").is_empty(), "reported once: {more:?}");
+}
+
+// --- when the host can't be reached --------------------------------------------------
+
+/// Commands for a host that refuses connections fail together, as one
+/// incident with its stage, and the chip shows why. Retry makes a new
+/// attempt; failing again is the same incident, not a second message.
+#[test]
+fn an_unreachable_host_is_one_incident() {
+    if !enabled("remote_route") {
+        return;
+    }
+    let fx = fixture();
+    let (_serial, app) = start(fx, "route-dead");
+    let mut obs = app.client();
+
+    let threads: Vec<_> = (0..5)
+        .map(|_| {
+            let mut c = app.client();
+            std::thread::spawn(move || c.call("fs_list", json!({ "path": "/tmp", "conn": dead_conn() })))
+        })
+        .collect();
+    let errors: Vec<String> = threads.into_iter().map(|t| t.join().unwrap().expect_err("the host is down")).collect();
+    assert!(errors.iter().all(|e| !e.is_empty()), "{errors:?}");
+
+    let events = drain_events(&mut obs, Duration::from_secs(3));
+    let incidents: Vec<Value> =
+        named(&events, "remote://incident").into_iter().filter(|i| i["conn"] == dead_conn()).collect();
+    assert_eq!(incidents.len(), 1, "one incident for five commands: {incidents:?}");
+    assert_eq!(incidents[0]["error"]["stage"], "connect", "{incidents:?}");
+    assert_eq!(incidents[0]["error"]["kind"], "transient", "{incidents:?}");
+
+    let mut c = app.client();
+    let state = c.call("remote_state", json!({ "conn": dead_conn() })).expect("remote_state");
+    assert_eq!(state["state"], "disconnected", "{state}");
+    assert_eq!(state["error"], incidents[0]["error"], "{state}");
+
+    c.call("remote_remedy", json!({ "conn": dead_conn(), "remedy": "Retry" })).expect("Retry");
+    assert!(wait_state(&mut obs, &dead_conn(), "connecting", Duration::from_secs(10)).is_some(), "Retry tries again");
+    assert!(wait_state(&mut obs, &dead_conn(), "disconnected", Duration::from_secs(90)).is_some());
+    let more = drain_events(&mut obs, Duration::from_secs(2));
+    assert!(
+        named(&more, "remote://incident").iter().all(|i| i["conn"] != dead_conn()),
+        "the same incident, not a second message: {more:?}"
+    );
+}
+
+// --- remedies ---------------------------------------------------------------------------
+
+#[test]
+fn remedies_answer_the_server_log_and_the_diagnostics() {
+    if !enabled("remote_route") {
+        return;
+    }
+    let fx = fixture();
+    let (_serial, app) = start(fx, "route-remedy");
+    let mut c = app.client();
+    call(&mut c, "fs_list", json!({ "path": repo(fx) })).unwrap();
+
+    let log = call(&mut c, "remote_remedy", json!({ "remedy": "ShowServerLog" })).expect("ShowServerLog");
+    assert!(log.as_str().is_some_and(|l| l.contains("client hello")), "the daemon's log: {log}");
+
+    let diag = call(&mut c, "remote_remedy", json!({ "remedy": "CopyDiagnostics" })).expect("CopyDiagnostics");
+    let text = diag.as_str().unwrap_or_else(|| panic!("diagnostics are text: {diag}"));
+    for check in ["connect", "install", "handshake", "read"] {
+        assert!(text.contains(check), "the doctor report names {check}: {text}");
+    }
+
+    assert!(call(&mut c, "remote_remedy", json!({ "remedy": "MakeItWork" })).is_err(), "not a remedy");
+}
+
+// --- what goes through the session ------------------------------------------------------
+
+/// Args for every `fs` command the cap table routes, on a scratch dir of the
+/// host, with a local file for `fs_copy_in` (whose `src` is on this machine).
+fn fs_cases(fx: &Fixture, dir: &str, local: &str) -> Vec<(&'static str, Value)> {
+    fx.sh(&format!(
+        "rm -rf {d} && mkdir -p {d}/sub && printf 'text\\n' > {d}/a.txt && printf 'gone\\n' > {d}/trash.txt",
+        d = support::install::q(dir)
+    ));
+    vec![
+        ("fs_list", json!({ "path": dir })),
+        ("fs_read_text", json!({ "path": format!("{dir}/a.txt") })),
+        ("fs_read_bytes", json!({ "path": format!("{dir}/a.txt") })),
+        ("fs_read_head", json!({ "path": format!("{dir}/a.txt"), "max": 2 })),
+        ("fs_write_text", json!({ "path": format!("{dir}/a.txt"), "contents": "saved\n" })),
+        ("fs_create", json!({ "path": format!("{dir}/made.txt"), "isDir": false })),
+        ("fs_rename", json!({ "from": format!("{dir}/made.txt"), "to": format!("{dir}/sub/moved.txt"), "overwrite": false, "keepBoth": false })),
+        ("fs_trash", json!({ "path": format!("{dir}/trash.txt") })),
+        ("fs_copy_in", json!({ "src": local, "destDir": dir, "overwrite": false, "keepBoth": false })),
+        ("ssh_realpath", json!({ "path": format!("{dir}/sub/..") })),
+    ]
+}
+
+/// Every `fs` command works on a host with no sftp subsystem, which no
+/// legacy `fs` arm survives.
+#[test]
+fn every_fs_command_is_served_without_sftp() {
+    if !enabled("remote_route") {
+        return;
+    }
+    let fx = no_sftp();
+    let (_serial, app) = start(fx, "route-nosftp");
+    let mut c = app.client();
+    let dir = format!("{}/work/route-nosftp", fx.home());
+    let local = format!("/tmp/hut-route-drop-{}.txt", std::process::id());
+    std::fs::write(&local, "dropped\n").unwrap();
+
+    let cases = fs_cases(fx, &dir, &local);
+    let mut routed: Vec<&str> = command_caps()
+        .iter()
+        .filter(|c| c.route == Route::Cap(Cap::Fs))
+        .map(|c| c.name)
+        .collect();
+    let mut covered: Vec<&str> = cases.iter().map(|(cmd, _)| *cmd).collect();
+    routed.sort_unstable();
+    covered.sort_unstable();
+    assert_eq!(covered, routed, "a case for every fs command");
+
+    let mut failed = Vec::new();
+    for (cmd, args) in cases {
+        if let Err(e) = call(&mut c, cmd, args.clone()) {
+            failed.push(format!("{cmd} {args}: {e}"));
+        }
+    }
+    let _ = std::fs::remove_file(&local);
+    assert!(failed.is_empty(), "fs commands not served without sftp:\n{}", failed.join("\n"));
+    assert_eq!(fx.sh(&format!("cat {}/a.txt", support::install::q(&dir))), "saved\n");
+    assert_eq!(fx.sh(&format!("cat {}/hut-route-drop-{}.txt", support::install::q(&dir), std::process::id())), "dropped\n");
+}
+
+/// Args for every `search` and `git` read on the seeded repo.
+/// `git_commit_message` is left out: after the server's read, the app runs
+/// the local AI call on the result.
+fn read_cases(fx: &Fixture) -> Vec<(&'static str, Value)> {
+    let r = repo(fx);
+    let head = fx.sh(&format!("git -C {} rev-parse HEAD", support::install::q(&r))).trim().to_string();
+    vec![
+        ("content_search", json!({ "root": r, "query": "needle", "isRegex": false, "caseSensitive": false, "wholeWord": false })),
+        ("fs_search", json!({ "root": r, "query": "main" })),
+        ("git_status", json!({ "path": r })),
+        ("git_changed_files", json!({ "path": r })),
+        ("git_diff_stat", json!({ "path": r })),
+        ("git_file_diff", json!({ "path": r, "file": "README.md", "staged": false })),
+        ("git_gutter_diff", json!({ "path": r, "file": "README.md" })),
+        ("git_blame_line", json!({ "path": r, "file": "alpha.txt", "line": 1 })),
+        ("git_log", json!({ "path": r, "limit": 10, "skip": 0 })),
+        ("git_show", json!({ "path": r, "hash": head })),
+        ("git_branches", json!({ "path": r })),
+        ("git_stash_list", json!({ "path": r })),
+        ("git_submodule_status", json!({ "path": r })),
+        ("git_check_lfs", json!({ "path": r, "file": "alpha.txt" })),
+        ("list_worktrees", json!({ "repoPath": r })),
+        ("housekeep_scan_repo", json!({ "repo": r })),
+    ]
+}
+
+/// 24 search and git reads in flight at once all succeed: they share the
+/// session's one channel. Legacy opens a channel per command and sshd
+/// refuses those past `MaxSessions` (10).
+#[test]
+fn search_and_git_reads_share_one_channel() {
+    if !enabled("remote_route") {
+        return;
+    }
+    let fx = fixture();
+    let (_serial, app) = start(fx, "route-reads");
+    let mut c = app.client();
+    call(&mut c, "fs_list", json!({ "path": repo(fx) })).unwrap();
+
+    let cases = read_cases(fx);
+    let mut routed: Vec<&str> = command_caps()
+        .iter()
+        .filter(|c| matches!(c.route, Route::Cap(Cap::Search | Cap::Git)) && c.class == RequestClass::Read)
+        .map(|c| c.name)
+        .filter(|n| *n != "git_commit_message")
+        .collect();
+    let mut covered: Vec<&str> = cases.iter().map(|(cmd, _)| *cmd).collect();
+    routed.sort_unstable();
+    covered.sort_unstable();
+    assert_eq!(covered, routed, "a case for every search and git read");
+
+    let barrier = Arc::new(Barrier::new(24));
+    let threads: Vec<_> = (0..24)
+        .map(|i| {
+            let (cmd, args) = cases[i % cases.len()].clone();
+            let mut c: WsClient = app.client();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                call(&mut c, cmd, args.clone()).map_err(|e| format!("{cmd} {args}: {e}"))
+            })
+        })
+        .collect();
+    let failed: Vec<String> = threads.into_iter().filter_map(|t| t.join().unwrap().err()).collect();
+    assert!(failed.is_empty(), "{} of 24 reads failed:\n{}", failed.len(), failed.join("\n"));
+    assert_eq!(hellos(fx), 1, "all on the one session");
+}
+
+// --- the window's remote settings --------------------------------------------------------
+
+/// A host whose `$HOME` is mounted `noexec`: neither `~/.hut_server` nor the
+/// `$XDG_DATA_HOME` dir can run the binary.
+fn noexec() -> &'static Fixture {
+    static FX: OnceLock<Fixture> = OnceLock::new();
+    FX.get_or_init(|| Fixture::up_in(SCOPE, "hut-route-noexec", &["--noexec-home"]))
+}
+
+/// The window sends its `remote.*` settings with `remote_settings`. On a
+/// `noexec` host the first connect asks for `remote.server_dir`; once the
+/// window sends it, Retry installs there and the workspace connects.
+#[test]
+fn the_server_dir_setting_from_the_window_steers_the_install() {
+    if !enabled("remote_route") {
+        return;
+    }
+    let fx = noexec();
+    let (_serial, app) = start(fx, "route-server-dir");
+    fx.reset();
+    let mut obs = app.client();
+    let mut c = app.client();
+
+    let e = call(&mut c, "fs_list", json!({ "path": fx.home() })).expect_err("nowhere to install");
+    assert!(e.contains("remote.server_dir"), "the error names the setting: {e}");
+    let state = call(&mut c, "remote_state", json!({})).expect("remote_state");
+    assert_eq!(state["error"]["remedy"], "set_server_directory", "{state}");
+
+    c.call("remote_settings", json!({ "serverDir": SETTING_DIR })).expect("remote_settings");
+    call(&mut c, "remote_remedy", json!({ "remedy": "Retry" })).expect("Retry");
+    assert!(wait_state(&mut obs, &conn(), "connected", Duration::from_secs(90)).is_some(), "Retry used the setting");
+
+    call(&mut c, "fs_list", json!({ "path": fx.home() })).expect("served from the setting's dir");
+    let px = proxies(fx);
+    assert_eq!(px.len(), 1, "{px:?}");
+    assert!(px[0].1.starts_with(&fx.setting_binary()), "the proxy runs from remote.server_dir: {px:?}");
+}
+
+/// A host of its own for the upload case: the suite's earlier apps live
+/// until the test process exits, and their sessions on [`fixture`] would
+/// install there again (by host download) once its binary is removed.
+fn upload_host() -> &'static Fixture {
+    static FX: OnceLock<Fixture> = OnceLock::new();
+    FX.get_or_init(|| Fixture::up_in(SCOPE, "hut-route-upload", &[]))
+}
+
+/// `remote.upload_binary_over_ssh` from the window: the first connect
+/// downloads on this machine and uploads, even though the host has curl.
+#[test]
+fn the_upload_setting_from_the_window_skips_the_host_download() {
+    if !enabled("remote_route") {
+        return;
+    }
+    let fx = upload_host();
+    let (_serial, app) = start(fx, "route-upload");
+    fx.reset();
+    let mut c = app.client();
+
+    c.call("remote_settings", json!({ "uploadBinaryOverSsh": true })).expect("remote_settings");
+    call(&mut c, "fs_list", json!({ "path": fx.home() })).expect("installed by upload");
+    // The asset log is shared with the namespace's other hosts, so only this
+    // host's absence and some download elsewhere are certain.
+    let (remote, local) = fx.split_log();
+    assert!(remote.is_empty(), "the host downloaded: {remote:?}");
+    assert!(!local.is_empty(), "nothing was downloaded to upload");
+    assert!(fx.exists(&fx.default_binary()));
+}
+
+// --- a binary that vanished from the host -----------------------------------------------
+
+/// The verified binary is removed from the host (another client's disk-full
+/// cleanup, the user) and its daemon dies. Starting the cached path now
+/// fails (exit 127); that must not repeat until the app restarts: the next
+/// attempt installs again.
+#[test]
+fn a_binary_removed_from_the_host_is_installed_again() {
+    if !enabled("remote_route") {
+        return;
+    }
+    let fx = fixture();
+    let (_serial, app) = start(fx, "route-vanished");
+    let mut c = app.client();
+    call(&mut c, "fs_list", json!({ "path": repo(fx) })).unwrap();
+    let mut obs = app.client();
+
+    fx.exec_as("root", &format!("rm -f {}", q(&fx.default_binary())));
+    fx.exec_as("root", "pkill -9 -f '[h]ut-server' || true");
+
+    // The client's own recovery may get there by itself; if it gives up,
+    // Retry must.
+    let settled = obs
+        .wait_event(Duration::from_secs(60), |n, p| {
+            n == "remote://state" && p["conn"] == conn() && (p["state"] == "connected" || p["state"] == "disconnected")
+        })
+        .map(|(_, p)| p);
+    if settled.as_ref().is_some_and(|p| p["state"] == "disconnected") {
+        call(&mut c, "remote_remedy", json!({ "remedy": "Retry" })).expect("Retry");
+        assert!(
+            wait_state(&mut obs, &conn(), "connected", Duration::from_secs(90)).is_some(),
+            "Retry installs the binary again"
+        );
+    } else {
+        assert!(settled.is_some(), "the session never settled");
+    }
+
+    call(&mut c, "fs_list", json!({ "path": repo(fx) })).expect("served by a reinstalled binary");
+    assert!(fx.exists(&fx.default_binary()), "installed again at {}", fx.default_binary());
+}

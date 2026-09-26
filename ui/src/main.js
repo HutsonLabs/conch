@@ -1,5 +1,5 @@
 import { invoke, listen } from "./tauri.js";
-import { initTree, setFilesSidebar } from "./tree.js";
+import { gitWatches, initTree, setFilesSidebar, syncOpenDirs } from "./tree.js";
 import { initDnd } from "./dnd.js";
 import { initDashboard, focusFleetFilter, openNewAgent } from "./dashboard.js";
 import { initNewAgent } from "./newAgent.js";
@@ -22,7 +22,9 @@ import {
   jumpToPrompt,
   splitActive,
   moveSplitFocus,
+  reattachTerminals,
 } from "./terminals.js";
+import { reattachesTerminals } from "./remoteStatus.js";
 import { initNotifications } from "./notify.js";
 import { initTitlebar, notifyBell } from "./titlebar.js";
 import { initUpdate } from "./update.js";
@@ -46,6 +48,7 @@ import {
   closeActiveEditorTab,
   cycleEditorTab,
   selectEditorTabIndex,
+  openTextInEditor,
 } from "./editor.js";
 import { getUiState, saveUiState } from "./uistate.js";
 import {
@@ -62,6 +65,7 @@ import {
 } from "./settings.js";
 import { ensureFontLoaded, loadBundledFonts } from "./fontloader.js";
 import { openSettings } from "./settingsModal.js";
+import { initRemoteUi } from "./remoteUi.js";
 import { maybeOfferTmux } from "./tmuxOfferUi.js";
 import { applyTheme, resolveTheme } from "./themes.js";
 import { terminalTheme } from "./theme.js";
@@ -503,6 +507,23 @@ async function bootstrap() {
   initEditorTerminal(); // ⌃⏎ / ⌘⇧C / ⌘⇧E — after initKeys, so the table sees them first
   onAnchorChange(followWorkspacePanels); // panel set follows the active workspace
   initTitlebar(); // path/branch/bell dropdowns; registers its listener too
+  // hut-server workspaces: the remote:// events, the incident card and its
+  // remedies. Before initAnchors, so the first emit hydrates the workspace.
+  initRemoteUi({
+    openTerminal: () => {
+      setPanel("terminal", true);
+      tabAction("open");
+    },
+    openSettings,
+    showText: openTextInEditor,
+    reattachTerminals: (key) => reattachTerminals((conn) => reattachesTerminals(key, conn)),
+    serverDir: () => settings().remoteServerDir,
+    onServerDirChange: (fn) => onSettingsChange((changed) => {
+      if ("remoteServerDir" in changed) fn();
+    }),
+    relistTree: syncOpenDirs,
+    gitWatches,
+  });
   initDashboard(); // wires #dashboard-btn / #more-btn; ⌘⇧D works even without this
   initNewAgent(); // claims the dashboard's new-agent-open contract (E10)
   initUpdate(); // update pill left of ⌘P; a no-op in the browser

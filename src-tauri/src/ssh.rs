@@ -1,9 +1,16 @@
-// SSH remote-workspace connection manager (Phase 1 owns it; later phases reuse
-// it). A single pool of authenticated russh client handles, keyed by
-// user@host:port, is shared by every fs/process command so connections are
-// established lazily and reused. All russh usage is confined to this module;
-// the rest of the app deals only in the small `SshConn` value and the helper
-// methods below.
+// SSH remote-workspace connection manager. A single pool of authenticated
+// russh client handles, keyed by user@host:port, is shared by everything
+// that reaches an SSH host, so connections are established lazily and
+// reused. All russh usage is confined to this module; the rest of the app
+// deals only in the small `SshConn` value and the helper methods below.
+//
+// What rides the pool: connect, auth, host keys and the agent (the connect
+// modal's probe and fixes), the hut-server install and its doctor (exec,
+// SFTP/SCP upload), the exec channel `hut-server proxy` runs on
+// (remote::transport), and the workspace's terminals (tmux over their own
+// channels, kept off the server as Zed keeps them). A workspace's files,
+// search, git, watches, language servers and agents are its hut-server's
+// (remote::session); the SFTP/exec arms that served them are gone.
 //
 // russh is fully async and drives each session on a background task it spawns
 // on the (tauri-owned) tokio runtime. The helpers here are sync, so each
@@ -41,9 +48,9 @@ pub(crate) fn block_on<F: std::future::Future>(fut: F) -> F::Output {
     }
 }
 
-
-// The shared connection descriptor, carried by every fs/process command.
-// Absence (a `None` on the command) means "local"; presence routes to SSH.
+// The shared connection descriptor, carried by every workspace command.
+// Absence (a `None` on the command) means "local"; presence names the SSH
+// host, whose hut-server session runs the command (web::dispatch).
 #[derive(serde::Deserialize, Clone, Hash, Eq, PartialEq, Debug)]
 pub struct SshConn {
     pub host: String,
@@ -222,6 +229,47 @@ impl client::Handler for Client {
     }
 }
 
+/// How long an upload waits for the host to answer a protocol step (the
+/// sftp subsystem request and handshake, each SCP acknowledgement). The data
+/// itself is not bounded: a slow link may take longer to carry it.
+const UPLOAD_REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The acknowledgements an `scp -t` sink sends: one byte per step, `0` for
+/// OK, or `1`/`2` followed by an error line. Bytes that arrived ahead of the
+/// step being read are kept for the next one.
+#[derive(Default)]
+struct ScpReplies {
+    buf: Vec<u8>,
+}
+
+impl ScpReplies {
+    async fn next(&mut self, channel: &mut Channel<client::Msg>) -> Result<(), String> {
+        loop {
+            match self.buf.first() {
+                Some(0) => {
+                    self.buf.remove(0);
+                    return Ok(());
+                }
+                Some(_) => {
+                    if let Some(end) = self.buf.iter().position(|b| *b == b'\n') {
+                        let line = String::from_utf8_lossy(&self.buf[1..end]).trim().to_string();
+                        return Err(format!("scp: {line}"));
+                    }
+                }
+                None => {}
+            }
+            match tokio::time::timeout(UPLOAD_REPLY_TIMEOUT, channel.wait()).await {
+                Ok(Some(ChannelMsg::Data { data })) => self.buf.extend_from_slice(&data),
+                Ok(Some(ChannelMsg::Eof | ChannelMsg::Close)) | Ok(None) => {
+                    return Err("scp: the host closed the channel".to_string())
+                }
+                Ok(Some(_)) => {}
+                Err(_) => return Err("scp: no answer from the host".to_string()),
+            }
+        }
+    }
+}
+
 /// The one-shot exec's view of a channel: bytes on both streams and the exit
 /// status, folded message by message. `push` says when the command is over.
 ///
@@ -267,6 +315,21 @@ impl ExecFold {
     }
 }
 
+/// Why `SshManager::open_exec` has no channel: the host couldn't be dialed,
+/// or the connection is up and the channel (or its exec) was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExecOpenError {
+    Dial(String),
+    Channel(String),
+}
+
+/// Open a session channel on `handle` and start `cmd` on it.
+async fn exec_on(handle: &Handle<Client>, cmd: &str) -> Result<Channel<client::Msg>, ExecOpenError> {
+    let channel = handle.channel_open_session().await.map_err(|e| ExecOpenError::Channel(e.to_string()))?;
+    channel.exec(true, cmd).await.map_err(|e| ExecOpenError::Channel(e.to_string()))?;
+    Ok(channel)
+}
+
 #[derive(Default)]
 pub struct SshManager {
     // ConnKey (user@host:port) -> authenticated handle, reused across commands.
@@ -295,30 +358,6 @@ struct Resolved {
     // Whether a ~/.ssh/config Host block matched, so the modal can say where
     // the values it's showing actually came from.
     from_config: bool,
-}
-
-// Run a pooled one-shot under a deadline. On expiry the future is dropped,
-// `on_timeout` runs, and the caller gets `Ok(None)`.
-//
-// `on_timeout` exists because dropping the future is not enough: a russh
-// `Channel` has no Drop-side close, so a probe that had already opened a
-// session channel leaves it counted against the server's MaxSessions (~10)
-// until the *connection* goes away — enough stranded probes and every later
-// channel_open_session on that pooled handle fails, with `pooled()` never
-// evicting because `is_closed()` stays false. The hook is where the caller
-// heals that (exec_deadline evicts the pooled connection).
-async fn deadline_or<T>(
-    deadline: std::time::Duration,
-    fut: impl std::future::Future<Output = Result<T, String>>,
-    on_timeout: impl FnOnce(),
-) -> Result<Option<T>, String> {
-    match tokio::time::timeout(deadline, fut).await {
-        Ok(r) => r.map(Some),
-        Err(_) => {
-            on_timeout();
-            Ok(None)
-        }
-    }
 }
 
 impl SshManager {
@@ -460,36 +499,6 @@ impl SshManager {
         block_on(self.exec_inner(conn, cmd))
     }
 
-    /// `exec` under a hard deadline covering everything — a cold connect, the
-    /// channel open, and the command run. `Ok(None)` means the deadline
-    /// expired. For callers on a latency budget (the pre-send agent liveness
-    /// probe) where a hung remote login shell must not park the caller: plain
-    /// `exec` waits for channel EOF with no bound at all.
-    ///
-    /// A timeout also *evicts the pooled connection* (see deadline_or for why
-    /// the stranded channel would otherwise leak toward MaxSessions). Eviction
-    /// over the surgical alternative — spawning the exec as an abortable task
-    /// that `channel.close()`s on abort — because the close would ride the
-    /// very transport we just watched stall for the full deadline: it needs
-    /// its own timeout, and meanwhile the sick connection stays pooled and
-    /// every later command pays the same stall. Dropping the pool entry closes
-    /// the TCP session (the server frees all its channels), and the next
-    /// command redials cold — the same self-healing the user-facing
-    /// "Reconnect workspace" relies on. The cost when the host was merely
-    /// slow, not sick: channels riding that connection (remote PTYs, LSP
-    /// streams) are cut and their exit events fire; the frontend respawns
-    /// them, and a genuinely stalled transport was doomed either way.
-    pub fn exec_deadline(
-        &self,
-        conn: &SshConn,
-        cmd: &str,
-        deadline: std::time::Duration,
-    ) -> Result<Option<(String, String, i32)>, String> {
-        block_on(deadline_or(deadline, self.exec_inner(conn, cmd), || {
-            self.disconnect(conn)
-        }))
-    }
-
     async fn exec_inner(&self, conn: &SshConn, cmd: &str) -> Result<(String, String, i32), String> {
         let handle = self.connection(conn).await?;
         let mut channel = handle
@@ -524,6 +533,50 @@ impl SshManager {
         })
     }
 
+    /// Open an exec channel running `cmd` on the pooled connection, without
+    /// blocking: the hut-server proxy's carrier (`remote::transport`), whose
+    /// connect is a future the client may drop at its deadline.
+    ///
+    /// With `stall`, a pooled connection that can't open the channel within
+    /// it is taken for one whose link went silent (a laptop that slept, a
+    /// cut): it is evicted (dropping the pool entry closes the TCP session and the
+    /// server frees its channels), and the channel is
+    /// opened on a fresh dial instead. The keepalives would only notice
+    /// after ~45 s, far past a reconnect attempt's budget.
+    pub async fn open_exec(
+        &self,
+        conn: &SshConn,
+        cmd: &str,
+        stall: Option<std::time::Duration>,
+    ) -> Result<Channel<client::Msg>, ExecOpenError> {
+        let handle = self.connection(conn).await.map_err(ExecOpenError::Dial)?;
+        let Some(stall) = stall else {
+            return exec_on(&handle, cmd).await;
+        };
+        if let Ok(opened) = tokio::time::timeout(stall, exec_on(&handle, cmd)).await {
+            return opened;
+        }
+        self.evict(conn, &handle);
+        let fresh = self.connection(conn).await.map_err(ExecOpenError::Dial)?;
+        exec_on(&fresh, cmd).await
+    }
+
+    /// Drop `handle` from the pool if it is still the one pooled for `conn`
+    /// (another caller may already have replaced it).
+    fn evict(&self, conn: &SshConn, handle: &Arc<Handle<Client>>) {
+        let key = conn.key();
+        let evicted = {
+            let mut pool = self.pool.lock().unwrap();
+            match pool.get(&key) {
+                Some(pooled) if Arc::ptr_eq(pooled, handle) => pool.remove(&key).is_some(),
+                _ => false,
+            }
+        };
+        if evicted {
+            self.emit_state(&key, false);
+        }
+    }
+
     // Ask the remote to forward a port back to us, which our handler bridges to
     // the local IdeServer, so a remote `claude` gets mcp__ide__* tools. Returns
     // the remote port to export as CLAUDE_CODE_SSE_PORT. Best-effort: None means
@@ -539,393 +592,61 @@ impl SshManager {
         })
     }
 
-    // An SFTP session over the connection (remote file tree / editor phase).
-    #[allow(dead_code)] // callers below use sftp_session directly
-    pub fn sftp(&self, conn: &SshConn) -> Result<russh_sftp::client::SftpSession, String> {
-        block_on(self.sftp_session(conn))
-    }
-
-    // Open a fresh SFTP subsystem channel. Async internal so the remote fs
-    // helpers below can drive session + operations under a single block_on
-    // (nesting block_on on the tauri runtime would deadlock).
-    async fn sftp_session(
-        &self,
-        conn: &SshConn,
-    ) -> Result<russh_sftp::client::SftpSession, String> {
-        let handle = self.connection(conn).await?;
-        let channel = handle
-            .channel_open_session()
-            .await
-            .map_err(|e| e.to_string())?;
-        channel
-            .request_subsystem(true, "sftp")
-            .await
-            .map_err(|e| e.to_string())?;
-        russh_sftp::client::SftpSession::new(channel.into_stream())
-            .await
-            .map_err(|e| e.to_string())
-    }
-
-    // --- Remote fs command backends (Phase 2). Each is the `Some(conn)` arm of
-    // the matching fs_* Tauri command; the `None` arm keeps the original local
-    // std::fs code. One block_on per call, mirroring the sync helper contract. ---
-
-    // Resolve a user-typed remote path to an absolute one. SFTP has no shell, so
-    // `~` is a literal directory name to it — the tilde has to be stripped here
-    // and the rest resolved relative to the SFTP session's cwd, which is the
-    // login user's home. Called once when an anchor is created so everything
-    // downstream (SFTP, exec, Claude's cwd) sees a real absolute path.
-    pub fn sftp_realpath(&self, conn: &SshConn, path: &str) -> Result<String, String> {
-        let rel = match path {
-            "~" | "" => ".",
-            p => p.strip_prefix("~/").unwrap_or(p),
-        };
+    /// Upload one local file to the absolute path `remote` over SFTP, for the
+    /// hut-server install. This waits for the server to accept the
+    /// subsystem request, so a host without an sftp subsystem
+    /// fails at once with a message naming sftp (the install then falls back
+    /// to `upload_scp`) instead of stalling in the SFTP handshake.
+    pub fn upload_sftp(&self, conn: &SshConn, local: &std::path::Path, remote: &str) -> Result<(), String> {
+        use tokio::io::AsyncWriteExt;
+        let data = std::fs::read(local).map_err(|e| format!("sftp: reading {}: {e}", local.display()))?;
         block_on(async {
-            let sftp = self.sftp_session(conn).await?;
-            sftp.canonicalize(rel).await.map_err(|e| e.to_string())
-        })
-    }
-
-    // SFTP readdir → FsEntry rows, matching what the local fs_list collects
-    // before sorting. `.`/`..` are skipped. READDIR attrs are lstat-shaped, so
-    // symlinks read as links here; each link is then stat-followed once so
-    // isDir/size/mtime describe what it opens as, exactly like the local
-    // arm's target stat (one extra round-trip per symlink only; a broken link
-    // keeps symlink=true with null size/mtime).
-    pub fn sftp_list(&self, conn: &SshConn, path: &str) -> Result<Vec<crate::FsEntry>, String> {
-        block_on(async {
-            let sftp = self.sftp_session(conn).await?;
-            let rd = sftp.read_dir(path).await.map_err(|e| e.to_string())?;
-            let mut out = Vec::new();
-            for entry in rd {
-                let name = entry.file_name();
-                if name == "." || name == ".." {
-                    continue;
-                }
-                let symlink = entry.file_type().is_symlink();
-                let attrs = if symlink {
-                    sftp.metadata(join_posix(path, &name)).await.ok()
-                } else {
-                    Some(entry.metadata())
-                };
-                let is_dir = attrs.as_ref().is_some_and(|a| a.is_dir());
-                let size = attrs.as_ref().filter(|a| !a.is_dir()).and_then(|a| a.size);
-                let mtime = attrs.as_ref().and_then(|a| a.mtime).map(u64::from);
-                out.push(crate::FsEntry { name, is_dir, size, mtime, symlink });
-            }
-            Ok(out)
-        })
-    }
-
-    // SFTP read of a UTF-8 text file. Same guards/messages as local fs_read_text
-    // (dir rejection, 12 MB cap, non-UTF-8 rejection).
-    pub fn sftp_read_text(&self, conn: &SshConn, path: &str) -> Result<String, String> {
-        const MAX: u64 = 12 * 1024 * 1024; // 12 MB
-        block_on(async {
-            let sftp = self.sftp_session(conn).await?;
-            let meta = sftp.metadata(path).await.map_err(|e| e.to_string())?;
-            if meta.is_dir() {
-                return Err("path is a directory".into());
-            }
-            if meta.len() > MAX {
-                return Err(format!("file too large ({} bytes)", meta.len()));
-            }
-            let bytes = sftp.read(path).await.map_err(|e| e.to_string())?;
-            String::from_utf8(bytes).map_err(|_| "not a UTF-8 text file".into())
-        })
-    }
-
-    // SFTP read of raw bytes, for the editor's image/media/hex previews of a
-    // file on a remote anchor. Same 20 MB cap as local fs_read_bytes — the
-    // whole file crosses the wire, so the ceiling is what keeps a stray click
-    // on a disk image from stalling the session.
-    pub fn sftp_read_bytes(&self, conn: &SshConn, path: &str) -> Result<Vec<u8>, String> {
-        const MAX: u64 = 20 * 1024 * 1024;
-        block_on(async {
-            let sftp = self.sftp_session(conn).await?;
-            let meta = sftp.metadata(path).await.map_err(|e| e.to_string())?;
-            if meta.is_dir() {
-                return Err("path is a directory".into());
-            }
-            if meta.len() > MAX {
-                return Err(format!("file too large ({} bytes)", meta.len()));
-            }
-            sftp.read(path).await.map_err(|e| e.to_string())
-        })
-    }
-
-    // SFTP write (autosave). Like local fs_write_text, refuses to create a new
-    // file or clobber a directory — the path must already be a regular file.
-    pub fn sftp_write_text(&self, conn: &SshConn, path: &str, contents: &str) -> Result<(), String> {
-        block_on(async {
-            let sftp = self.sftp_session(conn).await?;
-            match sftp.metadata(path).await {
-                Ok(m) if m.is_dir() => return Err("path is a directory".into()),
-                Ok(_) => {}
-                Err(e) => return Err(e.to_string()),
-            }
-            sftp.write(path, contents.as_bytes()).await.map_err(|e| e.to_string())
-        })
-    }
-
-    // SFTP create of an empty file or a directory. Never clobbers: an existing
-    // path is an error, matching local fs_create semantics.
-    pub fn sftp_create(&self, conn: &SshConn, path: &str, is_dir: bool) -> Result<(), String> {
-        block_on(async {
-            let sftp = self.sftp_session(conn).await?;
-            if sftp.try_exists(path).await.unwrap_or(false) {
-                let name = path.rsplit('/').next().unwrap_or(path);
-                return Err(crate::err_exists(name));
-            }
-            if is_dir {
-                sftp.create_dir(path).await.map_err(|e| e.to_string())
-            } else {
-                // create() opens+truncates a regular file; drop closes it.
-                sftp.create(path).await.map(|_| ()).map_err(|e| e.to_string())
-            }
-        })
-    }
-
-    // SFTP rename/move, mirroring local fs_rename's conflict semantics: an
-    // existing `to` errs with `exists:` unless the caller opted into overwrite
-    // (target removed via the guarded remote rm) or keep_both (first free
-    // "name 2"-style sibling). Returns the destination actually used.
-    pub fn sftp_rename(
-        &self,
-        conn: &SshConn,
-        from: &str,
-        to: &str,
-        overwrite: bool,
-        keep_both: bool,
-    ) -> Result<String, String> {
-        // Two phases: resolve the destination over SFTP first, then any
-        // overwrite-rm over exec OUTSIDE the async block — remote_trash blocks
-        // on its own future and must not nest inside this one.
-        let (dest, needs_rm) = block_on(async {
-            let sftp = self.sftp_session(conn).await?;
-            if !sftp.try_exists(from).await.unwrap_or(false) {
-                return Err("source no longer exists".to_string());
-            }
-            if !sftp.try_exists(to).await.unwrap_or(false) {
-                return Ok((to.to_string(), false));
-            }
-            if keep_both {
-                let is_dir = sftp.metadata(from).await.map(|m| m.is_dir()).unwrap_or(false);
-                let (dir, name) = split_posix(to);
-                for n in 2..1000 {
-                    let cand = join_posix(dir, &crate::keep_both_name(name, is_dir, n));
-                    if !sftp.try_exists(&cand).await.unwrap_or(false) {
-                        return Ok((cand, false));
+            let handle = self.connection(conn).await?;
+            let mut channel = handle.channel_open_session().await.map_err(|e| format!("sftp: {e}"))?;
+            channel.request_subsystem(true, "sftp").await.map_err(|e| format!("sftp: {e}"))?;
+            loop {
+                match tokio::time::timeout(UPLOAD_REPLY_TIMEOUT, channel.wait()).await {
+                    Ok(Some(ChannelMsg::Success)) => break,
+                    Ok(Some(ChannelMsg::Failure)) => return Err("sftp: the host refused the sftp subsystem".to_string()),
+                    Ok(Some(ChannelMsg::Eof | ChannelMsg::Close)) | Ok(None) => {
+                        return Err("sftp: the host closed the channel".to_string())
                     }
-                }
-                return Err("no available name".into());
-            }
-            if overwrite {
-                return Ok((to.to_string(), true));
-            }
-            let name = to.rsplit('/').next().unwrap_or(to);
-            Err(crate::err_exists(name))
-        })?;
-        if needs_rm {
-            self.remote_trash(conn, &dest)?;
-        }
-        block_on(async {
-            let sftp = self.sftp_session(conn).await?;
-            sftp.rename(from, &dest).await.map_err(|e| e.to_string())
-        })?;
-        Ok(dest)
-    }
-
-    // Upload a local file or directory tree to `remote` (a Finder drop on a
-    // remote anchor's file tree). An existing top-level target errs with
-    // `exists:` unless the caller opted into overwrite or keep_both — the same
-    // conflict semantics as sftp_rename/local fs_copy_in. Returns the remote
-    // path actually used. Files stream in chunks so a big drop doesn't sit in
-    // memory whole; the walk is iterative because async recursion would need
-    // boxing for nothing.
-    pub fn sftp_upload(
-        &self,
-        conn: &SshConn,
-        local: &str,
-        remote: &str,
-        overwrite: bool,
-        keep_both: bool,
-    ) -> Result<String, String> {
-        let src_is_dir = std::path::Path::new(local).is_dir();
-        // Same two-phase split as sftp_rename: any overwrite-rm runs over exec
-        // outside the async block (remote_trash blocks on its own future).
-        let (dest, needs_rm) = block_on(async {
-            let sftp = self.sftp_session(conn).await?;
-            if !sftp.try_exists(remote).await.unwrap_or(false) {
-                return Ok((remote.to_string(), false));
-            }
-            if keep_both {
-                let (dir, name) = split_posix(remote);
-                for n in 2..1000 {
-                    let cand = join_posix(dir, &crate::keep_both_name(name, src_is_dir, n));
-                    if !sftp.try_exists(&cand).await.unwrap_or(false) {
-                        return Ok((cand, false));
-                    }
-                }
-                return Err("no available name".to_string());
-            }
-            if overwrite {
-                return Ok((remote.to_string(), true));
-            }
-            let name = remote.rsplit('/').next().unwrap_or(remote);
-            Err(crate::err_exists(name))
-        })?;
-        if needs_rm {
-            self.remote_trash(conn, &dest)?;
-        }
-        block_on(async {
-            let sftp = self.sftp_session(conn).await?;
-            let mut stack = vec![(PathBuf::from(local), dest.clone())];
-            while let Some((src, dst)) = stack.pop() {
-                if src.is_dir() {
-                    sftp.create_dir(&dst).await.map_err(|e| e.to_string())?;
-                    for entry in std::fs::read_dir(&src).map_err(|e| e.to_string())? {
-                        let entry = entry.map_err(|e| e.to_string())?;
-                        let name = entry.file_name().to_string_lossy().into_owned();
-                        stack.push((entry.path(), format!("{dst}/{name}")));
-                    }
-                } else {
-                    use std::io::Read;
-                    use tokio::io::AsyncWriteExt;
-                    let mut rf = std::fs::File::open(&src).map_err(|e| e.to_string())?;
-                    let mut wf = sftp.create(&dst).await.map_err(|e| e.to_string())?;
-                    let mut buf = vec![0u8; 256 * 1024];
-                    loop {
-                        let n = rf.read(&mut buf).map_err(|e| e.to_string())?;
-                        if n == 0 {
-                            break;
-                        }
-                        wf.write_all(&buf[..n]).await.map_err(|e| e.to_string())?;
-                    }
-                    wf.shutdown().await.map_err(|e| e.to_string())?;
+                    Ok(Some(_)) => {}
+                    Err(_) => return Err("sftp: no answer to the subsystem request".to_string()),
                 }
             }
-            Ok::<(), String>(())
-        })?;
-        Ok(dest)
-    }
-
-    // Remote delete. Degrades from the local Trash: a remote host has no macOS
-    // Trash, so this is a permanent `rm -rf` over exec (dirs and files alike).
-    // We shell out rather than SFTP-remove so we can recurse into directories in
-    // one round-trip. Single-quote the path so odd characters can't break out.
-    pub fn remote_trash(&self, conn: &SshConn, path: &str) -> Result<(), String> {
-        if let Some(reason) = remote_trash_refusal(path) {
-            return Err(reason);
-        }
-        let cmd = format!("rm -rf -- {}", shell_quote(path));
-        let (_, err, code) = self.exec(conn, &cmd)?;
-        if code == 0 {
+            let sftp = tokio::time::timeout(UPLOAD_REPLY_TIMEOUT, russh_sftp::client::SftpSession::new(channel.into_stream()))
+                .await
+                .map_err(|_| "sftp: no answer to the SFTP handshake".to_string())?
+                .map_err(|e| format!("sftp: {e}"))?;
+            let mut file = sftp.create(remote).await.map_err(|e| format!("sftp: {e}"))?;
+            file.write_all(&data).await.map_err(|e| format!("sftp: {e}"))?;
+            file.shutdown().await.map_err(|e| format!("sftp: {e}"))?;
             Ok(())
-        } else {
-            Err(err.trim().to_string())
-        }
+        })
     }
 
-    // Best-effort remote gitignore probe: one `git check-ignore -z` over exec,
-    // names passed as args (relative to `dir` via -C). Same semantics as the
-    // local batched call — empty outside a repo or on any error. Returns the
-    // subset of `names` that git ignores.
-    pub fn remote_git_ignored(
-        &self,
-        conn: &SshConn,
-        dir: &str,
-        names: &[String],
-    ) -> std::collections::HashSet<String> {
-        if names.is_empty() {
-            return std::collections::HashSet::new();
-        }
-        let args: String = names.iter().map(|n| shell_quote(n)).collect::<Vec<_>>().join(" ");
-        let cmd = format!("git -C {} check-ignore -z -- {}", shell_quote(dir), args);
-        let Ok((out, _, _)) = self.exec(conn, &cmd) else {
-            return std::collections::HashSet::new();
-        };
-        out.split('\0').filter(|s| !s.is_empty()).map(String::from).collect()
-    }
-
-    // Remote content search for the @-mention typeahead. We do NOT walk SFTP
-    // (per-entry round-trips are far too slow); instead run ripgrep on the host
-    // and fall back to grep/find when rg is absent. Returns root-relative paths.
-    pub fn remote_search(&self, conn: &SshConn, root: &str, query: &str) -> Result<Vec<String>, String> {
-        let q = shell_quote(query);
-        let r = shell_quote(root);
-        // rg content match (files-with-matches); grep -rl fallback; and when the
-        // query is empty rg/grep would error, so `find` lists files instead.
-        // All emit NUL-separated paths, sliced back to root-relative and capped.
-        let cmd = format!(
-            "cd {r} && \
-             if command -v rg >/dev/null 2>&1; then rg --files-with-matches --null -i -- {q} . 2>/dev/null; \
-             elif [ -n {q} ]; then grep -rlZ -i -- {q} . 2>/dev/null; \
-             else find . -type f -print0 2>/dev/null; fi | head -c 100000"
-        );
-        let (out, _, _) = self.exec(conn, &cmd)?;
-        let mut paths: Vec<String> = out
-            .split('\0')
-            .filter(|s| !s.is_empty())
-            .map(|s| s.strip_prefix("./").unwrap_or(s).to_string())
-            .collect();
-        paths.truncate(30);
-        Ok(paths)
-    }
-
-    /// Content search for the ⌘⇧F panel's remote arm: run rg (gitignore-aware,
-    /// binary-safe by default) or fall back to grep -rnI on the host, over one
-    /// exec. Returns (root-relative path, 1-based line, line text) tuples —
-    /// match ranges are recomputed by the caller with the shared regex, so a
-    /// grep-vs-rg dialect difference can't skew the highlights.
-    pub fn remote_content_search(
-        &self,
-        conn: &SshConn,
-        root: &str,
-        query: &str,
-        is_regex: bool,
-        case_sensitive: bool,
-        whole_word: bool,
-    ) -> Result<Vec<(String, usize, String)>, String> {
-        let q = shell_quote(query);
-        let r = shell_quote(root);
-        // Flags shared by dialect: -i case fold, -w whole word, -F literal.
-        let mut rg_flags = String::from("--no-heading --line-number --color=never");
-        let mut grep_flags = String::from("-rnI --exclude-dir=.git --exclude-dir=node_modules");
-        if !case_sensitive {
-            rg_flags.push_str(" -i");
-            grep_flags.push_str(" -i");
-        }
-        if whole_word {
-            rg_flags.push_str(" -w");
-            grep_flags.push_str(" -w");
-        }
-        if is_regex {
-            grep_flags.push_str(" -E");
-        } else {
-            rg_flags.push_str(" -F");
-            grep_flags.push_str(" -F");
-        }
-        let cmd = format!(
-            "cd {r} && \
-             if command -v rg >/dev/null 2>&1; then rg {rg_flags} -- {q} . 2>/dev/null; \
-             else grep {grep_flags} -- {q} . 2>/dev/null; fi | head -c 500000"
-        );
-        let (out, _, _) = self.exec(conn, &cmd)?;
-        // Lines are `./path:line:text`; a path may itself contain colons, but
-        // never a `:<digits>:` run before the real separator in practice.
-        let mut hits = Vec::new();
-        for line in out.lines().take(2500) {
-            let mut parts = line.splitn(3, ':');
-            let (Some(path), Some(num), Some(text)) = (parts.next(), parts.next(), parts.next())
-            else {
-                continue;
-            };
-            let Ok(n) = num.parse::<usize>() else { continue };
-            let rel = path.strip_prefix("./").unwrap_or(path);
-            hits.push((rel.to_string(), n, text.to_string()));
-        }
-        Ok(hits)
+    /// Upload one local file to the absolute path `remote` with the classic
+    /// SCP protocol (`scp -t` over an exec channel), the fallback when a host
+    /// has no sftp subsystem, as Zed's upload falls back.
+    pub fn upload_scp(&self, conn: &SshConn, local: &std::path::Path, remote: &str) -> Result<(), String> {
+        let data = std::fs::read(local).map_err(|e| format!("scp: reading {}: {e}", local.display()))?;
+        let (_, name) = split_posix(remote);
+        block_on(async {
+            let handle = self.connection(conn).await?;
+            let mut channel = handle.channel_open_session().await.map_err(|e| format!("scp: {e}"))?;
+            channel.exec(true, format!("scp -t {}", shell_quote(remote))).await.map_err(|e| format!("scp: {e}"))?;
+            let mut replies = ScpReplies::default();
+            replies.next(&mut channel).await?;
+            let header = format!("C0644 {} {name}\n", data.len());
+            channel.data(header.as_bytes()).await.map_err(|e| format!("scp: {e}"))?;
+            replies.next(&mut channel).await?;
+            channel.data(&data[..]).await.map_err(|e| format!("scp: {e}"))?;
+            channel.data(&[0u8][..]).await.map_err(|e| format!("scp: {e}"))?;
+            replies.next(&mut channel).await?;
+            let _ = channel.eof().await;
+            Ok(())
+        })
     }
 
     // Ask the server to forward `remote_port` back to us (Phase 3 IDE socket).
@@ -949,18 +670,6 @@ impl SshManager {
         })
     }
 
-    /// Whether this anchor has a live SSH connection *right now*, without
-    /// dialing one. Peer pairing is only offered where SSH already works (the
-    /// fallback is what makes a peer link safe to degrade), and answering that
-    /// question by connecting would turn merely rendering the pairing UI into
-    /// an authentication event on every anchor. Reuses `pooled`, so a
-    /// connection that died since the last command is evicted and announced
-    /// here exactly as it would be on the command path.
-    #[allow(dead_code)] // consumed by peer::bootstrap once `mod peer` lands
-    pub fn is_live(&self, conn: &SshConn) -> bool {
-        self.pooled(&conn.key()).is_some()
-    }
-
     // --- Internals ---
 
     // Get (or lazily establish) the pooled handle for a connection.
@@ -972,13 +681,7 @@ impl SshManager {
         }
         // Only one connect per host at a time. Everyone else queues here and
         // then finds the finished handle in the pool on the re-check below.
-        let gate = {
-            let mut gates = self.gates.lock().unwrap();
-            gates
-                .entry(key.clone())
-                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-                .clone()
-        };
+        let gate = self.gate(&key);
         let _held = gate.lock().await;
         if let Some(h) = self.pooled(&key) {
             return Ok(h);
@@ -987,6 +690,13 @@ impl SshManager {
         self.pool.lock().unwrap().insert(key.clone(), handle.clone());
         self.emit_state(&key, true);
         Ok(handle)
+    }
+
+    // The per-host connect gate: whoever holds it is the only one dialing
+    // that host.
+    fn gate(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut gates = self.gates.lock().unwrap();
+        gates.entry(key.to_string()).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))).clone()
     }
 
     // A pooled handle for this key, if it's still open. A closed one is evicted
@@ -1016,10 +726,45 @@ impl SshManager {
     // know that it failed; `probe` is the caller that keeps the detail.
     async fn establish(&self, conn: &SshConn) -> Result<Handle<Client>, String> {
         let r = resolve(conn);
-        match self.dial(&r, HostKeyPolicy::Strict).await {
+        match self.dial(&r, HostKeyPolicy::Strict, || {}).await {
             Ok((handle, _)) => Ok(handle),
             Err(d) => Err(d.message(&r)),
         }
+    }
+
+    /// Connect to `conn` the way the hut-server install does: a strict
+    /// host-key check, `authenticating` called once the transport is up and
+    /// authentication starts (the connect dialog's "Connecting" →
+    /// "Authenticating"), and the structured diagnosis on failure, so the
+    /// caller can tell a host-key refusal from an auth one. A live pooled
+    /// connection is reused (and `authenticating` still called, so the
+    /// statuses read the same); a new one joins the pool, where every later
+    /// exec and SFTP call finds it.
+    ///
+    /// It queues on the same per-host gate as every other connect, so it
+    /// never dials a second session alongside one already being made.
+    pub fn connect_reporting(&self, conn: &SshConn, authenticating: impl FnOnce()) -> Result<(), DialFailure> {
+        let key = conn.key();
+        if self.pooled(&key).is_some() {
+            authenticating();
+            return Ok(());
+        }
+        block_on(async {
+            let gate = self.gate(&key);
+            let _held = gate.lock().await;
+            if self.pooled(&key).is_some() {
+                authenticating();
+                return Ok(());
+            }
+            let r = resolve(conn);
+            let (handle, _) = self
+                .dial(&r, HostKeyPolicy::Strict, authenticating)
+                .await
+                .map_err(|diagnosis| DialFailure { message: diagnosis.message(&r), diagnosis })?;
+            self.pool.lock().unwrap().insert(key.clone(), Arc::new(handle));
+            self.emit_state(&key, true);
+            Ok(())
+        })
     }
 
     // One connection attempt, reporting *why* it failed rather than just that
@@ -1030,12 +775,16 @@ impl SshManager {
     // The whole attempt — connect, handshake, and auth — runs under one
     // CONNECT_TIMEOUT, so no stalled host, server, or ssh-agent can park the
     // caller past it.
+    //
+    // `authenticating` runs once the transport is up and the host key has
+    // been accepted, just before the first credential is offered.
     async fn dial(
         &self,
         r: &Resolved,
         policy: HostKeyPolicy,
+        authenticating: impl FnOnce(),
     ) -> Result<(Handle<Client>, String), Diagnosis> {
-        match tokio::time::timeout(CONNECT_TIMEOUT, self.dial_inner(r, policy)).await {
+        match tokio::time::timeout(CONNECT_TIMEOUT, self.dial_inner(r, policy, authenticating)).await {
             Ok(res) => res,
             Err(_) => Err(Diagnosis::Tcp {
                 detail: format!(
@@ -1050,6 +799,7 @@ impl SshManager {
         &self,
         r: &Resolved,
         policy: HostKeyPolicy,
+        authenticating: impl FnOnce(),
     ) -> Result<(Handle<Client>, String), Diagnosis> {
         let config = pooled_config();
         let issue = Arc::new(Mutex::new(None));
@@ -1078,6 +828,8 @@ impl SshManager {
                 });
             }
         };
+
+        authenticating();
 
         // Auth order: ssh-agent first — it holds already-unlocked keys, which is
         // what makes a passphrase-protected key work without us ever seeing the
@@ -1131,7 +883,7 @@ impl SshManager {
             HostKeyPolicy::Strict
         };
         let diagnosis = block_on(async {
-            match self.dial(&r, policy).await {
+            match self.dial(&r, policy, || {}).await {
                 Ok((handle, method)) => {
                     // A successful probe seeds the pool, so the anchor the modal
                     // is about to create opens instantly.
@@ -1287,6 +1039,13 @@ impl Diagnosis {
             Diagnosis::AuthRejected { .. } => format!("ssh key was rejected by {who}"),
         }
     }
+}
+
+/// A failed `connect_reporting`: the diagnosis to branch on, and the
+/// one-line message the command path would have reported.
+pub struct DialFailure {
+    pub diagnosis: Diagnosis,
+    pub message: String,
 }
 
 // The resolved connection parameters plus the diagnosis, so the modal can show
@@ -1481,59 +1240,13 @@ fn host_matches(pattern: &str, alias: &str) -> bool {
     false
 }
 
-// Why a remote `rm -rf` on `path` must be refused, or None when it's safe.
-// There is no Trash to save us and no anchor registry visible from this layer
-// (documented degradation), so the checks are lexical: refuse `~` and `/`
-// themselves, relative paths, anything whose `..`-folded form escapes its
-// root, and — mirroring the local trash_refusal — anything shallower than
-// three components under / (one component under `~`, which is itself
-// normally two deep).
-pub(crate) fn remote_trash_refusal(path: &str) -> Option<String> {
-    let p = if path == "/" { path } else { path.trim_end_matches('/') };
-    if p.is_empty() || p == "~" || p == "/" {
-        return Some("refusing to delete a root path".into());
-    }
-    let (min_depth, rest) = if let Some(r) = p.strip_prefix("~/") {
-        (1, r)
-    } else if let Some(r) = p.strip_prefix('/') {
-        (3, r)
-    } else {
-        return Some("refusing to delete a relative path".into());
-    };
-    let mut depth: usize = 0;
-    for seg in rest.split('/') {
-        match seg {
-            "" | "." => {}
-            ".." => match depth.checked_sub(1) {
-                Some(d) => depth = d,
-                None => return Some("refusing to delete a path that escapes its root".into()),
-            },
-            _ => depth += 1,
-        }
-    }
-    if depth < min_depth {
-        return Some("refusing to delete a top-level path".into());
-    }
-    None
-}
-
-// Split a POSIX remote path into (parent dir, basename). The inverse of
-// join_posix for the keep-both candidate loop.
+// Split a POSIX remote path into (parent dir, basename): the file name an
+// SCP upload names.
 fn split_posix(path: &str) -> (&str, &str) {
     match path.trim_end_matches('/').rsplit_once('/') {
         Some(("", name)) => ("/", name),
         Some((dir, name)) => (dir, name),
         None => ("", path),
-    }
-}
-
-// Join a POSIX remote directory and a child name with '/'. Remote paths are
-// always POSIX regardless of the local platform's separator.
-fn join_posix(dir: &str, name: &str) -> String {
-    if dir.ends_with('/') {
-        format!("{dir}{name}")
-    } else {
-        format!("{dir}/{name}")
     }
 }
 
@@ -1543,10 +1256,9 @@ fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-// The same quoting for modules that build their own remote commands (peer
-// bootstrap sends JSON payloads as single arguments). Re-exported rather than
-// making `shell_quote` public so every call site still reads as ssh's rule.
-#[allow(dead_code)] // consumed by peer::bootstrap once `mod peer` lands
+// The same quoting for modules that build their own remote commands (the
+// hut-server install's host scripts). Re-exported rather than making
+// `shell_quote` public so every call site still reads as ssh's rule.
 pub(crate) fn quote_arg(s: &str) -> String {
     shell_quote(s)
 }
@@ -1581,14 +1293,14 @@ pub fn ssh_disconnect(ssh_mgr: tauri::State<'_, SshManager>, conn: SshConn) {
 }
 
 // Resolve the remote workspace path the user typed (`~`, `~/src/foo`, or a
-// relative path) into an absolute one, before it's stored on the anchor.
+// relative path) into an absolute one, before it's stored on the anchor. The
+// host's hut-server answers it (the `fs` capability's realpath): the
+// webview's invoke handler and dispatch send it to the workspace's session,
+// so this body runs only for a call that bypassed them.
 #[tauri::command(async)]
-pub fn ssh_realpath(
-    ssh_mgr: tauri::State<'_, SshManager>,
-    conn: SshConn,
-    path: String,
-) -> Result<String, String> {
-    ssh_mgr.sftp_realpath(&conn, &path)
+pub fn ssh_realpath(conn: SshConn, path: String) -> Result<String, String> {
+    let _ = path;
+    Err(crate::remote::unrouted(&conn))
 }
 
 // Load a passphrase-protected key into ssh-agent, persisting it to the macOS
@@ -1899,60 +1611,6 @@ mod connect_timeout_tests {
 }
 
 #[cfg(test)]
-mod deadline_or_tests {
-    use super::*;
-    use std::sync::atomic::AtomicBool;
-    use std::time::Duration;
-
-    // A probe that never comes back has, in the worst case, opened a session
-    // channel the server still counts against MaxSessions; dropping the future
-    // client-side frees nothing there. The deadline path must therefore heal
-    // the pool (evict → next command redials fresh), or ~10 stranded probes
-    // brick every later channel_open_session on that pooled connection.
-    #[test]
-    fn a_timed_out_future_runs_the_eviction_hook() {
-        let evicted = AtomicBool::new(false);
-        let r: Result<Option<i32>, String> = block_on(deadline_or(
-            Duration::from_millis(50),
-            std::future::pending::<Result<i32, String>>(),
-            || evicted.store(true, Ordering::SeqCst),
-        ));
-        assert_eq!(r, Ok(None));
-        assert!(
-            evicted.load(Ordering::SeqCst),
-            "a timed-out exec must evict its pooled connection or the stranded \
-             channel leaks until the server's MaxSessions starves the pool"
-        );
-    }
-
-    #[test]
-    fn a_completed_future_does_not_evict() {
-        let evicted = AtomicBool::new(false);
-        let r = block_on(deadline_or(
-            Duration::from_secs(5),
-            std::future::ready(Ok(7)),
-            || evicted.store(true, Ordering::SeqCst),
-        ));
-        assert_eq!(r, Ok(Some(7)));
-        assert!(!evicted.load(Ordering::SeqCst), "success must leave the pooled connection alone");
-    }
-
-    #[test]
-    fn an_inner_error_passes_through_without_eviction_hook() {
-        // Transport errors already have their own healing (pooled() evicts on
-        // is_closed); the deadline hook is only for the silent-stall case.
-        let evicted = AtomicBool::new(false);
-        let r: Result<Option<i32>, String> = block_on(deadline_or(
-            Duration::from_secs(5),
-            std::future::ready(Err("boom".to_string())),
-            || evicted.store(true, Ordering::SeqCst),
-        ));
-        assert_eq!(r, Err("boom".to_string()));
-        assert!(!evicted.load(Ordering::SeqCst));
-    }
-}
-
-#[cfg(test)]
 mod block_on_tests {
     use super::block_on;
 
@@ -1981,32 +1639,7 @@ mod remote_trash_guard_tests {
     use super::*;
 
     #[test]
-    fn refuses_roots_and_relative_paths() {
-        assert!(remote_trash_refusal("~").is_some());
-        assert!(remote_trash_refusal("/").is_some());
-        assert!(remote_trash_refusal("").is_some());
-        assert!(remote_trash_refusal("relative/path").is_some());
-    }
-
-    #[test]
-    fn refuses_shallow_and_escaping_paths() {
-        assert!(remote_trash_refusal("/home").is_some());
-        assert!(remote_trash_refusal("/home/user").is_some(), "2 deep under /");
-        assert!(remote_trash_refusal("/home/user/proj/../..").is_some(), ".. folds shallow");
-        assert!(remote_trash_refusal("/home/user/x/../../../..").is_some(), "escapes /");
-        assert!(remote_trash_refusal("~/x/..").is_some(), "folds back to ~");
-    }
-
-    #[test]
-    fn allows_paths_safely_inside_a_root() {
-        assert!(remote_trash_refusal("/home/user/proj").is_none());
-        assert!(remote_trash_refusal("/home/user/proj/file.txt").is_none());
-        assert!(remote_trash_refusal("~/scratch").is_none());
-        assert!(remote_trash_refusal("/home/user/a/./b").is_none());
-    }
-
-    #[test]
-    fn split_posix_inverts_join_posix() {
+    fn split_posix_splits_off_the_last_component() {
         assert_eq!(split_posix("/home/user/f.txt"), ("/home/user", "f.txt"));
         assert_eq!(split_posix("/top"), ("/", "top"));
         assert_eq!(split_posix("/home/user/dir/"), ("/home/user", "dir"));

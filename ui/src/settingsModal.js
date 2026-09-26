@@ -38,6 +38,7 @@ import { invoke, listen } from "./tauri.js";
 import { BUILTIN_THEMES } from "./themes.js";
 import { peerBadge, ensurePeerStyles, openPeerPair } from "./peerPair.js";
 import { confirmDialog, toast } from "./toast.js";
+import { serverDirSetting } from "./remoteIncident.js";
 import { unbindAnchorPeer } from "./anchors.js";
 
 // The row types that are not a stored preference: each reports on something
@@ -113,6 +114,8 @@ const ICONS = {
   housekeeping: icon("M2.2 3.4h7.6", "M4.6 3.4V2.2h2.8v1.2", "M3.4 3.4l.5 6.4h4.2l.5-6.4"),
   peers: icon("M1.4 2.6h3.6v3H1.4z", "M7 6.4h3.6v3H7z", "M3.2 5.6v1.4a1 1 0 0 0 1 1h1.4"),
   cli: icon("M2.2 3.4l2.2 2.2-2.2 2.2", "M6.4 8.6h3.4"),
+  // A host with a link running off it.
+  remote: icon("M1.6 2h6v4.4h-6z", "M4.6 6.4v1.8", "M2.8 8.2h3.6", "M7.6 4.2h2.8v5.6"),
   updates: icon("M6 1.8v5.4", "M3.6 5.2L6 7.6l2.4-2.4", "M2 10.2h8"),
   // A conical flask: the one pane whose contents may change shape or leave.
   experiments: icon("M4.8 1.6v3L2.4 9.2a1 1 0 0 0 .9 1.5h5.4a1 1 0 0 0 .9-1.5L7.2 4.6v-3",
@@ -279,6 +282,20 @@ const SECTIONS = [
         hint: "Pairing needs both machines: open this pane on the other one and " +
           "press \u201cAllow pairing\u201d, then pair it from here. Six words appear " +
           "on both screens \u2014 they must match." },
+    ],
+  },
+  {
+    id: "remote",
+    title: "Remote",
+    icon: ICONS.remote,
+    fields: [
+      { key: "remoteServerDir", type: "text", label: "Server directory",
+        placeholder: "~/.hut_server (default)",
+        hint: "Where term.hut installs its server on SSH hosts, for a host whose home " +
+          "directory can't run programs (mounted noexec). An absolute path, or one under ~/. " +
+          "Used for every install from the next connect on.",
+        // The installer refuses anything else, and a remedy never sends it.
+        validate: (v) => (v.trim() && !serverDirSetting(v) ? "Use an absolute path, or one under ~/" : "") },
     ],
   },
   {
@@ -1139,7 +1156,19 @@ class SettingsModal {
     input.autocapitalize = "off";
     input.placeholder = f.placeholder ?? "";
     input.value = settings()[f.key];
-    input.addEventListener("input", () => setSettings({ [f.key]: input.value }));
+    // A field with `validate(value) -> message` flags what it would refuse
+    // as you type; the value is still stored, so a half-typed path survives.
+    // (ariaInvalid reflects the attribute; null removes it.)
+    const check = () => {
+      const problem = f.validate(input.value);
+      input.title = problem;
+      input.ariaInvalid = problem ? "true" : null;
+    };
+    input.addEventListener("input", () => {
+      setSettings({ [f.key]: input.value });
+      if (f.validate) check();
+    });
+    if (f.validate) check();
     return input;
   }
 

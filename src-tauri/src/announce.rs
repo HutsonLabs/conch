@@ -216,8 +216,8 @@ fn read_tail_of(path: &Path, cap: u64) -> String {
 }
 
 /// Snapshot every agent dir under `root` (the ~/.term-hut/agents layout —
-/// only subdirs holding a meta.jsonl count, same rule as agents.rs's
-/// list_script). `prev` is the previous snapshot: an agent whose out.ndjson
+/// only subdirs holding a meta.jsonl count, same rule as hut_core::agents's
+/// list script). `prev` is the previous snapshot: an agent whose out.ndjson
 /// stamp hasn't moved keeps its derived facts without re-reading the
 /// transcript, so the steady-state poll is one readdir plus a stat per agent.
 pub fn snapshot(root: &Path, prev: Option<&BTreeMap<String, AgentSnap>>) -> BTreeMap<String, AgentSnap> {

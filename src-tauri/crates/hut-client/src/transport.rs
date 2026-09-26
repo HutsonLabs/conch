@@ -1,0 +1,84 @@
+// The `Transport` trait: how a `RemoteClient` reaches `hut-server proxy`.
+//
+// Zed's `RemoteConnection::start_proxy` runs `proxy --identifier <id>
+// [--reconnect]` on the host and wires its stdio to the client. A transport
+// here does the same and hands back a `Connection`: the proxy's stdin/stdout
+// as one duplex byte stream carrying framed hut-proto, its stderr (the
+// daemon's log stream) when the carrier has one, and its exit status, which
+// `hut_proto::proxy_exit::remote_error_for_exit` turns into a `RemoteError`.
+// The server can't tell which transport carried a message, so everything
+// above this trait is shared by SSH, peer, and test transports.
+
+use std::future::Future;
+use std::pin::Pin;
+
+use hut_proto::{ConnectStatus, RemoteError};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::mpsc;
+
+/// A boxed, sendable future: the trait stays object-safe without a macro.
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// A duplex byte stream: the proxy's stdout to read, its stdin to write.
+pub trait ByteStream: AsyncRead + AsyncWrite + Send + Unpin {}
+
+impl<T: AsyncRead + AsyncWrite + Send + Unpin> ByteStream for T {}
+
+/// One running proxy.
+pub struct Connection {
+    /// Framed hut-proto envelopes, both ways.
+    pub stream: Box<dyn ByteStream>,
+    /// The proxy's stderr: the daemon's log lines, streamed live (Zed sends
+    /// the server log to the client the same way). `None` when the carrier
+    /// has no side channel.
+    pub log: Option<Box<dyn AsyncRead + Send + Unpin>>,
+    /// Resolves when the proxy exits: `Some(code)`, or `None` if it was
+    /// killed by a signal, exactly what `remote_error_for_exit` takes.
+    pub exit: BoxFuture<'static, Option<i32>>,
+}
+
+/// Where a transport reports the connection-UI stage it has reached (Zed's
+/// `RemoteClientDelegate::set_status`).
+#[derive(Clone, Default)]
+pub struct StatusSink {
+    tx: Option<mpsc::UnboundedSender<ConnectStatus>>,
+}
+
+impl StatusSink {
+    /// A sink that drops every stage.
+    pub fn discard() -> Self {
+        Self { tx: None }
+    }
+
+    /// A sink and the receiver its stages arrive on, in order.
+    pub fn channel() -> (Self, mpsc::UnboundedReceiver<ConnectStatus>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        (Self { tx: Some(tx) }, rx)
+    }
+
+    /// Report that `status` is now in progress.
+    pub fn set(&self, status: ConnectStatus) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(status);
+        }
+    }
+}
+
+/// A way to start `hut-server proxy` for one workspace.
+pub trait Transport: Send + Sync + 'static {
+    /// Start a proxy: a fresh one (`reconnect = false`, which kills any
+    /// daemon already running for the workspace and spawns a new one), or
+    /// `proxy --reconnect`, which attaches to the running daemon and exits
+    /// with `ProxyExit::ServerNotRunning` if there is none. `Err` is a
+    /// failure before a proxy was running (connect, auth, install), with the
+    /// stage it happened at; a proxy that starts and then fails reports
+    /// through `Connection::exit`.
+    ///
+    /// A reconnect attempt drops the future if it has not resolved within
+    /// 30 s (Zed's ssh `ConnectTimeout`), so it must be safe to drop at any
+    /// await, and no reconnect may need longer: installing the server is the
+    /// first connect's work. There the 60 s bound starts when the transport
+    /// reports `StartingProxy` (after the install, as in Zed); the install's
+    /// own steps must be bounded by the transport.
+    fn connect(&self, reconnect: bool, status: StatusSink) -> BoxFuture<'_, Result<Connection, RemoteError>>;
+}

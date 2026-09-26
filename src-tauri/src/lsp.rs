@@ -5,19 +5,15 @@
 // caller falls back to the text-search tier.
 //
 // Where the server runs follows the workspace: a local anchor gets a child
-// process, an ssh anchor gets the same command run *on the host* over an
-// exec channel of the pooled connection (ssh.rs), under a login shell so the
-// host's own brew/bun/cargo PATH applies. Everything above the transport is
-// one code path: the same JSON-RPC, the same `file://` URIs (paths are
-// absolute on the remote exactly as they are here), the same status book.
-// The `Transport` enum is the whole of the difference — how bytes go out,
-// and how the thing is killed — and the reader side is a plain `Read` either
-// way (a pipe from the child, or a channel drained by a tokio task). Nothing
-// is bridged asynchronously: the client was written around a blocking reader
-// thread and a blocking writer, and the ssh variant keeps that shape rather
-// than growing a second, async client beside it.
+// process here; an SSH workspace's language servers are its hut-server's
+// (`hut_core::lsp`, the same client on the host), which the command's
+// `conn` routes to before anything here runs. The `Transport` enum is how
+// bytes go out and how the thing is killed, and the reader side is a plain
+// `Read` (a pipe from the child). Nothing is bridged asynchronously: the
+// client is written around a blocking reader thread and a blocking writer.
 //
-// Scope is deliberately small: initialize, full-text document sync, and the
+// Scope is deliberately small: initialize, full-text document sync (didOpen,
+// didChange, and didClose when the editor closes a tab), and the
 // requests the editor speaks — textDocument/definition, hover, completion,
 // references, signatureHelp and codeAction (plus codeAction/resolve and
 // workspace/executeCommand, which are how most servers actually deliver a
@@ -43,12 +39,11 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use russh::ChannelMsg;
 use serde_json::{json, Value};
 use tauri::{AppHandle, State};
 
 use crate::nav;
-use crate::ssh::{self, SshConn, SshManager};
+use crate::ssh::SshConn;
 
 /// How a server's stdin is reached, and how it is killed. The reader side
 /// isn't here: it is a `Box<dyn Read>` handed to the reader thread once,
@@ -56,21 +51,11 @@ use crate::ssh::{self, SshConn, SshManager};
 pub enum Transport {
     /// A child process on this machine. kill() is a real kill.
     Local { child: Mutex<Child>, stdin: Mutex<ChildStdin> },
-    /// The write half of an exec channel on a pooled ssh connection (the
-    /// read half is drained by a task into the reader's pipe). kill() sends
-    /// EOF and closes the channel; a server reading its stdin exits on the
-    /// EOF, and the close covers one that doesn't.
-    Ssh { write: Mutex<russh::ChannelWriteHalf<russh::client::Msg>> },
     /// An in-process pipe, for the tests: kill() drops the writer, which is
     /// the EOF the far end sees.
     #[cfg(test)]
     Pipe { write: Mutex<Option<std::io::PipeWriter>> },
 }
-
-/// A channel send that parks — the server stopped reading and the ssh window
-/// filled — must not park a command's worker forever; the same bound
-/// ssh.rs puts on remote keystrokes.
-const SSH_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
 impl Transport {
     /// One frame, whole. Callers hold no lock of their own: the per-variant
@@ -80,13 +65,6 @@ impl Transport {
             Transport::Local { stdin, .. } => {
                 let mut w = stdin.lock().unwrap();
                 w.write_all(buf).and_then(|_| w.flush()).map_err(|e| e.to_string())
-            }
-            Transport::Ssh { write } => {
-                let w = write.lock().unwrap();
-                match ssh::block_on(tokio::time::timeout(SSH_WRITE_TIMEOUT, w.data_bytes(buf.to_vec()))) {
-                    Ok(r) => r.map_err(|e| e.to_string()),
-                    Err(_) => Err("remote language server is not accepting input".into()),
-                }
             }
             #[cfg(test)]
             Transport::Pipe { write } => {
@@ -102,50 +80,11 @@ impl Transport {
             Transport::Local { child, .. } => {
                 let _ = child.lock().unwrap().kill();
             }
-            Transport::Ssh { write } => {
-                let w = write.lock().unwrap();
-                // Best effort, bounded: the connection may be the thing that
-                // died, and a close riding a dead transport must not hang the
-                // restart (or app exit) that asked for it.
-                let _ = ssh::block_on(tokio::time::timeout(SSH_WRITE_TIMEOUT, async {
-                    let _ = w.eof().await;
-                    w.close().await
-                }));
-            }
             #[cfg(test)]
             Transport::Pipe { write } => {
                 write.lock().unwrap().take();
             }
         }
-    }
-}
-
-/// The reader-side adapter for an ssh channel: a tokio task drains
-/// `ChannelMsg::Data` into an mpsc, and this drains the mpsc as a blocking
-/// `Read` for the reader thread. The task's end (channel EOF/close, or the
-/// connection going away) drops the sender, which reads as EOF here — the
-/// same signal a child's closed stdout gives.
-struct ChannelReader {
-    rx: std::sync::mpsc::Receiver<Vec<u8>>,
-    buf: Vec<u8>,
-    pos: usize,
-}
-
-impl Read for ChannelReader {
-    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
-        if self.pos >= self.buf.len() {
-            match self.rx.recv() {
-                Ok(chunk) => {
-                    self.buf = chunk;
-                    self.pos = 0;
-                }
-                Err(_) => return Ok(0),
-            }
-        }
-        let n = out.len().min(self.buf.len() - self.pos);
-        out[..n].copy_from_slice(&self.buf[self.pos..self.pos + n]);
-        self.pos += n;
-        Ok(n)
     }
 }
 
@@ -446,6 +385,18 @@ impl Server {
         }
     }
 
+    /// `didClose` a document we opened; the next sync opens it again. One
+    /// never opened (or already closed) is a no-op.
+    fn close_doc(&self, path: &str) -> Result<(), String> {
+        let uri = to_uri(path);
+        if self.opened.lock().unwrap().remove(&uri).is_none() {
+            return Ok(());
+        }
+        self.send(&json!({"jsonrpc": "2.0", "method": "textDocument/didClose", "params": {
+            "textDocument": {"uri": uri},
+        }}))
+    }
+
     pub fn kill(&self) {
         // Order matters: the reader thread checks `killed` when the pipe
         // closes, which kill() is about to make happen.
@@ -577,14 +528,13 @@ fn reader_loop(server: Arc<Server>, reader: Box<dyn Read + Send>) {
 
 /// Which server a command means: the launch command, the workspace root it
 /// runs in, and the host — this machine (`conn` None), or an ssh workspace,
-/// with the manager that owns its connection. Every command builds one of
-/// these from its wire arguments and hands it down; nothing below the
-/// commands sees a bare `conn`.
+/// whose servers are its hut-server's and are refused here. Every command
+/// builds one of these from its wire arguments and hands it down; nothing
+/// below the commands sees a bare `conn`.
 struct Target<'a> {
     root: &'a str,
     cmd: &'a [String],
     conn: Option<&'a SshConn>,
-    ssh: &'a SshManager,
 }
 
 impl Target<'_> {
@@ -615,7 +565,7 @@ fn spawn_server(
 ) -> Result<Arc<Server>, String> {
     let key = target.key();
     let spawned = match target.conn {
-        Some(conn) => spawn_remote(target.ssh, conn, target.cmd, target.root, app.clone(), book, &key),
+        Some(conn) => Err(crate::remote::unrouted(conn)),
         None => spawn_local(target.cmd, target.root, app.clone(), book, &key),
     };
     match spawned {
@@ -670,95 +620,6 @@ fn spawn_local(
     ))
 }
 
-/// The same server on the host, over an exec channel. The channel is split:
-/// its write half is the transport, its read half is drained by a task on
-/// the runtime into the reader thread's pipe (see ChannelReader). A remote
-/// that can't run the command — binary missing, `cd` failing — ends the
-/// channel at once, which the reader reports as `exited` and the handshake
-/// as "exited before answering initialize".
-fn spawn_remote(
-    ssh: &SshManager,
-    conn: &SshConn,
-    cmd: &[String],
-    root: &str,
-    app: Option<AppHandle>,
-    book: &StatusBook,
-    key: &str,
-) -> Result<Arc<Server>, String> {
-    let channel = ssh
-        .exec_stream(conn, &remote_launch_cmd(cmd, root))
-        .map_err(|e| format!("failed to start {} on {}: {e}", cmd[0], conn.host))?;
-    let (mut read, write) = channel.split();
-    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
-    tauri::async_runtime::spawn(async move {
-        while let Some(msg) = read.wait().await {
-            match msg {
-                ChannelMsg::Data { data } => {
-                    if tx.send(data.to_vec()).is_err() {
-                        break; // the reader thread is gone; nothing to feed
-                    }
-                }
-                // stderr: a local server's is /dev/null, so is this.
-                ChannelMsg::ExtendedData { .. } => {}
-                ChannelMsg::Eof | ChannelMsg::Close => break,
-                _ => {}
-            }
-        }
-        // tx drops here: EOF for the reader thread.
-    });
-    Ok(Server::over(
-        Transport::Ssh { write: Mutex::new(write) },
-        Box::new(ChannelReader { rx, buf: Vec::new(), pos: 0 }),
-        key,
-        book,
-        app,
-    ))
-}
-
-/// The command a server is started with on a remote: cd into the root, then
-/// exec the user's login shell running it. A login shell (`-l`) is what
-/// makes the host's profile apply — brew, bun, cargo and friends put
-/// themselves on PATH there, and sshd's own `$SHELL -c` skips it. The
-/// `${SHELL:-/bin/sh}` covers an account with no shell set. Arguments that
-/// need quoting get it for the inner shell, then the whole line is quoted
-/// once more for the `-c`; the plain ones (which is all of them, for every
-/// server in the table) stay bare so the command reads as itself in a log.
-/// `xcrun:` (the local Xcode lookup) becomes the bare tool, which on a mac
-/// is the same shim and on anything else the only sensible reading.
-fn remote_launch_cmd(cmd: &[String], root: &str) -> String {
-    let words: Vec<String> = cmd
-        .iter()
-        .enumerate()
-        .map(|(i, w)| {
-            let w = if i == 0 { w.strip_prefix("xcrun:").unwrap_or(w) } else { w };
-            shell_word(w)
-        })
-        .collect();
-    format!(
-        "cd {} && exec \"${{SHELL:-/bin/sh}}\" -lc {}",
-        ssh::quote_arg(root),
-        ssh::quote_arg(&words.join(" "))
-    )
-}
-
-/// A word as a POSIX shell reads it back: bare when it is only the
-/// characters no shell gives meaning to, single-quoted otherwise.
-fn shell_word(w: &str) -> String {
-    let plain = !w.is_empty()
-        && w.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-./:=@%+,".contains(&b));
-    if plain { w.to_string() } else { ssh::quote_arg(w) }
-}
-
-/// "Is `bin` runnable on the host": `command -v` under the same login shell
-/// the launch uses, so the two agree on PATH. Exit status is the answer.
-fn remote_probe_cmd(bin: &str) -> String {
-    let bin = bin.strip_prefix("xcrun:").unwrap_or(bin);
-    format!(
-        "\"${{SHELL:-/bin/sh}}\" -lc {}",
-        ssh::quote_arg(&format!("command -v {} >/dev/null 2>&1", ssh::quote_arg(bin)))
-    )
-}
-
 fn get_or_spawn(
     state: &LspState,
     target: &Target<'_>,
@@ -804,22 +665,13 @@ async fn ready_server(
     Ok(server)
 }
 
-/// Is `bin` installed — here, or on the host when `conn` is given. The
-/// local answer is nav_probe's (PATH widened for brew/bun, `xcrun:` through
-/// the toolchain); the remote one is `command -v` under a login shell on
-/// the host. ui/src/lsp.js caches the answer per (host, binary) for the run.
+/// Is `bin` installed on this machine: nav_probe's answer (PATH widened for
+/// brew/bun, `xcrun:` through the toolchain). An SSH host's is its
+/// hut-server's; one handed here reads as not installed. ui/src/lsp.js
+/// caches the answer per (host, binary) for the run.
 #[tauri::command(async)]
-pub fn lsp_probe(
-    ssh_mgr: State<'_, SshManager>,
-    bin: String,
-    conn: Option<SshConn>,
-) -> bool {
-    match conn {
-        None => nav::probe_one(&bin),
-        Some(conn) => ssh_mgr
-            .exec(&conn, &remote_probe_cmd(&bin))
-            .is_ok_and(|(_, _, code)| code == 0),
-    }
+pub fn lsp_probe(bin: String, conn: Option<SshConn>) -> bool {
+    conn.is_none() && hut_core::lsp::probe(&bin)
 }
 
 /// The last reported state for the target — { key, state, detail? } — or
@@ -844,12 +696,11 @@ pub async fn lsp_status(
 pub async fn lsp_start(
     app: AppHandle,
     state: State<'_, LspState>,
-    ssh_mgr: State<'_, SshManager>,
     root: String,
     cmd: Vec<String>,
     conn: Option<SshConn>,
 ) -> Result<Value, String> {
-    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref(), ssh: &ssh_mgr };
+    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref() };
     let _ = ready_server(&state, app, &target).await;
     Ok(state.book.get(&target.key()).unwrap_or(Value::Null))
 }
@@ -861,12 +712,11 @@ pub async fn lsp_start(
 pub async fn lsp_restart(
     app: AppHandle,
     state: State<'_, LspState>,
-    ssh_mgr: State<'_, SshManager>,
     root: String,
     cmd: Vec<String>,
     conn: Option<SshConn>,
 ) -> Result<Value, String> {
-    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref(), ssh: &ssh_mgr };
+    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref() };
     let key = target.key();
     let old = state.servers.lock().unwrap().remove(&key);
     if let Some(old) = old {
@@ -874,6 +724,24 @@ pub async fn lsp_restart(
     }
     let _ = ready_server(&state, app, &target).await;
     Ok(state.book.get(&key).unwrap_or(Value::Null))
+}
+
+/// The editor closed the document's tab: `didClose` it on the target's
+/// server, if one is running and has it open. Never starts a server.
+#[tauri::command]
+pub async fn lsp_close(
+    state: State<'_, LspState>,
+    root: String,
+    path: String,
+    cmd: Vec<String>,
+    conn: Option<SshConn>,
+) -> Result<(), String> {
+    let key = server_key(&cmd, &root, conn.as_ref());
+    let server = state.servers.lock().unwrap().get(&key).cloned();
+    match server {
+        Some(server) if server.alive.load(Ordering::SeqCst) => server.close_doc(&path),
+        _ => Ok(()),
+    }
 }
 
 /// Sync the live buffer, then issue `method` with `params` — the caller's
@@ -961,7 +829,6 @@ fn normalize(result: Value) -> Vec<Value> {
 pub async fn lsp_definition(
     app: AppHandle,
     state: State<'_, LspState>,
-    ssh_mgr: State<'_, SshManager>,
     root: String,
     path: String,
     lang_id: String,
@@ -971,7 +838,7 @@ pub async fn lsp_definition(
     text: String,
     conn: Option<SshConn>,
 ) -> Result<Vec<Value>, String> {
-    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref(), ssh: &ssh_mgr };
+    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref() };
     let result = doc_request(
         &state, app, "textDocument/definition",
         &target, &path, &lang_id, line, character, &text,
@@ -987,7 +854,6 @@ pub async fn lsp_definition(
 pub async fn lsp_hover(
     app: AppHandle,
     state: State<'_, LspState>,
-    ssh_mgr: State<'_, SshManager>,
     root: String,
     path: String,
     lang_id: String,
@@ -997,7 +863,7 @@ pub async fn lsp_hover(
     text: String,
     conn: Option<SshConn>,
 ) -> Result<Value, String> {
-    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref(), ssh: &ssh_mgr };
+    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref() };
     doc_request(
         &state, app, "textDocument/hover",
         &target, &path, &lang_id, line, character, &text,
@@ -1012,7 +878,6 @@ pub async fn lsp_hover(
 pub async fn lsp_completion(
     app: AppHandle,
     state: State<'_, LspState>,
-    ssh_mgr: State<'_, SshManager>,
     root: String,
     path: String,
     lang_id: String,
@@ -1022,7 +887,7 @@ pub async fn lsp_completion(
     text: String,
     conn: Option<SshConn>,
 ) -> Result<Value, String> {
-    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref(), ssh: &ssh_mgr };
+    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref() };
     doc_request(
         &state, app, "textDocument/completion",
         &target, &path, &lang_id, line, character, &text,
@@ -1037,7 +902,6 @@ pub async fn lsp_completion(
 pub async fn lsp_references(
     app: AppHandle,
     state: State<'_, LspState>,
-    ssh_mgr: State<'_, SshManager>,
     root: String,
     path: String,
     lang_id: String,
@@ -1047,7 +911,7 @@ pub async fn lsp_references(
     text: String,
     conn: Option<SshConn>,
 ) -> Result<Vec<Value>, String> {
-    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref(), ssh: &ssh_mgr };
+    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref() };
     let result = doc_request_params(
         &state, app, "textDocument/references",
         &target, &path, &lang_id, &text,
@@ -1067,7 +931,6 @@ pub async fn lsp_references(
 pub async fn lsp_signature_help(
     app: AppHandle,
     state: State<'_, LspState>,
-    ssh_mgr: State<'_, SshManager>,
     root: String,
     path: String,
     lang_id: String,
@@ -1077,7 +940,7 @@ pub async fn lsp_signature_help(
     text: String,
     conn: Option<SshConn>,
 ) -> Result<Value, String> {
-    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref(), ssh: &ssh_mgr };
+    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref() };
     doc_request(
         &state, app, "textDocument/signatureHelp",
         &target, &path, &lang_id, line, character, &text,
@@ -1094,7 +957,6 @@ pub async fn lsp_signature_help(
 pub async fn lsp_code_action(
     app: AppHandle,
     state: State<'_, LspState>,
-    ssh_mgr: State<'_, SshManager>,
     root: String,
     path: String,
     lang_id: String,
@@ -1107,7 +969,7 @@ pub async fn lsp_code_action(
     text: String,
     conn: Option<SshConn>,
 ) -> Result<Value, String> {
-    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref(), ssh: &ssh_mgr };
+    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref() };
     doc_request_params(
         &state, app, "textDocument/codeAction",
         &target, &path, &lang_id, &text,
@@ -1131,7 +993,6 @@ pub async fn lsp_code_action(
 pub async fn lsp_prepare_rename(
     app: AppHandle,
     state: State<'_, LspState>,
-    ssh_mgr: State<'_, SshManager>,
     root: String,
     path: String,
     lang_id: String,
@@ -1141,7 +1002,7 @@ pub async fn lsp_prepare_rename(
     text: String,
     conn: Option<SshConn>,
 ) -> Result<Value, String> {
-    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref(), ssh: &ssh_mgr };
+    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref() };
     doc_request(
         &state, app, "textDocument/prepareRename",
         &target, &path, &lang_id, line, character, &text,
@@ -1158,7 +1019,6 @@ pub async fn lsp_prepare_rename(
 pub async fn lsp_rename(
     app: AppHandle,
     state: State<'_, LspState>,
-    ssh_mgr: State<'_, SshManager>,
     root: String,
     path: String,
     lang_id: String,
@@ -1169,7 +1029,7 @@ pub async fn lsp_rename(
     text: String,
     conn: Option<SshConn>,
 ) -> Result<Value, String> {
-    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref(), ssh: &ssh_mgr };
+    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref() };
     doc_request_params(
         &state, app, "textDocument/rename",
         &target, &path, &lang_id, &text,
@@ -1189,7 +1049,6 @@ pub async fn lsp_rename(
 pub async fn lsp_formatting(
     app: AppHandle,
     state: State<'_, LspState>,
-    ssh_mgr: State<'_, SshManager>,
     root: String,
     path: String,
     lang_id: String,
@@ -1199,7 +1058,7 @@ pub async fn lsp_formatting(
     text: String,
     conn: Option<SshConn>,
 ) -> Result<Value, String> {
-    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref(), ssh: &ssh_mgr };
+    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref() };
     doc_request_params(
         &state, app, "textDocument/formatting",
         &target, &path, &lang_id, &text,
@@ -1224,13 +1083,12 @@ pub async fn lsp_formatting(
 pub async fn lsp_code_action_resolve(
     app: AppHandle,
     state: State<'_, LspState>,
-    ssh_mgr: State<'_, SshManager>,
     root: String,
     cmd: Vec<String>,
     action: Value,
     conn: Option<SshConn>,
 ) -> Result<Value, String> {
-    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref(), ssh: &ssh_mgr };
+    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref() };
     let server = ready_server(&state, app, &target).await?;
     server.request("codeAction/resolve", action).await
 }
@@ -1242,14 +1100,13 @@ pub async fn lsp_code_action_resolve(
 pub async fn lsp_execute_command(
     app: AppHandle,
     state: State<'_, LspState>,
-    ssh_mgr: State<'_, SshManager>,
     root: String,
     cmd: Vec<String>,
     command: String,
     arguments: Vec<Value>,
     conn: Option<SshConn>,
 ) -> Result<Value, String> {
-    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref(), ssh: &ssh_mgr };
+    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref() };
     let server = ready_server(&state, app, &target).await?;
     server
         .request(
@@ -1273,7 +1130,6 @@ pub async fn lsp_execute_command(
 pub async fn lsp_document_symbols(
     app: AppHandle,
     state: State<'_, LspState>,
-    ssh_mgr: State<'_, SshManager>,
     root: String,
     path: String,
     lang_id: String,
@@ -1281,7 +1137,7 @@ pub async fn lsp_document_symbols(
     text: String,
     conn: Option<SshConn>,
 ) -> Result<Value, String> {
-    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref(), ssh: &ssh_mgr };
+    let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref() };
     doc_request_params(
         &state, app, "textDocument/documentSymbol",
         &target, &path, &lang_id, &text,
@@ -1337,8 +1193,7 @@ mod tests {
             .map(String::from)
             .to_vec();
         let book = StatusBook::default();
-        let ssh = crate::ssh::SshManager::default();
-        let target = Target { root: &root, cmd: &cmd, conn: None, ssh: &ssh };
+        let target = Target { root: &root, cmd: &cmd, conn: None };
         let server = spawn_server(&target, None, &book).unwrap();
         assert_eq!(book.get(&server.key).unwrap()["state"], "starting");
         assert!(server.ensure_init(&root).await.unwrap());
@@ -1491,72 +1346,6 @@ mod tests {
         fake.join().unwrap();
         wait_dead(&server);
         assert_eq!(book.get(key).unwrap()["state"], "exited");
-    }
-
-    // --- Remote launch -------------------------------------------------------
-
-    /// The remote command: cd into the root, then a login shell (so the
-    /// host's brew/bun/cargo PATH applies) running the server. `xcrun:` is the
-    /// local Xcode lookup; on a remote it's the bare tool on PATH.
-    #[test]
-    fn remote_launch_cmd_shape() {
-        assert_eq!(
-            remote_launch_cmd(&["rust-analyzer".into()], "/srv/app"),
-            "cd '/srv/app' && exec \"${SHELL:-/bin/sh}\" -lc 'rust-analyzer'"
-        );
-        assert_eq!(
-            remote_launch_cmd(&["xcrun:clangd".into()], "/srv/app"),
-            "cd '/srv/app' && exec \"${SHELL:-/bin/sh}\" -lc 'clangd'"
-        );
-    }
-
-    /// Quoting proven the only way that counts: through a shell. Spaces, a
-    /// single quote, a dollar and a backslash reach the program as the
-    /// arguments they were, and it runs in the root — which has a quote in
-    /// its name too.
-    #[test]
-    fn remote_launch_cmd_survives_a_shell() {
-        let dir = std::env::temp_dir()
-            .join(format!("termhut-lsp-quote-{}", std::process::id()))
-            .join("it's a root");
-        std::fs::create_dir_all(&dir).unwrap();
-        let root = dir.to_string_lossy().into_owned();
-        let run = |cmd: &[&str]| {
-            let cmd: Vec<String> = cmd.iter().map(|s| s.to_string()).collect();
-            let out = Command::new("/bin/sh")
-                .arg("-c")
-                .arg(remote_launch_cmd(&cmd, &root))
-                .env_remove("SHELL") // the `${SHELL:-/bin/sh}` fallback, not this machine's zsh
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-            String::from_utf8(out.stdout).unwrap()
-        };
-        assert_eq!(
-            run(&["printf", "%s\\n", "a b", "it's", "$X", "back\\slash"]),
-            "a b\nit's\n$X\nback\\slash\n"
-        );
-        assert_eq!(run(&["pwd"]).trim_end(), root);
-        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
-    }
-
-    /// The remote probe is `command -v` under the same login shell the
-    /// launch uses, so the answer and the launch agree on PATH.
-    #[test]
-    fn remote_probe_cmd_through_a_shell() {
-        let ok = |bin: &str| {
-            Command::new("/bin/sh")
-                .arg("-c")
-                .arg(remote_probe_cmd(bin))
-                .env_remove("SHELL")
-                .status()
-                .unwrap()
-                .success()
-        };
-        assert!(ok("sh"));
-        assert!(ok("xcrun:sh"), "xcrun: is stripped on a remote");
-        assert!(!ok("no-such-binary-termhut"));
-        assert!(!ok("it's; touch /tmp/pwned"), "quoted, not interpolated");
     }
 
     /// The server map key: `cmd@root` locally, `cmd@user@host:port:root` over

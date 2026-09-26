@@ -15,7 +15,8 @@ use std::collections::HashMap;
 use serde::Serialize;
 use tauri::State;
 
-use crate::ssh::{SshConn, SshManager};
+use crate::remote::session::Sessions;
+use crate::ssh::SshConn;
 
 /// Cap on how much transcript tail the derivation reads, mirroring agents.rs's
 /// REPLAY_CAP: the tree only needs the run's recent shape, and an unbounded
@@ -231,166 +232,69 @@ fn drop_partial_first_line(s: &str, truncated: bool) -> &str {
     }
 }
 
-// Read up to READ_CAP trailing bytes of the agent's out.ndjson, local or over
-// ssh (`tail -c` runs identically on macOS and Linux).
-fn read_transcript(
-    mgr: &SshManager,
-    conn: &Option<SshConn>,
-    agent_id: &str,
-) -> Result<String, String> {
-    match conn {
-        None => {
-            let home = std::env::var("HOME").map_err(|e| e.to_string())?;
-            let path = format!("{home}/.term-hut/agents/{agent_id}/out.ndjson");
-            let bytes = std::fs::read(&path).map_err(|e| format!("cannot read transcript: {e}"))?;
-            let truncated = bytes.len() as u64 > READ_CAP;
-            let start = bytes.len().saturating_sub(READ_CAP as usize);
-            let s = String::from_utf8_lossy(&bytes[start..]).into_owned();
-            Ok(drop_partial_first_line(&s, truncated).to_string())
-        }
-        Some(c) => {
-            let cmd = format!(
-                "tail -c {cap} \"$HOME/.term-hut/agents/{id}/out.ndjson\"",
-                cap = READ_CAP,
-                id = agent_id
-            );
-            let (out, err, code) = mgr.exec(c, &cmd)?;
-            if code != 0 {
-                return Err(if err.trim().is_empty() {
-                    "cannot read transcript".into()
-                } else {
-                    err.trim().to_string()
-                });
-            }
-            // tail -c may still start mid-line whenever the file exceeds the
-            // cap; without the local size in hand, treat any cap-sized read
-            // as truncated.
-            let truncated = out.len() as u64 >= READ_CAP;
-            Ok(drop_partial_first_line(&out, truncated).to_string())
-        }
-    }
+// Read up to READ_CAP trailing bytes of the agent's out.ndjson.
+fn read_transcript(agent_id: &str) -> Result<String, String> {
+    let home = std::env::var("HOME").map_err(|e| e.to_string())?;
+    let path = format!("{home}/.term-hut/agents/{agent_id}/out.ndjson");
+    let bytes = std::fs::read(&path).map_err(|e| format!("cannot read transcript: {e}"))?;
+    let truncated = bytes.len() as u64 > READ_CAP;
+    let start = bytes.len().saturating_sub(READ_CAP as usize);
+    let s = String::from_utf8_lossy(&bytes[start..]).into_owned();
+    Ok(drop_partial_first_line(&s, truncated).to_string())
 }
 
 /// The session tree for one agent's current run, derived read-only from its
 /// transcript. `live` comes from the caller (agents_list already probed it);
-/// `label` is the display label the popover head shows.
+/// `label` is the display label the popover head shows. An SSH workspace's
+/// agents are its hut-server's (`hut_core::housekeep`).
 #[tauri::command(async)]
 pub fn housekeep_session_tree(
-    ssh_mgr: State<'_, SshManager>,
     agent_id: String,
     label: Option<String>,
     live: bool,
     conn: Option<SshConn>,
 ) -> Result<SessionTree, String> {
+    crate::remote::local_only(conn.as_ref())?;
     check_id(&agent_id)?;
-    let transcript = read_transcript(ssh_mgr.inner(), &conn, &agent_id)?;
+    let transcript = read_transcript(&agent_id)?;
     Ok(derive_session_tree(label.as_deref().unwrap_or(""), &transcript, live))
 }
 
-// --- #58: worktree marker + a dirty readout that outlives the run ----------
+// --- #58: the leftover worktree a run's cwd sits in ------------------------
 //
 // An agent whose cwd sits under some repo's `.claude/worktrees/` wears a
-// worktree glyph on its card, and a finished run's uncommitted changes must
-// keep showing: the process is gone, but the leftover worktree still holds
-// the diff — so the chip is DERIVED at read time from the tree on disk, never
-// from run-time state that dies with the agent.
-
-use crate::worktrees;
-
-/// The worktree an agent cwd lives in: `<repo>/.claude/worktrees/<name>`.
-#[derive(Serialize, Debug, PartialEq, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct WorktreeMark {
-    /// The owning repo root (everything before `/.claude/worktrees/`).
-    pub repo: String,
-    pub name: String,
-    /// The worktree root itself — the cwd may be deeper inside it.
-    pub path: String,
-}
-
-/// Pure: which Claude worktree (if any) a cwd sits in. Follows the same
-/// path convention worktrees.rs scans (`<repo>/.claude/worktrees/<name>`).
-pub(crate) fn worktree_of_cwd(cwd: &str) -> Option<WorktreeMark> {
-    const SEG: &str = "/.claude/worktrees/";
-    let cwd = cwd.trim_end_matches('/');
-    let at = cwd.find(SEG)?;
-    let repo = &cwd[..at];
-    let rest = &cwd[at + SEG.len()..];
-    let name = rest.split('/').next().filter(|s| !s.is_empty())?;
-    if repo.is_empty() {
-        return None;
-    }
-    Some(WorktreeMark {
-        repo: repo.to_string(),
-        name: name.to_string(),
-        path: format!("{repo}{SEG}{name}"),
-    })
-}
-
-/// Dirty flag + line counts for a worktree, read from the tree on disk right
-/// now (which is what lets the chip outlive the run). Errors propagate — a
-/// broken repo must not render as clean.
-pub(crate) fn worktree_dirty_stat(
-    mgr: &SshManager,
-    conn: &Option<SshConn>,
-    wt_path: &str,
-) -> Result<(bool, u64, u64), String> {
-    let status = worktrees::git_out(mgr, conn, wt_path, &["status", "--porcelain", "-z"])?;
-    if status.is_empty() {
-        return Ok((false, 0, 0));
-    }
-    let untracked = worktrees::untracked_list(mgr, conn, wt_path);
-    let stats = worktrees::diff_stats(mgr, conn, wt_path, &untracked);
-    Ok((
-        true,
-        stats["added"].as_u64().unwrap_or(0),
-        stats["deleted"].as_u64().unwrap_or(0),
-    ))
-}
-
-// Does the worktree still exist on its host? A cleaned-up worktree means the
-// marks disappear rather than erroring the card.
-fn dir_exists(mgr: &SshManager, conn: &Option<SshConn>, path: &str) -> bool {
-    match conn {
-        None => std::path::Path::new(path).is_dir(),
-        Some(c) => {
-            let cmd = format!("test -d {}", shq(path));
-            mgr.exec(c, &cmd).map(|(_, _, code)| code == 0).unwrap_or(false)
-        }
-    }
-}
-
-// Single-quote for a POSIX shell (same shape agents.rs/worktrees.rs use).
-fn shq(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
-}
+// worktree glyph on its card, and a finished run's uncommitted changes keep
+// showing: the chip is derived at read time from the tree on disk
+// (`hut_core::housekeep::footprint`), never from run-time state that dies
+// with the agent.
 
 /// The card's footprint for one agent cwd:
 /// { worktree: {repo,name,path}|null, exists, dirty, added, deleted }.
-/// Callable during the run and after it — the answer comes from the leftover
-/// worktree, so a finished-but-uncommitted run keeps its chip until the tree
-/// is committed or cleaned.
+/// Callable during the run and after it. An SSH workspace's is its
+/// hut-server's.
 #[tauri::command(async)]
-pub fn housekeep_footprint(
-    ssh_mgr: State<'_, SshManager>,
-    cwd: String,
-    conn: Option<SshConn>,
-) -> Result<serde_json::Value, String> {
-    let Some(mark) = worktree_of_cwd(&cwd) else {
-        return Ok(serde_json::json!({
-            "worktree": null, "exists": false, "dirty": false, "added": 0, "deleted": 0,
-        }));
-    };
-    let mgr = ssh_mgr.inner();
-    if !dir_exists(mgr, &conn, &mark.path) {
-        return Ok(serde_json::json!({
-            "worktree": mark, "exists": false, "dirty": false, "added": 0, "deleted": 0,
-        }));
-    }
-    let (dirty, added, deleted) = worktree_dirty_stat(mgr, &conn, &mark.path)?;
-    Ok(serde_json::json!({
-        "worktree": mark, "exists": true, "dirty": dirty, "added": added, "deleted": deleted,
-    }))
+pub fn housekeep_footprint(cwd: String, conn: Option<SshConn>) -> Result<serde_json::Value, String> {
+    crate::remote::local_only(conn.as_ref())?;
+    hut_core::housekeep::footprint(&cwd).map_err(|e| e.to_string())
+}
+
+// --- the sweep's host ---------------------------------------------------------
+//
+// The broom drawer (#59–#61) sweeps every repo the user has anchored, on this
+// machine and on SSH hosts alike, in one pass. Its commands take many targets
+// and no `conn`, so the app runs each target where its repo is: this
+// machine's through `hut_core::housekeep` directly, an SSH host's on that
+// host's hut-server session (`housekeep_scan_repo`,
+// `housekeep_remove_leftover`), like every other workspace command. The
+// removal is a mutation there: one the daemon died on is verified, never
+// resent.
+
+/// Runs a sweep command on an SSH target's hut-server.
+pub(crate) type Remote<'a> = &'a (dyn Fn(&SshConn, &str, serde_json::Value) -> Result<serde_json::Value, String> + Sync);
+
+/// The app's SSH sessions as a [`Remote`].
+fn on_sessions(sessions: &Sessions) -> impl Fn(&SshConn, &str, serde_json::Value) -> Result<serde_json::Value, String> + Sync + '_ {
+    move |conn, cmd, args| crate::ssh::block_on(sessions.call(conn, cmd, args))
 }
 
 // ---------------------------------------------------------------------------
@@ -581,14 +485,14 @@ mod session_tree_tests {
 //
 // Every leftover worktree and branch across repos and hosts, each triaged:
 // dirty?, merged?, ahead-count, age. The read is agent-dir-free on purpose —
-// `git worktree list` on each repo (through the same conn seam worktrees.rs
-// routes) is the source of truth, so leftovers from runs the app never saw
-// still show up. Triage policy (mockup header): clean+merged = safe,
+// `git worktree list` on each repo (on its host, see "the sweep's
+// host") is the source of truth, so leftovers from runs the app
+// never saw still show up. Triage policy (mockup header): clean+merged = safe,
 // pre-checked for one-click removal; clean+unmerged = keep or make a PR;
 // dirty = never auto-removed, review first.
 
 /// One repo to sweep. `host` is the display label for grouping ("deck.local");
-/// None = local. `conn` routes git exactly like every worktrees.rs command.
+/// None = local. `conn` names the SSH host the repo is on, if any.
 #[derive(serde::Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanTarget {
@@ -599,87 +503,10 @@ pub struct ScanTarget {
     pub conn: Option<SshConn>,
 }
 
-/// One leftover: a Claude worktree (`kind: "wt"`) or a stranded agent branch
-/// (`kind: "br"`).
-#[derive(Serialize, Debug, PartialEq, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct Leftover {
-    pub kind: String,
-    pub repo: String,
-    pub host: Option<String>,
-    /// Worktree name + path (wt rows only).
-    pub name: Option<String>,
-    pub path: Option<String>,
-    pub branch: Option<String>,
-    pub dirty: bool,
-    pub added: u64,
-    pub deleted: u64,
-    pub merged: bool,
-    pub ahead: u64,
-    pub age_days: u64,
-    pub safe: bool,
-}
-
-/// The triage rule, in one place: "safe" = clean AND fully merged. Dirty is
-/// never safe, unmerged is never safe — everything else in E11 (pre-checking,
-/// removal, auto-clean) builds on this single predicate.
-pub(crate) fn is_safe(dirty: bool, merged: bool) -> bool {
-    !dirty && merged
-}
-
-/// Whole days between a last-activity timestamp and now, clamped at zero.
-pub(crate) fn age_days(now_secs: u64, activity_secs: u64) -> u64 {
-    now_secs.saturating_sub(activity_secs) / 86_400
-}
-
-fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
-// Last activity on a branch: the newest reflog entry (the last time the ref
-// moved — covers "worktree created 6 days ago off an old commit"), falling
-// back to the tip commit's own time where the reflog is absent or pruned.
-fn branch_activity(mgr: &SshManager, conn: &Option<SshConn>, repo: &str, branch: &str) -> u64 {
-    let parse = |out: String| out.trim().parse::<u64>().ok();
-    worktrees::git_raw(mgr, conn, repo, &["log", "-g", "-1", "--format=%ct", branch])
-        .ok()
-        .filter(|(_, _, ok)| *ok)
-        .and_then(|(o, _, _)| parse(o))
-        .or_else(|| {
-            worktrees::git_raw(mgr, conn, repo, &["log", "-1", "--format=%ct", branch, "--"])
-                .ok()
-                .filter(|(_, _, ok)| *ok)
-                .and_then(|(o, _, _)| parse(o))
-        })
-        .unwrap_or(0)
-}
-
-// Is `branch` fully merged into the repo root's HEAD? merge-base
-// --is-ancestor answers with its exit status; a git failure reads as NOT
-// merged — the conservative side (a branch we can't vouch for is not safe).
-fn branch_merged(mgr: &SshManager, conn: &Option<SshConn>, repo: &str, branch: &str) -> bool {
-    worktrees::git_raw(mgr, conn, repo, &["merge-base", "--is-ancestor", branch, "HEAD"])
-        .map(|(_, _, ok)| ok)
-        .unwrap_or(false)
-}
-
-// Commits on `branch` that HEAD doesn't have.
-fn branch_ahead(mgr: &SshManager, conn: &Option<SshConn>, repo: &str, branch: &str) -> u64 {
-    let range = format!("HEAD..{branch}");
-    worktrees::git_raw(mgr, conn, repo, &["rev-list", "--count", &range])
-        .ok()
-        .filter(|(_, _, ok)| *ok)
-        .and_then(|(o, _, _)| o.trim().parse().ok())
-        .unwrap_or(0)
-}
-
-/// The branch namespaces an agent leaves behind: the app's own worktree
-/// branches (`hut/`, see worktrees.rs create_worktree) and Claude's
-/// (`claude/`). User branches are never inventoried, let alone deleted.
-const AGENT_BRANCH_NS: [&str; 2] = ["hut/", "claude/"];
+pub use hut_core::housekeep::Leftover;
+use hut_core::housekeep::now_secs;
+#[cfg(test)]
+use hut_core::housekeep::{age_days, is_safe};
 
 /// The live worktrees to leave alone, keyed by the host they are live ON
 /// ("" = local, the key the fleet groups by). Keyed rather than flat because
@@ -696,103 +523,59 @@ fn excludes_for<'a>(map: &'a ExcludeMap, host: &Option<String>) -> &'a [String] 
         .unwrap_or(&[])
 }
 
-/// Sweep one repo for leftovers. `exclude_paths` are the worktrees of
-/// still-running agents (the caller knows liveness; a live run's worktree is
-/// not a leftover). Branches checked out by ANY worktree are not `br` rows —
-/// they belong to that worktree's row or to the user.
+/// Sweep one repo for leftovers, on the host `conn` names, its rows tagged
+/// `host`. `exclude_paths` are the worktrees of still-running agents (the
+/// caller knows liveness; a live run's worktree is not a leftover).
 pub(crate) fn scan_repo(
-    mgr: &SshManager,
+    remote: Remote,
     conn: &Option<SshConn>,
     repo: &str,
     host: &Option<String>,
     exclude_paths: &[String],
     now: u64,
 ) -> Result<Vec<Leftover>, String> {
-    let listed = worktrees::git_out(mgr, conn, repo, &["worktree", "list", "--porcelain"])?;
-    let entries = worktrees::parse_worktree_list(&listed);
-    // git prints RESOLVED paths (on macOS /var/... becomes /private/var/...),
-    // so a caller's exclude path also joins the set canonicalized — otherwise
-    // a live agent's worktree sneaks back in as a "leftover" through the
-    // symlinked spelling. Remote paths stay string-compared: there is no
-    // local filesystem to resolve them against.
-    let mut exclude: Vec<String> = exclude_paths.to_vec();
-    if conn.is_none() {
-        for e in exclude_paths {
-            if let Ok(c) = std::fs::canonicalize(e) {
-                exclude.push(c.to_string_lossy().into_owned());
-            }
+    let mut rows = match conn {
+        None => hut_core::housekeep::scan_repo(repo, exclude_paths, now).map_err(|e| e.to_string())?,
+        Some(c) => {
+            let args = serde_json::json!({ "repo": repo, "exclude": exclude_paths, "now": now });
+            serde_json::from_value(remote(c, "housekeep_scan_repo", args)?)
+                .map_err(|e| format!("housekeep_scan_repo: unexpected reply: {e}"))?
         }
-    }
-    let mut rows = vec![];
-    let mut checked_out: Vec<String> = vec![];
-    for (path, branch) in &entries {
-        if let Some(b) = branch {
-            checked_out.push(b.clone());
-        }
-        if !path.contains("/.claude/worktrees/") || exclude.iter().any(|e| e == path) {
-            continue;
-        }
-        let name = path.rsplit('/').next().unwrap_or(path).to_string();
-        // An unreadable worktree must not read as clean: a failed stat counts
-        // as dirty-with-unknown-counts, which keeps it out of "safe".
-        let (dirty, added, deleted) = worktree_dirty_stat(mgr, conn, path).unwrap_or((true, 0, 0));
-        let merged = branch.as_deref().is_some_and(|b| branch_merged(mgr, conn, repo, b));
-        let ahead = branch.as_deref().map_or(0, |b| branch_ahead(mgr, conn, repo, b));
-        let activity = match branch.as_deref() {
-            Some(b) => branch_activity(mgr, conn, repo, b),
-            None => 0,
-        };
-        rows.push(Leftover {
-            kind: "wt".into(),
-            repo: repo.to_string(),
-            host: host.clone(),
-            name: Some(name),
-            path: Some(path.clone()),
-            branch: branch.clone(),
-            dirty,
-            added,
-            deleted,
-            merged,
-            ahead,
-            age_days: age_days(now, activity),
-            safe: is_safe(dirty, merged),
-        });
-    }
-
-    // Stranded agent branches: hut/ and claude/ refs no worktree holds.
-    let (out, _, ok) = worktrees::git_raw(
-        mgr,
-        conn,
-        repo,
-        &["for-each-ref", "--format=%(refname:short)", "refs/heads/hut", "refs/heads/claude"],
-    )?;
-    if ok {
-        for b in out.lines().map(str::trim).filter(|b| !b.is_empty()) {
-            if !AGENT_BRANCH_NS.iter().any(|ns| b.starts_with(ns)) {
-                continue;
-            }
-            if checked_out.iter().any(|c| c == b) {
-                continue;
-            }
-            let merged = branch_merged(mgr, conn, repo, b);
-            rows.push(Leftover {
-                kind: "br".into(),
-                repo: repo.to_string(),
-                host: host.clone(),
-                name: None,
-                path: None,
-                branch: Some(b.to_string()),
-                dirty: false,
-                added: 0,
-                deleted: 0,
-                merged,
-                ahead: branch_ahead(mgr, conn, repo, b),
-                age_days: age_days(now, branch_activity(mgr, conn, repo, b)),
-                safe: is_safe(false, merged),
-            });
-        }
+    };
+    for row in &mut rows {
+        row.host = host.clone();
     }
     Ok(rows)
+}
+
+/// One repo's sweep, the per-host half of [`housekeep_scan`] as a workspace
+/// command: an SSH `conn` runs it on that host's hut-server (routed there
+/// before this arm), so here it is this machine's.
+#[tauri::command(async)]
+pub fn housekeep_scan_repo(
+    repo: String,
+    exclude: Option<Vec<String>>,
+    now: Option<u64>,
+    conn: Option<SshConn>,
+) -> Result<Vec<Leftover>, String> {
+    crate::remote::local_only(conn.as_ref())?;
+    let now = now.unwrap_or_else(now_secs);
+    hut_core::housekeep::scan_repo(&repo, &exclude.unwrap_or_default(), now).map_err(|e| e.to_string())
+}
+
+/// One leftover's removal, the per-host half of [`housekeep_remove`] as a
+/// workspace command (see [`housekeep_scan_repo`]).
+#[tauri::command(async)]
+pub fn housekeep_remove_leftover(
+    kind: String,
+    repo: String,
+    path: Option<String>,
+    branch: Option<String>,
+    conn: Option<SshConn>,
+) -> Result<serde_json::Value, String> {
+    let item = RemoveItem { kind, repo, path, branch, conn: None };
+    crate::remote::local_only(conn.as_ref())?;
+    remove_leftover(&|_: &SshConn, _: &str, _: serde_json::Value| unreachable!("a local item"), &item)
 }
 
 /// Sweep every target repo (local and remote alike) and return
@@ -800,17 +583,17 @@ pub(crate) fn scan_repo(
 /// contributes an error entry, never sinks the whole sweep.
 #[tauri::command(async)]
 pub fn housekeep_scan(
-    ssh_mgr: State<'_, SshManager>,
+    sessions: State<'_, Sessions>,
     targets: Vec<ScanTarget>,
     exclude_paths: Option<ExcludeMap>,
 ) -> serde_json::Value {
-    let mgr = ssh_mgr.inner();
+    let remote = on_sessions(sessions.inner());
     let exclude = exclude_paths.unwrap_or_default();
     let now = now_secs();
     let mut rows: Vec<Leftover> = vec![];
     let mut errors: Vec<serde_json::Value> = vec![];
     for t in &targets {
-        match scan_repo(mgr, &t.conn, &t.repo, &t.host, excludes_for(&exclude, &t.host), now) {
+        match scan_repo(&remote, &t.conn, &t.repo, &t.host, excludes_for(&exclude, &t.host), now) {
             Ok(mut r) => rows.append(&mut r),
             Err(e) => errors.push(serde_json::json!({
                 "repo": t.repo, "host": t.host, "error": e,
@@ -842,45 +625,19 @@ pub struct RemoveItem {
     pub conn: Option<SshConn>,
 }
 
-/// Remove one leftover. Worktrees: refuse dirty (re-checked NOW, not trusted
-/// from the scan), `worktree remove` without --force, prune, then `branch -d`
-/// on its branch — merged is what -d enforces, so a branch that gained
-/// commits since the scan survives (reported, not fatal). Stranded branches:
-/// `branch -d`, and only inside the agent namespaces the scan inventories —
-/// a forged call cannot reach user branches through this door.
-pub(crate) fn remove_leftover(
-    mgr: &SshManager,
-    item: &RemoveItem,
-) -> Result<serde_json::Value, String> {
-    let conn = &item.conn;
-    match item.kind.as_str() {
-        "wt" => {
-            let path = item.path.as_deref().ok_or("worktree row without a path")?;
-            let (dirty, added, deleted) = worktree_dirty_stat(mgr, conn, path)?;
-            if dirty {
-                return Err(format!(
-                    "refusing to remove {path}: +{added} -{deleted} uncommitted — review or commit first"
-                ));
-            }
-            worktrees::git_out(mgr, conn, &item.repo, &["worktree", "remove", "--", path])?;
-            let _ = worktrees::git_raw(mgr, conn, &item.repo, &["worktree", "prune"]);
-            let branch_deleted = match item.branch.as_deref() {
-                Some(b) => worktrees::git_raw(mgr, conn, &item.repo, &["branch", "-d", "--", b])
-                    .map(|(_, _, ok)| ok)
-                    .unwrap_or(false),
-                None => false,
-            };
-            Ok(serde_json::json!({ "removed": path, "branchDeleted": branch_deleted }))
+/// Remove one leftover on the host its `conn` names
+/// (`hut_core::housekeep::remove_leftover`): a worktree re-checked and
+/// refused if dirty, removed without `--force` and its branch deleted with
+/// `-d`; a branch row deleted with `-d`, and only inside the agent
+/// namespaces.
+pub(crate) fn remove_leftover(remote: Remote, item: &RemoveItem) -> Result<serde_json::Value, String> {
+    match &item.conn {
+        None => hut_core::housekeep::remove_leftover(&item.kind, &item.repo, item.path.as_deref(), item.branch.as_deref())
+            .map_err(|e| e.to_string()),
+        Some(c) => {
+            let args = serde_json::json!({ "kind": item.kind, "repo": item.repo, "path": item.path, "branch": item.branch });
+            remote(c, "housekeep_remove_leftover", args)
         }
-        "br" => {
-            let b = item.branch.as_deref().ok_or("branch row without a branch")?;
-            if !AGENT_BRANCH_NS.iter().any(|ns| b.starts_with(ns)) {
-                return Err(format!("refusing to delete non-agent branch {b}"));
-            }
-            worktrees::git_out(mgr, conn, &item.repo, &["branch", "-d", "--", b])?;
-            Ok(serde_json::json!({ "removed": b, "branchDeleted": true }))
-        }
-        k => Err(format!("unknown leftover kind: {k}")),
     }
 }
 
@@ -889,11 +646,8 @@ pub(crate) fn remove_leftover(
 /// per-row errors, never batch-fatal, so the drawer can refresh and show
 /// exactly which rows resisted.
 #[tauri::command(async)]
-pub fn housekeep_remove(
-    ssh_mgr: State<'_, SshManager>,
-    items: Vec<RemoveItem>,
-) -> Vec<serde_json::Value> {
-    let mgr = ssh_mgr.inner();
+pub fn housekeep_remove(sessions: State<'_, Sessions>, items: Vec<RemoveItem>) -> Vec<serde_json::Value> {
+    let remote = on_sessions(sessions.inner());
     items
         .iter()
         .map(|item| {
@@ -902,7 +656,7 @@ pub fn housekeep_remove(
                 "path": item.path, "branch": item.branch,
             });
             let mut v = base;
-            match remove_leftover(mgr, item) {
+            match remove_leftover(&remote, item) {
                 Ok(r) => {
                     v["ok"] = serde_json::json!(true);
                     if let Some(obj) = r.as_object() {
@@ -991,7 +745,7 @@ fn remove_item_for(row: &Leftover, targets: &[ScanTarget]) -> RemoveItem {
 /// ON), report the stale dirty ones for the bell. Returns
 /// { removed: [per-row results], belled: [rows] }.
 pub(crate) fn autoclean_sweep(
-    mgr: &SshManager,
+    remote: Remote,
     rows: &[Leftover],
     targets: &[ScanTarget],
     policy: &AutoCleanPolicy,
@@ -1001,7 +755,7 @@ pub(crate) fn autoclean_sweep(
         .iter()
         .map(|row| {
             let item = remove_item_for(row, targets);
-            match remove_leftover(mgr, &item) {
+            match remove_leftover(remote, &item) {
                 Ok(r) => serde_json::json!({
                     "ok": true, "repo": row.repo, "host": row.host,
                     "path": row.path, "branch": row.branch,
@@ -1023,26 +777,26 @@ pub(crate) fn autoclean_sweep(
 /// Returns { removed, belled, errors }.
 #[tauri::command(async)]
 pub fn housekeep_autoclean(
-    ssh_mgr: State<'_, SshManager>,
+    sessions: State<'_, Sessions>,
     targets: Vec<ScanTarget>,
     exclude_paths: Option<ExcludeMap>,
     policy: Option<AutoCleanPolicy>,
 ) -> serde_json::Value {
-    let mgr = ssh_mgr.inner();
+    let remote = on_sessions(sessions.inner());
     let exclude = exclude_paths.unwrap_or_default();
     let policy = policy.unwrap_or_default();
     let now = now_secs();
     let mut rows: Vec<Leftover> = vec![];
     let mut errors: Vec<serde_json::Value> = vec![];
     for t in &targets {
-        match scan_repo(mgr, &t.conn, &t.repo, &t.host, excludes_for(&exclude, &t.host), now) {
+        match scan_repo(&remote, &t.conn, &t.repo, &t.host, excludes_for(&exclude, &t.host), now) {
             Ok(mut r) => rows.append(&mut r),
             Err(e) => errors.push(serde_json::json!({
                 "repo": t.repo, "host": t.host, "error": e,
             })),
         }
     }
-    let mut out = autoclean_sweep(mgr, &rows, &targets, &policy);
+    let mut out = autoclean_sweep(&remote, &rows, &targets, &policy);
     out["errors"] = serde_json::json!(errors);
     out
 }
@@ -1050,10 +804,21 @@ pub fn housekeep_autoclean(
 // ---------------------------------------------------------------------------
 
 // Shared fixture plumbing for the on-disk tests: real temp git repos with
-// real worktrees, exercised through the same SshManager::default() seam the
-// commands use (conn = None → the exact local git the app runs).
+// real worktrees, through the same functions the commands run (conn = None →
+// this machine's git, via hut-core); an SSH target would go to `no_remote`,
+// which no test here reaches.
 #[cfg(test)]
 pub(crate) mod fixtures {
+    /// The [`super::Remote`] of a test with no SSH host: reaching it fails
+    /// the test.
+    pub(crate) fn no_remote(
+        conn: &crate::ssh::SshConn,
+        cmd: &str,
+        _: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        panic!("{cmd} went to {} in a local-only test", conn.host)
+    }
+
     pub(crate) fn git(dir: &std::path::Path, args: &[&str]) {
         let out = std::process::Command::new("git")
             .arg("-C")
@@ -1103,68 +868,6 @@ pub(crate) mod fixtures {
 }
 
 #[cfg(test)]
-mod footprint_tests {
-    use super::fixtures::*;
-    use super::*;
-
-    #[test]
-    fn worktree_of_cwd_parses_the_claude_convention() {
-        let m = worktree_of_cwd("/Users/x/code/term.hut/.claude/worktrees/release-notes-0816")
-            .expect("a worktree cwd");
-        assert_eq!(m.repo, "/Users/x/code/term.hut");
-        assert_eq!(m.name, "release-notes-0816");
-        assert_eq!(m.path, "/Users/x/code/term.hut/.claude/worktrees/release-notes-0816");
-    }
-
-    #[test]
-    fn worktree_of_cwd_maps_deep_cwds_to_the_worktree_root() {
-        let m = worktree_of_cwd("/r/.claude/worktrees/wt/src/deep/dir/").unwrap();
-        assert_eq!(m.path, "/r/.claude/worktrees/wt");
-        assert_eq!(m.name, "wt");
-    }
-
-    #[test]
-    fn worktree_of_cwd_rejects_plain_and_degenerate_paths() {
-        assert_eq!(worktree_of_cwd("/Users/x/code/term.hut"), None);
-        assert_eq!(worktree_of_cwd("/r/.claude/worktrees/"), None);
-        assert_eq!(worktree_of_cwd("/.claude/worktrees/wt"), None, "empty repo root");
-        assert_eq!(worktree_of_cwd(""), None);
-    }
-
-    #[test]
-    fn dirty_stat_reads_the_leftover_tree_clean_and_dirty() {
-        let repo = temp_repo("dirtystat");
-        let wt = add_worktree(&repo, "wt1", "hut/wt1");
-        let mgr = SshManager::default();
-
-        let (dirty, a, d) = worktree_dirty_stat(&mgr, &None, wt.to_str().unwrap()).unwrap();
-        assert!(!dirty, "a fresh worktree is clean");
-        assert_eq!((a, d), (0, 0));
-
-        // Dirty it the way a run does: edit tracked, drop an untracked file.
-        std::fs::write(wt.join("a.txt"), "one\nchanged\nplus\n").unwrap();
-        std::fs::write(wt.join("new.txt"), "x\ny\n").unwrap();
-        let (dirty, a, d) = worktree_dirty_stat(&mgr, &None, wt.to_str().unwrap()).unwrap();
-        assert!(dirty);
-        assert_eq!(a, 4, "2 tracked additions + 2 untracked lines");
-        assert_eq!(d, 1, "the replaced tracked line");
-
-        // The chip's whole point: the numbers are derivable with no process
-        // state at all — this very call IS the after-the-run read.
-        let _ = std::fs::remove_dir_all(&repo);
-    }
-
-    #[test]
-    fn dirty_stat_errors_on_a_broken_repo_instead_of_reading_clean() {
-        let dir = std::env::temp_dir().join(format!("hut-hk-norepo-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let err = worktree_dirty_stat(&SshManager::default(), &None, dir.to_str().unwrap());
-        let _ = std::fs::remove_dir_all(&dir);
-        assert!(err.is_err(), "a non-repo must error, not report clean");
-    }
-}
-
-#[cfg(test)]
 mod scan_tests {
     use super::fixtures::*;
     use super::*;
@@ -1173,7 +876,7 @@ mod scan_tests {
 
     fn scan(repo: &std::path::Path, exclude: &[String]) -> Vec<Leftover> {
         scan_repo(
-            &SshManager::default(),
+            &no_remote,
             &None,
             repo.to_str().unwrap(),
             &Some("h1".into()),
@@ -1294,7 +997,7 @@ mod scan_tests {
     fn a_broken_repo_errors_instead_of_reporting_empty() {
         let dir = std::env::temp_dir().join(format!("hut-hk-scan-norepo-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let r = scan_repo(&SshManager::default(), &None, dir.to_str().unwrap(), &None, &[], NOW);
+        let r = scan_repo(&no_remote, &None, dir.to_str().unwrap(), &None, &[], NOW);
         let _ = std::fs::remove_dir_all(&dir);
         assert!(r.is_err(), "the command surfaces this per-target, never batch-fatally");
     }
@@ -1329,8 +1032,7 @@ mod remove_tests {
     fn safe_worktree_removal_deletes_tree_and_branch() {
         let repo = temp_repo("rm_safe");
         let wt = add_worktree(&repo, "done", "claude/done");
-        let mgr = SshManager::default();
-        let r = remove_leftover(&mgr, &item("wt", &repo, Some(&wt), Some("claude/done")))
+        let r = remove_leftover(&no_remote, &item("wt", &repo, Some(&wt), Some("claude/done")))
             .expect("safe removal succeeds");
         assert!(!wt.exists(), "the worktree directory is gone");
         assert!(!branch_exists(&repo, "claude/done"), "the branch is deleted");
@@ -1344,7 +1046,7 @@ mod remove_tests {
         let wt = add_worktree(&repo, "mess", "claude/mess");
         std::fs::write(wt.join("a.txt"), "one\nedited\n").unwrap();
         let err = remove_leftover(
-            &SshManager::default(),
+            &no_remote,
             &item("wt", &repo, Some(&wt), Some("claude/mess")),
         )
         .expect_err("a dirty worktree must be refused — there is no force flag to pass");
@@ -1364,7 +1066,7 @@ mod remove_tests {
         git(&wt, &["commit", "-qm", "wip"]);
         git(&repo, &["worktree", "remove", "--force", wt.to_str().unwrap()]);
         let err = remove_leftover(
-            &SshManager::default(),
+            &no_remote,
             &item("br", &repo, None, Some("claude/wip")),
         )
         .expect_err("-d refuses unmerged branches");
@@ -1378,7 +1080,7 @@ mod remove_tests {
         let repo = temp_repo("rm_ns");
         git(&repo, &["branch", "feature/mine"]);
         let err = remove_leftover(
-            &SshManager::default(),
+            &no_remote,
             &item("br", &repo, None, Some("feature/mine")),
         )
         .expect_err("user branches are not reachable through this door");
@@ -1395,14 +1097,13 @@ mod remove_tests {
         std::fs::write(dirty.join("a.txt"), "one\nedited\n").unwrap();
         let ok2 = add_worktree(&repo, "safe2", "hut/safe2");
 
-        let mgr = SshManager::default();
         let items = vec![
             item("wt", &repo, Some(&ok1), Some("claude/safe1")),
             item("wt", &repo, Some(&dirty), Some("claude/mess")),
             item("wt", &repo, Some(&ok2), Some("hut/safe2")),
         ];
         let results: Vec<serde_json::Value> =
-            items.iter().map(|i| match remove_leftover(&mgr, i) {
+            items.iter().map(|i| match remove_leftover(&no_remote, i) {
                 Ok(_) => serde_json::json!({ "ok": true }),
                 Err(e) => serde_json::json!({ "ok": false, "error": e }),
             }).collect();
@@ -1488,13 +1189,12 @@ mod autoclean_tests {
         let dirty = add_worktree(&repo, "mess", "claude/mess");
         std::fs::write(dirty.join("a.txt"), "one\nedited\n").unwrap();
 
-        let mgr = SshManager::default();
         let targets = vec![ScanTarget { repo: repo.to_string_lossy().into_owned(), host: None, conn: None }];
-        let rows = scan_repo(&mgr, &None, targets[0].repo.as_str(), &None, &[], now_secs()).unwrap();
+        let rows = scan_repo(&no_remote, &None, targets[0].repo.as_str(), &None, &[], now_secs()).unwrap();
         // days: 0 — everything counts as stale, so the gate under test is
         // purely the dirty/safe split.
         let on = AutoCleanPolicy { enabled: true, days: 0 };
-        let out = autoclean_sweep(&mgr, &rows, &targets, &on);
+        let out = autoclean_sweep(&no_remote, &rows, &targets, &on);
 
         let removed = out["removed"].as_array().unwrap();
         assert_eq!(removed.len(), 1);
@@ -1506,8 +1206,8 @@ mod autoclean_tests {
         assert_eq!(belled[0]["dirty"], true);
 
         // The same sweep with the shipped default: nothing at all is removed.
-        let rows = scan_repo(&mgr, &None, targets[0].repo.as_str(), &None, &[], now_secs()).unwrap();
-        let out = autoclean_sweep(&mgr, &rows, &targets, &AutoCleanPolicy::default());
+        let rows = scan_repo(&no_remote, &None, targets[0].repo.as_str(), &None, &[], now_secs()).unwrap();
+        let out = autoclean_sweep(&no_remote, &rows, &targets, &AutoCleanPolicy::default());
         assert!(out["removed"].as_array().unwrap().is_empty());
         assert!(dirty.exists());
         let _ = std::fs::remove_dir_all(&repo);

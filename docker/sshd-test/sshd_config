@@ -1,0 +1,29 @@
+# sshd for the test fixture: key auth for the single `hut` user, nothing else.
+# Logs go to stderr (sshd -e) so `docker logs` shows auth failures.
+Port 22
+HostKey /etc/ssh/ssh_host_ed25519_key
+HostKey /etc/ssh/ssh_host_rsa_key
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+AllowUsers hut
+AuthorizedKeysFile .ssh/authorized_keys
+# The tmpfs-home switches mount a fresh filesystem over $HOME at start; its
+# mode is fixed up by entrypoint.sh, but StrictModes' ownership walk is not
+# what these tests are about, so it is off rather than a source of flakes.
+StrictModes no
+# The suites open many oracle connections at once. OpenSSH's default
+# (10:30:100) randomly drops unauthenticated connections past 10, which reads
+# as a flaky "Connection closed". MaxSessions stays at its default of 10: it
+# is a limit the app's pooled connection really meets on user hosts.
+MaxStartups 200
+AllowTcpForwarding yes
+X11Forwarding no
+PrintMotd no
+Subsystem sftp internal-sftp
+# The chaos suite injects hut-server faults (HUT_SERVER_FAULT) into the
+# daemon an app starts, by writing them to ~/.ssh/environment: the app never
+# forwards such variables itself. Only these two names are honoured.
+PermitUserEnvironment HUT_SERVER_FAULT,HUT_SERVER_IDLE_MS
+LogLevel INFO

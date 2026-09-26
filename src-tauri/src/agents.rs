@@ -13,18 +13,15 @@
 // and writers address an agent by id, opening the FIFO for one line and letting
 // go again (answers.rs).
 //
-// The same shell snippets drive local and remote agents — the only difference
-// is whether they run through `sh -c` here or `"$SHELL" -lc` over an ssh exec
-// channel — so a caller never has to know which host an agent is on.
+// This machine's list, stop and forget go through hut_core::agents, the same
+// code an SSH host's or a paired device's hut-server runs for its agents
+// (the `agents` capability), so a caller never has to know which host an
+// agent is on. The headless spawn (`th agent run`) still runs the spawn
+// snippet below through `sh -c` here.
 
 use std::process::Command;
 
-use tauri::State;
-
-use crate::ssh::{self, SshConn};
-
-/// Dead agents untouched for this long are pruned by `agents_list`.
-const PRUNE_AFTER_SECS: u64 = 14 * 24 * 60 * 60;
+use crate::ssh::SshConn;
 
 // --- Shell snippets --------------------------------------------------------
 
@@ -177,91 +174,14 @@ printf 'HUT_PID %s\n' "$!"
     )
 }
 
+// --- Running on this machine -----------------------------------------------
 
-// One NDJSON line per agent: liveness, size, last activity, and every
-// meta.jsonl patch as an array for the caller to merge. Also prunes long-dead
-// agent dirs — the rm only ever sees a path the glob produced.
-fn list_script() -> String {
-    format!(
-        r#"{fns}root="$HOME/.term-hut/agents"
-[ -d "$root" ] || exit 0
-now=$(date +%s)
-for d in "$root"/*/; do
-  [ -f "$d/meta.jsonl" ] || continue
-  id=$(basename "$d")
-  pid=$(cat "$d/pid" 2>/dev/null | tr -d ' \n'); [ -n "$pid" ] || pid=0
-  case "$pid" in *[!0-9]*) pid=0;; esac
-  live=false
-  hut_alive "$d" && live=true
-  sz=$(wc -c < "$d/out.ndjson" 2>/dev/null | tr -d ' '); [ -n "$sz" ] || sz=0
-  mt=$(stat -f %m "$d/out.ndjson" 2>/dev/null || stat -c %Y "$d/out.ndjson" 2>/dev/null || echo 0)
-  [ -n "$mt" ] || mt=0
-  if [ "$live" = false ] && [ $((now - mt)) -gt {prune} ]; then rm -rf "$d"; continue; fi
-  printf '{{"id":"%s","live":%s,"pid":%s,"bytes":%s,"mtime":%s,"meta":[' "$id" "$live" "$pid" "$sz" "$mt"
-  awk 'NF{{printf "%s%s", sep, $0; sep=","}}' "$d/meta.jsonl"
-  printf ']}}\n'
-done
-"#,
-        fns = LIVENESS_FNS,
-        prune = PRUNE_AFTER_SECS,
-    )
+/// This machine, as hut_core::agents sees it: our `$HOME` and `$PATH`.
+fn local_host() -> Result<hut_core::agents::Host, String> {
+    hut_core::agents::Host::current().map_err(|e| e.to_string())
 }
 
-// These two are per-agent snippets rather than whole scripts: a bulk stop/clear
-// concatenates one per agent so N agents still cost a single round trip. Hence
-// no `exit 0` — the caller appends it.
-fn stop_script(id: &str) -> String {
-    format!(
-        r#"AGDIR={dir}
-pid=$(cat "$AGDIR/pid" 2>/dev/null | tr -d ' \n')
-[ -n "$pid" ] && kill "$pid" 2>/dev/null
-"#,
-        dir = dir_expr(id)
-    )
-}
-
-fn forget_script(id: &str) -> String {
-    format!(
-        r#"AGDIR={dir}
-pid=$(cat "$AGDIR/pid" 2>/dev/null | tr -d ' \n')
-[ -n "$pid" ] && kill "$pid" 2>/dev/null
-case "$AGDIR" in
-  */.term-hut/agents/*) rm -rf "$AGDIR" ;;
-esac
-"#,
-        dir = dir_expr(id)
-    )
-}
-
-// One script for a whole list of agents. `each` is stop_script or forget_script.
-fn bulk_script(ids: &[String], each: fn(&str) -> String) -> String {
-    let mut s = String::new();
-    for id in ids {
-        s.push_str(&each(id));
-    }
-    s.push_str("exit 0\n");
-    s
-}
-
-// --- Running a snippet on either host --------------------------------------
-
-// Run a short-lived snippet and return (stdout, stderr). Local goes through
-// `sh -c`; remote through a login shell so the host's PATH is loaded.
-fn run_script(
-    ssh_mgr: &ssh::SshManager,
-    conn: Option<&SshConn>,
-    script: &str,
-) -> Result<(String, String), String> {
-    match conn {
-        Some(c) => {
-            let (out, err, _) = ssh_mgr.exec(c, &format!("\"$SHELL\" -lc {}", q(script)))?;
-            Ok((out, err))
-        }
-        None => run_local(script),
-    }
-}
-
-/// The local arm of [`run_script`] on its own: no SshManager, no Tauri — the
+/// A snippet through `sh -c` on this machine: no SshManager, no Tauri — the
 /// runner `th agent run` hands to [`spawn_with`] when the app never starts.
 pub fn run_local(script: &str) -> Result<(String, String), String> {
     let out = Command::new("/bin/sh")
@@ -488,10 +408,9 @@ pub fn spawn_with(
 mod liveness_tests {
     use super::*;
     use std::path::{Path, PathBuf};
-    use std::process::Child;
     use std::time::Duration;
 
-    // A scratch $HOME with one populated agent dir, unique per test.
+    // A scratch $HOME, unique per test.
     fn temp_home(test: &str) -> PathBuf {
         let h = std::env::temp_dir().join(format!(
             "hut_agents_{}_{}_{}",
@@ -504,15 +423,6 @@ mod liveness_tests {
         ));
         std::fs::create_dir_all(&h).unwrap();
         h
-    }
-
-    fn mk_agent_dir(home: &Path, id: &str) -> PathBuf {
-        let d = home.join(".term-hut/agents").join(id);
-        std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("meta.jsonl"), format!("{{\"agent_id\":\"{id}\"}}\n")).unwrap();
-        std::fs::write(d.join("out.ndjson"), "").unwrap();
-        std::fs::write(d.join("err.log"), "").unwrap();
-        d
     }
 
     // Run a snippet exactly the way run_script's local arm does, but under a
@@ -567,139 +477,15 @@ mod liveness_tests {
         format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default())
     }
 
-    // A fake /proc/<pid>/stat whose starttime (field 22) is 424242 jiffies.
-    // The comm field contains a space on purpose — parsers must strip past ')'.
-    fn fake_proc(home: &Path, pid: u32) -> String {
-        let proc_root = home.join("fakeproc");
-        let d = proc_root.join(pid.to_string());
-        std::fs::create_dir_all(&d).unwrap();
-        let rest = ["0"; 18].join(" ");
-        std::fs::write(
-            d.join("stat"),
-            format!("{pid} (sleep 30) S {rest} 424242 0 0\n"),
-        )
-        .unwrap();
-        proc_root.to_string_lossy().into_owned()
+    // One agent's row as hut-core's listing reports it (the app's agents_list
+    // serves cards from it), under the scratch $HOME.
+    fn listed(home: &Path, id: &str) -> serde_json::Value {
+        let host = hut_core::agents::Host { home: home.to_path_buf(), path: std::env::var("PATH").unwrap_or_default() };
+        let rows = hut_core::agents::list(&host).expect("list agents");
+        rows.into_iter().find(|r| r["id"] == id).unwrap_or_else(|| panic!("no list row for {id}"))
     }
 
-    // A live process that is *not* an agent we launched (stands in for a
-    // recycled pid after reboot / wraparound).
-    fn unrelated_live_child() -> Child {
-        Command::new("/bin/sh")
-            .arg("-c")
-            .arg("sleep 30")
-            .spawn()
-            .expect("spawn sleep")
-    }
-
-    // One agent's row out of list_script — the only surface the liveness
-    // fingerprint has left, so every probe assertion below reads it.
-    fn list_line_env(home: &Path, id: &str, env: &[(&str, String)]) -> String {
-        let (out, err) = sh_home_env(home, &list_script(), env);
-        out.lines()
-            .find(|l| l.contains(&format!("\"id\":\"{id}\"")))
-            .unwrap_or_else(|| panic!("no list line for {id}; stdout={out:?} stderr={err:?}"))
-            .to_string()
-    }
-
-    fn list_line_for(home: &Path, id: &str) -> String {
-        list_line_env(home, id, &[])
-    }
-
-    // --- pid-reuse liveness --------------------------------------------------
-
-    #[test]
-    fn missing_fingerprint_is_backfilled_then_enforced() {
-        // A pre-upgrade agent has a pid but no fp file. Declaring it dead
-        // would orphan a running (token-burning) agent, so the probe adopts
-        // it: one kill -0-equivalent check, then a recorded fingerprint that
-        // every later probe enforces.
-        let home = temp_home("fp_backfill");
-        let d = mk_agent_dir(&home, "ag_legacy1");
-        let mut imp = unrelated_live_child();
-        std::fs::write(d.join("pid"), format!("{}\n", imp.id())).unwrap();
-        let line = list_line_for(&home, "ag_legacy1");
-        assert!(
-            line.contains("\"live\":true"),
-            "a live pre-upgrade agent (no fp yet) must stay reachable: {line}"
-        );
-        let fp = std::fs::read_to_string(d.join("fp")).unwrap_or_default();
-        assert_eq!(
-            fp.trim(),
-            lstart_of(imp.id()),
-            "the probe must backfill fp from the live process"
-        );
-        // Second check must *use* the fingerprint, not re-backfill: a stale fp
-        // on the same live pid now reads dead.
-        std::fs::write(d.join("fp"), "Thu Jan  1 00:00:00 1970\n").unwrap();
-        let line = list_line_for(&home, "ag_legacy1");
-        let _ = imp.kill();
-        let _ = imp.wait();
-        let _ = std::fs::remove_dir_all(&home);
-        assert!(
-            line.contains("\"live\":false"),
-            "once fp exists it must be enforced, not overwritten: {line}"
-        );
-    }
-
-    #[test]
-    fn fingerprint_falls_back_to_proc_when_ps_lacks_lstart() {
-        // busybox/alpine: `ps -o lstart=` fails. hut_fp must fall back to
-        // /proc/<pid>/stat starttime (jiffies, field 22) so remote Linux
-        // agents aren't bricked with an empty fingerprint.
-        let home = temp_home("fp_fallback");
-        let d = mk_agent_dir(&home, "ag_bb1");
-        let mut imp = unrelated_live_child();
-        std::fs::write(d.join("pid"), format!("{}\n", imp.id())).unwrap();
-        let env = [
-            ("PATH", stub_ps_dir(&home)),
-            ("HUT_PROC", fake_proc(&home, imp.id())),
-        ];
-        let line = list_line_env(&home, "ag_bb1", &env);
-        let fp = std::fs::read_to_string(d.join("fp")).unwrap_or_default();
-        // Stable across probes: a second run against the same fake proc must
-        // still agree with the backfilled fp.
-        let line2 = list_line_env(&home, "ag_bb1", &env);
-        let _ = imp.kill();
-        let _ = imp.wait();
-        let _ = std::fs::remove_dir_all(&home);
-        assert!(
-            line.contains("\"live\":true"),
-            "fallback fingerprint must keep a live agent live: {line}"
-        );
-        assert!(
-            fp.trim() == "j424242",
-            "fp must be the /proc starttime fingerprint, got {fp:?}"
-        );
-        assert!(
-            line2.contains("\"live\":true"),
-            "fallback must be stable across probes: {line2}"
-        );
-    }
-
-    #[test]
-    fn fingerprint_survives_locale_change() {
-        // lstart's day/month names localize via LC_TIME ("Mon Aug" vs
-        // "lun. août"): a LANG change between spawn and probe must not
-        // false-dead a live agent. (Trivially green on hosts without the
-        // fr_FR locale, where both renderings collapse to C.)
-        let home = temp_home("fp_locale");
-        let d = mk_agent_dir(&home, "ag_loc1");
-        let mut imp = unrelated_live_child();
-        std::fs::write(d.join("pid"), format!("{}\n", imp.id())).unwrap();
-        // Record (via backfill) under the C locale…
-        let line = list_line_env(&home, "ag_loc1", &[("LC_ALL", "C".into())]);
-        assert!(line.contains("\"live\":true"), "precondition: live under the recording locale");
-        // …then probe under a different one.
-        let line = list_line_env(&home, "ag_loc1", &[("LC_ALL", "fr_FR.UTF-8".into())]);
-        let _ = imp.kill();
-        let _ = imp.wait();
-        let _ = std::fs::remove_dir_all(&home);
-        assert!(
-            line.contains("\"live\":true"),
-            "a locale change must not change a live agent's fingerprint: {line}"
-        );
-    }
+    // --- fingerprints at spawn -----------------------------------------------
 
     #[test]
     fn spawn_fails_loudly_when_fingerprint_unavailable() {
@@ -739,54 +525,6 @@ mod liveness_tests {
     }
 
     #[test]
-    fn list_reports_stale_fingerprint_as_dead() {
-        let home = temp_home("reuse_stalefp");
-        let d = mk_agent_dir(&home, "ag_reuse2");
-        let mut imp = unrelated_live_child();
-        std::fs::write(d.join("pid"), format!("{}\n", imp.id())).unwrap();
-        std::fs::write(d.join("fp"), "Thu Jan  1 00:00:00 1970\n").unwrap();
-        let line = list_line_for(&home, "ag_reuse2");
-        let _ = imp.kill();
-        let _ = imp.wait();
-        let _ = std::fs::remove_dir_all(&home);
-        assert!(
-            line.contains("\"live\":false"),
-            "a fingerprint mismatch must read as dead: {line}"
-        );
-    }
-
-    #[test]
-    fn list_reports_matching_fingerprint_as_live() {
-        let home = temp_home("fp_match");
-        let d = mk_agent_dir(&home, "ag_match1");
-        let mut imp = unrelated_live_child();
-        std::fs::write(d.join("pid"), format!("{}\n", imp.id())).unwrap();
-        std::fs::write(d.join("fp"), format!("{}\n", lstart_of(imp.id()))).unwrap();
-        let line = list_line_for(&home, "ag_match1");
-        let _ = imp.kill();
-        let _ = imp.wait();
-        let _ = std::fs::remove_dir_all(&home);
-        assert!(
-            line.contains("\"live\":true"),
-            "a matching fingerprint on a live pid must read as live: {line}"
-        );
-    }
-
-    #[test]
-    fn list_reports_missing_pid_file_as_dead() {
-        // `kill -0 0` signals the shell's own process group and always
-        // succeeds, so a missing pid file must not fall through to pid=0.
-        let home = temp_home("nopid");
-        mk_agent_dir(&home, "ag_nopid1");
-        let line = list_line_for(&home, "ag_nopid1");
-        let _ = std::fs::remove_dir_all(&home);
-        assert!(
-            line.contains("\"live\":false"),
-            "an agent dir with no pid file must read as dead: {line}"
-        );
-    }
-
-    #[test]
     fn spawned_agent_records_fingerprint_and_reads_live_until_killed() {
         // The real spawn_script, with /bin/cat standing in for claude (it
         // blocks on the FIFO exactly like the CLI does).
@@ -802,13 +540,13 @@ mod liveness_tests {
         assert!(!fp.trim().is_empty(), "spawn must record a start-time fingerprint");
         assert_eq!(fp.trim(), lstart_of(pid), "recorded fingerprint must be the process start time");
         assert!(
-            list_line_for(&home, "ag_spawn1").contains("\"live\":true"),
+            listed(&home, "ag_spawn1")["live"] == true,
             "a genuinely live agent must still read live"
         );
         unsafe { libc::kill(pid as i32, libc::SIGKILL) };
         std::thread::sleep(Duration::from_millis(200));
         assert!(
-            list_line_for(&home, "ag_spawn1").contains("\"live\":false"),
+            listed(&home, "ag_spawn1")["live"] == false,
             "a killed agent must read dead on the very next list"
         );
         let _ = std::fs::remove_dir_all(&home);
@@ -1022,9 +760,9 @@ mod headless_spawn_tests {
     #[test]
     fn provenance_roundtrips_from_spawn_to_an_unattached_reader() {
         // The #24 contract end to end: spawn writes started_by/started_at in
-        // meta and the script appends the executing host's name; list_script
-        // + merge_meta — the exact path agents_list serves cards from — must
-        // hand all three back without anyone ever attaching.
+        // meta and the script appends the executing host's name; hut-core's
+        // listing — the exact path agents_list serves cards from — must hand
+        // all three back without anyone ever attaching.
         let home = temp_home("prov");
         let p = SpawnParams {
             agent_id: "ag_prov1".into(),
@@ -1034,27 +772,16 @@ mod headless_spawn_tests {
             ..Default::default()
         };
         let pid = spawn_with(&p, home_runner(&home)).expect("spawn");
-        let (out, err) = Command::new("/bin/sh")
-            .arg("-c")
-            .arg(list_script())
-            .env("HOME", &home)
-            .output()
-            .map(|o| {
-                (
-                    String::from_utf8_lossy(&o.stdout).into_owned(),
-                    String::from_utf8_lossy(&o.stderr).into_owned(),
-                )
-            })
-            .unwrap();
+        let host = hut_core::agents::Host { home: home.clone(), path: std::env::var("PATH").unwrap_or_default() };
+        let rows = hut_core::agents::list(&host);
         unsafe { libc::kill(pid as i32, libc::SIGKILL) };
         let _ = std::fs::remove_dir_all(&home);
-        let row: serde_json::Value = serde_json::from_str(
-            out.lines()
-                .find(|l| l.contains("ag_prov1"))
-                .unwrap_or_else(|| panic!("no list row; out={out:?} err={err:?}")),
-        )
-        .unwrap();
-        let meta = merge_meta(row.get("meta"));
+        let row = rows
+            .expect("list agents")
+            .into_iter()
+            .find(|r| r["id"] == "ag_prov1")
+            .unwrap_or_else(|| panic!("no list row for ag_prov1"));
+        let meta = &row["meta"];
         assert_eq!(meta["started_by"], "cron", "provenance must survive the list: {meta}");
         assert!(meta["started_at"].as_u64().unwrap() > 0);
         let host = meta["host"].as_str().unwrap_or_default();
@@ -1089,104 +816,44 @@ mod headless_spawn_tests {
 
 // --- Commands --------------------------------------------------------------
 
+fn core_err(e: hut_core::CoreError) -> String {
+    e.to_string()
+}
+
 /// Kill an agent's process. Only ever user-initiated.
 #[tauri::command(async)]
-pub fn agent_stop(
-    ssh_mgr: State<'_, ssh::SshManager>,
-    agent_id: String,
-    conn: Option<SshConn>,
-) -> Result<(), String> {
-    check_id(&agent_id)?;
-    run_script(&ssh_mgr, conn.as_ref(), &bulk_script(&[agent_id], stop_script))?;
-    Ok(())
+pub fn agent_stop(agent_id: String, conn: Option<SshConn>) -> Result<(), String> {
+    agents_stop_all(vec![agent_id], conn)
 }
 
 /// Kill an agent (if alive) and delete its directory.
 #[tauri::command(async)]
-pub fn agent_forget(
-    ssh_mgr: State<'_, ssh::SshManager>,
-    agent_id: String,
-    conn: Option<SshConn>,
-) -> Result<(), String> {
-    check_id(&agent_id)?;
-    run_script(&ssh_mgr, conn.as_ref(), &bulk_script(&[agent_id], forget_script))?;
-    Ok(())
+pub fn agent_forget(agent_id: String, conn: Option<SshConn>) -> Result<(), String> {
+    agents_clear_all(vec![agent_id], conn)
 }
 
 /// Kill a whole list of agents in one round trip, keeping their directories (so
 /// their recorded output stays readable). The frontend passes the ids it is
 /// showing for one host, so a bulk stop never reaches agents on another.
 #[tauri::command(async)]
-pub fn agents_stop_all(
-    ssh_mgr: State<'_, ssh::SshManager>,
-    agent_ids: Vec<String>,
-    conn: Option<SshConn>,
-) -> Result<(), String> {
-    for id in &agent_ids {
-        check_id(id)?;
-    }
-    if agent_ids.is_empty() {
-        return Ok(());
-    }
-    run_script(&ssh_mgr, conn.as_ref(), &bulk_script(&agent_ids, stop_script))?;
-    Ok(())
+pub fn agents_stop_all(agent_ids: Vec<String>, conn: Option<SshConn>) -> Result<(), String> {
+    crate::remote::local_only(conn.as_ref())?;
+    hut_core::agents::stop(&local_host()?, &agent_ids).map_err(core_err)
 }
 
 /// Kill a whole list of agents and delete their directories.
 #[tauri::command(async)]
-pub fn agents_clear_all(
-    ssh_mgr: State<'_, ssh::SshManager>,
-    agent_ids: Vec<String>,
-    conn: Option<SshConn>,
-) -> Result<(), String> {
-    for id in &agent_ids {
-        check_id(id)?;
-    }
-    if agent_ids.is_empty() {
-        return Ok(());
-    }
-    run_script(&ssh_mgr, conn.as_ref(), &bulk_script(&agent_ids, forget_script))?;
-    Ok(())
+pub fn agents_clear_all(agent_ids: Vec<String>, conn: Option<SshConn>) -> Result<(), String> {
+    crate::remote::local_only(conn.as_ref())?;
+    hut_core::agents::forget(&local_host()?, &agent_ids).map_err(core_err)
 }
 
 /// Every agent on a host, live or dead — the source of truth for the agents
 /// view, so any device that can reach the host sees the same list. Each entry's
 /// meta.jsonl patches are merged last-wins into a single `meta` object.
 #[tauri::command(async)]
-pub fn agents_list(
-    ssh_mgr: State<'_, ssh::SshManager>,
-    conn: Option<SshConn>,
-) -> Result<Vec<serde_json::Value>, String> {
-    let (out, _) = run_script(&ssh_mgr, conn.as_ref(), &list_script())?;
-    let mut agents = Vec::new();
-    for line in out.lines() {
-        let Ok(mut v) = serde_json::from_str::<serde_json::Value>(line) else {
-            continue;
-        };
-        v["meta"] = merge_meta(v.get("meta"));
-        agents.push(v);
-    }
-    agents.sort_by_key(|a| std::cmp::Reverse(a["mtime"].as_u64().unwrap_or(0)));
-    Ok(agents)
+pub fn agents_list(conn: Option<SshConn>) -> Result<Vec<serde_json::Value>, String> {
+    crate::remote::local_only(conn.as_ref())?;
+    hut_core::agents::list(&local_host()?).map_err(core_err)
 }
-
-// Last-wins merge of one agent's meta.jsonl patch array into the single meta
-// object the frontend renders. This is how the spawn-time provenance line and
-// the script-appended host patch become one record without anyone attaching.
-fn merge_meta(meta: Option<&serde_json::Value>) -> serde_json::Value {
-    meta.and_then(|m| m.as_array())
-        .map(|patches| {
-            let mut acc = serde_json::Map::new();
-            for p in patches {
-                if let Some(obj) = p.as_object() {
-                    for (k, val) in obj {
-                        acc.insert(k.clone(), val.clone());
-                    }
-                }
-            }
-            serde_json::Value::Object(acc)
-        })
-        .unwrap_or_else(|| serde_json::json!({}))
-}
-
 

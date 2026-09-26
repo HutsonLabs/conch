@@ -1,23 +1,46 @@
 #!/usr/bin/env bash
-# Publish the staged artifacts (macOS dmg + linux deb) as release assets on the
-# public mirror, HutsonLabs/termhut.hutsonlabs.com.
+# Publish the staged artifacts (macOS dmg, hut-server assets, linux deb) as
+# release assets on the public mirror, HutsonLabs/termhut.hutsonlabs.com.
 # Run after the release commit is tagged and pushed (see .claude/skills/release):
 # the release attaches to tag v<version>, which must already exist on origin.
 #
-# Everything users fetch — the updater tarball, the dmg, the deb — lives on the
-# releases repo, not the source repo: the updater endpoint and every published
-# download URL point there, and installed clients keep fetching from it. The
-# minisign signature inside latest.json is what clients trust; GitHub is just
-# dumb hosting.
+# Everything users fetch — the updater tarball, the dmg, the deb, and the
+# hut-server binaries remote hosts download — lives on the releases repo, not
+# the source repo: the updater endpoint and every published download URL point
+# there, and installed clients keep fetching from it. The minisign signature
+# inside latest.json is what clients trust (and the embedded manifest's hashes,
+# for hut-server); GitHub is just dumb hosting.
 #
 # Auth: GITHUB_TOKEN env var if set, else the github.com entry in the macOS git
 # credential store (populated by `gh auth setup-git`).
 #
-# Usage: scripts/publish-release.sh <version>   e.g. scripts/publish-release.sh 26.7.4
+# Usage: scripts/publish-release.sh [--dry-run] <version>   e.g. scripts/publish-release.sh 26.7.4
+#
+# --dry-run runs every local check a publish runs (staged artifacts, the
+# manifest committed at the tag, each hut-server .gz against its hash, the tag
+# on origin, checked over git), then prints each asset it would upload and the
+# URL each hut-server installer downloads from, and stops: it reads no
+# credential, writes no latest.json, makes no GitHub API call and uploads
+# nothing. It may appear before or after the version.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="${1:?usage: scripts/publish-release.sh <version>}"
+USAGE="usage: scripts/publish-release.sh [--dry-run] <version>"
+# Arguments are parsed in full before anything runs: a misplaced or mistyped
+# flag must never fall through to a real publish.
+DRY_RUN=""
+VERSION=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --dry-run)  DRY_RUN=1 ;;
+    -h|--help)  echo "$USAGE"; exit 0 ;;
+    -*)         echo "$USAGE" >&2; echo "unknown option: $1" >&2; exit 1 ;;
+    *)          [[ -z "$VERSION" ]] || { echo "$USAGE" >&2; echo "unexpected argument: $1" >&2; exit 1; }
+                VERSION="$1" ;;
+  esac
+  shift
+done
+[[ -n "$VERSION" ]] || { echo "$USAGE" >&2; exit 1; }
 TAG="v$VERSION"
 # The dmg is built locally and must be staged; the linux artifacts (both debs
 # and both Flatpak bundles) normally arrive on the release from CI
@@ -31,6 +54,33 @@ ASSETS=("$ROOT/releases/term.hut_${VERSION}_aarch64.dmg")
 UPDATER="$ROOT/releases/term.hut_${VERSION}_aarch64.app.tar.gz"
 [[ -f "$UPDATER" && -f "$UPDATER.sig" ]] || { echo "updater artifact not found: $UPDATER(.sig)" >&2; exit 1; }
 ASSETS+=("$UPDATER" "$UPDATER.sig")
+# hut-server: the three .gz assets release.sh cross-built and staged, and the
+# manifest it committed. Installers on remote hosts download the .gz files
+# from here by name (hut_proto::install::download_url); the app checks them
+# against its embedded copy of the manifest, which is uploaded alongside for
+# reference. The channel is the one the manifest was built for.
+#
+# The copy that matters is the one committed at the tag: the linux debs are
+# built from the tag and embed it. A release commit that left the manifest out
+# would tag the previous release's hashes while the working tree still matched
+# the assets, so the working-tree file must be the tag's, byte for byte.
+SERVER_MANIFEST="$ROOT/src-tauri/hut-server-manifest.json"
+git -C "$ROOT" rev-parse -q --verify "refs/tags/$TAG" >/dev/null \
+  || { echo "tag $TAG not found locally — commit and tag the release first" >&2; exit 1; }
+git -C "$ROOT" show "$TAG:src-tauri/hut-server-manifest.json" | cmp -s - "$SERVER_MANIFEST" \
+  || { echo "src-tauri/hut-server-manifest.json differs from the one committed at $TAG — the release commit must include it" >&2; exit 1; }
+[[ "$(jq -r .version "$SERVER_MANIFEST")" == "$VERSION" ]] \
+  || { echo "hut-server-manifest.json is not for $VERSION — rerun release.sh" >&2; exit 1; }
+SERVER_CHANNEL="$(jq -r .channel "$SERVER_MANIFEST")"
+SERVER_ASSETS=()
+for t in x86_64-unknown-linux-musl aarch64-unknown-linux-musl aarch64-apple-darwin; do
+  GZ="$ROOT/releases/hut-server-${SERVER_CHANNEL}-${VERSION}-$t.gz"
+  [[ -f "$GZ" ]] || { echo "hut-server asset not found: $GZ" >&2; exit 1; }
+  [[ "$(shasum -a 256 "$GZ" | cut -d' ' -f1)" == "$(jq -r --arg t "$t" '.assets[] | select(.target == $t) | .sha256' "$SERVER_MANIFEST")" ]] \
+    || { echo "$GZ does not match hut-server-manifest.json — rerun release.sh" >&2; exit 1; }
+  SERVER_ASSETS+=("$GZ")
+done
+ASSETS+=("${SERVER_ASSETS[@]}" "$SERVER_MANIFEST")
 DEB="$ROOT/releases/term.hut_${VERSION}_amd64.deb"
 if [[ -f "$DEB" ]]; then ASSETS+=("$DEB"); else
   echo "==> no local deb staged — the linux runner attaches it in CI"
@@ -39,10 +89,24 @@ fi
 git -C "$ROOT" ls-remote --exit-code --tags origin "$TAG" >/dev/null \
   || { echo "tag $TAG not on origin — push before publishing" >&2; exit 1; }
 
-# --- publish to the public mirror ------------------------------------------
 # The app's updater endpoint (https://termhut.hutsonlabs.com/latest.json, a
 # Cloudflare redirect) points here.
 GH_REPO="HutsonLabs/termhut.hutsonlabs.com"
+DOWNLOADS="https://github.com/$GH_REPO/releases/download/$TAG"
+
+# --- dry run: what a publish would upload -----------------------------------
+# The installer URLs are built as hut_proto::install::download_url builds
+# them, so this is the list to check a published release against.
+if [[ -n "$DRY_RUN" ]]; then
+  echo "==> dry run: $TAG passes every check; a publish would upload to $GH_REPO:"
+  for f in "${ASSETS[@]}"; do echo "    $(basename "$f")"; done
+  echo "    latest.json (generated at publish time)"
+  echo "==> hut-server installers download:"
+  for gz in "${SERVER_ASSETS[@]}"; do echo "    $DOWNLOADS/$(basename "$gz")"; done
+  exit 0
+fi
+
+# --- publish to the public mirror ------------------------------------------
 GH_TOKEN="${GITHUB_TOKEN:-$(printf 'protocol=https\nhost=github.com\n' | git credential fill | sed -n 's/^password=//p')}"
 GH_AUTH=(-H "Authorization: token $GH_TOKEN")
 GH_API="https://api.github.com/repos/$GH_REPO"
@@ -52,7 +116,7 @@ jq -n \
   --arg version "$VERSION" \
   --arg pub_date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
   --arg sig "$(cat "$UPDATER.sig")" \
-  --arg url "https://github.com/$GH_REPO/releases/download/$TAG/$(basename "$UPDATER")" \
+  --arg url "$DOWNLOADS/$(basename "$UPDATER")" \
   '{version: $version, pub_date: $pub_date,
     platforms: {"darwin-aarch64": {signature: $sig, url: $url}}}' > "$LATEST"
 

@@ -16,7 +16,14 @@
 //    anchors.json.corrupt-<ts> and the load result carries a `loadError` the
 //    frontend surfaces, distinguishable from a clean missing-file default;
 //  - each successful mutation broadcasts `anchors://changed` (doc + rev) via
-//    web::emit_all so every client converges on the same state.
+//    web::emit_all so every client converges on the same state;
+//  - every state the store answers with is also published for this
+//    machine's hut-server (`hut_core::workspace_doc`), which is how a paired
+//    client's `anchors_load` gets the answer this store gives. Only the app
+//    that serves paired clients publishes (from when its peer listener
+//    binds): the copy is one per user, and another term.hut under the same
+//    home (another build, a dev `th web`) must not overwrite it with its own
+//    list.
 //
 // The frontend still owns the anchor schema (Anchor { id, path,
 // lastSessionId, agentId, permMode, parentId?, connection? }); the ops here
@@ -225,11 +232,43 @@ struct StoreState {
 pub struct AnchorStore {
     path: PathBuf,
     inner: Mutex<Option<StoreState>>,
+    /// The home whose published copy (`hut_core::workspace_doc`) follows
+    /// every state this store answers with, once [`AnchorStore::publish_to`]
+    /// set it, so this machine's hut-server answers a paired client exactly
+    /// as the store would.
+    publish_home: OnceLock<PathBuf>,
 }
 
 impl AnchorStore {
     pub fn new(path: PathBuf) -> Self {
-        Self { path, inner: Mutex::new(None) }
+        Self { path, inner: Mutex::new(None), publish_home: OnceLock::new() }
+    }
+
+    /// Publish what this store answers under `home` from now on, starting
+    /// with its current state (loading it if nothing has yet). The first
+    /// home is kept. A store that can't load publishes nothing now, and its
+    /// first good state later.
+    pub fn publish_to(&self, home: PathBuf) {
+        let _ = self.publish_home.set(home);
+        let mut guard = self.inner.lock().unwrap();
+        let first_load = guard.is_none();
+        match self.ensure_loaded(&mut guard) {
+            // A first load published already.
+            Ok(st) if !first_load => self.publish(st),
+            Ok(_) => {}
+            Err(e) => eprintln!("[anchors] the workspace document could not be loaded for hut-server: {e}"),
+        }
+    }
+
+    /// Publish `st` for this machine's hut-server. Best effort: a copy that
+    /// can't be written leaves the store's own answer untouched, and a
+    /// paired client just sees the previous copy.
+    fn publish(&self, st: &StoreState) {
+        if let Some(home) = self.publish_home.get() {
+            if let Err(e) = hut_core::workspace_doc::publish(home, &Self::response(st)) {
+                eprintln!("[anchors] the workspace document was not published for hut-server: {e}");
+            }
+        }
     }
 
     fn ensure_loaded<'a>(
@@ -251,6 +290,7 @@ impl AnchorStore {
                     .unwrap_or(0)
             );
             *guard = Some(StoreState { doc, rev: 1, epoch, load_error });
+            self.publish(guard.as_ref().unwrap());
         }
         Ok(guard.as_mut().unwrap())
     }
@@ -319,6 +359,7 @@ impl AnchorStore {
         // A fresh good file exists now; the corrupt copy (already preserved
         // under its backup name) no longer needs announcing on every load.
         st.load_error = None;
+        self.publish(st);
         let mut resp = Self::response(st);
         // Ids this batch collapsed away (minted id → survivor): the caller
         // stored the minted id before it learned it lost the race, so it must
@@ -328,82 +369,18 @@ impl AnchorStore {
     }
 }
 
-/// Lexical cleanup of an absolute path: `//`, trailing `/`, `.` and `..`. No
-/// symlink resolution (fs::canonicalize) — the native picker doesn't
-/// canonicalize either, and rewriting /tmp → /private/tmp behind the user's
-/// back would make the same folder spell differently across entry points.
+/// Lexical cleanup of an absolute path (`hut_core::fs::lexical_abs`).
 ///
 /// Shared with main.rs, which needs it for paths that aren't directories:
 /// `th ./src/main.rs` must anchor and title itself the same as the file the
 /// tree would have opened, not carry a stray `.` component around forever.
-pub(crate) fn lexical_abs(path: &Path) -> PathBuf {
-    use std::path::Component;
-    let mut parts: Vec<std::ffi::OsString> = Vec::new();
-    for c in path.components() {
-        match c {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                parts.pop();
-            }
-            // windows: discarding Prefix drops the drive letter — revisit before any windows port
-            Component::RootDir | Component::Prefix(_) => {}
-            Component::Normal(p) => parts.push(p.to_os_string()),
-        }
-    }
-    let mut norm = PathBuf::from(std::path::MAIN_SEPARATOR.to_string());
-    for p in &parts {
-        norm.push(p);
-    }
-    norm
-}
+pub(crate) use hut_core::fs::lexical_abs;
 
-/// Expand / validate / normalize a LOCAL anchor path.
-///
-/// The serve-web client has no native folder picker, so paths arrive *typed*
-/// ("~" is the prefilled default). This machine is where the folder lives, so
-/// the backend is authoritative for what `~` means and whether the directory
-/// exists. Rules:
-///  - `~` and `~/...` expand against `home` (the server user's home dir);
-///    `~user` forms are rejected rather than stored verbatim;
-///  - the result must be absolute — relative paths are rejected;
-///  - trailing slashes and `.` / `..` components normalize away lexically
-///    (`lexical_abs`), so the upsert path-identity collapse sees one canonical
-///    spelling;
-///  - the path must name an existing directory (a symlink to one is fine),
-///    checked BEFORE anything is stored — a typo must not persist a
-///    permanently broken workspace.
+/// Expand / validate / normalize a LOCAL anchor path
+/// (`hut_core::fs::resolve_dir`, which a paired device's hut-server runs
+/// for a folder typed for it).
 pub(crate) fn resolve_local_dir_path(raw: &str, home: Option<&Path>) -> Result<String, String> {
-    let raw = raw.trim();
-    if raw.is_empty() {
-        return Err("folder path is empty".to_string());
-    }
-    let expanded: PathBuf = if raw == "~" || raw.starts_with("~/") {
-        let home = home.ok_or("cannot expand '~': no home directory is known for the server user")?;
-        if raw == "~" {
-            home.to_path_buf()
-        } else {
-            home.join(&raw[2..])
-        }
-    } else if raw.starts_with('~') {
-        return Err(format!(
-            "'~user' paths are not supported ({raw}); use an absolute path"
-        ));
-    } else {
-        PathBuf::from(raw)
-    };
-    if !expanded.is_absolute() {
-        return Err(format!(
-            "folder path must be absolute ({raw}); relative paths would depend on the server's \
-             working directory"
-        ));
-    }
-    let norm = lexical_abs(&expanded);
-    match std::fs::metadata(&norm) {
-        Ok(m) if m.is_dir() => {}
-        Ok(_) => return Err(format!("not a directory: {}", norm.display())),
-        Err(e) => return Err(format!("no such directory: {} ({e})", norm.display())),
-    }
-    Ok(norm.to_string_lossy().to_string())
+    hut_core::fs::resolve_dir(raw, home).map_err(|e| e.to_string())
 }
 
 /// The server user's home directory, for `~` expansion of local anchors.
@@ -475,6 +452,21 @@ static STORE: OnceLock<AnchorStore> = OnceLock::new();
 fn store(app: &tauri::AppHandle) -> Result<&'static AnchorStore, String> {
     let path = anchors_path(app)?;
     Ok(STORE.get_or_init(|| AnchorStore::new(path)))
+}
+
+/// Publish the store's document for this machine's hut-server
+/// (`hut_core::workspace_doc`) now and on every change: a paired client may
+/// ask for it before anything here has. Called by the app that serves
+/// paired clients, once its peer listener is bound.
+pub fn publish_for_server(app: &tauri::AppHandle) {
+    let Some(home) = local_home() else {
+        eprintln!("[anchors] no home to publish the workspace document under");
+        return;
+    };
+    match store(app) {
+        Ok(store) => store.publish_to(home),
+        Err(e) => eprintln!("[anchors] the workspace document could not be loaded for hut-server: {e}"),
+    }
 }
 
 /// Load the current anchor state: `{ anchors, activeAnchorId, rev,
@@ -1085,6 +1077,31 @@ mod tests {
 
     /// The op vocabulary the frontend relies on: upsert replaces by id, patch
     /// merges fields, remove drops ids and a dangling active id heals.
+    /// Only the app that serves paired clients publishes its document for
+    /// hut-server (the one per-user copy), so another instance under the same
+    /// home never overwrites it: a store publishes nothing until it is told
+    /// to, then publishes what it answers at once and after every change.
+    #[test]
+    fn a_store_publishes_its_document_only_once_told_to() {
+        use hut_core::workspace_doc::{published, PUBLISHED};
+        let dir = tmp_dir("publish");
+        let home = dir.join("home");
+        let store = AnchorStore::new(dir.join("anchors.json"));
+        store.load().unwrap();
+        store.apply(&[json!({ "op": "upsert", "anchor": anchor("quiet") })]).unwrap();
+        assert!(!home.join(PUBLISHED).exists(), "a store nobody told to publish published");
+
+        store.publish_to(home.clone());
+        let doc = published(&home).expect("published once told to");
+        assert_eq!(doc["rev"], store.load().unwrap()["rev"], "{doc}");
+        assert_eq!(doc["anchors"][0]["id"], "quiet", "{doc}");
+
+        let after = store.apply(&[json!({ "op": "upsert", "anchor": anchor("loud") })]).unwrap();
+        let doc = published(&home).unwrap();
+        assert_eq!(doc["rev"], after["rev"], "every change is published: {doc}");
+        assert_eq!(doc["anchors"][1]["id"], "loud", "{doc}");
+    }
+
     #[test]
     fn apply_ops_upsert_patch_remove_set_active() {
         let mut doc = default_doc();

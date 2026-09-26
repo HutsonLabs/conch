@@ -1,0 +1,34 @@
+[package]
+name = "hut-core"
+# Lockstep with the app version; scripts/release.sh bumps it.
+version = "26.9.10"
+edition = "2021"
+license = "PolyForm-Noncommercial-1.0.0"
+
+# No tauri dependency, ever: hut-server links this crate and must build as a
+# static musl binary for hosts that have no GUI stack.
+[dependencies]
+# The wire shapes (fs_list rows, search matches, git status) serialize once,
+# here, so the local app and hut-server can't drift apart on field names.
+serde = { version = "1", features = ["derive"] }
+# Content search: one matcher for literal/regex × case × whole-word.
+regex = "1"
+# gitignore matching for listings and search (ripgrep's engine).
+ignore = "0.4"
+# Base hashes for conflict-checked saves: hex SHA-256 of the file's bytes.
+sha2 = "0.11.0"
+# Event payloads (fs://, lsp://, pty://) and the LSP wire: the same JSON the
+# app's frontend already reads, so hut-server can relay them verbatim.
+serde_json = "1"
+# Tree and open-file watching: FSEvents on macOS, inotify on Linux (the same
+# backend the app used before the move).
+notify = "8"
+# Shells on a pty (the app's own pty crate): openpty, spawn on the slave,
+# resize through the master.
+portable-pty = "0.9"
+# Signals: hanging up a shell's process group, killing a language server's.
+libc = "0.2"
+
+[dev-dependencies]
+# kill(2) liveness checks on spawned agents, language servers and shells.
+libc = "0.2"

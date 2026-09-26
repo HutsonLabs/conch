@@ -11,10 +11,10 @@ import { saveUiState, getUiState } from "./uistate.js";
 import { getSetting, setSettings, onSettingsChange } from "./settings.js";
 import { activePath, activeConn, onAnchorChange } from "./anchors.js";
 import { showMenu } from "./menu.js";
-import { tildify, div } from "./dom.js";
+import { tildify, div, mkBtn } from "./dom.js";
 import { renderUnifiedDiff, renderHunkDiff } from "./diff.js";
 import { formatBlame, commitTitle } from "./gitFormat.js";
-import { toast, choiceDialog, promptDialog } from "./toast.js";
+import { toast, toastCard, choiceDialog, promptDialog } from "./toast.js";
 import {
   previewKind, osOwns, dualView, isMarkdown, renderPreview, readsText, viewLabel, assetBase,
 } from "./preview.js";
@@ -22,7 +22,7 @@ import { humanSize } from "./treeMeta.js";
 import {
   updateLspHint, hideLspHint, lspDefinition, lspReferences,
   lspCodeActions, lspResolveCodeAction, lspExecuteCommand,
-  lspPrepareRename, lspRename, lspFormatting,
+  lspPrepareRename, lspRename, lspFormatting, lspClose,
 } from "./lsp.js";
 import { createLspUi } from "./lspUi.js";
 import { createCompletion } from "./completion.js";
@@ -32,12 +32,16 @@ import { createGitGutter } from "./gitGutterUi.js";
 import { gitGutterDiff } from "./gitFile.js";
 import { openReferences } from "./refsPanel.js";
 import {
-  parseWorkspaceEdit, editOffsets, applyEdits, editSummary,
+  parseWorkspaceEdit, editOffsets, applyEdits, editSummary, editOrigin,
 } from "./workspaceEdit.js";
+import { sameHost } from "./hostPaths.js";
 import { mapCodeActions, renameTarget, validateRename, renameName } from "./lspMap.js";
 import { COLOR_RE, parseColor, openColorPicker, closeColorPicker } from "./colorpicker.js";
 import { TabStrip } from "./tabstrip.js";
 import { createEditorCore } from "./editorCore.js";
+import { remoteSaver, remoteBackups, onRemoteReconnected, hostName } from "./remoteUi.js";
+import { saveStatusText, conflictDiffText, missingOnHost, CONFLICT_CHOICES } from "./remoteSave.js";
+import { remoteKey } from "./remoteStatus.js";
 import { isSyntaxMark, usesProseFont } from "./mdStyle.js";
 import {
   EditorState, EditorView, Compartment,
@@ -1074,14 +1078,27 @@ function updateLfsNotice() {
 // below do the CodeMirror/DOM work and keep the painting here.
 const core = createEditorCore({
   autosaveMs: AUTOSAVE_MS,
-  readText: (path, conn) => invoke("fs_read_text", { path, conn }),
+  // Remote files go through the saver (remoteSave.js): the read remembers
+  // the host's hash, and every save carries it, so a file that changed on the
+  // host is a conflict rather than an overwrite, and a save while the
+  // workspace is disconnected is kept locally instead of failing.
+  readText: (path, conn) =>
+    conn ? remoteSaver.open(path, conn).then((r) => r.text) : invoke("fs_read_text", { path, conn }),
   // The post-save refresh keeps the gutter honest right away — the status
   // service's own fs-watch poke lands too, but later and only via events.
   writeText: (path, contents, conn) =>
-    invoke("fs_write_text", { path, contents, conn }).then((r) => {
-      if (path === currentPath) gitGutter.schedule();
-      return r;
-    }),
+    (conn ? remoteSaver.save(path, conn, contents) : invoke("fs_write_text", { path, contents, conn }))
+      .then((r) => {
+        if (path === currentPath) gitGutter.schedule();
+        return r;
+      }),
+  /// A remote save the host didn't take: say why on the status line, and for
+  /// a conflict put the choices up.
+  saveHeld: (tab, result) => {
+    if (tab !== core.viewTab) return;
+    setStatus(saveStatusText(result, hostName(tab.conn)), "err");
+    paintConflict();
+  },
   getConn: activeConn,
   getContents: () => view.state.doc.toString(),
   currentPath: () => currentPath,
@@ -1155,7 +1172,10 @@ const core = createEditorCore({
     renderDiffTab(tab);
   },
 
-  buildState: (tab, text, opts) => buildFileState(tab, text, opts),
+  buildState: (tab, text, opts) => {
+    buildFileState(tab, text, opts);
+    if (tab.conn) putBackBackup(tab);
+  },
 
   /// Put a tab's state into the view and paint everything the header shows.
   installTab: (tab, { cursor, locate } = {}) => {
@@ -1207,6 +1227,7 @@ const core = createEditorCore({
     currentPath = null;
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "" } });
     setStatus(String(e), "err");
+    tab.loadError = e; // restoreRemoteBuffers tells a missing file from a down host
     paintConflict();
     gitGutter.clear();
     paintBlame(null, null);
@@ -1543,8 +1564,10 @@ async function activateTab(tab, cursor, locate) {
   if (!tab) return;
   // Already in front with nowhere new to put the caret: leave the buffer (and
   // its scroll position) alone. Diff tabs fall through — re-activating one is
-  // how a refreshed diff repaints.
-  if (tab === core.activeTab && tab.kind === "file" && cursor == null && !locate) return;
+  // how a refreshed diff repaints — and so does a file tab whose read failed
+  // (it owns no view): opening it again is how the user retries, say once a
+  // host that was down at launch is back.
+  if (tab === core.viewTab && tab === core.activeTab && cursor == null && !locate) return;
   await core.activate(tab, { cursor, locate });
 }
 
@@ -1557,7 +1580,9 @@ export async function closeEditorTab(id) {
   const tab = tabs[i];
   const wasActive = tab === core.activeTab;
   if (wasActive) await core.flushSave();
+  flushBackup(tab); // while the view still holds its buffer
   tabs.splice(i, 1);
+  closeLspDoc(tab);
   rememberOpen();
   if (!wasActive) return renderTabs();
   core.dropTab(tab);
@@ -1781,7 +1806,12 @@ function baseExtensions(lang, readOnly = false, prose = false) {
           owner.dirty = true;
           renderTabs(); // the tab wears the unsaved dot
         }
-        core.scheduleSave();
+        // Text the file already holds (take theirs, a reload) is not an
+        // edit: nothing to save, nothing to back up.
+        if (!replacingBuffer) {
+          if (owner?.conn) scheduleBackup(owner);
+          core.scheduleSave();
+        }
       }
       if (u.docChanged || u.selectionSet) scheduleCursorPersist();
       if (u.selectionSet) scheduleBlame(false); // caret moved lines → re-blame
@@ -2178,13 +2208,12 @@ const pathToUri = (p) => `file://${encodeURI(p).replace(/[?#]/g, (c) => `%${c.ch
 // dirty, and rides the normal autosave — while a file that isn't open is
 // read/modified/written on disk. Writing to disk under an open buffer would be
 // silently overwritten by that buffer's next autosave.
-async function applyWorkspaceEdit(edit, label = "edit") {
+async function applyWorkspaceEdit(edit, label = "edit", conn = activeConn()) {
   const { files, unsupported, dropped } = parseWorkspaceEdit(edit);
   if (!files.length) {
     setStatus(unsupported.length ? `${label}: ${unsupported[0]}` : `${label}: nothing to apply`, "err");
     return false;
   }
-  const conn = activeConn();
   const failed = [];
   for (const f of files) {
     try {
@@ -2206,9 +2235,10 @@ async function applyWorkspaceEdit(edit, label = "edit") {
 }
 
 /// One file's edits, into its open buffer when it has one and onto disk when
-/// it doesn't.
+/// it doesn't. Only a tab on `conn`'s machine is the file's: the same path
+/// open from another host is another file.
 async function applyFileEdits(file, conn) {
-  const tab = fileTab(file.path);
+  const tab = tabs.find((t) => t.kind === "file" && t.path === file.path && sameHost(tabConn(t), conn));
   if (tab && tab === core.viewTab && view) {
     // In front: a plain transaction, so it joins the undo history.
     view.dispatch({ changes: editOffsets(view.state.doc.toString(), file.edits) });
@@ -2484,17 +2514,18 @@ async function reloadFromDisk(locate, { discard = false } = {}) {
   }
   if (core.viewTab !== tab) return; // the pane moved on while we read
   if (!discard && text === lastSavedDoc) return; // nothing actually changed
+  // The replacement first: the update listener marks the tab dirty on any
+  // change, so the clean state is set after it, not before.
+  replaceBuffer(text, {
+    selection: { anchor: resolveCaret(text, view.state.selection.main.head, locate) },
+    scrollIntoView: true,
+  });
   lastSavedDoc = text;
   if (tab) {
     tab.lastSaved = text;
     tab.dirty = false;
     renderTabs();
   }
-  view.dispatch({
-    changes: { from: 0, to: view.state.doc.length, insert: text },
-    selection: { anchor: resolveCaret(text, view.state.selection.main.head, locate) },
-    scrollIntoView: true,
-  });
   setStatus("reloaded — changed on disk", "saved");
 }
 
@@ -2533,11 +2564,34 @@ export async function agentEdited(path) {
 // overwritten by the next save.
 
 let conflictEl; // the bar with the two choices; hidden unless viewTab.conflict
+let conflictTextEl, conflictReloadBtn, conflictKeepBtn, conflictDiffBtn;
 
 /// The bar tracks whichever tab owns the view: switching to a conflicted tab
-/// shows it, switching away hides it, resolution removes it.
+/// shows it, switching away hides it, resolution removes it. A remote tab's
+/// conflict is the save-conflict dialog (remoteSave.js CONFLICT_CHOICES):
+/// the host moved on, so the choices read keep mine / take theirs / diff.
 function paintConflict() {
-  if (conflictEl) conflictEl.hidden = !core.viewTab?.conflict;
+  if (!conflictEl) return;
+  const tab = core.viewTab;
+  conflictEl.hidden = !tab?.conflict;
+  if (!tab?.conflict) return;
+  const remote = !!tab.conn;
+  conflictTextEl.textContent = remote
+    ? saveStatusText({ status: "conflict" }, hostName(tab.conn))
+    : "File changed on disk — you have unsaved edits.";
+  if (remote) {
+    // The dialog's choices, in its order: keep mine, take theirs, diff.
+    const btn = { keep_mine: conflictKeepBtn, take_theirs: conflictReloadBtn, diff: conflictDiffBtn };
+    for (const { id, label } of CONFLICT_CHOICES) {
+      btn[id].textContent = label;
+      conflictEl.appendChild(btn[id]);
+    }
+  } else {
+    conflictReloadBtn.textContent = "Reload from disk (discard my edits)";
+    conflictKeepBtn.textContent = "Keep mine (overwrite)";
+    conflictEl.append(conflictReloadBtn, conflictKeepBtn, conflictDiffBtn);
+  }
+  conflictDiffBtn.hidden = !remote;
 }
 
 /// The user picked a side for the conflicted buffer in the view.
@@ -2547,6 +2601,7 @@ function paintConflict() {
 async function resolveConflict(keep) {
   const tab = core.viewTab;
   if (!tab?.conflict) return;
+  if (tab.conn) return resolveRemoteConflict(tab, keep ? "keep_mine" : "take_theirs");
   core.clearConflict(tab);
   paintConflict();
   if (keep) await core.saveNow({ force: true });
@@ -2554,15 +2609,235 @@ async function resolveConflict(keep) {
   renderTabs();
 }
 
-/// (Re)register the open local files with the backend's file watcher. Remote
-/// buffers are skipped — there's no notify over SSH, the same degrade as the
-/// tree's fs_watch. A tab that hasn't been activated yet has no conn bound,
-/// so it counts as remote whenever the anchor it belongs to is.
+/// The save-conflict dialog's choice for a remote tab (remoteSave.js).
+/// keep_mine writes the buffer over exactly the version the conflict
+/// reported (a further change is another conflict, never an overwrite);
+/// take_theirs replaces the buffer with the host's text; diff opens both
+/// sides in a diff tab and changes nothing.
+///
+/// Keep mine writes the text as it was when clicked; anything typed while the
+/// host answered stays unsaved (the tab dirty, the autosave and the backup
+/// rescheduled), since the conflict refused every autosave in the meantime.
+async function resolveRemoteConflict(tab, choice) {
+  const mine = view.state.doc.toString();
+  const host = hostName(tab.conn);
+  let r;
+  try {
+    r = await remoteSaver.resolve(tab.path, tab.conn, choice, mine);
+  } catch (e) {
+    toast(`Couldn't reach ${host}: ${e}`, "err");
+    return;
+  }
+  if (r.status === "diff") {
+    const name = tab.path.split("/").pop();
+    await openDiffInEditor(`${name} — ${host} → yours`, conflictDiffText(r.theirs, r.mine));
+    return;
+  }
+  if (core.viewTab !== tab) return; // the pane moved on while we talked to the host
+  if (r.status === "conflict") {
+    setStatus(saveStatusText(r, host), "err");
+    return;
+  }
+  const text = r.status === "replaced" ? r.text : mine;
+  core.clearConflict(tab);
+  if (r.status === "replaced") {
+    replaceBuffer(text, { selection: { anchor: Math.min(view.state.selection.main.head, text.length) } });
+  }
+  lastSavedDoc = text;
+  tab.lastSaved = text;
+  tab.dirty = view.state.doc.toString() !== text;
+  if (tab.dirty) {
+    scheduleBackup(tab);
+    core.scheduleSave();
+  }
+  paintConflict();
+  renderTabs();
+  setStatus(tab.dirty ? "editing…" : "saved", tab.dirty ? "" : "saved");
+}
+
+// --- Remote buffers: local backup, re-check, restore ---
+// A dirty remote buffer is copied to localStorage (remoteBackup.js) a beat
+// after each edit, so neither a dropped link nor quitting the app loses it;
+// on reconnect every unsaved remote buffer is re-read (never written) and the
+// ones that changed on the host are flagged; and a workspace that opens with
+// backups left over puts them back into their tabs, unsaved, still carrying
+// the base hash they were loaded at.
+
+const BACKUP_MS = 300;
+const backupTimers = new Map(); // tab -> timer
+let replacingBuffer = false; // replaceBuffer's own dispatch: no save, no backup
+let restoringBatch = false; // restoreRemoteBuffers is opening: it says so once
+
+/// Replace the whole buffer in the view with `text` the file already holds
+/// (the host's version, a reload from disk): not an edit, so it schedules no
+/// save and no backup. `spec` adds the selection and scrolling.
+function replaceBuffer(text, spec = {}) {
+  replacingBuffer = true;
+  try {
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, ...spec });
+  } finally {
+    replacingBuffer = false;
+  }
+}
+
+/// A remote file just read for `tab` that has a pending backup (remoteSave.js
+/// `open` tracked it dirty at the backup's base): put the backed-up text into
+/// the fresh state, unsaved. The loaded host text stays the tab's last-saved
+/// text, so nothing is written until the user saves — and that save is still
+/// conflict-checked against the base the edits were made on.
+function putBackBackup(tab) {
+  if (remoteSaver.state(tab.path, tab.conn) !== "dirty") return;
+  const kept = remoteBackups.get(tab.conn, tab.path);
+  if (!kept) return;
+  const doc = tab.state.doc;
+  tab.state = tab.state.update({ changes: { from: 0, to: doc.length, insert: kept.text } }).state;
+  tab.dirty = true;
+  renderTabs();
+  if (!restoringBatch) {
+    toast(`Restored unsaved edits to ${tab.path.split("/").pop()} on ${hostName(tab.conn)} — save to write them`, "info");
+  }
+}
+
+function scheduleBackup(tab) {
+  clearTimeout(backupTimers.get(tab));
+  backupTimers.set(tab, setTimeout(() => {
+    backupTimers.delete(tab);
+    backupNow(tab);
+  }, BACKUP_MS));
+}
+
+/// Hand `tab`'s text to the saver's backup: the live buffer while the tab
+/// owns the view, else the state it was stashed with when it lost it.
+function backupNow(tab) {
+  const text = core.viewTab === tab ? view.state.doc.toString() : tab.state?.doc.toString();
+  if (text != null) remoteSaver.edit(tab.path, tab.conn, text);
+}
+
+/// Run `tab`'s pending backup now rather than when its timer fires. Called
+/// before the view is taken from a tab without stashing its buffer back (a
+/// workspace switch, a closed tab): the timer would then find only the text
+/// the tab was opened (or last left) with, and backing that up — or, when it
+/// matches the host, dropping the backup as clean — loses the latest edits.
+function flushBackup(tab) {
+  const timer = backupTimers.get(tab);
+  if (timer === undefined) return;
+  clearTimeout(timer);
+  backupTimers.delete(tab);
+  backupNow(tab);
+}
+
+/// A remote workspace is back: re-check its unsaved buffers against the host
+/// and flag the ones that changed there, then — for the workspace on screen —
+/// put back the backups no tab holds yet (a launch while the host was
+/// unreachable couldn't open them). Nothing is saved until the user saves.
+async function remoteReconnected(conn) {
+  await recheckRemoteBuffers(conn);
+  if (activeRoot && remoteKey(activeConn()) === remoteKey(conn)) await restoreRemoteBuffers(conn, activeRoot);
+}
+
+async function recheckRemoteBuffers(conn) {
+  const key = remoteKey(conn);
+  let results;
+  try {
+    results = await remoteSaver.recheck(conn);
+  } catch {
+    return;
+  }
+  for (const r of results) {
+    if (!r.changed) continue;
+    const tab = tabs.find((t) => t.kind === "file" && t.path === r.path && t.conn && remoteKey(t.conn) === key);
+    if (!tab) continue;
+    core.markConflict(tab);
+    if (tab === core.viewTab) setStatus(saveStatusText({ status: "conflict" }, hostName(conn)), "err");
+  }
+  paintConflict();
+}
+
+/// Put back the unsaved buffers a previous session (or a dead link) left for
+/// the workspace at `root` on `conn`: each opens in its tab, and the open
+/// itself puts the backed-up text in, unsaved, at its original base hash
+/// (putBackBackup), so the save the user eventually makes is still
+/// conflict-checked. The file that was in front before comes back to the
+/// front afterwards: the restored tabs open behind it. A file the host can't
+/// serve right now keeps its backup for next time, tracked so the re-check
+/// after a reconnect covers it; one the host says it no longer has asks
+/// whether to drop the edits (offerDiscard). A file already loaded in a tab
+/// (a restore on reconnect, next to live buffers) is left alone: its buffer
+/// is newer than its backup.
+async function restoreRemoteBuffers(conn, root) {
+  const key = remoteKey(conn);
+  const loaded = (path) => tabs.some((t) =>
+    t.kind === "file" && t.path === path && (t === core.viewTab || t.state) && remoteKey(t.conn) === key);
+  const left = remoteSaver.restore(conn, root).filter((b) => !loaded(b.path));
+  if (!left.length) return;
+  const front = core.activeTab;
+  let restored = 0;
+  restoringBatch = true;
+  try {
+    for (const b of left) {
+      if (activeRoot !== root) return; // switched away mid-restore
+      await openInEditor(b.path);
+      const tab = anyTab(b.path);
+      if (tab && tab === core.viewTab && tab.dirty) restored++;
+      else if (tab && !tab.state && missingOnHost(tab.loadError)) offerDiscard(tab, conn);
+    }
+  } finally {
+    restoringBatch = false;
+  }
+  if (activeRoot !== root) return;
+  if (front && tabs.includes(front)) await activateTab(front);
+  if (!restored) return;
+  toast(
+    `Restored ${restored} unsaved file${restored === 1 ? "" : "s"} on ${hostName(conn)} — save to write ${restored === 1 ? "it" : "them"}`,
+    "info",
+  );
+}
+
+/// A restored backup of a file the host no longer has: say so, and offer to
+/// drop the edits (and the tab that can't show them) or keep them for later —
+/// the file may yet come back, so nothing goes without the user's word.
+function offerDiscard(tab, conn) {
+  const name = tab.path.split("/").pop();
+  const card = div("remote-orphan");
+  card.appendChild(div("ro-text",
+    `${name} is gone from ${hostName(conn)} — your unsaved edits to it are kept in this app`));
+  const actions = div("ri-actions");
+  let drop = () => {};
+  actions.append(
+    mkBtn("Discard", "ri-btn", () => {
+      drop();
+      remoteSaver.discard(tab.path, conn);
+      if (tabs.includes(tab)) closeEditorTab(tab.id);
+    }),
+    mkBtn("Keep", "ri-btn primary", () => drop()),
+  );
+  card.appendChild(actions);
+  drop = toastCard(card);
+}
+
+/// Whether a tab's file is on this machine. A tab's conn is bound when it
+/// first loads, and `null` there means local (a scratch tab in a host's
+/// workspace is pinned so); only a tab never loaded yet (`undefined`) is
+/// the active workspace's.
+const tabConn = (t) => (t.conn === undefined ? activeConn() : t.conn);
+const isLocalTab = (t) => tabConn(t) == null;
+
+/// A file tab closed (or the pane emptied): close its document on the
+/// language servers its requests opened it on, so a host's hut-server stops
+/// holding it for a restarted daemon. A tab never loaded made no requests.
+function closeLspDoc(t) {
+  if (t.kind === "file" && t.conn !== undefined) lspClose(t.path, t.conn);
+}
+
+/// Watch the open local files for outside changes. The set names its conn
+/// (this machine), so the backend never takes these paths to the host the
+/// tree is on. A host's open files aren't watched yet: its hut-server could
+/// (`fs_watch_files` naming that host's conn), but the backend keeps one
+/// open-file set per window and this local one holds it, so remote buffers
+/// still get no outside-change notice.
 function syncFileWatch() {
-  const paths = tabs
-    .filter((t) => t.kind === "file" && (t.conn ?? activeConn()) == null)
-    .map((t) => t.path);
-  invoke("fs_watch_files", { paths }).catch(() => {});
+  const paths = tabs.filter((t) => t.kind === "file" && isLocalTab(t)).map((t) => t.path);
+  invoke("fs_watch_files", { paths, conn: null }).catch(() => {});
 }
 
 // Focus the editor (called by the view toggle when Editor becomes active).
@@ -2594,6 +2869,8 @@ export const activeEditorView = () => view;
 // Empty the pane: nothing is open. Tabs, buffer, header and status all reset
 // so nothing from the previous workspace lingers.
 function clearEditor() {
+  // Pending backups read the live buffer, which is about to go.
+  for (const tab of [...backupTimers.keys()]) flushBackup(tab);
   core.reset(); // outstanding loads/saves must not touch the fresh pane
   previewToken++; // ditto an in-flight preview read
   disposePreview();
@@ -2601,6 +2878,7 @@ function clearEditor() {
   currentPath = null;
   lastSavedDoc = "";
   gitGutter.clear();
+  tabs.forEach(closeLspDoc);
   tabs.length = 0;
   renderTabs();
   syncFileWatch(); // nothing open, nothing watched
@@ -2644,14 +2922,16 @@ async function followWorkspace(anchor) {
   if (key !== activeRoot) return; // switched again while the save flushed
   const remembered = rememberedFor(key);
   clearEditor(); // the previous workspace's tabs don't come along
-  if (!remembered?.file) return;
-  // Restore the whole tab set, but read only the file that was in front —
-  // the rest load when they're first shown (activateTab).
-  bufferRoot = key;
-  const open = getUiState().editorOpen?.[key] ?? [];
-  for (const path of open.includes(remembered.file) ? open : [...open, remembered.file])
-    tabs.push(makeTab(path));
-  await openInEditor(remembered.file, remembered.cursor); // finds its tab in place
+  if (remembered?.file) {
+    // Restore the whole tab set, but read only the file that was in front —
+    // the rest load when they're first shown (activateTab).
+    bufferRoot = key;
+    const open = getUiState().editorOpen?.[key] ?? [];
+    for (const path of open.includes(remembered.file) ? open : [...open, remembered.file])
+      tabs.push(makeTab(path));
+    await openInEditor(remembered.file, remembered.cursor); // finds its tab in place
+  }
+  if (anchor?.connection && activeRoot === key) await restoreRemoteBuffers(anchor.connection, key);
 }
 
 export function initEditor() {
@@ -2694,12 +2974,20 @@ export function initEditor() {
   // LFS pointer notice bar (#72).
   lfsEl = document.getElementById("editor-lfs");
 
-  // The conflict bar's two choices (markup in index.html, next to the hint).
+  // The conflict bar's choices (markup in index.html, next to the hint). The
+  // diff button only shows for a remote tab's save conflict.
   conflictEl = document.getElementById("editor-conflict");
-  document.getElementById("editor-conflict-reload")
-    .addEventListener("click", () => resolveConflict(false));
-  document.getElementById("editor-conflict-keep")
-    .addEventListener("click", () => resolveConflict(true));
+  conflictTextEl = conflictEl.querySelector(".conflict-text");
+  conflictReloadBtn = document.getElementById("editor-conflict-reload");
+  conflictKeepBtn = document.getElementById("editor-conflict-keep");
+  conflictDiffBtn = document.getElementById("editor-conflict-diff");
+  conflictReloadBtn.addEventListener("click", () => resolveConflict(false));
+  conflictKeepBtn.addEventListener("click", () => resolveConflict(true));
+  conflictDiffBtn.addEventListener("click", () => {
+    const tab = core.viewTab;
+    if (tab?.conflict && tab.conn) resolveRemoteConflict(tab, "diff");
+  });
+  onRemoteReconnected(remoteReconnected);
 
   // External file changes for open buffers. Coalesced like the tree's watcher
   // — git checkouts and saves land in bursts — then each touched open tab
@@ -2716,7 +3004,7 @@ export function initEditor() {
       pendingChanged = new Set();
       for (const path of paths) {
         const tab = fileTab(path);
-        if (!tab || (tab.conn ?? activeConn()) != null) continue;
+        if (!tab || !isLocalTab(tab)) continue;
         const decision = core.externalChange(tab);
         if (decision === "reload") reloadFromDisk(null);
         else if (decision === "refresh") { tab.state = null; tab.scrollTop = 0; }
@@ -2734,8 +3022,12 @@ export function initEditor() {
   // executeCommand carries nothing, and the edit arrives out of band. It's
   // the same applier the action's own `edit` goes through — including the
   // open-buffer-vs-disk rule, which is the part that must not be duplicated.
+  // A host's hut-server names the host the edit is for, so it lands there
+  // even when another workspace has come to the front since.
   listen("lsp://apply-edit", (e) => {
-    if (e.payload) applyWorkspaceEdit(e.payload, "code action");
+    if (!e.payload) return;
+    const { edit, conn } = editOrigin(e.payload, activeConn());
+    applyWorkspaceEdit(edit, "code action", conn);
   });
 
   // Git snapshots (#61/#65): the status service pushes one per watched root

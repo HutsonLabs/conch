@@ -71,6 +71,14 @@ use tokio_tungstenite::WebSocketStream;
 const SERVICE_TYPE: &str = "_termhut._tcp.local.";
 const FILE_NAME: &str = "term.hut.workspace";
 
+/// Keeps this daemon off mDNS when set to `0`: nothing is advertised or
+/// browsed, so a paired device is reached only at the address it was paired
+/// at. A test hook: the two-daemon peer harness runs both daemons on one
+/// machine, where each would otherwise discover the other at its LAN
+/// address, and a dial prefers mDNS's answer over the recorded address,
+/// going around any relay a test put there.
+const MDNS_ENV: &str = "HUT_PEER_MDNS";
+
 // --- state ------------------------------------------------------------------
 
 /// Resolved-at-init configuration; None until `init` runs (plain GUI launch),
@@ -782,7 +790,7 @@ fn mdns_props(
         ("name".to_string(), instance.to_string()),
         ("ws".to_string(), ws_name.to_string()),
         ("rev".to_string(), rev.to_string()),
-        ("peerport".to_string(), crate::web::PEER_PORT.to_string()),
+        ("peerport".to_string(), crate::web::peer_port().to_string()),
     ];
     if let Some(fp) = fingerprint {
         props.push(("fp".to_string(), fp.to_string()));
@@ -862,6 +870,9 @@ fn peer_from_info(info: &mdns_sd::ServiceInfo) -> Option<Peer> {
 }
 
 fn start_mdns(app: &AppHandle, state: &WorkspaceState, port: u16, instance: &str) {
+    if std::env::var(MDNS_ENV).as_deref() == Ok("0") {
+        return;
+    }
     let daemon = match mdns_sd::ServiceDaemon::new() {
         Ok(d) => d,
         Err(e) => {

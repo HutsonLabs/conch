@@ -96,6 +96,13 @@ jobs:
       - name: link .env
         run: ln -sf "$HOME/code/term.hut/.env" .env
 
+      # release.sh cross-builds hut-server before the app and rewrites
+      # src-tauri/hut-server-manifest.json, which the app embeds. A nightly
+      # is a release on the one stable train (same versions, same
+      # latest.json), so its server ships on the stable channel too
+      # (HUT_SERVER_CHANNEL unset). Labelling it nightly would only make the
+      # installed name alternate with whoever cut the last release, and
+      # leave each channel's old binaries outside the other's pruning.
       - name: build dmg
         id: cut
         run: |
@@ -110,14 +117,16 @@ jobs:
         run: |
           git config user.name "nightly-ci"
           git config user.email "hutson@qflow.com"
-          git add src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock
+          git add src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/crates/*/Cargo.toml src-tauri/Cargo.lock \
+            src-tauri/hut-server-manifest.json
           # Same commit shape as a hand-cut release: bullets since last tag.
           if [ -n "$LAST" ]; then BULLETS="$(git log --format='- %s' "$LAST"..HEAD)"; else BULLETS="- first nightly"; fi
           git commit -m "release $VERSION" -m "$BULLETS"
           git tag "v$VERSION"
           git push origin HEAD:main "v$VERSION"
 
-      # Uploads dmg + updater tarball + latest.json to the public mirror.
+      # Uploads dmg + updater tarball + latest.json + the hut-server assets
+      # and manifest to the public mirror.
       # RELEASES_TOKEN, not the workflow token: the mirror is another repo.
       - name: publish dmg
         env:
