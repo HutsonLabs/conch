@@ -280,33 +280,8 @@ pub fn git_status(
     serde_json::to_value(hut_core::git::status(std::path::Path::new(&path))).map_err(|e| e.to_string())
 }
 
-/// Changed files for the sidebar git view: porcelain status entries as
-/// { path, status, index, work, conflicted, orig }. `status` is the combined
-/// letter the tree decorations use (M/A/D/R, untracked = U, conflicted = C);
-/// `index`/`work` split it into staged and unstaged letters ("" = no change
-/// on that side) so the git view can render separate sections. Renamed
-/// entries report the new path (`orig` carries the old one). Errors propagate
-/// — a broken repo must not render as "no changes".
-#[tauri::command(async)]
-pub fn git_changed_files(
-    path: String,
-    conn: Option<SshConn>,
-) -> Result<Vec<serde_json::Value>, String> {
-    crate::remote::local_only(conn.as_ref())?;
-    if let Some(s) = service_snapshot(&path) {
-        // The service snapshot carries the same entry shape; a snapshot with
-        // an error still propagates it, matching the direct arm's contract.
-        if let Some(e) = s["error"].as_str() {
-            return Err(e.to_string());
-        }
-        return Ok(s["entries"].as_array().cloned().unwrap_or_default());
-    }
-    let files = hut_core::git::changed_files(std::path::Path::new(&path)).map_err(|e| e.to_string())?;
-    files.into_iter().map(|f| serde_json::to_value(f).map_err(|e| e.to_string())).collect()
-}
-
 /// numstat spells renames as `old => new` or `pre{a => b}post`. The sidebar
-/// keys everything on the NEW path (git_changed_files reports that), so collapse
+/// keys everything on the NEW path (the status entries report that), so collapse
 /// both forms to it here — otherwise a renamed file's counts would never line up
 /// with its row.
 fn numstat_path(p: &str) -> String {
@@ -464,9 +439,8 @@ struct StatusV2 {
     entries: Vec<serde_json::Value>,
 }
 
-/// Build one snapshot entry with the exact semantics git_changed_files
-/// established for the v1 parser: combined `status` letter, split
-/// `index`/`work` letters, conflicts as "C" on the working side only.
+/// Build one snapshot entry: combined `status` letter, split `index`/`work`
+/// letters, conflicts as "C" on the working side only.
 fn v2_entry(
     xy: &str,
     path: &str,
@@ -618,7 +592,7 @@ enum Tick {
 }
 
 /// One watched repo: which clients want it, the poller's mailbox, its latest
-/// snapshot (what git_status/git_changed_files/git_diff_stat serve from), and
+/// snapshot (what git_status/git_diff_stat serve from), and
 /// the git-dir notify watcher (dropping it stops the watch).
 struct RepoWatch {
     clients: std::collections::HashSet<String>,
@@ -641,7 +615,7 @@ fn with_git_watches<R>(f: impl FnOnce(&mut HashMap<String, RepoWatch>) -> R) -> 
 }
 
 /// The service's latest snapshot for a repo, if it's being watched —
-/// git_status/git_changed_files/git_diff_stat serve from this instead of
+/// git_status/git_diff_stat serve from this instead of
 /// spawning their own git processes.
 fn service_snapshot(root: &str) -> Option<serde_json::Value> {
     let last = with_git_watches(|m| m.get(root).map(|w| w.last.clone()))?;

@@ -66,9 +66,8 @@ enum HostKind {
 }
 
 /// One host the fan-out asks. `conn` is the exact value the UI passes back to
-/// the agent commands (`agent_stop`, `agent_answer_permission`, …) to reach an
-/// agent on this host: `null` or `{host,user?,port?}`, the two shapes
-/// dispatch routes.
+/// reach an agent on this host (the palette's ↵ opens a terminal there):
+/// `null` or `{host,user?,port?}`, the two shapes dispatch routes.
 #[derive(Clone, Debug)]
 struct HostSpec {
     /// Stable identity for caching and merging: `local` or
@@ -315,7 +314,6 @@ fn enrich_entry(e: &mut Value, snap: Option<&DirSnapshot>) {
         o.insert("processGone".into(), Value::Bool(!live));
         o.insert("lastHeartbeat".into(), Value::from(heartbeat));
         o.insert("runtime".into(), Value::String(runtime));
-        o.insert("capabilities".into(), adapter.capabilities().json());
         // What ↵ in the fleet palette runs, spelled by the runtime and absent
         // both when the runtime can't be resumed and until the agent has
         // reported a session id — a resume with nothing to resume is not a

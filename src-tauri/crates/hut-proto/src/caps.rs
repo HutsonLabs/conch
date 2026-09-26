@@ -172,7 +172,6 @@ static COMMAND_CAPS: &[CommandCap] = &[
     read("fs_search", On(Search)),
     // ---- git: status, branch, diff summary, worktrees
     read("git_status", On(Git)),
-    read("git_changed_files", On(Git)),
     read("git_diff_stat", On(Git)),
     read("git_file_diff", On(Git)),
     read("git_gutter_diff", On(Git)),
@@ -247,20 +246,11 @@ static COMMAND_CAPS: &[CommandCap] = &[
     // ---- agents: detached Claude agents, the agent dir, the fleet listing
     mutation("new_agent_launch", On(Agents)),
     read("agents_list", On(Agents)),
-    mutation("agent_stop", On(Agents)),
-    mutation("agent_forget", On(Agents)),
-    mutation("agents_stop_all", On(Agents)),
-    mutation("agents_clear_all", On(Agents)),
-    mutation("agent_answer_permission", On(Agents)),
     // The host's Claude state (~/.claude, ~/.claude.json):
     // the agent dir and its neighbours, read and written where agents run.
     read("agent_context", On(Agents)),
     read("claude_trust_status", On(Agents)),
     mutation("claude_trust_grant", On(Agents)),
-    read("sessions_list", On(Agents)),
-    mutation("sessions_clear", On(Agents)),
-    mutation("session_delete", On(Agents)),
-    read("session_transcript", On(Agents)),
     // ---- local only
     // Connection management: these make or tear down the SSH link the server
     // rides on, so they can't go through it.

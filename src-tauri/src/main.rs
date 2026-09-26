@@ -5,7 +5,6 @@ mod agent_context;
 mod agents;
 mod anchors;
 mod assets;
-mod answers;
 mod claude;
 mod cli;
 mod complete;
@@ -1420,291 +1419,6 @@ fn subseq_score(hay: &str, needle: &str) -> Option<i64> {
     None
 }
 
-// --- Claude Code session history (~/.claude/projects) ----------------------
-//
-// These read the CLI's own on-disk transcripts, which live in the HOME of
-// whichever host ran the session. An SSH anchor's sessions are therefore on
-// the *remote* host, so the commands take a `conn`, and that host's
-// hut-server answers them there (`hut_core::sessions`).
-//
-// Note this is only needed for sessions term.hut didn't start. Agents it did
-// start replay from their own out.ndjson (see agents.rs), which is richer.
-
-/// Title + cwd for one session, from the head of its transcript plus the title
-/// records picked out of the whole of it.
-///
-/// The head carries the cwd and the opening prompt. The names the CLI actually
-/// knows the session by are out-of-band records appended at the moment they're
-/// set — `/rename` writes `{"type":"custom-title","customTitle":…}` and the
-/// CLI's own auto-namer writes `ai-title` — so they sit wherever in the file
-/// the rename happened, never in the head. Renaming appends again rather than
-/// rewriting, so the last record of each type wins, the order the CLI folds
-/// them in, and a name the user chose beats one the CLI generated.
-fn parse_session_head(
-    id: &str,
-    mtime: u64,
-    head: &str,
-    titles: &str,
-) -> Option<serde_json::Value> {
-    let (mut prompt, mut cwd) = (None::<String>, None::<String>);
-    for line in head.lines().take(40) {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
-        if cwd.is_none() {
-            cwd = v.get("cwd").and_then(|c| c.as_str()).map(String::from);
-        }
-        if prompt.is_none() && v.get("type").and_then(|t| t.as_str()) == Some("user") {
-            if let Some(text) = v.pointer("/message/content").and_then(|c| c.as_str()) {
-                prompt = Some(text.chars().take(90).collect());
-            }
-        }
-        if prompt.is_some() && cwd.is_some() {
-            break;
-        }
-    }
-    let (mut custom, mut ai) = (None::<String>, None::<String>);
-    for line in titles.lines() {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
-        let field = match v.get("type").and_then(|t| t.as_str()) {
-            Some("custom-title") => "customTitle",
-            Some("ai-title") => "aiTitle",
-            _ => continue,
-        };
-        // An empty name is the CLI clearing one; leave the earlier value alone
-        // rather than letting it null out the record before it.
-        let Some(name) = v.get(field).and_then(|t| t.as_str()).filter(|t| !t.is_empty()) else {
-            continue;
-        };
-        let slot = if field == "customTitle" { &mut custom } else { &mut ai };
-        *slot = Some(name.chars().take(90).collect::<String>());
-    }
-    Some(serde_json::json!({
-        "id": id,
-        "title": custom.or(ai).or(prompt)?,
-        "cwd": cwd,
-        "mtime": mtime,
-    }))
-}
-
-/// True for the out-of-band title lines, by the same cheap text match the CLI
-/// itself uses before it bothers parsing.
-fn is_title_record(line: &str) -> bool {
-    line.contains(r#""type":"custom-title""#) || line.contains(r#""type":"ai-title""#)
-}
-
-/// A session id only ever reaches the filesystem inside a path; keep it to
-/// the shape the CLI actually mints.
-fn check_session_id(id: &str) -> Result<(), String> {
-    let ok = !id.is_empty()
-        && id.len() <= 64
-        && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-    if ok { Ok(()) } else { Err("bad session id".into()) }
-}
-
-/// Recent Claude Code sessions from ~/.claude/projects/*/*.jsonl, on the
-/// anchor's host.
-#[tauri::command(async)]
-fn sessions_list(conn: Option<SshConn>) -> Result<Vec<serde_json::Value>, String> {
-    use std::io::BufRead;
-    remote::local_only(conn.as_ref())?;
-    let home = std::env::var("HOME").map_err(|e| e.to_string())?;
-    let root = std::path::PathBuf::from(home).join(".claude/projects");
-    let mut sessions = vec![];
-    for proj in std::fs::read_dir(&root).map_err(|e| e.to_string())?.flatten() {
-        let Ok(files) = std::fs::read_dir(proj.path()) else { continue };
-        for f in files.flatten() {
-            let p = f.path();
-            if p.extension().and_then(|e| e.to_str()) != Some("jsonl") {
-                continue;
-            }
-            let Ok(meta) = f.metadata() else { continue };
-            let mtime = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            let Ok(file) = std::fs::File::open(&p) else { continue };
-            // One pass: the first 40 lines are the head, and the title records
-            // are plucked out of the whole file, since a rename lands wherever
-            // it happened. Matching lines are a handful at most.
-            let (mut head, mut titles) = (String::new(), String::new());
-            for (i, line) in std::io::BufReader::new(file).lines().map_while(Result::ok).enumerate()
-            {
-                if i < 40 {
-                    head.push_str(&line);
-                    head.push('\n');
-                }
-                if is_title_record(&line) {
-                    titles.push_str(&line);
-                    titles.push('\n');
-                }
-            }
-            let id = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-            if let Some(v) = parse_session_head(&id, mtime, &head, &titles) {
-                sessions.push(v);
-            }
-        }
-    }
-    sessions.sort_by_key(|s| std::cmp::Reverse(s["mtime"].as_u64().unwrap_or(0)));
-    sessions.truncate(40);
-    Ok(sessions)
-}
-
-/// Delete every Claude Code transcript under ~/.claude/projects on the anchor's
-/// host, and report how many files went. This is the CLI's own history, not just
-/// ours — irreversible, and it takes `claude --resume` with it — so the UI puts a
-/// two-step confirm in front of it.
-#[tauri::command(async)]
-fn sessions_clear(conn: Option<SshConn>) -> Result<usize, String> {
-    remote::local_only(conn.as_ref())?;
-    let home = std::env::var("HOME").map_err(|e| e.to_string())?;
-    let root = std::path::PathBuf::from(home).join(".claude/projects");
-    if !root.is_dir() {
-        return Ok(0);
-    }
-    let mut n = 0;
-    for proj in std::fs::read_dir(&root).map_err(|e| e.to_string())?.flatten() {
-        let Ok(files) = std::fs::read_dir(proj.path()) else { continue };
-        for f in files.flatten() {
-            let p = f.path();
-            if p.extension().and_then(|e| e.to_str()) == Some("jsonl")
-                && std::fs::remove_file(&p).is_ok()
-            {
-                n += 1;
-            }
-        }
-    }
-    Ok(n)
-}
-
-/// Delete one Claude Code transcript (<id>.jsonl under ~/.claude/projects) on
-/// the anchor's host. Same reach as sessions_clear — this is the CLI's own
-/// history, so `claude --resume` loses the session too — scoped to a single
-/// file; the UI puts an inline confirm in front of it. Returns whether a file
-/// was actually removed.
-#[tauri::command(async)]
-fn session_delete(id: String, conn: Option<SshConn>) -> Result<bool, String> {
-    remote::local_only(conn.as_ref())?;
-    check_session_id(&id)?;
-    let home = std::env::var("HOME").map_err(|e| e.to_string())?;
-    let root = std::path::PathBuf::from(home).join(".claude/projects");
-    if !root.is_dir() {
-        return Ok(false);
-    }
-    let mut removed = false;
-    for proj in std::fs::read_dir(&root).map_err(|e| e.to_string())?.flatten() {
-        let cand = proj.path().join(format!("{id}.jsonl"));
-        if cand.is_file() && std::fs::remove_file(&cand).is_ok() {
-            removed = true;
-        }
-    }
-    Ok(removed)
-}
-
-/// Ordered user/assistant turns of a transcript, as { role, content } (content
-/// is the raw message content — string or block array). Non-conversation
-/// records (queue-operation, attachment, file-history-*, ai-title, system, …)
-/// and sidechain/subagent turns are dropped; the payload is capped to the most
-/// recent turns.
-/// Cap on how much of a transcript file is read back for resume. Huge sessions
-/// (multi-hundred-MB jsonl with embedded tool payloads) otherwise cross IPC as
-/// one blob and stall the webview; the tail is what resume needs. A cut that
-/// lands mid-line is harmless — parse_transcript skips unparseable lines.
-const TRANSCRIPT_BYTE_CAP: u64 = 4 * 1024 * 1024;
-
-fn parse_transcript(text: &str) -> Vec<serde_json::Value> {
-    let mut turns: Vec<serde_json::Value> = Vec::new();
-    for line in text.lines() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
-        let t = v.get("type").and_then(|t| t.as_str());
-        if t != Some("user") && t != Some("assistant") {
-            continue;
-        }
-        // Keep the main thread only — drop subagent/sidechain turns.
-        if v.get("isSidechain").and_then(|b| b.as_bool()) == Some(true) {
-            continue;
-        }
-        let role = v
-            .pointer("/message/role")
-            .and_then(|r| r.as_str())
-            .unwrap_or(t.unwrap());
-        let Some(content) = v.pointer("/message/content") else { continue };
-        // The record's uuid rides along: it is the rewind target for that turn
-        // (rewind_files wants the user message's uuid — protocol notes §5),
-        // and fork-and-rewind truncates the replayed transcript at it.
-        turns.push(serde_json::json!({
-            "role": role,
-            "content": content,
-            "uuid": v.get("uuid").cloned().unwrap_or(serde_json::Value::Null),
-        }));
-    }
-    const MAX: usize = 400;
-    if turns.len() > MAX {
-        turns.drain(0..turns.len() - MAX);
-    }
-    turns
-}
-
-/// Prior transcript for a session id, so resume can show where we left off.
-/// (`claude --resume` restores context server-side but never re-emits the
-/// history to stdout, so we read it from disk — on the anchor's host.)
-#[tauri::command(async)]
-fn session_transcript(id: String, conn: Option<SshConn>) -> Result<Vec<serde_json::Value>, String> {
-    remote::local_only(conn.as_ref())?;
-    check_session_id(&id)?;
-    let home = std::env::var("HOME").map_err(|e| e.to_string())?;
-    let root = std::path::PathBuf::from(home).join(".claude/projects");
-    // The file is <id>.jsonl under one of the project dirs.
-    let mut path = None;
-    for proj in std::fs::read_dir(&root).map_err(|e| e.to_string())?.flatten() {
-        let cand = proj.path().join(format!("{id}.jsonl"));
-        if cand.is_file() {
-            path = Some(cand);
-            break;
-        }
-    }
-    let Some(path) = path else { return Err("session transcript not found".into()) };
-    let text = {
-        use std::io::{Read, Seek, SeekFrom};
-        let mut f = std::fs::File::open(&path).map_err(|e| e.to_string())?;
-        let len = f.metadata().map_err(|e| e.to_string())?.len();
-        if len > TRANSCRIPT_BYTE_CAP {
-            f.seek(SeekFrom::End(-(TRANSCRIPT_BYTE_CAP as i64)))
-                .map_err(|e| e.to_string())?;
-        }
-        let mut buf = Vec::with_capacity(len.min(TRANSCRIPT_BYTE_CAP) as usize);
-        f.read_to_end(&mut buf).map_err(|e| e.to_string())?;
-        String::from_utf8_lossy(&buf).into_owned()
-    };
-    Ok(parse_transcript(&text))
-}
-
-/// Other running `claude` processes (background/external sessions).
-#[tauri::command(async)]
-fn claude_processes() -> Result<Vec<serde_json::Value>, String> {
-    let out = std::process::Command::new("ps")
-        .args(["-axo", "pid=,command="])
-        .output()
-        .map_err(|e| e.to_string())?;
-    let mine = std::process::id();
-    Ok(String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|l| {
-            let l = l.trim();
-            let (pid, cmd) = l.split_once(' ')?;
-            let exe = cmd.split_whitespace().next()?;
-            let is_claude = exe == "claude" || exe.ends_with("/claude");
-            let pid: u32 = pid.trim().parse().ok()?;
-            (is_claude && pid != mine).then(|| {
-                serde_json::json!({"pid": pid, "command": cmd.chars().take(120).collect::<String>()})
-            })
-        })
-        .collect())
-}
-
 /// The macOS menu bar. Replacing the default menu is what gets "Settings… ⌘,"
 /// into the term.hut application menu, where macOS users look for it — the item
 /// emits `menu://settings` and the frontend opens the modal (ui/src/main.js).
@@ -2326,11 +2040,6 @@ fn main() {
             lsp_install::lsp_install_probe,
             lsp_install::lsp_install_start,
             lsp_install::lsp_install_cancel,
-            sessions_list,
-            sessions_clear,
-            session_delete,
-            session_transcript,
-            claude_processes,
             agent_context::agent_context,
             anchors::anchors_load,
             anchors::anchors_apply,
@@ -2339,7 +2048,6 @@ fn main() {
             worktrees::create_worktree,
             worktrees::remove_worktree,
             worktrees::git_status,
-            worktrees::git_changed_files,
             worktrees::git_diff_stat,
             worktrees::git_status_watch,
             worktrees::git_status_unwatch,
@@ -2380,14 +2088,9 @@ fn main() {
             claude::claude_trust_grant,
             complete::claude_complete,
             complete::claude_complete_cancel,
-            agents::agent_stop,
-            agents::agent_forget,
-            agents::agents_stop_all,
-            agents::agents_clear_all,
             agents::agents_list,
             fleet::fleet_list,
             new_agent::new_agent_launch,
-            answers::agent_answer_permission,
             ssh::ssh_probe,
             ssh::ssh_disconnect,
             ssh::ssh_realpath,

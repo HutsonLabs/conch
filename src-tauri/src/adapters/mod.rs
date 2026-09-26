@@ -16,12 +16,12 @@
 // pointing a stream-json reader at some other program's stdout would invent
 // states nobody can honor.
 //
-// `Caps` is how the palette stays honest. A generic runtime cannot be asked
-// for permission, so the answer keys are *absent* on its row rather than
-// present and dead. Adding a runtime (Codex, Aider, a plain
+// The fleet palette only reads what an adapter derives: nothing answers,
+// stops or deletes an agent from the app (owner decision 2026-09-26), so an
+// adapter offers no control surface. Adding a runtime (Codex, Aider, a plain
 // script) is a file here plus a command template in settings.
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 pub(crate) mod claude;
 pub(crate) mod generic;
@@ -42,22 +42,6 @@ pub(crate) struct DirSnapshot {
     pub(crate) exit_code: Option<i32>,
 }
 
-/// What an adapter can honestly offer the UI. Every flag is a *removal* rule:
-/// false means no surface offers that affordance for the agent at all.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Caps {
-    /// A pending tool approval can be answered from here (the FIFO control
-    /// channel), so the fleet palette may offer allow / deny.
-    pub(crate) answer_permission: bool,
-}
-
-impl Caps {
-    /// The shape a fleet entry carries, camelCase like every other field.
-    pub(crate) fn json(&self) -> Value {
-        json!({ "answerPermission": self.answer_permission })
-    }
-}
-
 /// One derivation: the fleet state, its detail object, and the session id the runtime's own stream announced, if it announces one
 /// at all.
 ///
@@ -73,7 +57,6 @@ pub(crate) struct AgentSnapshot {
 }
 
 pub(crate) trait AgentAdapter: Sync {
-    fn capabilities(&self) -> Caps;
     fn derive(&self, live: bool, snap: &DirSnapshot) -> AgentSnapshot;
 
     /// The command line that picks this agent's session back up in a terminal,

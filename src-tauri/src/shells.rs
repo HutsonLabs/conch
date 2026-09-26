@@ -193,9 +193,8 @@ pub fn tmux_list() -> Result<String, String> {
 /// Kill panes' windows (and their client sessions) by name — the orphan
 /// sweep, closing a pane, and ⌘R.
 ///
-/// Takes an explicit list rather than a "kill everything" flag, the same
-/// discipline agents_stop_all follows: a bulk action can then only ever reach
-/// what the caller actually enumerated. Names outside our namespace are
+/// Takes an explicit list rather than a "kill everything" flag: a bulk
+/// action can then only ever reach what the caller actually enumerated. Names outside our namespace are
 /// skipped, so even a caller that lost its mind cannot make this collect a
 /// window the user created.
 #[tauri::command(async)]

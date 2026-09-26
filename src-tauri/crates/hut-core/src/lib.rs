@@ -16,13 +16,11 @@
 // webviews and hut-server can relay them to a client unchanged. The git
 // status service and worktree watcher (`git_watch`) and the language-server
 // auto-install (`lsp_install`) push the same way. The rest of the agents
-// capability answers without pushing: answering an agent's prompt
-// (`answers`), the context card (`agent_context`), the CLI's workspace
-// trust (`claude_cli`), and its transcripts (`sessions`).
+// capability answers without pushing: the context card (`agent_context`)
+// and the CLI's workspace trust (`claude_cli`).
 
 pub mod agent_context;
 pub mod agents;
-pub mod answers;
 pub mod claude_cli;
 pub mod error;
 pub mod events;
@@ -34,7 +32,6 @@ pub mod lsp_install;
 pub mod pty;
 pub mod repo;
 pub mod search;
-pub mod sessions;
 pub mod watch;
 
 pub use error::CoreError;
