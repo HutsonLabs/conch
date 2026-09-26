@@ -1,12 +1,12 @@
 // The ⌘⇧A fleet palette (ui/src/fleetPalette.js) against the mockup spec
 // (docs/mockups/agentic-os/01-fleet.html): grouping order (this mac → ssh
-// hosts → peers), the exact state-chip vocabulary, live filtering over
+// hosts), the exact state-chip vocabulary, live filtering over
 // label/cwd/host, the selected waiting row's permission sub-row, stale
 // dimming, and the keyboard (↑/↓, ↵ open, ⌘↵ open + anchor, esc).
 //
 // bun has no DOM and no Tauri. The palette touches `document` only at call
 // time, so the agentCard-style element stub works — plus a `window.__TAURI__`
-// shim installed *before* the module graph is imported (the peerPair.test.js
+// shim installed *before* the module graph is imported (the settingsModal.test.js
 // precedent), which is how tauri.js's webview branch gets taken with an
 // invoke we control. The anchors half of ⌘↵ goes through the palette's
 // injectable seam (_setAnchorsForTest), so the heavy anchors.js graph never
@@ -147,7 +147,7 @@ const doc = {
 
 // ---- fake anchors module (the palette's injectable ⌘↵ seam) -----------------
 
-let anchorState = []; // [{ id, path, agentId, connection, peerId }]
+let anchorState = []; // [{ id, path, agentId, connection }]
 let anchorCalls = []; // [verb, ...args] in order
 let nextAnchorId = 1;
 
@@ -192,14 +192,13 @@ beforeAll(async () => {
 const NOW = Math.floor(Date.now() / 1000);
 
 const HOSTS = [
-  // Deliberately shuffled: peers and ssh ahead of local, so the mockup's
-  // order (this mac → ssh → peers) is proven to come from grouping, not from
-  // the wire.
-  { key: "peer:p1", tag: "studio", kind: "peer", conn: { kind: "peer", id: "p1" },
-    ok: true, stale: false },
+  // Deliberately shuffled: ssh ahead of local, so the mockup's order
+  // (this mac → ssh) is proven to come from grouping, not from the wire.
   { key: "ssh:@gpu-box:0", tag: "ssh gpu-box", kind: "ssh", conn: { host: "gpu-box" },
     ok: false, stale: true },
   { key: "ssh:@deck.local:0", tag: "ssh deck.local", kind: "ssh", conn: { host: "deck.local" },
+    ok: true, stale: false },
+  { key: "ssh:@studio:0", tag: "ssh studio", kind: "ssh", conn: { host: "studio" },
     ok: true, stale: false },
   { key: "local", tag: "this mac", kind: "local", conn: null, ok: true, stale: false },
   // Present but silent — must not render a header.
@@ -238,9 +237,9 @@ const AGENTS = [
     conn: { host: "gpu-box" }, live: false, stale: true, mtime: NOW - 2 * 86400,
     meta: { label: "eval run", cwd: "/home/hut/exp/evals" },
   }),
-  agent("a6", "peer:p1", "studio", "peer", {
+  agent("a6", "ssh:@studio:0", "ssh studio", "ssh", {
     state: "error", stateDetail: { message: "boom" },
-    conn: { kind: "peer", id: "p1" }, live: false,
+    conn: { host: "studio" }, live: false,
     meta: { label: "bench", cwd: "/srv/bench" },
   }),
 ];
@@ -341,9 +340,9 @@ test("filter matches the ~-shortened cwd and requires every term", () => {
 
 // ---- grouping ---------------------------------------------------------------
 
-test("groups order this mac first, then ssh hosts, then peers", () => {
+test("groups order this mac first, then ssh hosts", () => {
   const g = mod.groupFleet(FLEET);
-  expect(g.map((x) => x.tag)).toEqual(["this mac", "ssh gpu-box", "ssh deck.local", "studio"]);
+  expect(g.map((x) => x.tag)).toEqual(["this mac", "ssh gpu-box", "ssh deck.local", "ssh studio"]);
   expect(g[0].agents.map((a) => a.id)).toEqual(["a1", "a2"]);
 });
 
@@ -365,7 +364,7 @@ test("open shows the exact placeholder and fetches the fleet", async () => {
 test("group headers follow the mockup: plain `this mac`, host-chip `ssh` prefix", async () => {
   await open();
   expect(groups().map((g) => g.textContent)).toEqual(
-    ["this mac", "sshgpu-box", "sshdeck.local", "studio"]);
+    ["this mac", "sshgpu-box", "sshdeck.local", "sshstudio"]);
   const ssh = groups()[1];
   expect(ssh.querySelector(".host-chip").textContent).toBe("ssh");
   expect(groups()[0].querySelector(".host-chip")).toBeNull();
@@ -391,7 +390,7 @@ test("rows carry badge · label · cwd · state chip · recency", async () => {
 test("state chips down the list wear the exact vocabulary", async () => {
   await open();
   const chips = agentRows().map((r) => r.querySelector(".state-chip"));
-  // group order: a1 a2 (local) · a5 (gpu-box) · a3 a4 (deck) · a6 (peer)
+  // group order: a1 a2 (local) · a5 (gpu-box) · a3 a4 (deck) · a6 (studio)
   expect(chips.map((c) => c.textContent)).toEqual(
     ["working", "waiting on you", "exited", "finished", "working", "error"]);
   expect(chips[1].className).toContain("st-wait");
@@ -504,7 +503,7 @@ test("⌘↵ opens AND anchors: creates the local anchor for the agent's cwd", a
 
 test("⌘↵ on a remote agent never mints an SSH anchor silently", async () => {
   await open();
-  fire(input(), "keydown", { key: "ArrowUp" }); // wrap to a6, the peer agent
+  fire(input(), "keydown", { key: "ArrowUp" }); // wrap to a6, on studio, with no anchor
   fire(input(), "keydown", { key: "Enter", metaKey: true });
   await settle();
   expect(anchorCalls).toEqual([]); // no anchor to activate, none created

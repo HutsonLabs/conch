@@ -3,8 +3,8 @@
 //!
 //! Most rows of §2 and §3 are covered where their feature was built
 //! (remote_install.rs, remote_route.rs, remote_chaos.rs, remote_events.rs);
-//! tests/failure_matrix.rs indexes every row to its tests over `server/Ssh`
-//! and `server/Peer`. This suite holds the SSH cases no other suite had:
+//! tests/failure_matrix.rs indexes every row to its tests over `server/Ssh`.
+//! This suite holds the SSH cases no other suite had:
 //!
 //! - a `$HOME` too long for the daemon's socket paths (the fixture's
 //!   `--long-home`, about 200 characters): the state dir moves to the short

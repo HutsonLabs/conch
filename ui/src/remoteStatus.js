@@ -21,8 +21,8 @@ import { CONNECT_STAGES, stageLabel } from "./connectStages.js";
 /// The four workspace states, in the backend's spelling.
 export const STATES = ["connecting", "connected", "reconnecting", "disconnected"];
 
-/// The store key for a connection: a key string passes through unchanged; a
-/// peer descriptor is `peer:<id>`; an SSH descriptor is `user@host:port`
+/// The store key for a connection: a key string passes through unchanged; an
+/// SSH descriptor is `user@host:port`
 /// with the defaults spelled out (anchors.js connKey / SshConn::key()).
 /// null for a local workspace.
 ///
@@ -31,7 +31,6 @@ export const STATES = ["connecting", "connected", "reconnecting", "disconnected"
 export function remoteKey(conn) {
   if (conn == null) return null;
   if (typeof conn === "string") return conn;
-  if (conn.kind === "peer") return `peer:${conn.id}`;
   return `${conn.user ?? ""}@${conn.host}:${conn.port ?? 0}`;
 }
 
@@ -220,13 +219,13 @@ export function savesDeferred(entry) {
 const SETTLED = ["connected", "disconnected"];
 
 /// ⌘⇧R / "Reconnect project" on a remote workspace: drop the SSH pool (its
-/// terminals ride it; a paired device has none) and run the session's Retry,
+/// terminals ride it) and run the session's Retry,
 /// which is a first connect again when none ever succeeded, else a new round
 /// of reconnect attempts. Resolves once the store says how it went, or after
 /// `wait` ms, to `{ state, error }`: the caller says "reconnected" only for
 /// `connected`.
 export async function reconnectSession(conn, { invoke, store, wait = 15000 }) {
-  if (conn?.kind !== "peer") await invoke("ssh_disconnect", { conn }).catch(() => {});
+  await invoke("ssh_disconnect", { conn }).catch(() => {});
   let unsubscribe = () => {};
   let started = false;
   const settled = new Promise((resolve) => {
@@ -260,12 +259,4 @@ export async function reconnectSession(conn, { invoke, store, wait = 15000 }) {
 export async function retryIfDown(conn, { invoke, store }) {
   if (store.get(conn)?.state !== "disconnected") return;
   await invoke("remote_remedy", { conn, remedy: "retry" }).catch(() => {});
-}
-
-/// Whether a server restart for workspace `key` takes terminals of the
-/// workspace `conn` with it: only a paired device's, whose terminals run on
-/// its hut-server (an SSH host's run over the SSH pool, which a hut-server
-/// restart doesn't touch).
-export function reattachesTerminals(key, conn) {
-  return conn?.kind === "peer" && key != null && remoteKey(conn) === key;
 }

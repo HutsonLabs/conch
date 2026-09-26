@@ -1,6 +1,5 @@
-// Wake and network-change hooks for the remote workspaces' sessions, SSH
-// hosts' and paired devices' alike (docs/plans/remote-server.md §2 "Sleep,
-// Wi-Fi changes", D5.2 and T7.3).
+// Wake and network-change hooks for the SSH workspaces' sessions
+// (docs/plans/remote-server.md §2 "Sleep, Wi-Fi changes" and D5.2).
 //
 // A laptop that sleeps with a workspace open wakes with its link gone. Left
 // alone, the session waits out its background backoff (up to 5 min) before
@@ -29,14 +28,12 @@ pub fn observe(app: &tauri::AppHandle) {
         if let Some(sessions) = woke.try_state::<Sessions>() {
             sessions.on_wake();
         }
-        crate::peer::transport::on_wake(false);
     });
     let changed = app.clone();
     platform::on_network_change(move || {
         if let Some(sessions) = changed.try_state::<Sessions>() {
             sessions.on_network_change();
         }
-        crate::peer::transport::on_wake(true);
     });
 }
 

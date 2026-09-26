@@ -1,6 +1,6 @@
 # term.hut's remote server (hut-server)
 
-When you open a workspace on an SSH host (or a paired device), term.hut runs a
+When you open a workspace on an SSH host, term.hut runs a
 small server there, `hut-server`, the way Zed runs its remote server. It holds
 the files, git, search, file watching and language servers for the workspace,
 and it keeps running across dropped connections. When your laptop sleeps or the
@@ -125,8 +125,7 @@ run the binary.
 
 Opens a terminal on the host over its own SSH channel. That works while the
 server is down, so you can check disk space, permissions or mounts, or run the
-install command yourself. It is offered for every SSH workspace failure. A
-paired device has no separate terminal channel, so it isn't offered there.
+install command yourself. It is offered for every workspace failure.
 
 ### Show server log
 

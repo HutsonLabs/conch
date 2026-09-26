@@ -4,9 +4,9 @@
 // command line the dialog printed by exec'ing this very binary (the app IS
 // the `th` CLI — see cli.rs — so the symlink on PATH and the running app are
 // the same entrypoint) through `sh -c`, which is also what gives `~` and the
-// quoted label their ordinary shell meaning. A launch on an SSH host or a
-// paired device is that host's hut-server's (`hut_core::agents`), which
-// validates and runs the line the same way there.
+// quoted label their ordinary shell meaning. A launch on an SSH host is that
+// host's hut-server's (`hut_core::agents`), which validates and runs the
+// line the same way there.
 //
 // The frontend (ui/src/newAgent.js assembleCommand) is the single source of
 // the string: the preview renders it and this module executes it verbatim —
@@ -195,9 +195,9 @@ fn launch_local(
 
 /// Launch (or, write-only, stage) the dialog's agent on this machine.
 /// `command` is the exact printed `th agent run …` line. `conn` is the
-/// dispatch vocabulary; a launch on an SSH host or a paired device runs on
-/// that host's hut-server session (the `agents` capability) and never
-/// reaches this function, so anything but a null `conn` is refused.
+/// dispatch vocabulary; a launch on an SSH host runs on that host's
+/// hut-server session (the `agents` capability) and never reaches this
+/// function, so anything but a null `conn` is refused.
 #[tauri::command(async)]
 pub fn new_agent_launch(
     command: String,
@@ -349,9 +349,9 @@ mod tests {
     }
 
     #[test]
-    fn the_report_crosses_the_peer_wire_intact() {
-        // route::forward returns serde_json::Value; the camelCase round trip is
-        // what a forwarding caller depends on.
+    fn the_report_round_trips_through_json_in_camel_case() {
+        // A launch on a host's hut-server comes back as serde_json::Value; the
+        // camelCase round trip is what the routed caller depends on.
         let r = LaunchReport {
             agent_id: Some("ag_1".into()),
             pid: Some(7),

@@ -6,19 +6,17 @@
 //! `tauri::State` and live in the binary crate, so an integration test can't
 //! call them, and adding a `lib` target would change the app build. What the
 //! suites do instead is boot the real binary as `th web` on a Unix socket and
-//! send the same `{type:"invoke", cmd, args}` frames a browser or a paired peer
-//! sends. Those frames land in `web::dispatch`, which calls the same command
+//! send the same `{type:"invoke", cmd, args}` frames a browser sends. Those frames land in `web::dispatch`, which calls the same command
 //! bodies the webview IPC does.
 //!
 //! Each daemon gets an isolated `$HOME` under `/tmp`, so it has its own
-//! `~/.ssh`, its own device identity and pairing store (`~/.term.hut/peer`),
-//! and its own agent directory. Nothing from the user's real home leaks in,
+//! `~/.ssh`, its own `~/.term.hut`, and its own agent directory. Nothing from the user's real home leaks in,
 //! and nothing the daemon writes leaks out. `/tmp` rather than `$TMPDIR`
 //! because the socket path must stay under the 104-byte `sun_path` limit, and
 //! macOS's `$TMPDIR` alone eats half of it. `/tmp` is shared with every other
 //! user, so the home is made fresh, with an unguessable name, mode 0700, and
-//! never reused: nobody else can plant a `.ssh/config`, a stub `claude` or a
-//! pairing store in it first.
+//! never reused: nobody else can plant a `.ssh/config` or a stub `claude` in
+//! it first.
 //!
 //! Nor does anything else of the user's: every daemon runs with
 //!

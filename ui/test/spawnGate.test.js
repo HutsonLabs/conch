@@ -164,18 +164,3 @@ test("replay replies without a gen are not stale", () => {
   expect(gate.staleReplay(null)).toBe(false);
   expect(gate.staleReplay(undefined)).toBe(false);
 });
-
-// --- A daemon restart (a paired device's hut-server) ---
-
-test("after the daemon that numbered the generations dies, a re-attach takes the fresh daemon's low gens", () => {
-  // The fresh daemon's counter starts over, so its first gen is below
-  // anything this tab has seen; nothing of the dead daemon's can arrive.
-  const gate = createSpawnGate();
-  gate.settle(gate.begin(), 7);
-  gate.restartCounter();
-  gate.begin(); // the re-attach's pty_spawn is in flight
-  expect(gate.passesOutput(1)).toBe(true); // tmux's redraw can beat the reply
-  gate.settle(2, 1);
-  expect(gate.passesOutput(1)).toBe(true);
-  expect(gate.passesExit(1)).toBe(true);
-});

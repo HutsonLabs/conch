@@ -3,8 +3,8 @@
 // (docs/plans/remote-server.md, "Dev override" row and F2.1).
 //
 // Released binaries only match the committed hut-server-manifest.json until
-// hut-server's source changes, so agents, CI and the ServerSsh/ServerPeer
-// conformance modes need a sanctioned way to put a fresh build on a host.
+// hut-server's source changes, so agents, CI and the ServerSsh conformance
+// mode need a sanctioned way to put a fresh build on a host.
 // Zed's is `ZED_BUILD_REMOTE_SERVER` (zed `crates/remote/src/transport.rs`,
 // `build_remote_server_from_source`), and this copies its rules:
 //

@@ -1,9 +1,8 @@
 # The docker-backed remote suites (docs/plans/remote-server.md, F2.2): the
-# conformance suite, the sshd/asset fixture self-test, and the paired-peer
-# suites, run with HUT_SSH_IT=1 against the fixtures in docker/sshd-test/.
+# conformance suite, the sshd/asset fixture self-test, and the app-driving
+# SSH suites, run with HUT_SSH_IT=1 against the fixtures in docker/sshd-test/.
 # GitHub-hosted runners can't give them what they need (a docker daemon that
-# bind-mounts from $HOME, and two `th web` daemons with their own ports), so
-# they run on the self-hosted linux box.
+# bind-mounts from $HOME), so they run on the self-hosted linux box.
 #
 # Runs on the host, not in a container: scripts/sshd-fixture.sh bind-mounts
 # its state dir into the fixture containers, and a path inside a job container

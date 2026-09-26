@@ -10,8 +10,8 @@
 // `fp` (the process start-time fingerprint, so a recycled pid never reads
 // as a live agent). Spawned agents are nohup'd and outlive their spawner.
 // The shell snippets are the app's, run here through `/bin/sh` with the
-// host's `HOME` and `PATH`, so the directory an SSH host, a paired device
-// and the laptop write is the same shape.
+// host's `HOME` and `PATH`, so the directory an SSH host and the laptop
+// write is the same shape.
 //
 // `new_agent_launch` is the new-agent dialog's seam: it writes the opening
 // prompt under `~/.term-hut/prompts/` and runs the printed

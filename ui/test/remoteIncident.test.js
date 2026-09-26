@@ -128,11 +128,6 @@ test("an SSH workspace always offers a terminal on the host, because it works wi
   }
 });
 
-test("a paired device gets no terminal-on-host button: there is no SSH channel to open one on", () => {
-  const m = incidentMessage(err("spawn", { remedy: "show_server_log" }), { host: "studio", ssh: false });
-  expect(m.actions.map((a) => a.remedy)).not.toContain("open_terminal_on_host");
-});
-
 test("every card offers Retry after its own remedy: the fix happens elsewhere, and Retry is how the workspace picks it up", () => {
   const t = incidentMessage(
     err("session", { kind: "transient", retryable: true, remedy: "show_server_log" }),
@@ -207,13 +202,13 @@ test("while an incident is open, per-command failures on that workspace are alre
   log.report("dev@build-box:22", err("session"));
   expect(log.covers("dev@build-box:22")).toBe(true);
   // Another workspace's errors are its own news.
-  expect(log.covers("peer:p1")).toBe(false);
+  expect(log.covers("me@studio:22")).toBe(false);
 });
 
 test("incidents are per workspace: two hosts failing at once get two messages", () => {
   const log = createIncidentLog();
   const a = log.report("dev@build-box:22", err("session"));
-  const b = log.report("peer:p1", err("session"));
+  const b = log.report("me@studio:22", err("session"));
   expect(a.isNew && b.isNew).toBe(true);
   expect(a.id).not.toBe(b.id);
 });

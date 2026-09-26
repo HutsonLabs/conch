@@ -1,6 +1,6 @@
 // pty: shells on this machine, persistent through tmux (plan,
-// "Capabilities": `pty`, used by peers; SSH terminals keep their
-// tmux-over-SSH-channel path).
+// "Capabilities": `pty`; SSH terminals keep their tmux-over-SSH-channel
+// path, so over the wire only the server's own `pty` cap serves it).
 //
 // The tmux half (names, finding tmux, the generated config, the attach
 // argv, `Tmux`) moved here out of shells.rs, which now calls it. `Ptys` is

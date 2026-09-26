@@ -7,7 +7,7 @@
 // daemon's log stream) when the carrier has one, and its exit status, which
 // `hut_proto::proxy_exit::remote_error_for_exit` turns into a `RemoteError`.
 // The server can't tell which transport carried a message, so everything
-// above this trait is shared by SSH, peer, and test transports.
+// above this trait is shared by the SSH and test transports.
 
 use std::future::Future;
 use std::pin::Pin;

@@ -120,20 +120,17 @@ export function launchFor(server, ext, { hasBin, hasBun }) {
 }
 
 /// What a connection adds to a per-host key: the ssh pool key (user@host:port,
-/// as hostPaths.js renders it and ssh.rs's SshConn::key() does), the pairing
-/// for a peer, nothing for local.
+/// as hostPaths.js renders it and ssh.rs's SshConn::key() does), nothing for
+/// local.
 export function connTag(conn) {
   if (!conn) return "";
-  if (conn.kind === "peer") return `peer:${conn.id}`;
   return hostKey(conn);
 }
 
 /// The backend's map key for a spawned server: `${command}@${root}` locally,
 /// `${command}@${user}@${host}:${port}:${root}` over ssh — lsp.rs server_key,
 /// character for character, since the chip matches `lsp://status` events
-/// by it. A peer conn adds nothing: a call forwarded to a paired device runs
-/// on that device's own backend as a local one, and reports under the local
-/// key.
+/// by it.
 export function launchKey(cmd, root, conn = null) {
   const tag = conn?.host ? connTag(conn) : "";
   return `${cmd.join(" ")}@${tag ? `${tag}:` : ""}${root}`;

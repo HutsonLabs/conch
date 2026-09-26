@@ -22,13 +22,10 @@ import {
   jumpToPrompt,
   splitActive,
   moveSplitFocus,
-  reattachTerminals,
 } from "./terminals.js";
-import { reattachesTerminals } from "./remoteStatus.js";
 import { initNotifications } from "./notify.js";
 import { initTitlebar, notifyBell } from "./titlebar.js";
 import { initUpdate } from "./update.js";
-import { initPairingChip } from "./pairingChip.js";
 import { initIde } from "./ide.js";
 import { initOpenWith } from "./openWith.js";
 import { initLayout, applyLayout, paneOrder } from "./layout.js";
@@ -187,14 +184,7 @@ function paintExperimentFlags() {
 /// opening the terminal first — setPanel refuses to close the last panel, and
 /// that rule outranks this one.
 function followExperiments(changed) {
-  // Pairing reaches further than the other two: the daemon's mDNS presence,
-  // its peer listener and its liveness poller all follow this flag, and none
-  // of them can see localStorage. Told first, before any repaint, so the
-  // subsystem is already standing still when the surfaces that read it redraw.
-  if ("expPairing" in changed) {
-    invoke("pairing_set_enabled", { enabled: changed.expPairing === true }).catch(() => {});
-  }
-  if (!("expFleet" in changed) && !("expNotifications" in changed) && !("expPairing" in changed)) {
+  if (!("expFleet" in changed) && !("expNotifications" in changed)) {
     return;
   }
   paintExperimentFlags();
@@ -516,7 +506,6 @@ async function bootstrap() {
     },
     openSettings,
     showText: openTextInEditor,
-    reattachTerminals: (key) => reattachTerminals((conn) => reattachesTerminals(key, conn)),
     serverDir: () => settings().remoteServerDir,
     onServerDirChange: (fn) => onSettingsChange((changed) => {
       if ("remoteServerDir" in changed) fn();
@@ -527,7 +516,6 @@ async function bootstrap() {
   initDashboard(); // wires #dashboard-btn / #more-btn; ⌘⇧D works even without this
   initNewAgent(); // claims the dashboard's new-agent-open contract (E10)
   initUpdate(); // update pill left of ⌘P; a no-op in the browser
-  initPairingChip(); // "N devices found" pill beside it, opening Settings ▸ Pairing
   nudgeMonoFont(); // after initTitlebar, so the bell is there to paint into
   initNotifications(); // OS banners + the unattended agents' announce feed
   initTree(); // registers its onAnchorChange listener synchronously
@@ -551,21 +539,6 @@ async function bootstrap() {
   // that the first workspace is on screen to install it into. Not awaited:
   // the offer is a dialog, and boot has nothing left that needs its answer.
   maybeOfferTmux();
-  // A device on the network can open a pairing prompt on this machine, and it
-  // is only ever opened while a user here has explicitly allowed it. Subscribed
-  // last, and unconditionally: the prompt has to be able to appear no matter
-  // which surface the user is looking at, since the person at the *other*
-  // keyboard is standing there waiting to compare six words.
-  // Experiment-gated: with pairing off nothing can dial us (the daemon binds
-  // no peer port), so there is no offer to answer and no reason to load the
-  // wizard's graph.
-  if (expEnabled("Pairing")) {
-    import("./peerPair.js").then((m) => m.watchPeerOffers(listen)).catch(() => {});
-  }
-  // The daemon cannot read localStorage, so the flag is mirrored to it — once
-  // here, and on every change below. Without this a fresh install would keep
-  // whatever the marker file last said instead of what the checkbox shows.
-  invoke("pairing_set_enabled", { enabled: expEnabled("Pairing") }).catch(() => {});
 }
 
 bootstrap();

@@ -11,9 +11,8 @@
 // runs while the pane is on screen and stops when it isn't, and it dispatches
 // `toggle-panel` when one of its own aliases is pressed.
 //
-// Data is `fleet_list` — the Rust fan-out across this machine, every paired
-// peer, and every live pooled SSH connection — polled lightly while the panel
-// is visible and read entirely from the agent dirs (~/.term-hut/agents): the
+// Data is `fleet_list` — the Rust fan-out across this machine and every
+// connected SSH host — polled lightly while the panel is visible and read entirely from the agent dirs (~/.term-hut/agents): the
 // footer says so, and nothing here attaches.
 //
 // index.html is coordinator-owned. The pane mount (#fleet-pane), the
@@ -307,7 +306,7 @@ export function toggleMoreMenu(anchorBtn) {
 // --- pure toolbar helpers ----------------------------------------------------
 
 /// The bare host name for a fleet entry: null for local, "deck.local" for
-/// `ssh deck.local`, a peer by its display name.
+/// `ssh deck.local`.
 export function hostName(a) {
   if (!a || a.hostKind === "local" || !a.host) return null;
   return a.host.startsWith("ssh ") ? a.host.slice(4) : a.host;
@@ -379,13 +378,12 @@ export function accountTip(kind, w, nowMs = Date.now()) {
 /// The repos worth sweeping for the broom, derived from the fleet itself:
 /// one target per host+repo an agent lives in (the footprint's worktree
 /// repo when known — the agent cwd IS the worktree, not the repo — else the
-/// cwd). Peer hosts are skipped: housekeep_scan speaks Option<SshConn>, and
-/// a peer-shaped conn is not one; stale hosts are skipped as unreachable.
+/// cwd). Stale hosts are skipped as unreachable.
 export function scanTargets(agents, fpLookup = fpOf) {
   const out = new Map();
   for (const a of agents ?? []) {
     const cwd = a.meta?.cwd;
-    if (!cwd || a.hostKind === "peer" || a.stale) continue;
+    if (!cwd || a.stale) continue;
     const repo = fpLookup(a)?.worktree?.repo ?? cwd;
     const host = hostName(a);
     const key = `${host ?? ""}|${repo}`;
@@ -604,7 +602,7 @@ function fpOf(a) {
 /// claim is written before the await so a burst of ticks can't stack calls.
 async function ensureFootprint(a, now) {
   const cwd = a.meta?.cwd;
-  if (!cwd || a.hostKind === "peer" || a.stale) return;
+  if (!cwd || a.stale) return;
   const key = fpKeyOf(a);
   const hit = footprints.get(key);
   if (hit && now - hit.at < FOOTPRINT_TTL) return;
@@ -620,14 +618,14 @@ async function ensureFootprint(a, now) {
 // One `git status --porcelain` per (host, cwd) on the footprint cadence, handed
 // to diffInboxPanel.js. Deliberately keyed on the DIRECTORY, not the agent:
 // several agents can share a worktree and the answer is the same for all of
-// them, so the poll pays for it once. Peers and stale hosts are skipped for the
-// same reason the footprints skip them — the call is a round trip to a machine
-// we currently cannot reach.
+// them, so the poll pays for it once. Stale hosts are skipped for the same
+// reason the footprints skip them — the call is a round trip to a machine we
+// currently cannot reach.
 const changedAt = new Map(); // hostKey|cwd -> unix ms of the last read
 
 async function ensureChangedFiles(a, now) {
   const cwd = a.meta?.cwd;
-  if (!cwd || a.hostKind === "peer" || a.stale) return;
+  if (!cwd || a.stale) return;
   const key = fpKeyOf(a);
   const at = changedAt.get(key) ?? 0;
   // Claim before the await, so a burst of ticks can't stack calls; agents
@@ -660,10 +658,10 @@ function treeOf(a) {
 }
 
 /// Refresh one agent's session tree when its stream moved (mtime is the
-/// stream's own clock, so an idle agent costs nothing per tick). Peers are
-/// skipped for the same Option<SshConn> reason as the footprints.
+/// stream's own clock, so an idle agent costs nothing per tick). Stale hosts
+/// are skipped, as the footprints skip them.
 async function ensureTree(a, _now) {
-  if (a.hostKind === "peer" || a.stale) return;
+  if (a.stale) return;
   const hit = trees.get(a.id);
   if (hit && hit.mtime === a.mtime) return;
   trees.set(a.id, { mtime: a.mtime, tree: hit?.tree ?? null });
@@ -1274,9 +1272,8 @@ function onAction(action, rec, value) {
 /// a resume in the wrong directory is a worse answer than no button.
 ///
 /// A remote agent gets the command on the clipboard instead. newTab has no
-/// remote-host parameter, and the entry's conn may be a paired peer rather
-/// than an ssh target, so there is no honest local tab to spawn: handing over
-/// the exact line to run over there is the true version of this verb.
+/// remote-host parameter, so there is no honest local tab to spawn: handing
+/// over the exact line to run over there is the true version of this verb.
 async function openInTerminal(a, rec) {
   const cmd = a.resumeCommand ?? rec?.resumeCommand;
   if (!cmd) return;
@@ -1385,19 +1382,12 @@ export function clearLabel(n, armed = false) {
 }
 
 /// Delete agents for real, one round trip per host: agents_clear_all kills
-/// whatever is alive and removes the dirs. Peer-hosted agents are skipped
-/// out loud — the agent commands speak SSH conns, and a peer conn is not one
-/// (the same limit the footprints and the broom already carry).
+/// whatever is alive and removes the dirs.
 export async function forgetAgents(entries) {
   const list = (entries ?? []).filter(Boolean);
-  const peers = list.filter((a) => a.hostKind === "peer");
-  if (peers.length) {
-    toast(`${peers.length} agent(s) on paired peers can't be cleared from here yet`, "info");
-  }
-  const reachable = list.filter((a) => a.hostKind !== "peer");
-  if (!reachable.length) return 0;
+  if (!list.length) return 0;
   const byHost = new Map(); // conn identity -> { conn, ids }
-  for (const a of reachable) {
+  for (const a of list) {
     const key = JSON.stringify(a.conn ?? null);
     if (!byHost.has(key)) byHost.set(key, { conn: a.conn ?? null, ids: [] });
     byHost.get(key).ids.push(a.id);
@@ -1417,7 +1407,7 @@ export async function forgetAgents(entries) {
   // agent — but "usually" is not a reason to keep an entry nothing will ask
   // for again, and if the worktree went too the next agent in a recycled path
   // would read this one's diffstat.
-  for (const a of reachable) {
+  for (const a of list) {
     trees.delete(a.id);
     footprints.delete(fpKeyOf(a));
   }

@@ -54,16 +54,13 @@ axum = { version = "0.8", features = ["ws"] }
 axum-server = { version = "0.7", features = ["tls-rustls"] }
 include_dir = "0.7"
 base64 = "0.22"
-mdns-sd = "0.13"
 if-addrs = "0.13"
 # gitignore-aware walks outside hut-core (lsp_install's workspace language
 # scan); listings and content search get theirs through hut-core.
 ignore = "0.4"
-rcgen = { version = "0.14.9", default-features = false, features = ["pem", "aws_lc_rs"] }
 sha2 = "0.11.0"
 rand = "0.10.2"
 tokio-rustls = "0.26.4"
-rustls-pki-types = "1.15.1"
 
 # The sleep/wake notification src/remote/wake.rs retries SSH workspaces on
 # (NSWorkspaceDidWakeNotification). Already in the graph through tauri.

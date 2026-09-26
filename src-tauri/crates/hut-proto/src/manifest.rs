@@ -5,9 +5,8 @@
 // cutting a release, before the app is built (docs/plans/remote-server.md,
 // F2.1), and the release commit includes it. The app compiles it in here, so
 // a client only ever runs a `hut-server` whose bytes it already knows. Zed
-// trusts its own HTTPS host instead; we check hashes because the peer
-// transport lets another device ask us to run a binary ("Deviations from
-// Zed"). The one exception is an explicit `HUT_BUILD_REMOTE_SERVER` dev
+// trusts its own HTTPS host instead; we check hashes as well ("Deviations
+// from Zed"). The one exception is an explicit `HUT_BUILD_REMOTE_SERVER` dev
 // build (`dev_build`), which `Manifest::verify` checks against its own hash.
 //
 // Format:

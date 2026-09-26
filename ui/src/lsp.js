@@ -39,12 +39,11 @@ export { SERVERS };
 /// the run per host, since the answer only changes when the user installs
 /// something (probeFresh is for then). Locally one nav_probe answers the
 /// batch; on an ssh host each name is a `command -v` under a login shell
-/// (lsp_probe), issued together. A peer conn goes through nav_probe too:
-/// tauri.js routes it to the device, where it runs as a local probe.
+/// (lsp_probe), issued together.
 const probes = createProbeCache((names, conn) =>
   conn?.host
     ? Promise.all(names.map((bin) => invoke("lsp_probe", { bin, conn })))
-    : invoke("nav_probe", { names, conn }),
+    : invoke("nav_probe", { names }),
 );
 export const probe = (names, conn = null) => probes.probe(names, conn);
 

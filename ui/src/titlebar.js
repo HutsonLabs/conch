@@ -99,28 +99,24 @@ function paintConn() {
   const c = activeConn();
   const chip = connChip();
   chip.hidden = !c;
-  // The chip names the transport, not merely "remote": which wire a workspace
-  // is on is the distinction the whole peer feature exists to make.
-  const transport = c?.kind === "peer" ? "remote" : "ssh";
   const model = c ? chipModel(remoteStatus.get(c), hostName(c)) : null;
   for (const t of CHIP_TONES) chip.classList.toggle(`tone-${t}`, model?.tone === t);
   if (model) {
     chip.classList.remove("lost");
-    // Connected is quiet: the transport name, tinted. Anything else says
-    // where the workspace stands, and the tooltip says why.
-    chip.textContent = model.tone === "ok" ? transport : model.label;
+    // Connected is quiet: the transport name ("ssh", not merely "remote"),
+    // tinted. Anything else says where the workspace stands, and the tooltip
+    // says why.
+    chip.textContent = model.tone === "ok" ? "ssh" : model.label;
     pathBtn().title = model.tone === "bad" ? `${model.tooltip}\nReconnect from this menu` : model.tooltip;
     return;
   }
   const down = !!c && downConns.has(connKey(c));
   chip.classList.toggle("lost", down);
-  chip.textContent = down ? "offline" : transport;
+  chip.textContent = down ? "offline" : "ssh";
   pathBtn().title = c
     ? down
       ? `Disconnected from ${connLabel(c)} — reconnect from this menu`
-      : c.kind === "peer"
-        ? `Project folder on ${connLabel(c)}`
-        : `Project folder — ssh ${connLabel(c)}`
+      : `Project folder — ssh ${connLabel(c)}`
     : "Project folder";
 }
 

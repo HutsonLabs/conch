@@ -21,12 +21,8 @@
 // resync.
 //
 // Some commands have no row in the cap table because their dispatch arm
-// reads no `conn` (`COMPANIONS`). Most act on something a routed command
-// created, and are served alongside it. Three are what the frontend asks a
-// paired device about itself, answered here as the device's app answers
-// them: its workspace document (the copy the app publishes,
-// `hut_core::workspace_doc`; an SSH host has none), a folder typed for it,
-// and which language servers it has.
+// reads no `conn` (`COMPANIONS`). Each acts on something a routed command
+// created, and is served alongside it.
 //
 // The daemon has one connection at a time, but the laptop multiplexes
 // several subscribers over it (the GUI webview and browser tabs share one
@@ -83,7 +79,7 @@ use hut_core::lsp::{Doc, Lsp};
 use hut_core::lsp_install::{self, Installs};
 use hut_core::pty::{Ptys, SpawnPty, Tmux, TmuxPane};
 use hut_core::watch::Watches;
-use hut_core::{fs, git, repo, search, workspace_doc, CoreError, EventSink};
+use hut_core::{fs, git, repo, search, CoreError, EventSink};
 use hut_proto::caps::{command_cap, Cap, Route};
 use hut_proto::codec::MAX_FRAME_LEN;
 use hut_proto::{Kind, Remedy, RemoteError, Stage};
@@ -126,8 +122,8 @@ pub fn check(cmd: &str) -> Result<(), RemoteError> {
     let cap = match command_cap(cmd).map(|c| c.route) {
         Some(Route::Cap(cap)) if SERVED.contains(&cap) => return Ok(()),
         Some(Route::Cap(cap)) => cap,
-        // A terminal on a peer is the `pty` cap's, served here; over SSH it
-        // never reaches the server at all.
+        // A terminal is the `pty` cap's, served here; an SSH workspace's
+        // keeps its own channel and never reaches the server at all.
         Some(Route::SshTerminal) => return Ok(()),
         Some(Route::LocalOnly) | None => {
             return Err(RemoteError::new(Stage::Command, Kind::Bug, Remedy::CopyDiagnostics)
@@ -568,13 +564,6 @@ fn dispatch(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteError> {
         "fs_watch_files" => {
             let paths: Vec<String> = a.get("paths")?;
             done(s.watches.watch_files(&a.client()?, paths))
-        }
-        // ---- what the frontend asks a paired device about itself
-        "anchors_load" => reply(workspace_doc::published(&home()?)),
-        "resolve_local_dir" => reply(fs::resolve_dir(&a.get::<String>("path")?, home().ok().as_deref())),
-        "nav_probe" => {
-            let names: Vec<String> = a.get("names")?;
-            Ok(json!(names.iter().map(|n| hut_core::lsp::probe(n)).collect::<Vec<bool>>()))
         }
         _ if cmd.starts_with("lsp_") => lsp(s, cmd, a),
         _ if cmd.starts_with("pty_") => terminal(s, cmd, a),

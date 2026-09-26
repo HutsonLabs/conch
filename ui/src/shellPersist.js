@@ -183,15 +183,8 @@ export async function refreshTmux() {
   return info;
 }
 
-/// Is this connection one we can persist shells on?
-///
-/// A *peer* connection is deliberately excluded. A peer anchor's commands are
-/// forwarded to the paired device and run through its `web::dispatch`, which
-/// hands browser-shaped clients no window at all (see the long note there):
-/// the far device would reap the shell on its own grace timer, and its GUI's
-/// boot sweep reconciles against split trees that never contain our pane keys.
-/// The replay ring is the continuity mechanism built for that path.
-const persistable = (conn) => !!conn && conn.kind !== "peer";
+/// Is this connection one we can persist shells on? Every SSH one is.
+const persistable = (conn) => !!conn;
 
 /// Probe and reconcile one SSH host, once. Every pane on that host awaits the
 /// same promise, so the sweep cannot run twice and race itself — the same
@@ -265,7 +258,7 @@ export function sessionFor(paneKey, { conn = null } = {}) {
       ? sessionName(paneKey, installId)
       : null;
   }
-  if (!info.available || conn) return null; // a peer conn falls through to here
+  if (!info.available) return null;
   return sessionName(paneKey);
 }
 

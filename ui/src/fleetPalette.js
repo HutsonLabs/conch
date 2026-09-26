@@ -1,8 +1,8 @@
 // ⌘⇧A fleet palette: every agent on every known host, in one ⌘P-style list
 // (mockup: docs/mockups/agentic-os/01-fleet.html — "Reuses the ⌘P shell").
 //
-// Data is one `fleet_list` invoke — the Rust fan-out across this machine,
-// every paired peer, and every live pooled SSH connection — refreshed on open
+// Data is one `fleet_list` invoke — the Rust fan-out across this machine and
+// every connected SSH host — refreshed on open
 // and lightly polled while the palette is up. Status is read from the agent
 // dirs (~/.term-hut/agents) without attaching: the footer says so, and a
 // stalled permission prompt is one keystroke from unblocked (↵ on the
@@ -111,10 +111,10 @@ export function filterFleet(agents, query) {
   });
 }
 
-const KIND_ORDER = { local: 0, ssh: 1, peer: 2 };
+const KIND_ORDER = { local: 0, ssh: 1 };
 
 /// Group tagged fleet entries by host, in the mockup's order: `this mac`
-/// first, then the `ssh <host>` groups, then peer hosts. Hosts that answered
+/// first, then the `ssh <host>` groups. Hosts that answered
 /// with nothing (or whose agents the filter removed) don't render a header.
 /// A host's staleness comes from the hosts leg when present, else from its
 /// entries — either way the whole group dims together.
@@ -138,14 +138,14 @@ export function groupFleet(data) {
   return order
     .map((k) => byKey.get(k))
     .filter((g) => g.agents.length)
-    .sort((x, y) => (KIND_ORDER[x.kind] ?? 3) - (KIND_ORDER[y.kind] ?? 3)); // stable
+    .sort((x, y) => (KIND_ORDER[x.kind] ?? 2) - (KIND_ORDER[y.kind] ?? 2)); // stable
 }
 
 // --- open / anchor -----------------------------------------------------------
 
 /// The anchor already covering this agent: bound to it outright, or sitting
 /// on the same cwd on the same host (local ⇔ no connection; ssh matched by
-/// connKey; a peer agent matches the anchor paired to that peer).
+/// connKey).
 function findAnchorFor(A, a) {
   const anchors = A.allAnchors();
   const bound = anchors.find((x) => x.agentId === a.id);
@@ -156,10 +156,6 @@ function findAnchorFor(A, a) {
   const hit = anchors.find((x) => {
     if (x.path !== cwd) return false;
     if (!conn) return !x.connection;
-    // Peer conns are matched by connKey too — it keys them on the pairing —
-    // with the legacy shape (a peerId decorating an SSH anchor) still honored
-    // so a workspace made before peer conns existed still finds its agents.
-    if (conn.kind === "peer" && x.peerId === conn.id) return true;
     return !!x.connection && A.connKey(x.connection) === A.connKey(conn);
   });
   return hit?.id ?? null;
@@ -224,7 +220,7 @@ export function closeFleetPalette() {
 }
 
 /// The group header row: `this mac` plain, `ssh <host>` with the accent
-/// host-chip prefix, a peer by its display name.
+/// host-chip prefix.
 function groupHeader(g) {
   const head = div("qopen-group" + (g.stale ? " stale" : ""));
   if (g.kind === "ssh" && g.tag.startsWith("ssh ")) {

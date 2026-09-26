@@ -13,7 +13,6 @@
 //
 // The switcher renders into the titlebar's workspace path dropdown
 // (#path-menu); titlebar.js owns opening/closing that menu.
-import { expEnabled } from "./settings.js";
 import { invoke, listen } from "./tauri.js";
 import { el, mkBtn } from "./dom.js";
 import { openSshModal } from "./sshModal.js";
@@ -21,24 +20,10 @@ import { asButton } from "./a11y.js";
 import { toast } from "./toast.js";
 import { showMenu } from "./menu.js";
 import { offerTrust, grantTrust } from "./claudeTrust.js";
-import { peerBadge, ensurePeerStyles } from "./peerPair.js";
-import { adoptDoc, shouldAdopt, mergeAliases, mirrorOps, resolveAlias, healActive } from "./anchorsSync.js";
+import { adoptDoc, shouldAdopt, mergeAliases, resolveAlias, healActive } from "./anchorsSync.js";
 
 // Anchor { id, path, lastSessionId, agentId, permMode, parentId?,
-//          connection? { host, user?, port? }        // SSH
-//                     | { kind:"peer", id }          // a paired device
-//                     ,                              // absent ⇒ local folder
-//          origin?,   // the peer id this anchor was MIRRORED from (see below)
-//          peerId? }  // legacy: an SSH anchor decorated with a pairing
-//
-// Mirroring is how two paired devices show each other's workspaces. Each device
-// publishes only its own *local* folders (that is all `anchors://changed`
-// carries that means anything elsewhere), and the other side stores them as
-// ordinary anchors whose connection is the pairing — so opening one runs its
-// tree, terminals and git over there. `origin` marks those as somebody else's
-// news: they are never published onward (they have a connection, so they are
-// not local anywhere), and they are removed when the device that owns them
-// stops listing them, or when it is unpaired.
+//          connection? { host, user?, port? } }       // SSH; absent ⇒ local folder
 //
 // `agentId` is the detached agent this workspace is bound to. It survives app
 // restarts on purpose: the process it names is still running on its host, and
@@ -61,13 +46,6 @@ const resolveId = (id) => resolveAlias(aliases, id);
 const changeListeners = [];
 // Transient per-anchor git readout: id -> { branch, dirty }.
 const gitInfo = new Map();
-// Paired workstations by peer id, as last reported by peer_list. Transient:
-// online/degraded are facts about right now, and an anchor's own persisted
-// state must never claim a link is up. A paired anchor whose peer is missing
-// here (or offline) still renders as an SSH anchor, because that is what it is
-// actually running over.
-const peers = new Map();
-
 const container = () => document.getElementById("path-menu");
 const chipFor = (id) => container()?.querySelector(`.anchor-chip[data-id="${id}"]`);
 
@@ -109,14 +87,9 @@ export function activeConn() {
 }
 
 /// How a connection reads to a human. `user@host:port` for SSH, omitting the
-/// parts it doesn't carry; the device's name for a paired one. The one
-/// rendering of a connection, shared by the titlebar and the switcher.
-///
-/// A peer whose pairing we can't resolve still gets a label rather than
-/// `undefined`: the pairing table is fetched asynchronously, so a chip drawn in
-/// the first frames of a launch legitimately has nothing to look up yet.
+/// parts it doesn't carry. The one rendering of a connection, shared by the
+/// titlebar and the switcher.
 export function connLabel(c) {
-  if (c.kind === "peer") return peers.get(c.id)?.displayName || "paired device";
   return `${c.user ? `${c.user}@` : ""}${c.host}${c.port ? `:${c.port}` : ""}`;
 }
 
@@ -125,10 +98,6 @@ export function connLabel(c) {
 /// the workspace it's about, and unlike connLabel it spells out the defaults
 /// rather than omitting them.
 export function connKey(c) {
-  // A peer is identified by its pairing, not an address: the same device moves
-  // between networks and keeps being the same device, which is the whole
-  // difference between pairing and connecting.
-  if (c.kind === "peer") return `peer:${c.id}`;
   return `${c.user ?? ""}@${c.host}:${c.port ?? 0}`;
 }
 
@@ -161,60 +130,6 @@ async function refreshGit(anchor) {
   } catch {
     // not a repo / git unavailable
   }
-}
-
-/// Refresh the paired-workstation table and repaint the chips that depend on
-/// it. Cheap and local (the daemon already holds the pairing store), so it is
-/// simply re-run whenever the backend says something changed rather than
-/// diffed. Failure leaves the table as it was: a peer list we couldn't fetch
-/// must not silently downgrade every chip to "not paired" mid-session.
-async function refreshPeers() {
-  // Pairing off: no table to fetch, and the chips that read it fall back to
-  // their unpaired rendering. Cleared rather than left alone, so switching the
-  // experiment off drops the peer badges instead of stranding them.
-  if (!expEnabled("Pairing")) {
-    if (peers.size) {
-      peers.clear();
-      render();
-    }
-    return;
-  }
-  let list;
-  try {
-    list = await invoke("peer_list");
-  } catch {
-    return; // no peer support in this backend, or the store is unreadable
-  }
-  peers.clear();
-  for (const p of list ?? []) peers.set(p.id, p);
-  render();
-}
-
-/// Forget a pairing everywhere it is referenced. Called after peer_unpair:
-/// leaving the id on a chip would keep it claiming a link that isn't there.
-///
-/// Workspaces *on* that device are deliberately left in place. They are not
-/// broken so much as unreachable, and the fix is to pair again — deleting them
-/// would turn "I revoked a key" into "I lost my workspaces", which is not what
-/// anyone means by unpair. Their chip reads offline until the device is back.
-export function unbindAnchorPeer(peerId) {
-  peers.delete(peerId);
-  for (const a of state.anchors.filter((x) => x.peerId === peerId)) {
-    updateAnchor(a.id, { peerId: null });
-  }
-  // Mirrored workspaces go with the pairing: they were that device's news
-  // about itself, and without it they are chips for folders on a machine we
-  // can no longer reach or even name. Workspaces the user opened there by hand
-  // stay — deleting those would turn "I revoked a key" into "I lost my
-  // workspaces", which is not what anyone means by unpair.
-  const mirrored = state.anchors.filter((a) => a.origin === peerId);
-  if (mirrored.length) {
-    state.anchors = state.anchors.filter((a) => a.origin !== peerId);
-    if (mirrored.some((a) => a.id === state.activeAnchorId)) state.activeAnchorId = null;
-    emitChange();
-    apply(mirrored.map((a) => ({ op: "remove", id: a.id })));
-  }
-  render();
 }
 
 function paintGit(chip, id) {
@@ -451,127 +366,6 @@ async function addSshFolder() {
   offerTrust(anchor.path, anchor.connection);
 }
 
-/// Open a folder that lives on a paired device.
-///
-/// The anchor is created in *that device's* workspace list, not this one's, and
-/// then arrives back here as a mirror. That ordering is the point: one device
-/// owns each folder, so the workspace exists once and shows up on both screens
-/// — adding it from here is the same act as walking over and adding it there.
-/// The alternative (a peer anchor only this machine knows about) would make the
-/// two lists disagree about a folder they can both open.
-///
-/// The path is resolved on the device for the same reason: `~` means that
-/// machine's home, and a path that isn't there has to fail while there is still
-/// a dialog to correct it in.
-async function addPeerFolder() {
-  const known = [...peers.values()];
-  if (!known.length) {
-    return toast("No paired devices yet — pair one in Settings ▸ Pairing", "err");
-  }
-  const peer = known.length === 1 ? known[0] : await pickPeer(known);
-  if (!peer) return;
-  if (!peer.online) {
-    return toast(`${peer.displayName} is not reachable right now`, "err");
-  }
-
-  const typed = window.prompt(`Folder on ${peer.displayName}`, "~")?.trim();
-  if (!typed) return; // cancelled
-  const conn = { kind: "peer", id: peer.id };
-
-  let path;
-  try {
-    path = await invoke("resolve_local_dir", { path: typed, conn });
-  } catch (e) {
-    return toast(`Cannot open "${typed}" on ${peer.displayName}: ${e}`, "err");
-  }
-
-  const already = state.anchors.find(
-    (a) => a.path === path && a.connection?.kind === "peer" && a.connection.id === peer.id,
-  );
-  if (already) return setActiveAnchor(already.id);
-
-  // A *local* anchor, because it is local to the machine that will hold it.
-  let doc;
-  try {
-    doc = await invoke("anchors_apply", {
-      ops: [{ op: "upsert", anchor: makeAnchor(path) }],
-      conn,
-    });
-  } catch (e) {
-    return toast(`${peer.displayName} could not add ${path}: ${e}`, "err");
-  }
-
-  // Mirror straight from the answer rather than waiting for the poll or the
-  // push — the user just asked for this folder and should land in it.
-  await mirrorFrom(peer.id, doc);
-  const mine = state.anchors.find((a) => a.origin === peer.id && a.path === path);
-  if (mine) setActiveAnchor(mine.id);
-  offerTrust(path, conn);
-}
-
-/// Which device, when there is more than one. A menu rather than a modal: the
-/// question is one word long and the answer is a name from a short list.
-function pickPeer(list) {
-  return new Promise((resolve) => {
-    const btn = container()?.querySelector(".anchor-add-peer");
-    const box = btn?.getBoundingClientRect?.();
-    showMenu(
-      box ? box.left : 0,
-      box ? box.bottom : 0,
-      list.map((p) => ({
-        label: p.online ? p.displayName : `${p.displayName} (offline)`,
-        run: () => resolve(p),
-      })),
-      () => resolve(null),
-    );
-  });
-}
-
-// --- Mirroring a paired device's workspaces ---------------------------------
-
-/// How often we ask each paired device for its workspace list, on top of the
-/// pushes. A device only pushes to peers that currently hold a connection to
-/// it, and a connection is only opened when something is forwarded — so
-/// without a poll, two idle machines would never learn about each other's new
-/// folders. Slow, because it is the backstop and not the mechanism.
-const MIRROR_POLL_MS = 30_000;
-
-/// Turn one paired device's workspace document into anchors on this machine.
-/// The rules live in anchorsSync.mirrorOps; this is the part with side effects.
-async function mirrorFrom(peerId, doc) {
-  if (!peers.has(peerId)) return; // unpaired between the request and the answer
-  const { ops, anchors, removed } = mirrorOps(state.anchors, peerId, doc, (path) =>
-    makeAnchor(path, { connection: { kind: "peer", id: peerId } }),
-  );
-  if (!ops.length) return;
-  state.anchors = anchors;
-  if (removed.some((a) => a.id === state.activeAnchorId)) state.activeAnchorId = null;
-  render();
-  // An active anchor that just vanished leaves the app pointing at nothing, so
-  // tell the rest of the window before persisting.
-  emitChange();
-  await apply(ops);
-}
-
-/// Ask every paired device for its list. The backstop behind the push, and the
-/// only path that runs at launch — where nothing has pushed anything yet.
-///
-/// Failures are silent by design: a device that is asleep is the ordinary case,
-/// and its mirrored workspaces stay exactly where they are. Removing them
-/// because we could not reach it would make an offline laptop look like an
-/// unpaired one.
-async function mirrorAll() {
-  for (const p of peers.values()) {
-    if (!p.online) continue;
-    try {
-      const doc = await invoke("anchors_load", { conn: { kind: "peer", id: p.id } });
-      await mirrorFrom(p.id, doc);
-    } catch {
-      /* asleep, or on a build that cannot answer — leave the mirror as it is */
-    }
-  }
-}
-
 /// Patch an anchor in place (e.g. lastSessionId, permMode) and persist. Does
 /// not emit a change / re-render — the label and identity are unaffected.
 export function updateAnchor(id, patch) {
@@ -632,31 +426,10 @@ function renderChip(a, depth) {
   chip.style.paddingLeft = 8 + depth * 14 + "px";
   chip.dataset.id = a.id;
 
-  // The marker names which wire this workspace's commands actually travel
-  // over, and the two are not interchangeable: `remote` is the pinned-
-  // certificate direct link to a paired device, `ssh` is an SSH session.
-  // Neither is a fallback for the other, so a device that is asleep or on a
-  // build we can't speak to says *that* rather than borrowing the other's
-  // label.
+  // The marker names the wire this workspace's commands travel over.
   if (a.connection) {
-    const isPeer = a.connection.kind === "peer";
-    // The legacy shape: an SSH anchor decorated with the device it was paired
-    // from, back when pairing was a property of a workspace. It still renders,
-    // but it is still an SSH workspace and says so.
-    const peer = isPeer ? peers.get(a.connection.id) : null;
-    if (isPeer) ensurePeerStyles();
-    const badge = peerBadge(peer);
-    const conn = el(
-      "span",
-      "aconn" + (isPeer ? " peer" : ""),
-      isPeer ? badge?.label ?? "remote" : "ssh",
-    );
-    if (isPeer && peer && !(peer.online && !peer.degraded)) {
-      conn.classList.add(peer.degraded ? "degraded" : "offline");
-    }
-    conn.title = isPeer
-      ? `${connLabel(a.connection)}${badge ? ` — ${badge.title}` : " — pairing not found"}`
-      : connLabel(a.connection);
+    const conn = el("span", "aconn", "ssh");
+    conn.title = connLabel(a.connection);
     chip.appendChild(conn);
   }
 
@@ -695,10 +468,9 @@ function renderChip(a, depth) {
         },
       },
       // Only for an SSH workspace: the SSH modal reopened over an anchor that
-      // already exists, to diagnose a connection that has stopped working.
-      // A workspace on a paired device has no SSH connection to check — it
-      // never had one — and a local folder has nothing to connect to at all.
-      ...(a.connection && a.connection.kind !== "peer"
+      // already exists, to diagnose a connection that has stopped working. A
+      // local folder has nothing to connect to at all.
+      ...(a.connection
         ? [{ label: "Connection…", run: () => openSshModal({ anchor: a }) }]
         : []),
       {
@@ -742,12 +514,6 @@ function render() {
   }
   root.appendChild(mkBtn("+ Add a project", "anchor-add", addFolder));
   root.appendChild(mkBtn("+ SSH into a project", "anchor-add", addSshFolder));
-  // Only once there is a device to open a folder on. Before that the button
-  // could do nothing but explain itself, and the place that explains pairing
-  // is the pane that performs it.
-  if (peers.size) {
-    root.appendChild(mkBtn("+ Project on a device", "anchor-add anchor-add-peer", addPeerFolder));
-  }
 }
 
 /// "No project" — the deliberate destination for terminal-only work, not the
@@ -862,19 +628,6 @@ export async function initAnchors() {
   // anchor owns that root. The active anchor's root is always watched
   // (tree.js), so its chip tracks branch switches and dirtiness with zero
   // extra round trips; other clients' watches feed background chips too.
-  // Pairings change from three directions — this window, another client, and
-  // the other machine going up or down — so the chips follow one broadcast
-  // rather than polling. The initial fetch is deferred with the rest below:
-  // a chip that reads "ssh" for one frame before the peer table lands is
-  // honest, and it keeps the window off a round trip at launch.
-  listen("peer://changed", () => refreshPeers().then(mirrorAll));
-  // A paired device telling us its workspaces changed. Tagged with which
-  // device, because an untagged workspace document from another machine is
-  // exactly what must never be mistaken for ours (peer/route.rs relay_target).
-  listen("peer://anchors", (e) => {
-    const { peerId, doc } = e.payload ?? {};
-    if (peerId) mirrorFrom(peerId, doc);
-  });
   listen("git://status", (e) => {
     const { root, snapshot } = e.payload ?? {};
     if (!root) return;
@@ -901,7 +654,5 @@ export async function initAnchors() {
     Promise.all(Array.from({ length: 3 }, lane)).catch(() => {});
     for (const a of state.anchors.filter((x) => !x.parentId)) registerWorktreeWatch(a);
     healTildePaths();
-    refreshPeers().then(mirrorAll);
-    setInterval(mirrorAll, MIRROR_POLL_MS);
   });
 }

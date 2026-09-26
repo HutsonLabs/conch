@@ -2,8 +2,8 @@
 // (docs/plans/remote-server.md, "Architecture" and Phase 5).
 //
 // One `RemoteClient` per remote workspace speaks hut-proto to the resident
-// daemon over any `Transport`: SSH exec channels and peer mTLS streams in the
-// app, `MemTransport` in tests. The client owns everything that makes the
+// daemon over any `Transport`: SSH exec channels in the app, `MemTransport`
+// in tests. The client owns everything that makes the
 // server safe to require, following Zed's `crates/remote/src/remote_client.rs`
 // wherever Zed has an answer:
 // - the hello/caps handshake with the exact-proto rule;

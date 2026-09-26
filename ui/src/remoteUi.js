@@ -13,7 +13,7 @@
 // Settings and the terminal are injected by initRemoteUi (main.js): both of
 // those modules import half the app, and the editor imports this one.
 import { invoke, listen } from "./tauri.js";
-import { activeConn, allAnchors, connLabel, onAnchorChange, setActiveAnchor } from "./anchors.js";
+import { activeConn, allAnchors, onAnchorChange, setActiveAnchor } from "./anchors.js";
 import { toast, toastCard } from "./toast.js";
 import { announce } from "./a11y.js";
 import { copyText } from "./clipboard.js";
@@ -62,18 +62,16 @@ const reconnectSubs = new Set();
 export function connFromKey(key) {
   const anchored = allAnchors().find((a) => a.connection && remoteKey(a.connection) === key);
   if (anchored) return anchored.connection;
-  if (key.startsWith("peer:")) return { kind: "peer", id: key.slice(5) };
   const m = /^(.*)@(.*):(\d+)$/.exec(key);
   if (!m) return { host: key };
   const port = Number(m[3]);
   return { host: m[2], ...(m[1] ? { user: m[1] } : {}), ...(port ? { port } : {}) };
 }
 
-/// How a message names the host: the bare host name for SSH (the headline
-/// reads "…on build-box", not "…on dev@build-box:22"), the device name for a
-/// paired machine.
+/// How a message names the host: the bare host name (the headline reads
+/// "…on build-box", not "…on dev@build-box:22").
 export function hostName(conn) {
-  return conn.kind === "peer" ? connLabel(conn) : conn.host;
+  return conn.host;
 }
 
 /// Run `fn()` whenever a workspace comes back (connected after being
@@ -155,7 +153,7 @@ function remedyFx(opts) {
 /// Draw (or redraw in place) the incident card for `key`.
 function paintIncident(key, fx, isNew) {
   const conn = connFromKey(key);
-  const msg = incidentMessage(incidents.current(key), { host: hostName(conn), ssh: conn.kind !== "peer" });
+  const msg = incidentMessage(incidents.current(key), { host: hostName(conn) });
   const card = div("remote-incident");
   card.setAttribute("role", "group");
   card.setAttribute("aria-label", msg.headline);
@@ -227,7 +225,7 @@ function onChange(key, entry, fx) {
 
 /// Wire the store to the backend and the incident card to the store.
 /// `opts`: `{ openTerminal(), openSettings(pane), showText(title, ext, text),
-/// reattachTerminals(key) → count, serverDir(),
+/// serverDir(),
 /// onServerDirChange(fn), relistTree(), gitWatches() }` — `serverDir` and
 /// `onServerDirChange` read and follow the `remote.server_dir` setting, which
 /// the backend is kept told of for every install (syncServerDir) and every
@@ -239,16 +237,8 @@ export function initRemoteUi(opts) {
   syncServerDir({ invoke, serverDir: opts.serverDir, onChange: opts.onServerDirChange });
   const fx = remedyFx(opts);
   remoteStatus.subscribe((key, entry) => onChange(key, entry, fx));
-  remoteStatus.onRestarted(async (key, rehydrated) => {
-    // A paired device's terminals ran on the dead daemon: they re-attach to
-    // their tmux windows (opts.reattachTerminals) before the note counts them.
-    let ptys = 0;
-    try {
-      ptys = (await opts.reattachTerminals?.(key)) ?? 0;
-    } catch (e) {
-      console.error("re-attaching terminals after a server restart failed", e);
-    }
-    toast(restartNote(hostName(connFromKey(key)), rehydrated, ptys), "info");
+  remoteStatus.onRestarted((key, rehydrated) => {
+    toast(restartNote(hostName(connFromKey(key)), rehydrated), "info");
   });
   // Events from the host were lost (dropped while the link was down, or
   // gone with a daemon that died): re-read what they would have said.

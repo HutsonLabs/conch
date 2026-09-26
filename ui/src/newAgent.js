@@ -17,7 +17,7 @@
 // or the whole app — doesn't touch it.
 //
 // index.html is coordinator-owned: styles ride along in an injected module
-// stylesheet (the dashboard.js / peerPair.js precedent), and the module is
+// stylesheet (the dashboard.js precedent), and the module is
 // wired by one `initNewAgent()` call from main.js.
 import { invoke } from "./tauri.js";
 import { div, el, tildify } from "./dom.js";
@@ -219,20 +219,18 @@ export function initNewAgent() {
 
 /// A recent workspace pill's identity: one host+path shows up once.
 const recentKey = (conn, path) =>
-  `${conn ? (conn.kind === "peer" ? `peer:${conn.id}` : `${conn.user ?? ""}@${conn.host}`) : "local"}|${path}`;
+  `${conn ? `${conn.user ?? ""}@${conn.host}` : "local"}|${path}`;
 
-/// The host tag a conn wears, in fleet.rs's vocabulary (peer tags need the
-/// fleet host list, which the caller passes when it has one).
+/// The host tag a conn wears, in fleet.rs's vocabulary (the fleet host list,
+/// when the caller passes one, has the tag the backend gave it).
 function tagForConn(conn, hosts = []) {
   if (!conn) return LOCAL_HOST_TAG;
   const hit = hosts.find((h) => {
     const c = h?.conn;
     if (!c || !conn) return false;
-    if (conn.kind === "peer") return c.kind === "peer" && c.id === conn.id;
     return c.host === conn.host && (c.user ?? null) === (conn.user ?? null);
   });
   if (hit) return hit.tag;
-  if (conn.kind === "peer") return conn.id;
   return `ssh ${conn.host}`;
 }
 
@@ -536,8 +534,7 @@ class NewAgentDialog {
         const rmt = el("span", "rmt");
         rmt.innerHTML = REMOTE_SVG;
         b.appendChild(rmt);
-        const name = r.conn.kind === "peer" ? tagForConn(r.conn, this.hosts) : r.conn.host;
-        b.append(`${name} ${tildify(r.path)}`);
+        b.append(`${r.conn.host} ${tildify(r.path)}`);
       } else {
         b.append(tildify(r.path));
       }
@@ -691,7 +688,7 @@ class NewAgentDialog {
 
 // --- presentation -------------------------------------------------------------
 // index.html is coordinator-owned; the dialog ships its own stylesheet (the
-// dashboard.js / peerPair.js precedent), expressed in the existing theme
+// dashboard.js precedent), expressed in the existing theme
 // tokens. Values are the mockup's, re-homed onto the app's .modal-overlay
 // backdrop instead of the mockup's absolutely-positioned panel.
 

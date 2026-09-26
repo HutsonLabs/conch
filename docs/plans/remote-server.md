@@ -1,4 +1,4 @@
-# Remote server: a resident `hut-server` for SSH workspaces and paired devices
+# Remote server: a resident `hut-server` for SSH workspaces
 
 Plan, 2026-09-24 (rev 2). Written for an agent team working test-first.
 
@@ -6,8 +6,10 @@ Plan, 2026-09-24 (rev 2). Written for an agent team working test-first.
 1. The binary is **downloaded from GitHub on the remote host the first time
    it connects**.
 2. Targets: `x86_64`/`aarch64` Linux plus Apple Silicon macOS.
-3. **Paired devices move onto `hut-server` in v1.** There will be one remote
-   agent, reached over two transports.
+3. ~~**Paired devices move onto `hut-server` in v1.** There will be one
+   remote agent, reached over two transports.~~ **Reversed 2026-09-26:** the
+   paired-device ("peer") experiment is removed entirely. There is one remote
+   agent, reached over one transport, SSH. See the Coordinator log.
 4. **v1 matches Zed's remote development as closely as possible.** Wherever
    Zed has made a choice, we copy it. Every deviation is listed in the
    "Deviations from Zed" table, with its reason.
@@ -19,28 +21,23 @@ This file is the only record of these decisions. Change them here.
 
 ## Why
 
-Today an SSH workspace is driven entirely from the laptop: `ssh.rs` keeps a
-pool of russh handles and every command is an SFTP op or an `exec`. A paired
-device is driven differently: whole app `dispatch()` frames are forwarded over
-mTLS to the full app on the other machine. Both approaches share two problems:
-
-- **Nothing survives a drop.** A remote language server restarts cold, and
-  requests that were in flight are lost.
-- **The two transports have unrelated code paths.** A fix to one doesn't reach
-  the other.
+Before v1, an SSH workspace was driven entirely from the laptop: `ssh.rs`
+kept a pool of russh handles and every command was an SFTP op or an `exec`.
+**Nothing survived a drop:** a remote language server restarted cold, and
+requests that were in flight were lost.
 
 Zed solves this with a resident headless server that holds the project's state
-and outlives the connection. v1 does the same, and puts both SSH hosts and
-paired devices on it.
+and outlives the connection. v1 does the same for SSH hosts. (It also carried
+paired devices until that experiment was removed on 2026-09-26.)
 
 ## Architecture
 
 ```
-laptop (term.hut app)                         remote host / paired device
+laptop (term.hut app)                         remote host
 ┌───────────────────────┐   transport    ┌──────────────────────────────────┐
 │ UI, editor, unsaved   │  ───────────▶  │ hut-server proxy  (per connect)   │
 │ buffers (backed up    │  SSH exec chan │     │ stdin/stdout/stderr .sock   │
-│ locally)              │  or peer mTLS  │     ▼                              │
+│ locally)              │                │     ▼                              │
 │ RemoteClient (hut-    │                │ hut-server run   (daemon, 10 min  │
 │ proto: seq/ack/replay,│                │   idle) → fs, search, git, watch, │
 │ heartbeat, reconnect) │                │   lsp, pty, agents (hut-core)     │
@@ -52,23 +49,23 @@ laptop (term.hut app)                         remote host / paired device
     heartbeat state machine, install planner. All pure logic.
   - `src-tauri/crates/hut-core`: the command implementations (fs, search, git, watch,
     lsp, pty, agents), extracted from `src-tauri` with **no Tauri dependency**.
-    The local app, `hut-server`, and therefore every peer all run the same code.
+    The local app and `hut-server` run the same code.
   - `src-tauri/crates/hut-server`: the binary (`run`, `proxy`, `version`), built static
     (musl) for Linux and native for `aarch64-apple-darwin`.
 - **Transports.** There is one `RemoteClient` and a `Transport` trait with
-  three implementations:
+  two implementations:
   - `SshTransport`: an exec channel on the pooled russh connection;
-  - `PeerTransport`: a pinned mTLS stream to the paired device's app daemon,
-    which pipes it into a locally spawned `hut-server proxy`;
   - `MemTransport`: for tests.
 
-  The server can't tell which transport carried a message.
-- **The server is required, as in Zed.** An SSH or peer workspace talks only
+  The server can't tell which transport carried a message. (`PeerTransport`,
+  a pinned mTLS stream to a paired device, was removed with pairing on
+  2026-09-26.)
+- **The server is required, as in Zed.** An SSH workspace talks only
   to `hut-server`. There is no silent fallback to another transport. Being
   required means the system must work hard to recover by itself, and when it
   can't, it must say clearly what went wrong and what to do next. That design
-  has its own section below. The legacy SFTP/exec workspace path and peer
-  `dispatch/1` forwarding are deleted in the final phase, once the parity
+  has its own section below. The legacy SFTP/exec workspace path is deleted
+  in the final phase, once the parity
   harness proves the server path is equivalent. `ssh.rs` keeps connect,
   auth, host keys, install, and terminals.
 
@@ -106,9 +103,7 @@ These are the spec. Each row becomes a test.
 | --- | --- |
 | russh channel multiplexing instead of the system `ssh` binary + ControlMaster | term.hut's SSH stack is russh (auth, host keys, agent, askpass UI). Channels on one pooled session are the ControlMaster equivalent. Switching to system `ssh` is a separate project. |
 | Download from GitHub releases, not a vendor server | owner decision 1 |
-| SHA-256 of the binary checked against a manifest compiled into the app | Zed trusts its own HTTPS host. We add a hash check because the peer transport lets another device ask us to run a binary. It changes no behavior when things are correct. |
-| Peer transport (mTLS) as a second carrier for the same server | owner decision 3; Zed has no equivalent (its collab goes through a cloud server) |
-| Peer device installs `hut-server` from GitHub on demand, matching the *client's* version | Zed's exact-version rule, applied to peers. This makes build skew between paired devices harmless, and deletes the "update the older machine" failure. |
+| SHA-256 of the binary checked against a manifest compiled into the app | Zed trusts its own HTTPS host. We add a hash check (first added because the since-removed peer transport let another device ask us to run a binary). It changes no behavior when things are correct. |
 | No port-forward setting in v1 | a Zed SSH feature, not part of the remote server; track separately |
 | After Zed's 3 reconnect attempts, a slow background retry that resets on wake or network change | owner decision 5: a required server must forgive a laptop that slept |
 | Mutations are verified before any retry; saves carry a base hash and refuse to overwrite a changed file | never lose work when the daemon died mid-request |
@@ -195,7 +190,7 @@ offers it for SSH workspaces.
 ### 5. Tell the user once, clearly
 
 - **One incident, one message.** Messages are grouped per workspace per
-  incident (the `log_once` idea from `peer/caps.rs`), never repeated per
+  incident (the `log_once` idea from the since-removed `peer/caps.rs`), never repeated per
   command.
 - **The message says:** what failed and where ("Couldn't start term.hut's
   server on build-box"), in plain language; what was already tried
@@ -203,7 +198,7 @@ offers it for SSH workspaces.
 - **Remedy buttons:** `Retry`, `Reinstall server`, `Upload instead of
   download`, `Set server directory…`, `Open terminal on host`, `Show server
   log`, `Copy diagnostics`.
-- **`th remote doctor <host|peer>`** runs each stage in order and prints
+- **`th remote doctor <host>`** runs each stage in order and prints
   pass/fail with the `RemoteError` for each: connect, auth, probe, install,
   spawn, handshake, ping, one read. The UI's `Copy diagnostics` produces the
   same report, and CI uses it as a test oracle.
@@ -234,7 +229,7 @@ of these, or be declared local-only. A meta-test enforces this (T0.3).
 | `git` | status, branch, diff summary, worktrees |
 | `watch` | `notify` watcher that pushes `fs://` events |
 | `lsp` | language servers owned by the daemon; `lsp://` events |
-| `pty` | tmux-backed shells on the server host (`tmux -L hut`, same layout as `shells.rs`), used by **peers**. SSH terminals keep today's tmux-over-SSH-channel path, as Zed does. |
+| `pty` | tmux-backed shells on the server host (`tmux -L hut`, same layout as `shells.rs`), built for **peers**, which are removed. SSH terminals keep today's tmux-over-SSH-channel path, as Zed does. |
 | `agents` | detached Claude agents, the agent dir, `new_agent_launch`, the fleet listing |
 
 ## How TDD works on this team
@@ -248,10 +243,9 @@ of these, or be declared local-only. A meta-test enforces this (T0.3).
 - **The Zed behavior table is the spec.** Each row has a named test
   (`zed_parity::<row>`), and the coordinator does not accept a phase while
   any of its rows are unticked.
-- **Characterization tests before any change.** Phase 0 pins current SSH and
-  peer behavior. A single conformance suite then runs every case over
-  `legacy-ssh`, `server/Mem`, `server/Ssh`, and `server/Peer`, and the results
-  must be identical.
+- **Characterization tests before any change.** Phase 0 pinned the SSH (and,
+  then, peer) behavior. A single conformance suite runs every case over
+  `server/Mem` and `server/Ssh`, and the results must be identical.
 - **Test layers:**
   1. *Unit:* `hut-proto` codec, replay buffer, heartbeat on a fake clock,
      install planner from canned probe output.
@@ -261,8 +255,8 @@ of these, or be declared local-only. A meta-test enforces this (T0.3).
      plus `hutson@localhost`. A **release-asset fixture** (a local HTTP server
      laid out like GitHub releases) lets install tests exercise the real
      `curl`/`wget` path offline. Gated behind `HUT_SSH_IT=1`.
-  4. *Peer:* two app daemons in one test process, each with its own home dir
-     and pairing store, linked by the real mTLS code.
+  4. ~~*Peer:* two app daemons in one test process, linked by the real mTLS
+     code.~~ Removed with pairing (2026-09-26).
   5. *Chaos:* `iptables DROP`/`tc netem` inside the fixture; kill -9 the
      proxy and the daemon.
   6. *UI:* `bun test` (`ui/test/`) and the headless Playwright smoke test.
@@ -284,7 +278,7 @@ of these, or be declared local-only. A meta-test enforces this (T0.3).
 | **Core agent** (WS-B) | `src-tauri/crates/hut-core`: extraction from `src-tauri` plus the new handlers | transport code |
 | **Server agent** (WS-C) | `src-tauri/crates/hut-server`: lifecycle, the proxy, the dispatch loop | `src-tauri` |
 | **Client agent** (WS-D) | `src-tauri/src/remote/` (RemoteClient, SshTransport, install and its self-healing, recovery policy, request queue, rehydration, `th remote doctor`) and `ssh.rs` | `crates/*` internals |
-| **Peer agent** (WS-E) | `src-tauri/src/peer/` (PeerTransport, on-peer install, retiring `dispatch/1`) | `ssh.rs` |
+| ~~**Peer agent** (WS-E)~~ | removed with pairing (2026-09-26) | — |
 | **Build agent** (WS-F) | cross builds, `.gz` + manifest assets, release upload, CI jobs, fixtures' images | runtime code |
 | **UI agent** (WS-G) | connect-dialog stages, workspace chip, the incident message and remedy buttons, the save-conflict dialog, offline editing, local backup of unsaved remote buffers | Rust |
 | **Reviewer** | `/code-review high` on every branch before merge | writing code |
@@ -441,12 +435,17 @@ reads *test first → implementation*.
   within 1 s; bursts are coalesced; watches survive a reconnect.
 - **T6.2 → B/C6.2** `lsp`: **after a proxy kill and reconnect, the language
   server's `initialize` count is still 1**, and hover answers within 1 s.
-- **T6.3 → B/C6.3** `pty` on the server host (the peer case): spawn, output,
+- **T6.3 → B/C6.3** `pty` on the server host (the peer case, now removed): spawn, output,
   and a resize. The tmux session outlives both the proxy and the daemon.
 - **T6.4 → B/C6.4** `agents`: `new_agent_launch` and the fleet listing are
   identical to the Phase 0 peer characterization.
 
-### Phase 7: peers onto `hut-server` (WS-E)
+### Phase 7: peers onto `hut-server` (WS-E) — REMOVED
+
+**Removed 2026-09-26** (owner decision 3 reversed; see the Coordinator log).
+Phase 7 shipped and was then deleted with the whole paired-device feature.
+Its items are kept below only as a record of what was removed.
+
 - **T7.1 → E7.1** `PeerTransport`: the peer daemon accepts a pinned mTLS
   stream and pipes it into `hut-server proxy --identifier <peer>/<workspace>`.
   The conformance suite gains `server/Peer` mode.
@@ -471,19 +470,18 @@ reads *test first → implementation*.
 
 ### Phase 8: cut over and ship
 - **T8.1** The conformance suite drops `legacy-ssh` and peer-`dispatch/1`
-  modes. Delete the legacy SSH workspace path and `peer::route::forward`
+  modes (and, since 2026-09-26, `server/Peer`). Delete the legacy SSH workspace path and `peer::route::forward`
   frame forwarding. T0.3 now requires every `conn` command to route through
   `RemoteClient`.
 - **T8.2 → G8.2** UI: a workspace chip (`connected` / `reconnecting` /
   `disconnected`, with the failed stage and reason), plus the connect dialog's
   stages. Covered by bun test and a Playwright smoke test against the fixture
   that cuts the link and recovers.
-- **Cut-over gate:** the full failure matrix is green over `server/Ssh` and
-  `server/Peer`. Deleting the legacy path is blocked until it is.
+- **Cut-over gate:** the full failure matrix is green over `server/Ssh`. Deleting the legacy path is blocked until it is.
 - **F8.3** Release: the `.gz` assets and manifest are attached to every
   tagged release and nightly, and `publish-release.sh` lists them.
 - **Dogfood:** one nightly used for a week on a real Linux host (10.1.2.41
-  once SSH access is unblocked) and on a paired Mac. Zero lost edits, and LSP
+  once SSH access is unblocked) and on a second Mac over SSH. Zero lost edits, and LSP
   stays warm across sleep/wake.
 
 ## Risks
@@ -495,9 +493,6 @@ reads *test first → implementation*.
   local-download-and-upload fallback covers air-gapped hosts, and T3.1 tests it.
 - **Unix sockets on an NFS `$HOME`:** the state dir falls back to
   `$XDG_RUNTIME_DIR` or `/tmp/hut-<uid>` (0700). Covered in Phase 2.
-- **Peer on-demand install runs a binary a paired device asked for.** Paired
-  devices can already run arbitrary shells, so trust doesn't widen, and the
-  manifest hash check still applies.
 - **Hosts outside the three targets** (FreeBSD, 32-bit, musl-hostile
   kernels) can no longer open SSH workspaces once Phase 8 deletes the legacy
   path. This matches Zed. They get `Unsupported` at `Probe`, before any
@@ -836,3 +831,62 @@ reads *test first → implementation*.
     reports `StartingProxy` (or the handshake starts); the dial, probe and
     install before it have their own step limits under a 10 min cap.
 
+- **2026-09-26, device pairing removed (owner decision 3 reversed).**
+  - **The owner removed the paired-device ("peer") experiment entirely.**
+    SSH is the only remote transport. Everything that existed for pairing
+    goes: `src-tauri/src/peer/` (device identity and TLS, invite, pairing
+    store, gate, relay, route, serve, on-device install, `PeerTransport`,
+    the pairing commands), the peer RPC listener and `peer_invoke`, the
+    subnet sync's mDNS advertisement and discovery (`workspace_peers`,
+    `workspace://peers`), the fleet's paired-device legs, `th peer`,
+    `ConnKind::Peer` with `Carrier::Device`/`Carrier::Refused` and
+    `DEVICE_COMMANDS`, the companions only a device was asked
+    (`anchors_load`, `resolve_local_dir`, `nav_probe` over a conn) and the
+    published workspace document behind them (`hut_core::workspace_doc`),
+    and in the UI `peerPair.js`, `pairingChip.js`, the Pairing pane and its
+    experiment switch, "+ Project on a device", peer badges, mirrored device
+    workspaces, fleet peer groups and the titlebar pill. Dependencies only
+    pairing used go too (`mdns-sd`, `rcgen`); `th web`'s TLS keeps rustls.
+  - **Tests.** Phase 7's suites (`remote_peer.rs`, the two-daemon harness
+    `support/{peer,relay,assets}.rs`), the conformance suite's
+    `server_peer` mode and the failure matrix's peer column are deleted;
+    the matrix, `command_caps.rs` and the conformance suite are SSH-only.
+    `tests/no_peer.rs` and `ui/test/noPeer.test.js` pin the removal by
+    scanning the sources for code (and comments describing the feature),
+    with words split out of identifiers so `pair` (a pty pair, a diff line
+    pair) and a socket's `peer_addr` never count.
+  - **An upgraded install keeps working.** A workspace document with
+    anchors on a device (`connection: {kind: "peer", …}`, mirrored ones
+    included, and their worktree children) loads without error; those
+    anchors are dropped with one `[anchors]` log line, an active one among
+    them leaves no workspace active, and local and SSH anchors are left
+    byte for byte (`anchors::drop_removed_peer_anchors`, run by the store
+    on load; the next save drops them from disk). `~/.term.hut/peer/` (the
+    device key, the pairing store, the experiment switch) is left on disk as
+    it is: nothing reads it and nothing deletes it. A stored `expPairing`
+    setting brings nothing back.
+  - **The `pty` capability** on hut-server was built for peers' terminals;
+    whether it stays (unused by SSH, whose terminals keep their own
+    channel) is the implementing lane's call, reported back here.
+    **Kept, for now.** No client reaches it any more: SSH terminals keep
+    their tmux-over-SSH-channel path, as Zed's are separate SSH sessions.
+    But `hut_core::pty` stays either way (the app's own shells run on it),
+    so what serving it costs hut-server is the `SshTerminal` route and the
+    `pty` entry in the negotiated caps, both covered by tests. Dropping it
+    means deleting those tests, which is a test author's red/green pair,
+    not a cleanup; it is left for the coordinator to schedule.
+  - **Review follow-up.**
+    - **`workspace_subscribe` is removed.** With discovery gone the command
+      had no caller (nothing in the UI, the CLI or the tests), and the
+      address-based dial it had become would have sent this machine's web
+      token, in cleartext, to any address it was given. The sync listener
+      (`--sync`, `--sync-port`) stays and still takes a connection
+      authenticated by `x-hut-token`, but nothing in term.hut dials it any
+      more: whether the listener goes too is for the coordinator.
+    - **`Sessions` names `SshConn` directly.** The generic key (`Sessions<K>`,
+      `Diagnose<K>`, `TransportFor<K>`, the dispatch helpers) existed so SSH
+      and device sessions could share one manager. `SessionKey` stays as the
+      one place a session reads its conn through; the routing tests name it.
+    - **`Sessions::close` is test-only** (`#[cfg(test)]`): its one caller is
+      the unit test written for unpairing a device. Deleting that test, then
+      `close`, is for the test author.

@@ -22,16 +22,9 @@
 // commands fired at launch open one proxy, not five (each fresh proxy would
 // kill the daemon the previous one started).
 //
-// Paired devices' workspaces get the same sessions, keyed by their
-// `{kind: "peer", id}` conn instead of an `SshConn` (`SessionKey`), over
-// `peer::transport::PeerTransport`, in a `Sessions` of their own
-// (`peer::transport::sessions`). Everything below holds for them as for SSH
-// workspaces (routing of the conn-less companions, intents and
-// rehydration, `remote://refresh`), except which server events cross: each
-// key relays its own ([`SessionKey::relay_event`]), SSH hosts the
-// namespaces hut-server serves them, paired devices `peer::relay`'s
-// allowlist (their terminals run on the server, so `pty://` crosses too).
-// The server's events reach the key's relay straight from the client's
+// Which server events cross is the key's to say
+// ([`SessionKey::relay_event`]): an SSH host's, the namespaces hut-server
+// serves it. The server's events reach the key's relay straight from the client's
 // reader (`RemoteClient::set_event_sink`), never through the bounded
 // channel the chip's state changes use, so a shell's output can't crowd
 // those out.
@@ -54,7 +47,7 @@
 //   to apply: it also names its host as `conn`, so an edit that arrives
 //   after the user switched workspaces still lands on that host's files.
 //   Any other name a host sends is dropped: the app's own events
-//   (`remote://*`, `file://open`, `peer://*`, …) and terminal output are
+//   (`remote://*`, `file://open`, …) and terminal output are
 //   never a host's to raise;
 // - `remote://refresh` {conn} whenever events from that host were lost: a
 //   resync after which the server said it had dropped some while the link
@@ -182,19 +175,20 @@ const DROP_PART_LEN: u64 = 8 * 1024 * 1024;
 const _: () = assert!(DROP_INLINE_MAX * 2 <= MAX_FRAME_LEN as u64 && DROP_PART_LEN * 2 <= MAX_FRAME_LEN as u64);
 
 /// Makes the transport a conn's session runs over.
-pub type TransportFor<K = SshConn> = Arc<dyn Fn(&K) -> Arc<dyn Transport> + Send + Sync>;
+pub type TransportFor = Arc<dyn Fn(&SshConn) -> Arc<dyn Transport> + Send + Sync>;
 
 /// Emits an app event (`remote://state`, ...) to every window.
 pub type Emit = Arc<dyn Fn(&str, Value) + Send + Sync>;
 
 /// Produces the "Copy diagnostics" report for a conn (`th remote doctor`'s
 /// text). Blocking: it runs every stage of a connection.
-pub type Diagnose<K = SshConn> = Arc<dyn Fn(&K) -> String + Send + Sync>;
+pub type Diagnose = Arc<dyn Fn(&SshConn) -> String + Send + Sync>;
 
-/// What sessions are kept per: an SSH workspace's anchor (`SshConn`), or a
-/// paired device (`peer::transport::PeerConn`). Everything a session shows
-/// the window or needs from the conn goes through here, so the same
-/// session manager serves both transports.
+/// What a session shows the window or needs from its key, an SSH
+/// workspace's anchor (`SshConn`), gathered in one place so the session
+/// manager never reaches into the conn itself. `SshConn` is the only key
+/// since pairing was removed; `Sessions` names it directly, and this trait
+/// stays as that one seam (the routing tests pin `SessionKey::served`).
 pub trait SessionKey: Clone + Eq + std::hash::Hash + Send + Sync + serde::de::DeserializeOwned + 'static {
     /// The `conn` of the `remote://*` events and of `remote_state`.
     fn conn_json(&self) -> Value;
@@ -205,9 +199,9 @@ pub trait SessionKey: Clone + Eq + std::hash::Hash + Send + Sync + serde::de::De
     /// What the server's pushed event `name` becomes on this machine's
     /// event bus, if anything.
     fn relay_event(&self, name: &str, payload: Value) -> Option<(String, Value)>;
-    /// The workspace of this kind a command's `conn` names, if it names one.
+    /// The workspace a command's `conn` names, if it names one.
     fn from_conn(args: &Value) -> Option<Self>;
-    /// Whether `cmd`, for a workspace of this kind, runs on its session.
+    /// Whether `cmd`, for such a workspace, runs on its session.
     fn served(cmd: &str) -> bool;
     /// The part of an install remedy (`ReinstallServer`,
     /// `UploadInsteadOfDownload`) that comes before the Retry it implies.
@@ -331,48 +325,46 @@ fn doctor_text(report: &super::doctor::Report) -> String {
     out
 }
 
-/// Every remote workspace's session: the SSH workspaces' (keyed by their
-/// `SshConn`), or the paired devices' (`peer::transport::sessions`).
-pub struct Sessions<K: SessionKey = SshConn> {
-    transport_for: TransportFor<K>,
+/// Every remote workspace's session, keyed by its `SshConn`.
+pub struct Sessions {
+    transport_for: TransportFor,
     emit: Emit,
     timing: Timing,
-    diagnose: Option<Diagnose<K>>,
+    diagnose: Option<Diagnose>,
     settings: Arc<InstallSettings>,
-    sessions: Mutex<HashMap<K, Arc<Session>>>,
+    sessions: Mutex<HashMap<SshConn, Arc<Session>>>,
     /// Shared with each session's event hook, which drops an install's
     /// record when the install ends.
-    routes: Arc<Mutex<Companions<K>>>,
+    routes: Arc<Mutex<Companions>>,
 }
 
 /// Where the conn-less companions go: the host of what each one acts on,
-/// recorded when that was routed. A local (or peer) target is recorded by
+/// recorded when that was routed. A local target is recorded by
 /// its absence, so its companions stay in the app. A record goes with what
 /// it follows: a client's with the client ([`Sessions::release_client`]),
 /// an anchor's with its unwatch, an install's when it is cancelled or ends,
-/// and a release once it has run. Each `Sessions` keeps its own kind's (a
-/// target of another kind is, to it, one it doesn't serve).
-struct Companions<K> {
+/// and a release once it has run.
+struct Companions {
     /// Each web client's tree watch (`fs_watch`), for its `fs_unwatch` and
     /// a conn-less `fs_watch_files`. Kept past an unwatch: the open files of
     /// a tree on a host are still on that host.
-    trees: HashMap<String, K>,
+    trees: HashMap<String, SshConn>,
     /// Each web client's open-file set (`fs_watch_files`), so a set that
     /// moves elsewhere is cleared on the host it left.
-    files: HashMap<String, K>,
+    files: HashMap<String, SshConn>,
     /// Each `watch_worktrees` anchor, for its `unwatch_worktrees`.
-    anchors: HashMap<String, K>,
+    anchors: HashMap<String, SshConn>,
     /// Each running `lsp_install_start` id, for its `lsp_install_cancel`.
-    installs: HashMap<String, K>,
+    installs: HashMap<String, SshConn>,
     /// A client's watches being let go of on a host its tree or open files
     /// left, or on every host once the client is gone (`Sessions::release`),
     /// by client and host: a watch sent there again waits for it, so the
     /// late unwatch can't undo the new watch. Finished ones are pruned as
     /// new ones start.
-    releasing: HashMap<(String, K), JoinHandle<()>>,
+    releasing: HashMap<(String, SshConn), JoinHandle<()>>,
 }
 
-impl<K> Default for Companions<K> {
+impl Default for Companions {
     fn default() -> Self {
         Self {
             trees: HashMap::new(),
@@ -385,7 +377,7 @@ impl<K> Default for Companions<K> {
 }
 
 /// Record `key`'s target: `conn` for a host, nothing for the app.
-fn remember<K: SessionKey>(map: &mut HashMap<String, K>, key: Option<&str>, conn: &Option<K>) {
+fn remember(map: &mut HashMap<String, SshConn>, key: Option<&str>, conn: &Option<SshConn>) {
     let Some(key) = key else { return };
     match conn {
         Some(conn) => map.insert(key.to_string(), conn.clone()),
@@ -394,7 +386,7 @@ fn remember<K: SessionKey>(map: &mut HashMap<String, K>, key: Option<&str>, conn
 }
 
 /// The SSH workspace a command's `conn` names (`{host, user?, port?}`); a
-/// local (null or absent) or peer (`{kind, id}`) conn names none.
+/// local (null or absent) conn names none.
 fn ssh_conn(args: &Value) -> Option<SshConn> {
     let conn = args.get("conn").filter(|c| c.get("host").is_some())?;
     serde_json::from_value(conn.clone()).ok()
@@ -407,8 +399,8 @@ fn unwatch(cmd: &'static str) -> (&'static str, Value) {
     (cmd, args)
 }
 
-impl<K: SessionKey> Sessions<K> {
-    pub fn new(transport_for: TransportFor<K>, emit: Emit) -> Self {
+impl Sessions {
+    pub fn new(transport_for: TransportFor, emit: Emit) -> Self {
         Self {
             transport_for,
             emit,
@@ -428,7 +420,7 @@ impl<K: SessionKey> Sessions<K> {
 
     /// What `CopyDiagnostics` runs (without one, it reports the session's
     /// own state).
-    pub fn with_diagnose(mut self, diagnose: Diagnose<K>) -> Self {
+    pub fn with_diagnose(mut self, diagnose: Diagnose) -> Self {
         self.diagnose = Some(diagnose);
         self
     }
@@ -469,7 +461,7 @@ impl<K: SessionKey> Sessions<K> {
     /// `conn`'s session, made (not connected) if it has none yet. Its
     /// client hands the server's events to the window (as `conn` relays
     /// them) and gives a fresh daemon the registrations it had.
-    fn session(&self, conn: &K) -> Arc<Session> {
+    fn session(&self, conn: &SshConn) -> Arc<Session> {
         let mut sessions = self.sessions.lock().unwrap();
         sessions
             .entry(conn.clone())
@@ -489,7 +481,7 @@ impl<K: SessionKey> Sessions<K> {
     /// The app's emit for `conn`'s session, dropping an install's record
     /// once its `lsp://install` says it is done or failed: there is nothing
     /// left for a cancel to reach.
-    fn install_hook(&self, conn: &K) -> Emit {
+    fn install_hook(&self, conn: &SshConn) -> Emit {
         let (emit, routes, conn) = (self.emit.clone(), Arc::downgrade(&self.routes), conn.clone());
         Arc::new(move |name: &str, payload: Value| {
             let ended = name == "lsp://install" && matches!(payload["state"].as_str(), Some("done" | "failed"));
@@ -506,7 +498,7 @@ impl<K: SessionKey> Sessions<K> {
     /// `conn`'s session, created and connected by the first caller; every
     /// concurrent caller waits for that one. A failed first connect leaves
     /// the session `disconnected` with its incident until a `Retry`.
-    pub async fn client(&self, conn: &K) -> Result<Arc<RemoteClient>, RemoteError> {
+    pub async fn client(&self, conn: &SshConn) -> Result<Arc<RemoteClient>, RemoteError> {
         let session = self.session(conn);
         session.ensure_connected().await?;
         Ok(session.client.clone())
@@ -514,7 +506,7 @@ impl<K: SessionKey> Sessions<K> {
 
     /// Run a routed command on `conn`'s session, with the app's result and
     /// error shapes (see the module comment).
-    pub async fn call(&self, conn: &K, cmd: &str, args: Value) -> Result<Value, String> {
+    pub async fn call(&self, conn: &SshConn, cmd: &str, args: Value) -> Result<Value, String> {
         let (mut args, reply, drop) = prepare(cmd, args).await?;
         let client = self.client(conn).await.map_err(|e| unavailable(&e))?;
         if let Some(drop) = drop {
@@ -554,7 +546,7 @@ impl<K: SessionKey> Sessions<K> {
     /// an anchor's with its `unwatch_worktrees`, an install's with its
     /// `lsp_install_cancel` (both routings of a webview invoke are done by
     /// then).
-    pub async fn call_as(&self, client: &str, conn: &K, cmd: &str, args: Value) -> Result<Value, String> {
+    pub async fn call_as(&self, client: &str, conn: &SshConn, cmd: &str, args: Value) -> Result<Value, String> {
         let key = |k: &str| args.get(k).and_then(Value::as_str).map(str::to_string);
         let releasing = {
             let mut routes = self.routes.lock().unwrap();
@@ -579,10 +571,9 @@ impl<K: SessionKey> Sessions<K> {
         self.call(conn, cmd, session_args(client, cmd, args)).await
     }
 
-    /// The workspace of this kind whose session runs `cmd` for web client
-    /// `client`, or `None` when it isn't one of this `Sessions`' (a local
-    /// `conn`, one of the other kind, an SSH terminal, a command no
-    /// capability serves). A command with a `conn` goes where its `conn`
+    /// The SSH workspace whose session runs `cmd` for web client `client`,
+    /// or `None` when no session does (a local `conn`, an SSH terminal, a
+    /// command no capability serves). A command with a `conn` goes where its `conn`
     /// says when [`SessionKey::served`], and so
     /// does an `fs_watch_files` that names its paths' `conn` (the editor
     /// sends its local tabs with `conn: null`). The conn-less companions of
@@ -594,7 +585,7 @@ impl<K: SessionKey> Sessions<K> {
     ///
     /// A client's tree watch or open-file set that goes anywhere but the
     /// host it was on is let go of there ([`Sessions::release`]).
-    pub fn route(&self, client: &str, cmd: &str, args: &Value) -> Option<K> {
+    pub fn route(&self, client: &str, cmd: &str, args: &Value) -> Option<SshConn> {
         // Reading a record never consumes it, and routing the same command
         // again releases nothing: the webview's invokes are routed twice
         // (`take_remote_invoke`, then `dispatch`).
@@ -606,7 +597,7 @@ impl<K: SessionKey> Sessions<K> {
             "lsp_install_cancel" => return key("id").and_then(|k| routes.installs.get(k).cloned()),
             "fs_watch_files" => {
                 let conn = match args.get("conn") {
-                    Some(_) => K::from_conn(args),
+                    Some(_) => SshConn::from_conn(args),
                     None => routes.trees.get(client).cloned(),
                 };
                 let left = routes.files.get(client).filter(|&was| Some(was) != conn.as_ref()).cloned();
@@ -618,10 +609,10 @@ impl<K: SessionKey> Sessions<K> {
             }
             _ => {}
         }
-        if !K::served(cmd) {
+        if !SshConn::served(cmd) {
             return None;
         }
-        let conn = K::from_conn(args);
+        let conn = SshConn::from_conn(args);
         match cmd {
             "fs_watch" => {
                 let left = routes.trees.get(client).filter(|&was| Some(was) != conn.as_ref()).cloned();
@@ -653,7 +644,7 @@ impl<K: SessionKey> Sessions<K> {
         let mut routes = self.routes.lock().unwrap();
         let tree = routes.trees.remove(client);
         let files = routes.files.remove(client);
-        let sessions: Vec<(K, Arc<Session>)> =
+        let sessions: Vec<(SshConn, Arc<Session>)> =
             self.sessions.lock().unwrap().iter().map(|(c, s)| (c.clone(), s.clone())).collect();
         for (conn, session) in sessions {
             // The intents name what the host holds for the client; the
@@ -703,7 +694,7 @@ impl<K: SessionKey> Sessions<K> {
     /// them back, and the requests go out in the background, in order,
     /// after any earlier release there. A host with no session never had
     /// them.
-    fn release(&self, routes: &mut Companions<K>, client: &str, left: &K, requests: Vec<(&'static str, Value)>) {
+    fn release(&self, routes: &mut Companions, client: &str, left: &SshConn, requests: Vec<(&'static str, Value)>) {
         let Some(session) = self.sessions.lock().unwrap().get(left).cloned() else { return };
         let requests: Vec<(&'static str, Value)> =
             requests.into_iter().map(|(cmd, args)| (cmd, session_args(client, cmd, args))).collect();
@@ -728,7 +719,7 @@ impl<K: SessionKey> Sessions<K> {
     }
 
     /// The `remote_state` object for `conn`.
-    pub fn state(&self, conn: &K) -> Value {
+    pub fn state(&self, conn: &SshConn) -> Value {
         let session = self.sessions.lock().unwrap().get(conn).cloned();
         match session {
             Some(session) => {
@@ -742,16 +733,17 @@ impl<K: SessionKey> Sessions<K> {
 
     /// Whether `conn` has a session and it is connected now. Asking starts
     /// nothing: a host nobody opened a workspace on stays without one.
-    pub fn is_connected(&self, conn: &K) -> bool {
+    pub fn is_connected(&self, conn: &SshConn) -> bool {
         self.sessions.lock().unwrap().contains_key(conn) && self.state(conn)["state"] == "connected"
     }
 
-    /// Close `conn`'s session now (its device was unpaired): drop the link,
-    /// so the far end's proxy sees EOF, fail whatever a held handle still
-    /// asks, show the chip idle, and forget the companion records and
-    /// releases that name it. The next command for `conn` opens a fresh
-    /// session. Nothing if it has none.
-    pub async fn close(&self, conn: &K) {
+    /// Close `conn`'s session now: drop the link, so the far end's proxy
+    /// sees EOF, fail whatever a held handle still asks, show the chip idle,
+    /// and forget the companion records and releases that name it. The next
+    /// command for `conn` opens a fresh session. Nothing if it has none.
+    /// Only the tests close a session; nothing in the app ends one early.
+    #[cfg(test)]
+    pub async fn close(&self, conn: &SshConn) {
         {
             let mut routes = self.routes.lock().unwrap();
             let routes = &mut *routes;
@@ -781,7 +773,7 @@ impl<K: SessionKey> Sessions<K> {
     /// upload from then on), `ShowServerLog` answers the daemon's log lines,
     /// `CopyDiagnostics` the doctor report, `CopyInstallCommand` the install
     /// command of the failed install.
-    pub async fn remedy(&self, conn: &K, remedy: &str) -> Result<Value, String> {
+    pub async fn remedy(&self, conn: &SshConn, remedy: &str) -> Result<Value, String> {
         let Some(parsed) = parse_remedy(remedy) else { return Err(format!("unknown remedy: {remedy}")) };
         match parsed {
             Remedy::Retry => {
@@ -830,7 +822,7 @@ impl<K: SessionKey> Sessions<K> {
     }
 }
 
-impl<K: SessionKey> Sessions<K> {
+impl Sessions {
     /// The window's own commands, `remote_state`, `remote_settings` and
     /// `remote_remedy`, from their JSON args: the one reading of them both
     /// the webview's invoke handler and the web dispatch use, so the two
@@ -840,7 +832,7 @@ impl<K: SessionKey> Sessions<K> {
             serde_json::from_value(args.get(key).cloned().unwrap_or(Value::Null)).map_err(|e| format!("bad arg {key}: {e}"))
         }
         Some(match cmd {
-            "remote_state" => arg(args, "conn").map(|conn: K| self.state(&conn)),
+            "remote_state" => arg(args, "conn").map(|conn: SshConn| self.state(&conn)),
             // A field left out keeps its setting (the UI only ever sends
             // `serverDir`); a null or empty `serverDir` unsets it.
             "remote_settings" => (|| {
@@ -862,7 +854,7 @@ impl<K: SessionKey> Sessions<K> {
             // `serverDir`, when sent, is the setting as the window has it
             // now: a Retry right after "Set server directory…" must install
             // there even if it outran the `remote_settings` update.
-            "remote_remedy" => match (arg::<K>(args, "conn"), arg::<String>(args, "remedy"), arg::<Option<String>>(args, "serverDir")) {
+            "remote_remedy" => match (arg::<SshConn>(args, "conn"), arg::<String>(args, "remedy"), arg::<Option<String>>(args, "serverDir")) {
                 (Ok(conn), Ok(remedy), Ok(dir)) => {
                     if let Some(dir) = dir.filter(|d| !d.trim().is_empty()) {
                         self.settings.update(|opts| opts.server_dir = Some(dir));
@@ -1151,7 +1143,7 @@ impl Drop for Session {
 /// drop it. A relayed `lsp://apply-edit` also names its host as `conn`, so
 /// the editor applies it on that host's files whatever workspace is in
 /// front; every other event goes as the key relays it.
-fn relay<K: SessionKey>(conn: &K, emit: Emit) -> Emit {
+fn relay(conn: &SshConn, emit: Emit) -> Emit {
     let conn = conn.clone();
     Arc::new(move |name: &str, payload: Value| {
         let Some((name, mut payload)) = conn.relay_event(name, payload) else { return };
@@ -1168,8 +1160,7 @@ fn relay<K: SessionKey>(conn: &K, emit: Emit) -> Emit {
 /// watchers (`fs://changed`, `fs://file-changed`), git status and worktree
 /// watches, and language servers (`lsp://diagnostics`, `lsp://status`,
 /// `lsp://install`, …). Not `pty://`: an SSH terminal is its own channel,
-/// never the server's. The peer route keeps a list like it
-/// (`relay_target` in src/peer/route.rs).
+/// never the server's.
 const SERVER_EVENT_NAMESPACES: [&str; 4] = ["fs://", "git://", "lsp://", "worktree://"];
 
 /// Whether an event a host's server pushed is one to re-emit: named under
@@ -1788,7 +1779,7 @@ pub fn conn_json(conn: &SshConn) -> Value {
 
 /// Characters in an identifier. The daemon's sockets live under the data
 /// dir (`~/Library/Application Support/term-hut/server_state/<id>/` on a
-/// Mac, which a peer is), and a socket path over 100 bytes moves them to the
+/// Mac), and a socket path over 100 bytes moves them to the
 /// shared `/tmp/hut-<uid>` instead; 7 keeps them in the home dir for homes
 /// up to 30 bytes long. 36^7 names are plenty for one user's hosts.
 const IDENTIFIER_LEN: usize = 7;
@@ -1799,7 +1790,7 @@ const IDENTIFIER_LEN: usize = 7;
 /// `workspace-<id>`, shortened as [`IDENTIFIER_LEN`] explains). Per install
 /// because a fresh connect kills whatever daemon holds the identifier: two
 /// Macs (or a dev and a release build) on one user@host must each have
-/// their own, as a paired device's clients do (`peer-<clientFp>/…`).
+/// their own.
 pub fn identifier(conn: &SshConn) -> String {
     identifier_for(&install_id(), conn)
 }
@@ -2171,8 +2162,7 @@ mod tests {
 
     // ---- one session per conn (T3.2) -----------------------------------------
 
-    /// `close` ends a live session at once (unpairing a device does): its
-    /// link is dropped, a handle anyone still holds fails its requests, the
+    /// `close` ends a live session at once: its link is dropped, a handle anyone still holds fails its requests, the
     /// chip goes back to idle, its companion records go, and the next
     /// command opens a fresh session. Another host's session is untouched.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -3052,56 +3042,6 @@ mod tests {
         assert_eq!(status["state"], "ready", "the fresh daemon runs the server: {status}");
     }
 
-    /// The text of a `pty://output/*` payload.
-    fn pty_text(payload: &Value) -> String {
-        match &payload["bytes"] {
-            Value::Array(b) => String::from_utf8_lossy(&b.iter().filter_map(Value::as_u64).map(|x| x as u8).collect::<Vec<u8>>())
-                .into_owned(),
-            Value::String(s) => s.clone(),
-            _ => String::new(),
-        }
-    }
-
-    /// The server's pushed events reach the window once each across a
-    /// resync: a shell's output written while the link was cut arrives
-    /// after the resume, and nothing it replays is shown twice.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn pushed_events_reach_the_window_once_across_a_resync() {
-        let home = Home::new();
-        // A paired device's session: its terminals run on the server, so
-        // its key relays `pty://` (an SSH host's never does).
-        let switch = Switch::new(&home, &conn("box"));
-        let c = crate::peer::transport::PeerConn { id: "peer-box".into() };
-        let t = switch.clone();
-        let transport_for: TransportFor<crate::peer::transport::PeerConn> =
-            Arc::new(move |_: &crate::peer::transport::PeerConn| t.clone() as Arc<dyn Transport>);
-        let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
-        let sink = events.clone();
-        let emit: Emit = Arc::new(move |name: &str, payload: Value| sink.lock().unwrap().push((name.to_string(), payload)));
-        let sessions = Sessions::new(transport_for, emit);
-        let output = || -> String {
-            events.lock().unwrap().iter().filter(|(n, _)| n == "pty://output/t1").map(|(_, p)| pty_text(p)).collect()
-        };
-        let path = home.path().to_string_lossy().into_owned();
-        sessions
-            .call(&c, "pty_spawn", json!({ "termId": "t1", "cwd": path, "cols": 80, "rows": 24 }))
-            .await
-            .expect("pty_spawn");
-        // Output before the cut, and output the shell writes while the link
-        // is down (the typed line shows `$((6*7))`, never the sum).
-        let line = "echo ONE-$((6*7)); sleep 1; echo TWO-$((6*7))\n";
-        sessions.call(&c, "pty_write", json!({ "termId": "t1", "data": line })).await.expect("pty_write");
-        assert!(eventually(|| output().contains("ONE-42")).await, "no output: {:?}", output());
-        switch.cut_links();
-        assert!(eventually(|| output().contains("TWO-42")).await, "the output written while cut never arrived: {:?}", output());
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        let text = output();
-        assert_eq!(text.matches("ONE-42").count(), 1, "{text:?}");
-        assert_eq!(text.matches("TWO-42").count(), 1, "{text:?}");
-        assert!(sessions.state(&c)["state"] == "connected", "{}", sessions.state(&c));
-        let _ = sessions.call(&c, "pty_kill", json!({ "termId": "t1" })).await;
-    }
-
     // ---- verifying a mutation the daemon died on (T5.4) ---------------------------
 
     /// `verify` against a live session, as the chaos suite's dead daemon
@@ -3395,7 +3335,7 @@ mod tests {
 
     /// A command with a `conn` runs on that conn's session exactly when the
     /// cap table sends its capability to the server: never a terminal, a
-    /// local-only command, a local workspace or a paired device.
+    /// local-only command or a local workspace.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_routed_command_runs_where_its_conn_says() {
         let sessions = no_sessions();
@@ -3413,8 +3353,6 @@ mod tests {
             assert_eq!(sessions.route("gui", "fs_list", &local), None, "{local}");
             assert_eq!(sessions.route("gui", "lsp_hover", &local), None, "{local}");
         }
-        let peer = json!({ "path": "/r", "conn": { "kind": "peer", "id": "p1" } });
-        assert_eq!(sessions.route("gui", "fs_list", &peer), None, "a peer conn is the peer route's");
         assert_eq!(sessions.route("gui", "pty_spawn", &json!({ "termId": "t1", "conn": box_conn() })), None);
         for companion in ["pty_write", "pty_resize", "pty_kill"] {
             assert_eq!(sessions.route("gui", companion, &json!({ "termId": "t1" })), None, "{companion}");
@@ -3458,8 +3396,6 @@ mod tests {
         assert_eq!(sessions.route("tab-1", "fs_watch_files", &local), None, "local paths stay in the app");
         let other = json!({ "paths": ["/srv/a.rs"], "conn": { "host": "other" } });
         assert_eq!(sessions.route("tab-1", "fs_watch_files", &other), Some(conn("other")));
-        let peer = json!({ "paths": ["/p"], "conn": { "kind": "peer", "id": "p1" } });
-        assert_eq!(sessions.route("tab-1", "fs_watch_files", &peer), None, "a peer conn is the peer route's");
     }
 
     /// Sessions that never connect (no server binary), emitting into the
@@ -3488,7 +3424,7 @@ mod tests {
     /// pushes for an SSH workspace (`fs://`, `git://`, `lsp://`,
     /// `worktree://`). Anything else a host sends, whether the app's own
     /// events (`remote://state` for some other host, `file://open`,
-    /// `peer://offer`, `update://available`, `anchors://changed`,
+    /// `update://available`, `anchors://changed`,
     /// `menu://settings`, `ide://tool_call`) or terminal output (SSH
     /// terminals never go through the server), is dropped: a hostile host
     /// can't drive the app's windows.
@@ -3502,7 +3438,6 @@ mod tests {
             "remote://refresh",
             "remote://incident",
             "file://open",
-            "peer://offer",
             "update://available",
             "anchors://changed",
             "menu://settings",
@@ -3704,16 +3639,12 @@ mod tests {
         assert_eq!(h.events("lsp://diagnostics"), [diagnostics]);
     }
 
-    /// Each kind of session relays its own server events: an SSH host's
-    /// only under the namespaces the server serves it (its terminals are
-    /// SSH channels, never the server's), a paired device's as
-    /// `peer::relay` allows (its terminals do run on the server; its
-    /// workspace document crosses re-labelled; its worktree events don't).
-    /// Both name their host on an `lsp://apply-edit`, through the client's
-    /// event sink as through the pump.
+    /// An SSH session relays its server events only under the namespaces
+    /// the server serves it (its terminals are SSH channels, never the
+    /// server's), and names its host on an `lsp://apply-edit`, through the
+    /// client's event sink as through the pump.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn each_kind_of_session_relays_its_own_events() {
-        use crate::peer::transport::PeerConn;
+    async fn an_ssh_session_relays_only_its_own_events() {
         let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
         let sink = events.clone();
         let emit: Emit = Arc::new(move |name: &str, payload: Value| sink.lock().unwrap().push((name.to_string(), payload)));
@@ -3728,54 +3659,9 @@ mod tests {
         }
         assert_eq!(names(&events), ["fs://changed", "worktree://changed", "lsp://diagnostics"]);
 
-        let device = PeerConn { id: "peer-1".into() };
-        let peer = relay(&device, emit.clone());
-        for name in sent {
-            peer(name, json!({}));
-        }
-        assert_eq!(names(&events), ["pty://output/t1", "fs://changed", "peer://anchors", "lsp://diagnostics"]);
-
         ssh("lsp://apply-edit", json!({ "changes": {} }));
-        peer("lsp://apply-edit", json!({ "changes": {} }));
         let edits = events.lock().unwrap().clone();
         assert_eq!(edits[0].1["conn"], json!({ "host": "box" }));
-        assert_eq!(edits[1].1["conn"], json!({ "kind": "peer", "id": "peer-1" }));
-    }
-
-    /// A paired device's session keeps the same companion records as an
-    /// SSH host's: a conn-less `fs_unwatch` follows its client's tree to the
-    /// device, an `unwatch_worktrees` its anchor's watch, and an
-    /// `lsp_install_cancel` its install; a tree that moves off the device
-    /// (to an SSH host, or local) takes its companions with it.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_devices_companions_follow_what_they_accompany() {
-        use crate::peer::transport::PeerConn;
-        let transport_for: TransportFor<PeerConn> = Arc::new(|conn: &PeerConn| {
-            Arc::new(MemTransport::new(PathBuf::from("/nonexistent/hut-server"), PathBuf::from("/nonexistent"), conn.id.clone()))
-                as Arc<dyn Transport>
-        });
-        let sessions: Sessions<PeerConn> = Sessions::new(transport_for, Arc::new(|_: &str, _: Value| {}));
-        let device = PeerConn { id: "peer-1".into() };
-        let on_device = json!({ "kind": "peer", "id": "peer-1" });
-
-        assert_eq!(sessions.route("tab-1", "fs_unwatch", &json!({})), None, "no watch yet: the app's");
-        assert_eq!(sessions.route("tab-1", "fs_watch", &json!({ "path": "/r", "conn": on_device })), Some(device.clone()));
-        assert_eq!(sessions.route("tab-1", "fs_unwatch", &json!({})), Some(device.clone()));
-        assert_eq!(sessions.route("tab-1", "fs_watch_files", &json!({ "paths": ["/r/a"] })), Some(device.clone()));
-        assert_eq!(sessions.route("tab-2", "fs_unwatch", &json!({})), None, "another client's watch is its own");
-        assert_eq!(sessions.route("gui", "pty_spawn", &json!({ "termId": "t1", "conn": on_device })), Some(device.clone()));
-
-        let watch = json!({ "anchorId": "a1", "repoPath": "/r", "conn": on_device });
-        assert_eq!(sessions.route("gui", "watch_worktrees", &watch), Some(device.clone()));
-        assert_eq!(sessions.route("gui", "unwatch_worktrees", &json!({ "anchorId": "a1" })), Some(device.clone()));
-        let install = json!({ "id": "i1", "server": "x", "conn": on_device });
-        assert_eq!(sessions.route("gui", "lsp_install_start", &install), Some(device.clone()));
-        assert_eq!(sessions.route("gui", "lsp_install_cancel", &json!({ "id": "i1" })), Some(device.clone()));
-
-        // An SSH host's conn is none of this session's.
-        assert_eq!(sessions.route("tab-1", "fs_watch", &json!({ "path": "/s", "conn": box_conn() })), None);
-        assert_eq!(sessions.route("tab-1", "fs_unwatch", &json!({})), None, "the tree left the device");
-        assert_eq!(sessions.route("tab-1", "fs_watch_files", &json!({ "paths": ["/s/a"] })), None);
     }
 
     /// T6.1 through the session: a watch registered on the server turns a

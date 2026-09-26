@@ -180,24 +180,11 @@ if (!T) {
   }, 20000);
 }
 
-/// A frame aimed at a paired device, in the one shape dispatch intercepts.
-const forPeer = (args) => args?.conn?.kind === "peer";
-
-/// In the webview, `invoke` reaches a registered Tauri command directly — the
-/// only path in the app that skips `web::dispatch`, which is where peer
-/// forwarding lives. So a peer-shaped call takes one hop through `peer_invoke`
-/// and rejoins the same dispatch every other client uses; everything else goes
-/// straight through, unchanged and un-wrapped.
-///
-/// The WebSocket transport needs none of this: its frames already land in
-/// dispatch, which is why the browser client had peer support and the app did
-/// not.
-///
-/// A reply dispatch produced (a peer's, or an SSH workspace's that the app
-/// routed to hut-server) is JSON, so bytes arrive as `{ $bin }` here too and
-/// are unwrapped exactly as the WebSocket transport does.
-const nativeInvoke = (cmd, args) =>
-  (forPeer(args) ? T.core.invoke("peer_invoke", { cmd, args }) : T.core.invoke(cmd, args)).then(decodeOk);
+/// In the webview, `invoke` reaches a registered Tauri command directly. A
+/// reply dispatch produced (an SSH workspace's that the app routed to
+/// hut-server) is JSON, so bytes arrive as `{ $bin }` here too and are
+/// unwrapped exactly as the WebSocket transport does.
+const nativeInvoke = (cmd, args) => T.core.invoke(cmd, args).then(decodeOk);
 
 export const invoke = T ? nativeInvoke : wsInvoke;
 export const listen = T ? T.event.listen : wsListen;
