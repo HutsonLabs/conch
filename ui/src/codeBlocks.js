@@ -108,13 +108,14 @@ export function highlightInto(parent, code, info) {
   return true;
 }
 
-// Copy-icon (two offset rounded rects — the universal glyph). Static markup,
-// same pattern as CHECK_SVG.
+// Copy icon: Tabler "copy", drawn at the button's 12px. Static markup, same
+// pattern as CHECK_SVG.
 const COPY_SVG =
-  '<svg width="12" height="12" viewBox="0 0 12 12" fill="none">' +
-  '<rect x="4" y="4" width="6.5" height="6.5" rx="1.5" stroke="currentColor" stroke-width="1.3"/>' +
-  '<path d="M8 2.5V2a1 1 0 0 0-1-1H2.5a1 1 0 0 0-1 1V7a1 1 0 0 0 1 1H3" ' +
-  'stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>';
+  '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
+  'stroke-linecap="round" stroke-linejoin="round" stroke-width="2">' +
+  '<path d="M7 9.667A2.667 2.667 0 0 1 9.667 7h8.666A2.667 2.667 0 0 1 21 9.667v8.666' +
+  'A2.667 2.667 0 0 1 18.333 21H9.667A2.667 2.667 0 0 1 7 18.333z"/>' +
+  '<path d="M4.012 16.737A2 2 0 0 1 3 15V5c0-1.1.9-2 2-2h10c.75 0 1.158.385 1.5 1"/></svg>';
 
 /// A copy-to-clipboard button. `getText` is read at click time (streaming
 /// text keeps accumulating after the button exists). Flashes a checkmark for
