@@ -1,7 +1,6 @@
 // Editor code navigation. Two commands:
 //  - nav_probe: `which`-style binary checks for the language-server hint bar
-//    (ui/src/lsp.js owns the server table and install policy), here and, for
-//    a paired device, by its hut-server.
+//    (ui/src/lsp.js owns the server table and install policy).
 //  - find_definition: heuristic workspace search behind the editor's
 //    cmd+click "go to definition". Text-based, not semantic — it looks for
 //    definition-shaped lines (`fn foo`, `class Foo`, `const foo = …`) with the
@@ -14,9 +13,8 @@ use serde_json::{json, Value};
 /// Resolve each probe to "is it runnable on this machine". Plain names are
 /// searched on PATH plus the dirs a GUI app's launchd PATH misses (brew and
 /// bun live outside /usr/bin); "xcrun:<tool>" asks the Xcode toolchain, which
-/// is where clangd/sourcekit-lsp come from on macOS. One bool per probe.
-/// `hut_core::lsp::probe` decides each, so a paired device's hut-server,
-/// asked for the device, answers as the device does here.
+/// is where clangd/sourcekit-lsp come from on macOS. One bool per probe,
+/// each decided by `hut_core::lsp::probe`.
 #[tauri::command(async)]
 pub fn nav_probe(names: Vec<String>) -> Vec<bool> {
     names.iter().map(|n| hut_core::lsp::probe(n)).collect()

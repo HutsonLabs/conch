@@ -1,18 +1,15 @@
 // Fleet aggregation: every agent on every known host, in one list.
 //
-// `fleet_list` fans the `agents_list` question across three kinds of host —
-// this machine, every paired peer, and every anchored SSH host — and merges
-// the answers into one flat list, each entry tagged with the host it lives on
-// in the mockup's vocabulary: `this mac`, `ssh deck.local`, the peer's display
-// name. A remote host is asked on its workspace's hut-server session, like
-// every other workspace command (docs/plans/remote-server.md, the `agents`
-// capability's fleet listing). An SSH host is asked only when that session
-// is already connected: a session there means an SSH dial (possibly an
+// `fleet_list` fans the `agents_list` question across this machine and every
+// anchored SSH host, and merges the answers into one flat list, each entry
+// tagged with the host it lives on in the mockup's vocabulary: `this mac`,
+// `ssh deck.local`. An SSH host is asked on its workspace's hut-server
+// session, like every other workspace command (docs/plans/remote-server.md,
+// the `agents` capability's fleet listing), and only when that session is
+// already connected: a session there means an SSH dial (possibly an
 // authentication prompt), an install and background retries, none of which
 // merely opening the fleet may start, so an SSH host without one isn't
-// listed. A paired device is asked on its session, opened for the listing
-// if it has none (a pinned mTLS dial, no prompt); one that can't be reached
-// is listed as offline, with its last-known agents if it answered before.
+// listed.
 //
 // The fan-out is deliberately seamed: `collect` runs an injected fetch closure
 // per host under a bounded per-host deadline, so one wedged host can neither
@@ -36,11 +33,10 @@ use serde_json::{json, Value};
 use tauri::Manager;
 
 use crate::adapters::{adapter_for, DirSnapshot, ToolCall, DEFAULT_RUNTIME, GONE_NOTE};
-use crate::peer::store::{Pairing, PairingStore};
 use crate::ssh::SshConn;
 
 /// How long one host may take to answer before the merged list moves on
-/// without it. Generous enough for a cold SSH dial or a peer handshake;
+/// without it. Generous enough for a slow SSH host's answer;
 /// bounded so ⌘⇧A over a fleet with one powered-off box stays interactive.
 /// Hosts run in parallel, so this bounds the *whole* fan-out, not a sum.
 const HOST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -66,19 +62,18 @@ const ERR_TAIL_CAP: u64 = 8 * 1024;
 enum HostKind {
     Local,
     Ssh,
-    Peer,
 }
 
 /// One host the fan-out asks. `conn` is the exact value the UI passes back to
 /// the agent commands (`agent_stop`, `agent_answer_permission`, …) to reach an
-/// agent on this host: `null`, `{host,user?,port?}`, or `{kind:"peer",id}` — the three
-/// shapes dispatch already routes.
+/// agent on this host: `null` or `{host,user?,port?}`, the two shapes
+/// dispatch routes.
 #[derive(Clone, Debug)]
 struct HostSpec {
-    /// Stable identity for caching and merging: `local`, `ssh:user@host:port`,
-    /// `peer:<pairing id>`. Never shown; the tag is the display form.
+    /// Stable identity for caching and merging: `local` or
+    /// `ssh:user@host:port`. Never shown; the tag is the display form.
     key: String,
-    /// Mockup vocabulary: `this mac`, `ssh deck.local`, the peer's name.
+    /// Mockup vocabulary: `this mac`, `ssh deck.local`.
     tag: String,
     kind: HostKind,
     conn: Value,
@@ -114,59 +109,10 @@ fn ssh_spec(conn: &SshConn) -> HostSpec {
     }
 }
 
-fn peer_spec(p: &Pairing) -> HostSpec {
-    let tag = if p.display_name.trim().is_empty() {
-        p.id.clone()
-    } else {
-        p.display_name.clone()
-    };
-    HostSpec {
-        key: format!("peer:{}", p.id),
-        tag,
-        kind: HostKind::Peer,
-        conn: json!({ "kind": "peer", "id": p.id }),
-    }
-}
-
-/// The SSH legs worth asking, deduped by connection identity and minus every
-/// host a peer pairing already speaks for: that machine answers through its
-/// peer daemon, and listing it twice would show every one of its agents twice.
-fn ssh_specs_excluding(conns: Vec<SshConn>, claimed: &HashSet<String>) -> Vec<HostSpec> {
-    let mut seen = HashSet::new();
-    conns
-        .into_iter()
-        .filter(|c| {
-            let host = c.host.trim().trim_end_matches('.').to_ascii_lowercase();
-            !claimed.contains(&host) && seen.insert(ssh_key(c))
-        })
-        .map(|c| ssh_spec(&c))
-        .collect()
-}
-
-/// The SSH legs worth asking, deduped by connection identity. Replaces
-/// `ssh_specs_excluding` once there are no pairings to claim a host.
-#[allow(dead_code)]
+/// The SSH legs worth asking, deduped by connection identity.
 fn ssh_specs(conns: Vec<SshConn>) -> Vec<HostSpec> {
-    let _ = conns;
-    todo!("nopeer: the fleet's SSH legs without the peer-claimed exclusion")
-}
-
-/// The SSH hosts a peer pairing already speaks for, so one machine reachable
-/// both ways is listed once.
-///
-/// Best effort, and deliberately so. A pairing is an identity; an SSH anchor is
-/// an address; nothing links them now that pairing no longer bootstraps over
-/// SSH. What we have is the address the device was last reached at, so that is
-/// what is matched — and being wrong here shows a machine twice, which is
-/// visibly odd but harmless, whereas a stricter guess that hid a host would
-/// lose agents from the fleet.
-fn peer_claimed_hosts(pairings: &[Pairing]) -> HashSet<String> {
-    pairings
-        .iter()
-        .filter_map(|p| p.address.as_deref())
-        .map(|a| a.trim().trim_end_matches('.').to_ascii_lowercase())
-        .filter(|a| !a.is_empty())
-        .collect()
+    let mut seen = HashSet::new();
+    conns.into_iter().filter(|c| seen.insert(ssh_key(c))).map(|c| ssh_spec(&c)).collect()
 }
 
 // --- fan-out -----------------------------------------------------------------
@@ -260,7 +206,7 @@ fn last_known(key: &str) -> Option<(Vec<Value>, u64)> {
 // --- merge -------------------------------------------------------------------
 
 /// Stamp one agents_list entry with its host's identity. Overwrites any
-/// same-named fields the entry arrived with: a peer answering for itself says
+/// same-named fields the entry arrived with: a host answering for itself says
 /// `this mac`, and re-tagging is what turns that into *our* name for it.
 fn tag_entry(mut e: Value, spec: &HostSpec, stale: bool, as_of: u64) -> Value {
     if let Some(o) = e.as_object_mut() {
@@ -486,11 +432,10 @@ fn safe_id(id: &str) -> bool {
 
 /// One host's agents over the real transports. This machine goes through
 /// `agents_list`, the same function the agents view calls, so the entry shape
-/// cannot drift. An SSH host and a paired device are asked on their
-/// workspace's hut-server session, which runs the same listing there
-/// (`hut_core::agents`) and sends each agent's dir snapshot with it. An SSH
-/// host whose session isn't connected is not asked; a device's session is
-/// opened for the question (see the module comment).
+/// cannot drift. An SSH host is asked on its workspace's hut-server session,
+/// which runs the same listing there (`hut_core::agents`) and sends each
+/// agent's dir snapshot with it; one whose session isn't connected is not
+/// asked (see the module comment).
 fn fetch_host(app: &tauri::AppHandle, spec: &HostSpec) -> Result<Vec<Value>, String> {
     let ask = json!({ "snapshots": true });
     let listed = match spec.kind {
@@ -517,18 +462,6 @@ fn fetch_host(app: &tauri::AppHandle, spec: &HostSpec) -> Result<Vec<Value>, Str
             }
             crate::ssh::block_on(sessions.call(&conn, "agents_list", ask))?
         }
-        HostKind::Peer => {
-            let id = spec.conn["id"].as_str().ok_or("peer spec carries no id")?.to_string();
-            let device = crate::peer::transport::PeerConn { id };
-            let sessions = crate::peer::transport::sessions(app);
-            // Opened for the listing if it has none, and tried again if its
-            // last connect failed (a session only retries by itself once it
-            // has been up); `collect`'s deadline bounds the wait.
-            if !sessions.is_connected(&device) {
-                crate::ssh::block_on(sessions.remedy(&device, "retry"))?;
-            }
-            crate::ssh::block_on(sessions.call(&device, "agents_list", ask))?
-        }
     };
     let mut agents = listed
         .as_array()
@@ -552,21 +485,14 @@ fn served_snapshot(s: &Value) -> DirSnapshot {
     }
 }
 
-/// Every host the fleet should ask right now: this machine, every paired peer,
-/// and every anchored SSH host whose hut-server session is connected and that
-/// is not already represented by a peer (its bootstrap anchor). Whether a
-/// session is connected is read without starting one: merely opening the
-/// fleet view must not become an authentication event on every anchor.
+/// Every host the fleet should ask right now: this machine and every anchored
+/// SSH host whose hut-server session is connected. Whether a session is
+/// connected is read without starting one: merely opening the fleet view
+/// must not become an authentication event on every anchor.
 fn enumerate_hosts(app: &tauri::AppHandle) -> Vec<HostSpec> {
     let mut specs = vec![local_spec()];
 
-    let pairings = PairingStore::load()
-        .and_then(|s| s.list())
-        .unwrap_or_default();
     let anchors = crate::anchors::anchors_load(app.clone()).unwrap_or(Value::Null);
-    let claimed = peer_claimed_hosts(&pairings);
-    specs.extend(pairings.iter().map(peer_spec));
-
     let sessions = app.state::<crate::remote::session::Sessions>();
     let empty = Vec::new();
     let candidates: Vec<SshConn> = anchors["anchors"]
@@ -578,7 +504,7 @@ fn enumerate_hosts(app: &tauri::AppHandle) -> Vec<HostSpec> {
         .filter_map(|c| serde_json::from_value::<SshConn>(c.clone()).ok())
         .filter(|c| sessions.is_connected(c))
         .collect();
-    specs.extend(ssh_specs_excluding(candidates, &claimed));
+    specs.extend(ssh_specs(candidates));
     specs
 }
 

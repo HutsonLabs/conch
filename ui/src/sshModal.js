@@ -41,12 +41,6 @@ const FIRST_REPORT_MS = 3000;
 // workspace's connection": the fields start filled in and a successful probe no
 // longer resolves-and-closes, because there is nothing to hand back — the
 // anchor already exists. Resolves null in that mode.
-//
-// This modal used to also be the app's only door to device pairing, on the
-// reasoning that a just-verified SSH connection was the trust root pairing
-// needed. It isn't one (docs/plans/peer-pairing-v2.md), and tying the two
-// together meant you could not pair without first building an SSH connection
-// you did not want. Pairing now lives in Settings ▸ Pairing, where it does.
 export function openSshModal({ anchor = null } = {}) {
   return new Promise((resolve) => new SshModal(resolve, anchor).open());
 }

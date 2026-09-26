@@ -227,8 +227,8 @@ pub fn footprint(cwd: &str) -> Result<Value, CoreError> {
 // ---- the sweep ------------------------------------------------------------
 //
 // The broom drawer's git, on the host that holds the repo: the app sweeps a
-// repo on this machine with it directly, and one on an SSH host (or a
-// paired device) through that host's hut-server (`housekeep_scan_repo`,
+// repo on this machine with it directly, and one on an SSH host through
+// that host's hut-server (`housekeep_scan_repo`,
 // `housekeep_remove_leftover`). `git worktree list` is the source of truth,
 // so leftovers from runs the app never saw still show up. Triage: clean and
 // merged is safe; clean and unmerged is keep-or-PR; dirty is never removed.

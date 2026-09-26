@@ -40,8 +40,7 @@ ARGS=(web --host "${HUT_HOST:-0.0.0.0}" --port "${HUT_PORT:-6767}")
 [[ -n "${HUT_NAME:-}"           ]] && ARGS+=(--name "$HUT_NAME")
 [[ -n "${HUT_DEFAULT_FOLDER:-}" ]] && ARGS+=(--default-folder "$HUT_DEFAULT_FOLDER")
 
-# Workspace + subnet sync (sync needs mDNS: use network_mode host, bridge
-# networking swallows the multicast).
+# Workspace + sync (other instances subscribe to this one's sync port).
 [[ -n "${HUT_WORKSPACE:-}" ]] && ARGS+=(--workspace "$HUT_WORKSPACE")
 [[ -n "${HUT_SYNC:-}"      ]] && ARGS+=(--sync)
 [[ -n "${HUT_NO_SYNC:-}"   ]] && ARGS+=(--no-sync)

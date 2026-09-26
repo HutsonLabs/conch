@@ -8,10 +8,6 @@
 //   server → { type:"event", event, payload }        (broadcast to all clients)
 // Auth is a bearer token delivered once as ?tkn=… then held in a cookie —
 // checked on every request and on the WS upgrade. --no-token disables it.
-//
-// A paired peer daemon reaches this machine on a second listener (see the
-// peer RPC section below), authenticated by pinned mTLS instead of the
-// token, for one thing only: its workspace's hut-server (`peer::serve`).
 
 pub(crate) mod dispatch;
 pub mod replay;
@@ -127,10 +123,6 @@ fn client_disconnected(app: &AppHandle, client: String) {
             if let Some(sessions) = app.try_state::<crate::remote::session::Sessions>() {
                 sessions.release_client(&client);
             }
-            // And what it had paired devices watch.
-            if let Some(sessions) = crate::peer::transport::started_sessions() {
-                sessions.release_client(&client);
-            }
             for t in terms {
                 crate::hangup_session(&app, &t);
             }
@@ -179,13 +171,6 @@ static EVENTS: OnceLock<broadcast::Sender<Arc<(String, Value)>>> = OnceLock::new
 
 fn events() -> &'static broadcast::Sender<Arc<(String, Value)>> {
     EVENTS.get_or_init(|| broadcast::channel(4096).0)
-}
-
-/// Every event emitted from now on, as the WS fanout sees it: how a paired
-/// client's server link hears what this device says about itself
-/// (`peer::serve`).
-pub(crate) fn subscribe_events() -> broadcast::Receiver<Arc<(String, Value)>> {
-    events().subscribe()
 }
 
 /// The one emit the whole backend uses (every former `app.emit` call site).
@@ -335,12 +320,6 @@ pub fn stop_serving(app: &AppHandle) -> bool {
     let Some(st) = app.try_state::<WebState>() else { return false };
     let Some(s) = st.inner.lock().unwrap().take() else { return false };
     end_serve_gen();
-    // The peer listener is deliberately NOT torn down here. It belongs to the
-    // process, not to the browser surface: a device stays paired, reachable and
-    // discoverable whether or not anyone is serving HTTP, and `th web stop` on
-    // a GUI host must not silently un-pair the machine from its fleet. Peer
-    // bridges run on gen 0 for the same reason, so ending the serve generation
-    // above leaves them alone (see `ensure_peer_listener`).
     match s.shutdown {
         Shutdown::Tcp(h) => h.graceful_shutdown(Some(std::time::Duration::from_secs(1))),
         Shutdown::Unix(tx) => {
@@ -366,9 +345,6 @@ pub fn stop_serving(app: &AppHandle) -> bool {
         crate::tree_release_web_clients(&tw);
     }
     if let Some(sessions) = app.try_state::<crate::remote::session::Sessions>() {
-        sessions.release_clients_except(crate::GUI_CLIENT);
-    }
-    if let Some(sessions) = crate::peer::transport::started_sessions() {
         sessions.release_clients_except(crate::GUI_CLIENT);
     }
     st.clients.store(0, Ordering::Relaxed);
@@ -545,20 +521,6 @@ pub fn start(app: AppHandle, opts: WebOpts) -> Result<(), String> {
         Router::new().nest(&ctx.base_path, inner)
     };
 
-    // Paired peers get their own listener (see the peer RPC section), which the
-    // GUI may already have brought up — it is a process-lifetime surface, not a
-    // per-serve one, so this only binds it if nobody has yet. It comes up even
-    // on an unpaired install: the pin set is resolved per accepted connection,
-    // so the first pairing made while we serve is honored without a restart,
-    // and until one exists every handshake is refused (an empty pin set accepts
-    // nothing).
-    // Pairing off: no peer port. `th web` still serves HTTP exactly as before
-    // — the two have always been separate lifetimes (see the note at the plain
-    // launch path in main.rs), and this keeps them separate in both directions.
-    if crate::peer::gate::enabled() {
-        ensure_peer_listener(&app);
-    }
-
     if let Some((listener, sock)) = unix_listener {
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
         set_serving(
@@ -635,283 +597,6 @@ fn load_tls_config(
         key.to_string(),
     ))
     .map_err(|e| format!("TLS config: {e}"))
-}
-
-// --- peer RPC ---------------------------------------------------------------
-//
-// The server half of peer/transport.rs: a paired daemon's WebSocket, which
-// after the hellos becomes that client's workspace server link
-// (`peer::serve`). It used to carry the browser's `{id,type:"invoke",cmd,args}`
-// frames into `dispatch()` (`dispatch/1`); since the cut-over (Phase 8) a
-// device runs a client's commands only through its hut-server, and an old
-// client's invokes are refused with the error that says to update it.
-//
-// Two things differ from the browser surface, both deliberate:
-//
-// * AUTH IS THE CERT, NOT THE TOKEN. `x-hut-token`/the cookie stay exactly as
-//   they are for browsers; a peer presents a client cert pinned in the pairings
-//   store, and rustls refuses the connection outright if it isn't one. Nothing
-//   in `authorized()` changes, and a peer can't get in by learning a token.
-//
-// * ITS OWN LISTENER, TERMINATED BY HAND. Not axum: this surface has exactly
-//   one route and one thing it must never get wrong — *which* paired peer is
-//   on the wire — and the answer only exists inside the TLS session. Accepting
-//   with `tokio-rustls` and upgrading with `tokio-tungstenite` (route.rs's
-//   idiom, mirrored) puts the peer's certificate two lines from the pairing
-//   lookup that consumes it, instead of behind an acceptor wrapper that smuggles
-//   it through request extensions — where "extension missing" would be a
-//   fail-open branch nobody exercises. A separate socket is required anyway,
-//   since peer TLS demands a client cert and forcing that onto the browser
-//   listener would put every plain-HTTP user behind a cert their browser
-//   rejects. It also keeps `/peer/ws` off the token-authenticated router, so a
-//   browser holding a valid token can never dress up as a peer.
-
-/// Peer RPC port: one past `--sync-port`'s 6768. Advertised in the mDNS TXT
-/// record (`peerport`), so a peer discovers it rather than assuming it. This
-/// is the port every device listens on, and so the one assumed for a peer
-/// that says nothing else; this daemon's own is [`peer_port`].
-pub(crate) const PEER_PORT: u16 = 6769;
-
-/// The port this daemon's peer RPC listener binds: [`PEER_PORT`], unless
-/// `HUT_PEER_PORT` names another. The pairing port is always the one above
-/// it. The override exists for the two-daemon peer harness
-/// (src-tauri/tests/support/peer.rs): two daemons on one machine can't share
-/// a port. It is advertised like the default, so a peer finds it either way.
-pub(crate) fn peer_port() -> u16 {
-    static PORT: OnceLock<u16> = OnceLock::new();
-    *PORT.get_or_init(|| {
-        std::env::var("HUT_PEER_PORT")
-            .ok()
-            .and_then(|p| p.trim().parse::<u16>().ok())
-            .filter(|p| *p != 0 && *p < u16::MAX)
-            .unwrap_or(PEER_PORT)
-    })
-}
-
-/// A peer that connects and then says nothing must not hold a task (and a
-/// pairing slot's worth of attention) forever. Covers TLS + WS upgrade + hello.
-const PEER_HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-
-type PeerTlsStream = tokio_rustls::server::TlsStream<tokio::net::TcpStream>;
-
-/// Bring up the peer listener, or explain once why there isn't one.
-///
-/// Deliberately no TLS config here: the pin set is read from the pairings
-/// store per accepted connection (`peer_acceptor`), so pairings made — or
-/// revoked — while we serve take effect on the very next handshake. Binding
-/// unconditionally is safe for the same reason: with no pairings yet the
-/// per-connection acceptor refuses everyone, and a bound-but-refusing port is
-/// exactly what lets a pairing completed mid-serve start working without a
-/// restart.
-///
-/// Idempotent, and independent of any serve: the first caller binds, everyone
-/// after is a no-op. That is the point. The peer surface used to come up only
-/// inside `web::start`, so an install that had never run `th web` — a plain
-/// double-click of the .app, which is how most machines run — advertised
-/// nothing, browsed for nobody, and left port 6769 unbound. It could neither
-/// see another device nor be seen by one, and the symptom read as "pairing is
-/// broken" when in fact no pairing surface had ever been switched on. Presence
-/// belongs to the process, so it is started from both launch paths and torn
-/// down by neither.
-pub(crate) fn ensure_peer_listener(app: &AppHandle) {
-    static STARTED: OnceLock<()> = OnceLock::new();
-    if STARTED.set(()).is_err() {
-        return;
-    }
-    // Fixed port, unlike the browser listener's fall-back-to-random: a peer
-    // that can't find us is a peer we can't be reached on at all, and silently
-    // moving would make that look like a pairing problem.
-    let port = peer_port();
-    let listener = match std::net::TcpListener::bind(("0.0.0.0", port)) {
-        Ok(l) => l,
-        Err(e) => {
-            eprintln!("hut: peer port {port} unavailable: {e}");
-            return;
-        }
-    };
-    if let Err(e) = listener.set_nonblocking(true) {
-        eprintln!("hut: peer listener: {e}");
-        return;
-    }
-    // What a paired client mirrors of this machine, its hut-server serves
-    // from the copy the store publishes; have one before anyone asks. Only
-    // the instance that holds the peer port publishes: another term.hut
-    // under the same home would otherwise overwrite this one's copy.
-    crate::anchors::publish_for_server(app);
-
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let listener = match tokio::net::TcpListener::from_std(listener) {
-            Ok(l) => l,
-            Err(e) => {
-                eprintln!("hut: peer listener: {e}");
-                return;
-            }
-        };
-        loop {
-            let Ok((tcp, _addr)) = listener.accept().await else { break };
-            tokio::spawn(serve_peer(app.clone(), tcp));
-        }
-    });
-}
-
-/// The mTLS acceptor for one inbound peer, built per accepted connection
-/// rather than once at bind (workspace.rs::peer_acceptor, same reasoning): a
-/// pairing completed a minute ago must be honored, and one revoked a minute
-/// ago refused, without restarting the serve. `Err` is the ordinary "no
-/// identity or no pairings yet" state of an unpaired install, not a fault —
-/// the connection is refused, the listener stays up.
-fn peer_acceptor() -> Result<tokio_rustls::TlsAcceptor, String> {
-    Ok(tokio_rustls::TlsAcceptor::from(crate::peer::route::server_tls()?))
-}
-
-/// TLS → identity → WebSocket, in that order, for one inbound peer.
-///
-/// The ordering is the security property: nothing this peer *says* is read
-/// until the handshake has told us who it is. `presented_fingerprint` reads the
-/// cert the peer proved possession of, and that value — never the hello's
-/// self-declaration — is what resolves the pairing.
-async fn serve_peer(app: AppHandle, tcp: tokio::net::TcpStream) {
-    let _ = tcp.set_nodelay(true);
-    let acceptor = match peer_acceptor() {
-        Ok(a) => a,
-        Err(e) => {
-            eprintln!("th web: peer refused: {e}");
-            return;
-        }
-    };
-    let setup = tokio::time::timeout(PEER_HANDSHAKE_TIMEOUT, async {
-        let tls = acceptor.accept(tcp).await.map_err(|e| format!("peer TLS refused: {e}"))?;
-        // get_ref().1 is the ServerConnection; it derefs to the CommonState
-        // holding the verified peer chain.
-        let fingerprint = crate::peer::tls::presented_fingerprint(tls.get_ref().1)?;
-        let ws = tokio_tungstenite::accept_hdr_async(tls, peer_path_check)
-            .await
-            .map_err(|e| format!("peer websocket refused: {e}"))?;
-        Ok::<_, String>((ws, fingerprint))
-    })
-    .await;
-    match setup {
-        Ok(Ok((ws, fingerprint))) => peer_loop(app, ws, fingerprint).await,
-        Ok(Err(e)) => eprintln!("th web: peer refused: {e}"),
-        Err(_) => eprintln!("th web: peer refused: handshake timed out"),
-    }
-}
-
-/// This listener serves one path and nothing else. Cheap, but it keeps a
-/// misrouted client from being handed a live invoke bridge by accident.
-fn peer_path_check(
-    req: &tokio_tungstenite::tungstenite::handshake::server::Request,
-    res: tokio_tungstenite::tungstenite::handshake::server::Response,
-) -> Result<
-    tokio_tungstenite::tungstenite::handshake::server::Response,
-    tokio_tungstenite::tungstenite::handshake::server::ErrorResponse,
-> {
-    if req.uri().path() != crate::peer::route::PEER_WS_PATH {
-        let mut err = tokio_tungstenite::tungstenite::handshake::server::ErrorResponse::new(None);
-        *err.status_mut() = tokio_tungstenite::tungstenite::http::StatusCode::NOT_FOUND;
-        return Err(err);
-    }
-    Ok(res)
-}
-
-/// The peer's identity, bound to the certificate it just proved it holds.
-///
-/// mTLS says "this caller holds *a* cert we pinned"; with more than one pairing
-/// that is not an identity. The hello's `fingerprint` is the peer's own claim
-/// about itself, so paired A could present A's cert and type B's fingerprint to
-/// inherit B's client id — and with it B's terminals. So the claim
-/// is only ever compared against `tls_fingerprint`; a mismatch is an
-/// impersonation attempt, not a protocol hiccup, and is logged as one.
-fn bind_peer_identity(tls_fingerprint: &str, greeting: &Value) -> Result<String, String> {
-    let (claimed, _negotiated) = crate::peer::route::check_hello(greeting)?;
-    let claimed = crate::peer::normalize_fingerprint(&claimed);
-    if claimed != crate::peer::normalize_fingerprint(tls_fingerprint) {
-        return Err(format!(
-            "SECURITY: peer authenticated as {tls_fingerprint} claimed to be {claimed}; refusing"
-        ));
-    }
-    Ok(tls_fingerprint.to_string())
-}
-
-/// One paired peer's link. The capability handshake comes first, then the
-/// client's first frame decides what the link is: its workspace's hut-server
-/// (`peer::serve`), or one change to this device's own workspace list, which
-/// this app applies (`peer::serve::anchors_request`). A client on a build
-/// from before the cut-over opens the link as its `dispatch/1` bridge
-/// instead; each of its invokes is refused with the error that says to
-/// update it (`peer::serve::dispatch_refusal`), and nothing runs here.
-///
-/// `tls_fingerprint` comes from the handshake and nowhere else; see
-/// `bind_peer_identity`.
-async fn peer_loop(
-    app: AppHandle,
-    socket: tokio_tungstenite::WebSocketStream<PeerTlsStream>,
-    tls_fingerprint: String,
-) {
-    use futures_util::{SinkExt, StreamExt};
-    use tokio_tungstenite::tungstenite::Message as WsMessage;
-    let (mut sink, mut stream) = socket.split();
-
-    // Handshake first: `{proto, build, caps[]}` both ways before a single
-    // frame is honored, so a version-skewed dialer names the machine to
-    // update instead of failing later.
-    let greeting = match tokio::time::timeout(PEER_HANDSHAKE_TIMEOUT, stream.next()).await {
-        Ok(Some(Ok(WsMessage::Text(t)))) => t,
-        _ => return,
-    };
-    let Ok(greeting) = serde_json::from_str::<Value>(&greeting) else { return };
-    let Ok(hello) = crate::peer::route::local_hello() else { return };
-    let fingerprint = match bind_peer_identity(&tls_fingerprint, &greeting) {
-        Ok(fp) => fp,
-        Err(e) => {
-            eprintln!("th web: peer refused: {e}");
-            // Our hello still goes out, so a dialer on another protocol can
-            // name the machine to update instead of seeing a dropped link.
-            // It says nothing the certificate didn't.
-            let _ = sink.send(WsMessage::text(hello.to_string())).await;
-            return;
-        }
-    };
-    // The handshake proved this caller holds *this* cert; the store is what
-    // says it is still paired.
-    if crate::peer::store::by_fingerprint(&fingerprint).is_none() {
-        eprintln!("th web: peer {fingerprint} is not in the pairings store");
-        return;
-    }
-    crate::peer::store::touch(&fingerprint); // identity proven: stamp last_seen
-    if sink.send(WsMessage::text(hello.to_string())).await.is_err() {
-        return;
-    }
-    let Some(Ok(first)) = stream.next().await else { return };
-    if let Some(request) = crate::peer::serve::server_request(&first) {
-        return crate::peer::serve::serve(sink, stream, fingerprint, request).await;
-    }
-    if let Some(ops) = crate::peer::serve::anchors_request(&first) {
-        let result = match ops {
-            Ok(ops) => tauri::async_runtime::spawn_blocking(move || crate::anchors::anchors_apply(app, ops))
-                .await
-                .unwrap_or_else(|e| Err(format!("anchors_apply failed: {e}"))),
-            Err(e) => Err(e),
-        };
-        let _ = sink.send(crate::peer::serve::anchors_answer(result)).await;
-        let _ = sink.close().await;
-        return;
-    }
-    // An old client's bridge: answered until it goes away, so each of its
-    // commands fails with the reason rather than waiting out its timeout.
-    let mut next = Some(first);
-    while let Some(msg) = next.take() {
-        if let Some(refusal) = crate::peer::serve::dispatch_refusal(&msg) {
-            if sink.send(refusal).await.is_err() {
-                return;
-            }
-        }
-        next = match stream.next().await {
-            Some(Ok(msg)) => Some(msg),
-            _ => None,
-        };
-    }
 }
 
 /// POST /__hut/stop?ctl=… — the graceful "stop web" `th web stop` delivers

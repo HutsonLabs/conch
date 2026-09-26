@@ -17,13 +17,8 @@
 //    frontend surfaces, distinguishable from a clean missing-file default;
 //  - each successful mutation broadcasts `anchors://changed` (doc + rev) via
 //    web::emit_all so every client converges on the same state;
-//  - every state the store answers with is also published for this
-//    machine's hut-server (`hut_core::workspace_doc`), which is how a paired
-//    client's `anchors_load` gets the answer this store gives. Only the app
-//    that serves paired clients publishes (from when its peer listener
-//    binds): the copy is one per user, and another term.hut under the same
-//    home (another build, a dev `th web`) must not overwrite it with its own
-//    list.
+//  - anchors a removed feature left behind are dropped as the doc loads
+//    (`drop_removed_peer_anchors`), and the next save persists that.
 //
 // The frontend still owns the anchor schema (Anchor { id, path,
 // lastSessionId, agentId, permMode, parentId?, connection? }); the ops here
@@ -100,10 +95,40 @@ fn load_doc(path: &Path) -> Result<Value, String> {
 /// Local and SSH anchors are left exactly as they are. Returns the one log
 /// line saying how many were dropped (`[anchors] …`, which the store prints
 /// when it loads the document), or `None` when nothing was.
-#[allow(dead_code)]
 pub(crate) fn drop_removed_peer_anchors(doc: &mut Value) -> Option<String> {
-    let _ = doc;
-    todo!("nopeer: drop the anchors of paired devices from a loaded document")
+    let anchors = doc.get_mut("anchors")?.as_array_mut()?;
+    let on_device = |a: &Value| a["connection"]["kind"].as_str() == Some("peer");
+    let mut dropped: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut count = 0;
+    // To a fixed point: a worktree of a worktree of a device's workspace
+    // goes too, wherever it sits in the list.
+    loop {
+        let before = anchors.len();
+        anchors.retain(|a| {
+            let parent_dropped = a["parentId"].as_str().is_some_and(|p| dropped.contains(p));
+            if !on_device(a) && !parent_dropped {
+                return true;
+            }
+            if let Some(id) = a["id"].as_str() {
+                dropped.insert(id.to_string());
+            }
+            false
+        });
+        if anchors.len() == before {
+            break;
+        }
+        count += before - anchors.len();
+    }
+    if count == 0 {
+        return None;
+    }
+    let active = doc.get("activeAnchorId").and_then(Value::as_str);
+    if active.is_some_and(|id| dropped.contains(id)) {
+        doc["activeAnchorId"] = Value::Null;
+    }
+    Some(format!(
+        "[anchors] dropped {count} workspace(s) on paired devices: device pairing was removed"
+    ))
 }
 
 /// Write the doc pretty-printed via tmp+rename (same shape as
@@ -246,43 +271,11 @@ struct StoreState {
 pub struct AnchorStore {
     path: PathBuf,
     inner: Mutex<Option<StoreState>>,
-    /// The home whose published copy (`hut_core::workspace_doc`) follows
-    /// every state this store answers with, once [`AnchorStore::publish_to`]
-    /// set it, so this machine's hut-server answers a paired client exactly
-    /// as the store would.
-    publish_home: OnceLock<PathBuf>,
 }
 
 impl AnchorStore {
     pub fn new(path: PathBuf) -> Self {
-        Self { path, inner: Mutex::new(None), publish_home: OnceLock::new() }
-    }
-
-    /// Publish what this store answers under `home` from now on, starting
-    /// with its current state (loading it if nothing has yet). The first
-    /// home is kept. A store that can't load publishes nothing now, and its
-    /// first good state later.
-    pub fn publish_to(&self, home: PathBuf) {
-        let _ = self.publish_home.set(home);
-        let mut guard = self.inner.lock().unwrap();
-        let first_load = guard.is_none();
-        match self.ensure_loaded(&mut guard) {
-            // A first load published already.
-            Ok(st) if !first_load => self.publish(st),
-            Ok(_) => {}
-            Err(e) => eprintln!("[anchors] the workspace document could not be loaded for hut-server: {e}"),
-        }
-    }
-
-    /// Publish `st` for this machine's hut-server. Best effort: a copy that
-    /// can't be written leaves the store's own answer untouched, and a
-    /// paired client just sees the previous copy.
-    fn publish(&self, st: &StoreState) {
-        if let Some(home) = self.publish_home.get() {
-            if let Err(e) = hut_core::workspace_doc::publish(home, &Self::response(st)) {
-                eprintln!("[anchors] the workspace document was not published for hut-server: {e}");
-            }
-        }
+        Self { path, inner: Mutex::new(None) }
     }
 
     fn ensure_loaded<'a>(
@@ -291,6 +284,9 @@ impl AnchorStore {
     ) -> Result<&'a mut StoreState, String> {
         if guard.is_none() {
             let mut doc = load_doc(&self.path)?;
+            if let Some(line) = drop_removed_peer_anchors(&mut doc) {
+                eprintln!("{line}");
+            }
             let load_error = match doc.as_object_mut() {
                 Some(o) => o.remove("loadError"),
                 None => None,
@@ -304,7 +300,6 @@ impl AnchorStore {
                     .unwrap_or(0)
             );
             *guard = Some(StoreState { doc, rev: 1, epoch, load_error });
-            self.publish(guard.as_ref().unwrap());
         }
         Ok(guard.as_mut().unwrap())
     }
@@ -373,7 +368,6 @@ impl AnchorStore {
         // A fresh good file exists now; the corrupt copy (already preserved
         // under its backup name) no longer needs announcing on every load.
         st.load_error = None;
-        self.publish(st);
         let mut resp = Self::response(st);
         // Ids this batch collapsed away (minted id → survivor): the caller
         // stored the minted id before it learned it lost the race, so it must
@@ -391,8 +385,7 @@ impl AnchorStore {
 pub(crate) use hut_core::fs::lexical_abs;
 
 /// Expand / validate / normalize a LOCAL anchor path
-/// (`hut_core::fs::resolve_dir`, which a paired device's hut-server runs
-/// for a folder typed for it).
+/// (`hut_core::fs::resolve_dir`).
 pub(crate) fn resolve_local_dir_path(raw: &str, home: Option<&Path>) -> Result<String, String> {
     hut_core::fs::resolve_dir(raw, home).map_err(|e| e.to_string())
 }
@@ -466,21 +459,6 @@ static STORE: OnceLock<AnchorStore> = OnceLock::new();
 fn store(app: &tauri::AppHandle) -> Result<&'static AnchorStore, String> {
     let path = anchors_path(app)?;
     Ok(STORE.get_or_init(|| AnchorStore::new(path)))
-}
-
-/// Publish the store's document for this machine's hut-server
-/// (`hut_core::workspace_doc`) now and on every change: a paired client may
-/// ask for it before anything here has. Called by the app that serves
-/// paired clients, once its peer listener is bound.
-pub fn publish_for_server(app: &tauri::AppHandle) {
-    let Some(home) = local_home() else {
-        eprintln!("[anchors] no home to publish the workspace document under");
-        return;
-    };
-    match store(app) {
-        Ok(store) => store.publish_to(home),
-        Err(e) => eprintln!("[anchors] the workspace document could not be loaded for hut-server: {e}"),
-    }
 }
 
 /// Load the current anchor state: `{ anchors, activeAnchorId, rev,

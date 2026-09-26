@@ -2,7 +2,7 @@
 """A tiny, deterministic language server for the remote conformance suite.
 
 Installed in the sshd fixture images as `hut-stub-lsp`, and run from this
-repo path for the peer mode. The suite pins what the app's LSP client does
+repo path by the local suites. The suite pins what the app's LSP client does
 with a server's answers (framing, document sync, position handling, the
 `lsp://diagnostics` event), so the answers must never depend on anything but
 the document text. A real server (rust-analyzer, …) would make every case

@@ -11,9 +11,9 @@
 // the control protocol.
 //
 // Everything runs as short-lived shell snippets through `sh -c` on this
-// machine. An agent on an SSH host or a paired device is answered by that
-// host's hut-server (`hut_core::answers`, the same snippets there), which
-// the command's `conn` routes to before anything here runs.
+// machine. An agent on an SSH host is answered by that host's hut-server
+// (`hut_core::answers`, the same snippets there), which the command's `conn`
+// routes to before anything here runs.
 
 use serde_json::{json, Value};
 use crate::agents::{q, run_local};

@@ -38,8 +38,6 @@ enum Cmd {
         #[arg(required = true)]
         paths: Vec<String>,
     },
-    /// Device pairing with another term.hut machine.
-    Peer(PeerCmd),
     /// Detached Claude agents from a shell (cron's entrypoint).
     Agent(AgentCmd),
     /// The hut-server remote on an SSH host: install it, or diagnose a host.
@@ -138,30 +136,6 @@ struct AgentRunOpts {
     effort: Option<String>,
 }
 
-/// What this machine is, as a device.
-///
-/// `offer` and `approve` used to live here too: pairing was driven by one
-/// machine running `th peer …` over SSH on the other. Pairing now happens
-/// between two running daemons on the network, where both users can see the
-/// words at the same time, so there is nothing left for a one-shot process to
-/// do. What remains is the identity readout, which is a genuinely useful thing
-/// to be able to print — `--json` keeps the one-line contract so a script can
-/// read it.
-#[derive(Args)]
-struct PeerCmd {
-    #[command(subcommand)]
-    action: PeerAction,
-}
-
-#[derive(Subcommand)]
-enum PeerAction {
-    /// This machine's device fingerprint, peer port, version and hostname.
-    Identity {
-        #[arg(long)]
-        json: bool,
-    },
-}
-
 #[derive(Args)]
 struct WebCmd {
     #[command(subcommand)]
@@ -232,7 +206,7 @@ pub struct WebOpts {
     /// Folder to open when no workspace is given.
     #[arg(long)]
     pub default_folder: Option<String>,
-    /// Instance name shown in discovery and status.
+    /// Instance name shown in status.
     #[arg(long)]
     pub name: Option<String>,
     /// Force subnet workspace sync on.
@@ -241,7 +215,7 @@ pub struct WebOpts {
     /// Force subnet workspace sync off.
     #[arg(long)]
     pub no_sync: bool,
-    /// Sync/discovery listener port.
+    /// Workspace sync listener port.
     #[arg(long, default_value_t = 6768)]
     pub sync_port: u16,
     /// Detach and keep running after the shell exits.
@@ -307,7 +281,7 @@ pub fn parse() -> Launch {
     let first = std::env::args().nth(1).unwrap_or_default();
     if !matches!(
         first.as_str(),
-        "web" | "install-cli" | "open" | "peer" | "agent" | "remote" | "--help" | "-h" | "--version" | "-V"
+        "web" | "install-cli" | "open" | "agent" | "remote" | "--help" | "-h" | "--version" | "-V"
     ) {
         return Launch::Gui;
     }
@@ -337,9 +311,6 @@ pub fn parse() -> Launch {
             Some(WebAction::Token { regenerate }) => exit_report(token_cmd(regenerate)),
             Some(WebAction::InstallLogin { opts }) => exit_report(install_login(&opts)),
             Some(WebAction::UninstallLogin) => exit_report(uninstall_login()),
-        },
-        Cmd::Peer(peer) => match peer.action {
-            PeerAction::Identity { json } => exit_report(peer_identity(json)),
         },
         Cmd::Agent(agent) => match agent.action {
             AgentAction::Run(opts) => exit_report(agent_run(&opts)),
@@ -647,29 +618,6 @@ fn spawn_report(agent_id: &str, pid: u32) -> [String; 2] {
         format!("{agent_id} · spawned · pid {pid} · ~/.term-hut/agents/{agent_id}/"),
         "✓ detached — attach from any device with ⌘⇧A".into(),
     ]
-}
-
-fn peer_identity(json: bool) -> Result<(), String> {
-    if json {
-        return print_line(crate::peer::commands::identity_json());
-    }
-    let v: serde_json::Value = serde_json::from_str(&crate::peer::commands::identity_json()?)
-        .map_err(|e| e.to_string())?;
-    println!("fingerprint: {}", v["fingerprint"].as_str().unwrap_or(""));
-    // Port 0 is a daemon with no peer listener: it can be fallen back to over
-    // SSH but cannot be paired with, which is worth saying in words here.
-    match v["port"].as_u64().unwrap_or(0) {
-        0 => println!("port:        none (not listening for peers)"),
-        p => println!("port:        {p}"),
-    }
-    println!("version:     {}", v["version"].as_str().unwrap_or(""));
-    Ok(())
-}
-
-/// One line of JSON on stdout — the entire remote contract's output side.
-fn print_line(r: Result<String, String>) -> Result<(), String> {
-    println!("{}", r?);
-    Ok(())
 }
 
 fn exit_report(r: Result<(), String>) -> ! {

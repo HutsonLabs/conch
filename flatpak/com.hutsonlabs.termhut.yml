@@ -32,8 +32,8 @@ finish-args:
   - --device=dri
   - --share=ipc
 
-  # Network: the updater is off on Linux, but `hut web` serves on 6767/6768 and
-  # peer pairing discovers over mDNS multicast. Both need this.
+  # Network: the updater is off on Linux, but `hut web` serves on 6767/6768
+  # and SSH workspaces dial out. Both need this.
   - --share=network
 
   # THE sandbox escape. term.hut runs the user's shell, their git, their

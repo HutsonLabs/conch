@@ -522,7 +522,7 @@ pub fn after_daemon_restart(cmd: &str) -> Unacked {
 
 // ---- incident dedupe -----------------------------------------------------------
 
-/// One message per workspace per incident (`log_once` from `peer/caps.rs`).
+/// One message per workspace per incident.
 #[derive(Debug, Default)]
 pub struct IncidentLog {
     /// Workspaces with an open incident, and how many errors it has absorbed

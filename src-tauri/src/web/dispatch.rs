@@ -9,59 +9,21 @@
 // commands are genuine async fns and are awaited in place.
 //
 // Where a command runs is decided before the match below, by
-// `hut_proto::caps::carrier` (docs/plans/remote-server.md, Phase 8). A
-// `conn` naming a paired peer (see `peer_target`) never reaches the match:
-// a command hut-server serves runs on that device's hut-server session
-// (`peer_route`, src/peer/transport.rs), as do the session's own
-// `remote_state` and `remote_remedy`; a change to the device's own
-// workspace list (`anchors_apply`) runs in the device's app, which holds it;
-// and anything else is refused, since
-// running it here would act on the wrong machine. When the device can't be
-// reached (it is asleep, or on a build this one cannot speak to), that is
-// the answer the caller gets; nothing substitutes a different transport for
-// it. An SSH workspace's served commands (`fs`, `search`, `git`, `watch`,
-// `lsp`, `agents`) run on the workspace's hut-server session
-// (`remote_route`, src/remote/session.rs). The conn-less companions of a
-// watch or an install (`fs_unwatch`, `unwatch_worktrees`,
-// `lsp_install_cancel`, a conn-less `fs_watch_files`) follow what they
-// accompany to its SSH host or paired device (`Sessions::route`). What
-// reaches the match is this machine's: `conn: null`, an SSH workspace's
-// terminals (their own SSH channel, as Zed keeps them) and its connection
-// management.
+// `hut_proto::caps::carrier` (docs/plans/remote-server.md, Phase 8). An SSH
+// workspace's served commands (`fs`, `search`, `git`, `watch`, `lsp`,
+// `agents`) run on the workspace's hut-server session (`remote_route`,
+// src/remote/session.rs). The conn-less companions of a watch or an install
+// (`fs_unwatch`, `unwatch_worktrees`, `lsp_install_cancel`, a conn-less
+// `fs_watch_files`) follow what they accompany to its SSH host
+// (`Sessions::route`). What reaches the match is this machine's: `conn:
+// null`, an SSH workspace's terminals (their own SSH channel, as Zed keeps
+// them) and its connection management.
 
 use base64::Engine;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
 use crate::ssh::SshConn;
-
-/// THE KEYSTONE. Peer routing happens here, at the dispatch layer, and nowhere
-/// else in the type system: the tempting `Conn::Local | Conn::Ssh | Conn::Peer`
-/// refactor would touch 30+ command signatures across main.rs, while this one
-/// interception point gives every served command (`fs_list`, `pty_spawn`,
-/// `content_search`, `lsp_*`, …) peer support for free.
-///
-/// The three `conn` shapes on the wire, all still deserialized by the arms
-/// below exactly as before except the third, which never gets that far:
-///   null / absent          → local        (`Option<SshConn>` → None)
-///   {host,user?,port?}     → SSH          (`Option<SshConn>` → Some)
-///   {kind:"peer",id:"…"}   → the device   (this function)
-///
-/// Hot path: `Value::get` on the args object and a string compare, no lock, no
-/// allocation, no state lookup — the local and SSH paths pay one map probe that
-/// misses. A peer `conn` is a shape `Option<SshConn>` could never deserialize
-/// (no `host`), so intercepting it takes nothing away from anyone.
-fn peer_target(a: &Value) -> Result<Option<String>, String> {
-    let conn = a.get("conn").filter(|c| !c.is_null());
-    let Some(conn) = conn else { return Ok(None) };
-    if conn.get("kind").and_then(|k| k.as_str()) != Some("peer") {
-        return Ok(None);
-    }
-    match conn.get("id").and_then(|i| i.as_str()) {
-        Some(id) if !id.is_empty() => Ok(Some(id.to_string())),
-        _ => Err("peer conn carries no id".into()),
-    }
-}
 
 /// Pull one named argument out of the invoke payload. A missing key becomes
 /// `Null`, which deserializes to `None` for `Option<T>` params and — exactly
@@ -86,23 +48,11 @@ pub async fn dispatch(
 ) -> Result<Value, String> {
     // Routing runs BEFORE the lsp branch and before the per-command match:
     // one point covers both paths (the lsp commands take a `conn` like
-    // everything else, and a peer's language server has to run where its
-    // files are).
-    //
-    // Its bookkeeping runs first, for every command, on both kinds of
-    // session: a client's tree or open files moving to a peer have left the
-    // SSH host they were on (and the other way round), and each
-    // `Sessions::route` lets go of them where they were. A conn-less
-    // companion goes to the device what it follows went to.
+    // everything else, and an SSH workspace's language server has to run
+    // where its files are). Its bookkeeping runs for every command: a
+    // client's tree or open files moving off an SSH host have left it, and
+    // `Sessions::route` lets go of them there.
     let routed = remote_target(app, client, cmd, &args);
-    let peer_companion = peer_companion_target(app, client, cmd, &args);
-    let peer_id = match peer_target(&args)? {
-        Some(peer_id) => Some(peer_id),
-        None => peer_companion,
-    };
-    if let Some(peer_id) = peer_id {
-        return peer_route(app, client, cmd, &args, &peer_id).await;
-    }
 
     // An SSH workspace's served commands run on its hut-server session, as
     // do the session's own `remote_state`/`remote_remedy`, and
@@ -141,17 +91,6 @@ fn remote_target(app: &AppHandle, client: &str, cmd: &str, args: &Value) -> Opti
     app.state::<crate::remote::session::Sessions>().route(client, cmd, args)
 }
 
-/// The paired device a conn-less companion (`fs_unwatch`,
-/// `unwatch_worktrees`, `lsp_install_cancel`, a conn-less `fs_watch_files`)
-/// follows its command to, from the peer sessions' records
-/// (`Sessions::route`), which this keeps for every command; `None` for
-/// anything else (a peer conn is `peer_target`'s).
-fn peer_companion_target(app: &AppHandle, client: &str, cmd: &str, args: &Value) -> Option<String> {
-    let routed = crate::peer::transport::sessions(app).route(client, cmd, args)?;
-    let named = args.get("conn").is_some_and(|c| !c.is_null());
-    (!named).then_some(routed.id)
-}
-
 /// Run a routed command on `conn`'s session (src/remote/session.rs). The
 /// app-side parts stay here: `fs_list`'s stale-listing tokens (per client,
 /// like the local arm) and the commit-message draft, whose model call runs
@@ -162,32 +101,6 @@ async fn remote_route(app: &AppHandle, client: &str, conn: &SshConn, cmd: &str, 
         "fs_list" => routed_fs_list(&sessions, client, conn, args).await,
         "git_commit_message" => routed_commit_message(app, &sessions, conn, args).await,
         _ => sessions.call_as(client, conn, cmd, args.clone()).await,
-    }
-}
-
-/// Run a command for the paired device `peer_id` on its hut-server session
-/// (src/peer/transport.rs), with the same app-side parts as an SSH
-/// workspace's. A change to the device's own workspace list goes to the
-/// device's app instead (`Carrier::Device`, `peer::apply_anchors`). Any
-/// other command its server doesn't serve is refused: this machine's arm
-/// would act on this machine's disk.
-async fn peer_route(app: &AppHandle, client: &str, cmd: &str, args: &Value, peer_id: &str) -> Result<Value, String> {
-    use crate::peer::transport::{self as peer, PeerConn};
-    use hut_proto::caps::{carrier, Carrier, ConnKind};
-    let sessions = peer::sessions(app);
-    let device = PeerConn { id: peer_id.to_string() };
-    match cmd {
-        "remote_state" | "remote_remedy" => sessions.window_command(cmd, args).await.expect("a window command"),
-        "anchors_apply" if carrier(cmd, ConnKind::Peer) == Carrier::Device => {
-            peer::apply_anchors(app.clone(), peer_id.to_string(), args.get("ops").cloned().unwrap_or(Value::Null)).await
-        }
-        _ if carrier(cmd, ConnKind::Peer) != Carrier::Session => Err(format!(
-            "{cmd} can't run on a paired device: its hut-server doesn't serve it, and this machine won't run it in \
-             the device's place"
-        )),
-        "fs_list" => routed_fs_list(sessions, client, &device, args).await,
-        "git_commit_message" => routed_commit_message(app, sessions, &device, args).await,
-        _ => sessions.call_as(client, &device, cmd, args.clone()).await,
     }
 }
 
@@ -246,11 +159,7 @@ pub fn take_remote_invoke(invoke: tauri::ipc::Invoke) -> Option<tauri::ipc::Invo
         return Some(invoke);
     };
     let app = invoke.message.webview().app_handle().clone();
-    // Both routings run, for their bookkeeping; a companion following its
-    // command to a paired device goes through `dispatch` as well.
-    let ssh = remote_target(&app, crate::GUI_CLIENT, invoke.message.command(), args);
-    let peer = peer_companion_target(&app, crate::GUI_CLIENT, invoke.message.command(), args);
-    if ssh.is_none() && peer.is_none() {
+    if remote_target(&app, crate::GUI_CLIENT, invoke.message.command(), args).is_none() {
         return Some(invoke);
     }
     let (cmd, args) = (invoke.message.command().to_string(), args.clone());
@@ -942,7 +851,7 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         )?),
         "agents_list" => j(crate::agents::agents_list(arg(&a, "conn")?)?),
         // The new-agent dialog's launch seam (E10), on this machine: a launch
-        // on an SSH host or a paired device was routed to its session above.
+        // on an SSH host was routed to its session above.
         "new_agent_launch" => j(crate::new_agent::new_agent_launch(
             arg(&a, "command")?,
             arg(&a, "prompt")?,
@@ -951,7 +860,7 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             arg(&a, "conn")?,
         )?),
         "fleet_list" => j(crate::fleet::fleet_list(app.clone(), arg(&a, "scope")?)?),
-        // Unattached answers from web/peer viewers, for this machine's agents:
+        // Unattached answers from web viewers, for this machine's agents:
         // a remote agent's were routed to its host's session above.
         "agent_answer_permission" => j(crate::answers::agent_answer_permission(
             arg(&a, "agentId")?,
@@ -1008,47 +917,10 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             app.state(),
             arg(&a, "patch")?,
         )?),
-        "workspace_peers" => j(crate::workspace::workspace_peers(app.state())),
-        // The pairing surface. Absent until now purely by omission — the match
-        // grew a command at a time — which left a `th web` page with a Pairing
-        // pane that could not list a single device and a titlebar pill that
-        // never appeared, both failing as "unknown command" rather than as
-        // anything a user could act on.
-        //
-        // No privilege is added by being here. This bridge already serves
-        // `pty_spawn`, so a client holding the token can run arbitrary code as
-        // the user; withholding the pairing table from it protected nothing and
-        // only made the browser build quietly worse than the webview.
-        "pairing_enabled" => j(crate::peer::commands::pairing_enabled()),
-        "pairing_set_enabled" => {
-            j(crate::peer::commands::pairing_set_enabled(app.clone(), arg(&a, "enabled")?)?)
-        }
-        "peer_list" => j(crate::peer::commands::peer_list(app.clone())?),
-        "peer_discovered" => j(crate::peer::commands::peer_discovered(app.clone())?),
-        "peer_rescan" => j(crate::peer::commands::peer_rescan(app.clone())?),
-        "peer_dismiss" => {
-            j(crate::peer::commands::peer_dismiss(app.clone(), arg(&a, "fingerprint")?)?)
-        }
-        "peer_undismiss_all" => j(crate::peer::commands::peer_undismiss_all(app.clone())?),
-        "peer_dismissed_count" => j(crate::peer::commands::peer_dismissed_count()),
-        "peer_arm" => j(crate::peer::commands::peer_arm(app.clone())?),
-        "peer_disarm" => j(crate::peer::commands::peer_disarm(app.clone())?),
-        "peer_armed" => j(crate::peer::commands::peer_armed()),
-        "peer_pair_start" => j(crate::peer::commands::peer_pair_start(
-            app.clone(),
-            arg(&a, "host")?,
-            arg(&a, "port")?,
-        )?),
-        "peer_pair_answer" => j(crate::peer::commands::peer_pair_answer(
-            arg(&a, "sessionId")?,
-            arg(&a, "approved")?,
-        )?),
-        "peer_sessions" => j(crate::peer::commands::peer_sessions()),
-        "peer_unpair" => j(crate::peer::commands::peer_unpair(app.clone(), arg(&a, "id")?)?),
         "workspace_subscribe" => j(crate::workspace::workspace_subscribe(
             app.clone(),
             app.state(),
-            arg(&a, "name")?,
+            arg(&a, "address")?,
             arg(&a, "token")?,
         )?),
         _ => Err(format!("unknown command: {cmd}")),

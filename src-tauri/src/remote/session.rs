@@ -22,16 +22,9 @@
 // commands fired at launch open one proxy, not five (each fresh proxy would
 // kill the daemon the previous one started).
 //
-// Paired devices' workspaces get the same sessions, keyed by their
-// `{kind: "peer", id}` conn instead of an `SshConn` (`SessionKey`), over
-// `peer::transport::PeerTransport`, in a `Sessions` of their own
-// (`peer::transport::sessions`). Everything below holds for them as for SSH
-// workspaces (routing of the conn-less companions, intents and
-// rehydration, `remote://refresh`), except which server events cross: each
-// key relays its own ([`SessionKey::relay_event`]), SSH hosts the
-// namespaces hut-server serves them, paired devices `peer::relay`'s
-// allowlist (their terminals run on the server, so `pty://` crosses too).
-// The server's events reach the key's relay straight from the client's
+// Which server events cross is the key's to say
+// ([`SessionKey::relay_event`]): an SSH host's, the namespaces hut-server
+// serves it. The server's events reach the key's relay straight from the client's
 // reader (`RemoteClient::set_event_sink`), never through the bounded
 // channel the chip's state changes use, so a shell's output can't crowd
 // those out.
@@ -54,7 +47,7 @@
 //   to apply: it also names its host as `conn`, so an edit that arrives
 //   after the user switched workspaces still lands on that host's files.
 //   Any other name a host sends is dropped: the app's own events
-//   (`remote://*`, `file://open`, `peer://*`, …) and terminal output are
+//   (`remote://*`, `file://open`, …) and terminal output are
 //   never a host's to raise;
 // - `remote://refresh` {conn} whenever events from that host were lost: a
 //   resync after which the server said it had dropped some while the link
@@ -191,10 +184,10 @@ pub type Emit = Arc<dyn Fn(&str, Value) + Send + Sync>;
 /// text). Blocking: it runs every stage of a connection.
 pub type Diagnose<K = SshConn> = Arc<dyn Fn(&K) -> String + Send + Sync>;
 
-/// What sessions are kept per: an SSH workspace's anchor (`SshConn`), or a
-/// paired device (`peer::transport::PeerConn`). Everything a session shows
-/// the window or needs from the conn goes through here, so the same
-/// session manager serves both transports.
+/// What sessions are kept per: an SSH workspace's anchor (`SshConn`).
+/// Everything a session shows the window or needs from the conn goes
+/// through here, so the session manager never reaches into the conn
+/// itself.
 pub trait SessionKey: Clone + Eq + std::hash::Hash + Send + Sync + serde::de::DeserializeOwned + 'static {
     /// The `conn` of the `remote://*` events and of `remote_state`.
     fn conn_json(&self) -> Value;
@@ -331,8 +324,7 @@ fn doctor_text(report: &super::doctor::Report) -> String {
     out
 }
 
-/// Every remote workspace's session: the SSH workspaces' (keyed by their
-/// `SshConn`), or the paired devices' (`peer::transport::sessions`).
+/// Every remote workspace's session, keyed by its `SshConn`.
 pub struct Sessions<K: SessionKey = SshConn> {
     transport_for: TransportFor<K>,
     emit: Emit,
@@ -346,7 +338,7 @@ pub struct Sessions<K: SessionKey = SshConn> {
 }
 
 /// Where the conn-less companions go: the host of what each one acts on,
-/// recorded when that was routed. A local (or peer) target is recorded by
+/// recorded when that was routed. A local target is recorded by
 /// its absence, so its companions stay in the app. A record goes with what
 /// it follows: a client's with the client ([`Sessions::release_client`]),
 /// an anchor's with its unwatch, an install's when it is cancelled or ends,
@@ -394,7 +386,7 @@ fn remember<K: SessionKey>(map: &mut HashMap<String, K>, key: Option<&str>, conn
 }
 
 /// The SSH workspace a command's `conn` names (`{host, user?, port?}`); a
-/// local (null or absent) or peer (`{kind, id}`) conn names none.
+/// local (null or absent) conn names none.
 fn ssh_conn(args: &Value) -> Option<SshConn> {
     let conn = args.get("conn").filter(|c| c.get("host").is_some())?;
     serde_json::from_value(conn.clone()).ok()
@@ -746,11 +738,12 @@ impl<K: SessionKey> Sessions<K> {
         self.sessions.lock().unwrap().contains_key(conn) && self.state(conn)["state"] == "connected"
     }
 
-    /// Close `conn`'s session now (its device was unpaired): drop the link,
-    /// so the far end's proxy sees EOF, fail whatever a held handle still
-    /// asks, show the chip idle, and forget the companion records and
-    /// releases that name it. The next command for `conn` opens a fresh
-    /// session. Nothing if it has none.
+    /// Close `conn`'s session now: drop the link, so the far end's proxy
+    /// sees EOF, fail whatever a held handle still asks, show the chip idle,
+    /// and forget the companion records and releases that name it. The next
+    /// command for `conn` opens a fresh session. Nothing if it has none.
+    /// Only the tests close a session; nothing in the app ends one early.
+    #[cfg(test)]
     pub async fn close(&self, conn: &K) {
         {
             let mut routes = self.routes.lock().unwrap();
@@ -1168,8 +1161,7 @@ fn relay<K: SessionKey>(conn: &K, emit: Emit) -> Emit {
 /// watchers (`fs://changed`, `fs://file-changed`), git status and worktree
 /// watches, and language servers (`lsp://diagnostics`, `lsp://status`,
 /// `lsp://install`, …). Not `pty://`: an SSH terminal is its own channel,
-/// never the server's. The peer route keeps a list like it
-/// (`relay_target` in src/peer/route.rs).
+/// never the server's.
 const SERVER_EVENT_NAMESPACES: [&str; 4] = ["fs://", "git://", "lsp://", "worktree://"];
 
 /// Whether an event a host's server pushed is one to re-emit: named under
@@ -1788,7 +1780,7 @@ pub fn conn_json(conn: &SshConn) -> Value {
 
 /// Characters in an identifier. The daemon's sockets live under the data
 /// dir (`~/Library/Application Support/term-hut/server_state/<id>/` on a
-/// Mac, which a peer is), and a socket path over 100 bytes moves them to the
+/// Mac), and a socket path over 100 bytes moves them to the
 /// shared `/tmp/hut-<uid>` instead; 7 keeps them in the home dir for homes
 /// up to 30 bytes long. 36^7 names are plenty for one user's hosts.
 const IDENTIFIER_LEN: usize = 7;
@@ -1799,7 +1791,7 @@ const IDENTIFIER_LEN: usize = 7;
 /// `workspace-<id>`, shortened as [`IDENTIFIER_LEN`] explains). Per install
 /// because a fresh connect kills whatever daemon holds the identifier: two
 /// Macs (or a dev and a release build) on one user@host must each have
-/// their own, as a paired device's clients do (`peer-<clientFp>/…`).
+/// their own.
 pub fn identifier(conn: &SshConn) -> String {
     identifier_for(&install_id(), conn)
 }

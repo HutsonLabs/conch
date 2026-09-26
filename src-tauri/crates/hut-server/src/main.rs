@@ -1,5 +1,5 @@
-// hut-server: the resident remote server term.hut runs on SSH hosts and
-// paired devices, mirroring Zed's remote server (docs/plans/remote-server.md).
+// hut-server: the resident remote server term.hut runs on SSH hosts,
+// mirroring Zed's remote server (docs/plans/remote-server.md).
 //
 // The client installs it at ~/.hut_server/hut-server-{channel}-{version} and
 // reaches it through `proxy`, which each connection spawns: a fresh connect

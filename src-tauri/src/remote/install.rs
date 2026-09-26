@@ -239,15 +239,6 @@ impl<'a> Statuses<'a> {
         }
     }
 
-    /// `s` is showing, reported by someone else (a paired device's link,
-    /// once the client's copy starts across): later statuses rank from it,
-    /// and it isn't reported again.
-    pub(crate) fn entered(&mut self, s: ConnectStatus) {
-        if self.current.is_none_or(|c| rank(s) > rank(c)) {
-            self.current = Some(s);
-        }
-    }
-
     /// `err`, stamped with the status that was showing when it happened.
     pub(crate) fn error(&self, err: RemoteError) -> RemoteError {
         match self.current {
@@ -260,7 +251,7 @@ impl<'a> Statuses<'a> {
 // ---- connect and probe --------------------------------------------------------
 
 /// The manifest this client installs from: `MANIFEST_ENV`'s file, or the one
-/// compiled in. A paired device installs from it too (`peer::install`).
+/// compiled in.
 pub(crate) fn load_manifest() -> Result<Manifest, RemoteError> {
     let Some(path) = std::env::var_os(MANIFEST_ENV) else {
         return Ok(manifest::embedded().clone());
@@ -991,13 +982,9 @@ impl std::fmt::Display for ExecFailure {
 }
 
 // ---- the release, as this machine gets it ----------------------------------------
-//
-// Shared with a paired device's install (`peer::install`), which downloads
-// the same asset from the same base on the device, and gets this machine's
-// copy (cached or downloaded here) when it can't.
 
 /// `manifest`'s asset for `target` at the release base: `RELEASE_BASE_ENV`'s
-/// when set, GitHub's otherwise. The URL the host (or device) downloads.
+/// when set, GitHub's otherwise. The URL the host downloads.
 pub(crate) fn remote_url(manifest: &Manifest, target: Target) -> String {
     match std::env::var(RELEASE_BASE_ENV).ok().filter(|b| !b.is_empty()) {
         Some(base) => format!(

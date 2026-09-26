@@ -9,13 +9,13 @@
 // The schema is also a router. Each section is a pane behind a rail item, and
 // **only the pane you are looking at is mounted**: a pane is built the first
 // time it is selected and cached from then on. That is not a rendering nicety
-// — four of these rows (peers, updates, the th symlink, tmux) probe the
-// backend to paint themselves, and a flat form fired all four the moment the
-// gear was clicked. Now the probe happens when you go looking for its answer.
+// — three of these rows (updates, the th symlink, tmux) probe the backend
+// to paint themselves, and a flat form fired all three the moment the gear
+// was clicked. Now the probe happens when you go looking for its answer.
 //
 // Deep links: openSettings("terminal") opens that pane, and a bare ⌘, reopens
 // whichever pane you left (uistate's `settingsPane`).
-import { div, el, mkBtn, timeAgo } from "./dom.js";
+import { div, el, mkBtn } from "./dom.js";
 import { asDialog } from "./a11y.js";
 import {
   DEFAULTS,
@@ -34,30 +34,15 @@ import { userFamilies } from "./fontloader.js";
 import { runInNewTab } from "./terminals.js";
 import { refreshTmux, tmuxInfo, TMUX_HINT } from "./shellPersist.js";
 import { watchTmuxInstall } from "./tmuxOfferUi.js";
-import { invoke, listen } from "./tauri.js";
+import { invoke } from "./tauri.js";
 import { BUILTIN_THEMES } from "./themes.js";
-import { peerBadge, ensurePeerStyles, openPeerPair } from "./peerPair.js";
 import { confirmDialog, toast } from "./toast.js";
 import { serverDirSetting } from "./remoteIncident.js";
-import { unbindAnchorPeer } from "./anchors.js";
 
 // The row types that are not a stored preference: each reports on something
-// outside the app (a symlink, a binary, a pairing store, the running version)
-// and acts on it, so neither the DEFAULTS check nor Reset applies to them.
-const UNSTORED = ["cli", "tmux", "updates", "peers", "pairing"];
-
-// "3m ago" for a peer we can't see right now. The backend timestamps are
-// tolerated in either unit and as an ISO string, because a wrong-by-1000
-// reading here ("2d ago" for something last seen a minute back) reads as the
-// pairing having gone stale, which is exactly the wrong impression.
-function lastSeenLabel(lastSeen) {
-  if (lastSeen == null) return "";
-  const ms = typeof lastSeen === "number"
-    ? (lastSeen > 1e11 ? lastSeen : lastSeen * 1000)
-    : Date.parse(lastSeen);
-  if (!Number.isFinite(ms)) return "";
-  return timeAgo(Math.max(0, (Date.now() - ms) / 1000));
-}
+// outside the app (a symlink, a binary, the running version) and acts on it,
+// so neither the DEFAULTS check nor Reset applies to them.
+const UNSTORED = ["cli", "tmux", "updates"];
 
 // Nothing is bundled, so a font field can name a family the machine doesn't
 // have — say so rather than silently rendering the fallback. Blank means "use
@@ -112,7 +97,6 @@ const ICONS = {
     "M7.6 1.6c1.1 0 .9 1.8.9 2.6 0 .9.6 1.6 1.5 1.8-.9.2-1.5.9-1.5 1.8 0 .8.2 2.6-.9 2.6",
   ),
   housekeeping: icon("M2.2 3.4h7.6", "M4.6 3.4V2.2h2.8v1.2", "M3.4 3.4l.5 6.4h4.2l.5-6.4"),
-  peers: icon("M1.4 2.6h3.6v3H1.4z", "M7 6.4h3.6v3H7z", "M3.2 5.6v1.4a1 1 0 0 0 1 1h1.4"),
   cli: icon("M2.2 3.4l2.2 2.2-2.2 2.2", "M6.4 8.6h3.4"),
   // A host with a link running off it.
   remote: icon("M1.6 2h6v4.4h-6z", "M4.6 6.4v1.8", "M2.8 8.2h3.6", "M7.6 4.2h2.8v5.6"),
@@ -125,12 +109,7 @@ const ICONS = {
 // One entry per pane. `id` is what a deep link names and what uistate
 // remembers; `fields` is the pane's form. A section that outgrows a field list
 // can carry a `render(pane)` instead of (or beside) its fields — the escape
-// hatch the peers table will want when it grows filters and a pairing log.
-
-/// How long a rescan's answers are given to arrive before the Refresh button
-/// calls itself done. Matches the window the backend keeps its query receiver
-/// open for (workspace.rs RESCAN_WINDOW), minus the tail nobody waits through.
-const RESCAN_SETTLE_MS = 1800;
+// hatch for a pane that is more than a form.
 const SECTIONS = [
   {
     id: "appearance",
@@ -265,26 +244,6 @@ const SECTIONS = [
     ],
   },
   {
-    id: "peers",
-    title: "Pairing",
-    icon: ICONS.peers,
-    // Experiment-gated: with the switch off the daemon does not advertise,
-    // listen or poll, so a pane offering to pair would be offering something
-    // that cannot happen. Turn it on in Experiments.
-    when: () => expEnabled("Pairing"),
-    fields: [
-      { key: "peers", type: "peers", label: "Paired",
-        hint: "Machines whose device key this Mac has pinned, and which have pinned " +
-          "this one back. Commands and files travel straight to them over a pinned " +
-          "encrypted link — never over SSH, and never falling back to it. " +
-          "Unpairing here drops the key on this side." },
-      { key: "pairing", type: "pairing", label: "Pair",
-        hint: "Pairing needs both machines: open this pane on the other one and " +
-          "press \u201cAllow pairing\u201d, then pair it from here. Six words appear " +
-          "on both screens \u2014 they must match." },
-    ],
-  },
-  {
     id: "remote",
     title: "Remote",
     icon: ICONS.remote,
@@ -331,15 +290,9 @@ const SECTIONS = [
     fields: [
       { key: "expFleet", type: "toggle", label: "Fleet dashboard",
         hint: "A panel (\u23183) listing every agent on this machine and on every " +
-          "paired device. The data behind it is sound; the panel is not pulling " +
+          "connected SSH host. The data behind it is sound; the panel is not pulling " +
           "its weight yet. Off, \u23183 stays on the editor and the fleet palette " +
           "(\u2318\u21e7A) is the way to reach an agent anywhere." },
-      { key: "expPairing", type: "toggle", label: "Pairing",
-        hint: "Trust another machine and reach its projects over a pinned encrypted " +
-          "link \u2014 the Pairing pane, the titlebar\u2019s \u201cdevices found\u201d pill, and " +
-          "peer projects in the switcher. Off, this machine advertises nothing, " +
-          "binds no peer port and never probes the network; a paired device has " +
-          "been seen to disturb the terminal, which is why it is off by default." },
       { key: "expNotifications", type: "toggle", label: "Notifications",
         hint: "The titlebar bell and its OS banners \u2014 agents appearing, finishing " +
           "or waiting on you. Off, nothing interrupts and the bell is hidden; " +
@@ -416,11 +369,6 @@ class SettingsModal {
     this.tabs = new Map(); // section id -> rail button
     this.active = null;
     this.query = "";
-    // Live-data panes register their cleanup here. The modal is rebuilt on
-    // every open, so anything that outlives close() repaints a detached node
-    // for the rest of the session.
-    this.pollers = [];
-    this.unlisteners = [];
   }
 
   open() {
@@ -579,8 +527,6 @@ class SettingsModal {
         f.type === "cli" ? this.cliRow(f)
         : f.type === "tmux" ? this.tmuxRow(f)
         : f.type === "updates" ? this.updatesRow(f)
-        : f.type === "peers" ? this.peersRow(f)
-        : f.type === "pairing" ? this.pairingRow(f)
         : this.row(f);
       pane.rows.push({ f, node });
       pane.el.appendChild(node);
@@ -867,286 +813,6 @@ class SettingsModal {
     return wrap;
   }
 
-  /// The paired devices, one row each. Not a stored setting either: the pairing
-  /// store lives in the daemon, and this is a view of it plus the one
-  /// destructive action it offers.
-  ///
-  /// A device, not a workspace. What is pinned here is a machine's key; the
-  /// folders you open on it are a separate question, asked later and as many
-  /// times as you like.
-  peersRow(f) {
-    ensurePeerStyles();
-    const wrap = div("settings-field");
-    const list = div("peer-list");
-    const status = div("settings-hint", f.hint);
-    wrap.append(list, status);
-
-    const paint = (list_, err) => {
-      list.replaceChildren();
-      if (err) {
-        status.className = "settings-warn";
-        status.textContent = err;
-        return;
-      }
-      status.className = "settings-hint";
-      status.textContent = f.hint;
-      if (!list_?.length) {
-        list.appendChild(div("peer-empty", "No paired devices yet."));
-        return;
-      }
-      for (const p of list_) list.appendChild(this.peerRow(p, refresh));
-    };
-    const refresh = () =>
-      invoke("peer_list")
-        .then((l) => paint(l))
-        .catch((e) => paint(null, `Paired devices couldn't be read: ${e}`));
-    paint([]);
-    refresh();
-    // The table changes without this pane doing anything: the other machine
-    // completes a pair, a device wakes up, the liveness poller notices. Both
-    // halves of the pane follow the same event so they can never disagree
-    // about which devices are paired.
-    this.onPeerChange(refresh);
-    return wrap;
-  }
-
-  /// The other half: how a device gets into the list above.
-  ///
-  /// Three ways in, in the order they are usually needed — let this machine be
-  /// paired with, pair with something the network is advertising, or pair with
-  /// an address multicast never reaches (a tailnet, a VPN). The third is not a
-  /// lesser path: the trust model never depended on discovery being honest, so
-  /// a typed address is exactly as safe as a discovered one.
-  pairingRow(f) {
-    ensurePeerStyles();
-    const wrap = div("settings-field");
-    const armRow = div("peer-row");
-    const armLabel = el("span", "peer-name", "Allow this Mac to be paired");
-    const armBtn = mkBtn("Allow pairing", "modal-btn", () => this.toggleArm(armBtn, armLabel));
-    armRow.append(armLabel, armBtn);
-
-    const found = div("peer-found");
-    const manual = div("peer-manual");
-    const status = div("settings-hint", f.hint);
-
-    // The heading carries the rescan, because a list that can be wrong needs
-    // the way to re-ask sitting on the list itself — not somewhere the person
-    // reading a wrong row has to go looking for it.
-    const heading = div("settings-section peer-section");
-    heading.append(el("span", "", "Devices on this network"));
-    // mDNS is a question and a wait: the call returns the moment the query is
-    // on the wire, and the answers land over the next second or two. So the
-    // button stays busy until they have — a Refresh that snapped back to
-    // "nothing found" and then quietly filled in would read as a failure.
-    const rescanBtn = mkBtn("Refresh", "modal-btn peer-refresh", async () => {
-      if (rescanBtn.disabled) return;
-      rescanBtn.disabled = true;
-      rescanBtn.textContent = "Looking\u2026";
-      try {
-        paint(await invoke("peer_rescan"));
-      } catch (e) {
-        toast(`Couldn't rescan the network: ${e}`, "err");
-      }
-      this.pollers.push(
-        setTimeout(() => {
-          refresh();
-          rescanBtn.disabled = false;
-          rescanBtn.textContent = "Refresh";
-        }, RESCAN_SETTLE_MS),
-      );
-    });
-    heading.append(rescanBtn);
-
-    // Only rendered when something is actually hidden: a permanent "show
-    // dismissed" on an empty dismissal list is a control that does nothing.
-    const hidden = div("peer-hidden");
-    const paintHidden = async () => {
-      let n = 0;
-      try {
-        n = (await invoke("peer_dismissed_count")) ?? 0;
-      } catch {
-        n = 0;
-      }
-      hidden.replaceChildren();
-      if (!n) return;
-      hidden.append(
-        el("span", "settings-hint", `${n} device${n === 1 ? "" : "s"} dismissed.`),
-        mkBtn("Show them", "modal-btn", async () => {
-          try {
-            await invoke("peer_undismiss_all");
-          } catch (e) {
-            return toast(`Couldn't restore them: ${e}`, "err");
-          }
-          refresh();
-        }),
-      );
-    };
-
-    wrap.append(armRow, heading, found, hidden, manual, status);
-
-    const paint = (devices) => {
-      found.replaceChildren();
-      if (!devices?.length) {
-        found.appendChild(
-          div(
-            "peer-empty",
-            "Nothing unpaired found. The other machine has to be running term.hut " +
-              "on the same network — otherwise use its address below.",
-          ),
-        );
-        return;
-      }
-      for (const d of devices) found.appendChild(this.discoveredRow(d, refresh));
-    };
-    const refresh = () => {
-      invoke("peer_discovered").then(paint).catch(() => paint([]));
-      paintHidden();
-      this.paintArm(armBtn, armLabel);
-    };
-    paint([]);
-    refresh();
-    // Discovery is a poll, not a subscription: mDNS arrivals and expiries are
-    // not events this window hears, and a pane that only ever painted once
-    // would say "nothing found" about a machine that showed up ten seconds
-    // later. Cleared when the modal closes (see close()).
-    this.pollers.push(setInterval(refresh, 4000));
-    this.onPeerChange(refresh);
-
-    manual.append(div("settings-section", "Or pair by address"));
-    const row = div("peer-row");
-    const input = el("input", "settings-input peer-addr");
-    input.type = "text";
-    input.spellcheck = false;
-    input.autocapitalize = "off";
-    input.placeholder = "hostname, IP, or host:port";
-    const go = mkBtn("Pair\u2026", "modal-btn", async () => {
-      const host = input.value.trim();
-      if (!host) return input.focus();
-      if (await openPeerPair({ host, name: host })) {
-        input.value = "";
-        refresh();
-      }
-    });
-    input.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        go.click();
-      }
-    });
-    row.append(input, go);
-    manual.appendChild(row);
-    return wrap;
-  }
-
-  discoveredRow(d, refresh) {
-    const row = div("peer-row");
-    const name = el("span", "peer-name", d.name || d.host);
-    name.title = `${d.host}\nDevice fingerprint: ${d.fingerprint}`;
-    row.append(
-      name,
-      el("span", "peer-when", d.host),
-      // Dismiss before Pair: the destructive-looking one is the harmless one
-      // here, and putting it first keeps Pair in the same place on every row
-      // whether or not a device can be dismissed.
-      mkBtn("Dismiss", "modal-btn", async () => {
-        try {
-          await invoke("peer_dismiss", { fingerprint: d.fingerprint });
-        } catch (e) {
-          return toast(`Couldn't dismiss it: ${e}`, "err");
-        }
-        refresh();
-      }),
-      mkBtn("Pair\u2026", "modal-btn", async () => {
-        if (await openPeerPair({ host: d.host, name: d.name })) refresh();
-      }),
-    );
-    return row;
-  }
-
-  /// The armed window is a countdown, not a toggle: it closes on its own, and a
-  /// button that still said "Stop allowing" after it lapsed would be lying.
-  async paintArm(btn, label) {
-    let secs = 0;
-    try {
-      secs = (await invoke("peer_armed")) ?? 0;
-    } catch {
-      secs = 0;
-    }
-    btn.textContent = secs > 0 ? "Stop allowing" : "Allow pairing";
-    label.textContent =
-      secs > 0
-        ? `Waiting for a device to pair \u2014 ${Math.ceil(secs / 60)} min left`
-        : "Allow this Mac to be paired";
-  }
-
-  async toggleArm(btn, label) {
-    const armed = btn.textContent === "Stop allowing";
-    try {
-      await invoke(armed ? "peer_disarm" : "peer_arm");
-    } catch (e) {
-      return toast(`Couldn't ${armed ? "close" : "open"} the pairing window: ${e}`, "err");
-    }
-    this.paintArm(btn, label);
-  }
-
-  /// Subscribe a repaint to `peer://changed` for as long as the modal is up.
-  /// Both peer panes want it, and neither may leave a listener behind — the
-  /// modal is rebuilt on every open, so a leaked subscription would repaint a
-  /// detached node once per event, forever.
-  onPeerChange(fn) {
-    listen("peer://changed", () => fn())
-      .then((un) => {
-        if (this.unlisteners) this.unlisteners.push(un);
-        else un();
-      })
-      .catch(() => {});
-  }
-
-  peerRow(p, refresh) {
-    const row = div("peer-row");
-    const name = el("span", "peer-name", p.displayName || p.fingerprint || p.id);
-    // The fingerprint is the identity that was actually verified during
-    // pairing, so it stays reachable — in the tooltip, where it doesn't
-    // compete with the name for a row this narrow.
-    name.title =
-      `Device fingerprint: ${p.fingerprint ?? "unknown"}` +
-      // pairedAt is Unix *seconds* (what store.rs persists); Date wants ms.
-      (p.pairedAt ? `\nPaired ${new Date(p.pairedAt * 1000).toLocaleString()}` : "");
-    row.appendChild(name);
-
-    // Degraded outranks offline in the badge: it's the state that has a fix,
-    // and the tooltip is where that fix is spelled out.
-    const badge = peerBadge(p);
-    const dot = el("span", badge.cls, badge.label);
-    dot.title = badge.title;
-    row.appendChild(dot);
-
-    row.appendChild(el("span", "peer-when", p.online ? "now" : lastSeenLabel(p.lastSeen)));
-
-    row.appendChild(
-      mkBtn("Unpair", "modal-btn", async () => {
-        const ok = await confirmDialog({
-          title: `Unpair ${p.displayName || p.fingerprint || "this workstation"}?`,
-          body:
-            "The pinned key is dropped on this side. Projects open on that " +
-            "device stop working until you pair again, which means comparing " +
-            "six words again.",
-          confirmLabel: "Unpair",
-          danger: true,
-        });
-        if (!ok) return;
-        try {
-          await invoke("peer_unpair", { id: p.id });
-        } catch (e) {
-          return toast(`Couldn't unpair: ${e}`, "err");
-        }
-        unbindAnchorPeer(p.id);
-        refresh();
-      }),
-    );
-    return row;
-  }
-
   // --- One builder per control type. Each writes through on input. ---
 
   text(f) {
@@ -1226,26 +892,6 @@ class SettingsModal {
     document.removeEventListener("keydown", this.onKey, true);
     this.offSettings?.();
     this.offSettings = null;
-    // Intervals and one-shot timers share an id space, but say both: the list
-    // holds the rescan's settle timer as well as the discovery poller, and a
-    // reader should not have to know they are interchangeable.
-    for (const id of this.pollers) {
-      clearInterval(id);
-      clearTimeout(id);
-    }
-    this.pollers = [];
-    // Nulled before draining, so a subscription that resolves after this point
-    // (the .then in onPeerChange) unsubscribes itself instead of joining a list
-    // nobody will read again.
-    const pending = this.unlisteners;
-    this.unlisteners = null;
-    for (const un of pending ?? []) {
-      try {
-        un();
-      } catch {
-        /* an already-dropped subscription is not a failure */
-      }
-    }
     this.releaseDialog?.();
     this.overlay.remove();
     openModal = null;

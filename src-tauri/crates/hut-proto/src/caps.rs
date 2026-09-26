@@ -42,8 +42,7 @@ pub enum Route {
     LocalOnly,
     /// A terminal. SSH workspaces keep it on its own SSH channel (tmux over
     /// SSH), outside the server, exactly as Zed does, so "Open terminal on
-    /// host" works while the server is down; peer workspaces have no SSH
-    /// channel and are served by `hut-server` under `Cap::Pty`.
+    /// host" works while the server is down.
     SshTerminal,
 }
 
@@ -78,15 +77,10 @@ pub fn command_cap(cmd: &str) -> Option<&'static CommandCap> {
 }
 
 /// Served commands the table doesn't list, because their dispatch arm reads
-/// no `conn`. Most act on what a routed command started (a watch, a
-/// terminal, an install), and the server serves them beside their
-/// capability. The last three are what the frontend asks a paired device
-/// about itself: its workspace document (`anchors_load`), a folder typed for
-/// it (`resolve_local_dir`), and which language servers it has
-/// (`nav_probe`). The app answers them for itself, and a device answers them
-/// through its hut-server. A workspace's session gets all of them with the
-/// rest of its commands.
-pub const COMPANIONS: [&str; 10] = [
+/// no `conn`: each acts on what a routed command started (a watch, a
+/// terminal, an install), and the server serves it beside its capability.
+/// A workspace's session gets all of them with the rest of its commands.
+pub const COMPANIONS: [&str; 7] = [
     "fs_unwatch",
     "fs_watch_files",
     "pty_write",
@@ -94,38 +88,27 @@ pub const COMPANIONS: [&str; 10] = [
     "pty_kill",
     "unwatch_worktrees",
     "lsp_install_cancel",
-    "anchors_load",
-    "resolve_local_dir",
-    "nav_probe",
 ];
 
 /// The [`COMPANIONS`] that act on a terminal, and so go where its
 /// `pty_spawn` went.
 const TERMINAL_COMPANIONS: [&str; 3] = ["pty_write", "pty_resize", "pty_kill"];
 
-/// What the frontend asks a paired device to change about itself: its own
-/// workspace list, which lives in the device's app (its anchor store), not
-/// in anything its hut-server serves. The device's app runs these for a
-/// paired client, over a link of their own (`Carrier::Device`), and nothing
-/// else.
-pub const DEVICE_COMMANDS: [&str; 1] = ["anchors_apply"];
-
 /// Whether `hut-server` serves `cmd` at all: a table row routed to a
-/// capability or to a terminal (a peer's terminals are the `pty`
-/// capability's), or a [`COMPANIONS`] command. Local-only rows and commands
+/// capability or to a terminal (the server's `pty` capability, which an
+/// SSH workspace's terminals leave for their own channel), or a
+/// [`COMPANIONS`] command. Local-only rows and commands
 /// the table doesn't know are the app's.
 pub fn served_by_server(cmd: &str) -> bool {
     COMPANIONS.contains(&cmd)
         || command_cap(cmd).is_some_and(|c| matches!(c.route, Route::Cap(_) | Route::SshTerminal))
 }
 
-/// What a command's `conn` names: nothing (this machine), an SSH host, or a
-/// paired device.
+/// What a command's `conn` names: nothing (this machine) or an SSH host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnKind {
     Local,
     Ssh,
-    Peer,
 }
 
 /// What carries a command to where it runs: the app's `web::dispatch` and
@@ -142,23 +125,13 @@ pub enum Carrier {
     /// server as Zed keeps them, so "Open terminal on host" works while the
     /// server is down.
     SshChannel,
-    /// The paired device's app, over a link that runs that one command
-    /// ([`DEVICE_COMMANDS`]): a change to the device's own state, which its
-    /// hut-server can't make.
-    Device,
-    /// Nothing runs it. A paired device is reached only through its
-    /// hut-server, so a command the server doesn't serve can't go there,
-    /// and running it here would act on the wrong machine.
-    Refused,
 }
 
 /// Where `cmd` runs for a workspace whose `conn` is of kind `conn`. A local
 /// workspace runs everything here. An SSH workspace's served commands run
 /// on its session, except its terminals (`pty_spawn` and the `pty_*`
 /// companions), which keep their own SSH channel; anything else is the
-/// app's, whose arm ignores or refuses the conn. A paired device runs only
-/// what its server serves, and what its app changes about itself
-/// ([`DEVICE_COMMANDS`]); local-only commands stay here.
+/// app's, whose arm ignores or refuses the conn.
 pub fn carrier(cmd: &str, conn: ConnKind) -> Carrier {
     let route = command_cap(cmd).map(|c| c.route);
     match conn {
@@ -167,8 +140,6 @@ pub fn carrier(cmd: &str, conn: ConnKind) -> Carrier {
         ConnKind::Ssh if route == Some(Route::SshTerminal) || TERMINAL_COMPANIONS.contains(&cmd) => Carrier::SshChannel,
         _ if served_by_server(cmd) => Carrier::Session,
         ConnKind::Ssh => Carrier::App,
-        ConnKind::Peer if DEVICE_COMMANDS.contains(&cmd) => Carrier::Device,
-        ConnKind::Peer => Carrier::Refused,
     }
 }
 
@@ -287,7 +258,7 @@ static COMMAND_CAPS: &[CommandCap] = &[
     read("lsp_workspace_langs", On(Lsp)),
     read("lsp_install_probe", On(Lsp)),
     mutation("lsp_install_start", On(Lsp)),
-    // ---- pty: tmux-backed shells (peers); SSH keeps its own channel
+    // ---- pty: tmux-backed shells; SSH keeps its own channel
     mutation("pty_spawn", SshTerminal),
     // ---- agents: detached Claude agents, the agent dir, the fleet listing
     mutation("new_agent_launch", On(Agents)),

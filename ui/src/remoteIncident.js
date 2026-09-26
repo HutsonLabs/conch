@@ -55,15 +55,14 @@ export function headline(error, host) {
 /// every error but an unsupported host (a fixable one is fixed elsewhere, by
 /// ssh-add, a trusted host key or the server directory, and a failed first
 /// connect or a tripped breaker never retries by itself, so Retry is how the
-/// workspace picks the fix up); "Open terminal on host" for SSH (it needs only the SSH
-/// channel, so it works with the server down — a paired device has no such
-/// channel); and "Copy diagnostics", always.
-export function incidentMessage(error, { host, ssh }) {
+/// workspace picks the fix up); "Open terminal on host" (it needs only the
+/// SSH channel, so it works with the server down); and "Copy diagnostics",
+/// always.
+export function incidentMessage(error, { host }) {
   const items = error?.tried ?? [];
   const ids = [];
   const add = (id) => {
     if (!REMEDY_LABELS[id] || ids.includes(id)) return;
-    if (id === "open_terminal_on_host" && !ssh) return;
     ids.push(id);
   };
   add(error?.remedy);

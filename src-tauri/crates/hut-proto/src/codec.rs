@@ -2,8 +2,8 @@
 // `Envelope` — Zed's `write_message`/`read_message_raw` layout exactly.
 //
 // The one addition is a length cap. Zed trusts the length prefix and resizes
-// its buffer to it; a corrupt or hostile prefix (the peer transport lets
-// another device write to us) must not make us allocate 4 GiB, so the decoder
+// its buffer to it; a corrupt or hostile prefix must not make us allocate
+// 4 GiB, so the decoder
 // rejects an oversize length from the header alone, before buffering any body.
 
 use prost::Message;

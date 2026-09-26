@@ -20,7 +20,6 @@ mod lsp;
 mod lsp_install;
 mod nav;
 mod new_agent;
-mod peer;
 mod remote;
 mod scratch;
 mod shells;
@@ -1885,28 +1884,6 @@ fn take_pending_opens(state: State<PendingOpen>) -> Vec<serde_json::Value> {
 /// entry in tauri.conf.json so `th web` can run headless with the same
 /// binary, and so a GUI launch while a headless server runs just adds a
 /// window to it.
-/// The GUI's door into peer routing.
-///
-/// `invoke` in a Tauri webview calls a registered command directly, which is
-/// the *only* path in the app that does not pass through `web::dispatch` — and
-/// dispatch is where a `conn: {kind:"peer"}` frame is intercepted and forwarded
-/// (see its KEYSTONE note). So without this, every command that takes a `conn`
-/// would try to deserialize a peer conn as an `SshConn` and fail, and paired
-/// devices would work from a browser client but not from the app itself.
-///
-/// The frontend routes exactly the peer-shaped calls here (ui/src/tauri.js), so
-/// the local and SSH paths keep going straight to their commands with no extra
-/// hop. `client` is a constant because it only labels *local* work, and a frame
-/// that reaches this function is by definition not going to be run locally.
-#[tauri::command(async)]
-async fn peer_invoke(
-    app: tauri::AppHandle,
-    cmd: String,
-    args: serde_json::Value,
-) -> Result<serde_json::Value, String> {
-    web::dispatch::dispatch(&app, "gui", &cmd, args).await
-}
-
 fn create_main_window(app: &tauri::AppHandle) {
     use tauri_plugin_window_state::{StateFlags, WindowExt};
     // Every path that puts a GUI on screen funnels through here — including a
@@ -2141,8 +2118,7 @@ fn main() {
     // rustls-webpki by reqwest's chain under tauri-plugin-updater — so it
     // refuses to choose and every bare `ServerConfig::builder()` panics. That
     // made `th web --tls-cert/--tls-key` a hard crash. Pin the backend russh
-    // already uses. `peer::tls` builds its configs with an explicit provider and
-    // never depended on this; axum-server's `RustlsConfig::from_pem_file` does.
+    // already uses; axum-server's `RustlsConfig::from_pem_file` depends on it.
     // Ignoring the error is correct: it only fails if something already
     // installed a default, which is the state we wanted anyway.
     let _ = tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -2177,13 +2153,6 @@ fn main() {
                     eprintln!("th web: {e}");
                 } else {
                     workspace::init(app.clone(), &opts);
-                    // Paired devices find each other over mDNS, and `init`
-                    // only starts it when sync is on. Serving without it means
-                    // a peer listener nobody can locate. Gated with the rest of
-                    // pairing: `th web` serves HTTP either way.
-                    if crate::peer::gate::enabled() {
-                        workspace::start_device_presence(&app.clone(), &opts);
-                    }
                 }
             }
         } else {
@@ -2292,31 +2261,8 @@ fn main() {
                     web::start(app.handle().clone(), opts.clone())
                         .map_err(std::io::Error::other)?;
                     workspace::init(app.handle().clone(), opts);
-                    // See the single-instance arm above: without this a plain
-                    // `th web` (how the launchd agent runs) advertises
-                    // nothing, and every paired device reads as offline.
-                    if crate::peer::gate::enabled() {
-                        workspace::start_device_presence(&app.handle().clone(), opts);
-                    }
                 }
                 None => {
-                    // A plain launch is still a device on the network. Pairing
-                    // has no relationship to serving HTTP — it is its own port,
-                    // its own auth, its own lifetime — but until now the whole
-                    // peer surface came up inside `web::start`, so a machine
-                    // that had never run `th web` advertised nothing, browsed
-                    // for nobody, and left the peer port unbound. Two such
-                    // machines could not find each other, and the Pairing pane
-                    // showed an empty list with no way to explain itself.
-                    // Pairing is an experiment and ships off: with the flag
-                    // clear, a plain launch advertises nothing and binds no
-                    // peer port. See peer::gate — the switch has to make the
-                    // subsystem stand still, not merely hide its pane.
-                    if crate::peer::gate::enabled() {
-                        let opts = cli::WebOpts::default_for_forwarded(&[]);
-                        workspace::start_device_presence(&app.handle().clone(), &opts);
-                        web::ensure_peer_listener(&app.handle().clone());
-                    }
                     create_main_window(&app.handle().clone());
                     // `th README.md`. Queued after the window exists so the
                     // frontend's startup drain is guaranteed to find it; a
@@ -2474,22 +2420,6 @@ fn main() {
             ssh::ssh_install_key,
             ssh::ssh_forget_host_key,
             ssh::ssh_config_hosts,
-            peer_invoke,
-            peer::commands::pairing_enabled,
-            peer::commands::pairing_set_enabled,
-            peer::commands::peer_list,
-            peer::commands::peer_discovered,
-            peer::commands::peer_rescan,
-            peer::commands::peer_dismiss,
-            peer::commands::peer_undismiss_all,
-            peer::commands::peer_dismissed_count,
-            peer::commands::peer_arm,
-            peer::commands::peer_disarm,
-            peer::commands::peer_armed,
-            peer::commands::peer_pair_start,
-            peer::commands::peer_pair_answer,
-            peer::commands::peer_sessions,
-            peer::commands::peer_unpair,
             ide::ide_tool_result,
             asset_grant_dir,
             scratch::scratch_write,
@@ -2501,7 +2431,6 @@ fn main() {
             update_install,
             workspace::workspace_load,
             workspace::workspace_update,
-            workspace::workspace_peers,
             workspace::workspace_subscribe,
             remote::session::remote_state,
             remote::session::remote_settings,
