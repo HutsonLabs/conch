@@ -161,13 +161,11 @@ const ICONS = {
   ),
   // Tabler "terminal".
   cli: stroked(["m5 7l5 5l-5 5m7 2h7"]),
-  // A host with a link running off it.
-  remote: svg(
-    '<g fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">' +
-      '<path d="M1.6 2h6v4.4h-6z"/><path d="M4.6 6.4v1.8"/><path d="M2.8 8.2h3.6"/>' +
-      '<path d="M7.6 4.2h2.8v5.6"/></g>',
-    "0 0 12 12",
-  ),
+  // Tabler "server-2".
+  remote: stroked([
+    "M3 7a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v2a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3zm0 8a3 3 0 0 1 3-3h12a3 3 0 0 1 " +
+      "3 3v2a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3zm4-7v.01M7 16v.01M11 8h6m-6 8h6",
+  ]),
   // Tabler "versions".
   updates: stroked(["M10 7a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-6a2 2 0 0 1-2-2zM7 7v10M4 8v8"]),
   // Tabler "microscope".
