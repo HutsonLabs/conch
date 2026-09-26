@@ -169,7 +169,7 @@ const WAIT: Duration = Duration::from_secs(15);
 async fn real_client(transport: Arc<dyn hut_client::Transport>) -> (Arc<RemoteClient>, Events) {
     let client = Arc::new(RemoteClient::new(
         transport,
-        config("ws", &["fs", "search", "git", "watch", "lsp", "pty", "agents"]),
+        config("ws", &["fs", "search", "git", "watch", "lsp", "agents"]),
     ));
     let events = Events::record(&client);
     client.connect().await.expect("initial connect");
@@ -239,7 +239,7 @@ async fn events_dropped_past_the_budget_while_detached_are_reported_lost() {
     daemon.transport = daemon.transport.with_env("HUT_SERVER_EVENT_BUDGET", "1");
     let faulty = FaultyTransport::new(daemon);
     let gate = Arc::new(Gate { inner: faulty.clone(), refusing: std::sync::atomic::AtomicBool::new(false) });
-    let mut cfg = config("ws", &["fs", "search", "git", "watch", "lsp", "pty", "agents"]);
+    let mut cfg = config("ws", &["fs", "search", "git", "watch", "lsp", "agents"]);
     cfg.timing.background_retry = Duration::from_millis(500);
     let client = Arc::new(RemoteClient::new(gate.clone(), cfg));
     let events = Events::record(&client);

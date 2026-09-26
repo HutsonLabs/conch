@@ -890,3 +890,33 @@ Its items are kept below only as a record of what was removed.
     - **`Sessions::close` is test-only** (`#[cfg(test)]`): its one caller is
       the unit test written for unpairing a device. Deleting that test, then
       `close`, is for the test author.
+  - **Coordinator decisions: what pairing left behind goes too.**
+    - **The workspace sync listener is removed.** `th web --sync`,
+      `--no-sync` and `--sync-port` (and `start_server`, the WebSocket it
+      opened on 0.0.0.0 taking the document from anything that sent
+      `x-hut-token`) had no dialer once discovery went; an open port nobody
+      uses is only exposure. The flags now fail to parse, `th web`'s state
+      file drops `sync`/`syncPort`, and the document itself stays:
+      `--workspace` loads and watches it as before.
+    - **hut-server's `pty` capability is removed.** It served paired
+      devices' terminals only. SSH terminals keep their own channel (tmux
+      over SSH), as Zed's are separate SSH sessions, so the server serves no
+      terminal: `pty_*` is an unknown command there, `Cap::Pty` and the
+      `pty_*` companions leave `hut_proto::caps`, and the app's `Hello` stops
+      asking for `pty`. `Route::SshTerminal` stays: dispatch still takes a
+      `conn` for `pty_spawn`, and the row is what sends it (and its
+      companions) down the SSH channel. `hut_core::pty` stays: the app's own
+      shells run on it. hut-server's `tests/pty.rs` is deleted; the event
+      budget suite, which flooded a terminal, now floods a language server's
+      diagnostics (`lsp://diagnostics`), which exercises the same budget.
+    - **Test-only session code is removed.** `Sessions::close` and its one
+      caller, the unpairing test `closing_a_session_drops_its_link_at_once`,
+      go; so does `SessionKey`, whose one implementor is `SshConn` (the
+      routing test calls `routes_through_server` directly). In the UI,
+      `incidentMessage` takes `{ host }` with no `ssh` option, and
+      `restartNote` no longer counts terminals the window re-attached (a
+      paired device's; an SSH terminal never needs it).
+    - **Tests.** `tests/pairing_cleanup.rs` pins all three by scanning the
+      sources; `cli.rs` checks the flags are refused; hut-proto's caps
+      tests, hut-server's handler tests and hut-client's hello test pin the
+      missing `pty`; `ui/test/remoteIncident.test.js` pins the UI side.

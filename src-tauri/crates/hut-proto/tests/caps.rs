@@ -98,3 +98,53 @@ fn lsp_queries_that_return_edits_are_reads() {
     }
     assert_eq!(command_cap("lsp_execute_command").map(|c| c.class), Some(RequestClass::Mutation));
 }
+
+// ---- no `pty` capability -------------------------------------------------------
+//
+// hut-server's `pty` capability served paired devices' terminals and nothing
+// else; it went with them (coordinator decision 2026-09-26). An SSH
+// workspace's terminals keep their own SSH channel, as Zed's are separate
+// SSH sessions, so the server serves no terminal command and advertises no
+// `pty`. `pty_spawn` keeps its row (`Route::SshTerminal`): dispatch still
+// takes a `conn` for it, and the row is what sends it down the channel.
+
+/// The caps module's code, with its comments cut out.
+fn caps_code() -> String {
+    include_str!("../src/caps.rs")
+        .lines()
+        .map(|l| l.split_once("//").map_or(l, |(code, _)| code))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn there_is_no_pty_capability() {
+    let code = caps_code();
+    assert!(!code.contains("Pty"), "hut_proto::caps still has a `Pty` capability");
+    assert!(!code.contains("\"pty\""), "hut_proto::caps still names a `pty` capability");
+    for row in command_caps() {
+        if let Route::Cap(cap) = row.route {
+            assert_ne!(cap.name(), "pty", "{} is routed to a `pty` capability", row.name);
+        }
+    }
+}
+
+#[test]
+fn the_server_serves_no_terminal_command() {
+    use hut_proto::caps::{served_by_server, COMPANIONS};
+    for cmd in ["pty_spawn", "pty_write", "pty_resize", "pty_kill"] {
+        assert!(!served_by_server(cmd), "{cmd} is still served by hut-server");
+        assert!(!COMPANIONS.contains(&cmd), "{cmd} is still a server companion");
+    }
+    assert_eq!(COMPANIONS.as_slice(), ["fs_unwatch", "fs_watch_files", "unwatch_worktrees", "lsp_install_cancel"]);
+}
+
+#[test]
+fn an_ssh_workspaces_terminals_still_ride_their_ssh_channel() {
+    use hut_proto::caps::{carrier, Carrier, ConnKind};
+    assert_eq!(command_cap("pty_spawn").map(|c| c.route), Some(Route::SshTerminal));
+    for cmd in ["pty_spawn", "pty_write", "pty_resize", "pty_kill"] {
+        assert_eq!(carrier(cmd, ConnKind::Ssh), Carrier::SshChannel, "{cmd} on an SSH workspace");
+        assert_eq!(carrier(cmd, ConnKind::Local), Carrier::App, "{cmd} on a local workspace");
+    }
+}

@@ -27,9 +27,13 @@
 //!   the dropped file or folder is on the client's machine, so the request
 //!   carries its contents (below);
 //! - since Phase 6 every capability is served: the Hello advertises all
-//!   seven, and no routed command is refused as unserved or left without a
-//!   handler (the per-cap behavior is pinned in watch.rs, lsp.rs, pty.rs
-//!   and agents.rs);
+//!   six, and no routed command is refused as unserved or left without a
+//!   handler (the per-cap behavior is pinned in watch.rs, lsp.rs and
+//!   agents.rs);
+//! - no terminal is served: the `pty` capability, which only paired
+//!   devices' terminals used, went with them (coordinator decision
+//!   2026-09-26). An SSH workspace's terminals keep their own SSH channel,
+//!   as Zed's do, so `pty_*` is an unknown command here;
 //! - T4.2: a tree expanded three levels deep costs at most one request per
 //!   level (fs_list takes a `depth`, answered with `hut_core::fs::list_tree`).
 
@@ -390,7 +394,7 @@ fn hello_advertises_every_cap() {
     let _ = daemon.wait();
     let mut caps = hello.caps.clone();
     caps.sort();
-    assert_eq!(caps, ["agents", "fs", "git", "lsp", "pty", "search", "watch"], "{:?}", hello.caps);
+    assert_eq!(caps, ["agents", "fs", "git", "lsp", "search", "watch"], "{:?}", hello.caps);
 }
 
 // ---------------------------------------------------------------------------
@@ -533,8 +537,7 @@ fn malformed_args_are_a_bug_at_stage_command() {
     ping_ok(&mut server.link, &mut server.s);
 }
 
-/// Every command the cap table routes to the server (the peer's terminal
-/// included) has a handler: with no args it may fail as a malformed request
+/// Every command the cap table routes to a capability has a handler: with no args it may fail as a malformed request
 /// (`Bug`), but never as an unserved capability or an unhandled command.
 /// The daemon runs with a bare PATH and its own temp `$HOME`, so the
 /// commands that need no args touch nothing real.
@@ -545,7 +548,7 @@ fn every_routed_command_has_a_handler() {
     let mut server = Server::start_in(home);
     let routed: Vec<&str> = command_caps()
         .iter()
-        .filter(|c| matches!(c.route, Route::Cap(_) | Route::SshTerminal))
+        .filter(|c| matches!(c.route, Route::Cap(_)))
         .map(|c| c.name)
         .collect();
     assert!(routed.len() > 80, "the table routes every cap's commands: {routed:?}");
@@ -568,7 +571,7 @@ fn every_routed_command_has_a_handler() {
 #[test]
 fn the_unrouted_companions_are_served() {
     let mut server = Server::start();
-    for cmd in ["fs_unwatch", "fs_watch_files", "pty_write", "pty_resize", "pty_kill", "unwatch_worktrees", "lsp_install_cancel"] {
+    for cmd in ["fs_unwatch", "fs_watch_files", "unwatch_worktrees", "lsp_install_cancel"] {
         if let Err(e) = server.call(cmd, json!({})) {
             let r = remote(&e);
             assert!(
@@ -578,6 +581,31 @@ fn the_unrouted_companions_are_served() {
         }
     }
     ping_ok(&mut server.link, &mut server.s);
+}
+
+/// hut-server serves no terminal: `pty_spawn` and its companions are
+/// unknown commands (a `Bug` naming the command), refused before anything
+/// runs, and the daemon carries on serving what it does serve. An SSH
+/// workspace's terminals never reach it; they keep their own SSH channel.
+#[test]
+fn no_terminal_command_is_served() {
+    let mut server = Server::start();
+    let dir = p(&server.dir("t"));
+    for (cmd, args) in [
+        ("pty_spawn", json!({ "termId": "t1", "cwd": dir, "cols": 80, "rows": 24 })),
+        ("pty_write", json!({ "termId": "t1", "data": "echo hi\n" })),
+        ("pty_resize", json!({ "termId": "t1", "cols": 100, "rows": 30 })),
+        ("pty_kill", json!({ "termId": "t1" })),
+    ] {
+        let e = server.call(cmd, args).expect_err(cmd);
+        let r = remote(&e);
+        assert_eq!(r.stage, Stage::Command, "{cmd}: {r:?}");
+        assert_eq!(r.kind, Kind::Bug, "{cmd}: {r:?}");
+        assert_eq!(r.detail, format!("unknown command: {cmd}"), "{cmd}");
+    }
+    assert!(hut_server::handlers::check("pty_spawn").is_err(), "the check refuses a terminal before it is queued");
+    ping_ok(&mut server.link, &mut server.s);
+    server.ok("fs_list", json!({ "path": dir }));
 }
 
 // ---------------------------------------------------------------------------

@@ -39,14 +39,13 @@ pub const WAIT: Duration = Duration::from_secs(5);
 const TEST_IDLE_MS: &str = "20000";
 
 /// Env vars the harness never lets leak in from the developer's shell.
-const SCRUBBED: [&str; 7] = [
+const SCRUBBED: [&str; 6] = [
     "XDG_DATA_HOME",
     "XDG_RUNTIME_DIR",
     "XDG_STATE_HOME",
     "HUT_SERVER_FAULT",
     "HUT_SERVER_IDLE_MS",
     "HUT_SERVER_EVENT_BUDGET",
-    "HUT_SERVER_TMUX_SOCKET",
 ];
 
 // ---------------------------------------------------------------------------
@@ -908,66 +907,6 @@ impl Client {
             other => panic!("the flush is answered with Ack, got {other:?}"),
         }
     }
-}
-
-/// The text a terminal's `pty://output/<term_id>` events carry, in order.
-pub fn pty_text(events: &[Pushed], term_id: &str) -> String {
-    let name = format!("pty://output/{term_id}");
-    let mut bytes = Vec::new();
-    for e in events.iter().filter(|e| e.name == name) {
-        let chunk = e.payload["bytes"].as_array().unwrap_or_else(|| panic!("{name} without bytes: {}", e.payload));
-        bytes.extend(chunk.iter().map(|b| b.as_u64().expect("a byte") as u8));
-    }
-    String::from_utf8_lossy(&bytes).into_owned()
-}
-
-/// A tmux socket name no other test (or the user's `tmux -L hut`) uses.
-pub fn unique_tmux_socket(tag: &str) -> String {
-    use std::sync::atomic::{AtomicU32, Ordering};
-    static N: AtomicU32 = AtomicU32::new(0);
-    format!("hutsrv-{tag}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed))
-}
-
-/// Kills a test's own tmux server on drop, whatever the test did, and
-/// removes its socket file, which `kill-server` leaves behind.
-pub struct TmuxGuard {
-    pub socket: String,
-}
-
-impl TmuxGuard {
-    /// Where tmux keeps this server's socket:
-    /// `${TMUX_TMPDIR:-/tmp}/tmux-<uid>/<socket>`.
-    pub fn socket_path(&self) -> PathBuf {
-        let dir = std::env::var_os("TMUX_TMPDIR").filter(|d| !d.is_empty()).unwrap_or_else(|| "/tmp".into());
-        let uid = Command::new("id").arg("-u").output().expect("id -u").stdout;
-        PathBuf::from(dir).join(format!("tmux-{}", String::from_utf8_lossy(&uid).trim())).join(&self.socket)
-    }
-
-    /// `tmux -L <socket> <args>`'s stdout, empty when there is no server.
-    pub fn ctl(&self, args: &[&str]) -> String {
-        let out = Command::new(tmux_bin()).arg("-L").arg(&self.socket).args(args).env_remove("TMUX").output();
-        out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
-    }
-
-    /// Every window name on the server.
-    pub fn windows(&self) -> Vec<String> {
-        let mut w: Vec<String> = self.ctl(&["list-windows", "-a", "-F", "#{window_name}"]).lines().map(str::to_string).collect();
-        w.sort();
-        w.dedup();
-        w
-    }
-}
-
-impl Drop for TmuxGuard {
-    fn drop(&mut self) {
-        let _ = Command::new(tmux_bin()).args(["-L", &self.socket, "kill-server"]).env_remove("TMUX").output();
-        let _ = std::fs::remove_file(self.socket_path());
-    }
-}
-
-/// The tmux binary the pty tests drive their servers with.
-pub fn tmux_bin() -> PathBuf {
-    hut_core::pty::find_tmux(None).expect("tmux is not installed; the pty suite needs it (brew install tmux)")
 }
 
 /// The fixture's stub language server (docker/sshd-test/stub-lsp.py).

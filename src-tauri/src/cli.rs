@@ -1455,6 +1455,27 @@ mod tests {
         }
     }
 
+    // --- no workspace sync listener ---
+    // `th web --sync` opened a WebSocket that nothing dials since pairing's
+    // discovery went (coordinator decision 2026-09-26). Its flags are gone:
+    // a script still passing one must fail to parse rather than believe a
+    // listener is up. `--workspace` still loads and watches the document.
+
+    #[test]
+    fn th_web_takes_no_sync_listener_flags() {
+        for argv in [
+            &["th", "web", "--sync"][..],
+            &["th", "web", "--no-sync"],
+            &["th", "web", "--sync-port", "6768"],
+            &["th", "web", "--workspace", "/tmp/w", "--sync"],
+        ] {
+            assert!(Cli::try_parse_from(argv).is_err(), "{argv:?} parsed");
+        }
+        let cli = Cli::try_parse_from(["th", "web", "--workspace", "/tmp/w"]).expect("--workspace parses");
+        let Cmd::Web(web) = cli.cmd else { panic!("not `th web`") };
+        assert_eq!(web.opts.workspace.as_deref(), Some("/tmp/w"));
+    }
+
     #[test]
     fn remote_install_and_doctor_take_a_host_and_the_remote_settings() {
         let cli = Cli::try_parse_from([

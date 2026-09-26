@@ -1965,38 +1965,17 @@ mod tests {
             self.0.with_file_name(name)
         }
 
-        /// The tmux socket (`-L`) this home's daemons open terminals on.
-        fn tmux_socket(&self) -> String {
-            self.0.file_name().unwrap().to_string_lossy().into_owned()
-        }
-
         /// `transport` with nothing of the developer's reachable from the
         /// daemons it starts: a `PATH` of the stub `th` and `claude` and the
-        /// system directories (an agent launch never reaches the real CLIs),
-        /// and a tmux socket of the home's own (a terminal never lands on
-        /// the user's `tmux -L hut` server).
+        /// system directories (an agent launch never reaches the real CLIs).
         fn isolate(&self, transport: MemTransport) -> MemTransport {
-            transport
-                .with_env("PATH", format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", self.bin().display()))
-                .with_env(hut_server_tmux_socket_env(), self.tmux_socket())
+            transport.with_env("PATH", format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", self.bin().display()))
         }
-    }
-
-    /// `hut_server::TMUX_SOCKET_ENV` (the app doesn't link hut-server).
-    fn hut_server_tmux_socket_env() -> &'static str {
-        "HUT_SERVER_TMUX_SOCKET"
     }
 
     impl Drop for Home {
         fn drop(&mut self) {
-            // The test daemons idle out on their own (HUT_SERVER_IDLE_MS);
-            // the tmux server a terminal started doesn't.
-            if let Some(tmux) = hut_core::pty::find_tmux(None) {
-                let _ = std::process::Command::new(tmux)
-                    .args(["-L", &self.tmux_socket(), "kill-server"])
-                    .env_remove("TMUX")
-                    .output();
-            }
+            // The test daemons idle out on their own (HUT_SERVER_IDLE_MS).
             let _ = std::fs::remove_dir_all(&self.0);
             let _ = std::fs::remove_dir_all(self.bin());
         }
@@ -2112,7 +2091,7 @@ mod tests {
         use hut_proto::caps::{carrier, Carrier, ConnKind};
         for c in command_caps() {
             let want = carrier(c.name, ConnKind::Ssh) == Carrier::Session;
-            assert_eq!(<SshConn as SessionKey>::served(c.name), want, "{}", c.name);
+            assert_eq!(routes_through_server(c.name), want, "{}", c.name);
         }
     }
 
@@ -2161,38 +2140,6 @@ mod tests {
     }
 
     // ---- one session per conn (T3.2) -----------------------------------------
-
-    /// `close` ends a live session at once: its link is dropped, a handle anyone still holds fails its requests, the
-    /// chip goes back to idle, its companion records go, and the next
-    /// command opens a fresh session. Another host's session is untouched.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn closing_a_session_drops_its_link_at_once() {
-        let home = Home::new();
-        let h = Harness::new(&home);
-        let dir = home.path().to_string_lossy().into_owned();
-        let list = json!({ "path": dir });
-        h.sessions.call(&conn("box"), "fs_list", list.clone()).await.expect("fs_list on box");
-        h.sessions.call(&conn("other"), "fs_list", list.clone()).await.expect("fs_list on other");
-        let held = h.sessions.client(&conn("box")).await.unwrap();
-        assert_eq!(h.sessions.route("c1", "fs_watch", &json!({ "conn": { "host": "box" } })), Some(conn("box")));
-        assert!(h.sessions.is_connected(&conn("box")));
-
-        h.sessions.close(&conn("box")).await;
-
-        assert!(!h.sessions.is_connected(&conn("box")), "a closed session reads as connected");
-        assert_eq!(h.sessions.state(&conn("box"))["state"], "idle");
-        match held.request("fs_list", list.clone()).await {
-            Err(RequestError::Disconnected { .. }) => {}
-            other => panic!("a closed session's handle still answered: {other:?}"),
-        }
-        let last = h.events("remote://state").into_iter().rev().find(|s| s["conn"] == json!({ "host": "box" }));
-        assert_eq!(last.map(|s| s["state"].clone()), Some(json!("idle")));
-        assert!(h.sessions.routes.lock().unwrap().trees.values().all(|c| c != &conn("box")), "its tree record stayed");
-
-        assert!(h.sessions.is_connected(&conn("other")), "closing one host closed another");
-        h.sessions.call(&conn("box"), "fs_list", list).await.expect("a fresh session after the close");
-        assert_eq!(h.fresh_connects("box"), 2);
-    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn five_concurrent_first_commands_open_one_session() {

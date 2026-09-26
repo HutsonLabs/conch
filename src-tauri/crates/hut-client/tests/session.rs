@@ -38,6 +38,16 @@ fn client(host: &FakeHost, caps: &[&str]) -> (Arc<RemoteClient>, Events) {
 
 // ---- hello and caps ----------------------------------------------------------------
 
+/// The app's own `Hello` asks for every capability hut-server serves, in the
+/// app's order, and no `pty`: the server's terminal capability served only
+/// paired devices and went with them (coordinator decision 2026-09-26); an
+/// SSH workspace's terminals keep their own SSH channel.
+#[test]
+fn the_apps_hello_asks_for_every_served_cap_and_no_pty() {
+    let caps = hut_client::ClientConfig::new("ws").hello.caps;
+    assert_eq!(caps, ["fs", "search", "git", "watch", "lsp", "agents"]);
+}
+
 #[tokio::test(start_paused = true)]
 async fn hello_is_the_first_envelope_and_caps_are_negotiated_in_client_order() {
     let host = FakeHost::new();
