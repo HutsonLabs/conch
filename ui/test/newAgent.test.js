@@ -8,7 +8,7 @@
 // divergence between preview and execution is structurally impossible.
 //
 // bun has no DOM and no Tauri: same minimal-stub approach as
-// dashboard.test.js (FakeElement + a window.__TAURI__ shim installed before
+// fleetPalette.test.js (FakeElement + a window.__TAURI__ shim installed before
 // the module graph loads), with the module's injectable invoke seam.
 import { test, expect, beforeAll, beforeEach } from "bun:test";
 
@@ -284,7 +284,8 @@ beforeEach(() => {
   doc.body.childNodes = [];
 });
 
-// A cancelable CustomEvent stand-in — dashboard.js's openNewAgent contract.
+// A cancelable CustomEvent stand-in — the `new-agent-open` contract
+// initNewAgent claims.
 function openEvent(detail = {}) {
   return {
     type: "new-agent-open",

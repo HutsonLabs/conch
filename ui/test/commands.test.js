@@ -24,7 +24,7 @@ const sections = () => [
     items: [
       { keys: () => "⌘1 ⌘2", label: () => "Terminal / editor", on: ["1", "2"], run: noop },
       { keys: "⌘B", label: "Toggle the file sidebar", on: ["b"], run: noop },
-      { keys: "⌘⇧D", label: "Toggle the fleet panel", on: ["D"], hide: () => true, run: noop },
+      { keys: "⌘⇧E", label: "Toggle a switched-off experiment", on: ["E"], hide: () => true, run: noop },
       { keys: "⌘⌥← ⌘⌥→", label: "Previous / next open pane" }, // documentation only
     ],
   },
@@ -59,7 +59,7 @@ test("resolves function-valued keys and labels", () => {
 
 test("drops hidden entries and documentation-only rows", () => {
   const list = collectCommands({ globalSections: sections() });
-  expect(list.some((c) => c.title === "Toggle the fleet panel")).toBe(false);
+  expect(list.some((c) => c.title === "Toggle a switched-off experiment")).toBe(false);
   expect(list.some((c) => c.title === "Previous / next open pane")).toBe(false);
 });
 
@@ -107,16 +107,17 @@ test("ids are unique, and stable across calls", () => {
 });
 
 test("an id does not change when a function-valued label or chord changes shape", () => {
-  // ⌘1 ⌘2 ⌘3 loses its third chord when the fleet experiment is off; the
-  // remembered-recent id must survive that.
-  let fleet = true;
+  // A row whose chord and label follow an experiment (⌘1 ⌘2 ⌘3 losing its
+  // third chord while a third panel is switched off) keeps its
+  // remembered-recent id through the change.
+  let third = true;
   const secs = [{ title: "Panels", items: [
-    { keys: () => (fleet ? "⌘1 ⌘2 ⌘3" : "⌘1 ⌘2"),
-      label: () => (fleet ? "Terminal / editor / fleet" : "Terminal / editor"),
+    { keys: () => (third ? "⌘1 ⌘2 ⌘3" : "⌘1 ⌘2"),
+      label: () => (third ? "Terminal / editor / preview" : "Terminal / editor"),
       on: ["1", "2", "3"], run: noop },
   ] }];
   const on = collectCommands({ globalSections: secs })[0].id;
-  fleet = false;
+  third = false;
   const off = collectCommands({ globalSections: secs })[0].id;
   expect(on).toBe(off);
 });

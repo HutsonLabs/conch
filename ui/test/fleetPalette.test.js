@@ -4,6 +4,13 @@
 // label/cwd/host, the selected waiting row's permission sub-row, stale
 // dimming, and the keyboard (↑/↓, ↵ open, ⌘↵ open + anchor, esc).
 //
+// ↵ resumes the agent here, in the palette: it used to broadcast `agent-open`
+// for the fleet dashboard to handle, and the dashboard is gone (owner request
+// 2026-09-26). The terminal tab, the clipboard and the toast go through the
+// palette's seams (_setRunInNewTabForTest, _setToastForTest) — terminals.js
+// has no business loading under bun, and toast.js keeps its host element from
+// whichever test file touched it first.
+//
 // bun has no DOM and no Tauri. The palette touches `document` only at call
 // time, so the agentCard-style element stub works — plus a `window.__TAURI__`
 // shim installed *before* the module graph is imported (the settingsModal.test.js
@@ -12,6 +19,7 @@
 // injectable seam (_setAnchorsForTest), so the heavy anchors.js graph never
 // loads here and the anchor verbs are asserted directly.
 import { test, expect, beforeAll, beforeEach } from "bun:test";
+import { installDelegatingTauri } from "./support/tauriShim.js";
 
 // ---- DOM stub ---------------------------------------------------------------
 
@@ -131,6 +139,10 @@ const fire = (node, type, extra = {}) => {
 let fleetReply = null; // what the injected fleet fetcher resolves to
 let fetchCount = 0;
 let winEvents = []; // CustomEvents dispatched on window
+let ran = []; // resume lines spawned into a terminal tab
+let toasts = []; // [message, kind]
+let copied = []; // clipboard writes
+let log = []; // anchor verbs and spawns, interleaved, to pin their order
 
 const doc = {
   body: new FakeElement("body"),
@@ -160,7 +172,10 @@ const fakeAnchors = {
     anchorState.push(a);
     return a.id;
   },
-  setActiveAnchor: (id) => anchorCalls.push(["setActiveAnchor", id]),
+  setActiveAnchor: (id) => {
+    anchorCalls.push(["setActiveAnchor", id]);
+    log.push(["setActiveAnchor", id]);
+  },
   updateAnchor: (id, patch) => {
     anchorCalls.push(["updateAnchor", id, patch]);
     const a = anchorState.find((x) => x.id === id);
@@ -174,9 +189,7 @@ beforeAll(async () => {
   // tauri.js may already be in the suite's shared module registry with another
   // file's invoke stub — or not loaded at all, in which case it needs a window
   // to exist. Either way the palette's seams take over both legs below.
-  globalThis.window ??= {
-    __TAURI__: { core: { invoke: () => Promise.resolve() }, event: { listen: async () => () => {} } },
-  };
+  installDelegatingTauri();
   globalThis.window.dispatchEvent = (e) => winEvents.push(e);
   globalThis.document = doc;
   mod = await import("../src/fleetPalette.js");
@@ -185,6 +198,12 @@ beforeAll(async () => {
     fetchCount++;
     return Promise.resolve(fleetReply);
   });
+  mod._setRunInNewTabForTest(async (cmd) => {
+    ran.push(cmd);
+    log.push(["run", cmd]);
+  });
+  mod._setToastForTest((message, kind) => toasts.push([String(message), kind]));
+  globalThis.navigator = { clipboard: { writeText: (t) => (copied.push(t), Promise.resolve()) } };
 });
 
 // ---- fixtures ---------------------------------------------------------------
@@ -216,6 +235,7 @@ const agent = (id, hostKey, host, hostKind, extra = {}) => ({
 const AGENTS = [
   agent("a1", "local", "this mac", "local", {
     meta: { label: "release notes", cwd: "/Users/hutson/code/term.hut" },
+    resumeCommand: "claude --resume s-a1",
   }),
   agent("a2", "local", "this mac", "local", {
     state: "waiting-on-you",
@@ -227,6 +247,7 @@ const AGENTS = [
     state: "finished", stateDetail: { summary: "done" },
     conn: { host: "deck.local" }, live: false, mtime: NOW - 4 * 3600,
     meta: { label: "nightly triage", cwd: "/home/hut/work/term.hut" },
+    resumeCommand: "claude --resume s-a3",
   }),
   agent("a4", "ssh:@deck.local:0", "ssh deck.local", "ssh", {
     conn: { host: "deck.local" }, mtime: NOW - 72 * 60,
@@ -269,6 +290,10 @@ beforeEach(() => {
   fleetReply = null;
   fetchCount = 0;
   winEvents = [];
+  ran = [];
+  toasts = [];
+  copied = [];
+  log = [];
   anchorState = [];
   anchorCalls = [];
   doc.body.childNodes = [];
@@ -467,26 +492,22 @@ test("esc closes the palette", async () => {
   expect(pal()).toBeNull();
 });
 
-test("↵ opens: closes the palette and broadcasts agent-open with the whole entry", async () => {
+test("↵ resumes the agent's own session in a terminal tab, in its cwd", async () => {
   await open();
   fire(input(), "keydown", { key: "Enter" });
   await settle();
   expect(pal()).toBeNull();
-  expect(winEvents.map((e) => e.type)).toEqual(["agent-open"]);
-  const d = winEvents[0].detail;
-  expect(d.agentId).toBe("a1");
-  // The entry rides along so the handler needs no snapshot of its own — the
-  // resume command lives on it.
-  expect(d.agent.id).toBe("a1");
-  expect(d.conn).toBeNull();
-  expect(d.cwd).toBe("/Users/hutson/code/term.hut");
-  expect(d.anchored).toBe(false);
+  // The command is the runtime's (fleet.rs stamps it on the entry); the cd is
+  // the palette's, because a new tab spawns in the active workspace, which is
+  // very often not the agent's.
+  expect(ran).toEqual(["cd '/Users/hutson/code/term.hut' && claude --resume s-a1"]);
   // No anchor covered this agent and plain ↵ never creates or rebinds one.
-  expect(d.anchorId).toBeNull();
   expect(anchorCalls).toEqual([]);
+  // Nobody is left to hear a broadcast: the palette opens the agent itself.
+  expect(winEvents.map((e) => e.type)).not.toContain("agent-open");
 });
 
-test("⌘↵ opens AND anchors: creates the local anchor for the agent's cwd", async () => {
+test("⌘↵ opens AND anchors: creates the local anchor, then resumes in it", async () => {
   await open();
   fire(input(), "keydown", { key: "Enter", metaKey: true });
   await settle();
@@ -496,9 +517,12 @@ test("⌘↵ opens AND anchors: creates the local anchor for the agent's cwd", a
   const id = anchorCalls[1][1];
   expect(anchorCalls[1]).toEqual(["updateAnchor", id, { agentId: "a1" }]);
   expect(anchorCalls[2]).toEqual(["setActiveAnchor", id]);
-  const d = winEvents.find((e) => e.type === "agent-open").detail;
-  expect(d.anchored).toBe(true);
-  expect(d.anchorId).toBe(id);
+  // The tab spawns after the switch, so it opens in the agent's workspace.
+  expect(log).toEqual([
+    ["setActiveAnchor", id],
+    ["run", "cd '/Users/hutson/code/term.hut' && claude --resume s-a1"],
+  ]);
+  expect(winEvents.map((e) => e.type)).not.toContain("agent-open");
 });
 
 test("⌘↵ on a remote agent never mints an SSH anchor silently", async () => {
@@ -507,13 +531,46 @@ test("⌘↵ on a remote agent never mints an SSH anchor silently", async () => 
   fire(input(), "keydown", { key: "Enter", metaKey: true });
   await settle();
   expect(anchorCalls).toEqual([]); // no anchor to activate, none created
-  const d = winEvents.find((e) => e.type === "agent-open").detail;
-  expect(d.agentId).toBe("a6");
-  expect(d.anchored).toBe(true);
-  expect(d.anchorId).toBeNull();
 });
 
-test("↵ on an agent whose workspace is already anchored activates that anchor", async () => {
+test("an agent with nothing to resume says so instead of doing nothing", async () => {
+  await open();
+  fire(input(), "keydown", { key: "ArrowUp" }); // a6: its runtime left no resume line
+  fire(input(), "keydown", { key: "Enter" });
+  await settle();
+  expect(ran).toEqual([]);
+  expect(copied).toEqual([]);
+  expect(toasts.map(([m]) => m).join("\n")).toContain("can't be resumed");
+});
+
+test("a remote agent's resume is copied for its host, not spawned into a local shell", async () => {
+  // There is no local tab that would be on deck.local, so hand over the exact
+  // line to run there.
+  await open();
+  for (let i = 0; i < 3; i++) fire(input(), "keydown", { key: "ArrowDown" }); // to a3
+  fire(input(), "keydown", { key: "Enter" });
+  await settle();
+  expect(ran).toEqual([]);
+  expect(copied).toEqual(["cd '/home/hut/work/term.hut' && claude --resume s-a3"]);
+  expect(toasts.map(([m]) => m).join("\n")).toContain("run it on deck.local");
+});
+
+test("a cwd with a quote in it is still one argument", async () => {
+  fleetReply = {
+    hosts: [HOSTS[3]],
+    agents: [agent("q1", "local", "this mac", "local", {
+      meta: { label: "quoted", cwd: "/Users/u/it's here" },
+      resumeCommand: "claude --resume s-q1",
+    })],
+  };
+  mod.openFleetPalette();
+  await settle();
+  fire(input(), "keydown", { key: "Enter" });
+  await settle();
+  expect(ran).toEqual([`cd '/Users/u/it'\\''s here' && claude --resume s-q1`]);
+});
+
+test("↵ on an agent whose workspace is already anchored activates that anchor first", async () => {
   anchorState = [
     { id: "aX", path: "/Users/hutson/code/term.hut", agentId: "a1", connection: null },
   ];
@@ -521,9 +578,10 @@ test("↵ on an agent whose workspace is already anchored activates that anchor"
   fire(input(), "keydown", { key: "Enter" });
   await settle();
   expect(anchorCalls).toEqual([["setActiveAnchor", "aX"]]);
-  const d = winEvents.find((e) => e.type === "agent-open").detail;
-  expect(d.agentId).toBe("a1");
-  expect(d.anchorId).toBe("aX");
+  expect(log).toEqual([
+    ["setActiveAnchor", "aX"],
+    ["run", "cd '/Users/hutson/code/term.hut' && claude --resume s-a1"],
+  ]);
 });
 
 test("an SSH agent finds its anchor by cwd + connection identity", async () => {

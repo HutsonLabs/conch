@@ -39,6 +39,23 @@ export function _setFleetFetchForTest(fn) {
   fetchFleet = fn;
 }
 
+// SKELETON (red: noexp) — ↵ resumes the chosen agent here now that the
+// `agent-open` handler it relied on is gone. The implementer wires these
+// seams into choose(): a terminal tab for a local agent, the clipboard and a
+// toast for a remote one or one with nothing to resume.
+let runTab = async () => {
+  throw new Error("todo: resume the agent in a terminal tab");
+};
+export function _setRunInNewTabForTest(fn) {
+  runTab = fn;
+}
+let say = () => {
+  throw new Error("todo: toast");
+};
+export function _setToastForTest(fn) {
+  say = fn;
+}
+
 export const PLACEHOLDER = "agents everywhere — filter by label, cwd, or host";
 export const WAIT_HINT = "is waiting for permission — ↵ opens the session to answer it";
 
