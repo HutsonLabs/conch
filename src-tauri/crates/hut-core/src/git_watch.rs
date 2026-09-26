@@ -207,8 +207,8 @@ struct StatusV2 {
 }
 
 /// One snapshot entry: the combined `status` letter, split `index`/`work`
-/// letters, conflicts as "C" on the working side only (`git::changed_files`'
-/// semantics).
+/// letters, conflicts as "C" on the working side only, so the stage button
+/// doesn't invite a half-merge.
 fn entry(xy: &str, path: &str, orig: Option<&str>, unmerged: bool, untracked: bool) -> Value {
     let status = if unmerged {
         "C"

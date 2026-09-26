@@ -601,8 +601,7 @@ conformance! {
     content_search_empty_query,
     content_search_bad_regex,
     git_status_repo,
-    git_status_not_a_repo,
-    git_changed_files_repo;
+    git_status_not_a_repo;
     lsp_start_reports_ready,
     lsp_start_missing_server,
     lsp_hover_word,
@@ -1281,38 +1280,6 @@ mod cases {
         assert_eq!(s["op"], Value::Null);
         let err = s["error"].as_str().expect("error string");
         assert!(err.starts_with("fatal: not a git repository"), "{err}");
-    }
-
-    /// Per-file status in porcelain order, with the index and work-tree
-    /// letters split. Untracked entries report `U` on the work side, and
-    /// `orig` is set only for renames and copies.
-    pub fn git_changed_files_repo(c: &mut Ctx) {
-        let repo = c.repo();
-        let files = c.ok("git_changed_files", json!({ "path": repo }));
-        let want = c.fx.sh(&format!("cd {} && git status --porcelain", q(&repo)));
-        assert_eq!(
-            want,
-            " M README.md\n D gone.txt\nA  staged.txt\n?? broken-link\n?? link-to-readme\n\
-             ?? link-to-src\n?? new.txt\n?? node_modules/\n",
-            "the seeded repo drifted; update seed-repo.sh or this case"
-        );
-        let row = |path: &str, status: &str, index: &str, work: &str| {
-            json!({ "path": path, "status": status, "index": index, "work": work,
-                    "conflicted": false, "orig": null })
-        };
-        assert_eq!(
-            files,
-            json!([
-                row("README.md", "M", "", "M"),
-                row("gone.txt", "D", "", "D"),
-                row("staged.txt", "A", "A", ""),
-                row("broken-link", "U", "", "U"),
-                row("link-to-readme", "U", "", "U"),
-                row("link-to-src", "U", "", "U"),
-                row("new.txt", "U", "", "U"),
-                row("node_modules/", "U", "", "U"),
-            ])
-        );
     }
 
     // lsp ------------------------------------------------------------------------

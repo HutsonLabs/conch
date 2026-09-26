@@ -36,8 +36,9 @@ process liveness, exit code, output tail and `git status`.
 - **⌘⇧A is where you find the work.** The fleet palette opens over whatever
   you're doing: every agent on every host, local and remote, with its state
   and when it last moved. ↵ resumes the one you pick; ⌘↵ also makes its repo
-  the active workspace. ⌥⌫ stops the selected agent (its transcript stays);
-  ⇧⌥⌫ deletes it, directory and all, after a confirm.
+  the active workspace. The palette only finds and opens agents: nothing in
+  the app answers, stops or deletes one, and dead agents' directories are
+  pruned after 14 days.
 - **Auth is inherited**: the spawned CLI reads its own keychain /
   `~/.claude` credentials, so term.hut has zero Anthropic auth code.
 - **Sessions outlive the app.** The CLI isn't a child process — it runs
@@ -50,10 +51,10 @@ process liveness, exit code, output tail and `git status`.
 - Permission mode is selectable per agent at launch (accept edits / default /
   plan / bypass). An interactive session answers its own per-tool prompts in the
   TUI. Unattended agents have nobody at a TUI, so one that stalls on a
-  permission prompt shows as **waiting on you** in ⌘⇧A, where ⌥A allows the
-  pending tool once and ⌥D denies it. That answer goes over the CLI's control
-  protocol, which is officially undocumented; ↵ would resume the session in a
-  second process and leave the stalled one waiting. For finer gating, use
+  permission prompt shows as **waiting on you** in ⌘⇧A, with the pending tool
+  and command. term.hut doesn't answer it: ↵ would resume the session in a
+  second process and leave the stalled one waiting, so pick a permission mode
+  that won't stall an agent nobody is watching. For finer gating, use
   permission modes + `~/.claude/settings.json` allow/deny rules or
   `PreToolUse` hooks.
 
@@ -90,8 +91,8 @@ cron started it and when.
 
 Unattended runs want `--permission-mode acceptEdits` so no permission prompt
 stalls them overnight — there is nobody attached to answer one. An agent that
-stalls anyway shows as **waiting on you** in ⌘⇧A until ⌥A or ⌥D answers
-it there. For finer gating than a
+stalls anyway shows as **waiting on you** in ⌘⇧A, and stays blocked until its
+process is ended (its pid is in the agent dir). For finer gating than a
 mode, use `~/.claude/settings.json` allow/deny rules or `PreToolUse` hooks;
 they apply to spawned agents like any other `claude` session.
 

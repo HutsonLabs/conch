@@ -4,21 +4,15 @@
 // Data is one `fleet_list` invoke — the Rust fan-out across this machine and
 // every connected SSH host — refreshed on open
 // and lightly polled while the palette is up. Status is read from the agent
-// dirs (~/.term-hut/agents) without attaching: the footer says so, and a
-// stalled permission prompt is one keystroke from unblocked — ⌥A allows the
-// pending tool once and ⌥D denies it, over the CLI's control protocol
-// (agent_answer_permission). That answer lives here because nothing else can
-// give it: ↵ resumes the session in a second process, and the headless one
-// stays blocked on its prompt until something writes the reply to its FIFO.
-// The answer names the request that was on screen (the adapter's requestId),
-// so a prompt that changed between the poll and the keypress is refused
-// rather than approved unseen.
+// dirs (~/.term-hut/agents) without attaching: the footer says so.
 //
-// Stopping and deleting an agent live here for the same reason: nothing else
-// in the app reaches agent_stop / agent_forget, and without them agents pile
-// up in ~/.term-hut/agents on every host. ⌥⌫ stops the selected agent (its
-// dir and transcript stay); ⇧⌥⌫ deletes it, running or not, behind the app's
-// confirm, because the transcript goes with the dir.
+// The palette is a read-only list (owner decision 2026-09-26; "Agent control
+// leaves the UI" in docs/plans/remote-server.md's Coordinator log): it opens
+// agents and controls none. A stalled permission prompt shows its pending
+// tool and command, and the hint says only that the agent is waiting — ↵
+// would resume the session in a second process and leave the headless one
+// blocked on its prompt, so nothing here claims to answer it. Dead agents
+// are pruned by the listing after 14 days.
 //
 // ↵ opens the selected agent's own session in a terminal tab; ⌘↵ opens AND
 // anchors — it activates (or, for a local agent, creates via anchorFolder)
@@ -28,7 +22,7 @@
 // cwd first, a remote one by copying that same line for its host.
 import { invoke } from "./tauri.js";
 import { div, el, tildify } from "./dom.js";
-import { toast, confirmDialog } from "./toast.js";
+import { toast } from "./toast.js";
 import { copyText } from "./clipboard.js";
 
 // The anchor half of ⌘↵ lives in anchors.js, imported lazily at choose time:
@@ -61,22 +55,6 @@ let runTab = async (command) => (await import("./terminals.js")).runInNewTab(com
 export function _setRunInNewTabForTest(fn) {
   runTab = fn;
 }
-// The answer leg, seamed like the fetcher and for the same reason.
-let answerPermission = (args) => invoke("agent_answer_permission", args);
-export function _setAnswerForTest(fn) {
-  answerPermission = fn;
-}
-// Stop and delete, seamed like the answer leg: (command, args) → invoke.
-let lifecycleCall = (command, args) => invoke(command, args);
-export function _setLifecycleForTest(fn) {
-  lifecycleCall = fn;
-}
-// Deleting is irreversible, so it goes through the app's confirm modal —
-// seamed because the suite's document stub runs no real modal.
-let confirmFn = (opts) => confirmDialog(opts);
-export function _setConfirmForTest(fn) {
-  confirmFn = fn;
-}
 // The toast, seamed too: toast.js keeps its host element from whichever test
 // file touched it first, so the tests read what was said here instead.
 let say = (message, kind) => toast(message, kind);
@@ -85,11 +63,10 @@ export function _setToastForTest(fn) {
 }
 
 export const PLACEHOLDER = "agents everywhere — filter by label, cwd, or host";
-/// The waiting sub-row's instruction. The answer keys when the runtime takes
-/// an answer — ↵ would resume a second process and leave this one blocked —
-/// and ↵ only for a runtime that can't, where opening the session is the way.
-export const WAIT_HINT = "is waiting for permission — ⌥A allows it once, ⌥D denies it";
-export const WAIT_HINT_OPEN = "is waiting for permission — ↵ opens the session to answer it";
+/// The waiting sub-row's hint, the same for every runtime and host. It states
+/// the fact and promises no way to answer: ↵ would resume a second process and
+/// leave this one blocked on its prompt.
+export const WAIT_HINT = "is waiting for permission";
 
 /// How often the open palette re-reads the fleet. Light on purpose: each tick
 /// is one fleet_list, served per-host from the backend's snapshot cache.
@@ -324,122 +301,8 @@ function agentRow(a, i) {
   return row;
 }
 
-/// Whether the palette can answer this agent's pending prompt: it is waiting
-/// on a tool permission, its host is still answering (a stale row is only the
-/// last thing an unreachable host said, and an answer could only fail against
-/// it), and its runtime speaks a control protocol (an entry that doesn't say,
-/// from before the field, is the default claude runtime).
-function answerable(a) {
-  return (
-    !!a &&
-    !a.stale &&
-    a.state === "waiting-on-you" &&
-    a.stateDetail?.reason === "permission" &&
-    a.capabilities?.answerPermission !== false
-  );
-}
-
-/// Allow once or deny the pending permission, addressed to the agent's own
-/// host and to the request on screen (null from a host whose entries predate
-/// the field: the backend then answers whatever is pending). The palette
-/// stays up and re-reads the fleet, so the row leaves the waiting state in
-/// place of a toast being the only proof. Losing the claim to another viewer
-/// is a result, not an error — it says who answered, and never "allowed".
-async function answer(a, decision) {
-  const label = labelOf(a);
-  try {
-    const r = await answerPermission({
-      agentId: a.id,
-      decision,
-      requestId: a.stateDetail?.requestId ?? null,
-      conn: a.conn ?? null,
-    });
-    if (r?.sent === false) {
-      say(r.message || `${label}'s prompt was already answered`, "info");
-    } else {
-      const tool = r?.tool || a.stateDetail?.tool || "the tool";
-      say(`${decision === "deny" ? "denied" : "allowed"} ${tool} for ${label}`, "info");
-    }
-  } catch (e) {
-    say(`couldn't answer ${label}: ${e?.message ?? e}`, "error");
-  }
-  refresh();
-}
-
-/// Whether ⌥⌫ / ⇧⌥⌫ may act on this agent: only while its host answers — a
-/// stale row can't be reached to stop or delete. Says so when not.
-function reachable(a) {
-  if (!a) return false;
-  if (a.stale) {
-    say(`${labelOf(a)} is on a host that isn't answering`, "info");
-    return false;
-  }
-  return true;
-}
-
-/// ⌥⌫: kill the agent's process on its own host, keeping its dir, so the
-/// transcript stays readable and ↵ can still resume it.
-async function stop(a) {
-  if (!reachable(a)) return;
-  const label = labelOf(a);
-  if (!a.live) {
-    say(`${label} isn't running`, "info");
-    return;
-  }
-  try {
-    await lifecycleCall("agent_stop", { agentId: a.id, conn: a.conn ?? null });
-    say(`stopped ${label}`, "info");
-  } catch (e) {
-    say(`couldn't stop ${label}: ${e?.message ?? e}`, "error");
-  }
-  refresh();
-}
-
-/// ⇧⌥⌫: stop the agent if it runs and delete its dir, after the confirm.
-async function forget(a) {
-  if (!reachable(a)) return;
-  const label = labelOf(a);
-  const ok = await confirmFn({
-    title: "Delete this agent?",
-    body:
-      `${label} — its directory in ~/.term-hut/agents, transcript and all, ` +
-      "is removed. A running agent is stopped first. This can't be undone.",
-    confirmLabel: "delete",
-    danger: true,
-  });
-  if (!ok) return;
-  try {
-    await lifecycleCall("agent_forget", { agentId: a.id, conn: a.conn ?? null });
-    say(`deleted ${label}`, "info");
-  } catch (e) {
-    say(`couldn't delete ${label}: ${e?.message ?? e}`, "error");
-  }
-  refresh();
-}
-
-/// The answer keys under the permission ask, clickable too. mousedown, as on
-/// the rows: a click would blur the input and close the palette first.
-function answerRow(a) {
-  const row = div("qopen-item subrow answer-row");
-  row.appendChild(el("span", "abadge"));
-  for (const [cls, key, label, decision] of [
-    ["answer-allow", "⌥A", "allow once", "allow"],
-    ["answer-deny", "⌥D", "deny", "deny"],
-  ]) {
-    const btn = el("button", "answer-btn " + cls);
-    btn.appendChild(el("b", null, key));
-    btn.append(` ${label}`);
-    btn.addEventListener("mousedown", (e) => {
-      e.preventDefault();
-      answer(a, decision);
-    });
-    row.appendChild(btn);
-  }
-  return row;
-}
-
 /// The selected waiting-on-you row's expansion: pending tool + the command
-/// in a chip + how to answer it from here.
+/// in a chip + the waiting hint.
 function waitingSubRow(a) {
   const d = a.stateDetail ?? {};
   const row = div("qopen-item subrow");
@@ -450,7 +313,7 @@ function waitingSubRow(a) {
     body.appendChild(el("span", "chip", d.command));
     body.append(" ");
   }
-  body.append(answerable(a) ? WAIT_HINT : WAIT_HINT_OPEN);
+  body.append(WAIT_HINT);
   row.appendChild(body);
   return row;
 }
@@ -470,15 +333,13 @@ function render() {
     nodes.push(groupHeader(g));
     for (const a of g.agents) {
       nodes.push(agentRow(a, i));
-      // The selected waiting row expands its pending permission ask, and
-      // the keys that answer it when its runtime can take an answer.
+      // The selected waiting row expands its pending permission ask.
       if (
         i === sel &&
         a.state === "waiting-on-you" &&
         a.stateDetail?.reason === "permission"
       ) {
         nodes.push(waitingSubRow(a));
-        if (answerable(a)) nodes.push(answerRow(a));
       }
       i++;
     }
@@ -511,16 +372,6 @@ function onKey(e) {
   } else if (e.key === "Enter") {
     e.preventDefault();
     choose(flat[sel], { anchor: !!e.metaKey });
-  } else if (e.altKey && !e.metaKey && !e.ctrlKey && (e.code === "KeyA" || e.code === "KeyD")) {
-    // By physical key: on a Mac the option layer reports ⌥A as "å".
-    // Swallowed either way, so the glyph never lands in the filter.
-    e.preventDefault();
-    if (answerable(flat[sel])) answer(flat[sel], e.code === "KeyA" ? "allow" : "deny");
-  } else if (e.altKey && !e.metaKey && !e.ctrlKey && e.key === "Backspace") {
-    // Swallowed, so ⌥⌫ never word-deletes in the filter.
-    e.preventDefault();
-    if (e.shiftKey) forget(flat[sel]);
-    else stop(flat[sel]);
   }
 }
 
@@ -541,8 +392,6 @@ const FOOT_HINTS = [
   ["↵", "open"],
   ["⌘↵", "open + anchor"],
   ["esc", "close"],
-  ["⌥⌫", "stop"],
-  ["⇧⌥⌫", "delete"],
 ];
 
 function footRow() {
@@ -619,8 +468,7 @@ export function openFleetPalette() {
 // .qopen-foot) is reused untouched; agent-cards.css provides the global
 // .state-chip/.st-* set. This block adds only what the fleet rows need:
 // the search-icon input row, badges/chips scoped to the palette, group
-// headers, the host chip, recency, the waiting sub-row and its answer keys,
-// and stale dimming.
+// headers, the host chip, recency, the waiting sub-row, and stale dimming.
 const CSS = `
 .fleet-inputrow{display:flex;align-items:center;gap:0.5rem;
   border-bottom:1px solid var(--border);padding-left:0.875rem}
@@ -652,12 +500,6 @@ const CSS = `
   padding:1px 5px;border-radius:5px}
 .fleet-palette .qopen-item.subrow{padding-top:0}
 .fleet-palette .subrow .abadge{background:transparent;animation:none}
-.fleet-palette .answer-row{gap:0.375rem}
-.fleet-palette .answer-btn{font:inherit;font-size:0.6875rem;color:var(--subtext);
-  background:var(--bg-alt);border:1px solid var(--border);border-radius:0.3125rem;
-  padding:0 0.375rem;cursor:pointer}
-.fleet-palette .answer-btn:hover{color:var(--text);border-color:var(--border-strong)}
-.fleet-palette .answer-btn b{font-weight:600;color:var(--text)}
 .fleet-palette .qopen-group.stale,.fleet-palette .qopen-item.stale{opacity:0.45}
 `;
 

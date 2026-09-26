@@ -1,31 +1,21 @@
 //! T6.4, the rest of the `agents` capability (docs/plans/remote-server.md,
-//! Phase 6): what the fleet does with an agent besides launching, listing,
-//! stopping and forgetting it (those are in agents.rs). Each command runs on
-//! the daemon's host, with the daemon's `$HOME` and `$PATH`, and answers what
-//! the app's arm for that host answers (src-tauri answers.rs, agent_context.rs,
-//! claude.rs, and the session history in main.rs):
+//! Phase 6): what the app asks of an agent's host besides launching and
+//! listing agents (those are in agents.rs). Each command runs on the
+//! daemon's host, with the daemon's `$HOME` and `$PATH`, and answers what the
+//! app's arm for that host answers (src-tauri agent_context.rs, claude.rs):
 //!
-//! - `agent_answer_permission { agentId, decision, requestId? }`: an
-//!   unattached agent's permission answer, written into the agent's FIFO
-//!   through the claim guard, so a prompt is answered once whoever answers
-//!   second;
 //! - `agent_context { cwd }`: the context card's paths and counts;
 //! - `claude_trust_status { path }` / `claude_trust_grant { path }`: the
-//!   CLI's workspace trust in `~/.claude.json`;
-//! - `sessions_list`, `sessions_clear`, `session_delete { id }`,
-//!   `session_transcript { id }`: the CLI's transcripts under
-//!   `~/.claude/projects`.
+//!   CLI's workspace trust in `~/.claude.json`.
 //!
-//! Agents are fakes: a dir with a transcript, a FIFO, and the pid of a
-//! `sleep` the test kills.
+//! Answering an agent's permission prompt and the CLI's session history
+//! (`agent_answer_permission`, `sessions_*`, `session_*`) left with agent
+//! control in the UI (owner decision 2026-09-26); handlers.rs pins that the
+//! server no longer answers them.
 
 mod support;
 
-use std::io::Read;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Child;
-use std::time::Duration;
 
 use serde_json::{json, Value};
 
@@ -34,7 +24,6 @@ use support::*;
 struct Fx {
     home: Home,
     client: Client,
-    sleepers: Vec<Child>,
 }
 
 impl Fx {
@@ -42,7 +31,7 @@ impl Fx {
         let mut home = Home::new();
         home.set_env("PATH", "/usr/bin:/bin");
         let client = Client::connect(&home, "ws");
-        Self { home, client, sleepers: Vec::new() }
+        Self { home, client }
     }
 
     fn home(&self) -> &Path {
@@ -58,163 +47,6 @@ impl Fx {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(&p, body).unwrap();
         p
-    }
-
-    /// A fake agent dir: its transcript, a FIFO, and a pid that is alive
-    /// (a `sleep` this fixture kills) or not.
-    fn agent(&mut self, id: &str, transcript: &str, alive: bool) -> PathBuf {
-        let dir = self.home().join(".term-hut/agents").join(id);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("out.ndjson"), transcript).unwrap();
-        std::fs::write(dir.join("meta.jsonl"), "{}\n").unwrap();
-        let fifo = std::ffi::CString::new(dir.join("in").to_string_lossy().as_bytes()).unwrap();
-        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0, "mkfifo");
-        let pid = if alive {
-            let child = std::process::Command::new("sleep").arg("60").spawn().unwrap();
-            let pid = child.id();
-            self.sleepers.push(child);
-            pid
-        } else {
-            dead_pid()
-        };
-        std::fs::write(dir.join("pid"), format!("{pid}\n")).unwrap();
-        dir
-    }
-}
-
-impl Drop for Fx {
-    fn drop(&mut self) {
-        for c in &mut self.sleepers {
-            let _ = c.kill();
-            let _ = c.wait();
-        }
-    }
-}
-
-/// The FIFO's read end, opened before an answer is written so the bytes
-/// stay in the pipe for the test to read.
-struct FifoReader(std::fs::File);
-
-impl FifoReader {
-    fn open(agent_dir: &Path) -> Self {
-        let f = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(agent_dir.join("in"))
-            .unwrap();
-        Self(f)
-    }
-
-    /// Every whole line written so far.
-    fn lines(&mut self) -> Vec<Value> {
-        let mut buf = Vec::new();
-        let mut chunk = [0u8; 4096];
-        loop {
-            match self.0.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(n) => buf.extend_from_slice(&chunk[..n]),
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                Err(e) => panic!("reading the FIFO: {e}"),
-            }
-        }
-        String::from_utf8(buf)
-            .unwrap()
-            .lines()
-            .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("FIFO line {l:?}: {e}")))
-            .collect()
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Answers
-// ---------------------------------------------------------------------------
-
-const PERMISSION_TAIL: &str = concat!(
-    r#"{"type":"assistant","message":{"id":"m1","content":[]}}"#,
-    "\n",
-    r#"{"type":"control_request","request_id":"r-7","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"tu1","input":{"command":"ls"},"permission_suggestions":[{"type":"addRules"}]}}"#,
-    "\n",
-);
-
-/// Allow writes the CLI's `control_response` for the pending request into
-/// the FIFO and reports what it answered; a second answer to the same
-/// prompt loses the claim and writes nothing.
-#[test]
-fn a_permission_answer_is_written_once() {
-    let mut fx = Fx::new();
-    let dir = fx.agent("ag_perm1", PERMISSION_TAIL, true);
-    let mut fifo = FifoReader::open(&dir);
-
-    let r = fx.client.ok("agent_answer_permission", json!({ "agentId": "ag_perm1", "decision": "allow" }));
-    assert_eq!(r, json!({ "sent": true, "requestId": "r-7", "tool": "Bash", "decision": "allow" }));
-    assert_eq!(
-        fifo.lines(),
-        vec![json!({
-            "type": "control_response",
-            "response": {
-                "subtype": "success",
-                "request_id": "r-7",
-                "response": { "behavior": "allow", "updatedInput": { "command": "ls" }, "toolUseID": "tu1" },
-            },
-        })]
-    );
-
-    let again = fx.client.ok("agent_answer_permission", json!({ "agentId": "ag_perm1", "decision": "deny" }));
-    assert_eq!(again["sent"], false, "{again}");
-    assert_eq!(again["alreadyAnswered"]["state"], "answered", "{again}");
-    assert!(again["message"].as_str().unwrap().starts_with("already answered from "), "{again}");
-    assert!(fifo.lines().is_empty(), "the losing answer reached the FIFO");
-}
-
-/// "always" carries the request's permission suggestions.
-#[test]
-fn an_always_answer_carries_the_suggestions() {
-    let mut fx = Fx::new();
-    let dir = fx.agent("ag_perm2", PERMISSION_TAIL, true);
-    let mut fifo = FifoReader::open(&dir);
-    fx.client.ok("agent_answer_permission", json!({ "agentId": "ag_perm2", "decision": "always", "requestId": "r-7" }));
-    let lines = fifo.lines();
-    assert_eq!(lines.len(), 1, "{lines:?}");
-    assert_eq!(lines[0]["response"]["response"]["updatedPermissions"], json!([{ "type": "addRules" }]));
-}
-
-/// Failure paths: a bad decision, a stale request id, no pending request,
-/// a missing agent, a dead one, and a bad id are errors, and none of them
-/// writes to the FIFO or takes the claim.
-#[test]
-fn permission_answer_refusals() {
-    let mut fx = Fx::new();
-    let dir = fx.agent("ag_perm3", PERMISSION_TAIL, true);
-    let quiet = fx.agent("ag_quiet", "{\"type\":\"result\",\"uuid\":\"u1\"}\n", true);
-    let dead = fx.agent("ag_dead1", PERMISSION_TAIL, false);
-    let mut fifo = FifoReader::open(&dir);
-
-    let cases = [
-        (json!({ "agentId": "ag_perm3", "decision": "maybe" }), "bad decision: maybe (allow | always | deny)"),
-        (
-            json!({ "agentId": "ag_perm3", "decision": "allow", "requestId": "r-6" }),
-            "the pending request changed — refresh and try again",
-        ),
-        (
-            json!({ "agentId": "ag_quiet", "decision": "allow" }),
-            "no pending permission request — it may already be answered",
-        ),
-        (json!({ "agentId": "ag_none", "decision": "allow" }), "agent not found"),
-        (json!({ "agentId": "ag_dead1", "decision": "allow" }), "agent is not running — answer not sent"),
-        (json!({ "agentId": "../etc", "decision": "allow" }), "bad agent id: ../etc"),
-    ];
-    for (args, want) in cases {
-        let e = fx.client.err("agent_answer_permission", args.clone());
-        assert_eq!(e.message, want, "{args}");
-    }
-    assert!(fifo.lines().is_empty());
-    for d in [&dir, &quiet, &dead] {
-        let claims: Vec<_> = std::fs::read_dir(d)
-            .unwrap()
-            .flatten()
-            .filter(|e| e.file_name().to_string_lossy().starts_with("answered."))
-            .collect();
-        assert!(claims.is_empty(), "a refused answer took a claim in {}", d.display());
     }
 }
 
@@ -288,77 +120,4 @@ fn trust_grant_refuses_an_unparseable_file() {
     let e = fx.client.err("claude_trust_grant", json!({ "path": "/w" }));
     assert!(e.message.starts_with("refusing to modify ~/.claude.json: existing content is not valid JSON"), "{e:?}");
     assert_eq!(std::fs::read_to_string(fx.home().join(".claude.json")).unwrap(), "{ not json");
-}
-
-// ---------------------------------------------------------------------------
-// Session history
-// ---------------------------------------------------------------------------
-
-fn seed_sessions(fx: &Fx) {
-    fx.write(
-        ".claude/projects/-w/sess-a.jsonl",
-        concat!(
-            r#"{"type":"user","cwd":"/w","uuid":"u1","message":{"role":"user","content":"first prompt"}}"#,
-            "\n",
-            r#"{"type":"assistant","uuid":"u2","message":{"role":"assistant","content":[{"type":"text","text":"ok"}]}}"#,
-            "\n",
-            r#"{"type":"assistant","isSidechain":true,"message":{"role":"assistant","content":"side"}}"#,
-            "\n",
-            r#"{"type":"custom-title","customTitle":"named by me"}"#,
-            "\n",
-        ),
-    );
-    fx.write(
-        ".claude/projects/-v/sess-b.jsonl",
-        concat!(r#"{"type":"user","cwd":"/v","message":{"role":"user","content":"second prompt"}}"#, "\n"),
-    );
-    // sess-b is the older.
-    let old = std::time::SystemTime::now() - Duration::from_secs(3600);
-    let f = std::fs::File::options().write(true).open(fx.home().join(".claude/projects/-v/sess-b.jsonl")).unwrap();
-    f.set_modified(old).unwrap();
-}
-
-/// The listing: id, title (a custom title beats the prompt), cwd and mtime,
-/// newest first; no projects dir is an empty list.
-#[test]
-fn sessions_list_reads_the_clis_transcripts() {
-    let mut fx = Fx::new();
-    assert_eq!(fx.client.ok("sessions_list", json!({})), json!([]));
-    seed_sessions(&fx);
-    let v = fx.client.ok("sessions_list", json!({}));
-    let rows = v.as_array().unwrap();
-    assert_eq!(rows.len(), 2, "{v}");
-    assert_eq!((&rows[0]["id"], &rows[0]["title"], &rows[0]["cwd"]), (&json!("sess-a"), &json!("named by me"), &json!("/w")));
-    assert_eq!((&rows[1]["id"], &rows[1]["title"], &rows[1]["cwd"]), (&json!("sess-b"), &json!("second prompt"), &json!("/v")));
-    assert!(rows[0]["mtime"].as_u64().unwrap() > rows[1]["mtime"].as_u64().unwrap());
-}
-
-/// A transcript is its main-thread turns with their uuids.
-#[test]
-fn session_transcript_is_the_main_thread() {
-    let mut fx = Fx::new();
-    seed_sessions(&fx);
-    assert_eq!(
-        fx.client.ok("session_transcript", json!({ "id": "sess-a" })),
-        json!([
-            { "role": "user", "content": "first prompt", "uuid": "u1" },
-            { "role": "assistant", "content": [{ "type": "text", "text": "ok" }], "uuid": "u2" },
-        ])
-    );
-    assert_eq!(fx.client.err("session_transcript", json!({ "id": "sess-z" })).message, "session transcript not found");
-    assert_eq!(fx.client.err("session_transcript", json!({ "id": "../x" })).message, "bad session id");
-}
-
-/// Delete removes one transcript (false when there is none); clear removes
-/// them all and counts them.
-#[test]
-fn session_delete_and_clear() {
-    let mut fx = Fx::new();
-    seed_sessions(&fx);
-    assert_eq!(fx.client.ok("session_delete", json!({ "id": "sess-a" })), json!(true));
-    assert_eq!(fx.client.ok("session_delete", json!({ "id": "sess-a" })), json!(false));
-    assert!(!fx.home().join(".claude/projects/-w/sess-a.jsonl").exists());
-    assert_eq!(fx.client.err("session_delete", json!({ "id": "a/b" })).message, "bad session id");
-    assert_eq!(fx.client.ok("sessions_clear", json!({})), json!(1));
-    assert_eq!(fx.client.ok("sessions_list", json!({})), json!([]));
 }

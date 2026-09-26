@@ -1,7 +1,7 @@
 // agents: detached agents on this machine (plan, "Capabilities": `agents`),
 // from src-tauri/src/agents.rs, new_agent.rs and fleet.rs's dir snapshot.
-// See docs/detached-agents.md for the design. The app's local list, stop
-// and forget run through here; its spawn, the new-agent launch and the
+// See docs/detached-agents.md for the design. The app's local list runs
+// through here; its spawn, the new-agent launch and the
 // fleet snapshot still run the app's own copies of the same snippets.
 //
 // An agent is a process in a directory: `$HOME/.term-hut/agents/<id>/`
@@ -254,46 +254,6 @@ done
     )
 }
 
-// Per-agent snippets rather than whole scripts: a bulk stop or forget
-// concatenates one per agent so N agents still cost one shell.
-fn stop_script(id: &str) -> String {
-    format!(
-        r#"AGDIR={dir}
-pid=$(cat "$AGDIR/pid" 2>/dev/null | tr -d ' \n')
-[ -n "$pid" ] && kill "$pid" 2>/dev/null
-"#,
-        dir = dir_expr(id)
-    )
-}
-
-fn forget_script(id: &str) -> String {
-    format!(
-        r#"AGDIR={dir}
-pid=$(cat "$AGDIR/pid" 2>/dev/null | tr -d ' \n')
-[ -n "$pid" ] && kill "$pid" 2>/dev/null
-case "$AGDIR" in
-  */.term-hut/agents/*) rm -rf "$AGDIR" ;;
-esac
-"#,
-        dir = dir_expr(id)
-    )
-}
-
-/// Check every id, then run `each` for all of them in one script. Nothing
-/// is touched unless every id passes.
-fn bulk(host: &Host, ids: &[String], each: fn(&str) -> String) -> Result<(), CoreError> {
-    for id in ids {
-        check_id(id)?;
-    }
-    if ids.is_empty() {
-        return Ok(());
-    }
-    let mut script: String = ids.iter().map(|id| each(id)).collect();
-    script.push_str("exit 0\n");
-    host.run(&script)?;
-    Ok(())
-}
-
 // --- spawn --------------------------------------------------------------------------
 
 /// Everything a spawn needs (agents.rs SpawnParams, unchanged).
@@ -494,18 +454,6 @@ fn merge_meta(meta: Option<&Value>) -> Value {
         }
     }
     Value::Object(acc)
-}
-
-/// Kill agents' processes, keeping their dirs. Every id is checked before
-/// anything is killed.
-pub fn stop(host: &Host, ids: &[String]) -> Result<(), CoreError> {
-    bulk(host, ids, stop_script)
-}
-
-/// Kill agents and delete their dirs. Every id is checked before anything
-/// is killed.
-pub fn forget(host: &Host, ids: &[String]) -> Result<(), CoreError> {
-    bulk(host, ids, forget_script)
 }
 
 // --- snapshot --------------------------------------------------------------------------

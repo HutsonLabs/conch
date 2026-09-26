@@ -670,7 +670,7 @@ fn unacked_reads_are_resent_and_mutations_verified_first() {
     ];
     let mutations = [
         "fs_write_text", "fs_create", "fs_rename", "fs_trash", "fs_copy_in", "new_agent_launch",
-        "git_commit", "git_checkout", "git_stage", "agent_stop",
+        "git_commit", "git_checkout", "git_stage", "claude_trust_grant",
     ];
     for cmd in reads {
         assert_eq!(classify(cmd), RequestClass::Read, "{cmd}");

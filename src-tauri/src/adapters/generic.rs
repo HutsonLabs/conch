@@ -10,14 +10,14 @@
 // because nothing here could answer it.
 //
 // The exit code is *optional* on purpose. Claude agents' run.sh `exec`s the
-// CLI (so the recorded pid stays the one `agent_stop` kills) and records no
-// status; a runtime whose launcher does record one gets the sharper reading,
-// and one that doesn't degrades to the stderr/silence rule below. No adapter
-// is entitled to assume the file is there.
+// CLI (so the recorded pid stays the CLI's own, which liveness checks) and
+// records no status; a runtime whose launcher does record one gets the
+// sharper reading, and one that doesn't degrades to the stderr/silence rule
+// below. No adapter is entitled to assume the file is there.
 
 use serde_json::{json, Value};
 
-use super::{clip, last_stderr_line, AgentAdapter, AgentSnapshot, Caps, DirSnapshot, GONE_NOTE};
+use super::{clip, last_stderr_line, AgentAdapter, AgentSnapshot, DirSnapshot, GONE_NOTE};
 
 /// How much of a stdout line survives into a card summary — the same 500 the
 /// Claude adapter clips its summaries to.
@@ -26,11 +26,6 @@ const SUMMARY_CAP: usize = 500;
 pub(crate) struct GenericAdapter;
 
 impl AgentAdapter for GenericAdapter {
-    fn capabilities(&self) -> Caps {
-        // No control protocol, so nothing to answer.
-        Caps { answer_permission: false }
-    }
-
     fn derive(&self, live: bool, snap: &DirSnapshot) -> AgentSnapshot {
         let (state, detail) = if live {
             // A live process is working. Without a protocol there is no such

@@ -1,8 +1,8 @@
 // git: the read side of the git capability that the first slice moves out of
-// src-tauri: the anchor's status readout, the changed-files list, and the
-// current branch. Everything shells out to the host's `git` with prompts and
-// optional locks off, so a status poll never blocks on a credential prompt
-// or fights the user's own git for index.lock. That runner (`run`) is public
+// src-tauri: the anchor's status readout and the current branch. Everything
+// shells out to the host's `git` with prompts and optional locks off, so a
+// status poll never blocks on a credential prompt or fights the user's own
+// git for index.lock. That runner (`run`) is public
 // because the app's other local git commands go through it too, until they
 // move here in later slices.
 
@@ -27,22 +27,6 @@ pub struct Status {
     pub dirty: bool,
     pub error: Option<String>,
     pub op: Option<&'static str>,
-}
-
-/// One changed path, as the sidebar's git view shows it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ChangedFile {
-    /// The new path for a rename.
-    pub path: String,
-    /// Combined letter: M/A/D/R, U untracked, C conflicted.
-    pub status: &'static str,
-    /// Staged side's letter, "" for none.
-    pub index: &'static str,
-    /// Work-tree side's letter, "" for none.
-    pub work: &'static str,
-    pub conflicted: bool,
-    /// The original path, for renames and copies only.
-    pub orig: Option<String>,
 }
 
 /// One finished git run: stdout, stderr (both lossily decoded), and whether
@@ -219,73 +203,6 @@ pub fn operation(path: &Path) -> Option<&'static str> {
     } else {
         None
     }
-}
-
-/// Changed files from `git status --porcelain -z`, in git's order. A git
-/// failure is an error (`CoreError::Git`), never "no changes".
-pub fn changed_files(path: &Path) -> Result<Vec<ChangedFile>, CoreError> {
-    let o = run(path, &["status", "--porcelain", "-z"])?;
-    if !o.success {
-        return Err(CoreError::Git(o.stderr.trim().to_string()));
-    }
-    Ok(parse_status_z(&o.stdout))
-}
-
-/// The porcelain XY pairs that mean "unmerged" (git-status(1)): both
-/// modified, both added, both deleted, and the added/deleted-by-us/them
-/// mixes.
-fn is_conflict(xy: &str) -> bool {
-    matches!(xy, "DD" | "AU" | "UD" | "UA" | "DU" | "AA" | "UU")
-}
-
-/// Parse `git status --porcelain -z`. Paths are verbatim; a rename or copy
-/// record is followed by one more record holding the original path.
-pub fn parse_status_z(stdout: &str) -> Vec<ChangedFile> {
-    let mut files = vec![];
-    let mut records = stdout.split('\0');
-    while let Some(rec) = records.next() {
-        if rec.len() < 4 || rec.as_bytes()[2] != b' ' {
-            continue;
-        }
-        let (xy, rest) = rec.split_at(2);
-        let (x, y) = (xy.as_bytes()[0], xy.as_bytes()[1]);
-        let orig = if x == b'R' || x == b'C' || y == b'R' || y == b'C' {
-            records.next().filter(|o| !o.is_empty()).map(str::to_string)
-        } else {
-            None
-        };
-        let conflicted = is_conflict(xy);
-        let status = if conflicted {
-            "C"
-        } else {
-            match xy {
-                "??" => "U",
-                s if s.contains('D') => "D",
-                s if s.contains('R') => "R",
-                s if s.contains('A') => "A",
-                _ => "M",
-            }
-        };
-        // A conflicted path isn't meaningfully "staged"; it shows on the
-        // work-tree side only, so the stage button doesn't invite a
-        // half-merge.
-        let (index, work) = if conflicted {
-            ("", "C")
-        } else if xy == "??" {
-            ("", "U")
-        } else {
-            (status_letter(x), status_letter(y))
-        };
-        files.push(ChangedFile {
-            path: rest[1..].to_string(),
-            status,
-            index,
-            work,
-            conflicted,
-            orig,
-        });
-    }
-    files
 }
 
 /// Porcelain status byte → the letter the sidebar shows. An unmerged side

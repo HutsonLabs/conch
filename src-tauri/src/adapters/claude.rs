@@ -11,23 +11,18 @@
 // tail shipped over SSH.
 //
 // This is the only adapter that can read a permission ask out of a directory,
-// because it is the only one that knows the CLI's wire format. Its `Caps` say
-// so, and the fleet palette offers its answer keys accordingly.
+// because it is the only one that knows the CLI's wire format. The palette
+// shows the pending tool and command; nothing in the app answers it.
 
 use serde_json::{json, Value};
 
 use super::{
-    clip, last_stderr_line, AgentAdapter, AgentSnapshot, Caps, DirSnapshot, GONE_NOTE,
+    clip, last_stderr_line, AgentAdapter, AgentSnapshot, DirSnapshot, GONE_NOTE,
 };
 
 pub(crate) struct ClaudeAdapter;
 
 impl AgentAdapter for ClaudeAdapter {
-    fn capabilities(&self) -> Caps {
-        // The control channel carries permission answers.
-        Caps { answer_permission: true }
-    }
-
     fn derive(&self, live: bool, snap: &DirSnapshot) -> AgentSnapshot {
         let tail = read_tail(&snap.out_tail);
         let session_id = tail.session_id.clone();
@@ -53,10 +48,7 @@ enum Sig {
     /// A completed turn: the CLI's closing record, with its text.
     Result { is_error: bool, text: String },
     /// An unanswered `can_use_tool` request — the agent is stalled on you.
-    /// `request_id` is the exact JSON the CLI minted (number or string), so
-    /// an answer can name the request that was on screen and the answer
-    /// guard can refuse it if a newer one has taken its place.
-    Permission { tool: String, command: String, request_id: Value },
+    Permission { tool: String, command: String },
 }
 
 /// What one pass over the tail yields: the last significant line's class, the
@@ -143,7 +135,6 @@ fn read_tail(out_tail: &str) -> TailRead {
                     sig = Sig::Permission {
                         tool: v["request"]["tool_name"].as_str().unwrap_or("tool").to_string(),
                         command: tool_hint(&v["request"]["input"]),
-                        request_id: v["request_id"].clone(),
                     };
                 } else {
                     sig = Sig::Activity;
@@ -164,14 +155,9 @@ fn read_tail(out_tail: &str) -> TailRead {
 fn derive_state(live: bool, snap: &DirSnapshot, tail: TailRead) -> (&'static str, Value) {
     if live {
         match tail.sig {
-            Sig::Permission { tool, command, request_id } => (
+            Sig::Permission { tool, command } => (
                 "waiting-on-you",
-                json!({
-                    "reason": "permission",
-                    "tool": tool,
-                    "command": command,
-                    "requestId": request_id,
-                }),
+                json!({ "reason": "permission", "tool": tool, "command": command }),
             ),
             Sig::Result { is_error: true, text } => ("error", error_detail(text, snap)),
             Sig::Result { is_error: false, text } => {
@@ -323,23 +309,11 @@ mod tests {
         // "Bash cargo sqlx migrate run is waiting for permission".
         assert_eq!(detail["tool"], "Bash");
         assert_eq!(detail["command"], "cargo sqlx migrate run");
-        // …and answers with this one, so ⌥A can only ever approve the
-        // request that was on screen (agent_answer_permission's guard).
-        assert_eq!(detail["requestId"], 7);
-    }
-
-    #[test]
-    fn a_string_request_id_rides_the_permission_detail_verbatim() {
-        // The CLI mints either shape; the answer guard compares the exact
-        // JSON value, so the detail must not coerce one into the other.
-        let d = fixture_dir("perm_str");
-        write_out(&d, &[
-            json!({ "type": "control_request", "request_id": "req_42", "request": {
-                "subtype": "can_use_tool", "tool_name": "Edit",
-                "input": { "file_path": "src/lib.rs" } } }),
-        ]);
-        let (_, detail) = derive_dir(&d, true);
-        assert_eq!(detail["requestId"], "req_42");
+        // …and nothing else: the palette no longer answers a prompt (owner
+        // decision 2026-09-26), so the request id has no reader.
+        let mut keys: Vec<&String> = detail.as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(keys, ["command", "reason", "tool"]);
     }
 
     #[test]
@@ -354,7 +328,6 @@ mod tests {
                 "input": { "command": "rm -rf build" } } }),
         ]);
         let (_, detail) = derive_dir(&d, true);
-        assert_eq!(detail["requestId"], 8);
         assert_eq!(detail["command"], "rm -rf build");
     }
 
@@ -519,9 +492,9 @@ mod tests {
         let got = ClaudeAdapter.derive(true, &snap);
         assert_eq!(got.state, "waiting-on-you");
         assert_eq!(got.detail["tool"], "Bash");
-        // No request_id on the line: the detail says so rather than inventing
-        // one, and the answer falls back to whatever request is pending.
-        assert_eq!(got.detail["requestId"], Value::Null);
+        let mut keys: Vec<&String> = got.detail.as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(keys, ["command", "reason", "tool"], "no request id rides along");
     }
 
     #[test]

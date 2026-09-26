@@ -150,8 +150,7 @@ export function initShellPersistence() {
       const windows = parseWindowNames(await invoke("tmux_list"));
       const { attach, orphans } = reconcileShells(wanted, windows);
       bootLive = new Set(attach);
-      // Ids, never "everything" — the same bulk-action discipline
-      // agents_stop_all follows, so this can only reach what we enumerated.
+      // Ids, never "everything", so this can only reach what we enumerated.
       if (orphans.length) invoke("tmux_kill", { sessions: orphans }).catch(() => {});
     } catch {
       // A tmux that lists but cannot be understood is a tmux we should not

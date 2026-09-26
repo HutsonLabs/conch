@@ -3,17 +3,15 @@
 // An agent is a process in a directory, and this file is runtime-neutral about
 // which process that is: every dir declares its runtime in meta.jsonl
 // (`{"runtime":"claude"}`), so a reader knows how to interpret the output it
-// finds there (adapters/). What lives here is spawn, list, stop, forget and
-// prune — the lifecycle, not the conversation.
+// finds there (adapters/). What lives here is spawn, list and prune — the
+// lifecycle, not the conversation.
 //
 // A spawned process no longer lives or dies with the app. It runs `nohup`'d
 // behind a FIFO in $HOME/.term-hut/agents/<agent_id>/, writing its NDJSON
 // stdout to an append-only out.ndjson. Nothing here holds that stream open:
-// readers derive state from the directory on demand (fleet.rs, agent_context.rs)
-// and writers address an agent by id, opening the FIFO for one line and letting
-// go again (answers.rs).
+// readers derive state from the directory on demand (fleet.rs, agent_context.rs).
 //
-// This machine's list, stop and forget go through hut_core::agents, the same
+// This machine's list goes through hut_core::agents, the same
 // code an SSH host's hut-server runs for its agents
 // (the `agents` capability), so a caller never has to know which host an
 // agent is on. The headless spawn (`th agent run`) still runs the spawn
@@ -337,9 +335,9 @@ fn spawn_args(p: &SpawnParams) -> Result<Vec<String>, String> {
     }
     // `stdio` routes tool-permission checks over the stdin/stdout control
     // channel as can_use_tool control_requests: they land in out.ndjson,
-    // where the ⌘⇧A fleet palette can surface them and answers.rs can answer
-    // them by writing back into the FIFO. Without this flag the CLI resolves
-    // permissions locally and nobody outside the process ever sees them.
+    // where the ⌘⇧A fleet palette can surface them as waiting-on-you (the app
+    // no longer answers them). Without this flag the CLI resolves permissions
+    // locally and nobody outside the process ever sees them.
     args.push("--permission-prompt-tool".into());
     args.push("stdio".into());
     if let Some(id) = p.resume.as_deref().filter(|s| !s.is_empty()) {
@@ -818,34 +816,6 @@ mod headless_spawn_tests {
 
 fn core_err(e: hut_core::CoreError) -> String {
     e.to_string()
-}
-
-/// Kill an agent's process. Only ever user-initiated.
-#[tauri::command(async)]
-pub fn agent_stop(agent_id: String, conn: Option<SshConn>) -> Result<(), String> {
-    agents_stop_all(vec![agent_id], conn)
-}
-
-/// Kill an agent (if alive) and delete its directory.
-#[tauri::command(async)]
-pub fn agent_forget(agent_id: String, conn: Option<SshConn>) -> Result<(), String> {
-    agents_clear_all(vec![agent_id], conn)
-}
-
-/// Kill a whole list of agents in one round trip, keeping their directories (so
-/// their recorded output stays readable). The frontend passes the ids it is
-/// showing for one host, so a bulk stop never reaches agents on another.
-#[tauri::command(async)]
-pub fn agents_stop_all(agent_ids: Vec<String>, conn: Option<SshConn>) -> Result<(), String> {
-    crate::remote::local_only(conn.as_ref())?;
-    hut_core::agents::stop(&local_host()?, &agent_ids).map_err(core_err)
-}
-
-/// Kill a whole list of agents and delete their directories.
-#[tauri::command(async)]
-pub fn agents_clear_all(agent_ids: Vec<String>, conn: Option<SshConn>) -> Result<(), String> {
-    crate::remote::local_only(conn.as_ref())?;
-    hut_core::agents::forget(&local_host()?, &agent_ids).map_err(core_err)
 }
 
 /// Every agent on a host, live or dead — the source of truth for the agents

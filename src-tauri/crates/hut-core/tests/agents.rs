@@ -1,6 +1,5 @@
 //! hut-core agents (plan Phase 6, T6.4): the agent dir, spawn, the
-//! listing, stop and forget, the fleet's dir snapshot, and the new-agent
-//! dialog's launch, all against a temp `$HOME` with stub `claude` and `th`
+//! listing, the fleet's dir snapshot, and the new-agent dialog's launch, all against a temp `$HOME` with stub `claude` and `th`
 //! binaries on the host's PATH.
 //!
 //! The expectations are the app's agents.rs / new_agent.rs / fleet.rs
@@ -11,6 +10,10 @@
 //! real one prints, and logs its argv.
 //!
 //! Every spawned agent is killed before its test ends.
+//!
+//! Stop and forget left with agent control in the UI (owner decision
+//! 2026-09-26): nothing in the app stops or deletes an agent any more, and
+//! the listing's 14-day prune is what keeps the agents dir from growing.
 
 mod support;
 
@@ -257,7 +260,7 @@ fn spawn_without_claude_says_so() {
     assert_eq!(e.to_string(), "claude CLI not found on PATH");
 }
 
-// --- list, stop, forget --------------------------------------------------------
+// --- list ----------------------------------------------------------------------
 
 /// A home with no agents dir lists nothing.
 #[test]
@@ -268,9 +271,9 @@ fn an_empty_home_lists_nothing() {
 
 /// A spawned agent lists as live with its pid, size, stream mtime, and
 /// meta merged last-wins, including the host patch the spawn script
-/// appends. Stop kills it and keeps the dir; forget removes the dir.
+/// appends.
 #[test]
-fn spawn_list_stop_forget() {
+fn spawn_then_list() {
     let fx = Fx::new("lifecycle");
     let mut p = fx.params("ag_life1");
     p.label = Some("first".into());
@@ -300,40 +303,7 @@ fn spawn_list_stop_forget() {
     keys.sort();
     assert_eq!(keys, ["bytes", "id", "live", "meta", "mtime", "pid"]);
 
-    agents::stop(&fx.host, &["ag_life1".to_string()]).unwrap();
-    assert!(eventually(Duration::from_secs(5), || !alive(pid)), "stop left the agent running");
-    let rows = agents::list(&fx.host).unwrap();
-    assert_eq!(row(&rows, "ag_life1")["live"], false);
-    assert!(fx.dir("ag_life1").join("out.ndjson").exists(), "stop removed the dir");
-
-    agents::forget(&fx.host, &["ag_life1".to_string()]).unwrap();
-    assert!(!fx.dir("ag_life1").exists(), "forget kept the dir");
-    assert_eq!(agents::list(&fx.host).unwrap(), Vec::<Value>::new());
-}
-
-/// Forget kills a live agent too.
-#[test]
-fn forget_kills_a_live_agent() {
-    let fx = Fx::new("forget-live");
-    let pid = agents::spawn(&fx.host, &fx.params("ag_fl1")).unwrap();
-    agents::forget(&fx.host, &["ag_fl1".to_string()]).unwrap();
-    assert!(eventually(Duration::from_secs(5), || !alive(pid)), "forget left the agent running");
-    assert!(!fx.dir("ag_fl1").exists());
-}
-
-/// A bulk stop or forget checks every id before touching any agent.
-#[test]
-fn bulk_ops_check_every_id_first() {
-    let fx = Fx::new("bulk");
-    fx.fake_agent("ag_keep1", &[json!({ "label": "k" })], 0, now());
-    let ids = ["ag_keep1".to_string(), "../../etc".to_string()];
-    let e = agents::forget(&fx.host, &ids).unwrap_err();
-    assert_eq!(e.to_string(), "bad agent id: ../../etc");
-    let e = agents::stop(&fx.host, &ids).unwrap_err();
-    assert_eq!(e.to_string(), "bad agent id: ../../etc");
-    assert!(fx.dir("ag_keep1").exists(), "a refused bulk forget removed a valid agent");
-    agents::stop(&fx.host, &[]).unwrap();
-    agents::forget(&fx.host, &[]).unwrap();
+    kill(pid);
 }
 
 /// The listing is newest stream first; dirs without meta.jsonl aren't

@@ -25,10 +25,10 @@
 //!   hut-server handler all go, because no surface that survived calls them.
 //!
 //! What stays is pinned too, so the removal can't take it along: `fleet_list`
-//! serves the ⌘⇧A fleet palette and the new-agent dialog,
-//! `new_agent_launch` is how that dialog launches, and
-//! `agent_answer_permission` is how the palette answers an unattended
-//! agent's stalled permission prompt.
+//! serves the ⌘⇧A fleet palette and the new-agent dialog, and
+//! `new_agent_launch` is how that dialog launches. (`agent_answer_permission`
+//! stayed for the palette's ⌥A / ⌥D until agent control left the UI;
+//! tests/no_agent_control.rs pins its removal.)
 //!
 //! A plain-text scan of the sources, like tests/no_peer.rs: whole-line
 //! comments are dropped first, so the words only count where they are code.
@@ -186,7 +186,7 @@ fn nothing_badges_the_dock() {
 fn the_fleet_palette_and_the_new_agent_dialog_keep_their_backend() {
     let commands = tauri_commands();
     let dispatch = dispatch_commands();
-    for kept in ["fleet_list", "new_agent_launch", "agent_answer_permission"] {
+    for kept in ["fleet_list", "new_agent_launch"] {
         assert!(commands.iter().any(|c| c.ends_with(kept)), "{kept} left the Tauri registry");
         assert!(dispatch.contains(kept), "{kept} left web::dispatch");
     }
@@ -236,7 +236,7 @@ fn the_cards_reply_and_the_cli_registry_go_with_the_dashboard() {
     let dispatch = dispatch_commands();
     assert!(dispatch.contains("fs_list"), "the arms parsed: {dispatch:?}");
     let handlers = code(&root().join("crates/hut-server/src/handlers.rs"));
-    assert!(handlers.contains("\"agent_answer_permission\""), "the handlers parsed");
+    assert!(handlers.contains("\"agent_context\""), "the handlers parsed");
     for gone in GONE {
         assert!(!commands.iter().any(|c| c.ends_with(gone)), "{gone} is still a Tauri command");
         assert!(!dispatch.contains(gone), "web::dispatch still answers {gone}");

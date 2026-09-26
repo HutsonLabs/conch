@@ -57,9 +57,9 @@
 //   as the SSH arm does), not the Mac's `/bin/zsh -lc`.
 //
 // The `agents` capability is the daemon host's agents and Claude Code CLI:
-// the new-agent launch, the listing, stop and forget, answering an agent's
-// prompt, the context card, and the CLI's trust and transcripts,
-// all with the daemon's `$HOME` and `$PATH`.
+// the new-agent launch, the listing (the fleet palette's per-host leg), the
+// context card and the CLI's folder trust, all with the daemon's `$HOME` and
+// `$PATH`. Nothing stops, deletes or answers an agent from the app.
 //
 // A reply must fit in one frame. The reads are capped by hut-core, but a
 // JSON-escaped text, a diff of a large generated file or a deep listing can
@@ -72,7 +72,7 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use hut_core::agents::{self, Host, LaunchRequest};
-use hut_core::{agent_context, answers, claude_cli, sessions};
+use hut_core::{agent_context, claude_cli};
 use hut_core::git_watch::{Statuses, Worktrees};
 use hut_core::lsp::{Doc, Lsp};
 use hut_core::lsp_install::{self, Installs};
@@ -445,7 +445,6 @@ fn dispatch(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteError> {
         }
         // ---- git: reads
         "git_status" => reply(Ok(git::status(&a.path("path")?))),
-        "git_changed_files" => reply(git::changed_files(&a.path("path")?)),
         "git_diff_stat" => reply(Ok(repo::diff_stat(&a.path("path")?))),
         "git_file_diff" => reply(repo::file_diff(&a.path("path")?, &a.get::<String>("file")?, a.get("staged")?)),
         "git_gutter_diff" => reply(repo::gutter_diff(&a.path("path")?, &a.get::<String>("file")?)),
@@ -666,22 +665,9 @@ fn agent(cmd: &str, a: &Args) -> Result<Value, RemoteError> {
             }
             Ok(json!(rows))
         }
-        "agent_stop" => done(agents::stop(&host()?, &[a.get("agentId")?])),
-        "agent_forget" => done(agents::forget(&host()?, &[a.get("agentId")?])),
-        "agents_stop_all" => done(agents::stop(&host()?, &a.get::<Vec<String>>("agentIds")?)),
-        "agents_clear_all" => done(agents::forget(&host()?, &a.get::<Vec<String>>("agentIds")?)),
-        "agent_answer_permission" => {
-            let (id, decision): (String, String) = (a.get("agentId")?, a.get("decision")?);
-            let request_id: Option<Value> = a.get("requestId")?;
-            reply(answers::answer_permission(&host()?, &id, &decision, request_id.as_ref()))
-        }
         "agent_context" => reply(agent_context::agent_context(&home()?, &a.get::<String>("cwd")?)),
         "claude_trust_status" => reply(claude_cli::trust_status(&home()?, &a.get::<String>("path")?)),
         "claude_trust_grant" => done(claude_cli::trust_grant(&home()?, &a.get::<String>("path")?)),
-        "sessions_list" => reply(sessions::list(&home()?)),
-        "sessions_clear" => reply(sessions::clear(&home()?)),
-        "session_delete" => reply(sessions::delete(&home()?, &a.get::<String>("id")?)),
-        "session_transcript" => reply(sessions::transcript(&home()?, &a.get::<String>("id")?)),
         _ => Err(bug(format!("{cmd} is routed to a served capability but has no handler"))),
     }
 }

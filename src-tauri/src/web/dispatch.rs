@@ -542,17 +542,6 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         "lsp_install_cancel" => {
             j(crate::lsp_install::lsp_install_cancel(app.state(), arg(&a, "id")?))
         }
-        "sessions_list" => j(crate::sessions_list(arg(&a, "conn")?)?),
-        "sessions_clear" => j(crate::sessions_clear(arg(&a, "conn")?)?),
-        "session_delete" => j(crate::session_delete(
-            arg(&a, "id")?,
-            arg(&a, "conn")?,
-        )?),
-        "session_transcript" => j(crate::session_transcript(
-            arg(&a, "id")?,
-            arg(&a, "conn")?,
-        )?),
-        "claude_processes" => j(crate::claude_processes()?),
         // The context card (ui/src/agentContextCard.js): reads the anchor
         // host (an SSH workspace's through its hut-server session, routed
         // above), nothing about the window.
@@ -581,10 +570,6 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         "git_status" => {
             j(crate::worktrees::git_status(arg(&a, "path")?, arg(&a, "conn")?)?)
         }
-        "git_changed_files" => j(crate::worktrees::git_changed_files(
-            arg(&a, "path")?,
-            arg(&a, "conn")?,
-        )?),
         "git_diff_stat" => {
             j(crate::worktrees::git_diff_stat(arg(&a, "path")?, arg(&a, "conn")?)?)
         }
@@ -789,21 +774,6 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             crate::complete::claude_complete_cancel(app.state(), arg(&a, "id")?);
             Ok(Value::Null)
         }
-        "agent_stop" => j(crate::agents::agent_stop(
-            arg(&a, "agentId")?,
-            arg(&a, "conn")?,
-        )?),
-        "agent_forget" => {
-            j(crate::agents::agent_forget(arg(&a, "agentId")?, arg(&a, "conn")?)?)
-        }
-        "agents_stop_all" => j(crate::agents::agents_stop_all(
-            arg(&a, "agentIds")?,
-            arg(&a, "conn")?,
-        )?),
-        "agents_clear_all" => j(crate::agents::agents_clear_all(
-            arg(&a, "agentIds")?,
-            arg(&a, "conn")?,
-        )?),
         "agents_list" => j(crate::agents::agents_list(arg(&a, "conn")?)?),
         // The new-agent dialog's launch seam (E10), on this machine: a launch
         // on an SSH host was routed to its session above.
@@ -815,14 +785,6 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             arg(&a, "conn")?,
         )?),
         "fleet_list" => j(crate::fleet::fleet_list(app.clone(), arg(&a, "scope")?)?),
-        // Unattached answers from web viewers, for this machine's agents:
-        // a remote agent's were routed to its host's session above.
-        "agent_answer_permission" => j(crate::answers::agent_answer_permission(
-            arg(&a, "agentId")?,
-            arg(&a, "decision")?,
-            arg(&a, "requestId")?,
-            arg(&a, "conn")?,
-        )?),
         "ssh_probe" => j(crate::ssh::ssh_probe(
             app.state(),
             arg(&a, "conn")?,
