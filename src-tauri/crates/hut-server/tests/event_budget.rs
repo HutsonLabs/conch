@@ -1,5 +1,5 @@
 //! Phase 6 follow-up from the coordinator log: bound the replay buffer by
-//! bytes once pty/watch/lsp push output (docs/plans/remote-server.md).
+//! bytes once watch/lsp push output (docs/plans/remote-server.md).
 //!
 //! While no client is attached, the daemon keeps at most `EVENT_BUDGET`
 //! bytes of pushed events for replay (`HUT_SERVER_EVENT_BUDGET` overrides
@@ -13,29 +13,156 @@
 //! While a client IS attached nothing is dropped, however far behind its
 //! acks are: losing a connected session's output is worse than buffering.
 //!
-//! The flood is a shell's output (a plain pty, `/bin/sh`), which is what a
-//! build or a `cat` of a big file does to a detached daemon.
+//! The flood is a language server's diagnostics: a test server (below)
+//! that, handed a document whose text is a flood spec, publishes one
+//! `textDocument/publishDiagnostics` per number and then a marker, each of
+//! which the daemon pushes as an `lsp://diagnostics` event. That is what a
+//! server re-checking a big workspace does to a detached daemon. (These
+//! cases flooded a shell's output until hut-server stopped serving
+//! terminals, 2026-09-26: an SSH terminal keeps its own channel, and the
+//! daemon's `pty` capability had served only paired devices.)
 
 mod support;
 
+use std::path::Path;
 use std::time::Duration;
 
 use hut_proto::codec::encode_frame;
 use hut_proto::envelope::{Event, Payload};
-use serde_json::json;
+use serde_json::{json, Value};
 
 use support::*;
 
 const BUDGET: usize = 64 * 1024;
 
-fn fx() -> (Home, Client) {
+/// The flooding language server. It answers `initialize` and every other
+/// request with an empty result, and on `didOpen`/`didChange` of a document
+/// whose text is a JSON flood spec `{ sleep, count, mark, started, done }`
+/// it answers at once and then, on its own thread: sleeps `sleep` seconds,
+/// touches `started`, publishes diagnostics `"1"` … `"<count>"` and then
+/// `mark` for the document (one message per publish), and touches `done`.
+const FLOOD_LSP: &str = r#"
+import json, sys, threading, time
+
+lock = threading.Lock()
+
+def send(msg):
+    body = json.dumps(msg).encode()
+    with lock:
+        sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+        sys.stdout.buffer.flush()
+
+def read_message(stream):
+    length = None
+    while True:
+        line = stream.readline()
+        if not line:
+            return None
+        line = line.strip()
+        if not line:
+            break
+        name, _, value = line.decode("ascii").partition(":")
+        if name.lower() == "content-length":
+            length = int(value.strip())
+    return json.loads(stream.read(length or 0))
+
+def publish(uri, message):
+    zero = {"line": 0, "character": 0}
+    send({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {
+        "uri": uri, "diagnostics": [{"range": {"start": zero, "end": zero}, "message": message}]}})
+
+def flood(uri, spec):
+    time.sleep(spec["sleep"])
+    open(spec["started"], "w").close()
+    for n in range(1, spec["count"] + 1):
+        publish(uri, str(n))
+    publish(uri, spec["mark"])
+    open(spec["done"], "w").close()
+
+def main():
+    stdin = sys.stdin.buffer
+    while True:
+        msg = read_message(stdin)
+        if msg is None or msg.get("method") == "exit":
+            return
+        method = msg.get("method")
+        if method in ("textDocument/didOpen", "textDocument/didChange"):
+            params = msg["params"]
+            text = params["textDocument"].get("text")
+            if text is None:
+                text = params["contentChanges"][-1]["text"]
+            try:
+                spec = json.loads(text)
+            except ValueError:
+                continue
+            uri = params["textDocument"]["uri"]
+            threading.Thread(target=flood, args=(uri, spec), daemon=True).start()
+        elif "id" in msg and method is not None:
+            result = {"capabilities": {"textDocumentSync": 1, "hoverProvider": True}} if method == "initialize" else None
+            send({"jsonrpc": "2.0", "id": msg["id"], "result": result})
+
+main()
+"#;
+
+/// A flood spec: `count` diagnostics after `sleep` seconds, then `mark`.
+struct Flood<'a> {
+    sleep: u32,
+    count: u32,
+    mark: &'a str,
+    started: &'a Path,
+    done: &'a Path,
+}
+
+/// One test's daemon and client, with the flooding server's launch command
+/// and a document root to hand it.
+struct Fx {
+    home: Home,
+    c: Client,
+    cmd: Vec<String>,
+    root: String,
+}
+
+impl Fx {
+    /// The flood's `lsp_hover`: syncing the spec as the document's text is
+    /// what starts it; the hover itself is answered at once.
+    fn trigger(&self, flood: &Flood) -> Payload {
+        let spec = json!({
+            "sleep": flood.sleep, "count": flood.count, "mark": flood.mark,
+            "started": flood.started.to_string_lossy(), "done": flood.done.to_string_lossy(),
+        });
+        request_with(
+            "lsp_hover",
+            &json!({
+                "root": self.root, "path": format!("{}/flood.rs", self.root), "langId": "rust",
+                "cmd": self.cmd, "line": 0, "character": 0, "text": spec.to_string(),
+            }),
+        )
+    }
+}
+
+fn fx() -> Fx {
     let mut home = Home::new();
     home.set_env(hut_server::EVENT_BUDGET_ENV, BUDGET.to_string());
-    home.set_env("SHELL", "/bin/sh");
-    let mut client = Client::connect(&home, "ws");
-    let cwd = home.scratch("cwd");
-    client.ok("pty_spawn", json!({ "termId": "t1", "cwd": cwd.to_string_lossy(), "cols": 200, "rows": 50 }));
-    (home, client)
+    let server = home.scratch("lsp").join("flood-lsp.py");
+    std::fs::write(&server, FLOOD_LSP).unwrap();
+    let root = std::fs::canonicalize(home.scratch("ws")).unwrap().to_string_lossy().into_owned();
+    let cmd = vec!["python3".to_string(), server.to_string_lossy().into_owned()];
+    let mut c = Client::connect(&home, "ws");
+    c.ok("lsp_start", json!({ "root": root, "cmd": cmd }));
+    Fx { home, c, cmd, root }
+}
+
+/// The diagnostics' messages among `events`, in order, each on its own
+/// line: "\n1\n2\n…\n<mark>\n".
+fn diagnostics_text(events: &[Pushed]) -> String {
+    let mut text = String::from("\n");
+    for e in events.iter().filter(|e| e.name == "lsp://diagnostics") {
+        for d in e.payload["diagnostics"].as_array().unwrap_or_else(|| panic!("diagnostics without a list: {}", e.payload)) {
+            text.push_str(d["message"].as_str().unwrap_or_else(|| panic!("a diagnostic without a message: {d}")));
+            text.push('\n');
+        }
+    }
+    text
 }
 
 #[test]
@@ -44,21 +171,16 @@ fn the_default_budget_is_8_mib() {
     assert_eq!(hut_server::EVENT_BUDGET_ENV, "HUT_SERVER_EVENT_BUDGET");
 }
 
-/// About 1.9 MB of output, produced after the proxy is gone, then a marker
-/// only running the line prints (the shell echoes what is typed). The line
-/// touches `started` as it begins and `done` once the marker is out, so the
-/// case waits on the shell, never on a guess at how long it takes.
-fn flood(started: &std::path::Path, done: &std::path::Path) -> String {
-    marked(started, "sleep 1; seq 1 300000; echo END-$((1+1))-MARK", done)
-}
-
-/// `line` for the shell, touching `started` before it and `done` after.
-fn marked(started: &std::path::Path, line: &str, done: &std::path::Path) -> String {
-    format!(": > '{}'; {line}; : > '{}'\n", started.display(), done.display())
+/// About 4 MB of diagnostics, published a second after the trigger, then
+/// the marker. The flood touches `started` as it begins and `done` once the
+/// marker is out, so a case waits on the server, never on a guess at how
+/// long it takes.
+fn flood<'a>(started: &'a Path, done: &'a Path) -> Flood<'a> {
+    Flood { sleep: 1, count: 20_000, mark: "END-2-MARK", started, done }
 }
 
 /// Wait up to a minute for `path` to exist.
-fn wait_for_file(path: &std::path::Path) {
+fn wait_for_file(path: &Path) {
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
     while !path.exists() {
         assert!(std::time::Instant::now() < deadline, "{} never appeared", path.display());
@@ -71,47 +193,36 @@ fn wait_for_file(path: &std::path::Path) {
 /// gap-free, and the resync reports the loss once.
 #[test]
 fn overflow_while_detached_drops_the_oldest_events_only() {
-    let (home, mut c) = fx();
-    let file = home.scratch("f").join("a.txt");
+    let mut f = fx();
+    let file = f.home.scratch("f").join("a.txt");
     std::fs::write(&file, "still here").unwrap();
-    c.settle(Duration::from_millis(300));
+    f.c.settle(Duration::from_millis(300));
 
     // Two requests whose replies the client never reads before the proxy
-    // dies: a read, and the flood's write. The proxy dies only once the
+    // dies: a read, and the flood's trigger. The proxy dies only once the
     // daemon has both (the flood started, and the read was ahead of it on
     // the stream), and the resync waits for the flood's marker to be out
     // and pushed.
-    let marks = home.scratch("marks");
+    let marks = f.home.scratch("marks");
     let (started, done) = (marks.join("started"), marks.join("done"));
-    let read = c.send(request_with("fs_read_text", &json!({ "path": file.to_string_lossy() })));
-    let write = c.send(request_with("pty_write", &json!({ "termId": "t1", "data": flood(&started, &done) })));
+    let read = f.c.send(request_with("fs_read_text", &json!({ "path": file.to_string_lossy() })));
+    let trigger = f.trigger(&flood(&started, &done));
+    let write = f.c.send(trigger);
     wait_for_file(&started);
-    c.kill_proxy();
-    c.forget();
+    f.c.kill_proxy();
+    f.c.forget();
     wait_for_file(&done);
     std::thread::sleep(Duration::from_secs(1));
 
     // Resync by hand, to see exactly what is resent before the flush's Ack.
-    c.proxy = Proxy::spawn(&home, "ws", true);
-    let flush = c.s.flush_request(write + 1);
-    c.proxy.link.send(&flush);
-    for resend in c.s.replay.flush() {
-        c.proxy.link.send(&resend);
-    }
-    let mut resent = Vec::new();
-    let ack = loop {
-        let env = c.proxy.link.expect("the resend and the flush's Ack");
-        if env.responding_to == Some(flush.id) {
-            break env;
-        }
-        resent.push(env);
-    };
+    f.c.proxy = Proxy::spawn(&f.home, "ws", true);
+    let (resent, ack) = resync_by_hand(&mut f.c, write + 1);
     let Some(Payload::Ack(ack_payload)) = &ack.payload else { panic!("the flush is answered with Ack: {ack:?}") };
 
     // Gap-free from the client's ack, the Ack included.
     let mut ids: Vec<u32> = resent.iter().map(|e| e.id).collect();
     ids.push(ack.id);
-    let from = c.s.replay.max_received() + 1;
+    let from = f.c.s.replay.max_received() + 1;
     let want: Vec<u32> = (from..from + ids.len() as u32).collect();
     assert_eq!(ids, want, "the resend must be consecutive from the client's ack");
 
@@ -124,83 +235,79 @@ fn overflow_while_detached_drops_the_oldest_events_only() {
     assert_eq!(reply_result("fs_read_text", read_reply).unwrap(), json!("still here"));
 
     // Events within budget, the newest kept, the loss reported.
-    let events: Vec<&hut_proto::Envelope> =
-        resent.iter().filter(|e| matches!(e.payload, Some(Payload::Event(_)))).collect();
-    // An envelope's encoded length is its frame less the 4-byte prefix.
-    let bytes: usize = events.iter().map(|e| encode_frame(e).unwrap().len() - 4).sum();
+    let (bytes, text) = resent_events(&resent);
     assert!(bytes <= BUDGET, "{bytes} bytes of events resent over a {BUDGET}-byte budget");
     assert!(ack_payload.lost_events > 0, "events were dropped but the Ack says none were");
-    let pushed: Vec<Pushed> = events
-        .iter()
-        .map(|e| {
-            let Some(Payload::Event(Event { name, payload })) = &e.payload else { unreachable!() };
-            Pushed { name: name.clone(), payload: serde_json::from_slice(payload).unwrap(), at: std::time::Instant::now() }
-        })
-        .collect();
-    let text = pty_text(&pushed, "t1");
-    assert!(text.contains("END-2-MARK"), "the newest output was dropped; kept {} bytes", text.len());
-    assert!(!text.contains("\n1\r\n2\r\n3\r\n"), "the oldest output was kept over the newest");
+    assert!(text.contains("\nEND-2-MARK\n"), "the newest output was dropped; kept {} bytes", text.len());
+    assert!(!text.contains("\n1\n2\n3\n"), "the oldest output was kept over the newest");
 
     // Deliver it all, then the next resync reports nothing lost.
     for env in resent.iter().chain(std::iter::once(&ack)) {
-        c.s.accept(env);
+        f.c.s.accept(env);
     }
-    let p = c.send(ping());
-    c.wait_reply(p, WAIT);
-    c.kill_proxy();
-    let again = c.reconnect(&home, "ws");
+    let p = f.c.send(ping());
+    f.c.wait_reply(p, WAIT);
+    f.c.kill_proxy();
+    let again = f.c.reconnect(&f.home, "ws");
     assert_eq!(again.lost_events, 0, "the loss is reported once");
-    assert!(c.gaps.is_empty(), "holes in the server's ids: {:?}", c.gaps);
+    assert!(f.c.gaps.is_empty(), "holes in the server's ids: {:?}", f.c.gaps);
 }
 
 /// Under the budget nothing is lost: a small burst while detached is
 /// replayed whole, and the Ack reports 0.
 #[test]
 fn a_detached_burst_under_budget_is_replayed_whole() {
-    let (home, mut c) = fx();
-    c.settle(Duration::from_millis(300));
-    let marks = home.scratch("marks");
+    let mut f = fx();
+    f.c.settle(Duration::from_millis(300));
+    let marks = f.home.scratch("marks");
     let (started, done) = (marks.join("started"), marks.join("done"));
-    let burst = marked(&started, "sleep 1; seq 1 500; echo SMALL-$((1+1))-END", &done);
-    c.send(request_with("pty_write", &json!({ "termId": "t1", "data": burst })));
+    let burst = Flood { sleep: 1, count: 100, mark: "SMALL-2-END", started: &started, done: &done };
+    let trigger = f.trigger(&burst);
+    let write = f.c.send(trigger);
+    f.c.wait_reply(write, WAIT);
     wait_for_file(&started);
-    c.kill_proxy();
-    c.forget();
+    f.c.kill_proxy();
+    f.c.forget();
     wait_for_file(&done);
     std::thread::sleep(Duration::from_secs(1));
-    let ack = c.reconnect(&home, "ws");
+    let ack = f.c.reconnect(&f.home, "ws");
     assert_eq!(ack.lost_events, 0);
-    c.settle(Duration::from_millis(500));
-    let text = pty_text(&c.events, "t1");
-    for n in [1, 250, 500] {
-        assert!(text.contains(&format!("\n{n}\r\n")), "line {n} lost: {text:?}");
+    f.c.settle(Duration::from_millis(500));
+    let text = diagnostics_text(&f.c.events);
+    for n in [1, 50, 100] {
+        assert!(text.contains(&format!("\n{n}\n")), "diagnostic {n} lost: {text:?}");
     }
-    assert!(text.contains("SMALL-2-END"));
+    assert!(text.contains("\nSMALL-2-END\n"));
 }
 
 /// While a client is attached nothing is dropped, even with its acks far
 /// behind (this client only acks when it sends, and it sends nothing while
-/// the output streams).
+/// the diagnostics stream).
 #[test]
 fn nothing_is_dropped_while_a_client_is_attached() {
-    let (_home, mut c) = fx();
-    c.ok("pty_write", json!({ "termId": "t1", "data": "seq 1 100000; echo ATTACHED-$((1+1))-END\n" }));
+    let mut f = fx();
+    let marks = f.home.scratch("marks");
+    let (started, done) = (marks.join("started"), marks.join("done"));
+    let all = Flood { sleep: 0, count: 20_000, mark: "ATTACHED-2-END", started: &started, done: &done };
+    let trigger = f.trigger(&all);
+    let write = f.c.send(trigger);
+    f.c.wait_reply(write, WAIT);
     assert!(
         wait_until(Duration::from_secs(30), || {
-            c.settle(Duration::from_millis(100));
-            pty_text(&c.events, "t1").contains("ATTACHED-2-END\r\n")
+            f.c.settle(Duration::from_millis(100));
+            diagnostics_text(&f.c.events).contains("\nATTACHED-2-END\n")
         }),
-        "the output never finished"
+        "the diagnostics never finished"
     );
-    let text = pty_text(&c.events, "t1");
-    let lines: std::collections::BTreeSet<u32> =
-        text.split("\r\n").filter_map(|l| l.trim().parse().ok()).filter(|n| (1..=100000).contains(n)).collect();
-    assert_eq!(lines.len(), 100000, "{} of 100000 lines arrived", lines.len());
-    assert!(c.gaps.is_empty(), "holes in the server's ids: {:?}", c.gaps);
+    let text = diagnostics_text(&f.c.events);
+    let numbers: std::collections::BTreeSet<u32> =
+        text.lines().filter_map(|l| l.parse().ok()).filter(|n| (1..=20_000).contains(n)).collect();
+    assert_eq!(numbers.len(), 20_000, "{} of 20000 diagnostics arrived", numbers.len());
+    assert!(f.c.gaps.is_empty(), "holes in the server's ids: {:?}", f.c.gaps);
 }
 
-/// Resync `c` over a fresh `proxy --reconnect` by hand, as the overflow test
-/// does: what the daemon resends before the flush's `Ack`, and the `Ack`.
+/// Resync `c` over a fresh `proxy --reconnect` by hand: what the daemon
+/// resends before the flush's `Ack`, and the `Ack`.
 fn resync_by_hand(c: &mut Client, next_id: u32) -> (Vec<hut_proto::Envelope>, hut_proto::Envelope) {
     let flush = c.s.flush_request(next_id);
     c.proxy.link.send(&flush);
@@ -217,35 +324,38 @@ fn resync_by_hand(c: &mut Client, next_id: u32) -> (Vec<hut_proto::Envelope>, hu
     }
 }
 
-/// The events among `resent`: their total encoded bytes, and the terminal
-/// text they carry for `t1`.
+/// The events among `resent`: their total encoded bytes, and the
+/// diagnostics text they carry.
 fn resent_events(resent: &[hut_proto::Envelope]) -> (usize, String) {
     let events: Vec<&hut_proto::Envelope> =
         resent.iter().filter(|e| matches!(e.payload, Some(Payload::Event(_)))).collect();
+    // An envelope's encoded length is its frame less the 4-byte prefix.
     let bytes = events.iter().map(|e| encode_frame(e).unwrap().len() - 4).sum();
     let pushed: Vec<Pushed> = events
         .iter()
         .map(|e| {
             let Some(Payload::Event(Event { name, payload })) = &e.payload else { unreachable!() };
-            Pushed { name: name.clone(), payload: serde_json::from_slice(payload).unwrap(), at: std::time::Instant::now() }
+            let payload: Value = serde_json::from_slice(payload).unwrap();
+            Pushed { name: name.clone(), payload, at: std::time::Instant::now() }
         })
         .collect();
-    (bytes, pty_text(&pushed, "t1"))
+    (bytes, diagnostics_text(&pushed))
 }
 
-/// Start the flood, and stop the proxy (SIGSTOP) as soon as its write is
+/// Start the flood, and stop the proxy (SIGSTOP) as soon as its trigger is
 /// answered: the proxy stays attached but reads nothing, as after a sleep
 /// or a Wi-Fi change, so the daemon's writes to it block while the output
 /// piles up. Returns the id the client's flush takes, and the file the
 /// flood touches once its marker is out.
-fn flood_into_a_stalled_proxy(c: &mut Client, home: &Home) -> (u32, std::path::PathBuf) {
-    c.settle(Duration::from_millis(300));
-    let marks = home.scratch("marks");
+fn flood_into_a_stalled_proxy(f: &mut Fx) -> (u32, std::path::PathBuf) {
+    f.c.settle(Duration::from_millis(300));
+    let marks = f.home.scratch("marks");
     let done = marks.join("done");
-    let write = c.send(request_with("pty_write", &json!({ "termId": "t1", "data": flood(&marks.join("started"), &done) })));
-    c.wait_reply(write, WAIT);
-    signal(c.proxy.pid(), libc::SIGSTOP);
-    c.forget();
+    let trigger = f.trigger(&flood(&marks.join("started"), &done));
+    let write = f.c.send(trigger);
+    f.c.wait_reply(write, WAIT);
+    signal(f.c.proxy.pid(), libc::SIGSTOP);
+    f.c.forget();
     (write + 1, done)
 }
 
@@ -256,19 +366,19 @@ fn flood_into_a_stalled_proxy(c: &mut Client, home: &Home) -> (u32, std::path::P
 /// the loss.
 #[test]
 fn overflow_behind_a_stalled_proxy_is_trimmed_at_the_takeover() {
-    let (home, mut c) = fx();
-    let (next, done) = flood_into_a_stalled_proxy(&mut c, &home);
+    let mut f = fx();
+    let (next, done) = flood_into_a_stalled_proxy(&mut f);
     wait_for_file(&done);
     std::thread::sleep(Duration::from_secs(1));
 
     // The stopped proxy is still attached when the new one arrives.
-    let mut stalled = std::mem::replace(&mut c.proxy, Proxy::spawn(&home, "ws", true));
-    let (resent, ack) = resync_by_hand(&mut c, next);
+    let mut stalled = std::mem::replace(&mut f.c.proxy, Proxy::spawn(&f.home, "ws", true));
+    let (resent, ack) = resync_by_hand(&mut f.c, next);
     let Some(Payload::Ack(ack_payload)) = &ack.payload else { panic!("the flush is answered with Ack: {ack:?}") };
     let (bytes, text) = resent_events(&resent);
     assert!(bytes <= BUDGET, "{bytes} bytes of events resent over a {BUDGET}-byte budget after a takeover");
     assert!(ack_payload.lost_events > 0, "events were dropped but the Ack says none were");
-    assert!(text.contains("END-2-MARK"), "the newest output was dropped; kept {} bytes", text.len());
+    assert!(text.contains("\nEND-2-MARK\n"), "the newest output was dropped; kept {} bytes", text.len());
     assert!(pid_alive(stalled.pid()), "the stalled proxy was still attached at the takeover");
     stalled.kill9();
 }
@@ -278,22 +388,22 @@ fn overflow_behind_a_stalled_proxy_is_trimmed_at_the_takeover() {
 /// and holds what piles up to the budget, without waiting for a reconnect.
 #[test]
 fn a_connection_stalled_past_the_limit_is_dropped_and_budgeted() {
-    let (home, mut c) = fx();
-    let (next, done) = flood_into_a_stalled_proxy(&mut c, &home);
+    let mut f = fx();
+    let (next, done) = flood_into_a_stalled_proxy(&mut f);
     std::thread::sleep(hut_server::STALL_LIMIT + Duration::from_secs(4));
     wait_for_file(&done);
     std::thread::sleep(Duration::from_secs(1));
 
-    signal(c.proxy.pid(), libc::SIGCONT);
-    assert!(c.proxy.wait(WAIT).is_some(), "the daemon kept the stalled connection past STALL_LIMIT");
+    signal(f.c.proxy.pid(), libc::SIGCONT);
+    assert!(f.c.proxy.wait(WAIT).is_some(), "the daemon kept the stalled connection past STALL_LIMIT");
 
-    c.proxy = Proxy::spawn(&home, "ws", true);
-    let (resent, ack) = resync_by_hand(&mut c, next);
+    f.c.proxy = Proxy::spawn(&f.home, "ws", true);
+    let (resent, ack) = resync_by_hand(&mut f.c, next);
     let Some(Payload::Ack(ack_payload)) = &ack.payload else { panic!("the flush is answered with Ack: {ack:?}") };
     let (bytes, text) = resent_events(&resent);
     assert!(bytes <= BUDGET, "{bytes} bytes of events resent over a {BUDGET}-byte budget");
     assert!(ack_payload.lost_events > 0, "events were dropped but the Ack says none were");
-    assert!(text.contains("END-2-MARK"), "the newest output was dropped; kept {} bytes", text.len());
+    assert!(text.contains("\nEND-2-MARK\n"), "the newest output was dropped; kept {} bytes", text.len());
 }
 
 /// A connection that attaches but says nothing (the laptop slept between
@@ -304,24 +414,25 @@ fn a_connection_stalled_past_the_limit_is_dropped_and_budgeted() {
 /// output, and reports the loss.
 #[test]
 fn a_silent_new_connection_is_held_to_the_budget() {
-    let (home, mut c) = fx();
-    c.settle(Duration::from_millis(300));
-    let marks = home.scratch("marks");
+    let mut f = fx();
+    f.c.settle(Duration::from_millis(300));
+    let marks = f.home.scratch("marks");
     let (started, done) = (marks.join("started"), marks.join("done"));
-    let line = marked(&started, "sleep 2; seq 1 300000; echo END-$((1+1))-MARK", &done);
-    let write = c.send(request_with("pty_write", &json!({ "termId": "t1", "data": line })));
-    c.wait_reply(write, WAIT);
-    c.kill_proxy();
-    c.forget();
+    let late = Flood { sleep: 2, ..flood(&started, &done) };
+    let trigger = f.trigger(&late);
+    let write = f.c.send(trigger);
+    f.c.wait_reply(write, WAIT);
+    f.c.kill_proxy();
+    f.c.forget();
     // Attached before the flood starts, and silent until it is over.
-    c.proxy = Proxy::spawn(&home, "ws", true);
+    f.c.proxy = Proxy::spawn(&f.home, "ws", true);
     wait_for_file(&done);
     std::thread::sleep(Duration::from_secs(1));
 
-    let (resent, ack) = resync_by_hand(&mut c, write + 1);
+    let (resent, ack) = resync_by_hand(&mut f.c, write + 1);
     let Some(Payload::Ack(ack_payload)) = &ack.payload else { panic!("the flush is answered with Ack: {ack:?}") };
     let (bytes, text) = resent_events(&resent);
     assert!(bytes <= BUDGET, "{bytes} bytes of events resent over a {BUDGET}-byte budget to a silent connection");
     assert!(ack_payload.lost_events > 0, "events were dropped but the Ack says none were");
-    assert!(text.contains("END-2-MARK"), "the newest output was dropped; kept {} bytes", text.len());
+    assert!(text.contains("\nEND-2-MARK\n"), "the newest output was dropped; kept {} bytes", text.len());
 }

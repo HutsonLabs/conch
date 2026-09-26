@@ -167,7 +167,7 @@ fn local_only_commands_stay_in_the_app() {
 
 #[test]
 fn the_companions_follow_their_command_to_the_session() {
-    for cmd in COMPANIONS.iter().filter(|c| !c.starts_with("pty_")) {
+    for cmd in COMPANIONS {
         assert_eq!(carrier(cmd, ConnKind::Ssh), Carrier::Session, "{cmd} on an SSH workspace");
     }
 }
@@ -175,12 +175,14 @@ fn the_companions_follow_their_command_to_the_session() {
 #[test]
 fn the_companions_are_only_those_of_a_routed_command() {
     // What is left once the three a paired device was asked about itself
-    // (`anchors_load`, `resolve_local_dir`, `nav_probe`) are gone: each acts
-    // on something a routed command started, and an SSH host's session
-    // serves it beside that command.
+    // (`anchors_load`, `resolve_local_dir`, `nav_probe`) and a terminal's
+    // (`pty_write`, `pty_resize`, `pty_kill`: hut-server serves no terminal
+    // since its `pty` capability went with pairing) are gone: each acts on
+    // something a routed command started, and an SSH host's session serves
+    // it beside that command.
     assert_eq!(
         COMPANIONS.as_slice(),
-        ["fs_unwatch", "fs_watch_files", "pty_write", "pty_resize", "pty_kill", "unwatch_worktrees", "lsp_install_cancel"],
+        ["fs_unwatch", "fs_watch_files", "unwatch_worktrees", "lsp_install_cancel"],
         "hut_proto::caps::COMPANIONS"
     );
 }

@@ -372,8 +372,6 @@ pub fn refresh_state_file(app: &AppHandle) {
         "noToken": s.no_token,
         "tls": s.tls,
         "basePath": s.opts.base_path,
-        "syncPort": s.opts.sync_port,
-        "sync": s.opts.sync_enabled(),
         "workspace": s.opts.workspace,
         "clients": st.clients.load(Ordering::Relaxed),
         // Everything `th web stop` needs to act safely: does this process

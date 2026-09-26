@@ -14,7 +14,6 @@ pub enum Cap {
     Git,
     Watch,
     Lsp,
-    Pty,
     Agents,
 }
 
@@ -27,7 +26,6 @@ impl Cap {
             Cap::Git => "git",
             Cap::Watch => "watch",
             Cap::Lsp => "lsp",
-            Cap::Pty => "pty",
             Cap::Agents => "agents",
         }
     }
@@ -42,7 +40,7 @@ pub enum Route {
     LocalOnly,
     /// A terminal. SSH workspaces keep it on its own SSH channel (tmux over
     /// SSH), outside the server, exactly as Zed does, so "Open terminal on
-    /// host" works while the server is down.
+    /// host" works while the server is down. The server serves no terminal.
     SshTerminal,
 }
 
@@ -77,31 +75,22 @@ pub fn command_cap(cmd: &str) -> Option<&'static CommandCap> {
 }
 
 /// Served commands the table doesn't list, because their dispatch arm reads
-/// no `conn`: each acts on what a routed command started (a watch, a
-/// terminal, an install), and the server serves it beside its capability.
-/// A workspace's session gets all of them with the rest of its commands.
-pub const COMPANIONS: [&str; 7] = [
-    "fs_unwatch",
-    "fs_watch_files",
-    "pty_write",
-    "pty_resize",
-    "pty_kill",
-    "unwatch_worktrees",
-    "lsp_install_cancel",
-];
+/// no `conn`: each acts on what a routed command started (a watch, an
+/// install), and the server serves it beside its capability. A workspace's
+/// session gets all of them with the rest of its commands.
+pub const COMPANIONS: [&str; 4] = ["fs_unwatch", "fs_watch_files", "unwatch_worktrees", "lsp_install_cancel"];
 
-/// The [`COMPANIONS`] that act on a terminal, and so go where its
-/// `pty_spawn` went.
+/// The commands that act on a terminal `pty_spawn` started. Like
+/// [`COMPANIONS`] their arms read no `conn`, but the server doesn't serve
+/// them: they go where `pty_spawn` went, an SSH workspace's own channel.
 const TERMINAL_COMPANIONS: [&str; 3] = ["pty_write", "pty_resize", "pty_kill"];
 
 /// Whether `hut-server` serves `cmd` at all: a table row routed to a
-/// capability or to a terminal (the server's `pty` capability, which an
-/// SSH workspace's terminals leave for their own channel), or a
-/// [`COMPANIONS`] command. Local-only rows and commands
-/// the table doesn't know are the app's.
+/// capability, or a [`COMPANIONS`] command. Terminals, local-only rows and
+/// commands the table doesn't know are the app's (an SSH workspace's
+/// terminals ride their own channel, see [`carrier`]).
 pub fn served_by_server(cmd: &str) -> bool {
-    COMPANIONS.contains(&cmd)
-        || command_cap(cmd).is_some_and(|c| matches!(c.route, Route::Cap(_) | Route::SshTerminal))
+    COMPANIONS.contains(&cmd) || command_cap(cmd).is_some_and(|c| matches!(c.route, Route::Cap(_)))
 }
 
 /// What a command's `conn` names: nothing (this machine) or an SSH host.
@@ -258,7 +247,8 @@ static COMMAND_CAPS: &[CommandCap] = &[
     read("lsp_workspace_langs", On(Lsp)),
     read("lsp_install_probe", On(Lsp)),
     mutation("lsp_install_start", On(Lsp)),
-    // ---- pty: tmux-backed shells; SSH keeps its own channel
+    // ---- terminals: tmux-backed shells on an SSH workspace's own channel,
+    // never the server
     mutation("pty_spawn", SshTerminal),
     // ---- agents: detached Claude agents, the agent dir, the fleet listing
     mutation("new_agent_launch", On(Agents)),

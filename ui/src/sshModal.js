@@ -238,7 +238,7 @@ class SshModal {
       if (entry?.state === "connected") return this.close(null);
       incident.replaceChildren();
       if (entry?.state !== "disconnected" || !entry.error) return;
-      const msg = incidentMessage(entry.error, { host: hostName(conn), ssh: true });
+      const msg = incidentMessage(entry.error, { host: hostName(conn) });
       incident.appendChild(this.note("bad", msg.headline, msg.detail));
     };
     const quiet = setTimeout(() => this.close(null), FIRST_REPORT_MS);

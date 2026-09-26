@@ -209,15 +209,6 @@ pub struct WebOpts {
     /// Instance name shown in status.
     #[arg(long)]
     pub name: Option<String>,
-    /// Force workspace sync on.
-    #[arg(long)]
-    pub sync: bool,
-    /// Force workspace sync off.
-    #[arg(long)]
-    pub no_sync: bool,
-    /// Workspace sync listener port.
-    #[arg(long, default_value_t = 6768)]
-    pub sync_port: u16,
     /// Detach and keep running after the shell exits.
     #[arg(long)]
     pub daemon: bool,
@@ -648,17 +639,9 @@ impl WebOpts {
             host: "0.0.0.0".into(),
             port: 6767,
             base_path: "/".into(),
-            sync_port: 6768,
             log_level: "info".into(),
             ..Default::default()
         }
-    }
-
-    pub fn sync_enabled(&self) -> bool {
-        if self.no_sync {
-            return false;
-        }
-        self.sync || self.workspace.is_some()
     }
 
     pub fn instance_name(&self) -> String {
@@ -1453,6 +1436,27 @@ mod tests {
         ] {
             assert!(Cli::try_parse_from(argv).is_err(), "{argv:?} parsed");
         }
+    }
+
+    // --- no workspace sync listener ---
+    // `th web --sync` opened a WebSocket that nothing dials since pairing's
+    // discovery went (coordinator decision 2026-09-26). Its flags are gone:
+    // a script still passing one must fail to parse rather than believe a
+    // listener is up. `--workspace` still loads and watches the document.
+
+    #[test]
+    fn th_web_takes_no_sync_listener_flags() {
+        for argv in [
+            &["th", "web", "--sync"][..],
+            &["th", "web", "--no-sync"],
+            &["th", "web", "--sync-port", "6768"],
+            &["th", "web", "--workspace", "/tmp/w", "--sync"],
+        ] {
+            assert!(Cli::try_parse_from(argv).is_err(), "{argv:?} parsed");
+        }
+        let cli = Cli::try_parse_from(["th", "web", "--workspace", "/tmp/w"]).expect("--workspace parses");
+        let Cmd::Web(web) = cli.cmd else { panic!("not `th web`") };
+        assert_eq!(web.opts.workspace.as_deref(), Some("/tmp/w"));
     }
 
     #[test]

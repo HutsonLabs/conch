@@ -40,7 +40,7 @@ laptop (term.hut app)                         remote host
 │ locally)              │                │     ▼                              │
 │ RemoteClient (hut-    │                │ hut-server run   (daemon, 10 min  │
 │ proto: seq/ack/replay,│                │   idle) → fs, search, git, watch, │
-│ heartbeat, reconnect) │                │   lsp, pty, agents (hut-core)     │
+│ heartbeat, reconnect) │                │   lsp, agents (hut-core)          │
 └───────────────────────┘                └──────────────────────────────────┘
 ```
 
@@ -108,7 +108,7 @@ These are the spec. Each row becomes a test.
 | After Zed's 3 reconnect attempts, a slow background retry that resets on wake or network change | owner decision 5: a required server must forgive a laptop that slept |
 | Mutations are verified before any retry; saves carry a base hash and refuse to overwrite a changed file | never lose work when the daemon died mid-request |
 | Install self-heals: reinstall a corrupt binary, fall back to an alternate dir on noexec, prune old versions when the disk is full, cache the binary locally | Zed surfaces these as errors; we recover first |
-| Crash-loop breaker; rehydration of LSP docs, watches, and ptys into a restarted daemon | a daemon restart should look like a slow reconnect |
+| Crash-loop breaker; rehydration of LSP docs and watches into a restarted daemon | a daemon restart should look like a slow reconnect |
 | Structured `RemoteError` with remedy buttons, plus `th remote doctor` | one clear message per incident instead of raw error strings |
 | `HUT_BUILD_REMOTE_SERVER` is opt-in in every build; Zed builds from source by default in debug builds. `nomusl` is dropped | the dev build is the only binary that skips the manifest hash check (it is verified against its own hash), so it must never happen by accident; hut-server only targets musl on Linux |
 
@@ -176,7 +176,7 @@ forever, and never happens without leaving a record.
   On reconnect, dirty buffers are re-checked against the remote base hash and
   saved, or conflict-flagged, only when the user saves.
 - **Rehydration after a daemon restart.** The client keeps a registry of what
-  it had asked for: open LSP documents, watches, and pty ids. It replays that
+  it had asked for: open LSP documents and watches. It replays that
   registry into a fresh daemon, so a restart looks like a slow reconnect,
   not a reset.
 
@@ -229,7 +229,7 @@ of these, or be declared local-only. A meta-test enforces this (T0.3).
 | `git` | status, branch, diff summary, worktrees |
 | `watch` | `notify` watcher that pushes `fs://` events |
 | `lsp` | language servers owned by the daemon; `lsp://` events |
-| `pty` | tmux-backed shells on the server host (`tmux -L hut`, same layout as `shells.rs`), built for **peers**, which are removed. SSH terminals keep today's tmux-over-SSH-channel path, as Zed does. |
+| ~~`pty`~~ | Removed on 2026-09-26 (see the Coordinator log). It served paired peers' terminals, and peers are gone; hut-server now refuses `pty_*` as unknown commands. SSH terminals keep today's tmux-over-SSH-channel path, as Zed does. |
 | `agents` | detached Claude agents, the agent dir, `new_agent_launch`, the fleet listing |
 
 ## How TDD works on this team
@@ -890,3 +890,39 @@ Its items are kept below only as a record of what was removed.
     - **`Sessions::close` is test-only** (`#[cfg(test)]`): its one caller is
       the unit test written for unpairing a device. Deleting that test, then
       `close`, is for the test author.
+  - **Coordinator decisions: what pairing left behind goes too.**
+    - **The workspace sync listener is removed.** `th web --sync`,
+      `--no-sync` and `--sync-port` (and `start_server`, the WebSocket it
+      opened on 0.0.0.0 taking the document from anything that sent
+      `x-hut-token`) had no dialer once discovery went; an open port nobody
+      uses is only exposure. The flags now fail to parse, `th web`'s state
+      file drops `sync`/`syncPort`, and the document itself stays:
+      `--workspace` loads and watches it as before.
+    - **hut-server's `pty` capability is removed.** It served paired
+      devices' terminals only. SSH terminals keep their own channel (tmux
+      over SSH), as Zed's are separate SSH sessions, so the server serves no
+      terminal: `pty_*` is an unknown command there, `Cap::Pty` and the
+      `pty_*` companions leave `hut_proto::caps`, and the app's `Hello` stops
+      asking for `pty`. `Route::SshTerminal` stays: dispatch still takes a
+      `conn` for `pty_spawn`, and the row is what sends it (and its
+      companions) down the SSH channel. `hut_core::pty` stays: the app's own
+      shells run on it. hut-server's `tests/pty.rs` is deleted; the event
+      budget suite, which flooded a terminal, now floods a language server's
+      diagnostics (`lsp://diagnostics`), which exercises the same budget.
+    - **Test-only session code is removed.** `Sessions::close` and its one
+      caller, the unpairing test `closing_a_session_drops_its_link_at_once`,
+      go; so does `SessionKey`, whose one implementor is `SshConn` (the
+      routing test calls `routes_through_server` directly). In the UI,
+      `incidentMessage` takes `{ host }` with no `ssh` option, and
+      `restartNote` no longer counts terminals the window re-attached (a
+      paired device's; an SSH terminal never needs it).
+    - **Tests.** `tests/pairing_cleanup.rs` pins all three by scanning the
+      sources; `cli.rs` checks the flags are refused; hut-proto's caps
+      tests, hut-server's handler tests and hut-client's hello test pin the
+      missing `pty`; `ui/test/remoteIncident.test.js` pins the UI side.
+    - **Review note: who deleted `Sessions::close`.** The red commit removed
+      its one caller but left the `#[cfg(test)]` function itself;
+      `tests/pairing_cleanup.rs` requires `fn close(` gone, so the green
+      commit deleted it. That is an implementer touching test-only code, a
+      minor TDD slip accepted as mechanical. From here on, red commits
+      delete test-only code along with the tests that used it.

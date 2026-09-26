@@ -171,7 +171,7 @@ ENV EDITOR=micro VISUAL=micro
 
 COPY --chmod=755 entrypoint.sh /usr/local/bin/entrypoint.sh
 
-EXPOSE 6767 6768
+EXPOSE 6767
 VOLUME /home/hut
 
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

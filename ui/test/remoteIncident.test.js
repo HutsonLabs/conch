@@ -7,6 +7,8 @@
 // always works for an SSH host — a terminal. Then the dedupe: however many
 // commands fail inside one incident, the user sees one message.
 import { test, expect } from "bun:test";
+import { readdirSync, readFileSync } from "fs";
+import { join } from "path";
 import {
   REMEDY_LABELS,
   headline,
@@ -96,7 +98,7 @@ test("an unknown stage from a newer backend still gets a sentence, not undefined
 test("the message carries the headline and the detail as its reason", () => {
   const m = incidentMessage(
     err("spawn", { detail: "$HOME is mounted noexec", remedy: "set_server_directory" }),
-    { host: "build-box", ssh: true },
+    { host: "build-box" },
   );
   expect(m.headline).toBe("Couldn't start term.hut's server on build-box");
   expect(m.detail).toBe("$HOME is mounted noexec");
@@ -104,26 +106,26 @@ test("the message carries the headline and the detail as its reason", () => {
 
 test("what was tried is kept, oldest first, but collapsed behind a count", () => {
   const tried = ["curl: 403", "wget: not found", "upload: sftp ok, exec: noexec"];
-  const m = incidentMessage(err("download", { tried }), { host: "build-box", ssh: true });
+  const m = incidentMessage(err("download", { tried }), { host: "build-box" });
   expect(m.tried.collapsed).toBe(true);
   expect(m.tried.items).toEqual(tried);
   expect(m.tried.summary).toBe("Tried 3 things");
 });
 
 test("one attempt reads in the singular; none means no tried section at all", () => {
-  expect(incidentMessage(err("download", { tried: ["curl: 403"] }), { host: "h", ssh: true }).tried.summary)
+  expect(incidentMessage(err("download", { tried: ["curl: 403"] }), { host: "h" }).tried.summary)
     .toBe("Tried 1 thing");
-  expect(incidentMessage(err("download"), { host: "h", ssh: true }).tried).toBeNull();
+  expect(incidentMessage(err("download"), { host: "h" }).tried).toBeNull();
 });
 
 test("the error's own remedy is the primary button", () => {
-  const m = incidentMessage(err("download", { remedy: "upload_instead_of_download" }), { host: "h", ssh: true });
+  const m = incidentMessage(err("download", { remedy: "upload_instead_of_download" }), { host: "h" });
   expect(m.actions[0]).toEqual({ remedy: "upload_instead_of_download", label: "Upload instead of download" });
 });
 
 test("an SSH workspace always offers a terminal on the host, because it works with the server down", () => {
   for (const s of STAGES) {
-    const m = incidentMessage(err(s, { remedy: "reinstall_server" }), { host: "h", ssh: true });
+    const m = incidentMessage(err(s, { remedy: "reinstall_server" }), { host: "h" });
     expect(m.actions.map((a) => a.remedy)).toContain("open_terminal_on_host");
   }
 });
@@ -131,7 +133,7 @@ test("an SSH workspace always offers a terminal on the host, because it works wi
 test("every card offers Retry after its own remedy: the fix happens elsewhere, and Retry is how the workspace picks it up", () => {
   const t = incidentMessage(
     err("session", { kind: "transient", retryable: true, remedy: "show_server_log" }),
-    { host: "h", ssh: true },
+    { host: "h" },
   );
   expect(t.actions.map((a) => a.remedy)).toContain("retry");
   // Fixable: the key added to the agent, the host key accepted, the server
@@ -143,12 +145,12 @@ test("every card offers Retry after its own remedy: the fix happens elsewhere, a
     err("host_key", { remedy: "copy_diagnostics" }),
     err("spawn", { kind: "bug", remedy: "show_server_log" }),
   ]) {
-    const ids = incidentMessage(e, { host: "h", ssh: true }).actions.map((a) => a.remedy);
+    const ids = incidentMessage(e, { host: "h" }).actions.map((a) => a.remedy);
     expect(ids).toContain("retry");
     expect(ids.indexOf("retry")).toBe(ids[0] === "retry" ? 0 : 1);
   }
   // A host that can't run the server at all: retrying changes nothing.
-  const u = incidentMessage(err("probe", { kind: "unsupported", remedy: "copy_diagnostics" }), { host: "h", ssh: true });
+  const u = incidentMessage(err("probe", { kind: "unsupported", remedy: "copy_diagnostics" }), { host: "h" });
   expect(u.actions.map((a) => a.remedy)).not.toContain("retry");
 });
 
@@ -159,7 +161,7 @@ test("copy diagnostics is always offered, and no button ever appears twice", () 
     err("handshake", { kind: "bug", remedy: "copy_diagnostics" }),
   ];
   for (const e of cases) {
-    const ids = incidentMessage(e, { host: "h", ssh: true }).actions.map((a) => a.remedy);
+    const ids = incidentMessage(e, { host: "h" }).actions.map((a) => a.remedy);
     expect(ids).toContain("copy_diagnostics");
     expect(new Set(ids).size).toBe(ids.length);
   }
@@ -168,7 +170,7 @@ test("copy diagnostics is always offered, and no button ever appears twice", () 
 test("button order: remedy, retry, terminal, diagnostics", () => {
   const m = incidentMessage(
     err("session", { kind: "transient", retryable: true, remedy: "show_server_log" }),
-    { host: "h", ssh: true },
+    { host: "h" },
   );
   expect(m.actions.map((a) => a.remedy)).toEqual([
     "show_server_log", "retry", "open_terminal_on_host", "copy_diagnostics",
@@ -178,7 +180,7 @@ test("button order: remedy, retry, terminal, diagnostics", () => {
 test("a bug shows the panic text from the server log as its detail", () => {
   const m = incidentMessage(
     err("session", { kind: "bug", detail: "panicked at 'index out of bounds' (handlers.rs:212)", remedy: "show_server_log" }),
-    { host: "h", ssh: true },
+    { host: "h" },
   );
   expect(m.detail).toContain("panicked at");
 });
@@ -241,13 +243,37 @@ test("a daemon restart is one short note naming the host", () => {
   expect(restartNote("build-box", undefined)).toContain("build-box");
 });
 
-test("the restart note reads the backend's count of what was restored, and the terminals re-attached", () => {
+test("the restart note reads the backend's count of what was restored", () => {
   // remote://restarted carries `rehydrated` as the number of intents sent.
-  const n = restartNote("studio", 3, 2);
-  expect(n).toContain("restored 3 open items");
-  expect(n).toContain("2 terminals");
-  expect(restartNote("studio", 0, 0)).toBe("term.hut's server on studio restarted");
-  expect(restartNote("studio", 1, 1)).toContain("1 open item, 1 terminal");
+  expect(restartNote("studio", 3)).toBe("term.hut's server on studio restarted — restored 3 open items");
+  expect(restartNote("studio", 1)).toBe("term.hut's server on studio restarted — restored 1 open item");
+  expect(restartNote("studio", 0)).toBe("term.hut's server on studio restarted");
+});
+
+// The window re-attached a paired device's terminals itself after its daemon
+// restarted, and the note counted them (a third argument). Pairing is gone,
+// and an SSH workspace's terminals ride their own SSH channel, which a
+// daemon restart never touches (coordinator decision 2026-09-26): the note
+// counts only what the backend restored, and takes nothing else.
+test("the restart note takes no count of re-attached terminals", () => {
+  expect(restartNote.length).toBe(2);
+  expect(restartNote("studio", 3, 2)).toBe("term.hut's server on studio restarted — restored 3 open items");
+  expect(restartNote("studio", 0, 2)).toBe("term.hut's server on studio restarted");
+  const src = readFileSync(join(import.meta.dir, "../src/remoteIncident.js"), "utf8");
+  expect(src).not.toMatch(/re-?attach/i);
+});
+
+// Every remote workspace is an SSH one, so there is no `ssh` option to tell
+// one apart (it existed beside paired devices): the message takes `{ host }`.
+test("no caller passes the message an `ssh` option", () => {
+  const offenders = [];
+  for (const file of readdirSync(join(import.meta.dir, "../src")).filter((f) => f.endsWith(".js"))) {
+    const src = readFileSync(join(import.meta.dir, "../src", file), "utf8");
+    for (const m of src.matchAll(/incidentMessage\(([^;]*?)\);/gs)) {
+      if (/\bssh\s*:/.test(m[1])) offenders.push(`${file}: ${m[0]}`);
+    }
+  }
+  expect(offenders).toEqual([]);
 });
 
 // --- remedy buttons ------------------------------------------------------------

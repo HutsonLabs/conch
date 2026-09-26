@@ -1,9 +1,9 @@
 // term.hut.workspace — one portable JSON file carrying configuration and
-// folder setup, plus two-way live sync with whatever connects to its sync port.
+// folder setup, reloaded live whenever the file changes.
 //
 // The document is `{"version":1,"name":…,"rev":<u64>,"origin":…}` plus any
-// number of opaque top-level sections (folders, layout, ssh, prefs, sync, …).
-// We deliberately know nothing about the sections: sync and persistence treat
+// number of opaque top-level sections (folders, layout, ssh, prefs, …).
+// We deliberately know nothing about the sections: merging and persistence treat
 // them as JSON blobs so the frontend can grow the schema without touching
 // this file.
 //
@@ -15,32 +15,19 @@
 // bump rev to max(local, highest rev ever seen)+1 and stamp our origin, so a
 // write always outranks everything we've observed.
 //
-// Sync is inbound only: an instance started with `--sync` listens on
-// `--sync-port`, and whatever connects speaks one frame there:
-//   {"type":"doc","rev":N,"origin":"…","doc":{…}}
-// Either side sends its doc on connect and whenever the doc changes. Applying
-// a frame that doesn't change the local doc broadcasts nothing — that's what
-// keeps two live instances from ping-ponging the same doc forever. Nothing
-// here dials out: the subscribe side was removed on 2026-09-26, since no
-// caller was left and a dial by bare address would present our token, in
-// cleartext, to whatever answered.
-//
-// Auth: a plain WebSocket, authenticated by header `x-hut-token` equal to our
-// `crate::cli::load_or_mint_token()` value — unless we were started
-// `--no-token`, in which case anything is accepted.
+// The document lives in one file, loaded with `th web --workspace` and
+// watched there: an edit in a text editor, or a copy another machine wrote to
+// shared storage, reloads it under the rule above. Nothing here listens or
+// dials: the WebSocket that once took the document from other instances
+// (`th web`'s sync listener) was removed on 2026-09-26 along with the device
+// pairing that was its only dialer.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
-use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Map, Value};
 use tauri::{AppHandle, Manager, State};
-use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::broadcast;
-use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
-use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::WebSocketStream;
 
 const FILE_NAME: &str = "term.hut.workspace";
 
@@ -49,21 +36,19 @@ const FILE_NAME: &str = "term.hut.workspace";
 /// Resolved-at-init configuration; None until `init` runs (plain GUI launch),
 /// which is what makes every command safely refuse instead of guessing paths.
 struct Cfg {
-    /// Where the doc lives on disk; None when syncing purely in memory.
-    path: Option<PathBuf>,
+    /// Where the doc lives on disk.
+    path: PathBuf,
     /// Our origin name for rev stamping.
     instance: String,
 }
 
 pub struct WorkspaceState {
-    /// The live document (None until a workspace is loaded or synced in).
+    /// The live document (None until a workspace is loaded).
     pub inner: Mutex<Option<Value>>,
     cfg: Mutex<Option<Cfg>>,
     /// Highest rev observed anywhere (including docs we rejected), so a local
     /// bump always lands above everything we've seen.
     seen_rev: AtomicU64,
-    /// Fanout of serialized doc frames to every live sync connection.
-    tx: broadcast::Sender<Arc<String>>,
     /// Keeps the file watcher alive (dropping it stops watching).
     watcher: Mutex<Option<notify::RecommendedWatcher>>,
 }
@@ -74,7 +59,6 @@ impl Default for WorkspaceState {
             inner: Mutex::new(None),
             cfg: Mutex::new(None),
             seen_rev: AtomicU64::new(0),
-            tx: broadcast::channel(64).0,
             watcher: Mutex::new(None),
         }
     }
@@ -103,24 +87,14 @@ fn persist(path: &Path, doc: &Value) -> Result<(), String> {
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
-/// The frame we send a sync connection for the current doc, if there is one.
-fn current_frame(state: &WorkspaceState) -> Option<String> {
-    let guard = state.inner.lock().unwrap();
-    let doc = guard.as_ref()?;
-    Some(
-        json!({ "type": "doc", "rev": doc_rev(doc), "origin": doc_origin(doc), "doc": doc })
-            .to_string(),
-    )
-}
-
 /// Everything a doc change entails, from one place so no path forgets a step:
-/// persist, tell the frontend, tell every live sync connection.
+/// persist, then tell the frontend.
 /// `write_file` is false when the change *came from* the file — rewriting the
 /// same bytes would only churn other watchers.
 fn after_change(app: &AppHandle, doc: Value, write_file: bool) {
     let state = app.state::<WorkspaceState>();
     if write_file {
-        let path = state.cfg.lock().unwrap().as_ref().and_then(|c| c.path.clone());
+        let path = state.cfg.lock().unwrap().as_ref().map(|c| c.path.clone());
         if let Some(path) = path {
             if let Err(e) = persist(&path, &doc) {
                 eprintln!("workspace: persist failed: {e}");
@@ -132,14 +106,10 @@ fn after_change(app: &AppHandle, doc: Value, write_file: bool) {
         "workspace://changed",
         json!({ "rev": doc_rev(&doc), "doc": doc, "origin": doc_origin(&doc) }),
     );
-    let frame =
-        json!({ "type": "doc", "rev": doc_rev(&doc), "origin": doc_origin(&doc), "doc": doc })
-            .to_string();
-    let _ = state.tx.send(Arc::new(frame));
 }
 
 /// Apply an incoming doc under the LWW rule. Returns true when the local doc
-/// actually changed (the caller then persists/broadcasts via after_change).
+/// actually changed (and after_change has persisted and announced it).
 fn apply_incoming(app: &AppHandle, incoming: &Value, write_file: bool) -> bool {
     let state = app.state::<WorkspaceState>();
     let Some(inc) = incoming.as_object() else { return false };
@@ -189,7 +159,7 @@ fn apply_incoming(app: &AppHandle, incoming: &Value, write_file: bool) -> bool {
 }
 
 /// Merge `patch`'s top-level keys into the doc as a local mutation: bump rev
-/// past everything seen, stamp our origin, persist and broadcast.
+/// past everything seen, stamp our origin, persist and announce it.
 /// `replace` swaps the whole doc for the patch instead of overlaying it —
 /// that's the file-edit path, where a key the user deleted should stay gone.
 fn local_mutate(app: &AppHandle, patch: Map<String, Value>, replace: bool) -> Result<Value, String> {
@@ -244,7 +214,7 @@ pub fn workspace_load(_app: AppHandle, state: State<'_, WorkspaceState>) -> Resu
     Ok(state.inner.lock().unwrap().clone().unwrap_or_else(|| json!(null)))
 }
 
-/// Merge a patch into the workspace (bumps rev, persists, broadcasts it).
+/// Merge a patch into the workspace (bumps rev, persists, announces it).
 #[tauri::command(async)]
 pub fn workspace_update(
     app: AppHandle,
@@ -257,73 +227,54 @@ pub fn workspace_update(
 
 // --- init -------------------------------------------------------------------
 
-/// Called at startup when `th web --workspace/--sync` (or the GUI) enables it.
-/// Safe with sync disabled: it just loads the file (if one was named) so
-/// `workspace_load` has something to say.
+/// Resolve what `--workspace` names and read the document there. A directory
+/// gets `term.hut.workspace` inside it. A missing file is created on the spot
+/// with a minimal doc stamped `instance`, so `workspace_load` has something to
+/// say. A file that isn't a JSON object is reported and left alone (None), so
+/// a typo'd path never overwrites someone's unrelated file.
+fn open_doc(named: &Path, instance: &str) -> (PathBuf, Option<Value>) {
+    let path = if named.is_dir() { named.join(FILE_NAME) } else { named.to_path_buf() };
+    let doc = match std::fs::read_to_string(&path) {
+        Ok(text) => match serde_json::from_str::<Value>(&text) {
+            Ok(v) if v.is_object() => Some(v),
+            _ => {
+                eprintln!("workspace: {} is not a JSON object — ignored", path.display());
+                None
+            }
+        },
+        Err(_) => {
+            let doc = minimal_doc(instance);
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if let Err(e) = persist(&path, &doc) {
+                eprintln!("workspace: cannot create {}: {e}", path.display());
+            }
+            Some(doc)
+        }
+    };
+    (path, doc)
+}
+
+/// Called when `th web --workspace` starts serving (directly, or forwarded
+/// to the running app) and names a document: load or create it (`open_doc`)
+/// and watch it from then on.
+/// Without `--workspace` there is no document and this does nothing.
 pub fn init(app: AppHandle, opts: &crate::cli::WebOpts) {
     let state = app.state::<WorkspaceState>();
     if state.cfg.lock().unwrap().is_some() {
         return; // a second `th web` forwarded through single-instance
     }
-    let sync = opts.sync_enabled();
-    if !sync && opts.workspace.is_none() {
-        return;
-    }
-
-    // --workspace may name a directory; syncing without a file gets the
-    // default location so the doc survives restarts.
-    let path: Option<PathBuf> = match &opts.workspace {
-        Some(p) => {
-            let p = PathBuf::from(p);
-            Some(if p.is_dir() { p.join(FILE_NAME) } else { p })
-        }
-        None => std::env::var("HOME")
-            .ok()
-            .map(|h| PathBuf::from(h).join(".term.hut").join(FILE_NAME)),
-    };
-
+    let Some(named) = &opts.workspace else { return };
     let instance = opts.instance_name();
-    let token = if opts.no_token { None } else { crate::cli::load_or_mint_token().ok() };
 
-    // Load the file, or mint a minimal doc. An explicit --workspace that
-    // doesn't exist yet is created on the spot; the implicit default path is
-    // only written once something actually changes.
-    let mut loaded: Option<Value> = None;
-    if let Some(p) = &path {
-        match std::fs::read_to_string(p) {
-            Ok(text) => match serde_json::from_str::<Value>(&text) {
-                Ok(v) if v.is_object() => loaded = Some(v),
-                _ => eprintln!("workspace: {} is not a JSON object — ignored", p.display()),
-            },
-            Err(_) => {
-                let doc = minimal_doc(&instance);
-                if opts.workspace.is_some() {
-                    if let Some(dir) = p.parent() {
-                        let _ = std::fs::create_dir_all(dir);
-                    }
-                    if let Err(e) = persist(p, &doc) {
-                        eprintln!("workspace: cannot create {}: {e}", p.display());
-                    }
-                }
-                loaded = Some(doc);
-            }
-        }
-    }
-    if let Some(doc) = &loaded {
+    let (path, doc) = open_doc(Path::new(named), &instance);
+    if let Some(doc) = &doc {
         state.seen_rev.fetch_max(doc_rev(doc), Ordering::SeqCst);
     }
-    *state.inner.lock().unwrap() = loaded;
-    *state.cfg.lock().unwrap() = Some(Cfg {
-        path: path.clone(),
-        instance: instance.clone(),
-    });
-
-    if let Some(p) = path {
-        start_watcher(&app, &state, p);
-    }
-    if sync {
-        start_server(app.clone(), opts.sync_port, token);
-    }
+    *state.inner.lock().unwrap() = doc;
+    *state.cfg.lock().unwrap() = Some(Cfg { path: path.clone(), instance });
+    start_watcher(&app, &state, path);
 }
 
 // --- file watcher -----------------------------------------------------------
@@ -377,128 +328,64 @@ fn start_watcher(app: &AppHandle, state: &WorkspaceState, path: PathBuf) {
     }
 }
 
-// --- sync transport ---------------------------------------------------------
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// The WebSocket sync server: dedicated thread + current_thread runtime +
-/// accept loop, same shape as the IDE server (ide.rs). Every accepted
-/// connection gets our doc, then lives in run_conn for the exchange.
-fn start_server(app: AppHandle, port: u16, token: Option<String>) {
-    let listener = match std::net::TcpListener::bind(("0.0.0.0", port)) {
-        Ok(l) => l,
-        Err(e) => {
-            eprintln!("workspace: sync port {port} unavailable: {e}");
-            return;
-        }
-    };
-    if listener.set_nonblocking(true).is_err() {
-        return;
+    /// A fresh directory under the system temp dir, unique to this test.
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("th-workspace-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
     }
-    std::thread::spawn(move || {
-        let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-            Ok(rt) => rt,
-            Err(e) => {
-                eprintln!("workspace: sync runtime: {e}");
-                return;
-            }
-        };
-        rt.block_on(async move {
-            let Ok(listener) = tokio::net::TcpListener::from_std(listener) else { return };
-            loop {
-                let Ok((stream, _)) = listener.accept().await else { break };
-                let app = app.clone();
-                let expected = token.clone();
-                tokio::spawn(async move {
-                    let check_auth = |req: &Request, resp: Response| {
-                        // --no-token (expected None) accepts anything, same as
-                        // serve-web's HTTP side.
-                        let ok = match &expected {
-                            None => true,
-                            Some(t) => {
-                                req.headers()
-                                    .get("x-hut-token")
-                                    .and_then(|v| v.to_str().ok())
-                                    == Some(t.as_str())
-                            }
-                        };
-                        if ok {
-                            Ok(resp)
-                        } else {
-                            Err(ErrorResponse::new(Some("unauthorized".into())))
-                        }
-                    };
-                    let Ok(ws) = tokio_tungstenite::accept_hdr_async(stream, check_auth).await
-                    else {
-                        return;
-                    };
-                    run_conn(app, ws).await;
-                });
-            }
-        });
-    });
-}
 
-/// One live sync connection: greet with our doc,
-/// then relay — inbound frames apply LWW, local changes (via the broadcast
-/// channel) flow out. Applying a frame that changes nothing broadcasts
-/// nothing, which is what stops two instances echoing one doc back and forth.
-async fn run_conn<S>(app: AppHandle, ws: WebSocketStream<S>)
-where
-    S: AsyncRead + AsyncWrite + Unpin,
-{
-    let (mut write, mut read) = ws.split();
-    let mut rx = {
-        let state = app.state::<WorkspaceState>();
-        if let Some(frame) = current_frame(&state) {
-            if write.send(Message::text(frame)).await.is_err() {
-                return;
-            }
-        }
-        state.tx.subscribe()
-    };
-    loop {
-        tokio::select! {
-            msg = read.next() => match msg {
-                Some(Ok(Message::Text(text))) => handle_frame(&app, &text),
-                Some(Ok(Message::Ping(p))) => {
-                    if write.send(Message::Pong(p)).await.is_err() {
-                        break;
-                    }
-                }
-                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
-                Some(Ok(_)) => {}
-            },
-            out = rx.recv() => match out {
-                Ok(frame) => {
-                    if write.send(Message::text(frame.as_str())).await.is_err() {
-                        break;
-                    }
-                }
-                // Fell behind the fanout: the frames we missed are all
-                // superseded by the current doc, so send that instead.
-                Err(broadcast::error::RecvError::Lagged(_)) => {
-                    let frame = current_frame(&app.state::<WorkspaceState>());
-                    if let Some(frame) = frame {
-                        if write.send(Message::text(frame)).await.is_err() {
-                            break;
-                        }
-                    }
-                }
-                Err(broadcast::error::RecvError::Closed) => break,
-            },
+    #[test]
+    fn an_existing_document_loads() {
+        let dir = scratch("existing");
+        let file = dir.join("main.term.hut.workspace");
+        let doc = json!({ "version": 1, "name": "main", "rev": 7, "origin": "other", "folders": [1] });
+        std::fs::write(&file, doc.to_string()).unwrap();
+
+        let (path, loaded) = open_doc(&file, "here");
+        assert_eq!(path, file);
+        assert_eq!(loaded, Some(doc.clone()));
+        let on_disk: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(on_disk, doc, "loading must not rewrite the file");
+    }
+
+    #[test]
+    fn a_missing_document_is_created() {
+        let dir = scratch("missing");
+        let file = dir.join("nested").join("new.term.hut.workspace");
+
+        let (path, loaded) = open_doc(&file, "here");
+        assert_eq!(path, file);
+        assert_eq!(loaded, Some(minimal_doc("here")));
+        let on_disk: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(on_disk, minimal_doc("here"));
+    }
+
+    #[test]
+    fn a_directory_gets_the_default_file_name_inside_it() {
+        let dir = scratch("directory");
+
+        let (path, loaded) = open_doc(&dir, "here");
+        assert_eq!(path, dir.join(FILE_NAME));
+        assert_eq!(loaded, Some(minimal_doc("here")));
+        assert!(dir.join(FILE_NAME).is_file(), "the document is created inside the directory");
+    }
+
+    #[test]
+    fn a_non_object_file_is_ignored_and_left_untouched() {
+        let dir = scratch("non-object");
+        let file = dir.join("odd.term.hut.workspace");
+        for text in ["[1, 2, 3]", "not json at all"] {
+            std::fs::write(&file, text).unwrap();
+            let (path, loaded) = open_doc(&file, "here");
+            assert_eq!(path, file);
+            assert_eq!(loaded, None, "{text:?} is not a workspace document");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), text, "the file must not be overwritten");
         }
     }
-}
-
-/// Parse and apply one `{"type":"doc",…}` frame. The envelope's rev/origin
-/// are authoritative — they're stamped onto the carried doc before LWW so the
-/// other side can't smuggle a mismatched pair.
-fn handle_frame(app: &AppHandle, text: &str) {
-    let Ok(v) = serde_json::from_str::<Value>(text) else { return };
-    if v.get("type").and_then(|t| t.as_str()) != Some("doc") {
-        return;
-    }
-    let Some(mut doc) = v.get("doc").filter(|d| d.is_object()).cloned() else { return };
-    doc["rev"] = v.get("rev").cloned().unwrap_or_else(|| json!(0));
-    doc["origin"] = v.get("origin").cloned().unwrap_or_else(|| json!(""));
-    apply_incoming(app, &doc, true);
 }

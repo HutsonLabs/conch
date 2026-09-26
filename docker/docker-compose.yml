@@ -16,8 +16,6 @@ services:
     init: true
     ports:
       - "${HOST_IP:-0.0.0.0}:${HOST_PORT:-6767}:6767"
-      # Workspace sync port; only useful with HUT_SYNC.
-      # - "${SYNC_PORT:-6768}:6768"
     environment:
       HUT_PORT: "6767"
       # HUT_TOKEN: change-me            # fixed token instead of the minted one
@@ -25,8 +23,6 @@ services:
       # HUT_BASE_PATH: /termhut         # behind a reverse proxy subpath
       # HUT_NAME: nas-hut               # instance name in status
       # HUT_WORKSPACE: /home/hut/main.term.hut.workspace
-      # HUT_SYNC: "1"
-      # HUT_SYNC_PORT: "6768"
       # HUT_LOG_LEVEL: info
     volumes:
       - termhut-home:/home/hut

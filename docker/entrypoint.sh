@@ -40,11 +40,8 @@ ARGS=(web --host "${HUT_HOST:-0.0.0.0}" --port "${HUT_PORT:-6767}")
 [[ -n "${HUT_NAME:-}"           ]] && ARGS+=(--name "$HUT_NAME")
 [[ -n "${HUT_DEFAULT_FOLDER:-}" ]] && ARGS+=(--default-folder "$HUT_DEFAULT_FOLDER")
 
-# Workspace + sync (other instances subscribe to this one's sync port).
+# Workspace
 [[ -n "${HUT_WORKSPACE:-}" ]] && ARGS+=(--workspace "$HUT_WORKSPACE")
-[[ -n "${HUT_SYNC:-}"      ]] && ARGS+=(--sync)
-[[ -n "${HUT_NO_SYNC:-}"   ]] && ARGS+=(--no-sync)
-[[ -n "${HUT_SYNC_PORT:-}" ]] && ARGS+=(--sync-port "$HUT_SYNC_PORT")
 
 [[ -n "${HUT_LOG_LEVEL:-}" ]] && ARGS+=(--log-level "$HUT_LOG_LEVEL")
 

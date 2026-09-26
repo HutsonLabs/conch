@@ -32,7 +32,7 @@ finish-args:
   - --device=dri
   - --share=ipc
 
-  # Network: the updater is off on Linux, but `hut web` serves on 6767/6768
+  # Network: the updater is off on Linux, but `hut web` serves on 6767
   # and SSH workspaces dial out. Both need this.
   - --share=network
 
