@@ -664,35 +664,6 @@ mod frame_tests {
 }
 
 #[cfg(test)]
-mod text_frame_tests {
-    use super::*;
-
-    #[test]
-    fn the_reply_frame_is_byte_identical_to_agent_sends_user_turn() {
-        // What agent_send writes for `text` with no content blocks: the same
-        // json! construction, so the CLI cannot tell a card reply from a
-        // composer turn (origin asserted human and all — prompt-expansion
-        // passes gated on isHumanTypedPrompt must fire for couch replies too).
-        let text = "staging only";
-        let attached = json!({
-            "type": "user",
-            "message": { "role": "user", "content": Value::String(text.into()) },
-            "parent_tool_use_id": null,
-            "origin": { "kind": "human" }
-        })
-        .to_string();
-        assert_eq!(text_frame(text), attached);
-    }
-
-    #[test]
-    fn replies_are_trimmed_and_empty_ones_are_refused() {
-        assert_eq!(validate_text("  staging only \n").unwrap(), "staging only");
-        assert!(validate_text("   \n").is_err(), "a misclick must not cost a user turn");
-        assert!(validate_text("").is_err());
-    }
-}
-
-#[cfg(test)]
 mod discovery_tests {
     use super::*;
 
@@ -1022,41 +993,6 @@ mod fifo_tests {
     }
 
     #[test]
-    fn a_text_reply_reaches_a_fixture_fifo_reader_byte_for_byte() {
-        let home = temp_home("e2e_text");
-        let (d, mut live) = live_agent_dir(&home, "ag_e2e2");
-        let mut reader = fifo_reader(&d);
-        let frame = text_frame("staging only — don't touch the prod-shaped set");
-        let (out, err) = sh_home(&home, &deliver_script("ag_e2e2", &frame, &claim_for("txt-q1")));
-        let got = wait_got(&d, &mut reader, 8);
-        let _ = live.kill();
-        let _ = live.wait();
-        let _ = std::fs::remove_dir_all(&home);
-        let result = parse_deliver(&out, &err).expect("delivery reports success");
-        assert_eq!(result["sent"], true);
-        assert_eq!(got, format!("{frame}\n"));
-    }
-
-    #[test]
-    fn a_reply_with_shell_hostile_text_survives_the_quoting() {
-        // The reply is interpolated into a shell script; quotes, dollars and
-        // backslashes must come out the other side untouched.
-        let home = temp_home("e2e_quoting");
-        let (d, mut live) = live_agent_dir(&home, "ag_quote1");
-        let mut reader = fifo_reader(&d);
-        let frame = text_frame(r#"yes — run `rm -rf "$TMP"` and it's fine \o/ '"#);
-        let (out, err) = sh_home(&home, &deliver_script("ag_quote1", &frame, &claim_for("txt-q1")));
-        let got = wait_got(&d, &mut reader, 8);
-        let _ = live.kill();
-        let _ = live.wait();
-        let _ = std::fs::remove_dir_all(&home);
-        parse_deliver(&out, &err).expect("delivery reports success");
-        assert_eq!(got, format!("{frame}\n"));
-        let v: Value = serde_json::from_str(got.trim()).expect("still valid NDJSON");
-        assert_eq!(v["message"]["content"], r#"yes — run `rm -rf "$TMP"` and it's fine \o/ '"#);
-    }
-
-    #[test]
     fn only_safe_ids_reach_a_script() {
         assert!(check_id("ag_x2c81mfq0d").is_ok());
         assert!(check_id("ag_$(reboot)").is_err());
@@ -1368,33 +1304,6 @@ mod claim_tests {
         assert_eq!(a, claim_file_name(&"a".repeat(300)), "same key, same file, every time");
         assert_ne!(a, b, "the digest keeps distinct long keys distinct");
         assert!(a.len() < 128, "claim names stay well under filename limits: {}", a.len());
-    }
-
-    #[test]
-    fn text_claims_key_on_the_question_being_answered() {
-        let q1 = json!({ "type": "result", "subtype": "success", "is_error": false,
-            "result": "Rotate the prod-shaped fixtures too?", "uuid": "res-uuid-1" });
-        let tail = format!("{q1}\n");
-        // Deterministic across viewers: both derive the same key from the
-        // same stalled transcript.
-        assert_eq!(text_claim_key(&tail), text_claim_key(&tail));
-        assert_eq!(text_claim_key(&tail), "txt-res-uuid-1", "the uuid is the identity");
-        // A later, different question keys differently — answerable again.
-        let q2 = json!({ "type": "result", "subtype": "success", "is_error": false,
-            "result": "And staging?", "uuid": "res-uuid-2" });
-        assert_eq!(text_claim_key(&format!("{q1}\n{q2}\n")), "txt-res-uuid-2");
-        // No uuid: the assistant message id, then a stable digest.
-        let a = json!({ "type": "assistant",
-            "message": { "id": "msg_01", "role": "assistant", "content": [] } });
-        assert_eq!(text_claim_key(&format!("{a}\n")), "txt-msg_01");
-        let bare = json!({ "type": "result", "subtype": "success", "result": "?" });
-        let k = text_claim_key(&format!("{bare}\n"));
-        assert!(k.starts_with("txt-h"), "digest fallback: {k}");
-        assert_eq!(k, text_claim_key(&format!("{bare}\n")), "digest is stable");
-        // Token deltas and acks after the question do not move the key.
-        let noise = json!({ "type": "stream_event", "event": {} });
-        assert_eq!(text_claim_key(&format!("{q1}\n{noise}\n")), "txt-res-uuid-1");
-        assert_eq!(text_claim_key(""), "txt-empty");
     }
 
     #[test]

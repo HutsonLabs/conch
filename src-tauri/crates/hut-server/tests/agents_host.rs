@@ -5,21 +5,19 @@
 //! the app's arm for that host answers (src-tauri answers.rs, agent_context.rs,
 //! claude.rs, and the session history in main.rs):
 //!
-//! - `agent_answer_permission { agentId, decision, requestId? }` and
-//!   `agent_answer_text { agentId, text }`: an unattached agent's answers, written
-//!   into the agent's FIFO through the claim guard, so a prompt is answered
-//!   once whoever clicks second;
+//! - `agent_answer_permission { agentId, decision, requestId? }`: an
+//!   unattached agent's permission answer, written into the agent's FIFO
+//!   through the claim guard, so a prompt is answered once whoever answers
+//!   second;
 //! - `agent_context { cwd }`: the context card's paths and counts;
 //! - `claude_trust_status { path }` / `claude_trust_grant { path }`: the
 //!   CLI's workspace trust in `~/.claude.json`;
-//! - `claude_agents_registry {}`: `claude agents --json`, each row stamped
-//!   `live` from its pid;
 //! - `sessions_list`, `sessions_clear`, `session_delete { id }`,
 //!   `session_transcript { id }`: the CLI's transcripts under
 //!   `~/.claude/projects`.
 //!
-//! `claude` is a stub on the daemon's `PATH`. Agents are fakes: a dir with a
-//! transcript, a FIFO, and the pid of a `sleep` the test kills.
+//! Agents are fakes: a dir with a transcript, a FIFO, and the pid of a
+//! `sleep` the test kills.
 
 mod support;
 
@@ -42,15 +40,7 @@ struct Fx {
 impl Fx {
     fn new() -> Self {
         let mut home = Home::new();
-        let bin = home.path().join("bin");
-        script(
-            &bin.join("claude"),
-            "#!/bin/sh\n\
-             [ \"$1 $2\" = \"agents --json\" ] || { echo \"unexpected args: $*\" >&2; exit 2; }\n\
-             if [ -f \"$HOME/registry.fail\" ]; then echo 'registry broke' >&2; exit 3; fi\n\
-             cat \"$HOME/registry.json\"\n",
-        );
-        home.set_env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
+        home.set_env("PATH", "/usr/bin:/bin");
         let client = Client::connect(&home, "ws");
         Self { home, client, sleepers: Vec::new() }
     }
@@ -228,33 +218,6 @@ fn permission_answer_refusals() {
     }
 }
 
-/// A quick reply is the user turn the composer writes, trimmed; the claim is
-/// keyed on the question it answers, so a second reply to it is refused.
-#[test]
-fn a_text_reply_is_written_once_per_question() {
-    let mut fx = Fx::new();
-    let dir = fx.agent("ag_text1", "{\"type\":\"result\",\"uuid\":\"u9\"}\n", true);
-    let mut fifo = FifoReader::open(&dir);
-
-    assert_eq!(fx.client.ok("agent_answer_text", json!({ "agentId": "ag_text1", "text": "  hello  " })), json!({ "sent": true }));
-    assert_eq!(
-        fifo.lines(),
-        vec![json!({
-            "type": "user",
-            "message": { "role": "user", "content": "hello" },
-            "parent_tool_use_id": null,
-            "origin": { "kind": "human" },
-        })]
-    );
-    assert!(dir.join("answered.txt-u9").exists(), "the claim is keyed on the question's uuid");
-    let again = fx.client.ok("agent_answer_text", json!({ "agentId": "ag_text1", "text": "hello again" }));
-    assert_eq!(again["sent"], false, "{again}");
-    assert!(fifo.lines().is_empty());
-
-    let e = fx.client.err("agent_answer_text", json!({ "agentId": "ag_text1", "text": "   " }));
-    assert_eq!(e.message, "empty reply — nothing sent");
-}
-
 // ---------------------------------------------------------------------------
 // The context card
 // ---------------------------------------------------------------------------
@@ -295,7 +258,7 @@ fn agent_context_enumerates_what_the_cli_reads() {
 }
 
 // ---------------------------------------------------------------------------
-// Workspace trust and the CLI's registry
+// Workspace trust
 // ---------------------------------------------------------------------------
 
 /// Status reads `~/.claude.json`; a grant sets the project's
@@ -325,43 +288,6 @@ fn trust_grant_refuses_an_unparseable_file() {
     let e = fx.client.err("claude_trust_grant", json!({ "path": "/w" }));
     assert!(e.message.starts_with("refusing to modify ~/.claude.json: existing content is not valid JSON"), "{e:?}");
     assert_eq!(std::fs::read_to_string(fx.home().join(".claude.json")).unwrap(), "{ not json");
-}
-
-/// The registry is the CLI's output, each row stamped `live` from its pid;
-/// a row without a pid stays live.
-#[test]
-fn the_registry_is_stamped_with_liveness() {
-    let mut fx = Fx::new();
-    let (live, dead) = (std::process::id(), dead_pid());
-    fx.write(
-        "registry.json",
-        &json!([
-            { "pid": live, "cwd": "/a", "sessionId": "s1" },
-            { "pid": dead, "cwd": "/b", "sessionId": "s2" },
-            { "cwd": "/c", "sessionId": "s3" },
-        ])
-        .to_string(),
-    );
-    assert_eq!(
-        fx.client.ok("claude_agents_registry", json!({})),
-        json!([
-            { "pid": live, "cwd": "/a", "sessionId": "s1", "live": true },
-            { "pid": dead, "cwd": "/b", "sessionId": "s2", "live": false },
-            { "cwd": "/c", "sessionId": "s3", "live": true },
-        ])
-    );
-}
-
-/// Failure paths: the CLI's own error, and output that isn't JSON.
-#[test]
-fn registry_failures_are_errors() {
-    let mut fx = Fx::new();
-    fx.write("registry.fail", "");
-    assert_eq!(fx.client.err("claude_agents_registry", json!({})).message, "registry broke");
-    std::fs::remove_file(fx.home().join("registry.fail")).unwrap();
-    fx.write("registry.json", "not json");
-    let e = fx.client.err("claude_agents_registry", json!({}));
-    assert!(e.message.starts_with("claude agents --json produced unparseable output: "), "{e:?}");
 }
 
 // ---------------------------------------------------------------------------

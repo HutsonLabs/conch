@@ -471,8 +471,10 @@ test("selecting the waiting row expands the pending-permission sub-row", async (
   const sub = pal().querySelector(".subrow");
   expect(sub).not.toBeNull();
   expect(sub.querySelector(".chip").textContent).toBe("cargo sqlx migrate run");
+  // The runtime can answer, so the hint points at the answer keys below it —
+  // ↵ would resume a second process and leave this one blocked.
   expect(sub.textContent).toBe(
-    "Bash cargo sqlx migrate run is waiting for permission — ↵ opens the session to answer it");
+    "Bash cargo sqlx migrate run is waiting for permission — ⌥A allows it once, ⌥D denies it");
   // …and it collapses again when the selection moves on.
   fire(input(), "keydown", { key: "ArrowDown" });
   expect(pal().querySelector(".subrow")).toBeNull();
@@ -714,6 +716,9 @@ test("a runtime that can't answer a prompt gets no answer row and no answer keys
   mod.openFleetPalette();
   await settle();
   expect(answerRow()).toBeNull();
+  // With no answer keys, opening the session is the only way to answer it.
+  expect(pal().querySelector(".subrow").textContent).toBe(
+    "Bash make is waiting for permission — ↵ opens the session to answer it");
   fire(input(), "keydown", optKey("A"));
   await settle();
   expect(answers).toEqual([]);

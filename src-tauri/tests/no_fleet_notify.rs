@@ -18,7 +18,11 @@
 //! - the hut-server rows that served that sweep and those cards on an SSH
 //!   host (`housekeep_scan_repo`, `housekeep_remove_leftover`,
 //!   `housekeep_session_tree`, `housekeep_footprint`), their handlers, and
-//!   `hut_core::housekeep` behind them: the app was their only client.
+//!   `hut_core::housekeep` behind them: the app was their only client;
+//! - `agent_answer_text` (a card's one-line reply field) and
+//!   `claude_agents_registry` (every `claude` on a host, for the dashboard
+//!   and the sessions drawer): Tauri command, web arm, protocol row and
+//!   hut-server handler all go, because no surface that survived calls them.
 //!
 //! What stays is pinned too, so the removal can't take it along: `fleet_list`
 //! serves the ⌘⇧A fleet palette and the new-agent dialog,
@@ -222,4 +226,21 @@ fn the_housekeeping_protocol_rows_go_with_the_sweep() {
         !app_code("src/remote/session.rs").contains("\"housekeep_"),
         "the session still verifies a housekeep_* mutation"
     );
+}
+
+#[test]
+fn the_cards_reply_and_the_cli_registry_go_with_the_dashboard() {
+    const GONE: [&str; 2] = ["agent_answer_text", "claude_agents_registry"];
+    let commands = tauri_commands();
+    assert!(commands.iter().any(|c| c.ends_with("fleet_list")), "the registry parsed: {commands:?}");
+    let dispatch = dispatch_commands();
+    assert!(dispatch.contains("fs_list"), "the arms parsed: {dispatch:?}");
+    let handlers = code(&root().join("crates/hut-server/src/handlers.rs"));
+    assert!(handlers.contains("\"agent_answer_permission\""), "the handlers parsed");
+    for gone in GONE {
+        assert!(!commands.iter().any(|c| c.ends_with(gone)), "{gone} is still a Tauri command");
+        assert!(!dispatch.contains(gone), "web::dispatch still answers {gone}");
+        assert!(hut_proto::caps::command_cap(gone).is_none(), "COMMAND_CAPS still lists {gone}");
+        assert!(!handlers.contains(&format!("\"{gone}\"")), "hut-server still answers {gone}");
+    }
 }
