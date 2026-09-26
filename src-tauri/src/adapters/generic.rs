@@ -11,9 +11,9 @@
 //
 // The exit code is *optional* on purpose. Claude agents' run.sh `exec`s the
 // CLI (so the recorded pid stays the CLI's own, which liveness checks) and
-// records no status; a runtime whose launcher does record one gets the sharper reading,
-// and one that doesn't degrades to the stderr/silence rule below. No adapter
-// is entitled to assume the file is there.
+// records no status; a runtime whose launcher does record one gets the
+// sharper reading, and one that doesn't degrades to the stderr/silence rule
+// below. No adapter is entitled to assume the file is there.
 
 use serde_json::{json, Value};
 

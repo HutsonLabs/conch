@@ -194,9 +194,9 @@ pub fn tmux_list() -> Result<String, String> {
 /// sweep, closing a pane, and ⌘R.
 ///
 /// Takes an explicit list rather than a "kill everything" flag: a bulk
-/// action can then only ever reach what the caller actually enumerated. Names outside our namespace are
-/// skipped, so even a caller that lost its mind cannot make this collect a
-/// window the user created.
+/// action can then only ever reach what the caller actually enumerated.
+/// Names outside our namespace are skipped, so even a caller that lost its
+/// mind cannot make this collect a window the user created.
 #[tauri::command(async)]
 pub fn tmux_kill(sessions: Vec<String>) -> Result<(), String> {
     if !sessions.iter().any(|n| check_session(n).is_ok()) {
