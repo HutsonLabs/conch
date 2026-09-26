@@ -46,7 +46,6 @@ fn host_claude_state_and_commit_message_reads_are_reads() {
         "agent_context",
         "claude_trust_status",
         "claude_agents_registry",
-        "housekeep_footprint",
         "git_commit_message",
     ] {
         let cap = command_cap(cmd).unwrap_or_else(|| panic!("{cmd} missing from the table"));

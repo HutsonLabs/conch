@@ -3,10 +3,10 @@
 //! stopping and forgetting it (those are in agents.rs). Each command runs on
 //! the daemon's host, with the daemon's `$HOME` and `$PATH`, and answers what
 //! the app's arm for that host answers (src-tauri answers.rs, agent_context.rs,
-//! claude.rs, housekeep.rs, and the session history in main.rs):
+//! claude.rs, and the session history in main.rs):
 //!
 //! - `agent_answer_permission { agentId, decision, requestId? }` and
-//!   `agent_answer_text { agentId, text }`: the fleet card's answers, written
+//!   `agent_answer_text { agentId, text }`: an unattached agent's answers, written
 //!   into the agent's FIFO through the claim guard, so a prompt is answered
 //!   once whoever clicks second;
 //! - `agent_context { cwd }`: the context card's paths and counts;
@@ -16,10 +16,7 @@
 //!   `live` from its pid;
 //! - `sessions_list`, `sessions_clear`, `session_delete { id }`,
 //!   `session_transcript { id }`: the CLI's transcripts under
-//!   `~/.claude/projects`;
-//! - `housekeep_session_tree { agentId, label, live }` and
-//!   `housekeep_footprint { cwd }`: the dashboard's session tree and a run's
-//!   leftover worktree.
+//!   `~/.claude/projects`.
 //!
 //! `claude` is a stub on the daemon's `PATH`. Agents are fakes: a dir with a
 //! transcript, a FIFO, and the pid of a `sleep` the test kills.
@@ -438,66 +435,4 @@ fn session_delete_and_clear() {
     assert_eq!(fx.client.err("session_delete", json!({ "id": "a/b" })).message, "bad session id");
     assert_eq!(fx.client.ok("sessions_clear", json!({})), json!(1));
     assert_eq!(fx.client.ok("sessions_list", json!({})), json!([]));
-}
-
-// ---------------------------------------------------------------------------
-// Housekeeping
-// ---------------------------------------------------------------------------
-
-/// The session tree folds the agent's transcript: the main session, its
-/// Task subagents, their liveness and output tokens.
-#[test]
-fn housekeep_session_tree_folds_the_transcript() {
-    let mut fx = Fx::new();
-    fx.agent(
-        "ag_tree1",
-        concat!(
-            r#"{"type":"user","message":{"content":"go"}}"#,
-            "\n",
-            r#"{"type":"assistant","message":{"usage":{"output_tokens":10},"content":[{"type":"tool_use","name":"Task","id":"t1","input":{"description":"explore","isolation":"worktree"}}]}}"#,
-            "\n",
-            r#"{"type":"assistant","parent_tool_use_id":"t1","message":{"usage":{"output_tokens":5},"content":[]}}"#,
-            "\n",
-        ),
-        false,
-    );
-    assert_eq!(
-        fx.client.ok("housekeep_session_tree", json!({ "agentId": "ag_tree1", "label": "L", "live": true })),
-        json!({
-            "label": "L", "total": 2, "live": 2, "subagentsLive": 1, "mainLive": true,
-            "mainTurns": 1, "mainTokens": 10,
-            "subagents": [{ "name": "explore", "live": true, "tokens": 5, "isolated": true }],
-        })
-    );
-    let e = fx.client.err("housekeep_session_tree", json!({ "agentId": "ag_nothere", "live": false }));
-    assert!(e.message.starts_with("cannot read transcript"), "{e:?}");
-    let e = fx.client.err("housekeep_session_tree", json!({ "agentId": "x", "live": false }));
-    assert_eq!(e.message, "bad agent id: x");
-}
-
-/// The footprint of a cwd: nothing outside a Claude worktree, and inside
-/// one its dirty state and line counts, read from the tree on disk.
-#[test]
-fn housekeep_footprint_reads_the_leftover_worktree() {
-    let mut fx = Fx::new();
-    let empty = json!({ "worktree": null, "exists": false, "dirty": false, "added": 0, "deleted": 0 });
-    assert_eq!(fx.client.ok("housekeep_footprint", json!({ "cwd": "/tmp/nowhere" })), empty);
-
-    let repo = std::fs::canonicalize(fx.home.scratch("fp")).unwrap().join("repo");
-    seed_repo(&repo);
-    sh(&repo, "git worktree add -q .claude/worktrees/wt1 -b wt1 && printf 'a\\nb\\nc\\n' > .claude/worktrees/wt1/new.txt");
-    let (repo_s, wt) = (repo.to_string_lossy().into_owned(), repo.join(".claude/worktrees/wt1"));
-    let mark = json!({ "repo": repo_s, "name": "wt1", "path": wt.to_string_lossy() });
-    assert_eq!(
-        fx.client.ok("housekeep_footprint", json!({ "cwd": format!("{}/sub", wt.display()) })),
-        json!({ "worktree": mark, "exists": true, "dirty": true, "added": 3, "deleted": 0 })
-    );
-    let gone = format!("{repo_s}/.claude/worktrees/gone");
-    assert_eq!(
-        fx.client.ok("housekeep_footprint", json!({ "cwd": gone })),
-        json!({
-            "worktree": { "repo": repo_s, "name": "gone", "path": gone },
-            "exists": false, "dirty": false, "added": 0, "deleted": 0,
-        })
-    );
 }

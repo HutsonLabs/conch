@@ -14,9 +14,11 @@
 //!   drawer's scan, removal and auto-clean across many repos) and `usage.rs`
 //!   (the plan-limit rings): only the dashboard's cards and drawer called
 //!   them, and `housekeep_remove` / `housekeep_autoclean` delete worktrees and
-//!   branches, which is no command to leave lying around with no caller. The
-//!   hut-server rows of the same names stay: they are protocol capabilities,
-//!   reached through an SSH workspace's session, not through these arms.
+//!   branches, which is no command to leave lying around with no caller;
+//! - the hut-server rows that served that sweep and those cards on an SSH
+//!   host (`housekeep_scan_repo`, `housekeep_remove_leftover`,
+//!   `housekeep_session_tree`, `housekeep_footprint`), their handlers, and
+//!   `hut_core::housekeep` behind them: the app was their only client.
 //!
 //! What stays is pinned too, so the removal can't take it along: `fleet_list`
 //! serves the ⌘⇧A fleet palette and the new-agent dialog,
@@ -204,4 +206,20 @@ fn the_dashboards_housekeeping_and_usage_commands_are_gone() {
     assert!(dispatch.contains("fs_list"), "the arms parsed: {dispatch:?}");
     let answered: Vec<&String> = dispatch.iter().filter(|c| is_gone(c)).collect();
     assert!(answered.is_empty(), "web::dispatch still answers: {answered:?}");
+}
+
+#[test]
+fn the_housekeeping_protocol_rows_go_with_the_sweep() {
+    let rows: Vec<&str> =
+        hut_proto::caps::command_caps().iter().map(|c| c.name).filter(|n| n.starts_with("housekeep_")).collect();
+    assert!(rows.is_empty(), "COMMAND_CAPS still lists {rows:?}");
+    let handlers = code(&root().join("crates/hut-server/src/handlers.rs"));
+    assert!(handlers.contains("\"agent_context\""), "the handlers parsed");
+    assert!(!handlers.contains("\"housekeep_"), "hut-server still answers a housekeep_* request");
+    assert!(!root().join("crates/hut-core/src/housekeep.rs").exists(), "hut_core::housekeep still exists");
+    assert!(!code(&root().join("crates/hut-core/src/lib.rs")).contains("mod housekeep"), "hut-core still declares housekeep");
+    assert!(
+        !app_code("src/remote/session.rs").contains("\"housekeep_"),
+        "the session still verifies a housekeep_* mutation"
+    );
 }
