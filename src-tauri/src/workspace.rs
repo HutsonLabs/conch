@@ -227,24 +227,13 @@ pub fn workspace_update(
 
 // --- init -------------------------------------------------------------------
 
-/// Called when `th web --workspace` starts serving (directly, or forwarded
-/// to the running app) and names a document: load it, creating it if it
-/// doesn't exist yet,
-/// so `workspace_load` has something to say, and watch it from then on.
-/// Without `--workspace` there is no document and this does nothing.
-pub fn init(app: AppHandle, opts: &crate::cli::WebOpts) {
-    let state = app.state::<WorkspaceState>();
-    if state.cfg.lock().unwrap().is_some() {
-        return; // a second `th web` forwarded through single-instance
-    }
-    let Some(named) = &opts.workspace else { return };
-
-    // --workspace may name a directory.
-    let path = PathBuf::from(named);
-    let path = if path.is_dir() { path.join(FILE_NAME) } else { path };
-    let instance = opts.instance_name();
-
-    // Load the file, or mint a minimal doc and create the file on the spot.
+/// Resolve what `--workspace` names and read the document there. A directory
+/// gets `term.hut.workspace` inside it. A missing file is created on the spot
+/// with a minimal doc stamped `instance`, so `workspace_load` has something to
+/// say. A file that isn't a JSON object is reported and left alone (None), so
+/// a typo'd path never overwrites someone's unrelated file.
+fn open_doc(named: &Path, instance: &str) -> (PathBuf, Option<Value>) {
+    let path = if named.is_dir() { named.join(FILE_NAME) } else { named.to_path_buf() };
     let doc = match std::fs::read_to_string(&path) {
         Ok(text) => match serde_json::from_str::<Value>(&text) {
             Ok(v) if v.is_object() => Some(v),
@@ -254,7 +243,7 @@ pub fn init(app: AppHandle, opts: &crate::cli::WebOpts) {
             }
         },
         Err(_) => {
-            let doc = minimal_doc(&instance);
+            let doc = minimal_doc(instance);
             if let Some(dir) = path.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
@@ -264,6 +253,22 @@ pub fn init(app: AppHandle, opts: &crate::cli::WebOpts) {
             Some(doc)
         }
     };
+    (path, doc)
+}
+
+/// Called when `th web --workspace` starts serving (directly, or forwarded
+/// to the running app) and names a document: load or create it (`open_doc`)
+/// and watch it from then on.
+/// Without `--workspace` there is no document and this does nothing.
+pub fn init(app: AppHandle, opts: &crate::cli::WebOpts) {
+    let state = app.state::<WorkspaceState>();
+    if state.cfg.lock().unwrap().is_some() {
+        return; // a second `th web` forwarded through single-instance
+    }
+    let Some(named) = &opts.workspace else { return };
+    let instance = opts.instance_name();
+
+    let (path, doc) = open_doc(Path::new(named), &instance);
     if let Some(doc) = &doc {
         state.seen_rev.fetch_max(doc_rev(doc), Ordering::SeqCst);
     }
