@@ -218,8 +218,8 @@ export function savesDeferred(entry) {
 /// Settled states: a Retry has finished one way or the other.
 const SETTLED = ["connected", "disconnected"];
 
-/// ⌘⇧R / "Reconnect project" on a remote workspace: drop the SSH pool (its
-/// terminals ride it) and run the session's Retry,
+/// ⌘⇧R / the server menu's "Reconnect" on a remote workspace: drop the SSH
+/// pool (its terminals ride it) and run the session's Retry,
 /// which is a first connect again when none ever succeeded, else a new round
 /// of reconnect attempts. Resolves once the store says how it went, or after
 /// `wait` ms, to `{ state, error }`: the caller says "reconnected" only for

@@ -1,8 +1,9 @@
 # term.hut's remote server (hut-server)
 
 When you open a workspace on a remote server (workspace menu ▸
-**+ Remote project**, which opens **Connect to a remote server** and connects
-over SSH using your `~/.ssh` keys and config), term.hut runs a small server
+**+ Connect a server…**, which opens **Connect to a remote server** and
+connects over SSH using your `~/.ssh` keys and config, then **+ Open folder
+on {server}…** for each project after that), term.hut runs a small server
 there, `hut-server`, the way Zed runs its remote server. It holds the files,
 git, search, file watching and language servers for the workspace, and it keeps
 running across dropped connections. When your laptop sleeps or the Wi-Fi
@@ -96,8 +97,9 @@ the server, and resend queued requests. Every failure message offers it except
 a host that can't run the server at all: after you fix the cause elsewhere
 (add your key with `ssh-add`, trust the host key, set the server directory),
 Retry is how the workspace picks the fix up. Waking your Mac or changing
-networks triggers the same retry on its own, and so do "Reconnect project"
-(⌘⇧R) and a successful check in the Remote server connection dialog.
+networks triggers the same retry on its own, and so do the server menu's
+"Reconnect" (⌘⇧R) and a successful check in the Remote server connection
+dialog.
 
 ### Reinstall server
 

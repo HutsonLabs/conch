@@ -16,8 +16,12 @@
 import { invoke, listen } from "./tauri.js";
 import { el, mkBtn } from "./dom.js";
 import { openSshModal } from "./sshModal.js";
+import { openServerPicker } from "./serverPicker.js";
+import { serverMark, paintMark, openServerMenu } from "./serverUi.js";
+import { remoteStatus } from "./remoteUi.js";
+import { serverGroups } from "./servers.js";
 import { asButton } from "./a11y.js";
-import { toast } from "./toast.js";
+import { toast, confirmDialog } from "./toast.js";
 import { showMenu } from "./menu.js";
 import { offerTrust, grantTrust } from "./claudeTrust.js";
 import { adoptDoc, shouldAdopt, mergeAliases, resolveAlias, healActive } from "./anchorsSync.js";
@@ -29,7 +33,11 @@ import { adoptDoc, shouldAdopt, mergeAliases, resolveAlias, healActive } from ".
 // restarts on purpose: the process it names is still running on its host, and
 // the next launch re-attaches to it rather than starting over. See
 // docs/detached-agents.md.
-let state = { anchors: [], activeAnchorId: null };
+//
+// `servers` is the saved remote servers ({ host, user?, port? }), logged into
+// once and listed in the switcher whether or not a project on them is open
+// (servers.js serverGroups).
+let state = { anchors: [], activeAnchorId: null, servers: [] };
 // Backend doc revision + store epoch last adopted. The rev drops
 // stale/duplicate anchors://changed echoes (including the broadcast of our
 // own mutations); the epoch spots a restarted backend — whose revs start over
@@ -74,6 +82,11 @@ function makeAnchor(path, { permMode = null, parentId = null, connection = null 
 /// palette).
 export function allAnchors() {
   return state.anchors.slice();
+}
+
+/// The switcher's server groups: every saved server, and any a project names.
+export function allServers() {
+  return serverGroups(state.servers, state.anchors);
 }
 
 export function activeAnchor() {
@@ -344,26 +357,105 @@ export async function anchorFolder(path) {
   return anchor.id;
 }
 
-/// Add a remote (SSH) workspace. The modal owns the whole connect flow —
+/// Connect a new remote server. The modal owns the whole connect flow —
 /// gathering the fields, preflighting the connection, and walking the user
 /// through any key/host-key problem until it actually succeeds — so it only
-/// resolves once we're authenticated. That means an SSH anchor never exists in
-/// a state where it can't connect. Resolves null if the user backs out.
-async function addSshFolder() {
-  const result = await openSshModal();
+/// resolves once we're authenticated, and the server is saved from then on.
+/// Once the modal has walked the server's connect to the end, the folder
+/// picker opens on it; a connect that failed leaves the modal's account of
+/// why as the last word instead.
+async function connectServer() {
+  let closed;
+  const whenClosed = new Promise((r) => (closed = r));
+  const result = await openSshModal({ onClose: () => closed() });
   if (!result) return; // cancelled
+  const { path: home, ...conn } = result;
+  saveServer(conn);
+  await whenClosed;
+  if (remoteStatus.get(conn)?.state === "disconnected") return;
+  await openFolderOnServer(conn, home);
+}
 
-  const { path, ...connection } = result;
+/// Remember a server (a no-op for one already saved; the backend keys it).
+function saveServer(conn) {
+  if (!state.servers.some((s) => connKey(s) === connKey(conn))) {
+    state.servers = [...state.servers, conn];
+    render();
+  }
+  apply([{ op: "upsertServer", server: conn }]);
+}
+
+/// Pick a folder on a server already logged into, and open it as a project.
+/// No host to type: that was the connect dialog's job, once.
+export async function openFolderOnServer(conn, home = null) {
+  const open = state.anchors
+    .filter((a) => a.connection && connKey(a.connection) === connKey(conn) && !a.parentId)
+    .map((a) => a.path);
+  const path = await openServerPicker(conn, { home, open, onConnection: checkServerConnection });
+  if (path) await anchorRemote(conn, path);
+}
+
+/// Anchor a resolved folder on a server and make it active, reusing the
+/// project already open there rather than stacking a duplicate.
+async function anchorRemote(connection, path) {
+  const existing = state.anchors.find(
+    (a) => a.path === path && a.connection && connKey(a.connection) === connKey(connection));
+  if (existing) {
+    setActiveAnchor(existing.id);
+    return existing.id;
+  }
   const anchor = makeAnchor(path, { connection });
   state.anchors.push(anchor);
   state.activeAnchorId = anchor.id;
   render();
   emitChange();
-  await apply([{ op: "upsert", anchor }, { op: "setActive", id: anchor.id }]);
+  // The server rides along: one saved before servers were, gets saved the
+  // first time a project is opened on it.
+  await apply([
+    { op: "upsert", anchor },
+    { op: "setActive", id: anchor.id },
+    { op: "upsertServer", server: connection },
+  ]);
   // Active ⇒ watched ⇒ the snapshot event paints the chip; no refetch here.
   // Fire-and-forget, like addFolder — trust status is one more round trip to
   // this host and must not hold the fresh workspace hostage.
   offerTrust(anchor.path, anchor.connection);
+  return anchor.id;
+}
+
+/// The connect dialog over a server already saved, to diagnose a connection
+/// that has stopped working.
+function checkServerConnection(conn) {
+  const project = state.anchors.find((a) => a.connection && connKey(a.connection) === connKey(conn));
+  openSshModal({ anchor: project ?? { connection: conn, path: "~" } });
+}
+
+/// The server menu's actions (serverUi.js openServerMenu), for the titlebar's
+/// server button; the switcher's headers use the same.
+export const serverActions = {
+  openFolder: (conn) => openFolderOnServer(conn),
+  checkConnection: (conn) => checkServerConnection(conn),
+  forget: (conn) => forgetServer(conn),
+};
+
+/// Take a server out of term.hut: the saved server and every project on it
+/// leave the switcher. Nothing on the server itself is touched.
+async function forgetServer(conn) {
+  const ids = state.anchors
+    .filter((a) => a.connection && connKey(a.connection) === connKey(conn))
+    .map((a) => a.id);
+  const n = ids.filter((id) => !state.anchors.find((a) => a.id === id)?.parentId).length;
+  const ok = await confirmDialog({
+    title: `Forget ${conn.host}?`,
+    body:
+      (n ? `Its ${n} project${n === 1 ? "" : "s"} leave${n === 1 ? "s" : ""} the list too. ` : "") +
+      "Nothing on the server is deleted; connect to it again any time.",
+    confirmLabel: "Forget server",
+    danger: true,
+  });
+  if (!ok) return;
+  state.servers = state.servers.filter((s) => connKey(s) !== connKey(conn));
+  await removeAnchors(ids, [{ op: "removeServer", server: conn }]);
 }
 
 /// Patch an anchor in place (e.g. lastSessionId, permMode) and persist. Does
@@ -403,10 +495,14 @@ function dropAnchorState(id) {
 
 async function removeAnchor(id) {
   // Drop the anchor and any children nested under it (Claude worktrees).
-  const removed = state.anchors
-    .filter((a) => a.id === id || a.parentId === id)
-    .map((a) => a.id);
-  state.anchors = state.anchors.filter((a) => a.id !== id && a.parentId !== id);
+  await removeAnchors(
+    state.anchors.filter((a) => a.id === id || a.parentId === id).map((a) => a.id));
+}
+
+/// Drop anchors by id, plus any ops that belong in the same batch.
+async function removeAnchors(ids, extraOps = []) {
+  const removed = ids;
+  state.anchors = state.anchors.filter((a) => !ids.includes(a.id));
   // Land somewhere real only if the removal took the project you were in.
   // Standing in "No project" is a choice, not a gap to fill.
   state.activeAnchorId = healActive(state.anchors, state.activeAnchorId);
@@ -416,6 +512,7 @@ async function removeAnchor(id) {
   await apply([
     { op: "remove", ids: removed },
     { op: "setActive", id: state.activeAnchorId },
+    ...extraOps,
   ]);
 }
 
@@ -425,13 +522,6 @@ function renderChip(a, depth) {
   const chip = el("div", "anchor-chip" + (a.id === state.activeAnchorId ? " active" : ""));
   chip.style.paddingLeft = 8 + depth * 14 + "px";
   chip.dataset.id = a.id;
-
-  // The marker says this workspace lives on a remote server.
-  if (a.connection) {
-    const conn = el("span", "aconn", "remote");
-    conn.title = connLabel(a.connection);
-    chip.appendChild(conn);
-  }
 
   const name = el("span", "aname", baseName(a.path));
   name.title = a.connection ? `${connLabel(a.connection)}:${a.path}` : a.path;
@@ -494,33 +584,83 @@ function render() {
   const root = container();
   if (!root) return;
   root.textContent = "";
-  root.appendChild(renderNoProject());
-  // Top-level anchors, each followed by its nested children (worktrees).
-  for (const a of state.anchors.filter((x) => !x.parentId)) {
-    root.appendChild(renderChip(a, 0));
-    for (const child of state.anchors.filter((c) => c.parentId === a.id)) {
-      root.appendChild(renderChip(child, 1));
-    }
-  }
-  // Redialing belongs to the workspace, so it lives in the workspace menu —
-  // and only for a remote one, which is the only kind with a connection to
-  // redial. Routed as an event rather than a call so this module doesn't have
-  // to import the pane restarts, every one of which imports this module back.
-  if (activeAnchor()?.connection) {
+  // Local projects, then one group per server — each with the way to open
+  // another folder there, the host already known.
+  root.appendChild(sectionHead(null));
+  for (const a of state.anchors.filter((x) => !x.parentId && !x.connection)) appendWithChildren(root, a);
+  root.appendChild(mkBtn("+ Open folder…", "anchor-add", addFolder));
+  for (const g of allServers()) {
+    root.appendChild(sectionHead(g.conn));
+    for (const a of g.projects) appendWithChildren(root, a);
     root.appendChild(
-      mkBtn("Reconnect project", "anchor-add", () =>
-        window.dispatchEvent(new Event("reconnect-workspace"))),
-    );
+      mkBtn(`+ Open folder on ${g.conn.host}…`, "anchor-add", () => openFolderOnServer(g.conn)));
   }
-  root.appendChild(mkBtn("+ Add a project", "anchor-add", addFolder));
-  root.appendChild(mkBtn("+ Remote project", "anchor-add", addSshFolder));
+  root.appendChild(el("div", "anchor-sep"));
+  root.appendChild(renderNoProject());
+  root.appendChild(mkBtn("+ Connect a server…", "anchor-add", connectServer));
+}
+
+/// A project, followed by its nested children (worktrees).
+function appendWithChildren(root, a) {
+  root.appendChild(renderChip(a, 0));
+  for (const child of state.anchors.filter((c) => c.parentId === a.id)) {
+    root.appendChild(renderChip(child, 1));
+  }
+}
+
+/// A group's header: "This Mac" for local projects, or the server — its
+/// glyph and status badge, host, user@host, and its menu (⋯ or right-click).
+function sectionHead(conn) {
+  const head = el("div", "anchor-sect");
+  if (!conn) {
+    head.appendChild(el("span", "sect-host", localLabel()));
+    return head;
+  }
+  head.dataset.server = connKey(conn);
+  const mark = serverMark();
+  head.appendChild(mark);
+  head.appendChild(el("span", "sect-host", conn.host));
+  head.appendChild(el("span", "sect-user", connLabel(conn)));
+  const s = paintMark(mark, conn);
+  head.dataset.tone = s.tone;
+  head.title = s.tooltip;
+  const menu = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    openServerMenu(e.clientX, e.clientY, conn, serverActions);
+  };
+  const more = mkBtn("⋯", "sect-more", menu);
+  more.title = `${conn.host} — server menu`;
+  more.setAttribute("aria-label", `Server menu for ${conn.host}`);
+  head.appendChild(more);
+  head.addEventListener("contextmenu", menu);
+  return head;
+}
+
+/// What local means where this page runs: this Mac in the app there, the
+/// machine serving the page anywhere else.
+function localLabel() {
+  const mac = /Mac/.test(navigator.platform) && !document.documentElement.classList.contains("web");
+  return mac ? "This Mac" : "Local";
+}
+
+/// Repaint the server headers' badges when a server's state moves.
+function paintServerHeads() {
+  for (const head of container()?.querySelectorAll(".anchor-sect[data-server]") ?? []) {
+    const g = allServers().find((x) => connKey(x.conn) === head.dataset.server);
+    if (!g) continue;
+    const s = paintMark(head.querySelector(".srv-mark"), g.conn);
+    head.dataset.tone = s.tone;
+    head.title = s.tooltip;
+  }
 }
 
 /// "No project" — the deliberate destination for terminal-only work, not the
 /// absence of a choice. Selecting it deselects every project: the file sidebar
 /// closes, the terminal is left on its own (main.js), and the titlebar readout
 /// follows the shell's own cwd — and that cwd's branch, when it is a repo —
-/// instead of a project root. Rendered first, the way "None" heads a select.
+/// instead of a project root. Rendered after the groups, apart from them: it
+/// belongs to no machine.
 function renderNoProject() {
   const chip = el("div", "anchor-chip anchor-none" + (state.activeAnchorId ? "" : " active"));
   chip.appendChild(el("span", "aname", "No project"));
@@ -586,7 +726,11 @@ export async function initAnchors() {
   try {
     const loaded = await invoke("anchors_load");
     if (loaded && Array.isArray(loaded.anchors)) {
-      state = { anchors: loaded.anchors, activeAnchorId: loaded.activeAnchorId ?? null };
+      state = {
+        anchors: loaded.anchors,
+        activeAnchorId: loaded.activeAnchorId ?? null,
+        servers: Array.isArray(loaded.servers) ? loaded.servers : [],
+      };
       if (typeof loaded.rev === "number") rev = loaded.rev;
       epoch = loaded.epoch ?? null;
     }
@@ -624,6 +768,8 @@ export async function initAnchors() {
   // the shared anchor state; adopt its doc so a workspace added over there
   // exists over here too — instead of being clobbered by our next mutation.
   listen("anchors://changed", (e) => takeDoc(e.payload));
+  // The server headers' badges follow each server's connection.
+  remoteStatus.subscribe(() => paintServerHeads());
   // Free freshness for chips: fold every git://status snapshot into whichever
   // anchor owns that root. The active anchor's root is always watched
   // (tree.js), so its chip tracks branch switches and dirtiness with zero

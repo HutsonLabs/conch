@@ -1,14 +1,17 @@
-// Titlebar controls: the workspace path dropdown (the anchor switcher —
-// anchors.js renders the chips into #path-menu, we own opening/closing it),
-// and the git branch selector.
+// Titlebar controls, left to right: the remote server (its glyph, a status
+// badge and the host; absent for a local project) and its menu, the workspace
+// path dropdown (the anchor switcher — anchors.js renders the chips into
+// #path-menu, we own opening/closing it), the git branch selector, and the
+// working tree's stats (ahead/behind and line churn; a click opens the git
+// view).
 //
 // The path label prefers the active anchor's path; outside any anchor it falls
 // back to the shell's cwd polled from the Rust backend (session_info), same as
 // the old status readout.
 import { invoke, listen } from "./tauri.js";
-import { activePath, activeConn, connKey, connLabel, onAnchorChange } from "./anchors.js";
-import { remoteStatus, hostName } from "./remoteUi.js";
-import { chipModel } from "./remoteStatus.js";
+import { activePath, activeConn, connKey, connLabel, onAnchorChange, serverActions } from "./anchors.js";
+import { remoteStatus } from "./remoteUi.js";
+import { serverMark, paintMark, openServerMenu } from "./serverUi.js";
 import { aheadBehind } from "./gitSnapshot.js";
 import { div, el, mkBtn, tildify } from "./dom.js";
 import { toast, confirmDialog, choiceDialog } from "./toast.js";
@@ -18,8 +21,12 @@ import { activeTermId, activeOsc7 } from "./terminals.js";
 
 const pathBtn = () => document.getElementById("status-path");
 const pathText = () => document.getElementById("status-path-text");
-const connChip = () => document.getElementById("status-conn");
+const serverBtn = () => document.getElementById("status-server");
+const serverHost = () => document.getElementById("status-server-host");
+const serverStateEl = () => document.getElementById("status-server-state");
+const sessionStatus = () => document.getElementById("session-status");
 const gitBtn = () => document.getElementById("status-git");
+const statsBtn = () => document.getElementById("status-stats");
 const branchEl = () => document.getElementById("status-branch");
 const abEl = () => document.getElementById("status-ab");
 const diffEl = () => document.getElementById("status-diff");
@@ -71,45 +78,45 @@ function toggleMenu(btn, menu) {
   return true;
 }
 
-/// Mark the path button when the active workspace is remote: a chip ahead of
-/// the path, with the destination in the button's tooltip. Painted straight
-/// from the anchor and the remote store (no backend round-trip), so it's right
-/// even while the git/cwd readout below is still resolving.
 // Pool keys the legacy transport has told us are down (`ssh://state`). A dead
 // SSH connection used to be invisible: the terminal stopped echoing, the
 // editor stopped saving and the tree stopped listing, all with nothing on
 // screen to connect the three — which is what made "reload the app" look like
-// the diagnosis. Now the chip says it, and the workspace menu offers the
+// the diagnosis. Now the server's badge says it, and its menu offers the
 // redial. A workspace hut-server reports on (`remote://state`, remoteUi.js)
 // is read from the remote store instead, which also knows "connecting" and
 // "reconnecting" and which stage failed.
 const downConns = new Set();
 
-const CHIP_TONES = ["busy", "ok", "warn", "bad"];
-
+/// The server button, when the active workspace is remote: the glyph with
+/// its badge (green connected, red disconnected), the host, and — for
+/// anything but a quiet connection — the state in words. Painted straight
+/// from the anchor and the remote store (no backend round-trip), so it's
+/// right even while the git/cwd readout beside it is still resolving. A
+/// disconnected server dims the readout beside it: those are last-known
+/// values until it's back.
 function paintConn() {
   const c = activeConn();
-  const chip = connChip();
-  chip.hidden = !c;
-  const model = c ? chipModel(remoteStatus.get(c), hostName(c)) : null;
-  for (const t of CHIP_TONES) chip.classList.toggle(`tone-${t}`, model?.tone === t);
-  if (model) {
-    chip.classList.remove("lost");
-    // Connected is quiet: "remote", tinted — the workspace is a remote
-    // server, SSH only the way there. Anything else says where the workspace
-    // stands, and the tooltip says why.
-    chip.textContent = model.tone === "ok" ? "remote" : model.label;
-    pathBtn().title = model.tone === "bad" ? `${model.tooltip}\nReconnect from this menu` : model.tooltip;
+  const btn = serverBtn();
+  btn.hidden = !c;
+  const path = activePath();
+  if (!c) {
+    sessionStatus().classList.remove("offline");
+    pathBtn().title = path ? `Project folder\n${path}` : "Project folder";
     return;
   }
-  const down = !!c && downConns.has(connKey(c));
-  chip.classList.toggle("lost", down);
-  chip.textContent = down ? "offline" : "remote";
-  pathBtn().title = c
-    ? down
-      ? `Disconnected from ${connLabel(c)} — reconnect from this menu`
-      : `Project folder on remote server ${connLabel(c)}`
-    : "Project folder";
+  const s = paintMark(btn.querySelector(".srv-mark"), c, downConns.has(connKey(c)));
+  btn.dataset.tone = s.tone;
+  serverHost().textContent = c.host;
+  const words = s.tone === "ok" || s.tone === "idle" ? "" : s.label;
+  serverStateEl().textContent = words;
+  serverStateEl().hidden = !words;
+  btn.title =
+    `Remote server ${connLabel(c)}` +
+    (s.tone === "idle" ? "" : `\n${s.tooltip}`) +
+    (s.tone === "bad" ? "\nReconnect from this menu" : "");
+  sessionStatus().classList.toggle("offline", s.tone === "bad");
+  pathBtn().title = `Project folder on remote server ${connLabel(c)}\n${path}`;
 }
 
 /// Working-tree line churn beside the branch. A clean tree draws nothing —
@@ -121,9 +128,7 @@ function paintDiff(stat) {
   const deleted = stat?.deleted ?? 0;
   el.textContent = "";
   el.hidden = !n;
-  gitBtn().title = n
-    ? `${n} file${n === 1 ? "" : "s"} changed, +${added} −${deleted} — click to switch branch`
-    : "Switch branch";
+  diffTitle = n ? `${n} file${n === 1 ? "" : "s"} changed, +${added} −${deleted}` : "";
   if (!n) return;
   if (added) el.appendChild(div("dadd", `+${added}`));
   if (deleted) el.appendChild(div("ddel", `−${deleted}`));
@@ -139,13 +144,25 @@ const GIT_OP_LABEL = { merge: "merging", rebase: "rebasing", "cherry-pick": "che
 let activeSnap = null;
 let activeSnapRoot = null;
 
-/// "↑2 ↓1" vs upstream, muted, between the branch and the churn. Hidden when
-/// there's no upstream or nothing to say.
+// The stats button's tooltip parts, set by the two painters below.
+let diffTitle = "";
+
+/// "↑2 ↓1" vs upstream, muted, ahead of the churn. Hidden when there's no
+/// upstream or nothing to say.
 function paintAheadBehind(snap) {
   const el = abEl();
   const text = aheadBehind(snap);
   el.textContent = text;
   el.hidden = !text;
+}
+
+/// The stats button shows while it has something to say: ahead/behind or
+/// churn. Clean and in step with upstream draws nothing.
+function paintStats() {
+  const ab = abEl().textContent;
+  statsBtn().hidden = abEl().hidden && diffEl().hidden;
+  statsBtn().title = [ab && `${ab} vs upstream`, diffTitle].filter(Boolean).join(" · ") +
+    " — click for the git view";
 }
 
 /// Repaint the whole git half of the readout from one snapshot (or a
@@ -162,6 +179,7 @@ function paintGitReadout(snap) {
     : opLabel ?? "";
   paintAheadBehind(snap);
   paintDiff(snap?.stats ?? null);
+  paintStats();
   gitBtn().style.display = snap?.branch || opLabel ? "flex" : "none";
 }
 
@@ -205,12 +223,16 @@ async function refresh() {
   paintGitReadout({ branch, op });
 }
 
+/// A project reads as its folder's name, the way Zed's title bar names it —
+/// the server beside it already says where, and the tooltip has the full
+/// path. Without a project the shell's cwd is all there is, so it shows whole.
 function paintPath(cwd) {
   const t = pathText();
   t.textContent = "";
   if (cwd) {
     const b = document.createElement("bdi");
-    b.textContent = tildify(cwd);
+    const anchored = activePath() === cwd;
+    b.textContent = anchored ? cwd.replace(/\/+$/, "").split("/").pop() || cwd : tildify(cwd);
     t.appendChild(b);
   }
   // No cwd to show: the label stays empty. "choose folder" used to sit here,
@@ -542,9 +564,29 @@ function initWindowControls() {
   win.onResized?.(syncMax);
 }
 
+/// Open the git view in the file sidebar (showing the sidebar if it's shut).
+function openGitView() {
+  if (document.body.dataset.files !== "on") document.getElementById("files-toggle")?.click();
+  document.getElementById("git-toggle")?.click();
+}
+
 export function initTitlebar() {
   watchFullscreen();
   initWindowControls();
+  serverBtn().prepend(serverMark());
+  serverBtn().addEventListener("click", (e) => {
+    e.stopPropagation();
+    closeMenus();
+    const c = activeConn();
+    if (!c) return;
+    const r = serverBtn().getBoundingClientRect();
+    openServerMenu(r.left, r.bottom + 6, c, serverActions);
+  });
+  statsBtn().addEventListener("click", (e) => {
+    e.stopPropagation();
+    closeMenus();
+    openGitView();
+  });
   pathBtn().addEventListener("click", (e) => {
     e.stopPropagation();
     toggleMenu(pathBtn(), pathMenu());

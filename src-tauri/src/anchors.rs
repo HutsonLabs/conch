@@ -8,8 +8,10 @@
 //    every surface (GUI webview + serve-web browsers via web/dispatch) goes
 //    through the same serialized path;
 //  - clients mutate via `anchors_apply` ops (upsert / patch / remove /
-//    setActive) instead of writing whole blobs, so two clients' changes
-//    interleave instead of last-writer-wins clobbering each other;
+//    setActive, and upsertServer / removeServer for the saved remote servers
+//    the switcher groups projects under) instead of writing whole blobs, so
+//    two clients' changes interleave instead of last-writer-wins clobbering
+//    each other;
 //  - every change is persisted tmp+rename (mirroring workspace.rs::persist)
 //    so a crash mid-save can't leave a half-written file;
 //  - a corrupt file is never silently replaced: the bytes are preserved as
@@ -141,6 +143,18 @@ fn persist_doc(path: &Path, doc: &Value) -> Result<(), String> {
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
+/// A saved server's identity: the connection-pool key (`SshConn::key()`,
+/// mirrored by the frontend's connKey), defaults spelled out, so
+/// `{host}` and `{host, port: null}` are one server.
+fn server_key(s: &Value) -> String {
+    format!(
+        "{}@{}:{}",
+        s.get("user").and_then(|u| u.as_str()).unwrap_or(""),
+        s.get("host").and_then(|h| h.as_str()).unwrap_or(""),
+        s.get("port").and_then(|p| p.as_u64()).unwrap_or(0),
+    )
+}
+
 /// Apply a batch of mutation ops to the doc. Schema-light on purpose: ops
 /// address anchors by id and pass anchor objects/patches through verbatim.
 ///
@@ -237,6 +251,27 @@ fn apply_ops(
                     id = Value::String(target.clone());
                 }
                 doc["activeAnchorId"] = id;
+            }
+            "upsertServer" | "removeServer" => {
+                let server = op
+                    .get("server")
+                    .filter(|s| s.get("host").and_then(|h| h.as_str()).is_some())
+                    .cloned()
+                    .ok_or(format!("{kind}: missing server host"))?;
+                if !doc.get("servers").map(|s| s.is_array()).unwrap_or(false) {
+                    doc["servers"] = json!([]);
+                }
+                let key = server_key(&server);
+                let arr = doc["servers"].as_array_mut().unwrap();
+                let slot = arr.iter().position(|s| server_key(s) == key);
+                match (kind, slot) {
+                    ("upsertServer", Some(i)) => arr[i] = server,
+                    ("upsertServer", None) => arr.push(server),
+                    (_, Some(i)) => {
+                        arr.remove(i);
+                    }
+                    (_, None) => {}
+                }
             }
             other => return Err(format!("unknown anchors op: {other:?}")),
         }
@@ -1215,5 +1250,43 @@ mod tests {
         assert_eq!(doc["activeAnchorId"], json!(null));
 
         assert!(apply_ops(&mut doc, &[json!({ "op": "explode" })]).is_err());
+    }
+
+    /// Saved remote servers (the project switcher's server groups): a server
+    /// is logged into once and stays listed whether or not a project on it
+    /// is open. Identity is the connection-pool key — user, host and port
+    /// with the defaults spelled out — so re-saving the same server replaces
+    /// it in place instead of listing it twice, and removal is by the same
+    /// key. Anchors are untouched by either op.
+    #[test]
+    fn servers_upsert_by_key_and_remove_by_key() {
+        let mut doc = default_doc();
+        apply_ops(
+            &mut doc,
+            &[
+                json!({ "op": "upsert", "anchor": anchor("a1") }),
+                json!({ "op": "upsertServer", "server": { "host": "box", "user": "dev" } }),
+                json!({ "op": "upsertServer", "server": { "host": "ci", "port": 2222 } }),
+                // Same key as the first (port absent ≡ 0): replaced in place.
+                json!({ "op": "upsertServer",
+                        "server": { "host": "box", "user": "dev", "port": null } }),
+            ],
+        )
+        .unwrap();
+        let hosts: Vec<_> =
+            doc["servers"].as_array().unwrap().iter().map(|s| s["host"].clone()).collect();
+        assert_eq!(hosts, vec![json!("box"), json!("ci")]);
+
+        apply_ops(
+            &mut doc,
+            &[json!({ "op": "removeServer", "server": { "host": "box", "user": "dev" } })],
+        )
+        .unwrap();
+        assert_eq!(doc["servers"], json!([{ "host": "ci", "port": 2222 }]));
+        assert_eq!(doc["anchors"].as_array().unwrap().len(), 1, "anchors are not servers");
+
+        // A server without a host is malformed, and the batch fails whole.
+        assert!(apply_ops(&mut doc, &[json!({ "op": "upsertServer", "server": {} })]).is_err());
+        assert!(apply_ops(&mut doc, &[json!({ "op": "removeServer" })]).is_err());
     }
 }

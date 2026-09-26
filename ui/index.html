@@ -341,53 +341,75 @@
          project switcher, so it must keep a shape worth clicking rather than
          collapsing to its padding. */
       #status-path-text:empty { min-width: 1.5rem; min-height: 1em; }
-      /* Remote marker, worn by both the titlebar path button and the workspace
-         menu's chip. Shown only on SSH anchors — its absence is what says
-         "local", so local chrome stays unadorned. */
-      #status-conn, .anchor-chip .aconn { flex: none; background: var(--accent);
-        color: var(--bg); font-size: 0.5625rem; font-weight: 600; letter-spacing: 0.04em;
-        text-transform: uppercase; padding: 1px 0.25rem; border-radius: 0.1875rem; }
-      #status-conn[hidden] { display: none; }
-      /* The same chip, reading "offline", once the backend reports the
-         connection down. Red rather than accent: this is the one titlebar
-         state that explains why three panes stopped answering at once. */
-      #status-conn.lost { background: var(--red); }
-      /* A hut-server workspace (remoteUi.js, remoteStatus.js chipModel):
-         connected is the transport name tinted green; reconnecting is a
-         warning (requests are queued, nothing has failed); disconnected is
-         the red of .lost; connecting breathes until it lands. */
-      #status-conn.tone-ok { background: var(--green); }
-      #status-conn.tone-warn { background: var(--yellow); }
-      #status-conn.tone-bad { background: var(--red); }
-      #status-conn.tone-busy { animation: conn-busy 1.1s ease-in-out infinite alternate; }
+      /* The remote server glyph with its status badge (serverUi.js), worn by
+         the titlebar's server button, the switcher's server headers and the
+         folder picker. The badge is the whole status at a glance: green
+         connected, red disconnected, yellow on the way (breathing while it
+         connects), grey before anything has been asked of the server. Its
+         ring is the surface it sits on, so it reads as cut out of the glyph. */
+      .srv-mark { position: relative; display: inline-flex; flex: none; font-size: 0.875rem;
+        color: var(--subtext); --srv-ring: var(--bg); }
+      .srv-mark svg { display: block; }
+      .srv-badge { position: absolute; right: -0.1875rem; bottom: -0.1875rem; width: 0.4375rem;
+        height: 0.4375rem; border-radius: 50%; background: var(--ctp-overlay0);
+        box-shadow: 0 0 0 0.125rem var(--srv-ring); }
+      .srv-mark[data-tone="ok"] .srv-badge { background: var(--green); }
+      .srv-mark[data-tone="bad"] .srv-badge { background: var(--red); }
+      .srv-mark[data-tone="warn"] .srv-badge, .srv-mark[data-tone="busy"] .srv-badge { background: var(--yellow); }
+      .srv-mark[data-tone="busy"] .srv-badge { animation: conn-busy 1.1s ease-in-out infinite alternate; }
       @keyframes conn-busy { from { opacity: 1; } to { opacity: 0.45; } }
       @media (prefers-reduced-motion: reduce) {
-        #status-conn.tone-busy { animation: none; }
+        .srv-mark[data-tone="busy"] .srv-badge { animation: none; }
       }
+      /* The titlebar's server button: no plate of its own — it sits on the
+         bar, apart from the directory/branch/stats buttons beside it. A
+         disconnected server turns its host red and says so, and dims the
+         readout beside it (last-known values until it's back). */
+      #status-server { -webkit-app-region: no-drag; display: flex; align-items: center;
+        gap: 0.375rem; flex: none; border: 0; background: transparent; color: var(--text-alt);
+        font: 0.6875rem var(--font-ui); padding: 0.375rem 0.25rem; cursor: pointer;
+        white-space: nowrap; }
+      #status-server[hidden] { display: none; }
+      #status-server:hover { color: var(--text); }
+      #status-server:hover .srv-mark { color: var(--text); }
+      #status-server[data-tone="bad"], #status-server[data-tone="bad"] .srv-mark { color: var(--red); }
+      #status-server-state { color: var(--subtext); }
+      #status-server[data-tone="bad"] #status-server-state { color: var(--red); font-weight: 600; }
+      #status-server-state[hidden] { display: none; }
+      #session-status.offline #status-path, #session-status.offline #status-git,
+      #session-status.offline #status-stats { opacity: 0.5; }
       #status-git { -webkit-app-region: no-drag; display: none; align-items: center;
         gap: 0.1875rem; border: 0; background: var(--bg-alt); color: var(--text-alt);
         font: 0.6875rem var(--font-ui); padding: 0.375rem 0.75rem; border-radius: 0.3125rem; cursor: pointer;
         white-space: nowrap; min-width: 0; overflow: hidden; }
       #status-git:hover { background: var(--bg-alt-2); color: var(--text); }
       #status-git svg { font-size: 0.875rem; flex: none; }
+      /* Ahead/behind and churn, a button of their own after the branch; a
+         click opens the git view. */
+      #status-stats { -webkit-app-region: no-drag; display: flex; align-items: center;
+        gap: 0.25rem; border: 0; background: var(--bg-alt); color: var(--text-alt);
+        font: 0.6875rem var(--font-ui); padding: 0.375rem 0.75rem; border-radius: 0.3125rem;
+        cursor: pointer; white-space: nowrap; flex: none; }
+      #status-stats[hidden] { display: none; }
+      #status-stats:hover { background: var(--bg-alt-2); color: var(--text); }
       /* The branch label yields first when the bar tightens: it truncates
          while the icon and diff counts keep their width. */
       #status-branch { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-      /* Working-tree line churn, right of the branch. Same green/red the git
+      /* Working-tree line churn, in the stats button after ahead/behind. Same green/red the git
          view's status letters use, so "+ is additions" reads the same app-wide.
          Mono with tabular figures to match the tree's per-file counts — the two
          readouts get compared against each other — and because this repaints on
          every git status event, proportional digits would shuffle the branch
          label sideways every time a number changed width. */
-      #status-diff { display: inline-flex; gap: 0.25rem; margin-left: 0.125rem; flex: none;
+      #status-diff { display: inline-flex; gap: 0.25rem; flex: none;
         font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
       #status-diff[hidden] { display: none; }
       #status-diff .dadd { color: var(--green); }
       #status-diff .ddel { color: var(--red); }
-      /* Ahead/behind vs upstream ("↑2 ↓1"), between the branch and the churn.
+      /* Ahead/behind vs upstream ("↑2 ↓1"), leading the stats button.
          Muted — it's context, not an alert — and mono/tabular for the same
          no-shuffle reason as the churn counts. */
-      #status-ab { flex: none; margin-left: 0.125rem; color: var(--subtext);
+      #status-ab { flex: none; color: var(--subtext);
         font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
       #status-ab[hidden] { display: none; }
       /* The language-server chip (lspStatusUi.js), after the git readout: one
@@ -538,7 +560,7 @@
          strip) 470 and 360 here are roughly 35.625rem and 28.75rem of window; in
          the browser the same thresholds just fire at a narrower viewport. */
       @container (max-width: 29.375rem) {
-        #status-diff, #status-ab, #lsp-progress-text { display: none; }
+        #status-stats, #lsp-progress-text { display: none; }
       }
       @container (max-width: 22.5rem) {
         #palette-btn, #status-lsp { display: none; }
@@ -638,6 +660,61 @@
         color: var(--subtext); border-radius: 0.375rem; padding: 0.25rem 0.375rem; margin-top: 0.125rem;
         cursor: pointer; font-size: 0.6875rem; font-family: inherit; text-align: left; }
       .anchor-add:hover { border-color: var(--accent); color: var(--text); }
+      /* Group headers: "This Mac", then each server — glyph + badge, host,
+         user@host, and its ⋯ menu (anchors.js sectionHead). */
+      .anchor-sect { display: flex; align-items: center; gap: 0.4375rem;
+        padding: 0.5rem 0.375rem 0.1875rem; font-size: 0.6875rem; color: var(--subtext); }
+      .anchor-sect:first-child { padding-top: 0.25rem; }
+      .anchor-sect .srv-mark { font-size: 0.8125rem; --srv-ring: var(--surface); }
+      .anchor-sect .sect-host { font-weight: 600; color: var(--subtext); white-space: nowrap; }
+      .anchor-sect[data-tone="bad"] .sect-host { color: var(--red); }
+      .anchor-sect .sect-user { flex: 1; min-width: 0; color: var(--ctp-overlay1);
+        font-size: 0.625rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .anchor-sect .sect-more { border: 0; background: transparent; color: var(--subtext);
+        font-size: 0.8125rem; line-height: 1; padding: 0 0.25rem; cursor: pointer;
+        border-radius: 0.25rem; }
+      .anchor-sect .sect-more:hover { color: var(--text); background: var(--bg-alt); }
+      .anchor-sep { height: 1px; background: var(--border); margin: 0.375rem 0.125rem 0.25rem; }
+
+      /* Open folder on a server (serverPicker.js): the server it's on, a path
+         field that completes against the server's listing, and the folders —
+         what's open there and what discovery found lead, before anything's
+         typed. */
+      .modal.server-picker { width: 34rem; padding: 0; overflow: hidden; display: flex;
+        flex-direction: column; }
+      .sp-head { display: flex; align-items: center; gap: 0.5rem; padding: 0.625rem 0.875rem;
+        border-bottom: 1px solid var(--border); font-size: 0.75rem; }
+      .sp-head .srv-mark { font-size: 1rem; --srv-ring: var(--bg-alt); }
+      .sp-host { font-weight: 600; color: var(--text); }
+      .sp-user { color: var(--ctp-overlay1); font-size: 0.6875rem; }
+      .sp-state { margin-left: auto; font-size: 0.625rem; color: var(--subtext); }
+      .sp-state[data-tone="ok"] { color: var(--green); }
+      .sp-state[data-tone="bad"] { color: var(--red); }
+      .sp-input { margin: 0.625rem 0.875rem 0.25rem; background: var(--bg);
+        border: 1px solid var(--border-strong); border-radius: 0.375rem; color: var(--text);
+        font: 0.75rem var(--font-mono); padding: 0.4375rem 0.625rem; }
+      .sp-input:focus { outline: none; border-color: var(--accent); }
+      .sp-note { display: flex; align-items: center; gap: 0.5rem; margin: 0.25rem 0.875rem 0;
+        font-size: 0.6875rem; color: var(--subtext); }
+      .sp-note[hidden] { display: none; }
+      .sp-note .sp-err { flex: 1; color: var(--red); }
+      .sp-list { padding: 0.25rem 0.375rem 0.375rem; max-height: 22rem; overflow-y: auto; }
+      .sp-sect { padding: 0.5rem 0.5rem 0.1875rem; font-size: 0.625rem; letter-spacing: 0.04em;
+        text-transform: uppercase; color: var(--ctp-overlay2); }
+      .sp-row { display: flex; align-items: center; gap: 0.5rem; padding: 0.3125rem 0.5rem;
+        border-radius: 0.375rem; color: var(--text-alt); font-size: 0.75rem; cursor: pointer; }
+      .sp-row.sel { background: var(--surface); color: var(--text); }
+      .sp-icon { display: flex; flex: none; color: var(--ctp-overlay2); font-size: 0.875rem; }
+      .sp-name { font-weight: 600; white-space: nowrap; }
+      .sp-path { flex: 1; min-width: 0; color: var(--ctp-overlay1); font: 0.6875rem var(--font-mono);
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .sp-tag { flex: none; font-size: 0.625rem; color: var(--subtext); }
+      .sp-tag.tag-git { color: var(--blue); }
+      .sp-empty { padding: 0.5rem; font-size: 0.6875rem; color: var(--subtext); }
+      .sp-foot { display: flex; gap: 1rem; padding: 0.5rem 0.875rem; border-top: 1px solid var(--border);
+        font-size: 0.6875rem; color: var(--ctp-overlay2); }
+      .sp-foot kbd { font-family: var(--font-mono); font-size: 0.625rem; color: var(--subtext);
+        border: 1px solid var(--border); border-radius: 0.25rem; padding: 0 0.25rem; }
 
       /* Connect-over-SSH modal (ui/src/sshModal.js). The only modal dialog in
          the app: the webview has no working window.prompt(), and the connect
@@ -1968,8 +2045,14 @@
         </svg>
       </button>
       <div id="session-status" data-tauri-drag-region>
+        <!-- The remote server: glyph + status badge (serverUi.js, added by
+             titlebar.js), host, and the state in words when it isn't a
+             quiet connection. Hidden for a local project. -->
+        <button id="status-server" hidden aria-haspopup="menu">
+          <span id="status-server-host"></span>
+          <span id="status-server-state" hidden></span>
+        </button>
         <button id="status-path" title="Project folder">
-          <span id="status-conn" hidden>remote</span>
           <span id="status-path-text"></span>
         </button>
         <button id="status-git" title="Switch branch">
@@ -1978,6 +2061,8 @@
             <path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M17 7a2 2 0 1 0 0-4a2 2 0 0 0 0 4M7 7a2 2 0 1 0 0-4a2 2 0 0 0 0 4m0 14a2 2 0 1 0 0-4a2 2 0 0 0 0 4M7 7v10M17 7v1c0 2.5-2 3-2 3l-6 2s-2 .5-2 3v1" />
           </svg>
           <span id="status-branch"></span>
+        </button>
+        <button id="status-stats" hidden>
           <span id="status-ab" hidden></span>
           <span id="status-diff" hidden></span>
         </button>

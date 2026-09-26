@@ -29,8 +29,10 @@ import { remoteKey, retryIfDown } from "./remoteStatus.js";
 // arms) has no stages to show, and the probe already proved the connection.
 const FIRST_REPORT_MS = 3000;
 
-// Resolves to { host, user, port, path } once a probe succeeds, or null if the
-// user backs out. Only one modal exists at a time.
+// Resolves to { host, user, port, path } once a probe succeeds — `path` being
+// the server's home directory, where the folder picker (serverPicker.js)
+// starts — or null if the user backs out. Only one modal exists at a time.
+// `onClose` runs once the modal is gone, however it closed.
 //
 // Resolving doesn't close it: the caller creates the workspace, whose server
 // connect (proxy, download, install, handshake) only starts then, and the
@@ -41,12 +43,13 @@ const FIRST_REPORT_MS = 3000;
 // workspace's connection": the fields start filled in and a successful probe no
 // longer resolves-and-closes, because there is nothing to hand back — the
 // anchor already exists. Resolves null in that mode.
-export function openSshModal({ anchor = null } = {}) {
-  return new Promise((resolve) => new SshModal(resolve, anchor).open());
+export function openSshModal({ anchor = null, onClose = null } = {}) {
+  return new Promise((resolve) => new SshModal(resolve, anchor, onClose).open());
 }
 
 class SshModal {
-  constructor(done, anchor = null) {
+  constructor(done, anchor = null, onClose = null) {
+    this.onClose = onClose;
     // Once: a new connect resolves before the modal closes (follow).
     this.done = (value) => {
       if (this.settled) return;
@@ -132,7 +135,6 @@ class SshModal {
     form.appendChild(this.hostList);
 
     this.userInput = this.field(form, "User", "from ~/.ssh/config", c.user ?? "");
-    this.pathInput = this.field(form, "Path", "absolute remote path", this.anchor?.path ?? "~");
     this.portInput = this.field(form, "Port", "22", c.port ? String(c.port) : "");
     this.panel.appendChild(form);
   }
@@ -296,29 +298,27 @@ class SshModal {
 
   // --- One method per diagnosis: cause, then the single fix for it ---
 
-  // Resolve the path before closing. SFTP has no shell behind it, so a `~` or a
-  // relative path would never list — the anchor has to carry an absolute one.
-  // A path that doesn't exist fails here, while the modal is still open to fix.
+  // Resolve the server's home before closing: it is where the folder picker
+  // starts, and asking for it is the new server's first command, so its
+  // server connect starts here while the modal can still show the stages.
   async state_ok(d) {
     this.result.appendChild(this.note("ok", `Connected using ${d.method}.`));
     // SSH works now (a key added, a host key trusted): a workspace on this
     // host whose connect failed waits for a Retry, so run it. Awaited, so a
-    // new workspace's path resolution below rides the fresh connect rather
-    // than getting the old failure back.
+    // new server's home lookup below rides the fresh connect rather than
+    // getting the old failure back.
     await retryIfDown(this.anchor?.connection ?? this.conn(), { invoke, store: remoteStatus });
     // Checking an existing workspace: nothing to resolve and nothing to hand
     // back, so the note above is the whole answer and the modal stays open.
     if (this.anchor) return;
     const conn = this.conn();
-    const typed = this.pathInput.value.trim() || "~";
-    this.setBusy(true, "Resolving path…");
+    this.setBusy(true, "Finding home folder…");
     let path;
     try {
-      path = await invoke("ssh_realpath", { conn, path: typed });
+      path = await invoke("ssh_realpath", { conn, path: "~" });
     } catch (e) {
       this.setBusy(false);
-      this.pathInput.focus();
-      return this.showError(`Can't open ${typed}: ${e}`, true);
+      return this.showError(`Can't open the home folder on ${conn.host}: ${e}`, true);
     }
     this.setBusy(false);
     this.done({ ...conn, path });
@@ -502,5 +502,6 @@ class SshModal {
     this.releaseDialog?.();
     this.overlay.remove();
     this.done(value);
+    this.onClose?.();
   }
 }

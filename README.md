@@ -184,13 +184,21 @@ forces the scan.
 
 ## Remote development
 
-Open a workspace on a remote server (workspace menu ▸ **+ Remote project**,
-which opens **Connect to a remote server**; it connects over SSH using your
-`~/.ssh` keys and config) and term.hut runs `hut-server` there, a small
-resident server modeled on Zed's remote server. It serves files, git, search,
-file watching and language servers. Because it outlives the connection, a
-laptop that sleeps or changes networks reconnects to the same server, nothing
-in flight is lost, and language servers stay warm.
+Connect a remote server once (workspace menu ▸ **+ Connect a server…**, which
+opens **Connect to a remote server**; it connects over SSH using your `~/.ssh`
+keys and config) and term.hut runs `hut-server` there, a small resident server
+modeled on Zed's remote server. It serves files, git, search, file watching
+and language servers. Because it outlives the connection, a laptop that
+sleeps or changes networks reconnects to the same server, nothing in flight
+is lost, and language servers stay warm.
+
+The server stays in the workspace menu, with its projects grouped under it
+and a green or red badge for whether it's connected. **+ Open folder on
+{server}…** opens another project there without typing the host again: the
+picker lists the git repositories it finds in your home folder (and one level
+into `~/code`, `~/src`, `~/projects` and the like) and completes paths as you
+type. The titlebar reads server, folder, branch, then ahead/behind and line
+changes; the server's menu has Reconnect, Connection… and Forget server.
 
 - **Install.** The first connect installs the server to
   `~/.hut_server/hut-server-stable-<version>`, at exactly the app's version.

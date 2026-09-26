@@ -78,5 +78,8 @@ export function adoptDoc(local, incoming) {
     prev?.path !== next?.path ||
     JSON.stringify(prev?.connection ?? null) !== JSON.stringify(next?.connection ?? null);
 
-  return { state: { anchors, activeAnchorId }, activeChanged };
+  // Saved servers (anchors.rs upsertServer / removeServer) are shared state
+  // like the anchor list, so they are the backend's verbatim too.
+  const servers = Array.isArray(incoming.servers) ? incoming.servers : [];
+  return { state: { anchors, activeAnchorId, servers }, activeChanged };
 }
