@@ -349,9 +349,9 @@ mod tests {
     }
 
     #[test]
-    fn the_report_crosses_the_peer_wire_intact() {
-        // route::forward returns serde_json::Value; the camelCase round trip is
-        // what a forwarding caller depends on.
+    fn the_report_round_trips_through_json_in_camel_case() {
+        // A launch on a host's hut-server comes back as serde_json::Value; the
+        // camelCase round trip is what the routed caller depends on.
         let r = LaunchReport {
             agent_id: Some("ag_1".into()),
             pid: Some(7),

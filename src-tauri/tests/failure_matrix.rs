@@ -1,10 +1,12 @@
 //! The cut-over gate's index (docs/plans/remote-server.md, Phase 8: "the
-//! full failure matrix is green over `server/Ssh` and `server/Peer`").
+//! full failure matrix is green over `server/Ssh`"). SSH is the only remote
+//! transport since device pairing was removed (owner decision 2026-09-26),
+//! so the matrix has one transport column.
 //!
 //! Every row of §2 "Forgive automatically" and every guarantee of §3 "Never
 //! lose work" is listed here, by the plan's own words, with the tests that
-//! cover it over an SSH workspace and over a paired device. The tests live
-//! in the suites that built each feature; this file only points at them:
+//! cover it over an SSH workspace. The tests live in the suites that built
+//! each feature; this file only points at them:
 //!
 //! - **A reference is checked when this file compiles.** Each one includes
 //!   the source file it names and asserts, in a `const`, that the test is
@@ -17,10 +19,10 @@
 //!   `#[tokio::test]`) that isn't `#[ignore]`d, a conformance case listed in
 //!   the suite's `conformance!` table, or a `bun test` case.
 //!
-//! Most rows are covered end to end on both transports. A few recoveries
-//! live wholly in a layer both transports share (the `RemoteClient` state
-//! machine in hut-client, which runs over the `Transport` trait, and the
-//! editor's local backups in the UI), and are covered there once for both;
+//! Most rows are covered end to end over SSH. A few recoveries live wholly
+//! in a layer below the transport (the `RemoteClient` state machine in
+//! hut-client, which runs over the `Transport` trait, and the editor's local
+//! backups in the UI), and are covered there;
 //! [`SHARED_ONLY`] lists those rows and why, so the list can't grow
 //! unnoticed.
 //!
@@ -86,7 +88,7 @@ macro_rules! rust_test {
 }
 
 /// The conformance case `$name`, in mode `$mode` (`server_ssh`,
-/// `server_peer`, `server_mem`).
+/// `server_mem`).
 macro_rules! case {
     ($mode:ident, $name:ident) => {{
         const SRC: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/remote_conformance.rs"));
@@ -123,23 +125,19 @@ struct Row {
     plan: &'static str,
     /// End to end over an SSH workspace served by hut-server.
     ssh: Vec<Cover>,
-    /// End to end over a paired device's hut-server, or, for a fault the
-    /// two-daemon harness can't stage on this machine, the device's own
-    /// install driven in-process.
-    peer: Vec<Cover>,
-    /// In a layer both transports run: hut-client, hut-server on the host,
-    /// the UI.
+    /// In a layer below the SSH transport: hut-client, hut-server on the
+    /// host, the UI.
     shared: Vec<Cover>,
 }
 
-/// Rows covered only in a layer both transports share, and why that layer
+/// Rows covered only in a layer below the transport, and why that layer
 /// is the right (or, for now, the only) place.
 const SHARED_ONLY: &[(&str, &str)] = &[
     (
         "Proto mismatch at handshake",
-        "the restart-once recovery is RemoteClient's (hut-client), over the Transport trait both \
-         transports implement; staging a daemon of another protocol on a host needs a daemon build \
-         that speaks one, which no fixture has",
+        "the restart-once recovery is RemoteClient's (hut-client), over the Transport trait; staging \
+         a daemon of another protocol on a host needs a daemon build that speaks one, which no \
+         fixture has",
     ),
     (
         "Offline editing.",
@@ -160,11 +158,6 @@ fn forgive() -> Vec<Row> {
                 rust_test!("tests/remote_install.rs", a_refused_sftp_upload_falls_back_to_scp),
                 rust_test!("tests/remote_install.rs", an_upload_from_the_cache_reports_downloading),
             ],
-            peer: vec![
-                rust_test!("tests/remote_peer.rs", a_device_that_cannot_reach_the_release_host_gets_the_clients_copy),
-                rust_test!("tests/remote_peer.rs", the_clients_copy_crossing_the_link_shows_as_uploading),
-                rust_test!("tests/remote_peer.rs", a_client_slow_to_download_its_copy_is_waited_on),
-            ],
             shared: vec![],
         },
         Row {
@@ -174,10 +167,6 @@ fn forgive() -> Vec<Row> {
                 rust_test!("tests/remote_install.rs", forbidden_everywhere_gives_up_with_the_install_command),
                 rust_test!("tests/remote_install.rs", a_failed_client_download_fails_during_downloading),
             ],
-            peer: vec![
-                rust_test!("tests/remote_peer.rs", with_no_route_anywhere_the_clients_cache_is_uploaded),
-                rust_test!("tests/remote_peer.rs", forbidden_everywhere_is_a_download_error_with_what_was_tried),
-            ],
             shared: vec![],
         },
         Row {
@@ -186,24 +175,13 @@ fn forgive() -> Vec<Row> {
                 rust_test!("tests/remote_install.rs", an_interrupted_transfer_leaves_no_binary),
                 rust_test!("tests/remote_install.rs", a_retry_after_an_interrupted_transfer_starts_clean),
             ],
-            peer: vec![
-                rust_test!(
-                    "tests/remote_peer.rs",
-                    an_interrupted_download_on_the_device_leaves_no_binary_and_the_retry_starts_clean
-                ),
-                rust_test!("tests/remote_peer.rs", a_client_silent_mid_upload_does_not_hold_up_another),
-            ],
-            shared: vec![rust_test!("src/peer/install.rs", a_copy_that_fails_to_extract_is_tried_again_and_then_removed)],
+            shared: vec![],
         },
         Row {
             plan: "Existing binary corrupt (hash mismatch, or `version` fails or prints the wrong version)",
             ssh: vec![
                 rust_test!("tests/remote_install.rs", a_corrupt_binary_is_reinstalled_once),
                 rust_test!("tests/remote_install.rs", a_second_corruption_is_a_bug),
-            ],
-            peer: vec![
-                rust_test!("tests/remote_peer.rs", a_corrupt_binary_on_the_device_is_reinstalled_once),
-                rust_test!("tests/remote_peer.rs", a_download_the_clients_manifest_does_not_vouch_for_is_refused),
             ],
             shared: vec![],
         },
@@ -213,7 +191,6 @@ fn forgive() -> Vec<Row> {
                 rust_test!("tests/remote_install.rs", a_noexec_home_falls_back_to_the_server_dir_setting),
                 rust_test!("tests/remote_install.rs", a_noexec_home_without_the_setting_asks_for_a_server_dir),
             ],
-            peer: vec![rust_test!("tests/remote_peer.rs", a_device_home_that_cannot_execute_installs_into_the_xdg_dir)],
             shared: vec![],
         },
         Row {
@@ -222,21 +199,11 @@ fn forgive() -> Vec<Row> {
                 rust_test!("tests/remote_install.rs", a_full_disk_prunes_old_versions_then_retries),
                 rust_test!("tests/remote_install.rs", a_full_disk_with_nothing_to_prune_is_fixable),
             ],
-            // A paired device here is this Mac, with no small disk to fill:
-            // the device's install is driven in-process, with ENOSPC.
-            peer: vec![rust_test!(
-                "src/peer/install.rs",
-                a_full_disk_prunes_and_retries_once_then_says_where_and_how_much_is_free
-            )],
             shared: vec![],
         },
         Row {
             plan: "Socket path too long (>~100 bytes) or `$HOME` on NFS",
             ssh: vec![rust_test!("tests/remote_faults.rs", a_long_home_runs_the_daemon_from_the_short_state_dir)],
-            peer: vec![rust_test!(
-                "tests/remote_peer.rs",
-                a_device_home_too_long_for_sockets_runs_the_daemon_from_the_short_state_dir
-            )],
             shared: vec![
                 rust_test!("crates/hut-server/tests/proxy.rs", a_long_home_moves_the_state_dir_to_xdg_runtime_dir),
                 rust_test!("crates/hut-server/tests/proxy.rs", a_very_long_identifier_still_gets_a_daemon),
@@ -250,7 +217,6 @@ fn forgive() -> Vec<Row> {
                 rust_test!("tests/remote_route.rs", a_killed_daemon_is_restarted_and_reported_once),
                 rust_test!("tests/remote_route.rs", a_killed_proxy_resumes_the_same_daemon_with_reconnect),
             ],
-            peer: vec![rust_test!("tests/remote_peer.rs", a_killed_daemon_on_the_device_never_applies_a_mutation_twice)],
             shared: vec![
                 rust_test!("crates/hut-server/tests/proxy.rs", a_fresh_connect_cleans_up_a_stale_pid_file_and_orphan_sockets),
                 rust_test!("crates/hut-server/tests/proxy.rs", reconnect_with_a_stale_pid_file_reports_not_running_and_cleans_up),
@@ -260,7 +226,6 @@ fn forgive() -> Vec<Row> {
         Row {
             plan: "Proto mismatch at handshake",
             ssh: vec![],
-            peer: vec![],
             shared: vec![
                 rust_test!("crates/hut-client/tests/session.rs", a_stale_daemon_speaking_another_proto_is_restarted_once),
                 rust_test!("crates/hut-client/tests/session.rs", a_second_proto_mismatch_is_a_bug_at_handshake),
@@ -273,11 +238,6 @@ fn forgive() -> Vec<Row> {
                 rust_test!("tests/remote_events.rs", ssh_a_restarted_daemon_is_given_back_the_watches_and_documents),
                 rust_test!("tests/remote_faults.rs", a_crash_loop_trips_the_breaker_with_the_panic_text),
             ],
-            peer: vec![
-                rust_test!("tests/remote_peer.rs", a_restarted_daemon_on_the_device_gets_its_watches_back),
-                rust_test!("tests/remote_peer.rs", a_restarted_daemon_on_the_device_gets_its_language_servers_back),
-                rust_test!("tests/remote_peer.rs", a_crash_loop_on_the_device_trips_the_breaker_with_the_panic_text),
-            ],
             shared: vec![rust_test!(
                 "crates/hut-client/tests/restart.rs",
                 a_third_crash_within_5_minutes_trips_the_breaker_with_the_panic_text
@@ -289,22 +249,12 @@ fn forgive() -> Vec<Row> {
                 rust_test!("tests/remote_chaos.rs", a_30s_link_cut_resolves_every_request_exactly_once),
                 rust_test!("tests/remote_chaos.rs", a_long_cut_is_one_incident_and_the_background_retry_reconnects),
             ],
-            peer: vec![
-                rust_test!("tests/remote_peer.rs", a_stalled_link_resolves_every_request_exactly_once),
-                rust_test!("tests/remote_peer.rs", a_sleeping_device_reconnects_on_its_own_when_it_wakes),
-            ],
             // The counter reset on wake is RemoteClient's.
             shared: vec![rust_test!("crates/hut-client/tests/heartbeat.rs", a_wake_retries_now_and_resets_the_backoff)],
         },
         Row {
             plan: "Host outside the supported targets",
             ssh: vec![rust_test!("tests/remote_install.rs", an_unsupported_host_fails_at_probe_with_zero_bytes_transferred)],
-            // Every device this harness can pair is a supported Mac: the
-            // device's install is driven in-process, with its probe's answer.
-            peer: vec![rust_test!(
-                "src/peer/install.rs",
-                a_device_hut_server_does_not_target_is_unsupported_before_any_transfer
-            )],
             shared: vec![],
         },
     ]
@@ -319,22 +269,16 @@ fn never_lose_work() -> Vec<Row> {
                 rust_test!("tests/remote_chaos.rs", a_30s_link_cut_resolves_every_request_exactly_once),
                 rust_test!("tests/remote_chaos.rs", a_long_cut_is_one_incident_and_the_background_retry_reconnects),
             ],
-            peer: vec![
-                rust_test!("tests/remote_peer.rs", a_stalled_link_resolves_every_request_exactly_once),
-                rust_test!("tests/remote_peer.rs", a_sleeping_device_reconnects_on_its_own_when_it_wakes),
-            ],
             shared: vec![],
         },
         Row {
             plan: "Exactly-once holds within one daemon lifetime.",
             ssh: vec![rust_test!("tests/remote_chaos.rs", a_killed_daemon_never_applies_an_unanswered_mutation_twice)],
-            peer: vec![rust_test!("tests/remote_peer.rs", a_killed_daemon_on_the_device_never_applies_a_mutation_twice)],
             shared: vec![],
         },
         Row {
             plan: "Saves are conflict-checked.",
             ssh: vec![case!(server_ssh, write_text_base_hash_conflict)],
-            peer: vec![case!(server_peer, write_text_base_hash_conflict)],
             shared: vec![ui!(
                 "ui/test/remoteSave.test.js",
                 "a file that changed underneath is a conflict, and the host keeps its version"
@@ -343,7 +287,6 @@ fn never_lose_work() -> Vec<Row> {
         Row {
             plan: "Offline editing.",
             ssh: vec![],
-            peer: vec![],
             shared: vec![
                 ui!(
                     "ui/test/remoteBackup.test.js",
@@ -360,10 +303,6 @@ fn never_lose_work() -> Vec<Row> {
             ssh: vec![
                 rust_test!("tests/remote_events.rs", ssh_a_restarted_daemon_is_given_back_the_watches_and_documents),
                 rust_test!("tests/remote_events.rs", ssh_a_killed_proxy_keeps_the_language_server_warm),
-            ],
-            peer: vec![
-                rust_test!("tests/remote_peer.rs", a_restarted_daemon_on_the_device_gets_its_watches_back),
-                rust_test!("tests/remote_peer.rs", a_restarted_daemon_on_the_device_gets_its_language_servers_back),
             ],
             shared: vec![],
         },
@@ -450,7 +389,7 @@ fn every_guarantee_of_never_lose_work_is_indexed() {
 }
 
 #[test]
-fn every_row_is_covered_over_ssh_and_over_a_paired_device() {
+fn every_row_is_covered_over_ssh() {
     let mut gaps = Vec::new();
     for row in forgive().into_iter().chain(never_lose_work()) {
         if SHARED_ONLY.iter().any(|(r, _)| *r == row.plan) {
@@ -461,9 +400,6 @@ fn every_row_is_covered_over_ssh_and_over_a_paired_device() {
         }
         if row.ssh.is_empty() {
             gaps.push(format!("{:?}: nothing over server/Ssh", row.plan));
-        }
-        if row.peer.is_empty() {
-            gaps.push(format!("{:?}: nothing over server/Peer", row.plan));
         }
     }
     assert!(gaps.is_empty(), "failure-matrix gaps: {gaps:#?}");
@@ -476,7 +412,7 @@ fn shared_only_rows_are_the_listed_ones_and_really_have_no_transport_test() {
         assert!(!why.is_empty(), "{plan}: say why");
         let row = rows.iter().find(|r| r.plan == *plan).unwrap_or_else(|| panic!("{plan:?} is not a row"));
         assert!(
-            row.ssh.is_empty() && row.peer.is_empty(),
+            row.ssh.is_empty(),
             "{plan:?} has transport tests now; drop it from SHARED_ONLY"
         );
     }
@@ -486,7 +422,7 @@ fn shared_only_rows_are_the_listed_ones_and_really_have_no_transport_test() {
 fn every_covering_test_runs() {
     let mut wrong = Vec::new();
     for row in forgive().into_iter().chain(never_lose_work()) {
-        for cover in row.ssh.iter().chain(&row.peer).chain(&row.shared) {
+        for cover in row.ssh.iter().chain(&row.shared) {
             if let Some(why) = not_run(cover) {
                 wrong.push(format!("{:?}: {why}", row.plan));
             }

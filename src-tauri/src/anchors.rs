@@ -92,6 +92,20 @@ fn load_doc(path: &Path) -> Result<Value, String> {
     }
 }
 
+/// Drop the workspaces device pairing left behind (owner decision
+/// 2026-09-26: pairing is removed). An anchor whose `connection` is
+/// `{kind:"peer", …}` named a paired device, or was mirrored from one; none
+/// can be opened any more, so it goes, with any anchor whose `parentId` is
+/// one that went. An `activeAnchorId` naming a dropped anchor becomes null.
+/// Local and SSH anchors are left exactly as they are. Returns the one log
+/// line saying how many were dropped (`[anchors] …`, which the store prints
+/// when it loads the document), or `None` when nothing was.
+#[allow(dead_code)]
+pub(crate) fn drop_removed_peer_anchors(doc: &mut Value) -> Option<String> {
+    let _ = doc;
+    todo!("nopeer: drop the anchors of paired devices from a loaded document")
+}
+
 /// Write the doc pretty-printed via tmp+rename (same shape as
 /// workspace.rs::persist), so a crash mid-save — or any concurrent reader —
 /// can never see a half-written anchors.json.
@@ -1075,33 +1089,105 @@ mod tests {
         std::fs::remove_dir_all(&home).ok();
     }
 
-    /// The op vocabulary the frontend relies on: upsert replaces by id, patch
-    /// merges fields, remove drops ids and a dangling active id heals.
-    /// Only the app that serves paired clients publishes its document for
-    /// hut-server (the one per-user copy), so another instance under the same
-    /// home never overwrites it: a store publishes nothing until it is told
-    /// to, then publishes what it answers at once and after every change.
-    #[test]
-    fn a_store_publishes_its_document_only_once_told_to() {
-        use hut_core::workspace_doc::{published, PUBLISHED};
-        let dir = tmp_dir("publish");
-        let home = dir.join("home");
-        let store = AnchorStore::new(dir.join("anchors.json"));
-        store.load().unwrap();
-        store.apply(&[json!({ "op": "upsert", "anchor": anchor("quiet") })]).unwrap();
-        assert!(!home.join(PUBLISHED).exists(), "a store nobody told to publish published");
+    // --- migration: device pairing removed (owner decision 2026-09-26) ---
+    //
+    // A user who paired devices has anchors whose `connection` is
+    // `{kind:"peer", id}`: workspaces opened on a device, and the device's own
+    // workspaces mirrored here (`origin`). They load without error, and go.
 
-        store.publish_to(home.clone());
-        let doc = published(&home).expect("published once told to");
-        assert_eq!(doc["rev"], store.load().unwrap()["rev"], "{doc}");
-        assert_eq!(doc["anchors"][0]["id"], "quiet", "{doc}");
-
-        let after = store.apply(&[json!({ "op": "upsert", "anchor": anchor("loud") })]).unwrap();
-        let doc = published(&home).unwrap();
-        assert_eq!(doc["rev"], after["rev"], "every change is published: {doc}");
-        assert_eq!(doc["anchors"][1]["id"], "loud", "{doc}");
+    /// A document as a user who had paired devices left it: a local
+    /// workspace, an SSH one (one of them still carrying the legacy
+    /// `peerId` decoration, which is inert), a workspace on a device with a
+    /// worktree child, a mirrored one, and the active one on the device.
+    fn doc_with_peer_anchors() -> Value {
+        json!({
+            "anchors": [
+                { "id": "local", "path": "/w/local", "agentId": "ag_1", "permMode": "default" },
+                { "id": "ssh", "path": "/srv/app", "connection": { "host": "box", "user": "me", "port": 2222 } },
+                { "id": "ssh-legacy", "path": "/srv/old", "connection": { "host": "studio.local" }, "peerId": "peer-ab" },
+                { "id": "dev", "path": "/Users/me/proj", "connection": { "kind": "peer", "id": "peer-ab" } },
+                { "id": "dev-wt", "path": "/Users/me/proj/.worktrees/x", "parentId": "dev",
+                  "connection": { "kind": "peer", "id": "peer-ab" } },
+                { "id": "mirror", "path": "/Users/me/other", "origin": "peer-ab",
+                  "connection": { "kind": "peer", "id": "peer-ab" } },
+                { "id": "local-wt", "path": "/w/local/.worktrees/y", "parentId": "local" },
+            ],
+            "activeAnchorId": "dev",
+        })
     }
 
+    fn ids(doc: &Value) -> Vec<&str> {
+        doc["anchors"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap()).collect()
+    }
+
+    #[test]
+    fn a_devices_anchors_are_dropped_and_local_and_ssh_ones_kept_exactly() {
+        let before = doc_with_peer_anchors();
+        let mut doc = before.clone();
+        let line = drop_removed_peer_anchors(&mut doc).expect("something was dropped, so one line says so");
+        assert_eq!(ids(&doc), ["local", "ssh", "ssh-legacy", "local-wt"]);
+        for kept in ["local", "ssh", "ssh-legacy", "local-wt"] {
+            let find = |d: &Value| d["anchors"].as_array().unwrap().iter().find(|a| a["id"] == kept).cloned();
+            assert_eq!(find(&doc), find(&before), "{kept} was changed");
+        }
+        assert_eq!(doc["activeAnchorId"], Value::Null, "the active anchor was on the device");
+        assert!(line.starts_with("[anchors]") && !line.contains('\n'), "one log line: {line:?}");
+        assert!(line.contains('3'), "it says how many went: {line:?}");
+    }
+
+    #[test]
+    fn a_document_with_no_device_anchors_is_left_alone_and_logs_nothing() {
+        let mut doc = doc_with_peer_anchors();
+        doc["anchors"] = json!(doc["anchors"].as_array().unwrap()[..3].to_vec());
+        doc["activeAnchorId"] = json!("ssh");
+        let before = doc.clone();
+        assert_eq!(drop_removed_peer_anchors(&mut doc), None);
+        assert_eq!(doc, before);
+    }
+
+    #[test]
+    fn an_active_anchor_that_stays_stays_active() {
+        let mut doc = doc_with_peer_anchors();
+        doc["activeAnchorId"] = json!("ssh");
+        drop_removed_peer_anchors(&mut doc);
+        assert_eq!(doc["activeAnchorId"], "ssh");
+    }
+
+    #[test]
+    fn a_peer_connection_without_an_id_is_dropped_too() {
+        let mut doc = json!({
+            "anchors": [{ "id": "odd", "path": "/p", "connection": { "kind": "peer" } }, anchor("keep")],
+            "activeAnchorId": null,
+        });
+        assert!(drop_removed_peer_anchors(&mut doc).is_some());
+        assert_eq!(ids(&doc), ["keep"]);
+    }
+
+    /// The store owns the load, so the migration happens there: an existing
+    /// anchors.json with a device's anchors loads without a `loadError`, and
+    /// the next change persists the document without them.
+    #[test]
+    fn the_store_loads_an_old_document_without_its_device_anchors() {
+        let dir = tmp_dir("nopeer");
+        let path = dir.join("anchors.json");
+        std::fs::write(&path, serde_json::to_string_pretty(&doc_with_peer_anchors()).unwrap()).unwrap();
+        let store = AnchorStore::new(path.clone());
+
+        let loaded = store.load().expect("an old document loads");
+        assert!(loaded.get("loadError").is_none(), "{loaded}");
+        assert_eq!(ids(&loaded), ["local", "ssh", "ssh-legacy", "local-wt"]);
+        assert_eq!(loaded["activeAnchorId"], Value::Null);
+        let aside: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.file_name() != "anchors.json").collect();
+        assert!(aside.is_empty(), "nothing was set aside as corrupt: {aside:?}");
+
+        store.apply(&[json!({ "op": "setActive", "id": "ssh" })]).unwrap();
+        let on_disk: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(ids(&on_disk), ["local", "ssh", "ssh-legacy", "local-wt"], "the next save drops them for good");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The op vocabulary the frontend relies on: upsert replaces by id, patch
+    /// merges fields, remove drops ids and a dangling active id heals.
     #[test]
     fn apply_ops_upsert_patch_remove_set_active() {
         let mut doc = default_doc();

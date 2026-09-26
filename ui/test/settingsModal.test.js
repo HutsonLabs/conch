@@ -3,15 +3,17 @@
 // What is pinned here is the behavior the rebuild exists for, not the field
 // list — the schema is meant to change, the router is not:
 //
-//   * a pane is built the FIRST time it is shown, so the four rows that probe
-//     the backend (peers, the th CLI symlink, tmux, the version) do not fire
-//     four calls at whoever pressed ⌘,;
+//   * a pane is built the FIRST time it is shown, so the rows that probe the
+//     backend (the th CLI symlink, tmux, the version) do not fire a call each
+//     at whoever pressed ⌘,;
 //   * the search box filters the rail on label *and* hint, because half of
 //     what a person searches for is only in the explanation;
 //   * a deep link opens a named pane, and a bare open comes back to the pane
 //     you left;
 //   * "Reset this section" touches that section's keys and nobody else's;
-//   * ↑/↓ walk the rail, which is what makes the tablist a tablist.
+//   * ↑/↓ walk the rail, which is what makes the tablist a tablist;
+//   * there is no Pairing pane: device pairing was removed (owner decision
+//     2026-09-26), even for a user whose stored settings still switch it on.
 //
 // bun has no DOM and no Tauri: same minimal-stub approach as
 // newAgent.test.js — a FakeElement tree plus a window.__TAURI__ shim installed
@@ -226,9 +228,9 @@ beforeAll(async () => {
         // A test that needs a command to answer something in particular sets
         // it here; everything else keeps the default shape.
         if (cmd in replies) return Promise.resolve(replies[cmd](args));
-        // The two that answer with a list: the pairing store, and the font
-        // index the modal primes at import.
-        return Promise.resolve(["peer_list", "font_families"].includes(cmd) ? [] : null);
+        // The one that answers with a list: the font index the modal primes
+        // at import.
+        return Promise.resolve(cmd === "font_families" ? [] : null);
       },
     },
     event: { listen: () => Promise.resolve(() => {}) },
@@ -330,15 +332,14 @@ test("opening the modal probes nothing — the panes that ask the backend are no
 });
 
 test("a pane's backend probe runs when its pane is first opened, and only once", () => {
-  settingsMod.setSettings({ expPairing: true }); // the pane is experiment-gated now
   withModal(undefined, () => {
-    expect(invokes).not.toContain("peer_list");
-    tab("peers").click();
-    const asked = () => invokes.filter((c) => c === "peer_list").length;
+    expect(invokes).not.toContain("cli_status");
+    tab("cli").click();
+    const asked = () => invokes.filter((c) => c === "cli_status").length;
     expect(asked()).toBe(1);
     // Away and back: the built pane is cached, so nobody probes twice.
-    tab("terminal").click();
-    tab("peers").click();
+    tab("editor").click();
+    tab("cli").click();
     expect(asked()).toBe(1);
   });
 });
@@ -402,15 +403,12 @@ test("the Experiments pane is last on the rail and ships both switches off", () 
     // panes that change how the app behaves.
     expect(shownTabs().at(-1).id).toBe("set-tab-experiments");
     const boxes = [...openPane().querySelectorAll(".settings-check")].map((w) => w.querySelector("input"));
-    expect(boxes.length).toBe(3);
+    expect(boxes.length).toBe(2);
     // Off by default is the whole point of the pane — an experiment that
-    // shipped on would just be a feature with a disclaimer. Pairing is the
-    // newest of the three and the one with teeth: switched off, the daemon
-    // advertises nothing and binds no peer port.
-    expect(boxes.map((b) => b.checked)).toEqual([false, false, false]);
+    // shipped on would just be a feature with a disclaimer.
+    expect(boxes.map((b) => b.checked)).toEqual([false, false]);
     expect(settingsMod.DEFAULTS.expFleet).toBe(false);
     expect(settingsMod.DEFAULTS.expNotifications).toBe(false);
-    expect(settingsMod.DEFAULTS.expPairing).toBe(false);
   });
 });
 
@@ -442,14 +440,12 @@ test("Housekeeping is on the rail only while the fleet experiment is on", () => 
   withModal(undefined, () => {
     expect(tab("housekeeping")).toBeUndefined();
   });
-  // Pairing on too: Housekeeping's place in the order is defined relative to
-  // the Pairing tab, which is itself experiment-gated now.
-  settingsMod.setSettings({ expFleet: true, expPairing: true });
+  settingsMod.setSettings({ expFleet: true });
   withModal(undefined, () => {
     expect(tab("housekeeping")).toBeDefined();
     // Back in its own place in the order, not appended at the end.
     const ids = tabs().map((t) => t.id);
-    expect(ids.indexOf("set-tab-housekeeping")).toBe(ids.indexOf("set-tab-peers") - 1);
+    expect(ids.indexOf("set-tab-housekeeping")).toBe(ids.indexOf("set-tab-remote") - 1);
   });
 });
 
@@ -496,12 +492,12 @@ test("search can't find a pane, or a row, the flags have taken away", () => {
 test("the OS-banner switch appears under Notifications, and only with it", () => {
   const checks = () => [...openPane().querySelectorAll(".settings-check")];
   withModal("experiments", () => {
-    expect(checks().length).toBe(3); // Fleet, Notifications, Pairing
+    expect(checks().length).toBe(2); // Fleet, Notifications
     settingsMod.setSettings({ expNotifications: true });
     // The master switch, then the banner half nested beneath it.
-    expect(checks().length).toBe(4);
-    settingsMod.setSettings({ expNotifications: false });
     expect(checks().length).toBe(3);
+    settingsMod.setSettings({ expNotifications: false });
+    expect(checks().length).toBe(2);
   });
 });
 
@@ -573,91 +569,44 @@ test("reset this section repaints its own controls from the restored values", ()
   });
 });
 
-test("the pairing pane offers a way into pairing, not just a list of what is paired", () => {
-  settingsMod.setSettings({ expPairing: true }); // the pane is experiment-gated now
-  // The regression this pins: pairing used to be reachable only from a
-  // workspace's SSH dialog, so a user who did not want an SSH connection had
-  // no way to pair at all.
+// ---- no pairing -----------------------------------------------------------------
+// Device pairing was removed (owner decision 2026-09-26). A user who had the
+// experiment on still has `expPairing: true` in their stored settings; it
+// must bring nothing back.
+
+test("there is no Pairing pane, even for a user whose stored settings switch it on", () => {
+  settingsMod.setSettings({ expPairing: true });
+  withModal(undefined, () => {
+    expect(tab("peers")).toBeUndefined();
+    expect(tabs().map((t) => t.textContent).filter((t) => /pair/i.test(t))).toEqual([]);
+    type("pair");
+    expect(shownTabs().map((t) => t.id)).toEqual([]);
+  });
   withModal("peers", () => {
-    // The discovery heading carries its Refresh button, so read the heading's
-    // own label rather than the block's concatenated text.
-    const heads = openPane()
-      .querySelectorAll(".settings-section")
-      .map((n) => n.querySelector("span")?.textContent ?? n.textContent);
-    expect(heads).toContain("Devices on this network");
-    expect(heads).toContain("Or pair by address");
-    // Both halves of pairing are here: letting this Mac be paired with, and
-    // pairing with something else. One without the other is unusable, since
-    // pairing needs a window open on both machines.
-    const labels = openPane().querySelectorAll("button").map((b) => b.textContent);
-    expect(labels).toContain("Allow pairing");
+    expect(openPane().id).toBe("set-pane-appearance"); // a deep link to it falls back
   });
 });
 
-test("the pane is called Pairing — it is the verb, not an inventory of hardware", () => {
-  settingsMod.setSettings({ expPairing: true }); // the pane is experiment-gated now
-  withModal("peers", () => {
-    expect(tab("peers").textContent).toContain("Pairing");
+test("the Experiments pane has no Pairing switch, and the defaults no pairing key", () => {
+  settingsMod.setSettings({ expPairing: true });
+  withModal("experiments", () => {
+    const labels = [...openPane().querySelectorAll(".settings-check")].map((w) => w.textContent);
+    expect(labels.filter((l) => /pair/i.test(l))).toEqual([]);
   });
+  expect(Object.keys(settingsMod.DEFAULTS).filter((k) => /pair|peer/i.test(k))).toEqual([]);
 });
 
-test("a discovered device can be refreshed away and dismissed", async () => {
-  settingsMod.setSettings({ expPairing: true }); // the pane is experiment-gated now
-  // Both halves of "this list is wrong": re-ask the network, or tell it to
-  // stop offering this one. Without either, a stale or unwanted row was
-  // permanent for as long as mDNS kept re-announcing it.
-  const found = [{ name: "studio", host: "192.168.1.31", fingerprint: "AA:BB" }];
-  replies.peer_discovered = () => found;
-  let dismissed = null;
-  replies.peer_dismiss = (args) => {
-    dismissed = args.fingerprint;
-    return null;
-  };
-  replies.peer_rescan = () => [];
-  await withModalAsync("peers", async () => {
-    await settle();
-    const row = openPane().querySelectorAll(".peer-row").find((r) =>
-      r.textContent.includes("studio"),
-    );
-    expect(row).toBeTruthy();
-    // The row shows the device's *own* address, not another device's: the
-    // name and the host come from the one record.
-    expect(row.querySelector(".peer-name").textContent).toBe("studio");
-    expect(row.querySelector(".peer-when").textContent).toBe("192.168.1.31");
-
-    row.querySelectorAll("button").find((b) => b.textContent === "Dismiss").click();
-    await settle();
-    expect(dismissed).toBe("AA:BB");
-
-    const refresh = openPane()
-      .querySelectorAll("button")
-      .find((b) => b.textContent === "Refresh");
-    expect(refresh).toBeTruthy();
-    refresh.click();
-    await settle();
-    expect(invokes).toContain("peer_rescan");
+test("no pane asks the backend anything about pairing", () => {
+  settingsMod.setSettings({ expPairing: true, expFleet: true, expNotifications: true });
+  withModal(undefined, () => {
+    for (const t of tabs()) t.click();
   });
+  const pairing = invokes.filter((c) => /(^|_)(peer|peers|pairing|unpair)(_|$)/.test(c));
+  expect(pairing).toEqual([]);
 });
 
-test("the undo for a dismissal appears only when something is dismissed", async () => {
-  settingsMod.setSettings({ expPairing: true }); // the pane is experiment-gated now
-  replies.peer_dismissed_count = () => 0;
-  await withModalAsync("peers", async () => {
-    await settle();
-    expect(openPane().querySelector(".peer-hidden").textContent).toBe("");
-  });
-  replies.peer_dismissed_count = () => 2;
-  await withModalAsync("peers", async () => {
-    await settle();
-    const undo = openPane().querySelector(".peer-hidden");
-    expect(undo.textContent).toContain("2 devices dismissed.");
-    expect(undo.querySelector("button").textContent).toBe("Show them");
-  });
-});
-
-test("the panes with nothing stored — peers, the CLI link, updates — offer no reset", () => {
-  settingsMod.setSettings({ expPairing: true }); // the pane is experiment-gated now
-  withModal("peers", () => {
+test("the panes with nothing stored — the CLI link, updates — offer no reset", () => {
+  withModal("cli", () => {
     expect(openPane().querySelector(".settings-pane-foot")).toBe(null);
   });
 });

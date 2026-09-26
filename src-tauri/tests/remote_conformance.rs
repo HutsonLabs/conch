@@ -1,5 +1,5 @@
-//! Remote conformance suite (docs/plans/remote-server.md, T0.1, T4.1, T7.1,
-//! and the Phase 8 cut-over, T8.1).
+//! Remote conformance suite (docs/plans/remote-server.md, T0.1, T4.1, and
+//! the Phase 8 cut-over, T8.1).
 //!
 //! One set of cases pins what a remote workspace's file, search, git, LSP and
 //! agent-launch commands return, and every transport must return the same
@@ -13,20 +13,16 @@
 //!   `MemTransport` instead of SSH (`HUT_REMOTE_MEM_SERVER`): the app runs
 //!   `hut-server proxy` on this machine, in a home of its own that is seeded
 //!   like the fixture. It pins the server path without docker's help.
-//! - `server_peer`: hut-server on a paired device (Phase 7, T7.1). Local runs
-//!   the workspace on a `RemoteClient` over `PeerTransport`, and the paired
-//!   device pipes the pinned mTLS stream into a `hut-server proxy` it spawns,
-//!   after installing the client's exact hut-server from a local
-//!   release-asset server (`support::assets`), checked against the manifest
-//!   local sends.
 //!
 //! Phase 0 ran the same cases over the legacy paths as well (`legacy_ssh`,
 //! the SFTP/exec arms of ssh.rs, and `legacy_peer`, whole frames forwarded
-//! over the peer link's `dispatch/1`) and pinned what they got wrong. Phase 8
-//! deleted both paths, and with them those modes and their pins; what every
-//! case expects now is the correct result the server modes were always held
-//! to. After every case, `remote_state` must report the workspace
-//! `connected`: the commands really rode its hut-server session.
+//! to a paired device) and pinned what they got wrong. Phase 8 deleted both
+//! paths, and with them those modes and their pins. The `server_peer` mode
+//! went when device pairing was removed (owner decision 2026-09-26): SSH is
+//! the only remote transport. Every case expects the correct result the
+//! server modes were always held to. After every case, `remote_state` must
+//! report the workspace `connected`: the commands really rode its hut-server
+//! session.
 //!
 //! ## The seam
 //!
@@ -34,16 +30,12 @@
 //! with an isolated `$HOME`, over its Unix socket (`support/daemon.rs`). It
 //! sends the same `{type:"invoke", cmd, args}` WebSocket frames a browser
 //! sends, and they land in `web::dispatch`, which routes them by `conn`: to
-//! the SSH host's hut-server session for `{host}`, to the paired device's
-//! for `{kind:"peer", id}`. Two daemons run side by side for `server_peer`:
-//! `HUT_PEER_PORT` moves each one's peer RPC listener (pairing is the port
-//! above it), and a device mDNS can't see is dialed at the address it was
-//! paired at.
+//! the SSH host's hut-server session for `{host}`.
 //!
 //! Every mode has a [`Host`]: the machine the workspace lives on, with an
 //! oracle that inspects it independently of the code under test. For
 //! `server_ssh` that is the sshd container, reached with the system `ssh`
-//! client and the fixture's key. For the others it is a home on this
+//! client and the fixture's key. For `server_mem` it is a home on this
 //! machine, reached with `/bin/sh`. Each host is seeded with the same repo by
 //! docker/sshd-test/seed-repo.sh.
 //!
@@ -52,7 +44,7 @@
 //! Gated behind `HUT_SSH_IT=1`. Without it, every case returns immediately
 //! and says why. With it, the suite starts (or reuses) the Debian sshd
 //! fixture through `scripts/sshd-fixture.sh`, as container
-//! `hut-conformance-<distro>`, and starts the two peer daemons. Set
+//! `hut-conformance-<distro>`. Set
 //! `HUT_SSH_IT_DISTRO=alpine` to use the Alpine image instead.
 //!
 //! ```sh
@@ -78,9 +70,9 @@
 //! without `rg` and found nothing on busybox hosts (`content_search_*`); a
 //! missing language server read as a crash (`lsp_start_missing_server`);
 //! failed file operations said SFTP's status text instead of the OS's
-//! ("No such file or directory (os error 2)"); and a legacy peer's local arm
-//! followed directory symlinks in search and sent trashed paths to the
-//! Finder's Trash.
+//! ("No such file or directory (os error 2)"); and the legacy device path's
+//! local arm followed directory symlinks in search and sent trashed paths to
+//! the Finder's Trash.
 
 mod support;
 
@@ -96,7 +88,6 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use support::daemon::{Daemon, DaemonOpts, WsClient};
-use support::peer::{PairOpts, PeerPair};
 
 // --- modes --------------------------------------------------------------------
 
@@ -109,8 +100,6 @@ enum Mode {
     ServerMem,
     /// hut-server over a real SSH exec channel (Phase 4, T4.1).
     ServerSsh,
-    /// hut-server on a paired device over mTLS (Phase 7, WS-E).
-    ServerPeer,
 }
 
 impl Mode {
@@ -119,14 +108,12 @@ impl Mode {
         match self {
             Mode::ServerMem => "server-mem",
             Mode::ServerSsh => "server-ssh",
-            Mode::ServerPeer => "server-peer",
         }
     }
 
     /// The host this mode's workspace lives on.
     fn host(self) -> &'static Host {
         match self {
-            Mode::ServerPeer => server_peer_host(),
             Mode::ServerSsh => ssh_host(),
             Mode::ServerMem => mem_host(),
         }
@@ -143,10 +130,6 @@ impl Mode {
             Mode::ServerMem => {
                 let client = mem_app().client();
                 Box::new(App { client, conn: json!({ "host": MEM_ALIAS }) })
-            }
-            Mode::ServerPeer => {
-                let pair = server_peer_pair();
-                Box::new(App { client: pair.client(), conn: pair.conn() })
             }
         }
     }
@@ -200,7 +183,7 @@ enum Oracle {
     /// The sshd container, over the system ssh client. Holds the fixture's
     /// `sshd-fixture.sh up` environment.
     Ssh(HashMap<String, String>),
-    /// This machine, as the peer daemon's user: `/bin/sh` with its `$HOME`.
+    /// This machine, as the mem app's user: `/bin/sh` with its `$HOME`.
     Local,
 }
 
@@ -227,37 +210,6 @@ fn ssh_host() -> &'static Host {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
         Host { home: env["HUT_SSH_IT_HOME"].clone(), oracle: Oracle::Ssh(env) }
-    })
-}
-
-/// The `server_peer` devices, started and paired once per test process,
-/// with the release-asset server the paired device installs hut-server
-/// from. A failed start is remembered, so every later case fails at once
-/// with the same reason instead of starting two more daemons each.
-fn server_peer_pair() -> &'static PeerPair {
-    static PAIR: OnceLock<Result<(PeerPair, support::assets::AssetServer), String>> = OnceLock::new();
-    let pair = PAIR.get_or_init(|| {
-        std::panic::catch_unwind(|| {
-            let release = support::assets::host_release();
-            let assets = support::assets::AssetServer::with(release);
-            let pair = PeerPair::start_with("conformance-srv", PairOpts::server(release, &assets.base()));
-            (pair, assets)
-        })
-        .map_err(|e| e.downcast_ref::<String>().cloned().unwrap_or_else(|| "peer harness panicked".into()))
-    });
-    &pair.as_ref().unwrap_or_else(|e| panic!("the server_peer harness did not start: {e}")).0
-}
-
-/// The `server_peer` device's home, seeded with the same repo as the sshd
-/// fixture.
-fn server_peer_host() -> &'static Host {
-    static HOST: OnceLock<Host> = OnceLock::new();
-    HOST.get_or_init(|| {
-        let home = server_peer_pair().remote.home.to_string_lossy().into_owned();
-        let host = Host { home, oracle: Oracle::Local };
-        let seed = repo_root().join("docker/sshd-test/seed-repo.sh");
-        host.sh(&format!("/bin/sh {} {}", q(&seed.to_string_lossy()), q(&host.repo())));
-        host
     })
 }
 
@@ -598,10 +550,6 @@ macro_rules! conformance {
         mod server_ssh {
             $( #[test] fn $case() { super::run(super::Mode::ServerSsh, super::cases::$case) } )*
             $( #[test] fn $later() { super::run(super::Mode::ServerSsh, super::cases::$later) } )*
-        }
-        mod server_peer {
-            $( #[test] fn $case() { super::run(super::Mode::ServerPeer, super::cases::$case) } )*
-            $( #[test] fn $later() { super::run(super::Mode::ServerPeer, super::cases::$later) } )*
         }
     };
 }
@@ -1541,7 +1489,7 @@ mod cases {
         if let Some(claude) = real_claude(c) {
             let _ = writeln!(
                 std::io::stderr(),
-                "{:?} new_agent_launch_spawned: skipped, the peer would spawn the real CLI at {claude}",
+                "{:?} new_agent_launch_spawned: skipped, this machine would spawn the real CLI at {claude}",
                 c.mode
             );
             return;
@@ -1554,7 +1502,7 @@ mod cases {
         let id = r["agentId"].as_str().expect("agent id").to_string();
         let pid = r["pid"].as_u64().expect("pid");
         if matches!(c.fx.oracle, Oracle::Local) {
-            // The peer really spawned an agent (the stub claude); stop it.
+            // This machine really spawned an agent (the stub claude); stop it.
             c.fx.sh(&format!("kill {pid} 2>/dev/null || true"));
         }
         assert!(!id.is_empty() && pid > 0, "{r}");
@@ -1568,7 +1516,7 @@ mod cases {
         assert_eq!(c.fx.cat(&pp.replacen('~', c.fx.home(), 1)), PROMPT);
     }
 
-    /// On a peer on this machine, the Claude CLI the daemon would find, if it
+    /// On a host on this machine, the Claude CLI the daemon would find, if it
     /// isn't the harness's stub. cli.rs asks a login zsh first, and a login
     /// shell puts the system paths back, so a CLI installed there would be
     /// found despite the daemon's minimal PATH.

@@ -210,8 +210,8 @@ beforeAll(async () => {
   const w = globalThis.window;
   // tauri.js captures window.__TAURI__ ONCE, at first import, and the suite
   // shares one module registry — so a fixed stub here would poison every
-  // later test file that installs its own (peerPair.test.js replaces the
-  // whole window). Delegate at call time to whatever shim is current.
+  // later test file that installs its own (some replace the whole window).
+  // Delegate at call time to whatever shim is current.
   const delegInvoke = (...a) => {
     const cur = globalThis.window?.__TAURI__?.core?.invoke;
     return cur && cur !== delegInvoke ? cur(...a) : Promise.resolve();
@@ -796,7 +796,7 @@ test("remove-safe routes the checked rows through housekeep_remove and rescans",
   closeFleet();
 });
 
-test("scanTargets sweeps one target per host+repo and skips peers and stale hosts", () => {
+test("scanTargets sweeps one target per host+repo and skips stale hosts", () => {
   const agents = [
     ag("ag_a", "working", { meta: { cwd: "/r/app/.claude/worktrees/x" } }),
     ag("ag_b", "working", { meta: { cwd: "/r/app/.claude/worktrees/y" } }),
@@ -804,7 +804,6 @@ test("scanTargets sweeps one target per host+repo and skips peers and stale host
       host: "ssh deck.local", hostKind: "ssh", hostKey: "ssh:@deck.local:0",
       conn: { host: "deck.local" }, meta: { cwd: "/r/app" },
     }),
-    ag("ag_d", "working", { hostKind: "peer", host: "studio", meta: { cwd: "/r/peer" } }),
     ag("ag_e", "working", { stale: true, meta: { cwd: "/r/stale" } }),
   ];
   const fp = (a) =>
@@ -1321,13 +1320,11 @@ test("the bulk clear arms first, then deletes exactly the visible finished agent
   closeFleet();
 });
 
-test("the bulk clear groups by host, one round trip each, and skips peers", async () => {
+test("the bulk clear groups by host, one round trip each", async () => {
   const agents = [
     ag("ag_a", "finished"),
     ag("ag_b", "finished", { host: "ssh deck.local", hostKind: "ssh", hostKey: "ssh:deck",
                              conn: { host: "deck.local" } }),
-    ag("ag_c", "finished", { host: "studio", hostKind: "peer", hostKey: "peer:1",
-                             conn: { kind: "peer", id: "1" } }),
   ];
   replies.fleet_list = { hosts: [], agents };
   replies.agents_clear_all = null;

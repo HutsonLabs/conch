@@ -143,6 +143,14 @@ fn ssh_specs_excluding(conns: Vec<SshConn>, claimed: &HashSet<String>) -> Vec<Ho
         .collect()
 }
 
+/// The SSH legs worth asking, deduped by connection identity. Replaces
+/// `ssh_specs_excluding` once there are no pairings to claim a host.
+#[allow(dead_code)]
+fn ssh_specs(conns: Vec<SshConn>) -> Vec<HostSpec> {
+    let _ = conns;
+    todo!("nopeer: the fleet's SSH legs without the peer-claimed exclusion")
+}
+
 /// The SSH hosts a peer pairing already speaks for, so one machine reachable
 /// both ways is listed once.
 ///
@@ -614,18 +622,10 @@ mod merge_tests {
         ssh_spec(&SshConn { host: "deck.local".into(), user: Some("hutson".into()), port: None })
     }
 
-    fn studio_peer() -> HostSpec {
-        peer_spec(&Pairing::new("studio", &"ab".repeat(32), None))
-    }
-
     #[test]
     fn host_tags_speak_the_mockup_vocabulary() {
         assert_eq!(local_spec().tag, "this mac");
         assert_eq!(deck().tag, "ssh deck.local");
-        assert_eq!(studio_peer().tag, "studio", "a peer is called by its display name");
-        // A pairing with no name falls back to its id rather than an empty tag.
-        let anon = peer_spec(&Pairing::new("  ", &"cd".repeat(32), None));
-        assert!(anon.tag.starts_with("peer-"), "unnamed pairing tags by id: {}", anon.tag);
     }
 
     #[test]
@@ -633,11 +633,10 @@ mod merge_tests {
         let reports = vec![
             HostReport { spec: local_spec(), outcome: Ok(vec![agent("ag_a", 30)]) },
             HostReport { spec: deck(), outcome: Ok(vec![agent("ag_b", 10), agent("ag_c", 50)]) },
-            HostReport { spec: studio_peer(), outcome: Ok(vec![agent("ag_d", 40)]) },
         ];
         let v = merge(reports);
         let agents = v["agents"].as_array().expect("flat agents array");
-        assert_eq!(agents.len(), 4, "one flat list across every host");
+        assert_eq!(agents.len(), 3, "one flat list across every host");
         let by_id = |id: &str| {
             agents
                 .iter()
@@ -650,26 +649,24 @@ mod merge_tests {
         assert_eq!(by_id("ag_b")["host"], "ssh deck.local");
         assert_eq!(by_id("ag_b")["hostKind"], "ssh");
         assert_eq!(by_id("ag_b")["conn"]["host"], "deck.local");
-        assert_eq!(by_id("ag_d")["host"], "studio");
-        assert_eq!(by_id("ag_d")["hostKind"], "peer");
-        assert_eq!(by_id("ag_d")["conn"]["kind"], "peer");
         assert!(agents.iter().all(|a| a["stale"] == false));
         // Newest activity first, across hosts, like agents_list within one.
         let ids: Vec<&str> = agents.iter().filter_map(|a| a["id"].as_str()).collect();
-        assert_eq!(ids, vec!["ag_c", "ag_d", "ag_a", "ag_b"]);
+        assert_eq!(ids, vec!["ag_c", "ag_a", "ag_b"]);
     }
 
     #[test]
-    fn re_tagging_overwrites_what_a_peer_said_about_itself() {
-        // A peer answering for itself would say `this mac`/`conn:null`; those
-        // fields must become OUR name and conn for that host on the way in.
+    fn re_tagging_overwrites_what_a_host_said_about_itself() {
+        // A host's hut-server answering for itself would say
+        // `this mac`/`conn:null`; those fields must become OUR name and conn
+        // for that host on the way in.
         let mut e = agent("ag_p", 5);
         e["host"] = json!("this mac");
         e["conn"] = Value::Null;
-        let spec = studio_peer();
-        let tagged = tag_entry(e, &spec, false, 123);
-        assert_eq!(tagged["host"], "studio");
-        assert_eq!(tagged["conn"]["kind"], "peer");
+        let tagged = tag_entry(e, &deck(), false, 123);
+        assert_eq!(tagged["host"], "ssh deck.local");
+        assert_eq!(tagged["hostKind"], "ssh");
+        assert_eq!(tagged["conn"]["host"], "deck.local");
         assert_eq!(tagged["asOf"], 123);
     }
 
@@ -695,33 +692,12 @@ mod merge_tests {
     }
 
     #[test]
-    fn ssh_legs_dedupe_and_yield_to_peer_claimed_connections() {
+    fn ssh_legs_dedupe_by_connection_identity() {
         let deck = SshConn { host: "deck.local".into(), user: Some("hutson".into()), port: None };
         let gpu = SshConn { host: "gpu-box".into(), user: None, port: Some(2222) };
-        let claimed: HashSet<String> = [deck.host.to_ascii_lowercase()].into_iter().collect();
-        let specs = ssh_specs_excluding(
-            vec![deck.clone(), gpu.clone(), gpu.clone(), deck],
-            &claimed,
-        );
+        let specs = ssh_specs(vec![deck.clone(), gpu.clone(), gpu, deck]);
         let tags: Vec<&str> = specs.iter().map(|s| s.tag.as_str()).collect();
-        assert_eq!(
-            tags,
-            vec!["ssh gpu-box"],
-            "the peer-claimed host lists once (through its peer), duplicates collapse"
-        );
-    }
-
-    #[test]
-    fn a_paired_device_claims_the_ssh_host_it_was_last_reached_at() {
-        let studio = Pairing::new("studio", &"ef".repeat(32), Some("Studio.local.".into()));
-        let claimed = peer_claimed_hosts(&[studio]);
-        // Case and the trailing mDNS dot are noise: the same machine typed
-        // three ways must not become three fleet hosts.
-        assert!(claimed.contains("studio.local"), "got {claimed:?}");
-        // A pairing with no recorded address claims nothing — it cannot, and
-        // guessing would hide a host the fleet should ask.
-        let floaty = Pairing::new("floaty", &"01".repeat(32), None);
-        assert!(peer_claimed_hosts(&[floaty]).is_empty());
+        assert_eq!(tags, vec!["ssh deck.local", "ssh gpu-box"], "duplicates collapse, first seen first");
     }
 
     #[test]

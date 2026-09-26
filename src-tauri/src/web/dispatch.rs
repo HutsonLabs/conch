@@ -1073,68 +1073,22 @@ mod tests {
     use super::*;
     use crate::web::{claim_term, is_web_owned, release_term, replay};
 
-    /// The backward-compatibility contract of the keystone, pinned shape by
-    /// shape: peer routing is an EXTENSION of `conn`, not a replacement. The
-    /// two shapes that exist today must still reach the per-command match with
-    /// the exact `Option<SshConn>` they always produced.
+    /// The two conn shapes reach the per-command match with the exact
+    /// `Option<SshConn>` they always produced. (A third, `{kind:"peer", id}`,
+    /// went with device pairing.)
     #[test]
-    fn the_three_conn_shapes_route_where_they_always_did() {
+    fn the_two_conn_shapes_route_where_they_always_did() {
         // null / absent: local. Both spellings, because a missing key and an
         // explicit null are the same thing to `arg()`.
         for a in [json!({ "path": "/tmp" }), json!({ "path": "/tmp", "conn": null })] {
-            assert_eq!(peer_target(&a), Ok(None), "a local conn is not a peer conn");
-            assert_eq!(
-                arg::<Option<SshConn>>(&a, "conn"),
-                Ok(None),
-                "and still deserializes to None for every command arm"
-            );
+            assert_eq!(arg::<Option<SshConn>>(&a, "conn"), Ok(None), "a local conn deserializes to None");
         }
 
         // SSH: unchanged, fields and all.
         let ssh = json!({ "conn": { "host": "box", "user": "hutson", "port": 2222 } });
-        assert_eq!(peer_target(&ssh), Ok(None), "an SSH conn must never be intercepted");
         let parsed = arg::<Option<SshConn>>(&ssh, "conn").expect("SshConn still deserializes");
         let parsed = parsed.expect("Some, as always");
         assert_eq!((parsed.host.as_str(), parsed.port), ("box", Some(2222)));
-
-        // Peer: the new shape, intercepted.
-        let peer = json!({ "conn": { "kind": "peer", "id": "dev-7f3a" } });
-        assert_eq!(peer_target(&peer), Ok(Some("dev-7f3a".to_string())));
-    }
-
-    /// A peer frame must be routed to the device's session (or refused),
-    /// never executed here — including for a command this daemon does not
-    /// even have. If interception ever slipped below the match, THIS is what
-    /// would happen: the local arm would answer (or refuse) a question that
-    /// was addressed to another machine.
-    #[test]
-    fn a_peer_conn_is_decided_before_the_command_match() {
-        for cmd_args in [
-            json!({ "conn": { "kind": "peer", "id": "p1" }, "path": "/repo" }),
-            json!({ "conn": { "kind": "peer", "id": "p1" }, "root": "/repo", "langId": "rust" }),
-        ] {
-            assert_eq!(
-                peer_target(&cmd_args),
-                Ok(Some("p1".to_string())),
-                "both the sync and the lsp arg shapes route on conn alone — the \
-                 command name is never consulted"
-            );
-            // …and the per-command match could not have run it anyway: a peer
-            // conn is a shape `Option<SshConn>` refuses outright.
-            assert!(
-                arg::<Option<SshConn>>(&cmd_args, "conn").is_err(),
-                "a peer conn reaching an arm would be a hard error, which is \
-                 exactly why interception has to happen above them"
-            );
-        }
-    }
-
-    /// A peer conn without an id is a caller bug, not a local command: it must
-    /// fail loudly rather than fall through to the match and be run HERE.
-    #[test]
-    fn a_peer_conn_without_an_id_is_refused_not_run_locally() {
-        assert!(peer_target(&json!({ "conn": { "kind": "peer" } })).is_err());
-        assert!(peer_target(&json!({ "conn": { "kind": "peer", "id": "" } })).is_err());
     }
 
     /// Pins the lost-race unwind hazard: `fresh_claim` and losing the spawn
@@ -1218,10 +1172,6 @@ mod tests {
         ("update_check", "swaps the .app; update.js and the settings section gate on __TAURI__"),
         ("update_status", "seed for the GUI-only update pill (update.js gates on __TAURI__)"),
         ("update_install", "swaps the .app and relaunches; GUI-only by construction"),
-        (
-            "peer_invoke",
-            "the webview's one hop INTO dispatch (ui/src/tauri.js); a WS frame is already here",
-        ),
     ];
 
     /// Web-only commands: arms with no registry entry, by design.

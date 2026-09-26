@@ -2171,8 +2171,7 @@ mod tests {
 
     // ---- one session per conn (T3.2) -----------------------------------------
 
-    /// `close` ends a live session at once (unpairing a device does): its
-    /// link is dropped, a handle anyone still holds fails its requests, the
+    /// `close` ends a live session at once: its link is dropped, a handle anyone still holds fails its requests, the
     /// chip goes back to idle, its companion records go, and the next
     /// command opens a fresh session. Another host's session is untouched.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -3052,56 +3051,6 @@ mod tests {
         assert_eq!(status["state"], "ready", "the fresh daemon runs the server: {status}");
     }
 
-    /// The text of a `pty://output/*` payload.
-    fn pty_text(payload: &Value) -> String {
-        match &payload["bytes"] {
-            Value::Array(b) => String::from_utf8_lossy(&b.iter().filter_map(Value::as_u64).map(|x| x as u8).collect::<Vec<u8>>())
-                .into_owned(),
-            Value::String(s) => s.clone(),
-            _ => String::new(),
-        }
-    }
-
-    /// The server's pushed events reach the window once each across a
-    /// resync: a shell's output written while the link was cut arrives
-    /// after the resume, and nothing it replays is shown twice.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn pushed_events_reach_the_window_once_across_a_resync() {
-        let home = Home::new();
-        // A paired device's session: its terminals run on the server, so
-        // its key relays `pty://` (an SSH host's never does).
-        let switch = Switch::new(&home, &conn("box"));
-        let c = crate::peer::transport::PeerConn { id: "peer-box".into() };
-        let t = switch.clone();
-        let transport_for: TransportFor<crate::peer::transport::PeerConn> =
-            Arc::new(move |_: &crate::peer::transport::PeerConn| t.clone() as Arc<dyn Transport>);
-        let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
-        let sink = events.clone();
-        let emit: Emit = Arc::new(move |name: &str, payload: Value| sink.lock().unwrap().push((name.to_string(), payload)));
-        let sessions = Sessions::new(transport_for, emit);
-        let output = || -> String {
-            events.lock().unwrap().iter().filter(|(n, _)| n == "pty://output/t1").map(|(_, p)| pty_text(p)).collect()
-        };
-        let path = home.path().to_string_lossy().into_owned();
-        sessions
-            .call(&c, "pty_spawn", json!({ "termId": "t1", "cwd": path, "cols": 80, "rows": 24 }))
-            .await
-            .expect("pty_spawn");
-        // Output before the cut, and output the shell writes while the link
-        // is down (the typed line shows `$((6*7))`, never the sum).
-        let line = "echo ONE-$((6*7)); sleep 1; echo TWO-$((6*7))\n";
-        sessions.call(&c, "pty_write", json!({ "termId": "t1", "data": line })).await.expect("pty_write");
-        assert!(eventually(|| output().contains("ONE-42")).await, "no output: {:?}", output());
-        switch.cut_links();
-        assert!(eventually(|| output().contains("TWO-42")).await, "the output written while cut never arrived: {:?}", output());
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        let text = output();
-        assert_eq!(text.matches("ONE-42").count(), 1, "{text:?}");
-        assert_eq!(text.matches("TWO-42").count(), 1, "{text:?}");
-        assert!(sessions.state(&c)["state"] == "connected", "{}", sessions.state(&c));
-        let _ = sessions.call(&c, "pty_kill", json!({ "termId": "t1" })).await;
-    }
-
     // ---- verifying a mutation the daemon died on (T5.4) ---------------------------
 
     /// `verify` against a live session, as the chaos suite's dead daemon
@@ -3395,7 +3344,7 @@ mod tests {
 
     /// A command with a `conn` runs on that conn's session exactly when the
     /// cap table sends its capability to the server: never a terminal, a
-    /// local-only command, a local workspace or a paired device.
+    /// local-only command or a local workspace.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_routed_command_runs_where_its_conn_says() {
         let sessions = no_sessions();
@@ -3413,8 +3362,6 @@ mod tests {
             assert_eq!(sessions.route("gui", "fs_list", &local), None, "{local}");
             assert_eq!(sessions.route("gui", "lsp_hover", &local), None, "{local}");
         }
-        let peer = json!({ "path": "/r", "conn": { "kind": "peer", "id": "p1" } });
-        assert_eq!(sessions.route("gui", "fs_list", &peer), None, "a peer conn is the peer route's");
         assert_eq!(sessions.route("gui", "pty_spawn", &json!({ "termId": "t1", "conn": box_conn() })), None);
         for companion in ["pty_write", "pty_resize", "pty_kill"] {
             assert_eq!(sessions.route("gui", companion, &json!({ "termId": "t1" })), None, "{companion}");
@@ -3458,8 +3405,6 @@ mod tests {
         assert_eq!(sessions.route("tab-1", "fs_watch_files", &local), None, "local paths stay in the app");
         let other = json!({ "paths": ["/srv/a.rs"], "conn": { "host": "other" } });
         assert_eq!(sessions.route("tab-1", "fs_watch_files", &other), Some(conn("other")));
-        let peer = json!({ "paths": ["/p"], "conn": { "kind": "peer", "id": "p1" } });
-        assert_eq!(sessions.route("tab-1", "fs_watch_files", &peer), None, "a peer conn is the peer route's");
     }
 
     /// Sessions that never connect (no server binary), emitting into the
@@ -3488,7 +3433,7 @@ mod tests {
     /// pushes for an SSH workspace (`fs://`, `git://`, `lsp://`,
     /// `worktree://`). Anything else a host sends, whether the app's own
     /// events (`remote://state` for some other host, `file://open`,
-    /// `peer://offer`, `update://available`, `anchors://changed`,
+    /// `update://available`, `anchors://changed`,
     /// `menu://settings`, `ide://tool_call`) or terminal output (SSH
     /// terminals never go through the server), is dropped: a hostile host
     /// can't drive the app's windows.
@@ -3502,7 +3447,6 @@ mod tests {
             "remote://refresh",
             "remote://incident",
             "file://open",
-            "peer://offer",
             "update://available",
             "anchors://changed",
             "menu://settings",
@@ -3704,16 +3648,12 @@ mod tests {
         assert_eq!(h.events("lsp://diagnostics"), [diagnostics]);
     }
 
-    /// Each kind of session relays its own server events: an SSH host's
-    /// only under the namespaces the server serves it (its terminals are
-    /// SSH channels, never the server's), a paired device's as
-    /// `peer::relay` allows (its terminals do run on the server; its
-    /// workspace document crosses re-labelled; its worktree events don't).
-    /// Both name their host on an `lsp://apply-edit`, through the client's
-    /// event sink as through the pump.
+    /// An SSH session relays its server events only under the namespaces
+    /// the server serves it (its terminals are SSH channels, never the
+    /// server's), and names its host on an `lsp://apply-edit`, through the
+    /// client's event sink as through the pump.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn each_kind_of_session_relays_its_own_events() {
-        use crate::peer::transport::PeerConn;
+    async fn an_ssh_session_relays_only_its_own_events() {
         let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
         let sink = events.clone();
         let emit: Emit = Arc::new(move |name: &str, payload: Value| sink.lock().unwrap().push((name.to_string(), payload)));
@@ -3728,54 +3668,9 @@ mod tests {
         }
         assert_eq!(names(&events), ["fs://changed", "worktree://changed", "lsp://diagnostics"]);
 
-        let device = PeerConn { id: "peer-1".into() };
-        let peer = relay(&device, emit.clone());
-        for name in sent {
-            peer(name, json!({}));
-        }
-        assert_eq!(names(&events), ["pty://output/t1", "fs://changed", "peer://anchors", "lsp://diagnostics"]);
-
         ssh("lsp://apply-edit", json!({ "changes": {} }));
-        peer("lsp://apply-edit", json!({ "changes": {} }));
         let edits = events.lock().unwrap().clone();
         assert_eq!(edits[0].1["conn"], json!({ "host": "box" }));
-        assert_eq!(edits[1].1["conn"], json!({ "kind": "peer", "id": "peer-1" }));
-    }
-
-    /// A paired device's session keeps the same companion records as an
-    /// SSH host's: a conn-less `fs_unwatch` follows its client's tree to the
-    /// device, an `unwatch_worktrees` its anchor's watch, and an
-    /// `lsp_install_cancel` its install; a tree that moves off the device
-    /// (to an SSH host, or local) takes its companions with it.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_devices_companions_follow_what_they_accompany() {
-        use crate::peer::transport::PeerConn;
-        let transport_for: TransportFor<PeerConn> = Arc::new(|conn: &PeerConn| {
-            Arc::new(MemTransport::new(PathBuf::from("/nonexistent/hut-server"), PathBuf::from("/nonexistent"), conn.id.clone()))
-                as Arc<dyn Transport>
-        });
-        let sessions: Sessions<PeerConn> = Sessions::new(transport_for, Arc::new(|_: &str, _: Value| {}));
-        let device = PeerConn { id: "peer-1".into() };
-        let on_device = json!({ "kind": "peer", "id": "peer-1" });
-
-        assert_eq!(sessions.route("tab-1", "fs_unwatch", &json!({})), None, "no watch yet: the app's");
-        assert_eq!(sessions.route("tab-1", "fs_watch", &json!({ "path": "/r", "conn": on_device })), Some(device.clone()));
-        assert_eq!(sessions.route("tab-1", "fs_unwatch", &json!({})), Some(device.clone()));
-        assert_eq!(sessions.route("tab-1", "fs_watch_files", &json!({ "paths": ["/r/a"] })), Some(device.clone()));
-        assert_eq!(sessions.route("tab-2", "fs_unwatch", &json!({})), None, "another client's watch is its own");
-        assert_eq!(sessions.route("gui", "pty_spawn", &json!({ "termId": "t1", "conn": on_device })), Some(device.clone()));
-
-        let watch = json!({ "anchorId": "a1", "repoPath": "/r", "conn": on_device });
-        assert_eq!(sessions.route("gui", "watch_worktrees", &watch), Some(device.clone()));
-        assert_eq!(sessions.route("gui", "unwatch_worktrees", &json!({ "anchorId": "a1" })), Some(device.clone()));
-        let install = json!({ "id": "i1", "server": "x", "conn": on_device });
-        assert_eq!(sessions.route("gui", "lsp_install_start", &install), Some(device.clone()));
-        assert_eq!(sessions.route("gui", "lsp_install_cancel", &json!({ "id": "i1" })), Some(device.clone()));
-
-        // An SSH host's conn is none of this session's.
-        assert_eq!(sessions.route("tab-1", "fs_watch", &json!({ "path": "/s", "conn": box_conn() })), None);
-        assert_eq!(sessions.route("tab-1", "fs_unwatch", &json!({})), None, "the tree left the device");
-        assert_eq!(sessions.route("tab-1", "fs_watch_files", &json!({ "paths": ["/s/a"] })), None);
     }
 
     /// T6.1 through the session: a watch registered on the server turns a

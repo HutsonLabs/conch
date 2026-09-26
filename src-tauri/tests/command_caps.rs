@@ -6,15 +6,18 @@
 //! decision about where it runs for a remote workspace and whether a lost
 //! request may be resent.
 //!
-//! T8.1 tightens it for the cut-over: every such command runs on its
-//! workspace's hut-server session (`remote::session::Sessions`) for SSH
-//! hosts and paired devices alike (`hut_proto::caps::carrier`), with two
-//! exceptions the plan names: an SSH workspace's terminals keep their own
-//! SSH channel, and local-only commands stay in the app. A paired device has
-//! one more: a change to its own workspace list runs in its app, the only
-//! place that list lives (`Carrier::Device`). Nothing is left of
-//! the legacy SSH arms, peer `dispatch/1` forwarding, or the
-//! `HUT_REMOTE_LEGACY`/`HUT_PEER_LEGACY` switches that kept them.
+//! T8.1 tightens it for the cut-over: every such command runs on its SSH
+//! workspace's hut-server session (`remote::session::Sessions`,
+//! `hut_proto::caps::carrier`), with two exceptions the plan names: an SSH
+//! workspace's terminals keep their own SSH channel, and local-only commands
+//! stay in the app. Nothing is left of the legacy SSH arms or the
+//! `HUT_REMOTE_LEGACY` switch that kept them.
+//!
+//! Device pairing is gone (owner decision 2026-09-26): SSH is the only remote
+//! transport, so `ConnKind` is local or SSH, and the carriers that existed
+//! only for a paired device (its app, and refusal) go with it. The companions
+//! the frontend asked only a paired device (its workspace document, a folder
+//! typed for it, its language servers) are no longer served.
 //!
 //! The parser is deliberately plain text: a match arm is a line that starts
 //! with one or more quoted command names joined by `|` and followed by `=>`,
@@ -81,7 +84,7 @@ fn the_parser_sees_the_known_conn_commands() {
     for cmd in ["fs_list", "fs_write_text", "content_search", "git_status", "lsp_hover", "pty_spawn", "new_agent_launch"] {
         assert!(found.contains(cmd), "parser missed {cmd}; found {found:?}");
     }
-    for local in ["cli_status", "font_families", "peer_list", "nav_probe"] {
+    for local in ["cli_status", "font_families", "nav_probe"] {
         assert!(!found.contains(local), "{local} takes no conn");
     }
 }
@@ -125,23 +128,21 @@ fn expected_carrier(route: Route, kind: ConnKind) -> Carrier {
 }
 
 #[test]
-fn every_conn_command_runs_on_its_workspace_session_over_ssh_and_peer() {
+fn every_conn_command_runs_on_its_workspace_session_over_ssh() {
     let mut wrong = Vec::new();
     for cmd in conn_commands(DISPATCH) {
         let Some(row) = command_cap(&cmd) else { continue };
-        for kind in [ConnKind::Ssh, ConnKind::Peer] {
-            let want = expected_carrier(row.route, kind);
-            let got = carrier(&cmd, kind);
-            if got != want {
-                wrong.push(format!("{cmd} over {kind:?}: {got:?}, want {want:?}"));
-            }
+        let want = expected_carrier(row.route, ConnKind::Ssh);
+        let got = carrier(&cmd, ConnKind::Ssh);
+        if got != want {
+            wrong.push(format!("{cmd} over SSH: {got:?}, want {want:?}"));
         }
     }
     assert!(wrong.is_empty(), "conn commands that don't run where the cap table says: {wrong:#?}");
 }
 
 #[test]
-fn ssh_terminals_stay_on_their_ssh_channel_and_a_devices_run_on_its_server() {
+fn ssh_terminals_stay_on_their_ssh_channel() {
     // The plan's one exception ("SSH terminals keep today's
     // tmux-over-SSH-channel path, as Zed does"), asserted by name so it
     // can't widen or vanish unnoticed.
@@ -150,7 +151,6 @@ fn ssh_terminals_stay_on_their_ssh_channel_and_a_devices_run_on_its_server() {
     assert_eq!(terminals, ["pty_spawn"], "the conn commands kept off the server for SSH");
     for cmd in ["pty_spawn", "pty_write", "pty_resize", "pty_kill"] {
         assert_eq!(carrier(cmd, ConnKind::Ssh), Carrier::SshChannel, "{cmd} on an SSH workspace");
-        assert_eq!(carrier(cmd, ConnKind::Peer), Carrier::Session, "{cmd} on a paired device");
     }
 }
 
@@ -159,7 +159,7 @@ fn local_only_commands_stay_in_the_app() {
     let local: Vec<&str> = command_caps().iter().filter(|c| c.route == Route::LocalOnly).map(|c| c.name).collect();
     assert!(local.contains(&"ssh_probe") && local.contains(&"remote_state"), "{local:?}");
     for cmd in local {
-        for kind in [ConnKind::Local, ConnKind::Ssh, ConnKind::Peer] {
+        for kind in [ConnKind::Local, ConnKind::Ssh] {
             assert_eq!(carrier(cmd, kind), Carrier::App, "{cmd} over {kind:?}");
         }
     }
@@ -169,8 +169,20 @@ fn local_only_commands_stay_in_the_app() {
 fn the_companions_follow_their_command_to_the_session() {
     for cmd in COMPANIONS.iter().filter(|c| !c.starts_with("pty_")) {
         assert_eq!(carrier(cmd, ConnKind::Ssh), Carrier::Session, "{cmd} on an SSH workspace");
-        assert_eq!(carrier(cmd, ConnKind::Peer), Carrier::Session, "{cmd} on a paired device");
     }
+}
+
+#[test]
+fn the_companions_are_only_those_of_a_routed_command() {
+    // What is left once the three a paired device was asked about itself
+    // (`anchors_load`, `resolve_local_dir`, `nav_probe`) are gone: each acts
+    // on something a routed command started, and an SSH host's session
+    // serves it beside that command.
+    assert_eq!(
+        COMPANIONS.as_slice(),
+        ["fs_unwatch", "fs_watch_files", "pty_write", "pty_resize", "pty_kill", "unwatch_worktrees", "lsp_install_cancel"],
+        "hut_proto::caps::COMPANIONS"
+    );
 }
 
 #[test]
@@ -181,13 +193,9 @@ fn a_local_workspace_runs_everything_in_the_app() {
 }
 
 #[test]
-fn a_paired_device_runs_nothing_its_server_does_not_serve() {
-    // `dispatch/1` used to run any command on the device. With it gone, a
-    // command the server doesn't serve is refused for a device, never run
-    // here on a path that names the device's disk. An SSH conn on such a
-    // command is ignored by its arm, as it always was.
-    for cmd in ["cli_status", "font_families", "peer_list", "no_such_command"] {
-        assert_eq!(carrier(cmd, ConnKind::Peer), Carrier::Refused, "{cmd} at a paired device");
+fn an_ssh_conn_on_a_command_the_server_does_not_serve_stays_in_the_app() {
+    // Its arm ignores the conn, as it always did.
+    for cmd in ["cli_status", "font_families", "no_such_command"] {
         assert_eq!(carrier(cmd, ConnKind::Ssh), Carrier::App, "{cmd} with an SSH conn");
     }
 }
@@ -203,13 +211,15 @@ const UI_CONN_NOT_DISPATCHED: &[(&str, &str)] = &[
     ("tmux_style_remote", "SSH shell persistence, native window only, over the host's SSH channel"),
 ];
 
-/// UI commands the frontend sends with a paired device's `conn`. Each used
-/// to reach the device over `dispatch/1`; after the cut-over each must run
-/// on the device's hut-server session, or the feature breaks.
-const UI_PEER_COMMANDS: &[(&str, &str)] = &[
-    ("anchors_load", "ui/src/anchors.js mirrorAll: the device's workspace document"),
+/// Commands the frontend sent with a conn only to ask a paired device about
+/// itself: its workspace document, a folder typed for it, its language
+/// servers, and adding a folder to its own list. With pairing gone none of
+/// them takes a conn any more; each is this machine's own business.
+const UI_PEER_ONLY_CONN_COMMANDS: &[(&str, &str)] = &[
+    ("anchors_load", "ui/src/anchors.js mirrorAll: a paired device's workspace document"),
+    ("anchors_apply", "ui/src/anchors.js addPeerFolder: a folder added to a paired device's list"),
     ("resolve_local_dir", "ui/src/anchors.js: a folder typed for a paired device, resolved there"),
-    ("nav_probe", "ui/src/lsp.js probes: which language servers the device has installed"),
+    ("nav_probe", "ui/src/lsp.js: which language servers a paired device has installed"),
 ];
 
 /// The rest of a call's argument list: `src` up to the `)` that closes the
@@ -239,21 +249,13 @@ fn call_args(src: &str) -> &str {
 
 #[test]
 fn the_ui_scan_reads_a_whole_argument_list() {
-    // addPeerFolder's call: a nested call before the `conn` must not end
-    // the argument list, and a `)` in a string must not either.
+    // A nested call before the `conn` must not end the argument list, and a
+    // `)` in a string must not either.
     let args = call_args(r#", { ops: [{ op: "upsert", anchor: makeAnchor(path) }], conn });\nnext(conn)"#);
     assert!(args.ends_with("conn }"), "{args:?}");
     let args = call_args(r#", { label: "a)", conn }) + other(conn)"#);
     assert!(args.ends_with("conn }"), "{args:?}");
 }
-
-/// UI commands the frontend sends with a paired device's `conn` to change
-/// the device's own state, which lives in its app, not in anything its
-/// hut-server serves. Each used to reach the device over `dispatch/1`;
-/// after the cut-over each must run in the device's app (`Carrier::Device`),
-/// or the feature breaks.
-const UI_DEVICE_COMMANDS: &[(&str, &str)] =
-    &[("anchors_apply", "ui/src/anchors.js addPeerFolder: a folder added to the device's own workspace list")];
 
 /// Every `invoke("<cmd>", …)` in ui/src whose argument list names `conn`.
 fn ui_conn_commands() -> BTreeSet<String> {
@@ -298,7 +300,7 @@ fn ui_conn_commands() -> BTreeSet<String> {
 #[test]
 fn every_command_the_ui_sends_with_a_conn_is_routed_by_the_cap_table() {
     let ui = ui_conn_commands();
-    for cmd in ["fs_list", "anchors_load", "anchors_apply", "resolve_local_dir", "nav_probe", "tmux_list_remote"] {
+    for cmd in ["fs_list", "fs_write_text", "git_status", "tmux_list_remote"] {
         assert!(ui.contains(cmd), "the ui scan missed {cmd}; found {ui:?}");
     }
     let dispatched = conn_commands(DISPATCH);
@@ -306,12 +308,11 @@ fn every_command_the_ui_sends_with_a_conn_is_routed_by_the_cap_table() {
         .iter()
         .filter(|c| !dispatched.contains(*c) && !COMPANIONS.contains(&c.as_str()))
         .filter(|c| !UI_CONN_NOT_DISPATCHED.iter().any(|(n, _)| n == c))
-        .filter(|c| carrier(c, ConnKind::Peer) != Carrier::Device)
         .collect();
     assert!(
         unrouted.is_empty(),
         "the UI sends these with a conn, but their dispatch arm reads none and the cap table has no \
-         row for them, so an SSH or peer workspace's call runs in the app: {unrouted:?}"
+         row for them, so an SSH workspace's call runs in the app: {unrouted:?}"
     );
     for (name, reason) in UI_CONN_NOT_DISPATCHED {
         assert!(!reason.is_empty() && ui.contains(*name), "{name}: no longer sent with a conn; drop it");
@@ -319,44 +320,14 @@ fn every_command_the_ui_sends_with_a_conn_is_routed_by_the_cap_table() {
 }
 
 #[test]
-fn what_the_ui_sends_a_paired_device_runs_on_its_server() {
+fn the_ui_no_longer_sends_a_paired_devices_questions_with_a_conn() {
     let ui = ui_conn_commands();
-    for (cmd, why) in UI_PEER_COMMANDS {
-        assert!(ui.contains(*cmd), "{cmd} is no longer sent with a conn ({why}); drop it here");
-        assert_eq!(carrier(cmd, ConnKind::Peer), Carrier::Session, "{cmd} ({why})");
-    }
-    for (cmd, why) in UI_DEVICE_COMMANDS {
-        assert!(ui.contains(*cmd), "{cmd} is no longer sent with a conn ({why}); drop it here");
-        assert_eq!(carrier(cmd, ConnKind::Peer), Carrier::Device, "{cmd} ({why})");
-    }
-}
-
-#[test]
-fn a_devices_own_state_changes_in_its_app_and_nothing_else_does() {
-    // The device's app runs exactly these for a client, and only for a
-    // paired device: an SSH workspace's (and a local one's) workspace list
-    // is this machine's own.
-    let device: Vec<&str> = ["anchors_apply", "anchors_load", "fs_list", "cli_status", "peer_list", "no_such_command"]
-        .into_iter()
-        .filter(|c| carrier(c, ConnKind::Peer) == Carrier::Device)
+    let left: Vec<String> = UI_PEER_ONLY_CONN_COMMANDS
+        .iter()
+        .filter(|(cmd, _)| ui.contains(*cmd))
+        .map(|(cmd, why)| format!("{cmd} ({why})"))
         .collect();
-    assert_eq!(device, ["anchors_apply"], "the commands a device's app runs for a client");
-    for kind in [ConnKind::Local, ConnKind::Ssh] {
-        assert_eq!(carrier("anchors_apply", kind), Carrier::App, "anchors_apply over {kind:?}");
-    }
-}
-
-#[test]
-fn nothing_the_ui_sends_a_paired_device_is_refused() {
-    // The scan can't tell which conn a call carries, so this holds every
-    // conn command the UI sends to it, less those only ever sent with an SSH
-    // conn (`UI_CONN_NOT_DISPATCHED`).
-    let refused: Vec<String> = ui_conn_commands()
-        .into_iter()
-        .filter(|c| !UI_CONN_NOT_DISPATCHED.iter().any(|(n, _)| n == c))
-        .filter(|c| carrier(c, ConnKind::Peer) == Carrier::Refused)
-        .collect();
-    assert!(refused.is_empty(), "the UI sends these to a paired device, which refuses them: {refused:?}");
+    assert!(left.is_empty(), "the UI still sends these with a conn, for a paired device: {left:#?}");
 }
 
 /// `src/` of the app, every `.rs` file but the tests at the bottom of each.
@@ -388,28 +359,13 @@ fn app_sources() -> Vec<(String, String)> {
 fn the_legacy_switches_are_gone() {
     let mut found = Vec::new();
     for (file, code) in app_sources() {
-        for switch in ["HUT_REMOTE_LEGACY", "HUT_PEER_LEGACY"] {
+        for switch in ["HUT_REMOTE_LEGACY"] {
             if code.contains(switch) {
                 found.push(format!("{file}: {switch}"));
             }
         }
     }
     assert!(found.is_empty(), "the cut-over leaves no way back to the legacy paths: {found:?}");
-}
-
-#[test]
-fn peer_dispatch_forwarding_is_gone() {
-    let mut found = Vec::new();
-    for (file, code) in app_sources() {
-        if code.contains("route::forward") || (file == "peer/route.rs" && code.contains("fn forward")) {
-            found.push(file);
-        }
-    }
-    assert!(found.is_empty(), "whole frames still forwarded over dispatch/1 in {found:?}");
-    let dispatch = DISPATCH.split("#[cfg(test)]").next().unwrap();
-    for gone in ["legacy()", "fn local_conn"] {
-        assert!(!dispatch.contains(gone), "web/dispatch.rs still has {gone}");
-    }
 }
 
 #[test]

@@ -28,7 +28,7 @@ function memStorage() {
 
 const BOX = { host: "build-box", user: "dev", port: 22 };
 const OTHER = { host: "other-box", user: "dev", port: 22 };
-const PEER = { kind: "peer", id: "p1" };
+const NOTES = { host: "notes-box", user: "me", port: 2222 };
 
 test("a backup reads back with its text and base hash", () => {
   const b = createBackupStore(memStorage());
@@ -50,10 +50,10 @@ test("every backup is stamped with when it was taken", () => {
 
 test("a backup survives an app restart: a new store over the same storage finds it", () => {
   const storage = memStorage();
-  createBackupStore(storage).put(PEER, "/Users/me/notes.md", { text: "unsaved", baseHash: "bb22" });
+  createBackupStore(storage).put(NOTES, "/Users/me/notes.md", { text: "unsaved", baseHash: "bb22" });
   const after = createBackupStore(storage);
   expect(after.list()).toEqual([
-    expect.objectContaining({ conn: PEER, path: "/Users/me/notes.md", text: "unsaved", baseHash: "bb22" }),
+    expect.objectContaining({ conn: NOTES, path: "/Users/me/notes.md", text: "unsaved", baseHash: "bb22" }),
   ]);
 });
 

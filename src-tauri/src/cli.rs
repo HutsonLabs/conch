@@ -1489,24 +1489,22 @@ mod tests {
         assert_eq!(mode, 0o600, "pre-existing 0644 files must be clamped to 0600");
     }
 
-    // --- `th peer …` ---
-    // `th peer identity --json` is a wire contract for anything scripting
-    // against a device's fingerprint, so a renamed flag is a breakage.
+    // --- no `th peer` ---
+    // Device pairing is gone (owner decision 2026-09-26). `th peer` is not a
+    // subcommand any more: a script still calling it must fail to parse
+    // rather than run something that quietly does nothing.
 
     #[test]
-    fn the_identity_readout_parses_as_documented() {
-        let cli = Cli::try_parse_from(["th", "peer", "identity", "--json"]).expect("parse");
-        assert!(matches!(cli.cmd, Cmd::Peer(_)));
-    }
-
-    #[test]
-    fn peer_needs_a_subcommand() {
-        assert!(Cli::try_parse_from(["th", "peer"]).is_err());
-        // The two that drove SSH-bootstrapped pairing are gone, not renamed:
-        // a script still calling them must fail loudly rather than parse into
-        // something that quietly does nothing.
-        assert!(Cli::try_parse_from(["th", "peer", "offer", "--json", "{}"]).is_err());
-        assert!(Cli::try_parse_from(["th", "peer", "approve", "--json", "{}"]).is_err());
+    fn there_is_no_peer_subcommand() {
+        for argv in [
+            &["th", "peer"][..],
+            &["th", "peer", "identity"],
+            &["th", "peer", "identity", "--json"],
+            &["th", "peer", "offer", "--json", "{}"],
+            &["th", "peer", "approve", "--json", "{}"],
+        ] {
+            assert!(Cli::try_parse_from(argv).is_err(), "{argv:?} parsed");
+        }
     }
 
     #[test]
@@ -1653,9 +1651,9 @@ mod tests {
     }
 
     // --- `th agent run` ---
-    // The cron line in the README is an argv contract like the peer ones: a
-    // flag that stops parsing is a nightly job that silently mails a usage
-    // error instead of running.
+    // The cron line in the README is an argv contract: a flag that stops
+    // parsing is a nightly job that silently mails a usage error instead of
+    // running.
 
     fn parsed_run(argv: &[&str]) -> AgentRunOpts {
         match Cli::try_parse_from(argv).unwrap_or_else(|e| panic!("{argv:?}: {e}")).cmd {

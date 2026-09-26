@@ -1,11 +1,10 @@
 //! B4.1 (docs/plans/remote-server.md, Phase 4): the local app calls hut-core
 //! for fs, search and git instead of keeping its own copy.
 //!
-//! The point of the extraction is one implementation for the laptop, an SSH
-//! host and a paired device. A second copy left behind in src-tauri would
-//! drift from the one hut-server runs, and the conformance suite only
-//! catches that for the cases it happens to have. So this pins the move
-//! itself: the app depends on hut-core, and the function bodies that moved
+//! The point of the extraction is one implementation for the laptop and an
+//! SSH host. A second copy left behind in src-tauri would drift from the one
+//! hut-server runs, and the conformance suite only catches that for the
+//! cases it happens to have. So this pins the move itself: the app depends on hut-core, and the function bodies that moved
 //! are no longer defined in the app's sources.
 //!
 //! Like tests/command_caps.rs, the scan is plain text over the sources,

@@ -18,12 +18,11 @@ import {
   savesDeferred,
   reconnectSession,
   retryIfDown,
-  reattachesTerminals,
 } from "../src/remoteStatus.js";
 
 const BOX = { host: "build-box", user: "dev", port: 22 };
 const BOX_KEY = "dev@build-box:22";
-const PEER = { kind: "peer", id: "p1" };
+const OTHER = { host: "other-box", user: "me", port: 2222 };
 
 const spawnFailed = {
   stage: "spawn",
@@ -41,7 +40,6 @@ test("the store key matches the backend's pool key for every connection spelling
   expect(remoteKey(BOX)).toBe(BOX_KEY);
   // Defaults spelled out, never omitted: `@host:0` is what SshConn::key() emits.
   expect(remoteKey({ host: "h" })).toBe("@h:0");
-  expect(remoteKey(PEER)).toBe("peer:p1");
   // Events may carry the key itself; it passes through untouched.
   expect(remoteKey(BOX_KEY)).toBe(BOX_KEY);
   expect(remoteKey(null)).toBeNull();
@@ -123,9 +121,9 @@ test("the connect status is dropped once connected; a stage is only news while c
 test("two hosts never share an entry", () => {
   const s = createRemoteStatus();
   s.state({ conn: BOX, state: "disconnected", error: spawnFailed });
-  s.state({ conn: PEER, state: "connected" });
+  s.state({ conn: OTHER, state: "connected" });
   expect(s.get(BOX).state).toBe("disconnected");
-  expect(s.get(PEER)).toMatchObject({ state: "connected", error: null });
+  expect(s.get(OTHER)).toMatchObject({ state: "connected", error: null });
 });
 
 test("subscribers hear every change with the key and the new entry, and can leave", () => {
@@ -339,15 +337,6 @@ test("Reconnect that is still under way when the wait ends says so", async () =>
   expect(out.state).toBe("connecting");
 });
 
-test("a paired device's reconnect has no SSH pool to drop", async () => {
-  const store = createRemoteStatus();
-  store.state({ conn: PEER, state: "connected" });
-  const { calls, invoke } = fakeInvoke();
-  const out = await reconnectSession(PEER, { invoke, store, wait: 20 });
-  expect(calls).toEqual([["remote_remedy", { conn: PEER, remedy: "retry" }]]);
-  expect(out.state).toBe("connected");
-});
-
 test("the connection dialog's successful check retries a workspace that is down, and leaves a healthy one alone", async () => {
   const store = createRemoteStatus();
   const { calls, invoke } = fakeInvoke();
@@ -359,13 +348,4 @@ test("the connection dialog's successful check retries a workspace that is down,
   store.state({ conn: BOX, state: "disconnected", error: spawnFailed });
   await retryIfDown(BOX, { invoke, store });
   expect(calls).toEqual([["remote_remedy", { conn: BOX, remedy: "retry" }]]);
-});
-
-test("a paired device's server restart re-attaches the terminals on screen: they ran on the dead daemon", () => {
-  // A device's terminals run on its hut-server; an SSH host's run over the
-  // SSH pool, which a hut-server restart doesn't touch.
-  expect(reattachesTerminals("peer:p1", PEER)).toBe(true);
-  expect(reattachesTerminals("peer:p2", PEER)).toBe(false);
-  expect(reattachesTerminals(BOX_KEY, BOX)).toBe(false);
-  expect(reattachesTerminals("peer:p1", null)).toBe(false);
 });

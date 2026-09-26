@@ -85,15 +85,11 @@ test("launchKey tags an SSH connection with its pool key, between command and ro
   expect(launchKey(["gopls"], "/srv/app", { host: "box" })).toBe("gopls@@box:0:/srv/app");
   // null is local, and local is the plain key.
   expect(launchKey(["gopls"], "/srv/app", null)).toBe("gopls@/srv/app");
-  // A paired device runs the command locally on its own side, and reports
-  // under the local key — so a peer conn adds nothing to the launch key.
-  expect(launchKey(["gopls"], "/srv/app", { kind: "peer", id: "p1" })).toBe("gopls@/srv/app");
 });
 
-test("connTag: the pool key for SSH, the pairing for a peer, empty for local", () => {
+test("connTag: the pool key for SSH, empty for local", () => {
   expect(connTag(null)).toBe("");
   expect(connTag({ host: "box", user: "dr" })).toBe("dr@box:0");
-  expect(connTag({ kind: "peer", id: "p1" })).toBe("peer:p1");
 });
 
 // --- the probe cache ---------------------------------------------------------
