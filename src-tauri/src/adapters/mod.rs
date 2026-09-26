@@ -191,15 +191,15 @@ mod tests {
     }
 
     #[test]
-    fn capabilities_serialize_camel_case_for_the_card() {
+    fn capabilities_serialize_camel_case_for_the_palette() {
+        // Only what a surface still reads: the fleet palette's answer keys.
+        // The card's reply field, usage rings and activity window went with
+        // the dashboard, and so did the flags that gated them.
         let caps = adapter_for("claude").capabilities();
-        assert_eq!(
-            caps.json(),
-            json!({ "answerPermission": true, "reply": true, "usage": true, "toolTail": true })
-        );
+        assert_eq!(caps.json(), json!({ "answerPermission": true }));
         assert_eq!(
             adapter_for("generic").capabilities().json(),
-            json!({ "answerPermission": false, "reply": false, "usage": false, "toolTail": false })
+            json!({ "answerPermission": false })
         );
     }
 

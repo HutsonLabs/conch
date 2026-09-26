@@ -308,44 +308,6 @@ mod tests {
         json!({ "type": "result", "subtype": "success", "is_error": false, "result": text })
     }
 
-    // --- the tool tail the card's activity window draws ---------------------
-
-    fn tool_call(id: &str, name: &str, cmd: &str) -> Value {
-        json!({ "type": "assistant", "message": { "role": "assistant",
-            "content": [ { "type": "tool_use", "id": id, "name": name,
-                           "input": { "command": cmd } } ] } })
-    }
-
-    fn tool_done(id: &str) -> Value {
-        json!({ "type": "user", "message": { "role": "user",
-            "content": [ { "type": "tool_result", "tool_use_id": id, "content": "ok" } ] } })
-    }
-
-    #[test]
-    fn the_tool_tail_carries_the_gist_of_each_call_and_marks_the_unsettled_one() {
-        let lines = [tool_call("t1", "Bash", "cargo test"), tool_done("t1"),
-                     tool_call("t2", "Bash", "cargo clippy")];
-        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
-        let tail = read_tail(&text);
-        assert_eq!(tail.tools.len(), 2);
-        assert_eq!(tail.tools[0].tool, "Bash");
-        assert_eq!(tail.tools[0].arg, "cargo test");
-        assert!(!tail.tools[0].running, "a settled call is not running");
-        assert!(tail.tools[1].running, "the call with no result is still in flight");
-    }
-
-    #[test]
-    fn a_closing_result_settles_every_call_and_the_tail_keeps_only_the_last_five() {
-        let mut lines: Vec<Value> =
-            (0..8).map(|i| tool_call(&format!("t{i}"), "Read", &format!("f{i}.rs"))).collect();
-        lines.push(result_ok("done"));
-        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
-        let tail = read_tail(&text);
-        assert_eq!(tail.tools.len(), TOOL_TAIL_LINES);
-        assert_eq!(tail.tools[0].arg, "f3.rs", "oldest lines slide out the top");
-        assert!(tail.tools.iter().all(|t| !t.running), "a finished turn has nothing in flight");
-    }
-
     // --- the session id the stream announces ---------------------------------
 
     fn init(session_id: &str) -> Value {
@@ -408,6 +370,39 @@ mod tests {
         // "Bash cargo sqlx migrate run is waiting for permission".
         assert_eq!(detail["tool"], "Bash");
         assert_eq!(detail["command"], "cargo sqlx migrate run");
+        // …and answers with this one, so ⌥A can only ever approve the
+        // request that was on screen (agent_answer_permission's guard).
+        assert_eq!(detail["requestId"], 7);
+    }
+
+    #[test]
+    fn a_string_request_id_rides_the_permission_detail_verbatim() {
+        // The CLI mints either shape; the answer guard compares the exact
+        // JSON value, so the detail must not coerce one into the other.
+        let d = fixture_dir("perm_str");
+        write_out(&d, &[
+            json!({ "type": "control_request", "request_id": "req_42", "request": {
+                "subtype": "can_use_tool", "tool_name": "Edit",
+                "input": { "file_path": "src/lib.rs" } } }),
+        ]);
+        let (_, detail) = derive_dir(&d, true);
+        assert_eq!(detail["requestId"], "req_42");
+    }
+
+    #[test]
+    fn the_newest_permission_request_is_the_one_the_detail_names() {
+        let d = fixture_dir("perm_two");
+        write_out(&d, &[
+            json!({ "type": "control_request", "request_id": 7, "request": {
+                "subtype": "can_use_tool", "tool_name": "Bash",
+                "input": { "command": "ls" } } }),
+            json!({ "type": "control_request", "request_id": 8, "request": {
+                "subtype": "can_use_tool", "tool_name": "Bash",
+                "input": { "command": "rm -rf build" } } }),
+        ]);
+        let (_, detail) = derive_dir(&d, true);
+        assert_eq!(detail["requestId"], 8);
+        assert_eq!(detail["command"], "rm -rf build");
     }
 
     #[test]
@@ -559,8 +554,8 @@ mod tests {
     // --- the adapter face over those functions --------------------------------
 
     #[test]
-    fn the_adapter_hands_back_the_same_state_and_the_tool_tail_together() {
-        let lines = [tool_call("t1", "Bash", "cargo test"),
+    fn the_adapter_hands_back_the_state_and_its_detail() {
+        let lines = [tool_use(),
                      json!({ "type": "control_request", "request": {
                          "subtype": "can_use_tool", "tool_name": "Bash",
                          "input": { "command": "cargo test" } } })];
@@ -571,8 +566,9 @@ mod tests {
         let got = ClaudeAdapter.derive(true, &snap);
         assert_eq!(got.state, "waiting-on-you");
         assert_eq!(got.detail["tool"], "Bash");
-        assert_eq!(got.tools.len(), 1, "the tail rides along with the state");
-        assert!(got.tools[0].running);
+        // No request_id on the line: the detail says so rather than inventing
+        // one, and the answer falls back to whatever request is pending.
+        assert_eq!(got.detail["requestId"], Value::Null);
     }
 
     #[test]

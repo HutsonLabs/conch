@@ -93,7 +93,6 @@ mod tests {
         let got = GenericAdapter.derive(true, &snap("building…\n", "warning: unused\n", None));
         assert_eq!(got.state, "working");
         assert_eq!(got.detail, Value::Null);
-        assert!(got.tools.is_empty(), "no protocol, no named tool calls");
     }
 
     #[test]

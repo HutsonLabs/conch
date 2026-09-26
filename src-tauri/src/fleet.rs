@@ -738,7 +738,7 @@ mod state_tests {
             let mut explicit = entry("ag_a", live, json!({ "cwd": "/tmp", "runtime": "claude" }));
             enrich_entry(&mut absent, Some(&snap));
             enrich_entry(&mut explicit, Some(&snap));
-            for field in ["state", "stateDetail", "processGone", "lastHeartbeat", "toolTail"] {
+            for field in ["state", "stateDetail", "processGone", "lastHeartbeat"] {
                 assert_eq!(absent[field], explicit[field], "{name}: {field} drifted");
             }
             assert_eq!(absent["runtime"], "claude", "{name}: absent means claude");
@@ -765,7 +765,6 @@ mod state_tests {
         assert_eq!(other["state"], "working", "an unknown runtime gets the generic floor");
         assert_eq!(other["runtime"], "codex", "the entry reports what was declared");
         assert_eq!(other["capabilities"]["answerPermission"], false);
-        assert_eq!(other["toolTail"], json!([]));
     }
 
     #[test]
@@ -872,10 +871,20 @@ mod state_tests {
     }
 
     #[test]
-    fn an_entry_without_a_snapshot_still_carries_an_empty_tool_tail() {
-        let mut e = json!({ "id": "ag_x", "live": true, "mtime": 5 });
-        enrich_entry(&mut e, None);
-        assert_eq!(e["toolTail"], json!([]), "the card reads toolTail unconditionally");
+    fn an_entry_carries_no_tool_tail_now_the_card_is_gone() {
+        // The dashboard card's activity window was the tail's only reader;
+        // the palette shows the pending ask, which stateDetail already names.
+        let mut bare = json!({ "id": "ag_x", "live": true, "mtime": 5 });
+        enrich_entry(&mut bare, None);
+        assert!(bare.get("toolTail").is_none(), "got {bare}");
+
+        let d = fixture_dir("no_tail");
+        write_out(&d, &[permission_ask()]);
+        let snap = local_snapshot(&d).expect("fixture snapshots");
+        let _ = std::fs::remove_dir_all(&d);
+        let mut e = entry("ag_t", true, json!({ "runtime": "claude" }));
+        enrich_entry(&mut e, Some(&snap));
+        assert!(e.get("toolTail").is_none(), "got {e}");
     }
 
     // --- heartbeat liveness ---------------------------------------------------
