@@ -1,10 +1,10 @@
 // A workspace on another machine is presented as a remote server, the way
 // Zed presents it ("Remote Projects", "Connect to a server"); SSH is only
 // how term.hut gets there (owner request 2026-09-26). This suite pins the
-// surfaces a user reads in a real browser engine: the titlebar chip and the
-// project folder's tooltip, the workspace menu's chip and its "+ Remote
-// project" button, the connect dialog's titles and the line that names SSH
-// as the method, and the tree's delete confirmation. The wording rules for
+// surfaces a user reads in a real browser engine: the titlebar's server
+// button and the project folder's tooltip, the workspace menu's server group
+// and its "+ Connect a server…" button, the connect dialog's titles and the
+// line that names SSH as the method, and the tree's delete confirmation. The wording rules for
 // the rest of ui/src are pinned by ui/test/remoteNaming.test.js.
 //
 // The backend is harness.js's fake: one workspace on build-box, no daemon,
@@ -49,32 +49,34 @@ async function boot(names = []) {
 }
 
 describe.skipIf(!ready)("a remote workspace is named a remote server", () => {
-  test("the titlebar chip says remote, and the folder's tooltip names the remote server", async () => {
+  test("the titlebar names the server, and the folder's tooltip names the remote server", async () => {
     const ui = await boot();
     try {
-      const chip = ui.page.locator("#status-conn");
-      await chip.waitFor({ state: "visible" });
-      // Before the host has reported a state: the quiet form.
-      expect(await chip.textContent()).toBe("remote");
+      const server = ui.page.locator("#status-server");
+      await server.waitFor({ state: "visible" });
+      expect(await ui.page.textContent("#status-server-host")).toBe("build-box");
+      expect(await server.getAttribute("title")).toContain("Remote server dev@build-box:22");
       expect(await ui.page.getAttribute("#status-path", "title"))
-        .toBe("Project folder on remote server dev@build-box:22");
-      // Connected is quiet too.
+        .toBe(`Project folder on remote server dev@build-box:22\n${ROOT}`);
+      expect(await ui.page.textContent("#status-path-text")).toBe("app");
       await ui.state("connected");
-      expect(await chip.textContent()).toBe("remote");
+      expect(await server.getAttribute("data-tone")).toBe("ok");
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
     }
   }, T);
 
-  test("the workspace menu marks the workspace remote and offers + Remote project", async () => {
+  test("the workspace menu groups the project under its server and offers + Connect a server…", async () => {
     const ui = await boot();
     try {
       const menu = ui.page.locator("#path-menu");
-      expect(await menu.locator('.anchor-chip[data-id="a1"] .aconn').textContent()).toBe("remote");
+      const head = menu.locator('.anchor-sect[data-server="dev@build-box:22"]');
+      expect(await head.locator(".sect-host").textContent()).toBe("build-box");
       const buttons = await menu.locator(".anchor-add").allTextContents();
-      expect(buttons).toContain("+ Remote project");
-      expect(buttons).not.toContain("+ SSH into a project");
+      expect(buttons).toContain("+ Connect a server…");
+      expect(buttons).toContain("+ Open folder on build-box…");
+      expect(buttons).not.toContain("+ Remote project");
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();

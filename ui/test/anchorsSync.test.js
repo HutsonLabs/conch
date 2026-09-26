@@ -115,3 +115,12 @@ test("a healed path or changed connection on the active anchor re-broadcasts", (
   };
   expect(adoptDoc(local, patched).activeChanged).toBe(false);
 });
+
+test("the saved servers are the backend's, verbatim; a doc without them has none", () => {
+  const local = { anchors: [a("mine")], activeAnchorId: "mine", servers: [] };
+  const box = { host: "box", user: "dev" };
+  const res = adoptDoc(local, { anchors: [a("mine")], activeAnchorId: "mine", servers: [box], rev: 2 });
+  expect(res.state.servers).toEqual([box]);
+  expect(res.activeChanged).toBe(false);
+  expect(adoptDoc(local, { anchors: [a("mine")], rev: 3 }).state.servers).toEqual([]);
+});

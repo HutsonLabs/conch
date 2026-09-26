@@ -198,6 +198,8 @@ test("the retired wording is gone from ui/src's strings", () => {
     "remote · ssh",
     "connected SSH host",
     "on SSH hosts",
+    "+ Remote project",
+    "Reconnect project",
   ];
   const found = modules().flatMap(({ file, src }) =>
     literals(src).flatMap(({ line, text }) =>
@@ -208,7 +210,7 @@ test("the retired wording is gone from ui/src's strings", () => {
 test("the docs name the entry points the UI shows, and call the host a remote server", () => {
   for (const doc of ["README.md", "docs/remote-server.md"]) {
     const text = readFileSync(join(REPO, doc), "utf8");
-    expect([doc, text.includes("+ Remote project")]).toEqual([doc, true]);
+    expect([doc, text.includes("+ Connect a server…")]).toEqual([doc, true]);
     expect([doc, text.includes("Connect to a remote server")]).toEqual([doc, true]);
     const ssh = [...text.matchAll(/\bSSH (?:hosts?|workspaces?|connection dialog|into a project)\b/g)].map((m) => m[0]);
     expect([doc, ssh]).toEqual([doc, []]);

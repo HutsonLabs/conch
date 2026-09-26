@@ -253,21 +253,28 @@ describe.skipIf(!ready)("remote workspaces in the browser", () => {
     }
   }, T);
 
-  test("the workspace chip follows the link through a cut and back", async () => {
+  test("the server's badge and words follow the link through a cut and back", async () => {
     const host = makeHost({ [F]: "v1\n" });
     const ui = await boot(host);
     try {
-      const chip = () => ui.page.textContent("#status-conn");
+      const words = () => ui.page.textContent("#status-server-state");
+      const tone = () => ui.page.getAttribute("#status-server .srv-mark", "data-tone");
+      const offline = () => ui.page.evaluate(() => document.getElementById("session-status").classList.contains("offline"));
       await ui.state("connecting", { status: "connecting" });
-      expect(await chip()).toContain("Connecting");
+      expect(await words()).toContain("Connecting");
+      expect(await tone()).toBe("busy");
       await ui.state("connected");
-      expect(await chip()).toBe("remote");
+      expect(await words()).toBe("");
+      expect(await tone()).toBe("ok");
       await ui.state("reconnecting");
-      expect(await chip()).toContain("Reconnecting");
+      expect(await words()).toContain("Reconnecting");
       await ui.state("disconnected", { error: sessionLost });
-      expect(await chip()).toContain("Disconnected");
+      expect(await words()).toContain("Disconnected");
+      expect(await tone()).toBe("bad");
+      expect(await offline()).toBe(true);
       await ui.state("connected");
-      expect(await chip()).toBe("remote");
+      expect(await tone()).toBe("ok");
+      expect(await offline()).toBe(false);
     } finally {
       await ui.close();
     }
