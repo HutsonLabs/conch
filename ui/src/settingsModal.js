@@ -94,32 +94,86 @@ const monoWarn = (value) => {
 // the app that changes its colors.
 const themeOptions = () => BUILTIN_THEMES.map((t) => [t.id, t.name]);
 
-// One 12×12 glyph per pane, static markup set via innerHTML (the CHECK_SVG
-// precedent in dom.js). Stroked in currentColor so a rail item's own state —
-// resting, hovered, selected — colors its icon with its label.
-const icon = (...paths) =>
-  '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" ' +
-  'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-  paths.map((d) => `<path d="${d}"/>`).join("") +
-  "</svg>";
+// One glyph per pane, drawn at 12px by .settings-tab-ic and set via innerHTML
+// (the CHECK_SVG precedent in dom.js). In currentColor so a rail item's own
+// state — resting, hovered, selected — colors its icon with its label.
+// Tabler unless noted; each keeps its source's viewBox and stroke.
+const svg = (inner, viewBox = "0 0 24 24") =>
+  `<svg viewBox="${viewBox}" aria-hidden="true">${inner}</svg>`;
+const stroked = (d) =>
+  svg(
+    '<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" ' +
+      `stroke-width="2">${d.map((p) => `<path d="${p}"/>`).join("")}</g>`,
+  );
 
 const ICONS = {
-  appearance: icon("M6 1.2a4.8 4.8 0 1 0 0 9.6 4.8 4.8 0 1 0 0-9.6", "M6 1.2v9.6"),
-  terminal: icon("M1.2 2.4h9.6v7.2H1.2z", "M3.4 5l1.6 1.4-1.6 1.4", "M6.6 8.2h2.6"),
-  editor: icon("M2 10l.6-2.2 5.2-5.2 1.6 1.6-5.2 5.2z", "M7.4 3.2l1.6 1.6"),
-  lsp: icon(
-    "M4.4 1.6c-1.1 0-.9 1.8-.9 2.6 0 .9-.6 1.6-1.5 1.8.9.2 1.5.9 1.5 1.8 0 .8-.2 2.6.9 2.6",
-    "M7.6 1.6c1.1 0 .9 1.8.9 2.6 0 .9.6 1.6 1.5 1.8-.9.2-1.5.9-1.5 1.8 0 .8.2 2.6-.9 2.6",
+  // Tabler "palette".
+  appearance: stroked([
+    "M12 21a9 9 0 0 1 0-18c4.97 0 9 3.582 9 8c0 1.06-.474 2.078-1.318 2.828S17.693 15 16.5 15H14" +
+      "a2 2 0 0 0-1 3.75A1.3 1.3 0 0 1 12 21",
+    "M7.5 10.5a1 1 0 1 0 2 0a1 1 0 1 0-2 0m4-3a1 1 0 1 0 2 0a1 1 0 1 0-2 0m4 3a1 1 0 1 0 2 0a1 1 0 1 0-2 0",
+  ]),
+  // Tabler "terminal-2", the Terminal pane header's own glyph (index.html).
+  terminal: stroked([
+    "M8 9l3 3l-3 3",
+    "M13 15l3 0",
+    "M3 4m0 2a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2z",
+  ]),
+  // Tabler "code".
+  editor: stroked(["m7 8l-4 4l4 4m10-8l4 4l-4 4M14 4l-4 16"]),
+  lsp: stroked([
+    "M3 6a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2H5a2 2 0 0 1 -2 -2Z",
+    "M8 7 5.5 9.5 8 12",
+    "m16 7 2.5 2.5L16 12",
+    "M9 16v3.5",
+    "M15 16v3.5",
+  ]),
+  // Phosphor "broom".
+  housekeeping: svg(
+    '<path fill="currentColor" d="M235.5 216.81c-22.56-11-35.5-34.58-35.5-64.8v-17.28a15.94 15.94 0 0 0' +
+      "-10.09-14.87L165 110a8 8 0 0 1-4.48-10.34l21.32-53a28 28 0 0 0-16.1-37a28.14 28.14 0 0 0-35.82 16" +
+      "a.6.6 0 0 0 0 .12L108.9 79a8 8 0 0 1-10.37 4.49L73.11 73.14a15.89 15.89 0 0 0-17.37 3.66C34.68 98.45 " +
+      "24 123.75 24 152a111.45 111.45 0 0 0 31.18 77.53A8 8 0 0 0 61 232h171a8 8 0 0 0 3.5-15.19M67.14 88" +
+      "l25.41 10.3a24 24 0 0 0 31.23-13.45l21-53c2.56-6.11 9.47-9.27 15.43-7a12 12 0 0 1 6.88 15.92l-21.4 " +
+      "52.99a24 24 0 0 0 13.43 31.14l24.88 9.83V153L55.77 101.71A109 109 0 0 1 67.14 88m48 128a87.53 87.53 " +
+      "0 0 1-24.34-42a8 8 0 0 0-15.49 4a105.2 105.2 0 0 0 18.36 38H64.44A95.54 95.54 0 0 1 40 152a85.9 " +
+      '85.9 0 0 1 7.73-36.29l137.8 55.12c3 18 10.56 33.48 21.89 45.16Z"/>',
+    "0 0 256 256",
   ),
-  housekeeping: icon("M2.2 3.4h7.6", "M4.6 3.4V2.2h2.8v1.2", "M3.4 3.4l.5 6.4h4.2l.5-6.4"),
-  peers: icon("M1.4 2.6h3.6v3H1.4z", "M7 6.4h3.6v3H7z", "M3.2 5.6v1.4a1 1 0 0 0 1 1h1.4"),
-  cli: icon("M2.2 3.4l2.2 2.2-2.2 2.2", "M6.4 8.6h3.4"),
+  peers: svg(
+    '<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.5">' +
+      '<path stroke-linejoin="round" d="M5.517 3a1.5 1.5 0 1 0 0 3a1.5 1.5 0 0 0 0-3m13 0a1.5 1.5 0 1 0 0 3' +
+      'a1.5 1.5 0 0 0 0-3"/>' +
+      '<path d="M10.017 6h.5m3 0h.5"/>' +
+      '<path stroke-linejoin="round" d="M20.517 14v3c0 .465 0 .697-.039.89a2 2 0 0 1-1.571 1.572c-.193.038' +
+      "-.426.038-.89.038M3.517 14v3c0 .465 0 .697.038.89a2 2 0 0 0 1.571 1.572c.194.038.426.038.89.038" +
+      '"/>' +
+      '<path d="M13.517 17.002c.62.01.97.055 1.207.29c.293.294.293.765.293 1.708s0 1.414-.293 1.707s-.765' +
+      ".293-1.707.293h-2c-.943 0-1.415 0-1.708-.293s-.292-.764-.292-1.707s0-1.414.292-1.707c.236-.236.588" +
+      "-.282 1.208-.29q.225-.004.5-.003h2q.275 0 .5.002Zm-3 0V15.5a1.5 1.5 0 0 1 3 0v1.502" +
+      '"/>' +
+      '<path stroke-linejoin="round" d="M5.498 11.506h-1.77c-.205 0-.412-.03-.6-.116c-.615-.277-.927-.643' +
+      "-1.072-.871a.38.38 0 0 1 .019-.421c.712-.993 2.363-1.592 3.423-1.592m.004 3h1.77c.205 0 .412-.03.6" +
+      "-.116c.615-.277.927-.643 1.072-.871a.38.38 0 0 0-.019-.421c-.712-.993-2.363-1.592-3.423-1.592m12.997 " +
+      "3h-1.77c-.206 0-.413-.03-.601-.116c-.615-.277-.927-.643-1.072-.871a.38.38 0 0 1 .019-.421c.712-.993 " +
+      "2.363-1.592 3.424-1.592m.003 3h1.77c.205 0 .412-.03.6-.116c.615-.277.927-.643 1.072-.871a.38.38 0 0 " +
+      '0-.019-.421c-.712-.993-2.363-1.592-3.424-1.592"/></g>',
+  ),
+  // Tabler "terminal".
+  cli: stroked(["m5 7l5 5l-5 5m7 2h7"]),
   // A host with a link running off it.
-  remote: icon("M1.6 2h6v4.4h-6z", "M4.6 6.4v1.8", "M2.8 8.2h3.6", "M7.6 4.2h2.8v5.6"),
-  updates: icon("M6 1.8v5.4", "M3.6 5.2L6 7.6l2.4-2.4", "M2 10.2h8"),
-  // A conical flask: the one pane whose contents may change shape or leave.
-  experiments: icon("M4.8 1.6v3L2.4 9.2a1 1 0 0 0 .9 1.5h5.4a1 1 0 0 0 .9-1.5L7.2 4.6v-3",
-    "M4.2 1.6h3.6", "M3.5 7.4h5"),
+  remote: svg(
+    '<g fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">' +
+      '<path d="M1.6 2h6v4.4h-6z"/><path d="M4.6 6.4v1.8"/><path d="M2.8 8.2h3.6"/>' +
+      '<path d="M7.6 4.2h2.8v5.6"/></g>',
+    "0 0 12 12",
+  ),
+  // Tabler "versions".
+  updates: stroked(["M10 7a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-6a2 2 0 0 1-2-2zM7 7v10M4 8v8"]),
+  // Tabler "microscope".
+  experiments: stroked([
+    "M5 21h14M6 18h2m-1 0v3m2-10l3 3l6-6l-3-3zm1.5 1.5L9 14m8-11l3 3m-8 15a6 6 0 0 0 3.715-10.712",
+  ]),
 };
 
 // One entry per pane. `id` is what a deep link names and what uistate
