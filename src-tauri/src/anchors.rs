@@ -1289,4 +1289,44 @@ mod tests {
         assert!(apply_ops(&mut doc, &[json!({ "op": "upsertServer", "server": {} })]).is_err());
         assert!(apply_ops(&mut doc, &[json!({ "op": "removeServer" })]).is_err());
     }
+
+    /// The selected location (ui/src/locations.js): "local" or a server's
+    /// key, stored so standing in No project on a server survives a restart.
+    /// setLocation stores it verbatim (null reads as local); forgetting the
+    /// server it names puts it back on local, so a restart never lands on a
+    /// server that is gone. Anything but a string or null is malformed.
+    #[test]
+    fn set_location_stores_the_key_and_forgetting_its_server_resets_it() {
+        let mut doc = default_doc();
+        apply_ops(
+            &mut doc,
+            &[
+                json!({ "op": "upsertServer", "server": { "host": "box", "user": "dev", "port": 22 } }),
+                json!({ "op": "upsertServer", "server": { "host": "ci", "port": 2222 } }),
+                json!({ "op": "setActive", "id": null }),
+                json!({ "op": "setLocation", "location": "dev@box:22" }),
+            ],
+        )
+        .unwrap();
+        assert_eq!(doc["location"], json!("dev@box:22"));
+        assert_eq!(doc["activeAnchorId"], json!(null), "a location is not a project");
+
+        // Forgetting another server leaves it be; forgetting its own resets it.
+        apply_ops(&mut doc, &[json!({ "op": "removeServer", "server": { "host": "ci", "port": 2222 } })])
+            .unwrap();
+        assert_eq!(doc["location"], json!("dev@box:22"));
+        apply_ops(
+            &mut doc,
+            &[json!({ "op": "removeServer", "server": { "host": "box", "user": "dev", "port": 22 } })],
+        )
+        .unwrap();
+        assert_eq!(doc["location"], json!("local"));
+
+        apply_ops(&mut doc, &[json!({ "op": "setLocation", "location": null })]).unwrap();
+        assert_eq!(doc["location"], json!(null));
+
+        // Malformed, and the batch fails whole.
+        assert!(apply_ops(&mut doc, &[json!({ "op": "setLocation", "location": 7 })]).is_err());
+        assert!(apply_ops(&mut doc, &[json!({ "op": "setLocation" })]).is_err());
+    }
 }

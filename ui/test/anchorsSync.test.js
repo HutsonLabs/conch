@@ -124,3 +124,29 @@ test("the saved servers are the backend's, verbatim; a doc without them has none
   expect(res.activeChanged).toBe(false);
   expect(adoptDoc(local, { anchors: [a("mine")], rev: 3 }).state.servers).toEqual([]);
 });
+
+// --- The selected location (locations.js) ---
+// Like the active anchor it is per-client view state: another client standing
+// somewhere else must not move this window's location, but a server forgotten
+// elsewhere can't stay selected here.
+
+test("the selected location survives adoption while it still names a place", () => {
+  const box = { host: "box", user: "dev" };
+  const local = { anchors: [], activeAnchorId: null, servers: [box], location: "dev@box:0" };
+  const doc = { anchors: [], activeAnchorId: null, servers: [box], location: "local", rev: 2 };
+  expect(adoptDoc(local, doc).state.location).toBe("dev@box:0");
+  const home = { ...local, location: "local" };
+  expect(adoptDoc(home, { ...doc, location: "dev@box:0" }).state.location).toBe("local");
+});
+
+test("a location forgotten elsewhere falls back to the doc's, then to local", () => {
+  const box = { host: "box", user: "dev" };
+  const ci = { host: "ci", port: 2222 };
+  const local = { anchors: [], activeAnchorId: null, servers: [box, ci], location: "dev@box:0" };
+  expect(adoptDoc(local, { anchors: [], servers: [ci], location: "@ci:2222", rev: 2 }).state.location)
+    .toBe("@ci:2222");
+  expect(adoptDoc(local, { anchors: [], servers: [ci], rev: 3 }).state.location).toBe("local");
+  // A server only a project names still counts as a place.
+  const project = { id: "p", path: "/srv", connection: box };
+  expect(adoptDoc(local, { anchors: [project], servers: [], rev: 4 }).state.location).toBe("dev@box:0");
+});

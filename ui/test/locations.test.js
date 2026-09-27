@@ -1,0 +1,217 @@
+// The titlebar's two menus as the owner asked for them (2026-09-26): "The
+// server menu should show all the options. The project menu should only show
+// projects based on the selected location." Pins ui/src/locations.js: which
+// location is selected (No project included), what each menu lists, what
+// choosing a location does, and the ops a switch persists (lastUsed,
+// setLocation).
+import { test, expect } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  locationKey,
+  selectedLocation,
+  serverMenuEntries,
+  projectMenuModel,
+  mostRecentProject,
+  chooseLocation,
+  activationOps,
+} from "../src/locations.js";
+
+const BOX = { host: "box", user: "dev", port: 22 };
+const CI = { host: "ci", port: 2222 };
+const BOX_KEY = "dev@box:22";
+const CI_KEY = "@ci:2222";
+const L = { localLabel: "This Mac" };
+
+const local = (id, extra = {}) => ({ id, path: `/Users/me/${id}`, ...extra });
+const onBox = (id, extra = {}) => ({ id, path: `/home/dev/${id}`, connection: BOX, ...extra });
+
+/// A doc-shaped state: two local projects (one with a worktree), two on box,
+/// none on ci.
+function state(extra = {}) {
+  return {
+    anchors: [
+      local("l1"),
+      local("l1w", { path: "/Users/me/l1/.claude/worktrees/w", parentId: "l1" }),
+      local("l2"),
+      onBox("b1"),
+      onBox("b1w", { path: "/home/dev/b1/.claude/worktrees/w", parentId: "b1" }),
+      onBox("b2"),
+    ],
+    activeAnchorId: "l1",
+    servers: [BOX, CI],
+    ...extra,
+  };
+}
+
+const labels = (entries) => entries.map((e) => (e === "-" ? "-" : e.kind === "location" ? `[${e.name}]` : e.label));
+
+test("a location is keyed like the connection pool: local, or user@host:port", () => {
+  expect(locationKey(null)).toBe("local");
+  expect(locationKey(undefined)).toBe("local");
+  expect(locationKey(BOX)).toBe(BOX_KEY);
+  expect(locationKey(CI)).toBe(CI_KEY);
+});
+
+test("the selected location is the active project's", () => {
+  expect(selectedLocation(state())).toBe("local");
+  expect(selectedLocation(state({ activeAnchorId: "b1w" }))).toBe(BOX_KEY);
+  // The active project wins over a stale stored location.
+  expect(selectedLocation(state({ activeAnchorId: "b2", location: "local" }))).toBe(BOX_KEY);
+});
+
+test("in No project the stored location stays selected — a server included", () => {
+  expect(selectedLocation(state({ activeAnchorId: null, location: BOX_KEY }))).toBe(BOX_KEY);
+  // A saved server with no projects can be where you stand.
+  expect(selectedLocation(state({ activeAnchorId: null, location: CI_KEY }))).toBe(CI_KEY);
+  expect(selectedLocation(state({ activeAnchorId: null, location: "local" }))).toBe("local");
+  // Never chosen, or a server since forgotten: this machine.
+  expect(selectedLocation(state({ activeAnchorId: null }))).toBe("local");
+  expect(selectedLocation(state({ activeAnchorId: null, location: "x@gone:0" }))).toBe("local");
+});
+
+test("the server menu lists every location, this machine first, the selected one checked", () => {
+  const rows = serverMenuEntries(state(), L).filter((e) => e !== "-" && e.kind === "location");
+  expect(rows).toEqual([
+    { kind: "location", key: "local", conn: null, name: "This Mac", detail: "", selected: true },
+    { kind: "location", key: BOX_KEY, conn: BOX, name: "box", detail: "dev@box:22", selected: false },
+    { kind: "location", key: CI_KEY, conn: CI, name: "ci", detail: "ci:2222", selected: false },
+  ]);
+});
+
+test("with this machine selected the server menu is the locations, then + Connect a server…", () => {
+  expect(labels(serverMenuEntries(state(), L))).toEqual([
+    "[This Mac]", "[box]", "[ci]", "-", "+ Connect a server…",
+  ]);
+  const connect = serverMenuEntries(state(), L).at(-1);
+  expect(connect).toEqual({ kind: "action", action: "connect", label: "+ Connect a server…" });
+});
+
+test("with a server selected its actions follow the locations", () => {
+  const entries = serverMenuEntries(state({ activeAnchorId: "b1" }), L);
+  expect(labels(entries)).toEqual([
+    "[This Mac]", "[box]", "[ci]",
+    "-",
+    "Open folder on box…", "Reconnect", "Connection…",
+    "-",
+    "Forget server…",
+    "-",
+    "+ Connect a server…",
+  ]);
+  expect(entries.find((e) => e.kind === "location" && e.selected).key).toBe(BOX_KEY);
+  const actions = entries.filter((e) => e !== "-" && e.kind === "action" && e.action !== "connect");
+  expect(actions.map((a) => a.action)).toEqual(["openFolder", "reconnect", "connection", "forget"]);
+  for (const a of actions) expect(a.conn).toEqual(BOX);
+  expect(actions.find((a) => a.action === "forget").danger).toBe(true);
+});
+
+test("a server selected in No project gets its actions too", () => {
+  const entries = serverMenuEntries(state({ activeAnchorId: null, location: CI_KEY }), L);
+  expect(labels(entries)).toContain("Open folder on ci…");
+  expect(entries.find((e) => e.kind === "location" && e.selected).key).toBe(CI_KEY);
+});
+
+test("a server only a project names is a location too", () => {
+  const entries = serverMenuEntries(state({ servers: [] }), L);
+  expect(labels(entries)).toEqual(["[This Mac]", "[box]", "-", "+ Connect a server…"]);
+});
+
+test("the project menu lists only the selected location's projects, worktrees under their parent", () => {
+  const m = projectMenuModel(state(), L);
+  expect(m.items.map((i) => [i.anchor.id, i.depth])).toEqual([["l1", 0], ["l1w", 1], ["l2", 0]]);
+  expect(m.open).toEqual({ label: "+ Open folder…", conn: null });
+  expect(m.empty).toBe(null);
+
+  const b = projectMenuModel(state({ activeAnchorId: "b2" }), L);
+  expect(b.items.map((i) => [i.anchor.id, i.depth])).toEqual([["b1", 0], ["b1w", 1], ["b2", 0]]);
+  expect(b.open).toEqual({ label: "+ Open folder on box…", conn: BOX });
+});
+
+test("a location with no projects says so, and still offers its + Open folder…", () => {
+  const m = projectMenuModel(state({ activeAnchorId: null, location: CI_KEY }), L);
+  expect(m.items).toEqual([]);
+  expect(m.empty).toBe("No projects on ci yet");
+  expect(m.open).toEqual({ label: "+ Open folder on ci…", conn: CI });
+
+  const bare = projectMenuModel({ anchors: [], activeAnchorId: null, servers: [] }, L);
+  expect(bare.empty).toBe("No projects on This Mac yet");
+  expect(bare.open).toEqual({ label: "+ Open folder…", conn: null });
+});
+
+test("most recently used is the largest lastUsed at that location, worktrees included", () => {
+  const anchors = [
+    local("l1", { lastUsed: 100 }),
+    local("l1w", { parentId: "l1", lastUsed: 300 }),
+    local("l2", { lastUsed: 200 }),
+    onBox("b1", { lastUsed: 900 }),
+    onBox("b2", { lastUsed: 50 }),
+  ];
+  expect(mostRecentProject(anchors, "local").id).toBe("l1w");
+  expect(mostRecentProject(anchors, BOX_KEY).id).toBe("b1");
+  expect(mostRecentProject(anchors, CI_KEY)).toBe(null);
+});
+
+test("with no recency, the first top-level project there; a tie goes to the earlier one", () => {
+  const plain = [local("l1w", { parentId: "l1" }), local("l1"), local("l2")];
+  expect(mostRecentProject(plain, "local").id).toBe("l1");
+  const tie = [onBox("b1", { lastUsed: 5 }), onBox("b2", { lastUsed: 5 })];
+  expect(mostRecentProject(tie, BOX_KEY).id).toBe("b1");
+  // Some stamped, some not: the stamped one is the most recent.
+  expect(mostRecentProject([local("l1"), local("l2", { lastUsed: 1 })], "local").id).toBe("l2");
+});
+
+test("choosing a location switches to its most recent project", () => {
+  const s = state({
+    anchors: [local("l1", { lastUsed: 10 }), onBox("b1", { lastUsed: 1 }), onBox("b2", { lastUsed: 2 })],
+  });
+  expect(chooseLocation(s, BOX_KEY)).toEqual({ kind: "switch", id: "b2" });
+  // From No project on a server, back to this machine.
+  const none = { ...s, activeAnchorId: null, location: BOX_KEY };
+  expect(chooseLocation(none, "local")).toEqual({ kind: "switch", id: "l1" });
+});
+
+test("choosing a location with no projects opens its folder picker", () => {
+  expect(chooseLocation(state(), CI_KEY)).toEqual({ kind: "pick", key: CI_KEY, conn: CI });
+  const onlyRemote = { anchors: [onBox("b1")], activeAnchorId: "b1", servers: [BOX] };
+  expect(chooseLocation(onlyRemote, "local")).toEqual({ kind: "pick", key: "local", conn: null });
+});
+
+test("choosing the selected location, or one that names nothing, stays put", () => {
+  expect(chooseLocation(state(), "local")).toEqual({ kind: "stay" });
+  expect(chooseLocation(state({ activeAnchorId: null, location: CI_KEY }), CI_KEY)).toEqual({ kind: "stay" });
+  expect(chooseLocation(state(), "x@gone:0")).toEqual({ kind: "stay" });
+});
+
+test("switching to a project stamps lastUsed and records its location", () => {
+  expect(activationOps(state(), "b1w", 1234)).toEqual([
+    { op: "setActive", id: "b1w" },
+    { op: "patch", id: "b1w", patch: { lastUsed: 1234 } },
+    { op: "setLocation", location: BOX_KEY },
+  ]);
+  expect(activationOps(state({ activeAnchorId: "b1" }), "l2", 99)).toEqual([
+    { op: "setActive", id: "l2" },
+    { op: "patch", id: "l2", patch: { lastUsed: 99 } },
+    { op: "setLocation", location: "local" },
+  ]);
+});
+
+test("No project stamps nothing and keeps the location it was chosen in", () => {
+  expect(activationOps(state({ activeAnchorId: "b2" }), null, 5)).toEqual([
+    { op: "setActive", id: null },
+    { op: "setLocation", location: BOX_KEY },
+  ]);
+  expect(activationOps(state({ activeAnchorId: null, location: CI_KEY }), null, 5)).toEqual([
+    { op: "setActive", id: null },
+    { op: "setLocation", location: CI_KEY },
+  ]);
+});
+
+test("the docs send you to the server menu for servers, and don't group projects under them", () => {
+  const repo = join(import.meta.dir, "../..");
+  for (const doc of ["README.md", "docs/remote-server.md"]) {
+    const text = readFileSync(join(repo, doc), "utf8").replace(/\s+/g, " ");
+    expect([doc, text.includes("server menu ▸ **+ Connect a server…**")]).toEqual([doc, true]);
+    expect([doc, /workspace menu ▸/.test(text)]).toEqual([doc, false]);
+    expect([doc, /projects grouped under it/.test(text)]).toEqual([doc, false]);
+  }
+});
