@@ -24,7 +24,7 @@ import { serverMark, localMark, paintMark, reconnectServer } from "./serverUi.js
 import { remoteStatus } from "./remoteUi.js";
 import { connLabel } from "./hostPaths.js";
 import {
-  selectedLocation, locationConn, serverMenuEntries, projectMenuModel, chooseLocation, activationOps,
+  selectedLocation, locationConn, serverMenuEntries, projectMenuModel, chooseLocation, activationOps, removal,
 } from "./locations.js";
 import { asButton } from "./a11y.js";
 import { toast, confirmDialog } from "./toast.js";
@@ -547,21 +547,15 @@ async function removeAnchor(id) {
     state.anchors.filter((a) => a.id === id || a.parentId === id).map((a) => a.id));
 }
 
-/// Drop anchors by id, plus any ops that belong in the same batch.
+/// Drop anchors by id, plus any ops that belong in the same batch. Losing
+/// the project you stood in keeps you at its location (locations.js removal).
 async function removeAnchors(ids, extraOps = []) {
-  const removed = ids;
-  state.anchors = state.anchors.filter((a) => !ids.includes(a.id));
-  // Land somewhere real only if the removal took the project you were in.
-  // Standing in "No project" is a choice, not a gap to fill.
-  state.activeAnchorId = healActive(state.anchors, state.activeAnchorId);
+  const { ops, ...next } = removal(state, ids, Date.now());
+  state = next;
   render();
   emitChange(); // switches away first, so the current view is already the survivor
-  for (const rid of removed) dropAnchorState(rid);
-  await apply([
-    { op: "remove", ids: removed },
-    { op: "setActive", id: state.activeAnchorId },
-    ...extraOps,
-  ]);
+  for (const rid of ids) dropAnchorState(rid);
+  await apply([...ops, ...extraOps]);
 }
 
 // --- Rendering ---

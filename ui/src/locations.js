@@ -14,6 +14,12 @@
 // "No project" it is the doc's `location` (anchors.rs setLocation), so
 // standing in No project on a server keeps that server selected.
 //
+// A location stays put until it names nothing: losing the project you stood
+// in (its ×, or another client removing it) lands on the most recent project
+// left at the same location, else No project there — never the doc's first
+// anchor, which may be anywhere. Only a location that is gone (its server
+// forgotten) gives way to this machine.
+//
 // DOM-free so bun can test it; anchors.js and titlebar.js render it.
 import { hostKey, connLabel, LOCAL_HOST } from "./hostPaths.js";
 import { serverGroups } from "./servers.js";
@@ -144,4 +150,42 @@ export function activationOps(state, id, now) {
     { op: "patch", id, patch: { lastUsed: now } },
     { op: "setLocation", location: locationKey(anchor.connection) },
   ];
+}
+
+/// Where to stand once the project you stood in, at location `key`, has left
+/// `state` (its anchors and servers already without it): `preferred` when that
+/// is a project at the same location (another client's active), else the most
+/// recent project left there, else No project there. A location that names
+/// nothing any more gives way to this machine, by the same rule. Returns `{
+/// id, location }`, `id` null for No project.
+export function landing(state, key, preferred = null) {
+  const at = namesPlace(state, key) ? key : LOCAL_HOST;
+  const project =
+    state.anchors.find((a) => a.id === preferred && locationKey(a.connection) === at) ??
+    mostRecentProject(state.anchors, at);
+  return { id: project?.id ?? null, location: at };
+}
+
+/// Removing anchors `ids` from `state` (its servers already updated, as a
+/// forget does) at time `now`: the state after, and the anchors_apply batch
+/// that persists it. When the removal takes where you stand — the active
+/// project, or in No project the server you stood on — you land by `landing`
+/// (a No project stays No project, on this machine if its server is gone),
+/// and the landing's lastUsed stamp and setLocation go out with the remove
+/// (activationOps). Otherwise nothing moves.
+export function removal(state, ids, now) {
+  const after = { ...state, anchors: state.anchors.filter((a) => !ids.includes(a.id)) };
+  const remove = { op: "remove", ids };
+  const active = state.anchors.find((a) => a.id === state.activeAnchorId) ?? null;
+  const was = selectedLocation(state);
+  if (active ? after.anchors.includes(active) : namesPlace(after, was)) {
+    return { ...after, ops: [remove, { op: "setActive", id: state.activeAnchorId ?? null }] };
+  }
+  const to = active ? landing(after, was) : { id: null, location: namesPlace(after, was) ? was : LOCAL_HOST };
+  const ops = activationOps({ ...after, activeAnchorId: null, location: to.location }, to.id, now);
+  const stamp = ops.find((op) => op.op === "patch");
+  const anchors = stamp
+    ? after.anchors.map((a) => (a.id === stamp.id ? { ...a, ...stamp.patch } : a))
+    : after.anchors;
+  return { ...after, anchors, activeAnchorId: to.id, location: to.location, ops: [remove, ...ops] };
 }
