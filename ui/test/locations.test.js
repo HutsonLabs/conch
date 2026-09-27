@@ -15,6 +15,7 @@ import {
   mostRecentProject,
   chooseLocation,
   activationOps,
+  removal,
 } from "../src/locations.js";
 
 const BOX = { host: "box", user: "dev", port: 22 };
@@ -204,6 +205,92 @@ test("No project stamps nothing and keeps the location it was chosen in", () => 
     { op: "setActive", id: null },
     { op: "setLocation", location: CI_KEY },
   ]);
+});
+
+// --- Removal: the location stays put ---
+// A project leaving the list under you (its × in the project menu, or its
+// server forgotten) must not carry you to another location: you land on the
+// most recent project left where you stood, else No project there, and only a
+// location that names nothing any more gives way to this machine.
+
+const recent = (extra = {}) =>
+  state({
+    anchors: [
+      local("l1", { lastUsed: 90 }),
+      local("l2", { lastUsed: 10 }),
+      onBox("b1", { lastUsed: 5 }),
+      onBox("b1w", { path: "/home/dev/b1/.claude/worktrees/w", parentId: "b1", lastUsed: 7 }),
+      onBox("b2", { lastUsed: 20 }),
+    ],
+    ...extra,
+  });
+
+test("removing the active server project lands on that server's next most recent project", () => {
+  const r = removal(recent({ activeAnchorId: "b2" }), ["b2"], 500);
+  expect(r.anchors.map((a) => a.id)).toEqual(["l1", "l2", "b1", "b1w"]);
+  expect(r.activeAnchorId).toBe("b1w");
+  expect(r.location).toBe(BOX_KEY);
+  expect(r.ops).toEqual([
+    { op: "remove", ids: ["b2"] },
+    { op: "setActive", id: "b1w" },
+    { op: "patch", id: "b1w", patch: { lastUsed: 500 } },
+    { op: "setLocation", location: BOX_KEY },
+  ]);
+  // The stamp is in the returned anchors too, not only in the ops.
+  expect(r.anchors.find((a) => a.id === "b1w").lastUsed).toBe(500);
+  // Not the doc's first anchor, which is on this machine.
+  expect(selectedLocation(r)).toBe(BOX_KEY);
+});
+
+test("removing a server's last project leaves No project on that server", () => {
+  const s = recent({ activeAnchorId: "b2", anchors: recent().anchors.filter((a) => a.id === "l1" || a.id === "b2") });
+  const r = removal(s, ["b2"], 500);
+  expect(r.activeAnchorId).toBe(null);
+  expect(r.location).toBe(BOX_KEY);
+  expect(r.ops).toEqual([
+    { op: "remove", ids: ["b2"] },
+    { op: "setActive", id: null },
+    { op: "setLocation", location: BOX_KEY },
+  ]);
+  expect(selectedLocation(r)).toBe(BOX_KEY);
+  expect(projectMenuModel(r, L).empty).toBe("No projects on box yet");
+});
+
+test("forgetting the server you stand on lands on this machine's most recent project", () => {
+  // The caller has already dropped the server from `servers`.
+  const r = removal(recent({ activeAnchorId: "b1", servers: [CI] }), ["b1", "b1w", "b2"], 500);
+  expect(r.activeAnchorId).toBe("l1");
+  expect(r.location).toBe("local");
+  expect(r.ops).toEqual([
+    { op: "remove", ids: ["b1", "b1w", "b2"] },
+    { op: "setActive", id: "l1" },
+    { op: "patch", id: "l1", patch: { lastUsed: 500 } },
+    { op: "setLocation", location: "local" },
+  ]);
+});
+
+test("forgetting the server you stand on in No project leaves No project on this machine", () => {
+  const s = recent({ activeAnchorId: null, location: BOX_KEY, servers: [CI] });
+  const r = removal(s, ["b1", "b1w", "b2"], 500);
+  expect(r.activeAnchorId).toBe(null);
+  expect(r.location).toBe("local");
+  expect(r.ops).toEqual([
+    { op: "remove", ids: ["b1", "b1w", "b2"] },
+    { op: "setActive", id: null },
+    { op: "setLocation", location: "local" },
+  ]);
+});
+
+test("removing a project you are not in moves nothing", () => {
+  const r = removal(recent({ activeAnchorId: "l1", location: "local" }), ["b2"], 500);
+  expect(r.activeAnchorId).toBe("l1");
+  expect(r.location).toBe("local");
+  expect(r.ops).toEqual([{ op: "remove", ids: ["b2"] }, { op: "setActive", id: "l1" }]);
+  // No project on a server that keeps other projects stays there.
+  const none = removal(recent({ activeAnchorId: null, location: BOX_KEY }), ["b2"], 500);
+  expect(none.activeAnchorId).toBe(null);
+  expect(none.location).toBe(BOX_KEY);
+  expect(none.ops).toEqual([{ op: "remove", ids: ["b2"] }, { op: "setActive", id: null }]);
 });
 
 test("the docs send you to the server menu for servers, and don't group projects under them", () => {

@@ -284,6 +284,44 @@ describe.skipIf(!ready)("titlebar menus: server menu lists every location, proje
     }
   }, T);
 
+  test("removing the project you stand on keeps you on its server, in its next most recent project", async () => {
+    const ui = await boot({ activeAnchorId: "b2" });
+    try {
+      await projectMenu(ui);
+      await ui.page.click('#path-menu .anchor-chip[data-id="b2"] .anchor-del');
+      await ui.page.waitForFunction(() => document.getElementById("status-path-text").textContent === "app");
+      expect(await ui.page.getAttribute("#status-server", "data-location")).toBe(BOX_KEY);
+      expect(await ui.page.textContent("#status-server-host")).toBe("build-box");
+      expect(ui.ops()).toContainEqual({ op: "remove", ids: ["b2"] });
+      expect(ui.ops()).toContainEqual({ op: "setActive", id: "b1" });
+      expect(ui.ops()).toContainEqual({ op: "setLocation", location: BOX_KEY });
+      const stamp = ui.ops().find((o) => o.op === "patch" && o.id === "b1");
+      expect(typeof stamp?.patch?.lastUsed).toBe("number");
+      expect((await projectMenu(ui)).ids).toEqual(["b1"]);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("removing a server's last project leaves you in No project on that server", async () => {
+    const ui = await boot({ anchors: ANCHORS.filter((a) => a.id !== "b1"), activeAnchorId: "b2" });
+    try {
+      await projectMenu(ui);
+      await ui.page.click('#path-menu .anchor-chip[data-id="b2"] .anchor-del');
+      await ui.page.waitForFunction(() => !document.querySelector('#path-menu .anchor-chip[data-id="b2"]'));
+      expect(await ui.page.getAttribute("#status-server", "data-location")).toBe(BOX_KEY);
+      expect(ui.ops()).toContainEqual({ op: "setActive", id: null });
+      expect(ui.ops()).toContainEqual({ op: "setLocation", location: BOX_KEY });
+      expect(await projectMenu(ui)).toEqual({
+        ids: [], empty: "No projects on build-box yet", adds: ["+ Open folder on build-box…"], sections: 0, none: true,
+      });
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
   test("the server menu works from the keyboard: focus starts on the checked row, arrows move, Escape closes", async () => {
     const ui = await boot();
     try {

@@ -150,3 +150,59 @@ test("a location forgotten elsewhere falls back to the doc's, then to local", ()
   const project = { id: "p", path: "/srv", connection: box };
   expect(adoptDoc(local, { anchors: [project], servers: [], rev: 4 }).state.location).toBe("dev@box:0");
 });
+
+// Losing the active project to another client follows the same rule as
+// removing it here (locations.js removal): the location stays put.
+
+test("another client removing our active server project keeps us on that server", () => {
+  const box = { host: "box", user: "dev" };
+  const on = (id, lastUsed) => ({ id, path: `/srv/${id}`, connection: box, lastUsed });
+  const local = {
+    anchors: [a("l1"), on("b1", 5), on("b2", 20), on("b3", 9)],
+    activeAnchorId: "b2",
+    servers: [box],
+    location: "dev@box:0",
+  };
+  // The doc's own active is on this machine; the first anchor is too.
+  const res = adoptDoc(local, {
+    anchors: [a("l1"), on("b1", 5), on("b3", 9)], activeAnchorId: "l1", servers: [box], rev: 2,
+  });
+  expect(res.state.activeAnchorId).toBe("b3");
+  expect(res.state.location).toBe("dev@box:0");
+  expect(res.activeChanged).toBe(true);
+  // The doc's active wins when it is on the same server.
+  const theirs = adoptDoc(local, {
+    anchors: [a("l1"), on("b1", 5), on("b3", 9)], activeAnchorId: "b1", servers: [box], rev: 2,
+  });
+  expect(theirs.state.activeAnchorId).toBe("b1");
+});
+
+test("another client removing our server's last project leaves No project on that server", () => {
+  const box = { host: "box", user: "dev" };
+  const local = {
+    anchors: [a("l1"), { id: "b1", path: "/srv/b1", connection: box }],
+    activeAnchorId: "b1",
+    servers: [box],
+    location: "dev@box:0",
+  };
+  const res = adoptDoc(local, { anchors: [a("l1")], activeAnchorId: "l1", servers: [box], rev: 2 });
+  expect(res.state.activeAnchorId).toBe(null);
+  expect(res.state.location).toBe("dev@box:0");
+  expect(res.activeChanged).toBe(true);
+});
+
+test("another client forgetting our server lands us on this machine", () => {
+  const box = { host: "box", user: "dev" };
+  const local = {
+    anchors: [a("l1", { lastUsed: 1 }), a("l2", { lastUsed: 3 }), { id: "b1", path: "/srv/b1", connection: box }],
+    activeAnchorId: "b1",
+    servers: [box],
+    location: "dev@box:0",
+  };
+  const doc = { anchors: [a("l1", { lastUsed: 1 }), a("l2", { lastUsed: 3 })], servers: [], rev: 2 };
+  const res = adoptDoc(local, { ...doc, activeAnchorId: null });
+  expect(res.state.activeAnchorId).toBe("l2");
+  expect(res.state.location).toBe("local");
+  // A doc active on this machine is where the other client stands; take it.
+  expect(adoptDoc(local, { ...doc, activeAnchorId: "l1" }).state.activeAnchorId).toBe("l1");
+});
