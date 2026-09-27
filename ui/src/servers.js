@@ -1,4 +1,4 @@
-// Remote servers, pure: the project switcher's grouping and the "open folder
+// Remote servers, pure: which servers there are to stand on and the "open folder
 // on a server" picker's path handling (owner request 2026-09-26, Zed's
 // remote projects: log in to a server once, then open any folder on it
 // without typing the host again).
@@ -8,11 +8,11 @@
 // saved before this existed live only on their projects, so the groups are
 // the saved list plus any server a project names that the list doesn't.
 //
-// DOM-free so bun can test it; anchors.js renders the groups and
-// serverPicker.js drives the picker.
+// DOM-free so bun can test it; locations.js lists the servers in the server
+// menu and serverPicker.js drives the picker.
 import { hostKey } from "./hostPaths.js";
 
-/// The switcher's server groups, in order: saved servers first (the order
+/// The server groups, in order: saved servers first (the order
 /// they were connected in), then any server only a project names, in project
 /// order. Each carries its top-level projects; worktrees nested under a
 /// project are rendered with their parent, not grouped here.

@@ -11,15 +11,21 @@
 // stale blob over another's changes. Anchors are 100% manual: the shell's cwd
 // is never auto-anchored.
 //
-// The switcher renders into the titlebar's workspace path dropdown
-// (#path-menu); titlebar.js owns opening/closing that menu.
+// It renders the titlebar's two menus from locations.js's models: the
+// server menu (#server-menu: every location, the selected server's actions,
+// + Connect a server…) and the project menu (#path-menu: the selected
+// location's projects only, its + Open folder…, No project). titlebar.js owns
+// opening and closing them.
 import { invoke, listen } from "./tauri.js";
 import { el, mkBtn } from "./dom.js";
 import { openSshModal } from "./sshModal.js";
 import { openServerPicker } from "./serverPicker.js";
-import { serverMark, paintMark, openServerMenu } from "./serverUi.js";
+import { serverMark, localMark, paintMark, reconnectServer } from "./serverUi.js";
 import { remoteStatus } from "./remoteUi.js";
-import { serverGroups } from "./servers.js";
+import { connLabel } from "./hostPaths.js";
+import {
+  selectedLocation, locationConn, serverMenuEntries, projectMenuModel, chooseLocation, activationOps,
+} from "./locations.js";
 import { asButton } from "./a11y.js";
 import { toast, confirmDialog } from "./toast.js";
 import { showMenu } from "./menu.js";
@@ -35,9 +41,14 @@ import { adoptDoc, shouldAdopt, mergeAliases, resolveAlias, healActive } from ".
 // docs/detached-agents.md.
 //
 // `servers` is the saved remote servers ({ host, user?, port? }), logged into
-// once and listed in the switcher whether or not a project on them is open
-// (servers.js serverGroups).
-let state = { anchors: [], activeAnchorId: null, servers: [] };
+// once and listed in the server menu whether or not a project on them is open
+// (locations.js). `location` is the location selected there ("local" or a
+// server's key), which only speaks for itself in No project — otherwise the
+// active project's location is the selected one.
+//
+// Every switch stamps the project's `lastUsed` (ms), so choosing a location
+// can land on the project used there last.
+let state = { anchors: [], activeAnchorId: null, servers: [], location: null };
 // Backend doc revision + store epoch last adopted. The rev drops
 // stale/duplicate anchors://changed echoes (including the broadcast of our
 // own mutations); the epoch spots a restarted backend — whose revs start over
@@ -52,9 +63,11 @@ let epoch = null;
 const aliases = new Map();
 const resolveId = (id) => resolveAlias(aliases, id);
 const changeListeners = [];
+const locationListeners = [];
 // Transient per-anchor git readout: id -> { branch, dirty }.
 const gitInfo = new Map();
 const container = () => document.getElementById("path-menu");
+const serverMenu = () => document.getElementById("server-menu");
 const chipFor = (id) => container()?.querySelector(`.anchor-chip[data-id="${id}"]`);
 
 /// The one place the anchor shape is built (see the field list above).
@@ -84,11 +97,6 @@ export function allAnchors() {
   return state.anchors.slice();
 }
 
-/// The switcher's server groups: every saved server, and any a project names.
-export function allServers() {
-  return serverGroups(state.servers, state.anchors);
-}
-
 export function activeAnchor() {
   return state.anchors.find((a) => a.id === state.activeAnchorId) ?? null;
 }
@@ -99,11 +107,15 @@ export function activeConn() {
   return activeAnchor()?.connection ?? null;
 }
 
-/// How a connection reads to a human. `user@host:port` for SSH, omitting the
-/// parts it doesn't carry. The one rendering of a connection, shared by the
-/// titlebar and the switcher.
-export function connLabel(c) {
-  return `${c.user ? `${c.user}@` : ""}${c.host}${c.port ? `:${c.port}` : ""}`;
+/// How a connection reads to a human (hostPaths.js, where the pure modules can
+/// reach it too).
+export { connLabel } from "./hostPaths.js";
+
+/// The location selected in the server menu (locations.js): its key, and the
+/// server's descriptor (null for this machine).
+export function selectedPlace() {
+  const key = selectedLocation(state);
+  return { key, conn: locationConn(state, key) };
 }
 
 /// The backend's connection-pool key for a descriptor. Must stay byte-identical
@@ -122,6 +134,13 @@ export function activePath() {
 /// load's emit, then on every switch / add / remove.
 export function onAnchorChange(fn) {
   changeListeners.push(fn);
+}
+
+/// Subscribe to the menus being redrawn — which is when the selected location
+/// may have moved without the active anchor doing so (No project on one
+/// location, then No project on another).
+export function onLocationChange(fn) {
+  locationListeners.push(fn);
 }
 
 // --- Git branch/dirty readout + Claude worktree following (Phase 5) ---
@@ -345,10 +364,10 @@ export async function anchorFolder(path) {
   }
   const anchor = makeAnchor(path);
   state.anchors.push(anchor);
-  state.activeAnchorId = anchor.id;
+  const ops = activate(anchor.id);
   render();
   emitChange();
-  await apply([{ op: "upsert", anchor }, { op: "setActive", id: anchor.id }]);
+  await apply([{ op: "upsert", anchor }, ...ops]);
   // The new anchor is active, so the status service is already watching it
   // (emitChange above) — its snapshot event paints the chip.
   registerWorktreeWatch(anchor);
@@ -406,16 +425,12 @@ async function anchorRemote(connection, path) {
   }
   const anchor = makeAnchor(path, { connection });
   state.anchors.push(anchor);
-  state.activeAnchorId = anchor.id;
+  const ops = activate(anchor.id);
   render();
   emitChange();
   // The server rides along: one saved before servers were, gets saved the
   // first time a project is opened on it.
-  await apply([
-    { op: "upsert", anchor },
-    { op: "setActive", id: anchor.id },
-    { op: "upsertServer", server: connection },
-  ]);
+  await apply([{ op: "upsert", anchor }, ...ops, { op: "upsertServer", server: connection }]);
   // Active ⇒ watched ⇒ the snapshot event paints the chip; no refetch here.
   // Fire-and-forget, like addFolder — trust status is one more round trip to
   // this host and must not hold the fresh workspace hostage.
@@ -430,12 +445,31 @@ function checkServerConnection(conn) {
   openSshModal({ anchor: project ?? { connection: conn, path: "~" } });
 }
 
-/// The server menu's actions (serverUi.js openServerMenu), for the titlebar's
-/// server button; the switcher's headers use the same.
-export const serverActions = {
+/// Choose a location in the server menu (locations.js chooseLocation): the
+/// one already selected stays put; another lands on the project used there
+/// last; one with no projects yet is stood on in No project, and its folder
+/// picker opens — cancelling it leaves the project menu's empty state.
+function pickLocation(key) {
+  const choice = chooseLocation(state, key);
+  if (choice.kind === "switch") setActiveAnchor(choice.id);
+  if (choice.kind !== "pick") return;
+  const wasActive = state.activeAnchorId;
+  state.activeAnchorId = null;
+  state.location = choice.key;
+  render();
+  if (wasActive != null) emitChange();
+  apply([{ op: "setActive", id: null }, { op: "setLocation", location: choice.key }]);
+  if (choice.conn) openFolderOnServer(choice.conn);
+  else addFolder();
+}
+
+/// The server menu's actions, by the `action` locations.js names them with.
+const SERVER_ACTIONS = {
   openFolder: (conn) => openFolderOnServer(conn),
-  checkConnection: (conn) => checkServerConnection(conn),
+  reconnect: (conn) => reconnectServer(conn),
+  connection: (conn) => checkServerConnection(conn),
   forget: (conn) => forgetServer(conn),
+  connect: () => connectServer(),
 };
 
 /// Take a server out of term.hut: the saved server and every project on it
@@ -473,14 +507,28 @@ export function updateAnchor(id, patch) {
   apply([{ op: "patch", id, patch }]);
 }
 
+/// Make `id` the active anchor (null: No project) in local state, stamping
+/// its lastUsed and recording its location; returns the ops that persist the
+/// same (locations.js activationOps). Computed before the switch: No project
+/// keeps the location it was chosen in.
+function activate(id) {
+  const ops = activationOps(state, id, Date.now());
+  for (const op of ops) {
+    if (op.op === "setActive") state.activeAnchorId = op.id;
+    if (op.op === "setLocation") state.location = op.location;
+    if (op.op === "patch") Object.assign(state.anchors.find((a) => a.id === op.id), op.patch);
+  }
+  return ops;
+}
+
 /// Switch the active anchor (chip click, or the fleet palette opening an agent).
 export function setActiveAnchor(id) {
   id = resolveId(id);
   if (state.activeAnchorId === id) return;
-  state.activeAnchorId = id;
+  const ops = activate(id);
   render();
   emitChange();
-  apply([{ op: "setActive", id }]);
+  apply(ops);
   // No git refetch: emitChange pointed the status service at this root
   // (tree.js), and the watch answers with an immediate snapshot event.
 }
@@ -581,77 +629,92 @@ function renderChip(a, depth) {
 }
 
 function render() {
+  renderProjectMenu();
+  renderServerMenu();
+  for (const fn of locationListeners) fn();
+}
+
+/// The project menu: the selected location's projects (worktrees under their
+/// parent), or the words for having none there; its + Open folder…; then No
+/// project, apart from them.
+function renderProjectMenu() {
   const root = container();
   if (!root) return;
   root.textContent = "";
-  // Local projects, then one group per server — each with the way to open
-  // another folder there, the host already known.
-  root.appendChild(sectionHead(null));
-  for (const a of state.anchors.filter((x) => !x.parentId && !x.connection)) appendWithChildren(root, a);
-  root.appendChild(mkBtn("+ Open folder…", "anchor-add", addFolder));
-  for (const g of allServers()) {
-    root.appendChild(sectionHead(g.conn));
-    for (const a of g.projects) appendWithChildren(root, a);
-    root.appendChild(
-      mkBtn(`+ Open folder on ${g.conn.host}…`, "anchor-add", () => openFolderOnServer(g.conn)));
-  }
+  const model = projectMenuModel(state, { localLabel: localLabel() });
+  for (const { anchor, depth } of model.items) root.appendChild(renderChip(anchor, depth));
+  if (model.empty) root.appendChild(el("div", "title-menu-empty", model.empty));
+  const { conn } = model.open;
+  root.appendChild(mkBtn(model.open.label, "anchor-add", () => (conn ? openFolderOnServer(conn) : addFolder())));
   root.appendChild(el("div", "anchor-sep"));
   root.appendChild(renderNoProject());
-  root.appendChild(mkBtn("+ Connect a server…", "anchor-add", connectServer));
 }
 
-/// A project, followed by its nested children (worktrees).
-function appendWithChildren(root, a) {
-  root.appendChild(renderChip(a, 0));
-  for (const child of state.anchors.filter((c) => c.parentId === a.id)) {
-    root.appendChild(renderChip(child, 1));
+/// The server menu (role=menu): a radio row per location — this machine, then
+/// each server with its status badge — the selected server's actions, and
+/// + Connect a server…. titlebar.js opens it and drives its keyboard.
+function renderServerMenu() {
+  const root = serverMenu();
+  if (!root) return;
+  root.textContent = "";
+  for (const e of serverMenuEntries(state, { localLabel: localLabel() })) {
+    if (e === "-") {
+      const sep = el("div", "anchor-sep");
+      sep.setAttribute("role", "separator");
+      root.appendChild(sep);
+    } else if (e.kind === "location") {
+      root.appendChild(locationRow(e));
+    } else {
+      const item = mkBtn(e.label, "srv-action" + (e.danger ? " danger" : ""), () =>
+        SERVER_ACTIONS[e.action](e.conn));
+      item.setAttribute("role", "menuitem");
+      item.tabIndex = -1;
+      root.appendChild(item);
+    }
   }
 }
 
-/// A group's header: "This Mac" for local projects, or the server — its
-/// glyph and status badge, host, user@host, and its menu (⋯ or right-click).
-function sectionHead(conn) {
-  const head = el("div", "anchor-sect");
-  if (!conn) {
-    head.appendChild(el("span", "sect-host", localLabel()));
-    return head;
+/// One location in the server menu: its glyph (this machine's laptop, or a
+/// server's with the status badge), name and user@host:port, checked when it
+/// is the selected one.
+function locationRow(e) {
+  const row = mkBtn("", "loc-row", () => pickLocation(e.key));
+  row.dataset.location = e.key;
+  row.setAttribute("role", "menuitemradio");
+  row.setAttribute("aria-checked", String(e.selected));
+  row.tabIndex = -1;
+  row.appendChild(el("span", "loc-check", e.selected ? "✓" : ""));
+  if (e.conn) {
+    const mark = serverMark();
+    row.appendChild(mark);
+    const s = paintMark(mark, e.conn);
+    row.dataset.tone = s.tone;
+    row.title = s.tooltip;
+  } else {
+    row.appendChild(localMark());
   }
-  head.dataset.server = connKey(conn);
-  const mark = serverMark();
-  head.appendChild(mark);
-  head.appendChild(el("span", "sect-host", conn.host));
-  head.appendChild(el("span", "sect-user", connLabel(conn)));
-  const s = paintMark(mark, conn);
-  head.dataset.tone = s.tone;
-  head.title = s.tooltip;
-  const menu = (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    openServerMenu(e.clientX, e.clientY, conn, serverActions);
-  };
-  const more = mkBtn("⋯", "sect-more", menu);
-  more.title = `${conn.host} — server menu`;
-  more.setAttribute("aria-label", `Server menu for ${conn.host}`);
-  head.appendChild(more);
-  head.addEventListener("contextmenu", menu);
-  return head;
+  row.appendChild(el("span", "loc-name", e.name));
+  row.appendChild(el("span", "loc-detail", e.detail));
+  return row;
 }
 
 /// What local means where this page runs: this Mac in the app there, the
 /// machine serving the page anywhere else.
-function localLabel() {
+export function localLabel() {
   const mac = /Mac/.test(navigator.platform) && !document.documentElement.classList.contains("web");
   return mac ? "This Mac" : "Local";
 }
 
-/// Repaint the server headers' badges when a server's state moves.
-function paintServerHeads() {
-  for (const head of container()?.querySelectorAll(".anchor-sect[data-server]") ?? []) {
-    const g = allServers().find((x) => connKey(x.conn) === head.dataset.server);
-    if (!g) continue;
-    const s = paintMark(head.querySelector(".srv-mark"), g.conn);
-    head.dataset.tone = s.tone;
-    head.title = s.tooltip;
+/// Repaint the server rows' badges when a server's state moves.
+function paintServerRows() {
+  const entries = serverMenuEntries(state, { localLabel: localLabel() });
+  for (const row of serverMenu()?.querySelectorAll(".loc-row") ?? []) {
+    const e = entries.find((x) => x !== "-" && x.kind === "location" && x.key === row.dataset.location);
+    const mark = row.querySelector(".srv-mark");
+    if (!e?.conn || !mark) continue;
+    const s = paintMark(mark, e.conn);
+    row.dataset.tone = s.tone;
+    row.title = s.tooltip;
   }
 }
 
@@ -730,6 +793,7 @@ export async function initAnchors() {
         anchors: loaded.anchors,
         activeAnchorId: loaded.activeAnchorId ?? null,
         servers: Array.isArray(loaded.servers) ? loaded.servers : [],
+        location: typeof loaded.location === "string" ? loaded.location : null,
       };
       if (typeof loaded.rev === "number") rev = loaded.rev;
       epoch = loaded.epoch ?? null;
@@ -768,8 +832,8 @@ export async function initAnchors() {
   // the shared anchor state; adopt its doc so a workspace added over there
   // exists over here too — instead of being clobbered by our next mutation.
   listen("anchors://changed", (e) => takeDoc(e.payload));
-  // The server headers' badges follow each server's connection.
-  remoteStatus.subscribe(() => paintServerHeads());
+  // The server rows' badges follow each server's connection.
+  remoteStatus.subscribe(() => paintServerRows());
   // Free freshness for chips: fold every git://status snapshot into whichever
   // anchor owns that root. The active anchor's root is always watched
   // (tree.js), so its chip tracks branch switches and dirtiness with zero

@@ -342,8 +342,8 @@
          collapsing to its padding. */
       #status-path-text:empty { min-width: 1.5rem; min-height: 1em; }
       /* The remote server glyph with its status badge (serverUi.js), worn by
-         the titlebar's server button, the switcher's server headers and the
-         folder picker. The badge is the whole status at a glance: green
+         the titlebar's server button, the server menu's rows and the folder
+         picker. The badge is the whole status at a glance: green
          connected, red disconnected, yellow on the way (breathing while it
          connects), grey before anything has been asked of the server. Its
          ring is the surface it sits on, so it reads as cut out of the glyph. */
@@ -362,14 +362,18 @@
         .srv-mark[data-tone="busy"] .srv-badge { animation: none; }
       }
       /* The titlebar's server button: no plate of its own — it sits on the
-         bar, apart from the directory/branch/stats buttons beside it. A
-         disconnected server turns its host red and says so, and dims the
-         readout beside it (last-known values until it's back). */
+         bar, apart from the directory/branch/stats buttons beside it. Always
+         there: it names this machine (laptop glyph, no badge) or the selected
+         server. A disconnected server turns its host red and says so, and
+         dims the readout beside it (last-known values until it's back). */
       #status-server { -webkit-app-region: no-drag; display: flex; align-items: center;
         gap: 0.375rem; flex: none; border: 0; background: transparent; color: var(--text-alt);
         font: 0.6875rem var(--font-ui); padding: 0.375rem 0.25rem; cursor: pointer;
         white-space: nowrap; }
-      #status-server[hidden] { display: none; }
+      .loc-mark { display: inline-flex; flex: none; font-size: 0.875rem; color: var(--subtext); }
+      .loc-mark svg { display: block; }
+      .loc-mark[hidden], .srv-mark[hidden] { display: none; }
+      #status-server:hover .loc-mark { color: var(--text); }
       #status-server:hover { color: var(--text); }
       #status-server:hover .srv-mark { color: var(--text); }
       #status-server[data-tone="bad"], #status-server[data-tone="bad"] .srv-mark { color: var(--red); }
@@ -574,7 +578,7 @@
         max-height: 60vh; overflow-y: auto;
         box-shadow: 0 0.375rem 1.25rem hsla(0, 0%, 0%, 0.4); }
       .title-menu.open { display: block; }
-      #path-menu.open { display: flex; flex-direction: column; gap: 0.125rem; }
+      #path-menu.open, #server-menu.open { display: flex; flex-direction: column; gap: 0.125rem; }
       #branch-menu button { display: block; width: 100%; text-align: left;
         border: 0; background: transparent; color: var(--text-alt);
         border-radius: 0.3125rem; padding: 0.25rem 0.5rem; font-size: 0.75rem;
@@ -640,8 +644,8 @@
       body[data-files="on"] #sidebar { display: flex; }
       #tree-root { flex: 1; min-height: 0; overflow-y: auto; }
 
-      /* Anchor switcher (workspace chips) — rendered by anchors.js into the
-         titlebar's workspace path dropdown (#path-menu) */
+      /* The project menu (#path-menu, anchors.js): the selected location's
+         projects as chips, its + Open folder…, and No project */
       .anchor-chip { display: flex; align-items: center; gap: 0.375rem; padding: 0.25rem 0.375rem;
         border-radius: 0.375rem; cursor: pointer; color: var(--text-alt); overflow: hidden; }
       .anchor-chip:hover { background: var(--bg-alt); color: var(--text); }
@@ -660,20 +664,27 @@
         color: var(--subtext); border-radius: 0.375rem; padding: 0.25rem 0.375rem; margin-top: 0.125rem;
         cursor: pointer; font-size: 0.6875rem; font-family: inherit; text-align: left; }
       .anchor-add:hover { border-color: var(--accent); color: var(--text); }
-      /* Group headers: "This Mac", then each server — glyph + badge, host,
-         user@host, and its ⋯ menu (anchors.js sectionHead). */
-      .anchor-sect { display: flex; align-items: center; gap: 0.4375rem;
-        padding: 0.5rem 0.375rem 0.1875rem; font-size: 0.6875rem; color: var(--subtext); }
-      .anchor-sect:first-child { padding-top: 0.25rem; }
-      .anchor-sect .srv-mark { font-size: 0.8125rem; --srv-ring: var(--surface); }
-      .anchor-sect .sect-host { font-weight: 600; color: var(--subtext); white-space: nowrap; }
-      .anchor-sect[data-tone="bad"] .sect-host { color: var(--red); }
-      .anchor-sect .sect-user { flex: 1; min-width: 0; color: var(--ctp-overlay1);
-        font-size: 0.625rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .anchor-sect .sect-more { border: 0; background: transparent; color: var(--subtext);
-        font-size: 0.8125rem; line-height: 1; padding: 0 0.25rem; cursor: pointer;
-        border-radius: 0.25rem; }
-      .anchor-sect .sect-more:hover { color: var(--text); background: var(--bg-alt); }
+      /* The server menu (anchors.js renderServerMenu): a checked radio row per
+         location — this machine, then each server with its badge, host and
+         user@host:port — then the selected server's actions and
+         + Connect a server…. */
+      #server-menu button { display: flex; align-items: center; gap: 0.4375rem; width: 100%;
+        border: 0; background: transparent; color: var(--text-alt); border-radius: 0.3125rem;
+        padding: 0.3125rem 0.5rem; font: 0.75rem var(--font-ui); text-align: left;
+        cursor: pointer; white-space: nowrap; }
+      #server-menu button:hover, #server-menu button:focus-visible { background: var(--bg-alt);
+        color: var(--text); outline: none; }
+      .loc-row .loc-check { flex: none; width: 0.75rem; color: var(--accent); }
+      .loc-row .srv-mark, .loc-row .loc-mark { font-size: 0.8125rem; --srv-ring: var(--surface); }
+      .loc-row:hover .srv-mark, .loc-row:focus-visible .srv-mark { --srv-ring: var(--bg-alt); }
+      .loc-row .loc-name { font-weight: 600; }
+      .loc-row[aria-checked="true"] .loc-name { color: var(--accent); }
+      .loc-row[data-tone="bad"] .loc-name { color: var(--red); }
+      .loc-row .loc-detail { flex: 1; min-width: 0; color: var(--ctp-overlay1); font-size: 0.625rem;
+        overflow: hidden; text-overflow: ellipsis; }
+      #server-menu .srv-action { padding-left: 1.6875rem; }
+      #server-menu .srv-action.danger:hover, #server-menu .srv-action.danger:focus-visible {
+        color: var(--red); }
       .anchor-sep { height: 1px; background: var(--border); margin: 0.375rem 0.125rem 0.25rem; }
 
       /* Open folder on a server (serverPicker.js): the server it's on, a path
@@ -2045,10 +2056,11 @@
         </svg>
       </button>
       <div id="session-status" data-tauri-drag-region>
-        <!-- The remote server: glyph + status badge (serverUi.js, added by
-             titlebar.js), host, and the state in words when it isn't a
-             quiet connection. Hidden for a local project. -->
-        <button id="status-server" hidden aria-haspopup="menu">
+        <!-- Where you are: this machine, or a server with its glyph + status
+             badge (serverUi.js, added by titlebar.js), host, and the state in
+             words when it isn't a quiet connection. Opens #server-menu. -->
+        <button id="status-server" aria-haspopup="menu" aria-expanded="false"
+          aria-controls="server-menu">
           <span id="status-server-host"></span>
           <span id="status-server-state" hidden></span>
         </button>
@@ -2129,8 +2141,9 @@
         </button>
       </div>
     </header>
-    <!-- Titlebar dropdowns; #path-menu is filled by anchors.js, the others by
-         titlebar.js when opened. -->
+    <!-- Titlebar dropdowns; #server-menu and #path-menu are filled by
+         anchors.js, the branch menu by titlebar.js when opened. -->
+    <div id="server-menu" class="title-menu" role="menu" aria-label="Locations"></div>
     <div id="path-menu" class="title-menu"></div>
     <div id="branch-menu" class="title-menu"></div>
     <div id="main">

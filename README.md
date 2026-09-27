@@ -184,7 +184,7 @@ forces the scan.
 
 ## Remote development
 
-Connect a remote server once (workspace menu ▸ **+ Connect a server…**, which
+Connect a remote server once (server menu ▸ **+ Connect a server…**, which
 opens **Connect to a remote server**; it connects over SSH using your `~/.ssh`
 keys and config) and term.hut runs `hut-server` there, a small resident server
 modeled on Zed's remote server. It serves files, git, search, file watching
@@ -192,13 +192,18 @@ and language servers. Because it outlives the connection, a laptop that
 sleeps or changes networks reconnects to the same server, nothing in flight
 is lost, and language servers stay warm.
 
-The server stays in the workspace menu, with its projects grouped under it
-and a green or red badge for whether it's connected. **+ Open folder on
-{server}…** opens another project there without typing the host again: the
-picker lists the git repositories it finds in your home folder (and one level
-into `~/code`, `~/src`, `~/projects` and the like) and completes paths as you
-type. The titlebar reads server, folder, branch, then ahead/behind and line
-changes; the server's menu has Reconnect, Connection… and Forget server.
+The server button at the left of the titlebar names where you are: this
+machine, or a server with a green or red badge for whether it's connected. Its
+menu lists every location, this machine and each saved server, with the
+selected one checked. Choosing one opens the project you used there last, or
+its folder picker when you have none there yet. With a server selected, the
+same menu has Open folder on {server}…, Reconnect, Connection… and Forget
+server. The project menu beside it lists only the selected location's
+projects. Its **+ Open folder on {server}…** opens another project there
+without typing the host again: the picker lists the git repositories it finds
+in your home folder (and one level into `~/code`, `~/src`, `~/projects` and
+the like) and completes paths as you type. The titlebar reads server, folder,
+branch, then ahead/behind and line changes.
 
 - **Install.** The first connect installs the server to
   `~/.hut_server/hut-server-stable-<version>`, at exactly the app's version.

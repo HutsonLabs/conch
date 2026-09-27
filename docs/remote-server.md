@@ -1,9 +1,10 @@
 # term.hut's remote server (hut-server)
 
-When you open a workspace on a remote server (workspace menu ▸
+When you open a workspace on a remote server (server menu ▸
 **+ Connect a server…**, which opens **Connect to a remote server** and
-connects over SSH using your `~/.ssh` keys and config, then **+ Open folder
-on {server}…** for each project after that), term.hut runs a small server
+connects over SSH using your `~/.ssh` keys and config; after that, select the
+server in the server menu and use the project menu's **+ Open folder on
+{server}…** for each project), term.hut runs a small server
 there, `hut-server`, the way Zed runs its remote server. It holds the files,
 git, search, file watching and language servers for the workspace, and it keeps
 running across dropped connections. When your laptop sleeps or the Wi-Fi

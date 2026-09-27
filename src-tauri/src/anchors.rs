@@ -8,10 +8,12 @@
 //    every surface (GUI webview + serve-web browsers via web/dispatch) goes
 //    through the same serialized path;
 //  - clients mutate via `anchors_apply` ops (upsert / patch / remove /
-//    setActive, and upsertServer / removeServer for the saved remote servers
-//    the switcher groups projects under) instead of writing whole blobs, so
-//    two clients' changes interleave instead of last-writer-wins clobbering
-//    each other;
+//    setActive, upsertServer / removeServer for the saved remote servers the
+//    titlebar's server menu lists, and setLocation for the location selected
+//    there — "local" or a server's key — so standing in No project on a
+//    server survives a restart) instead of writing whole blobs, so two
+//    clients' changes interleave instead of last-writer-wins clobbering each
+//    other;
 //  - every change is persisted tmp+rename (mirroring workspace.rs::persist)
 //    so a crash mid-save can't leave a half-written file;
 //  - a corrupt file is never silently replaced: the bytes are preserved as
@@ -272,6 +274,19 @@ fn apply_ops(
                     }
                     (_, None) => {}
                 }
+                // A restart must never land on a server that is gone: the
+                // location it named goes back to this machine.
+                if kind == "removeServer" && doc.get("location").and_then(Value::as_str) == Some(&key) {
+                    doc["location"] = json!("local");
+                }
+            }
+            "setLocation" => {
+                let location = op
+                    .get("location")
+                    .filter(|l| l.is_string() || l.is_null())
+                    .cloned()
+                    .ok_or("setLocation: location must be a string or null")?;
+                doc["location"] = location;
             }
             other => return Err(format!("unknown anchors op: {other:?}")),
         }

@@ -5,6 +5,8 @@
 // and broadcasts the full doc with a monotonically increasing `rev`. This
 // module decides how a client folds that doc into its local view; it is DOM-
 // free so bun can test it directly.
+import { namesPlace } from "./locations.js";
+import { LOCAL_HOST } from "./hostPaths.js";
 
 /// Should `incoming` (a doc carrying `rev` + `epoch`) replace what we have at
 /// `local` ({ rev, epoch })? Stale and duplicate echoes — including the
@@ -63,6 +65,8 @@ export function healActive(anchors, activeId, ...fallbacks) {
 /// yank this window over to it, so the local choice survives as long as its
 /// anchor still exists — "No project" included — and only a vanished anchor
 /// falls back to the doc's active (then the first anchor, then "No project").
+/// The selected location is the same kind of state, and falls back the same
+/// way once it names no place.
 ///
 /// Returns { state, activeChanged } — activeChanged means the anchor this
 /// client is looking at is no longer the same place (different id, path, or
@@ -81,5 +85,9 @@ export function adoptDoc(local, incoming) {
   // Saved servers (anchors.rs upsertServer / removeServer) are shared state
   // like the anchor list, so they are the backend's verbatim too.
   const servers = Array.isArray(incoming.servers) ? incoming.servers : [];
-  return { state: { anchors, activeAnchorId, servers }, activeChanged };
+  // The selected location (locations.js) is per-client like the active
+  // anchor: kept while it still names a place, else the doc's, else local.
+  const shared = { anchors, activeAnchorId, servers };
+  const location = [local.location, incoming.location].find((l) => namesPlace(shared, l)) ?? LOCAL_HOST;
+  return { state: { ...shared, location }, activeChanged };
 }

@@ -29,6 +29,13 @@ export function hostKey(conn) {
   return `${conn.user ?? ""}@${conn.host}:${conn.port ?? 0}`;
 }
 
+/// How a connection reads to a human: `user@host:port`, omitting the parts it
+/// doesn't carry. The one rendering of a connection (anchors.js re-exports it
+/// for the chrome; locations.js labels the server menu's rows with it).
+export function connLabel(c) {
+  return `${c.user ? `${c.user}@` : ""}${c.host}${c.port ? `:${c.port}` : ""}`;
+}
+
 /// Are two things on the same filesystem? The precondition for comparing any
 /// two paths at all.
 export const sameHost = (a, b) => hostKey(a) === hostKey(b);
