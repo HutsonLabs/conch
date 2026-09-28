@@ -53,6 +53,11 @@ Undo -Daemon: remove the sign-in task and stop the server.
 .\termhut-wsl.ps1 -Daemon
 
 .EXAMPLE
+# This file is unsigned, so a downloaded copy is refused by the default
+# execution policy; termhut-wsl.cmd runs it with the policy lifted:
+termhut-wsl.cmd -Distro AlmaLinux-9
+
+.EXAMPLE
 # Without a local copy (termhut-wsl.sh is fetched from the same release):
 & ([scriptblock]::Create((irm https://github.com/HutsonLabs/termhut.hutsonlabs.com/releases/latest/download/termhut-wsl.ps1)))
 #>

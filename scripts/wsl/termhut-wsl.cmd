@@ -1,0 +1,32 @@
+@echo off
+rem term.hut on Windows via WSL 2: double-click, or run from cmd/PowerShell
+rem with the same flags as termhut-wsl.ps1 (e.g. termhut-wsl.cmd -Distro AlmaLinux-9 -Daemon).
+rem
+rem Why this file exists: termhut-wsl.ps1 is not Authenticode-signed, and a
+rem downloaded .ps1 carries the Mark of the Web, so the default execution
+rem policy (RemoteSigned) refuses to run it. Policy does not apply to batch
+rem files, and -ExecutionPolicy Bypass on the command line lifts it for this
+rem one process without touching the machine's setting.
+rem
+rem Uses the termhut-wsl.ps1 next to this file when there is one, else fetches
+rem the latest release's copy. Keep this file ASCII with CRLF line endings.
+setlocal
+set "PS1=%~dp0termhut-wsl.ps1"
+if exist "%PS1%" goto run
+set "PS1=%TEMP%\termhut-wsl.ps1"
+echo ==^> fetching termhut-wsl.ps1
+curl.exe -fsSL -o "%PS1%" https://github.com/HutsonLabs/termhut.hutsonlabs.com/releases/latest/download/termhut-wsl.ps1
+if errorlevel 1 (
+  echo termhut-wsl: couldn't download termhut-wsl.ps1 1>&2
+  goto fail
+)
+:run
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%PS1%" %*
+if errorlevel 1 goto fail
+endlocal
+exit /b 0
+:fail
+rem A double-clicked window would close before the error could be read.
+echo %CMDCMDLINE% | find /i "/c" >nul && pause
+endlocal
+exit /b 1

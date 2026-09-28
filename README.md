@@ -267,6 +267,12 @@ checkout:
 & ([scriptblock]::Create((irm https://github.com/HutsonLabs/termhut.hutsonlabs.com/releases/latest/download/termhut-wsl.ps1)))
 ```
 
+The script is not Authenticode-signed, so a *downloaded* `termhut-wsl.ps1` is
+refused by the default execution policy. Run
+[`termhut-wsl.cmd`](scripts/wsl/termhut-wsl.cmd) instead (double-click, or
+`termhut-wsl.cmd -Distro AlmaLinux-9 -Daemon`): it takes the same flags and
+runs the `.ps1` with the policy lifted for that one process.
+
 Inside WSL, [`termhut-wsl.sh`](scripts/wsl/termhut-wsl.sh) does the same work
 on its own (`install`, `start`, `stop`, `url`, `open`).
 

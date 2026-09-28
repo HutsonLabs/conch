@@ -290,7 +290,10 @@ cmd_start() {
   check_installed
   if server_up; then print_url; return; fi
   mkdir -p "$WSL_DIR"
-  setsid -f "$0" serve >>"$LOG" 2>&1 </dev/null
+  # Through bash and by absolute path: run as `bash termhut-wsl.sh start`, $0
+  # is a bare relative name that setsid would look up on PATH, and the file
+  # need not be executable.
+  setsid -f bash "$(readlink -f "$0")" serve >>"$LOG" 2>&1 </dev/null
   wait_up
 }
 
