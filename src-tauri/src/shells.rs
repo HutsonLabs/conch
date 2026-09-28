@@ -90,8 +90,29 @@ fn home() -> Result<PathBuf, String> {
 /// Absolute path to the `tmux` binary, or None when it isn't installed.
 /// Searches beyond `PATH`: a GUI launch's PATH is the bare launchd default,
 /// and would call every Homebrew tmux missing.
+///
+/// Under Flatpak the answer is the HOST's tmux, asked of the host: the
+/// sandbox's /usr is the runtime's, so a filesystem probe from in here calls
+/// an apt-installed tmux missing however many times the user installs it.
+/// Not cached, for the same reason — the install offer re-probes after the
+/// user runs the install command.
 pub fn tmux_path() -> Option<PathBuf> {
+    if crate::hostspawn::under_flatpak() {
+        return host_tmux_path();
+    }
     core_pty::find_tmux(std::env::var_os("HOME").as_deref().map(Path::new))
+}
+
+/// The same search as `find_tmux`, run by the host's `sh`.
+fn host_tmux_path() -> Option<PathBuf> {
+    let script = format!(
+        "for d in {REMOTE_BIN_DIRS}; do \
+           if [ -x \"$d/tmux\" ]; then printf %s \"$d/tmux\"; exit 0; fi; \
+         done; exit 1"
+    );
+    let out = crate::hostspawn::command("sh").arg("-c").arg(script).output().ok()?;
+    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.success() && path.starts_with('/')).then(|| PathBuf::from(path))
 }
 
 /// `$HOME/.term-hut`.
@@ -101,7 +122,8 @@ fn hut_dir() -> Result<PathBuf, String> {
 
 /// This machine's tmux server (`tmux -L hut`, configured from `$HOME`).
 fn local_tmux() -> Result<Tmux, String> {
-    Tmux::new(SOCKET, &home()?).map_err(|e| e.to_string())
+    let bin = tmux_path().ok_or("tmux is not installed")?;
+    Ok(Tmux::at(bin, SOCKET, &home()?, crate::hostspawn::wrap_command))
 }
 
 /// Is this error tmux's way of saying "nobody is home"? A list against a
@@ -152,7 +174,7 @@ pub fn tmux_probe() -> TmuxInfo {
     let Some(bin) = tmux_path() else {
         return TmuxInfo { install_hint: hint, socket: SOCKET.into(), ..Default::default() };
     };
-    let version = core_pty::probe_version(&bin);
+    let version = core_pty::probe_version_via(&bin, crate::hostspawn::wrap_command);
     let ok = version.as_deref().map(version_ok).unwrap_or(false);
     TmuxInfo {
         // A binary that will not report a version is a binary we should not
@@ -174,7 +196,7 @@ pub fn tmux_probe() -> TmuxInfo {
 #[tauri::command(async)]
 pub fn tmux_style(style: TmuxStyle) -> Result<(), String> {
     let Ok(tmux) = local_tmux() else { return Ok(()) };
-    let version = core_pty::probe_version(tmux.bin()).unwrap_or_default();
+    let version = core_pty::probe_version_via(tmux.bin(), crate::hostspawn::wrap_command).unwrap_or_default();
     core_pty::write_conf(&home()?, &style, &tmux.bin().to_string_lossy(), &version)
         .map_err(|e| e.to_string())?;
     tmux.reload().map_err(|e| e.to_string())
@@ -946,5 +968,27 @@ mod tests {
         assert_eq!(parse_field(out, "nope"), None);
         assert_eq!(install_hint_for("Darwin"), "brew install tmux");
         assert_eq!(install_hint_for("Linux"), "sudo apt install tmux");
+    }
+}
+
+/// Run inside the Flatpak against the host's tmux: `flatpak run
+/// --command=<this test binary> com.hutsonlabs.termhut --ignored
+/// host_tmux`. The sandbox's own filesystem has no tmux, so every step
+/// passing means it went through the host.
+#[cfg(test)]
+mod flatpak_host {
+    use super::*;
+
+    #[test]
+    #[ignore = "needs a Flatpak sandbox and tmux on the host"]
+    fn host_tmux_is_found_and_driven() {
+        assert!(crate::hostspawn::under_flatpak(), "run this inside the Flatpak");
+        let info = tmux_probe();
+        assert!(info.available, "probe: path={:?} version={:?}", info.path, info.version);
+        let tmux = local_tmux().unwrap();
+        tmux.prepare("fp-test", "hut_fptest", Some("/tmp"), Some("/bin/sh"), &[]).unwrap();
+        assert!(tmux_list().unwrap().contains("hut_fptest"));
+        tmux_kill(vec!["hut_fptest".into()]).unwrap();
+        assert!(!tmux_list().unwrap().contains("hut_fptest"));
     }
 }

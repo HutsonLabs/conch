@@ -77,8 +77,9 @@ hangup ladder, `killpg` on the foreground group).
   and leans on the ladder above. This was a real latent bug, not a theoretical
   one.
 - `env_remove` cannot cross the boundary (the portal takes variables to set, not
-  to unset), so a host-session `TMUX` survives into a tmux pane and the client
-  refuses to nest. Narrow; documented at the call site.
+  to unset), so a host-session `TMUX` would survive into a tmux pane and the
+  client would refuse to nest. The tmux paths unset it with `env -u` on the host
+  side instead (`hostspawn::wrap_command`, and the client argv in pty_spawn).
 
 ### The controlling terminal: neither side can hold it
 
@@ -131,9 +132,12 @@ degradation, not a crash, and each wants its own thought about whether host or
 sandbox is right:
 
 - ~~the login shell~~ — done, see above.
-- `shells.rs` — `tmux_path()` probes filesystem prefixes that do not exist in the
-  sandbox, so tmux reads as "not installed" and panes fall back to Tier 1. Safe,
-  but it silently costs persistent shells.
+- ~~`shells.rs` tmux~~ — done (26.9.16). The probe looked in the sandbox, so an
+  apt-installed tmux read as missing and the launch offer came back after every
+  install. `tmux_path()` now asks the host's `sh`, every hut_core tmux call goes
+  through `hostspawn::wrap_command` (removed env vars become `env -u` on the host
+  side), and the pane's client is `env -u TMUX -u TMUX_PANE tmux …` so a host
+  `$TMUX` no longer makes it refuse to nest.
 - `lsp.rs` / `ui/src/lsp.js` — `bunx`-launched servers; the editor loses
   completions.
 - `agents.rs`, `answers.rs`, `fleet.rs` — `/bin/sh` and `ps`. Under host-spawn

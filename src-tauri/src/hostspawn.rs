@@ -159,6 +159,48 @@ pub fn command<S: AsRef<std::ffi::OsStr>>(prog: S) -> std::process::Command {
     std::process::Command::new(prog)
 }
 
+/// Rewrite a fully-built one-shot `Command` to run on the host: the
+/// `std::process` counterpart of `wrap_session`, for callers (hut_core's tmux
+/// driver) that build their own. cwd and set variables become flags; removed
+/// variables, which the portal cannot carry, become `env -u` on the far side
+/// -- which is what keeps a host-session `$TMUX` from making tmux refuse to
+/// nest. Outside a Flatpak this is the identity function.
+pub fn wrap_command(cmd: std::process::Command) -> std::process::Command {
+    #[cfg(target_os = "linux")]
+    if under_flatpak() {
+        let mut out = std::process::Command::new(FLATPAK_SPAWN);
+        out.arg("--host");
+        if let Some(dir) = cmd.get_current_dir() {
+            let mut flag = std::ffi::OsString::from("--directory=");
+            flag.push(dir);
+            out.arg(flag);
+        }
+        let mut unset = Vec::new();
+        for (k, v) in cmd.get_envs() {
+            match v {
+                Some(v) => {
+                    let mut flag = std::ffi::OsString::from("--env=");
+                    flag.push(k);
+                    flag.push("=");
+                    flag.push(v);
+                    out.arg(flag);
+                }
+                None => unset.push(k.to_os_string()),
+            }
+        }
+        out.arg("--");
+        if !unset.is_empty() {
+            out.arg("env");
+            for k in unset {
+                out.arg("-u").arg(k);
+            }
+        }
+        out.arg(cmd.get_program()).args(cmd.get_args());
+        return out;
+    }
+    cmd
+}
+
 /// The user's login shell **on the host**, when there is a host to ask.
 ///
 /// `$SHELL` in this process describes the runtime, not the user: inside the

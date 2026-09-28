@@ -157,8 +157,25 @@ pub fn version_ok(v: &str) -> bool {
 
 /// `tmux -V` of `bin`, parsed.
 pub fn probe_version(bin: &Path) -> Option<String> {
-    let out = Command::new(bin).arg("-V").output().ok()?;
+    probe_version_via(bin, direct)
+}
+
+/// [`probe_version`], run through `wrap` (see [`Wrap`]).
+pub fn probe_version_via(bin: &Path, wrap: Wrap) -> Option<String> {
+    let mut cmd = Command::new(bin);
+    cmd.arg("-V");
+    let out = wrap(cmd).output().ok()?;
     parse_version(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// Rewrites a fully-built tmux invocation before it runs. The identity
+/// everywhere but a Flatpak, where tmux is the host's and every call has to
+/// cross the sandbox (the app's `hostspawn::wrap_command`).
+pub type Wrap = fn(Command) -> Command;
+
+/// The identity [`Wrap`].
+pub fn direct(cmd: Command) -> Command {
+    cmd
 }
 
 // --- the generated config ------------------------------------------------------------
@@ -400,6 +417,7 @@ pub struct Tmux {
     bin: PathBuf,
     socket: String,
     home: PathBuf,
+    wrap: Wrap,
 }
 
 impl Tmux {
@@ -407,7 +425,13 @@ impl Tmux {
     /// is found on PATH or the usual install prefixes.
     pub fn new(socket: &str, home: &Path) -> Result<Tmux, CoreError> {
         let bin = find_tmux(Some(home)).ok_or_else(|| CoreError::NotInstalled("tmux".into()))?;
-        Ok(Tmux { bin, socket: socket.to_string(), home: home.to_path_buf() })
+        Ok(Tmux::at(bin, socket, home, direct))
+    }
+
+    /// tmux at `bin`, found by the caller, with every invocation passed
+    /// through `wrap` — for a binary this process cannot run directly.
+    pub fn at(bin: PathBuf, socket: &str, home: &Path, wrap: Wrap) -> Tmux {
+        Tmux { bin, socket: socket.to_string(), home: home.to_path_buf(), wrap }
     }
 
     /// The binary this drives.
@@ -424,7 +448,7 @@ impl Tmux {
         if path.is_file() {
             return Ok(path);
         }
-        let version = probe_version(&self.bin).unwrap_or_default();
+        let version = probe_version_via(&self.bin, self.wrap).unwrap_or_default();
         write_conf(&self.home, &TmuxStyle::default(), &self.bin.to_string_lossy(), &version)
     }
 
@@ -442,7 +466,8 @@ impl Tmux {
     }
 
     fn run_cmd(&self, mut cmd: Command, args: &[&str]) -> Result<String, CoreError> {
-        let out = cmd.args(args).output()?;
+        cmd.args(args);
+        let out = (self.wrap)(cmd).output()?;
         if !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
             return Err(CoreError::Process(if err.is_empty() {

@@ -362,7 +362,16 @@ fn pty_spawn(
                 // Project session and window first, so the client below has
                 // something to pin itself to.
                 shells::prepare_local(project, name, cwd.as_deref(), Some(&shell), &inherit)?;
-                let mut cmd = disclaim::session_command(bin.as_os_str());
+                let mut cmd = if hostspawn::under_flatpak() {
+                    // env_remove below cannot cross to the host (see
+                    // hostspawn), so the unset happens over there.
+                    let mut cmd = portable_pty::CommandBuilder::new("env");
+                    cmd.args(["-u", "TMUX", "-u", "TMUX_PANE"]);
+                    cmd.arg(bin.as_os_str());
+                    cmd
+                } else {
+                    disclaim::session_command(bin.as_os_str())
+                };
                 cmd.args(shells::attach_args(project, name)?);
                 // See shells::tmux_cmd — an inherited $TMUX makes every client
                 // refuse to nest.
