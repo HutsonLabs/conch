@@ -1386,6 +1386,120 @@ mod tests {
         assert_eq!(decide_stop(&f), StopAction::RefuseUnverified { pid: 4242 });
     }
 
+    // --- Flatpak: pids from another sandbox ---------------------------------
+
+    fn state(pid_ns: Option<&str>) -> serde_json::Value {
+        let mut st = serde_json::json!({ "pid": 2, "port": 6767 });
+        if let Some(ns) = pid_ns {
+            st["pidNs"] = serde_json::json!(ns);
+        }
+        st
+    }
+
+    #[test]
+    fn liveness_trusts_the_pid_inside_the_same_pid_namespace() {
+        let st = state(Some("pid:[4026531836]"));
+        assert_eq!(liveness(&st, Some("pid:[4026531836]"), false), Liveness::Pid(2));
+    }
+
+    #[test]
+    fn liveness_probes_a_server_in_another_pid_namespace() {
+        // Every `flatpak run` is its own PID namespace: pid 2 over there is
+        // some unrelated process (or nothing) over here.
+        let st = state(Some("pid:[4026532001]"));
+        assert_eq!(liveness(&st, Some("pid:[4026532002]"), true), Liveness::Probe);
+    }
+
+    #[test]
+    fn liveness_probes_a_server_that_predates_pid_ns_from_inside_a_sandbox() {
+        assert_eq!(liveness(&state(None), Some("pid:[4026532002]"), true), Liveness::Probe);
+    }
+
+    #[test]
+    fn liveness_keeps_the_pid_where_namespaces_are_unknowable() {
+        // macOS: no /proc, one pid space.
+        assert_eq!(liveness(&state(None), None, false), Liveness::Pid(2));
+    }
+
+    #[test]
+    fn server_probe_sees_a_listener_and_not_a_closed_port() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let up = serde_json::json!({ "port": port, "host": "0.0.0.0" });
+        assert!(server_answers(&up));
+        // Not the freed port: a parallel test can bind it the moment it's
+        // dropped. Port 1 (tcpmux) is nobody's in practice.
+        let down = serde_json::json!({ "port": 1, "host": "127.0.0.1" });
+        assert!(!server_answers(&down));
+        assert!(!server_answers(&serde_json::json!({ "port": 0 })));
+    }
+
+    #[test]
+    fn a_flatpak_daemon_is_a_fresh_sandbox_launched_on_the_host() {
+        // Forking inside our sandbox dies with it; the host starts a new one,
+        // detached, with the same flags minus --daemon.
+        // Its output goes to a log, since nobody is left to read it.
+        let args = ["web".to_string(), "--port".into(), "7000".into()];
+        assert_eq!(
+            flatpak_daemon_argv("com.hutsonlabs.termhut", &args, "/home/u/.term.hut/web/daemon.log"),
+            [
+                "sh",
+                "-c",
+                r#"log=$1; shift; exec setsid -f "$@" >>"$log" 2>&1 </dev/null"#,
+                "sh",
+                "/home/u/.term.hut/web/daemon.log",
+                "flatpak",
+                "run",
+                "com.hutsonlabs.termhut",
+                "web",
+                "--port",
+                "7000"
+            ]
+        );
+    }
+
+    // --- launch at login on Linux: a systemd user unit -------------------------
+
+    #[test]
+    fn systemd_quoting_leaves_plain_words_alone() {
+        assert_eq!(systemd_quote("/usr/bin/term-hut"), "/usr/bin/term-hut");
+        assert_eq!(systemd_quote("--port"), "--port");
+    }
+
+    #[test]
+    fn systemd_quoting_protects_spaces_specifiers_and_variables() {
+        assert_eq!(systemd_quote("My Projects"), "\"My Projects\"");
+        // % is a unit specifier and $ a variable reference in ExecStart.
+        assert_eq!(systemd_quote("100%"), "\"100%%\"");
+        assert_eq!(systemd_quote("$HOME"), "\"$$HOME\"");
+        assert_eq!(systemd_quote(r#"a"b\c"#), r#""a\"b\\c""#);
+    }
+
+    #[test]
+    fn a_desktop_unit_lives_and_dies_with_the_graphical_session() {
+        // The server is also the GUI host (a desktop launch hands its window to
+        // it), so it must run on the session's display.
+        let unit = systemd_unit(&["/usr/bin/term-hut".into(), "web".into()], false);
+        assert!(unit.contains("ExecStart=/usr/bin/term-hut web\n"), "{unit}");
+        assert!(unit.contains("PartOf=graphical-session.target"), "{unit}");
+        assert!(unit.contains("After=graphical-session.target"), "{unit}");
+        assert!(unit.contains("WantedBy=graphical-session.target"), "{unit}");
+        assert!(unit.contains("Restart=on-failure"), "{unit}");
+    }
+
+    #[test]
+    fn a_headless_unit_brings_its_own_display() {
+        // GTK won't init without a display, even for a windowless server.
+        let unit = systemd_unit(&["/usr/bin/term-hut".into(), "web".into()], true);
+        assert!(
+            unit.contains("ExecStart=xvfb-run -a -s \"-screen 0 1280x800x24 -nolisten tcp\" /usr/bin/term-hut web\n"),
+            "{unit}"
+        );
+        assert!(unit.contains("WantedBy=default.target"), "{unit}");
+        assert!(!unit.contains("graphical-session"), "{unit}");
+        assert!(unit.contains("Restart=on-failure"), "{unit}");
+    }
+
     #[test]
     fn process_identity_check_recognizes_our_own_process() {
         let me = std::process::id() as i32;
