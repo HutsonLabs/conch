@@ -1,0 +1,191 @@
+// Locations, pure: where the titlebar's two menus get their rows (owner
+// request 2026-09-26: "The server menu should show all the options. The
+// project menu should only show projects based on the selected location.").
+//
+// A location is this machine or one saved server, keyed by hostKey ("local",
+// or `user@host:port` the way SshConn::key spells it). The server button's
+// menu lists every location and, for a server, that server's actions; the
+// project menu lists only the selected location's projects. Choosing a
+// location lands on its most recently used project (anchors carry
+// `lastUsed`, stamped on every switch), or, with none there yet, opens that
+// location's folder picker.
+//
+// The selected location is the active project's, when there is one. With
+// "No project" it is the doc's `location` (anchors.rs setLocation), so
+// standing in No project on a server keeps that server selected.
+//
+// A location stays put until it names nothing: losing the project you stood
+// in (its ×, or another client removing it) lands on the most recent project
+// left at the same location, else No project there — never the doc's first
+// anchor, which may be anywhere. Only a location that is gone (its server
+// forgotten) gives way to this machine.
+//
+// DOM-free so bun can test it; anchors.js and titlebar.js render it.
+import { hostKey, connLabel, LOCAL_HOST } from "./hostPaths.js";
+import { serverGroups } from "./servers.js";
+
+/// The location key of a connection: "local" for none.
+export function locationKey(conn) {
+  return hostKey(conn ?? null);
+}
+
+/// Every server there is to stand on, keyed: the saved ones and any a project
+/// names (servers.js serverGroups, which fixes the order).
+function serverPlaces(state) {
+  return new Map(serverGroups(state.servers, state.anchors ?? []).map((g) => [g.key, g.conn]));
+}
+
+/// The server at location `key`; null for this machine or a key that names
+/// nothing.
+export function locationConn(state, key) {
+  return serverPlaces(state).get(key) ?? null;
+}
+
+/// Does `key` name a place in `state` — this machine, or a server it knows?
+export function namesPlace(state, key) {
+  return key === LOCAL_HOST || (typeof key === "string" && serverPlaces(state).has(key));
+}
+
+/// The selected location's key, from `{ anchors, activeAnchorId, servers,
+/// location }`: the active project's location, else a `location` that still
+/// names this machine or a known server, else "local".
+export function selectedLocation(state) {
+  const active = state.anchors.find((a) => a.id === state.activeAnchorId);
+  if (active) return locationKey(active.connection);
+  return namesPlace(state, state.location) ? state.location : LOCAL_HOST;
+}
+
+/// What a location is called: this machine's label, or the server's host.
+const placeName = (conn, localLabel) => (conn ? conn.host : localLabel);
+
+/// The server menu, top to bottom: a row per location (this machine, then
+/// every server in serverGroups order), then — for a selected server — its
+/// actions, then "+ Connect a server…". "-" separates the groups.
+///
+/// Location rows: `{ kind: "location", key, conn, name, detail, selected }`.
+/// Actions: `{ kind: "action", action, label, conn?, danger? }`, `action`
+/// one of openFolder, reconnect, connection, forget, connect.
+export function serverMenuEntries(state, { localLabel }) {
+  const selected = selectedLocation(state);
+  const row = (key, conn) => ({
+    kind: "location",
+    key,
+    conn,
+    name: placeName(conn, localLabel),
+    detail: conn ? connLabel(conn) : "",
+    selected: key === selected,
+  });
+  const places = serverPlaces(state);
+  const entries = [row(LOCAL_HOST, null), ...[...places].map(([key, conn]) => row(key, conn))];
+  const conn = locationConn(state, selected);
+  if (conn) {
+    const act = (action, label) => ({ kind: "action", action, label, conn });
+    entries.push(
+      "-",
+      act("openFolder", `Open folder on ${conn.host}…`),
+      act("reconnect", "Reconnect"),
+      act("connection", "Connection…"),
+      "-",
+      { ...act("forget", "Forget server…"), danger: true },
+    );
+  }
+  entries.push("-", { kind: "action", action: "connect", label: "+ Connect a server…" });
+  return entries;
+}
+
+/// The anchors at location `key`, worktrees included, in doc order.
+const anchorsAt = (anchors, key) => anchors.filter((a) => locationKey(a.connection) === key);
+
+/// The project menu for the selected location: its projects, each followed by
+/// its worktree children (`{ anchor, depth }`), the empty state's words when
+/// it has none, and its "+ Open folder…" (`{ label, conn }`).
+export function projectMenuModel(state, { localLabel }) {
+  const key = selectedLocation(state);
+  const conn = locationConn(state, key);
+  const items = [];
+  for (const a of anchorsAt(state.anchors, key).filter((x) => !x.parentId)) {
+    items.push({ anchor: a, depth: 0 });
+    for (const c of state.anchors.filter((x) => x.parentId === a.id)) items.push({ anchor: c, depth: 1 });
+  }
+  return {
+    items,
+    empty: items.length ? null : `No projects on ${placeName(conn, localLabel)} yet`,
+    open: { label: conn ? `+ Open folder on ${conn.host}…` : "+ Open folder…", conn },
+  };
+}
+
+/// The project at `key` used most recently (largest `lastUsed`, worktrees
+/// included; the earlier one wins a tie); with no recency at all, the first
+/// top-level project there; null when the location has none.
+export function mostRecentProject(anchors, key) {
+  const here = anchorsAt(anchors, key);
+  let best = null;
+  for (const a of here) {
+    if (typeof a.lastUsed === "number" && (!best || a.lastUsed > best.lastUsed)) best = a;
+  }
+  return best ?? here.find((a) => !a.parentId) ?? here[0] ?? null;
+}
+
+/// What choosing location `key` in the server menu does: `{ kind: "stay" }`
+/// for the one already selected (or a key that names nothing), `{ kind:
+/// "switch", id }` to its most recent project, or `{ kind: "pick", key, conn
+/// }` to open its folder picker when it has no projects.
+export function chooseLocation(state, key) {
+  if (key === selectedLocation(state) || !namesPlace(state, key)) return { kind: "stay" };
+  const project = mostRecentProject(state.anchors, key);
+  if (project) return { kind: "switch", id: project.id };
+  return { kind: "pick", key, conn: locationConn(state, key) };
+}
+
+/// The anchors_apply batch for switching to project `id` (null: "No
+/// project") at time `now`: setActive, a lastUsed stamp for a project, and
+/// setLocation so the location survives a restart in No project.
+export function activationOps(state, id, now) {
+  const anchor = id == null ? null : state.anchors.find((a) => a.id === id);
+  if (!anchor) {
+    return [{ op: "setActive", id: null }, { op: "setLocation", location: selectedLocation(state) }];
+  }
+  return [
+    { op: "setActive", id },
+    { op: "patch", id, patch: { lastUsed: now } },
+    { op: "setLocation", location: locationKey(anchor.connection) },
+  ];
+}
+
+/// Where to stand once the project you stood in, at location `key`, has left
+/// `state` (its anchors and servers already without it): `preferred` when that
+/// is a project at the same location (another client's active), else the most
+/// recent project left there, else No project there. A location that names
+/// nothing any more gives way to this machine, by the same rule. Returns `{
+/// id, location }`, `id` null for No project.
+export function landing(state, key, preferred = null) {
+  const at = namesPlace(state, key) ? key : LOCAL_HOST;
+  const project =
+    state.anchors.find((a) => a.id === preferred && locationKey(a.connection) === at) ??
+    mostRecentProject(state.anchors, at);
+  return { id: project?.id ?? null, location: at };
+}
+
+/// Removing anchors `ids` from `state` (its servers already updated, as a
+/// forget does) at time `now`: the state after, and the anchors_apply batch
+/// that persists it. When the removal takes where you stand — the active
+/// project, or in No project the server you stood on — you land by `landing`
+/// (a No project stays No project, on this machine if its server is gone),
+/// and the landing's lastUsed stamp and setLocation go out with the remove
+/// (activationOps). Otherwise nothing moves.
+export function removal(state, ids, now) {
+  const after = { ...state, anchors: state.anchors.filter((a) => !ids.includes(a.id)) };
+  const remove = { op: "remove", ids };
+  const active = state.anchors.find((a) => a.id === state.activeAnchorId) ?? null;
+  const was = selectedLocation(state);
+  if (active ? after.anchors.includes(active) : namesPlace(after, was)) {
+    return { ...after, ops: [remove, { op: "setActive", id: state.activeAnchorId ?? null }] };
+  }
+  const to = active ? landing(after, was) : { id: null, location: namesPlace(after, was) ? was : LOCAL_HOST };
+  const ops = activationOps({ ...after, activeAnchorId: null, location: to.location }, to.id, now);
+  const stamp = ops.find((op) => op.op === "patch");
+  const anchors = stamp
+    ? after.anchors.map((a) => (a.id === stamp.id ? { ...a, ...stamp.patch } : a))
+    : after.anchors;
+  return { ...after, anchors, activeAnchorId: to.id, location: to.location, ops: [remove, ...ops] };
+}

@@ -1,8 +1,9 @@
 // Remote servers, Zed-style (owner request 2026-09-26): a server is logged
-// into once and then lives in the workspace menu with its projects grouped
-// under it; "+ Open folder on {server}…" opens a picker on that server with
-// no host to type, listing the git repositories it discovered; the titlebar
-// reads server (glyph + status badge), folder, branch, stats.
+// into once and then lives in the server menu beside this machine; with it
+// selected, the project menu's "+ Open folder on {server}…" opens a picker on
+// that server with no host to type, listing the git repositories it
+// discovered; the titlebar reads server (glyph + status badge), folder,
+// branch, stats. The menus themselves are pinned by menus.test.js.
 //
 // The backend is harness.js's fake: a home directory on build-box with two
 // checkouts under ~/code, one of them a git repository. Nothing touches the
@@ -43,22 +44,25 @@ async function boot(doc) {
     });
     b.on("git_status", ({ path }) => ({ branch: path === APP ? "main" : null, dirty: false, op: null }));
   });
-  await ui.page.waitForFunction(() => document.querySelector("#path-menu .anchor-sect"));
+  await ui.page.waitForFunction(() => document.querySelector("#path-menu .anchor-none"));
   const ops = () => ui.backend.callsOf("anchors_apply").flatMap((c) => c.ops);
   return { ...ui, ops };
 }
 
+const BOX_KEY = "dev@build-box:22";
 const openMenu = (ui) => ui.page.click("#status-path");
+const openServerMenu = (ui) => ui.page.click("#status-server");
 
 describe.skipIf(!ready)("remote servers", () => {
   test("a saved server with no project open is still listed, with a way to open a folder there", async () => {
-    const ui = await boot({ anchors: [], activeAnchorId: null, servers: [BOX] });
+    const ui = await boot({ anchors: [], activeAnchorId: null, servers: [BOX], location: BOX_KEY });
     try {
-      const head = ui.page.locator('#path-menu .anchor-sect[data-server="dev@build-box:22"]');
-      expect(await head.locator(".sect-host").textContent()).toBe("build-box");
-      expect(await head.locator(".srv-mark").getAttribute("data-tone")).toBe("idle");
+      await openServerMenu(ui);
+      const row = ui.page.locator(`#server-menu .loc-row[data-location="${BOX_KEY}"]`);
+      expect(await row.locator(".loc-name").textContent()).toBe("build-box");
+      expect(await row.locator(".srv-mark").getAttribute("data-tone")).toBe("idle");
       expect(await ui.page.locator("#path-menu .anchor-add").allTextContents())
-        .toContain("+ Open folder on build-box…");
+        .toEqual(["+ Open folder on build-box…"]);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
@@ -66,7 +70,7 @@ describe.skipIf(!ready)("remote servers", () => {
   }, T);
 
   test("opening a folder on a saved server needs no host: the picker lists the repos it found, and opens one", async () => {
-    const ui = await boot({ anchors: [], activeAnchorId: null, servers: [BOX] });
+    const ui = await boot({ anchors: [], activeAnchorId: null, servers: [BOX], location: BOX_KEY });
     try {
       await openMenu(ui);
       await ui.page.getByRole("button", { name: "+ Open folder on build-box…" }).click();
@@ -124,8 +128,8 @@ describe.skipIf(!ready)("remote servers", () => {
         user: "dev", hostname: "build-box", port: 22, identities: ["~/.ssh/id_ed25519"], fromConfig: false,
         diagnosis: { kind: "ok", method: "publickey" },
       }));
-      await openMenu(ui);
-      await ui.page.getByRole("button", { name: "+ Connect a server…" }).click();
+      await openServerMenu(ui);
+      await ui.page.getByRole("menuitem", { name: "+ Connect a server…" }).click();
       const modal = ui.page.locator(".ssh-modal");
       await modal.waitFor();
       expect(await modal.locator(".ssh-field label").allTextContents()).toEqual(["Host", "User", "Port"]);
@@ -133,7 +137,7 @@ describe.skipIf(!ready)("remote servers", () => {
       await ui.page.getByRole("button", { name: "Connect", exact: true }).click();
       await ui.page.locator(".server-picker").waitFor({ timeout: 8000 });
       expect(ui.ops()).toContainEqual({ op: "upsertServer", server: { host: "build-box", user: "dev" } });
-      expect(await ui.page.locator('#path-menu .anchor-sect[data-server="dev@build-box:0"]').count()).toBe(1);
+      expect(await ui.page.locator('#server-menu .loc-row[data-location="dev@build-box:0"]').count()).toBe(1);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
@@ -142,11 +146,10 @@ describe.skipIf(!ready)("remote servers", () => {
 
   test("forgetting a server takes it and its projects out of the list, after asking", async () => {
     const anchor = { id: "a1", path: APP, connection: BOX };
-    const ui = await boot({ anchors: [anchor], activeAnchorId: null, servers: [BOX] });
+    const ui = await boot({ anchors: [anchor], activeAnchorId: null, servers: [BOX], location: BOX_KEY });
     try {
-      await openMenu(ui);
-      await ui.page.locator('#path-menu .anchor-sect[data-server="dev@build-box:22"] .sect-more').click();
-      await ui.page.getByRole("button", { name: "Forget server…" }).click();
+      await openServerMenu(ui);
+      await ui.page.getByRole("menuitem", { name: "Forget server…" }).click();
       const confirm = ui.page.locator(".confirm-overlay");
       await confirm.waitFor();
       expect(await confirm.locator(".confirm-body").textContent()).toContain("Nothing on the server is deleted");
@@ -154,7 +157,9 @@ describe.skipIf(!ready)("remote servers", () => {
       await confirm.waitFor({ state: "detached" });
       expect(ui.ops()).toContainEqual({ op: "remove", ids: ["a1"] });
       expect(ui.ops()).toContainEqual({ op: "removeServer", server: BOX });
-      expect(await ui.page.locator("#path-menu .anchor-sect[data-server]").count()).toBe(0);
+      expect(await ui.page.locator(`#server-menu .loc-row[data-location="${BOX_KEY}"]`).count()).toBe(0);
+      // Forgetting the server you stood on puts you back on this machine.
+      expect(await ui.page.getAttribute("#status-server", "data-location")).toBe("local");
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();

@@ -1,17 +1,20 @@
-// Titlebar controls, left to right: the remote server (its glyph, a status
-// badge and the host; absent for a local project) and its menu, the workspace
-// path dropdown (the anchor switcher — anchors.js renders the chips into
-// #path-menu, we own opening/closing it), the git branch selector, and the
-// working tree's stats (ahead/behind and line churn; a click opens the git
-// view).
+// Titlebar controls, left to right: the server button (where you are — this
+// machine, or a server with its glyph, status badge and host) and its menu of
+// every location, the project dropdown (the selected location's projects),
+// the git branch selector, and the working tree's stats (ahead/behind and
+// line churn; a click opens the git view). anchors.js renders the server and
+// project menus (#server-menu, #path-menu); we own opening and closing them,
+// and the server menu's keyboard.
 //
 // The path label prefers the active anchor's path; outside any anchor it falls
 // back to the shell's cwd polled from the Rust backend (session_info), same as
 // the old status readout.
 import { invoke, listen } from "./tauri.js";
-import { activePath, activeConn, connKey, connLabel, onAnchorChange, serverActions } from "./anchors.js";
+import {
+  activePath, activeConn, connKey, connLabel, onAnchorChange, onLocationChange, selectedPlace, localLabel,
+} from "./anchors.js";
 import { remoteStatus } from "./remoteUi.js";
-import { serverMark, paintMark, openServerMenu } from "./serverUi.js";
+import { serverMark, localMark, paintMark } from "./serverUi.js";
 import { aheadBehind } from "./gitSnapshot.js";
 import { div, el, mkBtn, tildify } from "./dom.js";
 import { toast, confirmDialog, choiceDialog } from "./toast.js";
@@ -32,14 +35,19 @@ const abEl = () => document.getElementById("status-ab");
 const diffEl = () => document.getElementById("status-diff");
 const paletteBtn = () => document.getElementById("palette-btn");
 const pathMenu = () => document.getElementById("path-menu");
+const serverMenu = () => document.getElementById("server-menu");
 const branchMenu = () => document.getElementById("branch-menu");
 
 // Last readout, so the branch selector knows what repo/branch it's acting on.
 let lastCwd = null;
 let lastBranch = null;
+// Whether the label names a project, so leaving it for No project can clear
+// the name before the shell has answered with its cwd.
+let showsProject = false;
 
 function closeMenus() {
-  for (const m of [pathMenu(), branchMenu()]) m?.classList.remove("open");
+  for (const m of [serverMenu(), pathMenu(), branchMenu()]) m?.classList.remove("open");
+  serverBtn()?.setAttribute("aria-expanded", "false");
 }
 
 /// Keep html.fullscreen in step with the real window state, so the titlebar's
@@ -88,19 +96,25 @@ function toggleMenu(btn, menu) {
 // "reconnecting" and which stage failed.
 const downConns = new Set();
 
-/// The server button, when the active workspace is remote: the glyph with
-/// its badge (green connected, red disconnected), the host, and — for
-/// anything but a quiet connection — the state in words. Painted straight
-/// from the anchor and the remote store (no backend round-trip), so it's
-/// right even while the git/cwd readout beside it is still resolving. A
-/// disconnected server dims the readout beside it: those are last-known
-/// values until it's back.
+/// The server button: where you are. This machine reads as its label beside
+/// a laptop glyph; a server as its glyph with the badge (green connected, red
+/// disconnected), the host, and — for anything but a quiet connection — the
+/// state in words. Painted straight from the anchors state and the remote
+/// store (no backend round-trip), so it's right even while the git/cwd
+/// readout beside it is still resolving. A disconnected server the project is
+/// on dims that readout: those are last-known values until it's back.
 function paintConn() {
-  const c = activeConn();
+  const { key, conn: c } = selectedPlace();
   const btn = serverBtn();
-  btn.hidden = !c;
+  btn.dataset.location = key;
+  btn.querySelector(".srv-mark").hidden = !c;
+  btn.querySelector(".loc-mark").hidden = !!c;
   const path = activePath();
   if (!c) {
+    delete btn.dataset.tone;
+    serverHost().textContent = localLabel();
+    serverStateEl().hidden = true;
+    btn.title = `${localLabel()}\nChoose where to work`;
     sessionStatus().classList.remove("offline");
     pathBtn().title = path ? `Project folder\n${path}` : "Project folder";
     return;
@@ -115,8 +129,41 @@ function paintConn() {
     `Remote server ${connLabel(c)}` +
     (s.tone === "idle" ? "" : `\n${s.tooltip}`) +
     (s.tone === "bad" ? "\nReconnect from this menu" : "");
-  sessionStatus().classList.toggle("offline", s.tone === "bad");
-  pathBtn().title = `Project folder on remote server ${connLabel(c)}\n${path}`;
+  const onIt = activeConn() && connKey(activeConn()) === key;
+  sessionStatus().classList.toggle("offline", !!onIt && s.tone === "bad");
+  pathBtn().title = path ? `Project folder on remote server ${connLabel(c)}\n${path}` : "Project folder";
+}
+
+/// Open or close the server menu. Opening focuses the checked location, so the
+/// keyboard starts from where you are.
+function toggleServerMenu() {
+  const open = toggleMenu(serverBtn(), serverMenu());
+  serverBtn().setAttribute("aria-expanded", String(open));
+  if (open) serverMenu().querySelector('[aria-checked="true"]')?.focus();
+}
+
+/// The server menu's keyboard, as a menu has it: arrows move between its
+/// items (wrapping), Home/End jump, Escape closes and hands focus back to the
+/// server button. Enter and Space are the focused button's own click.
+function serverMenuKeys(e) {
+  const items = [...serverMenu().querySelectorAll('[role^="menuitem"]')];
+  const at = items.indexOf(document.activeElement);
+  const to = {
+    ArrowDown: (at + 1) % items.length,
+    ArrowUp: (at - 1 + items.length) % items.length,
+    Home: 0,
+    End: items.length - 1,
+  }[e.key];
+  if (e.key === "Escape") {
+    e.preventDefault();
+    e.stopPropagation();
+    closeMenus();
+    serverBtn().focus();
+  } else if (to !== undefined && items.length) {
+    e.preventDefault();
+    e.stopPropagation();
+    items[to].focus();
+  }
 }
 
 /// Working-tree line churn beside the branch. A clean tree draws nothing —
@@ -198,6 +245,7 @@ async function refresh() {
     paintGitReadout(activeSnapRoot === cwd ? activeSnap : null);
     return;
   }
+  if (showsProject) paintPath(null);
   try {
     // No anchor: read the cwd off the shell in the front terminal tab. The
     // shell's own OSC 7 report wins when it has arrived — it follows every
@@ -229,10 +277,10 @@ async function refresh() {
 function paintPath(cwd) {
   const t = pathText();
   t.textContent = "";
+  showsProject = !!cwd && activePath() === cwd;
   if (cwd) {
     const b = document.createElement("bdi");
-    const anchored = activePath() === cwd;
-    b.textContent = anchored ? cwd.replace(/\/+$/, "").split("/").pop() || cwd : tildify(cwd);
+    b.textContent = showsProject ? cwd.replace(/\/+$/, "").split("/").pop() || cwd : tildify(cwd);
     t.appendChild(b);
   }
   // No cwd to show: the label stays empty. "choose folder" used to sit here,
@@ -573,15 +621,20 @@ function openGitView() {
 export function initTitlebar() {
   watchFullscreen();
   initWindowControls();
+  serverBtn().prepend(localMark());
   serverBtn().prepend(serverMark());
   serverBtn().addEventListener("click", (e) => {
     e.stopPropagation();
-    closeMenus();
-    const c = activeConn();
-    if (!c) return;
-    const r = serverBtn().getBoundingClientRect();
-    openServerMenu(r.left, r.bottom + 6, c, serverActions);
+    toggleServerMenu();
   });
+  serverMenu().addEventListener("keydown", serverMenuKeys);
+  // Every item either acts elsewhere (a switch, a dialog, the folder picker)
+  // or is the location already selected: the menu's work is done either way.
+  serverMenu().addEventListener("click", (e) => {
+    if (e.target.closest('[role^="menuitem"]')) closeMenus();
+  });
+  // A switch, or a location stood on in No project, repaints the button.
+  onLocationChange(paintConn);
   statsBtn().addEventListener("click", (e) => {
     e.stopPropagation();
     closeMenus();
@@ -633,20 +686,18 @@ export function initTitlebar() {
   });
   // Connection liveness from the ssh manager: emitted when a connection is
   // established, when a pooled one is found dead, and when one is dropped for
-  // a reconnect. Only repaint for the workspace on screen — a background
-  // host's state is not this readout's business.
+  // a reconnect. Only repaint for the selected server — a background host's
+  // state is not this readout's business.
   listen("ssh://state", (e) => {
     const { key, up } = e.payload ?? {};
     if (!key) return;
     if (up) downConns.delete(key);
     else downConns.add(key);
-    const c = activeConn();
-    if (c && connKey(c) === key) paintConn();
+    if (selectedPlace().key === key) paintConn();
   });
-  // The hut-server store: repaint when the workspace on screen moves.
+  // The hut-server store: repaint when the selected server moves.
   remoteStatus.subscribe((key) => {
-    const c = activeConn();
-    if (c && connKey(c) === key) paintConn();
+    if (selectedPlace().key === key) paintConn();
   });
   refresh();
   // No poll: anchored readouts are event-driven above. Only the anchorless

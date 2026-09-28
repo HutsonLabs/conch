@@ -1,18 +1,25 @@
 // A remote server as the chrome draws it: the server glyph with a status
 // badge (green connected, red disconnected, yellow on the way; grey before
-// anything has been asked of it), and the server's own menu. Shared by the
-// titlebar's server button and the project switcher's server headers, so the
-// two can never disagree about a host.
+// anything has been asked of it), this machine's glyph beside it, and the
+// server menu's Reconnect. Shared by the titlebar's server button, the server
+// menu's rows and the folder picker, so they can never disagree about a host.
 import { remoteStatus, hostName } from "./remoteUi.js";
 import { chipModel } from "./remoteStatus.js";
 import { connKey, activeConn } from "./anchors.js";
-import { showMenu } from "./menu.js";
 import { invoke } from "./tauri.js";
 
 const SERVER_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" aria-hidden="true">' +
   '<path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" ' +
   'd="M3 7a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v2a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3zm0 8a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v2a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3zm4-7v.01M7 16v.01M11 8h6m-6 8h6" />' +
+  "</svg>";
+
+// Tabler's device-laptop, for this machine: the server button names it when no
+// server is selected.
+const LOCAL_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" aria-hidden="true">' +
+  '<path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" ' +
+  'd="M3 19h18M5 7a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1z" />' +
   "</svg>";
 
 /// The glyph + badge, as markup: `<span class="srv-mark">svg<span class="srv-badge"></span></span>`.
@@ -40,25 +47,20 @@ export function paintMark(node, conn, down = false) {
   return s;
 }
 
-/// The server's menu: open a folder on it, reconnect, check the connection,
-/// forget it. The actions live in anchors.js (it owns the lists); they're
-/// passed in so this module doesn't have to import them back.
-export function openServerMenu(x, y, conn, { openFolder, checkConnection, forget }) {
-  const isActive = activeConn() && connKey(activeConn()) === connKey(conn);
-  showMenu(x, y, [
-    { label: `Open folder on ${hostName(conn)}…`, run: () => openFolder(conn) },
-    {
-      label: "Reconnect",
-      // The workspace on screen reconnects through main.js, which also
-      // restarts its panes; a background server only needs its session
-      // retried.
-      run: () =>
-        isActive
-          ? window.dispatchEvent(new Event("reconnect-workspace"))
-          : invoke("remote_remedy", { conn, remedy: "retry" }).catch(() => {}),
-    },
-    { label: "Connection…", run: () => checkConnection(conn) },
-    "-",
-    { label: "Forget server…", danger: true, run: () => forget(conn) },
-  ]);
+/// This machine's glyph: `<span class="loc-mark">svg</span>`. No badge — there
+/// is no connection to this machine to be up or down.
+export function localMark() {
+  const mark = document.createElement("span");
+  mark.className = "loc-mark";
+  mark.innerHTML = LOCAL_SVG;
+  return mark;
+}
+
+/// The server menu's Reconnect. The workspace on screen reconnects through
+/// main.js, which also restarts its panes; a background server only needs its
+/// session retried.
+export function reconnectServer(conn) {
+  const active = activeConn();
+  if (active && connKey(active) === connKey(conn)) window.dispatchEvent(new Event("reconnect-workspace"));
+  else invoke("remote_remedy", { conn, remedy: "retry" }).catch(() => {});
 }

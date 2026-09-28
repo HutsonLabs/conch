@@ -2,8 +2,8 @@
 // Zed presents it ("Remote Projects", "Connect to a server"); SSH is only
 // how term.hut gets there (owner request 2026-09-26). This suite pins the
 // surfaces a user reads in a real browser engine: the titlebar's server
-// button and the project folder's tooltip, the workspace menu's server group
-// and its "+ Connect a server…" button, the connect dialog's titles and the
+// button and the project folder's tooltip, the server menu's row for it and
+// its "+ Connect a server…", the connect dialog's titles and the
 // line that names SSH as the method, and the tree's delete confirmation. The wording rules for
 // the rest of ui/src are pinned by ui/test/remoteNaming.test.js.
 //
@@ -67,16 +67,17 @@ describe.skipIf(!ready)("a remote workspace is named a remote server", () => {
     }
   }, T);
 
-  test("the workspace menu groups the project under its server and offers + Connect a server…", async () => {
+  test("the server menu lists the server and offers + Connect a server…; the project menu opens folders on it", async () => {
     const ui = await boot();
     try {
-      const menu = ui.page.locator("#path-menu");
-      const head = menu.locator('.anchor-sect[data-server="dev@build-box:22"]');
-      expect(await head.locator(".sect-host").textContent()).toBe("build-box");
-      const buttons = await menu.locator(".anchor-add").allTextContents();
-      expect(buttons).toContain("+ Connect a server…");
-      expect(buttons).toContain("+ Open folder on build-box…");
-      expect(buttons).not.toContain("+ Remote project");
+      await ui.page.click("#status-server");
+      const row = ui.page.locator('#server-menu .loc-row[data-location="dev@build-box:22"]');
+      expect(await row.locator(".loc-name").textContent()).toBe("build-box");
+      const items = await ui.page.locator('#server-menu [role="menuitem"]').allTextContents();
+      expect(items).toContain("+ Connect a server…");
+      expect(items).not.toContain("+ Remote project");
+      const buttons = await ui.page.locator("#path-menu .anchor-add").allTextContents();
+      expect(buttons).toEqual(["+ Open folder on build-box…"]);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();

@@ -401,8 +401,8 @@ async function bootstrap() {
     resetFocused,
     reconnect: reconnectWorkspace,
   });
-  // The workspace menu's "Reconnect workspace" row (anchors.js sends this
-  // rather than importing the restarts, which all import it back).
+  // The server menu's "Reconnect" on the workspace's own server (serverUi.js
+  // sends this rather than importing the restarts, which all import it back).
   window.addEventListener("reconnect-workspace", () => reconnectWorkspace());
   initEditorTerminal(); // ⌃⏎ / ⌘⇧C / ⌘⇧E — after initKeys, so the table sees them first
   onAnchorChange(followWorkspacePanels); // panel set follows the active workspace
