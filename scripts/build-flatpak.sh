@@ -77,11 +77,14 @@ flatpak-builder --user --disable-rofiles-fuse --force-clean \
   --arch "$FP_ARCH" --repo "$REPO" \
   "$BUILD" "$ROOT/flatpak/$APP_ID.yml"
 
-# appstream-util lives in the Sdk, not necessarily on the host; validate
+# appstreamcli lives in the Sdk, not necessarily on the host; validate
 # through the runtime so a metainfo mistake fails here rather than in a
-# Flathub review. Relaxed: the missing screenshot is a known, deliberate gap.
-flatpak run --user --command=appstream-util "org.gnome.Sdk//$RUNTIME_VERSION" \
-  validate-relax "$BUILD/files/share/metainfo/$APP_ID.metainfo.xml" \
+# Flathub review. It's the validator Flathub's linter uses; the Sdk dropped
+# appstream-util (appstream-glib) along the way. --filesystem because the
+# Sdk runs sandboxed and would otherwise not see the build dir at all.
+flatpak run --user --filesystem="$BUILD:ro" --command=appstreamcli \
+  "org.gnome.Sdk//$RUNTIME_VERSION" \
+  validate --no-net "$BUILD/files/share/metainfo/$APP_ID.metainfo.xml" \
   || echo "!! appstream validation reported problems (see above)"
 
 mkdir -p "$ROOT/releases"

@@ -21,7 +21,12 @@ id: com.hutsonlabs.termhut
 runtime: org.gnome.Platform
 # Bump deliberately, and re-check that the runtime still carries the
 # webkit2gtk-4.1 ABI (not just WebKitGTK 6.0) when you do — Tauri links 4.1.
-runtime-version: '48'
+# 50, not the newest (51): runtimes are shared between apps, and most of
+# Flathub is still on 50, so for most users this one is already installed. A
+# runtime nobody else uses is a ~1 GB first download. Move when the bulk of
+# Flathub does, and before 50's end-of-life (about March 2027) -- 48 went EOL
+# on 2026-03-24, and flatpak warns on every install of an EOL runtime.
+runtime-version: '50'
 sdk: org.gnome.Sdk
 command: term-hut
 
