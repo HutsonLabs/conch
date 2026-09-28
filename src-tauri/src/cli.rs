@@ -159,7 +159,8 @@ enum WebAction {
         #[arg(long)]
         regenerate: bool,
     },
-    /// Install a LaunchAgent that starts `th web` at login.
+    /// Start `th web` at login and restart it if it dies (a LaunchAgent on
+    /// macOS, a systemd user unit on Linux).
     InstallLogin {
         #[command(flatten)]
         opts: WebOpts,
@@ -735,10 +736,81 @@ fn pid_alive(pid: i32) -> bool {
     unsafe { libc::kill(pid, 0) == 0 }
 }
 
+/// This process's PID namespace (`pid:[4026531836]`), recorded in state.json
+/// so a reader can tell whether the pid there means anything to it. None
+/// where there is no /proc (macOS: one pid space, the pid is always good).
+pub fn own_pid_ns() -> Option<String> {
+    std::fs::read_link("/proc/self/ns/pid").ok().map(|p| p.to_string_lossy().into_owned())
+}
+
+/// How to tell, from here, whether the server state.json describes is alive.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Liveness {
+    /// Its pid is meaningful here: kill(pid, 0) it.
+    Pid(i32),
+    /// It runs in another PID namespace -- every `flatpak run` gets its own,
+    /// so the server's pid 2 is some other process (or none) in ours. Ask its
+    /// port instead.
+    Probe,
+}
+
+pub(crate) fn liveness(st: &serde_json::Value, our_ns: Option<&str>, sandboxed: bool) -> Liveness {
+    let pid = st.get("pid").and_then(|p| p.as_i64()).unwrap_or(0) as i32;
+    match (st.get("pidNs").and_then(|n| n.as_str()), our_ns) {
+        (Some(theirs), Some(ours)) if theirs != ours => Liveness::Probe,
+        // A server from before pidNs was recorded: from inside a sandbox its
+        // pid can't be ours to check.
+        (None, _) if sandboxed => Liveness::Probe,
+        _ => Liveness::Pid(pid),
+    }
+}
+
+/// Is the server alive, and is its pid one we can see (and so print, or
+/// signal)?
+fn server_alive(st: &serde_json::Value) -> (bool, bool) {
+    let ns = own_pid_ns();
+    match liveness(st, ns.as_deref(), crate::hostspawn::under_flatpak()) {
+        Liveness::Pid(pid) => (pid > 0 && pid_alive(pid), true),
+        Liveness::Probe => (server_answers(st), false),
+    }
+}
+
+/// Where state.json says the server listens, for a loopback connection.
+fn server_tcp_addr(st: &serde_json::Value) -> Result<std::net::SocketAddr, String> {
+    use std::net::ToSocketAddrs;
+    let port = st.get("port").and_then(|p| p.as_u64()).unwrap_or(0) as u16;
+    if port == 0 {
+        return Err("no port in state file".into());
+    }
+    let host = match st.get("host").and_then(|h| h.as_str()).unwrap_or("0.0.0.0") {
+        "0.0.0.0" | "" => "127.0.0.1",
+        h => h,
+    };
+    (host, port)
+        .to_socket_addrs()
+        .map_err(|e| e.to_string())?
+        .next()
+        .ok_or_else(|| "cannot resolve server address".to_string())
+}
+
+/// Something accepts connections where state.json says the server is. The
+/// liveness check for a server whose pid we can't see; `th web stop`'s
+/// control channel is what proves it's term.hut.
+pub(crate) fn server_answers(st: &serde_json::Value) -> bool {
+    let timeout = std::time::Duration::from_secs(1);
+    if let Some(sock) = st.get("socketPath").and_then(|s| s.as_str()) {
+        return std::os::unix::net::UnixStream::connect(sock).is_ok();
+    }
+    server_tcp_addr(st)
+        .map(|a| std::net::TcpStream::connect_timeout(&a, timeout).is_ok())
+        .unwrap_or(false)
+}
+
 fn status(json: bool) -> Result<(), String> {
     let st = read_state()?;
     let pid = st.get("pid").and_then(|p| p.as_i64()).unwrap_or(0) as i32;
-    if !pid_alive(pid) {
+    let (alive, pid_visible) = server_alive(&st);
+    if !alive {
         return Err("server not running (stale state file)".into());
     }
     let port = st.get("port").and_then(|p| p.as_u64()).unwrap_or(0);
@@ -772,7 +844,12 @@ fn status(json: bool) -> Result<(), String> {
         return Ok(());
     }
 
-    println!("th web — running (pid {pid})");
+    if pid_visible {
+        println!("th web — running (pid {pid})");
+    } else {
+        // Its pid is from another sandbox's namespace: meaningless here.
+        println!("th web — running (in another sandbox)");
+    }
     if let Some(name) = st.get("name").and_then(|n| n.as_str()) {
         println!("  name:    {name}");
     }
@@ -808,10 +885,13 @@ fn stop() -> Result<(), String> {
     let control_result = send_control_stop(&st);
     let control_accepted = control_result.is_ok();
     let control_reason = control_result.err().unwrap_or_default();
-    let alive = pid > 0 && pid_alive(pid);
+    let (alive, pid_visible) = server_alive(&st);
     // Identity only matters on the SIGTERM path; don't shell out otherwise.
+    // A pid from another sandbox can't be verified -- or signalled.
     let exe_matches = if control_accepted || !alive {
         Some(true)
+    } else if !pid_visible {
+        None
     } else {
         process_exe_matches(pid, exe)
     };
@@ -858,6 +938,12 @@ fn stop() -> Result<(), String> {
             );
             Ok(())
         }
+        StopAction::RefuseUnverified { .. } if !pid_visible => Err(format!(
+            "the server runs in another Flatpak sandbox and refused the graceful stop \
+             ({control_reason}); its pid isn't visible from here, so it can't be signalled. \
+             Stop it with `flatpak kill {}`",
+            std::env::var("FLATPAK_ID").unwrap_or_else(|_| "com.hutsonlabs.termhut".into())
+        )),
         StopAction::RefuseUnverified { pid } => Err(format!(
             "cannot verify that pid {pid} is term.hut — refusing to signal it \
              (graceful stop failed: {control_reason}); retry, or stop the process manually"
@@ -902,20 +988,7 @@ fn send_control_stop(st: &serde_json::Value) -> Result<(), String> {
                     .into(),
             );
         }
-        let port = st.get("port").and_then(|p| p.as_u64()).unwrap_or(0) as u16;
-        if port == 0 {
-            return Err("no port in state file".into());
-        }
-        let host = match st.get("host").and_then(|h| h.as_str()).unwrap_or("0.0.0.0") {
-            "0.0.0.0" | "" => "127.0.0.1",
-            h => h,
-        };
-        use std::net::ToSocketAddrs;
-        let addr = (host, port)
-            .to_socket_addrs()
-            .map_err(|e| e.to_string())?
-            .next()
-            .ok_or("cannot resolve server address")?;
+        let addr = server_tcp_addr(st)?;
         let mut s = std::net::TcpStream::connect_timeout(&addr, timeout).map_err(|e| e.to_string())?;
         let _ = s.set_read_timeout(Some(timeout));
         let _ = s.set_write_timeout(Some(timeout));
@@ -1052,9 +1125,39 @@ fn token_cmd(regenerate: bool) -> Result<(), String> {
 }
 
 // --- launch at login --------------------------------------------------------
+//
+// "Start `th web` at login and bring it back if it dies": a LaunchAgent with
+// KeepAlive on macOS, a systemd user unit with Restart=on-failure on Linux
+// (deb and Flatpak alike). Windows gets the same from termhut-wsl.ps1 -Daemon,
+// which runs the Linux build in WSL.
 
+/// argv after `install-login` is the flag set the user chose, passed straight
+/// through to the login item's `th web`.
+fn install_login_tail() -> Vec<String> {
+    std::env::args().skip_while(|a| a != "install-login").skip(1).collect()
+}
+
+fn install_login(opts: &WebOpts) -> Result<(), String> {
+    // clap already validated the flags, so a typo fails now, not silently at
+    // next login.
+    let _ = opts;
+    #[cfg(target_os = "linux")]
+    return install_login_systemd(&install_login_tail());
+    #[cfg(not(target_os = "linux"))]
+    return install_login_launchd(&install_login_tail());
+}
+
+fn uninstall_login() -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    return uninstall_login_systemd();
+    #[cfg(not(target_os = "linux"))]
+    return uninstall_login_launchd();
+}
+
+#[cfg(not(target_os = "linux"))]
 const AGENT_LABEL: &str = "com.qflow.termhut.web";
 
+#[cfg(not(target_os = "linux"))]
 fn agent_plist_path() -> Result<PathBuf, String> {
     let home = std::env::var("HOME").map_err(|_| "no HOME")?;
     let dir = PathBuf::from(home).join("Library/LaunchAgents");
@@ -1062,9 +1165,8 @@ fn agent_plist_path() -> Result<PathBuf, String> {
     Ok(dir.join(format!("{AGENT_LABEL}.plist")))
 }
 
-/// Reproduce the exact flags on the login item: everything after `install-login`
-/// in argv is passed straight through to the agent's `th web` invocation.
-fn install_login(opts: &WebOpts) -> Result<(), String> {
+#[cfg(not(target_os = "linux"))]
+fn install_login_launchd(tail: &[String]) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     // `Program` is what launchd execs; argv[0] is then free to be a display
     // name. That matters because this daemon can *become* the GUI through the
@@ -1072,11 +1174,7 @@ fn install_login(opts: &WebOpts) -> Result<(), String> {
     // bar after argv[0]'s basename — a plist that put the binary path in
     // ProgramArguments[0] is why the menu bar used to read "th".
     let mut args: Vec<String> = vec!["term.hut".into(), "web".into()];
-    // argv after "install-login" is the flag set the user chose.
-    let tail: Vec<String> = std::env::args().skip_while(|a| a != "install-login").skip(1).collect();
-    args.extend(tail);
-    // Validate against clap so a typo fails now, not silently at next login.
-    let _ = opts;
+    args.extend(tail.iter().cloned());
 
     let xml_escape = |a: &str| a.replace('&', "&amp;").replace('<', "&lt;");
     let xml_args: String = args
@@ -1125,7 +1223,8 @@ fn install_login(opts: &WebOpts) -> Result<(), String> {
     Ok(())
 }
 
-fn uninstall_login() -> Result<(), String> {
+#[cfg(not(target_os = "linux"))]
+fn uninstall_login_launchd() -> Result<(), String> {
     let uid = unsafe { libc::getuid() };
     let _ = std::process::Command::new("launchctl")
         .args(["bootout", &format!("gui/{uid}/{AGENT_LABEL}")])
@@ -1144,13 +1243,245 @@ fn uninstall_login() -> Result<(), String> {
     }
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+const SYSTEMD_UNIT: &str = "termhut-web.service";
+
+/// Quote one ExecStart word for systemd: plain words pass through; anything
+/// else is double-quoted with `\` and `"` escaped. `%` (a unit specifier) and
+/// `$` (a variable reference) are doubled either way.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn systemd_quote(arg: &str) -> String {
+    let plain = !arg.is_empty()
+        && arg.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+=:,@".contains(c));
+    if plain {
+        return arg.to_string();
+    }
+    let mut out = String::from("\"");
+    for c in arg.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '%' => out.push_str("%%"),
+            '$' => out.push_str("$$"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The user unit for `th web` at login. `exec` is the full server argv.
+///
+/// With a desktop session it is bound to that session: the server is also
+/// where a desktop launch's window opens (single-instance handoff), so it has
+/// to start inside the session, on its display, and stop with it. Headless
+/// (a server, WSL without WSLg) it starts with the user manager and brings a
+/// private X server -- GTK won't init without a display, windowless or not.
+///
+/// Restart=on-failure, not always: `th web stop` exits 0 and must stick.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn systemd_unit(exec: &[String], headless: bool) -> String {
+    let mut argv: Vec<String> = Vec::new();
+    if headless {
+        argv.extend(["xvfb-run", "-a", "-s", "-screen 0 1280x800x24 -nolisten tcp"].map(String::from));
+    }
+    argv.extend(exec.iter().cloned());
+    let exec_start = argv.iter().map(|a| systemd_quote(a)).collect::<Vec<_>>().join(" ");
+    let (session, wanted_by) = if headless {
+        ("", "default.target")
+    } else {
+        ("After=graphical-session.target\nPartOf=graphical-session.target\n", "graphical-session.target")
+    };
+    format!(
+        "# Written by `th web install-login`; remove with `th web uninstall-login`.
+[Unit]
+Description=term.hut web server (th web)
+{session}StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+ExecStart={exec_start}
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy={wanted_by}
+"
+    )
+}
+
+/// `systemctl --user …` on the host (through flatpak-spawn under Flatpak).
+#[cfg(target_os = "linux")]
+fn systemctl_user(args: &[&str]) -> Result<(), String> {
+    let out = crate::hostspawn::command("systemctl")
+        .arg("--user")
+        .args(args)
+        .output()
+        .map_err(|e| format!("systemctl: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "systemctl --user {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
+    }
+}
+
+/// ~/.config/systemd/user/termhut-web.service. `$HOME`, not
+/// `$XDG_CONFIG_HOME`, under Flatpak: there the latter is redirected into the
+/// app's own ~/.var directory, where the host's systemd never looks.
+#[cfg(target_os = "linux")]
+fn systemd_unit_path() -> Result<PathBuf, String> {
+    let home = std::env::var("HOME").map_err(|_| "no HOME")?;
+    let config = match std::env::var("XDG_CONFIG_HOME") {
+        Ok(c) if !c.is_empty() && !crate::hostspawn::under_flatpak() => PathBuf::from(c),
+        _ => PathBuf::from(home).join(".config"),
+    };
+    Ok(config.join("systemd/user").join(SYSTEMD_UNIT))
+}
+
+#[cfg(target_os = "linux")]
+fn install_login_systemd(tail: &[String]) -> Result<(), String> {
+    systemctl_user(&["show-environment"]).map_err(|e| {
+        format!(
+            "no systemd user manager to start `th web` at login ({e}). On WSL, run \
+             termhut-wsl.ps1 -Daemon from Windows instead."
+        )
+    })?;
+
+    // The server argv as the *host* runs it: a Flatpak is `flatpak run`, not
+    // the /app path it sees from inside.
+    let mut exec: Vec<String> = if crate::hostspawn::under_flatpak() {
+        let app_id = std::env::var("FLATPAK_ID").unwrap_or_else(|_| "com.hutsonlabs.termhut".into());
+        ["/usr/bin/env", "flatpak", "run", &app_id].map(String::from).to_vec()
+    } else {
+        vec![std::env::current_exe().map_err(|e| e.to_string())?.to_string_lossy().into_owned()]
+    };
+    exec.push("web".into());
+    exec.extend(tail.iter().cloned());
+
+    let headless = std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none();
+    if headless {
+        let found = crate::hostspawn::command("sh")
+            .args(["-c", "command -v xvfb-run"])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if !found {
+            return Err("no display here, so the login server needs a virtual one: install \
+                        xvfb-run (Debian/Ubuntu: xvfb; Fedora: xorg-x11-server-Xvfb), or run \
+                        this from a desktop session"
+                .into());
+        }
+    }
+
+    let path = systemd_unit_path()?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&path, systemd_unit(&exec, headless)).map_err(|e| e.to_string())?;
+    systemctl_user(&["daemon-reload"])?;
+    systemctl_user(&["enable", SYSTEMD_UNIT])?;
+    // restart, not start: a re-install must pick up new flags.
+    systemctl_user(&["restart", SYSTEMD_UNIT])?;
+    println!("installed: {}", path.display());
+    if headless {
+        println!(
+            "  headless: it starts when you log in; to start it at boot without a login, \
+             run `loginctl enable-linger`"
+        );
+    } else {
+        println!("  starts with your desktop session; logs: journalctl --user -u {SYSTEMD_UNIT}");
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn uninstall_login_systemd() -> Result<(), String> {
+    let path = systemd_unit_path()?;
+    // Best-effort: a unit that was never loaded has nothing to disable.
+    let _ = systemctl_user(&["disable", "--now", SYSTEMD_UNIT]);
+    match std::fs::remove_file(&path) {
+        Ok(()) => {
+            let _ = systemctl_user(&["daemon-reload"]);
+            println!("removed: {}", path.display());
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            println!("not installed");
+            Ok(())
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 // --- daemon / logs / install-cli -------------------------------------------
+
+/// argv for the host to start a detached Flatpak server: a fresh `flatpak
+/// run` in its own session, output appended to `log`. `setsid -f` returns at
+/// once, so flatpak-spawn does too, and nothing ties the new sandbox to this
+/// one.
+pub(crate) fn flatpak_daemon_argv(app_id: &str, args: &[String], log: &str) -> Vec<String> {
+    let mut v: Vec<String> = [
+        "sh",
+        "-c",
+        r#"log=$1; shift; exec setsid -f "$@" >>"$log" 2>&1 </dev/null"#,
+        "sh",
+        log,
+        "flatpak",
+        "run",
+        app_id,
+    ]
+    .map(String::from)
+    .to_vec();
+    v.extend(args.iter().cloned());
+    v
+}
 
 /// Respawn ourselves detached (own session, no tty) minus --daemon, then exit.
 fn daemonize() -> Result<(), String> {
     use std::os::unix::process::CommandExt;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let args: Vec<String> = std::env::args().skip(1).filter(|a| a != "--daemon").collect();
+    // Inside a Flatpak a forked child can't outlive us: the sandbox is torn
+    // down when the process it was started for exits, children and all. So
+    // ask the host for a new sandbox instead. It inherits the host session's
+    // environment (display included), not ours, which is what a server that
+    // may later host the GUI wants anyway.
+    if crate::hostspawn::under_flatpak() {
+        let app_id = std::env::var("FLATPAK_ID").unwrap_or_else(|_| "com.hutsonlabs.termhut".into());
+        let log = data_dir()?.join("daemon.log");
+        let argv = flatpak_daemon_argv(&app_id, &args, &log.to_string_lossy());
+        // A state file left by a dead server must not read as success below.
+        let _ = std::fs::remove_file(state_path()?);
+        let status = crate::hostspawn::command(&argv[0])
+            .args(&argv[1..])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map_err(|e| e.to_string())?;
+        if !status.success() {
+            return Err(format!("couldn't start the server on the host ({status})"));
+        }
+        // Nothing to hold a pid of, so wait for it to answer. Generous: with
+        // no desktop portal, GTK start-up sits out a 25s D-Bus timeout.
+        for _ in 0..90 {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            if let Ok(st) = read_state() {
+                if server_answers(&st) {
+                    println!("th web: daemon started (see `th web status`)");
+                    return Ok(());
+                }
+            }
+        }
+        return Err(format!(
+            "the server didn't come up within 45s; its output is in {}",
+            log.display()
+        ));
+    }
     let mut cmd = std::process::Command::new(exe);
     // Same display-name trick as install_login's plist: the daemon's menu bar
     // name comes from argv[0] if it ever gains the GUI via single-instance.

@@ -381,6 +381,9 @@ pub fn refresh_state_file(app: &AppHandle) {
         "exe": std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default(),
         "controlToken": s.control,
         "socketPath": s.socket_path,
+        // Lets `th web status/stop` tell whether "pid" is in its own pid
+        // space: under Flatpak, every launch has a separate one.
+        "pidNs": crate::cli::own_pid_ns(),
     });
     if let Ok(p) = crate::cli::state_path() {
         // Carries the control secret: owner-only from the instant it exists.
