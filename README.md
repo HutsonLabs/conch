@@ -245,6 +245,31 @@ docker logs -f <container>
 Or `docker compose up -d` from `docker/`, which also persists `/home/hut`.
 Tags: `:latest` and `:<version>`, one per release.
 
+### Always on (`th web install-login`)
+
+`th web install-login [flags]` runs `th web` as a daemon: it starts at login
+and restarts if it dies, with the flags you give it. On macOS that's a
+LaunchAgent; on Linux (deb or Flatpak) a systemd user unit, bound to the
+desktop session when there is one and running under `xvfb-run` when there
+isn't. `th web uninstall-login` removes it.
+
+### Windows (WSL 2)
+
+[`scripts/wsl/termhut-wsl.ps1`](scripts/wsl/termhut-wsl.ps1) installs the Linux
+Flatpak into a WSL 2 distro, starts `th web` there in a hidden `wsl.exe`, and
+opens it: as a window through WSLg if it's available, otherwise in the Windows
+browser via WSL's localhost forwarding. Run it again to update or restart;
+`-Stop` stops the server, `-Browser` skips WSLg, and `-Daemon` makes it start
+at sign-in and restart if it dies (`-RemoveDaemon` undoes that). Without a
+checkout:
+
+```powershell
+& ([scriptblock]::Create((irm https://github.com/HutsonLabs/termhut.hutsonlabs.com/releases/latest/download/termhut-wsl.ps1)))
+```
+
+Inside WSL, [`termhut-wsl.sh`](scripts/wsl/termhut-wsl.sh) does the same work
+on its own (`install`, `start`, `stop`, `url`, `open`).
+
 ## Build a .app / .dmg
 
 Generate icons once (`cargo tauri icon path/to/icon.png`), then:

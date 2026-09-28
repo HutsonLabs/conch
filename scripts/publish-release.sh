@@ -81,6 +81,9 @@ for t in x86_64-unknown-linux-musl aarch64-unknown-linux-musl aarch64-apple-darw
   SERVER_ASSETS+=("$GZ")
 done
 ASSETS+=("${SERVER_ASSETS[@]}" "$SERVER_MANIFEST")
+# Windows via WSL: the .ps1 fetches its .sh from releases/latest/download, so
+# both ride along on every release (scripts/wsl/).
+ASSETS+=("$ROOT/scripts/wsl/termhut-wsl.ps1" "$ROOT/scripts/wsl/termhut-wsl.sh")
 DEB="$ROOT/releases/term.hut_${VERSION}_amd64.deb"
 if [[ -f "$DEB" ]]; then ASSETS+=("$DEB"); else
   echo "==> no local deb staged — the linux runner attaches it in CI"
@@ -148,6 +151,8 @@ GH_BODY="### Downloads
 - **Linux deb** (Debian 12+ / Ubuntu 22.04+) — \`term.hut_${VERSION}_amd64.deb\`, \`term.hut_${VERSION}_arm64.deb\`
 - **Linux Flatpak** (any distro) — \`term.hut_${VERSION}_x86_64.flatpak\`, \`term.hut_${VERSION}_aarch64.flatpak\`
   (\`flatpak install --user ./term.hut_${VERSION}_x86_64.flatpak\`)
+- **Windows** (via WSL 2) — in PowerShell:
+  \`& ([scriptblock]::Create((irm https://github.com/$GH_REPO/releases/latest/download/termhut-wsl.ps1)))\`
 - **Container** (web mode) — \`docker pull ghcr.io/hutsonlabs/term.hut:${VERSION}\`
 
 The in-place updater fetches \`latest.json\` and the signed \`.app.tar.gz\` from
