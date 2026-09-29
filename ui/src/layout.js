@@ -132,10 +132,22 @@ export function paneOrder() {
 export function applyLayout() {
   const host = panesEl();
   const open = openPanels();
+  const was = host.dataset.count;
   host.dataset.count = open.length; // CSS hides the move grips at count 1
   for (const g of gutters) g.style.display = "none";
   for (const p of PANELS) paneEl(p).style.gridArea = "auto";
-  if (!open.length) return;
+  // Tell the start screen (startScreen.js) when the pane area empties or
+  // fills — it is the one thing on screen at count 0.
+  if (was !== host.dataset.count && (was === "0" || !open.length))
+    window.dispatchEvent(new CustomEvent("panes-empty", { detail: !open.length }));
+  if (!open.length) {
+    // One cell for the start screen; the old tracks would squeeze it into
+    // whatever column the last layout left first.
+    host.style.gridTemplateColumns = "1fr";
+    host.style.gridTemplateRows = "1fr";
+    lastEffective = null;
+    return;
+  }
 
   const eff = effectivePreset(open.length, host.clientWidth, host.clientHeight);
   // A responsive flip changes every pane's box, and the xterm grid and the

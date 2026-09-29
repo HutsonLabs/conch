@@ -97,6 +97,19 @@ impl Server {
         w.into_iter().filter_map(|l| l.split_once(' ').map(|(_, n)| n.to_string())).collect()
     }
 
+    /// The `@hut` identity of every window, in window-name order, `-` for
+    /// a window without one.
+    fn idents(&self) -> Vec<String> {
+        let mut w: Vec<String> = self
+            .ctl(&["list-windows", "-a", "-F", "#{window_name} #{window_id} #{?@hut,#{@hut},-}"])
+            .lines()
+            .map(str::to_string)
+            .collect();
+        w.sort();
+        w.dedup();
+        w.into_iter().filter_map(|l| l.rsplit_once(' ').map(|(_, h)| h.to_string())).collect()
+    }
+
     /// `session_name session_group` of every session.
     fn sessions(&self) -> Vec<String> {
         let mut s: Vec<String> = self
@@ -287,8 +300,9 @@ fn a_tmux_pane_without_tmux_fails() {
 
 // --- tmux panes ---------------------------------------------------------------
 
-/// The layout: the project session, a window named after the pane, and
-/// the pane's grouped client session in the project's group. The shell
+/// The layout: the project session, a window tagged with the pane's
+/// identity and named after its place in the project, and the pane's
+/// grouped client session, named the same, in the project's group. The shell
 /// runs and answers.
 #[test]
 fn a_tmux_pane_uses_the_shells_layout() {
@@ -298,13 +312,13 @@ fn a_tmux_pane_uses_the_shells_layout() {
     run(&p, "t1", "echo in-tmux-$((5*5))");
     assert!(saw(&rec, "t1", gen, "in-tmux-25"), "{:?}", output(&rec, "t1", gen));
 
-    assert_eq!(srv.windows(), ["hut_sh_a"]);
-    assert_eq!(srv.sessions(), [format!("{PROJECT} {PROJECT}"), format!("hut_sh_a {PROJECT}")]);
-    assert_eq!(
-        srv.ctl(&["show-options", "-w", "-t", &format!("={PROJECT}:=hut_sh_a"), "-v", "remain-on-exit"]).trim(),
-        "on"
-    );
-    // `list` is the app's LIST_FORMAT: id, name, project, pane_dead, cwd.
+    assert_eq!(srv.windows(), [format!("{PROJECT}/1")]);
+    assert_eq!(srv.idents(), ["hut_sh_a"]);
+    assert_eq!(srv.sessions(), [format!("{PROJECT} {PROJECT}"), format!("{PROJECT}/1 {PROJECT}")]);
+    let window = format!("={PROJECT}:={PROJECT}/1");
+    assert_eq!(srv.ctl(&["show-options", "-w", "-t", &window, "-v", "remain-on-exit"]).trim(), "on");
+    assert_eq!(srv.ctl(&["show-options", "-w", "-t", &window, "-v", "@hut_session"]).trim(), format!("{PROJECT}/1"));
+    // `list` is the app's LIST_FORMAT: id, identity, project, pane_dead, cwd.
     let listing = srv.tmux().list().unwrap();
     let row: Vec<&str> = listing.lines().next().unwrap().split('\t').collect();
     assert_eq!(row.len(), 5, "{listing:?}");
@@ -326,7 +340,12 @@ fn two_panes_share_the_project_session() {
     assert!(saw(&rec, "t1", g1, "one-1"));
     assert!(saw(&rec, "t2", g2, "two-2"));
     assert!(!output(&rec, "t1", g1).contains("two-2"), "t2's shell painted into t1");
-    assert_eq!(srv.windows(), ["hut_sh_a", "hut_sh_b"]);
+    assert_eq!(srv.windows(), [format!("{PROJECT}/1"), format!("{PROJECT}/2")]);
+    assert_eq!(srv.idents(), ["hut_sh_a", "hut_sh_b"]);
+    assert_eq!(
+        srv.sessions(),
+        [format!("{PROJECT} {PROJECT}"), format!("{PROJECT}/1 {PROJECT}"), format!("{PROJECT}/2 {PROJECT}")]
+    );
     p.kill("t1");
     p.kill("t2");
 }
@@ -379,7 +398,7 @@ fn a_resize_reaches_the_window() {
     run(&p, "t1", "echo up-$((1+2))");
     assert!(saw(&rec, "t1", gen, "up-3"));
     p.resize("t1", 100, 30).unwrap();
-    let target = format!("={PROJECT}:=hut_sh_a");
+    let target = format!("={PROJECT}:={PROJECT}/1");
     assert!(
         eventually(WAIT, || srv.ctl(&["display-message", "-p", "-t", &target, "#{window_width}"]).trim()
             == "100"),
@@ -400,7 +419,7 @@ fn the_shell_outlives_its_pty() {
     assert!(saw(&rec, "t1", g1, "set-8"));
     p.kill("t1");
     assert!(exited(&rec, "t1", g1), "the client never exited");
-    assert_eq!(srv.windows(), ["hut_sh_a"], "the window went with the client");
+    assert_eq!(srv.idents(), ["hut_sh_a"], "the window went with the client");
 
     let g2 = p.spawn(req("t1", pane("hut_sh_a"))).unwrap();
     run(&p, "t1", "echo \"mark:$HUT_MARK:$((4+5))\"");
@@ -426,7 +445,7 @@ fn the_shell_outlives_its_owner_process() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(srv.windows(), ["hut_sh_owned"], "the window died with its owner");
+    assert_eq!(srv.idents(), ["hut_sh_owned"], "the window died with its owner");
     let listing = srv.tmux().list().unwrap();
     assert!(listing.lines().any(|l| l.contains("\thut_sh_owned\t") && l.split('\t').nth(3) == Some("0")),
         "the shell died with its owner: {listing:?}");
@@ -471,11 +490,11 @@ fn an_exited_pane_removes_its_window() {
     run(&p, "t1", "exit");
     assert!(exited(&rec, "t1", gen), "no exit event");
     assert!(
-        eventually(WAIT, || srv.windows() == ["hut_sh_keep"]),
+        eventually(WAIT, || srv.idents() == ["hut_sh_keep"]),
         "windows left: {:?}",
-        srv.windows()
+        srv.idents()
     );
-    assert!(!srv.sessions().iter().any(|s| s.starts_with("hut_sh_a ")), "{:?}", srv.sessions());
+    assert_eq!(srv.sessions(), [format!("{PROJECT} {PROJECT}"), format!("{PROJECT}/1 {PROJECT}")]);
     p.kill("t0");
 }
 
@@ -490,13 +509,72 @@ fn kill_touches_only_the_hut_namespace() {
     run(&p, "t1", "echo k-$((2+5))");
     assert!(saw(&rec, "t1", gen, "k-7"));
     srv.ctl(&["new-window", "-d", "-t", &format!("={PROJECT}:"), "-n", "mine"]);
-    assert_eq!(srv.windows(), ["hut_sh_a", "mine"]);
+    assert_eq!(srv.windows(), [format!("{PROJECT}/1"), "mine".to_string()]);
 
     let tmux = srv.tmux();
     tmux.kill(&["mine".to_string(), "hut_sh_a".to_string(), "hut_sh_gone".to_string()]).unwrap();
     assert!(exited(&rec, "t1", gen), "the killed pane's client didn't exit");
     assert!(eventually(WAIT, || srv.windows() == ["mine"]), "windows: {:?}", srv.windows());
-    assert!(!srv.sessions().iter().any(|s| s.starts_with("hut_sh_a ")), "{:?}", srv.sessions());
+    assert_eq!(srv.sessions(), [format!("{PROJECT} {PROJECT}")]);
+    p.kill("t1");
+}
+
+/// A window from before `@hut` — named by its identity, shown by a client
+/// session of the same name — is adopted on its next attach: tagged,
+/// renamed after its place in the project, its client session renamed to
+/// match, and the same shell found inside. `kill` still finds one that
+/// was never re-attached.
+#[test]
+fn a_window_from_before_the_rename_is_adopted() {
+    let srv = Server::new("legacy");
+    let tmux = srv.tmux();
+    // Start the server on our config, then lay out two panes the old way.
+    let (p, rec) = ptys(Some(&srv));
+    let g0 = p.spawn(req("t0", pane("hut_sh_new"))).unwrap();
+    run(&p, "t0", "echo new-$((1+1))");
+    assert!(saw(&rec, "t0", g0, "new-2"));
+    for old in ["hut_sh_old", "hut_sh_stale"] {
+        srv.ctl(&["new-window", "-d", "-t", &format!("={PROJECT}:"), "-n", old]);
+        srv.ctl(&["new-session", "-d", "-s", old, "-t", &format!("={PROJECT}")]);
+    }
+    srv.ctl(&["send-keys", "-t", &format!("={PROJECT}:=hut_sh_old"), "HUT_MARK=old", "Enter"]);
+    assert_eq!(srv.idents(), ["hut_sh_new", "-", "-"]);
+
+    let g1 = p.spawn(req("t1", pane("hut_sh_old"))).unwrap();
+    run(&p, "t1", "echo \"mark:$HUT_MARK:$((2+2))\"");
+    assert!(saw(&rec, "t1", g1, "mark:old:4"), "{:?}", output(&rec, "t1", g1));
+    assert_eq!(srv.windows(), [format!("{PROJECT}/1"), format!("{PROJECT}/2"), "hut_sh_stale".to_string()]);
+    assert!(srv.sessions().contains(&format!("{PROJECT}/2 {PROJECT}")), "{:?}", srv.sessions());
+    assert!(!srv.sessions().iter().any(|s| s.starts_with("hut_sh_old ")), "{:?}", srv.sessions());
+
+    tmux.kill(&["hut_sh_stale".to_string()]).unwrap();
+    assert!(eventually(WAIT, || srv.idents() == ["hut_sh_new", "hut_sh_old"]), "{:?}", srv.idents());
+    assert!(!srv.sessions().iter().any(|s| s.starts_with("hut_sh_stale ")), "{:?}", srv.sessions());
+    p.kill("t0");
+    p.kill("t1");
+}
+
+/// A client session name already taken (a client whose window went without
+/// its hook) is left alone: the pane's client keeps its identity name
+/// instead, and its window is still the one it attaches to.
+#[test]
+fn a_taken_client_name_falls_back_to_the_identity() {
+    let srv = Server::new("taken");
+    let (p, rec) = ptys(Some(&srv));
+    let g0 = p.spawn(req("t0", pane("hut_sh_a"))).unwrap();
+    run(&p, "t0", "echo a-$((1+1))");
+    assert!(saw(&rec, "t0", g0, "a-2"));
+    srv.ctl(&["new-session", "-d", "-s", &format!("{PROJECT}/2"), "-t", &format!("={PROJECT}")]);
+    let g1 = p.spawn(req("t1", pane("hut_sh_b"))).unwrap();
+    run(&p, "t1", "echo b-$((2+2))");
+    assert!(saw(&rec, "t1", g1, "b-4"));
+    assert!(srv.sessions().contains(&format!("hut_sh_b {PROJECT}")), "{:?}", srv.sessions());
+    assert_eq!(
+        srv.ctl(&["display-message", "-p", "-t", "=hut_sh_b:", "#{@hut}"]).trim(),
+        "hut_sh_b",
+        "the client shows another pane's window"
+    );
+    p.kill("t0");
     p.kill("t1");
 }
 
@@ -585,7 +663,7 @@ fn dropping_the_terminals_leaves_the_shells() {
         assert!(saw(&rec, "b", gb, &format!("db-{n}:b-kept:{}", n + 300)), "round {n}: {:?}", output(&rec, "b", gb));
         drop(p);
     }
-    assert_eq!(srv.windows(), ["hut_sh_da", "hut_sh_db"]);
+    assert_eq!(srv.idents(), ["hut_sh_da", "hut_sh_db"]);
 }
 
 /// A foreground job that ignores SIGHUP and SIGTERM (a stuck TUI) does not

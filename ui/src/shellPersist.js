@@ -30,7 +30,8 @@ import { getSetting, onSettingsChange } from "./settings.js";
 import { hexOf } from "./theme.js";
 import { serializedLeafKeys } from "./splitTree.js";
 import { isPaneKey, isProjectName, projectSession, sessionName } from "./shellKeys.js";
-import { parseWindowNames, reconcileShells } from "./shellReconcile.js";
+import { parseWindowNames, parseWindows, reconcileShells } from "./shellReconcile.js";
+import { countShells } from "./startScreenModel.js";
 import { makeSnapshot, parseSnapshot } from "./shellRestore.js";
 
 /// Fallback only — the real hint comes from tmux_probe, so Rust owns the one
@@ -268,6 +269,26 @@ export function sessionFor(paneKey, { conn = null } = {}) {
 export function projectFor(anchor) {
   const name = projectSession(anchor?.path);
   return isProjectName(name) ? name : null;
+}
+
+/// Live shells per tmux project on one host: the local server for a null
+/// `conn`, that SSH host's otherwise. Null when the host isn't using tmux (not
+/// installed, or a remote host not probed yet — this never probes, since the
+/// start screen that asks must not wait on a sleeping machine). Never throws.
+///
+/// Counted over the same scoped names the sweep uses, so a remote host shared
+/// with another install reports only this install's shells.
+export async function shellCounts(conn = null) {
+  try {
+    if (persistable(conn)) {
+      if (!hostAvailable.get(connKey(conn)) || !installId) return null;
+      return countShells(parseWindows(await invoke("tmux_list_remote", { conn }), installId));
+    }
+    if (!info.available) return null;
+    return countShells(parseWindows(await invoke("tmux_list")));
+  } catch {
+    return null;
+  }
 }
 
 /// Did this pane have a live window when the app started? Decides whether

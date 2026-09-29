@@ -1,0 +1,81 @@
+// Pins the start screen's decisions (ui/src/startScreenModel.js): the shell
+// counts it reports per project, and what it offers with and without a
+// project open.
+import { test, expect } from "bun:test";
+import { countShells, recentFiles, shellLabel, startModel } from "../src/startScreenModel.js";
+import { parseWindows } from "../src/shellReconcile.js";
+
+const LS = [
+  "@0\thut_sh_abc123\tterm-hut\t0\t/Users/h/term.hut",
+  "@1\thut_sh_def456\tterm-hut\t1\t/Users/h", // dead: the hook is collecting it
+  "@2\tzsh\tterm-hut\t0\t/Users/h", // the user's own window — not ours
+  "@0\thut_sh_abc123\tterm-hut\t0\t/Users/h/term.hut", // grouped-session repeat
+  "@3\thut_sh_ghi789\ticeberg\t0\t/Users/h/iceberg",
+  "@4\thut_sh_jkl012\ticeberg\t0\t/Users/h/iceberg",
+  "@5\thut_sh_mno345\tstray\t0\t/tmp",
+].join("\n");
+
+test("countShells counts live windows of ours, once each, per project", () => {
+  const counts = countShells(parseWindows(LS));
+  expect([...counts]).toEqual([["term-hut", 1], ["iceberg", 2], ["stray", 1]]);
+});
+
+test("shellLabel", () => {
+  expect(shellLabel(0)).toBe("");
+  expect(shellLabel(1)).toBe("1 shell running");
+  expect(shellLabel(3)).toBe("3 shells running");
+});
+
+test("recentFiles puts the front file first, dedupes, and relativises", () => {
+  const ui = {
+    editorFiles: { "/r/p": { file: "/r/p/src/a.js" } },
+    editorOpen: { "/r/p": ["/r/p/b.md", "/r/p/src/a.js", "/elsewhere/c.txt"] },
+  };
+  expect(recentFiles(ui, "/r/p")).toEqual([
+    { path: "/r/p/src/a.js", label: "src/a.js" },
+    { path: "/r/p/b.md", label: "b.md" },
+    { path: "/elsewhere/c.txt", label: "/elsewhere/c.txt" },
+  ]);
+  expect(recentFiles({}, "/r/p")).toEqual([]);
+});
+
+const A = { id: "a1", path: "/Users/h/term.hut" };
+const B = { id: "a2", path: "/Users/h/iceberg" };
+const C = { id: "a3", path: "/srv/api", connection: { host: "box" } };
+const projectOf = (a) => a.path.split("/").pop().replace(/\./g, "-");
+
+test("with a project: terminal with its tmux count, file, editor, projects, strays", () => {
+  const local = new Map([["term-hut", 2], ["iceberg", 3], ["stray", 1]]);
+  const m = startModel({
+    anchor: A,
+    anchors: [A, C, B],
+    shellsOf: (a) => (a.connection ? null : local.get(projectOf(a)) ?? 0),
+    localCounts: local,
+    projectOf,
+    appShells: 5,
+    editorHasFile: true,
+  });
+  expect(m.title).toBe("term.hut");
+  expect(m.actions.map((a) => a.id)).toEqual(["terminal", "quick-open", "editor", "add-project"]);
+  expect(m.actions[0].meta).toBe("2 shells running");
+  // busy first, then anchor order; the remote one is tagged
+  expect(m.projects.map((p) => [p.label, p.meta, p.remote])).toEqual([
+    ["iceberg", "3 shells running", false],
+    ["api", "", true],
+  ]);
+  expect(m.strays.map((s) => s.label)).toEqual(["stray"]);
+});
+
+test("without tmux the terminal row falls back to the panel's own shells", () => {
+  const m = startModel({ anchor: A, anchors: [A], appShells: 1 });
+  expect(m.actions[0].meta).toBe("1 shell running");
+  expect(m.actions.map((a) => a.id)).toEqual(["terminal", "quick-open", "add-project"]);
+});
+
+test("no project: no file rows, no recents", () => {
+  const m = startModel({ anchor: null, anchors: [A], recent: [{ path: "x", label: "x" }] });
+  expect(m.title).toBe("No project open");
+  expect(m.actions.map((a) => a.id)).toEqual(["terminal", "add-project"]);
+  expect(m.recent).toEqual([]);
+  expect(m.projects.map((p) => p.label)).toEqual(["term.hut"]);
+});

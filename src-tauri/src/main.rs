@@ -361,7 +361,7 @@ fn pty_spawn(
                 let bin = shells::tmux_path().ok_or("tmux is not installed")?;
                 // Project session and window first, so the client below has
                 // something to pin itself to.
-                shells::prepare_local(project, name, cwd.as_deref(), Some(&shell), &inherit)?;
+                let attach = shells::prepare_local(project, name, cwd.as_deref(), Some(&shell), &inherit)?;
                 let mut cmd = if hostspawn::under_flatpak() {
                     // env_remove below cannot cross to the host (see
                     // hostspawn), so the unset happens over there.
@@ -372,7 +372,7 @@ fn pty_spawn(
                 } else {
                     disclaim::session_command(bin.as_os_str())
                 };
-                cmd.args(shells::attach_args(project, name)?);
+                cmd.args(shells::attach_args(project, &attach)?);
                 // See shells::tmux_cmd — an inherited $TMUX makes every client
                 // refuse to nest.
                 cmd.env_remove("TMUX");

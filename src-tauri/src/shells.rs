@@ -48,7 +48,7 @@ use hut_core::pty::{self as core_pty, Tmux};
 // commands here are its Tauri face. The SSH tier below rebuilds the same
 // layout out of `ssh exec`.
 pub use hut_core::pty::{
-    parse_version, render_conf, version_ok, TmuxStyle, LIST_FORMAT, SOCKET,
+    parse_version, render_conf, version_ok, Attach, TmuxStyle, LIST_FORMAT, SOCKET,
 };
 
 /// Window and client-session names reach a shell in an argv. Keep them to a
@@ -228,14 +228,15 @@ pub fn tmux_kill(sessions: Vec<String>) -> Result<(), String> {
 }
 
 /// Before a pane's client attaches: make sure the project session and the
-/// pane's window exist (hut_core::pty::Tmux::prepare).
+/// pane's window exist, and learn where its client attaches
+/// (hut_core::pty::Tmux::prepare).
 pub fn prepare_local(
     project: &str,
     session: &str,
     cwd: Option<&str>,
     shell: Option<&str>,
     env: &[(String, String)],
-) -> Result<(), String> {
+) -> Result<Attach, String> {
     local_tmux()?.prepare(project, session, cwd, shell, env).map_err(|e| e.to_string())
 }
 
@@ -297,8 +298,8 @@ fn pick_utf8_locale() -> String {
 /// The client's argv, after the binary: attach the pane's grouped session
 /// and pin it to the pane's window (hut_core::pty::attach_args), on our
 /// socket with our config.
-pub fn attach_args(project: &str, session: &str) -> Result<Vec<String>, String> {
-    core_pty::attach_args(SOCKET, &core_pty::conf_path(&home()?), project, session)
+pub fn attach_args(project: &str, attach: &Attach) -> Result<Vec<String>, String> {
+    core_pty::attach_args(SOCKET, &core_pty::conf_path(&home()?), project, attach)
         .map_err(|e| e.to_string())
 }
 
@@ -365,9 +366,15 @@ fn sh_quote(s: &str) -> String {
 }
 
 /// The remote spawn command: `cd` into the anchor, make sure the project
-/// session and the pane's window exist, then hand the channel's PTY to the
-/// pane's client. `exec` so the client IS the channel's process — nothing
-/// sits between them to swallow a signal or an exit.
+/// session and the pane's window exist and are named, then hand the
+/// channel's PTY to the pane's client. `exec` so the client IS the channel's
+/// process — nothing sits between them to swallow a signal or an exit.
+///
+/// The naming is hut_core::pty::Tmux::prepare's, in `sh`: the window is
+/// found by its `@hut` (or, from before that option, by being named the
+/// identity), created under the identity when missing, and on its first
+/// attach tagged and renamed `<project>/<index>`, the name its client
+/// session gets too. `awk` picks the row — it is on every host `sh` is.
 ///
 /// Public because ssh.rs builds the PTY, not this module; the string is built
 /// here so the namespace guards and the resolution logic stay in one file.
@@ -381,12 +388,12 @@ pub fn remote_attach_cmd(
     // Both guards limit their names to [A-Za-z0-9_-], so neither can carry a
     // quote, a space, or a metacharacter. Quoted anyway: the guard is the
     // reason this is safe, and the quotes are what make that obvious to the
-    // next reader who widens the guard.
+    // next reader who widens the guard. What tmux hands back ($W, $C) is
+    // only ever used double-quoted.
     let (s, p) = (sh_quote(session), sh_quote(project));
     let proj_exact = sh_quote(&format!("={project}"));
     let proj_target = sh_quote(&format!("={project}:"));
-    let window = sh_quote(&format!("={project}:={session}"));
-    let pin = sh_quote(&format!("={session}:={session}"));
+    let s_exact = sh_quote(&format!("={session}"));
     let dir_flag = match cwd.filter(|s| !s.is_empty()) {
         Some(dir) => format!(" -c {}", sh_quote(dir)),
         None => String::new(),
@@ -399,12 +406,24 @@ pub fn remote_attach_cmd(
         "{cd}\
          if ! T has-session -t {proj_exact} 2>/dev/null; then \
            T new-session -d -s {p} -n {s}{dir_flag}; \
-         elif ! T list-windows -t {proj_exact} -F '#{{window_name}}' | grep -qx {s}; then \
-           T new-window -d -t {proj_target} -n {s}{dir_flag}; \
          fi; \
-         T set-option -w -t {window} remain-on-exit on; \
-         exec \"$TMUXBIN\" -u -L {sock} -f \"$HUTCONF\" new-session -A -s {s} -t {proj_exact} \\; \
-           select-window -t {pin}",
+         set -- $(T list-windows -t {proj_exact} -F '#{{window_id}} #{{window_index}} #{{?@hut,#{{@hut}},-}} #{{?@hut_session,#{{@hut_session}},-}} #{{window_name}}' \
+           | awk -v id={s} '$3 == id || ($3 == \"-\" && $5 == id) {{ print $1, $2, $4; exit }}'); \
+         if [ -z \"$1\" ]; then \
+           set -- $(T new-window -d -P -F '#{{window_id}} #{{window_index}} -' -t {proj_target} -n {s}{dir_flag}); \
+         fi; \
+         W=\"$1\"; C=\"$3\"; \
+         case \"$C\" in hut_*|?*/[0-9]*) ;; *) \
+           C={p}/\"$2\"; \
+           if T has-session -t \"=$C\" 2>/dev/null; then C={s}; fi; \
+           if [ \"$C\" != {s} ] && T has-session -t {s_exact} 2>/dev/null; then T rename-session -t {s_exact} \"$C\"; fi; \
+           T set-option -w -t \"$W\" @hut {s}; \
+           T set-option -w -t \"$W\" @hut_session \"$C\"; \
+           T rename-window -t \"$W\" \"$C\"; \
+         esac; \
+         T set-option -w -t \"$W\" remain-on-exit on; \
+         exec \"$TMUXBIN\" -u -L {sock} -f \"$HUTCONF\" new-session -A -s \"$C\" -t {proj_exact} \\; \
+           select-window -t \"=$C:$W\"",
         sock = SOCKET,
     );
     Ok(remote_tmux(&body))
@@ -522,27 +541,38 @@ pub fn tmux_kill_remote(
     conn: crate::ssh::SshConn,
     sessions: Vec<String>,
 ) -> Result<(), String> {
-    let names: Vec<String> = sessions
-        .into_iter()
-        .filter(|n| check_session(n).is_ok())
-        .collect();
-    if names.is_empty() {
+    let Some(body) = remote_kill_body(&sessions) else {
         return Ok(());
+    };
+    let _ = ssh_mgr.exec(&conn, &remote_tmux(&body));
+    Ok(())
+}
+
+/// The script behind tmux_kill_remote, or None when no name is ours.
+fn remote_kill_body(sessions: &[String]) -> Option<String> {
+    let names: Vec<&String> = sessions.iter().filter(|n| check_session(n).is_ok()).collect();
+    if names.is_empty() {
+        return None;
     }
     let quoted = names.iter().map(|n| sh_quote(n)).collect::<Vec<_>>().join(" ");
-    // As locally: client sessions first, then windows by id, and a name that
-    // has already gone away is the state we were trying to reach anyway.
+    // As locally (hut_core::pty::Tmux::kill): a window is ours by its `@hut`
+    // or, from before that option, by its name; its client session goes
+    // first, then the window by id, and a name that has already gone away is
+    // the state we were trying to reach anyway. The `case` is check_client's
+    // shape, so a tampered `@hut_session` cannot aim this at a project.
     let body = format!(
-        "for n in {quoted}; do T kill-session -t \"=$n\" 2>/dev/null; done; \
-         T list-windows -a -F '#{{window_id}} #{{window_name}}' 2>/dev/null | \
-         while read -r id name; do \
+        "T list-windows -a -F '#{{window_id}} #{{?@hut,#{{@hut}},-}} #{{?@hut_session,#{{@hut_session}},-}} #{{window_name}}' 2>/dev/null | \
+         while read -r id hut client name; do \
            for n in {quoted}; do \
-             if [ \"$n\" = \"$name\" ]; then T kill-window -t \"$id\" 2>/dev/null; fi; \
+             if [ \"$hut\" = \"$n\" ] || {{ [ \"$hut\" = - ] && [ \"$name\" = \"$n\" ]; }}; then \
+               case \"$client\" in hut_*|?*/[0-9]*) T kill-session -t \"=$client\" 2>/dev/null ;; esac; \
+               T kill-session -t \"=$n\" 2>/dev/null; \
+               T kill-window -t \"$id\" 2>/dev/null; \
+             fi; \
            done; \
          done; true"
     );
-    let _ = ssh_mgr.exec(&conn, &remote_tmux(&body));
-    Ok(())
+    Some(body)
 }
 
 /// One `key<TAB>value` line out of a probe's output. Split on the FIRST tab
@@ -845,7 +875,8 @@ mod tests {
 
     #[test]
     fn attach_args_pin_the_client_to_its_own_window() {
-        let args = attach_args("term-hut", "hut_sh_abc123").unwrap();
+        let at = |client: &str, window: &str| Attach { client: client.into(), window: window.into() };
+        let args = attach_args("term-hut", &at("term-hut/2", "@7")).unwrap();
         let s: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
         // `-u` first: a daemon-launched client has no locale to infer UTF-8
         // from and would otherwise draw every glyph as `_`.
@@ -854,11 +885,18 @@ mod tests {
         assert!(s[4].ends_with("/.term-hut/tmux.conf"));
         assert_eq!(
             &s[5..],
-            &["new-session", "-A", "-s", "hut_sh_abc123", "-t", "=term-hut", ";",
-              "select-window", "-t", "=hut_sh_abc123:=hut_sh_abc123"]
+            &["new-session", "-A", "-s", "term-hut/2", "-t", "=term-hut", ";",
+              "select-window", "-t", "=term-hut/2:@7"]
         );
-        assert!(attach_args("term.hut", "hut_sh_abc123").is_err());
-        assert!(attach_args("term-hut", "dev").is_err());
+        // A client that kept its identity name (its project name was taken).
+        assert!(attach_args("term-hut", &at("hut_sh_abc123", "@7")).is_ok());
+        assert!(attach_args("term.hut", &at("term-hut/2", "@7")).is_err());
+        assert!(attach_args("term-hut", &at("dev", "@7")).is_err());
+        // A client session named like a project would attach to the project.
+        assert!(attach_args("term-hut", &at("term-hut", "@7")).is_err());
+        assert!(attach_args("term-hut", &at("term-hut/x", "@7")).is_err());
+        assert!(attach_args("term-hut", &at("term-hut/2", "7")).is_err());
+        assert!(attach_args("term-hut", &at("term-hut/2", "@7;id")).is_err());
     }
 
     // --- Remote (SSH) half --------------------------------------------------
@@ -886,10 +924,12 @@ mod tests {
         assert!(cmd.contains("cd '/srv/repo' 2>/dev/null"));
         assert!(cmd.contains("T has-session -t '=term-hut' 2>/dev/null"));
         assert!(cmd.contains("T new-session -d -s 'term-hut' -n 'hut_k3f9x2m1p0qa_sh_abc123' -c '/srv/repo'"));
-        assert!(cmd.contains("T new-window -d -t '=term-hut:' -n 'hut_k3f9x2m1p0qa_sh_abc123' -c '/srv/repo'"));
-        assert!(cmd.contains("T set-option -w -t '=term-hut:=hut_k3f9x2m1p0qa_sh_abc123' remain-on-exit on"));
+        assert!(cmd.contains("-t '=term-hut:' -n 'hut_k3f9x2m1p0qa_sh_abc123' -c '/srv/repo'"));
+        assert!(cmd.contains("T set-option -w -t \"$W\" @hut 'hut_k3f9x2m1p0qa_sh_abc123'"));
+        assert!(cmd.contains("C='term-hut'/\"$2\""));
+        assert!(cmd.contains("T set-option -w -t \"$W\" remain-on-exit on"));
         assert!(cmd.contains(
-            "exec \"$TMUXBIN\" -u -L hut -f \"$HUTCONF\" new-session -A -s 'hut_k3f9x2m1p0qa_sh_abc123' -t '=term-hut' \\; select-window -t '=hut_k3f9x2m1p0qa_sh_abc123:=hut_k3f9x2m1p0qa_sh_abc123'"
+            "exec \"$TMUXBIN\" -u -L hut -f \"$HUTCONF\" new-session -A -s \"$C\" -t '=term-hut' \\; select-window -t \"=$C:$W\""
         ));
         // The hazards the preamble exists for: a PATH that a non-login `exec`
         // never populated, an inherited $TMUX that would refuse to nest, and
@@ -916,7 +956,7 @@ mod tests {
         let cmd = remote_attach_cmd("hut_sh_abc123", "p", None).unwrap();
         assert!(!cmd.contains("cd '"));
         assert!(!cmd.contains(" -c "));
-        assert!(cmd.contains("new-session -A -s 'hut_sh_abc123' -t '=p'"));
+        assert!(cmd.contains("new-session -A -s \"$C\" -t '=p'"));
         // An empty cwd is the same as none, not a `cd ''`.
         let empty = remote_attach_cmd("hut_sh_abc123", "p", Some("")).unwrap();
         assert!(!empty.contains("cd '"));
@@ -938,6 +978,93 @@ mod tests {
         // with sh_quote, which is what makes the loop safe.
         assert_eq!(sh_quote("hut_sh_a"), "'hut_sh_a'");
         assert_eq!(sh_quote("it's"), "'it'\\''s'");
+    }
+
+    /// The remote scripts, run for real: `sh` against a scratch tmux server
+    /// under a temp home, with the final `exec` of the client swapped for
+    /// an echo of where it would attach (there is no terminal to attach).
+    ///
+    /// Under zsh too, when there is one: `ssh exec` runs the remote user's
+    /// login shell, not `/bin/sh`.
+    #[test]
+    fn remote_scripts_name_adopt_and_kill_on_a_live_server() {
+        for shell in ["/bin/sh", "/bin/zsh"] {
+            if std::path::Path::new(shell).exists() {
+                remote_scripts_on(shell);
+            }
+        }
+    }
+
+    fn remote_scripts_on(shell: &str) {
+        let Some(bin) = core_pty::find_tmux(None) else {
+            eprintln!("skipped: no tmux");
+            return;
+        };
+        let tag = shell.rsplit('/').next().unwrap();
+        let home = std::env::temp_dir().join(format!("hut-remote-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join(".term-hut")).unwrap();
+        std::fs::write(
+            home.join(".term-hut/tmux.conf"),
+            render_conf(&TmuxStyle::default(), &bin.to_string_lossy(), "3.4"),
+        )
+        .unwrap();
+        let sock = format!("hutremote-{tag}-{}", std::process::id());
+        let on_scratch = |script: String| script.replace(&format!("-L {SOCKET} "), &format!("-L {sock} "));
+        let sh = |script: &str| {
+            let out = std::process::Command::new(shell)
+                .arg("-c")
+                .arg(script)
+                .env("HOME", &home)
+                .env("SHELL", "/bin/sh")
+                .output()
+                .unwrap();
+            (String::from_utf8_lossy(&out.stdout).trim().to_string(), out.status.success())
+        };
+        let ctl = |args: &[&str]| {
+            let out = std::process::Command::new(&bin).arg("-L").arg(&sock).args(args).output().unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        // Everything but the exec, then say where the client would go.
+        let attach = |id: &str| {
+            let cmd = on_scratch(remote_attach_cmd(id, "proj", Some("/tmp")).unwrap());
+            let cut = cmd.find("exec \"$TMUXBIN\"").unwrap();
+            let (out, ok) = sh(&format!("{}echo \"$C $W\"", &cmd[..cut]));
+            assert!(ok, "attach script failed for {id}: {out}");
+            let (c, w) = out.split_once(' ').unwrap();
+            // Stand in for the client: its grouped session, showing its window.
+            ctl(&["new-session", "-d", "-A", "-s", c, "-t", "=proj", ";", "select-window", "-t", &format!("={c}:{w}")]);
+            (c.to_string(), w.to_string())
+        };
+
+        let (c1, w1) = attach("hut_x_sh_a");
+        assert_eq!(c1, "proj/1");
+        let (c2, _) = attach("hut_x_sh_b");
+        assert_eq!(c2, "proj/2");
+        // Idempotent: the same pane lands on the same window and client.
+        assert_eq!(attach("hut_x_sh_a"), (c1.clone(), w1.clone()));
+        assert_eq!(ctl(&["show-options", "-w", "-t", &w1, "-v", "@hut"]), "hut_x_sh_a");
+        // A window from before `@hut`, and its client, are adopted.
+        ctl(&["new-window", "-d", "-t", "=proj:", "-n", "hut_x_sh_old"]);
+        ctl(&["new-session", "-d", "-s", "hut_x_sh_old", "-t", "=proj"]);
+        let (c3, _) = attach("hut_x_sh_old");
+        assert_eq!(c3, "proj/3");
+        let sessions = ctl(&["list-sessions", "-F", "#{session_name}"]);
+        assert!(!sessions.lines().any(|l| l == "hut_x_sh_old"), "{sessions}");
+
+        // Kill: b's window and client go; a user's window stays.
+        ctl(&["new-window", "-d", "-t", "=proj:", "-n", "mine"]);
+        let kill = remote_kill_body(&["hut_x_sh_b".into(), "mine".into()]).unwrap();
+        let (_, ok) = sh(&on_scratch(remote_tmux(&kill)));
+        assert!(ok);
+        let windows = ctl(&["list-windows", "-t", "=proj", "-F", "#{window_name}"]);
+        assert_eq!(windows.lines().collect::<Vec<_>>(), ["proj/1", "proj/3", "mine"], "{windows}");
+        let sessions = ctl(&["list-sessions", "-F", "#{session_name}"]);
+        assert!(!sessions.lines().any(|l| l == "proj/2"), "{sessions}");
+        assert!(sessions.lines().any(|l| l == "proj/1"), "{sessions}");
+
+        ctl(&["kill-server"]);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// Pins the shape shellKeys.js's INSTALL_ID_RE expects. A mismatch would
@@ -986,7 +1113,8 @@ mod flatpak_host {
         let info = tmux_probe();
         assert!(info.available, "probe: path={:?} version={:?}", info.path, info.version);
         let tmux = local_tmux().unwrap();
-        tmux.prepare("fp-test", "hut_fptest", Some("/tmp"), Some("/bin/sh"), &[]).unwrap();
+        let at = tmux.prepare("fp-test", "hut_fptest", Some("/tmp"), Some("/bin/sh"), &[]).unwrap();
+        assert_eq!(at.client, "fp-test/1");
         assert!(tmux_list().unwrap().contains("hut_fptest"));
         tmux_kill(vec!["hut_fptest".into()]).unwrap();
         assert!(!tmux_list().unwrap().contains("hut_fptest"));

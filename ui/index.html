@@ -1508,6 +1508,46 @@
         overflow: hidden; }
       body[data-editor="on"] #editor-pane { display: flex; }
 
+      /* Start screen (src/startScreen.js): the pane area with every panel
+         closed. The same rounded well a pane sits in, so closing the last
+         one reads as the pane emptying rather than the app breaking; one
+         quiet column of rows, each with the key that does the same thing. */
+      #start-screen { display: none; grid-area: 1 / 1; min-width: 0; min-height: 0;
+        background: var(--bg-alt); border-radius: 1rem; overflow: auto;
+        outline: none; }
+      #panes[data-count="0"] #start-screen { display: flex; animation: ss-in 0.15s ease-out; }
+      @keyframes ss-in { from { opacity: 0; } to { opacity: 1; } }
+      @media (prefers-reduced-motion: reduce) {
+        #panes[data-count="0"] #start-screen { animation: none; }
+      }
+      #start-screen .ss-card { margin: auto; width: min(26rem, 100%); box-sizing: border-box;
+        padding: 2rem 1.5rem; display: flex; flex-direction: column; gap: 1.25rem; }
+      #start-screen .ss-title { margin: 0; font-size: 1.125rem; font-weight: 600;
+        color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      #start-screen .ss-sub { margin: -1rem 0 0; font-size: 0.75rem; color: var(--subtext); }
+      #start-screen .ss-section { display: flex; flex-direction: column; gap: 0.0625rem; }
+      #start-screen .ss-heading { margin: 0 0 0.25rem 0.5rem; font-size: 0.625rem; font-weight: 600;
+        letter-spacing: 0.04em; text-transform: uppercase; color: var(--ctp-overlay2); }
+      #start-screen .ss-row { display: flex; align-items: center; gap: 0.5rem; width: 100%;
+        border: 0; background: transparent; color: var(--text); font: inherit;
+        font-size: 0.8125rem; text-align: left; padding: 0.375rem 0.5rem;
+        border-radius: 0.375rem; cursor: pointer; }
+      #start-screen button.ss-row:hover, #start-screen button.ss-row:focus-visible {
+        background: var(--surface); outline: none; }
+      #start-screen button.ss-row:focus-visible { box-shadow: inset 0 0 0 1px var(--accent); }
+      #start-screen .ss-static { cursor: default; color: var(--subtext); }
+      #start-screen .ss-label { flex: 0 1 auto; min-width: 0; overflow: hidden;
+        text-overflow: ellipsis; white-space: nowrap; }
+      #start-screen .ss-tag { flex: none; font-size: 0.625rem; color: var(--subtext);
+        border: 1px solid var(--border); border-radius: 0.25rem; padding: 0 0.25rem; }
+      #start-screen .ss-meta { flex: 1 0 auto; text-align: right; font-size: 0.6875rem;
+        color: var(--ctp-green); font-variant-numeric: tabular-nums; }
+      #start-screen kbd.ss-keys { flex: none; font-family: var(--font-mono); font-size: 0.625rem;
+        border: 1px solid var(--border); border-radius: 0.25rem; padding: 0 0.25rem;
+        color: var(--subtext); }
+      #start-screen .ss-note { margin: 0.25rem 0 0 0.5rem; font-family: var(--font-mono);
+        font-size: 0.625rem; color: var(--ctp-overlay2); }
+
       /* Resize gutters — the 0.5rem tracks between panes (and after the sidebar).
          The whole track is the hit target; a slim bar appears on hover/drag. */
       #sidebar-gutter { flex: none; width: 0.5rem; display: none; position: relative;
@@ -1707,8 +1747,6 @@
       .pane-btn svg { width: 0.9375rem; height: 0.9375rem; display: block; }
       .pane-btn:hover:not(:disabled) { background: var(--surface); }
       .pane-close:hover { color: var(--red); }
-      /* Closing the last open panel is refused (main.js), so don't offer it. */
-      #panes[data-count="1"] .pane-close { display: none; }
       /* Back / forward through the editor's navigation trail. The pair sits
          tighter than the header's 0.5rem gap so it reads as one control, and
          dims to unclickable at either end of the trail. */

@@ -1,0 +1,197 @@
+// The start screen: what the pane area shows once every panel is closed.
+//
+// Closing the last panel used to be refused, which read as a broken button.
+// Now it is allowed, and the space it leaves says where to go next — the
+// terminal (with how many shells are still running in it: closing the panel
+// only hides them), a file, another project — with the keys that do the same
+// thing, so the screen teaches itself away. The decisions are in
+// startScreenModel.js; this is the DOM and the IO.
+import { div, el } from "./dom.js";
+import {
+  activeAnchor,
+  addFolder,
+  allAnchors,
+  connKey,
+  onAnchorChange,
+  setActiveAnchor,
+} from "./anchors.js";
+import { projectFor, shellCounts, shellsReady } from "./shellPersist.js";
+import { workspaceShellCount } from "./terminals.js";
+import { openInEditor } from "./editor.js";
+import { getUiState } from "./uistate.js";
+import { recentFiles, startModel } from "./startScreenModel.js";
+
+let root = null;
+let api = null;
+let renderSeq = 0;
+
+const panes = () => document.getElementById("panes");
+const showing = () => panes()?.dataset.count === "0";
+
+/// Put the caret on the screen's first row, so ⏎ opens the terminal and the
+/// arrows walk the rest. Only while it is on screen.
+export function focusStartScreen() {
+  if (!root || !showing()) return;
+  (root.querySelector(".ss-row") ?? root).focus({ preventScroll: true });
+}
+
+function row({ label, meta = "", keys = "", tag = "", onClick = null }) {
+  const r = el(onClick ? "button" : "div", "ss-row" + (onClick ? "" : " ss-static"));
+  if (onClick) {
+    r.type = "button";
+    r.addEventListener("click", onClick);
+  }
+  r.appendChild(el("span", "ss-label", label));
+  if (tag) r.appendChild(el("span", "ss-tag", tag));
+  r.appendChild(el("span", "ss-meta", meta));
+  if (keys) r.appendChild(el("kbd", "ss-keys", keys));
+  return r;
+}
+
+function section(title, rows) {
+  const s = div("ss-section");
+  s.appendChild(el("h2", "ss-heading", title));
+  for (const r of rows) s.appendChild(r);
+  return s;
+}
+
+const ACTIONS = {
+  terminal: () => api.showPanel("terminal"),
+  editor: () => api.showPanel("editor"),
+  "quick-open": () => api.quickOpen(),
+  "add-project": () => addFolder(),
+};
+
+/// Shell counts for every host an anchor lives on: the local server, plus
+/// each SSH host already probed (shellCounts never probes, so a sleeping
+/// host costs nothing here).
+async function gatherCounts(anchors) {
+  await shellsReady();
+  const local = await shellCounts(null);
+  const remote = new Map();
+  const conns = new Map();
+  for (const a of anchors) if (a.connection) conns.set(connKey(a.connection), a.connection);
+  await Promise.all(
+    [...conns].map(async ([key, conn]) => remote.set(key, await shellCounts(conn))),
+  );
+  const shellsOf = (a) => {
+    const counts = a.connection ? remote.get(connKey(a.connection)) : local;
+    const p = projectFor(a);
+    return counts && p ? (counts.get(p) ?? 0) : null;
+  };
+  return { local, shellsOf };
+}
+
+async function render() {
+  if (!root || !showing()) return;
+  const seq = ++renderSeq;
+  const anchor = activeAnchor();
+  const anchors = allAnchors();
+  const key = anchor?.path ?? "";
+  const ui = getUiState();
+  const base = {
+    anchor,
+    anchors,
+    appShells: workspaceShellCount(),
+    projectOf: projectFor,
+    recent: recentFiles(ui, key),
+    editorHasFile: !!ui.editorFiles?.[key]?.file,
+  };
+  // Paint at once with what is known locally, then again with the counts:
+  // the screen must never wait on tmux (or a remote host) to appear.
+  paint(startModel(base));
+  const { local, shellsOf } = await gatherCounts(anchors).catch(() => ({ local: null, shellsOf: () => null }));
+  if (seq !== renderSeq || !showing()) return;
+  paint(startModel({ ...base, localCounts: local, shellsOf }));
+}
+
+function paint(model) {
+  const hadFocus = root.contains(document.activeElement);
+  const focusIdx = hadFocus ? [...root.querySelectorAll(".ss-row")].indexOf(document.activeElement) : -1;
+  root.textContent = "";
+  const card = div("ss-card");
+  card.appendChild(el("h1", "ss-title", model.title));
+  card.appendChild(el("p", "ss-sub", "Nothing open here"));
+  card.appendChild(
+    section(
+      "Start",
+      model.actions.map((a) => row({ ...a, onClick: ACTIONS[a.id] })),
+    ),
+  );
+  if (model.recent.length) {
+    card.appendChild(
+      section(
+        "Recent files",
+        model.recent.map((f) =>
+          row({
+            label: f.label,
+            onClick: () => {
+              openInEditor(f.path);
+              api.showPanel("editor");
+            },
+          }),
+        ),
+      ),
+    );
+  }
+  if (model.projects.length) {
+    card.appendChild(
+      section(
+        "Projects",
+        model.projects.map((p) =>
+          row({ label: p.label, meta: p.meta, tag: p.remote ? "ssh" : "", onClick: () => setActiveAnchor(p.id) }),
+        ),
+      ),
+    );
+  }
+  if (model.strays.length) {
+    const s = section(
+      "Other tmux sessions",
+      model.strays.map((p) => row({ label: p.label, meta: p.meta })),
+    );
+    s.appendChild(el("p", "ss-note", "tmux -L hut attach -t <name>"));
+    card.appendChild(s);
+  }
+  root.appendChild(card);
+  if (hadFocus) {
+    const rows = root.querySelectorAll(".ss-row");
+    (rows[Math.max(0, Math.min(focusIdx, rows.length - 1))] ?? root).focus({ preventScroll: true });
+  }
+}
+
+/// ↑/↓ walk the rows (buttons only — the informational ones are skipped),
+/// Home/End jump to the ends. Tab works too; this is the quicker path.
+function onKey(e) {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const rows = [...root.querySelectorAll("button.ss-row")];
+  if (!rows.length) return;
+  const at = rows.indexOf(document.activeElement);
+  let next = null;
+  if (e.key === "ArrowDown") next = rows[(at + 1) % rows.length];
+  else if (e.key === "ArrowUp") next = rows[(at - 1 + rows.length) % rows.length];
+  else if (e.key === "Home") next = rows[0];
+  else if (e.key === "End") next = rows[rows.length - 1];
+  if (!next) return;
+  e.preventDefault();
+  next.focus();
+}
+
+/// `showPanel(name)` and `quickOpen()` come from main.js, which owns both.
+export function initStartScreen(actions) {
+  api = actions;
+  root = div("");
+  root.id = "start-screen";
+  root.tabIndex = -1;
+  root.setAttribute("role", "region");
+  root.setAttribute("aria-label", "Start");
+  root.addEventListener("keydown", onKey);
+  panes().appendChild(root);
+  window.addEventListener("panes-empty", (e) => {
+    if (e.detail) render();
+  });
+  onAnchorChange(() => render());
+  // Shells come and go while the screen sits there (one exits, another
+  // client opens one); coming back to the window is when that is read again.
+  window.addEventListener("focus", () => render());
+  render();
+}

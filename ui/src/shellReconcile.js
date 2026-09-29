@@ -43,6 +43,8 @@ import { isOurSession, isScopedSession, paneKeyOf, sessionName } from "./shellKe
 /// Parse `list-windows -a` in the format shells.rs asks for: one line per
 /// window per session, tab-separated
 ///   `@id  name  project  pane_dead  cwd`
+/// where `name` is the window's `@hut` identity when it has one (every
+/// window we create does) and its tmux name otherwise.
 /// Grouped sessions (one per pane, sharing the project's windows) list every
 /// window once per session, so rows are deduped on the window id. Unknown
 /// shapes are skipped rather than allowed to fail the whole boot — the

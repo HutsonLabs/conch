@@ -727,6 +727,14 @@ function paneByTermId(termId) {
   return null;
 }
 
+/// How many shells the terminal panel holds for the live workspace — every
+/// split of every tab. What the start screen reports when tmux can't.
+export function workspaceShellCount() {
+  let n = 0;
+  for (const tab of tabs) n += tab.panes.size;
+  return n;
+}
+
 /// The live workspace's shells as editorTerminal.terminalForFile wants them.
 /// Every one is on the workspace's host (tabs belong to the anchor), so they
 /// all carry its conn; `cwd` is the shell's own OSC 7 word, null before its
@@ -951,8 +959,8 @@ export async function splitActive(dir) {
 }
 
 /// Close one split: kill its shell and collapse the tree around it. The last
-/// split of a tab falls back to closing the tab itself (which the lone tab
-/// refuses, same as ever).
+/// split of a tab falls back to closing the tab itself (which, for the lone
+/// tab, hides the panel instead).
 export function closeSplit(tab, paneId) {
   const pane = tab.panes.get(paneId);
   if (!pane) return;
@@ -1288,11 +1296,17 @@ function destroyTab(tab, opts) {
 }
 
 /// Close a tab: kill its shells, drop their listeners and xterms. Closing the
-/// last tab is refused — the pane would have nothing to show. (Close the whole
-/// panel instead.)
+/// last tab closes the terminal PANEL instead — the pane would have nothing to
+/// show, and killing the last shell to get there would make "close" mean
+/// "destroy" for one tab only. Hidden, it keeps running (in tmux, beyond the
+/// app too) and the start screen counts it; ⌘1 brings it back as it was.
 export function closeTab(tid) {
   const i = tabs.findIndex((t) => t.tid === tid);
-  if (i < 0 || tabs.length < 2) return;
+  if (i < 0) return;
+  if (tabs.length < 2) {
+    window.dispatchEvent(new CustomEvent("hide-panel", { detail: "terminal" }));
+    return;
+  }
   const tab = tabs[i];
   destroyTab(tab);
   tabs.splice(i, 1);

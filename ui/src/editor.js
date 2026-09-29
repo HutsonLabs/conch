@@ -1591,7 +1591,18 @@ export async function closeEditorTab(id) {
 }
 
 export function closeActiveEditorTab() {
-  if (core.activeTab) closeEditorTab(core.activeTab.id);
+  if (core.activeTab) closeTabByUser(core.activeTab.id);
+}
+
+/// A close the user asked for (⌘⇧W, the tab's ×). Closing the LAST tab this
+/// way closes the panel too, as the terminal's last tab does: an editor
+/// showing "no file open" is only a slower way to say there is nothing here,
+/// and the start screen says it with somewhere to go next. Closes the code
+/// makes itself (a file handed off to another app, a discarded orphan) leave
+/// the panel alone.
+async function closeTabByUser(id) {
+  await closeEditorTab(id);
+  if (!tabs.length) window.dispatchEvent(new CustomEvent("hide-panel", { detail: "editor" }));
 }
 
 /// ⌃⇥ / ⌃⇧⇥ within the editor pane.
@@ -2925,7 +2936,7 @@ export function initEditor() {
   paintNav();
   strip = new TabStrip("editor-pane", {
     onSelect: (id) => activateTab(tabs.find((t) => t.id === id)),
-    onClose: closeEditorTab,
+    onClose: closeTabByUser,
   });
   // "New tab" here means "pick a file" — quick open is that picker. Routed
   // through an event because quickopen.js imports this module.

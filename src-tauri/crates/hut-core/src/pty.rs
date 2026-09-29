@@ -15,11 +15,16 @@
 // - one dedicated server (`tmux -L hut`, a different socket only in tests)
 //   started with a generated config (`$HOME/.term-hut/tmux.conf`, `-f`), so
 //   the user's own tmux and `~/.tmux.conf` are never involved;
-// - one session per project; every pane a window in it, named after the
-//   pane's `hut_…` session name, with remain-on-exit and a pane-died hook
-//   that removes the window and its client session;
-// - each pane attached through its own grouped client session (named like
-//   its window, in the project's group) pinned to its window.
+// - one session per project; every pane a window in it, carrying the
+//   pane's `hut_…` identity in the window option `@hut`, with
+//   remain-on-exit and a pane-died hook that removes the window and its
+//   client session;
+// - each pane attached through its own grouped client session (in the
+//   project's group) pinned to its window. The window and the client
+//   session are both named `<project>/<index>` (`term-hut/2`), so
+//   `tmux -L hut ls` reads as projects; the client's name is remembered in
+//   the window option `@hut_session`. Windows from before `@hut` are named
+//   by their identity and are adopted (tagged and renamed) on attach.
 //
 // The tmux server owns the shell, so the shell outlives the pty client, the
 // process that spawned it, and hut-server itself. Only names in the `hut_`
@@ -55,12 +60,15 @@ pub const SOCKET: &str = "hut";
 pub const MIN_VERSION: (u32, u32) = (3, 2);
 
 /// One line per window, tab-separated:
-/// `window_id  window_name  project  pane_dead  cwd`. Grouped sessions list
-/// every shared window once per session, so the parser (shellReconcile.js)
-/// dedupes on the id. `project` is the session group when there is one
-/// (every window we create has one) and the session name otherwise.
+/// `window_id  identity  project  pane_dead  cwd`. The identity is the
+/// pane's `hut_…` name from `@hut`, or the window's name when it has none
+/// (a window from before `@hut`, or one the user opened, which is never
+/// `hut_…`). Grouped sessions list every shared window once per session, so
+/// the parser (shellReconcile.js) dedupes on the id. `project` is the
+/// session group when there is one (every window we create has one) and the
+/// session name otherwise.
 pub const LIST_FORMAT: &str =
-    "#{window_id}\t#{window_name}\t#{?session_group,#{session_group},#{session_name}}\t#{pane_dead}\t#{pane_current_path}";
+    "#{window_id}\t#{?@hut,#{@hut},#{window_name}}\t#{?session_group,#{session_group},#{session_name}}\t#{pane_dead}\t#{pane_current_path}";
 
 // --- names ------------------------------------------------------------------------
 
@@ -94,6 +102,46 @@ pub fn check_project(name: &str) -> Result<(), CoreError> {
         Ok(())
     } else {
         Err(CoreError::Invalid(format!("bad project name: {name}")))
+    }
+}
+
+/// A pane's client session, as named on the server: `<project>/<index>`,
+/// or the pane's `hut_…` identity when that name was taken (and for
+/// sessions from before the rename). Read back out of `@hut_session`, which
+/// anyone on the server can set, so it is checked like any other name
+/// before it reaches an argv — and, just as much, so a tampered option can
+/// never point a kill at a project session (which never has a `/`).
+pub fn check_client(name: &str) -> Result<(), CoreError> {
+    let ok = match name.rsplit_once('/') {
+        Some((project, index)) => {
+            check_project(project).is_ok()
+                && !index.is_empty()
+                && index.len() <= 6
+                && index.chars().all(|c| c.is_ascii_digit())
+        }
+        None => check_session(name).is_ok(),
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(CoreError::Invalid(format!("bad client session name: {name}")))
+    }
+}
+
+/// Where a pane's client attaches: its grouped client session and its
+/// window's id (`@7`), which [`Tmux::prepare`] resolves from the identity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attach {
+    pub client: String,
+    pub window: String,
+}
+
+fn check_window_id(id: &str) -> Result<(), CoreError> {
+    let ok = id.len() > 1 && id.starts_with('@') && id[1..].chars().all(|c| c.is_ascii_digit());
+    if ok {
+        Ok(())
+    } else {
+        Err(CoreError::Invalid(format!("bad window id: {id}")))
     }
 }
 
@@ -254,15 +302,18 @@ impl TmuxStyle {
 ///   focus events for editors that reload on focus.
 ///
 /// * **Windows belong to panes** — names are ours and programs may not
-///   rename them (the window name IS the pane's identity); each window is
+///   rename them (the pane's identity lives in `@hut`, and the name matches
+///   the client session's, `<project>/<index>`, numbered from 1); each window is
 ///   sized to the one client showing it; a client whose session dies
 ///   detaches rather than hopping to another pane's window; the outer title
 ///   follows the inner program's, so the tab is named the way it would be
 ///   without tmux. The `pane-died` hook is the load-bearing one: when a
 ///   shell exits, its window stays (remain-on-exit, set per window when it
 ///   is created) just long enough for the hook to kill the pane's client
-///   session — so the pane sees an exit, not another pane's window — and
-///   then the window itself.
+///   session (`@hut_session`, or the window's own name for a window from
+///   before that option) — so the pane sees an exit, not another pane's
+///   window — and then the window itself. Its `case` patterns are
+///   check_client's shape, so a tampered option cannot aim it at a project.
 ///
 /// * **Looks like the app** — a single quiet status line in the theme's
 ///   colours: project on the left, prefix indicator and running command on
@@ -298,6 +349,7 @@ pub fn render_conf(style: &TmuxStyle, tmux_bin: &str, version: &str) -> String {
 
     out.push_str("# --- Windows belong to term.hut panes ---------------------------------------\n");
     out.push_str("set -g allow-rename off\n");
+    out.push_str("set -g base-index 1\n");
     out.push_str("set -wg automatic-rename off\n");
     out.push_str("set -g window-size latest\n");
     out.push_str("set -g detach-on-destroy on\n");
@@ -308,7 +360,9 @@ pub fn render_conf(style: &TmuxStyle, tmux_bin: &str, version: &str) -> String {
         "set -g update-environment \"DISPLAY KRB5CCNAME SSH_ASKPASS SSH_AUTH_SOCK SSH_AGENT_PID SSH_CONNECTION WINDOWID XAUTHORITY CLAUDE_CODE_SSE_PORT ENABLE_IDE_INTEGRATION\"\n",
     );
     out.push_str(&format!(
-        "set-hook -g pane-died 'run-shell \"case #{{q:window_name}} in hut_*) \
+        "set-hook -g pane-died 'run-shell \"case #{{q:@hut_session}} in hut_*|?*/[0-9]*) \
+         {bin} -S #{{socket_path}} kill-session -t =#{{q:@hut_session}} 2>/dev/null ;; esac; \
+         case #{{q:window_name}} in hut_*) \
          {bin} -S #{{socket_path}} kill-session -t =#{{q:window_name}} 2>/dev/null ;; esac; \
          {bin} -S #{{socket_path}} kill-window -t #{{window_id}}\"'\n\n",
         bin = tmux_bin
@@ -374,16 +428,18 @@ pub fn write_conf(home: &Path, style: &TmuxStyle, tmux_bin: &str, version: &str)
 
 /// The client's argv, after the binary: attach the pane's grouped session
 /// (creating it in the project's group the first time) and pin it to the
-/// pane's window. The `;` is tmux's own command separator, passed as one
+/// pane's window, by id — `=<client>:@<n>` selects that window in the
+/// client's own session, whatever the window happens to be called. The `;` is tmux's own command separator, passed as one
 /// argv element so no shell is involved.
 ///
 /// `-u` is load-bearing. tmux decides whether the terminal it draws on can
 /// take UTF-8 from the CLIENT's locale, and a client launched by a daemon
 /// has none, so without the flag every non-ASCII cell is painted as `_`.
 /// The webview always speaks UTF-8, so the flag is simply the truth.
-pub fn attach_args(socket: &str, conf: &Path, project: &str, session: &str) -> Result<Vec<String>, CoreError> {
+pub fn attach_args(socket: &str, conf: &Path, project: &str, attach: &Attach) -> Result<Vec<String>, CoreError> {
     check_project(project)?;
-    check_session(session)?;
+    check_client(&attach.client)?;
+    check_window_id(&attach.window)?;
     Ok(vec![
         "-u".into(),
         "-L".into(),
@@ -393,13 +449,13 @@ pub fn attach_args(socket: &str, conf: &Path, project: &str, session: &str) -> R
         "new-session".into(),
         "-A".into(),
         "-s".into(),
-        session.into(),
+        attach.client.clone(),
         "-t".into(),
         format!("={project}"),
         ";".into(),
         "select-window".into(),
         "-t".into(),
-        format!("={session}:={session}"),
+        format!("={}:{}", attach.client, attach.window),
     ])
 }
 
@@ -493,33 +549,53 @@ impl Tmux {
         }
     }
 
-    /// Kill panes' windows and client sessions by name. Names outside the
-    /// `hut_` namespace are skipped; names already gone are not an error.
+    /// Kill panes' windows and client sessions by identity (`hut_…`).
+    /// Names outside the namespace are skipped; names already gone are not
+    /// an error. A window matches by its `@hut`, or — from before `@hut` —
+    /// by being named the identity; its client session is the one in its
+    /// `@hut_session`, or the identity itself for those older ones.
     pub fn kill(&self, sessions: &[String]) -> Result<(), CoreError> {
         let names: Vec<&String> = sessions.iter().filter(|n| check_session(n).is_ok()).collect();
         if names.is_empty() {
             return Ok(());
         }
-        // The client session first, so a pane still attached sees its
-        // client exit rather than hop to another window; a name that has
-        // already gone makes tmux exit nonzero, which is the state we wanted.
-        for n in &names {
-            let _ = self.run(&["kill-session", "-t", &format!("={n}")]);
-        }
-        // Windows by id: a name-only target resolves against "the current
-        // session", which for a command-line client is whichever was used
-        // last, not necessarily the project this window is in.
-        let listing = match self.run(&["list-windows", "-a", "-F", "#{window_id}\t#{window_name}"]) {
+        let listing = match self.run(&[
+            "list-windows",
+            "-a",
+            "-F",
+            "#{window_id}\t#{@hut}\t#{@hut_session}\t#{window_name}",
+        ]) {
             Ok(s) => s,
             Err(CoreError::Process(e)) if no_server(&e) => return Ok(()),
             Err(e) => return Err(e),
         };
-        let mut seen = std::collections::HashSet::new();
+        let mut windows: Vec<&str> = Vec::new();
+        let mut clients: Vec<String> = names.iter().map(|n| n.to_string()).collect();
         for line in listing.lines() {
-            let Some((id, name)) = line.split_once('\t') else { continue };
-            if names.iter().any(|n| *n == name) && seen.insert(id) {
-                let _ = self.run(&["kill-window", "-t", id]);
+            let mut f = line.splitn(4, '\t');
+            let (Some(id), Some(hut), Some(client), Some(name)) = (f.next(), f.next(), f.next(), f.next()) else {
+                continue;
+            };
+            let ours = names.iter().any(|n| *n == hut || (hut.is_empty() && *n == name));
+            if !ours || windows.contains(&id) {
+                continue;
             }
+            windows.push(id);
+            if check_client(client).is_ok() && !clients.iter().any(|c| c == client) {
+                clients.push(client.to_string());
+            }
+        }
+        // The client session first, so a pane still attached sees its
+        // client exit rather than hop to another window; a name that has
+        // already gone makes tmux exit nonzero, which is the state we wanted.
+        for c in &clients {
+            let _ = self.run(&["kill-session", "-t", &format!("={c}")]);
+        }
+        // Windows by id: a name-only target resolves against "the current
+        // session", which for a command-line client is whichever was used
+        // last, not necessarily the project this window is in.
+        for id in windows {
+            let _ = self.run(&["kill-window", "-t", id]);
         }
         Ok(())
     }
@@ -535,8 +611,16 @@ impl Tmux {
     }
 
     /// Before a pane's client attaches: make sure the project session and
-    /// the pane's window exist, in that order. Idempotent: a re-attach
-    /// finds both already there and touches nothing but the option.
+    /// the pane's window exist, in that order, and name them. Idempotent: a
+    /// re-attach finds both already there and touches nothing but the
+    /// option. Returns where the client attaches (see [`attach_args`]).
+    ///
+    /// `session` is the pane's identity (`hut_…`). A new window is created
+    /// under that name, then tagged with it (`@hut`) and renamed after its
+    /// place in the project (`term-hut/2`), which is also what its client
+    /// session is called. A window from before the tag, still named by its
+    /// identity, gets the same treatment on its first attach here, and its
+    /// client session (named by the identity too) is renamed to match.
     ///
     /// `shell` and `env` are what the shell inside the window needs from us
     /// and would otherwise not get. The server outlives this spawn and is
@@ -551,13 +635,12 @@ impl Tmux {
         cwd: Option<&str>,
         shell: Option<&str>,
         env: &[(String, String)],
-    ) -> Result<(), CoreError> {
+    ) -> Result<Attach, CoreError> {
         check_project(project)?;
         check_session(session)?;
         let cwd = cwd.filter(|s| !s.is_empty());
         let shell = shell.filter(|s| !s.is_empty());
         let exact = format!("={project}");
-        let window = format!("={project}:={session}");
         let with_env = |args: &mut Vec<String>| {
             for (k, v) in env {
                 args.push("-e".into());
@@ -580,32 +663,81 @@ impl Tmux {
             }
             let refs: Vec<&str> = args.iter().map(String::as_str).collect();
             self.run_cmd(cmd, &refs)?;
-        } else {
-            let names = self.run(&["list-windows", "-t", &exact, "-F", "#{window_name}"])?;
-            if !names.lines().any(|n| n == session) {
+        }
+        let rows = self.run(&[
+            "list-windows",
+            "-t",
+            &exact,
+            "-F",
+            "#{window_id}\t#{window_index}\t#{@hut}\t#{@hut_session}\t#{window_name}",
+        ])?;
+        let found = rows.lines().find_map(|line| {
+            let f: Vec<&str> = line.splitn(5, '\t').collect();
+            let [id, index, hut, client, name] = f[..] else { return None };
+            (hut == session || (hut.is_empty() && name == session))
+                .then(|| (id.to_string(), index.to_string(), client.to_string()))
+        });
+        let (window, index, client) = match found {
+            Some(w) => w,
+            None => {
                 let target = format!("={project}:");
-                let mut args: Vec<String> =
-                    ["new-window", "-d", "-t", &target, "-n", session].map(String::from).to_vec();
+                let mut args: Vec<String> = [
+                    "new-window",
+                    "-d",
+                    "-P",
+                    "-F",
+                    "#{window_id}\t#{window_index}",
+                    "-t",
+                    &target,
+                    "-n",
+                    session,
+                ]
+                .map(String::from)
+                .to_vec();
                 with_env(&mut args);
                 let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-                self.run(&refs)?;
+                let out = self.run(&refs)?;
+                let (id, index) = out.trim().split_once('\t').ok_or_else(|| {
+                    CoreError::Process(format!("tmux new-window printed {out:?}"))
+                })?;
+                (id.to_string(), index.to_string(), String::new())
             }
-        }
+        };
+        check_window_id(&window)?;
+        let client = if check_client(&client).is_ok() {
+            client
+        } else {
+            // First attach of this window: name it after its place in the
+            // project. The name is taken only by a client whose window has
+            // gone without its hook running; the identity is never taken.
+            let want = format!("{project}/{index}");
+            let free = check_client(&want).is_ok()
+                && self.run(&["has-session", "-t", &format!("={want}")]).is_err();
+            let name = if free { want } else { session.to_string() };
+            if name != session && self.run(&["has-session", "-t", &format!("={session}")]).is_ok() {
+                // A client from before the rename, still attached or not.
+                self.run(&["rename-session", "-t", &format!("={session}"), &name])?;
+            }
+            self.run(&["set-option", "-w", "-t", &window, "@hut", session])?;
+            self.run(&["set-option", "-w", "-t", &window, "@hut_session", &name])?;
+            self.run(&["rename-window", "-t", &window, &name])?;
+            name
+        };
         // Per window, not global: the user's own windows in a project
         // session keep tmux's ordinary close-on-exit.
         self.run(&["set-option", "-w", "-t", &window, "remain-on-exit", "on"])?;
         if let Some(sh) = shell {
             let _ = self.run(&["set-option", "-g", "default-shell", sh]);
         }
-        Ok(())
+        Ok(Attach { client, window })
     }
 
     /// The pane's client, ready for a pty: the grouped session pinned to
     /// the pane's window (see [`attach_args`]).
-    fn client(&self, project: &str, session: &str) -> Result<CommandBuilder, CoreError> {
+    fn client(&self, project: &str, attach: &Attach) -> Result<CommandBuilder, CoreError> {
         let conf = self.ensure_conf()?;
         let mut cmd = CommandBuilder::new(&self.bin);
-        cmd.args(attach_args(&self.socket, &conf, project, session)?);
+        cmd.args(attach_args(&self.socket, &conf, project, attach)?);
         cmd.env_remove("TMUX");
         cmd.env_remove("TMUX_PANE");
         cmd.env("HOME", &self.home);
@@ -620,7 +752,7 @@ impl Tmux {
 pub struct TmuxPane {
     /// The project session's name (a sanitized folder name, never `hut_…`).
     pub project: String,
-    /// The pane's window and client-session name (`hut_…`).
+    /// The pane's identity (`hut_…`), which its window carries in `@hut`.
     pub session: String,
 }
 
@@ -828,8 +960,8 @@ impl Ptys {
             Some((tmux, pane)) => {
                 // Project session and window first, so the client has
                 // something to pin itself to.
-                tmux.prepare(&pane.project, &pane.session, cwd, Some(&shell), &req.env)?;
-                let mut cmd = tmux.client(&pane.project, &pane.session)?;
+                let attach = tmux.prepare(&pane.project, &pane.session, cwd, Some(&shell), &req.env)?;
+                let mut cmd = tmux.client(&pane.project, &attach)?;
                 cmd.env("SHELL", &shell);
                 cmd
             }

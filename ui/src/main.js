@@ -28,6 +28,7 @@ import { initUpdate } from "./update.js";
 import { initIde } from "./ide.js";
 import { initOpenWith } from "./openWith.js";
 import { initLayout, applyLayout, paneOrder } from "./layout.js";
+import { initStartScreen, focusStartScreen } from "./startScreen.js";
 import { initKeys } from "./keys.js";
 import { initEditorTerminal } from "./editorTerminalUi.js";
 import { initLspStatus } from "./lspStatusUi.js";
@@ -105,8 +106,9 @@ await Promise.all([ensureFontLoaded(monoStack()), ensureFontLoaded(uiStack())]);
 // --- Panels ---
 // Terminal and Editor are independent toggles: either or both can be open at
 // once; layout.js arranges the open ones (order, sizes, stacking) beside the
-// file explorer. Both stay alive regardless of visibility. At least one panel
-// is always kept open.
+// file explorer. Both stay alive regardless of visibility. With both closed,
+// the pane area shows the start screen (startScreen.js) — a valid, persisted
+// state like any other set, not something to correct.
 //
 // Which panels are open is remembered per workspace (panelsByRoot in uistate,
 // keyed by anchor path, "" = no anchor) — switching anchors restores that
@@ -152,13 +154,19 @@ function paintPanel(name, on) {
 
 function setPanel(name, on) {
   if (!PANELS.includes(name)) return;
-  // Never close the last remaining panel — something must stay visible.
-  if (!on && panelOn(name) && openPanels().length === 1) return;
+  // Closing the last one is fine: the start screen takes the space. Focus
+  // inside the pane going away would otherwise be stranded on a hidden node.
+  const hadFocus = !on && document.getElementById(`${name}-pane`)?.contains(document.activeElement);
   paintPanel(name, on);
   applyLayout();
   if (panelOn("terminal")) scheduleFit();
   window.dispatchEvent(new Event("resize"));
   persistPanels();
+  if (hadFocus) {
+    const left = openPanels();
+    if (left.length) focusPanel(left[0]);
+    else focusStartScreen();
+  }
 }
 
 /// Ensure a panel is open (idempotent) and focus it. Used by the tree/IDE when
@@ -195,6 +203,13 @@ function focusedPane() {
 /// switching tabs inside a panel that isn't visible would look like nothing
 /// happened.
 function tabAction(kind, arg) {
+  // Nothing open: ⌘T means "a terminal", and the panel already holds one —
+  // bring it back rather than start another shell beside it. Closing or
+  // cycling tabs in panes nobody can see does nothing.
+  if (!openPanels().length) {
+    if (kind === "open") showPanel("terminal");
+    return;
+  }
   const name = focusedPane();
   setPanel(name, true);
   TAB_ACTIONS[name][kind](arg);
@@ -272,14 +287,15 @@ function initSettings() {
 
 function initPanelChrome() {
   // The X at the right end of every pane header — the same close the More…
-  // menu's panel rows perform. CSS hides these when only one panel is left,
-  // which is the one case setPanel refuses.
+  // menu's panel rows perform. The last one closes too (the start screen).
   document.getElementById("panes")?.addEventListener("click", (e) => {
     const btn = e.target?.closest?.(".pane-close");
     if (btn?.dataset?.pane) setPanel(btn.dataset.pane, false);
   });
   // tree.js / ide.js ask us to bring a panel forward (e.g. open a file).
   window.addEventListener("show-panel", (e) => showPanel(e.detail));
+  // A pane's last tab closing closes the pane (terminals.js, editor.js).
+  window.addEventListener("hide-panel", (e) => setPanel(e.detail, false));
   // The More… menu's panel rows are drawn checked when their panel is open, so
   // they toggle rather than only open.
   window.addEventListener("toggle-panel", (e) => {
@@ -327,7 +343,6 @@ function followWorkspacePanels(anchor) {
     set = Object.fromEntries(PANELS.map((p) => [p, panelOn(p)]));
     if (!first && !getUiState().editorFiles?.[key]?.file) set.editor = false;
   }
-  if (!PANELS.some((p) => set[p])) set.terminal = true; // never show nothing
   for (const p of PANELS) paintPanel(p, !!set[p]);
   applyLayout();
   // Synchronous, unlike everywhere else: terminals.js spawns from the active
@@ -343,7 +358,6 @@ function followWorkspacePanels(anchor) {
 function restoreLayout() {
   const saved = getUiState().panels || { terminal: true };
   for (const p of PANELS) paintPanel(p, !!saved[p]);
-  if (openPanels().length === 0) paintPanel("terminal", true); // never boot empty
   document.body.dataset.files = "on";
   const files = document.getElementById("files-toggle");
   files.classList.add("active");
@@ -367,6 +381,7 @@ async function bootstrap() {
   restoreLayout(); // apply the saved panel on/off flags before anything paints
   initLayout(); // then arrange them: order, sizes, stacking preset (layout.js)
   initPanelChrome();
+  initStartScreen({ showPanel, quickOpen: () => openQuickOpen() });
   initSettings(); // gear / cmd+, / native menu item, plus live terminal prefs
   initTerminals(); // tab strip + xterm stack; the first tab waits for the anchor
   initFind(); // ⌘F bar for the terminal

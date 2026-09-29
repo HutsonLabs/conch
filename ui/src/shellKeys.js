@@ -54,11 +54,14 @@ const INSTALL_ID_RE = /^[a-z0-9]{4,24}$/;
 
 export const isInstallId = (id) => typeof id === "string" && INSTALL_ID_RE.test(id);
 
-/// The host-side name for a pane: its tmux window, and the grouped client
-/// session that shows it (shells.rs explains the pairing). One namespace
-/// (`hut_`) so boot reconciliation can tell our windows apart from one the
-/// user opened in the project session — we must never adopt, resize, or reap
-/// one of those.
+/// The host-side identity for a pane. Its tmux window carries it in the
+/// `@hut` option, and the window and its grouped client session are named
+/// after the pane's place in the project instead (`term-hut/2`), so a user
+/// looking at `tmux -L hut ls` sees projects (hut_core::pty explains the
+/// pairing). The window list reports this identity, not the display name.
+/// One namespace (`hut_`) so boot reconciliation can tell our windows apart
+/// from one the user opened in the project session — we must never adopt,
+/// resize, or reap one of those.
 ///
 /// `installId` scopes the name to this install (see above). Passing a bogus
 /// one falls back to the unscoped shape rather than minting a name we could
@@ -121,7 +124,7 @@ export const isOurSession = (name) =>
 /// and what a user types after `tmux -L hut attach -t`.
 ///
 /// Two folders with the same basename share a session. Their panes still
-/// cannot collide — every window is named by its own pane key — so the cost
+/// cannot collide — every window is tagged with its own pane key — so the cost
 /// is one window list with both projects' shells in it, which is what the
 /// user would see from either name anyway.
 ///
