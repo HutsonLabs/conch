@@ -47,7 +47,30 @@ async function boot(files = { [F]: SCENE }, { connection = null } = {}) {
       activeAnchorId: "a1",
       rev: 1,
     }));
-    b.on("fs_list", () => ({ entries: [] }));
+    // The tree lists the store's files, one level at a time.
+    b.on("fs_list", ({ path }) => {
+      const names = [...store.keys()]
+        .filter((p) => p.startsWith(`${path}/`) && !p.slice(path.length + 1).includes("/"))
+        .map((p) => p.slice(path.length + 1))
+        .sort();
+      return {
+        entries: names.map((name) => ({ name, isDir: false, size: store.get(`${path}/${name}`).length, mtime: 0 })),
+        capped: false,
+        total: names.length,
+      };
+    });
+    // hut-core's create: never clobbers.
+    b.on("fs_create", ({ path }) => {
+      if (store.has(path)) throw `exists: "${path.split("/").pop()}" already exists`;
+      store.set(path, "");
+      return null;
+    });
+    // The trash guard's refusal for anything shallower than three components.
+    b.on("fs_trash", ({ path }) => {
+      if (path.split("/").filter(Boolean).length < 3) throw "refusing to delete a top-level path";
+      store.delete(path);
+      return null;
+    });
     b.on("fs_read_text", ({ path }) => {
       const text = store.get(path);
       if (text === undefined) throw `not found: ${path}`;
@@ -405,6 +428,144 @@ describe.skipIf(!ready)(".excalidraw saves through fs_write_text", () => {
       expect(ui.backend.callsOf("fs_read_text").every((c) => c.conn?.host === "build-box")).toBe(true);
       // A host's files are not in the local watch set.
       expect(ui.backend.callsOf("fs_watch_files").some((c) => c.paths.includes(F))).toBe(false);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  /// Right-click `target` in the tree and pick the menu row `label`.
+  const treeMenu = async (ui, target, label) => {
+    await ui.page.locator(target).click({ button: "right" });
+    await ui.page.locator(".tree-menu button", { hasText: label }).click();
+  };
+  const row = (path) => `#tree-root .tree-item[data-path="${path}"]`;
+
+  test("the tree's New drawing creates the file, writes upstream's empty scene and opens it in the editor", async () => {
+    const ui = await boot();
+    try {
+      await ui.page.locator(row(F)).waitFor();
+      // A file's menu and the blank area's both offer it, beside New file and New folder.
+      await ui.page.locator(row(F)).click({ button: "right" });
+      expect(await ui.page.locator(".tree-menu button").allTextContents())
+        .toEqual(expect.arrayContaining(["New file", "New drawing", "New folder"]));
+      await ui.page.keyboard.press("Escape");
+      await treeMenu(ui, "#tree-root", "New drawing");
+      const field = ui.page.locator("#tree-root .tree-edit");
+      await field.fill("plan");
+      await field.press("Enter");
+      const P = `${ROOT}/plan.excalidraw`;
+      expect(await until(() => ui.writes()[0])).toBeTruthy();
+      expect(ui.backend.callsOf("fs_create")).toEqual([{ path: P, isDir: false, conn: null }]);
+      const [w] = ui.writes();
+      expect(w.path).toBe(P);
+      expect(w.baseHash).toBe("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+      expect(JSON.parse(w.contents)).toEqual({
+        type: "excalidraw",
+        version: 2,
+        source: "http://hut.test",
+        elements: [],
+        appState: {
+          gridSize: 20,
+          gridStep: 5,
+          gridModeEnabled: false,
+          viewBackgroundColor: "#ffffff",
+          lockedMultiSelections: {},
+        },
+        files: {},
+      });
+      // It opens in the editor, empty and clean, and shows in the tree.
+      expect(await until(async () => (await ui.editorState())?.elementCount === 0)).toBe(true);
+      expect((await ui.editorState()).dirty).toBe(false);
+      await ui.page.locator(row(P)).waitFor();
+      await sleep(1000);
+      expect(ui.writes().length).toBe(1);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("New drawing on a taken name shows the refusal and writes nothing", async () => {
+    const ui = await boot();
+    try {
+      await ui.page.locator(row(F)).waitFor();
+      await treeMenu(ui, "#tree-root", "New drawing");
+      const field = ui.page.locator("#tree-root .tree-edit");
+      await field.fill("flow");
+      await field.press("Enter");
+      await ui.page.locator("#tree-root .tree-error:not([hidden])").waitFor();
+      expect(await ui.page.textContent("#tree-root .tree-error")).toBe('"flow.excalidraw" already exists');
+      expect(ui.writes()).toEqual([]);
+      expect(ui.store.get(F)).toBe(SCENE);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("an SSH workspace's New drawing creates and writes on its host", async () => {
+    const BOX = { host: "build-box", user: "dev", port: 22 };
+    const ui = await boot({ [F]: SCENE }, { connection: BOX });
+    try {
+      await ui.page.locator(row(F)).waitFor();
+      await treeMenu(ui, "#tree-root", "New drawing");
+      const field = ui.page.locator("#tree-root .tree-edit");
+      await field.fill("arch");
+      await field.press("Enter");
+      const w = await until(() => ui.writes()[0]);
+      expect(ui.backend.callsOf("fs_create")).toEqual([{ path: `${ROOT}/arch.excalidraw`, isDir: false, conn: BOX }]);
+      expect(w.conn).toEqual(BOX);
+      expect(JSON.parse(w.contents).elements).toEqual([]);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("deleting a drawing from the tree asks, then trashes it through fs_trash", async () => {
+    const ui = await boot();
+    try {
+      await ui.page.locator(row(F)).waitFor();
+      await treeMenu(ui, row(F), "Delete");
+      const confirm = ui.page.locator(".confirm-overlay");
+      await confirm.waitFor();
+      expect(await confirm.locator(".modal-title").textContent()).toBe("Move file “flow.excalidraw” to the Trash?");
+      await confirm.getByRole("button", { name: "Move to Trash", exact: true }).click();
+      expect(await until(() => ui.backend.callsOf("fs_trash").length === 1)).toBe(true);
+      expect(ui.backend.callsOf("fs_trash")).toEqual([{ path: F, conn: null }]);
+      expect(await until(async () => (await ui.page.locator(row(F)).count()) === 0)).toBe(true);
+      expect(ui.store.has(F)).toBe(false);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("a drawing the trash guard refuses stays, open and unwritten, and the refusal is shown", async () => {
+    const ui = await boot();
+    try {
+      // The app's guard (trash_refusal) refuses what it must: here, as for a
+      // drawing at the top of a volume, whatever the tree asks.
+      ui.backend.on("fs_trash", () => {
+        throw "refusing to delete a top-level path";
+      });
+      await ui.open(F);
+      await until(() => ui.editorState());
+      await ui.page.locator(row(F)).waitFor();
+      await treeMenu(ui, row(F), "Delete");
+      const confirm = ui.page.locator(".confirm-overlay");
+      await confirm.waitFor();
+      await confirm.getByRole("button", { name: "Move to Trash", exact: true }).click();
+      const toast = ui.page.locator(".toast.err", { hasText: "Could not delete" });
+      await toast.waitFor();
+      expect(await toast.textContent()).toBe("Could not delete: refusing to delete a top-level path");
+      expect(ui.backend.callsOf("fs_trash")).toEqual([{ path: F, conn: null }]);
+      expect(ui.store.get(F)).toBe(SCENE);
+      expect(await ui.page.locator(row(F)).count()).toBe(1);
+      expect((await ui.editorState())?.elementCount).toBe(2);
+      await sleep(1000);
+      expect(ui.writes()).toEqual([]);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
