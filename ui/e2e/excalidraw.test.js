@@ -36,12 +36,14 @@ const SCENE = JSON.stringify({
   files: {},
 }, null, 2);
 
-async function boot(files = { [F]: SCENE }) {
+/// `connection` makes the workspace an SSH one: its files are the host's, and
+/// every command names the connection.
+async function boot(files = { [F]: SCENE }, { connection = null } = {}) {
   const store = new Map(Object.entries(files));
   const ui = await openUi(pw, (b) => {
     b.on("font_families", () => []);
     b.on("anchors_load", () => ({
-      anchors: [{ id: "a1", name: "drawings", path: ROOT }],
+      anchors: [{ id: "a1", name: "drawings", path: ROOT, ...(connection ? { connection } : {}) }],
       activeAnchorId: "a1",
       rev: 1,
     }));
@@ -78,9 +80,36 @@ async function boot(files = { [F]: SCENE }) {
     !!document.querySelector("#preview-host canvas") && !document.querySelector("#preview-host excali-editor"));
   ui.buffer = () => page.evaluate(async () =>
     (await import("/src/editor.js")).activeEditorView()?.state.doc.toString() ?? null);
+  /// Drag in the editor from one scene point to another (scroll 0, zoom 1).
+  /// The shapes are unfilled, so upstream selects them by their stroke: a
+  /// drag from (40, 80) takes the rectangle by its left edge.
+  ui.drag = async ([x0, y0], [x1, y1]) => {
+    const box = await page.locator("#preview-host excali-editor").boundingBox();
+    await page.mouse.move(box.x + x0, box.y + y0);
+    await page.mouse.down();
+    await page.mouse.move(box.x + x1, box.y + y1, { steps: 4 });
+    await page.mouse.up();
+  };
+  /// The status line: its text, and whether it wears the unsaved dot.
+  ui.status = () => page.evaluate(() => {
+    const s = document.getElementById("editor-status");
+    return { text: s.textContent, dirty: s.classList.contains("dirty") };
+  });
+  ui.conflictShown = () => page.evaluate(() => !document.getElementById("editor-conflict").hidden);
+  /// The file changed on disk: the store takes `text`, and the watcher says so.
+  ui.changeOnDisk = (path, text, { event = true } = {}) => {
+    store.set(path, text);
+    if (event) backend.emit("fs://file-changed", { paths: [path] });
+  };
   await page.waitForFunction(() => document.getElementById("editor-host"));
   return ui;
 }
+
+/// The scene with only the ellipse: what another program wrote.
+const OTHER = JSON.stringify({ ...JSON.parse(SCENE), elements: [JSON.parse(SCENE).elements[1]] }, null, 2);
+/// The rectangle's x in written scene text.
+const rectX = (text) => JSON.parse(text).elements.find((e) => e.id === "r1")?.x;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const until = async (fn, ms = 15000) => {
   const end = Date.now() + ms;
@@ -124,15 +153,23 @@ describe.skipIf(!ready)(".excalidraw in the browser", () => {
     try {
       await ui.open(F);
       await until(() => ui.editorState());
-      await ui.page.evaluate(() => {
+      const request = () => ui.page.evaluate(() => {
         const ed = document.querySelector("#preview-host excali-editor");
         ed.dispatchEvent(new CustomEvent("save-request", { bubbles: true, composed: true }));
       });
-      const w = await until(() => ui.writes()[0]);
+      // Nothing to save yet: a clean drawing is not rewritten, as a clean
+      // text buffer isn't (ex-602).
+      await request();
+      await sleep(300);
+      expect(ui.writes()).toEqual([]);
+      await ui.drag([40, 80], [100, 80]);
+      await request();
+      const w = await until(() => ui.writes()[0], 500);
       expect(w.path).toBe(F);
       const saved = JSON.parse(w.contents);
       expect(saved.type).toBe("excalidraw");
       expect(saved.elements.map((e) => e.id)).toEqual(["r1", "e1"]);
+      expect(rectX(w.contents)).toBe(100);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
@@ -202,6 +239,172 @@ describe.skipIf(!ready)(".excalidraw in the browser", () => {
       await ui.open(F);
       expect(await until(async () =>
         (await ui.page.textContent("#preview-host"))?.includes("not valid JSON"))).toBe(true);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+});
+
+// excali-rust ex-602: the drawing saves like a text file does. An edit wears
+// the unsaved dot and autosaves through fs_write_text; leaving the tab flushes
+// it; the file is watched, so a change on disk reloads a clean drawing and
+// puts the code editor's conflict bar over unsaved edits; and an SSH
+// workspace's drawing saves to its host exactly as before.
+describe.skipIf(!ready)(".excalidraw saves through fs_write_text", () => {
+  test("an edit marks the drawing unsaved, then autosaves it and the dot clears", async () => {
+    const ui = await boot();
+    try {
+      await ui.open(F);
+      await until(() => ui.editorState());
+      await ui.drag([40, 80], [100, 80]);
+      expect(await until(async () => (await ui.status()).dirty)).toBe(true);
+      expect(await until(() => ui.writes()[0])).toBeTruthy();
+      const w = ui.writes()[0];
+      expect(w.path).toBe(F);
+      expect(rectX(w.contents)).toBe(100);
+      expect(await until(async () => !(await ui.status()).dirty)).toBe(true);
+      expect(await ui.editorState()).toMatchObject({ dirty: false });
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("⌘S in the editor saves at once, without waiting for the autosave", async () => {
+    const ui = await boot();
+    try {
+      await ui.open(F);
+      await until(() => ui.editorState());
+      await ui.drag([40, 80], [100, 80]);
+      await ui.page.keyboard.press("Meta+s");
+      const w = await until(() => ui.writes()[0], 500);
+      expect(w && rectX(w.contents)).toBe(100);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("leaving the tab with unsaved edits writes them", async () => {
+    const G = `${ROOT}/notes.txt`;
+    const ui = await boot({ [F]: SCENE, [G]: "notes\n" });
+    try {
+      await ui.open(F);
+      await until(() => ui.editorState());
+      await ui.drag([40, 80], [100, 80]);
+      await ui.open(G);
+      const w = await until(() => ui.writes().find((c) => c.path === F), 700);
+      expect(w && rectX(w.contents)).toBe(100);
+      expect(ui.store.get(G)).toBe("notes\n");
+      // Back on the drawing: the saved scene, clean.
+      await ui.open(F);
+      expect(await until(async () => (await ui.editorState())?.elementCount === 2)).toBe(true);
+      expect((await ui.status()).dirty).toBe(false);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("the drawing's file is watched, and a change on disk reloads a clean drawing", async () => {
+    const ui = await boot();
+    try {
+      await ui.open(F);
+      await until(() => ui.editorState());
+      const watched = await until(() =>
+        ui.backend.callsOf("fs_watch_files").find((c) => c.paths.includes(F)));
+      expect(watched.conn).toBe(null);
+      ui.changeOnDisk(F, OTHER);
+      expect(await until(async () => (await ui.editorState())?.elementCount === 1)).toBe(true);
+      expect((await ui.status()).text).toContain("reloaded");
+      expect(await ui.conflictShown()).toBe(false);
+      expect(ui.writes()).toEqual([]);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("our own save's echo does not reload the drawing", async () => {
+    const ui = await boot();
+    try {
+      await ui.open(F);
+      await until(() => ui.editorState());
+      await ui.drag([40, 80], [100, 80]);
+      await ui.page.keyboard.press("Meta+s");
+      await until(() => ui.writes()[0]);
+      ui.backend.emit("fs://file-changed", { paths: [F] });
+      await sleep(400);
+      expect((await ui.status()).text).not.toContain("reloaded");
+      expect(await ui.conflictShown()).toBe(false);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("a change on disk under unsaved edits puts up the conflict bar; nothing is written until Keep mine", async () => {
+    const ui = await boot();
+    try {
+      await ui.open(F);
+      await until(() => ui.editorState());
+      await ui.drag([40, 80], [100, 80]);
+      ui.changeOnDisk(F, OTHER);
+      expect(await until(() => ui.conflictShown())).toBe(true);
+      expect((await ui.status()).text).toContain("changed on disk");
+      // Well past the autosave: it is held, as a text file's is.
+      await sleep(1200);
+      expect(ui.writes()).toEqual([]);
+      expect(ui.store.get(F)).toBe(OTHER);
+      expect(await ui.page.textContent("#editor-conflict-keep")).toBe("Keep mine (overwrite)");
+      await ui.page.click("#editor-conflict-keep");
+      const w = await until(() => ui.writes()[0]);
+      expect(rectX(w.contents)).toBe(100);
+      expect(await until(async () => !(await ui.conflictShown()))).toBe(true);
+      expect(await ui.editorState()).toMatchObject({ elementCount: 2 });
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("a save that finds the file changed since it was loaded is a conflict; Reload takes the disk's version", async () => {
+    const ui = await boot();
+    try {
+      await ui.open(F);
+      await until(() => ui.editorState());
+      // No watcher event: the save's own check catches it.
+      ui.changeOnDisk(F, OTHER, { event: false });
+      await ui.drag([40, 80], [100, 80]);
+      expect(await until(() => ui.conflictShown())).toBe(true);
+      expect(ui.writes()).toEqual([]);
+      await ui.page.click("#editor-conflict-reload");
+      expect(await until(async () => (await ui.editorState())?.elementCount === 1)).toBe(true);
+      expect(await until(async () => !(await ui.conflictShown()))).toBe(true);
+      expect((await ui.status()).dirty).toBe(false);
+      await sleep(1000);
+      expect(ui.writes()).toEqual([]);
+      expect(ui.store.get(F)).toBe(OTHER);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("an SSH workspace's drawing saves to its host through fs_write_text with the connection", async () => {
+    const BOX = { host: "build-box", user: "dev", port: 22 };
+    const ui = await boot({ [F]: SCENE }, { connection: BOX });
+    try {
+      await ui.open(F);
+      await until(() => ui.editorState());
+      await ui.drag([40, 80], [100, 80]);
+      const w = await until(() => ui.writes()[0]);
+      expect(w.conn).toEqual(BOX);
+      expect(rectX(w.contents)).toBe(100);
+      expect(ui.backend.callsOf("fs_read_text").every((c) => c.conn?.host === "build-box")).toBe(true);
+      // A host's files are not in the local watch set.
+      expect(ui.backend.callsOf("fs_watch_files").some((c) => c.paths.includes(F))).toBe(false);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();

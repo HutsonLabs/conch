@@ -18,7 +18,9 @@
 // side effects to the host, which is the contract on excali-rust's term.hut
 // integration page: the editor never touches the file system, so a save is a
 // `save-request` from the editor (⌘S inside it) or the header's Save button,
-// and both go to `onSave(text)` — editor.js's fs_write_text, local or SSH.
+// and both go to `onSave(text)` — editor.js's fs_write_text, local or SSH,
+// through the tab's drawingDoc.js, which holds the code editor's dirty and
+// conflict rules.
 import { div, el } from "./dom.js";
 import { openExternal } from "./links.js";
 
@@ -50,19 +52,49 @@ export function loadExcaliModule() {
   return moduleReady;
 }
 
+/// Same idle window as the text editor's autosave and the BPMN modeller's,
+/// so the three feel like one app.
+const AUTOSAVE_MS = 800;
+
 /// Mount the editor for `text` into `host`.
 ///
-/// `onSave(text)` persists and may throw; the failure is shown in the header.
+/// Saving follows the code editor (drawingDoc.js holds the rules): an edit
+/// reports the unsaved state through `onDirty(dirty)` and autosaves after
+/// AUTOSAVE_MS; ⌘S, the header's Save button and a view going away with
+/// unsaved edits save at once.
+///
+/// `onSave(text, { force })` persists and resolves "saved", or "held" /
+/// "conflict" when the file changed on disk and nothing was written (the
+/// host's conflict bar takes it from there); it may throw, and the failure is
+/// shown in the header. `unsaved` says `text` is kept unsaved work rather
+/// than the file, so the view opens dirty.
 /// `onActions(list)` takes this view's contributions to the pane header.
+/// `onReady({ save, reload })` hands the host the live view once the scene is
+/// in: `save({ force })` saves now (the conflict bar's Keep mine forces it),
+/// `reload(text)` replaces the scene with the file's (Reload from disk).
 /// `fallback(host, reason)` draws the scene another way when the module can't
 /// load, and returns its own dispose.
 /// Returns a dispose function.
-export function renderDrawing(host, text, { onSave, onActions, fallback } = {}) {
+export function renderDrawing(host, text, { onSave, onDirty, onActions, onReady, unsaved: startUnsaved = false, fallback } = {}) {
   let disposed = false;
   let ed = null;
   let disposeFallback = null;
   let state = "";
   let error = "";
+  // The last scene handed to onSave hasn't landed (in flight, held by a
+  // conflict, or failed). ed.save() makes the editor's own state clean, so
+  // this is what keeps the view unsaved until the write is through.
+  let held = startUnsaved;
+  // The editor's own dirty flag, as its last `change` said. Read from the
+  // events rather than getState(): the element dispatches `change` from inside
+  // the wasm editor, and calling back into it there is a re-entrant borrow
+  // (a panic), so nothing here calls the element synchronously from an event.
+  let edDirty = false;
+  let timer = null;
+  let seq = 0;
+  let saving = 0;
+
+  const unsaved = () => held || edDirty;
 
   const paint = () => {
     if (disposed || !ed) return;
@@ -70,9 +102,9 @@ export function renderDrawing(host, text, { onSave, onActions, fallback } = {}) 
       {
         id: "drawing-save",
         icon: "save",
-        title: state === "editing" ? "Save now" : state === "saving" ? "Saving…" : "Saved",
+        title: state === "saving" ? "Saving…" : unsaved() ? "Save now" : "Saved",
         run: () => save(),
-        disabled: state !== "editing" || !onSave,
+        disabled: state === "saving" || !unsaved() || !onSave,
       },
       ...(error ? [{ id: "drawing-error", kind: "status", text: error, tone: "err" }] : []),
     ]);
@@ -85,20 +117,57 @@ export function renderDrawing(host, text, { onSave, onActions, fallback } = {}) 
     paint();
   };
 
-  let inFlight = false;
-  const save = async () => {
-    if (disposed || !ed || !onSave || inFlight) return;
+  const report = () => {
+    if (disposed || !ed) return;
+    onDirty?.(unsaved());
+    paint();
+  };
+
+  const save = async ({ force = false } = {}) => {
+    clearTimeout(timer);
+    timer = null;
+    if (disposed || !ed || !onSave) return;
+    if (!force && !unsaved()) return;
     const out = ed.save();
-    inFlight = true;
+    edDirty = false;
+    const mine = ++seq;
+    held = true;
+    saving++;
     setStatus("saving");
+    let result;
+    let failure = "";
     try {
-      await onSave(out);
-      setStatus(ed?.getState().dirty ? "editing" : "");
+      result = await onSave(out, { force });
     } catch (e) {
-      setStatus("editing", `save failed: ${e}`);
+      failure = `save failed: ${e}`;
     } finally {
-      inFlight = false;
+      saving--;
     }
+    // Saves land in order (drawingDoc serializes them): only the latest one
+    // decides whether the view still holds unsaved work.
+    if (mine === seq) held = result !== "saved";
+    if (!saving) setStatus(unsaved() ? "editing" : "", failure);
+    report();
+    return result;
+  };
+
+  const schedule = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      save();
+    }, AUTOSAVE_MS);
+  };
+
+  const reload = async (next) => {
+    if (disposed || !ed) return;
+    clearTimeout(timer);
+    timer = null;
+    await ed.load(String(next ?? ""));
+    held = false;
+    edDirty = false;
+    setStatus("");
+    report();
   };
 
   ensureStyles();
@@ -134,9 +203,14 @@ export function renderDrawing(host, text, { onSave, onActions, fallback } = {}) 
     }
     if (disposed) return;
     ed.addEventListener("change", (e) => {
-      if (!inFlight) setStatus(e.detail?.dirty ? "editing" : "", error);
+      edDirty = !!e.detail?.dirty;
+      report();
+      // Only an edit schedules a save: ed.save() making the scene clean is a
+      // change too, and must not start another round.
+      if (edDirty) schedule();
     });
-    ed.addEventListener("save-request", () => save());
+    // ⌘S inside the editor arrives from inside it: save once it has returned.
+    ed.addEventListener("save-request", () => queueMicrotask(() => save()));
     ed.addEventListener("open-link", (e) => {
       // The host decides (the element emits it cancelable): the same opener
       // every other link in the app goes through, http(s) only (links.js).
@@ -144,10 +218,21 @@ export function renderDrawing(host, text, { onSave, onActions, fallback } = {}) 
       const href = e.detail?.href;
       if (href) openExternal(href);
     });
-    setStatus("");
+    setStatus(unsaved() ? "editing" : "");
+    report();
+    onReady?.({ save, reload });
   })();
 
   return () => {
+    // Leaving with unsaved edits is a save, as leaving a text file's tab is:
+    // the scene goes to onSave, which keeps it as a draft when it can't be
+    // written (a conflict), so reopening the tab brings it back.
+    clearTimeout(timer);
+    timer = null;
+    if (ed && onSave && unsaved()) {
+      const out = ed.save();
+      Promise.resolve(onSave(out, {})).catch(() => {});
+    }
     disposed = true;
     ed?.remove();
     ed = null;

@@ -503,8 +503,12 @@ export function renderPreview(host, tab, payload, actions = [], hooks = {}) {
       live = null;
     };
   } else if (tab.view === "drawing") {
-    // Editable, like bpmn: hooks.save is editor.js's fs_write_text. The
-    // read-only canvas below is the fallback when the module won't load.
+    // Editable, like bpmn: hooks.save is editor.js's fs_write_text, through
+    // the tab's drawingDoc.js (dirty state, conflicts). hooks.dirty and
+    // hooks.ready let editor.js paint the unsaved dot and reach the live view
+    // from the conflict bar and ⌘S; payload.unsaved says the text is a kept
+    // draft, not the file. The read-only canvas below is the fallback when
+    // the module won't load.
     body.classList.add("preview-fill");
     let live = null;
     let gone = false;
@@ -513,6 +517,9 @@ export function renderPreview(host, tab, payload, actions = [], hooks = {}) {
         if (gone) return;
         live = renderDrawing(body, payload.text ?? "", {
           onSave: hooks.save,
+          onDirty: hooks.dirty,
+          onReady: hooks.ready,
+          unsaved: !!payload.unsaved,
           onActions,
           fallback: (host) => renderCanvas(host, payload.text, onActions),
         });
