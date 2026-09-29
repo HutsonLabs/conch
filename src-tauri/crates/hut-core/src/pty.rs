@@ -512,12 +512,14 @@ impl Tmux {
     /// pinned. `TMUX` is cleared: inherited (this process started from
     /// inside a tmux), it makes every client refuse to nest. `HOME` is set:
     /// the server takes its environment from whichever invocation starts
-    /// it, and the shells inside must see this home.
+    /// it, and the shells inside must see this home. `-u` for the same
+    /// reason as in [`attach_args`]: launched from Finder there is no
+    /// locale, and tmux then prints a `-F` tab as `_`.
     fn command(&self) -> Result<Command, CoreError> {
         let conf = self.ensure_conf()?;
         let mut cmd = Command::new(&self.bin);
         cmd.env_remove("TMUX").env_remove("TMUX_PANE").env("HOME", &self.home);
-        cmd.arg("-L").arg(&self.socket).arg("-f").arg(conf);
+        cmd.arg("-u").arg("-L").arg(&self.socket).arg("-f").arg(conf);
         Ok(cmd)
     }
 

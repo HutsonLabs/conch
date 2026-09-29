@@ -327,6 +327,29 @@ fn a_tmux_pane_uses_the_shells_layout() {
     p.kill("t1");
 }
 
+/// Launched from Finder, term.hut has no locale, and tmux without one
+/// prints the tab in a `-F` format as `_` — the first pane then failed with
+/// `tmux new-window printed "@24_3\n"`.
+#[test]
+fn a_tmux_pane_opens_without_a_locale() {
+    fn no_locale(mut cmd: Command) -> Command {
+        for k in ["LANG", "LC_ALL", "LC_CTYPE"] {
+            cmd.env_remove(k);
+        }
+        cmd
+    }
+    let srv = Server::new("nolocale");
+    support::isolate();
+    let rec = Recorder::new();
+    let tmux = Tmux::at(tmux_bin(), &srv.socket, srv.home.path(), no_locale);
+    let p = Ptys::new(Some(tmux), rec.sink());
+    let gen = p.spawn(req("t1", pane("hut_sh_a"))).unwrap();
+    run(&p, "t1", "echo no-locale-$((6*7))");
+    assert!(saw(&rec, "t1", gen, "no-locale-42"), "{:?}", output(&rec, "t1", gen));
+    assert_eq!(srv.windows(), [format!("{PROJECT}/1")]);
+    p.kill("t1");
+}
+
 /// Two panes of one project are two windows in one session, each shown by
 /// its own client session.
 #[test]
