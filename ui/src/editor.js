@@ -39,6 +39,7 @@ import { mapCodeActions, renameTarget, validateRename, renameName } from "./lspM
 import { COLOR_RE, parseColor, openColorPicker, closeColorPicker } from "./colorpicker.js";
 import { TabStrip } from "./tabstrip.js";
 import { createEditorCore } from "./editorCore.js";
+import { createDrawingDoc } from "./drawingDoc.js";
 import { remoteSaver, remoteBackups, onRemoteReconnected, hostName } from "./remoteUi.js";
 import { saveStatusText, conflictDiffText, missingOnHost, CONFLICT_CHOICES } from "./remoteSave.js";
 import { remoteKey } from "./remoteStatus.js";
@@ -1400,7 +1401,15 @@ export function toggleRendered() {
   const tab = core.activeTab;
   const dual = tab && dualView(tab.path, viewOpts());
   if (!dual) return;
-  if (tab.kind === "preview") becomeSource(tab);
+  if (isDrawing(tab)) {
+    // The source is the file, so the drawing's edits go there first; edits
+    // the file won't take (a conflict) keep the drawing in front.
+    flushDrawing().then(() => {
+      if (core.activeTab !== tab || !isDrawing(tab)) return;
+      if (tab.dirty || tab.conflict) paintDrawingStatus(tab);
+      else becomeSource(tab);
+    });
+  } else if (tab.kind === "preview") becomeSource(tab);
   else if (tab.kind === "file") core.flushSave().then(() => becomePreview(tab, dual));
 }
 
@@ -1432,8 +1441,85 @@ let disposePreviewFn = null;
 
 /// Drop the object URLs the preview in the pane is holding.
 function disposePreview() {
+  drawingLive = null;
   disposePreviewFn?.();
   disposePreviewFn = null;
+}
+
+// --- Drawings (excali-rust ex-602) ---
+// A .excalidraw tab's buffer is the <excali-editor> in the preview pane, so
+// the code editor's save rules are carried by the tab itself: tab.drawing is
+// its drawingDoc.js (dirty state, the echo of our own write, conflicts, a
+// kept draft), and the view (excalidrawEditor.js) autosaves through it. The
+// tab wears the same unsaved dot, its file is in the same watch set, and a
+// change on disk under unsaved edits puts up the same conflict bar.
+
+const isDrawing = (t) => t?.kind === "preview" && t.view === "drawing";
+
+/// The drawing view in the pane right now, as excalidrawEditor.js handed it
+/// over ({ tab, save, reload }), or null.
+let drawingLive = null;
+
+function drawingDoc(tab) {
+  tab.drawing ??= createDrawingDoc(tab, {
+    read: () => invoke("fs_read_text", { path: tab.path, conn: tab.conn ?? null }),
+    write: (contents) => invoke("fs_write_text", { path: tab.path, contents, conn: tab.conn ?? null }),
+    onChange: () => {
+      renderTabs();
+      if (tab === core.activeTab) {
+        paintDrawingStatus(tab);
+        paintConflict();
+      }
+    },
+  });
+  return tab.drawing;
+}
+
+/// The status line for a drawing, in the code editor's words.
+function paintDrawingStatus(tab) {
+  if (tab.conflict) setStatus("changed on disk — reload or keep your edits", "err");
+  else setStatus(tab.dirty ? "editing…" : "saved", tab.dirty ? "" : "saved");
+}
+
+/// Save the drawing in front now, if it has unsaved edits, and wait out any
+/// save in flight: what core.flushSave is for a text buffer.
+async function flushDrawing() {
+  const tab = core.activeTab;
+  if (!isDrawing(tab)) return;
+  if (drawingLive?.tab === tab) await drawingLive.save();
+  await tab.drawing?.idle();
+}
+
+/// Take the file's version of a drawing: a clean drawing whose file changed,
+/// or the conflict bar's Reload from disk.
+async function reloadDrawing(tab) {
+  let text;
+  try {
+    text = await drawingDoc(tab).reload();
+  } catch {
+    return; // file gone/unreadable; keep the scene as it is
+  }
+  if (drawingLive?.tab !== tab) return; // not in front: it reads the file when it comes back
+  try {
+    await drawingLive.reload(text);
+  } catch (e) {
+    setStatus(String(e?.message ?? e), "err");
+    return;
+  }
+  if (core.activeTab === tab) setStatus("reloaded — changed on disk", "saved");
+}
+
+/// The conflict bar's choice for a drawing. Keep mine writes the scene over
+/// the file's version; Reload takes the file's version and drops the edits.
+async function resolveDrawingConflict(tab, keep) {
+  const doc = drawingDoc(tab);
+  if (!keep) return reloadDrawing(tab);
+  try {
+    if (drawingLive?.tab === tab) await drawingLive.save({ force: true });
+    else if (doc.draft != null) await doc.save(doc.draft, { force: true });
+  } catch (e) {
+    setStatus(`save failed: ${e}`, "err");
+  }
 }
 
 /// Fetch what `tab.view` needs and paint it. Notebooks are text; everything
@@ -1468,6 +1554,12 @@ async function loadPreview(tab) {
     payload = { error: String(e) };
   }
   if (tok !== previewToken || core.activeTab !== tab) return;
+  if (tab.view === "drawing" && payload.text != null) {
+    // A kept draft (unsaved edits the file never took) opens instead of the
+    // file, still unsaved.
+    const doc = drawingDoc(tab);
+    payload = { text: doc.opened(payload.text), unsaved: doc.draft != null };
+  }
   const actions = [];
   // "Show the source" isn't repeated here: it's #editor-render in the header,
   // one row up and already pressed while the rendered side is showing.
@@ -1490,8 +1582,20 @@ async function loadPreview(tab) {
       if (tok !== previewToken || core.activeTab !== tab) return;
       setViewActions(list);
     },
-    ...(tab.view === "bpmn" || tab.view === "drawing"
+    ...(tab.view === "bpmn"
       ? { save: (contents) => invoke("fs_write_text", { path: tab.path, contents, conn }) }
+      : {}),
+    // The drawing's saves go through its drawingDoc; a save the view makes
+    // as it goes away still lands (or is kept as the draft) after the pane
+    // has moved on, so only `ready` checks the token.
+    ...(tab.view === "drawing"
+      ? {
+        save: (contents, opts) => drawingDoc(tab).save(contents, opts),
+        dirty: (dirty) => drawingDoc(tab).edited(dirty),
+        ready: (live) => {
+          if (tok === previewToken && core.activeTab === tab) drawingLive = { tab, ...live };
+        },
+      }
       : {}),
   };
   disposePreviewFn = renderPreview(previewEl, tab, payload, actions, hooks);
@@ -1502,6 +1606,8 @@ async function loadPreview(tab) {
     payload.error ? payload.error : tab.view === "bpmn" || tab.view === "drawing" ? "" : `read-only${size}`,
     payload.error ? "err" : "",
   );
+  if (!payload.error && tab.view === "drawing" && (tab.dirty || tab.conflict)) paintDrawingStatus(tab);
+  paintConflict();
 }
 
 // --- Live diff tabs (#62) ---
@@ -1587,6 +1693,7 @@ export async function closeEditorTab(id) {
   const tab = tabs[i];
   const wasActive = tab === core.activeTab;
   if (wasActive) await core.flushSave();
+  if (wasActive) await flushDrawing();
   flushBackup(tab); // while the view still holds its buffer
   tabs.splice(i, 1);
   closeLspDoc(tab);
@@ -2559,10 +2666,12 @@ let conflictTextEl, conflictReloadBtn, conflictKeepBtn, conflictDiffBtn;
 /// the host moved on, so the choices read keep mine / take theirs / diff.
 function paintConflict() {
   if (!conflictEl) return;
-  const tab = core.viewTab;
+  const tab = conflictTab();
   conflictEl.hidden = !tab?.conflict;
   if (!tab?.conflict) return;
-  const remote = !!tab.conn;
+  // A drawing's conflict is always the local one: its save checks the file
+  // itself (drawingDoc.js) rather than going through the remote saver.
+  const remote = !!tab.conn && tab.kind === "file";
   conflictTextEl.textContent = remote
     ? saveStatusText({ status: "conflict" }, hostName(tab.conn))
     : "File changed on disk — you have unsaved edits.";
@@ -2581,13 +2690,18 @@ function paintConflict() {
   conflictDiffBtn.hidden = !remote;
 }
 
+/// The tab the conflict bar speaks for: the buffer in the view, or the
+/// drawing in front.
+const conflictTab = () => core.viewTab ?? (isDrawing(core.activeTab) ? core.activeTab : null);
+
 /// The user picked a side for the conflicted buffer in the view.
 /// keep=false — "Reload from disk": the buffer takes the disk's version.
 /// keep=true — "Keep mine": the buffer force-writes over the disk's version
 /// (the own-write window keeps that write's echo from re-flagging).
 async function resolveConflict(keep) {
-  const tab = core.viewTab;
+  const tab = conflictTab();
   if (!tab?.conflict) return;
+  if (isDrawing(tab)) return resolveDrawingConflict(tab, keep);
   if (tab.conn) return resolveRemoteConflict(tab, keep ? "keep_mine" : "take_theirs");
   core.clearConflict(tab);
   paintConflict();
@@ -2823,7 +2937,7 @@ function closeLspDoc(t) {
 /// open-file set per window and this local one holds it, so remote buffers
 /// still get no outside-change notice.
 function syncFileWatch() {
-  const paths = tabs.filter((t) => t.kind === "file" && isLocalTab(t)).map((t) => t.path);
+  const paths = tabs.filter((t) => (t.kind === "file" || isDrawing(t)) && isLocalTab(t)).map((t) => t.path);
   invoke("fs_watch_files", { paths, conn: null }).catch(() => {});
 }
 
@@ -2847,6 +2961,10 @@ export function editorContext() {
 
 /// File ▸ Save (⌘S from the menu bar): what the buffer's own Mod-s does.
 export function saveActiveFile() {
+  if (isDrawing(core.activeTab)) {
+    if (drawingLive?.tab === core.activeTab) drawingLive.save();
+    return;
+  }
   if (view) core.saveNow({ format: true });
 }
 
@@ -2911,6 +3029,7 @@ async function followWorkspace(anchor) {
   // The save is keyed to the conn its tab was opened under, so it lands on
   // the old anchor's host even though the switch has already happened.
   await core.flushSave();
+  await flushDrawing();
   if (key !== activeRoot) return; // switched again while the save flushed
   const remembered = rememberedFor(key);
   clearEditor(); // the previous workspace's tabs don't come along
@@ -2961,7 +3080,7 @@ export function initEditor() {
   // Swap buffers with the active workspace; the first emit restores on launch.
   onAnchorChange(followWorkspace);
   // Flush a pending save if the window is closing.
-  window.addEventListener("beforeunload", () => { core.flushSave(); });
+  window.addEventListener("beforeunload", () => { core.flushSave(); flushDrawing(); });
 
   // LFS pointer notice bar (#72).
   lfsEl = document.getElementById("editor-lfs");
@@ -2995,6 +3114,16 @@ export function initEditor() {
       const paths = pendingChanged;
       pendingChanged = new Set();
       for (const path of paths) {
+        // A drawing: the same decision, made by its drawingDoc. A clean one in
+        // front reloads in place; one in the background reads the file when
+        // it next comes forward anyway.
+        const drawing = tabs.find((t) => isDrawing(t) && t.path === path);
+        if (drawing?.drawing && isLocalTab(drawing)) {
+          const decision = drawing.drawing.external();
+          if (decision === "reload" && drawing === core.activeTab) reloadDrawing(drawing);
+          else if (decision === "conflict") paintConflict();
+          continue;
+        }
         const tab = fileTab(path);
         if (!tab || !isLocalTab(tab)) continue;
         const decision = core.externalChange(tab);

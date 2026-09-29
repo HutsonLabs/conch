@@ -81,6 +81,8 @@ async function boot(files = { [F]: SCENE }, { connection = null } = {}) {
   ui.buffer = () => page.evaluate(async () =>
     (await import("/src/editor.js")).activeEditorView()?.state.doc.toString() ?? null);
   /// Drag in the editor from one scene point to another (scroll 0, zoom 1).
+  /// The shapes are unfilled, so upstream selects them by their stroke: a
+  /// drag from (40, 80) takes the rectangle by its left edge.
   ui.drag = async ([x0, y0], [x1, y1]) => {
     const box = await page.locator("#preview-host excali-editor").boundingBox();
     await page.mouse.move(box.x + x0, box.y + y0);
@@ -151,15 +153,23 @@ describe.skipIf(!ready)(".excalidraw in the browser", () => {
     try {
       await ui.open(F);
       await until(() => ui.editorState());
-      await ui.page.evaluate(() => {
+      const request = () => ui.page.evaluate(() => {
         const ed = document.querySelector("#preview-host excali-editor");
         ed.dispatchEvent(new CustomEvent("save-request", { bubbles: true, composed: true }));
       });
-      const w = await until(() => ui.writes()[0]);
+      // Nothing to save yet: a clean drawing is not rewritten, as a clean
+      // text buffer isn't (ex-602).
+      await request();
+      await sleep(300);
+      expect(ui.writes()).toEqual([]);
+      await ui.drag([40, 80], [100, 80]);
+      await request();
+      const w = await until(() => ui.writes()[0], 500);
       expect(w.path).toBe(F);
       const saved = JSON.parse(w.contents);
       expect(saved.type).toBe("excalidraw");
       expect(saved.elements.map((e) => e.id)).toEqual(["r1", "e1"]);
+      expect(rectX(w.contents)).toBe(100);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
@@ -247,7 +257,7 @@ describe.skipIf(!ready)(".excalidraw saves through fs_write_text", () => {
     try {
       await ui.open(F);
       await until(() => ui.editorState());
-      await ui.drag([100, 80], [160, 80]);
+      await ui.drag([40, 80], [100, 80]);
       expect(await until(async () => (await ui.status()).dirty)).toBe(true);
       expect(await until(() => ui.writes()[0])).toBeTruthy();
       const w = ui.writes()[0];
@@ -266,7 +276,7 @@ describe.skipIf(!ready)(".excalidraw saves through fs_write_text", () => {
     try {
       await ui.open(F);
       await until(() => ui.editorState());
-      await ui.drag([100, 80], [160, 80]);
+      await ui.drag([40, 80], [100, 80]);
       await ui.page.keyboard.press("Meta+s");
       const w = await until(() => ui.writes()[0], 500);
       expect(w && rectX(w.contents)).toBe(100);
@@ -282,7 +292,7 @@ describe.skipIf(!ready)(".excalidraw saves through fs_write_text", () => {
     try {
       await ui.open(F);
       await until(() => ui.editorState());
-      await ui.drag([100, 80], [160, 80]);
+      await ui.drag([40, 80], [100, 80]);
       await ui.open(G);
       const w = await until(() => ui.writes().find((c) => c.path === F), 700);
       expect(w && rectX(w.contents)).toBe(100);
@@ -321,7 +331,7 @@ describe.skipIf(!ready)(".excalidraw saves through fs_write_text", () => {
     try {
       await ui.open(F);
       await until(() => ui.editorState());
-      await ui.drag([100, 80], [160, 80]);
+      await ui.drag([40, 80], [100, 80]);
       await ui.page.keyboard.press("Meta+s");
       await until(() => ui.writes()[0]);
       ui.backend.emit("fs://file-changed", { paths: [F] });
@@ -339,7 +349,7 @@ describe.skipIf(!ready)(".excalidraw saves through fs_write_text", () => {
     try {
       await ui.open(F);
       await until(() => ui.editorState());
-      await ui.drag([100, 80], [160, 80]);
+      await ui.drag([40, 80], [100, 80]);
       ui.changeOnDisk(F, OTHER);
       expect(await until(() => ui.conflictShown())).toBe(true);
       expect((await ui.status()).text).toContain("changed on disk");
@@ -366,7 +376,7 @@ describe.skipIf(!ready)(".excalidraw saves through fs_write_text", () => {
       await until(() => ui.editorState());
       // No watcher event: the save's own check catches it.
       ui.changeOnDisk(F, OTHER, { event: false });
-      await ui.drag([100, 80], [160, 80]);
+      await ui.drag([40, 80], [100, 80]);
       expect(await until(() => ui.conflictShown())).toBe(true);
       expect(ui.writes()).toEqual([]);
       await ui.page.click("#editor-conflict-reload");
@@ -388,7 +398,7 @@ describe.skipIf(!ready)(".excalidraw saves through fs_write_text", () => {
     try {
       await ui.open(F);
       await until(() => ui.editorState());
-      await ui.drag([100, 80], [160, 80]);
+      await ui.drag([40, 80], [100, 80]);
       const w = await until(() => ui.writes()[0]);
       expect(w.conn).toEqual(BOX);
       expect(rectX(w.contents)).toBe(100);
