@@ -710,6 +710,32 @@ fn create_refuses_bad_names_and_missing_parents() {
     assert_eq!(e.to_string(), "parent directory does not exist");
 }
 
+/// The tree's New drawing (excali-rust ex-603, ui/src/newDrawing.js) is a
+/// create, which never clobbers, then a save of the empty scene against the
+/// empty file's hash: on this path the scene lands, and a file that gained
+/// content between the two calls is a conflict, never overwritten.
+#[test]
+fn a_new_drawing_is_a_create_then_a_save_against_the_empty_hash() {
+    let t = TempDir::new("create-drawing");
+    let p = t.join("flow.excalidraw");
+    let scene = "{\n  \"type\": \"excalidraw\",\n  \"elements\": []\n}";
+    fs::create(&p, false).unwrap();
+    let w = fs::write_text(&p, scene, Some(&sha256_hex(b""))).unwrap();
+    assert_eq!(w.hash, sha256_hex(scene.as_bytes()));
+    assert_eq!(read(&p), scene);
+
+    let raced = t.join("raced.excalidraw");
+    fs::create(&raced, false).unwrap();
+    std::fs::write(&raced, "theirs").unwrap();
+    let e = fs::write_text(&raced, scene, Some(&sha256_hex(b""))).unwrap_err();
+    assert!(e.to_string().starts_with("conflict:"), "{e}");
+    assert_eq!(read(&raced), "theirs");
+
+    let e = fs::create(&p, false).unwrap_err();
+    assert_eq!(e, CoreError::Exists("flow.excalidraw".into()));
+    assert_eq!(read(&p), scene);
+}
+
 // --- rename -------------------------------------------------------------------------------
 
 #[test]
@@ -984,6 +1010,21 @@ fn remove_refuses_shallow_paths() {
         assert_eq!(e, CoreError::Refused(why.into()), "{path}");
         assert_eq!(e.to_string(), why, "{path}");
     }
+}
+
+/// A drawing is deleted under the same guard as any file (excali-rust
+/// ex-603): a top-level one is refused and stays, one in a project goes.
+#[test]
+fn remove_guards_a_drawing_like_any_file() {
+    let why = "refusing to delete a top-level path";
+    assert_eq!(fs::trash_refusal("/tmp/flow.excalidraw").as_deref(), Some(why));
+    assert_eq!(fs::trash_refusal("~/proj/..").as_deref(), Some("refusing to delete a top-level path"));
+    let t = TempDir::new("rm-drawing");
+    sh(t.path(), "mkdir -p proj && printf '{}' > proj/flow.excalidraw");
+    let p = t.join("proj/flow.excalidraw");
+    assert_eq!(fs::trash_refusal(&p.to_string_lossy()), None);
+    fs::remove(&p.to_string_lossy(), t.path()).unwrap();
+    assert!(!p.exists());
 }
 
 /// A home three or more components deep passes the depth rule, so it's

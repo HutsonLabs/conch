@@ -40,6 +40,7 @@ import { COLOR_RE, parseColor, openColorPicker, closeColorPicker } from "./color
 import { TabStrip } from "./tabstrip.js";
 import { createEditorCore } from "./editorCore.js";
 import { createDrawingDoc } from "./drawingDoc.js";
+import { createLibraryStore } from "./excaliLibrary.js";
 import { remoteSaver, remoteBackups, onRemoteReconnected, hostName } from "./remoteUi.js";
 import { saveStatusText, conflictDiffText, missingOnHost, CONFLICT_CHOICES } from "./remoteSave.js";
 import { remoteKey } from "./remoteStatus.js";
@@ -1475,6 +1476,34 @@ function drawingDoc(tab) {
   return tab.drawing;
 }
 
+/// A .excalidrawlib chosen on this machine, as text; null when none was. The
+/// app's native picker reads it through the local fs_read_text; a browser
+/// page has no path to this machine's disk, so its own file input reads it.
+async function pickLibraryFile() {
+  const dialog = window.__TAURI__?.dialog;
+  if (dialog) {
+    const path = await dialog.open({
+      multiple: false,
+      directory: false,
+      title: "Import library",
+      filters: [{ name: "Excalidraw library", extensions: ["excalidrawlib"] }],
+    });
+    return typeof path === "string" ? invoke("fs_read_text", { path, conn: null }) : null;
+  }
+  return new Promise((resolve, reject) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = ".excalidrawlib,application/vnd.excalidrawlib+json,application/json";
+    input.addEventListener("change", () => {
+      const file = input.files?.[0];
+      if (file) file.text().then(resolve, reject);
+      else resolve(null);
+    });
+    input.addEventListener("cancel", () => resolve(null));
+    input.click();
+  });
+}
+
 /// The status line for a drawing, in the code editor's words.
 function paintDrawingStatus(tab) {
   if (tab.conflict) setStatus("changed on disk — reload or keep your edits", "err");
@@ -1594,6 +1623,11 @@ async function loadPreview(tab) {
         dirty: (dirty) => drawingDoc(tab).edited(dirty),
         ready: (live) => {
           if (tok === previewToken && core.activeTab === tab) drawingLive = { tab, ...live };
+        },
+        library: {
+          store: createLibraryStore({ invoke, conn: conn ?? null }),
+          pickFile: pickLibraryFile,
+          host: conn ? hostName(conn) : null,
         },
       }
       : {}),

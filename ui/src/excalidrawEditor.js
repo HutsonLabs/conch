@@ -21,8 +21,16 @@
 // and both go to `onSave(text)` — editor.js's fs_write_text, local or SSH,
 // through the tab's drawingDoc.js, which holds the code editor's dirty and
 // conflict rules.
+//
+// The header's Import library merges a libraries.excalidraw.com link, a
+// library URL or a .excalidrawlib file into the personal library that
+// excaliLibrary.js keeps under ~/.term-hut (excali-rust ex-604); the editor
+// checks a URL against upstream's allow-list before it asks for the fetch
+// (library-fetch), which is answered here.
 import { div, el } from "./dom.js";
 import { openExternal } from "./links.js";
+import { toast, choiceDialog, promptDialog } from "./toast.js";
+import { LIBRARY_REL, importLibraryInto, fetchLibraryText } from "./excaliLibrary.js";
 
 const VENDOR = "../vendor/excali/";
 
@@ -56,6 +64,39 @@ export function loadExcaliModule() {
 /// so the three feel like one app.
 const AUTOSAVE_MS = 800;
 
+/// Ask for a library to import and merge it into `library.store` through
+/// `ed`. `library.pickFile()` resolves a chosen .excalidrawlib's text, or
+/// null when nothing was chosen.
+async function importLibraryFlow(ed, library) {
+  const where = `~/${LIBRARY_REL}${library.host ? ` on ${library.host}` : ""}`;
+  const how = await choiceDialog({
+    title: "Import library",
+    body: `A libraries.excalidraw.com link, a library URL or a .excalidrawlib file, merged into your library at ${where}.`,
+    choices: [
+      { id: "link", label: "Paste a link" },
+      { id: "file", label: "Choose a file" },
+    ],
+  });
+  if (!how) return;
+  let input;
+  try {
+    input = how === "link"
+      ? (await promptDialog({
+        title: "Import library",
+        body: "A libraries.excalidraw.com Add to Excalidraw link, or the library's URL.",
+        placeholder: "https://libraries.excalidraw.com/#addLibrary=…",
+        confirmLabel: "Import",
+        validate: (v) => (v.trim() ? null : "Paste a link"),
+      }))?.trim()
+      : await library.pickFile();
+    if (!input) return;
+    const { count } = await importLibraryInto(ed, input, library.store);
+    toast(`Library: ${count} ${count === 1 ? "item" : "items"}, saved to ${where}`, "info");
+  } catch (e) {
+    toast(`Could not import the library: ${e?.message ?? e}`, "err");
+  }
+}
+
 /// Mount the editor for `text` into `host`.
 ///
 /// Saving follows the code editor (drawingDoc.js holds the rules): an edit
@@ -72,10 +113,13 @@ const AUTOSAVE_MS = 800;
 /// `onReady({ save, reload })` hands the host the live view once the scene is
 /// in: `save({ force })` saves now (the conflict bar's Keep mine forces it),
 /// `reload(text)` replaces the scene with the file's (Reload from disk).
+/// `library` is the personal library: `{ store, pickFile, host }`
+/// (excaliLibrary.js's store, a file picker, the SSH host's name or null);
+/// without it the header has no Import library.
 /// `fallback(host, reason)` draws the scene another way when the module can't
 /// load, and returns its own dispose.
 /// Returns a dispose function.
-export function renderDrawing(host, text, { onSave, onDirty, onActions, onReady, unsaved: startUnsaved = false, fallback } = {}) {
+export function renderDrawing(host, text, { onSave, onDirty, onActions, onReady, library, unsaved: startUnsaved = false, fallback } = {}) {
   let disposed = false;
   let ed = null;
   let disposeFallback = null;
@@ -106,6 +150,9 @@ export function renderDrawing(host, text, { onSave, onDirty, onActions, onReady,
         run: () => save(),
         disabled: state === "saving" || !unsaved() || !onSave,
       },
+      ...(library
+        ? [{ id: "drawing-import-library", icon: "library", title: "Import library", run: () => importLibraryFlow(ed, library) }]
+        : []),
       ...(error ? [{ id: "drawing-error", kind: "status", text: error, tone: "err" }] : []),
     ]);
   };
@@ -218,6 +265,17 @@ export function renderDrawing(host, text, { onSave, onDirty, onActions, onReady,
       const href = e.detail?.href;
       if (href) openExternal(href);
     });
+    // Only a URL the editor's allow-list passed gets here (a
+    // libraries.excalidraw.com link already resolved to its library's URL).
+    ed.addEventListener("library-fetch", (e) => {
+      e.preventDefault();
+      e.detail.respond(fetchLibraryText(e.detail.url));
+    });
+    // The personal library, so the editor starts with it. None yet, or one
+    // it can't read, leaves the editor's empty; an import says why.
+    library?.store.read().then((got) => {
+      if (got?.text.trim() && ed) return ed.importLibrary(got.text, { merge: false });
+    }).catch(() => {});
     setStatus(unsaved() ? "editing" : "");
     report();
     onReady?.({ save, reload });

@@ -519,6 +519,7 @@ export function renderPreview(host, tab, payload, actions = [], hooks = {}) {
           onSave: hooks.save,
           onDirty: hooks.dirty,
           onReady: hooks.ready,
+          library: hooks.library,
           unsaved: !!payload.unsaved,
           onActions,
           fallback: (host) => renderCanvas(host, payload.text, onActions),

@@ -47,7 +47,32 @@ async function boot(files = { [F]: SCENE }, { connection = null } = {}) {
       activeAnchorId: "a1",
       rev: 1,
     }));
-    b.on("fs_list", () => ({ entries: [] }));
+    // The tree lists the store's files, one level at a time.
+    b.on("fs_list", ({ path }) => {
+      const names = [...store.keys()]
+        .filter((p) => p.startsWith(`${path}/`) && !p.slice(path.length + 1).includes("/"))
+        .map((p) => p.slice(path.length + 1))
+        .sort();
+      return {
+        entries: names.map((name) => ({ name, isDir: false, size: store.get(`${path}/${name}`).length, mtime: 0 })),
+        capped: false,
+        total: names.length,
+      };
+    });
+    // hut-core's create: never clobbers.
+    b.on("fs_create", ({ path }) => {
+      if (store.has(path)) throw `exists: "${path.split("/").pop()}" already exists`;
+      store.set(path, "");
+      return null;
+    });
+    // The trash guard's refusal for anything shallower than three components.
+    b.on("fs_trash", ({ path }) => {
+      if (path.split("/").filter(Boolean).length < 3) throw "refusing to delete a top-level path";
+      store.delete(path);
+      return null;
+    });
+    // The backend's user's home, what `~` means on a local workspace.
+    b.on("resolve_local_dir", ({ path }) => (path === "~" ? "/Users/me" : path));
     b.on("fs_read_text", ({ path }) => {
       const text = store.get(path);
       if (text === undefined) throw `not found: ${path}`;
@@ -411,6 +436,293 @@ describe.skipIf(!ready)(".excalidraw saves through fs_write_text", () => {
       expect(ui.backend.callsOf("fs_read_text").every((c) => c.conn?.host === "build-box")).toBe(true);
       // A host's files are not in the local watch set.
       expect(ui.backend.callsOf("fs_watch_files").some((c) => c.paths.includes(F))).toBe(false);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  /// Right-click `target` in the tree and pick the menu row `label`.
+  const treeMenu = async (ui, target, label) => {
+    await ui.page.locator(target).click({ button: "right" });
+    await ui.page.locator(".tree-menu button", { hasText: label }).click();
+  };
+  const row = (path) => `#tree-root .tree-item[data-path="${path}"]`;
+
+  test("the tree's New drawing creates the file, writes upstream's empty scene and opens it in the editor", async () => {
+    const ui = await boot();
+    try {
+      await ui.page.locator(row(F)).waitFor();
+      // A file's menu and the blank area's both offer it, beside New file and New folder.
+      await ui.page.locator(row(F)).click({ button: "right" });
+      expect(await ui.page.locator(".tree-menu button").allTextContents())
+        .toEqual(expect.arrayContaining(["New file", "New drawing", "New folder"]));
+      await ui.page.keyboard.press("Escape");
+      await treeMenu(ui, "#tree-root", "New drawing");
+      const field = ui.page.locator("#tree-root .tree-edit");
+      await field.fill("plan");
+      await field.press("Enter");
+      const P = `${ROOT}/plan.excalidraw`;
+      expect(await until(() => ui.writes()[0])).toBeTruthy();
+      expect(ui.backend.callsOf("fs_create")).toEqual([{ path: P, isDir: false, conn: null }]);
+      const [w] = ui.writes();
+      expect(w.path).toBe(P);
+      expect(w.baseHash).toBe("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+      expect(JSON.parse(w.contents)).toEqual({
+        type: "excalidraw",
+        version: 2,
+        source: "http://hut.test",
+        elements: [],
+        appState: {
+          gridSize: 20,
+          gridStep: 5,
+          gridModeEnabled: false,
+          viewBackgroundColor: "#ffffff",
+          lockedMultiSelections: {},
+        },
+        files: {},
+      });
+      // It opens in the editor, empty and clean, and shows in the tree.
+      expect(await until(async () => (await ui.editorState())?.elementCount === 0)).toBe(true);
+      expect((await ui.editorState()).dirty).toBe(false);
+      await ui.page.locator(row(P)).waitFor();
+      await sleep(1000);
+      expect(ui.writes().length).toBe(1);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("New drawing on a taken name shows the refusal and writes nothing", async () => {
+    const ui = await boot();
+    try {
+      await ui.page.locator(row(F)).waitFor();
+      await treeMenu(ui, "#tree-root", "New drawing");
+      const field = ui.page.locator("#tree-root .tree-edit");
+      await field.fill("flow");
+      await field.press("Enter");
+      await ui.page.locator("#tree-root .tree-error:not([hidden])").waitFor();
+      expect(await ui.page.textContent("#tree-root .tree-error")).toBe('"flow.excalidraw" already exists');
+      expect(ui.writes()).toEqual([]);
+      expect(ui.store.get(F)).toBe(SCENE);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("an SSH workspace's New drawing creates and writes on its host", async () => {
+    const BOX = { host: "build-box", user: "dev", port: 22 };
+    const ui = await boot({ [F]: SCENE }, { connection: BOX });
+    try {
+      await ui.page.locator(row(F)).waitFor();
+      await treeMenu(ui, "#tree-root", "New drawing");
+      const field = ui.page.locator("#tree-root .tree-edit");
+      await field.fill("arch");
+      await field.press("Enter");
+      const w = await until(() => ui.writes()[0]);
+      expect(ui.backend.callsOf("fs_create")).toEqual([{ path: `${ROOT}/arch.excalidraw`, isDir: false, conn: BOX }]);
+      expect(w.conn).toEqual(BOX);
+      expect(JSON.parse(w.contents).elements).toEqual([]);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("deleting a drawing from the tree asks, then trashes it through fs_trash", async () => {
+    const ui = await boot();
+    try {
+      await ui.page.locator(row(F)).waitFor();
+      await treeMenu(ui, row(F), "Delete");
+      const confirm = ui.page.locator(".confirm-overlay");
+      await confirm.waitFor();
+      expect(await confirm.locator(".modal-title").textContent()).toBe("Move file “flow.excalidraw” to the Trash?");
+      await confirm.getByRole("button", { name: "Move to Trash", exact: true }).click();
+      expect(await until(() => ui.backend.callsOf("fs_trash").length === 1)).toBe(true);
+      expect(ui.backend.callsOf("fs_trash")).toEqual([{ path: F, conn: null }]);
+      expect(await until(async () => (await ui.page.locator(row(F)).count()) === 0)).toBe(true);
+      expect(ui.store.has(F)).toBe(false);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("a drawing the trash guard refuses stays, open and unwritten, and the refusal is shown", async () => {
+    const ui = await boot();
+    try {
+      // The app's guard (trash_refusal) refuses what it must: here, as for a
+      // drawing at the top of a volume, whatever the tree asks.
+      ui.backend.on("fs_trash", () => {
+        throw "refusing to delete a top-level path";
+      });
+      await ui.open(F);
+      await until(() => ui.editorState());
+      await ui.page.locator(row(F)).waitFor();
+      await treeMenu(ui, row(F), "Delete");
+      const confirm = ui.page.locator(".confirm-overlay");
+      await confirm.waitFor();
+      await confirm.getByRole("button", { name: "Move to Trash", exact: true }).click();
+      const toast = ui.page.locator(".toast.err", { hasText: "Could not delete" });
+      await toast.waitFor();
+      expect(await toast.textContent()).toBe("Could not delete: refusing to delete a top-level path");
+      expect(ui.backend.callsOf("fs_trash")).toEqual([{ path: F, conn: null }]);
+      expect(ui.store.get(F)).toBe(SCENE);
+      expect(await ui.page.locator(row(F)).count()).toBe(1);
+      expect((await ui.editorState())?.elementCount).toBe(2);
+      await sleep(1000);
+      expect(ui.writes()).toEqual([]);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  // --- The personal library (ex-604) ---
+  const LIB = "/Users/me/.term-hut/excalidraw/library.excalidrawlib";
+  const RAW = "https://raw.githubusercontent.com/excalidraw/excalidraw-libraries/main/libraries/me/shapes.excalidrawlib";
+  const ADD_LINK = `https://libraries.excalidraw.com/?theme=dark#addLibrary=${encodeURIComponent(RAW)}&token=abc`;
+  const library = (...ids) => JSON.stringify({
+    type: "excalidrawlib",
+    version: 2,
+    source: "https://excalidraw.com",
+    libraryItems: ids.map((id, i) => ({
+      id,
+      status: "published",
+      created: 1,
+      name: id,
+      // With its fractional index, as a library upstream saved has it: an
+      // element without one is re-indexed on restore (syncInvalidIndices),
+      // which re-versions it, so it would never match a stored copy.
+      elements: [{ ...shape(`${id}-el`, "rectangle", 40 + i), index: "a0" }],
+    })),
+  }, null, 2);
+  const libIds = (text) => JSON.parse(text).libraryItems.map((i) => i.id);
+  const libWrites = (ui, path = LIB) => ui.writes().filter((w) => w.path === path);
+  /// The header's Import library, then the dialog's choice.
+  const importVia = async (ui, choice) => {
+    await ui.page.locator('#editor-actions button[aria-label="Import library"]').click();
+    await ui.page.locator(".confirm-modal .modal-btn", { hasText: choice }).click();
+  };
+  const pasteLink = async (ui, link) => {
+    await importVia(ui, "Paste a link");
+    await ui.page.locator(".confirm-modal .prompt-input").fill(link);
+    await ui.page.locator(".confirm-modal .modal-btn.primary").click();
+  };
+  const toasts = (ui) => ui.page.evaluate(() => [...document.querySelectorAll(".toast")].map((t) => t.textContent));
+
+  test("a libraries.excalidraw.com #addLibrary link is fetched from the allow-listed URL and merged into ~/.term-hut's library", async () => {
+    const ui = await boot({ [F]: SCENE, [LIB]: library("mine") });
+    const fetched = [];
+    await ui.page.route("https://raw.githubusercontent.com/**", (route) => {
+      fetched.push(route.request().url());
+      return route.fulfill({ status: 200, headers: { "access-control-allow-origin": "*" }, body: library("theirs") });
+    });
+    try {
+      await ui.open(F);
+      await until(() => ui.editorState());
+      // The editor opens with the stored library.
+      const opened = await until(() => ui.page.evaluate(() => {
+        const ids = JSON.parse(document.querySelector("#preview-host excali-editor").exportLibrary()).libraryItems.map((i) => i.id);
+        return ids.length ? ids : null;
+      }));
+      expect(opened).toEqual(["mine"]);
+      await pasteLink(ui, ADD_LINK);
+      const w = await until(() => libWrites(ui)[0]);
+      expect(fetched).toEqual([RAW]);
+      // mergeLibraryItems: the new item first, the stored one kept.
+      expect(libIds(w.contents)).toEqual(["theirs", "mine"]);
+      expect(JSON.parse(w.contents)).toMatchObject({ type: "excalidrawlib", version: 2 });
+      expect(ui.store.get(LIB)).toBe(w.contents);
+      expect(await until(async () => (await toasts(ui)).find((t) => t.includes("2 items")))).toContain("~/.term-hut/excalidraw/library.excalidrawlib");
+      // The library is not the drawing: the scene stays clean and unwritten.
+      await sleep(1000);
+      expect((await ui.editorState()).dirty).toBe(false);
+      expect(ui.writes().filter((x) => x.path === F)).toEqual([]);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("the first import makes ~/.term-hut/excalidraw and the library file, never clobbering", async () => {
+    const ui = await boot();
+    await ui.page.route("https://raw.githubusercontent.com/**", (route) =>
+      route.fulfill({ status: 200, headers: { "access-control-allow-origin": "*" }, body: library("theirs") }));
+    try {
+      await ui.open(F);
+      await until(() => ui.editorState());
+      await pasteLink(ui, RAW);
+      const w = await until(() => libWrites(ui)[0]);
+      expect(ui.backend.callsOf("fs_create")).toEqual([
+        { path: "/Users/me/.term-hut", isDir: true, conn: null },
+        { path: "/Users/me/.term-hut/excalidraw", isDir: true, conn: null },
+        { path: LIB, isDir: false, conn: null },
+      ]);
+      expect(w.baseHash).toBe("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+      expect(libIds(w.contents)).toEqual(["theirs"]);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("a URL off upstream's allow-list is refused before any fetch, and nothing is written", async () => {
+    const ui = await boot({ [F]: SCENE, [LIB]: library("mine") });
+    const fetched = [];
+    await ui.page.route("https://evil.example/**", (route) => {
+      fetched.push(route.request().url());
+      return route.fulfill({ status: 200, headers: { "access-control-allow-origin": "*" }, body: library("bad") });
+    });
+    try {
+      await ui.open(F);
+      await until(() => ui.editorState());
+      await pasteLink(ui, "https://evil.example/shapes.excalidrawlib");
+      const t = await until(async () => (await toasts(ui)).find((x) => x.includes("evil.example")));
+      expect(t).toContain("Could not import the library");
+      await sleep(500);
+      expect(fetched).toEqual([]);
+      expect(libWrites(ui)).toEqual([]);
+      expect(ui.store.get(LIB)).toBe(library("mine"));
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("a chosen .excalidrawlib file merges into the library", async () => {
+    const ui = await boot({ [F]: SCENE, [LIB]: library("mine") });
+    try {
+      await ui.open(F);
+      await until(() => ui.editorState());
+      const chooser = ui.page.waitForEvent("filechooser");
+      await importVia(ui, "Choose a file");
+      await (await chooser).setFiles({ name: "shapes.excalidrawlib", mimeType: "application/json", buffer: Buffer.from(library("filed", "mine")) });
+      const w = await until(() => libWrites(ui)[0]);
+      expect(libIds(w.contents)).toEqual(["filed", "mine"]);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("an SSH workspace's library is its host's ~/.term-hut, every call naming the connection", async () => {
+    const BOX = { host: "build-box", user: "dev", port: 22 };
+    const HOST_LIB = "~/.term-hut/excalidraw/library.excalidrawlib";
+    const ui = await boot({ [F]: SCENE, [HOST_LIB]: library("hosted") }, { connection: BOX });
+    await ui.page.route("https://raw.githubusercontent.com/**", (route) =>
+      route.fulfill({ status: 200, headers: { "access-control-allow-origin": "*" }, body: library("theirs") }));
+    try {
+      await ui.open(F);
+      await until(() => ui.editorState());
+      await pasteLink(ui, ADD_LINK);
+      const w = await until(() => libWrites(ui, HOST_LIB)[0]);
+      expect(w.conn).toEqual(BOX);
+      expect(libIds(w.contents)).toEqual(["theirs", "hosted"]);
+      expect(ui.backend.callsOf("resolve_local_dir")).toEqual([]);
+      expect(ui.backend.callsOf("fs_read_text").filter((c) => c.path === HOST_LIB).every((c) => c.conn?.host === "build-box")).toBe(true);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
