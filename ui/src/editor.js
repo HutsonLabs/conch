@@ -792,7 +792,7 @@ let bufferRoot = "";      // workspace key the buffer was opened under (anchor p
 let cursorTimer = null;   // debounce for persisting the cursor offset
 let lastSavedDoc = "";     // doc text as last persisted (to skip no-op writes)
 
-let pathEl, statusEl, actionsEl;
+let pathEl, statusEl, actionsEl, notesEl;
 // #editor-host (CodeMirror) vs #diff-host (git diffs) vs #preview-host
 // (preview.js's image/media/notebook/hex viewers). One shows at a time.
 let hostEl, diffEl, previewEl;
@@ -1765,8 +1765,10 @@ function setStatus(text, cls) {
 /// diagram, a drawing, a page — puts its buttons here rather than growing a
 /// bar of its own (viewActions.js), and they leave with the tab that brought
 /// them. Called with [] from every path that changes what the pane shows.
+/// Readouts join the row's text on the left; buttons join the right cluster.
 function setViewActions(list = []) {
-  renderActions(actionsEl, list);
+  renderActions(notesEl, list.filter((a) => a?.kind === "status"));
+  renderActions(actionsEl, list.filter((a) => a?.kind !== "status"));
 }
 
 /// The file name belongs in exactly one place. With two tabs or more the strip
@@ -3055,6 +3057,7 @@ export function initEditor() {
   // text buffer, and the diagram/drawing/page toolbars when one of those is
   // what the pane is showing.
   actionsEl = document.getElementById("editor-actions");
+  notesEl = document.getElementById("editor-notes");
   hostEl = document.getElementById("editor-host");
   diffEl = document.getElementById("diff-host");
   previewEl = document.getElementById("preview-host");

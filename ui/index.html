@@ -1661,9 +1661,11 @@
       #terminal-pane .pane-header[data-tabs="many"] .pane-title { display: none; }
       #editor-path { color: var(--text-alt); white-space: nowrap; overflow: hidden;
         text-overflow: ellipsis; }
-      /* First item in the header's right-hand cluster, so it carries the auto
-         margin that pushes status + buttons away from the path. */
-      #editor-status { flex: none; margin-left: auto; }
+      /* The row's text — name, crumbs, tallies, save state, a view's
+         readouts — runs left to right from the history buttons; the view's
+         buttons open the right-hand cluster and carry its auto margin, which
+         #editor-wrap takes over when the view has none. */
+      #editor-status { flex: none; }
       #editor-status.saving { color: var(--yellow); }
       #editor-status.saved { color: var(--green); }
       #editor-status.err { color: var(--red); }
@@ -1671,18 +1673,14 @@
          nearly all of its life and "no changes" is an empty diff; neither is
          news, so both paint nothing at all and the sr-only text inside carries
          them to the live region. "editing…" becomes the same yellow dot the
-         unsaved tab wears. The auto margin stays on the element either way —
-         it's what holds the buttons right — but a zero-width span would spend
-         the header's 0.5rem gap twice over, so the wordless state takes one of
-         them back. */
+         unsaved tab wears. A zero-width span would spend the header's 0.5rem
+         gap twice over, so the wordless state takes one of them back. */
       #editor-status.quiet { color: var(--yellow); margin-right: -0.5rem; }
       #editor-status.quiet.dirty { margin-right: 0; }
       #editor-status.quiet.dirty::after { content: "•"; }
-      /* LSP error/warning tallies (lspUi.js). When visible it takes over the
-         header's auto margin; the save status then sits right of it. */
-      #editor-diag { flex: none; margin-left: auto; display: flex; gap: 0.5rem; }
+      /* LSP error/warning tallies (lspUi.js), then the save status. */
+      #editor-diag { flex: none; display: flex; gap: 0.5rem; }
       #editor-diag[hidden] { display: none; }
-      #editor-diag:not([hidden]) ~ #editor-status { margin-left: 0; }
       #editor-diag .err { color: var(--red); }
       #editor-diag .warn { color: var(--yellow); }
       /* LSP hover popover (lspUi.js): symbol docs only — a diagnostic's
@@ -1736,8 +1734,8 @@
       .cm-sticky .cm-sticky-code { flex: 1; min-width: 0; }
       /* Narrow pane. Three panels side by side in a small window leave the
          editor around 12.5rem, and its header is the busiest in the app: nav
-         pair, file name, breadcrumbs, diagnostics, save state, view actions,
-         wrap, render, new tab, close. The breadcrumbs go first — the caret's
+         pair, render, file name, breadcrumbs, diagnostics, save state, view
+         readouts, view actions, wrap, new tab, close. The breadcrumbs go first — the caret's
          enclosing chain is the least of what the row says about the file —
          then the history buttons, whose ⌃- / ⌃⇧- shortcuts are unaffected.
          The name, the save state and close always stay. Thresholds are
@@ -1745,7 +1743,7 @@
       /* A view's readouts (zoom %, element count) are the first thing out of
          the row: they're its least load-bearing content, and its buttons are
          the reason it exists. */
-      @container (max-width: 15.625rem) { #editor-actions .view-status { display: none; } }
+      @container (max-width: 15.625rem) { #editor-notes { display: none; } }
       @container (max-width: 11.875rem) { #editor-header .pane-btn.nav { display: none; } }
       .pane-btn { flex: none; display: flex; align-items: center; border: 0;
         background: transparent; color: var(--subtext); padding: 0.125rem;
@@ -1768,7 +1766,15 @@
          header with the rest — same .pane-btn skin — so a diagram or a drawing
          costs the pane no extra row. */
       #editor-actions { flex: none; display: flex; align-items: center; gap: 0.25rem; }
-      #editor-actions[hidden] { display: none; }
+      /* Readouts give way before the file name does: one ellipsized line
+         that shrinks far faster than #editor-path. */
+      #editor-notes { flex: 0 100 auto; min-width: 0; overflow: hidden;
+        white-space: nowrap; text-overflow: ellipsis; }
+      #editor-notes .view-status + .view-status { margin-left: 0.5rem; }
+      #editor-actions[hidden], #editor-notes[hidden] { display: none; }
+      #editor-actions { margin-left: auto; }
+      #editor-wrap { margin-left: auto; }
+      #editor-actions:not([hidden]) ~ #editor-wrap { margin-left: 0; }
       #editor-path[hidden] { display: none; }
       /* Breadcrumbs (src/breadcrumbs.js): `› Class › method` right after the
          file name, so the row reads file › Class › method. Inline content in
@@ -2277,6 +2283,21 @@
               <path d="M9.707 5.293l6 6a1 1 0 0 1 0 1.414l-6 6a1 1 0 1 1 -1.414 -1.414l5.293 -5.293l-5.293 -5.293a1 1 0 0 1 1.414 -1.414" />
             </svg>
           </button>
+          <!-- Shown only for files that read two ways (an SVG, a notebook):
+               flips the open tab between its source and its rendered view
+               (src/editor.js toggleRendered). Leftmost after history, so the
+               row's text starts right of it. -->
+          <button id="editor-render" class="pane-btn" hidden title="Show the image"
+            aria-label="Show the image" aria-pressed="false">
+            <!-- Source showing: a monitor, "show it rendered". -->
+            <svg class="when-source" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 5a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1zm4 15h10m-8-4v4m6-4v4" />
+            </svg>
+            <!-- Rendered: code brackets, "show the source". -->
+            <svg class="when-rendered" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="m7 8l-4 4l4 4m10-8l4 4l-4 4M14 4l-4 16" />
+            </svg>
+          </button>
           <!-- The file's name only; its path is the element's title, and
                its right-click menu copies either form (src/editor.js). -->
           <span id="editor-path"></span>
@@ -2289,8 +2310,11 @@
                still happening. -->
           <span id="editor-status">no file open</span>
           <!-- What the open view contributes to this row (src/viewActions.js):
-               the diagram's fit/save, the drawing's zoom, the page's script
-               switch. Empty — and out of the layout — for a text buffer. -->
+               its readouts (the drawing's zoom, a remote page's missing
+               assets) here with the rest of the text, its buttons (fit/save,
+               the page's script switch) in the right cluster. Empty — and out
+               of the layout — for a text buffer. -->
+          <span id="editor-notes" hidden></span>
           <span id="editor-actions" hidden></span>
           <button id="editor-wrap" class="pane-btn" title="Word wrap">
             <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -2298,20 +2322,6 @@
               <path d="M4 6l16 0" />
               <path d="M4 18l5 0" />
               <path d="M4 12h13a3 3 0 0 1 0 6h-4l2 -2m0 4l-2 -2" />
-            </svg>
-          </button>
-          <!-- Shown only for files that read two ways (an SVG, a notebook):
-               flips the open tab between its source and its rendered view
-               (src/editor.js toggleRendered). -->
-          <button id="editor-render" class="pane-btn" hidden title="Show the image"
-            aria-label="Show the image" aria-pressed="false">
-            <!-- Source showing: a monitor, "show it rendered". -->
-            <svg class="when-source" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M3 5a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1zm4 15h10m-8-4v4m6-4v4" />
-            </svg>
-            <!-- Rendered: code brackets, "show the source". -->
-            <svg class="when-rendered" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="m7 8l-4 4l4 4m10-8l4 4l-4 4M14 4l-4 16" />
             </svg>
           </button>
           <button id="editor-new" class="pane-btn" title="Open a file in a new tab (⌘T)"
