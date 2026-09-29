@@ -200,9 +200,6 @@ static COMMAND_CAPS: &[CommandCap] = &[
     mutation("git_push", On(Git)),
     read("git_submodule_status", On(Git)),
     read("git_check_lfs", On(Git)),
-    // Reads the staged diff and log on the host; the AI call that turns them
-    // into a message stays local ("local: UI, highlighting, AI").
-    read("git_commit_message", On(Git)),
     // The git status service: it owns its own watcher and pushes git status,
     // not `fs://` events, so it is part of `git`, not `watch`.
     mutation("git_status_watch", On(Git)),

@@ -1,4 +1,4 @@
-import { invoke, listen } from "./tauri.js";
+import { invoke, listen, forThisWindow } from "./tauri.js";
 import { gitWatches, initTree, setFilesSidebar, syncOpenDirs } from "./tree.js";
 import { initDnd } from "./dnd.js";
 import { initNewAgent } from "./newAgent.js";
@@ -254,7 +254,7 @@ function initSettings() {
       openSettings();
     }
   });
-  listen("menu://settings", () => openSettings());
+  listen("menu://settings", (e) => forThisWindow(e.payload) && openSettings());
 
   onSettingsChange(async (changed, all) => {
     // The theme pick: re-resolve and repaint. applyTheme fires

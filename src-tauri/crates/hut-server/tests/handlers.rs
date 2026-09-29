@@ -274,7 +274,6 @@ fn cases() -> Vec<Case> {
         case("git_submodule_status", |r| json!({ "path": p(r) })),
         case("git_check_lfs", |r| json!({ "path": p(r), "file": "alpha.txt" }))
             .check(|_, v| assert_eq!(v, &json!(false))),
-        case("git_commit_message", |r| json!({ "path": p(r) })),
         case("list_worktrees", |r| json!({ "repoPath": p(r) })),
         // ---- git: mutations
         case("git_stage", |r| json!({ "path": p(r), "file": "new.txt" }))

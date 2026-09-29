@@ -75,7 +75,7 @@ export function startModel({
   const actions = [
     { id: "terminal", label: "Open terminal", keys: "⌘1", meta: shellLabel(shells) },
   ];
-  if (anchor) actions.push({ id: "quick-open", label: "Open file…", keys: "⌘P", meta: "" });
+  if (anchor) actions.push({ id: "quick-open", label: "Open file…", keys: "⌘O", meta: "" });
   if (anchor && editorHasFile) actions.push({ id: "editor", label: "Show editor", keys: "⌘2", meta: "" });
   actions.push({ id: "add-project", label: "Open project…", keys: "", meta: "" });
 

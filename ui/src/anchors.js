@@ -24,7 +24,7 @@ import { serverMark, localMark, paintMark, reconnectServer } from "./serverUi.js
 import { remoteStatus } from "./remoteUi.js";
 import { connLabel } from "./hostPaths.js";
 import {
-  selectedLocation, locationConn, serverMenuEntries, projectMenuModel, chooseLocation, activationOps, removal,
+  selectedLocation, locationConn, serverMenuEntries, projectMenuModel, projectPickerModel, chooseLocation, activationOps, removal,
 } from "./locations.js";
 import { asButton } from "./a11y.js";
 import { toast, confirmDialog } from "./toast.js";
@@ -110,6 +110,11 @@ export function activeConn() {
 /// How a connection reads to a human (hostPaths.js, where the pure modules can
 /// reach it too).
 export { connLabel } from "./hostPaths.js";
+
+/// The ⌘P project picker's rows for `query` (locations.js projectPickerModel).
+export function projectPickerRows(query) {
+  return projectPickerModel(state, query, { localLabel: localLabel() });
+}
 
 /// The location selected in the server menu (locations.js): its key, and the
 /// server's descriptor (null for this machine).
@@ -383,7 +388,7 @@ export async function anchorFolder(path) {
 /// Once the modal has walked the server's connect to the end, the folder
 /// picker opens on it; a connect that failed leaves the modal's account of
 /// why as the last word instead.
-async function connectServer() {
+export async function connectServer() {
   let closed;
   const whenClosed = new Promise((r) => (closed = r));
   const result = await openSshModal({ onClose: () => closed() });
@@ -393,6 +398,13 @@ async function connectServer() {
   await whenClosed;
   if (remoteStatus.get(conn)?.state === "disconnected") return;
   await openFolderOnServer(conn, home);
+}
+
+/// File ▸ Open Project… (⌥⌘O): the project menu's "+ Open folder…" — the
+/// folder picker for the selected location, the OS picker on this machine.
+export function openProject() {
+  const { conn } = projectMenuModel(state, { localLabel: localLabel() }).open;
+  return conn ? openFolderOnServer(conn) : addFolder();
 }
 
 /// Remember a server (a no-op for one already saved; the backend keys it).

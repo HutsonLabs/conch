@@ -38,14 +38,13 @@ fn classify_follows_the_table() {
 }
 
 #[test]
-fn host_claude_state_and_commit_message_reads_are_reads() {
-    // These only look at the host (~/.claude, the staged diff), so a lost
+fn host_claude_state_reads_are_reads() {
+    // These only look at the host (~/.claude), so a lost
     // one is safe to resend. The old READS list missed them.
-    for cmd in ["agent_context", "claude_trust_status", "git_commit_message"] {
+    for cmd in ["agent_context", "claude_trust_status"] {
         let cap = command_cap(cmd).unwrap_or_else(|| panic!("{cmd} missing from the table"));
         assert_eq!(cap.class, RequestClass::Read, "{cmd}");
     }
-    assert_eq!(command_cap("git_commit_message").map(|c| c.route), Some(Route::Cap(Cap::Git)));
     assert_eq!(command_cap("agent_context").map(|c| c.route), Some(Route::Cap(Cap::Agents)));
 }
 

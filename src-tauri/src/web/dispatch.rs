@@ -92,14 +92,12 @@ fn remote_target(app: &AppHandle, client: &str, cmd: &str, args: &Value) -> Opti
 }
 
 /// Run a routed command on `conn`'s session (src/remote/session.rs). The
-/// app-side parts stay here: `fs_list`'s stale-listing tokens (per client,
-/// like the local arm) and the commit-message draft, whose model call runs
-/// on this machine.
+/// app-side part stays here: `fs_list`'s stale-listing tokens (per client,
+/// like the local arm).
 async fn remote_route(app: &AppHandle, client: &str, conn: &SshConn, cmd: &str, args: &Value) -> Result<Value, String> {
     let sessions = app.state::<crate::remote::session::Sessions>();
     match cmd {
         "fs_list" => routed_fs_list(&sessions, client, conn, args).await,
-        "git_commit_message" => routed_commit_message(app, &sessions, conn, args).await,
         _ => sessions.call_as(client, conn, cmd, args.clone()).await,
     }
 }
@@ -126,27 +124,6 @@ async fn routed_fs_list(
         Some(t) if crate::fs_list_token_stale(client, &path, t) => Ok(stale(t)),
         _ => Ok(listing),
     }
-}
-
-/// `git_commit_message`: the staged diff and recent subjects from the
-/// server, then the draft on this machine ("local: AI").
-async fn routed_commit_message(
-    app: &AppHandle,
-    sessions: &crate::remote::session::Sessions,
-    conn: &SshConn,
-    args: &Value,
-) -> Result<Value, String> {
-    let path: String = arg(args, "path")?;
-    let inputs = sessions.call(conn, "git_commit_message", args.clone()).await?;
-    let text = |key: &str| inputs.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
-    let (diff, log) = (text("diff"), text("log"));
-    let app = app.clone();
-    let draft = tauri::async_runtime::spawn_blocking(move || {
-        crate::worktrees::draft_commit_message(&app, path, false, &diff, &log)
-    })
-    .await
-    .map_err(|e| format!("dispatch task failed: {e}"))??;
-    j(draft)
 }
 
 /// The webview's side door: its invokes reach the registered commands
@@ -552,6 +529,9 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         "anchors_load" => j(crate::anchors::anchors_load(app.clone())?),
         "anchors_apply" => j(crate::anchors::anchors_apply(app.clone(), arg(&a, "ops")?)?),
         "resolve_local_dir" => j(crate::anchors::resolve_local_dir(arg(&a, "path")?)?),
+        // The About dialog's version line in a served page, which has no
+        // window.__TAURI__.app.getVersion (ui/src/about.js).
+        "app_version" => j(env!("CARGO_PKG_VERSION")),
         "list_worktrees" => j(crate::worktrees::list_worktrees(
             arg(&a, "repoPath")?,
             arg(&a, "conn")?,
@@ -732,14 +712,6 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         }
         "git_pull" => {
             j(crate::worktrees::git_pull(arg(&a, "path")?, arg(&a, "conn")?)?)
-        }
-        "git_commit_message" => j(crate::worktrees::git_commit_message(
-            app.clone(),
-            arg(&a, "path")?,
-            arg(&a, "conn")?,
-        )?),
-        "git_commit_message_cancel" => {
-            j(crate::worktrees::git_commit_message_cancel(arg(&a, "path")?))
         }
         "watch_worktrees" => j(crate::worktrees::watch_worktrees(
             app.clone(),

@@ -16,6 +16,11 @@ import { asDialog } from "./a11y.js";
 import { openFleetPalette } from "./fleetPalette.js";
 import { editorSheetRows, yieldsToEditor } from "./editorKeymap.js";
 import { openCommandPalette } from "./commandPalette.js";
+import { openProjectPicker } from "./projectPicker.js";
+import { newTreeEntry } from "./tree.js";
+import { openProject, connectServer } from "./anchors.js";
+import { saveActiveFile } from "./editor.js";
+import { listen, forThisWindow } from "./tauri.js";
 
 const ZOOM_MIN = 50;
 const ZOOM_MAX = 200;
@@ -36,6 +41,13 @@ function typing() {
   if (!el || el === document.body) return false;
   if (el.classList.contains("xterm-helper-textarea")) return false;
   return el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
+}
+
+/// A plain text field has the caret — an inline rename, the commit message —
+/// not the editor or the terminal.
+function inField() {
+  const el = document.activeElement;
+  return !!el && /^(INPUT|TEXTAREA)$/.test(el.tagName) && !el.classList.contains("xterm-helper-textarea");
 }
 
 /// App-wide scale in percent, clamped. delta 0 restores 100%. Everything else
@@ -94,8 +106,30 @@ function findTarget() {
 // untouched. Entries with no `on` are handled ahead of the table (⌥ and ⌃
 // chords, which onKey has to intercept before its own bails) or owned by
 // another module entirely (the tree) — they're here for the sheet.
+//
+// `menu` names the entry's item in the macOS menu bar (main.rs install_menu),
+// which carries the same chord as its accelerator. The item arrives as a
+// menu://action event and runs the entry here, so a menu pick and the key run
+// one function; in a served page there is no menu bar and the key does it.
 
 export const KEYMAP = [
+  {
+    // The File menu's entries. ⌥⌘N / ⌥⌘O sit beside the plain chords they
+    // extend. ⌘N declines in a text field: it would blur (and so commit) a
+    // half-typed rename or new-file name.
+    title: "File",
+    items: [
+      { keys: "⌘N", label: "New file", on: ["n"], menu: "new-file",
+        guard: () => !inField(), run: () => newTreeEntry(false) },
+      { keys: "⌥⌘N", label: "New folder", menu: "new-folder", run: () => newTreeEntry(true) },
+      { keys: "⌥⌘O", label: "Open a project folder", menu: "open-project", run: () => openProject() },
+      { keys: "⌃⌘O", label: "Connect a remote server", menu: "connect-server", run: () => connectServer() },
+      // CodeMirror binds Mod-s itself; this entry is the menu's way in and
+      // the sheet's row. Guarded to the editor so the key elsewhere is left alone.
+      { keys: "⌘S", label: "Save the file", on: ["s"], menu: "save",
+        guard: () => editorFocused(), run: () => saveActiveFile() },
+    ],
+  },
   {
     title: "Panels",
     items: [
@@ -105,7 +139,8 @@ export const KEYMAP = [
       { keys: "⌘⌥← ⌘⌥→", label: "Previous / next open pane" },
       { keys: "⌘B", label: "Toggle the file sidebar", on: ["b"],
         run: () => document.getElementById("files-toggle").click() },
-      { keys: "⌘P", label: "Quick open a file", on: ["p"], run: () => api.quickOpen() },
+      { keys: "⌘P", label: "Switch project", on: ["p"], menu: "switch-project", run: () => openProjectPicker() },
+      { keys: "⌘O", label: "Quick open a file", on: ["o"], menu: "quick-open", run: () => api.quickOpen() },
       // Bound on the capital, like ⌘⇧A below — and, VS Code's other spelling
       // of it, on F1 (handled ahead of the table in onKey: it has no ⌘).
       // Command history had ⌘⇧P; it moved to ⌘⇧H, because a palette that
@@ -121,7 +156,7 @@ export const KEYMAP = [
       // The new-agent dialog (newAgent.js), bound on the capital like ⌘⇧A.
       // Sent as the `new-agent-open` event initNewAgent claims rather than
       // imported: the dialog's graph has no business loading with the keymap.
-      { keys: "⌘⇧N", label: "Launch a new agent", on: ["N"],
+      { keys: "⌘⇧N", label: "Launch a new agent", on: ["N"], menu: "new-agent",
         run: () => window.dispatchEvent(new CustomEvent("new-agent-open", { detail: {}, cancelable: true })) },
       // Bound on the capital: with ⇧ held, e.key is "F", which is what lets
       // this coexist with plain ⌘F below (see the shiftKey bail in onKey).
@@ -205,8 +240,8 @@ export const KEYMAP = [
     items: [
       // ⌘W belongs to the native Window menu (close the window), so the tab
       // close is the shifted one.
-      { keys: "⌘T", label: "New shell / file / agent", on: ["t"], run: () => api.newTab() },
-      { keys: "⌘⇧W", label: "Close the tab", on: ["W"], run: () => api.closeTab() },
+      { keys: "⌘T", label: "New shell / file / agent", on: ["t"], menu: "new-tab", run: () => api.newTab() },
+      { keys: "⌘⇧W", label: "Close the tab", on: ["W"], menu: "close-tab", run: () => api.closeTab() },
       { keys: "⌃⇥ ⌃⇧⇥", label: "Next / previous tab" },
       { keys: "⌘⌥1…9", label: "Jump to the nth tab" },
     ],
@@ -279,6 +314,16 @@ export const KEYMAP = [
 // e.key -> entry, flattened once at load; sections are display-only.
 const BINDINGS = new Map();
 for (const s of KEYMAP) for (const it of s.items) for (const k of it.on ?? []) BINDINGS.set(k, it);
+// menu id -> entry, for menu://action and the chords below.
+const BY_MENU = new Map();
+for (const s of KEYMAP) for (const it of s.items) if (it.menu) BY_MENU.set(it.menu, it);
+// Modifiers + e.code -> menu id, for the File chords onKey takes ahead of its
+// ⌥ / ⌃ bails.
+const FILE_CHORDS = {
+  "⌥⌘KeyN": "new-folder",
+  "⌥⌘KeyO": "open-project",
+  "⌃⌘KeyO": "connect-server",
+};
 
 // --- Cheat sheet ---------------------------------------------------------
 
@@ -363,6 +408,15 @@ function onKey(e) {
     api.selectTab(+e.code.slice(5) - 1);
     return;
   }
+  // The File menu's ⌥ and ⌃ chords (KEYMAP's File section), matched on
+  // e.code for the same reason as the digits above. Duplicates of the menu
+  // accelerators, for a served page, which has no menu bar.
+  const chord = FILE_CHORDS[`${e.ctrlKey ? "⌃" : ""}${e.altKey ? "⌥" : ""}${e.shiftKey ? "⇧" : ""}${e.metaKey ? "⌘" : ""}${e.code}`];
+  if (chord) {
+    take();
+    runEntry(BY_MENU.get(chord));
+    return;
+  }
   if (e.altKey) return; // ⌥ is Meta in the terminal — leave everything else alone
 
   // F1 — the command palette's other chord (VS Code has both). Not while the
@@ -403,7 +457,14 @@ function onKey(e) {
   // CodeMirror's own search panel, and ⌘K mid-sentence would clear the screen
   // out from under someone who was typing.
   const hit = BINDINGS.get(e.key);
-  if (!hit || (hit.guard && !hit.guard())) return;
+  if (!hit) return;
+  if (hit.guard && !hit.guard()) {
+    // A declined chord that is also a menu accelerator is taken anyway: left
+    // alone, macOS hands it to the menu item, which would run it unguarded
+    // (⌘S in the terminal saving the editor). Nothing else wanted it.
+    if (hit.menu) e.preventDefault();
+    return;
+  }
   take();
   runEntry(hit, e);
 }
@@ -417,4 +478,12 @@ export const runEntry = (entry, e = { key: entry.on?.[0] }) => entry.run(e);
 export function initKeys(actions) {
   api = actions;
   window.addEventListener("keydown", onKey, true);
+  // A pick from the macOS menu bar, or its accelerator (main.rs). Guards
+  // don't apply to a pick: choosing Save from the menu means save. A modal
+  // does: onKey stands down while one is up, so its chords fall through to
+  // the menu and must not act underneath it.
+  listen("menu://action", (e) => {
+    const entry = forThisWindow(e.payload) && !modalOpen() && BY_MENU.get(e.payload?.id);
+    if (entry) runEntry(entry);
+  });
 }

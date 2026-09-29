@@ -1470,24 +1470,58 @@ fn install_menu(app: &tauri::App) -> tauri::Result<()> {
         .paste()
         .select_all()
         .build()?;
+    // File: each item's id is its entry in ui/src/keys.js's KEYMAP (`menu`),
+    // which runs it; the accelerators are that table's chords.
+    let item = |id: &str, label: &str, keys: &str| {
+        MenuItemBuilder::new(label).id(id).accelerator(keys).build(app)
+    };
+    let file_menu = SubmenuBuilder::new(app, "File")
+        .item(&item("new-file", "New File", "CmdOrCtrl+N")?)
+        .item(&item("new-folder", "New Folder", "Alt+CmdOrCtrl+N")?)
+        .item(&item("new-tab", "New Tab", "CmdOrCtrl+T")?)
+        .item(&item("new-agent", "New Agent…", "Shift+CmdOrCtrl+N")?)
+        .separator()
+        .item(&item("open-project", "Open Project…", "Alt+CmdOrCtrl+O")?)
+        .item(&item("connect-server", "Connect to Server…", "Ctrl+Super+O")?)
+        .item(&item("switch-project", "Switch Project…", "CmdOrCtrl+P")?)
+        .item(&item("quick-open", "Go to File…", "CmdOrCtrl+O")?)
+        .separator()
+        .item(&item("save", "Save", "CmdOrCtrl+S")?)
+        .separator()
+        .item(&item("close-tab", "Close Tab", "Shift+CmdOrCtrl+W")?)
+        .close_window()
+        .build()?;
     let window_menu = SubmenuBuilder::new(app, "Window")
         .minimize()
         .fullscreen()
-        .separator()
-        .close_window()
         .build()?;
     let menu = MenuBuilder::new(app)
-        .items(&[&app_menu, &edit_menu, &window_menu])
+        .items(&[&app_menu, &file_menu, &edit_menu, &window_menu])
         .build()?;
     app.set_menu(menu)?;
-    app.on_menu_event(|app, event| {
-        if event.id() == "settings" {
-            web::emit_all(app, "menu://settings", ());
-        } else if event.id() == "check-updates" {
-            spawn_manual_update_check(app);
-        }
+    app.on_menu_event(|app, event| match event.id().as_ref() {
+        "settings" => emit_to_focused(app, "menu://settings", "settings"),
+        "check-updates" => spawn_manual_update_check(app),
+        id => emit_to_focused(app, "menu://action", id),
     });
     Ok(())
+}
+
+/// A menu pick belongs to the window in front, not to every window (and never
+/// to served browser pages, which have no menu bar). Every webview hears a
+/// global event, so the payload names its window and ui/src/tauri.js's
+/// `forThisWindow` drops the others' — `{ id, window }`.
+#[cfg(target_os = "macos")]
+fn emit_to_focused(app: &tauri::AppHandle, event: &str, id: &str) {
+    let windows = app.webview_windows();
+    let front = windows
+        .values()
+        .find(|w| w.is_focused().unwrap_or(false))
+        .or_else(|| windows.get("main"))
+        .or_else(|| windows.values().next());
+    if let Some(w) = front {
+        let _ = app.emit(event, serde_json::json!({ "id": id, "window": w.label() }));
+    }
 }
 
 /// Let the HTML preview read the assets sitting next to a page it just opened.
@@ -1597,26 +1631,9 @@ fn take_pending_opens(state: State<PendingOpen>) -> Vec<serde_json::Value> {
 /// entry in tauri.conf.json so `th web` can run headless with the same
 /// binary, and so a GUI launch while a headless server runs just adds a
 /// window to it.
-fn create_main_window(app: &tauri::AppHandle) {
-    use tauri_plugin_window_state::{StateFlags, WindowExt};
-    // Every path that puts a GUI on screen funnels through here — including a
-    // `th web`-first process that gains its window later via the
-    // single-instance callback — so the update watcher starts here, not in
-    // setup. Once per process: the swap keeps close-and-reopen from stacking
-    // polling loops.
-    #[cfg(target_os = "macos")]
-    {
-        use std::sync::atomic::AtomicBool;
-        static UPDATE_WATCH_STARTED: AtomicBool = AtomicBool::new(false);
-        if !UPDATE_WATCH_STARTED.swap(true, Ordering::SeqCst) {
-            spawn_update_watch(app);
-        }
-    }
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.show();
-        let _ = w.set_focus();
-        return;
-    }
+/// The main window's entry in tauri.conf.json, with the per-platform chrome
+/// applied.
+fn main_window_config(app: &tauri::AppHandle) -> tauri::utils::config::WindowConfig {
     #[cfg_attr(target_os = "macos", allow(unused_mut))]
     let mut config = app
         .config()
@@ -1648,6 +1665,30 @@ fn create_main_window(app: &tauri::AppHandle) {
         // window list, and an entry with no name there is just a blank row.
         config.title = "term.hut".into();
     }
+    config
+}
+
+fn create_main_window(app: &tauri::AppHandle) {
+    use tauri_plugin_window_state::{StateFlags, WindowExt};
+    // Every path that puts a GUI on screen funnels through here — including a
+    // `th web`-first process that gains its window later via the
+    // single-instance callback — so the update watcher starts here, not in
+    // setup. Once per process: the swap keeps close-and-reopen from stacking
+    // polling loops.
+    #[cfg(target_os = "macos")]
+    {
+        use std::sync::atomic::AtomicBool;
+        static UPDATE_WATCH_STARTED: AtomicBool = AtomicBool::new(false);
+        if !UPDATE_WATCH_STARTED.swap(true, Ordering::SeqCst) {
+            spawn_update_watch(app);
+        }
+    }
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.set_focus();
+        return;
+    }
+    let config = main_window_config(app);
     // Become a regular app (menu bar, dock icon, ⌘-tab) BEFORE the window
     // exists. This process may be a launchd-spawned `th web` daemon checked
     // in as a UIElement, gaining its GUI through the single-instance handoff;
@@ -2071,8 +2112,6 @@ fn main() {
             worktrees::git_commit,
             worktrees::git_push,
             worktrees::git_pull,
-            worktrees::git_commit_message,
-            worktrees::git_commit_message_cancel,
             worktrees::git_log,
             worktrees::git_show,
             worktrees::git_blame_line,

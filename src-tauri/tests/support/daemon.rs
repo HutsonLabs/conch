@@ -23,9 +23,8 @@
 //! - a minimal `PATH` (the system directories, after `~/.local/bin` of its
 //!   own home), whose `~/.local/bin` holds a stub `claude` (echoes its
 //!   stdin, spawns nothing) and the fixture's stub `th`
-//!   (docker/sshd-test/stub-th.sh), so an agent launch, a commit-message
-//!   draft or a hut-server's `th agent run` never reaches the user's real
-//!   CLIs;
+//!   (docker/sshd-test/stub-th.sh), so an agent launch or a hut-server's
+//!   `th agent run` never reaches the user's real CLIs;
 //! - its own tmux socket directory (`TMUX_TMPDIR` inside the home), so a
 //!   terminal it or its hut-server opens never lands on the user's
 //!   `tmux -L hut` server, and the tmux servers there are killed with it;

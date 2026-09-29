@@ -1,6 +1,7 @@
-// ⌘P quick open. The editor holds one file at a time (openInEditor replaces it
-// wholesale), and until now the only way to reach another one was clicking it
-// in the tree — which means knowing where it lives.
+// ⌘O quick open (⌘P until 26.9.18, which gave ⌘P to the project picker).
+// The editor holds one file at a time (openInEditor replaces it wholesale),
+// and until now the only way to reach another one was clicking it in the
+// tree — which means knowing where it lives.
 //
 // No new backend: this is the Rust fs_search command (the same bounded,
 // SSH-aware fuzzy walk over the anchor's files) with a list in

@@ -472,7 +472,7 @@
       /* Quick-open search — an icon in the right cluster (same shape as the
          gear), in flex flow, so it can never sit on top of the
          branch button the way the old window-centered bar did. Hovering it
-         raises a styled tooltip that carries the ⌘P shortcut as a key chip. */
+         raises a styled tooltip that carries the ⌘O shortcut as a key chip. */
       /* Update pill (ui/src/update.js) — appears just left of ⌘P once the
          background updater knows a newer build. Same accent tint the
          blocked agent pill uses, so "wants your attention" is one color
@@ -764,6 +764,19 @@
         font-size: 0.6875rem; color: var(--accent); }
       .keys-label { color: var(--text-alt); }
 
+      /* About term.hut (ui/src/about.js): centred, icon first, like the
+         About window every desktop app has. */
+      .about-modal { width: 20rem; text-align: center; }
+      .about-icon { display: block; width: 4rem; height: 4rem; margin: 0.25rem auto 0.625rem; }
+      .about-name { margin: 0; font-size: 1rem; font-weight: 600; color: var(--text); }
+      .about-version { margin-top: 0.1875rem; font-size: 0.6875rem; color: var(--subtext);
+        font-variant-numeric: tabular-nums; user-select: text; }
+      .about-blurb { margin: 0.75rem 0 0.5rem; font-size: 0.75rem; line-height: 1.5; color: var(--text-alt); }
+      .about-link { font-size: 0.6875rem; color: var(--accent); text-decoration: none; }
+      .about-link:hover { text-decoration: underline; }
+      .about-legal { margin: 0.625rem 0 0; font-size: 0.625rem; color: var(--subtext); }
+      .about-modal .modal-actions { justify-content: center; }
+
       /* Confirm dialog + toasts (ui/src/toast.js) — what the app uses instead
          of window.confirm / window.alert. The dialog is a plain .modal; only
          the body copy and the destructive button are new. */
@@ -830,7 +843,7 @@
       :is(.remote-incident, .remote-orphan) .ri-btn.primary:hover { color: var(--bg); filter: brightness(1.08); }
       :is(.remote-incident, .remote-orphan) .ri-btn:disabled { opacity: 0.5; cursor: default; }
 
-      /* ⌘P quick open (ui/src/quickopen.js). Reuses the modal backdrop — and
+      /* ⌘O quick open (ui/src/quickopen.js). Reuses the modal backdrop — and
          the .modal-overlay class, which is what makes the global key layer
          (src/keys.js) stand down — but sits high like a command palette. */
       .qopen-overlay { align-items: flex-start; padding-top: 12vh;
@@ -851,6 +864,7 @@
         white-space: nowrap; }
       .qopen-dir { flex: 1; min-width: 0; font-size: 0.625rem; color: var(--subtext);
         white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .qopen-tag { flex: none; margin-left: auto; font-size: 0.625rem; color: var(--subtext); }
       .qopen-empty { color: var(--subtext); font-size: 0.6875rem; padding: 0.5rem 0.875rem 0.75rem; }
 
       /* ⌘⇧F project search (ui/src/searchPanel.js). Same palette shell as
@@ -1126,12 +1140,6 @@
       /* Stage-all swaps in where the new-file buttons live in the file tree. */
       #git-stage-all { display: none; }
       #sidebar[data-view="git"] #git-stage-all { display: inline-block; }
-      /* Pull is the one git action worth a click from the file tree (nothing
-         else in the sidebar tells you the tree is stale). In the git view it
-         would be the second pull on screen, so there it hides and the commit
-         row's own button — right beside Push, where the pair belongs — takes
-         over. */
-      #sidebar[data-view="git"] #git-pull { display: none; }
       .gstat { flex: none; margin-left: auto; padding-left: 0.375rem; font-size: 0.625rem;
         font-weight: 700; font-family: var(--font-mono); }
       .gstat.m { color: var(--yellow); }
@@ -1174,23 +1182,21 @@
       .gitem:hover .gstat { margin-left: 0; }
       .git-act:hover { background: var(--bg); color: var(--text); }
       .git-act.danger:hover { color: var(--red); }
-      /* Commit box — pinned below the changes list while the git view is up */
+      /* Commit box — above the changes list, under the toolbar, while the git view is up */
       #git-commit { display: none; flex: none; flex-direction: column; gap: 0.25rem;
-        padding: 0.5rem 0.25rem 0.125rem; border-top: 1px solid var(--surface); }
+        padding: 0.375rem 0.25rem 0.5rem; border-bottom: 1px solid var(--surface); }
       #sidebar[data-view="git"] #git-commit { display: flex; }
       #git-commit-msg { resize: none; background: var(--bg); color: var(--text);
         border: 1px solid var(--border-strong); border-radius: 0.375rem; padding: 0.3125rem 0.375rem;
         font-family: inherit; font-size: 0.6875rem; }
       #git-commit-msg:focus { outline: none; border-color: var(--accent); }
       #git-commit-row { display: flex; gap: 0.25rem; }
-      #git-draft, #git-pull-btn, #git-push-btn { flex: none; border: 0; background: var(--surface);
+      #git-pull-btn, #git-push-btn { flex: none; border: 0; background: var(--surface);
         color: var(--subtext); border-radius: 0.3125rem; padding: 0.1875rem 0.4375rem; cursor: pointer;
         display: flex; align-items: center; }
-      #git-draft svg, #git-pull-btn svg, #git-push-btn svg { width: 0.8125rem; height: 0.8125rem; display: block; }
-      #git-draft:hover, #git-pull-btn:hover, #git-push-btn:hover { color: var(--text); }
-      #git-draft.busy, #git-pull-btn.busy, #git-push-btn.busy { opacity: 0.5; pointer-events: none; }
-      /* Drafting stays clickable — the spinner IS the cancel button. */
-      #git-draft.drafting { color: var(--accent); opacity: 1; }
+      #git-pull-btn svg, #git-push-btn svg { width: 0.8125rem; height: 0.8125rem; display: block; }
+      #git-pull-btn:hover, #git-push-btn:hover { color: var(--text); }
+      #git-pull-btn.busy, #git-push-btn.busy { opacity: 0.5; pointer-events: none; }
       #git-commit-btn { flex: 1; border: 0; background: var(--surface); color: var(--text);
         border-radius: 0.3125rem; padding: 0.1875rem 0.5rem; cursor: pointer; font-family: inherit;
         font-size: 0.6875rem; font-weight: 600; }
@@ -2133,21 +2139,17 @@
         <span id="update-btn-text"></span>
         <span class="hut-tip">Install &amp; relaunch</span>
       </button>
-      <button id="palette-btn" aria-label="Search files (Command P)">
-        <svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24"
-          fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-          <path stroke="none" d="M0 0h24v24H0z" fill="none" />
-          <path d="M10 10m-7 0a7 7 0 1 0 14 0a7 7 0 1 0 -14 0" />
-          <path d="M21 21l-6 -6" />
+      <button id="palette-btn" aria-label="Search files (Command O)">
+        <svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24">
+          <path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10a7 7 0 1 0 14 0a7 7 0 1 0-14 0m18 11l-6-6" />
         </svg>
-        <span class="hut-tip">Search files <kbd>⌘P</kbd></span>
+        <span class="hut-tip">Search files <kbd>⌘O</kbd></span>
       </button>
       <button id="settings-btn" title="Settings (⌘,)" aria-label="Settings">
         <svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24">
-          <path d="M0 0h24v24H0z" fill="none" />
-          <g fill="none" stroke="currentColor" stroke-width="1.5">
-            <path d="M15.5 12a3.5 3.5 0 1 1-7 0a3.5 3.5 0 0 1 7 0Z" />
-            <path d="M21.011 14.097c.522-.141.783-.212.886-.346c.103-.135.103-.351.103-.784v-1.934c0-.433 0-.65-.103-.784s-.364-.205-.886-.345c-1.95-.526-3.171-2.565-2.668-4.503c.139-.533.208-.8.142-.956s-.256-.264-.635-.479l-1.725-.98c-.372-.21-.558-.316-.725-.294s-.356.21-.733.587c-1.459 1.455-3.873 1.455-5.333 0c-.377-.376-.565-.564-.732-.587c-.167-.022-.353.083-.725.295l-1.725.979c-.38.215-.57.323-.635.48c-.066.155.003.422.141.955c.503 1.938-.718 3.977-2.669 4.503c-.522.14-.783.21-.886.345S2 10.6 2 11.033v1.934c0 .433 0 .65.103.784s.364.205.886.346c1.95.526 3.171 2.565 2.668 4.502c-.139.533-.208.8-.142.956s.256.264.635.48l1.725.978c.372.212.558.317.725.295s.356-.21.733-.587c1.46-1.457 3.876-1.457 5.336 0c.377.376.565.564.732.587c.167.022.353-.083.726-.295l1.724-.979c.38-.215.57-.323.635-.48s-.003-.422-.141-.955c-.504-1.937.716-3.976 2.666-4.502Z" />
+          <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2">
+            <path d="M19.875 6.27A2.23 2.23 0 0 1 21 8.218v7.284c0 .809-.443 1.555-1.158 1.948l-6.75 4.27a2.27 2.27 0 0 1-2.184 0l-6.75-4.27A2.23 2.23 0 0 1 3 15.502V8.217c0-.809.443-1.554 1.158-1.947l6.75-3.98a2.33 2.33 0 0 1 2.25 0l6.75 3.98z" />
+            <path d="M9 12a3 3 0 1 0 6 0a3 3 0 1 0-6 0" />
           </g>
         </svg>
       </button>
@@ -2199,8 +2201,7 @@
                for (new file, new folder). -->
           <button id="tree-more-btn" class="tree-tool" title="Tree options…" aria-haspopup="menu"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-dots"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M5 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0" /><path d="M12 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0" /><path d="M19 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0" /></svg></button>
           <button id="git-stage-all" title="Stage all"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path d="M0 0h16v16H0z" fill="none" /><path fill="currentColor" d="M9.22 6.501A2.5 2.5 0 0 1 9 5.5C9 4.121 10.121 3 11.5 3S14 4.121 14 5.5c0 .358-.083.694-.219 1.002a5.5 5.5 0 0 0-.946-.331c.102-.203.166-.428.166-.671c0-.827-.673-1.5-1.5-1.5s-1.5.673-1.5 1.5c0 .242.063.468.166.671a5.5 5.5 0 0 0-.946.331zm-3.219 5.016a5.46 5.46 0 0 0 .828 2.872A2.5 2.5 0 0 1 4.5 16A2.5 2.5 0 0 1 2 13.5c0-1.208.86-2.217 2-2.449V4.95a2.5 2.5 0 0 1-2-2.449c0-1.379 1.121-2.5 2.5-2.5S7 1.122 7 2.501c0 1.208-.86 2.217-2 2.449v4.563a2.48 2.48 0 0 1 1.5-.512h.107q-.255.499-.407 1.05a1.49 1.49 0 0 0-1.131 1.022c.345.081.657.24.931.446zM4.5 4C5.327 4 6 3.327 6 2.5S5.327 1 4.5 1S3 1.673 3 2.5S3.673 4 4.5 4M6 13.5c0-.827-.673-1.5-1.5-1.5S3 12.673 3 13.5S3.673 15 4.5 15S6 14.327 6 13.5m10-2a4.5 4.5 0 1 1-9 0a4.5 4.5 0 0 1 9 0m-1.5 0a.5.5 0 0 0-.5-.5h-2V9a.5.5 0 0 0-1 0v2H9a.5.5 0 0 0 0 1h2v1.889a.5.5 0 0 0 1 0V12h2a.5.5 0 0 0 .5-.5" /></svg></button>
-          <button id="git-pull" title="Pull from origin"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path d="M0 0h16v16H0z" fill="none" /><g fill="currentColor"><path d="M4.85 6.15a.48.48 0 0 0-.7 0a.48.48 0 0 0 0 .7l3 3a.48.48 0 0 0 .7 0l3-3a.48.48 0 0 0 0-.7a.48.48 0 0 0-.7 0L8 8.29V1.5c0-.28-.22-.5-.5-.5s-.5.22-.5.5v6.79z" /><path fill-rule="evenodd" d="M9.95 13h2.55c.28 0 .5.22.5.5s-.22.5-.5.5H9.95a2.5 2.5 0 0 1-4.9 0H2.5c-.28 0-.5-.22-.5-.5s.22-.5.5-.5h2.55a2.5 2.5 0 0 1 4.9 0m-3.86 1a1.495 1.495 0 0 0 2.82 0c.06-.16.09-.32.09-.5s-.03-.34-.09-.5a1.495 1.495 0 0 0-2.82 0c-.06.16-.09.32-.09.5s.03.34.09.5" clip-rule="evenodd" /></g></svg></button>
-          <button id="git-stash" title="Stash changes"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path d="M0 0h16v16H0z" fill="none" /><path fill="currentColor" d="M14.5 8h-4a.5.5 0 0 0-.5.5c0 1.103-.897 2-2 2s-2-.897-2-2a.5.5 0 0 0-.5-.5h-4a.5.5 0 0 0-.5.5v4C1 13.878 2.121 15 3.5 15h9c1.379 0 2.5-1.122 2.5-2.5v-4a.5.5 0 0 0-.5-.5m-.5 4.5c0 .827-.673 1.5-1.5 1.5h-9c-.827 0-1.5-.673-1.5-1.5V9h3.042A3.005 3.005 0 0 0 8 11.5A3.005 3.005 0 0 0 10.958 9H14zM5.646 5.854a.5.5 0 0 1 .707-.707l1.146 1.146V1.5a.5.5 0 0 1 1 0v4.793l1.146-1.146a.5.5 0 0 1 .707.707l-2 2a.5.5 0 0 1-.708 0l-2-2z" /></svg></button>
+          <button id="git-stash" title="Stash changes"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><path d="M5 18a2 2 0 1 0 4 0a2 2 0 0 0-4 0M5 6a2 2 0 1 0 4 0a2 2 0 0 0-4 0m10 0a2 2 0 1 0 4 0a2 2 0 0 0-4 0M7 8v8" /><path d="M7 12h8a2 2 0 0 0 2-2V8m5 14l-5-5m0 5l5-5" /></g></svg></button>
         </div>
         <!-- Tree filter (src/tree.js): "/" in the tree or the funnel button
              opens it; Esc clears. Hidden in the git view like the tree tools. -->
@@ -2213,19 +2214,20 @@
              views — the tree's badges go just as stale as the git view. -->
         <div id="git-banner" hidden></div>
         <div id="tree-root"></div>
-        <div id="git-root"></div>
+        <!-- Commit box: at the top of the git view, under the toolbar, so the
+             message and its buttons sit where the eye lands first. -->
         <div id="git-commit">
-          <div id="git-toast" hidden></div>
           <textarea id="git-commit-msg" placeholder="Commit message" rows="3" spellcheck="false"></textarea>
           <label id="git-amend-row" title="Rewrite the last commit instead of adding a new one"><input type="checkbox" id="git-amend" /><span>Amend last commit</span></label>
           <div id="git-commit-row">
-            <button id="git-draft" title="Draft message with Claude"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-sparkles"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M16 18a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2zm0 -12a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2zm-7 12a6 6 0 0 1 6 -6a6 6 0 0 1 -6 -6a6 6 0 0 1 -6 6a6 6 0 0 1 6 6z" /></svg></button>
             <button id="git-commit-btn" disabled>Commit</button>
-            <button id="git-pull-btn" title="Pull from origin"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path d="M0 0h16v16H0z" fill="none" /><g fill="currentColor"><path d="M4.85 6.15a.48.48 0 0 0-.7 0a.48.48 0 0 0 0 .7l3 3a.48.48 0 0 0 .7 0l3-3a.48.48 0 0 0 0-.7a.48.48 0 0 0-.7 0L8 8.29V1.5c0-.28-.22-.5-.5-.5s-.5.22-.5.5v6.79z" /><path fill-rule="evenodd" d="M9.95 13h2.55c.28 0 .5.22.5.5s-.22.5-.5.5H9.95a2.5 2.5 0 0 1-4.9 0H2.5c-.28 0-.5-.22-.5-.5s.22-.5.5-.5h2.55a2.5 2.5 0 0 1 4.9 0m-3.86 1a1.495 1.495 0 0 0 2.82 0c.06-.16.09-.32.09-.5s-.03-.34-.09-.5a1.495 1.495 0 0 0-2.82 0c-.06.16-.09.32-.09.5s.03.34.09.5" clip-rule="evenodd" /></g></svg></button>
-            <button id="git-push-btn" title="Push to origin"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path d="M0 0h16v16H0z" fill="none" /><g fill="currentColor"><path d="M4.85 4.85a.48.48 0 0 1-.7 0a.48.48 0 0 1 0-.7l3-3a.48.48 0 0 1 .7 0l3 3a.48.48 0 0 1 0 .7a.48.48 0 0 1-.7 0L8 2.71V9.5c0 .28-.22.5-.5.5S7 9.78 7 9.5V2.71z" /><path fill-rule="evenodd" d="M9.95 13h2.55c.28 0 .5.22.5.5s-.22.5-.5.5H9.95a2.5 2.5 0 0 1-4.9 0H2.5c-.28 0-.5-.22-.5-.5s.22-.5.5-.5h2.55a2.5 2.5 0 0 1 4.9 0m-3.86 1a1.495 1.495 0 0 0 2.82 0c.06-.16.09-.32.09-.5s-.03-.34-.09-.5a1.495 1.495 0 0 0-2.82 0c-.06.16-.09.32-.09.5s.03.34.09.5" clip-rule="evenodd" /></g></svg></button>
+            <button id="git-pull-btn" title="Pull from origin"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 18.004H6.657C4.085 18 2 15.993 2 13.517s2.085-4.482 4.657-4.482c.393-1.762 1.794-3.2 3.675-3.773c1.88-.572 3.956-.193 5.444 1c1.488 1.19 2.162 3.007 1.77 4.769h.99c1.38 0 2.573.813 3.13 1.99M19 16v6m3-3l-3 3l-3-3" /></svg></button>
+            <button id="git-push-btn" title="Push to origin"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 18.004H6.657C4.085 18 2 15.993 2 13.517s2.085-4.482 4.657-4.482c.393-1.762 1.794-3.2 3.675-3.773c1.88-.572 3.956-.193 5.444 1c1.488 1.19 2.162 3.007 1.77 4.769h.99c1.38 0 2.57.811 3.128 1.986M19 22v-6m3 3l-3-3l-3 3" /></svg></button>
           </div>
           <div id="git-commit-err" hidden></div>
+          <div id="git-toast" hidden></div>
         </div>
+        <div id="git-root"></div>
       </aside>
       <div id="sidebar-gutter" title="Drag to resize · double-click to reset"></div>
       <main id="panes">

@@ -812,12 +812,10 @@ async function resetToCommit(c) {
 }
 
 // --- Commit box -----------------------------------------------------------
-// Message + commit button under the git view; ✨ asks a one-shot headless
-// claude (git_commit_message) to draft the message from the staged diff.
+// Message, commit, pull and push at the top of the git view.
 
 const commitMsgEl = document.getElementById("git-commit-msg");
 const commitBtn = document.getElementById("git-commit-btn");
-const commitDraftBtn = document.getElementById("git-draft");
 const commitPushBtn = document.getElementById("git-push-btn");
 const commitErrEl = document.getElementById("git-commit-err");
 const commitToastEl = document.getElementById("git-toast");
@@ -835,7 +833,7 @@ function commitError(e) {
   commitErrEl.textContent = String(e);
 }
 
-/// Success/error toast above the message field. Successes clear themselves;
+/// Success/error toast under the commit row. Successes clear themselves;
 /// errors stay up longer (and any new operation replaces the toast).
 let toastTimer = null;
 function commitToast(msg, ok, link) {
@@ -873,45 +871,7 @@ async function withSpinner(btn, fn) {
   }
 }
 
-/// Drafting state. The ✨ swaps to a spinner that stays clickable (the .busy
-/// class other git buttons use kills pointer events, which would take the
-/// cancel with it), and the placeholder narrates the pre-token wait.
-let drafting = false;
-let draftIcon = "";
-function startDrafting() {
-  drafting = true;
-  draftIcon = commitDraftBtn.innerHTML;
-  commitDraftBtn.innerHTML = SPIN_SVG;
-  commitDraftBtn.classList.add("drafting");
-  commitDraftBtn.title = "Cancel draft";
-  commitMsgEl.value = "";
-  commitMsgEl.placeholder = "drafting…";
-}
-function stopDrafting() {
-  drafting = false;
-  if (draftIcon) commitDraftBtn.innerHTML = draftIcon;
-  commitDraftBtn.classList.remove("drafting");
-  commitDraftBtn.title = "Draft message with Claude";
-  commitMsgEl.placeholder = "";
-}
-
 function initCommitBox() {
-  // Token deltas from the headless draft. Appending keeps the caret at the end
-  // so a long message scrolls itself into view as it's written.
-  listen("git://draft", (e) => {
-    if (!drafting) return;
-    const { phase, delta } = e.payload ?? {};
-    if (phase === "text" && delta) {
-      commitMsgEl.value += delta;
-      commitMsgEl.scrollTop = commitMsgEl.scrollHeight;
-      updateCommitBox();
-    } else if (phase === "thinking") {
-      commitMsgEl.placeholder = "thinking…";
-    } else if (phase === "timeout") {
-      commitError("draft timed out");
-    }
-  });
-
   // Amend (#71): checking with an empty box prefills the last commit's
   // subject, so a message-tweak amend starts from what's there.
   commitAmendEl?.addEventListener("change", async () => {
@@ -959,27 +919,6 @@ function initCommitBox() {
     });
     pokeGit(); // a successful commit's event repaints the sections
     // Re-enable directly: a failed commit changes nothing, so no event comes.
-    updateCommitBox();
-  });
-  // The draft takes 5-25s, so the button streams instead of stalling: it turns
-  // into a spinner you can click again to cancel, and the message lands in the
-  // commit box a token at a time (git://draft, below).
-  commitDraftBtn.addEventListener("click", async () => {
-    if (drafting) {
-      invoke("git_commit_message_cancel").catch(() => {});
-      return;
-    }
-    commitErrEl.hidden = true;
-    startDrafting();
-    try {
-      // The stream already filled the box; take the return value as the
-      // authoritative (trimmed) text rather than trusting the deltas.
-      const msg = await invoke("git_commit_message", { path: rootPath, conn: activeConn() });
-      commitMsgEl.value = msg;
-    } catch (e) {
-      if (String(e) !== "cancelled") commitError(e);
-    }
-    stopDrafting();
     updateCommitBox();
   });
   commitPushBtn.addEventListener("click", () =>
@@ -1613,6 +1552,19 @@ async function startCreate(dirPath, isDir) {
   });
 }
 
+/// File ▸ New File / New Folder (⌘N / ⌥⌘N): an inline name row in the
+/// selected folder — or beside the selected file, or at the root with nothing
+/// selected — with the sidebar opened on the file tree to show it.
+export function newTreeEntry(isDir) {
+  if (!rootPath) return;
+  setFilesSidebar(true);
+  document.getElementById("files-view")?.click();
+  const row = rowIndex.get(sel.anchor ?? "");
+  const path = row?.dataset.path;
+  const dir = !path ? rootPath : row.classList.contains("dir") ? path : parentOf(path);
+  startCreate(dir, isDir);
+}
+
 function startRename(item) {
   const path = item.dataset.path;
   const dir = parentOf(path);
@@ -2186,14 +2138,9 @@ export function initTree() {
     pokeGit();
     refreshStashes();
   });
-  // Pull (ff-only) from either view, but never twice on the same screen: the
-  // toolbar button is the file tree's (nothing else there says the tree has
-  // gone stale) and the commit row's is the git view's, beside Push. CSS hides
-  // whichever doesn't belong; the behaviour below is shared.
-  //
-  // The toast lives in the git commit box, so a failure raised from the file
-  // tree flips to the git view to surface it; successes just refresh (the fs
-  // watcher repaints touched directories).
+  // Pull (ff-only), from the commit row beside Push. The toast lives in the
+  // commit box; successes just refresh (the fs watcher repaints touched
+  // directories).
   const doPull = (btn) => {
     if (!rootPath || btn.classList.contains("busy")) return;
     withSpinner(btn, async () => {
@@ -2207,10 +2154,8 @@ export function initTree() {
       }
     }).then(() => pokeGit());
   };
-  for (const id of ["git-pull", "git-pull-btn"]) {
-    const btn = document.getElementById(id);
-    btn?.addEventListener("click", () => doPull(btn));
-  }
+  const pullBtn = document.getElementById("git-pull-btn");
+  pullBtn?.addEventListener("click", () => doPull(pullBtn));
   initCommitBox();
   // Snapshots for the watched root. The backend emits only on change (plus
   // once per watch), so applying unconditionally is cheap and DOM-safe.

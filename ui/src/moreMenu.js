@@ -11,6 +11,7 @@
 // (#more-btn, .more-menu).
 import { div, el } from "./dom.js";
 import { toast } from "./toast.js";
+import { openAbout } from "./about.js";
 
 /// Which panels are on screen right now, straight from the body flags main.js
 /// paints.
@@ -56,12 +57,7 @@ export function runMenuAction(action) {
     else toast("settings are unavailable here", "info");
     return;
   }
-  if (action === "about") {
-    const v = window.__TAURI__?.app?.getVersion?.();
-    Promise.resolve(v)
-      .then((ver) => toast(ver ? `term.hut ${ver}` : "term.hut", "info"))
-      .catch(() => toast("term.hut", "info"));
-  }
+  if (action === "about") openAbout();
 }
 
 let menuEl = null; // non-null exactly while the menu is open

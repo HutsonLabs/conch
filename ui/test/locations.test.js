@@ -16,6 +16,7 @@ import {
   chooseLocation,
   activationOps,
   removal,
+  projectPickerModel,
 } from "../src/locations.js";
 
 const BOX = { host: "box", user: "dev", port: 22 };
@@ -301,4 +302,21 @@ test("the docs send you to the server menu for servers, and don't group projects
     expect([doc, /workspace menu ▸/.test(text)]).toEqual([doc, false]);
     expect([doc, /projects grouped under it/.test(text)]).toEqual([doc, false]);
   }
+});
+
+test("⌘P lists every project on every location, most recent first, and opens on the previous one", () => {
+  const st = state({ anchors: state().anchors.map((a) => ({ ...a, lastUsed: { l1: 30, b2: 20, l2: 10 }[a.id] })) });
+  const m = projectPickerModel(st, "", L);
+  expect(m.rows.map((r) => r.anchor?.id ?? r.kind)).toEqual(["l1", "b2", "l2", "l1w", "b1", "b1w", "open", "none"]);
+  expect(m.rows[0].active).toBe(true);
+  expect(m.sel).toBe(1); // b2: ⌘P ⏎ flips back
+  expect(m.rows[1].title).toBe("b2");
+});
+
+test("⌘P's query matches the name first, then host and path", () => {
+  const m = projectPickerModel(state(), "b2", L);
+  expect(m.rows[0].anchor.id).toBe("b2");
+  expect(m.sel).toBe(0);
+  expect(projectPickerModel(state(), "box", L).rows.map((r) => r.anchor.id)).toEqual(["b1", "b1w", "b2"]);
+  expect(projectPickerModel(state({ activeAnchorId: "b1" }), "open", L).rows[0].title).toBe("Open folder on box…");
 });

@@ -2838,6 +2838,11 @@ export function editorContext() {
   return { path: tab.path, conn: tab.conn ?? activeConn(), view: buffer };
 }
 
+/// File ▸ Save (⌘S from the menu bar): what the buffer's own Mod-s does.
+export function saveActiveFile() {
+  if (view) core.saveNow({ format: true });
+}
+
 export function focusEditor() {
   if (view) view.focus();
 }

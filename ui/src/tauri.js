@@ -26,6 +26,11 @@ const clientId = T
   ? ""
   : (crypto.randomUUID?.() ?? Date.now().toString(36) + Math.random().toString(36).slice(2));
 
+/// Whether a menu-bar event (`{ id, window }`, main.rs emit_to_focused) is
+/// this window's. Every webview hears it; only the one in front acts.
+const ownLabel = T?.webviewWindow?.getCurrentWebviewWindow?.().label ?? null;
+export const forThisWindow = (payload) => !payload?.window || !ownLabel || payload.window === ownLabel;
+
 // Browser-only terminal-id prefix. Several browser pages share one backend
 // session map, so bare `t<n>` ids would collide across clients; the GUI
 // webview keeps the empty prefix (terminals.js leaves its ids untouched).

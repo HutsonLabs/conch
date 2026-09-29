@@ -9,10 +9,8 @@
 // these in a later B4.1 slice; until then a fix to one belongs in both.
 //
 // Every git failure is `CoreError::Git` with git's trimmed stderr, the text
-// the app has always shown. What the app computes locally (the AI commit
-// message draft, the status service's pushed snapshots, the worktree
-// watcher's events) stays out: `commit_message_inputs` returns only the
-// host-side inputs to the draft.
+// the app has always shown. What the app computes locally (the status
+// service's pushed snapshots, the worktree watcher's events) stays out.
 
 use std::path::Path;
 
@@ -460,30 +458,6 @@ pub fn commit(path: &Path, message: &str, amend: bool) -> Result<String, CoreErr
     } else {
         msg
     }))
-}
-
-/// What the AI commit-message draft is written from: the staged diff (a
-/// `--stat` summary when it's over 60 kB) and the recent subjects, whose
-/// style the draft copies. The model call itself runs in the app.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct CommitMessageInputs {
-    pub diff: String,
-    pub log: String,
-}
-
-/// The inputs for a commit-message draft; `Refused("nothing staged")` when
-/// the index matches HEAD.
-pub fn commit_message_inputs(path: &Path) -> Result<CommitMessageInputs, CoreError> {
-    let mut diff = git_out(path, &["diff", "--cached"])?;
-    if diff.trim().is_empty() {
-        return Err(CoreError::Refused("nothing staged".into()));
-    }
-    if diff.len() > 60_000 {
-        let stat = git_out(path, &["diff", "--cached", "--stat"]).unwrap_or_default();
-        diff = format!("(diff too large — per-file summary instead)\n{stat}");
-    }
-    let log = git_out(path, &["log", "--oneline", "-15"]).unwrap_or_default();
-    Ok(CommitMessageInputs { diff, log })
 }
 
 /// `revert --no-edit <hash>`.

@@ -350,8 +350,6 @@ fn every_fs_command_is_served_without_sftp() {
 }
 
 /// Args for every `search` and `git` read on the seeded repo.
-/// `git_commit_message` is left out: after the server's read, the app runs
-/// the local AI call on the result.
 fn read_cases(fx: &Fixture) -> Vec<(&'static str, Value)> {
     let r = repo(fx);
     let head = fx.sh(&format!("git -C {} rev-parse HEAD", support::install::q(&r))).trim().to_string();
@@ -391,7 +389,6 @@ fn search_and_git_reads_share_one_channel() {
         .iter()
         .filter(|c| matches!(c.route, Route::Cap(Cap::Search | Cap::Git)) && c.class == RequestClass::Read)
         .map(|c| c.name)
-        .filter(|n| *n != "git_commit_message")
         .collect();
     let mut covered: Vec<&str> = cases.iter().map(|(cmd, _)| *cmd).collect();
     routed.sort_unstable();

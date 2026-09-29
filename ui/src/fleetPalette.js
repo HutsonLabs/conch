@@ -383,10 +383,10 @@ async function refresh() {
   render();
 }
 
+// The app's one search glyph — the titlebar's palette button draws the same.
 const SEARCH_SVG =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" ' +
-  'stroke-linecap="round" stroke-linejoin="round">' +
-  '<path d="M10 10m-7 0a7 7 0 1 0 14 0a7 7 0 1 0 -14 0"/><path d="M21 21l-6 -6"/></svg>';
+  '<svg viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-linecap="round" ' +
+  'stroke-linejoin="round" stroke-width="2" d="M3 10a7 7 0 1 0 14 0a7 7 0 1 0-14 0m18 11l-6-6"/></svg>';
 
 const FOOT_HINTS = [
   ["↵", "open"],

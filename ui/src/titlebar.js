@@ -648,7 +648,7 @@ export function initTitlebar() {
     e.stopPropagation();
     openBranchMenu();
   });
-  // Same entry point ⌘P uses (main.js hands initKeys this very function), so
+  // Same entry point ⌘O uses (main.js hands initKeys this very function), so
   // the button and the shortcut can't drift apart.
   paletteBtn().addEventListener("click", (e) => {
     e.stopPropagation();

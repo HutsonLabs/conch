@@ -51,8 +51,6 @@
 //   each a bounded piece written at its offset under `<data>/drops/<upload>`,
 //   and listed in the placing request by index; the staging area goes once
 //   the drop is placed or refused, and abandoned ones after a day;
-// - `git_commit_message` returns the draft's inputs (staged diff and recent
-//   subjects), and the AI call runs in the app ("local: AI");
 // - a language-server install runs in the host's login shell (`$SHELL -lc`,
 //   as the SSH arm does), not the Mac's `/bin/zsh -lc`.
 //
@@ -461,7 +459,6 @@ fn dispatch(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteError> {
         "git_stash_list" => reply(repo::stash_list(&a.path("path")?)),
         "git_submodule_status" => reply(repo::submodule_status(&a.path("path")?)),
         "git_check_lfs" => reply(Ok(repo::is_lfs_pointer(&a.path("path")?, &a.get::<String>("file")?))),
-        "git_commit_message" => reply(repo::commit_message_inputs(&a.path("path")?)),
         "list_worktrees" => reply(Ok(repo::list_worktrees(&a.path("repoPath")?))),
         // ---- git: mutations
         "git_stage" => done(repo::stage(&a.path("path")?, &a.get::<String>("file")?)),

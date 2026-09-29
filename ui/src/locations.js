@@ -23,6 +23,7 @@
 // DOM-free so bun can test it; anchors.js and titlebar.js render it.
 import { hostKey, connLabel, LOCAL_HOST } from "./hostPaths.js";
 import { serverGroups } from "./servers.js";
+import { filterCommands } from "./commands.js";
 
 /// The location key of a connection: "local" for none.
 export function locationKey(conn) {
@@ -112,6 +113,39 @@ export function projectMenuModel(state, { localLabel }) {
     empty: items.length ? null : `No projects on ${placeName(conn, localLabel)} yet`,
     open: { label: conn ? `+ Open folder on ${conn.host}…` : "+ Open folder…", conn },
   };
+}
+
+/// The ⌘P project picker's rows (projectPicker.js): every project on every
+/// location, worktrees included, most recently used first (never-used ones
+/// after, in doc order), then "+ Open folder…" for the selected location and
+/// "No project". A row is `{ kind: "project", anchor, title, section,
+/// active }` or `{ kind: "open", conn, title, section }` / `{ kind: "none",
+/// title, section }`; `title` is the project's folder name and `section` its
+/// place and path, so a query matches either (filterCommands, title first).
+/// `sel` is the row ⏎ takes with no query: the first that isn't where you
+/// stand, so ⌘P ⏎ flips back to the previous project.
+export function projectPickerModel(state, query, { localLabel }) {
+  const recency = (a) => (typeof a.lastUsed === "number" ? a.lastUsed : -Infinity);
+  const projects = state.anchors
+    .map((a, i) => ({ a, i }))
+    .sort((x, y) => recency(y.a) - recency(x.a) || x.i - y.i)
+    .map(({ a }) => ({
+      kind: "project",
+      anchor: a,
+      title: a.path.replace(/\/+$/, "").split("/").pop() || a.path,
+      // Home collapsed to ~, or "hut" would match every project under /Users/hutson.
+      section: `${placeName(a.connection ?? null, localLabel)} ${a.path.replace(/^\/(Users|home)\/[^/]+/, "~")}`,
+      active: a.id === state.activeAnchorId,
+    }));
+  const { conn } = projectMenuModel(state, { localLabel }).open;
+  const rows = [
+    ...projects,
+    { kind: "open", conn, title: conn ? `Open folder on ${conn.host}…` : "Open folder…", section: "" },
+    { kind: "none", title: "No project", section: "", active: !state.activeAnchorId },
+  ];
+  const shown = filterCommands(rows, query);
+  const firstOther = shown.findIndex((r) => r.kind === "project" && !r.active);
+  return { rows: shown, sel: String(query ?? "").trim() || firstOther < 0 ? 0 : firstOther };
 }
 
 /// The project at `key` used most recently (largest `lastUsed`, worktrees
