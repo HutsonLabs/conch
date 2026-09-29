@@ -98,22 +98,28 @@ they apply to spawned agents like any other `claude` session.
 
 ## Drawings (`.excalidraw`)
 
-An `.excalidraw` file opens in the editor pane **as the drawing**, with the
-header's toggle flipping to its JSON the same way a notebook or an SVG does.
-Pan by dragging, zoom with ⌘-scroll or the bar, ⌘0 to fit.
+An `.excalidraw` file opens in the editor pane **as the drawing**, in
+[excali-rust](https://github.com/HutsonLabs/excali-rust)'s `<excali-editor>`
+(Excalidraw ported to Rust and WASM, vendored under `ui/vendor/excali`), with
+the header's toggle flipping to its JSON the same way a notebook or an SVG
+does.
 
-It's a viewer, not an editor: what's portable about Excalidraw is the *format*,
-and the format is JSON drawn with [Rough.js](https://roughjs.com) plus
-perfect-freehand for pencil strokes. Both are framework-free and vendored — 32 KB
-together — so term.hut renders scenes with the same primitives that wrote them,
-seed for seed, and a file looks the same here as it does in Excalidraw.
-`@excalidraw/excalidraw` itself is a React application: React + ReactDOM, ~19
-unbundled bare specifiers, a build step this frontend doesn't have, and ~3.9 MB.
+A drawing saves like a text file: an edit puts the unsaved dot on the tab and
+autosaves through `fs_write_text` (⌘S saves at once), leaving the tab saves
+it, and the file is watched, so a change on disk reloads a clean drawing and
+puts the code editor's conflict bar (reload, or keep mine) over unsaved edits.
+Every save also checks the file against what was loaded, which is what catches
+a change on an SSH workspace, where files are not watched.
+
+*Settings ▸ Editor ▸ Read-only drawings* shows the old read-only canvas instead:
+the scene drawn with [Rough.js](https://roughjs.com) plus perfect-freehand for
+pencil strokes (32 KB together, vendored), which is also the fallback when the
+editor's module can't load.
 
 The point is agent-facing. Claude writes `.excalidraw` JSON perfectly well, so a
 diagram it draws or edits renders in a tab instead of being an opaque blob — the
-anchored-workspace model applied to pictures. To *redraw* one by hand, edit the
-JSON or open it in Excalidraw.
+anchored-workspace model applied to pictures — and a change it makes while the
+drawing is open lands in front of you.
 
 ## Why xterm.js (not libghostty)
 

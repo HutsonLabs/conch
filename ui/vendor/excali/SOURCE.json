@@ -1,0 +1,7 @@
+{
+  "repository": "https://github.com/HutsonLabs/excali-rust",
+  "commit": "2da1897089b918993abaac28a0861a71c2d286af",
+  "version": "26.9.1",
+  "build": "scripts/web/build.sh",
+  "omitted": ["fonts/Xiaolai"]
+}

@@ -703,6 +703,24 @@ test("breadcrumbs ship on, and the editor pane has the toggle", () => {
   });
 });
 
+// ---- Read-only drawings ----------------------------------------------------
+
+test("drawings open in the editor by default, and the editor pane can make them read-only", () => {
+  // excalidrawReadOnly routes .excalidraw back to the canvas view (preview.js).
+  expect(settingsMod.DEFAULTS.excalidrawReadOnly).toBe(false);
+  withModal("editor", () => {
+    const rows = [...openPane().querySelectorAll(".settings-row")];
+    const row = rows.find((r) => /drawings/i.test(r.querySelector(".settings-label")?.textContent ?? ""));
+    expect(row).toBeDefined();
+    const box = row.querySelector("input");
+    expect(box.type).toBe("checkbox");
+    expect(box.checked).toBe(false);
+    box.checked = true;
+    fire(box, "change");
+    expect(settingsMod.getSetting("excalidrawReadOnly")).toBe(true);
+  });
+});
+
 // ---- Automatic language-server installs --------------------------------------
 
 test("automatic server installs ship on, and the LSP pane can switch them off", () => {

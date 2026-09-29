@@ -40,19 +40,39 @@ test("files that read two ways open as source but can be toggled", () => {
   expect(previewKind("run.ipynb")).toBe("notebook");
   expect(dualView("run.ipynb")).toBe("notebook");
   // A drawing is like a notebook: the picture first, its JSON on request.
-  expect(previewKind("/d/flow.excalidraw")).toBe("canvas");
-  expect(dualView("flow.excalidraw")).toBe("canvas");
+  expect(previewKind("/d/flow.excalidraw")).toBe("drawing");
+  expect(dualView("flow.excalidraw")).toBe("drawing");
   // Everything else has exactly one view.
   expect(dualView("shot.png")).toBe(null);
   expect(dualView("main.rs")).toBe(null);
 });
 
-test("an .excalidraw scene opens as the drawing, on a remote anchor too", () => {
+test("an .excalidraw scene opens in the editor, on a remote anchor too", () => {
   // It's read as text like a notebook (editor.js), not handed to the OS — the
-  // canvas is ours to draw, and nothing about it is platform-specific.
-  expect(previewKind("Flow.EXCALIDRAW")).toBe("canvas");
-  expect(previewKind("/d/flow.excalidraw", { gui: false })).toBe("canvas");
+  // <excali-editor> is ours (ui/vendor/excali), and nothing about it is
+  // platform-specific.
+  expect(previewKind("Flow.EXCALIDRAW")).toBe("drawing");
+  expect(previewKind("/d/flow.excalidraw", { gui: false })).toBe("drawing");
   expect(osOwns("/d/flow.excalidraw")).toBe(false);
+  expect(readsText("drawing")).toBe(true);
+  expect(viewLabel("drawing")).toBe("the drawing");
+  expect(mimeFor("flow.excalidraw")).toBe("application/json");
+});
+
+test("the read-only canvas stays one setting away", () => {
+  // excalidrawReadOnly (settings.js) routes a scene to the old canvas view,
+  // and the header's toggle flips between it and the JSON, as before.
+  const ro = { drawingReadOnly: true };
+  expect(previewKind("/d/flow.excalidraw", ro)).toBe("canvas");
+  expect(previewKind("/d/flow.excalidraw", { gui: false, ...ro })).toBe("canvas");
+  expect(dualView("flow.excalidraw", ro)).toBe("canvas");
+  // The flag is about drawings only: every other type routes as it did.
+  expect(previewKind("/w/analysis.ipynb", ro)).toBe("notebook");
+  expect(dualView("logo.svg", ro)).toBe("image");
+  expect(previewKind("/flows/order.bpmn", ro)).toBe("bpmn");
+  // Off is the default, and the same as passing nothing.
+  expect(previewKind("flow.excalidraw", { drawingReadOnly: false })).toBe("drawing");
+  expect(dualView("flow.excalidraw", {})).toBe("drawing");
 });
 
 test("blob types are named so the webview will accept the object URL", () => {
