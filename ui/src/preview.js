@@ -7,14 +7,19 @@
 //   media     mp4/webm/mp3/wav/… — same, through <video>/<audio>
 //   notebook  .ipynb, rendered from its JSON with the app's markdown +
 //             highlighter, so a notebook reads instead of showing raw cells
-//   canvas    .excalidraw, drawn with Rough.js + perfect-freehand
-//             (excalidrawView.js) — a drawing, not its JSON
+//   drawing   .excalidraw, in excali-rust's <excali-editor>
+//             (excalidrawEditor.js, ui/vendor/excali) — a drawing you edit
+//   canvas    .excalidraw read-only, drawn with Rough.js + perfect-freehand
+//             (excalidrawView.js): the excalidrawReadOnly setting, and the
+//             fallback when the editor's module fails to load
 //   hex       the last resort: a classic 16-byte-per-line dump, which beats
 //             an error for anything the machine can't open either
 //
-// Every decode but one is the webview's own, which is why the app's install
-// size barely moves for any of it; the exception is the canvas view, whose two
-// renderers are vendored and come to 32 KB. That also sets the
+// Every decode but the drawings is the webview's own, which is why the app's
+// install size barely moves for any of it; the exceptions are the canvas view,
+// whose two renderers are vendored and come to 32 KB, and the drawing editor,
+// whose vendored release (ui/vendor/excali, scripts/vendor-excali.sh) is 3 MB
+// on disk, fonts included, and loads only when a drawing opens. That also sets the
 // platform floor honestly: WKWebView plays H.264/AAC out of the box, while
 // WebKitGTK depends on the system's GStreamer plugins, so a video that plays
 // on macOS may show a broken player on Linux. The hand-off to the OS is the
@@ -32,6 +37,8 @@ import { renderMarkdown } from "./markdown.js";
 import { highlightInto } from "./codeBlocks.js";
 import { parseScene } from "./excalidrawScene.js";
 import { renderExcalidrawCanvas } from "./excalidrawView.js";
+// The drawing editor is loaded on demand too (excalidrawEditor.js imports its
+// ~0.85 MB module the first time a drawing opens).
 // Loaded on demand: the bpmn-js bundle is 586 KB, and most sessions never open
 // a .bpmn file. renderPreview awaits it only on that branch.
 
@@ -82,10 +89,11 @@ const TYPES = {
   // itself runs here (bpmnView.js). Diagram first, XML behind the toggle —
   // the diagram is where the work happens.
   bpmn: ["bpmn", "application/xml"],
-  // A drawing, drawn — see excalidrawView.js. Like a notebook it's really
-  // JSON, so the header's toggle flips it to its source; unlike a notebook the
-  // rendered side is the one you want first.
-  excalidraw: ["canvas", "application/json"],
+  // A drawing, in the editor — see excalidrawEditor.js. Like a notebook it's
+  // really JSON, so the header's toggle flips it to its source; unlike a
+  // notebook the rendered side is the one you want first. drawingReadOnly
+  // (below) swaps the editor for the read-only canvas, excalidrawView.js.
+  excalidraw: ["drawing", "application/json"],
   // Source first (see SOURCE_FIRST): an SVG is markup you edit, so it opens in
   // the editor. It's in the table for its viewer and its MIME, which the
   // header's toggle reaches for when you want to look at it instead.
@@ -106,12 +114,21 @@ const extOf = (path) => {
   return dot > 0 ? base.slice(dot + 1) : "";
 };
 
+/// The view a type's table entry names, after the one preference that
+/// changes it: `drawingReadOnly` (settings.js excalidrawReadOnly) shows a
+/// drawing on the read-only canvas instead of in the editor.
+const viewFor = (ext, { drawingReadOnly = false } = {}) => {
+  const [kind] = TYPES[ext] ?? [];
+  return kind === "drawing" && drawingReadOnly ? "canvas" : kind ?? null;
+};
+
 /// Which viewer owns `path`, or null when the editor should just read it as
 /// text. `gui` false (a browser client) claims PDFs too — see the header.
-export function previewKind(path, { gui = true } = {}) {
+/// `drawingReadOnly` as for viewFor.
+export function previewKind(path, { gui = true, drawingReadOnly = false } = {}) {
   const ext = extOf(path);
   if (SOURCE_FIRST.has(ext)) return null; // opens as code; the toggle renders it
-  const [kind] = TYPES[ext] ?? [];
+  const kind = viewFor(ext, { drawingReadOnly });
   if (!kind) return null;
   if (kind === "pdf" && gui) return null; // the OS owns it; editor.js hands off
   return kind;
@@ -133,12 +150,12 @@ export const isMarkdown = (path) => MARKDOWN_EXTS.has(extOf(path));
 /// an SVG as markup or as the image it draws, a notebook as JSON or as cells.
 /// null when the file only has one sensible view — or, for markdown, when the
 /// view exists but the header doesn't offer it. editor.js's header toggle
-/// flips the open tab between them in place.
-export function dualView(path) {
+/// flips the open tab between them in place. `opts` as for previewKind.
+export function dualView(path, opts) {
   const ext = extOf(path);
   if (MARKDOWN_EXTS.has(ext)) return null; // rendered by chord only, never by the toggle
   if (!SOURCE_FIRST.has(ext) && !TEXT_BACKED.has(ext)) return null;
-  return TYPES[ext]?.[0] ?? null;
+  return viewFor(ext, opts);
 }
 
 /// Types the desktop build never opens itself, however capable the webview
@@ -159,7 +176,7 @@ export const isPreviewable = (path, opts) => previewKind(path, opts) !== null;
 /// Views whose payload is text rather than bytes. editor.js reads this to pick
 /// fs_read_text over fs_read_bytes — a notebook, a scene, a document and a
 /// page are all text that happens to render.
-const TEXT_VIEWS = new Set(["notebook", "canvas", "markdown", "html", "bpmn"]);
+const TEXT_VIEWS = new Set(["notebook", "drawing", "canvas", "markdown", "html", "bpmn"]);
 export const readsText = (view) => TEXT_VIEWS.has(view);
 
 /// What the header toggle calls a view, in a sentence that reads "Show ___".
@@ -168,6 +185,7 @@ export const readsText = (view) => TEXT_VIEWS.has(view);
 const VIEW_LABELS = {
   image: "the image",
   notebook: "the rendered notebook",
+  drawing: "the drawing",
   canvas: "the drawing",
   html: "the rendered page",
   bpmn: "the diagram",
@@ -361,6 +379,20 @@ function renderOutput(host, out) {
 
 // --- The pane ------------------------------------------------------------
 
+/// The read-only drawing (excalidrawView.js) into `body`: the canvas view, and
+/// the drawing editor's fallback. Returns its dispose, or null.
+function renderCanvas(body, text, onActions) {
+  const scene = parseScene(text);
+  if (!scene.ok) {
+    body.appendChild(div("preview-note", scene.error));
+    return null;
+  }
+  // The canvas fills the pane rather than sitting in the body's padded
+  // column — it's a viewport, not a document.
+  body.classList.add("preview-fill");
+  return renderExcalidrawCanvas(body, scene, { onActions });
+}
+
 /// Paint one preview into `host`, replacing whatever was there.
 ///
 /// `tab` is the preview tab ({path, title, view}); `payload` is what the
@@ -449,7 +481,7 @@ export function renderPreview(host, tab, payload, actions = [], hooks = {}) {
     body.classList.add("preview-fill");
     disposeView = renderHtml(body, tab, payload, onActions);
   } else if (tab.view === "bpmn") {
-    // The only editable view here, so it needs a way back to disk — hooks.save
+    // An editable view (the drawing is the other), so it needs a way back to disk — hooks.save
     // comes from editor.js, which owns the transport (this module has no
     // invoke() by design).
     body.classList.add("preview-fill");
@@ -470,16 +502,33 @@ export function renderPreview(host, tab, payload, actions = [], hooks = {}) {
       live?.();
       live = null;
     };
+  } else if (tab.view === "drawing") {
+    // Editable, like bpmn: hooks.save is editor.js's fs_write_text. The
+    // read-only canvas below is the fallback when the module won't load.
+    body.classList.add("preview-fill");
+    let live = null;
+    let gone = false;
+    import("./excalidrawEditor.js")
+      .then(({ renderDrawing }) => {
+        if (gone) return;
+        live = renderDrawing(body, payload.text ?? "", {
+          onSave: hooks.save,
+          onActions,
+          fallback: (host) => renderCanvas(host, payload.text, onActions),
+        });
+      })
+      .catch((e) => {
+        if (gone) return;
+        body.appendChild(div("preview-note", `The drawing editor failed to load, so this is the read-only view: ${e}`));
+        live = renderCanvas(body, payload.text, onActions);
+      });
+    disposeView = () => {
+      gone = true;
+      live?.();
+      live = null;
+    };
   } else if (tab.view === "canvas") {
-    const scene = parseScene(payload.text);
-    if (!scene.ok) {
-      body.appendChild(div("preview-note", scene.error));
-    } else {
-      // The canvas fills the pane rather than sitting in the body's padded
-      // column — it's a viewport, not a document.
-      body.classList.add("preview-fill");
-      disposeView = renderExcalidrawCanvas(body, scene, { onActions });
-    }
+    disposeView = renderCanvas(body, payload.text, onActions);
   } else {
     const bytes = payload.bytes;
     body.appendChild(el("pre", "preview-hex", hexDump(bytes)));

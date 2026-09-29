@@ -840,8 +840,15 @@ const makePreviewTab = (path, view) => ({
 /// The tab a path wants: extension decides, so a .png never takes the trip
 /// through fs_read_text just to be rejected. Binaries with no viewer of their
 /// own still open as file tabs and fall back through recoverFailedOpen.
+/// What previewKind and dualView need to know about this client: whether it
+/// is the desktop app (PDFs), and whether drawings open read-only.
+const viewOpts = () => ({
+  gui: !!window.__TAURI__,
+  drawingReadOnly: !!getSetting("excalidrawReadOnly"),
+});
+
 const makeTab = (path) => {
-  const view = previewKind(path, { gui: !!window.__TAURI__ });
+  const view = previewKind(path, viewOpts());
   return view ? makePreviewTab(path, view) : makeFileTab(path);
 };
 
@@ -1365,7 +1372,7 @@ let renderBtn = null;
 function paintRenderToggle() {
   if (!renderBtn) return;
   const tab = core.activeTab;
-  const dual = tab && (tab.kind === "file" || tab.kind === "preview") && dualView(tab.path);
+  const dual = tab && (tab.kind === "file" || tab.kind === "preview") && dualView(tab.path, viewOpts());
   renderBtn.hidden = !dual;
   if (!dual) return;
   const rendered = tab.kind === "preview";
@@ -1391,7 +1398,7 @@ function becomeSource(tab) {
 /// Flip the active tab between its source and its rendered view.
 export function toggleRendered() {
   const tab = core.activeTab;
-  const dual = tab && dualView(tab.path);
+  const dual = tab && dualView(tab.path, viewOpts());
   if (!dual) return;
   if (tab.kind === "preview") becomeSource(tab);
   else if (tab.kind === "file") core.flushSave().then(() => becomePreview(tab, dual));
@@ -1473,8 +1480,8 @@ async function loadPreview(tab) {
         .catch((err) => toast(`Could not open: ${err}`, "err")),
     });
   }
-  // The BPMN editor writes back; every other view is read-only, and passing a
-  // save they can't use would be a lie about what the pane does.
+  // The BPMN and drawing editors write back; every other view is read-only,
+  // and passing a save they can't use would be a lie about what the pane does.
   const hooks = {
     // Everything the preview and its view offer lands in the pane header. A
     // slow view that publishes after the user has moved on paints nothing —
@@ -1483,7 +1490,7 @@ async function loadPreview(tab) {
       if (tok !== previewToken || core.activeTab !== tab) return;
       setViewActions(list);
     },
-    ...(tab.view === "bpmn"
+    ...(tab.view === "bpmn" || tab.view === "drawing"
       ? { save: (contents) => invoke("fs_write_text", { path: tab.path, contents, conn }) }
       : {}),
   };
@@ -1492,7 +1499,7 @@ async function loadPreview(tab) {
   // now, which is where every other fact about the open file already is.
   const size = payload.bytes ? ` · ${humanSize(payload.bytes.length)}` : "";
   setStatus(
-    payload.error ? payload.error : tab.view === "bpmn" ? "" : `read-only${size}`,
+    payload.error ? payload.error : tab.view === "bpmn" || tab.view === "drawing" ? "" : `read-only${size}`,
     payload.error ? "err" : "",
   );
 }
