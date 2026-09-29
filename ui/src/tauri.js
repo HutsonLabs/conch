@@ -26,9 +26,20 @@ const clientId = T
   ? ""
   : (crypto.randomUUID?.() ?? Date.now().toString(36) + Math.random().toString(36).slice(2));
 
+/// True in the app's webview, false in a served browser page.
+export const inApp = !!T;
+
+/// This native window's label: "main", or "win-<n>" for one File ▸ New Window
+/// opened (main.rs open_window). Null in a browser. The internals' metadata is
+/// the same value the webviewWindow API reads, kept as a fallback so a missing
+/// global module can never make every window claim every menu pick.
+export const ownLabel =
+  T?.webviewWindow?.getCurrentWebviewWindow?.()?.label ??
+  window.__TAURI_INTERNALS__?.metadata?.currentWebview?.label ??
+  null;
+
 /// Whether a menu-bar event (`{ id, window }`, main.rs emit_to_focused) is
 /// this window's. Every webview hears it; only the one in front acts.
-const ownLabel = T?.webviewWindow?.getCurrentWebviewWindow?.().label ?? null;
 export const forThisWindow = (payload) => !payload?.window || !ownLabel || payload.window === ownLabel;
 
 // Browser-only terminal-id prefix. Several browser pages share one backend

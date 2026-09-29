@@ -70,6 +70,12 @@ fn tools_json() -> Value {
 }
 
 /// Forward a tool call to the webview and await its answer.
+///
+/// Addressed to one GUI window (`window`, crate::front_window): the calls read
+/// "the terminal in front" and reveal files, so with several windows only the
+/// one the user is looking at may answer — any other would report its own
+/// selection or reveal the file somewhere unseen. `window: null` (no GUI
+/// window, a headless `th web`) leaves it to the browser clients, as before.
 async fn call_frontend(app: &AppHandle, name: &str, args: Value) -> Value {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let req_id = format!("{}-{}", name, random_token());
@@ -78,7 +84,12 @@ async fn call_frontend(app: &AppHandle, name: &str, args: Value) -> Value {
         .lock()
         .unwrap()
         .insert(req_id.clone(), tx);
-    let _ = crate::web::emit_all(&app, "ide://tool_call", json!({"id": req_id, "name": name, "args": args}));
+    let window = crate::front_window(app);
+    crate::web::emit_all(
+        app,
+        "ide://tool_call",
+        json!({"id": req_id, "name": name, "args": args, "window": window}),
+    );
     match tokio::time::timeout(Duration::from_secs(10), rx).await {
         Ok(Ok(v)) => v,
         _ => {

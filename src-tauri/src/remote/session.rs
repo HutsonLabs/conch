@@ -474,7 +474,7 @@ impl Sessions {
     }
 
     /// [`Sessions::call`] on behalf of web client `client` (the GUI's
-    /// `crate::GUI_CLIENT`, or a browser tab's id): what the server keeps
+    /// `crate::gui_client_id` of its window, or a browser tab's id): what the server keeps
     /// per subscriber is kept under `client` ([`session_args`]).
     ///
     /// The record a companion was routed by goes once the companion runs:
@@ -603,9 +603,9 @@ impl Sessions {
         }
     }
 
-    /// [`Sessions::release_client`] for every web client but `keep` (the
-    /// GUI's): the web surface closed, and its browser tabs with it.
-    pub fn release_clients_except(&self, keep: &str) {
+    /// [`Sessions::release_client`] for every client `keep` refuses (all but
+    /// the GUI windows'): the web surface closed, and its browser tabs with it.
+    pub fn release_clients_except(&self, keep: impl Fn(&str) -> bool) {
         let mut clients: Vec<String> = {
             let routes = self.routes.lock().unwrap();
             routes.trees.keys().chain(routes.files.keys()).cloned().collect()
@@ -616,7 +616,7 @@ impl Sessions {
         }
         clients.sort();
         clients.dedup();
-        for client in clients.iter().filter(|c| *c != keep) {
+        for client in clients.iter().filter(|c| !keep(c)) {
             self.release_client(client);
         }
     }

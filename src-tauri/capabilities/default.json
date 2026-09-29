@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Main window capabilities",
-  "windows": ["main"],
+  "description": "Capabilities of every GUI window: main, and the win-<n> windows File ▸ New Window opens",
+  "windows": ["main", "win-*"],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",

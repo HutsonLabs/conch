@@ -20,7 +20,7 @@ import { openProjectPicker } from "./projectPicker.js";
 import { newTreeEntry } from "./tree.js";
 import { openProject, connectServer } from "./anchors.js";
 import { saveActiveFile } from "./editor.js";
-import { listen, forThisWindow } from "./tauri.js";
+import { invoke, listen, forThisWindow, inApp } from "./tauri.js";
 
 const ZOOM_MIN = 50;
 const ZOOM_MAX = 200;
@@ -124,6 +124,8 @@ export const KEYMAP = [
       { keys: "⌥⌘N", label: "New folder", menu: "new-folder", run: () => newTreeEntry(true) },
       { keys: "⌥⌘O", label: "Open a project folder", menu: "open-project", run: () => openProject() },
       { keys: "⌃⌘O", label: "Connect a remote server", menu: "connect-server", run: () => connectServer() },
+      // ⌘⇧N was taken by New Agent, so the window gets the ⌥ beside it.
+      { keys: "⌥⇧⌘N", label: "New window", menu: "new-window", run: () => openNewWindow() },
       // CodeMirror binds Mod-s itself; this entry is the menu's way in and
       // the sheet's row. Guarded to the editor so the key elsewhere is left alone.
       { keys: "⌘S", label: "Save the file", on: ["s"], menu: "save",
@@ -321,9 +323,25 @@ for (const s of KEYMAP) for (const it of s.items) if (it.menu) BY_MENU.set(it.me
 // ⌥ / ⌃ bails.
 const FILE_CHORDS = {
   "⌥⌘KeyN": "new-folder",
+  "⌥⇧⌘KeyN": "new-window",
   "⌥⌘KeyO": "open-project",
   "⌃⌘KeyO": "connect-server",
 };
+
+/// Another window onto this backend. In the app, a native window (main.rs
+/// open_window — the menu item calls that directly, so this is the served
+/// fallback's path and the palette's). In a served page, another tab of it
+/// with its own `?win=`, which uistate.js keys that tab's layout by.
+function openNewWindow() {
+  if (inApp) {
+    invoke("open_new_window").catch((e) => console.error("open_new_window failed", e));
+    return;
+  }
+  const u = new URL(location.href);
+  u.searchParams.set("win", Math.random().toString(36).slice(2, 10));
+  u.hash = "";
+  window.open(u.toString(), "_blank", "noopener");
+}
 
 // --- Cheat sheet ---------------------------------------------------------
 

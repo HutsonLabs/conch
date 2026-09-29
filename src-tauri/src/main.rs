@@ -258,6 +258,18 @@ struct AppState {
     // terminal we intentionally replaced (an anchor switch respawns a tab's
     // shell in the new cwd).
     gen: AtomicU64,
+    // term_id -> label of the GUI window that spawned it. Every window mints
+    // its own ids and reaps its previous run's at boot, so the reap has to
+    // know whose a shell is: a second window booting must never take the
+    // first's. Browser shells are tracked by web::claim_term instead.
+    // Written only while `sessions` is held (lock order: `sessions`, then
+    // this), so a record and the session it describes change together.
+    gui_owners: Mutex<HashMap<String, String>>,
+    // Extra windows that have closed (release_gui_window), until open_window
+    // hands the label out again. A spawn still in flight from one is refused
+    // at its claim rather than leaving a shell no window will ever reap.
+    // Same lock discipline as `gui_owners`.
+    gui_closed: Mutex<std::collections::HashSet<String>>,
 }
 
 /// Spawn the shell for terminal tab `term_id`, in `cwd`. Any shell already
@@ -270,10 +282,16 @@ struct AppState {
 /// visible xterm. Both carry the spawn generation: a replaced shell's reader
 /// may still be draining, and its bytes must not paint into the replacement's
 /// screen.
+///
+/// The GUI entry point: records which window owns the shell (see
+/// AppState::gui_owners) before spawning, so the claim is in place by the
+/// time anything could reap. Browsers come through web dispatch, which claims
+/// through web::claim_term and calls pty_spawn_impl.
 #[tauri::command(async)]
 #[allow(clippy::too_many_arguments)] // a Tauri command's args are its wire format
 fn pty_spawn(
     app: tauri::AppHandle,
+    webview: tauri::Webview,
     state: State<'_, AppState>,
     ssh_mgr: State<'_, ssh::SshManager>,
     term_id: String,
@@ -284,8 +302,36 @@ fn pty_spawn(
     session: Option<String>,
     project: Option<String>,
 ) -> Result<u64, String> {
+    let owner = Some(webview.label().to_string());
+    pty_spawn_impl(app, state, ssh_mgr, term_id, cwd, cols, rows, conn, session, project, owner)
+}
+
+/// Record that GUI window `label` owns terminal `term_id` (test seam; spawns
+/// claim inside spawn_session).
+#[cfg(test)]
+fn claim_gui_term(state: &AppState, label: &str, term_id: &str) {
+    let _sessions = state.sessions.lock().unwrap();
+    state.gui_owners.lock().unwrap().insert(term_id.to_string(), label.to_string());
+}
+
+/// Every surface's spawn body (pty_spawn above, and web dispatch for browser
+/// clients). `owner` is the spawning GUI window's label; None for a browser.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn pty_spawn_impl(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    ssh_mgr: State<'_, ssh::SshManager>,
+    term_id: String,
+    cwd: Option<String>,
+    cols: u16,
+    rows: u16,
+    conn: Option<SshConn>,
+    session: Option<String>,
+    project: Option<String>,
+    owner: Option<String>,
+) -> Result<u64, String> {
     let my_gen = state.gen.fetch_add(1, Ordering::SeqCst) + 1;
-    let installed = spawn_session(&state, &term_id, my_gen, || {
+    let installed = spawn_session_owned(&state, &term_id, my_gen, owner.as_deref(), || {
         // Remote anchor: open an SSH PTY channel; the reader task inside
         // spawn_pty emits the same per-tab output / exit events as the local
         // path.
@@ -486,14 +532,34 @@ fn pty_spawn(
 /// Ok(true) means this spawn's session was installed; Ok(false) means it lost
 /// the tab — the claim was refused or taken while building — and the caller
 /// must not report the generation as a live shell's.
+#[cfg(test)]
 fn spawn_session(
     state: &AppState,
     term_id: &str,
     my_gen: u64,
     build: impl FnOnce() -> Result<PtyKind, String>,
 ) -> Result<bool, String> {
+    spawn_session_owned(state, term_id, my_gen, None, build)
+}
+
+/// spawn_session, recording GUI window `owner` as the shell's owner in the
+/// same critical section as the claim (AppState::gui_owners), and refusing it
+/// outright if that window has already closed.
+fn spawn_session_owned(
+    state: &AppState,
+    term_id: &str,
+    my_gen: u64,
+    owner: Option<&str>,
+    build: impl FnOnce() -> Result<PtyKind, String>,
+) -> Result<bool, String> {
     {
         let mut guard = state.sessions.lock().unwrap();
+        // A closed window's page may still have a spawn on the wire; its
+        // owned shells were already hung up (release_gui_window), and one
+        // installed now would belong to nobody.
+        if owner.is_some_and(|o| state.gui_closed.lock().unwrap().contains(o)) {
+            return Err("the window closed".into());
+        }
         // Generations are allocated outside this lock, so an older spawn can
         // arrive here after a newer one already claimed the tab. The newer
         // claim wins regardless of arrival order: never evict it.
@@ -509,6 +575,9 @@ fn spawn_session(
             term_id.to_string(),
             PtySession { kind: PtyKind::Pending, spawn_gen: my_gen },
         );
+        if let Some(o) = owner {
+            state.gui_owners.lock().unwrap().insert(term_id.to_string(), o.to_string());
+        }
     }
 
     let built = build();
@@ -536,6 +605,7 @@ fn spawn_session(
             // forever "starting" — but never someone else's claim.
             if ours {
                 guard.remove(term_id);
+                state.gui_owners.lock().unwrap().remove(term_id);
             }
             Err(e)
         }
@@ -554,46 +624,134 @@ fn pty_kill(state: State<'_, AppState>, term_id: String) {
 /// killed too: the Pending marker goes, and the spawn tears its shell down
 /// when it finds the slot no longer its own (see spawn_session).
 fn kill_session(state: &AppState, term_id: &str) {
-    if let Some(old) = state.sessions.lock().unwrap().remove(term_id) {
+    let mut sessions = state.sessions.lock().unwrap();
+    if let Some(old) = sessions.remove(term_id) {
+        // Under the sessions lock, so a respawn's claim can't land between
+        // the two and be wiped (that shell would read as nobody's).
+        state.gui_owners.lock().unwrap().remove(term_id);
         old.hangup();
     }
 }
 
-/// Drop everything the *previous* webview owned. Called once, at the top of the
-/// frontend's bootstrap.
+/// Drop everything the *previous* run of the calling window owned. Called
+/// once, at the top of the frontend's bootstrap.
 ///
-/// Terminal sessions are keyed by ids the frontend mints from a counter that
-/// restarts at `t1` on every page load, and a reload leaves the backend holding
-/// the whole previous run: shells that no xterm will ever show again, remote
-/// channels still on the wire, threads still emitting `pty://output/tN` to a
-/// listener that no longer exists. Nothing reaps them, because the map's only
+/// Terminal sessions are keyed by the pane keys the frontend mints, and a
+/// reload leaves the backend holding the whole previous run: shells that no
+/// xterm will ever show again, remote channels still on the wire, threads
+/// still emitting `pty://output/<key>` to a listener that no longer exists. Nothing reaps them, because the map's only
 /// remover is a `pty_kill` from the page that is now gone.
 ///
-/// A booting page owns no terminals by definition, so every live one is by
-/// definition an orphan. They are killed outright — a PTY isn't resumable, and
+/// A booting page owns no terminals by definition, so every live one its
+/// window spawned is by definition an orphan. They are killed outright — a PTY isn't resumable, and
 /// the frontend is about to spawn its own. Agent processes are untouched:
 /// they're separate processes that outlive us on purpose, and every surface
 /// that shows them reads their directories fresh.
+///
+/// Scoped to the calling window: with File ▸ New Window every window boots on
+/// its own schedule, and a second window's boot reaping "everything not a
+/// browser's" is exactly what hung up the first window's shells.
 #[tauri::command]
-fn reap_orphans(state: State<'_, AppState>) {
-    reap_orphans_impl(&state);
+fn reap_orphans(webview: tauri::Webview, state: State<'_, AppState>) {
+    reap_orphans_impl(&state, webview.label());
 }
 
 /// The reap decision seam, testable without Tauri State wrappers: what a
-/// booting GUI webview may take down (its own previous run) vs what belongs
-/// to web clients and must survive (their terminals).
-fn reap_orphans_impl(state: &AppState) {
-    // Sessions owned by a live (or in-grace) web client are not orphans — the
-    // GUI webview rebooting must not take a browser's shells with it. The web
-    // bridge reaps those itself when their client is truly gone.
-    state.sessions.lock().unwrap().retain(|id, sess| {
-        if web::is_web_owned(id) {
-            true
-        } else {
+/// booting GUI window may take down (its own previous run) vs what belongs
+/// to web clients or to another GUI window and must survive.
+fn reap_orphans_impl(state: &AppState, label: &str) {
+    let mut sessions = state.sessions.lock().unwrap();
+    let mut owners = state.gui_owners.lock().unwrap();
+    sessions.retain(|id, sess| {
+        // Sessions owned by a live (or in-grace) web client are not orphans —
+        // the web bridge reaps those itself when their client is truly gone.
+        // Another window's are its own to reap (on its reload) or to hang up
+        // (when it closes, release_gui_window). What's left is ours, or a
+        // shell nobody claims, which nothing else would ever collect.
+        let keep = web::is_web_owned(id) || owners.get(id).is_some_and(|o| o != label);
+        if !keep {
             sess.hangup();
-            false
+            owners.remove(id);
         }
+        keep
     });
+}
+
+/// Terminal ids with a session right now, live or still spawning. The boot
+/// sweeps in ui/src/shellPersist.js treat these as wanted on top of every open
+/// window's persisted panes: a pane another window has just minted is in here
+/// (spawn_session claims the slot before its tmux window is created) before
+/// that window has written it to its layout.
+#[tauri::command]
+fn pty_live_ids(state: State<'_, AppState>) -> Vec<String> {
+    state.sessions.lock().unwrap().keys().cloned().collect()
+}
+
+/// A GUI window other than main is gone for good: hang up the shells it
+/// spawned and let go of everything it held under its client id — tree and
+/// file watchers, git status stakes, listing tokens, and what SSH hosts keep
+/// for it. Its tmux windows and snapshots are the frontend's to retire (it
+/// owns the pane keys; see `gui://window-closed` in shellPersist.js).
+///
+/// Main is deliberately left alone: closing it has always kept the process
+/// (and, for tmux-backed panes, the shells) for the next main to reap or
+/// re-attach, and a `th web` daemon relies on that.
+fn release_gui_window(app: &tauri::AppHandle, label: &str) {
+    if label == MAIN_WINDOW {
+        return;
+    }
+    if let Some(state) = app.try_state::<AppState>() {
+        release_gui_terms(&state, label);
+    }
+    let client = gui_client_id(label);
+    if let Some(tw) = app.try_state::<TreeWatch>() {
+        tree_release_client(&tw, &client);
+    }
+    fs_list_tokens_release(&client);
+    if let Some(sessions) = app.try_state::<remote::session::Sessions>() {
+        sessions.release_client(&client);
+    }
+}
+
+/// Mark `label` closed and hang up every shell it owns, in one critical
+/// section with spawn_session's claim: a spawn either claimed first (and is
+/// hung up here) or claims after (and is refused).
+fn release_gui_terms(state: &AppState, label: &str) {
+    let dropped: Vec<PtySession> = {
+        let mut sessions = state.sessions.lock().unwrap();
+        state.gui_closed.lock().unwrap().insert(label.to_string());
+        let mut owners = state.gui_owners.lock().unwrap();
+        let ids: Vec<String> = owners.iter().filter(|(_, o)| *o == label).map(|(id, _)| id.clone()).collect();
+        ids.iter()
+            .filter_map(|id| {
+                owners.remove(id);
+                sessions.remove(id)
+            })
+            .collect()
+    };
+    for sess in dropped {
+        sess.hangup();
+    }
+}
+
+/// The terminals GUI window `label` spawned.
+#[cfg(test)]
+fn gui_owned_terms(state: &AppState, label: &str) -> Vec<String> {
+    state
+        .gui_owners
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, o)| *o == label)
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
+/// The labels of the GUI windows open right now. shellPersist.js unions the
+/// persisted panes of exactly these (their uistate blobs) before it sweeps.
+#[tauri::command]
+fn gui_windows(app: tauri::AppHandle) -> Vec<String> {
+    app.webview_windows().into_keys().collect()
 }
 
 /// True if any session — live, or a spawn still in flight (Pending) —
@@ -764,6 +922,11 @@ pub(crate) fn fs_list_token_stale(client: &str, path: &str, token: u64) -> bool 
         .is_some_and(|latest| *latest > token)
 }
 
+/// Forget a departed client's listing generations (a closed window's).
+pub(crate) fn fs_list_tokens_release(client: &str) {
+    FS_LIST_TOKENS.lock().unwrap().retain(|(c, _), _| c != client);
+}
+
 /// List a directory for the file tree. Dirs first, then files, capped.
 ///
 /// Request: `{ path, includeIgnored?: bool (default true), sort?: "name" |
@@ -784,8 +947,10 @@ fn fs_list(
     sort: Option<String>,
     token: Option<u64>,
     conn: Option<SshConn>,
+    webview: tauri::Webview,
 ) -> Result<serde_json::Value, String> {
-    fs_list_impl(&path, include_ignored, sort, token, conn.as_ref(), GUI_CLIENT)
+    let client = gui_client_id(webview.label());
+    fs_list_impl(&path, include_ignored, sort, token, conn.as_ref(), &client)
 }
 
 /// Command + WS-dispatch shared body: browsers come through web dispatch with
@@ -842,10 +1007,36 @@ mod fs_list_tests {
     }
 }
 
-/// The GUI webview's client id in the tree-watch registry. Browsers get their
-/// per-page clientId from the WS bridge; the webview's IPC has no client
-/// notion, so it rides under this fixed key.
+/// The main GUI window's client id in the per-client registries (tree and
+/// file watches, git status, fs_list tokens, a remote session's intents).
+/// Browsers get their per-page clientId from the WS bridge; the webview's IPC
+/// has no client notion, so each window rides under a key derived from its
+/// label (see gui_client_id).
 pub(crate) const GUI_CLIENT: &str = "__gui";
+
+/// The label of the window tauri.conf.json describes: the one every launch,
+/// Dock click and `th <path>` opens. Windows from File ▸ New Window are
+/// `win-<n>` (open_window).
+pub(crate) const MAIN_WINDOW: &str = "main";
+
+/// A GUI window's client id. `main` keeps the bare [`GUI_CLIENT`] its state
+/// always lived under; every other window gets its own, or a second window's
+/// fs_watch would replace the first's watcher (one tree root per client) and
+/// its git status unwatch would drop the first's stake. WS ids are namespaced
+/// `web:` (web::ws_client_id), so no browser can present one of these.
+pub(crate) fn gui_client_id(label: &str) -> String {
+    if label == MAIN_WINDOW {
+        GUI_CLIENT.to_string()
+    } else {
+        format!("{GUI_CLIENT}:{label}")
+    }
+}
+
+/// Whether a registry key belongs to a GUI window rather than a browser: what
+/// the web surface's teardown must leave standing.
+pub(crate) fn is_gui_client(client: &str) -> bool {
+    client == GUI_CLIENT || client.starts_with("__gui:")
+}
 
 #[derive(Default)]
 pub(crate) struct TreeWatch {
@@ -941,28 +1132,17 @@ pub(crate) fn tree_release_client(state: &TreeWatch, client: &str) {
 }
 
 /// The web surface is being torn down: every browser client's watcher goes;
-/// the GUI webview's (if any) must survive.
+/// every GUI window's must survive.
 pub(crate) fn tree_release_web_clients(state: &TreeWatch) {
-    let dropped: Vec<_> = {
-        let mut g = state.watchers.lock().unwrap();
-        let keep = g.remove(GUI_CLIENT);
-        let out: Vec<_> = g.drain().map(|(_, v)| v).collect();
-        if let Some(k) = keep {
-            g.insert(GUI_CLIENT.to_string(), k);
-        }
-        out
-    };
-    drop(dropped);
-    let dropped_files: Vec<_> = {
-        let mut g = state.file_watchers.lock().unwrap();
-        let keep = g.remove(GUI_CLIENT);
-        let out: Vec<_> = g.drain().map(|(_, v)| v).collect();
-        if let Some(k) = keep {
-            g.insert(GUI_CLIENT.to_string(), k);
-        }
-        out
-    };
-    drop(dropped_files);
+    // Take the browsers' out under the lock, drop them after (see
+    // tree_watch_for on why a watcher never drops under this lock).
+    fn take_web<V>(m: &Mutex<HashMap<String, V>>) -> Vec<V> {
+        let mut g = m.lock().unwrap();
+        let web: Vec<String> = g.keys().filter(|c| !is_gui_client(c)).cloned().collect();
+        web.iter().filter_map(|c| g.remove(c)).collect()
+    }
+    drop(take_web(&state.watchers));
+    drop(take_web(&state.file_watchers));
     worktrees::git_watch_release_web_clients();
 }
 
@@ -989,11 +1169,12 @@ pub(crate) fn fs_watch_for_client(
 #[tauri::command]
 fn fs_watch(
     app: tauri::AppHandle,
+    webview: tauri::Webview,
     state: State<'_, TreeWatch>,
     path: String,
     conn: Option<SshConn>,
 ) -> Result<(), String> {
-    fs_watch_for_client(app, &state, GUI_CLIENT, path, conn)
+    fs_watch_for_client(app, &state, &gui_client_id(webview.label()), path, conn)
 }
 
 /// Command + WS-dispatch shared path: drop `client`'s recursive tree watcher,
@@ -1006,8 +1187,8 @@ pub(crate) fn fs_unwatch_for_client(state: &TreeWatch, client: &str) {
 /// entry point; browsers reach fs_unwatch_for_client through web dispatch with
 /// their own client id.
 #[tauri::command]
-fn fs_unwatch(state: State<'_, TreeWatch>) -> Result<(), String> {
-    fs_unwatch_for_client(&state, GUI_CLIENT);
+fn fs_unwatch(webview: tauri::Webview, state: State<'_, TreeWatch>) -> Result<(), String> {
+    fs_unwatch_for_client(&state, &gui_client_id(webview.label()));
     Ok(())
 }
 
@@ -1034,10 +1215,11 @@ pub(crate) fn fs_watch_files_for_client(
 #[tauri::command]
 fn fs_watch_files(
     app: tauri::AppHandle,
+    webview: tauri::Webview,
     state: State<'_, TreeWatch>,
     paths: Vec<String>,
 ) -> Result<(), String> {
-    fs_watch_files_for_client(app, &state, GUI_CLIENT, paths)
+    fs_watch_files_for_client(app, &state, &gui_client_id(webview.label()), paths)
 }
 
 /// Read a text file for the editor pane. Caps size and rejects non-UTF-8
@@ -1480,6 +1662,7 @@ fn install_menu(app: &tauri::App) -> tauri::Result<()> {
         .item(&item("new-folder", "New Folder", "Alt+CmdOrCtrl+N")?)
         .item(&item("new-tab", "New Tab", "CmdOrCtrl+T")?)
         .item(&item("new-agent", "New Agent…", "Shift+CmdOrCtrl+N")?)
+        .item(&item("new-window", "New Window", "Alt+Shift+CmdOrCtrl+N")?)
         .separator()
         .item(&item("open-project", "Open Project…", "Alt+CmdOrCtrl+O")?)
         .item(&item("connect-server", "Connect to Server…", "Ctrl+Super+O")?)
@@ -1502,6 +1685,9 @@ fn install_menu(app: &tauri::App) -> tauri::Result<()> {
     app.on_menu_event(|app, event| match event.id().as_ref() {
         "settings" => emit_to_focused(app, "menu://settings", "settings"),
         "check-updates" => spawn_manual_update_check(app),
+        // Handled here rather than by the window in front: there may be no
+        // window at all (a `th web` daemon showing only its menu bar).
+        "new-window" => open_window(app),
         id => emit_to_focused(app, "menu://action", id),
     });
     Ok(())
@@ -1513,15 +1699,27 @@ fn install_menu(app: &tauri::App) -> tauri::Result<()> {
 /// `forThisWindow` drops the others' — `{ id, window }`.
 #[cfg(target_os = "macos")]
 fn emit_to_focused(app: &tauri::AppHandle, event: &str, id: &str) {
-    let windows = app.webview_windows();
-    let front = windows
-        .values()
-        .find(|w| w.is_focused().unwrap_or(false))
-        .or_else(|| windows.get("main"))
-        .or_else(|| windows.values().next());
-    if let Some(w) = front {
-        let _ = app.emit(event, serde_json::json!({ "id": id, "window": w.label() }));
+    if let Some(label) = front_window(app) {
+        let _ = app.emit(event, serde_json::json!({ "id": id, "window": label }));
     }
+}
+
+/// The GUI window a request with no window of its own belongs to: the focused
+/// one, else main, else any. None with no GUI window at all (a headless
+/// `th web`). Menu picks and Claude's IDE tool calls (ide.rs) both use it.
+pub(crate) fn front_window(app: &tauri::AppHandle) -> Option<String> {
+    let windows = app.webview_windows();
+    pick_front(windows.iter().map(|(l, w)| (l.as_str(), w.is_focused().unwrap_or(false))))
+}
+
+/// front_window's choice, over (label, focused) pairs.
+fn pick_front<'a>(windows: impl Iterator<Item = (&'a str, bool)>) -> Option<String> {
+    let all: Vec<(&str, bool)> = windows.collect();
+    all.iter()
+        .find(|(_, f)| *f)
+        .or_else(|| all.iter().find(|(l, _)| *l == MAIN_WINDOW))
+        .or_else(|| all.iter().min_by_key(|(l, _)| *l))
+        .map(|(l, _)| l.to_string())
 }
 
 /// Let the HTML preview read the assets sitting next to a page it just opened.
@@ -1622,8 +1820,14 @@ fn queue_opens(app: &tauri::AppHandle, paths: Vec<String>) {
 /// browser clients): these are paths on *this* machine, delivered by this
 /// machine's Finder, and a browser tab across the LAN claiming them would both
 /// steal them from the webview and ask for a file its own user never opened.
+///
+/// Main's alone, too: queue_opens puts main on screen for them, and a second
+/// window draining at its own boot would steal a Finder open meant for it.
 #[tauri::command]
-fn take_pending_opens(state: State<PendingOpen>) -> Vec<serde_json::Value> {
+fn take_pending_opens(webview: tauri::Webview, state: State<PendingOpen>) -> Vec<serde_json::Value> {
+    if webview.label() != MAIN_WINDOW {
+        return Vec::new();
+    }
     std::mem::take(&mut *state.0.lock().unwrap())
 }
 
@@ -1668,6 +1872,89 @@ fn main_window_config(app: &tauri::AppHandle) -> tauri::utils::config::WindowCon
     config
 }
 
+/// File ▸ New Window (⌥⇧⌘N): another native window onto this same backend.
+/// See open_window.
+///
+/// Run on the main thread, like the menu item's call: every open_window then
+/// runs one after another there, so two can't pick the same `win-<n>` (the
+/// second build would fail on the duplicate label). Not a lock — the menu
+/// handler already holds the main thread, and waiting on it would deadlock.
+#[tauri::command(async)]
+fn open_new_window(app: tauri::AppHandle) -> Result<(), String> {
+    let handle = app.clone();
+    app.run_on_main_thread(move || open_window(&handle)).map_err(|e| e.to_string())
+}
+
+/// Open a window that is an independent client of the one backend: its own
+/// label (`win-<n>`), which is its own client id for watchers (gui_client_id)
+/// and its own owner for shells (AppState::gui_owners); and its own `n`, which
+/// the page reads as `window.__HUT_WIN__` to keep its own layout (uistate.js).
+/// Its shells end when it closes (release_gui_window).
+///
+/// With no main window, main is what opens: it is the window whose layout
+/// every launch restores, so it is the one to bring back first.
+///
+/// Main thread only (see open_new_window).
+fn open_window(app: &tauri::AppHandle) {
+    let windows = app.webview_windows();
+    if !windows.contains_key(MAIN_WINDOW) {
+        create_main_window(app);
+        return;
+    }
+    let n = next_window_number(windows.keys().map(String::as_str));
+    let mut config = main_window_config(app);
+    config.label = format!("win-{n}");
+    // The label is live again: its spawns are this new page's.
+    if let Some(state) = app.try_state::<AppState>() {
+        let _sessions = state.sessions.lock().unwrap();
+        state.gui_closed.lock().unwrap().remove(&config.label);
+    }
+    // `born` tells this window's page apart from an earlier window that had
+    // the same number: a blob left behind by one (the app quit with it open)
+    // is a stale layout whose shells are gone, not this window's to restore.
+    let born = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let script = format!("window.__HUT_WIN__ = {n}; window.__HUT_WIN_BORN__ = \"{born}\";");
+    // Cascade off the window in front, the way a document app's new window
+    // lands, rather than exactly on top of it.
+    let front = windows
+        .values()
+        .find(|w| w.is_focused().unwrap_or(false))
+        .or_else(|| windows.get(MAIN_WINDOW));
+    let at = front.and_then(|w| {
+        let scale = w.scale_factor().ok()?;
+        let p = w.outer_position().ok()?.to_logical::<f64>(scale);
+        Some((p.x + 28.0, p.y + 28.0))
+    });
+    let built = tauri::WebviewWindowBuilder::from_config(app, &config).and_then(|b| {
+        let b = b.initialization_script(&script);
+        match at {
+            Some((x, y)) => b.position(x, y),
+            None => b,
+        }
+        .build()
+    });
+    match built {
+        Ok(w) => {
+            let _ = w.show();
+            let _ = w.set_focus();
+            web::refresh_state_file(app);
+        }
+        Err(e) => eprintln!("window create failed: {e}"),
+    }
+}
+
+/// The lowest window number (2 up; main is the implicit 1) no open window
+/// uses. Reusing a closed window's number is safe: closing ended its shells,
+/// and its page discards a blob it wasn't born with (uistate.js).
+fn next_window_number<'a>(labels: impl Iterator<Item = &'a str>) -> u32 {
+    let taken: std::collections::HashSet<u32> =
+        labels.filter_map(|l| l.strip_prefix("win-")?.parse().ok()).collect();
+    (2..).find(|n| !taken.contains(n)).unwrap_or(2)
+}
+
 fn create_main_window(app: &tauri::AppHandle) {
     use tauri_plugin_window_state::{StateFlags, WindowExt};
     // Every path that puts a GUI on screen funnels through here — including a
@@ -1683,7 +1970,7 @@ fn create_main_window(app: &tauri::AppHandle) {
             spawn_update_watch(app);
         }
     }
-    if let Some(w) = app.get_webview_window("main") {
+    if let Some(w) = app.get_webview_window(MAIN_WINDOW) {
         let _ = w.show();
         let _ = w.set_focus();
         return;
@@ -1927,7 +2214,10 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         // Persist + restore the window's size and position across restarts.
-        .plugin(tauri_plugin_window_state::Builder::default().build())
+        // Only main's frame is remembered. A New Window cascades off the
+        // one in front (open_window); restoring a closed `win-3`'s old frame
+        // onto whichever window next gets that number would be arbitrary.
+        .plugin(tauri_plugin_window_state::Builder::default().with_filter(|l| l == MAIN_WINDOW).build())
         // Serves the user's own installed font files to the webview, which can't
         // see ~/Library/Fonts as system fonts (see fonts.rs). Only paths the
         // font index actually found are served, so this reads nothing else.
@@ -2037,6 +2327,9 @@ fn main() {
             pty_resize,
             pty_kill,
             reap_orphans,
+            pty_live_ids,
+            gui_windows,
+            open_new_window,
             shells::tmux_probe,
             shells::tmux_style,
             shells::tmux_list,
@@ -2192,9 +2485,15 @@ fn main() {
             // login LaunchAgent execs the bundle binary), just activates it,
             // and sends a reopen Apple event. This is the only signal a
             // headless `th web` process gets that the user wants a window.
+            //
+            // Only when nothing is on screen: a Dock click while a New Window
+            // window is up just activates the app, as it does for any
+            // document app, rather than summoning main beside it.
             #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::Reopen { .. } = &event {
-                create_main_window(app);
+            if let tauri::RunEvent::Reopen { has_visible_windows, .. } = &event {
+                if !has_visible_windows {
+                    create_main_window(app);
+                }
             }
             // Closing the last window must not stop a serving instance — the
             // browser clients are as real as the webview was.
@@ -2209,9 +2508,17 @@ fn main() {
             // flag must clear (a windowless serving process is safe to signal
             // again). Deferred a beat so the window registry has settled.
             if let tauri::RunEvent::WindowEvent {
+                label,
                 event: tauri::WindowEvent::Destroyed, ..
             } = &event
             {
+                // A closed extra window ends its shells and lets go of its
+                // watchers; the windows still open retire its tmux windows,
+                // snapshots and layout blob (ui/src/shellPersist.js).
+                if label != MAIN_WINDOW {
+                    release_gui_window(app, label);
+                    let _ = app.emit("gui://window-closed", serde_json::json!({ "label": label }));
+                }
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move {
                     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -2588,7 +2895,7 @@ mod reap_ownership_tests {
         web::claim_term("client-reap-web", "t-reap-web");
         insert_session(&state, "t-reap-web");
 
-        reap_orphans_impl(&state);
+        reap_orphans_impl(&state, MAIN_WINDOW);
 
         let sessions: Vec<String> = {
             let g = state.sessions.lock().unwrap();
@@ -2603,6 +2910,133 @@ mod reap_ownership_tests {
         );
 
         web::release_term("t-reap-web");
+    }
+
+    /// File ▸ New Window: every window reaps its own previous run at boot,
+    /// so a second window booting (or main reloading while it lives) must
+    /// take only its own shells — never another window's, never a browser's.
+    #[test]
+    fn a_window_reaps_only_its_own_shells() {
+        let state = AppState::default();
+        for (id, owner) in [("t-own-main", MAIN_WINDOW), ("t-own-w2", "win-2")] {
+            insert_session(&state, id);
+            claim_gui_term(&state, owner, id);
+        }
+        insert_session(&state, "t-own-nobody");
+        web::claim_term("client-own-web", "t-own-web");
+        insert_session(&state, "t-own-web");
+        let live = |state: &AppState| {
+            let mut v: Vec<String> = state.sessions.lock().unwrap().keys().cloned().collect();
+            v.sort();
+            v
+        };
+
+        reap_orphans_impl(&state, "win-2");
+        assert_eq!(
+            live(&state),
+            vec!["t-own-main", "t-own-web"],
+            "win-2 booting takes its own and the unclaimed, never main's or a browser's"
+        );
+
+        reap_orphans_impl(&state, MAIN_WINDOW);
+        assert_eq!(live(&state), vec!["t-own-web"]);
+        assert!(state.gui_owners.lock().unwrap().is_empty(), "reaped shells drop their owner record");
+        web::release_term("t-own-web");
+    }
+
+    /// Closing a window hangs up exactly the shells it spawned.
+    #[test]
+    fn closing_a_window_releases_exactly_its_shells() {
+        let state = AppState::default();
+        for (id, owner) in [("t-o-1", MAIN_WINDOW), ("t-o-2", "win-2"), ("t-o-3", "win-2")] {
+            insert_session(&state, id);
+            claim_gui_term(&state, owner, id);
+        }
+        let mut owned = gui_owned_terms(&state, "win-2");
+        owned.sort();
+        assert_eq!(owned, vec!["t-o-2", "t-o-3"]);
+        release_gui_terms(&state, "win-2");
+        assert!(gui_owned_terms(&state, "win-2").is_empty());
+        let live: Vec<String> = state.sessions.lock().unwrap().keys().cloned().collect();
+        assert_eq!(live, vec!["t-o-1"], "main's shell is untouched");
+        assert_eq!(gui_owned_terms(&state, MAIN_WINDOW), vec!["t-o-1"]);
+    }
+
+    /// A spawn from a window that closes while it is in flight is hung up
+    /// (it claimed first) and any later one is refused, so no shell outlives
+    /// its window unowned. Reopening the label lifts the refusal.
+    #[test]
+    fn a_closed_windows_spawns_never_outlive_it() {
+        let state = AppState::default();
+        let lost = spawn_session_owned(&state, "t-c-1", 1, Some("win-3"), || {
+            release_gui_terms(&state, "win-3"); // the window closes mid-build
+            Ok(PtyKind::Pending)
+        });
+        assert_eq!(lost, Ok(false), "the in-flight spawn lost its slot");
+        assert!(state.sessions.lock().unwrap().is_empty());
+        assert!(state.gui_owners.lock().unwrap().is_empty());
+
+        let refused = spawn_session_owned(&state, "t-c-2", 2, Some("win-3"), || Ok(PtyKind::Pending));
+        assert!(refused.is_err(), "a closed window can't claim a shell");
+        assert!(state.sessions.lock().unwrap().is_empty());
+
+        state.gui_closed.lock().unwrap().remove("win-3"); // open_window reuses the label
+        assert_eq!(spawn_session_owned(&state, "t-c-3", 3, Some("win-3"), || Ok(PtyKind::Pending)), Ok(true));
+        assert_eq!(gui_owned_terms(&state, "win-3"), vec!["t-c-3"]);
+    }
+
+    /// The owner record lives and dies with its session: a kill never wipes
+    /// the claim of the respawn that follows it, and a kill landing while a
+    /// spawn builds leaves neither a session nor a stray record.
+    #[test]
+    fn owner_records_follow_their_session() {
+        let state = AppState::default();
+        assert_eq!(spawn_session_owned(&state, "t-r", 1, Some("win-2"), || Ok(PtyKind::Pending)), Ok(true));
+        kill_session(&state, "t-r");
+        assert!(gui_owned_terms(&state, "win-2").is_empty());
+        assert_eq!(spawn_session_owned(&state, "t-r", 2, Some("win-2"), || Ok(PtyKind::Pending)), Ok(true));
+        kill_session(&state, "t-unrelated");
+        assert_eq!(gui_owned_terms(&state, "win-2"), vec!["t-r"], "the respawn keeps its claim");
+
+        let raced = spawn_session_owned(&state, "t-k", 3, Some("win-2"), || {
+            kill_session(&state, "t-k");
+            Ok(PtyKind::Pending)
+        });
+        assert_eq!(raced, Ok(false));
+        assert!(!state.sessions.lock().unwrap().contains_key("t-k"));
+        assert!(!state.gui_owners.lock().unwrap().contains_key("t-k"));
+
+        // A failed fresh spawn unwinds its record with its Pending marker.
+        assert!(spawn_session_owned(&state, "t-f", 4, Some("win-2"), || Err("no".into())).is_err());
+        assert!(!state.gui_owners.lock().unwrap().contains_key("t-f"));
+    }
+
+    /// Who a menu pick or an IDE tool call goes to: the focused window, else
+    /// main, else the lowest label; nobody with no GUI window.
+    #[test]
+    fn requests_go_to_the_window_in_front() {
+        assert_eq!(pick_front([("main", false), ("win-2", true)].into_iter()).as_deref(), Some("win-2"));
+        assert_eq!(pick_front([("win-2", false), ("main", false)].into_iter()).as_deref(), Some("main"));
+        assert_eq!(pick_front([("win-3", false), ("win-2", false)].into_iter()).as_deref(), Some("win-2"));
+        assert_eq!(pick_front(std::iter::empty()), None);
+    }
+
+    #[test]
+    fn gui_client_ids_per_window() {
+        assert_eq!(gui_client_id(MAIN_WINDOW), GUI_CLIENT, "main keeps the key its state always had");
+        assert_eq!(gui_client_id("win-2"), "__gui:win-2");
+        assert_ne!(gui_client_id("win-2"), gui_client_id("win-3"));
+        assert!(is_gui_client(GUI_CLIENT) && is_gui_client(&gui_client_id("win-7")));
+        assert!(!is_gui_client(&web::ws_client_id("__gui:win-2")), "a browser can't pass for a window");
+        assert!(!is_gui_client("__guix"));
+    }
+
+    #[test]
+    fn window_numbers_fill_the_lowest_gap() {
+        assert_eq!(next_window_number(["main"].into_iter()), 2);
+        assert_eq!(next_window_number(["main", "win-2", "win-4"].into_iter()), 3);
+        assert_eq!(next_window_number(["main", "win-2", "win-3"].into_iter()), 4);
+        assert_eq!(next_window_number(["main", "win-x"].into_iter()), 2);
     }
 
     /// The inverse direction, confirmed not assumed: a browser client's grace
@@ -3003,6 +3437,37 @@ mod tree_watch_registry_tests {
             seen,
             "th web stop must not kill the GUI's tree watcher"
         );
+    }
+
+    /// With File ▸ New Window there are several GUI clients: a web teardown
+    /// keeps every one of their watchers (tree and open files), and closing
+    /// one window releases only that window's.
+    #[test]
+    fn web_teardown_keeps_every_gui_window_and_a_close_releases_only_its_own() {
+        let a = temp_root("gui-many-a");
+        let tw = TreeWatch::default();
+        let win2 = gui_client_id("win-2");
+        let file = a.join("open.txt");
+        std::fs::write(&file, "x").unwrap();
+        for c in [GUI_CLIENT, win2.as_str(), "web:tab"] {
+            let _rx = watch_into_channel(&tw, c, &a);
+            file_watch_for(&tw, c, vec![file.to_string_lossy().into_owned()], |_| {}).unwrap();
+        }
+        fn keys<V>(m: &Mutex<HashMap<String, V>>) -> Vec<String> {
+            let mut v: Vec<String> = m.lock().unwrap().keys().cloned().collect();
+            v.sort();
+            v
+        }
+
+        tree_release_web_clients(&tw);
+        let both = vec![GUI_CLIENT.to_string(), win2.clone()];
+        assert_eq!(keys(&tw.watchers), both, "every GUI window's tree watcher survives");
+        assert_eq!(keys(&tw.file_watchers), both, "and every one's open-file watcher");
+
+        tree_release_client(&tw, &win2);
+        assert_eq!(keys(&tw.watchers), vec![GUI_CLIENT.to_string()], "a closed window takes only its own");
+        assert_eq!(keys(&tw.file_watchers), vec![GUI_CLIENT.to_string()]);
+        let _ = std::fs::remove_dir_all(&a);
     }
 
     /// Ids arriving over the WS bridge are attacker-chosen (the hello frame is

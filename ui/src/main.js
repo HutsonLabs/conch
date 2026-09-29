@@ -368,8 +368,10 @@ async function bootstrap() {
   // First, and awaited: a webview reload leaves the backend holding the whole
   // previous run — shells no xterm will ever show again, agent readers
   // streaming to a page that no longer exists. This page owns none of them.
-  // Awaited because terminal ids restart at t1 with the page, so a reap that
-  // landed after the first spawn would kill the tab we had just opened.
+  // Scoped to this window's own run (main.rs): another window's shells are
+  // that window's. Awaited because a reload restores the same pane keys, so
+  // a reap that landed after the first spawn would kill the tab we had just
+  // opened.
   await invoke("reap_orphans").catch(() => {});
   // Async anchor listeners (setAnchor and friends) fail silently otherwise —
   // a swallowed throw there is how a workspace switch half-happens.

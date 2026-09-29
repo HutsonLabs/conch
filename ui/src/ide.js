@@ -1,7 +1,7 @@
 // Answers IDE MCP tool calls forwarded from the Rust WebSocket server
 // (ide://tool_call). A `claude` running in the terminal pane sees these as
 // mcp__ide__* tools.
-import { invoke, listen } from "./tauri.js";
+import { invoke, listen, ownLabel } from "./tauri.js";
 import { revealFile, refreshTree } from "./tree.js";
 import { activeTermId } from "./terminals.js";
 
@@ -20,7 +20,11 @@ function terminalContents(term, lines) {
 /// running in one tab reads that tab's screen, not another's.
 export function initIde(getTerm) {
   listen("ide://tool_call", async (e) => {
-    const { id, name, args } = e.payload;
+    const { id, name, args, window: target } = e.payload;
+    // Addressed to the GUI window in front (ide.rs): every other window, and
+    // every browser page, stays out of it. Unaddressed (no GUI window open),
+    // browser pages answer as they always have.
+    if (target && target !== ownLabel) return;
     const term = getTerm();
     let result;
     try {

@@ -23,9 +23,10 @@
 // snapshot, a tmux that changed its output format — every one of those has to
 // degrade to "an ordinary empty shell", which is precisely what the app did
 // before any of this existed.
-import { invoke } from "./tauri.js";
+import { invoke, listen, inApp, ownLabel } from "./tauri.js";
 import { connKey } from "./anchors.js";
-import { getUiState } from "./uistate.js";
+import { getUiState, windowStates, dropWindowState, dropStaleWindowStates } from "./uistate.js";
+import { retirer } from "./winState.js";
 import { getSetting, onSettingsChange } from "./settings.js";
 import { hexOf } from "./theme.js";
 import { serializedLeafKeys } from "./splitTree.js";
@@ -88,8 +89,8 @@ export function tmuxStyle() {
 /// orphan sweep reconciles against this union — scoping it to the booting
 /// workspace would collect the live windows of every parked one. (See the
 /// long note in shellReconcile.js; it is the expensive mistake here.)
-export function persistedPaneKeys() {
-  const byAnchor = getUiState().termSplits || {};
+export function persistedPaneKeys(state = getUiState()) {
+  const byAnchor = state?.termSplits || {};
   const keys = new Set();
   for (const trees of Object.values(byAnchor)) {
     if (!Array.isArray(trees)) continue;
@@ -98,6 +99,35 @@ export function persistedPaneKeys() {
     }
   }
   return [...keys];
+}
+
+/// Every pane some open window still wants, and the labels of those windows.
+///
+/// The same union again, one level up: with File ▸ New Window, this window's
+/// split trees are not the only ones, and a sweep against them alone read
+/// every other window's shells as orphans. So: this window's panes, every
+/// open window's (their uistate blobs), and every terminal with a session in
+/// the backend right now — a pane another window has just minted is spawning
+/// (pty_live_ids) before its window has written it to its layout. Call it
+/// AFTER listing the host's windows: any window in that list was created by a
+/// spawn whose session is already in the backend's map.
+///
+/// `closing` is a window that just went and must not count as open even if
+/// the registry has not caught up yet. A browser page answers with its own
+/// panes only: it never sweeps (web/dispatch.rs refuses the kills).
+async function liveShellKeys(closing = null) {
+  const keys = new Set(persistedPaneKeys());
+  let labels = [];
+  if (!inApp) return { keys: [...keys], labels };
+  labels = (await invoke("gui_windows")).filter((l) => l !== closing);
+  // Main's layout counts even while main is closed: closing it keeps its
+  // shells for the next main to re-attach (main.rs release_gui_window).
+  const owners = labels.includes("main") ? labels : ["main", ...labels];
+  for (const state of windowStates(owners)) {
+    for (const k of persistedPaneKeys(state)) keys.add(k);
+  }
+  for (const id of await invoke("pty_live_ids")) if (isPaneKey(id)) keys.add(id);
+  return { keys: [...keys], labels };
 }
 
 /// Repaint every server we know about from the current theme: the local one
@@ -135,10 +165,6 @@ export function initShellPersistence() {
       // failure here disables remote persistence rather than downgrading it.
       installId = null;
     }
-    const wanted = persistedPaneKeys();
-    // Prune snapshots even when tmux is unavailable — Tier 1 writes them
-    // regardless, so the directory grows on every host.
-    invoke("shell_snapshot_prune", { keep: wanted }).catch(() => {});
     // A theme switch repaints the status line inside every open pane; the
     // status toggle is the same repaint. Registered once, here, so a host
     // probed later is covered too.
@@ -146,20 +172,85 @@ export function initShellPersistence() {
     onSettingsChange((patch) => {
       if ("tmuxStatus" in patch) restyle();
     });
-    if (!info.available) return;
-    try {
-      const windows = parseWindowNames(await invoke("tmux_list"));
-      const { attach, orphans } = reconcileShells(wanted, windows);
-      bootLive = new Set(attach);
-      // Ids, never "everything", so this can only reach what we enumerated.
-      if (orphans.length) invoke("tmux_kill", { sessions: orphans }).catch(() => {});
-    } catch {
-      // A tmux that lists but cannot be understood is a tmux we should not
-      // hand shells to. Falling back to Tier 1 loses jobs, not data.
-      info = { ...info, available: false };
+    // Another window closed: its shells end with it (main.rs hung up its
+    // terminals; its tmux windows and snapshots are retired here).
+    if (inApp) listen("gui://window-closed", (e) => retireWindow(e.payload?.label));
+    let listed = null;
+    if (info.available) {
+      try {
+        listed = parseWindowNames(await invoke("tmux_list"));
+      } catch {
+        // A tmux that lists but cannot be understood is a tmux we should not
+        // hand shells to. Falling back to Tier 1 loses jobs, not data.
+        info = { ...info, available: false };
+      }
     }
+    let live;
+    try {
+      live = await liveShellKeys();
+    } catch {
+      // Without the other windows' panes nothing here can tell theirs from
+      // orphans, so this boot collects nothing at all — it only learns which
+      // of its own panes are still running.
+      if (listed) bootLive = new Set(reconcileShells(persistedPaneKeys(), listed).attach);
+      return;
+    }
+    const wanted = live.keys;
+    // Prune snapshots even when tmux is unavailable — Tier 1 writes them
+    // regardless, so the directory grows on every host.
+    invoke("shell_snapshot_prune", { keep: wanted }).catch(() => {});
+    // Layouts of windows nobody retired go now; their panes are not in
+    // `wanted`, so their shells are swept below. That is also where ⌘Q with
+    // a New Window window open lands, by design: quitting ends an extra
+    // window's shells just as closing it would (only main's layout is
+    // restored at launch, so nothing would ever re-attach them).
+    if (inApp) dropStaleWindowStates(live.labels);
+    if (!info.available || !listed) return;
+    const { attach, orphans } = reconcileShells(wanted, listed);
+    bootLive = new Set(attach);
+    // Ids, never "everything", so this can only reach what we enumerated.
+    if (orphans.length) invoke("tmux_kill", { sessions: orphans }).catch(() => {});
   })();
   return readyPromise;
+}
+
+/// A closed window's shells end with it. main.rs has already hung up its
+/// terminals; what outlives that is its tmux windows (a hangup only detaches
+/// a client), its snapshots and its layout blob. Exactly one open window does
+/// the retiring (winState.js retirer); with none open, the next boot's sweep
+/// collects the lot, since the blob is then stale and none of its panes are
+/// wanted.
+///
+/// Only the closed window's own panes are killed — listed, not swept — so a
+/// pane another window is minting at this very moment can't be mistaken for
+/// an orphan. Remote hosts are covered where this window knows them; any
+/// other host collects them at its next reconcile, like any orphan.
+async function retireWindow(label) {
+  if (!label || label === ownLabel) return;
+  try {
+    await shellsReady();
+    const { keys, labels } = await liveShellKeys(label);
+    if (retirer(labels) !== ownLabel) return;
+    const wanted = new Set(keys);
+    const [state] = windowStates([label]);
+    const dead = persistedPaneKeys(state).filter((k) => !wanted.has(k));
+    dropWindowState(label);
+    invoke("shell_snapshot_prune", { keep: keys }).catch(() => {});
+    if (!dead.length) return;
+    if (info.available) {
+      const names = new Set(parseWindowNames(await invoke("tmux_list")));
+      const sessions = dead.map((k) => sessionName(k)).filter((n) => names.has(n));
+      if (sessions.length) invoke("tmux_kill", { sessions }).catch(() => {});
+    }
+    if (!installId) return;
+    for (const [key, conn] of hostConns) {
+      if (!hostAvailable.get(key)) continue;
+      const sessions = dead.map((k) => sessionName(k, installId));
+      invoke("tmux_kill_remote", { conn, sessions }).catch(() => {});
+    }
+  } catch {
+    // Leaves them for the next boot's sweep.
+  }
 }
 
 export const shellsReady = () => readyPromise ?? initShellPersistence();
@@ -222,7 +313,7 @@ export function hostReady(conn) {
         if (!probe?.available) return settle(false);
         try {
           const windows = parseWindowNames(await invoke("tmux_list_remote", { conn }));
-          const wanted = persistedPaneKeys();
+          const wanted = (await liveShellKeys()).keys;
           const { attach, orphans } = reconcileShells(wanted, windows, installId);
           // One shared `bootLive` across hosts: pane keys are globally unique,
           // so a key can only ever belong to one host's window, and the set
@@ -347,7 +438,9 @@ export function dropShell(paneKey, conn = null) {
   killSession(paneKey, conn);
   // Snapshots are Tier 1 and always local — a remote pane's scrollback tail is
   // written on THIS machine, since it is our xterm that holds the buffer.
-  invoke("shell_snapshot_prune", { keep: persistedPaneKeys().filter((k) => k !== paneKey) })
+  // Kept: every open window's panes, not just ours (see liveShellKeys).
+  liveShellKeys()
+    .then(({ keys }) => invoke("shell_snapshot_prune", { keep: keys.filter((k) => k !== paneKey) }))
     .catch(() => {});
 }
 

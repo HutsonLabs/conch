@@ -13,7 +13,8 @@
 // top-level key. migrate() below folds it in once, so an existing install
 // opens the modal already showing what its toolbar button has been doing all
 // along.
-import { getUiState, saveUiState } from "./uistate.js";
+import { getUiState, saveUiState, freshShared, onSharedChange } from "./uistate.js";
+import { diffKeys } from "./winState.js";
 
 export const DEFAULTS = {
   // Appearance
@@ -235,9 +236,23 @@ export function setSettings(patch) {
   }
   if (!Object.keys(changed).length) return;
   cache = { ...cache, ...changed };
-  saveUiState({ settings: { ...(getUiState().settings || {}), ...changed } });
+  // Merged onto the stored set, not our cache of it: another window may have
+  // changed a different preference a moment ago (uistate.js, New Window).
+  saveUiState({ settings: { ...(freshShared("settings") || getUiState().settings || {}), ...changed } });
   for (const fn of listeners) fn(changed, cache);
 }
+
+// Another window changed a preference: adopt it here and tell the same
+// subscribers a local change would, so a theme or font picked there repaints
+// this window too.
+onSharedChange((keys) => {
+  if (!keys.includes("settings")) return;
+  const next = { ...DEFAULTS, ...(getUiState().settings || {}) };
+  const changed = diffKeys(cache, next);
+  if (!Object.keys(changed).length) return;
+  cache = next;
+  for (const fn of listeners) fn(changed, cache);
+});
 
 /// Put every preference back to its shipped default (the modal's Reset).
 export function resetSettings() {

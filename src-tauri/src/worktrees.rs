@@ -786,13 +786,13 @@ pub(crate) fn git_watch_release_client(client: &str) {
 }
 
 /// The web surface is being torn down: every browser client's git watch goes;
-/// the GUI webview's survive. Mirror of tree_release_web_clients.
+/// every GUI window's survive. Mirror of tree_release_web_clients.
 pub(crate) fn git_watch_release_web_clients() {
     let stopped: Vec<RepoWatch> = with_git_watches(|m| {
         let empty: Vec<String> = m
             .iter_mut()
             .filter_map(|(k, w)| {
-                w.clients.retain(|c| c == crate::GUI_CLIENT);
+                w.clients.retain(|c| crate::is_gui_client(c));
                 w.clients.is_empty().then(|| k.clone())
             })
             .collect();
@@ -812,16 +812,18 @@ pub(crate) fn git_watch_release_web_clients() {
 #[tauri::command(async)]
 pub fn git_status_watch(
     app: tauri::AppHandle,
+    webview: tauri::Webview,
     root: String,
     conn: Option<SshConn>,
 ) -> Result<(), String> {
-    git_status_watch_for_client(app, crate::GUI_CLIENT, root, conn)
+    let client = crate::gui_client_id(webview.label());
+    git_status_watch_for_client(app, &client, root, conn)
 }
 
 /// Stop watching a repo root (GUI webview entry point; see git_status_watch).
 #[tauri::command(async)]
-pub fn git_status_unwatch(root: String, conn: Option<SshConn>) {
-    git_status_unwatch_for_client(crate::GUI_CLIENT, &root, &conn);
+pub fn git_status_unwatch(webview: tauri::Webview, root: String, conn: Option<SshConn>) {
+    git_status_unwatch_for_client(&crate::gui_client_id(webview.label()), &root, &conn);
 }
 
 /// Trigger an immediate (debounced) tick for a watched repo — the frontend

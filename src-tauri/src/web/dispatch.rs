@@ -128,20 +128,22 @@ async fn routed_fs_list(
 
 /// The webview's side door: its invokes reach the registered commands
 /// directly, so a command [`remote_route`] answers is taken here and
-/// answered through [`dispatch`] (as the GUI client, whose per-client state
-/// the native commands keep under [`crate::GUI_CLIENT`]); any other invoke is
-/// handed back for the command table.
+/// answered through [`dispatch`] (as the invoking window's GUI client, the
+/// same [`crate::gui_client_id`] its native commands keep per-client state
+/// under); any other invoke is handed back for the command table.
 pub fn take_remote_invoke(invoke: tauri::ipc::Invoke) -> Option<tauri::ipc::Invoke> {
     let tauri::ipc::InvokeBody::Json(args) = invoke.message.payload() else {
         return Some(invoke);
     };
-    let app = invoke.message.webview().app_handle().clone();
-    if remote_target(&app, crate::GUI_CLIENT, invoke.message.command(), args).is_none() {
+    let webview = invoke.message.webview();
+    let app = webview.app_handle().clone();
+    let client = crate::gui_client_id(webview.label());
+    if remote_target(&app, &client, invoke.message.command(), args).is_none() {
         return Some(invoke);
     }
     let (cmd, args) = (invoke.message.command().to_string(), args.clone());
     invoke.resolver.respond_async(async move {
-        dispatch(&app, crate::GUI_CLIENT, &cmd, args).await.map_err(tauri::ipc::InvokeError::from)
+        dispatch(&app, &client, &cmd, args).await.map_err(tauri::ipc::InvokeError::from)
     });
     None
 }
@@ -302,7 +304,7 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             // which browser owns this shell so its departure (not a webview
             // reload) is what eventually reaps it.
             let fresh_claim = super::claim_term(client, &term_id);
-            let spawned = crate::pty_spawn(
+            let spawned = crate::pty_spawn_impl(
                 app.clone(),
                 app.state(),
                 app.state(),
@@ -328,6 +330,8 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
                 // Browser clients keep the replay ring (web/replay.rs), which
                 // is the continuity mechanism actually built for them.
                 None,
+                None,
+                // Browser shells are owned through claim_term above.
                 None,
             );
             match spawned {
@@ -922,6 +926,12 @@ mod tests {
         ("update_check", "swaps the .app; update.js and the settings section gate on __TAURI__"),
         ("update_status", "seed for the GUI-only update pill (update.js gates on __TAURI__)"),
         ("update_install", "swaps the .app and relaunches; GUI-only by construction"),
+        ("open_new_window", "opens a native window on THIS machine; a browser opens a tab (keys.js)"),
+        (
+            "gui_windows",
+            "the native windows' labels, for shellPersist.js's boot sweep, which a browser never runs",
+        ),
+        ("pty_live_ids", "input to the same webview-only sweep; a browser's shells are never tmux-backed"),
     ];
 
     /// Web-only commands: arms with no registry entry, by design.
